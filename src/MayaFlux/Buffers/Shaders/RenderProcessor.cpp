@@ -1053,7 +1053,8 @@ void RenderProcessor::initialize_pipeline(const std::shared_ptr<VKBuffer>& buffe
                     .binding = used.binding,
                     .type = used.type,
                     .buffer_info = {},
-                    .name = used.name });
+                    .name = used.name,
+                    .count = used.count });
         }
     }
     m_binding_wait_ticks = 0;
@@ -1064,7 +1065,8 @@ void RenderProcessor::initialize_pipeline(const std::shared_ptr<VKBuffer>& buffe
         }
         for (const auto& used : Portal::Graphics::get_shader_foundry().get_active_descriptor_bindings(shader_id)) {
             if (used.set == 0 && used.binding != 0) {
-                unified_bindings.try_emplace({ used.set, used.binding }, used);
+                auto& held = unified_bindings.try_emplace({ used.set, used.binding }, used).first->second;
+                held.count = std::max(held.count, used.count);
             }
         }
     }

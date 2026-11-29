@@ -615,8 +615,18 @@ RenderPipelineID RenderFlow::create_pipeline(
     for (size_t index = 0; index < pipeline_key.set_bindings.size(); ++index) {
         const auto& bindings = pipeline_key.set_bindings[index];
         vk::DescriptorSetLayoutCreateInfo layout_info;
+        std::vector<vk::DescriptorBindingFlags> binding_flags;
+        vk::DescriptorSetLayoutBindingFlagsCreateInfo flags_info;
         if (push_set && *push_set == index) {
             layout_info.flags = vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptor;
+            for (const auto& binding : bindings) {
+                binding_flags.emplace_back(binding.descriptorCount > 1
+                        ? vk::DescriptorBindingFlags { vk::DescriptorBindingFlagBits::ePartiallyBound }
+                        : vk::DescriptorBindingFlags {});
+            }
+            flags_info.bindingCount = static_cast<uint32_t>(binding_flags.size());
+            flags_info.pBindingFlags = binding_flags.data();
+            layout_info.pNext = &flags_info;
         }
         layout_info.bindingCount = static_cast<uint32_t>(bindings.size());
         layout_info.pBindings = bindings.data();

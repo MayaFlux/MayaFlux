@@ -773,7 +773,8 @@ std::vector<DescriptorBindingInfo> ShaderFoundry::get_active_descriptor_bindings
         bindings.push_back({ .set = binding.set,
             .binding = binding.binding,
             .type = binding.type,
-            .name = binding.name });
+            .name = binding.name,
+            .count = binding.count });
     }
 
     return bindings;
