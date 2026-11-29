@@ -156,6 +156,12 @@ public:
     /** @brief Whether a pipeline belongs to one of this processor's destinations. */
     [[nodiscard]] bool owns_pipeline(Portal::Graphics::RenderPipelineID id) const;
 
+    /**
+     * @brief Whether draws of a pipeline declare a depth format, so the scope that
+     *        executes them has to attach depth.
+     */
+    [[nodiscard]] bool draws_with_depth(Portal::Graphics::RenderPipelineID id) const;
+
     /** @brief Whether this processor draws into the window. */
     [[nodiscard]] bool targets_window(const std::shared_ptr<Core::Window>& window) const { return find_lane(window) != nullptr; }
 

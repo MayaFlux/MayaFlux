@@ -289,11 +289,13 @@ void VolumeGridBuffer::setup_rendering(const RenderConfig& config)
         resolved.fragment_shader = "triangle.frag.spv";
 
     apply_render_config(resolved, ShaderConfig { resolved.vertex_shader });
+    if (!resolved.depth_test) {
+        m_render_processor->enable_depth_test(Portal::Graphics::CompareOp::LESS_OR_EQUAL);
+    }
 
     get_processing_chain()->add_final_processor(m_render_processor, shared_from_this());
 
     m_render_processor->set_vertex_range(0, 0);
-    set_needs_depth_attachment(true);
 }
 
 std::shared_ptr<InfluxProcessor> VolumeGridBuffer::influx(

@@ -57,7 +57,6 @@ MeshNetworkBuffer::MeshNetworkBuffer(
     RenderConfig defaults;
     defaults.topology = Portal::Graphics::PrimitiveTopology::TRIANGLE_LIST;
     set_default_render_config(defaults);
-    set_needs_depth_attachment(true);
 
     m_render_config = defaults;
 
@@ -198,6 +197,9 @@ void MeshNetworkBuffer::setup_rendering(const RenderConfig& config)
         sc.bindings[entry.name] = ShaderBinding(0, binding_idx++, vk::DescriptorType::eCombinedImageSampler);
 
     apply_render_config(m_render_config, sc);
+    if (!m_render_config.depth_test) {
+        m_render_processor->enable_depth_test(Portal::Graphics::CompareOp::LESS_OR_EQUAL);
+    }
 
     auto self = std::dynamic_pointer_cast<MeshNetworkBuffer>(shared_from_this());
     m_render_processor->set_buffer_vertex_layout(self, vertex_layout);

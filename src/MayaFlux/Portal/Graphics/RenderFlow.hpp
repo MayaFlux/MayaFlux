@@ -132,6 +132,10 @@ public:
      * @param swapchain_image Swapchain image to render to
      * @param clear_color Clear color (RGBA)
      * @param depth_image_view Optional depth attachment view (nullptr = no depth)
+     * @param resume Continue a pass whose previous scope the caller has ended, keeping
+     *        the color drawn so far.
+     * @param load_depth Keep the depth an earlier scope of the pass stored, in place of clearing.
+     * @param store_depth Keep this scope's depth for a later one.
      *
      * Uses vkCmdBeginRendering - no render pass objects needed.
      * When depth_image_view is provided, depth clear value is 1.0.
@@ -141,7 +145,10 @@ public:
         const std::shared_ptr<Core::Window>& window,
         vk::Image swapchain_image,
         const std::array<float, 4>& clear_color = default_color,
-        vk::ImageView depth_image_view = nullptr);
+        vk::ImageView depth_image_view = nullptr,
+        bool resume = false,
+        bool load_depth = false,
+        bool store_depth = false);
 
     /**
      * @brief End dynamic rendering
@@ -161,6 +168,8 @@ public:
      *        is attached, each as that layer.
      * @param clear Whether the scope clears. Unset asks the target, which consumes a pending
      *        clear request, so a caller drawing several layers of one target decides once.
+     * @param load_depth Keep the depth an earlier scope stored, in place of clearing.
+     * @param store_depth Keep this scope's depth for a later one.
      *
      * Moves each color image from the use its tracked layout says, such as shader read or
      * a compute pass's storage use, to color attachment, and clears the first to the
@@ -173,7 +182,9 @@ public:
         ImageTarget& target,
         bool use_depth = true,
         uint32_t layer = 0,
-        std::optional<bool> clear = std::nullopt);
+        std::optional<bool> clear = std::nullopt,
+        bool load_depth = false,
+        bool store_depth = false);
 
     /**
      * @brief End dynamic rendering into an image target
@@ -205,6 +216,24 @@ public:
         ImageTarget& target,
         const std::vector<CommandBufferID>& secondary_ids,
         bool use_depth = true,
+        uint32_t layer = 0,
+        std::optional<bool> clear = std::nullopt);
+
+    /**
+     * @brief Draw into an image target draws that differ in whether they declare depth
+     * @param target Target to draw into
+     * @param draws Secondary command buffers in draw order, each with whether it was
+     *        recorded with the target's depth format
+     * @param layer The layer to draw into, as begin_rendering takes it
+     * @param clear Whether the first scope clears, as begin_rendering takes it
+     * @return As draw_image_target
+     *
+     * One submission with a scope for each stretch of draws that agree. Color carries
+     * from scope to scope, and depth from each scope that has it to the next that does.
+     */
+    Core::TimelinePoint draw_image_target_split(
+        ImageTarget& target,
+        const std::vector<std::pair<CommandBufferID, bool>>& draws,
         uint32_t layer = 0,
         std::optional<bool> clear = std::nullopt);
 

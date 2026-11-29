@@ -57,8 +57,6 @@ InstanceNetworkBuffer::InstanceNetworkBuffer(
     set_default_render_config(defaults);
     m_render_config = defaults;
 
-    set_needs_depth_attachment(true);
-
     MF_INFO(Journal::Component::Buffers, Journal::Context::Init,
         "InstanceNetworkBuffer: {} slots, {} bytes estimated",
         m_network->slot_count(), get_size_bytes());
@@ -195,6 +193,9 @@ void InstanceNetworkBuffer::setup_rendering(const RenderConfig& config)
         sc.bindings[entry.name] = ShaderBinding(0, 2 + binding_idx++, vk::DescriptorType::eCombinedImageSampler);
 
     apply_render_config(m_render_config, sc);
+    if (!m_render_config.depth_test) {
+        m_render_processor->enable_depth_test(Portal::Graphics::CompareOp::LESS_OR_EQUAL);
+    }
 
     if (m_render_config.triangulate
         && m_render_config.polygon_mode == Portal::Graphics::PolygonMode::POINT) {

@@ -65,8 +65,6 @@ MeshBuffer::MeshBuffer(Kakshya::MeshData data)
     defaults.topology = Portal::Graphics::PrimitiveTopology::TRIANGLE_LIST;
     set_default_render_config(defaults);
 
-    set_needs_depth_attachment(true);
-
     MF_INFO(Journal::Component::Buffers, Journal::Context::Init,
         "MeshBuffer: {} vertices, {} indices ({} faces), stride {} bytes",
         m_mesh_data.vertex_count(),
@@ -103,7 +101,6 @@ MeshBuffer::MeshBuffer(std::shared_ptr<Nodes::GpuSync::MeshWriterNode> node)
     defaults.vertex_shader = "triangle.vert.spv";
     defaults.topology = Portal::Graphics::PrimitiveTopology::TRIANGLE_LIST;
     set_default_render_config(defaults);
-    set_needs_depth_attachment(true);
 }
 
 // =============================================================================
@@ -211,6 +208,9 @@ void MeshBuffer::setup_rendering(const RenderConfig& config)
     wire_field_pass();
 
     apply_render_config(m_render_config, sc);
+    if (!m_render_config.depth_test) {
+        m_render_processor->enable_depth_test(Portal::Graphics::CompareOp::LESS_OR_EQUAL);
+    }
 
     if (m_render_config.triangulate
         && m_render_config.polygon_mode == Portal::Graphics::PolygonMode::POINT) {

@@ -742,7 +742,10 @@ void RenderFlow::begin_rendering(
     const std::shared_ptr<Core::Window>& window,
     vk::Image swapchain_image,
     const std::array<float, 4>& clear_color,
-    vk::ImageView depth_image_view)
+    vk::ImageView depth_image_view,
+    bool resume,
+    bool load_depth,
+    bool store_depth)
 {
     auto cmd = m_shader_foundry->get_command_buffer(cmd_id);
     if (!cmd) {
@@ -799,26 +802,38 @@ void RenderFlow::begin_rendering(
         return;
     }
 
-    vk::ImageMemoryBarrier2 pre_barrier {};
-    pre_barrier.oldLayout = vk::ImageLayout::eUndefined;
-    pre_barrier.newLayout = vk::ImageLayout::eColorAttachmentOptimal;
-    pre_barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    pre_barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    pre_barrier.image = swapchain_image;
-    pre_barrier.subresourceRange.aspectMask = vk::ImageAspectFlagBits::eColor;
-    pre_barrier.subresourceRange.baseMipLevel = 0;
-    pre_barrier.subresourceRange.levelCount = 1;
-    pre_barrier.subresourceRange.baseArrayLayer = 0;
-    pre_barrier.subresourceRange.layerCount = 1;
-    pre_barrier.srcStageMask = vk::PipelineStageFlagBits2::eNone;
-    pre_barrier.srcAccessMask = vk::AccessFlagBits2::eNone;
-    pre_barrier.dstStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput;
-    pre_barrier.dstAccessMask = vk::AccessFlagBits2::eColorAttachmentWrite;
+    if (resume) {
+        constexpr auto attachment_stages = vk::PipelineStageFlagBits2::eColorAttachmentOutput
+            | vk::PipelineStageFlagBits2::eEarlyFragmentTests | vk::PipelineStageFlagBits2::eLateFragmentTests;
+        constexpr auto attachment_writes = vk::AccessFlagBits2::eColorAttachmentWrite
+            | vk::AccessFlagBits2::eDepthStencilAttachmentWrite;
+        m_shader_foundry->memory_barrier(cmd_id,
+            attachment_writes,
+            attachment_writes | vk::AccessFlagBits2::eColorAttachmentRead
+                | vk::AccessFlagBits2::eDepthStencilAttachmentRead,
+            attachment_stages, attachment_stages);
+    } else {
+        vk::ImageMemoryBarrier2 pre_barrier {};
+        pre_barrier.oldLayout = vk::ImageLayout::eUndefined;
+        pre_barrier.newLayout = vk::ImageLayout::eColorAttachmentOptimal;
+        pre_barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        pre_barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        pre_barrier.image = swapchain_image;
+        pre_barrier.subresourceRange.aspectMask = vk::ImageAspectFlagBits::eColor;
+        pre_barrier.subresourceRange.baseMipLevel = 0;
+        pre_barrier.subresourceRange.levelCount = 1;
+        pre_barrier.subresourceRange.baseArrayLayer = 0;
+        pre_barrier.subresourceRange.layerCount = 1;
+        pre_barrier.srcStageMask = vk::PipelineStageFlagBits2::eNone;
+        pre_barrier.srcAccessMask = vk::AccessFlagBits2::eNone;
+        pre_barrier.dstStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput;
+        pre_barrier.dstAccessMask = vk::AccessFlagBits2::eColorAttachmentWrite;
 
-    vk::DependencyInfo pre_dependency;
-    pre_dependency.imageMemoryBarrierCount = 1;
-    pre_dependency.pImageMemoryBarriers = &pre_barrier;
-    cmd.pipelineBarrier2(pre_dependency);
+        vk::DependencyInfo pre_dependency;
+        pre_dependency.imageMemoryBarrierCount = 1;
+        pre_dependency.pImageMemoryBarriers = &pre_barrier;
+        cmd.pipelineBarrier2(pre_dependency);
+    }
 
     vk::RenderingAttachmentInfo color_attachment {};
     color_attachment.sType = vk::StructureType::eRenderingAttachmentInfo;
@@ -828,7 +843,7 @@ void RenderFlow::begin_rendering(
     color_attachment.resolveMode = vk::ResolveModeFlagBits::eNone;
     color_attachment.resolveImageView = nullptr;
     color_attachment.resolveImageLayout = vk::ImageLayout::eUndefined;
-    color_attachment.loadOp = vk::AttachmentLoadOp::eClear;
+    color_attachment.loadOp = resume ? vk::AttachmentLoadOp::eLoad : vk::AttachmentLoadOp::eClear;
     color_attachment.storeOp = vk::AttachmentStoreOp::eStore;
 
     if (clear_color != default_color) {
@@ -846,8 +861,8 @@ void RenderFlow::begin_rendering(
         depth_attachment.resolveMode = vk::ResolveModeFlagBits::eNone;
         depth_attachment.resolveImageView = nullptr;
         depth_attachment.resolveImageLayout = vk::ImageLayout::eUndefined;
-        depth_attachment.loadOp = vk::AttachmentLoadOp::eClear;
-        depth_attachment.storeOp = vk::AttachmentStoreOp::eDontCare;
+        depth_attachment.loadOp = load_depth ? vk::AttachmentLoadOp::eLoad : vk::AttachmentLoadOp::eClear;
+        depth_attachment.storeOp = store_depth ? vk::AttachmentStoreOp::eStore : vk::AttachmentStoreOp::eDontCare;
         depth_attachment.clearValue.depthStencil = vk::ClearDepthStencilValue { 1.0F, 0 };
     }
 
@@ -956,7 +971,8 @@ namespace {
 }
 
 void RenderFlow::begin_rendering(
-    CommandBufferID cmd_id, ImageTarget& target, bool use_depth, uint32_t layer, std::optional<bool> clear)
+    CommandBufferID cmd_id, ImageTarget& target, bool use_depth, uint32_t layer, std::optional<bool> clear,
+    bool load_depth, bool store_depth)
 {
     auto cmd = m_shader_foundry->get_command_buffer(cmd_id);
     if (!cmd) {
@@ -1014,13 +1030,14 @@ void RenderFlow::begin_rendering(
     if (use_depth && drawable_image(depth)) {
         const vk::ImageSubresourceRange depth_range { depth->get_aspect_flags(), 0, 1, 0, 1 };
         Core::record_image_barrier(cmd, depth->get_image(), depth_range,
-            Core::ImageAccess::UNDEFINED, Core::ImageAccess::DEPTH_ATTACHMENT);
+            load_depth ? Core::ImageAccess::DEPTH_ATTACHMENT : Core::ImageAccess::UNDEFINED,
+            Core::ImageAccess::DEPTH_ATTACHMENT);
 
         depth_attachment.imageView = depth->get_image_view();
         depth_attachment.imageLayout = vk::ImageLayout::eDepthStencilAttachmentOptimal;
         depth_attachment.resolveMode = vk::ResolveModeFlagBits::eNone;
-        depth_attachment.loadOp = vk::AttachmentLoadOp::eClear;
-        depth_attachment.storeOp = target.sample_depth()
+        depth_attachment.loadOp = load_depth ? vk::AttachmentLoadOp::eLoad : vk::AttachmentLoadOp::eClear;
+        depth_attachment.storeOp = store_depth || target.sample_depth()
             ? vk::AttachmentStoreOp::eStore
             : vk::AttachmentStoreOp::eDontCare;
         depth_attachment.clearValue.depthStencil = vk::ClearDepthStencilValue { 1.0F, 0 };
@@ -1086,6 +1103,22 @@ Core::TimelinePoint RenderFlow::draw_image_target(
     uint32_t layer,
     std::optional<bool> clear)
 {
+    std::vector<std::pair<CommandBufferID, bool>> draws;
+    draws.reserve(secondary_ids.size());
+    for (const auto id : secondary_ids)
+        draws.emplace_back(id, use_depth);
+    if (draws.empty())
+        draws.emplace_back(INVALID_COMMAND_BUFFER, use_depth);
+
+    return draw_image_target_split(target, draws, layer, clear);
+}
+
+Core::TimelinePoint RenderFlow::draw_image_target_split(
+    ImageTarget& target,
+    const std::vector<std::pair<CommandBufferID, bool>>& draws,
+    uint32_t layer,
+    std::optional<bool> clear)
+{
     const auto primary_id = m_shader_foundry->begin_commands(ShaderFoundry::CommandBufferType::GRAPHICS);
     auto primary = m_shader_foundry->get_command_buffer(primary_id);
     if (!primary) {
@@ -1101,17 +1134,34 @@ Core::TimelinePoint RenderFlow::draw_image_target(
         if (target.depth_image())
             m_shader_foundry->hold_image(primary_id, target.depth_image());
 
-        begin_rendering(primary_id, target, use_depth, layer, clear);
+        size_t drawn = 0;
+        bool depth_drawn = false;
+        auto first = draws.begin();
+        do {
+            const bool depth = first != draws.end() && first->second;
+            const auto last = std::find_if(first, draws.end(),
+                [depth](const auto& draw) { return draw.second != depth; });
+            const bool depth_later = std::any_of(last, draws.end(),
+                [](const auto& draw) { return draw.second; });
 
-        std::vector<vk::CommandBuffer> secondaries;
-        for (const auto id : secondary_ids) {
-            if (auto secondary = m_shader_foundry->get_command_buffer(id))
-                secondaries.push_back(secondary);
-        }
-        if (!secondaries.empty())
-            primary.executeCommands(secondaries);
+            begin_rendering(primary_id, target, depth, layer,
+                first == draws.begin() ? clear : std::optional<bool> { false },
+                depth && depth_drawn, depth && depth_later);
 
-        end_rendering(primary_id, target, layer, keeps_depth(target, use_depth));
+            std::vector<vk::CommandBuffer> secondaries;
+            for (auto draw = first; draw != last; ++draw) {
+                if (auto secondary = m_shader_foundry->get_command_buffer(draw->first))
+                    secondaries.push_back(secondary);
+            }
+            if (!secondaries.empty())
+                primary.executeCommands(secondaries);
+            drawn += secondaries.size();
+
+            end_rendering(primary_id, target, layer, !depth_later && keeps_depth(target, depth));
+
+            depth_drawn = depth_drawn || depth;
+            first = last;
+        } while (first != draws.end());
 
         const auto fence = m_shader_foundry->submit_async(primary_id);
         const auto point = m_shader_foundry->fence_point(fence);
@@ -1122,7 +1172,7 @@ Core::TimelinePoint RenderFlow::draw_image_target(
         }
 
         MF_RT_DEBUG(Journal::Component::Portal, Journal::Context::Rendering,
-            "Drew {} buffers into an image target", secondaries.size());
+            "Drew {} buffers into an image target", drawn);
         return point;
     } catch (const std::exception& e) {
         m_shader_foundry->retire_after_submit(std::span<const CommandBufferID> { &primary_id, 1 });

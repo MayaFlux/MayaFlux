@@ -420,6 +420,14 @@ bool RenderProcessor::destination_ready(const Lane& lane) const
     return lane.image && lane.image->active();
 }
 
+bool RenderProcessor::draws_with_depth(Portal::Graphics::RenderPipelineID id) const
+{
+    return id != Portal::Graphics::INVALID_RENDER_PIPELINE
+        && std::ranges::any_of(m_lanes, [id](const auto& lane) {
+               return lane->pipeline == id && lane->depth != vk::Format::eUndefined;
+           });
+}
+
 RenderProcessor::DestinationInfo RenderProcessor::describe() const
 {
     DestinationInfo info;
@@ -1080,14 +1088,14 @@ void RenderProcessor::initialize_pipeline(const std::shared_ptr<VKBuffer>& buffe
         pipeline_config.descriptor_sets.push_back(set_bindings);
     }
 
+    const bool values = m_lane->fragment != Portal::Graphics::INVALID_SHADER;
+    const bool tests_depth = depth_enabled || values;
     const DestinationInfo destination = describe();
-    const bool pass_has_depth = depth_enabled || buffer->needs_depth_attachment();
-    const vk::Format depth_format = pass_has_depth ? destination.depth : vk::Format::eUndefined;
+    const vk::Format depth_format = tests_depth ? destination.depth : vk::Format::eUndefined;
     m_lane->depth = depth_format;
 
     retire_current_pipeline();
 
-    const bool values = m_lane->fragment != Portal::Graphics::INVALID_SHADER;
     if (values) {
         pipeline_config.fragment_shader = m_lane->fragment;
         pipeline_config.depth_stencil.depth_test_enable = true;
@@ -1117,7 +1125,7 @@ void RenderProcessor::initialize_pipeline(const std::shared_ptr<VKBuffer>& buffe
         return;
     }
 
-    if (pass_has_depth) {
+    if (tests_depth) {
         buffer->set_needs_depth_attachment(true);
     }
 
