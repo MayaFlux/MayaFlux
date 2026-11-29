@@ -1,5 +1,6 @@
 #pragma once
 
+#include "MayaFlux/IO/Image/ImageDecodeOptions.hpp"
 #include "MayaFlux/Kakshya/Region/Region.hpp"
 
 /**
@@ -196,8 +197,18 @@ MAYAFLUX_API std::shared_ptr<Kakshya::CameraContainer> choose_camera(
  * @param region Optional source-pixel rectangle with inclusive end coordinates.
  */
 MAYAFLUX_API std::shared_ptr<Buffers::TextureBuffer> choose_image(
-    int desired_channels = 4,
+    IO::ImageDecodeOptions options = {},
     std::optional<Kakshya::Region> region = std::nullopt);
+
+/**
+ * @deprecated Pass IO::ImageDecodeOptions to choose_image instead.
+ */
+[[deprecated("pass IO::ImageDecodeOptions to choose_image")]]
+inline std::shared_ptr<Buffers::TextureBuffer> choose_image(
+    int desired_channels, std::optional<Kakshya::Region> region = std::nullopt)
+{
+    return choose_image(IO::ImageDecodeOptions { desired_channels }, std::move(region));
+}
 
 /**
  * @brief Choose a CSV, TSV, or XML file and load it as a CompositeContainer.
