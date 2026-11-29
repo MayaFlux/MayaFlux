@@ -641,6 +641,7 @@ private:
         Portal::Graphics::RenderPipelineID stamp { Portal::Graphics::INVALID_RENDER_PIPELINE };
         Portal::Graphics::ShaderID fragment { Portal::Graphics::INVALID_SHADER };
         std::unordered_map<uint32_t, uint32_t> constants;
+        vk::Format depth {}; ///< Depth format the pipelines were built with, which their draws declare.
         Portal::Graphics::SlotArena transform_arena;
         size_t transform_slot {};
         std::optional<Kinesis::RenderTransform> written_transform;

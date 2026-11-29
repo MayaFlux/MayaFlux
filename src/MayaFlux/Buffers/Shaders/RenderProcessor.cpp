@@ -428,7 +428,7 @@ RenderProcessor::DestinationInfo RenderProcessor::describe() const
         info.colors = m_lane->image->color_formats();
         info.width = m_lane->image->width();
         info.height = m_lane->image->height();
-        info.depth = m_depth_enabled ? m_lane->image->depth_format() : vk::Format::eUndefined;
+        info.depth = m_lane->image->depth_format();
         return info;
     }
 
@@ -437,7 +437,7 @@ RenderProcessor::DestinationInfo RenderProcessor::describe() const
         info.colors.front() = static_cast<vk::Format>(m_display_service->get_swapchain_format(m_lane->window));
         m_display_service->get_swapchain_extent(m_lane->window, info.width, info.height);
     }
-    info.depth = m_depth_enabled ? vk::Format::eD32Sfloat : vk::Format::eUndefined;
+    info.depth = vk::Format::eD32Sfloat;
     return info;
 }
 
@@ -951,7 +951,12 @@ void RenderProcessor::initialize_pipeline(const std::shared_ptr<VKBuffer>& buffe
         pipeline_config.blend_attachments.emplace_back();
     }
 
+    const bool depth_enabled = m_depth_enabled;
     pipeline_config.depth_stencil = m_depth_stencil;
+    if (!depth_enabled) {
+        pipeline_config.depth_stencil.depth_test_enable = false;
+        pipeline_config.depth_stencil.depth_write_enable = false;
+    }
 
     pipeline_config.semantic_vertex_layout = state->semantic_layout;
     pipeline_config.use_vertex_shader_reflection = state->use_reflection;
@@ -1074,7 +1079,9 @@ void RenderProcessor::initialize_pipeline(const std::shared_ptr<VKBuffer>& buffe
     }
 
     const DestinationInfo destination = describe();
-    const vk::Format depth_format = destination.depth;
+    const bool pass_has_depth = depth_enabled || buffer->needs_depth_attachment();
+    const vk::Format depth_format = pass_has_depth ? destination.depth : vk::Format::eUndefined;
+    m_lane->depth = depth_format;
 
     retire_current_pipeline();
 
@@ -1108,11 +1115,11 @@ void RenderProcessor::initialize_pipeline(const std::shared_ptr<VKBuffer>& buffe
         return;
     }
 
-    if (m_depth_enabled) {
+    if (pass_has_depth) {
         buffer->set_needs_depth_attachment(true);
     }
 
-    if (m_depth_stamp && !values && depth_format != vk::Format::eUndefined) {
+    if (m_depth_stamp && depth_enabled && !values && depth_format != vk::Format::eUndefined) {
         constexpr uint32_t k_alpha_cutoff_constant = 6;
         constexpr uint32_t k_depth_offset_constant = 7;
         constexpr float k_alpha_cutoff = 0.5F;
@@ -1742,9 +1749,7 @@ void RenderProcessor::record_draw(const std::shared_ptr<VKBuffer>& buffer, const
     register_pipeline(buffer);
 
     const DestinationInfo destination = describe();
-    const vk::Format depth_format = destination.depth;
-
-    auto cmd_id = foundry.begin_secondary_commands(std::span<const vk::Format> { destination.colors }, depth_format);
+    auto cmd_id = foundry.begin_secondary_commands(std::span<const vk::Format> { destination.colors }, m_lane->depth);
     auto cmd = foundry.get_command_buffer(cmd_id);
 
     for (const auto& [binding, texture] : m_texture_bindings) {
