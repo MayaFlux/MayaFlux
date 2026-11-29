@@ -31,6 +31,8 @@ enum class ImageFormat : uint8_t {
     R16, ///< Single channel 16-bit unsigned integer
     RG16, ///< Two channel 16-bit unsigned integer
     RGBA16, ///< Four channel 16-bit unsigned integer
+    RGB16, ///< Three channel 16-bit unsigned integer
+    RGB32F, ///< Three channel 32-bit float
 
     // Depth/stencil formats
     DEPTH16, ///< 16-bit depth
@@ -43,10 +45,10 @@ enum class ImageFormat : uint8_t {
  * @struct ImageData
  * @brief Raw image data loaded from file or read back from a GPU image.
  *
- * Pixel storage is a variant over uint8, uint16, and float, chosen by the
- * loader based on the source format. 8-bit formats (PNG, JPG, BMP, TGA)
- * populate the uint8 variant. 16-bit PNG populates the uint16 variant.
- * Floating-point formats (EXR, HDR) populate the float variant.
+ * Pixel storage is a variant over uint8, uint16, and float. The image reader
+ * follows the decoder's source precision: 8-bit sources are uint8, 16-bit
+ * sources are uint16, and float sources (Radiance HDR, EXR) are float. sRGB
+ * RGBA8 is uint8 with format RGBA8_SRGB; other sRGB sources are decoded to float.
  *
  * The declared ImageFormat must match the active variant. Accessors below
  * enforce this; direct member access is permitted but callers are

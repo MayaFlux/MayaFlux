@@ -1,6 +1,7 @@
 #include "PixelStorage.hpp"
 
 #include "MayaFlux/Kakshya/NDData/SmallFloat.hpp"
+#include "MayaFlux/Kinesis/ColorSpace.hpp"
 #include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
 
 namespace MayaFlux::Kakshya {
@@ -21,6 +22,7 @@ size_t storage_element_size(ImageFormat format)
 
     case ImageFormat::R16:
     case ImageFormat::RG16:
+    case ImageFormat::RGB16:
     case ImageFormat::RGBA16:
     case ImageFormat::R16F:
     case ImageFormat::RG16F:
@@ -30,6 +32,7 @@ size_t storage_element_size(ImageFormat format)
 
     case ImageFormat::R32F:
     case ImageFormat::RG32F:
+    case ImageFormat::RGB32F:
     case ImageFormat::RGBA32F:
     case ImageFormat::DEPTH32F:
         return 4;
@@ -47,6 +50,7 @@ bool is_float_format(ImageFormat format)
     case ImageFormat::RGBA16F:
     case ImageFormat::R32F:
     case ImageFormat::RG32F:
+    case ImageFormat::RGB32F:
     case ImageFormat::RGBA32F:
     case ImageFormat::DEPTH32F:
         return true;
@@ -79,6 +83,34 @@ bool blend_frames(ImageFormat format, std::span<const uint8_t> a, std::span<cons
 {
     if (a.size() != b.size()) {
         return false;
+    }
+
+    if (format == ImageFormat::RGBA8_SRGB || format == ImageFormat::BGRA8_SRGB) {
+        if (a.size() % 4 != 0)
+            return false;
+        const float second_weight = static_cast<float>(weight);
+        const float first_weight = 1.0F - second_weight;
+        for (size_t pixel = 0; pixel < a.size(); pixel += 4) {
+            const auto decode = [pixel](std::span<const uint8_t> source) {
+                return Kinesis::srgb_to_linear(glm::vec3 {
+                    static_cast<float>(source[pixel]),
+                    static_cast<float>(source[pixel + 1]),
+                    static_cast<float>(source[pixel + 2]) }
+                    / 255.0F);
+            };
+            const glm::vec3 linear_a = decode(a);
+            const glm::vec3 linear_b = decode(b);
+            const glm::vec3 encoded = Kinesis::linear_to_srgb(
+                linear_a * first_weight + linear_b * second_weight);
+            for (size_t channel = 0; channel < 3; ++channel) {
+                out[pixel + channel] = static_cast<uint8_t>(std::lround(
+                    std::clamp(encoded[static_cast<int>(channel)], 0.0F, 1.0F) * 255.0F));
+            }
+            out[pixel + 3] = static_cast<uint8_t>(std::lround(
+                static_cast<double>(a[pixel + 3]) * (1.0 - weight)
+                + static_cast<double>(b[pixel + 3]) * weight));
+        }
+        return true;
     }
 
     switch (storage_element_size(format)) {

@@ -108,6 +108,13 @@ std::shared_ptr<Core::VKImage> TextureLoom::create_2d(
     }
 
     if (data) {
+        if (!image->supports_host_transfer()) {
+            MF_ERROR(Journal::Component::Portal, Journal::Context::ImageProcessing,
+                "Format {} does not support immediate host image upload",
+                vk::to_string(vk_format));
+            m_resource_manager->cleanup_image(image);
+            return nullptr;
+        }
         size_t data_size = calculate_image_size(width, height, 1, format);
         upload_data(image, data, data_size);
         if (mip_levels > 1) {
@@ -977,6 +984,8 @@ vk::Format TextureLoom::to_vulkan_format(ImageFormat format)
         return vk::Format::eR16Unorm;
     case ImageFormat::RG16:
         return vk::Format::eR16G16Unorm;
+    case ImageFormat::RGB16:
+        return vk::Format::eR16G16B16Unorm;
     case ImageFormat::RGBA16:
         return vk::Format::eR16G16B16A16Unorm;
     case ImageFormat::R16F:
@@ -989,6 +998,8 @@ vk::Format TextureLoom::to_vulkan_format(ImageFormat format)
         return vk::Format::eR32Sfloat;
     case ImageFormat::RG32F:
         return vk::Format::eR32G32Sfloat;
+    case ImageFormat::RGB32F:
+        return vk::Format::eR32G32B32Sfloat;
     case ImageFormat::RGBA32F:
         return vk::Format::eR32G32B32A32Sfloat;
     case ImageFormat::DEPTH16:
@@ -1022,6 +1033,8 @@ size_t TextureLoom::get_bytes_per_pixel(ImageFormat format)
         return 2;
     case ImageFormat::RG16:
         return 4;
+    case ImageFormat::RGB16:
+        return 6;
     case ImageFormat::RGBA16:
         return 8;
     case ImageFormat::R16F:
@@ -1034,6 +1047,8 @@ size_t TextureLoom::get_bytes_per_pixel(ImageFormat format)
         return 4;
     case ImageFormat::RG32F:
         return 8;
+    case ImageFormat::RGB32F:
+        return 12;
     case ImageFormat::RGBA32F:
         return 16;
     case ImageFormat::DEPTH16:
@@ -1068,6 +1083,8 @@ std::optional<ImageFormat> TextureLoom::from_vulkan_format(vk::Format vk_format)
         return ImageFormat::R16;
     case vk::Format::eR16G16Unorm:
         return ImageFormat::RG16;
+    case vk::Format::eR16G16B16Unorm:
+        return ImageFormat::RGB16;
     case vk::Format::eR16G16B16A16Unorm:
         return ImageFormat::RGBA16;
 
@@ -1082,6 +1099,8 @@ std::optional<ImageFormat> TextureLoom::from_vulkan_format(vk::Format vk_format)
         return ImageFormat::R32F;
     case vk::Format::eR32G32Sfloat:
         return ImageFormat::RG32F;
+    case vk::Format::eR32G32B32Sfloat:
+        return ImageFormat::RGB32F;
     case vk::Format::eR32G32B32A32Sfloat:
         return ImageFormat::RGBA32F;
 
@@ -1169,6 +1188,8 @@ uint32_t TextureLoom::get_channel_count(ImageFormat format)
         return 2;
 
     case ImageFormat::RGB8:
+    case ImageFormat::RGB16:
+    case ImageFormat::RGB32F:
         return 3;
 
     case ImageFormat::RGBA8:

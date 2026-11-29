@@ -25,6 +25,7 @@ std::optional<ImageData> ImageData::allocate(
     switch (format) {
     case F::R8:
     case F::RG8:
+    case F::RGB8:
     case F::RGBA8:
     case F::RGBA8_SRGB:
     case F::BGRA8:
@@ -34,6 +35,7 @@ std::optional<ImageData> ImageData::allocate(
 
     case F::R16:
     case F::RG16:
+    case F::RGB16:
     case F::RGBA16:
     case F::R16F:
     case F::RG16F:
@@ -43,6 +45,7 @@ std::optional<ImageData> ImageData::allocate(
 
     case F::R32F:
     case F::RG32F:
+    case F::RGB32F:
     case F::RGBA32F:
         result.pixels.emplace<std::vector<float>>(element_count);
         break;
@@ -81,6 +84,7 @@ bool ImageData::is_consistent() const
     switch (format) {
     case F::R8:
     case F::RG8:
+    case F::RGB8:
     case F::RGBA8:
     case F::RGBA8_SRGB:
     case F::BGRA8:
@@ -89,8 +93,12 @@ bool ImageData::is_consistent() const
 
     case F::R16:
     case F::RG16:
+    case F::RGB16:
     case F::RGBA16:
         return has_u16;
+
+    case F::RGB32F:
+        return has_f32;
 
     case F::R16F:
     case F::RG16F:
