@@ -26,13 +26,30 @@ void Expanse::evict(uint32_t fabric_id)
     m_occupants_by_fabric.erase(it);
 
     for (uint32_t eid : leaving) {
-        if (m_on_exit)
-            m_on_exit(eid);
-
-        const CrossingContext ctx { .fabric_id = fabric_id, .entity = eid };
-        for (const auto& [handle, action] : m_exits)
-            action(ctx);
+        leave(fabric_id, eid);
     }
+}
+
+void Expanse::evict(uint32_t fabric_id, uint32_t entity)
+{
+    const auto it = m_occupants_by_fabric.find(fabric_id);
+    if (it == m_occupants_by_fabric.end() || it->second.erase(entity) == 0) {
+        return;
+    }
+    if (it->second.empty()) {
+        m_occupants_by_fabric.erase(it);
+    }
+    leave(fabric_id, entity);
+}
+
+void Expanse::leave(uint32_t fabric_id, uint32_t entity)
+{
+    if (m_on_exit)
+        m_on_exit(entity);
+
+    const CrossingContext ctx { .fabric_id = fabric_id, .entity = entity };
+    for (const auto& [handle, action] : m_exits)
+        action(ctx);
 }
 
 void Expanse::evaluate(uint32_t fabric_id,

@@ -427,7 +427,16 @@ public:
      */
     void evict(uint32_t fabric_id);
 
+    /**
+     * @brief Fire the exit actions for one entity, if it is inside, and forget it.
+     * @param fabric_id Stable id of the Fabric the entity belongs to.
+     * @param entity    Entity id within that Fabric.
+     */
+    void evict(uint32_t fabric_id, uint32_t entity);
+
 private:
+    void leave(uint32_t fabric_id, uint32_t entity);
+
     QuantityStore m_store;
 
 protected:

@@ -37,6 +37,7 @@ struct WiringEnding {
     std::function<void()> complete;
     std::function<void()> detach;
     bool closed {};
+    bool withdrawn {}; ///< Taken away, so none of its callbacks may run again.
 
     /** @brief The wiring ran out by itself: complete, then detach. Ignored once closed. */
     void finish()

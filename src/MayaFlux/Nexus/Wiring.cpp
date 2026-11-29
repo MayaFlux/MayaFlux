@@ -427,12 +427,18 @@ namespace {
 
 void Wiring::finalise()
 {
+    const auto found = m_fabric.m_registrations.find(m_entity_id);
+    if (found == m_fabric.m_registrations.end()) {
+        return;
+    }
+    const auto keep = m_fabric.weak_from_this().lock();
+    const auto held = found->second;
     const auto scheduler_ptr = m_fabric.m_scheduler;
     const auto ev_manager_ptr = m_fabric.m_event_manager;
     auto& scheduler = *scheduler_ptr;
     auto& ev_manager = *ev_manager_ptr;
     const uint32_t id = m_entity_id;
-    auto& reg = m_fabric.m_registrations[id];
+    auto& reg = *held;
 
     bool has_any_path = !std::holds_alternative<std::monostate>(m_factory)
         || m_event_factory.has_value()
@@ -458,6 +464,21 @@ void Wiring::finalise()
     }
     reg.ending = ending;
     const bool watched = ending->complete || ending->detach;
+
+    /* Every callback handed out: inert once withdrawn, counted while it runs. */
+    const auto guarded = [&fab = m_fabric, ending, watching = std::weak_ptr(held)](auto fn) {
+        return [&fab, ending, watching, fn = std::move(fn)](auto&&... args) {
+            if (ending->withdrawn) {
+                return;
+            }
+            const auto live = watching.lock();
+            if (!live) {
+                return;
+            }
+            const Fabric::Visit visit(fab, live);
+            fn(std::forward<decltype(args)>(args)...);
+        };
+    };
 
     // ------------------------------------------------------------------
     // Register named callables before any early return.
@@ -503,6 +524,9 @@ void Wiring::finalise()
             using F = std::decay_t<decltype(factory)>;
             if constexpr (!std::is_same_v<F, std::monostate>) {
                 const auto routine = std::make_shared<std::invoke_result_t<F>>(factory());
+                if (ending->withdrawn) {
+                    return;
+                }
                 if (watched) {
                     routine->on_complete(finish_unless_stopped(routine, ending));
                 }
@@ -510,7 +534,7 @@ void Wiring::finalise()
             }
         },
             m_factory);
-        m_fabric.m_registrations[m_entity_id].wiring.emplace(std::move(*this));
+        reg.wiring.emplace(std::move(*this));
         return;
     }
 
@@ -519,13 +543,16 @@ void Wiring::finalise()
     // ------------------------------------------------------------------
     if (m_event_factory.has_value()) {
         auto name = make_name("nexus_event");
-        reg.event_names.push_back(name);
+        reg.foreign_events = true;
         const auto event = std::make_shared<Vruta::Event>((*m_event_factory)(scheduler));
-        if (watched) {
-            event->on_complete(finish_unless_stopped(event, ending));
+        if (!ending->withdrawn) {
+            if (watched) {
+                event->on_complete(finish_unless_stopped(event, ending));
+            }
+            reg.event_names.push_back(name);
+            ev_manager.add_event(event, name);
         }
-        ev_manager.add_event(event, name);
-        m_fabric.m_registrations[m_entity_id].wiring.emplace(std::move(*this));
+        reg.wiring.emplace(std::move(*this));
         return;
     }
 
@@ -533,15 +560,18 @@ void Wiring::finalise()
     // Immediate bind path
     // ------------------------------------------------------------------
     if (m_bind_attach.has_value()) {
-        (*m_bind_attach)();
+        {
+            const Fabric::Visit visit(m_fabric, held);
+            (*m_bind_attach)();
+        }
 
-        if (m_duration.has_value() && watched) {
+        if (m_duration.has_value() && watched && !ending->withdrawn) {
             auto timer = std::make_shared<Kriya::Timer>(scheduler_ptr, m_duration_token);
             timer->schedule(*m_duration, [timer, ending]() {
                 ending->finish();
             });
         }
-        m_fabric.m_registrations[m_entity_id].wiring.emplace(std::move(*this));
+        reg.wiring.emplace(std::move(*this));
         return;
     }
 
@@ -554,27 +584,28 @@ void Wiring::finalise()
 
         Kriya::EventChain chain(
             scheduler_ptr, name, m_metro_token);
-        auto& fab = m_fabric;
         const auto steps_left = std::make_shared<size_t>(m_move_steps.size() * std::max<size_t>(m_times, 1));
         for (auto& step : m_move_steps) {
             glm::vec3 pos = step.position;
-            chain.then([&fab, pos, id, ending, steps_left]() {
-                std::visit([&pos](const auto& ptr) {
-                    ptr->set(PlacementControls { .position = pos });
-                },
-                    fab.m_registrations[id].member);
+            chain.then(guarded([&fab = m_fabric, pos, id, ending, steps_left, watching = std::weak_ptr(held)]() {
+                if (const auto live = watching.lock()) {
+                    std::visit([&pos](const auto& ptr) {
+                        ptr->set(PlacementControls { .position = pos });
+                    },
+                        live->member);
+                }
                 fab.fire(id);
                 if (*steps_left > 0 && --*steps_left == 0) {
                     ending->finish();
                 }
-            },
+            }),
                 step.delay_seconds);
         }
         if (m_times > 1) {
             chain.times(m_times);
         }
         chain.start();
-        m_fabric.m_registrations[m_entity_id].wiring.emplace(std::move(*this));
+        reg.wiring.emplace(std::move(*this));
         return;
     }
 
@@ -594,15 +625,18 @@ void Wiring::finalise()
         };
 
         using FireAt = std::function<void(std::optional<glm::vec2>, const Core::WindowEvent*)>;
-        const FireAt fire_at = [&fab = m_fabric, id, limit](std::optional<glm::vec2> cursor, const Core::WindowEvent* input) {
+        const FireAt fire_at = guarded([&fab = m_fabric, id, limit](std::optional<glm::vec2> cursor, const Core::WindowEvent* input) {
             if (limit->spent()) {
                 return;
             }
             fab.fire(id, cursor, input);
             limit->fired();
-        };
+        });
 
         const auto add = [&](Vruta::Event event, const char* prefix, bool counted) {
+            if (ending->withdrawn) {
+                return;
+            }
             auto name = make_name(prefix);
             reg.event_names.push_back(name);
             if (counted) {
@@ -629,7 +663,7 @@ void Wiring::finalise()
                             }),
                         "nexus_event", true);
                     if (trig.on_release) {
-                        add(Kriya::key_released(trig.window, trig.key.key, *trig.on_release),
+                        add(Kriya::key_released(trig.window, trig.key.key, guarded(*trig.on_release)),
                             "nexus_event_release", false);
                     }
 
@@ -658,19 +692,19 @@ void Wiring::finalise()
                             }),
                         "nexus_event", true);
                     if (trig.on_release) {
-                        add(Kriya::mouse_released(trig.window, trig.button, *trig.on_release),
+                        add(Kriya::mouse_released(trig.window, trig.button, guarded(*trig.on_release)),
                             "nexus_event_release", false);
                     }
 
                 } else if constexpr (std::is_same_v<T, ScrollTrigger>) {
                     add(Kriya::mouse_scrolled(trig.window,
-                            [limit, fn = trig.fn](double x, double y) {
+                            guarded([limit, fn = trig.fn](double x, double y) {
                                 if (limit->spent()) {
                                     return;
                                 }
                                 fn(x, y);
                                 limit->fired();
-                            }),
+                            })),
                         "nexus_scroll", true);
 
                 } else if constexpr (std::is_same_v<T, NetworkTrigger>) {
@@ -679,6 +713,7 @@ void Wiring::finalise()
                         "nexus_event", true);
 
                 } else if constexpr (std::is_same_v<T, BroadcastTrigger>) {
+                    reg.foreign_events = reg.foreign_events || trig.receives;
                     add(trig.listen([fire_at] { fire_at(std::nullopt, nullptr); }),
                         "nexus_event", true);
 
@@ -696,7 +731,7 @@ void Wiring::finalise()
             },
                 trigger);
         }
-        m_fabric.m_registrations[m_entity_id].wiring.emplace(std::move(*this));
+        reg.wiring.emplace(std::move(*this));
         return;
     }
 
@@ -726,16 +761,15 @@ void Wiring::finalise()
 
         auto name = make_name("nexus_metro");
         reg.task_name = name;
-        auto& fab = m_fabric;
         const auto limit = std::make_shared<FireLimit>(FireLimit { .remaining = m_times, .limited = m_times > 1, .stop = {} });
 
-        const auto cycle = [&fab, id, limit]() {
+        const auto cycle = guarded([&fab = m_fabric, id, limit]() {
             if (limit->spent()) {
                 return;
             }
             fab.fire(id);
             limit->fired();
-        };
+        });
 
         auto routine = *m_interval > 0.0
             ? Kriya::metro(*m_interval, cycle, m_metro_token)
@@ -743,7 +777,7 @@ void Wiring::finalise()
 
         if (!routine) {
             reg.task_name.clear();
-            m_fabric.m_registrations[m_entity_id].wiring.emplace(std::move(*this));
+            reg.wiring.emplace(std::move(*this));
             return;
         }
 
@@ -764,7 +798,7 @@ void Wiring::finalise()
         }
     }
 
-    m_fabric.m_registrations[m_entity_id].wiring.emplace(std::move(*this));
+    reg.wiring.emplace(std::move(*this));
 }
 
 // =============================================================================
@@ -773,26 +807,17 @@ void Wiring::finalise()
 
 void Wiring::cancel()
 {
-    auto& reg = m_fabric.m_registrations[m_entity_id];
-    const auto ending = reg.ending;
-    if (ending) {
-        ending->closed = true;
+    const auto found = m_fabric.m_registrations.find(m_entity_id);
+    if (found == m_fabric.m_registrations.end()) {
+        return;
     }
-    reg.placement = nullptr;
-    reg.commit_driven = false;
+    const auto keep = m_fabric.weak_from_this().lock();
+    const auto reg = found->second;
+    const auto ending = reg->ending;
 
-    if (!reg.task_name.empty()) {
-        m_fabric.m_scheduler->cancel_task(reg.task_name);
-        reg.task_name.clear();
-    }
-    if (!reg.chain_name.empty()) {
-        m_fabric.m_scheduler->cancel_task(reg.chain_name);
-        reg.chain_name.clear();
-    }
-    for (const auto& name : reg.event_names) {
-        m_fabric.m_event_manager->cancel_event(name);
-    }
-    reg.event_names.clear();
+    reg->placement = nullptr;
+    reg->commit_driven = false;
+    m_fabric.withdraw(*reg);
 
     if (ending) {
         ending->release();
