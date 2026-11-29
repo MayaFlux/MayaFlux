@@ -89,6 +89,19 @@ public:
     [[nodiscard]] vk::PhysicalDevice get_physical_device() const { return m_physical_device; }
 
     /**
+     * @brief Linear, optimal and buffer feature flags for a format
+     *
+     * Core since Vulkan 1.3, so no extension is needed. Read it through
+     * optimalTilingFeatures for images created with optimal tiling.
+     */
+    [[nodiscard]] vk::FormatProperties3 get_format_properties(vk::Format format) const
+    {
+        vk::StructureChain<vk::FormatProperties2, vk::FormatProperties3> chain;
+        m_physical_device.getFormatProperties2(format, &chain.get<vk::FormatProperties2>());
+        return chain.get<vk::FormatProperties3>();
+    }
+
+    /**
      * @brief Get logical device handle
      */
     [[nodiscard]] vk::Device get_device() const { return m_logical_device; }

@@ -43,6 +43,12 @@ public:
      */
     [[nodiscard]] vk::PhysicalDevice get_physical_device() const { return m_device.get_physical_device(); }
 
+    /** @brief Format feature flags for a format, via VKDevice. */
+    [[nodiscard]] vk::FormatProperties3 get_format_properties(vk::Format format) const
+    {
+        return m_device.get_format_properties(format);
+    }
+
     /**
      * @brief Get logical device
      */

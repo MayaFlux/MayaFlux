@@ -695,16 +695,17 @@ void BackendResourceManager::initialize_image(const std::shared_ptr<VKImage>& im
     image_info.initialLayout = vk::ImageLayout::eUndefined;
     image_info.usage = image->get_usage_flags();
 
-    auto format_properties = vk::StructureChain {
-        vk::FormatProperties2 {},
-        vk::FormatProperties3 {}
-    };
-    m_context.get_physical_device().getFormatProperties2(
-        image->get_format(), &format_properties.get<vk::FormatProperties2>());
+    const auto optimal_features = m_context.get_format_properties(image->get_format()).optimalTilingFeatures;
+    if ((image_info.usage & vk::ImageUsageFlagBits::eSampled)
+        && !(optimal_features & vk::FormatFeatureFlagBits2::eSampledImage)) {
+        MF_ERROR(Journal::Component::Core, Journal::Context::GraphicsBackend,
+            "Format {} does not support optimal-tiling sampled images",
+            vk::to_string(image->get_format()));
+        return;
+    }
 
     const bool host_transfer = static_cast<bool>(
-        format_properties.get<vk::FormatProperties3>().optimalTilingFeatures
-        & vk::FormatFeatureFlagBits2::eHostImageTransfer);
+        optimal_features & vk::FormatFeatureFlagBits2::eHostImageTransfer);
 
     if (host_transfer) {
         image_info.usage |= vk::ImageUsageFlagBits::eHostTransfer;
@@ -1568,34 +1569,33 @@ bool BackendResourceManager::upload_image_layer(
 bool BackendResourceManager::supports_blit(
     vk::Format src_format, vk::Format dst_format, vk::Filter filter) const
 {
-    const auto physical = m_context.get_physical_device();
-    const auto src_features = physical.getFormatProperties(src_format).optimalTilingFeatures;
-    const auto dst_features = physical.getFormatProperties(dst_format).optimalTilingFeatures;
+    const auto src_features = m_context.get_format_properties(src_format).optimalTilingFeatures;
+    const auto dst_features = m_context.get_format_properties(dst_format).optimalTilingFeatures;
 
-    if (!(src_features & vk::FormatFeatureFlagBits::eBlitSrc)
-        || !(dst_features & vk::FormatFeatureFlagBits::eBlitDst)) {
+    if (!(src_features & vk::FormatFeatureFlagBits2::eBlitSrc)
+        || !(dst_features & vk::FormatFeatureFlagBits2::eBlitDst)) {
         return false;
     }
 
     return filter != vk::Filter::eLinear
-        || static_cast<bool>(src_features & vk::FormatFeatureFlagBits::eSampledImageFilterLinear);
+        || static_cast<bool>(src_features & vk::FormatFeatureFlagBits2::eSampledImageFilterLinear);
 }
 
 bool BackendResourceManager::supports_render_target(vk::Format format, bool storage) const
 {
-    const auto features = m_context.get_physical_device().getFormatProperties(format).optimalTilingFeatures;
-    vk::FormatFeatureFlags required = vk::FormatFeatureFlagBits::eColorAttachment
-        | vk::FormatFeatureFlagBits::eSampledImage;
+    const auto features = m_context.get_format_properties(format).optimalTilingFeatures;
+    vk::FormatFeatureFlags2 required = vk::FormatFeatureFlagBits2::eColorAttachment
+        | vk::FormatFeatureFlagBits2::eSampledImage;
     if (storage) {
-        required |= vk::FormatFeatureFlagBits::eStorageImage;
+        required |= vk::FormatFeatureFlagBits2::eStorageImage;
     }
     return (features & required) == required;
 }
 
 bool BackendResourceManager::supports_color_blend(vk::Format format) const
 {
-    const auto features = m_context.get_physical_device().getFormatProperties(format).optimalTilingFeatures;
-    return static_cast<bool>(features & vk::FormatFeatureFlagBits::eColorAttachmentBlend);
+    const auto features = m_context.get_format_properties(format).optimalTilingFeatures;
+    return static_cast<bool>(features & vk::FormatFeatureFlagBits2::eColorAttachmentBlend);
 }
 
 bool BackendResourceManager::supports_independent_blend() const
