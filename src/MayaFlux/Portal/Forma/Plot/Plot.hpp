@@ -19,7 +19,12 @@ namespace MayaFlux::Portal::Forma::Plot {
  * force_redraw_on_sync so geometry regenerates on every sync() call when
  * the container pointer is stable but its data changes.
  *
- * Buffer construction and scheduling are the caller's responsibility.
+ * Buffer construction is the caller's responsibility, and so is scheduling:
+ * nothing syncs a plot on its own. For a live plot, hand it to
+ * Forma::bridge().register_element(surface.layer(), mapped), which syncs it each
+ * frame, or call sync() yourself at the rate you want. A plot whose data never
+ * changes needs neither.
+ *
  * Create a batch with surface.render_config(), then pass a slice with
  * spec.topology. Other plot geometry can use slices of that batch.
  *
@@ -33,7 +38,7 @@ namespace MayaFlux::Portal::Forma::Plot {
  * @param container  PlotContainer with series bound and marked ready for
  *                   processing. Becomes the initial MappedState value.
  * @return Fully constructed Mapped with element registered on the surface layer.
- *         Call sync() each frame to drive geometry updates.
+ *         It redraws only when synced.
  */
 [[nodiscard]] MAYAFLUX_API
     Mapped<std::shared_ptr<Kakshya::PlotContainer>>
