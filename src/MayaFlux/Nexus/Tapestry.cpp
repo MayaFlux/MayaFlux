@@ -16,12 +16,16 @@ Tapestry::Tapestry(
 {
 }
 
-Tapestry::~Tapestry() = default;
+Tapestry::~Tapestry()
+{
+    stop_commits();
+}
 
 namespace {
 
     void remove_all(Fabric& fabric)
     {
+        fabric.stop_commits();
         for (const uint32_t id : fabric.all_ids()) {
             fabric.remove(id);
         }
@@ -150,6 +154,21 @@ void Tapestry::commit_all()
     for (auto& fabric : m_fabrics) {
         fabric->commit();
     }
+}
+
+void Tapestry::commit_every(Vruta::ProcessingToken token)
+{
+    commit_every(0.0, token);
+}
+
+void Tapestry::commit_every(double interval_seconds, Vruta::ProcessingToken token)
+{
+    Fabric::schedule_commits(*m_scheduler, m_commits, interval_seconds, token, [this] { commit_all(); });
+}
+
+void Tapestry::stop_commits()
+{
+    Fabric::cancel_commits(*m_scheduler, m_commits);
 }
 
 } // namespace MayaFlux::Nexus

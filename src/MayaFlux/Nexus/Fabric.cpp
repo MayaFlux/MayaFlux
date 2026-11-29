@@ -2,6 +2,7 @@
 
 #include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Kinesis/Spatial/SpatialIndex.hpp"
+#include "MayaFlux/Kriya/Tasks.hpp"
 #include "MayaFlux/Vruta/EventManager.hpp"
 #include "MayaFlux/Vruta/Scheduler.hpp"
 
@@ -41,6 +42,8 @@ Fabric::Fabric(
 
 Fabric::~Fabric()
 {
+    stop_commits();
+
     for (auto& [id, expanse] : m_expanses) {
         expanse->evict(m_fabric_id);
     }
@@ -339,6 +342,54 @@ void Fabric::commit()
             fire(reg, std::nullopt, nullptr);
         }
     }
+}
+
+void Fabric::commit_every(Vruta::ProcessingToken token)
+{
+    commit_every(0.0, token);
+}
+
+void Fabric::commit_every(double interval_seconds, Vruta::ProcessingToken token)
+{
+    schedule_commits(*m_scheduler, m_commits, interval_seconds, token, [this] { commit(); });
+}
+
+void Fabric::stop_commits()
+{
+    cancel_commits(*m_scheduler, m_commits);
+}
+
+void Fabric::schedule_commits(Vruta::TaskScheduler& scheduler, CommitTask& task,
+    double interval_seconds, Vruta::ProcessingToken token, std::function<void()> commit)
+{
+    cancel_commits(scheduler, task);
+
+    auto live = std::make_shared<bool>(true);
+    auto cycle = [live, commit = std::move(commit)] {
+        if (*live) {
+            commit();
+        }
+    };
+
+    const auto routine = interval_seconds > 0.0
+        ? Kriya::metro(interval_seconds, std::move(cycle), token)
+        : Kriya::each_cycle(std::move(cycle), token);
+    if (!routine) {
+        return;
+    }
+
+    task = { "nexus_commit_" + std::to_string(scheduler.get_next_task_id()), std::move(live) };
+    scheduler.add_task(routine, task.first, false);
+}
+
+void Fabric::cancel_commits(Vruta::TaskScheduler& scheduler, CommitTask& task)
+{
+    if (!task.second) {
+        return;
+    }
+    *task.second = false;
+    scheduler.cancel_task(task.first);
+    task = {};
 }
 
 void Fabric::fire(uint32_t id, std::optional<glm::vec2> cursor, const Core::WindowEvent* input)

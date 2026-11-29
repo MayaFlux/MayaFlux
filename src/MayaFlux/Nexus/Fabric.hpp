@@ -247,6 +247,26 @@ public:
     void commit();
 
     /**
+     * @brief Commit on every cycle of a clock, replacing any earlier commit schedule.
+     *
+     * The audio and multi rate tokens cycle once per sample, and the conditional
+     * token without pause. Give an interval to commit less often.
+     *
+     * @param token Clock the commits run on.
+     */
+    void commit_every(Vruta::ProcessingToken token = Vruta::ProcessingToken::FRAME_ACCURATE);
+
+    /**
+     * @brief Commit at a fixed interval, replacing any earlier commit schedule.
+     * @param interval_seconds Time between commits; zero or less commits every cycle.
+     * @param token            Clock the interval is measured on.
+     */
+    void commit_every(double interval_seconds, Vruta::ProcessingToken token = Vruta::ProcessingToken::FRAME_ACCURATE);
+
+    /** @brief Stop the commits commit_every() scheduled. Wirings are unaffected. */
+    void stop_commits();
+
+    /**
      * @brief Fire a single object against the current snapshot without republishing.
      * @param id     Id assigned at registration.
      * @param cursor Cursor position the firing carries into the influence context. It
@@ -407,11 +427,20 @@ public:
 
 private:
     friend class Wiring;
+    friend class Tapestry;
     friend class StateEncoder;
     friend class StateDecoder;
 
     /** Drop the wiring of a registered entity and answer a new one to finalise under the same id. */
     [[nodiscard]] Wiring rewire(uint32_t id);
+
+    /** @brief A scheduled commit: its task name and the flag its routine checks. */
+    using CommitTask = std::pair<std::string, std::shared_ptr<bool>>;
+
+    static void schedule_commits(Vruta::TaskScheduler& scheduler, CommitTask& task,
+        double interval_seconds, Vruta::ProcessingToken token, std::function<void()> commit);
+
+    static void cancel_commits(Vruta::TaskScheduler& scheduler, CommitTask& task);
 
     std::string m_name;
 
@@ -445,6 +474,7 @@ private:
     std::unordered_map<uint32_t, uint32_t> m_entity_of_spatial;
 
     float m_cell_size;
+    CommitTask m_commits;
     uint32_t m_fabric_id { 0 };
     uint32_t m_next_id { 1 };
 

@@ -176,6 +176,27 @@ public:
      */
     void commit_all();
 
+    /**
+     * @brief Run commit_all() on every cycle of a clock, replacing any earlier commit schedule.
+     *
+     * Covers Fabrics created afterwards. A Fabric with its own schedule is committed
+     * by both. The schedule ends with the Tapestry.
+     *
+     * @param token Clock the commits run on. The audio and multi rate tokens cycle
+     *              once per sample, and the conditional token without pause.
+     */
+    void commit_every(Vruta::ProcessingToken token = Vruta::ProcessingToken::FRAME_ACCURATE);
+
+    /**
+     * @brief Run commit_all() at a fixed interval, replacing any earlier commit schedule.
+     * @param interval_seconds Time between commits; zero or less commits every cycle.
+     * @param token            Clock the interval is measured on.
+     */
+    void commit_every(double interval_seconds, Vruta::ProcessingToken token = Vruta::ProcessingToken::FRAME_ACCURATE);
+
+    /** @brief Stop the commits commit_every() scheduled, leaving each Fabric's own. */
+    void stop_commits();
+
 private:
     friend class StateDecoder;
 
@@ -189,6 +210,7 @@ private:
     std::unordered_map<std::string, std::weak_ptr<Fabric>> m_named_fabrics;
     std::unordered_map<std::string, std::shared_ptr<Expanse>> m_expanses;
 
+    Fabric::CommitTask m_commits;
     uint32_t m_next_id { 1 };
 };
 
