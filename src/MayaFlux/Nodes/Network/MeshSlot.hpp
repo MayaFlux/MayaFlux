@@ -83,6 +83,9 @@ struct MeshSlot {
 
     /// @brief Optional diffuse texture. Null means untextured. Set it with MeshNetwork::set_slot_texture so the network holds it.
     std::shared_ptr<Core::VKImage> diffuse_texture;
+
+    /// @brief Entry of the buffer's LayerTable this slot shows. Set it with MeshNetwork::set_slot_entry.
+    uint32_t entry {};
 };
 
 } // namespace MayaFlux::Nodes::Network

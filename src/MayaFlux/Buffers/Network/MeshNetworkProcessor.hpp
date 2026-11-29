@@ -81,6 +81,13 @@ private:
     std::shared_ptr<Portal::Graphics::SlotArena> m_slot_index_arena;
     size_t m_slot_index_slot {};
 
+    /// @brief LayerTable entry of each slot, in the order of the model matrices.
+    std::shared_ptr<Portal::Graphics::SlotArena> m_entry_arena;
+    size_t m_entry_slot {};
+    std::vector<uint32_t> m_entry_aggregate;
+    std::vector<uint32_t> m_entry_scratch;
+    bool m_slot_entries {};
+
     /// @brief CPU-side scratch for model matrices, reused each cycle.
     std::vector<glm::mat4> m_model_aggregate;
     /// @brief CPU-side scratch for per-vertex slot indices, reused each cycle.
@@ -117,6 +124,11 @@ private:
     void allocate_ssbo_buffers();
     void upload_ssbos();
     void push_ssbo_bindings(const std::shared_ptr<VKBuffer>& buffer);
+
+    /** @brief Start publishing each slot's LayerTable entry beside the model matrices. */
+    void enable_slot_entries(const std::shared_ptr<VKBuffer>& buffer);
+    bool collect_slot_entries();
+    void upload_slot_entries();
 };
 
 } // namespace MayaFlux::Buffers

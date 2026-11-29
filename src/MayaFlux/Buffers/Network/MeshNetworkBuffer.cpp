@@ -3,6 +3,7 @@
 #include "MayaFlux/Buffers/BufferProcessingChain.hpp"
 #include "MayaFlux/Buffers/Shaders/RenderProcessor.hpp"
 #include "MayaFlux/Buffers/Shaders/SkinProcessor.hpp"
+#include "MayaFlux/Buffers/Textures/LayerTable.hpp"
 #include "MayaFlux/Kinesis/Polyhedral/AffineBlend.hpp"
 #include "MayaFlux/Nodes/Network/MeshNetwork.hpp"
 #include "MayaFlux/Nodes/Network/Operators/GpuFieldOperator.hpp"
@@ -17,6 +18,21 @@
 #include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
 
 namespace MayaFlux::Buffers {
+
+namespace {
+
+    std::string layered_fragment(const std::string& named)
+    {
+        if (named.empty() || named == "mesh_network.frag.spv" || named == "mesh_network_textured.frag.spv") {
+            return "mesh_network_layered.frag.spv";
+        }
+        if (named == "mesh_network_lit.frag.spv" || named == "mesh_network_textured_lit.frag.spv") {
+            return "mesh_network_layered_lit.frag.spv";
+        }
+        return named;
+    }
+
+}
 
 // =============================================================================
 // Construction
@@ -134,13 +150,17 @@ void MeshNetworkBuffer::setup_rendering(const RenderConfig& config)
 
     const auto slot_count = static_cast<uint32_t>(m_network->slot_count());
 
-    const bool has_slot_textures = std::ranges::any_of(
-        m_network->slots(),
-        [](const auto& slot) { return slot.diffuse_texture != nullptr; });
+    const bool layered = m_layer_table != nullptr;
 
-    const bool textured = m_diffuse_texture != nullptr
-        || !m_render_config.default_texture_binding.empty()
-        || has_slot_textures;
+    const bool has_slot_textures = !layered
+        && std::ranges::any_of(
+            m_network->slots(),
+            [](const auto& slot) { return slot.diffuse_texture != nullptr; });
+
+    const bool textured = !layered
+        && (m_diffuse_texture != nullptr
+            || !m_render_config.default_texture_binding.empty()
+            || has_slot_textures);
 
     if (textured && m_render_config.default_texture_binding.empty())
         m_render_config.default_texture_binding = m_diffuse_binding;
@@ -148,7 +168,9 @@ void MeshNetworkBuffer::setup_rendering(const RenderConfig& config)
     if (m_render_config.vertex_shader.empty())
         m_render_config.vertex_shader = "mesh_network.vert.spv";
 
-    if (m_render_config.fragment_shader.empty()) {
+    if (layered) {
+        m_render_config.fragment_shader = layered_fragment(m_render_config.fragment_shader);
+    } else if (m_render_config.fragment_shader.empty()) {
         m_render_config.fragment_shader = textured
             ? "mesh_network_textured.frag.spv" : "mesh_network.frag.spv";
     }
@@ -163,6 +185,17 @@ void MeshNetworkBuffer::setup_rendering(const RenderConfig& config)
     } else if (textured && !m_render_config.default_texture_binding.empty()) {
         sc.bindings[m_render_config.default_texture_binding] = ShaderBinding(
             0, 3, vk::DescriptorType::eCombinedImageSampler);
+    }
+
+    if (layered) {
+        sc.bindings["layerRecords"] = ShaderBinding(
+            0, LayerTable::k_records_binding, vk::DescriptorType::eStorageBuffer);
+        sc.bindings["slotEntries"] = ShaderBinding(
+            0, LayerTable::k_entries_binding, vk::DescriptorType::eStorageBuffer);
+        for (uint32_t i = 0; i < LayerTable::k_arrays; ++i) {
+            sc.bindings["layerArray" + std::to_string(i)] = ShaderBinding(
+                0, LayerTable::k_first_array_binding + i, vk::DescriptorType::eCombinedImageSampler);
+        }
     }
 
     uint32_t binding_idx = 4;
@@ -180,7 +213,9 @@ void MeshNetworkBuffer::setup_rendering(const RenderConfig& config)
         m_render_processor->set_mill_spec(mill_spec);
     }
 
-    if (has_slot_textures) {
+    if (layered) {
+        bind_layer_table();
+    } else if (has_slot_textures) {
         const auto& slots = m_network->slots();
         const auto& order = m_network->sorted_indices();
         for (uint32_t i = 0; i < static_cast<uint32_t>(order.size()); ++i) {
@@ -200,10 +235,48 @@ void MeshNetworkBuffer::setup_rendering(const RenderConfig& config)
         shared_from_this());
 
     MF_INFO(Journal::Component::Buffers, Journal::Context::Init,
-        "MeshNetworkBuffer::setup_rendering: vert={} frag={} textured={}",
+        "MeshNetworkBuffer::setup_rendering: vert={} frag={} textured={} layered={}",
         m_render_config.vertex_shader,
         m_render_config.fragment_shader,
-        textured);
+        textured,
+        layered);
+}
+
+void MeshNetworkBuffer::set_layer_table(const std::shared_ptr<LayerTable>& table)
+{
+    if (m_render_processor) {
+        MF_ERROR(Journal::Component::Buffers, Journal::Context::Init,
+            "MeshNetworkBuffer::set_layer_table: rendering is already set up, so the table is not taken");
+        return;
+    }
+    m_layer_table = table;
+}
+
+void MeshNetworkBuffer::bind_layer_table()
+{
+    const auto& arrays = m_layer_table->arrays();
+    for (uint32_t i = 0; i < LayerTable::k_arrays; ++i) {
+        m_render_processor->bind_texture({ .image = arrays.at(i), .binding = LayerTable::k_first_array_binding + i });
+    }
+
+    const auto& records = m_layer_table->records();
+    Portal::Graphics::DescriptorBindingInfo info;
+    info.set = 0;
+    info.binding = LayerTable::k_records_binding;
+    info.type = vk::DescriptorType::eStorageBuffer;
+    info.buffer_info = vk::DescriptorBufferInfo { records->get_buffer(), 0, records->get_size_bytes() };
+
+    auto& bindings = get_engine_context().ssbo_bindings;
+    const auto held = std::ranges::find_if(bindings, [](const auto& binding) {
+        return binding.set == 0 && binding.binding == LayerTable::k_records_binding;
+    });
+    if (held != bindings.end()) {
+        *held = info;
+    } else {
+        bindings.push_back(info);
+    }
+
+    m_processor->enable_slot_entries(std::dynamic_pointer_cast<VKBuffer>(shared_from_this()));
 }
 
 bool MeshNetworkBuffer::set_slot_palette(uint32_t slot, std::vector<glm::mat4> palette)

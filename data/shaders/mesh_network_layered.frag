@@ -1,0 +1,41 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+
+#include "include/mill_shape.glsl"
+#include "include/layer_table.glsl"
+
+layout(location = 0) in vec3 in_color;
+layout(location = 1) in vec2 in_uv;
+layout(location = 2) in vec3 in_normal;
+layout(location = 3) flat in uint in_slot;
+
+layout(set = 0, binding = 14, std430) readonly buffer SlotEntries {
+    uint slot_entry[];
+};
+
+layout(location = 0) out vec4 out_color;
+
+void main()
+{
+    float coverage = mill_coverage(in_uv);
+    if (coverage <= 0.0)
+        discard;
+
+    if (mill_is_wire(in_uv)) {
+        out_color = vec4(in_color, coverage);
+        return;
+    }
+
+    vec2 uv = mill_surface_uv(in_uv);
+    vec2 dx = dFdx(uv);
+    vec2 dy = dFdy(uv);
+
+    uint entry = slot_entry[in_slot];
+    vec4 sampled = layer_present(entry, 0u)
+        ? layer_sample(entry, 0u, uv, dx, dy)
+        : vec4(in_color, 1.0);
+    if (sampled.a < 0.5)
+        discard;
+
+    out_color = sampled;
+}

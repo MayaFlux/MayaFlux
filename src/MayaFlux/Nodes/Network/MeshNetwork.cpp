@@ -68,6 +68,13 @@ void MeshNetwork::set_slot_texture(uint32_t index, std::shared_ptr<Core::VKImage
     slot.diffuse_texture = std::move(image);
 }
 
+void MeshNetwork::set_slot_entry(uint32_t index, uint32_t entry)
+{
+    auto& slot = get_slot(index);
+    slot.entry = entry;
+    slot.dirty = true;
+}
+
 uint32_t MeshNetwork::add_slot(
     std::string name,
     std::shared_ptr<GpuSync::MeshWriterNode> node,

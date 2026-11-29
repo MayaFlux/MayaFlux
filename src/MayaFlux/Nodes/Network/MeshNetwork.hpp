@@ -82,6 +82,13 @@ public:
     void set_slot_texture(uint32_t index, std::shared_ptr<Core::VKImage> image);
 
     /**
+     * @brief Choose the LayerTable entry a slot shows, when its buffer has a table.
+     * @param index Slot index as returned by add_slot().
+     * @param entry Entry index in the table.
+     */
+    void set_slot_entry(uint32_t index, uint32_t entry);
+
+    /**
      * @brief Find a slot by name.
      * @return Pointer to the slot, or nullptr if not found.
      */

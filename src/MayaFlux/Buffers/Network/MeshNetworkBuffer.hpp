@@ -16,6 +16,7 @@ namespace MayaFlux::Buffers {
 
 class RenderProcessor;
 class SkinProcessor;
+class LayerTable;
 
 /**
  * @class MeshNetworkBuffer
@@ -120,6 +121,27 @@ public:
         return m_diffuse_texture;
     }
 
+    /**
+     * @brief Draw the slots from a LayerTable, each showing the entry in MeshSlot::entry.
+     * @param table Table to draw from. Several buffers may share one.
+     *
+     * Call before setup_rendering(). With a table, the diffuse textures of the buffer
+     * and its slots are not drawn, and the number of slots is not limited by textures.
+     * Position 0 of an entry is its colour, and a slot whose entry has none shows its
+     * vertex colour. The sample is used as read, so give colour images in an sRGB
+     * format.
+     *
+     * The default and textured fragment shaders are replaced by
+     * mesh_network_layered.frag.spv, and the lit ones by
+     * mesh_network_layered_lit.frag.spv. Any other shader named in the config is kept.
+     */
+    void set_layer_table(const std::shared_ptr<LayerTable>& table);
+
+    [[nodiscard]] const std::shared_ptr<LayerTable>& get_layer_table() const noexcept
+    {
+        return m_layer_table;
+    }
+
     // -------------------------------------------------------------------------
     // Skinning
     // -------------------------------------------------------------------------
@@ -159,9 +181,11 @@ private:
 
     std::shared_ptr<Core::VKImage> m_diffuse_texture;
     std::string m_diffuse_binding { "diffuseTex" };
+    std::shared_ptr<LayerTable> m_layer_table;
 
     RenderConfig m_render_config;
 
+    void bind_layer_table();
     void wire_field_pass(size_t record_bytes);
     void wire_skin_passes(size_t record_bytes);
 
