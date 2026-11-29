@@ -1585,13 +1585,15 @@ void StateDecoder::patch_sinks(Fabric& fabric, const State::EntityRecord& entry,
                 manager.remove_buffer(sink.buf, Buffers::ProcessingToken::AUDIO_BACKEND, sink.channel);
                 return true;
             });
+            std::vector<RenderSink> replaced;
             std::erase_if(entity->m_render_sinks, [&](const RenderSink& sink) {
                 if (entity->made_by_configure(sink.buf.get())) {
                     return false;
                 }
-                manager.remove_buffer(sink.buf, Buffers::ProcessingToken::GRAPHICS_BACKEND);
+                replaced.push_back(sink);
                 return true;
             });
+            release_render_sinks(replaced, manager);
             restore_sinks(*entity, entry, load);
             return;
         }
