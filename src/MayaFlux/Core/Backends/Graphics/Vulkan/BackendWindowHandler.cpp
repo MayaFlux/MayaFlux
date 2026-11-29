@@ -896,8 +896,12 @@ TimelinePoint BackendWindowHandler::submit_and_present(
     ctx->slot_point[frame_index] = point;
     ctx->slot_submission[frame_index] = ++ctx->submitted_frames;
 
-    bool present_success = ctx->swapchain->present(
-        ctx->current_image_index, render_finished, graphics_queue);
+    bool present_success {};
+    {
+        const auto hold = m_command_manager.hold_queue(graphics_queue);
+        present_success = ctx->swapchain->present(
+            ctx->current_image_index, render_finished, graphics_queue);
+    }
 
     if (!present_success) {
         ctx->needs_recreation = true;

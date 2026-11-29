@@ -1053,6 +1053,17 @@ void RenderProcessor::initialize_pipeline(const std::shared_ptr<VKBuffer>& buffe
     }
     m_binding_wait_ticks = 0;
 
+    for (const Portal::Graphics::ShaderID shader_id : { m_shader_id, m_fragment_shader_id, m_geometry_shader_id, m_tess_control_shader_id, m_tess_eval_shader_id, m_lane->fragment }) {
+        if (shader_id == Portal::Graphics::INVALID_SHADER) {
+            continue;
+        }
+        for (const auto& used : Portal::Graphics::get_shader_foundry().get_active_descriptor_bindings(shader_id)) {
+            if (used.set == 0 && used.binding != 0) {
+                unified_bindings.try_emplace({ used.set, used.binding }, used);
+            }
+        }
+    }
+
     std::map<uint32_t, std::vector<Portal::Graphics::DescriptorBindingInfo>> bindings_by_set;
     for (const auto& [key, binding] : unified_bindings) {
         bindings_by_set[binding.set].push_back(binding);
@@ -1133,7 +1144,6 @@ void RenderProcessor::initialize_pipeline(const std::shared_ptr<VKBuffer>& buffe
     }
 
     m_needs_descriptor_rebuild = m_descriptor_set_ids.empty();
-    m_needs_pipeline_rebuild = false;
 
     on_pipeline_created(m_lane->pipeline);
 }
