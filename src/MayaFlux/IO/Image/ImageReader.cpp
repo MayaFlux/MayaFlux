@@ -6,6 +6,7 @@
 #include "MayaFlux/Buffers/Textures/TextureBuffer.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
+#include "MayaFlux/Kinesis/ColorSpace.hpp"
 
 #ifdef MAYAFLUX_ARCH_X64
 #define STBI_SSE2
@@ -38,17 +39,6 @@
 namespace MayaFlux::IO {
 
 namespace {
-
-    std::string extension_of(const std::filesystem::path& path)
-    {
-        auto ext = path.extension().string();
-        if (!ext.empty() && ext[0] == '.') {
-            ext = ext.substr(1);
-        }
-        std::ranges::transform(ext, ext.begin(),
-            [](unsigned char c) { return std::tolower(c); });
-        return ext;
-    }
 
     std::optional<ImageData> crop_image(
         const ImageData& image,
@@ -224,11 +214,259 @@ namespace {
         return result;
     }
 
+    enum class SourcePrecision { U8, U16, F32 };
+
+    std::optional<Kakshya::ImageFormat> float_format(uint32_t channels)
+    {
+        using F = Kakshya::ImageFormat;
+        switch (channels) {
+        case 1: return F::R32F;
+        case 2: return F::RG32F;
+        case 3: return F::RGB32F;
+        case 4: return F::RGBA32F;
+        default: return std::nullopt;
+        }
+    }
+
+    std::optional<Kakshya::ImageFormat> integer_or_float_format(uint32_t channels, SourcePrecision precision)
+    {
+        using F = Kakshya::ImageFormat;
+        switch (precision) {
+        case SourcePrecision::U8:
+            switch (channels) {
+            case 1: return F::R8;
+            case 2: return F::RG8;
+            case 3: return F::RGB8;
+            case 4: return F::RGBA8;
+            default: return std::nullopt;
+            }
+        case SourcePrecision::U16:
+            switch (channels) {
+            case 1: return F::R16;
+            case 2: return F::RG16;
+            case 3: return F::RGB16;
+            case 4: return F::RGBA16;
+            default: return std::nullopt;
+            }
+        case SourcePrecision::F32:
+            return float_format(channels);
+        }
+        return std::nullopt;
+    }
+
+    std::optional<ImageData> reshape_float(const ImageData& source, uint32_t target)
+    {
+        const auto* in = std::get_if<std::vector<float>>(&source.pixels);
+        if (!in || target == 0 || target > 4 || source.channels == 0) {
+            return std::nullopt;
+        }
+        const uint32_t s = source.channels;
+        const auto format = float_format(target);
+        auto result = ImageData::allocate(source.width, source.height, target, *format);
+        if (!result) {
+            return std::nullopt;
+        }
+        auto& out = std::get<std::vector<float>>(result->pixels);
+        const size_t count = static_cast<size_t>(source.width) * source.height;
+        for (size_t p = 0; p < count; ++p) {
+            const float* px = in->data() + p * s;
+            const bool colour = s >= 3;
+            const float gray = colour
+                ? 0.299F * px[0] + 0.587F * px[1] + 0.114F * px[2]
+                : px[0];
+            const float alpha = (s == 2 || s == 4) ? px[s - 1] : 1.0F;
+            float* o = out.data() + p * target;
+            switch (target) {
+            case 1:
+                o[0] = gray;
+                break;
+            case 2:
+                o[0] = gray;
+                o[1] = alpha;
+                break;
+            case 3:
+                o[0] = colour ? px[0] : gray;
+                o[1] = colour ? px[1] : gray;
+                o[2] = colour ? px[2] : gray;
+                break;
+            default:
+                o[0] = colour ? px[0] : gray;
+                o[1] = colour ? px[1] : gray;
+                o[2] = colour ? px[2] : gray;
+                o[3] = alpha;
+                break;
+            }
+        }
+        return result;
+    }
+
+    std::optional<ImageData> copy_native(const void* decoded, SourcePrecision precision,
+        uint32_t width, uint32_t height, uint32_t channels)
+    {
+        const auto format = integer_or_float_format(channels, precision);
+        if (!format) {
+            return std::nullopt;
+        }
+        auto result = ImageData::allocate(width, height, channels, *format);
+        if (!result) {
+            return std::nullopt;
+        }
+        std::memcpy(result->data(), decoded, result->byte_size());
+        return result;
+    }
+
+    std::optional<ImageData> decode_srgb_to_float(const void* decoded, SourcePrecision precision,
+        uint32_t width, uint32_t height, uint32_t channels)
+    {
+        auto result = ImageData::allocate(width, height, channels, *float_format(channels));
+        if (!result) {
+            return std::nullopt;
+        }
+        auto& out = std::get<std::vector<float>>(result->pixels);
+        const size_t count = out.size();
+        switch (precision) {
+        case SourcePrecision::U8:
+            Kinesis::srgb_decode_u8(std::span<const uint8_t>(static_cast<const uint8_t*>(decoded), count),
+                out, channels);
+            break;
+        case SourcePrecision::U16:
+            Kinesis::srgb_decode_u16(std::span<const uint16_t>(static_cast<const uint16_t*>(decoded), count),
+                out, channels);
+            break;
+        case SourcePrecision::F32:
+            Kinesis::srgb_decode_f32(std::span<const float>(static_cast<const float*>(decoded), count),
+                out, channels);
+            break;
+        }
+        return result;
+    }
+
+    std::optional<ImageData> decode_stb_from_memory(
+        const unsigned char* bytes, size_t size, ImageDecodeOptions options)
+    {
+        if (size > static_cast<size_t>(std::numeric_limits<int>::max())
+            || options.desired_channels < 0 || options.desired_channels > 4) {
+            MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
+                "Image byte count or requested channel count is out of range");
+            return std::nullopt;
+        }
+
+        const int byte_count = static_cast<int>(size);
+        int width {}, height {}, source_channels {};
+        if (!stbi_info_from_memory(bytes, byte_count, &width, &height, &source_channels)) {
+            MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
+                "Failed to inspect image");
+            return std::nullopt;
+        }
+
+        SourcePrecision precision = SourcePrecision::U8;
+        if (stbi_is_hdr_from_memory(bytes, byte_count)) {
+            precision = SourcePrecision::F32;
+        } else if (stbi_is_16_bit_from_memory(bytes, byte_count)) {
+            precision = SourcePrecision::U16;
+        }
+
+        const bool srgb = options.encoding == ColorEncoding::Srgb;
+        const bool reduce_in_linear = srgb && options.desired_channels != 0
+            && options.desired_channels < source_channels;
+        const int requested = reduce_in_linear ? 0 : options.desired_channels;
+
+        void* decoded = nullptr;
+        switch (precision) {
+        case SourcePrecision::U8:
+            decoded = stbi_load_from_memory(bytes, byte_count,
+                &width, &height, &source_channels, requested);
+            break;
+        case SourcePrecision::U16:
+            decoded = stbi_load_16_from_memory(bytes, byte_count,
+                &width, &height, &source_channels, requested);
+            break;
+        case SourcePrecision::F32:
+            decoded = stbi_loadf_from_memory(bytes, byte_count,
+                &width, &height, &source_channels, requested);
+            break;
+        }
+
+        if (!decoded) {
+            const auto* reason = stbi_failure_reason();
+            MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
+                "Failed to decode image: {}", reason ? reason : "failure details unavailable");
+            return std::nullopt;
+        }
+        if (width <= 0 || height <= 0 || source_channels <= 0) {
+            MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
+                "Decoded image has unsupported dimensions");
+            stbi_image_free(decoded);
+            return std::nullopt;
+        }
+
+        const int channels = requested != 0 ? requested : source_channels;
+        const auto w = static_cast<uint32_t>(width);
+        const auto h = static_cast<uint32_t>(height);
+        const auto c = static_cast<uint32_t>(channels);
+
+        std::optional<ImageData> result;
+        if (!srgb) {
+            result = copy_native(decoded, precision, w, h, c);
+        } else if (!reduce_in_linear && precision == SourcePrecision::U8 && c == 4) {
+            result = ImageData::allocate(w, h, 4, Kakshya::ImageFormat::RGBA8_SRGB);
+            if (result) {
+                std::memcpy(result->data(), decoded, result->byte_size());
+            }
+        } else {
+            result = decode_srgb_to_float(decoded, precision, w, h, c);
+        }
+        stbi_image_free(decoded);
+
+        if (!result) {
+            MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
+                "Decoded image has unsupported channel layout");
+            return std::nullopt;
+        }
+        if (reduce_in_linear) {
+            return reshape_float(*result, static_cast<uint32_t>(options.desired_channels));
+        }
+        return result;
+    }
+
+    std::optional<ImageData> decode_exr_from_memory(
+        const unsigned char* bytes, size_t size, ImageDecodeOptions options)
+    {
+        auto image = load_exr_from_memory(bytes, size);
+        if (!image) {
+            return std::nullopt;
+        }
+        if (options.encoding == ColorEncoding::Srgb) {
+            auto& pixels = std::get<std::vector<float>>(image->pixels);
+            Kinesis::srgb_decode_f32(pixels, pixels, image->channels);
+        }
+        if (options.desired_channels != 0
+            && static_cast<uint32_t>(options.desired_channels) != image->channels) {
+            return reshape_float(*image, static_cast<uint32_t>(options.desired_channels));
+        }
+        return image;
+    }
+
+    std::optional<ImageData> decode_image_from_memory(
+        const unsigned char* bytes, size_t size, ImageDecodeOptions options)
+    {
+        if (!bytes || size == 0) {
+            MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
+                "Invalid memory buffer for image loading");
+            return std::nullopt;
+        }
+        if (size >= 4 && bytes[0] == 0x76 && bytes[1] == 0x2F
+            && bytes[2] == 0x31 && bytes[3] == 0x01) {
+            return decode_exr_from_memory(bytes, size, options);
+        }
+        return decode_stb_from_memory(bytes, size, options);
+    }
+
 } // namespace
 
-ImageReader::ImageReader(int desired_channels,
+ImageReader::ImageReader(ImageDecodeOptions options,
     std::optional<Kakshya::Region> region)
-    : m_desired_channels(desired_channels)
+    : m_decode_options(options)
     , m_region(std::move(region))
     , m_is_open(false)
 {
@@ -268,7 +506,7 @@ bool ImageReader::open(const std::string& filepath, FileReadOptions /*options*/)
 
     auto resolved = resolve_path(filepath);
 
-    m_image_data = load(resolved, m_desired_channels, m_region);
+    m_image_data = load(resolved, m_decode_options, m_region);
 
     if (!m_image_data) {
         m_last_error = "Failed to load image data";
@@ -306,7 +544,22 @@ std::optional<FileMetadata> ImageReader::get_metadata() const
     }
 
     FileMetadata meta;
-    meta.format = "8-bit";
+    if (m_image_data->as_uint8()) {
+        meta.format = "8-bit";
+    } else if (m_image_data->as_float()) {
+        meta.format = "32-bit float";
+    } else {
+        switch (m_image_data->format) {
+        case Kakshya::ImageFormat::R16F:
+        case Kakshya::ImageFormat::RG16F:
+        case Kakshya::ImageFormat::RGBA16F:
+            meta.format = "16-bit float";
+            break;
+        default:
+            meta.format = "16-bit";
+            break;
+        }
+    }
 
     meta.set(ImageInfo {
         .width = m_image_data->width,
@@ -363,26 +616,19 @@ std::vector<Kakshya::DataVariant> ImageReader::read_region(const FileRegion& reg
     const size_t region_width = static_cast<size_t>(x_end - x_start);
     const size_t region_height = static_cast<size_t>(y_end - y_start);
 
-    const size_t bytes_per_elem = m_image_data->byte_size() / m_image_data->element_count();
-    const size_t pixel_stride_bytes = bytes_per_elem * m_image_data->channels;
-
-    std::vector<uint8_t> region_data(region_width * region_height * pixel_stride_bytes);
-
-    const auto* src = static_cast<const uint8_t*>(m_image_data->data());
-
-    for (size_t y = 0; y < region_height && region_width != 0; ++y) {
-        size_t src_offset = ((static_cast<size_t>(y_start) + y) * m_image_data->width
-                                + static_cast<size_t>(x_start))
-            * pixel_stride_bytes;
-        size_t dst_offset = y * region_width * pixel_stride_bytes;
-        size_t row_size = region_width * pixel_stride_bytes;
-        std::memcpy(
-            region_data.data() + dst_offset,
-            src + src_offset,
-            row_size);
-    }
-
-    return { region_data };
+    return std::visit([&](const auto& source) -> std::vector<Kakshya::DataVariant> {
+        using Element = typename std::decay_t<decltype(source)>::value_type;
+        const size_t row_elements = region_width * m_image_data->channels;
+        std::vector<Element> region_data(region_height * row_elements);
+        for (size_t y = 0; y < region_height && row_elements != 0; ++y) {
+            const size_t source_offset =
+                ((static_cast<size_t>(y_start) + y) * m_image_data->width + x_start)
+                * m_image_data->channels;
+            std::copy_n(source.data() + source_offset, row_elements,
+                region_data.data() + y * row_elements);
+        }
+        return { Kakshya::DataVariant { std::move(region_data) } };
+    }, m_image_data->pixels);
 }
 
 std::shared_ptr<Kakshya::SignalSourceContainer> ImageReader::create_container()
@@ -415,7 +661,12 @@ std::vector<std::string> ImageReader::get_supported_extensions() const
 
 std::type_index ImageReader::get_data_type() const
 {
-    return typeid(std::vector<uint8_t>);
+    if (!m_image_data) {
+        return typeid(std::vector<uint8_t>);
+    }
+    return std::visit([](const auto& pixels) -> std::type_index {
+        return typeid(pixels);
+    }, m_image_data->pixels);
 }
 
 std::type_index ImageReader::get_container_type() const
@@ -456,7 +707,7 @@ std::vector<uint64_t> ImageReader::get_dimension_sizes() const
 //==============================================================================
 
 std::optional<ImageData> ImageReader::load(
-    const std::filesystem::path& path, int desired_channels,
+    const std::filesystem::path& path, ImageDecodeOptions options,
     std::optional<Kakshya::Region> region)
 {
     auto resolved = std::filesystem::path(resolve_path(path.string()));
@@ -474,6 +725,11 @@ std::optional<ImageData> ImageReader::load(
     }
 
     std::streamsize file_size = file.tellg();
+    if (file_size <= 0) {
+        MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
+            "Image file is empty or its size is unavailable: {}", resolved.string());
+        return std::nullopt;
+    }
     file.seekg(0, std::ios::beg);
 
     std::vector<unsigned char> file_buffer(file_size);
@@ -484,167 +740,38 @@ std::optional<ImageData> ImageReader::load(
     }
     file.close();
 
-    if (extension_of(resolved) == "exr") {
-        (void)desired_channels;
-        auto image = load_exr_from_memory(file_buffer.data(), static_cast<size_t>(file_size));
-        if (image && region) {
-            return crop_image(*image, *region);
-        }
-        return image;
-    }
-
-    int width {}, height {}, channels {};
-
-    if (desired_channels == 0) {
-        stbi_info_from_memory(file_buffer.data(), static_cast<int>(file_buffer.size()),
-            &width, &height, &channels);
-        if (channels == 3) {
-            desired_channels = 4;
-        }
-    }
-
-    unsigned char* pixels = stbi_load_from_memory(
-        file_buffer.data(),
-        static_cast<int>(file_buffer.size()),
-        &width, &height, &channels,
-        desired_channels);
-
-    if (!pixels) {
-        const auto* reason = stbi_failure_reason();
-        MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
-            "Failed to decode image: {} - {}",
-            path.string(), reason ? reason : "failure details unavailable");
+    auto result = decode_image_from_memory(file_buffer.data(), file_buffer.size(), options);
+    if (!result) {
         return std::nullopt;
     }
-
-    int result_channels = (desired_channels != 0) ? desired_channels : channels;
-
     MF_INFO(Journal::Component::IO, Journal::Context::FileIO,
-        "Loaded image: {} ({}x{}, {} channels{})",
-        resolved.filename().string(), width, height, result_channels,
-        (channels == 3 && result_channels == 4) ? " [RGB→RGBA]" : "");
-
-    ImageData result;
-    auto& buf = result.pixels.emplace<std::vector<uint8_t>>();
-    size_t data_size = static_cast<size_t>(width) * height * result_channels;
-    buf.resize(data_size);
-    std::memcpy(buf.data(), pixels, data_size);
-
-    result.width = width;
-    result.height = height;
-    result.channels = result_channels;
-
-    switch (result_channels) {
-    case 1:
-        result.format = Portal::Graphics::ImageFormat::R8;
-        break;
-    case 2:
-        result.format = Portal::Graphics::ImageFormat::RG8;
-        break;
-    case 4:
-        result.format = Portal::Graphics::ImageFormat::RGBA8;
-        break;
-    default:
-        MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
-            "Unsupported channel count: {}", result_channels);
-        stbi_image_free(pixels);
-        return std::nullopt;
-    }
-
-    stbi_image_free(pixels);
+        "Loaded image: {} ({}x{}, {} channels, format {})",
+        resolved.filename().string(), result->width, result->height,
+        result->channels, static_cast<int>(result->format));
     if (region) {
-        return crop_image(result, *region);
+        return crop_image(*result, *region);
     }
     return result;
 }
 
 std::optional<ImageData> ImageReader::load(
-    const std::string& path, int desired_channels,
+    const std::string& path, ImageDecodeOptions options,
     std::optional<Kakshya::Region> region)
 {
-    return load(std::filesystem::path(path), desired_channels, std::move(region));
+    return load(std::filesystem::path(path), options, std::move(region));
 }
 
-std::optional<ImageData> ImageReader::load_from_memory(const void* data, size_t size)
+std::optional<ImageData> ImageReader::load_from_memory(
+    const void* data, size_t size, ImageDecodeOptions options)
 {
-    if (!data || size == 0) {
-        MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
-            "Invalid memory buffer for image loading");
-        return std::nullopt;
-    }
-
-    const auto* bytes = static_cast<const unsigned char*>(data);
-
-    if (size >= 4
-        && bytes[0] == 0x76 && bytes[1] == 0x2F
-        && bytes[2] == 0x31 && bytes[3] == 0x01) {
-        return load_exr_from_memory(bytes, size);
-    }
-
-    int width {}, height {}, channels {};
-
-    stbi_info_from_memory(bytes, static_cast<int>(size),
-        &width, &height, &channels);
-
-    int load_as = (channels == 3) ? 4 : 0;
-
-    unsigned char* pixels = stbi_load_from_memory(
-        bytes,
-        static_cast<int>(size),
-        &width, &height, &channels,
-        load_as);
-
-    if (!pixels) {
-        const auto* reason = stbi_failure_reason();
-        MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
-            "Failed to decode image from memory: {}",
-            reason ? reason : "failure details unavailable");
-        return std::nullopt;
-    }
-
-    int result_channels = (load_as != 0) ? load_as : channels;
-
-    MF_INFO(Journal::Component::IO, Journal::Context::FileIO,
-        "Loaded image from memory ({}x{}, {} channels{})",
-        width, height, result_channels,
-        (channels == 3 && result_channels == 4) ? " [RGB→RGBA]" : "");
-
-    ImageData result;
-    auto& buf = result.pixels.emplace<std::vector<uint8_t>>();
-    size_t data_size = static_cast<size_t>(width) * height * result_channels;
-    buf.resize(data_size);
-    std::memcpy(buf.data(), pixels, data_size);
-
-    result.width = width;
-    result.height = height;
-    result.channels = result_channels;
-
-    switch (result_channels) {
-    case 1:
-        result.format = Portal::Graphics::ImageFormat::R8;
-        break;
-    case 2:
-        result.format = Portal::Graphics::ImageFormat::RG8;
-        break;
-    case 4:
-        result.format = Portal::Graphics::ImageFormat::RGBA8;
-        break;
-    default:
-        MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
-            "Unsupported channel count: {}", result_channels);
-        stbi_image_free(pixels);
-        return std::nullopt;
-    }
-
-    stbi_image_free(pixels);
-    return result;
+    return decode_image_from_memory(static_cast<const unsigned char*>(data), size, options);
 }
 
 std::shared_ptr<Core::VKImage> ImageReader::load_texture(
-    const std::string& path, int desired_channels,
+    const std::string& path, ImageDecodeOptions options,
     std::optional<Kakshya::Region> region)
 {
-    auto image_data = load(path, desired_channels, std::move(region));
+    auto image_data = load(path, options, std::move(region));
     if (!image_data) {
         return nullptr;
     }

@@ -43,6 +43,7 @@
 
 #include "Image/EXRWriter.hpp"
 #include "Image/ImageExport.hpp"
+#include "Image/ImageReader.hpp"
 #include "Image/STBImageWriter.hpp"
 
 #include "Model/AlembicModelWriter.hpp"
@@ -773,10 +774,10 @@ IOManager::open_camera(const CameraConfig& config)
 }
 
 std::shared_ptr<Buffers::TextureBuffer>
-IOManager::load_image(const std::string& filepath, int desired_channels,
+IOManager::load_image(const std::string& filepath, ImageDecodeOptions options,
     std::optional<Kakshya::Region> region)
 {
-    auto reader = std::make_shared<IO::ImageReader>(desired_channels, std::move(region));
+    auto reader = std::make_shared<IO::ImageReader>(options, std::move(region));
 
     if (!reader->open(filepath)) {
         MF_ERROR(Journal::Component::API, Journal::Context::FileIO,

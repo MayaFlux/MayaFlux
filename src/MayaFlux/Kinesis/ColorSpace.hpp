@@ -81,4 +81,46 @@ namespace MayaFlux::Kinesis {
     return { channel(linear.x), channel(linear.y), channel(linear.z) };
 }
 
+/**
+ * @brief Decode 8-bit sRGB samples to linear light, in bulk.
+ *
+ * Samples are interleaved with @p channels per pixel (1 to 4). For two and four
+ * channel layouts the last sample is alpha: it is scaled to [0, 1], not decoded.
+ * Other layouts have no alpha. Lookup table, exact.
+ *
+ * @param source   Encoded samples; size must be a multiple of @p channels.
+ * @param linear   Destination of the same size; may alias @p source.
+ * @param channels Samples per pixel.
+ */
+MAYAFLUX_API void srgb_decode_u8(
+    std::span<const uint8_t> source, std::span<float> linear, uint32_t channels);
+
+/**
+ * @brief Decode 16-bit sRGB samples to linear light, in bulk.
+ *
+ * Same layout rules as srgb_decode_u8(). Lookup table over all 65536 codes,
+ * exact. Alpha is scaled by 1/65535.
+ *
+ * @param source   Encoded samples; size must be a multiple of @p channels.
+ * @param linear   Destination of the same size.
+ * @param channels Samples per pixel.
+ */
+MAYAFLUX_API void srgb_decode_u16(
+    std::span<const uint16_t> source, std::span<float> linear, uint32_t channels);
+
+/**
+ * @brief Decode float sRGB samples to linear light, in bulk.
+ *
+ * Same layout rules as srgb_decode_u8(). Alpha is copied. Values in (0.04045, 1]
+ * are interpolated over 4096 segments, within 3e-8 of the exact curve. Values
+ * at or below 0.04045 use the exact linear segment; values above 1 and NaN use
+ * the exact power curve.
+ *
+ * @param source   Encoded samples; size must be a multiple of @p channels.
+ * @param linear   Destination of the same size; may alias @p source.
+ * @param channels Samples per pixel.
+ */
+MAYAFLUX_API void srgb_decode_f32(
+    std::span<const float> source, std::span<float> linear, uint32_t channels);
+
 } // namespace MayaFlux::Kinesis
