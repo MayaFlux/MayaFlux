@@ -1,8 +1,9 @@
 #pragma once
 
-#include "MayaFlux/Transitive/Reflect/Describe.hpp"
 #include "MayaFlux/IO/FileReader.hpp"
+#include "MayaFlux/Kakshya/NDData/ImageData.hpp"
 #include "MayaFlux/Kakshya/NDData/MeshData.hpp"
+#include "MayaFlux/Transitive/Reflect/Describe.hpp"
 
 namespace MayaFlux::Kakshya {
 struct MeshAssemblyMaterial;
@@ -342,6 +343,29 @@ private:
 
     void set_error(std::string msg) const { m_last_error = std::move(msg); }
 };
+
+namespace Detail {
+
+    /**
+     * @brief Multiply a colour image's alpha by the opacity that a mask gives each texel.
+     *
+     * The colour image must have four channels and a consistent variant. The mask's
+     * first channel is sampled at each texel centre with bilinear interpolation, in
+     * its normalized value (8-bit over 255, 16-bit over 65535, half float decoded,
+     * float as stored). With @p transparency set the opacity is one minus the mask.
+     * Opacity is clamped to [0, 1]; a non-finite mask value gives zero opacity.
+     *
+     * The result keeps the colour's format and precision. Alpha is written back
+     * normalized and clamped to [0, 1]; a non-finite alpha becomes zero. Colour
+     * channels are copied unchanged.
+     *
+     * @return The combined image, or nullopt when either image is empty, inconsistent,
+     *         or the colour image does not have four channels.
+     */
+    [[nodiscard]] MAYAFLUX_API std::optional<Kakshya::ImageData> combine_cutout_alpha(
+        const Kakshya::ImageData& color, const Kakshya::ImageData& mask, bool transparency);
+
+}
 
 } // namespace MayaFlux::IO
 #include "ModelReader.describe.hpp"

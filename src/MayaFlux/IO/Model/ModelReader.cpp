@@ -12,6 +12,7 @@
 #include "MayaFlux/Kakshya/Semantic/MeshAssemblyParts.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
+#include "MayaFlux/Kakshya/NDData/SmallFloat.hpp"
 #include "MayaFlux/Kakshya/NDData/VertexPlacement.hpp"
 #include "MayaFlux/Portal/Graphics/GraphicsUtils.hpp"
 #include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
@@ -96,8 +97,46 @@ namespace {
         return nullptr;
     }
 
-    /** The first channel of an 8 bit image at a point of the unit square, between its four nearest texels. */
-    float sample_first_channel(const Kakshya::ImageData& image, const std::vector<uint8_t>& pixels, float u, float v)
+    float normalized_channel(const Kakshya::ImageData& image, size_t index)
+    {
+        return std::visit([&](const auto& pixels) -> float {
+            using Element = typename std::decay_t<decltype(pixels)>::value_type;
+            if constexpr (std::is_same_v<Element, uint8_t>) {
+                return static_cast<float>(pixels[index]) / 255.0F;
+            } else if constexpr (std::is_same_v<Element, uint16_t>) {
+                if (image.format == Kakshya::ImageFormat::R16F
+                    || image.format == Kakshya::ImageFormat::RG16F
+                    || image.format == Kakshya::ImageFormat::RGBA16F) {
+                    return Kakshya::half_to_float(pixels[index]);
+                }
+                return static_cast<float>(pixels[index]) / 65535.0F;
+            } else {
+                return pixels[index];
+            }
+        }, image.pixels);
+    }
+
+    void write_normalized_alpha(Kakshya::ImageData& image, size_t index, float value)
+    {
+        value = std::isfinite(value) ? std::clamp(value, 0.0F, 1.0F) : 0.0F;
+        std::visit([&](auto& pixels) {
+            using Element = typename std::decay_t<decltype(pixels)>::value_type;
+            if constexpr (std::is_same_v<Element, uint8_t>) {
+                pixels[index] = static_cast<uint8_t>(value * 255.0F + 0.5F);
+            } else if constexpr (std::is_same_v<Element, uint16_t>) {
+                if (image.format == Kakshya::ImageFormat::RGBA16F) {
+                    pixels[index] = Kakshya::float_to_half(value);
+                } else {
+                    pixels[index] = static_cast<uint16_t>(value * 65535.0F + 0.5F);
+                }
+            } else {
+                pixels[index] = value;
+            }
+        }, image.pixels);
+    }
+
+    /** @brief Sample the first channel of an image between its four nearest texels. */
+    float sample_first_channel(const Kakshya::ImageData& image, float u, float v)
     {
         const float x = std::clamp(u * static_cast<float>(image.width) - 0.5F, 0.0F, static_cast<float>(image.width - 1));
         const float y = std::clamp(v * static_cast<float>(image.height) - 0.5F, 0.0F, static_cast<float>(image.height - 1));
@@ -106,7 +145,8 @@ namespace {
         const uint32_t x1 = std::min(x0 + 1, image.width - 1);
         const uint32_t y1 = std::min(y0 + 1, image.height - 1);
         const auto at = [&](uint32_t column, uint32_t row) {
-            return static_cast<float>(pixels[(static_cast<size_t>(row) * image.width + column) * image.channels]);
+            return normalized_channel(image,
+                (static_cast<size_t>(row) * image.width + column) * image.channels);
         };
         const float fx = x - static_cast<float>(x0);
         const float fy = y - static_cast<float>(y0);
@@ -830,6 +870,38 @@ std::vector<Kakshya::MeshData> ModelReader::extract_meshes() const
     return result;
 }
 
+namespace Detail {
+
+    std::optional<Kakshya::ImageData> combine_cutout_alpha(
+        const Kakshya::ImageData& color, const Kakshya::ImageData& mask, bool transparency)
+    {
+        if (!color.is_consistent() || !mask.is_consistent()
+            || color.channels != 4 || color.width == 0 || color.height == 0
+            || mask.channels == 0 || mask.width == 0 || mask.height == 0
+            || color.element_count() != static_cast<size_t>(color.width) * color.height * color.channels
+            || mask.element_count() != static_cast<size_t>(mask.width) * mask.height * mask.channels) {
+            return std::nullopt;
+        }
+
+        Kakshya::ImageData combined = color;
+        for (uint32_t row = 0; row < combined.height; ++row) {
+            const float v = (static_cast<float>(row) + 0.5F) / static_cast<float>(combined.height);
+            for (uint32_t column = 0; column < combined.width; ++column) {
+                const float u = (static_cast<float>(column) + 0.5F) / static_cast<float>(combined.width);
+                const float value = sample_first_channel(mask, u, v);
+                const float opacity = std::isfinite(value)
+                    ? std::clamp(transparency ? 1.0F - value : value, 0.0F, 1.0F)
+                    : 0.0F;
+                const size_t alpha_index = (static_cast<size_t>(row) * combined.width + column) * 4 + 3;
+                write_normalized_alpha(combined, alpha_index,
+                    normalized_channel(combined, alpha_index) * opacity);
+            }
+        }
+        return combined;
+    }
+
+}
+
 std::shared_ptr<Core::VKImage> ModelReader::load_cutout_texture(
     const Kakshya::MeshAssemblyMaterial& material, const std::string& model_path)
 {
@@ -841,32 +913,22 @@ std::shared_ptr<Core::VKImage> ModelReader::load_cutout_texture(
     const auto base = std::filesystem::path(model_path).parent_path();
     const auto color = pixels_of(*maps->base_color, base);
     const auto mask = pixels_of(*maps->opacity, base);
-    const auto* color_bytes = color ? color->as_uint8() : nullptr;
-    const auto* mask_bytes = mask ? mask->as_uint8() : nullptr;
-    if (!color_bytes || !mask_bytes || color->channels != 4 || mask->channels == 0 || mask->width == 0 || mask->height == 0) {
-        MF_WARN(Journal::Component::IO, Journal::Context::FileIO,
-            "ModelReader: material '{}' has an opacity map that could not be combined with its colour", material.name);
-        return nullptr;
-    }
 
     const auto* properties = material.facets.get<Kakshya::MeshAssemblyProperties>();
     const bool transparency = properties && std::ranges::any_of(properties->entries, [](const auto& entry) {
         return entry.key == "$raw.TransparencyFactor|file" || entry.key == "$raw.TransparentColor|file";
     });
 
-    auto combined = std::make_shared<Kakshya::ImageData>(*color);
-    auto& out = *combined->as_uint8();
-    for (uint32_t row = 0; row < combined->height; ++row) {
-        const float v = (static_cast<float>(row) + 0.5F) / static_cast<float>(combined->height);
-        for (uint32_t column = 0; column < combined->width; ++column) {
-            const float u = (static_cast<float>(column) + 0.5F) / static_cast<float>(combined->width);
-            const float value = sample_first_channel(*mask, *mask_bytes, u, v);
-            const float opacity = (transparency ? 255.0F - value : value) / 255.0F;
-            auto& alpha = out[(static_cast<size_t>(row) * combined->width + column) * 4 + 3];
-            alpha = static_cast<uint8_t>(static_cast<float>(alpha) * opacity + 0.5F);
-        }
+    std::optional<Kakshya::ImageData> combined;
+    if (color && mask) {
+        combined = Detail::combine_cutout_alpha(*color, *mask, transparency);
     }
-    return upload(combined);
+    if (!combined) {
+        MF_WARN(Journal::Component::IO, Journal::Context::FileIO,
+            "ModelReader: material '{}' has an opacity map that could not be combined with its colour", material.name);
+        return nullptr;
+    }
+    return upload(std::make_shared<const Kakshya::ImageData>(std::move(*combined)));
 }
 
 std::vector<std::shared_ptr<Buffers::MeshBuffer>>
