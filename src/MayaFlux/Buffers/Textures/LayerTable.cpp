@@ -1,5 +1,6 @@
 #include "LayerTable.hpp"
 
+#include "MayaFlux/Buffers/Shaders/RenderProcessor.hpp"
 #include "MayaFlux/Buffers/VKBuffer.hpp"
 #include "MayaFlux/Core/Backends/Graphics/Vulkan/VKImage.hpp"
 #include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
@@ -227,6 +228,45 @@ std::optional<std::pair<uint32_t, uint32_t>> LayerTable::location(uint32_t entry
         return std::nullopt;
     }
     return std::pair { reference >> k_layer_bits, reference & k_layer_mask };
+}
+
+void LayerTable::declare_bindings(ShaderConfig& config) const
+{
+    config.bindings["layerRecords"] = ShaderBinding(0, k_records_binding, vk::DescriptorType::eStorageBuffer);
+    for (uint32_t i = 0; i < k_arrays; ++i) {
+        config.bindings["layerArray" + std::to_string(i)] = ShaderBinding(
+            0, k_first_array_binding + i, vk::DescriptorType::eCombinedImageSampler);
+    }
+}
+
+void LayerTable::bind_arrays(const std::shared_ptr<RenderProcessor>& renderer) const
+{
+    for (uint32_t i = 0; i < k_arrays; ++i) {
+        renderer->bind_texture({ .image = m_arrays.at(i), .binding = k_first_array_binding + i });
+    }
+}
+
+Portal::Graphics::DescriptorBindingInfo LayerTable::records_binding() const
+{
+    Portal::Graphics::DescriptorBindingInfo info;
+    info.set = 0;
+    info.binding = k_records_binding;
+    info.type = vk::DescriptorType::eStorageBuffer;
+    info.buffer_info = vk::DescriptorBufferInfo { m_records->get_buffer(), 0, m_records->get_size_bytes() };
+    return info;
+}
+
+void LayerTable::bind_records(const std::shared_ptr<VKBuffer>& buffer) const
+{
+    auto& bindings = buffer->get_engine_context().ssbo_bindings;
+    const auto held = std::ranges::find_if(bindings, [](const auto& binding) {
+        return binding.set == 0 && binding.binding == k_records_binding;
+    });
+    if (held != bindings.end()) {
+        *held = records_binding();
+    } else {
+        bindings.push_back(records_binding());
+    }
 }
 
 LayerTable::~LayerTable()

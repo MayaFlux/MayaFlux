@@ -4,9 +4,15 @@ namespace MayaFlux::Core {
 class VKImage;
 }
 
+namespace MayaFlux::Portal::Graphics {
+struct DescriptorBindingInfo;
+}
+
 namespace MayaFlux::Buffers {
 
 class VKBuffer;
+class RenderProcessor;
+struct ShaderConfig;
 
 /**
  * @class LayerTable
@@ -81,6 +87,22 @@ public:
 
     /** @brief The storage buffer a shader reads the entries from. */
     [[nodiscard]] const std::shared_ptr<VKBuffer>& records() const noexcept { return m_records; }
+
+    /** @brief Declare the records and arrays in a shader config. */
+    void declare_bindings(ShaderConfig& config) const;
+
+    /** @brief Bind the arrays to a renderer whose config declared them. */
+    void bind_arrays(const std::shared_ptr<RenderProcessor>& renderer) const;
+
+    /** @brief The records as a set 0 storage binding of a draw. */
+    [[nodiscard]] Portal::Graphics::DescriptorBindingInfo records_binding() const;
+
+    /**
+     * @brief Put the records among a buffer's draw bindings, replacing any already there.
+     *
+     * For a buffer whose bindings nothing else is writing at the time.
+     */
+    void bind_records(const std::shared_ptr<VKBuffer>& buffer) const;
 
 private:
     LayerTable() = default;

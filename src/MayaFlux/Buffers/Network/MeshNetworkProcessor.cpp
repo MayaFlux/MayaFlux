@@ -170,6 +170,7 @@ void MeshNetworkProcessor::processing_function(const std::shared_ptr<Buffer>& bu
         upload_slot_entries();
     }
     push_ssbo_bindings(vk_buf);
+    vk_buf->mark_content_dirty();
 
     MF_RT_TRACE(Journal::Component::Buffers, Journal::Context::BufferProcessing,
         "MeshNetworkProcessor: re-uploaded the data of {} slots", m_model_aggregate.size());

@@ -1,0 +1,25 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+
+#include "include/lighting_influence.glsl"
+#include "include/layer_table.glsl"
+
+layout(location = 0) in vec3 in_color;
+layout(location = 1) in vec2 in_uv;
+layout(location = 2) in vec3 in_normal;
+layout(location = 3) in vec3 in_world_pos;
+layout(location = 4) flat in uint in_entry;
+
+layout(location = 8) flat in vec4 in_eye;
+
+layout(location = 0) out vec4 out_color;
+
+void main()
+{
+    vec2 dx = dFdx(in_uv);
+    vec2 dy = dFdy(in_uv);
+
+    vec4 base = layer_sample(in_entry, 0u, in_uv, dx, dy) * vec4(in_color, 1.0);
+
+    out_color = vec4(influence_shade(base.rgb, in_world_pos, in_normal, in_eye), base.a);
+}

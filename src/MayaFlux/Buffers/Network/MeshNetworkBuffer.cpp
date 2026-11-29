@@ -188,14 +188,9 @@ void MeshNetworkBuffer::setup_rendering(const RenderConfig& config)
     }
 
     if (layered) {
-        sc.bindings["layerRecords"] = ShaderBinding(
-            0, LayerTable::k_records_binding, vk::DescriptorType::eStorageBuffer);
+        m_layer_table->declare_bindings(sc);
         sc.bindings["slotEntries"] = ShaderBinding(
             0, LayerTable::k_entries_binding, vk::DescriptorType::eStorageBuffer);
-        for (uint32_t i = 0; i < LayerTable::k_arrays; ++i) {
-            sc.bindings["layerArray" + std::to_string(i)] = ShaderBinding(
-                0, LayerTable::k_first_array_binding + i, vk::DescriptorType::eCombinedImageSampler);
-        }
     }
 
     uint32_t binding_idx = 4;
@@ -254,29 +249,10 @@ void MeshNetworkBuffer::set_layer_table(const std::shared_ptr<LayerTable>& table
 
 void MeshNetworkBuffer::bind_layer_table()
 {
-    const auto& arrays = m_layer_table->arrays();
-    for (uint32_t i = 0; i < LayerTable::k_arrays; ++i) {
-        m_render_processor->bind_texture({ .image = arrays.at(i), .binding = LayerTable::k_first_array_binding + i });
-    }
-
-    const auto& records = m_layer_table->records();
-    Portal::Graphics::DescriptorBindingInfo info;
-    info.set = 0;
-    info.binding = LayerTable::k_records_binding;
-    info.type = vk::DescriptorType::eStorageBuffer;
-    info.buffer_info = vk::DescriptorBufferInfo { records->get_buffer(), 0, records->get_size_bytes() };
-
-    auto& bindings = get_engine_context().ssbo_bindings;
-    const auto held = std::ranges::find_if(bindings, [](const auto& binding) {
-        return binding.set == 0 && binding.binding == LayerTable::k_records_binding;
-    });
-    if (held != bindings.end()) {
-        *held = info;
-    } else {
-        bindings.push_back(info);
-    }
-
-    m_processor->enable_slot_entries(std::dynamic_pointer_cast<VKBuffer>(shared_from_this()));
+    const auto self = std::dynamic_pointer_cast<VKBuffer>(shared_from_this());
+    m_layer_table->bind_arrays(m_render_processor);
+    m_layer_table->bind_records(self);
+    m_processor->enable_slot_entries(self);
 }
 
 bool MeshNetworkBuffer::set_slot_palette(uint32_t slot, std::vector<glm::mat4> palette)

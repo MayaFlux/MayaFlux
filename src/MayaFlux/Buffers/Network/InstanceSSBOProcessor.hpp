@@ -10,6 +10,7 @@ class InstanceNetwork;
 namespace MayaFlux::Buffers {
 
 class InstaneceNetworkBuffer;
+class LayerTable;
 
 /**
  * @struct InstancePayload
@@ -127,6 +128,12 @@ private:
     void upload_transforms(const std::shared_ptr<VKBuffer>& vertex_buf);
     void upload_payload();
     void push_ssbo_binding(const std::shared_ptr<VKBuffer>& vertex_buf);
+
+    /** @brief Publish a LayerTable's records with the other bindings, from the next cycle on. */
+    void set_layer_table(const std::shared_ptr<LayerTable>& table);
+
+    std::shared_ptr<LayerTable> m_layer_table;
+    std::atomic<bool> m_layered { false };
 
     [[nodiscard]] bool any_slot_dirty() const;
     void clear_dirty_flags();

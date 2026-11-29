@@ -412,6 +412,13 @@ public:
      */
     [[nodiscard]] bool take_content_dirty() noexcept { return m_content_dirty.exchange(false, std::memory_order_acq_rel); }
 
+    /**
+     * @brief Report that what a draw of this buffer reads changed outside its own memory.
+     *
+     * Redraws the on demand image targets it draws into. Safe from any thread.
+     */
+    void mark_content_dirty() noexcept { m_content_dirty.store(true, std::memory_order_release); }
+
     /** Retrieve and clear all dirty ranges */
     std::vector<std::pair<size_t, size_t>> get_and_clear_dirty_ranges();
 

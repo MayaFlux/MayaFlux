@@ -14,6 +14,7 @@ class InstanceNetwork;
 namespace MayaFlux::Buffers {
 
 class RenderProcessor;
+class LayerTable;
 
 /**
  * @class InstanceNetworkBuffer
@@ -73,6 +74,27 @@ public:
 
     [[nodiscard]] bool has_instance_textures() const noexcept { return !m_instance_textures.empty(); }
 
+    /**
+     * @brief Draw the instances from a LayerTable, each showing the entry in GeometrySlot::texture.
+     * @param table Table to draw from. Several buffers may share one.
+     *
+     * Call before setup_rendering(). With a table, instance textures are not drawn. A
+     * template that is not triangles ignores it. Position 0 of an entry is its colour,
+     * tinted as the instance is; an entry without one shows the tinted vertex colour.
+     * The sample is used as read, so give colour images in an sRGB format.
+     *
+     * The default and textured fragment shaders are replaced by
+     * instance_layered.frag.spv, and the lit ones by instance_layered_lit.frag.spv.
+     * Any other shader named in the config is kept. The table is drawn from the
+     * cycle after setup_rendering().
+     */
+    void set_layer_table(const std::shared_ptr<LayerTable>& table);
+
+    [[nodiscard]] const std::shared_ptr<LayerTable>& get_layer_table() const noexcept
+    {
+        return m_layer_table;
+    }
+
     [[nodiscard]] std::shared_ptr<InstanceSSBOProcessor> get_ssbo_processor() const
     {
         return m_ssbo_processor;
@@ -88,6 +110,7 @@ private:
     std::shared_ptr<Nodes::Network::InstanceNetwork> m_network;
     std::shared_ptr<InstanceSSBOProcessor> m_ssbo_processor;
     std::vector<std::shared_ptr<Core::VKImage>> m_instance_textures;
+    std::shared_ptr<LayerTable> m_layer_table;
 
     static size_t estimate_vertex_bytes(
         const std::shared_ptr<Nodes::Network::InstanceNetwork>& network,

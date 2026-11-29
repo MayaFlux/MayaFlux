@@ -2,6 +2,7 @@
 
 #include "MayaFlux/Buffers/BufferProcessingChain.hpp"
 #include "MayaFlux/Buffers/Shaders/RenderProcessor.hpp"
+#include "MayaFlux/Buffers/Textures/LayerTable.hpp"
 #include "MayaFlux/Nodes/Network/InstanceNetwork.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
@@ -9,6 +10,21 @@
 #include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
 
 namespace MayaFlux::Buffers {
+
+namespace {
+
+    std::string layered_instance_fragment(const std::string& named)
+    {
+        if (named.empty() || named == "triangle.frag.spv" || named == "instance_textured.frag.spv") {
+            return "instance_layered.frag.spv";
+        }
+        if (named == "instance_lit.frag.spv" || named == "instance_textured_lit.frag.spv") {
+            return "instance_layered_lit.frag.spv";
+        }
+        return named;
+    }
+
+}
 
 // =============================================================================
 // Construction
@@ -103,10 +119,11 @@ void InstanceNetworkBuffer::setup_rendering(const RenderConfig& config)
     const auto topology_draws_triangles = m_render_config.topology != Portal::Graphics::PrimitiveTopology::POINT_LIST
         && m_render_config.topology != Portal::Graphics::PrimitiveTopology::LINE_LIST
         && m_render_config.topology != Portal::Graphics::PrimitiveTopology::LINE_STRIP;
-    const bool textured = !m_instance_textures.empty() && topology_draws_triangles;
-    if (!m_instance_textures.empty() && !topology_draws_triangles) {
+    const bool layered = m_layer_table && topology_draws_triangles;
+    const bool textured = !layered && !m_instance_textures.empty() && topology_draws_triangles;
+    if ((m_layer_table || !m_instance_textures.empty()) && !topology_draws_triangles) {
         MF_WARN(Journal::Component::Buffers, Journal::Context::Init,
-            "InstanceNetworkBuffer: instance textures are ignored for a point or line template");
+            "InstanceNetworkBuffer: instance textures and layer tables are ignored for a point or line template");
     }
 
     const auto& slots = m_network->slots();
@@ -138,7 +155,9 @@ void InstanceNetworkBuffer::setup_rendering(const RenderConfig& config)
             if (m_render_config.vertex_shader.empty())
                 m_render_config.vertex_shader = deformed && !m_render_config.triangulate
                     ? "instance_skinned.vert.spv" : "instance.vert.spv";
-            if (m_render_config.fragment_shader.empty()) {
+            if (layered) {
+                m_render_config.fragment_shader = layered_instance_fragment(m_render_config.fragment_shader);
+            } else if (m_render_config.fragment_shader.empty()) {
                 m_render_config.fragment_shader = textured
                     ? "instance_textured.frag.spv" : "triangle.frag.spv";
             }
@@ -167,6 +186,10 @@ void InstanceNetworkBuffer::setup_rendering(const RenderConfig& config)
             0, 2, vk::DescriptorType::eCombinedImageSampler, texture_count);
     }
 
+    if (layered) {
+        m_layer_table->declare_bindings(sc);
+    }
+
     uint32_t binding_idx = textured ? texture_count : 0;
     for (const auto& entry : m_render_config.additional_textures)
         sc.bindings[entry.name] = ShaderBinding(0, 2 + binding_idx++, vk::DescriptorType::eCombinedImageSampler);
@@ -189,6 +212,11 @@ void InstanceNetworkBuffer::setup_rendering(const RenderConfig& config)
     if (textured) {
         for (uint32_t i = 0; i < texture_count; ++i)
             m_render_processor->bind_texture({ .image = m_instance_textures[i], .binding = 2 + i });
+    }
+
+    if (layered) {
+        m_layer_table->bind_arrays(m_render_processor);
+        m_ssbo_processor->set_layer_table(m_layer_table);
     }
 
     for (const auto& entry : m_render_config.additional_textures)
@@ -225,6 +253,16 @@ void InstanceNetworkBuffer::bind_instance_textures(std::vector<std::shared_ptr<C
             "InstanceNetworkBuffer::bind_instance_textures: the pipeline was compiled before the "
             "textures were given; call before setup_rendering()");
     }
+}
+
+void InstanceNetworkBuffer::set_layer_table(const std::shared_ptr<LayerTable>& table)
+{
+    if (m_render_processor) {
+        MF_ERROR(Journal::Component::Buffers, Journal::Context::Init,
+            "InstanceNetworkBuffer::set_layer_table: rendering is already set up, so the table is not taken");
+        return;
+    }
+    m_layer_table = table;
 }
 
 // =============================================================================

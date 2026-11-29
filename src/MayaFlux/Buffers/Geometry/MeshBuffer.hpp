@@ -23,6 +23,7 @@ namespace MayaFlux::Buffers {
 class MeshProcessor;
 class RenderProcessor;
 class SkinProcessor;
+class LayerTable;
 
 /**
  * @class MeshBuffer
@@ -305,6 +306,31 @@ public:
         std::shared_ptr<Core::VKImage> image,
         std::string_view binding_name = "diffuseTex");
 
+    /**
+     * @brief Draw the mesh from one entry of a LayerTable.
+     * @param table Table to draw from. Several buffers may share one.
+     * @param entry Entry shown, changeable later with set_layer_entry().
+     *
+     * Call before setup_rendering(). With a table, the diffuse texture is not drawn.
+     * Position 0 of the entry is its colour, and an entry without one shows the vertex
+     * colour. The sample is used as read, so give colour images in an sRGB format.
+     *
+     * The default and textured fragment shaders are replaced by mesh_layered.frag.spv,
+     * and the lit ones by mesh_layered_lit.frag.spv. Any other shader named in the
+     * config is kept.
+     */
+    void set_layer_table(const std::shared_ptr<LayerTable>& table, uint32_t entry = 0);
+
+    /** @brief Show another entry of the table. Safe from any thread. */
+    void set_layer_entry(uint32_t entry);
+
+    [[nodiscard]] uint32_t get_layer_entry() const noexcept { return m_layer_entry.load(std::memory_order_relaxed); }
+
+    [[nodiscard]] const std::shared_ptr<LayerTable>& get_layer_table() const noexcept
+    {
+        return m_layer_table;
+    }
+
     /* Check if a diffuse texture is bound. */
     [[nodiscard]] bool has_diffuse_texture() const noexcept { return m_diffuse_texture != nullptr; }
 
@@ -329,6 +355,12 @@ private:
     Memory::SnapshotCell<std::shared_ptr<const Kakshya::MeshData>> m_pending;
     std::shared_ptr<Core::VKImage> m_diffuse_texture;
     std::string m_diffuse_binding { "diffuseTex" };
+    std::shared_ptr<LayerTable> m_layer_table;
+    std::shared_ptr<VKBuffer> m_layer_entry_buffer;
+    std::atomic<uint32_t> m_layer_entry { 0 };
+
+    void bind_layer_table();
+    void write_layer_entry();
 
     std::atomic<bool> m_vertices_dirty { true };
     std::atomic<bool> m_indices_dirty { true };

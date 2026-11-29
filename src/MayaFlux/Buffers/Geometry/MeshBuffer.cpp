@@ -9,7 +9,10 @@
 #include "MayaFlux/Buffers/Network/SpatialFieldWiring.hpp"
 #include "MayaFlux/Buffers/Shaders/RenderProcessor.hpp"
 #include "MayaFlux/Buffers/Shaders/SkinProcessor.hpp"
+#include "MayaFlux/Buffers/Textures/LayerTable.hpp"
 #include "MayaFlux/Core/Backends/Graphics/Vulkan/VKImage.hpp"
+#include "MayaFlux/Registry/BackendRegistry.hpp"
+#include "MayaFlux/Registry/Service/BufferService.hpp"
 #include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Nodes/Network/Operators/GpuFieldOperator.hpp"
 #include "MayaFlux/Portal/Graphics/GraphicsUtils.hpp"
@@ -18,6 +21,17 @@
 namespace MayaFlux::Buffers {
 
 namespace {
+
+    std::string layered_mesh_fragment(const std::string& named)
+    {
+        if (named.empty() || named == "triangle.frag.spv" || named == "mesh_textured.frag.spv") {
+            return "mesh_layered.frag.spv";
+        }
+        if (named == "triangle_lit.frag.spv" || named == "mesh_textured_lit.frag.spv") {
+            return "mesh_layered_lit.frag.spv";
+        }
+        return named;
+    }
 
     size_t initial_vertex_bytes(size_t bytes)
     {
@@ -156,14 +170,18 @@ void MeshBuffer::setup_rendering(const RenderConfig& config)
         }
     }
 
-    const bool textured = m_diffuse_texture != nullptr
-        || !m_render_config.default_texture_binding.empty();
+    const bool layered = m_layer_table != nullptr;
+    const bool textured = !layered
+        && (m_diffuse_texture != nullptr
+            || !m_render_config.default_texture_binding.empty());
 
     if (textured && m_render_config.default_texture_binding.empty()) {
         m_render_config.default_texture_binding = m_diffuse_binding;
     }
 
-    if (m_render_config.fragment_shader.empty()) {
+    if (layered) {
+        m_render_config.fragment_shader = layered_mesh_fragment(m_render_config.fragment_shader);
+    } else if (m_render_config.fragment_shader.empty()) {
         m_render_config.fragment_shader = textured
             ? "mesh_textured.frag.spv"
             : "triangle.frag.spv";
@@ -183,6 +201,12 @@ void MeshBuffer::setup_rendering(const RenderConfig& config)
             0, binding_index++, vk::DescriptorType::eCombinedImageSampler);
     }
 
+    if (layered) {
+        m_layer_table->declare_bindings(sc);
+        sc.bindings["slotEntries"] = ShaderBinding(
+            0, LayerTable::k_entries_binding, vk::DescriptorType::eStorageBuffer);
+    }
+
     wire_skin_pass();
     wire_field_pass();
 
@@ -195,7 +219,9 @@ void MeshBuffer::setup_rendering(const RenderConfig& config)
         m_render_processor->set_mill_spec(mill_spec);
     }
 
-    if (m_diffuse_texture && !m_render_config.default_texture_binding.empty()) {
+    if (layered) {
+        bind_layer_table();
+    } else if (m_diffuse_texture && !m_render_config.default_texture_binding.empty()) {
         m_render_processor->bind_texture({ .name = m_render_config.default_texture_binding, .image = m_diffuse_texture });
     }
 
@@ -217,6 +243,85 @@ void MeshBuffer::setup_rendering(const RenderConfig& config)
 MeshBuffer::~MeshBuffer()
 {
     Portal::Graphics::get_texture_manager().release_image(m_diffuse_texture);
+
+    if (m_layer_entry_buffer && m_layer_entry_buffer->is_initialized()) {
+        if (const auto service = Registry::BackendRegistry::instance().get_service<Registry::Service::BufferService>()) {
+            service->retire_buffer(m_layer_entry_buffer);
+        }
+    }
+}
+
+// =============================================================================
+// Layer table
+// =============================================================================
+
+void MeshBuffer::set_layer_table(const std::shared_ptr<LayerTable>& table, uint32_t entry)
+{
+    if (m_render_processor) {
+        MF_ERROR(Journal::Component::Buffers, Journal::Context::Init,
+            "MeshBuffer::set_layer_table: rendering is already set up, so the table is not taken");
+        return;
+    }
+    m_layer_table = table;
+    m_layer_entry.store(entry, std::memory_order_relaxed);
+}
+
+void MeshBuffer::set_layer_entry(uint32_t entry)
+{
+    m_layer_entry.store(entry, std::memory_order_relaxed);
+    write_layer_entry();
+    mark_content_dirty();
+}
+
+void MeshBuffer::write_layer_entry()
+{
+    if (!m_layer_entry_buffer) {
+        return;
+    }
+    if (auto* mapped = m_layer_entry_buffer->get_mapped_ptr()) {
+        const uint32_t entry = m_layer_entry.load(std::memory_order_relaxed);
+        std::memcpy(mapped, &entry, sizeof(entry));
+    }
+}
+
+void MeshBuffer::bind_layer_table()
+{
+    const auto service = Registry::BackendRegistry::instance().get_service<Registry::Service::BufferService>();
+    if (!service) {
+        MF_ERROR(Journal::Component::Buffers, Journal::Context::Init,
+            "MeshBuffer: no buffer service, so the layer table is not bound");
+        return;
+    }
+
+    if (!m_layer_entry_buffer) {
+        auto entry_buffer = std::make_shared<VKBuffer>(
+            sizeof(glm::uvec4), VKBuffer::Usage::HOST_STORAGE, Kakshya::DataModality::UNKNOWN);
+        service->initialize_buffer(entry_buffer);
+        m_layer_entry_buffer = std::move(entry_buffer);
+    }
+    write_layer_entry();
+
+    const auto self = std::dynamic_pointer_cast<VKBuffer>(shared_from_this());
+    m_layer_table->bind_arrays(m_render_processor);
+    m_layer_table->bind_records(self);
+
+    Portal::Graphics::DescriptorBindingInfo info;
+    info.set = 0;
+    info.binding = LayerTable::k_entries_binding;
+    info.type = vk::DescriptorType::eStorageBuffer;
+    info.buffer_info = vk::DescriptorBufferInfo {
+        m_layer_entry_buffer->get_buffer(), 0, m_layer_entry_buffer->get_size_bytes()
+    };
+
+    auto& bindings = get_engine_context().ssbo_bindings;
+    const auto held = std::ranges::find_if(bindings, [](const auto& binding) {
+        return binding.set == 0 && binding.binding == LayerTable::k_entries_binding;
+    });
+    if (held != bindings.end()) {
+        *held = info;
+    } else {
+        bindings.push_back(info);
+    }
 }
 
 // =============================================================================

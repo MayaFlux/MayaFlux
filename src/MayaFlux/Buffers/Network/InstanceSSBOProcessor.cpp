@@ -4,6 +4,7 @@
 
 #include "MayaFlux/Buffers/Staging/StagingUtils.hpp"
 #include "MayaFlux/Buffers/Shaders/SkinProcessor.hpp"
+#include "MayaFlux/Buffers/Textures/LayerTable.hpp"
 #include "MayaFlux/Nodes/Network/InstanceNetwork.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
@@ -100,6 +101,7 @@ void InstanceSSBOProcessor::processing_function(const std::shared_ptr<Buffer>& b
     if (any_slot_dirty() || refit) {
         upload_transforms(vk_buf);
         clear_dirty_flags();
+        vk_buf->mark_content_dirty();
     }
 
     push_ssbo_binding(vk_buf);
@@ -320,6 +322,19 @@ void InstanceSSBOProcessor::push_ssbo_binding(const std::shared_ptr<VKBuffer>& v
         push(k_palette_ssbo_binding, m_palettes.arena, m_palettes.slot);
         push(k_weight_ssbo_binding, m_weights.arena, m_weights.slot);
     }
+
+    if (m_layered.load(std::memory_order_acquire)) {
+        m_layer_table->bind_records(vertex_buf);
+    }
+}
+
+void InstanceSSBOProcessor::set_layer_table(const std::shared_ptr<LayerTable>& table)
+{
+    if (!table || m_layered.load(std::memory_order_acquire)) {
+        return;
+    }
+    m_layer_table = table;
+    m_layered.store(true, std::memory_order_release);
 }
 
 bool InstanceSSBOProcessor::any_slot_dirty() const
