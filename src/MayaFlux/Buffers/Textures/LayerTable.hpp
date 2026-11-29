@@ -4,10 +4,6 @@ namespace MayaFlux::Core {
 class VKImage;
 }
 
-namespace MayaFlux::Portal::Graphics {
-struct DescriptorBindingInfo;
-}
-
 namespace MayaFlux::Buffers {
 
 class VKBuffer;
@@ -26,8 +22,9 @@ struct ShaderConfig;
  * Images and counts are fixed at creation. Values may be written at any time.
  * An image is copied, so later changes to a source are not seen.
  *
- * include/layer_table.glsl is the shader side. It reads records() at set 0
- * binding k_records_binding and arrays() from k_first_array_binding on.
+ * include/layer_table.glsl is the shader side. It reads records() by the device
+ * address in its specialization constants and arrays() at set 0 from binding
+ * k_first_array_binding on.
  */
 class MAYAFLUX_API LayerTable {
 public:
@@ -37,8 +34,8 @@ public:
     /** @brief The most source formats a table holds. */
     static constexpr uint32_t k_arrays = 8;
 
-    /** @brief The set 0 binding of the records. */
-    static constexpr uint32_t k_records_binding = 13;
+    /** @brief The specialization constant of the records address, low word; the high word follows it. */
+    static constexpr uint32_t k_records_constant = 13;
 
     /** @brief The set 0 binding of the entry a buffer shows, one uint per slot or instance. */
     static constexpr uint32_t k_entries_binding = 14;
@@ -88,21 +85,11 @@ public:
     /** @brief The storage buffer a shader reads the entries from. */
     [[nodiscard]] const std::shared_ptr<VKBuffer>& records() const noexcept { return m_records; }
 
-    /** @brief Declare the records and arrays in a shader config. */
+    /** @brief Declare the arrays in a shader config and point its shaders at the records. */
     void declare_bindings(ShaderConfig& config) const;
 
     /** @brief Bind the arrays to a renderer whose config declared them. */
     void bind_arrays(const std::shared_ptr<RenderProcessor>& renderer) const;
-
-    /** @brief The records as a set 0 storage binding of a draw. */
-    [[nodiscard]] Portal::Graphics::DescriptorBindingInfo records_binding() const;
-
-    /**
-     * @brief Put the records among a buffer's draw bindings, replacing any already there.
-     *
-     * For a buffer whose bindings nothing else is writing at the time.
-     */
-    void bind_records(const std::shared_ptr<VKBuffer>& buffer) const;
 
 private:
     LayerTable() = default;

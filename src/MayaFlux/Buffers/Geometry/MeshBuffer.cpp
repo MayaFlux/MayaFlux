@@ -301,9 +301,7 @@ void MeshBuffer::bind_layer_table()
     }
     write_layer_entry();
 
-    const auto self = std::dynamic_pointer_cast<VKBuffer>(shared_from_this());
     m_layer_table->bind_arrays(m_render_processor);
-    m_layer_table->bind_records(self);
 
     Portal::Graphics::DescriptorBindingInfo info;
     info.set = 0;

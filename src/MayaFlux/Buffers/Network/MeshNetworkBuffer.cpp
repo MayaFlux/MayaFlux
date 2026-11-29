@@ -251,7 +251,6 @@ void MeshNetworkBuffer::bind_layer_table()
 {
     const auto self = std::dynamic_pointer_cast<VKBuffer>(shared_from_this());
     m_layer_table->bind_arrays(m_render_processor);
-    m_layer_table->bind_records(self);
     m_processor->enable_slot_entries(self);
 }
 

@@ -155,7 +155,7 @@ bool LayerTable::build_records(const std::vector<Entry>& entries)
     const size_t stride = static_cast<size_t>(stride_words()) * k_word_bytes;
     const size_t bytes = k_word_bytes + std::max(m_entry_count * stride, k_word_bytes);
 
-    auto records = std::make_shared<VKBuffer>(bytes, VKBuffer::Usage::HOST_STORAGE, Kakshya::DataModality::UNKNOWN);
+    auto records = std::make_shared<VKBuffer>(bytes, VKBuffer::Usage::STORAGE_BDA, Kakshya::DataModality::UNKNOWN);
     service->initialize_buffer(records);
 
     auto* mapped = static_cast<uint8_t*>(records->get_mapped_ptr());
@@ -232,7 +232,10 @@ std::optional<std::pair<uint32_t, uint32_t>> LayerTable::location(uint32_t entry
 
 void LayerTable::declare_bindings(ShaderConfig& config) const
 {
-    config.bindings["layerRecords"] = ShaderBinding(0, k_records_binding, vk::DescriptorType::eStorageBuffer);
+    const uint64_t address = m_records->get_device_address();
+    config.specialization_constants[k_records_constant] = static_cast<uint32_t>(address);
+    config.specialization_constants[k_records_constant + 1] = static_cast<uint32_t>(address >> 32U);
+
     for (uint32_t i = 0; i < k_arrays; ++i) {
         config.bindings["layerArray" + std::to_string(i)] = ShaderBinding(
             0, k_first_array_binding + i, vk::DescriptorType::eCombinedImageSampler);
@@ -243,29 +246,6 @@ void LayerTable::bind_arrays(const std::shared_ptr<RenderProcessor>& renderer) c
 {
     for (uint32_t i = 0; i < k_arrays; ++i) {
         renderer->bind_texture({ .image = m_arrays.at(i), .binding = k_first_array_binding + i });
-    }
-}
-
-Portal::Graphics::DescriptorBindingInfo LayerTable::records_binding() const
-{
-    Portal::Graphics::DescriptorBindingInfo info;
-    info.set = 0;
-    info.binding = k_records_binding;
-    info.type = vk::DescriptorType::eStorageBuffer;
-    info.buffer_info = vk::DescriptorBufferInfo { m_records->get_buffer(), 0, m_records->get_size_bytes() };
-    return info;
-}
-
-void LayerTable::bind_records(const std::shared_ptr<VKBuffer>& buffer) const
-{
-    auto& bindings = buffer->get_engine_context().ssbo_bindings;
-    const auto held = std::ranges::find_if(bindings, [](const auto& binding) {
-        return binding.set == 0 && binding.binding == k_records_binding;
-    });
-    if (held != bindings.end()) {
-        *held = records_binding();
-    } else {
-        bindings.push_back(records_binding());
     }
 }
 

@@ -85,8 +85,7 @@ public:
      *
      * The default and textured fragment shaders are replaced by
      * instance_layered.frag.spv, and the lit ones by instance_layered_lit.frag.spv.
-     * Any other shader named in the config is kept. The table is drawn from the
-     * cycle after setup_rendering().
+     * Any other shader named in the config is kept.
      */
     void set_layer_table(const std::shared_ptr<LayerTable>& table);
 

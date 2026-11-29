@@ -216,7 +216,6 @@ void InstanceNetworkBuffer::setup_rendering(const RenderConfig& config)
 
     if (layered) {
         m_layer_table->bind_arrays(m_render_processor);
-        m_ssbo_processor->set_layer_table(m_layer_table);
     }
 
     for (const auto& entry : m_render_config.additional_textures)

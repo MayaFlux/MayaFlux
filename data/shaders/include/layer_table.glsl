@@ -7,9 +7,16 @@
  * entry past the end reads the last one.
  */
 
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+
 #define LAYER_NONE 0xFFFFFFFFu
 
-layout(set = 0, binding = 13, std430) readonly buffer LayerRecords {
+/** The device address of the table's records, low word then high. */
+layout(constant_id = 13) const uint LAYER_RECORDS_LOW = 0u;
+layout(constant_id = 14) const uint LAYER_RECORDS_HIGH = 0u;
+
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer LayerRecords {
     uvec4 layer_header;
     uvec4 layer_words[];
 };
@@ -23,17 +30,24 @@ layout(set = 0, binding = 20) uniform sampler2DArray layer_array5;
 layout(set = 0, binding = 21) uniform sampler2DArray layer_array6;
 layout(set = 0, binding = 22) uniform sampler2DArray layer_array7;
 
+LayerRecords layer_records()
+{
+    uvec2 address = uvec2(LAYER_RECORDS_LOW, LAYER_RECORDS_HIGH);
+    return LayerRecords(address);
+}
+
 uint layer_entry_base(uint entry)
 {
-    return min(entry, layer_header.x - 1u) * layer_header.w;
+    uvec4 header = layer_records().layer_header;
+    return min(entry, header.x - 1u) * header.w;
 }
 
 uint layer_reference(uint entry, uint position)
 {
-    if (position >= layer_header.y) {
+    if (position >= layer_records().layer_header.y) {
         return LAYER_NONE;
     }
-    return layer_words[layer_entry_base(entry) + position / 4u][position % 4u];
+    return layer_records().layer_words[layer_entry_base(entry) + position / 4u][position % 4u];
 }
 
 bool layer_present(uint entry, uint position)
@@ -44,11 +58,12 @@ bool layer_present(uint entry, uint position)
 /** A value of an entry, zero past the last one. */
 vec4 layer_value(uint entry, uint index)
 {
-    if (index >= layer_header.z) {
+    uvec4 header = layer_records().layer_header;
+    if (index >= header.z) {
         return vec4(0.0);
     }
-    uint references = (layer_header.y + 3u) / 4u;
-    return uintBitsToFloat(layer_words[layer_entry_base(entry) + references + index]);
+    uint references = (header.y + 3u) / 4u;
+    return uintBitsToFloat(layer_records().layer_words[layer_entry_base(entry) + references + index]);
 }
 
 /**
