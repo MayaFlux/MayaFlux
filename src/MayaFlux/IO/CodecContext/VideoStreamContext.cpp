@@ -12,6 +12,48 @@ extern "C" {
 
 namespace MayaFlux::IO {
 
+namespace {
+
+    int sws_matrix(AVColorSpace space)
+    {
+        switch (space) {
+        case AVCOL_SPC_BT709: return SWS_CS_ITU709;
+        case AVCOL_SPC_FCC: return SWS_CS_FCC;
+        case AVCOL_SPC_BT470BG:
+        case AVCOL_SPC_SMPTE170M: return SWS_CS_ITU601;
+        case AVCOL_SPC_SMPTE240M: return SWS_CS_SMPTE240M;
+        case AVCOL_SPC_BT2020_NCL: return SWS_CS_BT2020;
+        default: return -1;
+        }
+    }
+
+    bool is_srgb_input(const AVCodecContext* codec, const AVFrame* frame,
+        int source_format, int output_format)
+    {
+        if (!codec || (output_format != AV_PIX_FMT_RGBA && output_format != AV_PIX_FMT_BGRA))
+            return false;
+
+        const auto primaries = frame && frame->color_primaries != AVCOL_PRI_UNSPECIFIED
+            ? frame->color_primaries : codec->color_primaries;
+        const auto transfer = frame && frame->color_trc != AVCOL_TRC_UNSPECIFIED
+            ? frame->color_trc : codec->color_trc;
+        if (primaries != AVCOL_PRI_BT709 || transfer != AVCOL_TRC_IEC61966_2_1)
+            return false;
+
+        const auto* descriptor = av_pix_fmt_desc_get(static_cast<AVPixelFormat>(source_format));
+        if (descriptor && (descriptor->flags & AV_PIX_FMT_FLAG_RGB))
+            return true;
+
+        const auto matrix = frame && frame->colorspace != AVCOL_SPC_UNSPECIFIED
+            ? frame->colorspace : codec->colorspace;
+        const auto range = frame && frame->color_range != AVCOL_RANGE_UNSPECIFIED
+            ? frame->color_range : codec->color_range;
+        return matrix == AVCOL_SPC_BT709
+            && (range == AVCOL_RANGE_MPEG || range == AVCOL_RANGE_JPEG);
+    }
+
+}
+
 // =========================================================================
 // Destructor
 // =========================================================================
@@ -42,6 +84,10 @@ void VideoStreamContext::close()
     out_pixel_format = -1;
     out_bytes_per_pixel = 4;
     out_linesize = 0;
+    m_output_is_srgb = false;
+    m_configured_matrix = -1;
+    m_configured_range = -1;
+    m_have_default_colorspace = false;
 }
 
 // =========================================================================
@@ -202,6 +248,9 @@ bool VideoStreamContext::open(const FFmpegDemuxContext& demux,
         return false;
     }
 
+    m_output_is_srgb = is_srgb_input(codec_context, nullptr,
+        src_pixel_format, out_pixel_format);
+
     return true;
 }
 
@@ -274,6 +323,9 @@ bool VideoStreamContext::open_device(const FFmpegDemuxContext& demux,
     out_width = target_width > 0 ? target_width : width;
     out_height = target_height > 0 ? target_height : height;
 
+    m_output_is_srgb = is_srgb_input(codec_context, nullptr,
+        src_pixel_format, tf >= 0 ? tf : AV_PIX_FMT_RGBA);
+
     if (stream->avg_frame_rate.den > 0 && stream->avg_frame_rate.num > 0) {
         frame_rate = av_q2d(stream->avg_frame_rate);
     } else if (stream->r_frame_rate.den > 0 && stream->r_frame_rate.num > 0) {
@@ -332,6 +384,26 @@ bool VideoStreamContext::setup_scaler(uint32_t target_width,
         return false;
     }
 
+    m_configured_matrix = -1;
+    m_configured_range = -1;
+    m_have_default_colorspace = false;
+
+    int* source_table = nullptr;
+    int* destination_table = nullptr;
+    int source_range = 0;
+    int destination_range = 0;
+    int brightness = 0;
+    int contrast = 0;
+    int saturation = 0;
+    if (sws_getColorspaceDetails(sws_context, &source_table, &source_range,
+            &destination_table, &destination_range, &brightness, &contrast,
+            &saturation) >= 0 && source_table) {
+        for (size_t i = 0; i < 4; ++i)
+            m_default_source_table[i] = source_table[i];
+        m_default_source_range = source_range;
+        m_have_default_colorspace = true;
+    }
+
     const AVPixFmtDescriptor* desc = av_pix_fmt_desc_get(
         static_cast<AVPixelFormat>(out_pixel_format));
     if (!desc) {
@@ -385,6 +457,83 @@ bool VideoStreamContext::rebuild_scaler_from_frame(
     const int use_f = tf >= 0 ? tf : (target_format >= 0 ? target_format : -1);
 
     return setup_scaler(use_w, use_h, use_f);
+}
+
+Portal::Graphics::ImageFormat VideoStreamContext::output_image_format(
+    Portal::Graphics::ImageFormat decoded) const
+{
+    if (!m_output_is_srgb) {
+        return decoded;
+    }
+    return decoded == Portal::Graphics::ImageFormat::BGRA8
+        ? Portal::Graphics::ImageFormat::BGRA8_SRGB
+        : Portal::Graphics::ImageFormat::RGBA8_SRGB;
+}
+
+bool VideoStreamContext::configure_scaler_for_frame(const AVFrame* frame)
+{
+    if (!frame || !codec_context || !sws_context) {
+        m_last_error = "Color configuration requires a decoded frame and scaler";
+        return false;
+    }
+
+    if (m_output_is_srgb && !is_srgb_input(codec_context, frame,
+            frame->format, out_pixel_format)) {
+        m_last_error = "Decoded frame conflicts with fixed sRGB output format";
+        return false;
+    }
+
+    const auto matrix = frame->colorspace != AVCOL_SPC_UNSPECIFIED
+        ? frame->colorspace : codec_context->colorspace;
+    const auto range = frame->color_range != AVCOL_RANGE_UNSPECIFIED
+        ? frame->color_range : codec_context->color_range;
+    const auto* descriptor = av_pix_fmt_desc_get(static_cast<AVPixelFormat>(frame->format));
+    const bool source_rgb = descriptor && (descriptor->flags & AV_PIX_FMT_FLAG_RGB);
+    if (source_rgb)
+        return true;
+
+    const int matrix_id = sws_matrix(matrix);
+    if (matrix_id < 0 && range == AVCOL_RANGE_UNSPECIFIED
+        && m_configured_matrix < 0)
+        return true;
+    if (m_configured_matrix == static_cast<int>(matrix)
+        && m_configured_range == static_cast<int>(range))
+        return true;
+
+    int* source_table = nullptr;
+    int* destination_table = nullptr;
+    int source_range = 0;
+    int destination_range = 0;
+    int brightness = 0;
+    int contrast = 0;
+    int saturation = 0;
+    if (sws_getColorspaceDetails(sws_context, &source_table, &source_range,
+            &destination_table, &destination_range, &brightness, &contrast,
+            &saturation) < 0) {
+        if (m_output_is_srgb)
+            m_last_error = "Could not inspect scaler color details";
+        return !m_output_is_srgb;
+    }
+
+    const int* selected_source_table = matrix_id >= 0
+        ? sws_getCoefficients(matrix_id)
+        : (m_have_default_colorspace ? m_default_source_table : source_table);
+    if (m_have_default_colorspace)
+        source_range = m_default_source_range;
+    if (range == AVCOL_RANGE_JPEG)
+        source_range = 1;
+    else if (range == AVCOL_RANGE_MPEG)
+        source_range = 0;
+
+    if (sws_setColorspaceDetails(sws_context, selected_source_table, source_range,
+            destination_table, 1, brightness, contrast, saturation) < 0) {
+        if (m_output_is_srgb)
+            m_last_error = "Could not configure scaler color details";
+        return !m_output_is_srgb;
+    }
+    m_configured_matrix = static_cast<int>(matrix);
+    m_configured_range = static_cast<int>(range);
+    return true;
 }
 
 // =========================================================================

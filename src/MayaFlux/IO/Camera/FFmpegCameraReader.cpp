@@ -224,7 +224,7 @@ FFmpegCameraReader::create_container() const
     return std::make_shared<Kakshya::CameraContainer>(
         m_video->out_width,
         m_video->out_height,
-        *fmt,
+        m_video->output_image_format(*fmt),
         m_video->frame_rate);
 }
 
@@ -293,6 +293,12 @@ bool FFmpegCameraReader::pull_frame(
 
         uint8_t* sws_dst[1] = { m_sws_buf.data() };
         int sws_stride[1] = { m_video->out_linesize };
+
+        if (!m_video->configure_scaler_for_frame(frame)) {
+            MF_ERROR(Journal::Component::IO, Journal::Context::Runtime,
+                "FFmpegCameraReader: {}", m_video->last_error());
+            break;
+        }
 
         sws_scale(m_video->sws_context,
             frame->data, frame->linesize,

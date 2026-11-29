@@ -296,6 +296,8 @@ bool VideoFileReader::load_into_container(
         return false;
     }
 
+    clear_error();
+
     std::shared_ptr<VideoStreamContext> video;
     std::shared_ptr<AudioStreamContext> audio;
     std::shared_ptr<FFmpegDemuxContext> demux;
@@ -336,7 +338,7 @@ bool VideoFileReader::load_into_container(
 
     vc->setup_ring(total, ring_cap,
         video->out_width, video->out_height,
-        *fmt, video->frame_rate,
+        video->output_image_format(*fmt), video->frame_rate,
         threshold, m_reader_id);
 
     m_sws_buf.resize(
@@ -388,6 +390,9 @@ bool VideoFileReader::load_into_container(
         total);
 
     uint64_t decoded = decode_batch(*vc, preload);
+
+    if (!get_last_error().empty())
+        return false;
 
     if (decoded == 0) {
         set_error("Failed to decode any frames during preload");
@@ -450,6 +455,11 @@ uint64_t VideoFileReader::decode_batch(
         uint8_t* dest = vc.mutable_slot_ptr(idx);
         if (!dest)
             return false;
+
+        if (!m_video->configure_scaler_for_frame(frame)) {
+            set_error(m_video->last_error());
+            return false;
+        }
 
         sws_scale(m_video->sws_context,
             frame->data, frame->linesize,
