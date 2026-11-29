@@ -6,6 +6,7 @@
 #include "MayaFlux/Kinesis/Radiometry/TransformedCosine.hpp"
 #include "MayaFlux/Registry/BackendRegistry.hpp"
 #include "MayaFlux/Registry/Service/BufferService.hpp"
+#include "MayaFlux/Transitive/Memory/SeqLock.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
 
@@ -48,8 +49,30 @@ namespace {
         service->initialize_buffer(buffer);
 
         std::memset(buffer->get_mapped_ptr(), 0, bytes);
-        buffer->mark_dirty_range(0, bytes);
         return buffer;
+    }
+
+    /** Copies into host coherent storage, unless the backend has already released it. */
+    void write(const std::shared_ptr<Buffers::VKBuffer>& buffer, size_t offset, const void* data, size_t bytes)
+    {
+        auto* mapped = static_cast<uint8_t*>(buffer->get_mapped_ptr());
+        if (!mapped) {
+            MF_DEBUG(Journal::Component::Nexus, Journal::Context::Runtime,
+                "InfluenceList: write skipped, storage is released");
+            return;
+        }
+        std::memcpy(mapped + offset, data, bytes);
+    }
+
+    void retire(const std::shared_ptr<Buffers::VKBuffer>& buffer)
+    {
+        if (!buffer || !buffer->is_initialized()) {
+            return;
+        }
+        const auto service = Registry::BackendRegistry::instance().get_service<Registry::Service::BufferService>();
+        if (service) {
+            service->retire_buffer(buffer);
+        }
     }
 
 }
@@ -59,18 +82,18 @@ struct InfluenceList::Places {
     std::shared_ptr<Buffers::VKBuffer> surround;
     std::unique_ptr<std::atomic<bool>[]> taken;
     std::atomic<uint32_t> used { 0 };
+    Memory::Seqlock publishing;
     uint32_t capacity {};
 
-    void write(size_t offset, const void* data, size_t bytes) const
+    ~Places()
     {
-        auto* mapped = static_cast<uint8_t*>(buffer->get_mapped_ptr());
-        std::memcpy(mapped + offset, data, bytes);
-        buffer->mark_dirty_range(offset, bytes);
+        retire(buffer);
+        retire(surround);
     }
 
     void put(uint32_t place, const InfluenceBlock& block) const
     {
-        write(k_header_bytes + place * sizeof(InfluenceBlock), &block, sizeof(InfluenceBlock));
+        write(buffer, k_header_bytes + place * sizeof(InfluenceBlock), &block, sizeof(InfluenceBlock));
     }
 };
 
@@ -86,16 +109,18 @@ InfluenceList::InfluenceList(uint32_t capacity)
 
 void InfluenceList::bind(const std::shared_ptr<Buffers::RenderProcessor>& renderer) const
 {
-    if (renderer) {
-        renderer->set_push_constant_address(k_list_address_offset, m_places->buffer);
-        renderer->set_push_constant_address(k_surround_address_offset, m_places->surround);
+    if (renderer && m_places->buffer->is_initialized()) {
+        renderer->set_push_constant_address(k_list_address_offset,
+            std::shared_ptr<Buffers::VKBuffer>(m_places, m_places->buffer.get()));
     }
+    bind_surround(renderer);
 }
 
 void InfluenceList::bind_surround(const std::shared_ptr<Buffers::RenderProcessor>& renderer) const
 {
-    if (renderer) {
-        renderer->set_push_constant_address(k_surround_address_offset, m_places->surround);
+    if (renderer && m_places->surround->is_initialized()) {
+        renderer->set_push_constant_address(k_surround_address_offset,
+            std::shared_ptr<Buffers::VKBuffer>(m_places, m_places->surround.get()));
     }
 }
 
@@ -127,12 +152,10 @@ void InfluenceList::set_surround(const Kinesis::SurroundRadiance& surround, floa
         }
     }
 
-    auto* mapped = static_cast<uint8_t*>(m_places->surround->get_mapped_ptr());
     const uint32_t present = 1;
-    std::memcpy(mapped + k_header_bytes, head.data(), head.size() * sizeof(glm::vec4));
-    std::memcpy(mapped + k_lobe_offset + k_lobe_entries * sizeof(glm::vec4), texels.data(), texels.size() * sizeof(glm::vec4));
-    std::memcpy(mapped, &present, sizeof(present));
-    m_places->surround->mark_dirty_range(0, k_surround_bytes);
+    write(m_places->surround, k_header_bytes, head.data(), head.size() * sizeof(glm::vec4));
+    write(m_places->surround, k_lobe_offset + k_lobe_entries * sizeof(glm::vec4), texels.data(), texels.size() * sizeof(glm::vec4));
+    write(m_places->surround, 0, &present, sizeof(present));
 }
 
 void InfluenceList::set_lobes(std::span<const glm::vec4> lobes) const
@@ -149,26 +172,22 @@ void InfluenceList::set_lobes(std::span<const glm::vec4> lobes) const
         table.emplace_back(entry.x, entry.y, 0.0F, 0.0F);
     }
 
-    auto* mapped = static_cast<uint8_t*>(m_places->surround->get_mapped_ptr());
     const uint32_t present = 1;
-    std::memcpy(mapped + k_table_offset, table.data(), table.size() * sizeof(glm::vec4));
-    std::memcpy(mapped + k_lobe_offset, lobes.data(), lobes.size_bytes());
-    std::memcpy(mapped + sizeof(uint32_t), &present, sizeof(present));
-    m_places->surround->mark_dirty_range(0, k_surround_bytes);
+    write(m_places->surround, k_table_offset, table.data(), table.size() * sizeof(glm::vec4));
+    write(m_places->surround, k_lobe_offset, lobes.data(), lobes.size_bytes());
+    write(m_places->surround, sizeof(uint32_t), &present, sizeof(present));
 }
 
 void InfluenceList::clear_lobes() const
 {
     const uint32_t present = 0;
-    std::memcpy(static_cast<uint8_t*>(m_places->surround->get_mapped_ptr()) + sizeof(uint32_t), &present, sizeof(present));
-    m_places->surround->mark_dirty_range(sizeof(uint32_t), sizeof(present));
+    write(m_places->surround, sizeof(uint32_t), &present, sizeof(present));
 }
 
 void InfluenceList::clear_surround() const
 {
     const uint32_t present = 0;
-    std::memcpy(m_places->surround->get_mapped_ptr(), &present, sizeof(present));
-    m_places->surround->mark_dirty_range(0, sizeof(present));
+    write(m_places->surround, 0, &present, sizeof(present));
 }
 
 Influence<InfluenceBlock>::Target InfluenceList::target() const
@@ -188,8 +207,11 @@ Influence<InfluenceBlock>::Target InfluenceList::target() const
 
     uint32_t used = m_places->used.load();
     while (used < place + 1 && !m_places->used.compare_exchange_weak(used, place + 1)) { }
-    const uint32_t count = m_places->used.load();
-    m_places->write(0, &count, sizeof(count));
+    {
+        const Memory::SerializedSeqlockWriteGuard guard(m_places->publishing);
+        const uint32_t count = m_places->used.load();
+        write(m_places->buffer, 0, &count, sizeof(count));
+    }
 
     const std::shared_ptr<void> hold(nullptr, [places = m_places, place](void*) {
         InfluenceBlock empty;
