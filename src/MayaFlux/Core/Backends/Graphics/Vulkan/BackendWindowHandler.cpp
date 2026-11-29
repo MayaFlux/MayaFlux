@@ -528,6 +528,18 @@ bool BackendWindowHandler::recreate_swapchain_internal(WindowRenderContext& cont
         context.depth_image.reset();
     }
 
+    try {
+        const auto device = m_context.get_device();
+        while (context.render_finished.size() < context.swapchain->get_image_count()) {
+            context.render_finished.push_back(device.createSemaphore({}));
+        }
+    } catch (const vk::SystemError& e) {
+        MF_RT_ERROR(Journal::Component::Core, Journal::Context::GraphicsCallback,
+            "Failed to create presentation semaphores for window '{}': {}",
+            context.window->get_create_info().title, e.what());
+        return false;
+    }
+
     return true;
 }
 
@@ -617,7 +629,6 @@ void BackendWindowHandler::render_empty_window(WindowRenderContext& ctx)
     try {
         size_t frame_index = ctx.current_frame;
         auto& image_available = ctx.image_available[frame_index];
-        auto& render_finished = ctx.render_finished[frame_index];
 
         auto cmd_buffer = ctx.clear_command_buffers[frame_index];
         if (!cmd_buffer) {
@@ -874,7 +885,7 @@ TimelinePoint BackendWindowHandler::submit_and_present(
 
     size_t frame_index = ctx->current_frame;
     auto& image_available = ctx->image_available[frame_index];
-    auto& render_finished = ctx->render_finished[frame_index];
+    auto& render_finished = ctx->render_finished[ctx->current_image_index];
 
     std::vector<vk::SemaphoreSubmitInfo> wait_infos;
     wait_infos.emplace_back(image_available, 0, vk::PipelineStageFlagBits2::eColorAttachmentOutput);
