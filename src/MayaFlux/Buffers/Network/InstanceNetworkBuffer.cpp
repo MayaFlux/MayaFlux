@@ -128,11 +128,6 @@ void InstanceNetworkBuffer::setup_rendering(const RenderConfig& config)
 
     const auto& slots = m_network->slots();
     const bool deformed = !slots.empty() && (slots[0].skin || slots[0].morphs) && topology_draws_triangles;
-    if (deformed && m_render_config.triangulate) {
-        MF_WARN(Journal::Component::Buffers, Journal::Context::Init,
-            "InstanceNetworkBuffer: a milled draw has no template vertex numbers, so the instances are not deformed");
-    }
-
     switch (m_render_config.topology) {
         case Portal::Graphics::PrimitiveTopology::POINT_LIST:
             if (m_render_config.vertex_shader.empty())
@@ -153,8 +148,7 @@ void InstanceNetworkBuffer::setup_rendering(const RenderConfig& config)
 
         default:
             if (m_render_config.vertex_shader.empty())
-                m_render_config.vertex_shader = deformed && !m_render_config.triangulate
-                    ? "instance_skinned.vert.spv" : "instance.vert.spv";
+                m_render_config.vertex_shader = deformed ? "instance_skinned.vert.spv" : "instance.vert.spv";
             if (layered) {
                 m_render_config.fragment_shader = layered_instance_fragment(m_render_config.fragment_shader);
             } else if (m_render_config.fragment_shader.empty()) {
@@ -187,6 +181,8 @@ void InstanceNetworkBuffer::setup_rendering(const RenderConfig& config)
         sc.bindings["morphDeltas"] = ShaderBinding(0, InstanceSSBOProcessor::k_delta_ssbo_binding, vk::DescriptorType::eStorageBuffer);
         sc.bindings["skinPalettes"] = ShaderBinding(0, InstanceSSBOProcessor::k_palette_ssbo_binding, vk::DescriptorType::eStorageBuffer);
         sc.bindings["morphWeights"] = ShaderBinding(0, InstanceSSBOProcessor::k_weight_ssbo_binding, vk::DescriptorType::eStorageBuffer);
+        sc.bindings["millSources"] = ShaderBinding(
+            0, Portal::Graphics::PrimitiveMill::k_source_binding, vk::DescriptorType::eStorageBuffer);
     }
 
     const auto texture_count = static_cast<uint32_t>(m_instance_textures.size());
@@ -219,7 +215,7 @@ void InstanceNetworkBuffer::setup_rendering(const RenderConfig& config)
     if (m_render_config.triangulate) {
         auto mill_spec = m_render_processor->get_mill_spec();
         mill_spec.billboard_instances = true;
-        mill_spec.record_sources = layered;
+        mill_spec.record_sources = layered || deformed;
         m_render_processor->set_mill_spec(mill_spec);
     }
 

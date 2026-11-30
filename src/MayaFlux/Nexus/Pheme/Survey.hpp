@@ -42,6 +42,7 @@ MAYAFLUX_API std::optional<glm::vec3> read_anchor(
  * that a call costs the joints and targets and never reads the device. Before a
  * palette exists the vertices answer as bound. Anything else answers read_anchor, read at the first call that can read it and
  * held from then on.
+ * A skin that blends as dual quaternions is estimated as if its matrices were summed.
  *
  * @param buf  Buffer to follow. Not retained.
  * @param slot Slot of a mesh or instance network, if not all of it.

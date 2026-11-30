@@ -1,5 +1,7 @@
 #include "ModelReader.hpp"
 
+#include "FbxSkinning.hpp"
+
 #include "MayaFlux/IO/Image/ImageReader.hpp"
 #include "MayaFlux/Kakshya/Semantic/MeshAssemblyContainer.hpp"
 #include "MayaFlux/Kinesis/Polyhedral/VertexRecords.hpp"
@@ -1500,6 +1502,14 @@ ModelReader::assemble(bool beside_the_tree) const
         }
     }
 
+    const bool skinned = std::any_of(s->mMeshes, s->mMeshes + s->mNumMeshes,
+        [](const aiMesh* mesh) { return mesh->mNumBones > 0; });
+    auto extension = std::filesystem::path(m_impl->path).extension().string();
+    std::ranges::transform(extension, extension.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const auto blend = skinned && extension == ".fbx" && Detail::fbx_skins_are_dual_quaternion(m_impl->path)
+        ? Kakshya::MeshSkinBlend::DualQuaternion
+        : Kakshya::MeshSkinBlend::Linear;
+
     for (unsigned int i = 0; i < s->mNumMeshes; ++i) {
         const aiMesh* ai_mesh = s->mMeshes[i];
         if (!source_of[i] || ai_mesh->mNumBones == 0 || !assembly->mesh(*source_of[i])) {
@@ -1507,9 +1517,8 @@ ModelReader::assemble(bool beside_the_tree) const
         }
 
         Kakshya::MeshSkin skin;
-        skin.influence_joints.assign(ai_mesh->mNumVertices, glm::uvec4(0));
-        skin.influence_weights.assign(ai_mesh->mNumVertices, glm::vec4(0.0F));
-        std::vector<unsigned int> used(ai_mesh->mNumVertices, 0U);
+        skin.blend = blend;
+        std::vector<std::vector<std::pair<uint32_t, float>>> influences(ai_mesh->mNumVertices);
         std::vector<uint64_t> skeleton;
         bool resolved = true;
 
@@ -1530,26 +1539,8 @@ ModelReader::assemble(bool beside_the_tree) const
 
             for (unsigned int w = 0; w < bone->mNumWeights; ++w) {
                 const aiVertexWeight& weight = bone->mWeights[w];
-                if (weight.mVertexId >= ai_mesh->mNumVertices || weight.mWeight <= 0.0F) {
-                    continue;
-                }
-                auto& slots = used[weight.mVertexId];
-                if (slots < 4U) {
-                    skin.influence_joints[weight.mVertexId][static_cast<glm::length_t>(slots)] = joint;
-                    skin.influence_weights[weight.mVertexId][static_cast<glm::length_t>(slots)] = weight.mWeight;
-                    ++slots;
-                    continue;
-                }
-                auto& weights = skin.influence_weights[weight.mVertexId];
-                glm::length_t smallest = 0;
-                for (glm::length_t c = 1; c < 4; ++c) {
-                    if (weights[c] < weights[smallest]) {
-                        smallest = c;
-                    }
-                }
-                if (weight.mWeight > weights[smallest]) {
-                    skin.influence_joints[weight.mVertexId][smallest] = joint;
-                    weights[smallest] = weight.mWeight;
+                if (weight.mVertexId < ai_mesh->mNumVertices && weight.mWeight > 0.0F) {
+                    influences[weight.mVertexId].emplace_back(joint, weight.mWeight);
                 }
             }
         }
@@ -1558,11 +1549,15 @@ ModelReader::assemble(bool beside_the_tree) const
             continue;
         }
 
-        for (auto& weights : skin.influence_weights) {
-            const float total = weights.x + weights.y + weights.z + weights.w;
-            if (total > 0.0F) {
-                weights /= total;
+        for (auto& held_influences : influences) {
+            float total = 0.0F;
+            for (const auto& [joint, weight] : held_influences) {
+                total += weight;
             }
+            for (auto& [joint, weight] : held_influences) {
+                weight /= total;
+            }
+            skin.add_vertex(held_influences);
         }
 
         if (!skin.valid(ai_mesh->mNumVertices)) {
@@ -1784,11 +1779,9 @@ bool ModelReader::open(const std::string& filepath, FileReadOptions /*options*/)
         | aiProcess_CalcTangentSpace
         | aiProcess_FlipUVs
         | aiProcess_JoinIdenticalVertices
-        | aiProcess_LimitBoneWeights
         | aiProcess_SortByPType;
     constexpr unsigned int polygons = aiProcess_FlipUVs
-        | aiProcess_JoinIdenticalVertices
-        | aiProcess_LimitBoneWeights;
+        | aiProcess_JoinIdenticalVertices;
 
     const unsigned int steps = m_keep_polygons ? polygons : triangles_only;
     m_impl->scene = m_impl->importer.ReadFile(resolved, m_flatten ? 0U : steps);

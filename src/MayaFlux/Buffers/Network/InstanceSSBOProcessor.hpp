@@ -115,6 +115,7 @@ private:
     Stream m_deltas;
     Stream m_palettes;
     Stream m_weights;
+    bool m_dual_quaternion {};
     uint32_t m_joint_count {};
     uint32_t m_target_count {};
     uint32_t m_deformed_vertices {};

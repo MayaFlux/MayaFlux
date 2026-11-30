@@ -382,6 +382,7 @@ struct AssetRecord {
     bool layered {}; ///< A snapshot drawn from a table of its materials, rebuilt when loaded.
     CallRecord make;
     std::vector<InstanceRecord> instances;
+    bool dual_quaternion {}; ///< The instances' skin blends as dual quaternions, which their file does not say.
     std::vector<uint32_t> resolution; ///< Cells of a volume per axis, over bounds_min to bounds_max.
     CallRecord realize; ///< Of a Part, the call that makes its realize options; its bounds are bounds_min to bounds_max.
     std::optional<glm::vec3> bounds_min;

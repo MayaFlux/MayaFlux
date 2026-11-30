@@ -288,6 +288,7 @@ namespace {
         if (!record) {
             return std::nullopt;
         }
+        record->dual_quaternion = first.skin && first.skin->blend == Kakshya::MeshSkinBlend::DualQuaternion;
         for (const auto& slot : network->slots()) {
             State::InstanceRecord instance {
                 .name = slot.name,

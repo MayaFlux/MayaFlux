@@ -5,9 +5,13 @@
  * @brief SPIR-V assembly emitter of KernelTemplate::Skin.
  *
  * One thread deforms one vertex. It first adds to the rest record each morph target's difference by
- * that target's weight, in a loop over target_count. It then blends up to four joint matrices of a
- * palette by the vertex's weights, adding the identity for whatever weight is left over, so a vertex no joint moves stays
- * where it is. The blended matrix carries the position, its upper 3x3 carries the tangent, and the
+ * that target's weight, in a loop over target_count. It then blends the palette entries of the
+ * vertex's joints, any number of them, by their weights, adding the identity for whatever weight is
+ * left over, so a vertex no joint moves stays where it is. With dual_quaternion zero the entries are
+ * matrices and are summed. Otherwise each holds a stretch, a translation and a quaternion: the
+ * stretches are summed, the rotations and translations are summed as dual quaternions, each turned
+ * to the half of the sum so far, and the normalised result follows the stretch. The blended matrix
+ * carries the position, its upper 3x3 carries the tangent, and the
  * cofactor of that 3x3 carries the normal, which is exact under non uniform scale and needs no
  * inverse. The tangent's handedness follows the sign of the 3x3's determinant.
  */
@@ -40,6 +44,7 @@ namespace {
             const std::string& vertices = spec.bindings[4].name;
             const std::string& deltas = spec.bindings[5].name;
             const std::string& morph_weights = spec.bindings[6].name;
+            const std::string& ranges = spec.bindings[7].name;
 
             m_text += "%main = OpFunction %void None %voidfn\n";
             m_text += "%entry = OpLabel\n";
@@ -50,6 +55,7 @@ namespace {
             const Id stride = push_constant(2);
             const Id base = push_constant(3);
             const Id targets = push_constant(4);
+            const Id dual_flag = push_constant(5);
 
             const Id inside = ins("%bool", "OpULessThan", { v, count });
             m_text += "OpSelectionMerge %sk_end None\n";
@@ -57,7 +63,6 @@ namespace {
             m_text += "%sk_body = OpLabel\n";
 
             const Id rest_base = umul(v, u(k_rest_words));
-            const Id influence_base = umul(v, u(4));
             std::array<Id, 10> r;
             for (uint32_t i = 0; i < k_rest_words; ++i) {
                 r[i] = load_f32(rest, uadd(rest_base, u(i)));
@@ -94,30 +99,20 @@ namespace {
                 r[i] = morphed[i];
             }
 
-            std::array<Id, 4> joint;
-            std::array<Id, 4> weight;
-            for (uint32_t c = 0; c < 4; ++c) {
-                joint[c] = load_u32(joints, uadd(influence_base, u(c)));
-                weight[c] = load_f32(weights, uadd(influence_base, u(c)));
-            }
+            const Id begin = load_u32(ranges, v);
+            const Id end = load_u32(ranges, uadd(v, one));
+            const Id dual = ins("%bool", "OpINotEqual", { dual_flag, zero });
+            m_text += "OpSelectionMerge %sk_blended None\n";
+            m_text += "OpBranchConditional " + dual + " %sk_dq_pre %sk_lin_pre\n";
 
-            const Id leftover = fsub(f(1.0F), fadd(fadd(weight[0], weight[1]), fadd(weight[2], weight[3])));
+            const Influences influences { joints, weights, palette, begin, end, base };
+            const std::array<Id, 16> linear = blend_matrices(influences);
+            const std::array<Id, 16> turned = blend_dual_quaternions(influences);
 
-            constexpr std::array<uint32_t, 12> elements { 0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14 };
+            m_text += "%sk_blended = OpLabel\n";
             std::array<Id, 16> m;
-            std::array<Id, 4> matrix_base;
-            for (uint32_t c = 0; c < 4; ++c) {
-                matrix_base[c] = umul(uadd(base, joint[c]), u(16));
-            }
-            for (const uint32_t e : elements) {
-                Id sum = fmul(weight[0], load_f32(palette, uadd(matrix_base[0], u(e))));
-                for (uint32_t c = 1; c < 4; ++c) {
-                    sum = fadd(sum, fmul(weight[c], load_f32(palette, uadd(matrix_base[c], u(e)))));
-                }
-                if (e == 0 || e == 5 || e == 10) {
-                    sum = fadd(sum, leftover);
-                }
-                m[e] = sum;
+            for (const uint32_t e : k_elements) {
+                m[e] = ins("%f32", "OpPhi", { linear[e], "%sk_lin_end", turned[e], "%sk_dq_end" });
             }
 
             const Vec3 a0 { m[0], m[1], m[2] };
@@ -156,6 +151,183 @@ namespace {
         }
 
     private:
+        static constexpr std::array<uint32_t, 12> k_elements { 0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14 };
+
+        struct Influences {
+            const std::string& joints;
+            const std::string& weights;
+            const std::string& palette;
+            Id begin;
+            Id end;
+            Id base;
+        };
+
+        /**
+         * A loop over a vertex's influences that carries running sums, each starting at zero.
+         * @p body takes the palette index of the joint's first word and its weight, and returns
+         * each sum's new value. The sums are named by the returned ids after the loop.
+         */
+        std::vector<Id> influence_loop(const std::string& name, const Influences& in, size_t sums,
+            const std::function<std::vector<Id>(const Id&, const Id&, const std::vector<Id>&)>& body)
+        {
+            const std::string at = "%sk_" + name;
+            std::vector<Id> held(sums);
+            std::vector<Id> next(sums);
+            for (size_t k = 0; k < sums; ++k) {
+                held[k] = at + "_acc" + std::to_string(k);
+                next[k] = at + "_sum" + std::to_string(k);
+            }
+
+            const Id zero = f(0.0F);
+            m_text += "OpBranch " + at + "_head\n";
+            m_text += at + "_head = OpLabel\n";
+            m_text += at + "_i = OpPhi %u32 " + in.begin + " " + at + "_pre " + at + "_i_next " + at + "_next\n";
+            for (size_t k = 0; k < sums; ++k) {
+                m_text += held[k] + " = OpPhi %f32 " + zero + " " + at + "_pre " + next[k] + " " + at + "_next\n";
+            }
+            const Id more = ins("%bool", "OpULessThan", { at + "_i", in.end });
+            m_text += "OpLoopMerge " + at + "_done " + at + "_next None\n";
+            m_text += "OpBranchConditional " + more + " " + at + "_body " + at + "_done\n";
+            m_text += at + "_body = OpLabel\n";
+            const Id joint = load_u32(in.joints, at + "_i");
+            const Id weight = load_f32(in.weights, at + "_i");
+            const Id entry = umul(uadd(in.base, joint), u(16));
+            const std::vector<Id> values = body(entry, weight, held);
+            for (size_t k = 0; k < sums; ++k) {
+                m_text += next[k] + " = OpCopyObject %f32 " + values[k] + "\n";
+            }
+            m_text += "OpBranch " + at + "_next\n";
+            m_text += at + "_next = OpLabel\n";
+            m_text += at + "_i_next = OpIAdd %u32 " + at + "_i " + u(1) + "\n";
+            m_text += "OpBranch " + at + "_head\n";
+            m_text += at + "_done = OpLabel\n";
+            return held;
+        }
+
+        /** The weighted sum of the joint matrices, from the block sk_lin_pre to sk_lin_end. */
+        std::array<Id, 16> blend_matrices(const Influences& in)
+        {
+            m_text += "%sk_lin_pre = OpLabel\n";
+            const auto sums = influence_loop("lin", in, k_elements.size() + 1,
+                [&](const Id& entry, const Id& weight, const std::vector<Id>& held) {
+                    std::vector<Id> values;
+                    for (size_t k = 0; k < k_elements.size(); ++k) {
+                        values.push_back(fadd(held[k], fmul(weight, load_f32(in.palette, uadd(entry, u(k_elements[k]))))));
+                    }
+                    values.push_back(fadd(held.back(), weight));
+                    return values;
+                });
+
+            const Id leftover = fsub(f(1.0F), sums.back());
+            std::array<Id, 16> m;
+            for (size_t k = 0; k < k_elements.size(); ++k) {
+                const uint32_t e = k_elements[k];
+                m[e] = e == 0 || e == 5 || e == 10 ? fadd(sums[k], leftover) : sums[k];
+            }
+            m_text += "OpBranch %sk_lin_end\n";
+            m_text += "%sk_lin_end = OpLabel\n";
+            m_text += "OpBranch %sk_blended\n";
+            return m;
+        }
+
+        /** The dual quaternion blend after the summed stretch, from sk_dq_pre to sk_dq_end. */
+        std::array<Id, 16> blend_dual_quaternions(const Influences& in)
+        {
+            constexpr std::array<uint32_t, 9> stretch_words { 0, 1, 2, 4, 5, 6, 8, 9, 10 };
+            constexpr std::array<uint32_t, 3> translation_words { 3, 7, 11 };
+            constexpr size_t k_stretch = 0;
+            constexpr size_t k_real = 9;
+            constexpr size_t k_dual = 13;
+            constexpr size_t k_total = 17;
+
+            m_text += "%sk_dq_pre = OpLabel\n";
+            const auto sums = influence_loop("dq", in, k_total + 1,
+                [&](const Id& entry, const Id& weight, const std::vector<Id>& held) {
+                    const auto word = [&](uint32_t at) { return load_f32(in.palette, uadd(entry, u(at))); };
+                    std::vector<Id> values(k_total + 1);
+                    for (size_t k = 0; k < stretch_words.size(); ++k) {
+                        values[k_stretch + k] = fadd(held[k_stretch + k], fmul(weight, word(stretch_words[k])));
+                    }
+
+                    const Vec3 t { word(translation_words[0]), word(translation_words[1]), word(translation_words[2]) };
+                    const Vec3 q { word(12), word(13), word(14) };
+                    const Id qw = word(15);
+                    const Vec3 half = scale3(add3(scale3(t, qw), cross3(t, q)), f(0.5F));
+                    const Id half_w = fmul(f(-0.5F), dot3(t, q));
+
+                    const Id facing = fadd(dot3({ held[k_real], held[k_real + 1], held[k_real + 2] }, q),
+                        fmul(held[k_real + 3], qw));
+                    const Id against = ins("%bool", "OpFOrdLessThan", { facing, f(0.0F) });
+                    const Id signed_weight = fmul(weight, ins("%f32", "OpSelect", { against, f(-1.0F), f(1.0F) }));
+
+                    const std::array<Id, 4> real { q.x, q.y, q.z, qw };
+                    const std::array<Id, 4> dual { half.x, half.y, half.z, half_w };
+                    for (size_t c = 0; c < 4; ++c) {
+                        values[k_real + c] = fadd(held[k_real + c], fmul(signed_weight, real[c]));
+                        values[k_dual + c] = fadd(held[k_dual + c], fmul(signed_weight, dual[c]));
+                    }
+                    values[k_total] = fadd(held[k_total], weight);
+                    return values;
+                });
+
+            const Id leftover = fsub(f(1.0F), sums[k_total]);
+            const Id against = ins("%bool", "OpFOrdLessThan", { sums[k_real + 3], f(0.0F) });
+            const Id rest_weight = fmul(leftover, ins("%f32", "OpSelect", { against, f(-1.0F), f(1.0F) }));
+
+            std::array<Id, 9> stretch;
+            for (size_t k = 0; k < stretch.size(); ++k) {
+                stretch[k] = k % 4 == 0 ? fadd(sums[k_stretch + k], leftover) : sums[k_stretch + k];
+            }
+
+            const std::array<Id, 4> summed { sums[k_real], sums[k_real + 1], sums[k_real + 2],
+                fadd(sums[k_real + 3], rest_weight) };
+            const Id length_squared = fadd(dot3({ summed[0], summed[1], summed[2] }, { summed[0], summed[1], summed[2] }),
+                fmul(summed[3], summed[3]));
+            const Id positive = ins("%bool", "OpFOrdGreaterThan", { length_squared, f(0.0F) });
+            const Id inverse = ins("%f32", "OpSelect",
+                { positive, ins("%f32", "OpExtInst", { "%glsl", "InverseSqrt", length_squared }), f(1.0F) });
+
+            const Vec3 r = scale3({ summed[0], summed[1], summed[2] }, inverse);
+            const Id rw = fmul(summed[3], inverse);
+            const Vec3 d = scale3({ sums[k_dual], sums[k_dual + 1], sums[k_dual + 2] }, inverse);
+            const Id dw = fmul(sums[k_dual + 3], inverse);
+
+            const Vec3 moved = add3(scale3(d, rw), cross3(r, d));
+            const Vec3 translation = scale3(sub3(moved, scale3(r, dw)), f(2.0F));
+
+            const auto twice = [&](const Id& value) { return fmul(f(2.0F), value); };
+            const Id xx = fmul(r.x, r.x);
+            const Id yy = fmul(r.y, r.y);
+            const Id zz = fmul(r.z, r.z);
+            const Id xy = fmul(r.x, r.y);
+            const Id xz = fmul(r.x, r.z);
+            const Id yz = fmul(r.y, r.z);
+            const Id xw = fmul(r.x, rw);
+            const Id yw = fmul(r.y, rw);
+            const Id zw = fmul(r.z, rw);
+            const std::array<Vec3, 3> rotation { {
+                { fsub(f(1.0F), twice(fadd(yy, zz))), twice(fadd(xy, zw)), twice(fsub(xz, yw)) },
+                { twice(fsub(xy, zw)), fsub(f(1.0F), twice(fadd(xx, zz))), twice(fadd(yz, xw)) },
+                { twice(fadd(xz, yw)), twice(fsub(yz, xw)), fsub(f(1.0F), twice(fadd(xx, yy))) },
+            } };
+
+            std::array<Id, 16> m;
+            for (uint32_t column = 0; column < 3; ++column) {
+                const Vec3 made = add3(add3(scale3(rotation[0], stretch[column * 3]), scale3(rotation[1], stretch[column * 3 + 1])),
+                    scale3(rotation[2], stretch[column * 3 + 2]));
+                m[column * 4] = made.x;
+                m[column * 4 + 1] = made.y;
+                m[column * 4 + 2] = made.z;
+            }
+            m[12] = translation.x;
+            m[13] = translation.y;
+            m[14] = translation.z;
+            m_text += "OpBranch %sk_dq_end\n";
+            m_text += "%sk_dq_end = OpLabel\n";
+            m_text += "OpBranch %sk_blended\n";
+            return m;
+        }
+
         std::string m_text;
         std::set<uint32_t> m_words;
         std::set<float> m_floats;
@@ -163,7 +335,10 @@ namespace {
 
         [[nodiscard]] static std::string float_name(float value)
         {
-            return value == 0.0F ? "%sk_f0" : (value == 1.0F ? "%sk_f1" : "%sk_fn1");
+            std::string name = "%sk_f" + std::format("{}", value);
+            std::ranges::replace(name, '-', 'n');
+            std::ranges::replace(name, '.', 'p');
+            return name;
         }
 
         [[nodiscard]] std::string declarations() const
@@ -173,7 +348,7 @@ namespace {
                 out += "%sk_u" + std::to_string(value) + " = OpConstant %u32 " + std::to_string(value) + "\n";
             }
             for (const float value : m_floats) {
-                out += float_name(value) + " = OpConstant %f32 " + (value == 0.0F ? "0.0" : (value == 1.0F ? "1.0" : "-1.0")) + "\n";
+                out += float_name(value) + " = OpConstant %f32 " + std::format("{:.1f}", value) + "\n";
             }
             return out;
         }
@@ -230,6 +405,7 @@ namespace {
         Id fmul(const Id& a, const Id& b) { return ins("%f32", "OpFMul", { a, b }); }
 
         Vec3 add3(const Vec3& a, const Vec3& b) { return { fadd(a.x, b.x), fadd(a.y, b.y), fadd(a.z, b.z) }; }
+        Vec3 sub3(const Vec3& a, const Vec3& b) { return { fsub(a.x, b.x), fsub(a.y, b.y), fsub(a.z, b.z) }; }
         Vec3 scale3(const Vec3& a, const Id& s) { return { fmul(a.x, s), fmul(a.y, s), fmul(a.z, s) }; }
 
         Vec3 cross3(const Vec3& a, const Vec3& b)
@@ -260,11 +436,12 @@ namespace {
 std::string emit_skin(const ShaderSpec& spec)
 {
     using Format = Kakshya::GpuDataFormat;
-    constexpr std::array<Format, 7> formats {
-        Format::FLOAT32, Format::UINT32, Format::FLOAT32, Format::FLOAT32, Format::FLOAT32, Format::FLOAT32, Format::FLOAT32
+    constexpr std::array<Format, 8> formats {
+        Format::FLOAT32, Format::UINT32, Format::FLOAT32, Format::FLOAT32,
+        Format::FLOAT32, Format::FLOAT32, Format::FLOAT32, Format::UINT32
     };
 
-    bool shaped = spec.bindings.size() == formats.size() && spec.pc_fields.size() == 5;
+    bool shaped = spec.bindings.size() == formats.size() && spec.pc_fields.size() == 6;
     for (size_t i = 0; shaped && i < formats.size(); ++i) {
         shaped = spec.bindings[i].format == formats[i];
     }

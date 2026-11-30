@@ -21,6 +21,7 @@ struct Description<::MayaFlux::Nexus::State::AssetRecord> {
             Member<&::MayaFlux::Nexus::State::AssetRecord::layered> { "layered" },
             Member<&::MayaFlux::Nexus::State::AssetRecord::make> { "make" },
             Member<&::MayaFlux::Nexus::State::AssetRecord::instances> { "instances" },
+            Member<&::MayaFlux::Nexus::State::AssetRecord::dual_quaternion> { "dual_quaternion" },
             Member<&::MayaFlux::Nexus::State::AssetRecord::resolution> { "resolution" },
             Member<&::MayaFlux::Nexus::State::AssetRecord::realize> { "realize" },
             Member<&::MayaFlux::Nexus::State::AssetRecord::bounds_min> { "bounds_min" },

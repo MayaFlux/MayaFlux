@@ -6,6 +6,7 @@
 
 #include "MayaFlux/Buffers/Staging/StagingUtils.hpp"
 #include "MayaFlux/Buffers/Shaders/SkinProcessor.hpp"
+#include "MayaFlux/Kinesis/Polyhedral/AffineBlend.hpp"
 #include "MayaFlux/Nodes/Network/InstanceNetwork.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
@@ -277,15 +278,17 @@ void InstanceSSBOProcessor::upload_deformation_template()
         return;
     }
 
-    struct Influence {
-        glm::uvec4 joints { 0 };
-        glm::vec4 weights { 0.0F };
-    };
-    std::vector<Influence> influences(vertices);
-    for (size_t v = 0; first.skin && v < vertices; ++v) {
-        influences[v] = { first.skin->influence_joints[v], first.skin->influence_weights[v] };
+    std::vector<uint32_t> influences(vertices + 2, 0U);
+    m_dual_quaternion = first.skin && first.skin->blend == Kakshya::MeshSkinBlend::DualQuaternion;
+    if (first.skin) {
+        influences[0] = m_dual_quaternion ? 1U : 0U;
+        std::ranges::copy(first.skin->influence_offsets, influences.begin() + 1);
+        for (size_t i = 0; i < first.skin->influence_joints.size(); ++i) {
+            influences.push_back(first.skin->influence_joints[i]);
+            influences.push_back(std::bit_cast<uint32_t>(first.skin->influence_weights[i]));
+        }
     }
-    write_stream(m_influences, influences.data(), influences.size() * sizeof(Influence));
+    write_stream(m_influences, influences.data(), influences.size() * sizeof(uint32_t));
 
     std::vector<Kakshya::MeshVertex> base(vertices);
     std::memcpy(base.data(), data.data(), data.size());
@@ -309,7 +312,12 @@ void InstanceSSBOProcessor::upload_deformation()
     std::vector<float> weights(std::max<size_t>(1, slots.size() * m_target_count), 0.0F);
     for (const auto& slot : slots) {
         if (slot.palette.size() == m_joint_count) {
-            std::ranges::copy(slot.palette, palettes.begin() + static_cast<std::ptrdiff_t>(slot.index * m_joint_count));
+            const auto at = palettes.begin() + static_cast<std::ptrdiff_t>(slot.index * m_joint_count);
+            if (m_dual_quaternion) {
+                std::ranges::copy(Kinesis::rotation_stretch_factors(slot.palette), at);
+            } else {
+                std::ranges::copy(slot.palette, at);
+            }
         }
         if (slot.morph_weights.size() == m_target_count) {
             std::ranges::copy(slot.morph_weights, weights.begin() + static_cast<std::ptrdiff_t>(slot.index * m_target_count));

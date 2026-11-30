@@ -492,11 +492,12 @@ namespace {
         const std::vector<uint64_t>& skeleton, const std::vector<std::string>& names)
     {
         std::vector<std::vector<aiVertexWeight>> weights(skin.joint_count());
-        for (size_t v = 0; v < skin.influence_joints.size() && v < mesh.mNumVertices; ++v) {
-            for (glm::length_t c = 0; c < 4; ++c) {
-                const float weight = skin.influence_weights[v][c];
-                if (weight > 0.0F && skin.influence_joints[v][c] < weights.size()) {
-                    weights[skin.influence_joints[v][c]].emplace_back(static_cast<unsigned int>(v), weight);
+        for (size_t v = 0; v < skin.vertex_count() && v < mesh.mNumVertices; ++v) {
+            const auto joints = skin.joints_of(v);
+            const auto held = skin.weights_of(v);
+            for (size_t i = 0; i < joints.size(); ++i) {
+                if (held[i] > 0.0F && joints[i] < weights.size()) {
+                    weights[joints[i]].emplace_back(static_cast<unsigned int>(v), held[i]);
                 }
             }
         }

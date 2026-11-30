@@ -1181,6 +1181,11 @@ namespace {
         if (network->slot_count() > 0) {
             auto& first = network->get_slot(0);
             first.skin = assembly->skin(*source);
+            if (first.skin && record.dual_quaternion) {
+                auto turned = std::make_shared<Kakshya::MeshSkin>(*first.skin);
+                turned->blend = Kakshya::MeshSkinBlend::DualQuaternion;
+                first.skin = std::move(turned);
+            }
             if (const auto* sets = assembly->get_data().sources[*source].facets.get<Kakshya::MeshAssemblyVertexSets>()) {
                 first.vertex_sets = std::make_shared<const Kakshya::MeshAssemblyVertexSets>(*sets);
             }

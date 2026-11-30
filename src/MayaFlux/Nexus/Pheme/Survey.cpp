@@ -488,13 +488,16 @@ namespace {
                 sums.rest += points[v];
                 continue;
             }
-            const glm::vec4& weights = skin->influence_weights[v];
-            sums.rest += (1.0F - glm::dot(weights, glm::vec4(1.0F))) * points[v];
-            for (glm::length_t c = 0; c < 4; ++c) {
-                if (weights[c] != 0.0F) {
-                    sums.joints[skin->influence_joints[v][c]] += weights[c] * points[v];
+            const auto joints = skin->joints_of(v);
+            const auto weights = skin->weights_of(v);
+            float total = 0.0F;
+            for (size_t i = 0; i < joints.size(); ++i) {
+                if (weights[i] != 0.0F) {
+                    sums.joints[joints[i]] += weights[i] * points[v];
+                    total += weights[i];
                 }
             }
+            sums.rest += (1.0F - total) * points[v];
         }
         return sums;
     }
