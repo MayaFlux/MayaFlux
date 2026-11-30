@@ -16,7 +16,7 @@ enum class ColorEncoding : uint8_t {
 /**
  * @brief Channel count and colour encoding requested from an image decoder.
  *
- * The decoder (FFmpeg or tinyexr) is the limit on what is loaded. Precision always
+ * The decoder (FFmpeg, tinyexr or the Basis transcoder) is the limit on what is loaded. Precision always
  * follows the source: 8-bit sources give uint8 storage, 16-bit sources give
  * uint16, and float sources (Radiance HDR, EXR) give float.
  *
@@ -30,8 +30,9 @@ enum class ColorEncoding : uint8_t {
  * ## Block compression
  *
  * With keep_blocks, a DDS file holding BC1 to BC7 data gives those blocks and
- * their mip levels untouched, whatever channel count is asked for. The Srgb
- * encoding names the sRGB variant of the format where it has one.
+ * their mip levels untouched, and a KTX2 file of Basis data gives them
+ * transcoded to BC7, or BC6H for HDR data, whatever channel count is asked for.
+ * The Srgb encoding names the sRGB variant of the format where it has one.
  *
  * ## Encoding
  *

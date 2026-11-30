@@ -12,6 +12,7 @@
 #include "MayaFlux/Kakshya/NDData/SmallFloat.hpp"
 #include "MayaFlux/Kakshya/Utils/PixelStorage.hpp"
 
+#include <basisu_transcoder.h>
 #include <tinyexr.h>
 
 extern "C" {
@@ -30,7 +31,7 @@ namespace {
     {
         static const std::vector<std::string> extensions = {
             "png", "jpg", "jpeg", "bmp", "tga", "psd", "gif", "hdr", "pnm", "ppm", "pgm",
-            "webp", "tif", "tiff", "dds", "exr"
+            "webp", "tif", "tiff", "dds", "ktx2", "exr"
         };
         return extensions;
     }
@@ -757,6 +758,105 @@ namespace {
         return image;
     }
 
+    bool is_ktx2(std::span<const uint8_t> bytes)
+    {
+        constexpr std::array<uint8_t, 12> identifier {
+            0xAB, 'K', 'T', 'X', ' ', '2', '0', 0xBB, '\r', '\n', 0x1A, '\n'
+        };
+        return bytes.size() >= identifier.size()
+            && std::equal(identifier.begin(), identifier.end(), bytes.begin());
+    }
+
+    /** One level of a started KTX2 file, written to @p out as @p count blocks or pixels of @p target. */
+    bool transcode_level(basist::ktx2_transcoder& file, uint32_t level,
+        basist::transcoder_texture_format target, void* out, size_t count)
+    {
+        return file.transcode_image_level(level, 0, 0, out, static_cast<uint32_t>(count), target);
+    }
+
+    /**
+     * A KTX2 file of Basis data holding one 2D image. With kept blocks it gives
+     * every level as BC7, or BC6H for HDR data, otherwise the pixels of the first.
+     */
+    std::optional<ImageData> decode_ktx2(std::span<const uint8_t> bytes, ImageDecodeOptions options)
+    {
+        static std::once_flag initialized;
+        std::call_once(initialized, [] { basist::basisu_transcoder_init(); });
+
+        const auto refuse = [](const char* reason) -> std::optional<ImageData> {
+            MF_ERROR(Journal::Component::IO, Journal::Context::FileIO, "KTX2: {}", reason);
+            return std::nullopt;
+        };
+
+        basist::ktx2_transcoder file;
+        if (bytes.size() > std::numeric_limits<uint32_t>::max()
+            || !file.init(bytes.data(), static_cast<uint32_t>(bytes.size()))) {
+            return refuse("the file is damaged or does not hold Basis data");
+        }
+        if (file.get_faces() != 1 || file.get_layers() > 1 || file.is_video()) {
+            return refuse("cube maps, arrays and video are not read");
+        }
+        if (!file.start_transcoding()) {
+            return refuse("transcoding could not start");
+        }
+
+        const uint32_t width = file.get_width();
+        const uint32_t height = file.get_height();
+        const bool hdr = file.is_hdr();
+
+        if (options.keep_blocks) {
+            const auto format = hdr ? Kakshya::ImageFormat::BC6H_UFLOAT : Kakshya::ImageFormat::BC7;
+            const auto target = hdr
+                ? basist::transcoder_texture_format::cTFBC6H
+                : basist::transcoder_texture_format::cTFBC7_RGBA;
+            const auto full = static_cast<uint32_t>(std::bit_width(std::max(width, height)));
+            const uint32_t levels = std::clamp(file.get_levels(), 1U, std::max(full, 1U));
+
+            auto image = ImageData::allocate(width, height, hdr ? 3 : 4,
+                options.encoding == ColorEncoding::Srgb ? Kakshya::with_srgb(format, true) : format, levels);
+            if (!image) {
+                return refuse("the image has no pixels");
+            }
+            auto* out = static_cast<uint8_t*>(image->data());
+            for (uint32_t level = 0; level < levels; ++level) {
+                const uint32_t level_width = std::max(width >> level, 1U);
+                const uint32_t level_height = std::max(height >> level, 1U);
+                const size_t length = Kakshya::compressed_image_bytes(format, level_width, level_height);
+                if (!transcode_level(file, level, target, out, length / Kakshya::block_bytes(format))) {
+                    return refuse("a level could not be transcoded");
+                }
+                out += length;
+            }
+            return image;
+        }
+
+        const size_t pixels = static_cast<size_t>(width) * height;
+        if (hdr) {
+            std::vector<uint16_t> halves(pixels * 4);
+            auto image = ImageData::allocate(width, height, 4, Kakshya::ImageFormat::RGBA32F);
+            if (!image
+                || !transcode_level(file, 0, basist::transcoder_texture_format::cTFRGBA_HALF, halves.data(), pixels)) {
+                return refuse("the image could not be transcoded");
+            }
+            std::ranges::transform(halves, std::get<std::vector<float>>(image->pixels).begin(),
+                [](uint16_t half) { return Kakshya::half_to_float(half); });
+            return apply_options(std::move(*image), SourcePrecision::F32, options);
+        }
+
+        auto image = ImageData::allocate(width, height, 4, Kakshya::ImageFormat::RGBA8);
+        if (!image
+            || !transcode_level(file, 0, basist::transcoder_texture_format::cTFRGBA32, image->data(), pixels)) {
+            return refuse("the image could not be transcoded");
+        }
+        if (!file.get_has_alpha()) {
+            image = reshape_channels(*image, SourcePrecision::U8, 3);
+            if (!image) {
+                return refuse("the image could not be reshaped");
+            }
+        }
+        return apply_options(std::move(*image), SourcePrecision::U8, options);
+    }
+
     /** The codec of an image's content, AV_CODEC_ID_NONE for what is not a readable image. */
     AVCodecID identify(std::span<const uint8_t> bytes)
     {
@@ -1077,6 +1177,10 @@ std::optional<ImageData> ImageReader::decode(
     }
 
     const std::span bytes(static_cast<const uint8_t*>(data), size);
+
+    if (is_ktx2(bytes)) {
+        return decode_ktx2(bytes, options);
+    }
 
     if (options.keep_blocks) {
         if (auto blocks = read_dds_blocks(bytes, options.encoding == ColorEncoding::Srgb)) {

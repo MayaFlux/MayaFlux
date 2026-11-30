@@ -60,6 +60,7 @@ install_arch() {
         "fontconfig"
         "nlohmann-json"
         "pugixml"
+        "zstd"
         "libpipewire"
     )
     if pacman -Qs jack >/dev/null 2>&1; then
@@ -119,6 +120,7 @@ install_fedora() {
         "fontconfig-devel"
         "json-devel"
         "pugixml-devel"
+        "libzstd-devel"
         "pipewire-devel"
         "alsa-lib-devel"
         "dbus-devel"
@@ -177,6 +179,7 @@ install_ubuntu() {
         "libdbus-1-dev"
         "nlohmann-json3-dev"
         "libpugixml-dev"
+        "libzstd-dev"
     )
 
     echo -e "${YELLOW}Installing: ${PACKAGES[*]}${NC}"

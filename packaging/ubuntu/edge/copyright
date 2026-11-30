@@ -26,6 +26,16 @@ Copyright: 2013-2014 RAD Game Tools and Valve Software
            2010-2014 Rich Geldreich and Tenacious Software LLC
 License: MIT
 
+Files: third_party/basisu/*
+Copyright: 2017-2026 Binomial LLC
+License: Apache-2.0
+Comment: Vendored transcoder only. See third_party/basisu/VENDOR for the upstream commit.
+
+Files: third_party/dlpack/*
+Copyright: 2017 by Contributors
+License: Apache-2.0
+Comment: Vendored. See third_party/dlpack/VENDOR for the upstream commit.
+
 Files: third_party/magic_enum/*
 Copyright: 2019-2024 Daniil Goncharov
 License: MIT

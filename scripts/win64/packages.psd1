@@ -54,6 +54,7 @@
         utf8proc   = @{}
         "nlohmann-json" = @{}
         pugixml    = @{}
+        zstd       = @{}
     }
 
     SpecialPackages    = @{

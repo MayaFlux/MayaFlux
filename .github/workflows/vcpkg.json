@@ -13,7 +13,8 @@
     "utf8proc",
     "freetype",
     "nlohmann-json",
-    "pugixml"
+    "pugixml",
+    "zstd"
   ],
   "features": {
     "tests": {

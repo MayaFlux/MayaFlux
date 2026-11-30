@@ -127,7 +127,7 @@ jobs:
         run: |
           eval "$(/opt/homebrew/bin/brew shellenv)"
           missing=()
-          for tool in ccache ffmpeg assimp alembic pugixml shaderc googletest pkg-config cmake eigen glm llvm vulkan-headers vulkan-loader vulkan-tools vulkan-validationlayers vulkan-utility-libraries spirv-tools spirv-cross glslang mesa hidapi utf8proc freetype; do
+          for tool in ccache ffmpeg assimp alembic pugixml zstd shaderc googletest pkg-config cmake eigen glm llvm vulkan-headers vulkan-loader vulkan-tools vulkan-validationlayers vulkan-utility-libraries spirv-tools spirv-cross glslang mesa hidapi utf8proc freetype; do
             brew list --versions "$tool" >/dev/null 2>&1 || missing+=("$tool")
           done
           if [ "${#missing[@]}" -gt 0 ]; then

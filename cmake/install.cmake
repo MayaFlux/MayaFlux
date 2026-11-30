@@ -184,6 +184,12 @@ install(FILES
 install(FILES ${CMAKE_SOURCE_DIR}/third_party/tinyexr/LICENSE
     DESTINATION share/MayaFlux/licenses/tinyexr)
 
+install(FILES
+    ${CMAKE_SOURCE_DIR}/third_party/basisu/LICENSE
+    ${CMAKE_SOURCE_DIR}/third_party/basisu/NOTICE
+    DESTINATION share/MayaFlux/licenses/basisu
+)
+
 install(FILES ${CMAKE_SOURCE_DIR}/third_party/magic_enum/LICENSE
     DESTINATION share/MayaFlux/licenses/magic_enum)
 

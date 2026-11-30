@@ -57,7 +57,7 @@ namespace {
     };
 
     const std::vector<Portal::System::Dialog::ChooserFilter> k_image_filters {
-        { .name = "Image", .extensions = { "png", "jpg", "jpeg", "bmp", "tga", "psd", "gif", "hdr", "pnm", "ppm", "pgm", "webp", "tif", "tiff", "dds", "exr" } },
+        { .name = "Image", .extensions = { "png", "jpg", "jpeg", "bmp", "tga", "psd", "gif", "hdr", "pnm", "ppm", "pgm", "webp", "tif", "tiff", "dds", "ktx2", "exr" } },
         { .name = "All Files", .extensions = { "*" } }
     };
 

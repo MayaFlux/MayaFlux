@@ -33,7 +33,7 @@ brew install \
     ffmpeg glm eigen googletest \
     vulkan-headers vulkan-loader vulkan-tools vulkan-validationlayers \
     vulkan-utility-libraries vulkan-extensionlayer spirv-tools spirv-cross \
-    spirv-headers shaderc glslang mesa hidapi asio assimp alembic freetype utf8proc nlohmann-json pugixml >/dev/null
+    spirv-headers shaderc glslang mesa hidapi asio assimp alembic freetype utf8proc nlohmann-json pugixml zstd >/dev/null
 
 # --- 3) Gather Paths ----------------------------------------------------------
 LLVM_PREFIX="$(brew --prefix llvm)"

@@ -35,8 +35,9 @@ using ImageData = Kakshya::ImageData;
  * @class ImageReader
  * @brief File reader for image formats (PNG, JPG, BMP, TGA, etc.)
  *
- * Decodes EXR with tinyexr and everything else with FFmpeg. Supports:
- * - PNG, JPG, WebP, TIFF, BMP, TGA, PSD, GIF, HDR, PNM, DDS, EXR
+ * Decodes EXR with tinyexr, KTX2 holding Basis data with the Basis transcoder
+ * and everything else with FFmpeg. Supports:
+ * - PNG, JPG, WebP, TIFF, BMP, TGA, PSD, GIF, HDR, PNM, DDS, KTX2, EXR
  * - Format detection from content
  * - Channel conversion (force RGBA, etc.)
  * - Direct GPU texture creation

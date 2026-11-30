@@ -165,6 +165,8 @@ function(mayaflux_library_requirements target)
             dlpack
         )
     endif()
+
+    target_link_libraries(${target} PRIVATE basisu_transcoder)
 endfunction()
 
 mayaflux_library_requirements(MayaFluxHeavy)

@@ -97,6 +97,7 @@ jobs:
             fontconfig \
             nlohmann-json \
             pugixml \
+            zstd \
             libpipewire \
             ninja \
             mold \
