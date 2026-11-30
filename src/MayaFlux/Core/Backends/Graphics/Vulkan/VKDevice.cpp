@@ -725,6 +725,11 @@ bool VKDevice::create_logical_device(vk::Instance /*instance*/, const GraphicsBa
     feature_chain.get<vk::PhysicalDeviceVulkan13Features>().shaderDemoteToHelperInvocation = VK_TRUE;
     feature_chain.get<vk::PhysicalDeviceVulkan12Features>().bufferDeviceAddress = VK_TRUE;
     feature_chain.get<vk::PhysicalDeviceVulkan12Features>().descriptorBindingPartiallyBound = VK_TRUE;
+
+    const auto supported12 = m_physical_device.getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan12Features>()
+                                 .get<vk::PhysicalDeviceVulkan12Features>();
+    feature_chain.get<vk::PhysicalDeviceVulkan12Features>().runtimeDescriptorArray = supported12.runtimeDescriptorArray;
+    feature_chain.get<vk::PhysicalDeviceVulkan12Features>().shaderSampledImageArrayNonUniformIndexing = supported12.shaderSampledImageArrayNonUniformIndexing;
     feature_chain.get<vk::PhysicalDeviceVulkan14Features>().pushDescriptor = VK_TRUE;
     feature_chain.get<vk::PhysicalDeviceVulkan14Features>().hostImageCopy = VK_TRUE;
     feature_chain.get<vk::PhysicalDeviceVulkan14Features>().maintenance5 = VK_TRUE;
