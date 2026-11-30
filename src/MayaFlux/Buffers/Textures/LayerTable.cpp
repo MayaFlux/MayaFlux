@@ -379,7 +379,7 @@ std::optional<Kakshya::ImageData> LayerTable::download_image(uint32_t entry, uin
 bool LayerTable::blends(std::optional<uint32_t> entry) const
 {
     constexpr uint32_t k_surface_images = 6;
-    constexpr uint32_t k_surface_values = 15;
+    constexpr uint32_t k_surface_values = 16;
     constexpr uint32_t k_alpha_value = 2;
     constexpr float k_blend_mode = 2.0F;
 

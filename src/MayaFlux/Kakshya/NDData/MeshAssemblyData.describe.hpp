@@ -114,6 +114,9 @@ struct Description<::MayaFlux::Kakshya::MeshAssemblySurface> {
             Member<&::MayaFlux::Kakshya::MeshAssemblySurface::alpha_cutoff> { "alpha_cutoff" },
             Member<&::MayaFlux::Kakshya::MeshAssemblySurface::alpha> { "alpha" },
             Member<&::MayaFlux::Kakshya::MeshAssemblySurface::double_sided> { "double_sided" },
+            Member<&::MayaFlux::Kakshya::MeshAssemblySurface::normal_scale> { "normal_scale" },
+            Member<&::MayaFlux::Kakshya::MeshAssemblySurface::occlusion_strength> { "occlusion_strength" },
+            Member<&::MayaFlux::Kakshya::MeshAssemblySurface::unlit> { "unlit" },
         };
     }
 };

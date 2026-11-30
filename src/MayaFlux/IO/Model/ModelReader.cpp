@@ -21,6 +21,7 @@
 
 #include <assimp/GltfMaterial.h>
 #include <assimp/Importer.hpp>
+#include <assimp/ObjMaterial.h>
 #include <assimp/postprocess.h>
 #include <assimp/scene.h>
 
@@ -196,9 +197,72 @@ namespace {
         }
     }
 
+    /**
+     * Assimp rewrites a glTF transform to turn about the middle of the image, and its
+     * V flip negates the offset and turn again. This recovers what the file states:
+     * scale, then turn, then offset.
+     */
+    Kakshya::MeshAssemblyUvTransform gltf_uv_transform(const aiUVTransform& held)
+    {
+        const float c = std::cos(held.mRotation);
+        const float s = std::sin(held.mRotation);
+        const glm::vec2 scale(held.mScaling.x, held.mScaling.y);
+        const glm::vec2 shifted(held.mTranslation.x - 0.5F, 0.5F - held.mTranslation.y);
+        const glm::vec2 centred(c * shifted.x - s * shifted.y, -s * shifted.x - c * shifted.y);
+        const glm::vec2 divided(scale.x != 0.0F ? scale.x : 1.0F, scale.y != 0.0F ? scale.y : 1.0F);
+        return {
+            .linear = glm::mat2(c, s, -s, c) * glm::mat2(scale.x, 0.0F, 0.0F, scale.y),
+            .offset = centred * divided + glm::vec2(0.5F)
+        };
+    }
+
+    /**
+     * An FBX transform places the texture over coordinates whose v runs up: scale, then
+     * turn in degrees, then translation. Sampling takes the inverse. Assimp's V flip has
+     * negated the translation's v and the angle.
+     */
+    Kakshya::MeshAssemblyUvTransform fbx_uv_transform(const aiUVTransform& held)
+    {
+        const float turn = glm::radians(-held.mRotation);
+        const float c = std::cos(turn);
+        const float s = std::sin(turn);
+        const glm::vec2 translation(held.mTranslation.x, -held.mTranslation.y);
+        const glm::vec2 inverse_scale(
+            held.mScaling.x != 0.0F ? 1.0F / held.mScaling.x : 1.0F,
+            held.mScaling.y != 0.0F ? 1.0F / held.mScaling.y : 1.0F);
+        const glm::mat2 linear = glm::mat2(inverse_scale.x, 0.0F, 0.0F, inverse_scale.y) * glm::mat2(c, s, -s, c);
+        return {
+            .linear = linear,
+            .offset = linear * glm::vec2(-translation.x, translation.y - 1.0F) + glm::vec2(0.0F, 1.0F)
+        };
+    }
+
+    /** Other formats hold Assimp's own meaning: scale and turn about the middle of the image. */
+    Kakshya::MeshAssemblyUvTransform centred_uv_transform(const aiUVTransform& held)
+    {
+        const float c = std::cos(held.mRotation);
+        const float s = std::sin(held.mRotation);
+        const glm::mat2 linear = glm::mat2(held.mScaling.x, 0.0F, 0.0F, held.mScaling.y) * glm::mat2(c, s, -s, c);
+        const glm::vec2 middle(0.5F);
+        const glm::vec2 shift(held.mTranslation.x, -held.mTranslation.y);
+        return { .linear = linear, .offset = middle + linear * (shift - middle) };
+    }
+
+    using UvTransformReader = Kakshya::MeshAssemblyUvTransform (*)(const aiUVTransform&);
+
+    UvTransformReader uv_transform_reader(const std::filesystem::path& file)
+    {
+        auto ext = file.extension().string();
+        std::ranges::transform(ext, ext.begin(), ::tolower);
+        if (ext == ".gltf" || ext == ".glb" || ext == ".vrm") {
+            return gltf_uv_transform;
+        }
+        return ext == ".fbx" ? fbx_uv_transform : centred_uv_transform;
+    }
+
     std::optional<Kakshya::MeshAssemblyTexture> texture_at(
         const aiScene& scene, const aiMaterial& material,
-        aiTextureType type, unsigned int index, EmbeddedImages& decoded)
+        aiTextureType type, unsigned int index, EmbeddedImages& decoded, UvTransformReader placed)
     {
         aiString named;
         if (material.GetTexture(type, index, &named) != AI_SUCCESS || named.length == 0) {
@@ -235,11 +299,7 @@ namespace {
         read_filters(material, type, index, texture);
         aiUVTransform transform;
         if (material.Get(AI_MATKEY_UVTRANSFORM(type, index), transform) == AI_SUCCESS) {
-            texture.transform = Kakshya::MeshAssemblyUvTransform {
-                .offset = { transform.mTranslation.x, transform.mTranslation.y },
-                .scale = { transform.mScaling.x, transform.mScaling.y },
-                .rotation = transform.mRotation
-            };
+            texture.transform = placed(transform);
         }
         int uv_set {};
         if (material.Get(AI_MATKEY_UVWSRC(type, index), uv_set) == AI_SUCCESS && uv_set > 0) {
@@ -248,14 +308,15 @@ namespace {
         return texture;
     }
 
-    Kakshya::MeshAssemblyMaps maps_of(const aiScene& scene, const aiMaterial& material, EmbeddedImages& decoded)
+    Kakshya::MeshAssemblyMaps maps_of(const aiScene& scene, const aiMaterial& material, EmbeddedImages& decoded,
+        UvTransformReader placed)
     {
         Kakshya::MeshAssemblyMaps maps;
         std::vector<aiTextureType> claimed;
 
         const auto first = [&](std::initializer_list<aiTextureType> types) -> std::optional<Kakshya::MeshAssemblyTexture> {
             for (const aiTextureType type : types) {
-                if (auto texture = texture_at(scene, material, type, 0, decoded)) {
+                if (auto texture = texture_at(scene, material, type, 0, decoded, placed)) {
                     claimed.push_back(type);
                     return texture;
                 }
@@ -275,7 +336,7 @@ namespace {
             const auto type = static_cast<aiTextureType>(value);
             const unsigned int begin = std::ranges::find(claimed, type) != claimed.end() ? 1U : 0U;
             for (unsigned int index = begin; index < material.GetTextureCount(type); ++index) {
-                if (auto texture = texture_at(scene, material, type, index, decoded)) {
+                if (auto texture = texture_at(scene, material, type, index, decoded, placed)) {
                     maps.others.push_back({ .use = aiTextureTypeToString(type),
                         .index = index,
                         .texture = std::move(*texture) });
@@ -386,6 +447,24 @@ namespace {
         }
         if (material.Get(AI_MATKEY_GLTF_ALPHACUTOFF, factor) == AI_SUCCESS) {
             surface.alpha_cutoff = factor;
+        }
+
+        if ((material.Get(AI_MATKEY_GLTF_TEXTURE_SCALE(aiTextureType_NORMALS, 0), factor) == AI_SUCCESS
+                || material.Get(AI_MATKEY_OBJ_BUMPMULT_NORMALS(0), factor) == AI_SUCCESS)
+            && factor != 1.0F) {
+            surface.normal_scale = factor;
+            known = true;
+        }
+        if ((material.Get(AI_MATKEY_GLTF_TEXTURE_STRENGTH(aiTextureType_LIGHTMAP, 0), factor) == AI_SUCCESS
+                || material.Get(AI_MATKEY_GLTF_TEXTURE_STRENGTH(aiTextureType_AMBIENT_OCCLUSION, 0), factor) == AI_SUCCESS)
+            && factor != 1.0F) {
+            surface.occlusion_strength = factor;
+            known = true;
+        }
+        int shading {};
+        if (material.Get(AI_MATKEY_SHADING_MODEL, shading) == AI_SUCCESS && shading == aiShadingMode_Unlit) {
+            surface.unlit = true;
+            known = true;
         }
 
         if (!known) {
@@ -1226,7 +1305,7 @@ ModelReader::assemble(bool beside_the_tree) const
             if (ai_material->Get(AI_MATKEY_NAME, name) == AI_SUCCESS) {
                 material.name = name.C_Str();
             }
-            auto maps = maps_of(*s, *ai_material, m_impl->embedded);
+            auto maps = maps_of(*s, *ai_material, m_impl->embedded, uv_transform_reader(m_impl->path));
             if (maps.base_color) {
                 material.diffuse_path = maps.base_color->path;
                 material.diffuse_embedded = is_embedded(*s, material.diffuse_path);

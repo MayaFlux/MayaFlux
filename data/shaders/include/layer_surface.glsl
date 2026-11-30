@@ -15,7 +15,9 @@ layout(location = 10) in vec4 in_map_uv1;
 layout(location = 11) in vec4 in_map_uv2;
 
 #define SURFACE_IMAGE_COUNT 6u
-#define SURFACE_VALUE_COUNT 15u
+#define SURFACE_VALUE_COUNT 16u
+/** The normal scale, occlusion strength and whether unlit. */
+#define SURFACE_SHADING 15u
 
 #define SURFACE_ALPHA_MASK 1u
 #define SURFACE_ALPHA_BLEND 2u
@@ -95,6 +97,11 @@ uint layer_surface_set(uint entry, uint position)
     return uint(layer_value(entry, 4u + 2u * position).w) / 4u;
 }
 
+mat2 layer_surface_uv_matrix(vec4 columns)
+{
+    return mat2(columns.xy, columns.zw);
+}
+
 vec2 layer_surface_map_uv(uint position)
 {
     vec4 pair = position < 2u ? in_map_uv0 : (position < 4u ? in_map_uv1 : in_map_uv2);
@@ -112,7 +119,7 @@ vec4 layer_surface_sample(uint entry, uint position, vec2 uv, vec2 dx, vec2 dy)
         return layer_sample(entry, position, uv, dx, dy);
     }
 
-    vec4 placed = layer_value(entry, 3u + 2u * position);
+    vec4 columns = layer_value(entry, 3u + 2u * position);
     vec4 sampling = layer_value(entry, 4u + 2u * position);
     if (layer_surface_set(entry, position) > 0u) {
         uv = layer_surface_map_uv(position);
@@ -120,19 +127,17 @@ vec4 layer_surface_sample(uint entry, uint position, vec2 uv, vec2 dx, vec2 dy)
         dy = dFdy(uv);
     }
 
-    float c = cos(sampling.x);
-    float s = sin(sampling.x);
-    mat2 turn = mat2(c, s, -s, c);
-
-    vec2 at = placed.xy + placed.zw * (turn * uv);
-    uvec2 mode = uvec2(sampling.yz);
+    mat2 linear = layer_surface_uv_matrix(columns);
+    vec2 at = linear * uv + sampling.xy;
+    uint wraps = uint(sampling.z);
+    uvec2 mode = uvec2(wraps % 4u, wraps / 4u);
     bool outside_u = mode.x == SURFACE_WRAP_DECAL && (at.x < 0.0 || at.x > 1.0);
     bool outside_v = mode.y == SURFACE_WRAP_DECAL && (at.y < 0.0 || at.y > 1.0);
     if (outside_u || outside_v) {
         return vec4(1.0);
     }
-    vec2 gx = placed.zw * (turn * dx);
-    vec2 gy = placed.zw * (turn * dy);
+    vec2 gx = linear * dx;
+    vec2 gy = linear * dy;
     at.x = layer_surface_wrap(at.x, mode.x, layer_surface_half_texel(entry, position, 0, gx, gy));
     at.y = layer_surface_wrap(at.y, mode.y, layer_surface_half_texel(entry, position, 1, gx, gy));
 
@@ -168,6 +173,25 @@ vec4 layer_surface_color(uint entry, vec4 color, float plain_cutoff)
         discard;
     }
     return vec4(surface.rgb, 1.0);
+}
+
+/** Whether an entry's surface shows its colour as it is, under any light. */
+bool layer_surface_unlit(uint entry)
+{
+    return layer_holds_surface() && layer_value(entry, SURFACE_SHADING).z > 0.5;
+}
+
+/** The light an entry's surface gives off at uv, none for a caller's own table. */
+vec3 layer_surface_emission(uint entry, vec2 uv, vec2 dx, vec2 dy)
+{
+    if (!layer_holds_surface()) {
+        return vec3(0.0);
+    }
+    vec3 emission = layer_value(entry, 1u).rgb;
+    if (layer_present(entry, SURFACE_EMISSIVE)) {
+        emission *= layer_surface_sample(entry, SURFACE_EMISSIVE, uv, dx, dy).rgb;
+    }
+    return emission;
 }
 
 /**

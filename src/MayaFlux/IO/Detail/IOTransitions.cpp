@@ -99,6 +99,9 @@ void configure_camera_container(
 
 namespace {
 
+    constexpr uint32_t k_layer_images = 6;
+    constexpr uint32_t k_layer_values = 16;
+
     struct ResolvedTextures {
         std::unordered_map<std::string, std::shared_ptr<Core::VKImage>> images;
         IO::ImageReader reader;
@@ -145,27 +148,6 @@ namespace {
 
         const auto format = colour && stored.format == ImageFormat::RGBA8 ? ImageFormat::RGBA8_SRGB : stored.format;
         return loom.create_2d(stored.width, stored.height, format, stored.data());
-    }
-
-    /** @brief The turn of a UV transform, as the table's shaders apply it. */
-    glm::mat2 uv_turn(float rotation)
-    {
-        const float c = std::cos(rotation);
-        const float s = std::sin(rotation);
-        return { c, s, -s, c };
-    }
-
-    /**
-     * @brief The offset that places a transform in stored texture coordinates.
-     *
-     * A reader's transform scales and turns about the middle of the image, over
-     * coordinates whose v runs up it.
-     */
-    glm::vec2 uv_offset(const Kakshya::MeshAssemblyUvTransform& transform)
-    {
-        const glm::vec2 middle(0.5F);
-        const glm::vec2 shift(transform.offset.x, -transform.offset.y);
-        return middle + transform.scale * (uv_turn(transform.rotation) * (shift - middle));
     }
 
     /**
@@ -334,6 +316,7 @@ namespace {
             glm::vec4(surface.emissive, surface.alpha_cutoff),
             glm::vec4(metallic, roughness, static_cast<float>(surface.alpha), surface.double_sided ? 1.0F : 0.0F)
         };
+        entry.second.reserve(k_layer_values);
 
         const bool packed = maps.metalness && maps.roughness
             && texture_identity(*maps.metalness) == texture_identity(*maps.roughness);
@@ -348,11 +331,13 @@ namespace {
         for (const auto& [texture, channel] : positions) {
             const auto shown = texture->value_or(Kakshya::MeshAssemblyTexture {});
             const auto transform = shown.transform.value_or(Kakshya::MeshAssemblyUvTransform {});
-            entry.second.emplace_back(uv_offset(transform), transform.scale);
-            entry.second.emplace_back(transform.rotation,
-                static_cast<float>(shown.wrap_u), static_cast<float>(shown.wrap_v),
+            entry.second.emplace_back(transform.linear[0], transform.linear[1]);
+            entry.second.emplace_back(transform.offset,
+                static_cast<float>(shown.wrap_u) + 4.0F * static_cast<float>(shown.wrap_v),
                 channel + 4.0F * static_cast<float>(shown.uv_set));
         }
+        entry.second.emplace_back(surface.normal_scale, surface.occlusion_strength,
+            surface.unlit ? 1.0F : 0.0F, 0.0F);
         return entry;
     }
 
@@ -384,9 +369,6 @@ std::shared_ptr<Buffers::LayerTable> make_layer_table(
 }
 
 namespace {
-
-    constexpr uint32_t k_layer_images = 6;
-    constexpr uint32_t k_layer_values = 15;
 
     /** @brief Four channel pixels as 8 bit, float colour encoded as sRGB. */
     std::optional<Kakshya::ImageData> eight_bit(const Kakshya::ImageData& pixels, bool colour)
@@ -466,29 +448,27 @@ namespace {
     Kakshya::MeshAssemblyTexture layer_texture(const std::vector<glm::vec4>& values, uint32_t position,
         std::string name, Kakshya::ImageData image, const std::optional<Portal::Graphics::SamplerConfig>& sampler)
     {
-        const glm::vec4 placed = values[3 + 2 * static_cast<size_t>(position)];
+        const glm::vec4 linear = values[3 + 2 * static_cast<size_t>(position)];
         const glm::vec4 sampling = values[4 + 2 * static_cast<size_t>(position)];
+        const auto wraps = static_cast<uint32_t>(sampling.z);
 
         Kakshya::MeshAssemblyTexture texture {
             .path = std::move(name),
             .image = std::make_shared<const Kakshya::ImageData>(std::move(image)),
-            .wrap_u = static_cast<Kakshya::MeshAssemblyWrap>(static_cast<int>(sampling.y)),
-            .wrap_v = static_cast<Kakshya::MeshAssemblyWrap>(static_cast<int>(sampling.z))
+            .wrap_u = static_cast<Kakshya::MeshAssemblyWrap>(wraps % 4U),
+            .wrap_v = static_cast<Kakshya::MeshAssemblyWrap>(wraps / 4U)
         };
         texture.uv_set = static_cast<uint32_t>(sampling.w) / 4U;
         if (sampler) {
             read_sampler(*sampler, texture);
         }
 
-        const glm::vec2 offset(placed.x, placed.y);
-        const glm::vec2 scale(placed.z, placed.w);
-        if ((offset != glm::vec2(0.0F) || scale != glm::vec2(1.0F) || sampling.x != 0.0F)
-            && scale.x != 0.0F && scale.y != 0.0F) {
-            const glm::vec2 middle(0.5F);
-            const glm::vec2 shift = middle + glm::transpose(uv_turn(sampling.x)) * ((offset - middle) / scale);
-            texture.transform = Kakshya::MeshAssemblyUvTransform {
-                .offset = { shift.x, -shift.y }, .scale = scale, .rotation = sampling.x
-            };
+        const Kakshya::MeshAssemblyUvTransform transform {
+            .linear = { glm::vec2(linear.x, linear.y), glm::vec2(linear.z, linear.w) },
+            .offset = { sampling.x, sampling.y }
+        };
+        if (transform.linear != glm::mat2(1.0F) || transform.offset != glm::vec2(0.0F)) {
+            texture.transform = transform;
         }
         return texture;
     }
@@ -589,7 +569,10 @@ std::optional<Kakshya::MeshAssemblyMaterial> read_layer_material(
         .emissive = glm::vec3(values[1]),
         .alpha_cutoff = values[1].w,
         .alpha = static_cast<Kakshya::MeshAssemblyAlpha>(static_cast<int>(values[2].z)),
-        .double_sided = values[2].w != 0.0F });
+        .double_sided = values[2].w != 0.0F,
+        .normal_scale = values[15].x,
+        .occlusion_strength = values[15].y,
+        .unlit = values[15].z != 0.0F });
     if (maps.base_color) {
         material.diffuse_path = maps.base_color->path;
         material.diffuse_embedded = true;

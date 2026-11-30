@@ -900,12 +900,11 @@ namespace {
             stated(2, texture.mip_filter);
         } else if (field == "_uvSet" && numbers && numbers->size() == 1) {
             texture.uv_set = static_cast<uint32_t>(numbers->front());
-        } else if (field == "_transform" && numbers && numbers->size() == 5) {
-            const auto& n = *numbers;
+        } else if (field == "_transform" && numbers && numbers->size() == 6) {
+            const auto at = [&numbers](size_t i) { return static_cast<float>((*numbers)[i]); };
             texture.transform = Kakshya::MeshAssemblyUvTransform {
-                .offset = { static_cast<float>(n[0]), static_cast<float>(n[1]) },
-                .scale = { static_cast<float>(n[2]), static_cast<float>(n[3]) },
-                .rotation = static_cast<float>(n[4])
+                .linear = { glm::vec2(at(0), at(1)), glm::vec2(at(2), at(3)) },
+                .offset = { at(4), at(5) }
             };
         }
     }
@@ -948,6 +947,12 @@ namespace {
             surface.alpha = static_cast<Kakshya::MeshAssemblyAlpha>(static_cast<int>(numbers->front()));
         } else if (name == "doubleSided") {
             surface.double_sided = numbers->front() != 0.0;
+        } else if (name == "normalScale") {
+            surface.normal_scale = at(0);
+        } else if (name == "occlusionStrength") {
+            surface.occlusion_strength = at(0);
+        } else if (name == "unlit") {
+            surface.unlit = numbers->front() != 0.0;
         }
     }
 

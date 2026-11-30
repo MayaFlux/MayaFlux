@@ -23,6 +23,10 @@ void main()
 
     vec4 base = layer_surface_sample(in_entry, 0u, in_uv, dx, dy) * vec4(in_color, 1.0);
     base = layer_surface_color(in_entry, base, 0.0);
+    if (layer_surface_unlit(in_entry)) {
+        out_color = base;
+        return;
+    }
 
     SurfaceFragment surface = layer_surface_fragment(in_entry, base.rgb, in_uv, dx, dy, in_normal, in_tangent, in_placed_pos, in_eye);
     surface.emissive *= in_scalar;

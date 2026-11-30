@@ -1012,9 +1012,9 @@ namespace {
                 OInt32ArrayProperty(params, prefix + "_filter").set(Int32ArraySample(filters.data(), filters.size()));
             }
             if (texture.transform) {
-                const std::array<float, 5> held {
-                    texture.transform->offset.x, texture.transform->offset.y,
-                    texture.transform->scale.x, texture.transform->scale.y, texture.transform->rotation
+                const auto& [linear, offset] = *texture.transform;
+                const std::array<float, 6> held {
+                    linear[0].x, linear[0].y, linear[1].x, linear[1].y, offset.x, offset.y
                 };
                 OFloatArrayProperty(params, prefix + "_transform").set(FloatArraySample(held.data(), held.size()));
             }
@@ -1052,6 +1052,9 @@ namespace {
                 OFloatProperty(params, "alphaCutoff").set(surface->alpha_cutoff);
                 OInt32Property(params, "alpha").set(static_cast<int32_t>(surface->alpha));
                 OBoolProperty(params, "doubleSided").set(Alembic::Util::bool_t(surface->double_sided));
+                OFloatProperty(params, "normalScale").set(surface->normal_scale);
+                OFloatProperty(params, "occlusionStrength").set(surface->occlusion_strength);
+                OBoolProperty(params, "unlit").set(Alembic::Util::bool_t(surface->unlit));
             }
             for (size_t i = 0; i < slots.size(); ++i) {
                 if (*slots[i]) {

@@ -100,9 +100,10 @@ namespace {
      */
     class Textures {
     public:
-        Textures(std::filesystem::path model, bool inside)
+        Textures(std::filesystem::path model, bool inside, bool transforms)
             : m_model(std::move(model))
             , m_inside(inside)
+            , m_transforms(transforms)
         {
         }
 
@@ -153,12 +154,43 @@ namespace {
 
         [[nodiscard]] bool inside() const { return m_inside; }
 
+        /** @brief Whether the format states UV transforms. */
+        [[nodiscard]] bool transforms() const { return m_transforms; }
+
     private:
         std::filesystem::path m_model;
         bool m_inside;
+        bool m_transforms;
         std::unordered_map<const void*, std::string> m_named;
         std::vector<aiTexture*> m_embedded;
     };
+
+    /**
+     * @brief A UV transform as FBX states one: scale, turn in degrees and translation of the
+     *        texture over coordinates whose v runs up. Empty for one that shears.
+     */
+    std::optional<aiUVTransform> fbx_uv_transform(const Kakshya::MeshAssemblyUvTransform& transform)
+    {
+        const glm::mat2& linear = transform.linear;
+        const glm::vec2 first(linear[0].x, linear[1].x);
+        const glm::vec2 second(linear[0].y, linear[1].y);
+        const float first_length = glm::length(first);
+        const float second_length = glm::length(second);
+        if (!(first_length > 0.0F) || !(second_length > 0.0F)
+            || std::abs(glm::dot(first, second)) > 1e-4F * first_length * second_length) {
+            return std::nullopt;
+        }
+
+        const float turn = std::atan2(second.x, second.y);
+        const float along_first = glm::dot(first, glm::vec2(std::cos(turn), -std::sin(turn)));
+        const glm::vec2 placed = glm::inverse(linear) * (transform.offset - glm::vec2(0.0F, 1.0F));
+
+        aiUVTransform out;
+        out.mScaling = { 1.0F / std::copysign(first_length, along_first), 1.0F / second_length };
+        out.mRotation = glm::degrees(turn);
+        out.mTranslation = { -placed.x, placed.y + 1.0F };
+        return out;
+    }
 
     void add_texture(aiMaterial& out, aiTextureType type, unsigned int index,
         const Kakshya::MeshAssemblyTexture& texture, Textures& textures)
@@ -205,12 +237,13 @@ namespace {
         const int uv_set = static_cast<int>(texture.uv_set);
         out.AddProperty(&uv_set, 1, AI_MATKEY_UVWSRC(type, index));
 
-        if (texture.transform) {
-            aiUVTransform transform;
-            transform.mTranslation = { texture.transform->offset.x, texture.transform->offset.y };
-            transform.mScaling = { texture.transform->scale.x, texture.transform->scale.y };
-            transform.mRotation = texture.transform->rotation;
-            out.AddProperty(&transform, 1, AI_MATKEY_UVTRANSFORM(type, index));
+        if (texture.transform && textures.transforms()) {
+            if (const auto transform = fbx_uv_transform(*texture.transform)) {
+                out.AddProperty(&*transform, 1, AI_MATKEY_UVTRANSFORM(type, index));
+            } else {
+                MF_WARN(Journal::Component::IO, Journal::Context::FileIO,
+                    "AssimpModelWriter: the UV transform of '{}' shears, which FBX cannot state", texture.path);
+            }
         }
     }
 
@@ -270,6 +303,17 @@ namespace {
                                                                               : "OPAQUE");
             out->AddProperty(&alpha, AI_MATKEY_GLTF_ALPHAMODE);
             out->AddProperty(&surface->alpha_cutoff, 1, AI_MATKEY_GLTF_ALPHACUTOFF);
+            out->AddProperty(&surface->normal_scale, 1, AI_MATKEY_GLTF_TEXTURE_SCALE(aiTextureType_NORMALS, 0));
+            for (const aiTextureType type : { aiTextureType_LIGHTMAP, aiTextureType_AMBIENT_OCCLUSION }) {
+                out->AddProperty(&surface->occlusion_strength, 1, AI_MATKEY_GLTF_TEXTURE_STRENGTH(type, 0));
+            }
+            int shading {};
+            const bool held_unlit = out->Get(AI_MATKEY_SHADING_MODEL, shading) == AI_SUCCESS
+                && shading == aiShadingMode_Unlit;
+            if (surface->unlit != held_unlit) {
+                const aiShadingMode model = surface->unlit ? aiShadingMode_Unlit : aiShadingMode_PBR_BRDF;
+                out->AddProperty(&model, 1, AI_MATKEY_SHADING_MODEL);
+            }
         }
 
         const auto* maps = material.facets.get<Kakshya::MeshAssemblyMaps>();
@@ -982,7 +1026,8 @@ bool AssimpModelWriter::write(
     }
 
     const auto resolved = resolve_write_path(filepath);
-    Textures textures(std::filesystem::path(resolved), format_id == "gltf2" || format_id == "glb2");
+    Textures textures(std::filesystem::path(resolved), format_id == "gltf2" || format_id == "glb2",
+        format_id.starts_with("fbx"));
 
     // NOLINTBEGIN(cppcoreguidelines-owning-memory)
     // aiScene is a C-style struct: every array is a raw owning pointer freed

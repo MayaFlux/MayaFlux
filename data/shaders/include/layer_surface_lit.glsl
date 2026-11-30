@@ -27,11 +27,15 @@ vec3 layer_surface_normal_vector(uint entry, vec2 uv, vec2 dx, vec2 dy)
     uint layout_kind = layer_holds_surface()
         ? uint(layer_value(entry, 4u + 2u * SURFACE_NORMAL).w) % 4u
         : 0u;
-    if (layout_kind == 0u) {
-        return held * 2.0 - 1.0;
+    vec3 mapped = held * 2.0 - 1.0;
+    if (layout_kind != 0u) {
+        vec2 across = layout_kind == 2u ? held.xy : mapped.xy;
+        mapped = vec3(across, sqrt(max(1.0 - dot(across, across), 0.0)));
     }
-    vec2 across = layout_kind == 2u ? held.xy : held.xy * 2.0 - 1.0;
-    return vec3(across, sqrt(max(1.0 - dot(across, across), 0.0)));
+    if (layer_holds_surface()) {
+        mapped.xy *= layer_value(entry, SURFACE_SHADING).x;
+    }
+    return mapped;
 }
 
 /**
@@ -39,6 +43,7 @@ vec3 layer_surface_normal_vector(uint entry, vec2 uv, vec2 dx, vec2 dy)
  * direction of increasing v, which runs down the image, so the map's green,
  * which points up it, is taken against it. Stored tangents belong to the first
  * UV set, so a map on another takes its frame from the screen derivatives at at.
+ * Either frame follows the map's UV matrix.
  */
 vec3 layer_surface_normal(uint entry, vec2 uv, vec2 dx, vec2 dy, vec3 normal, vec4 tangent, vec3 at)
 {
@@ -50,12 +55,15 @@ vec3 layer_surface_normal(uint entry, vec2 uv, vec2 dx, vec2 dy, vec3 normal, ve
         return normal;
     }
     vec3 n = normal * inversesqrt(normal_sq);
+    mat2 linear = layer_holds_surface()
+        ? layer_surface_uv_matrix(layer_value(entry, 3u + 2u * SURFACE_NORMAL))
+        : mat2(1.0);
     if (layer_surface_set(entry, SURFACE_NORMAL) > 0u) {
         vec2 set_uv = layer_surface_map_uv(SURFACE_NORMAL);
         vec3 px = dFdx(at);
         vec3 py = dFdy(at);
-        vec2 tx = dFdx(set_uv);
-        vec2 ty = dFdy(set_uv);
+        vec2 tx = linear * dFdx(set_uv);
+        vec2 ty = linear * dFdy(set_uv);
         float turn = dot(cross(px, py), n) < 0.0 ? -1.0 : 1.0;
         vec3 across_y = cross(py, n);
         vec3 across_x = cross(n, px);
@@ -76,6 +84,13 @@ vec3 layer_surface_normal(uint entry, vec2 uv, vec2 dx, vec2 dy, vec3 normal, ve
     }
     along *= inversesqrt(along_sq);
     vec3 down = cross(n, along) * (tangent.w < 0.0 ? -1.0 : 1.0);
+    if (abs(determinant(linear)) > 1e-8) {
+        mat2 back = inverse(linear);
+        vec3 toward_u = along * back[0].x + down * back[0].y;
+        vec3 toward_v = along * back[1].x + down * back[1].y;
+        along = normalize(toward_u);
+        down = normalize(toward_v);
+    }
 
     vec3 mapped = layer_surface_normal_vector(entry, uv, dx, dy);
     return normalize(along * mapped.x - down * mapped.y + n * mapped.z);
@@ -132,12 +147,10 @@ SurfaceFragment layer_surface_fragment(
         entry, SURFACE_ROUGHNESS_MAP, held.y, uv, dx, dy, SURFACE_ROUGHNESS);
     fragment.normal = layer_surface_face(
         entry, layer_surface_normal(entry, uv, dx, dy, normal, tangent, at), normal, at, eye);
-    fragment.emissive = layer_value(entry, 1u).rgb;
-    if (layer_present(entry, SURFACE_EMISSIVE)) {
-        fragment.emissive *= layer_surface_sample(entry, SURFACE_EMISSIVE, uv, dx, dy).rgb;
-    }
+    fragment.emissive = layer_surface_emission(entry, uv, dx, dy);
     if (layer_present(entry, SURFACE_OCCLUSION)) {
-        fragment.occlusion = layer_surface_sample(entry, SURFACE_OCCLUSION, uv, dx, dy).r;
+        fragment.occlusion = mix(1.0, layer_surface_sample(entry, SURFACE_OCCLUSION, uv, dx, dy).r,
+            layer_value(entry, SURFACE_SHADING).y);
     }
     return fragment;
 }

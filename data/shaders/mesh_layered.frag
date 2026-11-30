@@ -38,4 +38,7 @@ void main()
         sampled = layer_surface_sample(entry, 0u, sample_uv, dx, dy) * vec4(in_color, 1.0);
     }
     out_color = layer_surface_color(entry, sampled, 0.5);
+    if (!layer_surface_unlit(entry)) {
+        out_color.rgb += layer_surface_emission(entry, sample_uv, dx, dy);
+    }
 }

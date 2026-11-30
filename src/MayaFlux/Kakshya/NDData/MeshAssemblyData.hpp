@@ -165,8 +165,10 @@ enum class MeshAssemblyAlpha : uint8_t {
  * @brief The colour and factors a material names, kept in its facets by the readers that know them.
  *
  * base_color is the diffuse or base colour with its opacity in the alpha. alpha_cutoff applies
- * under MeshAssemblyAlpha::Mask. A reader that finds none of them leaves the facet out, and a
- * consumer reads it with facets.get<MeshAssemblySurface>().
+ * under MeshAssemblyAlpha::Mask. normal_scale multiplies the two tangent channels of the normal
+ * map, occlusion_strength is how far the occlusion map applies, and an unlit surface shows its
+ * colour as it is. A reader that finds none of them leaves the facet out, and a consumer reads it
+ * with facets.get<MeshAssemblySurface>().
  */
 struct MeshAssemblySurface {
     glm::vec4 base_color { 1.0F };
@@ -176,6 +178,9 @@ struct MeshAssemblySurface {
     float alpha_cutoff { 0.5F };
     MeshAssemblyAlpha alpha { MeshAssemblyAlpha::Opaque };
     bool double_sided {};
+    float normal_scale { 1.0F };
+    float occlusion_strength { 1.0F };
+    bool unlit {};
 };
 
 MF_DESCRIBE(MeshAssemblySurface)
@@ -188,11 +193,14 @@ enum class MeshAssemblyWrap : uint8_t {
     Decal
 };
 
-/** @brief The offset, scale and rotation in radians a material applies to texture coordinates. */
+/**
+ * @brief The affine map a material applies to texture coordinates: linear * uv + offset.
+ *
+ * Both sides are stored coordinates, whose v runs down the image.
+ */
 struct MeshAssemblyUvTransform {
+    glm::mat2 linear { 1.0F };
     glm::vec2 offset { 0.0F };
-    glm::vec2 scale { 1.0F };
-    float rotation {};
 };
 
 /** @brief How a texture is read between its texels. */

@@ -76,12 +76,13 @@ MAYAFLUX_API MaterialResolver make_material_resolver(const std::string& filepath
  * Entry n is material n, and one blank entry follows them for what has no material.
  *
  * Each entry has six images (base colour with any opacity map as alpha, normal,
- * metalness, roughness, emissive, occlusion) and fifteen values: base colour
+ * metalness, roughness, emissive, occlusion) and sixteen values: base colour
  * factor; emissive factor and alpha cutoff; metallic, roughness,
- * MeshAssemblyAlpha and whether double sided; then for each image its UV offset and scale, and its
- * rotation, wrap u, wrap v, and colour channel plus four times the UV set. A negative metallic or roughness
- * leaves the renderer's. The UV values apply to stored coordinates as
- * offset + scale * (rotation * uv).
+ * MeshAssemblyAlpha and whether double sided; then for each image the two columns of its UV
+ * matrix, and its UV offset, wrap u plus four times wrap v, and colour channel plus four times
+ * the UV set; last the normal scale, occlusion strength and whether unlit. A negative metallic or
+ * roughness leaves the renderer's. The UV values apply to stored coordinates as
+ * matrix * uv + offset.
  *
  * A base colour factor multiplies its image. A diffuse colour from a format
  * without one (FBX, OBJ) is replaced by the image, keeping only its opacity.
