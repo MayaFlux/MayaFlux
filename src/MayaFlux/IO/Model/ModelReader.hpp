@@ -375,11 +375,12 @@ namespace Detail {
      * written, in a textures folder and then beside the model.
      *
      * @param reader Decodes a named file; pass the same one for every texture of a model.
+     * @param keep_blocks Keep a named file's block compressed data, for upload alone.
      * @return nullptr when there are neither.
      */
     [[nodiscard]] std::shared_ptr<const Kakshya::ImageData> texture_pixels(
         const Kakshya::MeshAssemblyTexture& texture, const std::filesystem::path& model_directory,
-        ImageReader& reader);
+        ImageReader& reader, bool keep_blocks = false);
 
     /**
      * @brief A cut out material's base colour with its opacity map as alpha.

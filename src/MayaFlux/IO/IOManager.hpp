@@ -21,8 +21,10 @@
 
 #include <future>
 
+extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavutil/pixfmt.h>
+}
 
 namespace MayaFlux::Core {
 class VKImage;

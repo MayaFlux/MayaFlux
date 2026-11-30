@@ -21,8 +21,9 @@ struct ShaderConfig;
  * @class LayerTable
  * @brief Entries of images and numbers that a shader reads by index.
  *
- * Images are copied into array images, one per source format, so the number of
- * entries and images does not change how many descriptors a draw uses. An entry
+ * Images are copied into array images, one per source format and size, with mip
+ * levels, so the number of entries and images does not change how many
+ * descriptors a draw uses. An entry
  * is a list of images and a list of values. What each position and value means
  * is decided by whoever fills the table and by the shader that reads it.
  *
@@ -38,7 +39,7 @@ public:
     /** @brief The images and values of one entry. An image may be null. */
     using Entry = std::pair<std::vector<std::shared_ptr<Core::VKImage>>, std::vector<glm::vec4>>;
 
-    /** @brief The most source formats a table holds. */
+    /** @brief The most arrays a table holds. */
     static constexpr uint32_t k_arrays = 8;
 
     /** @brief The specialization constant of the records address, low word; the high word follows it. */
@@ -76,8 +77,12 @@ public:
      * @brief Build a table, copying every image into its array.
      * @param entries One per index. All have the same number of images and of values.
      *        A source is a single layer 2D color image.
-     * @param max_extent Largest width or height of an array. Zero keeps the largest source's.
-     *        Sources of another size are stretched to their array's.
+     * @param max_extent Largest width or height of an array. Zero keeps the sources' own.
+     *
+     * Sources of one format are stretched to their largest size only where one
+     * array per size would take more than k_arrays. Block compressed sources are
+     * copied as they are, with the levels they hold, and are decompressed where
+     * they exceed @p max_extent or the arrays run out.
      * @return nullptr, with the reason logged, for unusable entries or more than k_arrays formats.
      */
     [[nodiscard]] static std::shared_ptr<LayerTable> create(
@@ -110,6 +115,8 @@ public:
 
     /**
      * @brief Read an entry's image back, at its array's size and format. Blocking.
+     *
+     * A block compressed array reads back decompressed.
      * @return nullopt where the entry has none or it cannot be read.
      */
     [[nodiscard]] std::optional<Kakshya::ImageData> download_image(uint32_t entry, uint32_t position) const;

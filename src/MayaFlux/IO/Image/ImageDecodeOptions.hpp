@@ -27,6 +27,12 @@ enum class ColorEncoding : uint8_t {
  *   are computed in linear light when the encoding is Srgb.
  * - Expansions replicate grey and add opaque alpha.
  *
+ * ## Block compression
+ *
+ * With keep_blocks, a DDS file holding BC1 to BC7 data gives those blocks and
+ * their mip levels untouched, whatever channel count is asked for. The Srgb
+ * encoding names the sRGB variant of the format where it has one.
+ *
  * ## Encoding
  *
  * - Linear stores the decoded samples unchanged.
@@ -38,6 +44,7 @@ enum class ColorEncoding : uint8_t {
 struct ImageDecodeOptions {
     int desired_channels { 4 }; ///< Channels in the result, 0 keeps the source layout
     ColorEncoding encoding { ColorEncoding::Linear }; ///< Encoding of the source samples
+    bool keep_blocks { false }; ///< Keep block compressed data instead of decoding it
 
     ImageDecodeOptions() = default;
 

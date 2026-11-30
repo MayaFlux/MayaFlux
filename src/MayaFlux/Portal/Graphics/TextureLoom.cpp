@@ -1,5 +1,6 @@
 #include "TextureLoom.hpp"
 
+#include "MayaFlux/Kakshya/Utils/PixelStorage.hpp"
 #include "MayaFlux/Core/Backends/Graphics/Vulkan/BackendResoureManager.hpp"
 #include "MayaFlux/Core/Backends/Graphics/Vulkan/VKCommandManager.hpp"
 #include "MayaFlux/Core/Backends/Graphics/Vulkan/VKImage.hpp"
@@ -108,16 +109,12 @@ std::shared_ptr<Core::VKImage> TextureLoom::create_2d(
     }
 
     if (data) {
-        if (!image->supports_host_transfer()) {
-            MF_ERROR(Journal::Component::Portal, Journal::Context::ImageProcessing,
-                "Format {} does not support immediate host image upload",
-                vk::to_string(vk_format));
-            m_resource_manager->cleanup_image(image);
-            return nullptr;
-        }
-        size_t data_size = calculate_image_size(width, height, 1, format);
+        const bool compressed = Kakshya::block_bytes(format) > 0;
+        const size_t data_size = compressed
+            ? Kakshya::compressed_image_bytes(format, width, height, mip_levels)
+            : calculate_image_size(width, height, 1, format);
         upload_data(image, data, data_size);
-        if (mip_levels > 1) {
+        if (mip_levels > 1 && !compressed) {
             generate_mipmaps(image);
         }
     } else {
@@ -243,7 +240,7 @@ std::shared_ptr<Core::VKImage> TextureLoom::create_cubemap(
 
 std::shared_ptr<Core::VKImage> TextureLoom::create_2d_array(
     uint32_t width, uint32_t height, uint32_t layers,
-    ImageFormat format, const void* data)
+    ImageFormat format, const void* data, uint32_t mip_levels)
 {
     if (!is_initialized()) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::ImageProcessing,
@@ -262,7 +259,7 @@ std::shared_ptr<Core::VKImage> TextureLoom::create_2d_array(
         width, height, 1, vk_format,
         Core::VKImage::Usage::TEXTURE_2D,
         Core::VKImage::Type::TYPE_2D,
-        1, layers,
+        mip_levels, layers,
         Kakshya::DataModality::IMAGE_COLOR);
 
     m_resource_manager->initialize_image(image);
@@ -275,8 +272,15 @@ std::shared_ptr<Core::VKImage> TextureLoom::create_2d_array(
     }
 
     if (data) {
-        const size_t total = calculate_image_size(width, height, 1, format) * layers;
+        const bool compressed = Kakshya::block_bytes(format) > 0;
+        const size_t total = (compressed
+                ? Kakshya::compressed_image_bytes(format, width, height, mip_levels)
+                : calculate_image_size(width, height, 1, format))
+            * layers;
         upload_data(image, data, total);
+        if (mip_levels > 1 && !compressed) {
+            generate_mipmaps(image);
+        }
     } else {
         m_resource_manager->transition_image_layout(image, vk::ImageLayout::eShaderReadOnlyOptimal);
     }
@@ -739,6 +743,16 @@ std::optional<Kakshya::ImageData> TextureLoom::download_image(
         return std::nullopt;
     }
 
+    if (Kakshya::block_bytes(*format) > 0) {
+        auto expanded = create_2d(image->get_width(), image->get_height(), Kakshya::decompressed_format(*format));
+        std::optional<Kakshya::ImageData> pixels;
+        if (expanded && blit_layer(image, expanded, { .filter = FilterMode::NEAREST })) {
+            pixels = download_image(expanded);
+        }
+        release_image(expanded);
+        return pixels;
+    }
+
     const size_t byte_count = calculate_image_size(image->get_width(), image->get_height(), 1, *format);
 
     auto result = Kakshya::ImageData::allocate(
@@ -823,6 +837,27 @@ bool TextureLoom::upload_layer(
     }
 
     return m_resource_manager->upload_image_layer(image, layer, data, size);
+}
+
+bool TextureLoom::copy_layer(
+    const std::shared_ptr<Core::VKImage>& src,
+    const std::shared_ptr<Core::VKImage>& dst,
+    uint32_t src_layer,
+    uint32_t dst_layer,
+    SubmitMode mode)
+{
+    if (!is_initialized() || !src || !dst) {
+        MF_ERROR(Journal::Component::Portal, Journal::Context::ImageProcessing,
+            "Invalid parameters for copy_layer");
+        return false;
+    }
+
+    return m_resource_manager->copy_image_layer(src, dst, src_layer, dst_layer, mode);
+}
+
+bool TextureLoom::supports_block_compression() const
+{
+    return is_initialized() && m_resource_manager->supports_block_compression();
 }
 
 bool TextureLoom::can_blit(
@@ -1010,6 +1045,34 @@ vk::Format TextureLoom::to_vulkan_format(ImageFormat format)
         return vk::Format::eD32Sfloat;
     case ImageFormat::DEPTH24_STENCIL8:
         return vk::Format::eD24UnormS8Uint;
+    case ImageFormat::BC1:
+        return vk::Format::eBc1RgbaUnormBlock;
+    case ImageFormat::BC1_SRGB:
+        return vk::Format::eBc1RgbaSrgbBlock;
+    case ImageFormat::BC2:
+        return vk::Format::eBc2UnormBlock;
+    case ImageFormat::BC2_SRGB:
+        return vk::Format::eBc2SrgbBlock;
+    case ImageFormat::BC3:
+        return vk::Format::eBc3UnormBlock;
+    case ImageFormat::BC3_SRGB:
+        return vk::Format::eBc3SrgbBlock;
+    case ImageFormat::BC4:
+        return vk::Format::eBc4UnormBlock;
+    case ImageFormat::BC4_SNORM:
+        return vk::Format::eBc4SnormBlock;
+    case ImageFormat::BC5:
+        return vk::Format::eBc5UnormBlock;
+    case ImageFormat::BC5_SNORM:
+        return vk::Format::eBc5SnormBlock;
+    case ImageFormat::BC6H_UFLOAT:
+        return vk::Format::eBc6HUfloatBlock;
+    case ImageFormat::BC6H_SFLOAT:
+        return vk::Format::eBc6HSfloatBlock;
+    case ImageFormat::BC7:
+        return vk::Format::eBc7UnormBlock;
+    case ImageFormat::BC7_SRGB:
+        return vk::Format::eBc7SrgbBlock;
     default:
         return vk::Format::eR8G8B8A8Unorm;
     }
@@ -1018,6 +1081,21 @@ vk::Format TextureLoom::to_vulkan_format(ImageFormat format)
 size_t TextureLoom::get_bytes_per_pixel(ImageFormat format)
 {
     switch (format) {
+    case ImageFormat::BC1:
+    case ImageFormat::BC1_SRGB:
+    case ImageFormat::BC2:
+    case ImageFormat::BC2_SRGB:
+    case ImageFormat::BC3:
+    case ImageFormat::BC3_SRGB:
+    case ImageFormat::BC4:
+    case ImageFormat::BC4_SNORM:
+    case ImageFormat::BC5:
+    case ImageFormat::BC5_SNORM:
+    case ImageFormat::BC6H_UFLOAT:
+    case ImageFormat::BC6H_SFLOAT:
+    case ImageFormat::BC7:
+    case ImageFormat::BC7_SRGB:
+        return 0;
     case ImageFormat::R8:
         return 1;
     case ImageFormat::RG8:
@@ -1113,6 +1191,35 @@ std::optional<ImageFormat> TextureLoom::from_vulkan_format(vk::Format vk_format)
     case vk::Format::eD24UnormS8Uint:
         return ImageFormat::DEPTH24_STENCIL8;
 
+    case vk::Format::eBc1RgbaUnormBlock:
+        return ImageFormat::BC1;
+    case vk::Format::eBc1RgbaSrgbBlock:
+        return ImageFormat::BC1_SRGB;
+    case vk::Format::eBc2UnormBlock:
+        return ImageFormat::BC2;
+    case vk::Format::eBc2SrgbBlock:
+        return ImageFormat::BC2_SRGB;
+    case vk::Format::eBc3UnormBlock:
+        return ImageFormat::BC3;
+    case vk::Format::eBc3SrgbBlock:
+        return ImageFormat::BC3_SRGB;
+    case vk::Format::eBc4UnormBlock:
+        return ImageFormat::BC4;
+    case vk::Format::eBc4SnormBlock:
+        return ImageFormat::BC4_SNORM;
+    case vk::Format::eBc5UnormBlock:
+        return ImageFormat::BC5;
+    case vk::Format::eBc5SnormBlock:
+        return ImageFormat::BC5_SNORM;
+    case vk::Format::eBc6HUfloatBlock:
+        return ImageFormat::BC6H_UFLOAT;
+    case vk::Format::eBc6HSfloatBlock:
+        return ImageFormat::BC6H_SFLOAT;
+    case vk::Format::eBc7UnormBlock:
+        return ImageFormat::BC7;
+    case vk::Format::eBc7SrgbBlock:
+        return ImageFormat::BC7_SRGB;
+
     default:
         return std::nullopt;
     }
@@ -1169,6 +1276,9 @@ std::optional<ImageFormat> TextureLoom::writable_format(
 size_t TextureLoom::calculate_image_size(
     uint32_t width, uint32_t height, uint32_t depth, ImageFormat format)
 {
+    if (Kakshya::block_bytes(format) > 0) {
+        return Kakshya::compressed_image_bytes(format, width, height) * depth;
+    }
     return static_cast<size_t>(width) * height * depth * get_bytes_per_pixel(format);
 }
 
@@ -1208,6 +1318,28 @@ uint32_t TextureLoom::get_channel_count(ImageFormat format)
 
     case ImageFormat::DEPTH24_STENCIL8:
         return 2;
+
+    case ImageFormat::BC1:
+    case ImageFormat::BC1_SRGB:
+    case ImageFormat::BC2:
+    case ImageFormat::BC2_SRGB:
+    case ImageFormat::BC3:
+    case ImageFormat::BC3_SRGB:
+    case ImageFormat::BC7:
+    case ImageFormat::BC7_SRGB:
+        return 4;
+
+    case ImageFormat::BC4:
+    case ImageFormat::BC4_SNORM:
+        return 1;
+
+    case ImageFormat::BC5:
+    case ImageFormat::BC5_SNORM:
+        return 2;
+
+    case ImageFormat::BC6H_UFLOAT:
+    case ImageFormat::BC6H_SFLOAT:
+        return 3;
 
     default:
         return 0;

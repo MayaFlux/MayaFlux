@@ -884,7 +884,7 @@ namespace Detail {
 
     std::shared_ptr<const Kakshya::ImageData> texture_pixels(
         const Kakshya::MeshAssemblyTexture& texture, const std::filesystem::path& model_directory,
-        ImageReader& reader)
+        ImageReader& reader, bool keep_blocks)
     {
         if (texture.image) {
             return texture.image;
@@ -897,7 +897,9 @@ namespace Detail {
         const auto leaf = std::filesystem::path(named).filename();
         for (const auto& candidate : { model_directory / named, model_directory / "textures" / leaf, model_directory / leaf }) {
             if (std::filesystem::exists(candidate)) {
-                auto loaded = reader.decode_file(candidate);
+                ImageDecodeOptions options;
+                options.keep_blocks = keep_blocks;
+                auto loaded = reader.decode_file(candidate, options);
                 return loaded ? std::make_shared<const Kakshya::ImageData>(std::move(*loaded)) : nullptr;
             }
         }

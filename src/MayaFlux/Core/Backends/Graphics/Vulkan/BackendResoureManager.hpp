@@ -218,6 +218,23 @@ public:
         size_t size);
 
     /**
+     * @brief Copy one array layer between two images of the same format and size.
+     *
+     * Copies every mip level the images share. Both are returned to the layout
+     * they held, or shader read when it was transient.
+     * @return True if the copy was recorded, executed or submitted.
+     */
+    bool copy_image_layer(
+        const std::shared_ptr<VKImage>& src,
+        const std::shared_ptr<VKImage>& dst,
+        uint32_t src_layer,
+        uint32_t dst_layer,
+        SubmitMode mode = SubmitMode::IMMEDIATE);
+
+    /** @brief True when the device has textureCompressionBC, which the backend enables whenever it is there. */
+    [[nodiscard]] bool supports_block_compression() const;
+
+    /**
      * @brief Whether a blit between two formats is supported with a filter.
      *
      * Checks optimal tiling blit source and destination features, and linear
@@ -404,6 +421,13 @@ private:
         vk::PipelineStageFlags2 restore_stage = vk::PipelineStageFlagBits2::eAllCommands,
         SubmitMode mode = SubmitMode::IMMEDIATE);
     void upload_image_host(
+        const std::shared_ptr<VKImage>& image,
+        uint32_t base_layer,
+        uint32_t layer_count,
+        const void* data,
+        size_t size);
+    /** @brief Upload through a staging buffer, for formats the host cannot copy into. Blocking. */
+    void upload_image_staged(
         const std::shared_ptr<VKImage>& image,
         uint32_t base_layer,
         uint32_t layer_count,

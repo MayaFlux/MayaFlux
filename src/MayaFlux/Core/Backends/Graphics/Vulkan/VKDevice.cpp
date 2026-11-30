@@ -679,6 +679,7 @@ bool VKDevice::create_logical_device(vk::Instance /*instance*/, const GraphicsBa
     device_features.shaderSampledImageArrayDynamicIndexing = m_physical_device.getFeatures().shaderSampledImageArrayDynamicIndexing;
     device_features.shaderFloat64 = m_physical_device.getFeatures().shaderFloat64;
     device_features.independentBlend = m_physical_device.getFeatures().independentBlend;
+    device_features.textureCompressionBC = m_physical_device.getFeatures().textureCompressionBC;
 
     std::vector<const char*> device_extensions;
 

@@ -42,6 +42,90 @@ size_t storage_element_size(ImageFormat format)
     }
 }
 
+size_t block_bytes(ImageFormat format)
+{
+    switch (format) {
+    case ImageFormat::BC1:
+    case ImageFormat::BC1_SRGB:
+    case ImageFormat::BC4:
+    case ImageFormat::BC4_SNORM:
+        return 8;
+
+    case ImageFormat::BC2:
+    case ImageFormat::BC2_SRGB:
+    case ImageFormat::BC3:
+    case ImageFormat::BC3_SRGB:
+    case ImageFormat::BC5:
+    case ImageFormat::BC5_SNORM:
+    case ImageFormat::BC6H_UFLOAT:
+    case ImageFormat::BC6H_SFLOAT:
+    case ImageFormat::BC7:
+    case ImageFormat::BC7_SRGB:
+        return 16;
+
+    default:
+        return 0;
+    }
+}
+
+size_t compressed_image_bytes(ImageFormat format, uint32_t width, uint32_t height, uint32_t levels)
+{
+    const size_t block = block_bytes(format);
+    size_t total = 0;
+    for (uint32_t level = 0; level < levels; ++level) {
+        const size_t columns = (static_cast<size_t>(std::max(width >> level, 1U)) + 3) / 4;
+        const size_t rows = (static_cast<size_t>(std::max(height >> level, 1U)) + 3) / 4;
+        total += columns * rows * block;
+    }
+    return total;
+}
+
+ImageFormat with_srgb(ImageFormat format, bool srgb)
+{
+    constexpr std::array<std::pair<ImageFormat, ImageFormat>, 6> pairs { {
+        { ImageFormat::RGBA8, ImageFormat::RGBA8_SRGB },
+        { ImageFormat::BGRA8, ImageFormat::BGRA8_SRGB },
+        { ImageFormat::BC1, ImageFormat::BC1_SRGB },
+        { ImageFormat::BC2, ImageFormat::BC2_SRGB },
+        { ImageFormat::BC3, ImageFormat::BC3_SRGB },
+        { ImageFormat::BC7, ImageFormat::BC7_SRGB },
+    } };
+    for (const auto& [linear, encoded] : pairs) {
+        if (format == linear || format == encoded) {
+            return srgb ? encoded : linear;
+        }
+    }
+    return format;
+}
+
+ImageFormat decompressed_format(ImageFormat format)
+{
+    switch (format) {
+    case ImageFormat::BC1_SRGB:
+    case ImageFormat::BC2_SRGB:
+    case ImageFormat::BC3_SRGB:
+    case ImageFormat::BC7_SRGB:
+        return ImageFormat::RGBA8_SRGB;
+
+    case ImageFormat::BC4_SNORM:
+    case ImageFormat::BC5_SNORM:
+    case ImageFormat::BC6H_UFLOAT:
+    case ImageFormat::BC6H_SFLOAT:
+        return ImageFormat::RGBA16F;
+
+    case ImageFormat::BC1:
+    case ImageFormat::BC2:
+    case ImageFormat::BC3:
+    case ImageFormat::BC4:
+    case ImageFormat::BC5:
+    case ImageFormat::BC7:
+        return ImageFormat::RGBA8;
+
+    default:
+        return format;
+    }
+}
+
 bool is_float_format(ImageFormat format)
 {
     switch (format) {

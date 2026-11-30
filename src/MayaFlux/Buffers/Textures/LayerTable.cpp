@@ -4,6 +4,7 @@
 #include "MayaFlux/Buffers/Staging/StagingUtils.hpp"
 #include "MayaFlux/Core/Backends/Graphics/Vulkan/VKImage.hpp"
 #include "MayaFlux/Kakshya/NDData/MeshAssemblyData.hpp"
+#include "MayaFlux/Kakshya/Utils/PixelStorage.hpp"
 #include "MayaFlux/Portal/Graphics/PrimitiveMill.hpp"
 #include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
 #include "MayaFlux/Registry/BackendRegistry.hpp"
@@ -21,18 +22,55 @@ namespace {
     constexpr uint32_t k_max_layers = 2048;
     constexpr size_t k_word_bytes = 4 * sizeof(uint32_t);
 
-    struct Group {
-        Portal::Graphics::ImageFormat format {};
-        vk::Format native {};
-        uint32_t width {};
-        uint32_t height {};
-        std::vector<std::shared_ptr<Core::VKImage>> sources;
-    };
-
     bool refuse(const char* reason)
     {
         MF_ERROR(Journal::Component::Buffers, Journal::Context::Init, "LayerTable: {}", reason);
         return false;
+    }
+
+    struct Source {
+        std::shared_ptr<Core::VKImage> image;
+        Portal::Graphics::ImageFormat format {};
+        uint32_t width {};
+        uint32_t height {};
+        bool compressed {};
+    };
+
+    struct Group {
+        Portal::Graphics::ImageFormat format {};
+        uint32_t width {};
+        uint32_t height {};
+        uint32_t levels {};
+        std::vector<size_t> sources;
+    };
+
+    /**
+     * Groups of sources that can share an array. Compressed sources share one only
+     * when format, size and level count agree. Others do too, unless merged, when
+     * one format shares one array at its largest size.
+     */
+    std::vector<Group> group_sources(const std::vector<Source>& sources, bool merged)
+    {
+        std::vector<Group> groups;
+        for (size_t i = 0; i < sources.size(); ++i) {
+            const Source& source = sources[i];
+            const uint32_t levels = source.compressed ? source.image->get_mip_levels() : 0;
+            const bool stretch = merged && !source.compressed;
+
+            auto group = std::ranges::find_if(groups, [&](const Group& held) {
+                return held.format == source.format && held.levels == levels
+                    && held.sources.size() < k_max_layers
+                    && (stretch || (held.width == source.width && held.height == source.height));
+            });
+            if (group == groups.end()) {
+                groups.push_back({ .format = source.format, .width = source.width, .height = source.height, .levels = levels });
+                group = std::prev(groups.end());
+            }
+            group->width = std::max(group->width, source.width);
+            group->height = std::max(group->height, source.height);
+            group->sources.push_back(i);
+        }
+        return groups;
     }
 
 }
@@ -68,19 +106,24 @@ std::shared_ptr<LayerTable> LayerTable::create(const std::vector<Entry>& entries
 bool LayerTable::build_arrays(const std::vector<Entry>& entries, uint32_t max_extent)
 {
     auto& loom = Portal::Graphics::get_texture_manager();
+    const auto clamped = [max_extent](uint32_t extent) {
+        return max_extent != 0 ? std::min(extent, max_extent) : extent;
+    };
 
-    std::vector<Group> groups;
-    std::unordered_map<const Core::VKImage*, uint32_t> placed;
-    m_references.reserve(static_cast<size_t>(m_entry_count) * m_images_per_entry);
+    std::vector<Source> sources;
+    std::vector<size_t> shown;
+    std::unordered_map<const Core::VKImage*, size_t> placed;
+    constexpr size_t k_absent = std::numeric_limits<size_t>::max();
+    shown.reserve(static_cast<size_t>(m_entry_count) * m_images_per_entry);
 
     for (const auto& entry : entries) {
         for (const auto& image : entry.first) {
             if (!image) {
-                m_references.push_back(k_no_reference);
+                shown.push_back(k_absent);
                 continue;
             }
             if (const auto found = placed.find(image.get()); found != placed.end()) {
-                m_references.push_back(found->second);
+                shown.push_back(found->second);
                 continue;
             }
 
@@ -89,53 +132,96 @@ bool LayerTable::build_arrays(const std::vector<Entry>& entries, uint32_t max_ex
                 return refuse("a source is not a readable single layer 2D color image");
             }
 
-            auto group = std::ranges::find(groups, image->get_format(), &Group::native);
-            if (group == groups.end()) {
-                if (groups.size() == k_arrays) {
-                    return refuse("the sources have more formats than a table holds");
-                }
-                groups.push_back({ .format = *format, .native = image->get_format() });
-                group = std::prev(groups.end());
-            }
-            if (group->sources.size() == k_max_layers) {
-                return refuse("one format has more images than an array has layers");
+            Source source {
+                .image = image,
+                .format = *format,
+                .width = clamped(image->get_width()),
+                .height = clamped(image->get_height()),
+                .compressed = Kakshya::block_bytes(*format) > 0
+            };
+            if (source.compressed
+                && (source.width != image->get_width() || source.height != image->get_height())) {
+                source.format = Kakshya::decompressed_format(source.format);
+                source.compressed = false;
             }
 
-            const auto array = static_cast<uint32_t>(std::distance(groups.begin(), group));
-            const uint32_t reference = (array << k_layer_bits) | static_cast<uint32_t>(group->sources.size());
-            group->width = std::max(group->width, image->get_width());
-            group->height = std::max(group->height, image->get_height());
-            group->sources.push_back(image);
-            placed.emplace(image.get(), reference);
-            m_references.push_back(reference);
+            placed.emplace(image.get(), sources.size());
+            shown.push_back(sources.size());
+            sources.push_back(std::move(source));
         }
     }
 
-    for (const auto& group : groups) {
-        const uint32_t width = max_extent != 0 ? std::min(group.width, max_extent) : group.width;
-        const uint32_t height = max_extent != 0 ? std::min(group.height, max_extent) : group.height;
-        const auto layers = std::max(static_cast<uint32_t>(group.sources.size()), 2U);
+    auto groups = group_sources(sources, false);
+    if (groups.size() > k_arrays) {
+        groups = group_sources(sources, true);
+    }
+    if (groups.size() > k_arrays) {
+        for (auto& source : sources) {
+            if (source.compressed) {
+                source.format = Kakshya::decompressed_format(source.format);
+                source.compressed = false;
+            }
+        }
+        groups = group_sources(sources, true);
+    }
+    if (groups.size() > k_arrays) {
+        return refuse("the sources have more formats than a table holds");
+    }
 
-        auto array = loom.create_2d_array(width, height, layers, group.format);
+    std::vector<uint32_t> references(sources.size(), k_no_reference);
+
+    for (const auto& group : groups) {
+        const bool compressed = Kakshya::block_bytes(group.format) > 0;
+        const auto layers = std::max(static_cast<uint32_t>(group.sources.size()), 2U);
+        uint32_t levels = compressed
+            ? group.levels
+            : static_cast<uint32_t>(std::bit_width(std::max(group.width, group.height)));
+
+        auto array = loom.create_2d_array(group.width, group.height, layers, group.format, nullptr, levels);
+        if (array && !compressed && levels > 1 && !loom.can_blit(array, array, Portal::Graphics::FilterMode::LINEAR)) {
+            loom.release_image(array);
+            levels = 1;
+            array = loom.create_2d_array(group.width, group.height, layers, group.format);
+        }
         if (!array) {
             return refuse("an array image could not be created");
         }
+
+        const auto array_index = m_used_arrays;
         m_formats.at(m_used_arrays) = group.format;
         m_arrays.at(m_used_arrays++) = array;
 
         for (uint32_t layer = 0; layer < group.sources.size(); ++layer) {
-            const auto& source = group.sources[layer];
+            const Source& source = sources[group.sources[layer]];
+            references[group.sources[layer]] = (array_index << k_layer_bits) | layer;
+
+            if (compressed) {
+                if (!loom.copy_layer(source.image, array, 0, layer)) {
+                    return refuse("a source could not be copied into its array");
+                }
+                continue;
+            }
+
             auto filter = Portal::Graphics::FilterMode::LINEAR;
-            if (!loom.can_blit(source, array, filter)) {
-                if (source->get_width() != width || source->get_height() != height) {
+            if (!loom.can_blit(source.image, array, filter)) {
+                if (source.image->get_width() != group.width || source.image->get_height() != group.height) {
                     return refuse("a source cannot be resampled in its format");
                 }
                 filter = Portal::Graphics::FilterMode::NEAREST;
             }
-            if (!loom.blit_layer(source, array, { .dst_layer = layer, .filter = filter })) {
+            if (!loom.blit_layer(source.image, array, { .dst_layer = layer, .filter = filter })) {
                 return refuse("a source could not be copied into its array");
             }
         }
+
+        if (!compressed && levels > 1 && !loom.generate_mipmaps(array)) {
+            return refuse("the mip levels of an array could not be generated");
+        }
+    }
+
+    m_references.reserve(shown.size());
+    for (const size_t source : shown) {
+        m_references.push_back(source == k_absent ? k_no_reference : references[source]);
     }
 
     if (m_used_arrays < k_arrays) {
@@ -231,7 +317,8 @@ std::optional<Kakshya::ImageData> LayerTable::download_image(uint32_t entry, uin
 
     auto& loom = Portal::Graphics::get_texture_manager();
     const auto& array = m_arrays.at(at->first);
-    auto layer = loom.create_2d(array->get_width(), array->get_height(), m_formats.at(at->first));
+    auto layer = loom.create_2d(array->get_width(), array->get_height(),
+        Kakshya::decompressed_format(m_formats.at(at->first)));
     if (!layer) {
         return std::nullopt;
     }
@@ -331,7 +418,9 @@ void LayerTable::declare_bindings(ShaderConfig& config) const
 void LayerTable::bind_arrays(const std::shared_ptr<RenderProcessor>& renderer) const
 {
     for (uint32_t i = 0; i < k_arrays; ++i) {
-        renderer->bind_texture({ .image = m_arrays.at(i), .binding = k_first_array_binding + i });
+        renderer->bind_texture({ .image = m_arrays.at(i),
+            .sampler = Portal::Graphics::SamplerConfig { .enable_mipmaps = true },
+            .binding = k_first_array_binding + i });
     }
 }
 

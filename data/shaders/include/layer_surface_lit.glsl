@@ -18,6 +18,23 @@ struct SurfaceFragment {
 };
 
 /**
+ * The tangent space vector a normal map holds at uv. A map of two channels, which
+ * the position's channel names, has its third rebuilt.
+ */
+vec3 layer_surface_normal_vector(uint entry, vec2 uv, vec2 dx, vec2 dy)
+{
+    vec3 held = layer_surface_sample(entry, SURFACE_NORMAL, uv, dx, dy).xyz;
+    uint layout_kind = layer_holds_surface()
+        ? uint(layer_value(entry, 4u + 2u * SURFACE_NORMAL).w) % 4u
+        : 0u;
+    if (layout_kind == 0u) {
+        return held * 2.0 - 1.0;
+    }
+    vec2 across = layout_kind == 2u ? held.xy : held.xy * 2.0 - 1.0;
+    return vec3(across, sqrt(max(1.0 - dot(across, across), 0.0)));
+}
+
+/**
  * The normal a normal map gives. tangent.w makes cross(normal, tangent) the
  * direction of increasing v, which runs down the image, so the map's green,
  * which points up it, is taken against it. Stored tangents belong to the first
@@ -49,7 +66,7 @@ vec3 layer_surface_normal(uint entry, vec2 uv, vec2 dx, vec2 dy, vec3 normal, ve
             return n;
         }
         float scale = inversesqrt(longest);
-        vec3 held = layer_surface_sample(entry, SURFACE_NORMAL, uv, dx, dy).xyz * 2.0 - 1.0;
+        vec3 held = layer_surface_normal_vector(entry, uv, dx, dy);
         return normalize((toward_u * held.x - toward_v * held.y) * scale + n * held.z);
     }
     vec3 along = tangent.xyz - n * dot(n, tangent.xyz);
@@ -60,7 +77,7 @@ vec3 layer_surface_normal(uint entry, vec2 uv, vec2 dx, vec2 dy, vec3 normal, ve
     along *= inversesqrt(along_sq);
     vec3 down = cross(n, along) * (tangent.w < 0.0 ? -1.0 : 1.0);
 
-    vec3 mapped = layer_surface_sample(entry, SURFACE_NORMAL, uv, dx, dy).xyz * 2.0 - 1.0;
+    vec3 mapped = layer_surface_normal_vector(entry, uv, dx, dy);
     return normalize(along * mapped.x - down * mapped.y + n * mapped.z);
 }
 

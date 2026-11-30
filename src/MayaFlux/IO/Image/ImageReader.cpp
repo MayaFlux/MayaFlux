@@ -10,6 +10,7 @@
 #include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Kinesis/ColorSpace.hpp"
 #include "MayaFlux/Kakshya/NDData/SmallFloat.hpp"
+#include "MayaFlux/Kakshya/Utils/PixelStorage.hpp"
 
 #include <tinyexr.h>
 
@@ -613,6 +614,149 @@ namespace {
         return DecodedImage { std::move(*image), SourcePrecision::U8 };
     }
 
+    uint32_t dds_word(std::span<const uint8_t> bytes, size_t at)
+    {
+        uint32_t value {};
+        std::memcpy(&value, bytes.data() + at, sizeof(value));
+        return value;
+    }
+
+    constexpr uint32_t four_cc(std::string_view code)
+    {
+        return static_cast<uint32_t>(code[0]) | (static_cast<uint32_t>(code[1]) << 8U)
+            | (static_cast<uint32_t>(code[2]) << 16U) | (static_cast<uint32_t>(code[3]) << 24U);
+    }
+
+    std::optional<Kakshya::ImageFormat> format_of_four_cc(uint32_t code)
+    {
+        using F = Kakshya::ImageFormat;
+        switch (code) {
+        case four_cc("DXT1"):
+            return F::BC1;
+        case four_cc("DXT3"):
+            return F::BC2;
+        case four_cc("DXT5"):
+            return F::BC3;
+        case four_cc("ATI1"):
+        case four_cc("BC4U"):
+            return F::BC4;
+        case four_cc("BC4S"):
+            return F::BC4_SNORM;
+        case four_cc("BC5U"):
+            return F::BC5;
+        case four_cc("BC5S"):
+            return F::BC5_SNORM;
+        default:
+            return std::nullopt;
+        }
+    }
+
+    std::optional<Kakshya::ImageFormat> format_of_dxgi(uint32_t code)
+    {
+        using F = Kakshya::ImageFormat;
+        switch (code) {
+        case 70:
+        case 71:
+            return F::BC1;
+        case 72:
+            return F::BC1_SRGB;
+        case 73:
+        case 74:
+            return F::BC2;
+        case 75:
+            return F::BC2_SRGB;
+        case 76:
+        case 77:
+            return F::BC3;
+        case 78:
+            return F::BC3_SRGB;
+        case 79:
+        case 80:
+            return F::BC4;
+        case 81:
+            return F::BC4_SNORM;
+        case 82:
+        case 83:
+            return F::BC5;
+        case 84:
+            return F::BC5_SNORM;
+        case 94:
+        case 95:
+            return F::BC6H_UFLOAT;
+        case 96:
+            return F::BC6H_SFLOAT;
+        case 97:
+        case 98:
+            return F::BC7;
+        case 99:
+            return F::BC7_SRGB;
+        default:
+            return std::nullopt;
+        }
+    }
+
+    /**
+     * The blocks of a DDS file holding one BC compressed 2D image. nullopt for any
+     * other content, including the swizzled and premultiplied variants, which
+     * are left to be decoded.
+     */
+    std::optional<ImageData> read_dds_blocks(std::span<const uint8_t> bytes, bool srgb)
+    {
+        constexpr size_t k_header_bytes = 128;
+        constexpr size_t k_extension_bytes = 20;
+        constexpr uint32_t k_four_cc_flag = 0x4;
+        constexpr uint32_t k_normal_flag = 0x80000000U;
+        constexpr uint32_t k_cube_or_volume = 0x200U | 0x200000U;
+
+        if (bytes.size() < k_header_bytes || dds_word(bytes, 0) != four_cc("DDS ")
+            || dds_word(bytes, 4) != 124 || dds_word(bytes, 76) != 32) {
+            return std::nullopt;
+        }
+        const uint32_t flags = dds_word(bytes, 80);
+        if ((flags & k_four_cc_flag) == 0 || (flags & k_normal_flag) != 0
+            || (dds_word(bytes, 112) & k_cube_or_volume) != 0
+            || dds_word(bytes, 32) == four_cc("GIMP")) {
+            return std::nullopt;
+        }
+
+        const uint32_t code = dds_word(bytes, 84);
+        size_t start = k_header_bytes;
+        std::optional<Kakshya::ImageFormat> format;
+        if (code == four_cc("DX10")) {
+            if (bytes.size() < k_header_bytes + k_extension_bytes
+                || dds_word(bytes, 132) != 3 || (dds_word(bytes, 136) & 0x4U) != 0 || dds_word(bytes, 140) > 1) {
+                return std::nullopt;
+            }
+            format = format_of_dxgi(dds_word(bytes, 128));
+            start += k_extension_bytes;
+        } else if (dds_word(bytes, 88) == 0) {
+            format = format_of_four_cc(code);
+        }
+
+        const uint32_t height = dds_word(bytes, 12);
+        const uint32_t width = dds_word(bytes, 16);
+        constexpr uint32_t k_max_extent = 1U << 16U;
+        if (!format || width == 0 || height == 0 || width > k_max_extent || height > k_max_extent) {
+            return std::nullopt;
+        }
+
+        const auto full = static_cast<uint32_t>(std::bit_width(std::max(width, height)));
+        const uint32_t levels = std::clamp(dds_word(bytes, 28), 1U, full);
+        const size_t length = Kakshya::compressed_image_bytes(*format, width, height, levels);
+        if (bytes.size() - start < length) {
+            return std::nullopt;
+        }
+
+        auto image = ImageData::allocate(width, height,
+            Portal::Graphics::TextureLoom::get_channel_count(*format),
+            srgb ? Kakshya::with_srgb(*format, true) : *format, levels);
+        if (!image) {
+            return std::nullopt;
+        }
+        std::memcpy(image->data(), bytes.data() + start, length);
+        return image;
+    }
+
     /** The codec of an image's content, AV_CODEC_ID_NONE for what is not a readable image. */
     AVCodecID identify(std::span<const uint8_t> bytes)
     {
@@ -933,6 +1077,12 @@ std::optional<ImageData> ImageReader::decode(
     }
 
     const std::span bytes(static_cast<const uint8_t*>(data), size);
+
+    if (options.keep_blocks) {
+        if (auto blocks = read_dds_blocks(bytes, options.encoding == ColorEncoding::Srgb)) {
+            return blocks;
+        }
+    }
     const bool exr = size >= 4 && bytes[0] == 0x76 && bytes[1] == 0x2F
         && bytes[2] == 0x31 && bytes[3] == 0x01;
 
@@ -1013,6 +1163,9 @@ std::optional<ImageData> ImageReader::decode_file(
     }
     file.close();
 
+    if (region) {
+        options.keep_blocks = false;
+    }
     auto result = decode(file_buffer.data(), file_buffer.size(), options);
     if (!result) {
         return std::nullopt;
@@ -1057,17 +1210,20 @@ std::shared_ptr<Core::VKImage> ImageReader::load_texture(
     const std::string& path, ImageDecodeOptions options,
     std::optional<Kakshya::Region> region)
 {
+    auto& mgr = Portal::Graphics::get_texture_manager();
+    options.keep_blocks = mgr.supports_block_compression();
+
     auto image_data = load(path, options, std::move(region));
     if (!image_data) {
         return nullptr;
     }
 
-    auto& mgr = Portal::Graphics::get_texture_manager();
     auto texture = mgr.create_2d(
         image_data->width,
         image_data->height,
         image_data->format,
-        image_data->data());
+        image_data->data(),
+        image_data->mip_levels);
 
     if (texture) {
         MF_INFO(Journal::Component::IO, Journal::Context::FileIO,

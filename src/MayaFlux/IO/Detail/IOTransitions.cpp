@@ -20,9 +20,11 @@
 #include "MayaFlux/Buffers/Container/VideoContainerBuffer.hpp"
 #include "MayaFlux/Buffers/State/VolumeGridBuffer.hpp"
 #include "MayaFlux/Buffers/Textures/LayerTable.hpp"
+#include "MayaFlux/Core/Backends/Graphics/Vulkan/VKImage.hpp"
 
 #include "MayaFlux/Kinesis/ColorSpace.hpp"
 #include "MayaFlux/Kakshya/NDData/SmallFloat.hpp"
+#include "MayaFlux/Kakshya/Utils/PixelStorage.hpp"
 
 #include "MayaFlux/IO/Model/ModelExport.hpp"
 #include "MayaFlux/IO/Model/ModelWriter.hpp"
@@ -123,6 +125,11 @@ namespace {
         using Kakshya::ImageFormat;
         auto& loom = Portal::Graphics::get_texture_manager();
 
+        if (Kakshya::block_bytes(stored.format) > 0) {
+            return loom.create_2d(stored.width, stored.height, Kakshya::with_srgb(stored.format, colour),
+                stored.data(), stored.mip_levels);
+        }
+
         if (colour && stored.format == ImageFormat::RGBA16) {
             const auto* wide = stored.as_uint16();
             auto linear = Kakshya::ImageData::allocate(stored.width, stored.height, 4, ImageFormat::RGBA32F);
@@ -158,6 +165,22 @@ namespace {
         return middle + transform.scale * (uv_turn(transform.rotation) * (shift - middle));
     }
 
+    /**
+     * The channel a normal position states: 0 for a map holding all three, 1 for
+     * two unsigned channels and 2 for two signed ones, whose third is rebuilt.
+     */
+    float normal_layout(const std::shared_ptr<Core::VKImage>& image)
+    {
+        if (!image) {
+            return 0.0F;
+        }
+        const auto format = Portal::Graphics::TextureLoom::from_vulkan_format(image->get_format());
+        if (format == Kakshya::ImageFormat::BC5) {
+            return 1.0F;
+        }
+        return format == Kakshya::ImageFormat::BC5_SNORM ? 2.0F : 0.0F;
+    }
+
     Buffers::LayerTable::Entry layer_entry(const Kakshya::MeshAssemblyMaterial& material,
         const std::filesystem::path& directory, ResolvedTextures& resolved)
     {
@@ -176,7 +199,8 @@ namespace {
             if (const auto found = resolved.images.find(key); found != resolved.images.end()) {
                 return found->second;
             }
-            const auto pixels = texture_pixels(*texture, directory, resolved.reader);
+            const auto pixels = texture_pixels(*texture, directory, resolved.reader,
+                Portal::Graphics::get_texture_manager().supports_block_compression());
             if (!pixels) {
                 MF_WARN(Journal::Component::IO, Journal::Context::FileIO,
                     "make_layer_table: no image for '{}' of material '{}'", texture->path, material.name);
@@ -245,7 +269,7 @@ namespace {
             && texture_identity(*maps.metalness) == texture_identity(*maps.roughness);
         const std::array positions {
             std::pair { &maps.base_color, 0.0F },
-            std::pair { &maps.normal, 0.0F },
+            std::pair { &maps.normal, normal_layout(entry.first[1]) },
             std::pair { &maps.metalness, packed ? 2.0F : 0.0F },
             std::pair { &maps.roughness, packed ? 1.0F : 0.0F },
             std::pair { &maps.emissive, 0.0F },
@@ -326,6 +350,42 @@ namespace {
                 bytes[i] = static_cast<uint8_t>(value * 255.0F + 0.5F);
             }
         }, pixels.pixels);
+        return out;
+    }
+
+    /** @brief A two channel normal map as 8 bit, with the third channel rebuilt. */
+    std::optional<Kakshya::ImageData> rebuilt_normal(const Kakshya::ImageData& pixels, bool signed_channels)
+    {
+        if (pixels.channels != 4 || !pixels.is_consistent()) {
+            return std::nullopt;
+        }
+        auto out = Kakshya::ImageData::allocate(pixels.width, pixels.height, 4, Kakshya::ImageFormat::RGBA8);
+        if (!out) {
+            return std::nullopt;
+        }
+        auto& bytes = *out->as_uint8();
+        const auto* narrow = pixels.as_uint8();
+        const auto* wide = pixels.as_uint16();
+        if (!narrow && !wide) {
+            return std::nullopt;
+        }
+
+        const auto encoded = [](float value) {
+            return static_cast<uint8_t>(std::clamp(value * 0.5F + 0.5F, 0.0F, 1.0F) * 255.0F + 0.5F);
+        };
+        for (size_t at = 0; at < bytes.size(); at += 4) {
+            const auto read = [&](size_t channel) {
+                const float held = narrow
+                    ? static_cast<float>((*narrow)[at + channel]) / 255.0F
+                    : Kakshya::half_to_float((*wide)[at + channel]);
+                return signed_channels ? held : held * 2.0F - 1.0F;
+            };
+            const glm::vec2 across(read(0), read(1));
+            bytes[at] = encoded(across.x);
+            bytes[at + 1] = encoded(across.y);
+            bytes[at + 2] = encoded(std::sqrt(std::max(1.0F - glm::dot(across, across), 0.0F)));
+            bytes[at + 3] = 255;
+        }
         return out;
     }
 
@@ -417,7 +477,14 @@ std::optional<Kakshya::MeshAssemblyMaterial> read_layer_material(
 
     Kakshya::MeshAssemblyMaps maps;
     maps.base_color = texture(0, true);
-    maps.normal = texture(1, false);
+    const auto normal_channels = static_cast<uint32_t>(values[4 + 2 * 1].w) % 4U;
+    if (normal_channels == 0) {
+        maps.normal = texture(1, false);
+    } else if (const auto held = table.download_image(entry, 1)) {
+        if (auto rebuilt = rebuilt_normal(*held, normal_channels == 2)) {
+            maps.normal = layer_texture(values, 1, name + "_1", std::move(*rebuilt));
+        }
+    }
     maps.emissive = texture(4, true);
     maps.occlusion = texture(5, false);
 

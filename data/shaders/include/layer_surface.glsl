@@ -49,7 +49,11 @@ float layer_surface_wrap(float at, uint mode, float half_texel)
     return clamp(at, half_texel, 1.0 - half_texel);
 }
 
-float layer_surface_half_texel(uint entry, uint position, int axis)
+/**
+ * Half a texel of the coarsest level the gradients dx and dy read, along an axis
+ * of the array a position's image is in.
+ */
+float layer_surface_half_texel(uint entry, uint position, int axis, vec2 dx, vec2 dy)
 {
     uint array = layer_reference(entry, position) >> 24u;
     ivec3 size = ivec3(1);
@@ -79,7 +83,10 @@ float layer_surface_half_texel(uint entry, uint position, int axis)
         size = textureSize(layer_array7, 0);
         break;
     }
-    return 0.5 / float(size[axis]);
+    vec2 extent = vec2(size.xy);
+    float footprint = max(length(dx * extent), length(dy * extent));
+    float texel = exp2(ceil(log2(max(footprint, 1.0))));
+    return 0.5 * min(texel, float(size[axis])) / float(size[axis]);
 }
 
 /** The further UV set a position of an asset's entry names, zero for the first. */
@@ -124,10 +131,12 @@ vec4 layer_surface_sample(uint entry, uint position, vec2 uv, vec2 dx, vec2 dy)
     if (outside_u || outside_v) {
         return vec4(1.0);
     }
-    at.x = layer_surface_wrap(at.x, mode.x, layer_surface_half_texel(entry, position, 0));
-    at.y = layer_surface_wrap(at.y, mode.y, layer_surface_half_texel(entry, position, 1));
+    vec2 gx = placed.zw * (turn * dx);
+    vec2 gy = placed.zw * (turn * dy);
+    at.x = layer_surface_wrap(at.x, mode.x, layer_surface_half_texel(entry, position, 0, gx, gy));
+    at.y = layer_surface_wrap(at.y, mode.y, layer_surface_half_texel(entry, position, 1, gx, gy));
 
-    return layer_sample(entry, position, at, placed.zw * (turn * dx), placed.zw * (turn * dy));
+    return layer_sample(entry, position, at, gx, gy);
 }
 
 /** A colour times the entry's base colour factor. */

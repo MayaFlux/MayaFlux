@@ -22,6 +22,24 @@ namespace MayaFlux::Kakshya {
  */
 [[nodiscard]] MAYAFLUX_API size_t storage_element_size(ImageFormat format);
 
+/** @brief Bytes of one 4x4 block of a block compressed format, zero for any other format. */
+[[nodiscard]] MAYAFLUX_API size_t block_bytes(ImageFormat format);
+
+/** @brief Bytes of a block compressed image over its first @p levels mip levels, zero for any other format. */
+[[nodiscard]] MAYAFLUX_API size_t compressed_image_bytes(
+    ImageFormat format, uint32_t width, uint32_t height, uint32_t levels = 1);
+
+/** @brief The sRGB or linear variant of a format that has both, otherwise the format itself. */
+[[nodiscard]] MAYAFLUX_API ImageFormat with_srgb(ImageFormat format, bool srgb);
+
+/**
+ * @brief The four channel format that holds what a block compressed format samples as.
+ *
+ * sRGB formats give RGBA8_SRGB, signed and half float formats RGBA16F, the rest
+ * RGBA8. Any other format is returned as it is.
+ */
+[[nodiscard]] MAYAFLUX_API ImageFormat decompressed_format(ImageFormat format);
+
 /**
  * @brief Linearly blend two frames of the same size and format.
  *
