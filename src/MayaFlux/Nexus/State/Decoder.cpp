@@ -18,6 +18,7 @@
 #include "MayaFlux/Buffers/Shaders/RenderProcessor.hpp"
 #include "MayaFlux/Buffers/VKBuffer.hpp"
 
+#include "MayaFlux/IO/FileWriter.hpp"
 #include "MayaFlux/IO/Detail/IOTransitions.hpp"
 #include "MayaFlux/IO/FileReader.hpp"
 #include "MayaFlux/IO/Image/ImageReader.hpp"
@@ -1136,6 +1137,21 @@ namespace {
         return matrix;
     }
 
+    /**
+     * @p file inside @p directory as given where it is there, otherwise where the encoder
+     * writes it. An empty directory resolves the file's own path.
+     */
+    std::string saved_at(const std::string& directory, const std::string& file)
+    {
+        const std::string given = directory.empty() ? file : directory + "/" + file;
+        std::error_code ec;
+        if (std::filesystem::exists(given, ec)) {
+            return given;
+        }
+        return directory.empty() ? IO::resolve_write_path(file)
+                                 : IO::resolve_write_path(directory) + "/" + file;
+    }
+
     /** The assembly of a snapshot's model file, or null. */
     std::shared_ptr<Kakshya::MeshAssemblyContainer> snapshot_assembly(const std::string& path)
     {
@@ -1859,7 +1875,7 @@ bool StateDecoder::decode(Fabric& fabric, const std::string& base_path)
     m_patched_count = 0;
     m_missing_count = 0;
 
-    const std::string json_path = base_path + ".json";
+    const std::string json_path = saved_at({}, base_path + ".json");
 
     IO::JSONSerializer ser;
     auto schema_opt = ser.read<State::FabricSchema>(json_path);
@@ -1941,7 +1957,7 @@ StateDecoder::ReconstructionResult StateDecoder::reconstruct_fabric(
     ReconstructionResult result;
     m_last_error.clear();
 
-    const std::string json_path = base_path + ".json";
+    const std::string json_path = saved_at({}, base_path + ".json");
 
     IO::JSONSerializer ser;
     auto schema_opt = ser.read<State::FabricSchema>(json_path);
@@ -2094,7 +2110,7 @@ StateDecoder::ReconstructionResult StateDecoder::reconstruct(
     ReconstructionResult total;
     m_last_error.clear();
 
-    const std::string tapestry_path = base_dir + "/tapestry.json";
+    const std::string tapestry_path = saved_at(base_dir, "tapestry.json");
     IO::JSONSerializer ser;
     auto schema_opt = ser.read<State::TapestrySchema>(tapestry_path);
     if (!schema_opt) {
