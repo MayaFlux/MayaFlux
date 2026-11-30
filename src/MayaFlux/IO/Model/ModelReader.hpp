@@ -29,6 +29,8 @@ class MeshAssemblyContainer;
 
 namespace MayaFlux::IO {
 
+class ImageReader;
+
 /**
  * @struct ModelInfo
  * @brief Element counts of a loaded model scene.
@@ -372,10 +374,12 @@ namespace Detail {
      * Embedded pixels are returned as they are. A named file is looked for as
      * written, in a textures folder and then beside the model.
      *
+     * @param reader Decodes a named file; pass the same one for every texture of a model.
      * @return nullptr when there are neither.
      */
     [[nodiscard]] std::shared_ptr<const Kakshya::ImageData> texture_pixels(
-        const Kakshya::MeshAssemblyTexture& texture, const std::filesystem::path& model_directory);
+        const Kakshya::MeshAssemblyTexture& texture, const std::filesystem::path& model_directory,
+        ImageReader& reader);
 
     /**
      * @brief A cut out material's base colour with its opacity map as alpha.
@@ -386,7 +390,8 @@ namespace Detail {
      *         own, or the two cannot be combined.
      */
     [[nodiscard]] std::optional<Kakshya::ImageData> cutout_pixels(
-        const Kakshya::MeshAssemblyMaterial& material, const std::filesystem::path& model_directory);
+        const Kakshya::MeshAssemblyMaterial& material, const std::filesystem::path& model_directory,
+        ImageReader& reader);
 
 }
 

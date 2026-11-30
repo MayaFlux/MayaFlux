@@ -4,41 +4,35 @@
 
 #include "MayaFlux/Buffers/Staging/StagingUtils.hpp"
 #include "MayaFlux/Buffers/Textures/TextureBuffer.hpp"
+#include "MayaFlux/IO/CodecContext/FFmpegDemuxContext.hpp"
+#include "MayaFlux/IO/CodecContext/ImageCodecContext.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Kinesis/ColorSpace.hpp"
-
-#ifdef MAYAFLUX_ARCH_X64
-#define STBI_SSE2
-#ifdef MAYAFLUX_COMPILER_MSVC
-#include <immintrin.h>
-#endif
-#endif
-
-#ifdef MAYAFLUX_ARCH_ARM64
-#define STBI_NEON
-#endif
-
-#define STBI_NO_FAILURE_STRINGS
-#define STB_IMAGE_IMPLEMENTATION
-#define STBI_NO_STDIO
-
-#if __has_include("stb/stb_image.h")
-#include "stb/stb_image.h"
-#elif __has_include("stb_image.h")
-#include "stb_image.h"
-#else
-#error "stb_image.h not found"
-#endif
+#include "MayaFlux/Kakshya/NDData/SmallFloat.hpp"
 
 #include <tinyexr.h>
 
-#include <cstddef>
+extern "C" {
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libavutil/pixdesc.h>
+}
+
 #include <fstream>
 
 namespace MayaFlux::IO {
 
 namespace {
+
+    const std::vector<std::string>& readable_extensions()
+    {
+        static const std::vector<std::string> extensions = {
+            "png", "jpg", "jpeg", "bmp", "tga", "psd", "gif", "hdr", "pnm", "ppm", "pgm",
+            "webp", "tif", "tiff", "dds", "exr"
+        };
+        return extensions;
+    }
 
     std::optional<ImageData> crop_image(
         const ImageData& image,
@@ -300,21 +294,6 @@ namespace {
         return result;
     }
 
-    std::optional<ImageData> copy_native(const void* decoded, SourcePrecision precision,
-        uint32_t width, uint32_t height, uint32_t channels)
-    {
-        const auto format = integer_or_float_format(channels, precision);
-        if (!format) {
-            return std::nullopt;
-        }
-        auto result = ImageData::allocate(width, height, channels, *format);
-        if (!result) {
-            return std::nullopt;
-        }
-        std::memcpy(result->data(), decoded, result->byte_size());
-        return result;
-    }
-
     std::optional<ImageData> decode_srgb_to_float(const void* decoded, SourcePrecision precision,
         uint32_t width, uint32_t height, uint32_t channels)
     {
@@ -341,125 +320,361 @@ namespace {
         return result;
     }
 
-    std::optional<ImageData> decode_stb_from_memory(
-        const unsigned char* bytes, size_t size, ImageDecodeOptions options)
+    template <typename T>
+    void reshape_samples(const std::vector<T>& in, std::vector<T>& out, uint32_t source, uint32_t target)
     {
-        if (size > static_cast<size_t>(std::numeric_limits<int>::max())
-            || options.desired_channels < 0 || options.desired_channels > 4) {
-            MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
-                "Image byte count or requested channel count is out of range");
-            return std::nullopt;
-        }
-
-        const int byte_count = static_cast<int>(size);
-        int width {}, height {}, source_channels {};
-        if (!stbi_info_from_memory(bytes, byte_count, &width, &height, &source_channels)) {
-            MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
-                "Failed to inspect image");
-            return std::nullopt;
-        }
-
-        SourcePrecision precision = SourcePrecision::U8;
-        if (stbi_is_hdr_from_memory(bytes, byte_count)) {
-            precision = SourcePrecision::F32;
-        } else if (stbi_is_16_bit_from_memory(bytes, byte_count)) {
-            precision = SourcePrecision::U16;
-        }
-
-        const bool srgb = options.encoding == ColorEncoding::Srgb;
-        const bool reduce_in_linear = srgb && options.desired_channels != 0
-            && options.desired_channels < source_channels;
-        const int requested = reduce_in_linear ? 0 : options.desired_channels;
-
-        void* decoded = nullptr;
-        switch (precision) {
-        case SourcePrecision::U8:
-            decoded = stbi_load_from_memory(bytes, byte_count,
-                &width, &height, &source_channels, requested);
-            break;
-        case SourcePrecision::U16:
-            decoded = stbi_load_16_from_memory(bytes, byte_count,
-                &width, &height, &source_channels, requested);
-            break;
-        case SourcePrecision::F32:
-            decoded = stbi_loadf_from_memory(bytes, byte_count,
-                &width, &height, &source_channels, requested);
-            break;
-        }
-
-        if (!decoded) {
-            const auto* reason = stbi_failure_reason();
-            MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
-                "Failed to decode image: {}", reason ? reason : "failure details unavailable");
-            return std::nullopt;
-        }
-        if (width <= 0 || height <= 0 || source_channels <= 0) {
-            MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
-                "Decoded image has unsupported dimensions");
-            stbi_image_free(decoded);
-            return std::nullopt;
-        }
-
-        const int channels = requested != 0 ? requested : source_channels;
-        const auto w = static_cast<uint32_t>(width);
-        const auto h = static_cast<uint32_t>(height);
-        const auto c = static_cast<uint32_t>(channels);
-
-        std::optional<ImageData> result;
-        if (!srgb) {
-            result = copy_native(decoded, precision, w, h, c);
-        } else if (!reduce_in_linear && precision == SourcePrecision::U8 && c == 4) {
-            result = ImageData::allocate(w, h, 4, Kakshya::ImageFormat::RGBA8_SRGB);
-            if (result) {
-                std::memcpy(result->data(), decoded, result->byte_size());
+        const size_t count = out.size() / target;
+        for (size_t p = 0; p < count; ++p) {
+            const T* px = in.data() + p * source;
+            const bool colour = source >= 3;
+            const T gray = colour
+                ? static_cast<T>((uint32_t { px[0] } * 77U + uint32_t { px[1] } * 150U + uint32_t { px[2] } * 29U) >> 8U)
+                : px[0];
+            const T alpha = (source == 2 || source == 4) ? px[source - 1] : std::numeric_limits<T>::max();
+            T* o = out.data() + p * target;
+            if (target < 3) {
+                o[0] = gray;
+            } else {
+                o[0] = colour ? px[0] : gray;
+                o[1] = colour ? px[1] : gray;
+                o[2] = colour ? px[2] : gray;
             }
-        } else {
-            result = decode_srgb_to_float(decoded, precision, w, h, c);
+            if (target == 2 || target == 4) {
+                o[target - 1] = alpha;
+            }
         }
-        stbi_image_free(decoded);
+    }
 
-        if (!result) {
-            MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
-                "Decoded image has unsupported channel layout");
+    std::optional<ImageData> reshape_channels(const ImageData& source, SourcePrecision precision, uint32_t target)
+    {
+        if (precision == SourcePrecision::F32) {
+            return reshape_float(source, target);
+        }
+        const auto format = integer_or_float_format(target, precision);
+        if (!format) {
             return std::nullopt;
         }
-        if (reduce_in_linear) {
-            return reshape_float(*result, static_cast<uint32_t>(options.desired_channels));
+        auto result = ImageData::allocate(source.width, source.height, target, *format);
+        if (!result) {
+            return std::nullopt;
+        }
+        if (precision == SourcePrecision::U8) {
+            reshape_samples(std::get<std::vector<uint8_t>>(source.pixels),
+                std::get<std::vector<uint8_t>>(result->pixels), source.channels, target);
+        } else {
+            reshape_samples(std::get<std::vector<uint16_t>>(source.pixels),
+                std::get<std::vector<uint16_t>>(result->pixels), source.channels, target);
         }
         return result;
     }
 
-    std::optional<ImageData> decode_exr_from_memory(
-        const unsigned char* bytes, size_t size, ImageDecodeOptions options)
+    /** Pixels in the source's layout and precision, brought to the requested channels and encoding. */
+    std::optional<ImageData> apply_options(ImageData native, SourcePrecision precision, ImageDecodeOptions options)
     {
-        auto image = load_exr_from_memory(bytes, size);
+        const bool srgb = options.encoding == ColorEncoding::Srgb;
+        const auto desired = static_cast<uint32_t>(options.desired_channels);
+        const bool reduce_in_linear = srgb && desired != 0 && desired < native.channels;
+
+        if (!reduce_in_linear && desired != 0 && desired != native.channels) {
+            auto reshaped = reshape_channels(native, precision, desired);
+            if (!reshaped) {
+                return std::nullopt;
+            }
+            native = std::move(*reshaped);
+        }
+        if (!srgb) {
+            return native;
+        }
+        if (!reduce_in_linear && precision == SourcePrecision::U8 && native.channels == 4) {
+            native.format = Kakshya::ImageFormat::RGBA8_SRGB;
+            return native;
+        }
+
+        auto linear = decode_srgb_to_float(native.data(), precision, native.width, native.height, native.channels);
+        if (linear && reduce_in_linear) {
+            return reshape_float(*linear, desired);
+        }
+        return linear;
+    }
+
+    using DecodedImage = std::pair<ImageData, SourcePrecision>;
+
+    std::optional<DecodedImage> expand_palette(const AVFrame& frame)
+    {
+        const auto width = static_cast<uint32_t>(frame.width);
+        const auto height = static_cast<uint32_t>(frame.height);
+        const auto* palette = reinterpret_cast<const uint32_t*>(frame.data[1]);
+        const auto row = [&frame](uint32_t y) {
+            return frame.data[0] + static_cast<std::ptrdiff_t>(y) * frame.linesize[0];
+        };
+
+        bool translucent = false;
+        for (uint32_t y = 0; y < height && !translucent; ++y) {
+            translucent = std::any_of(row(y), row(y) + width, [palette](uint8_t index) {
+                return (palette[index] >> 24U) != 0xFFU;
+            });
+        }
+
+        const uint32_t channels = translucent ? 4 : 3;
+        auto image = ImageData::allocate(width, height, channels, *integer_or_float_format(channels, SourcePrecision::U8));
         if (!image) {
             return std::nullopt;
         }
-        if (options.encoding == ColorEncoding::Srgb) {
-            auto& pixels = std::get<std::vector<float>>(image->pixels);
-            Kinesis::srgb_decode_f32(pixels, pixels, image->channels);
+        auto* out = std::get<std::vector<uint8_t>>(image->pixels).data();
+        for (uint32_t y = 0; y < height; ++y) {
+            const uint8_t* indices = row(y);
+            for (uint32_t x = 0; x < width; ++x, out += channels) {
+                const uint32_t entry = palette[indices[x]];
+                out[0] = static_cast<uint8_t>(entry >> 16U);
+                out[1] = static_cast<uint8_t>(entry >> 8U);
+                out[2] = static_cast<uint8_t>(entry);
+                if (translucent) {
+                    out[3] = static_cast<uint8_t>(entry >> 24U);
+                }
+            }
         }
-        if (options.desired_channels != 0
-            && static_cast<uint32_t>(options.desired_channels) != image->channels) {
-            return reshape_float(*image, static_cast<uint32_t>(options.desired_channels));
-        }
-        return image;
+        return DecodedImage { std::move(*image), SourcePrecision::U8 };
     }
 
-    std::optional<ImageData> decode_image_from_memory(
-        const unsigned char* bytes, size_t size, ImageDecodeOptions options)
+    /** Half and float frames, packed or planar, interleaved as float. */
+    std::optional<DecodedImage> interleave_float(const AVFrame& frame, const AVPixFmtDescriptor& desc)
     {
-        if (!bytes || size == 0) {
-            MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
-                "Invalid memory buffer for image loading");
+        const auto width = static_cast<uint32_t>(frame.width);
+        const auto height = static_cast<uint32_t>(frame.height);
+        const uint32_t channels = desc.nb_components;
+        const int depth = desc.comp[0].depth;
+        const auto format = float_format(channels);
+        if (!format || (depth != 16 && depth != 32)) {
             return std::nullopt;
         }
-        if (size >= 4 && bytes[0] == 0x76 && bytes[1] == 0x2F
-            && bytes[2] == 0x31 && bytes[3] == 0x01) {
-            return decode_exr_from_memory(bytes, size, options);
+        auto image = ImageData::allocate(width, height, channels, *format);
+        if (!image) {
+            return std::nullopt;
         }
-        return decode_stb_from_memory(bytes, size, options);
+        auto& out = std::get<std::vector<float>>(image->pixels);
+
+        for (uint32_t c = 0; c < channels; ++c) {
+            const AVComponentDescriptor& component = desc.comp[c];
+            for (uint32_t y = 0; y < height; ++y) {
+                const uint8_t* at = frame.data[component.plane]
+                    + static_cast<std::ptrdiff_t>(y) * frame.linesize[component.plane] + component.offset;
+                float* target = out.data() + static_cast<size_t>(y) * width * channels + c;
+                for (uint32_t x = 0; x < width; ++x, at += component.step, target += channels) {
+                    if (depth == 16) {
+                        uint16_t half {};
+                        std::memcpy(&half, at, sizeof(half));
+                        *target = Kakshya::half_to_float(half);
+                    } else {
+                        std::memcpy(target, at, sizeof(float));
+                    }
+                }
+            }
+        }
+        return DecodedImage { std::move(*image), SourcePrecision::F32 };
+    }
+
+    std::optional<DecodedImage> image_from_frame(ImageCodecContext& codec, const AVFrame& frame, int codec_id)
+    {
+        const auto* desc = av_pix_fmt_desc_get(static_cast<AVPixelFormat>(frame.format));
+        if (!desc || frame.width <= 0 || frame.height <= 0) {
+            return std::nullopt;
+        }
+        if ((desc->flags & AV_PIX_FMT_FLAG_PAL) != 0) {
+            return expand_palette(frame);
+        }
+        if ((desc->flags & AV_PIX_FMT_FLAG_FLOAT) != 0) {
+            return interleave_float(frame, *desc);
+        }
+
+        uint32_t channels = desc->nb_components;
+        if (codec_id == AV_CODEC_ID_MJPEG && channels == 4) {
+            channels = 3;
+        }
+        if (channels < 1 || channels > 4) {
+            return std::nullopt;
+        }
+
+        const bool wide = desc->comp[0].depth > 8;
+        constexpr std::array<AVPixelFormat, 4> narrow_targets {
+            AV_PIX_FMT_GRAY8, AV_PIX_FMT_YA8, AV_PIX_FMT_RGB24, AV_PIX_FMT_RGBA
+        };
+        constexpr std::array<AVPixelFormat, 4> wide_targets {
+            AV_PIX_FMT_GRAY16, AV_PIX_FMT_YA16, AV_PIX_FMT_RGB48, AV_PIX_FMT_RGBA64
+        };
+        const AVPixelFormat target = (wide ? wide_targets : narrow_targets)[channels - 1];
+
+        const AVFrame* packed = frame.format == target ? &frame : codec.convert(frame, target);
+        if (!packed) {
+            return std::nullopt;
+        }
+
+        const auto precision = wide ? SourcePrecision::U16 : SourcePrecision::U8;
+        const auto width = static_cast<uint32_t>(frame.width);
+        const auto height = static_cast<uint32_t>(frame.height);
+        auto image = ImageData::allocate(width, height, channels, *integer_or_float_format(channels, precision));
+        if (!image) {
+            return std::nullopt;
+        }
+        const size_t row_bytes = static_cast<size_t>(width) * channels * (wide ? 2 : 1);
+        auto* out = static_cast<uint8_t*>(image->data());
+        for (uint32_t y = 0; y < height; ++y) {
+            std::memcpy(out + y * row_bytes,
+                packed->data[0] + static_cast<std::ptrdiff_t>(y) * packed->linesize[0], row_bytes);
+        }
+        return DecodedImage { std::move(*image), precision };
+    }
+
+    constexpr size_t k_tga_header_bytes = 18;
+
+    uint32_t tga_word(std::span<const uint8_t> bytes, size_t at)
+    {
+        return static_cast<uint32_t>(bytes[at]) | (static_cast<uint32_t>(bytes[at + 1]) << 8U);
+    }
+
+    /** TGA carries no signature, so its header fields are what identifies it. */
+    bool is_tga(std::span<const uint8_t> bytes)
+    {
+        if (bytes.size() < k_tga_header_bytes) {
+            return false;
+        }
+        const uint8_t map = bytes[1];
+        const uint8_t type = bytes[2];
+        const uint8_t depth = bytes[16];
+        const bool mapped = type == 1 || type == 9;
+        const bool known = mapped || type == 2 || type == 3 || type == 10 || type == 11;
+        return map <= 1 && known && (!mapped || map == 1)
+            && (depth == 8 || depth == 15 || depth == 16 || depth == 24 || depth == 32)
+            && tga_word(bytes, 12) != 0 && tga_word(bytes, 14) != 0;
+    }
+
+    bool is_gray_alpha_tga(std::span<const uint8_t> bytes)
+    {
+        return (bytes[2] == 3 || bytes[2] == 11) && bytes[16] == 16 && bytes[1] == 0;
+    }
+
+    /** FFmpeg reads 16 bit grey TGA as 15 bit colour, so grey with alpha is unpacked here. */
+    std::optional<DecodedImage> decode_gray_alpha_tga(std::span<const uint8_t> bytes)
+    {
+        const uint32_t width = tga_word(bytes, 12);
+        const uint32_t height = tga_word(bytes, 14);
+        const bool compressed = bytes[2] == 11;
+        const bool from_right = (bytes[17] & 0x10U) != 0;
+        const bool from_top = (bytes[17] & 0x20U) != 0;
+
+        const size_t pixels = static_cast<size_t>(width) * height;
+        size_t at = k_tga_header_bytes + bytes[0];
+        if (!compressed && (at > bytes.size() || (bytes.size() - at) / 2 < pixels)) {
+            return std::nullopt;
+        }
+        if (compressed && pixels / 128 > bytes.size()) {
+            return std::nullopt;
+        }
+
+        std::vector<uint8_t> stored;
+        if (!compressed) {
+            stored.assign(bytes.begin() + at, bytes.begin() + at + pixels * 2);
+        } else {
+            stored.reserve(pixels * 2);
+            while (stored.size() < pixels * 2) {
+                if (at >= bytes.size()) {
+                    return std::nullopt;
+                }
+                const uint8_t packet = bytes[at++];
+                const bool repeated = (packet & 0x80U) != 0;
+                const size_t count = std::min<size_t>((packet & 0x7FU) + 1, pixels - stored.size() / 2);
+                const size_t needed = repeated ? 2 : count * 2;
+                if (bytes.size() - at < needed) {
+                    return std::nullopt;
+                }
+                for (size_t i = 0; i < count; ++i) {
+                    const size_t source = at + (repeated ? 0 : i * 2);
+                    stored.push_back(bytes[source]);
+                    stored.push_back(bytes[source + 1]);
+                }
+                at += needed;
+            }
+        }
+
+        auto image = ImageData::allocate(width, height, 2, Kakshya::ImageFormat::RG8);
+        if (!image) {
+            return std::nullopt;
+        }
+        auto& out = std::get<std::vector<uint8_t>>(image->pixels);
+        for (uint32_t y = 0; y < height; ++y) {
+            const uint32_t row = from_top ? y : height - 1 - y;
+            for (uint32_t x = 0; x < width; ++x) {
+                const uint32_t column = from_right ? width - 1 - x : x;
+                const size_t source = (static_cast<size_t>(y) * width + x) * 2;
+                const size_t target = (static_cast<size_t>(row) * width + column) * 2;
+                out[target] = stored[source];
+                out[target + 1] = stored[source + 1];
+            }
+        }
+        return DecodedImage { std::move(*image), SourcePrecision::U8 };
+    }
+
+    /** The codec of an image's content, AV_CODEC_ID_NONE for what is not a readable image. */
+    AVCodecID identify(std::span<const uint8_t> bytes)
+    {
+        FFmpegDemuxContext demux;
+        if (demux.open_memory(bytes) && demux.stream_count() > 0) {
+            switch (const AVCodecID id = demux.get_stream(0)->codecpar->codec_id) {
+            case AV_CODEC_ID_APNG:
+                return AV_CODEC_ID_PNG;
+            case AV_CODEC_ID_PNG:
+            case AV_CODEC_ID_MJPEG:
+            case AV_CODEC_ID_BMP:
+            case AV_CODEC_ID_WEBP:
+            case AV_CODEC_ID_TIFF:
+            case AV_CODEC_ID_PSD:
+            case AV_CODEC_ID_GIF:
+            case AV_CODEC_ID_RADIANCE_HDR:
+            case AV_CODEC_ID_PPM:
+            case AV_CODEC_ID_PGM:
+            case AV_CODEC_ID_PBM:
+            case AV_CODEC_ID_PAM:
+            case AV_CODEC_ID_DDS:
+                return id;
+            default:
+                break;
+            }
+        }
+        return is_tga(bytes) ? AV_CODEC_ID_TARGA : AV_CODEC_ID_NONE;
+    }
+
+    /** Whether an EXR is multipart or DWA compressed, which tinyexr does not decode. */
+    bool is_beyond_tinyexr(std::span<const uint8_t> bytes)
+    {
+        EXRVersion version;
+        if (ParseEXRVersionFromMemory(&version, bytes.data(), bytes.size()) != TINYEXR_SUCCESS) {
+            return false;
+        }
+        if (version.multipart) {
+            return true;
+        }
+
+        constexpr std::string_view attribute { "compression\0compression\0", 24 };
+        const std::string_view text(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+        const size_t found = text.find(attribute);
+        const size_t value = found + attribute.size() + sizeof(uint32_t);
+        if (found == std::string_view::npos || value >= bytes.size()) {
+            return false;
+        }
+        return bytes[value] == TINYEXR_COMPRESSIONTYPE_DWAA || bytes[value] == TINYEXR_COMPRESSIONTYPE_DWAB;
+    }
+
+    /** EXR pixels, always float, brought to the requested channels and encoding. */
+    std::optional<ImageData> apply_exr_options(ImageData image, ImageDecodeOptions options)
+    {
+        if (options.encoding == ColorEncoding::Srgb) {
+            auto& pixels = std::get<std::vector<float>>(image.pixels);
+            Kinesis::srgb_decode_f32(pixels, pixels, image.channels);
+        }
+        if (options.desired_channels != 0
+            && static_cast<uint32_t>(options.desired_channels) != image.channels) {
+            return reshape_float(image, static_cast<uint32_t>(options.desired_channels));
+        }
+        return image;
     }
 
 } // namespace
@@ -484,12 +699,7 @@ bool ImageReader::can_read(const std::string& filepath) const
         ext = ext.substr(1);
     }
 
-    static const std::vector<std::string> supported = {
-        "png", "jpg", "jpeg", "bmp", "tga", "psd", "gif", "hdr", "pic", "pnm",
-        "exr"
-    };
-
-    return std::ranges::find(supported, ext) != supported.end();
+    return std::ranges::find(readable_extensions(), ext) != readable_extensions().end();
 }
 
 bool ImageReader::open(const std::string& filepath, FileReadOptions /*options*/)
@@ -506,7 +716,7 @@ bool ImageReader::open(const std::string& filepath, FileReadOptions /*options*/)
 
     auto resolved = resolve_path(filepath);
 
-    m_image_data = load(resolved, m_decode_options, m_region);
+    m_image_data = decode_file(resolved, m_decode_options, m_region);
 
     if (!m_image_data) {
         m_last_error = "Failed to load image data";
@@ -655,8 +865,7 @@ bool ImageReader::seek(const std::vector<uint64_t>& /*position*/)
 
 std::vector<std::string> ImageReader::get_supported_extensions() const
 {
-    return { "png", "jpg", "jpeg", "bmp", "tga", "psd", "gif", "hdr", "pic", "pnm",
-        "exr" };
+    return readable_extensions();
 }
 
 std::type_index ImageReader::get_data_type() const
@@ -703,10 +912,74 @@ std::vector<uint64_t> ImageReader::get_dimension_sizes() const
 }
 
 //==============================================================================
-// Static Utility Methods
+// Decoding
 //==============================================================================
 
-std::optional<ImageData> ImageReader::load(
+std::optional<ImageData> ImageReader::decode(
+    const void* data, size_t size, ImageDecodeOptions options)
+{
+    if (!data || size == 0) {
+        MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
+            "Invalid memory buffer for image loading");
+        return std::nullopt;
+    }
+    if (options.desired_channels < 0 || options.desired_channels > 4) {
+        MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
+            "Requested channel count is out of range");
+        return std::nullopt;
+    }
+    if (!m_codec) {
+        m_codec = std::make_unique<ImageCodecContext>();
+    }
+
+    const std::span bytes(static_cast<const uint8_t*>(data), size);
+    const bool exr = size >= 4 && bytes[0] == 0x76 && bytes[1] == 0x2F
+        && bytes[2] == 0x31 && bytes[3] == 0x01;
+
+    if (exr && !is_beyond_tinyexr(bytes)) {
+        auto image = load_exr_from_memory(bytes.data(), bytes.size());
+        return image ? apply_exr_options(std::move(*image), options) : std::nullopt;
+    }
+
+    const AVCodecID id = exr ? AV_CODEC_ID_EXR : identify(bytes);
+    if (id == AV_CODEC_ID_NONE) {
+        MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
+            "Failed to decode image: the content is not a readable image");
+        return std::nullopt;
+    }
+
+    std::optional<DecodedImage> decoded;
+    if (id == AV_CODEC_ID_TARGA && is_gray_alpha_tga(bytes)) {
+        decoded = decode_gray_alpha_tga(bytes);
+    } else if (const AVFrame* frame = m_codec->decode(id, bytes)) {
+        decoded = image_from_frame(*m_codec, *frame, id);
+    }
+    if (!decoded) {
+        MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
+            "Failed to decode image: {}",
+            m_codec->last_error().empty() ? "unsupported pixel layout or truncated data" : m_codec->last_error());
+        return std::nullopt;
+    }
+
+    if (!exr) {
+        return apply_options(std::move(decoded->first), decoded->second, options);
+    }
+    if (decoded->second != SourcePrecision::F32) {
+        MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
+            "EXR: uint pixel type channels are not supported");
+        return std::nullopt;
+    }
+    if (decoded->first.channels == 3) {
+        auto padded = reshape_float(decoded->first, 4);
+        if (!padded) {
+            return std::nullopt;
+        }
+        decoded->first = std::move(*padded);
+    }
+    return apply_exr_options(std::move(decoded->first), options);
+}
+
+std::optional<ImageData> ImageReader::decode_file(
     const std::filesystem::path& path, ImageDecodeOptions options,
     std::optional<Kakshya::Region> region)
 {
@@ -740,7 +1013,7 @@ std::optional<ImageData> ImageReader::load(
     }
     file.close();
 
-    auto result = decode_image_from_memory(file_buffer.data(), file_buffer.size(), options);
+    auto result = decode(file_buffer.data(), file_buffer.size(), options);
     if (!result) {
         return std::nullopt;
     }
@@ -754,6 +1027,18 @@ std::optional<ImageData> ImageReader::load(
     return result;
 }
 
+//==============================================================================
+// Static Utility Methods
+//==============================================================================
+
+std::optional<ImageData> ImageReader::load(
+    const std::filesystem::path& path, ImageDecodeOptions options,
+    std::optional<Kakshya::Region> region)
+{
+    ImageReader reader;
+    return reader.decode_file(path, options, std::move(region));
+}
+
 std::optional<ImageData> ImageReader::load(
     const std::string& path, ImageDecodeOptions options,
     std::optional<Kakshya::Region> region)
@@ -764,7 +1049,8 @@ std::optional<ImageData> ImageReader::load(
 std::optional<ImageData> ImageReader::load_from_memory(
     const void* data, size_t size, ImageDecodeOptions options)
 {
-    return decode_image_from_memory(static_cast<const unsigned char*>(data), size, options);
+    ImageReader reader;
+    return reader.decode(data, size, options);
 }
 
 std::shared_ptr<Core::VKImage> ImageReader::load_texture(

@@ -883,7 +883,8 @@ namespace Detail {
     }
 
     std::shared_ptr<const Kakshya::ImageData> texture_pixels(
-        const Kakshya::MeshAssemblyTexture& texture, const std::filesystem::path& model_directory)
+        const Kakshya::MeshAssemblyTexture& texture, const std::filesystem::path& model_directory,
+        ImageReader& reader)
     {
         if (texture.image) {
             return texture.image;
@@ -896,7 +897,7 @@ namespace Detail {
         const auto leaf = std::filesystem::path(named).filename();
         for (const auto& candidate : { model_directory / named, model_directory / "textures" / leaf, model_directory / leaf }) {
             if (std::filesystem::exists(candidate)) {
-                auto loaded = ImageReader::load(candidate);
+                auto loaded = reader.decode_file(candidate);
                 return loaded ? std::make_shared<const Kakshya::ImageData>(std::move(*loaded)) : nullptr;
             }
         }
@@ -904,15 +905,16 @@ namespace Detail {
     }
 
     std::optional<Kakshya::ImageData> cutout_pixels(
-        const Kakshya::MeshAssemblyMaterial& material, const std::filesystem::path& model_directory)
+        const Kakshya::MeshAssemblyMaterial& material, const std::filesystem::path& model_directory,
+        ImageReader& reader)
     {
         const auto* maps = material.facets.get<Kakshya::MeshAssemblyMaps>();
         if (!maps || !maps->base_color || !maps->opacity || maps->opacity->path == maps->base_color->path) {
             return std::nullopt;
         }
 
-        const auto color = texture_pixels(*maps->base_color, model_directory);
-        const auto mask = texture_pixels(*maps->opacity, model_directory);
+        const auto color = texture_pixels(*maps->base_color, model_directory, reader);
+        const auto mask = texture_pixels(*maps->opacity, model_directory, reader);
 
         const auto* properties = material.facets.get<Kakshya::MeshAssemblyProperties>();
         const bool transparency = properties && std::ranges::any_of(properties->entries, [](const auto& entry) {
@@ -935,7 +937,8 @@ namespace Detail {
 std::shared_ptr<Core::VKImage> ModelReader::load_cutout_texture(
     const Kakshya::MeshAssemblyMaterial& material, const std::string& model_path)
 {
-    auto combined = Detail::cutout_pixels(material, std::filesystem::path(model_path).parent_path());
+    ImageReader reader;
+    auto combined = Detail::cutout_pixels(material, std::filesystem::path(model_path).parent_path(), reader);
     if (!combined) {
         return nullptr;
     }

@@ -41,7 +41,7 @@ Minimum OS for building from source:
 
 The Windows floor is set by MSVC 2022's own minimum supported OS, not by anything in `scripts/win64/setup_windows.ps1` or `packages.psd1`, neither contains an OS version check. Win32 windowing, WinMM, and WASAPI all predate Windows 10 by a wide margin and impose no additional constraint.
 
-**All platforms:** C++23 compiler (GCC, Clang or MSVC 2022+), CMake 4.0+, Vulkan SDK, FFmpeg (avcodec, avformat, avutil, swresample, swscale, avdevice), GLM, Eigen, HIDAPI, Asio, Assimp, Alembic, FreeType, utf8proc, nlohmann_json, TBB, STB, shaderc, LLVM 21+.
+**All platforms:** C++23 compiler (GCC, Clang or MSVC 2022+), CMake 4.0+, Vulkan SDK, FFmpeg (avcodec, avformat, avutil, swresample, swscale, avdevice), GLM, Eigen, HIDAPI, Asio, Assimp, Alembic, FreeType, utf8proc, nlohmann_json, TBB, shaderc, LLVM 21+.
 
 tinyvdb, tinyexr and magic_enum are vendored under `third_party/` and need no installation.
 

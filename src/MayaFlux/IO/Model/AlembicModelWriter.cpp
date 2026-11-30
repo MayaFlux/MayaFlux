@@ -3,7 +3,7 @@
 #include "MayaFlux/IO/Spatial/AlembicShared.hpp"
 
 #include "MayaFlux/IO/FileWriter.hpp"
-#include "MayaFlux/IO/Image/STBImageWriter.hpp"
+#include "MayaFlux/IO/Image/FFmpegImageWriter.hpp"
 
 #include "MayaFlux/Kakshya/NDData/VertexFormats.hpp"
 #include "MayaFlux/Kakshya/Semantic/MeshAssemblyContainer.hpp"
@@ -969,7 +969,7 @@ namespace {
                 return found->second;
             }
 
-            const auto bytes = STBImageWriter::encode_png(*texture.image);
+            const auto bytes = FFmpegImageWriter::encode_png(*texture.image);
             const std::string name = m_file.stem().string() + "_texture" + std::to_string(m_textures.size()) + ".png";
             std::ofstream out;
             if (!bytes.empty()) {

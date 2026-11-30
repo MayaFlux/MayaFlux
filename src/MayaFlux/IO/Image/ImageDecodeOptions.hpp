@@ -16,7 +16,7 @@ enum class ColorEncoding : uint8_t {
 /**
  * @brief Channel count and colour encoding requested from an image decoder.
  *
- * The decoder (STB or tinyexr) is the limit on what is loaded. Precision always
+ * The decoder (FFmpeg or tinyexr) is the limit on what is loaded. Precision always
  * follows the source: 8-bit sources give uint8 storage, 16-bit sources give
  * uint16, and float sources (Radiance HDR, EXR) give float.
  *

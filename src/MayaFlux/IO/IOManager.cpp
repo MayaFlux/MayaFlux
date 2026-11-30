@@ -42,9 +42,9 @@
 #include "Composite/XmlWriter.hpp"
 
 #include "Image/EXRWriter.hpp"
+#include "Image/FFmpegImageWriter.hpp"
 #include "Image/ImageExport.hpp"
 #include "Image/ImageReader.hpp"
-#include "Image/STBImageWriter.hpp"
 
 #include "Model/AlembicModelWriter.hpp"
 #include "Model/AssimpModelWriter.hpp"
@@ -99,7 +99,7 @@ IOManager::IOManager(Core::GlobalStreamInfo& stream_info, uint32_t frame_rate, c
         dispatch_frame_request(reader_id);
     };
 
-    STBImageWriter::register_with_registry();
+    FFmpegImageWriter::register_with_registry();
     EXRWriter::register_with_registry();
     VDBWriter::register_with_registry();
     AssimpModelWriter::register_with_registry();

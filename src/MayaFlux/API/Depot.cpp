@@ -57,7 +57,7 @@ namespace {
     };
 
     const std::vector<Portal::System::Dialog::ChooserFilter> k_image_filters {
-        { .name = "Image", .extensions = { "png", "jpg", "jpeg", "bmp", "tga", "psd", "gif", "hdr", "pic", "pnm", "exr" } },
+        { .name = "Image", .extensions = { "png", "jpg", "jpeg", "bmp", "tga", "psd", "gif", "hdr", "pnm", "ppm", "pgm", "webp", "tif", "tiff", "dds", "exr" } },
         { .name = "All Files", .extensions = { "*" } }
     };
 
@@ -77,7 +77,7 @@ namespace {
     };
 
     const std::vector<Portal::System::Dialog::ChooserFilter> k_image_save_filters {
-        { .name = "Image", .extensions = { "png", "jpg", "jpeg", "bmp", "tga", "exr", "hdr" } },
+        { .name = "Image", .extensions = { "png", "jpg", "jpeg", "bmp", "tga", "tif", "tiff", "webp", "exr", "hdr" } },
         { .name = "All Files", .extensions = { "*" } }
     };
 

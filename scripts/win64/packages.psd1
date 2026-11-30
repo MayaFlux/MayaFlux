@@ -46,7 +46,6 @@
     VcpkgPackages = @{
         glm        = @{}
         eigen3     = @{}
-        stb        = @{}
         hidapi     = @{}
         asio       = @{}
         assimp     = @{}

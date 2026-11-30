@@ -90,7 +90,6 @@ jobs:
             ffmpeg \
             assimp \
             alembic \
-            stb \
             hidapi \
             asio \
             freetype2 \
@@ -213,7 +212,7 @@ jobs:
           echo "  LLVM 21 (Lila JIT)"
           echo "  FFmpeg"
           echo "  Vulkan SDK, SPIR-V"
-          echo "  Eigen3, GLM, STB"
+          echo "  Eigen3, GLM"
           echo "  PipeWire"
           echo ""
           echo "Distribution Packages:"

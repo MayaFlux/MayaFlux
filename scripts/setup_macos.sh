@@ -28,20 +28,17 @@ brew update >/dev/null
 # --- 3) Install All Dependencies ---------------------------------
 printf 'Installing dependencies via Homebrew...\n' >&3
 
-brew tap mayaflux/mayaflux >/dev/null
-
 brew install \
     cmake pkg-config git wget curl llvm \
     ffmpeg glm eigen googletest \
     vulkan-headers vulkan-loader vulkan-tools vulkan-validationlayers \
     vulkan-utility-libraries vulkan-extensionlayer spirv-tools spirv-cross \
-    spirv-headers shaderc glslang mesa hidapi asio assimp alembic freetype utf8proc nlohmann-json pugixml mayaflux/mayaflux/stb >/dev/null
+    spirv-headers shaderc glslang mesa hidapi asio assimp alembic freetype utf8proc nlohmann-json pugixml >/dev/null
 
 # --- 3) Gather Paths ----------------------------------------------------------
 LLVM_PREFIX="$(brew --prefix llvm)"
 VULKAN_LOADER_PREFIX="$(brew --prefix vulkan-loader)"
 VULKAN_LAYERS_PREFIX="$(brew --prefix vulkan-validationlayers)"
-STB_ROOT="$(brew --prefix stb)/include/stb"
 
 ICD_JSON="$(brew --prefix)/share/vulkan/icd.d/kosmickrisp_mesa_icd.aarch64.json"
 [[ -f "$ICD_JSON" ]] || { err "KosmicKrisp ICD manifest not found: $ICD_JSON"; exit 1; }
@@ -63,10 +60,6 @@ export CMAKE_PREFIX_PATH="$LLVM_PREFIX/lib/cmake:\$CMAKE_PREFIX_PATH"
 export VK_ICD_FILENAMES="$ICD_JSON"
 export VK_LAYER_PATH="$VULKAN_LAYERS_PREFIX/share/vulkan/explicit_layer.d"
 export DYLD_LIBRARY_PATH="$VULKAN_LOADER_PREFIX/lib:\$DYLD_LIBRARY_PATH"
-
-# STB
-export STB_ROOT="$STB_ROOT"
-export CPATH="\$STB_ROOT:\$CPATH"
 EOF
 
 # --- 4) Prune and Link to Shell Profile ---------------------------------------

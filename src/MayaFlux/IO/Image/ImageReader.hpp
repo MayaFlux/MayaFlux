@@ -13,6 +13,8 @@ class TextureBuffer;
 
 namespace MayaFlux::IO {
 
+class ImageCodecContext;
+
 /**
  * @struct ImageInfo
  * @brief Pixel dimensions and modality of a decoded image.
@@ -33,11 +35,14 @@ using ImageData = Kakshya::ImageData;
  * @class ImageReader
  * @brief File reader for image formats (PNG, JPG, BMP, TGA, etc.)
  *
- * Uses STB Image library for decoding. Supports:
- * - PNG, JPG, BMP, TGA, PSD, GIF, HDR, PIC, PNM
- * - Automatic format detection
+ * Decodes EXR with tinyexr and everything else with FFmpeg. Supports:
+ * - PNG, JPG, WebP, TIFF, BMP, TGA, PSD, GIF, HDR, PNM, DDS, EXR
+ * - Format detection from content
  * - Channel conversion (force RGBA, etc.)
  * - Direct GPU texture creation
+ *
+ * An instance keeps its decoders from one image to the next, so many images are
+ * best decoded through one. Instances are independent; use one per thread.
  *
  * Implements the FileReader interface for consistency with other readers.
  */
@@ -47,6 +52,9 @@ public:
     ImageReader(ImageDecodeOptions options = {},
         std::optional<Kakshya::Region> region = std::nullopt);
     ~ImageReader() override;
+
+    ImageReader(const ImageReader&) = delete;
+    ImageReader& operator=(const ImageReader&) = delete;
 
     // FileReader interface implementation
     [[nodiscard]] bool can_read(const std::string& filepath) const override;
@@ -70,6 +78,21 @@ public:
     [[nodiscard]] uint64_t get_preferred_chunk_size() const override;
     [[nodiscard]] size_t get_num_dimensions() const override;
     [[nodiscard]] std::vector<uint64_t> get_dimension_sizes() const override;
+
+    /**
+     * @brief Decode an image held in memory, reusing this reader's decoders
+     * @param data Pointer to encoded image bytes
+     * @param size Byte count
+     * @param options Channels and encoding
+     * @return Decoded image or nullopt on failure
+     */
+    std::optional<ImageData> decode(
+        const void* data, size_t size, ImageDecodeOptions options = {});
+
+    /** @brief decode() of a file, with an optional inclusive source-pixel crop. */
+    std::optional<ImageData> decode_file(
+        const std::filesystem::path& path, ImageDecodeOptions options = {},
+        std::optional<Kakshya::Region> region = std::nullopt);
 
     /**
      * @brief Decode an image held in memory
@@ -139,6 +162,7 @@ private:
     std::optional<ImageData> m_image_data;
     std::string m_last_error;
     bool m_is_open;
+    std::unique_ptr<ImageCodecContext> m_codec;
 };
 
 } // namespace MayaFlux::IO

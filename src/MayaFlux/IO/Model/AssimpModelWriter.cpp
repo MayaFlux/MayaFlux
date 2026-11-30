@@ -1,7 +1,7 @@
 #include "AssimpModelWriter.hpp"
 
 #include "MayaFlux/IO/FileWriter.hpp"
-#include "MayaFlux/IO/Image/STBImageWriter.hpp"
+#include "MayaFlux/IO/Image/FFmpegImageWriter.hpp"
 
 #include "MayaFlux/Kakshya/NDData/VertexFormats.hpp"
 #include "MayaFlux/Kakshya/Semantic/MeshAssemblyContainer.hpp"
@@ -114,7 +114,7 @@ namespace {
                 return found->second;
             }
 
-            const auto bytes = STBImageWriter::encode_png(*texture.image);
+            const auto bytes = FFmpegImageWriter::encode_png(*texture.image);
             if (bytes.empty()) {
                 MF_WARN(Journal::Component::IO, Journal::Context::FileIO,
                     "AssimpModelWriter: '{}' holds pixels that cannot be written as PNG", texture.path);

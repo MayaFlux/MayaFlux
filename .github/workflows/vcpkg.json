@@ -10,7 +10,6 @@
     "assimp",
     "alembic",
     "asio",
-    "stb",
     "utf8proc",
     "freetype",
     "nlohmann-json",

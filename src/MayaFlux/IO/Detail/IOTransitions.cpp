@@ -99,6 +99,7 @@ namespace {
 
     struct ResolvedTextures {
         std::unordered_map<std::string, std::shared_ptr<Core::VKImage>> images;
+        IO::ImageReader reader;
 
         ~ResolvedTextures()
         {
@@ -175,7 +176,7 @@ namespace {
             if (const auto found = resolved.images.find(key); found != resolved.images.end()) {
                 return found->second;
             }
-            const auto pixels = texture_pixels(*texture, directory);
+            const auto pixels = texture_pixels(*texture, directory, resolved.reader);
             if (!pixels) {
                 MF_WARN(Journal::Component::IO, Journal::Context::FileIO,
                     "make_layer_table: no image for '{}' of material '{}'", texture->path, material.name);
@@ -186,7 +187,7 @@ namespace {
         };
 
         std::shared_ptr<Core::VKImage> base;
-        if (const auto cut = cutout_pixels(material, directory)) {
+        if (const auto cut = cutout_pixels(material, directory, resolved.reader)) {
             base = upload_layer(*cut, true);
             resolved.images.emplace("cutout\n" + std::to_string(resolved.images.size()), base);
         } else {
