@@ -419,7 +419,7 @@ void LayerTable::bind_arrays(const std::shared_ptr<RenderProcessor>& renderer) c
 {
     for (uint32_t i = 0; i < k_arrays; ++i) {
         renderer->bind_texture({ .image = m_arrays.at(i),
-            .sampler = Portal::Graphics::SamplerConfig { .enable_mipmaps = true },
+            .sampler = Portal::Graphics::SamplerConfig { .max_anisotropy = 16.0F, .enable_mipmaps = true, .lod_bias = -1.0F },
             .binding = k_first_array_binding + i });
     }
 }
