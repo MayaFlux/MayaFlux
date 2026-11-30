@@ -3,6 +3,7 @@
 #include "MayaFlux/Kakshya/NDData/ImageData.hpp"
 #include "MayaFlux/Buffers/VKBuffer.hpp"
 #include "MayaFlux/Kakshya/NDData/VertexFormats.hpp"
+#include "MayaFlux/Portal/Graphics/GraphicsUtils.hpp"
 
 namespace MayaFlux::Kakshya {
 struct MeshAssemblyVertexSets;
@@ -121,6 +122,15 @@ public:
      */
     [[nodiscard]] std::optional<Kakshya::ImageData> download_image(uint32_t entry, uint32_t position) const;
 
+    /**
+     * @brief A 2D image holding a copy of an entry's image, with its mip levels, read as stored.
+     *
+     * An sRGB image is given in its linear format, as an image loaded from a file is.
+     * The copy is held for the caller, who releases it with TextureLoom::release_image.
+     * @return nullptr where the entry has none or it cannot be copied.
+     */
+    [[nodiscard]] std::shared_ptr<Core::VKImage> copy_image(uint32_t entry, uint32_t position) const;
+
     /** @brief The array images. Those past the formats in use hold an unread placeholder. */
     [[nodiscard]] const std::array<std::shared_ptr<Core::VKImage>, k_arrays>& arrays() const noexcept { return m_arrays; }
 
@@ -133,8 +143,13 @@ public:
     /** @brief Declare the arrays in a shader config and point its shaders at the records. */
     void declare_bindings(ShaderConfig& config) const;
 
-    /** @brief Bind the arrays to a renderer whose config declared them. */
-    void bind_arrays(const std::shared_ptr<RenderProcessor>& renderer) const;
+    /**
+     * @brief Bind the arrays to a renderer whose config declared them.
+     * @param sampler How every array is sampled. Unset samples with mip levels, 16x
+     *        anisotropy and a level bias of -1.
+     */
+    void bind_arrays(const std::shared_ptr<RenderProcessor>& renderer,
+        const std::optional<Portal::Graphics::SamplerConfig>& sampler = std::nullopt) const;
 
 private:
     LayerTable() = default;

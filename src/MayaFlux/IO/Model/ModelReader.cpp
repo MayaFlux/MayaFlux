@@ -1949,7 +1949,7 @@ Kakshya::MeshData ModelReader::extract_single_mesh(
                 mesh->mColors[0][v].a
             };
         } else {
-            vert.color = { 0.8F, 0.8F, 0.8F, 1.0F };
+            vert.color = { 1.0F, 1.0F, 1.0F, 1.0F };
         }
 
         vert.weight = 0.0F;

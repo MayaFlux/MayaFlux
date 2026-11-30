@@ -103,6 +103,7 @@ void MeshNetworkBuffer::setup_rendering(const RenderConfig& config)
         m_diffuse_binding = config.default_texture_binding;
     }
 
+    m_render_config.default_sampler = config.default_sampler;
     m_render_config.target_window = config.target_window;
     m_render_config.target_images = config.target_images;
     m_render_config.depth_test = config.depth_test;
@@ -149,6 +150,8 @@ void MeshNetworkBuffer::setup_rendering(const RenderConfig& config)
         m_render_config.additional_textures.push_back(entry);
 
     const auto slot_count = static_cast<uint32_t>(m_network->slot_count());
+
+    adopt_network_table();
 
     const bool layered = m_layer_table != nullptr;
 
@@ -253,10 +256,40 @@ void MeshNetworkBuffer::set_layer_table(const std::shared_ptr<LayerTable>& table
     m_layer_table = table;
 }
 
+void MeshNetworkBuffer::adopt_network_table()
+{
+    const auto table = m_network->get_layer_table();
+    if (!table || m_layer_table || m_diffuse_texture
+        || std::ranges::any_of(m_network->slots(), [](const auto& slot) { return slot.diffuse_texture != nullptr; })) {
+        return;
+    }
+
+    const auto& vertex = m_render_config.vertex_shader;
+    const auto& fragment = m_render_config.fragment_shader;
+    const bool own_vertex = !vertex.empty()
+        && vertex != "mesh_network.vert.spv" && vertex != "mesh_network_layered.vert.spv";
+    const bool own_fragment = !fragment.empty()
+        && layered_fragment(fragment) == fragment
+        && fragment != "mesh_network_layered.frag.spv" && fragment != "mesh_network_layered_lit.frag.spv";
+
+    if (!own_vertex && !own_fragment && m_render_config.default_texture_binding.empty()) {
+        m_layer_table = table;
+        return;
+    }
+
+    auto& loom = Portal::Graphics::get_texture_manager();
+    for (uint32_t slot = 0; slot < m_network->slot_count(); ++slot) {
+        if (const auto colour = table->copy_image(m_network->get_slot(slot).entry, 0)) {
+            m_network->set_slot_texture(slot, colour);
+            loom.release_image(colour);
+        }
+    }
+}
+
 void MeshNetworkBuffer::bind_layer_table()
 {
     const auto self = std::dynamic_pointer_cast<VKBuffer>(shared_from_this());
-    m_layer_table->bind_arrays(m_render_processor);
+    m_layer_table->bind_arrays(m_render_processor, m_render_config.default_sampler);
     m_processor->enable_slot_entries(self);
     m_processor->enable_extra_uvs(self);
 }

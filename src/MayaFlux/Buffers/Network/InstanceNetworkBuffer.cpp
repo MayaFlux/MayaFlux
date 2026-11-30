@@ -96,6 +96,7 @@ void InstanceNetworkBuffer::setup_rendering(const RenderConfig& config)
     if (!config.fragment_shader.empty())
         m_render_config.fragment_shader = config.fragment_shader;
 
+    m_render_config.default_sampler = config.default_sampler;
     m_render_config.target_window = config.target_window;
     m_render_config.target_images = config.target_images;
     m_render_config.depth_test = config.depth_test;
@@ -227,7 +228,7 @@ void InstanceNetworkBuffer::setup_rendering(const RenderConfig& config)
     }
 
     if (layered) {
-        m_layer_table->bind_arrays(m_render_processor);
+        m_layer_table->bind_arrays(m_render_processor, m_render_config.default_sampler);
         m_ssbo_processor->enable_extra_uvs(std::dynamic_pointer_cast<VKBuffer>(shared_from_this()));
     }
 

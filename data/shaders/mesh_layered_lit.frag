@@ -42,7 +42,7 @@ void main()
     uint entry = slot_entry[0];
     vec4 base = vec4(in_color, coverage);
     if (layer_present(entry, 0u)) {
-        base = layer_surface_sample(entry, 0u, sample_uv, dx, dy);
+        base = layer_surface_sample(entry, 0u, sample_uv, dx, dy) * vec4(in_color, 1.0);
     }
     base = layer_surface_color(entry, base, 0.0);
 

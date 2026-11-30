@@ -35,7 +35,7 @@ void main()
     uint entry = slot_entry[0];
     vec4 sampled = vec4(in_color, 1.0);
     if (layer_present(entry, 0u)) {
-        sampled = layer_surface_sample(entry, 0u, sample_uv, dx, dy);
+        sampled = layer_surface_sample(entry, 0u, sample_uv, dx, dy) * vec4(in_color, 1.0);
     }
     out_color = layer_surface_color(entry, sampled, 0.5);
 }

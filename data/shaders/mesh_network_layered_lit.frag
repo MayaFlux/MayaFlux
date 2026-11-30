@@ -26,7 +26,7 @@ void main()
 
     uint entry = slot_entry[in_slot];
     vec4 base = layer_present(entry, 0u)
-        ? layer_surface_sample(entry, 0u, in_uv, dx, dy)
+        ? layer_surface_sample(entry, 0u, in_uv, dx, dy) * vec4(in_color, 1.0)
         : vec4(in_color, 1.0);
     base = layer_surface_color(entry, base, 0.0);
 

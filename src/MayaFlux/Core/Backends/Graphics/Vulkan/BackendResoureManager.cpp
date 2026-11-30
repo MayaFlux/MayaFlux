@@ -6,6 +6,8 @@
 
 #include "MayaFlux/Buffers/VKBuffer.hpp"
 #include "MayaFlux/Journal/Archivist.hpp"
+
+#include <vulkan/vulkan_format_traits.hpp>
 #include "MayaFlux/Registry/Service/BufferService.hpp"
 
 namespace MayaFlux::Core {
@@ -1687,10 +1689,11 @@ bool BackendResourceManager::copy_image_layer(
 {
     if (!src || !dst || src == dst
         || src_layer >= src->get_array_layers() || dst_layer >= dst->get_array_layers()
-        || src->get_format() != dst->get_format()
+        || vk::blockSize(src->get_format()) != vk::blockSize(dst->get_format())
+        || vk::blockExtent(src->get_format()) != vk::blockExtent(dst->get_format())
         || src->get_width() != dst->get_width() || src->get_height() != dst->get_height()) {
         MF_ERROR(Journal::Component::Core, Journal::Context::GraphicsBackend,
-            "copy_image_layer: needs two distinct images of one format and size, and layers they have");
+            "copy_image_layer: needs two distinct images of one size and texel block, and layers they have");
         return false;
     }
 

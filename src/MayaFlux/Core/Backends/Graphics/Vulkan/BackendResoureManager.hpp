@@ -218,7 +218,7 @@ public:
         size_t size);
 
     /**
-     * @brief Copy one array layer between two images of the same format and size.
+     * @brief Copy one array layer between two images of the same size and texel block, without conversion.
      *
      * Copies every mip level the images share. Both are returned to the layout
      * they held, or shader read when it was transient.

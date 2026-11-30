@@ -331,6 +331,24 @@ std::optional<Kakshya::ImageData> LayerTable::download_image(uint32_t entry, uin
     return pixels;
 }
 
+std::shared_ptr<Core::VKImage> LayerTable::copy_image(uint32_t entry, uint32_t position) const
+{
+    const auto at = location(entry, position);
+    if (!at) {
+        return nullptr;
+    }
+
+    auto& loom = Portal::Graphics::get_texture_manager();
+    const auto& array = m_arrays.at(at->first);
+    auto copy = loom.create_2d(array->get_width(), array->get_height(),
+        Kakshya::with_srgb(m_formats.at(at->first), false), nullptr, array->get_mip_levels());
+    if (copy && !loom.copy_layer(array, copy, at->second, 0)) {
+        loom.release_image(copy);
+        return nullptr;
+    }
+    return copy;
+}
+
 std::vector<uint32_t> LayerTable::pack_extra_uvs(std::span<const UvPart> parts)
 {
     size_t sets = 0;
@@ -415,11 +433,14 @@ void LayerTable::declare_bindings(ShaderConfig& config) const
     }
 }
 
-void LayerTable::bind_arrays(const std::shared_ptr<RenderProcessor>& renderer) const
+void LayerTable::bind_arrays(const std::shared_ptr<RenderProcessor>& renderer,
+    const std::optional<Portal::Graphics::SamplerConfig>& sampler) const
 {
+    const auto used = sampler.value_or(Portal::Graphics::SamplerConfig {
+        .max_anisotropy = 16.0F, .enable_mipmaps = true, .lod_bias = -1.0F });
     for (uint32_t i = 0; i < k_arrays; ++i) {
         renderer->bind_texture({ .image = m_arrays.at(i),
-            .sampler = Portal::Graphics::SamplerConfig { .max_anisotropy = 16.0F, .enable_mipmaps = true, .lod_bias = -1.0F },
+            .sampler = used,
             .binding = k_first_array_binding + i });
     }
 }

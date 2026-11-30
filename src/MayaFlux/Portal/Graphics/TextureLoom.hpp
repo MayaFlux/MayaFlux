@@ -402,7 +402,7 @@ public:
         size_t size);
 
     /**
-     * @brief Copy one array layer to another image of the same format and size, without conversion.
+     * @brief Copy one array layer to another image of the same size and texel block, without conversion.
      *
      * Copies every mip level the two images share, which is how block compressed
      * images fill an array.

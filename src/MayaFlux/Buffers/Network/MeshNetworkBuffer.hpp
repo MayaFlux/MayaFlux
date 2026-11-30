@@ -1,5 +1,6 @@
 #pragma once
 
+#include "MayaFlux/Nodes/Network/MeshNetwork.hpp"
 #include "MeshNetworkProcessor.hpp"
 
 #include "MayaFlux/Buffers/State/StateFieldBuffer.hpp"
@@ -134,12 +135,18 @@ public:
      * The default and textured fragment shaders are replaced by
      * mesh_network_layered.frag.spv, and the lit ones by
      * mesh_network_layered_lit.frag.spv. Any other shader named in the config is kept.
+     *
+     * Without a call here the network's table is drawn, unless the caller binds a
+     * diffuse texture. With a vertex or fragment shader of the caller's, or a texture
+     * binding named in the config, each slot is instead given its entry's colour image
+     * as its diffuse texture.
      */
     void set_layer_table(const std::shared_ptr<LayerTable>& table);
 
+    /** @brief The table drawn from, or before setup_rendering() the network's. */
     [[nodiscard]] const std::shared_ptr<LayerTable>& get_layer_table() const noexcept
     {
-        return m_layer_table;
+        return m_layer_table || m_render_processor ? m_layer_table : m_network->get_layer_table();
     }
 
     // -------------------------------------------------------------------------
@@ -185,6 +192,7 @@ private:
 
     RenderConfig m_render_config;
 
+    void adopt_network_table();
     void bind_layer_table();
     void wire_field_pass(size_t record_bytes);
     void wire_skin_passes(size_t record_bytes);

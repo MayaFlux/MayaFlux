@@ -336,14 +336,27 @@ public:
      */
     void set_layer_table(const std::shared_ptr<LayerTable>& table, uint32_t entry = 0);
 
+    /**
+     * @brief Draw from a table unless the caller chooses otherwise, as a loader gives one.
+     * @param table Table to draw from. Several buffers may share one.
+     * @param entry Entry shown.
+     *
+     * Call before setup_rendering(). A table from set_layer_table() or a diffuse
+     * texture bound by the caller is drawn instead. With a vertex or fragment shader
+     * of the caller's, or a texture binding named in the config, the entry's colour
+     * image is bound as the diffuse texture.
+     */
+    void set_default_layer_table(const std::shared_ptr<LayerTable>& table, uint32_t entry = 0);
+
     /** @brief Show another entry of the table. Safe from any thread. */
     void set_layer_entry(uint32_t entry);
 
     [[nodiscard]] uint32_t get_layer_entry() const noexcept { return m_layer_entry.load(std::memory_order_relaxed); }
 
+    /** @brief The table drawn from, or before setup_rendering() the default one. */
     [[nodiscard]] const std::shared_ptr<LayerTable>& get_layer_table() const noexcept
     {
-        return m_layer_table;
+        return m_layer_table ? m_layer_table : m_default_table;
     }
 
     /* Check if a diffuse texture is bound. */
@@ -372,9 +385,11 @@ private:
     std::shared_ptr<Core::VKImage> m_diffuse_texture;
     std::string m_diffuse_binding { "diffuseTex" };
     std::shared_ptr<LayerTable> m_layer_table;
+    std::shared_ptr<LayerTable> m_default_table;
     std::shared_ptr<VKBuffer> m_layer_entry_buffer;
     std::atomic<uint32_t> m_layer_entry { 0 };
 
+    void adopt_default_table();
     void bind_layer_table();
     void write_layer_entry();
 

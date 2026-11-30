@@ -147,6 +147,7 @@ void MeshBuffer::setup_rendering(const RenderConfig& config)
         m_diffuse_binding = m_render_config.default_texture_binding;
     }
 
+    m_render_config.default_sampler = config.default_sampler;
     m_render_config.target_window = config.target_window;
     m_render_config.target_images = config.target_images;
     m_render_config.depth_test = config.depth_test;
@@ -167,6 +168,8 @@ void MeshBuffer::setup_rendering(const RenderConfig& config)
             m_render_config.additional_textures.push_back(entry);
         }
     }
+
+    adopt_default_table();
 
     const bool layered = m_layer_table != nullptr;
     const bool textured = !layered
@@ -280,6 +283,43 @@ void MeshBuffer::set_layer_table(const std::shared_ptr<LayerTable>& table, uint3
     m_layer_entry.store(entry, std::memory_order_relaxed);
 }
 
+void MeshBuffer::set_default_layer_table(const std::shared_ptr<LayerTable>& table, uint32_t entry)
+{
+    if (m_render_processor) {
+        MF_ERROR(Journal::Component::Buffers, Journal::Context::Init,
+            "MeshBuffer::set_default_layer_table: rendering is already set up, so the table is not taken");
+        return;
+    }
+    m_default_table = table;
+    m_layer_entry.store(entry, std::memory_order_relaxed);
+}
+
+void MeshBuffer::adopt_default_table()
+{
+    const auto table = std::exchange(m_default_table, nullptr);
+    if (!table || m_layer_table || m_diffuse_texture) {
+        return;
+    }
+
+    const auto& vertex = m_render_config.vertex_shader;
+    const auto& fragment = m_render_config.fragment_shader;
+    const bool own_vertex = !vertex.empty() && vertex != "triangle.vert.spv" && vertex != "mesh_layered.vert.spv";
+    const bool own_fragment = !fragment.empty()
+        && layered_mesh_fragment(fragment) == fragment
+        && fragment != "mesh_layered.frag.spv" && fragment != "mesh_layered_lit.frag.spv";
+
+    if (!own_vertex && !own_fragment && m_render_config.default_texture_binding.empty()) {
+        m_layer_table = table;
+        return;
+    }
+
+    if (const auto colour = table->copy_image(m_layer_entry.load(std::memory_order_relaxed), 0)) {
+        const auto binding = m_diffuse_binding;
+        bind_diffuse_texture(colour, binding);
+        Portal::Graphics::get_texture_manager().release_image(colour);
+    }
+}
+
 void MeshBuffer::set_layer_entry(uint32_t entry)
 {
     m_layer_entry.store(entry, std::memory_order_relaxed);
@@ -315,7 +355,7 @@ void MeshBuffer::bind_layer_table()
     }
     write_layer_entry();
 
-    m_layer_table->bind_arrays(m_render_processor);
+    m_layer_table->bind_arrays(m_render_processor, m_render_config.default_sampler);
 
     const auto& bytes = std::get<std::vector<uint8_t>>(m_mesh_data.vertex_variant);
     const bool whole = m_mesh_data.layout.stride_bytes == sizeof(Kakshya::MeshVertex);
