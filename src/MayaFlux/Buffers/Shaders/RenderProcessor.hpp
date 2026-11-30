@@ -451,6 +451,34 @@ public:
 
     [[nodiscard]] bool transparent() const noexcept { return m_transparent; }
 
+    /** @brief The specialization constant naming which surfaces a draw keeps. */
+    static constexpr uint32_t k_phase_constant = 17;
+
+    /**
+     * @brief Draw as a surface some of whose parts pass light through to what is behind.
+     *
+     * A destination that can be copied draws such a buffer in two parts: the surfaces
+     * that pass no light with the other draws, then, over a copy of what they left, the
+     * ones that do, with that copy at set 0 binding LayerTable::k_backdrop_binding.
+     * The shaders tell the parts apart by k_phase_constant, as the lit layered ones do.
+     * Elsewhere the buffer draws in one part, without passing light.
+     */
+    void set_transmitting(bool transmitting);
+
+    /** @brief Whether the draw through a pipeline has parts that pass light. */
+    [[nodiscard]] bool transmits(Portal::Graphics::RenderPipelineID id) const;
+
+    /**
+     * @brief Record one part of a transmitting draw.
+     * @param through The surfaces that pass light, reading @p backdrop; otherwise the others.
+     * @return Invalid where the draw cannot be recorded.
+     */
+    [[nodiscard]] Portal::Graphics::CommandBufferID record_part(
+        const std::shared_ptr<VKBuffer>& buffer,
+        Portal::Graphics::RenderPipelineID pipeline,
+        bool through,
+        const std::shared_ptr<Core::VKImage>& backdrop);
+
     /** @brief Whether the draw through a pipeline has transparent parts. */
     [[nodiscard]] bool draws_transparent(Portal::Graphics::RenderPipelineID id) const;
 
@@ -702,6 +730,7 @@ private:
         std::shared_ptr<const Portal::Graphics::RenderPipelineConfig> config; ///< What the pipeline was built from.
         std::unordered_map<uint32_t, uint32_t> built_constants;
         std::map<std::pair<Portal::Graphics::FragmentPass, bool>, PassPipeline> passes; ///< By pass, and whether it stamps depth.
+        std::map<bool, PassPipeline> parts; ///< The pipelines of a transmitting draw, by whether they pass light.
         Portal::Graphics::SlotArena transform_arena;
         size_t transform_slot {};
         std::optional<Kinesis::RenderTransform> written_transform;
@@ -834,6 +863,7 @@ private:
     bool m_view_pinned {};
     bool m_depth_stamp {};
     bool m_transparent {};
+    bool m_transmitting {};
     std::map<std::pair<Portal::Graphics::ShaderID, Portal::Graphics::FragmentPass>, Portal::Graphics::ShaderID> m_pass_shaders;
 
     [[nodiscard]] Portal::Graphics::ShaderID pass_shader(Portal::Graphics::ShaderID source, Portal::Graphics::FragmentPass pass);
@@ -851,7 +881,8 @@ private:
         std::span<const Portal::Graphics::RenderPipelineID> pipelines,
         std::span<const vk::Format> colors,
         vk::Format depth,
-        const std::shared_ptr<Core::VKImage>& nearest);
+        const std::shared_ptr<Core::VKImage>& nearest,
+        const std::shared_ptr<Core::VKImage>& backdrop = nullptr);
     uint32_t m_first_vertex { 0 };
     uint32_t m_vertex_count { 0 };
     uint32_t m_instance_count { 1 };

@@ -7,6 +7,7 @@ struct DisplayService;
 }
 
 namespace MayaFlux::Core {
+enum class ImageAccess : uint8_t;
 class VKGraphicsPipeline;
 class Window;
 }
@@ -219,6 +220,9 @@ public:
         uint32_t layer = 0,
         std::optional<bool> clear = std::nullopt);
 
+    /** @brief Work recorded between two draws of a destination, after the first @c first of them. */
+    using Break = std::pair<size_t, std::function<bool(CommandBufferID, bool)>>;
+
     /**
      * @brief Draw into an image target draws that differ in whether they declare depth
      * @param target Target to draw into
@@ -232,9 +236,9 @@ public:
      * from scope to scope, and depth from each scope that has it to the next that does.
      *
      * @p before is recorded into the same primary command buffer ahead of every
-     * scope. @p between, when given, is recorded between the first @p break_at
-     * draws and the rest, outside any scope, and is told whether the target's
-     * depth has been drawn. It returns whether that depth holds values afterwards.
+     * scope. Each of @p breaks is recorded after the number of draws it names,
+     * outside any scope, and is told whether the target's depth has been drawn.
+     * It returns whether that depth holds values afterwards.
      */
     Core::TimelinePoint draw_image_target_split(
         ImageTarget& target,
@@ -242,8 +246,18 @@ public:
         uint32_t layer = 0,
         std::optional<bool> clear = std::nullopt,
         const std::function<void(CommandBufferID)>& before = {},
-        size_t break_at = 0,
-        const std::function<bool(CommandBufferID, bool)>& between = {});
+        const std::vector<Break>& breaks = {});
+
+    /**
+     * @brief Copy a destination's colour into the first level of a target and make its
+     *        mip chain, outside any rendering scope.
+     * @param cmd_id Primary command buffer to record into.
+     * @param source Image to copy, of the target's size.
+     * @param resting The use the source is in, which it is returned to.
+     * @param backdrop Target whose colour image takes the copy; it is left readable by shaders.
+     */
+    void record_backdrop(CommandBufferID cmd_id, vk::Image source, Core::ImageAccess resting,
+        ImageTarget& backdrop);
 
     /**
      * @brief Execute transparent draws into a destination's transparency images.

@@ -1,6 +1,8 @@
 #include "ModelReader.hpp"
 
 #include "FbxSkinning.hpp"
+#include "GltfIridescence.hpp"
+#include "MayaFlux/IO/Detail/MaterialMaps.hpp"
 
 #include "MayaFlux/IO/Image/ImageReader.hpp"
 #include "MayaFlux/Kakshya/Semantic/MeshAssemblyContainer.hpp"
@@ -313,6 +315,7 @@ namespace {
     {
         Kakshya::MeshAssemblyMaps maps;
         std::vector<aiTextureType> claimed;
+        std::vector<std::pair<aiTextureType, unsigned int>> claimed_at;
 
         const auto first = [&](std::initializer_list<aiTextureType> types) -> std::optional<Kakshya::MeshAssemblyTexture> {
             for (const aiTextureType type : types) {
@@ -324,6 +327,23 @@ namespace {
             return std::nullopt;
         };
 
+        const auto collect_others = [&] {
+            for (int value = aiTextureType_DIFFUSE; value <= AI_TEXTURE_TYPE_MAX; ++value) {
+                const auto type = static_cast<aiTextureType>(value);
+                const unsigned int begin = std::ranges::find(claimed, type) != claimed.end() ? 1U : 0U;
+                for (unsigned int index = begin; index < material.GetTextureCount(type); ++index) {
+                    if (std::ranges::find(claimed_at, std::pair { type, index }) != claimed_at.end()) {
+                        continue;
+                    }
+                    if (auto texture = texture_at(scene, material, type, index, decoded, placed)) {
+                        maps.others.push_back({ .use = aiTextureTypeToString(type),
+                            .index = index,
+                            .texture = std::move(*texture) });
+                    }
+                }
+            }
+        };
+
         maps.base_color = first({ aiTextureType_BASE_COLOR, aiTextureType_DIFFUSE });
         maps.normal = first({ aiTextureType_NORMALS, aiTextureType_NORMAL_CAMERA });
         maps.metalness = first({ aiTextureType_METALNESS });
@@ -332,17 +352,32 @@ namespace {
         maps.occlusion = first({ aiTextureType_AMBIENT_OCCLUSION, aiTextureType_LIGHTMAP });
         maps.opacity = first({ aiTextureType_OPACITY });
 
-        for (int value = aiTextureType_DIFFUSE; value <= AI_TEXTURE_TYPE_MAX; ++value) {
-            const auto type = static_cast<aiTextureType>(value);
-            const unsigned int begin = std::ranges::find(claimed, type) != claimed.end() ? 1U : 0U;
-            for (unsigned int index = begin; index < material.GetTextureCount(type); ++index) {
-                if (auto texture = texture_at(scene, material, type, index, decoded, placed)) {
-                    maps.others.push_back({ .use = aiTextureTypeToString(type),
-                        .index = index,
-                        .texture = std::move(*texture) });
-                }
+        const auto at = [&](aiTextureType type, unsigned int index) -> std::optional<Kakshya::MeshAssemblyTexture> {
+            auto texture = texture_at(scene, material, type, index, decoded, placed);
+            if (texture) {
+                claimed_at.emplace_back(type, index);
             }
+            return texture;
+        };
+        if (placed != gltf_uv_transform) {
+            collect_others();
+            return maps;
         }
+        maps.transmission = at(AI_MATKEY_TRANSMISSION_TEXTURE);
+        maps.thickness = at(AI_MATKEY_VOLUME_THICKNESS_TEXTURE);
+        float strength {};
+        if (material.Get(AI_MATKEY_SPECULAR_FACTOR, strength) == AI_SUCCESS) {
+            maps.specular = at(aiTextureType_SPECULAR, 0);
+            maps.specular_color = at(aiTextureType_SPECULAR, 1);
+        }
+        maps.clearcoat = at(AI_MATKEY_CLEARCOAT_TEXTURE);
+        maps.clearcoat_roughness = at(AI_MATKEY_CLEARCOAT_ROUGHNESS_TEXTURE);
+        maps.clearcoat_normal = at(AI_MATKEY_CLEARCOAT_NORMAL_TEXTURE);
+        maps.sheen_color = at(AI_MATKEY_SHEEN_COLOR_TEXTURE);
+        maps.sheen_roughness = at(AI_MATKEY_SHEEN_ROUGHNESS_TEXTURE);
+        maps.anisotropy = at(AI_MATKEY_ANISOTROPY_TEXTURE);
+
+        collect_others();
         return maps;
     }
 
@@ -390,7 +425,7 @@ namespace {
         return out;
     }
 
-    std::optional<Kakshya::MeshAssemblySurface> surface_of(const aiMaterial& material)
+    std::optional<Kakshya::MeshAssemblySurface> surface_of(const aiMaterial& material, bool layered)
     {
         Kakshya::MeshAssemblySurface surface;
         bool known = false;
@@ -465,6 +500,48 @@ namespace {
         if (material.Get(AI_MATKEY_SHADING_MODEL, shading) == AI_SUCCESS && shading == aiShadingMode_Unlit) {
             surface.unlit = true;
             known = true;
+        }
+
+        const auto number = [&](const char* key, unsigned int semantic, unsigned int index, float& into) {
+            if (material.Get(key, semantic, index, factor) == AI_SUCCESS && factor != into) {
+                into = factor;
+                known = true;
+            }
+        };
+        const auto tint = [&](const char* key, unsigned int semantic, unsigned int index, glm::vec3& into) {
+            aiColor3D held;
+            if (material.Get(key, semantic, index, held) != AI_SUCCESS) {
+                return;
+            }
+            if (const glm::vec3 value(held.r, held.g, held.b); value != into) {
+                into = value;
+                known = true;
+            }
+        };
+        if (!layered) {
+            if (!known) {
+                return std::nullopt;
+            }
+            return surface;
+        }
+        number(AI_MATKEY_REFRACTI, surface.ior);
+        number(AI_MATKEY_TRANSMISSION_FACTOR, surface.transmission);
+        number(AI_MATKEY_VOLUME_THICKNESS_FACTOR, surface.thickness);
+        number(AI_MATKEY_VOLUME_ATTENUATION_DISTANCE, surface.attenuation_distance);
+        tint(AI_MATKEY_VOLUME_ATTENUATION_COLOR, surface.attenuation_color);
+        if (material.Get(AI_MATKEY_SPECULAR_FACTOR, factor) == AI_SUCCESS) {
+            number(AI_MATKEY_SPECULAR_FACTOR, surface.specular);
+            tint(AI_MATKEY_COLOR_SPECULAR, surface.specular_color);
+        }
+        number(AI_MATKEY_CLEARCOAT_FACTOR, surface.clearcoat);
+        number(AI_MATKEY_CLEARCOAT_ROUGHNESS_FACTOR, surface.clearcoat_roughness);
+        number(AI_MATKEY_GLTF_TEXTURE_SCALE(aiTextureType_CLEARCOAT, 2), surface.clearcoat_normal_scale);
+        tint(AI_MATKEY_SHEEN_COLOR_FACTOR, surface.sheen_color);
+        number(AI_MATKEY_SHEEN_ROUGHNESS_FACTOR, surface.sheen_roughness);
+        number(AI_MATKEY_ANISOTROPY_FACTOR, surface.anisotropy);
+        number(AI_MATKEY_ANISOTROPY_ROTATION, surface.anisotropy_rotation);
+        if (!std::isfinite(surface.attenuation_distance) || surface.attenuation_distance >= 1e30F) {
+            surface.attenuation_distance = 0.0F;
         }
 
         if (!known) {
@@ -1294,6 +1371,17 @@ ModelReader::assemble(bool beside_the_tree) const
 
     collect_metadata(s->mMetaData, std::nullopt, {}, metadata);
 
+    std::vector<Kakshya::MeshAssemblyMaterial> iridescent;
+    if (uv_transform_reader(m_impl->path) == gltf_uv_transform) {
+        iridescent.resize(s->mNumMaterials);
+        std::vector<Kakshya::MeshAssemblyMaterial*> wanted;
+        wanted.reserve(iridescent.size());
+        for (auto& material : iridescent) {
+            wanted.push_back(&material);
+        }
+        Detail::read_gltf_iridescence(m_impl->path, wanted);
+    }
+
     const auto material_index = [&](unsigned int index) -> std::optional<uint64_t> {
         if (index >= s->mNumMaterials) {
             return std::nullopt;
@@ -1310,13 +1398,32 @@ ModelReader::assemble(bool beside_the_tree) const
                 material.diffuse_path = maps.base_color->path;
                 material.diffuse_embedded = is_embedded(*s, material.diffuse_path);
             }
-            if (maps.base_color || maps.normal || maps.metalness || maps.roughness
-                || maps.emissive || maps.occlusion || maps.opacity || !maps.others.empty()) {
+            if (std::ranges::any_of(Detail::k_table_maps,
+                    [&maps](const auto& map) { return (maps.*map.member).has_value(); })
+                || maps.opacity || !maps.others.empty()) {
                 material.facets.set(std::move(maps));
             }
             material.facets.set(properties_of(*ai_material));
-            if (const auto surface = surface_of(*ai_material)) {
+            if (const auto surface = surface_of(*ai_material, uv_transform_reader(m_impl->path) == gltf_uv_transform)) {
                 material.facets.set(*surface);
+            }
+            if (index < iridescent.size()) {
+                if (const auto* film = iridescent[index].facets.get<Kakshya::MeshAssemblySurface>()) {
+                    const auto* held = material.facets.get<Kakshya::MeshAssemblySurface>();
+                    auto surface = held ? *held : Kakshya::MeshAssemblySurface {};
+                    surface.iridescence = film->iridescence;
+                    surface.iridescence_ior = film->iridescence_ior;
+                    surface.iridescence_thickness_min = film->iridescence_thickness_min;
+                    surface.iridescence_thickness_max = film->iridescence_thickness_max;
+                    material.facets.set(surface);
+                }
+                if (const auto* film = iridescent[index].facets.get<Kakshya::MeshAssemblyMaps>()) {
+                    const auto* held = material.facets.get<Kakshya::MeshAssemblyMaps>();
+                    auto maps = held ? *held : Kakshya::MeshAssemblyMaps {};
+                    maps.iridescence = film->iridescence;
+                    maps.iridescence_thickness = film->iridescence_thickness;
+                    material.facets.set(std::move(maps));
+                }
             }
             material_of[index] = assembly->add_material(std::move(material));
         }

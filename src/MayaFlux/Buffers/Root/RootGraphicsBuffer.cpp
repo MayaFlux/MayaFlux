@@ -10,6 +10,7 @@
 #include "MayaFlux/Portal/Graphics/ImageTarget.hpp"
 #include "MayaFlux/Portal/Graphics/RenderFlow.hpp"
 #include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
+#include "MayaFlux/Core/Backends/Graphics/Vulkan/ImageAccess.hpp"
 #include "MayaFlux/Core/Backends/Graphics/Vulkan/VKImage.hpp"
 
 namespace MayaFlux::Buffers {
@@ -199,12 +200,11 @@ std::vector<RenderableInfo> record_image_targets(const Children& children)
     return recorded;
 }
 
-/** The draws of one destination, arranged around its transparent surfaces. */
+/** The draws of one destination, arranged around its transmitting and transparent surfaces. */
 struct Arrangement {
     std::vector<std::pair<Portal::Graphics::CommandBufferID, bool>> draws;
     std::function<void(Portal::Graphics::CommandBufferID)> before;
-    std::function<bool(Portal::Graphics::CommandBufferID, bool)> between;
-    size_t break_at {};
+    std::vector<Portal::Graphics::RenderFlow::Break> breaks;
     std::vector<Portal::Graphics::CommandBufferID> recorded; ///< Made here, to retire with the others.
 };
 
@@ -214,6 +214,9 @@ struct Surface {
     vk::Format depth {};
     vk::ImageView depth_view;
     std::function<std::shared_ptr<Portal::Graphics::ImageTarget>()> layers;
+    std::function<std::shared_ptr<Portal::Graphics::ImageTarget>()> backdrop; ///< Null where it cannot be copied.
+    vk::Image color; ///< What the backdrop copies.
+    Core::ImageAccess resting { Core::ImageAccess::COLOR_ATTACHMENT }; ///< Its use between scopes.
 };
 
 void execute(Portal::Graphics::CommandBufferID primary_id, std::span<const Portal::Graphics::CommandBufferID> ids)
@@ -229,10 +232,11 @@ void execute(Portal::Graphics::CommandBufferID primary_id, std::span<const Porta
 }
 
 /**
- * Draws in the order given, unless one has transparent parts. Then those parts
- * are gathered after the last draw that goes under them and laid over it, and
- * each blended, depth tested draw of those is divided around the nearest of
- * them.
+ * Draws in the order given, unless one has parts that pass light or are
+ * transparent. Surfaces that pass light are drawn after the last draw that goes
+ * under them, over a copy of what those left. Transparent parts are gathered
+ * after that and laid over it, and each blended, depth tested draw under them is
+ * divided around the nearest of them.
  */
 Arrangement arrange(const std::vector<const RenderableInfo*>& infos, const Surface& surface)
 {
@@ -248,18 +252,25 @@ Arrangement arrange(const std::vector<const RenderableInfo*>& infos, const Surfa
         const auto render = render_of(*info);
         return render && render->draws_transparent(info->pipeline_id);
     };
+    const auto transmitting = [&](const RenderableInfo* info) {
+        const auto render = render_of(*info);
+        return !info->above_transparency && render && render->transmits(info->pipeline_id);
+    };
 
     std::shared_ptr<Portal::Graphics::ImageTarget> layers;
     if (std::ranges::any_of(infos, transparent))
         layers = surface.layers();
+    std::shared_ptr<Portal::Graphics::ImageTarget> backdrop;
+    if (std::ranges::any_of(infos, transmitting))
+        backdrop = surface.backdrop();
 
-    if (!layers) {
+    if (!layers && !backdrop) {
         for (const auto* info : infos)
             arranged.draws.emplace_back(info->command_buffer_id, info->needs_depth);
         return arranged;
     }
 
-    const bool tests_depth = surface.depth_view
+    const bool tests_depth = layers && surface.depth_view
         && std::ranges::any_of(infos, [&](const RenderableInfo* info) { return info->needs_depth && transparent(info); });
     const vk::Format scope_depth = tests_depth ? surface.depth : vk::Format::eUndefined;
 
@@ -269,16 +280,26 @@ Arrangement arrange(const std::vector<const RenderableInfo*>& infos, const Surfa
             arranged.recorded.push_back(command);
         return command;
     };
+    const auto record_part = [&](const RenderableInfo& info, bool through) {
+        const auto command = render_of(info)->record_part(
+            info.buffer, info.pipeline_id, through, backdrop->image());
+        if (command != none)
+            arranged.recorded.push_back(command);
+        return command;
+    };
 
     std::vector<CommandBufferID> gathered;
-    for (const auto* info : infos) {
-        if (transparent(info)) {
-            if (const auto command = record(*info, FragmentPass::Accumulate); command != none)
-                gathered.push_back(command);
+    if (layers) {
+        for (const auto* info : infos) {
+            if (transparent(info)) {
+                if (const auto command = record(*info, FragmentPass::Accumulate); command != none)
+                    gathered.push_back(command);
+            }
         }
     }
 
     std::vector<std::pair<CommandBufferID, bool>> under;
+    std::vector<std::pair<CommandBufferID, bool>> through;
     std::vector<std::pair<CommandBufferID, bool>> over;
     std::vector<std::pair<CommandBufferID, bool>> above;
     bool divides = false;
@@ -287,8 +308,17 @@ Arrangement arrange(const std::vector<const RenderableInfo*>& infos, const Surfa
             above.emplace_back(info->command_buffer_id, info->needs_depth);
             continue;
         }
+        if (backdrop && transmitting(info)) {
+            const auto solid = record_part(*info, false);
+            const auto passing = solid != none ? record_part(*info, true) : none;
+            if (passing != none) {
+                under.emplace_back(solid, info->needs_depth);
+                through.emplace_back(passing, info->needs_depth);
+                continue;
+            }
+        }
         const auto render = render_of(*info);
-        if (render && render->blends_over_depth(info->pipeline_id)) {
+        if (layers && render && render->blends_over_depth(info->pipeline_id)) {
             const auto behind = record(*info, FragmentPass::Behind);
             const auto front = behind != none ? record(*info, FragmentPass::Front) : none;
             if (front != none) {
@@ -321,19 +351,32 @@ Arrangement arrange(const std::vector<const RenderableInfo*>& infos, const Surfa
     if (tests_depth && std::ranges::none_of(under, [](const auto& draw) { return draw.second; }))
         under.emplace(under.begin(), none, true);
 
-    arranged.break_at = under.size();
-    arranged.between = [layers, gathered, view = tests_depth ? surface.depth_view : vk::ImageView {}](
-                           CommandBufferID primary_id, bool depth_drawn) {
-        Portal::Graphics::get_render_flow().accumulate_transparency(primary_id, *layers, view, depth_drawn, gathered);
-        return static_cast<bool>(view);
-    };
-
-    const auto composite = Portal::Graphics::get_render_flow().record_transparency_composite(*layers, surface.colors);
-    if (composite != none)
-        arranged.recorded.push_back(composite);
+    if (!through.empty()) {
+        arranged.breaks.emplace_back(under.size(),
+            [backdrop, color = surface.color, resting = surface.resting](CommandBufferID primary_id, bool) {
+                Portal::Graphics::get_render_flow().record_backdrop(primary_id, color, resting, *backdrop);
+                return false;
+            });
+    }
 
     arranged.draws = std::move(under);
-    arranged.draws.emplace_back(composite, false);
+    arranged.draws.insert(arranged.draws.end(), through.begin(), through.end());
+
+    if (layers) {
+        arranged.breaks.emplace_back(arranged.draws.size(),
+            [layers, gathered, view = tests_depth ? surface.depth_view : vk::ImageView {}](
+                CommandBufferID primary_id, bool depth_drawn) {
+                Portal::Graphics::get_render_flow().accumulate_transparency(
+                    primary_id, *layers, view, depth_drawn, gathered);
+                return static_cast<bool>(view);
+            });
+
+        const auto composite = Portal::Graphics::get_render_flow().record_transparency_composite(*layers, surface.colors);
+        if (composite != none)
+            arranged.recorded.push_back(composite);
+        arranged.draws.emplace_back(composite, false);
+    }
+
     arranged.draws.insert(arranged.draws.end(), over.begin(), over.end());
     arranged.draws.insert(arranged.draws.end(), above.begin(), above.end());
     return arranged;
@@ -347,6 +390,7 @@ Arrangement arrange(const std::vector<const RenderableInfo*>& infos, const Surfa
 void draw_image_targets(
     const std::vector<RenderableInfo>& renderables,
     const std::function<std::shared_ptr<Portal::Graphics::ImageTarget>(const ImageTargetPtr&)>& layers_of,
+    const std::function<std::shared_ptr<Portal::Graphics::ImageTarget>(const ImageTargetPtr&)>& backdrop_of,
     std::vector<Portal::Graphics::CommandBufferID>& retire_ids)
 {
     std::vector<ImageTargetPtr> targets;
@@ -378,11 +422,14 @@ void draw_image_targets(
                 { .colors = target->color_formats(),
                     .depth = target->depth_format(),
                     .depth_view = depth ? depth->get_image_view() : vk::ImageView {},
-                    .layers = [&] { return layers_of(target); } });
+                    .layers = [&] { return layers_of(target); },
+                    .backdrop = [&] { return target->layers() == 1 ? backdrop_of(target) : nullptr; },
+                    .color = target->image()->get_image(),
+                    .resting = Core::ImageAccess::SHADER_READ });
             retire_ids.insert(retire_ids.end(), arranged.recorded.begin(), arranged.recorded.end());
 
             if (const auto point = flow.draw_image_target_split(*target, arranged.draws, layer, clear,
-                    arranged.before, arranged.break_at, arranged.between)) {
+                    arranged.before, arranged.breaks)) {
                 for (const auto* info : layer_infos)
                     info->buffer->note_use(point.timeline, point.value);
             }
@@ -628,6 +675,34 @@ void PresentProcessor::set_callback(RenderCallback callback)
         m_attached);
 }
 
+std::shared_ptr<Portal::Graphics::ImageTarget> PresentProcessor::backdrop_for(
+    const std::shared_ptr<void>& destination, uint32_t width, uint32_t height)
+{
+    std::erase_if(m_backdrops, [](const auto& held) { return held.first.expired(); });
+
+    const auto found = std::ranges::find_if(m_backdrops, [&destination](const auto& held) {
+        return held.first.lock() == destination;
+    });
+    if (found != m_backdrops.end()) {
+        if (found->second->width() == width && found->second->height() == height) {
+            return found->second;
+        }
+        m_backdrops.erase(found);
+    }
+
+    Portal::Graphics::ImageTarget::Config config;
+    config.width = width;
+    config.height = height;
+    config.format = Portal::Graphics::ImageFormat::RGBA16F;
+    config.mip_levels = static_cast<uint32_t>(std::bit_width(std::max({ width, height, 1U })));
+
+    auto backdrop = Portal::Graphics::get_texture_manager().create_image_target(config);
+    if (backdrop) {
+        m_backdrops.emplace_back(destination, backdrop);
+    }
+    return backdrop;
+}
+
 std::shared_ptr<Portal::Graphics::ImageTarget> PresentProcessor::transparency_for(
     const std::shared_ptr<void>& destination, uint32_t width, uint32_t height)
 {
@@ -675,6 +750,7 @@ void PresentProcessor::fallback_renderer(const std::shared_ptr<RootGraphicsBuffe
     draw_image_targets(
         renderable_buffers,
         [this](const ImageTargetPtr& target) { return transparency_for(target, target->width(), target->height()); },
+        [this](const ImageTargetPtr& target) { return backdrop_for(target, target->width(), target->height()); },
         retire_ids);
 
     std::unordered_map<std::shared_ptr<Core::Window>, std::vector<const RootGraphicsBuffer::RenderableBufferInfo*>> buffers_by_window;
@@ -766,7 +842,17 @@ void PresentProcessor::fallback_renderer(const std::shared_ptr<RootGraphicsBuffe
                         uint32_t height = 0;
                         display_service->get_swapchain_extent(window, width, height);
                         return transparency_for(window, width, height);
-                    } });
+                    },
+                    .backdrop = [&]() -> std::shared_ptr<Portal::Graphics::ImageTarget> {
+                        if (!display_service->is_swapchain_copyable(window)) {
+                            return nullptr;
+                        }
+                        uint32_t width = 0;
+                        uint32_t height = 0;
+                        display_service->get_swapchain_extent(window, width, height);
+                        return backdrop_for(window, width, height);
+                    },
+                    .color = swapchain_image });
             retire_ids.insert(retire_ids.end(), arranged.recorded.begin(), arranged.recorded.end());
             for (const auto id : arranged.recorded) {
                 window->track_frame_command(id);
@@ -778,12 +864,15 @@ void PresentProcessor::fallback_renderer(const std::shared_ptr<RootGraphicsBuffe
 
             std::vector<vk::CommandBuffer> secondary_buffers;
             std::vector<bool> secondary_depth;
-            size_t break_at = 0;
+            std::vector<size_t> break_at;
+            const auto place_breaks = [&](size_t index) {
+                while (break_at.size() < arranged.breaks.size() && arranged.breaks[break_at.size()].first <= index) {
+                    break_at.push_back(secondary_buffers.size());
+                }
+            };
             for (size_t index = 0; index < arranged.draws.size(); ++index) {
                 const auto& [id, depth] = arranged.draws[index];
-                if (index == arranged.break_at) {
-                    break_at = secondary_buffers.size();
-                }
+                place_breaks(index);
                 auto secondary = id != Portal::Graphics::INVALID_COMMAND_BUFFER
                     ? foundry.get_command_buffer(id)
                     : vk::CommandBuffer {};
@@ -792,27 +881,28 @@ void PresentProcessor::fallback_renderer(const std::shared_ptr<RootGraphicsBuffe
                     secondary_depth.push_back(depth);
                 }
             }
+            place_breaks(arranged.draws.size());
 
             bool depth_drawn = false;
-            bool broken = !arranged.between;
             bool opened = false;
             bool open = false;
+            size_t pending = 0;
             size_t first = 0;
             do {
-                const size_t limit = !broken && first <= break_at ? break_at : secondary_buffers.size();
+                const size_t limit = pending < break_at.size() ? break_at[pending] : secondary_buffers.size();
                 const bool depth = first < limit && secondary_depth[first];
                 size_t last = first;
                 while (last < limit && secondary_depth[last] == depth) {
                     ++last;
                 }
-                const bool breaks = !broken && last == break_at;
-                const bool depth_later = (!broken && !breaks)
+                const bool breaks = pending < break_at.size() && last == limit;
+                const bool depth_later = pending < break_at.size()
                     || std::find(secondary_depth.begin() + static_cast<std::ptrdiff_t>(last), secondary_depth.end(), true)
                         != secondary_depth.end();
 
                 flow.begin_rendering(primary_cmd_id, window, swapchain_image,
                     Portal::Graphics::default_color, depth ? depth_view : nullptr,
-                    opened, depth && depth_drawn, depth && (depth_later || breaks));
+                    opened, depth && depth_drawn, depth && depth_later);
                 for (size_t index = first; index < last; ++index) {
                     if (secondary_buffers[index]) {
                         primary_cmd.executeCommands(secondary_buffers[index]);
@@ -829,10 +919,10 @@ void PresentProcessor::fallback_renderer(const std::shared_ptr<RootGraphicsBuffe
                     open = false;
                 }
                 if (breaks) {
-                    depth_drawn = arranged.between(primary_cmd_id, depth_drawn) || depth_drawn;
-                    broken = true;
+                    depth_drawn = arranged.breaks[pending].second(primary_cmd_id, depth_drawn) || depth_drawn;
+                    ++pending;
                 }
-            } while (!open || first < secondary_buffers.size());
+            } while (!open || first < secondary_buffers.size() || pending < break_at.size());
 
             flow.end_rendering(primary_cmd_id, window);
 

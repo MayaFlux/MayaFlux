@@ -3,6 +3,7 @@
 #include "MayaFlux/IO/FileReader.hpp"
 #include "MayaFlux/IO/Image/ImageReader.hpp"
 #include "MayaFlux/IO/Model/ModelReader.hpp"
+#include "MaterialMaps.hpp"
 
 #include "MayaFlux/Kakshya/NDData/MeshAssemblyData.hpp"
 
@@ -102,8 +103,20 @@ void configure_camera_container(
 
 namespace {
 
-    constexpr uint32_t k_layer_images = 6;
-    constexpr uint32_t k_layer_values = 16;
+    constexpr uint32_t k_layer_images = static_cast<uint32_t>(k_table_maps.size());
+    constexpr uint32_t k_first_maps = 6;
+    constexpr uint32_t k_layer_values = 47;
+    constexpr uint32_t k_shading_value = 15;
+    constexpr uint32_t k_sets_value = 22;
+    constexpr uint32_t k_later_maps_value = 23;
+    constexpr uint32_t k_further_sets = 3;
+
+    /** @brief The first of the two values placing the map at a position. */
+    constexpr size_t map_value(uint32_t position)
+    {
+        return position < k_first_maps ? 3 + 2 * static_cast<size_t>(position)
+                                       : k_later_maps_value + 2 * static_cast<size_t>(position - k_first_maps);
+    }
 
     struct ResolvedTextures {
         std::unordered_map<std::string, std::shared_ptr<Core::VKImage>> images;
@@ -229,9 +242,8 @@ namespace {
         const auto maps = held ? *held : Kakshya::MeshAssemblyMaps {};
 
         std::vector<Portal::Graphics::SamplerConfig> samplers;
-        for (const auto* texture : { &maps.base_color, &maps.normal, &maps.metalness,
-                 &maps.roughness, &maps.emissive, &maps.occlusion }) {
-            samplers.push_back(table_sampler(texture->value_or(Kakshya::MeshAssemblyTexture {})));
+        for (const auto& map : k_table_maps) {
+            samplers.push_back(table_sampler((maps.*map.member).value_or(Kakshya::MeshAssemblyTexture {})));
         }
         return samplers;
     }
@@ -306,41 +318,64 @@ namespace {
         }
 
         Buffers::LayerTable::Entry entry;
-        entry.first = {
-            std::move(base),
-            image_of(maps.normal, false),
-            image_of(maps.metalness, false),
-            image_of(maps.roughness, false),
-            image_of(maps.emissive, true),
-            image_of(maps.occlusion, false)
-        };
-        entry.second = {
-            surface.base_color,
-            glm::vec4(surface.emissive, surface.alpha_cutoff),
-            glm::vec4(metallic, roughness, static_cast<float>(surface.alpha), surface.double_sided ? 1.0F : 0.0F)
-        };
-        entry.second.reserve(k_layer_values);
+        entry.first.push_back(std::move(base));
+        for (uint32_t position = 1; position < k_layer_images; ++position) {
+            const auto& map = k_table_maps[position];
+            entry.first.push_back(image_of(maps.*map.member, map.colour));
+        }
+
+        entry.second.assign(k_layer_values, glm::vec4(0.0F));
+        entry.second[0] = surface.base_color;
+        entry.second[1] = glm::vec4(surface.emissive, surface.alpha_cutoff);
+        entry.second[2] = glm::vec4(metallic, roughness, static_cast<float>(surface.alpha),
+            surface.double_sided ? 1.0F : 0.0F);
+        entry.second[k_shading_value] = glm::vec4(surface.normal_scale, surface.occlusion_strength,
+            surface.unlit ? 1.0F : 0.0F, surface.transmission);
+        entry.second[16] = glm::vec4(surface.ior, surface.thickness, surface.attenuation_distance, surface.specular);
+        entry.second[17] = glm::vec4(surface.specular_color, surface.clearcoat);
+        entry.second[18] = glm::vec4(surface.clearcoat_roughness, surface.clearcoat_normal_scale,
+            surface.sheen_roughness, surface.anisotropy);
+        entry.second[19] = glm::vec4(surface.sheen_color, surface.anisotropy_rotation);
+        entry.second[20] = glm::vec4(surface.attenuation_color, surface.iridescence);
+        entry.second[21] = glm::vec4(surface.iridescence_ior, surface.iridescence_thickness_min,
+            surface.iridescence_thickness_max, 0.0F);
 
         const bool packed = maps.metalness && maps.roughness
             && texture_identity(*maps.metalness) == texture_identity(*maps.roughness);
-        const std::array positions {
-            std::pair { &maps.base_color, 0.0F },
-            std::pair { &maps.normal, normal_layout(entry.first[1]) },
-            std::pair { &maps.metalness, packed ? 2.0F : 0.0F },
-            std::pair { &maps.roughness, packed ? 1.0F : 0.0F },
-            std::pair { &maps.emissive, 0.0F },
-            std::pair { &maps.occlusion, 0.0F }
-        };
-        for (const auto& [texture, channel] : positions) {
-            const auto shown = texture->value_or(Kakshya::MeshAssemblyTexture {});
+        std::vector<uint32_t> sets;
+        for (uint32_t position = 0; position < k_layer_images; ++position) {
+            const auto shown = (maps.*k_table_maps[position].member).value_or(Kakshya::MeshAssemblyTexture {});
+            float channel = 0.0F;
+            if (position == 1 || position == 12) {
+                channel = normal_layout(entry.first[position]);
+            } else if (packed && (position == 2 || position == 3)) {
+                channel = position == 2 ? 2.0F : 1.0F;
+            }
+
+            uint32_t slot = 0;
+            if (shown.uv_set > 0) {
+                const auto found = std::ranges::find(sets, shown.uv_set);
+                if (found != sets.end()) {
+                    slot = static_cast<uint32_t>(found - sets.begin()) + 1;
+                } else if (sets.size() < k_further_sets) {
+                    sets.push_back(shown.uv_set);
+                    slot = static_cast<uint32_t>(sets.size());
+                } else {
+                    MF_WARN(Journal::Component::IO, Journal::Context::FileIO,
+                        "make_layer_table: material '{}' names more than {} further UV sets, so its {} map uses the first",
+                        material.name, k_further_sets, k_table_maps[position].name);
+                }
+            }
+
             const auto transform = shown.transform.value_or(Kakshya::MeshAssemblyUvTransform {});
-            entry.second.emplace_back(transform.linear[0], transform.linear[1]);
-            entry.second.emplace_back(transform.offset,
+            entry.second[map_value(position)] = glm::vec4(transform.linear[0], transform.linear[1]);
+            entry.second[map_value(position) + 1] = glm::vec4(transform.offset,
                 static_cast<float>(shown.wrap_u) + 4.0F * static_cast<float>(shown.wrap_v),
-                channel + 4.0F * static_cast<float>(shown.uv_set));
+                channel + 4.0F * static_cast<float>(slot));
         }
-        entry.second.emplace_back(surface.normal_scale, surface.occlusion_strength,
-            surface.unlit ? 1.0F : 0.0F, 0.0F);
+        for (size_t i = 0; i < sets.size(); ++i) {
+            entry.second[k_sets_value][static_cast<glm::length_t>(i)] = static_cast<float>(sets[i]);
+        }
         return entry;
     }
 
@@ -451,8 +486,8 @@ namespace {
     Kakshya::MeshAssemblyTexture layer_texture(const std::vector<glm::vec4>& values, uint32_t position,
         std::string name, Kakshya::ImageData image, const std::optional<Portal::Graphics::SamplerConfig>& sampler)
     {
-        const glm::vec4 linear = values[3 + 2 * static_cast<size_t>(position)];
-        const glm::vec4 sampling = values[4 + 2 * static_cast<size_t>(position)];
+        const glm::vec4 linear = values[map_value(position)];
+        const glm::vec4 sampling = values[map_value(position) + 1];
         const auto wraps = static_cast<uint32_t>(sampling.z);
 
         Kakshya::MeshAssemblyTexture texture {
@@ -461,7 +496,9 @@ namespace {
             .wrap_u = static_cast<Kakshya::MeshAssemblyWrap>(wraps % 4U),
             .wrap_v = static_cast<Kakshya::MeshAssemblyWrap>(wraps / 4U)
         };
-        texture.uv_set = static_cast<uint32_t>(sampling.w) / 4U;
+        if (const uint32_t slot = static_cast<uint32_t>(sampling.w) / 4U; slot > 0 && slot <= k_further_sets) {
+            texture.uv_set = static_cast<uint32_t>(values[k_sets_value][static_cast<glm::length_t>(slot - 1)]);
+        }
         if (sampler) {
             read_sampler(*sampler, texture);
         }
@@ -536,22 +573,30 @@ std::optional<Kakshya::MeshAssemblyMaterial> read_layer_material(
     };
 
     Kakshya::MeshAssemblyMaps maps;
-    maps.base_color = texture(0, true);
-    const auto normal_channels = static_cast<uint32_t>(values[4 + 2 * 1].w) % 4U;
-    if (normal_channels == 0) {
-        maps.normal = texture(1, false);
-    } else if (const auto held = table.download_image(entry, 1)) {
-        if (auto rebuilt = rebuilt_normal(*held, normal_channels == 2)) {
-            maps.normal = layer_texture(values, 1, name + "_1", std::move(*rebuilt), table.sampler_of(entry, 1));
+    const auto normal_map = [&](uint32_t position) -> std::optional<Kakshya::MeshAssemblyTexture> {
+        const auto channels = static_cast<uint32_t>(values[map_value(position) + 1].w) % 4U;
+        if (channels == 0) {
+            return texture(position, false);
         }
+        const auto held = table.download_image(entry, position);
+        auto rebuilt = held ? rebuilt_normal(*held, channels == 2) : std::nullopt;
+        return rebuilt
+            ? std::optional(layer_texture(values, position, name + "_" + std::to_string(position),
+                  std::move(*rebuilt), table.sampler_of(entry, position)))
+            : std::nullopt;
+    };
+    for (uint32_t position = 0; position < k_layer_images; ++position) {
+        if (position == 2 || position == 3) {
+            continue;
+        }
+        const auto& map = k_table_maps[position];
+        maps.*map.member = position == 1 || position == 12 ? normal_map(position) : texture(position, map.colour);
     }
-    maps.emissive = texture(4, true);
-    maps.occlusion = texture(5, false);
 
     constexpr uint32_t metal = 2;
     constexpr uint32_t rough = 3;
-    const auto metal_channel = static_cast<uint32_t>(values[4 + 2 * metal].w) % 4U;
-    const auto rough_channel = static_cast<uint32_t>(values[4 + 2 * rough].w) % 4U;
+    const auto metal_channel = static_cast<uint32_t>(values[map_value(metal) + 1].w) % 4U;
+    const auto rough_channel = static_cast<uint32_t>(values[map_value(rough) + 1].w) % 4U;
     const auto metal_at = table.location(entry, metal);
     const auto rough_at = table.location(entry, rough);
     if (metal_at && metal_at == rough_at && metal_channel == 2 && rough_channel == 1) {
@@ -573,14 +618,32 @@ std::optional<Kakshya::MeshAssemblyMaterial> read_layer_material(
         .alpha_cutoff = values[1].w,
         .alpha = static_cast<Kakshya::MeshAssemblyAlpha>(static_cast<int>(values[2].z)),
         .double_sided = values[2].w != 0.0F,
-        .normal_scale = values[15].x,
-        .occlusion_strength = values[15].y,
-        .unlit = values[15].z != 0.0F });
+        .normal_scale = values[k_shading_value].x,
+        .occlusion_strength = values[k_shading_value].y,
+        .unlit = values[k_shading_value].z != 0.0F,
+        .ior = values[16].x,
+        .transmission = values[k_shading_value].w,
+        .thickness = values[16].y,
+        .attenuation_distance = values[16].z,
+        .attenuation_color = glm::vec3(values[20]),
+        .specular = values[16].w,
+        .specular_color = glm::vec3(values[17]),
+        .clearcoat = values[17].w,
+        .clearcoat_roughness = values[18].x,
+        .clearcoat_normal_scale = values[18].y,
+        .sheen_color = glm::vec3(values[19]),
+        .sheen_roughness = values[18].z,
+        .anisotropy = values[18].w,
+        .anisotropy_rotation = values[19].w,
+        .iridescence = values[20].w,
+        .iridescence_ior = values[21].x,
+        .iridescence_thickness_min = values[21].y,
+        .iridescence_thickness_max = values[21].z });
     if (maps.base_color) {
         material.diffuse_path = maps.base_color->path;
         material.diffuse_embedded = true;
     }
-    if (maps.base_color || maps.normal || maps.metalness || maps.roughness || maps.emissive || maps.occlusion) {
+    if (std::ranges::any_of(k_table_maps, [&maps](const auto& map) { return (maps.*map.member).has_value(); })) {
         material.facets.set(std::move(maps));
     }
     return material;

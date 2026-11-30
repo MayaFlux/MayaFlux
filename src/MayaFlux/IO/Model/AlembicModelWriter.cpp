@@ -1,5 +1,6 @@
 #include "AlembicModelWriter.hpp"
 
+#include "MayaFlux/IO/Detail/MaterialMaps.hpp"
 #include "MayaFlux/IO/Spatial/AlembicShared.hpp"
 
 #include "MayaFlux/IO/FileWriter.hpp"
@@ -1031,11 +1032,9 @@ namespace {
                 maps.base_color = Kakshya::MeshAssemblyTexture { .path = material.diffuse_path };
             }
 
-            const std::array<const std::optional<Kakshya::MeshAssemblyTexture>*, 7> slots {
-                &maps.base_color, &maps.normal, &maps.metalness, &maps.roughness,
-                &maps.emissive, &maps.occlusion, &maps.opacity
-            };
-            if (!surface && std::ranges::none_of(slots, [](const auto* slot) { return slot->has_value(); })) {
+            const bool mapped = maps.opacity
+                || std::ranges::any_of(Detail::k_table_maps, [&maps](const auto& map) { return (maps.*map.member).has_value(); });
+            if (!surface && !mapped) {
                 return;
             }
 
@@ -1055,11 +1054,40 @@ namespace {
                 OFloatProperty(params, "normalScale").set(surface->normal_scale);
                 OFloatProperty(params, "occlusionStrength").set(surface->occlusion_strength);
                 OBoolProperty(params, "unlit").set(Alembic::Util::bool_t(surface->unlit));
-            }
-            for (size_t i = 0; i < slots.size(); ++i) {
-                if (*slots[i]) {
-                    write_map(params, std::string(alembic::k_map_slots[i]) + "Map", **slots[i]);
+                const std::array<std::pair<const char*, float>, 14> factors { {
+                    { "ior", surface->ior },
+                    { "transmission", surface->transmission },
+                    { "thickness", surface->thickness },
+                    { "attenuationDistance", surface->attenuation_distance },
+                    { "specular", surface->specular },
+                    { "clearcoat", surface->clearcoat },
+                    { "clearcoatRoughness", surface->clearcoat_roughness },
+                    { "clearcoatNormalScale", surface->clearcoat_normal_scale },
+                    { "sheenRoughness", surface->sheen_roughness },
+                    { "anisotropy", surface->anisotropy },
+                    { "anisotropyRotation", surface->anisotropy_rotation },
+                    { "iridescence", surface->iridescence },
+                    { "iridescenceIor", surface->iridescence_ior },
+                    { "iridescenceThicknessMin", surface->iridescence_thickness_min },
+                } };
+                for (const auto& [name, value] : factors) {
+                    OFloatProperty(params, name).set(value);
                 }
+                OFloatProperty(params, "iridescenceThicknessMax").set(surface->iridescence_thickness_max);
+                const auto colour = [&params](const char* name, const glm::vec3& value) {
+                    OC3fProperty(params, name).set(C3f(value.r, value.g, value.b));
+                };
+                colour("attenuationColor", surface->attenuation_color);
+                colour("specularColor", surface->specular_color);
+                colour("sheenColor", surface->sheen_color);
+            }
+            for (const auto& map : Detail::k_table_maps) {
+                if (const auto& texture = maps.*map.member) {
+                    write_map(params, std::string(map.name) + "Map", *texture);
+                }
+            }
+            if (maps.opacity) {
+                write_map(params, std::string(alembic::k_opacity_slot) + "Map", *maps.opacity);
             }
         }
 

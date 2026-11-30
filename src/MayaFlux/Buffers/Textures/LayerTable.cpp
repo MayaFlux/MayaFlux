@@ -114,6 +114,13 @@ std::shared_ptr<LayerTable> LayerTable::create(const std::vector<Entry>& entries
     if (!table->build_arrays(entries, max_extent, samplers) || !table->build_records(entries)) {
         return nullptr;
     }
+    constexpr std::array<uint8_t, 4> clear {};
+    table->m_backdrop = Portal::Graphics::get_texture_manager().create_2d(
+        1, 1, Portal::Graphics::ImageFormat::RGBA8, clear.data());
+    if (!table->m_backdrop) {
+        refuse("the backdrop stand-in could not be created");
+        return nullptr;
+    }
     return table;
 }
 
@@ -390,10 +397,15 @@ std::optional<Kakshya::ImageData> LayerTable::download_image(
     return pixels;
 }
 
+namespace {
+
+    constexpr uint32_t k_surface_images = 18;
+    constexpr uint32_t k_surface_values = 47;
+
+}
+
 bool LayerTable::blends(std::optional<uint32_t> entry) const
 {
-    constexpr uint32_t k_surface_images = 6;
-    constexpr uint32_t k_surface_values = 16;
     constexpr uint32_t k_alpha_value = 2;
     constexpr float k_blend_mode = 2.0F;
 
@@ -409,6 +421,56 @@ bool LayerTable::blends(std::optional<uint32_t> entry) const
         return holds(*entry);
     }
     return std::ranges::any_of(std::views::iota(0U, m_entry_count), holds);
+}
+
+bool LayerTable::transmits(std::optional<uint32_t> entry) const
+{
+    if (m_images_per_entry != k_surface_images || m_values_per_entry != k_surface_values) {
+        return false;
+    }
+
+    const auto holds = [this](uint32_t index) {
+        const auto values = get_values(index);
+        return values.size() == k_surface_values && values[15].w > 0.0F && values[15].z == 0.0F;
+    };
+    if (entry) {
+        return holds(*entry);
+    }
+    return std::ranges::any_of(std::views::iota(0U, m_entry_count), holds);
+}
+
+uint32_t LayerTable::surface_features() const
+{
+    constexpr uint32_t k_reflectance = 1;
+    constexpr uint32_t k_coat = 2;
+    constexpr uint32_t k_sheen = 4;
+    constexpr uint32_t k_anisotropy = 8;
+    constexpr uint32_t k_film = 16;
+    constexpr uint32_t k_transmission = 32;
+    constexpr uint32_t k_specular_map = 8;
+    constexpr uint32_t k_specular_color_map = 9;
+
+    if (m_images_per_entry != k_surface_images || m_values_per_entry != k_surface_values) {
+        return 0;
+    }
+
+    uint32_t features = 0;
+    for (uint32_t entry = 0; entry < m_entry_count; ++entry) {
+        const auto values = get_values(entry);
+        if (values.size() != k_surface_values) {
+            continue;
+        }
+        if (values[16].x != 1.5F || values[16].w != 1.0F || glm::vec3(values[17]) != glm::vec3(1.0F)
+            || location(entry, k_specular_map) || location(entry, k_specular_color_map)) {
+            features |= k_reflectance;
+        }
+        features |= values[17].w > 0.0F ? k_coat : 0U;
+        features |= glm::vec3(values[19]) != glm::vec3(0.0F) ? k_sheen : 0U;
+        features |= values[18].w > 0.0F ? k_anisotropy : 0U;
+        features |= values[20].w > 0.0F ? k_film : 0U;
+        features |= values[15].w > 0.0F ? k_transmission : 0U;
+    }
+    return features;
 }
 
 std::shared_ptr<Core::VKImage> LayerTable::copy_image(uint32_t entry, uint32_t position) const
@@ -501,6 +563,7 @@ void LayerTable::declare_bindings(ShaderConfig& config) const
     const uint64_t address = m_records_address;
     config.specialization_constants[k_records_constant] = static_cast<uint32_t>(address);
     config.specialization_constants[k_records_constant + 1] = static_cast<uint32_t>(address >> 32U);
+    config.specialization_constants[k_features_constant] = surface_features();
 
     config.bindings["extraUvs"] = ShaderBinding(
         0, k_uv_stream_binding, vk::DescriptorType::eStorageBuffer);
@@ -511,6 +574,8 @@ void LayerTable::declare_bindings(ShaderConfig& config) const
         config.bindings["layerArray" + std::to_string(i)] = ShaderBinding(
             0, k_first_array_binding + i, vk::DescriptorType::eCombinedImageSampler);
     }
+    config.bindings["layerBackdrop"] = ShaderBinding(
+        0, k_backdrop_binding, vk::DescriptorType::eCombinedImageSampler);
 }
 
 void LayerTable::bind_arrays(const std::shared_ptr<RenderProcessor>& renderer,
@@ -521,6 +586,7 @@ void LayerTable::bind_arrays(const std::shared_ptr<RenderProcessor>& renderer,
             .sampler = sampler.value_or(m_samplers.at(i)),
             .binding = k_first_array_binding + i });
     }
+    renderer->bind_texture({ .image = m_backdrop, .binding = k_backdrop_binding });
 }
 
 LayerTable::~LayerTable()
@@ -530,6 +596,7 @@ LayerTable::~LayerTable()
         loom.release_image(m_arrays.at(i));
     }
     loom.release_image(m_placeholder);
+    loom.release_image(m_backdrop);
 
     retire_slot(m_records);
 }

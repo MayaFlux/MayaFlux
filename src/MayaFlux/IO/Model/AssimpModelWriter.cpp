@@ -307,6 +307,50 @@ namespace {
             for (const aiTextureType type : { aiTextureType_LIGHTMAP, aiTextureType_AMBIENT_OCCLUSION }) {
                 out->AddProperty(&surface->occlusion_strength, 1, AI_MATKEY_GLTF_TEXTURE_STRENGTH(type, 0));
             }
+            if (surface->ior != 1.5F) {
+                out->AddProperty(&surface->ior, 1, AI_MATKEY_REFRACTI);
+            }
+            const auto number = [out](float value, const char* key, unsigned int semantic, unsigned int index) {
+                out->AddProperty(&value, 1, key, semantic, index);
+            };
+            const auto tint = [out](const glm::vec3& value, const char* key, unsigned int semantic, unsigned int index) {
+                const aiColor3D held(value.r, value.g, value.b);
+                out->AddProperty(&held, 1, key, semantic, index);
+            };
+            const auto* held_maps = material.facets.get<Kakshya::MeshAssemblyMaps>();
+            const auto maps = held_maps ? *held_maps : Kakshya::MeshAssemblyMaps {};
+            if (surface->transmission > 0.0F || maps.transmission) {
+                number(surface->transmission, AI_MATKEY_TRANSMISSION_FACTOR);
+            }
+            if (surface->thickness > 0.0F || maps.thickness) {
+                number(surface->thickness, AI_MATKEY_VOLUME_THICKNESS_FACTOR);
+                if (surface->attenuation_distance > 0.0F) {
+                    number(surface->attenuation_distance, AI_MATKEY_VOLUME_ATTENUATION_DISTANCE);
+                }
+                tint(surface->attenuation_color, AI_MATKEY_VOLUME_ATTENUATION_COLOR);
+            }
+            if (surface->specular != 1.0F || surface->specular_color != glm::vec3(1.0F)
+                || maps.specular || maps.specular_color) {
+                number(surface->specular, AI_MATKEY_SPECULAR_FACTOR);
+                tint(surface->specular_color, AI_MATKEY_COLOR_SPECULAR);
+            }
+            if (surface->clearcoat > 0.0F) {
+                number(surface->clearcoat, AI_MATKEY_CLEARCOAT_FACTOR);
+                number(surface->clearcoat_roughness, AI_MATKEY_CLEARCOAT_ROUGHNESS_FACTOR);
+                number(surface->clearcoat_normal_scale, AI_MATKEY_GLTF_TEXTURE_SCALE(aiTextureType_CLEARCOAT, 2));
+            }
+            if (surface->sheen_color != glm::vec3(0.0F)) {
+                tint(surface->sheen_color, AI_MATKEY_SHEEN_COLOR_FACTOR);
+                number(surface->sheen_roughness, AI_MATKEY_SHEEN_ROUGHNESS_FACTOR);
+            }
+            if (surface->anisotropy > 0.0F || maps.anisotropy) {
+                number(surface->anisotropy, AI_MATKEY_ANISOTROPY_FACTOR);
+                number(surface->anisotropy_rotation, AI_MATKEY_ANISOTROPY_ROTATION);
+            }
+            if (surface->iridescence > 0.0F) {
+                MF_WARN(Journal::Component::IO, Journal::Context::FileIO,
+                    "AssimpModelWriter: the iridescence of '{}' is not written", name);
+            }
             int shading {};
             const bool held_unlit = out->Get(AI_MATKEY_SHADING_MODEL, shading) == AI_SUCCESS
                 && shading == aiShadingMode_Unlit;
@@ -341,6 +385,23 @@ namespace {
             named(aiTextureType_LIGHTMAP, maps->occlusion);
         }
         named(aiTextureType_OPACITY, maps->opacity);
+
+        const auto placed_at = [&](aiTextureType type, unsigned int index,
+                                   const std::optional<Kakshya::MeshAssemblyTexture>& texture) {
+            if (texture) {
+                add_texture(*out, type, index, *texture, textures);
+            }
+        };
+        placed_at(AI_MATKEY_TRANSMISSION_TEXTURE, maps->transmission);
+        placed_at(AI_MATKEY_VOLUME_THICKNESS_TEXTURE, maps->thickness);
+        placed_at(aiTextureType_SPECULAR, 0, maps->specular);
+        placed_at(aiTextureType_SPECULAR, 1, maps->specular_color);
+        placed_at(AI_MATKEY_CLEARCOAT_TEXTURE, maps->clearcoat);
+        placed_at(AI_MATKEY_CLEARCOAT_ROUGHNESS_TEXTURE, maps->clearcoat_roughness);
+        placed_at(AI_MATKEY_CLEARCOAT_NORMAL_TEXTURE, maps->clearcoat_normal);
+        placed_at(AI_MATKEY_SHEEN_COLOR_TEXTURE, maps->sheen_color);
+        placed_at(AI_MATKEY_SHEEN_ROUGHNESS_TEXTURE, maps->sheen_roughness);
+        placed_at(AI_MATKEY_ANISOTROPY_TEXTURE, maps->anisotropy);
 
         for (const auto& other : maps->others) {
             for (int value = aiTextureType_DIFFUSE; value <= AI_TEXTURE_TYPE_MAX; ++value) {

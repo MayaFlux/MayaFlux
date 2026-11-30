@@ -1,6 +1,7 @@
 #version 460
 #extension GL_GOOGLE_include_directive : enable
 
+#define MF_SURFACE_LAYERS
 #include "include/lighting_influence.glsl"
 #include "include/layer_surface_lit.glsl"
 
@@ -28,6 +29,9 @@ void main()
     vec4 base = layer_present(entry, 0u)
         ? layer_surface_sample(entry, 0u, in_uv, dx, dy) * vec4(in_color, 1.0)
         : vec4(in_color, 1.0);
+    if (layer_surface_skipped(entry)) {
+        discard;
+    }
     base = layer_surface_color(entry, base, 0.0);
     if (layer_surface_unlit(entry)) {
         out_color = base;
@@ -38,4 +42,5 @@ void main()
     out_color = vec4(influence_shade_surface(surface.response, in_placed_pos, surface.normal, in_eye,
                          surface.emissive, surface.occlusion),
         base.a);
+    out_color.rgb += layer_surface_transmitted(entry, in_uv, dx, dy, in_placed_pos, in_eye, surface);
 }

@@ -9,15 +9,28 @@
 
 #include "layer_table.glsl"
 
-/** The coordinates of each map, from include/map_uvs.glsl. */
+/** The coordinates of the further UV sets a surface names, from include/map_uvs.glsl. */
 layout(location = 9) in vec4 in_map_uv0;
 layout(location = 10) in vec4 in_map_uv1;
-layout(location = 11) in vec4 in_map_uv2;
 
-#define SURFACE_IMAGE_COUNT 6u
-#define SURFACE_VALUE_COUNT 16u
-/** The normal scale, occlusion strength and whether unlit. */
+#define SURFACE_IMAGE_COUNT 18u
+#define SURFACE_VALUE_COUNT 47u
+/** The normal scale, occlusion strength, whether unlit and transmission. */
 #define SURFACE_SHADING 15u
+/** IOR, thickness, attenuation distance and specular. */
+#define SURFACE_VOLUME 16u
+/** Specular colour and clearcoat. */
+#define SURFACE_SPECULAR 17u
+/** Clearcoat roughness and normal scale, sheen roughness and anisotropy. */
+#define SURFACE_COAT 18u
+/** Sheen colour and anisotropy rotation. */
+#define SURFACE_SHEEN 19u
+/** Attenuation colour and iridescence. */
+#define SURFACE_ATTENUATION 20u
+/** Film IOR and thickness range. */
+#define SURFACE_FILM 21u
+/** The numbers of up to three further UV sets. */
+#define SURFACE_SETS 22u
 
 #define SURFACE_ALPHA_MASK 1u
 #define SURFACE_ALPHA_BLEND 2u
@@ -34,6 +47,24 @@ bool layer_holds_surface()
 #define SURFACE_ROUGHNESS_MAP 3u
 #define SURFACE_EMISSIVE 4u
 #define SURFACE_OCCLUSION 5u
+#define SURFACE_TRANSMISSION_MAP 6u
+#define SURFACE_THICKNESS_MAP 7u
+#define SURFACE_SPECULAR_MAP 8u
+#define SURFACE_SPECULAR_COLOR_MAP 9u
+#define SURFACE_COAT_MAP 10u
+#define SURFACE_COAT_ROUGHNESS_MAP 11u
+#define SURFACE_COAT_NORMAL_MAP 12u
+#define SURFACE_SHEEN_COLOR_MAP 13u
+#define SURFACE_SHEEN_ROUGHNESS_MAP 14u
+#define SURFACE_ANISOTROPY_MAP 15u
+#define SURFACE_FILM_MAP 16u
+#define SURFACE_FILM_THICKNESS_MAP 17u
+
+/** The first of the two values placing the map at a position. */
+uint layer_surface_place(uint position)
+{
+    return position < 6u ? 3u + 2u * position : 23u + 2u * (position - 6u);
+}
 
 #define SURFACE_WRAP_REPEAT 0u
 #define SURFACE_WRAP_CLAMP 1u
@@ -91,10 +122,10 @@ float layer_surface_half_texel(uint entry, uint position, int axis, vec2 dx, vec
     return 0.5 * min(texel, float(size[axis])) / float(size[axis]);
 }
 
-/** The further UV set a position of an asset's entry names, zero for the first. */
-uint layer_surface_set(uint entry, uint position)
+/** Which of the surface's further UV sets a position reads, from one, or zero for the first set. */
+uint layer_surface_slot(uint entry, uint position)
 {
-    return uint(layer_value(entry, 4u + 2u * position).w) / 4u;
+    return uint(layer_value(entry, layer_surface_place(position) + 1u).w) / 4u;
 }
 
 mat2 layer_surface_uv_matrix(vec4 columns)
@@ -102,10 +133,10 @@ mat2 layer_surface_uv_matrix(vec4 columns)
     return mat2(columns.xy, columns.zw);
 }
 
-vec2 layer_surface_map_uv(uint position)
+/** The coordinates of a further UV set, by its place from one. */
+vec2 layer_surface_map_uv(uint slot)
 {
-    vec4 pair = position < 2u ? in_map_uv0 : (position < 4u ? in_map_uv1 : in_map_uv2);
-    return position % 2u == 0u ? pair.xy : pair.zw;
+    return slot == 1u ? in_map_uv0.xy : (slot == 2u ? in_map_uv0.zw : in_map_uv1.xy);
 }
 
 /**
@@ -119,10 +150,11 @@ vec4 layer_surface_sample(uint entry, uint position, vec2 uv, vec2 dx, vec2 dy)
         return layer_sample(entry, position, uv, dx, dy);
     }
 
-    vec4 columns = layer_value(entry, 3u + 2u * position);
-    vec4 sampling = layer_value(entry, 4u + 2u * position);
-    if (layer_surface_set(entry, position) > 0u) {
-        uv = layer_surface_map_uv(position);
+    vec4 columns = layer_value(entry, layer_surface_place(position));
+    vec4 sampling = layer_value(entry, layer_surface_place(position) + 1u);
+    uint slot = layer_surface_slot(entry, position);
+    if (slot > 0u) {
+        uv = layer_surface_map_uv(slot);
         dx = dFdx(uv);
         dy = dFdy(uv);
     }

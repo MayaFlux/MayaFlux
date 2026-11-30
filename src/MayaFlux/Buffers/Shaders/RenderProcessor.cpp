@@ -1,5 +1,6 @@
 #include "RenderProcessor.hpp"
 
+#include "MayaFlux/Buffers/Textures/LayerTable.hpp"
 #include "MayaFlux/Buffers/VKBuffer.hpp"
 #include "MayaFlux/Core/Backends/Graphics/Vulkan/VKGraphicsPipeline.hpp"
 #include "MayaFlux/Core/Backends/Graphics/Vulkan/VKImage.hpp"
@@ -1611,6 +1612,10 @@ void RenderProcessor::retire_current_pipeline()
         retire_pipeline(held.pipeline);
     }
     m_lane->passes.clear();
+    for (const auto& [through, held] : m_lane->parts) {
+        retire_pipeline(held.pipeline);
+    }
+    m_lane->parts.clear();
 
     if (!m_lane->window) {
         auto retired = std::make_shared<RetiredPipeline>(RetiredPipeline {
@@ -1685,6 +1690,72 @@ bool RenderProcessor::draws_transparent(Portal::Graphics::RenderPipelineID id) c
 {
     const auto* lane = find_pipeline_lane(id);
     return m_transparent && lane && lane->fragment == Portal::Graphics::INVALID_SHADER;
+}
+
+void RenderProcessor::set_transmitting(bool transmitting)
+{
+    if (m_transmitting == transmitting) {
+        return;
+    }
+    m_transmitting = transmitting;
+    invalidate_pipelines();
+}
+
+bool RenderProcessor::transmits(Portal::Graphics::RenderPipelineID id) const
+{
+    const auto* lane = find_pipeline_lane(id);
+    return m_transmitting && lane && lane->fragment == Portal::Graphics::INVALID_SHADER;
+}
+
+Portal::Graphics::CommandBufferID RenderProcessor::record_part(
+    const std::shared_ptr<VKBuffer>& buffer,
+    Portal::Graphics::RenderPipelineID pipeline,
+    bool through,
+    const std::shared_ptr<Core::VKImage>& backdrop)
+{
+    auto* lane = find_pipeline_lane(pipeline);
+    if (!lane) {
+        return Portal::Graphics::INVALID_COMMAND_BUFFER;
+    }
+
+    ActiveLane scope(*this, *lane);
+    if (!m_initialized || !is_visible(buffer) || !destination_ready(*m_lane)) {
+        return Portal::Graphics::INVALID_COMMAND_BUFFER;
+    }
+    const auto state = m_buffer_info.find(buffer);
+    if (state == m_buffer_info.end() || !state->second.geometry_prepared) {
+        return Portal::Graphics::INVALID_COMMAND_BUFFER;
+    }
+
+    const auto colors = describe().colors;
+    auto held = m_lane->parts.find(through);
+    if (held != m_lane->parts.end() && held->second.depth != m_lane->depth) {
+        retire_pipeline(held->second.pipeline);
+        m_lane->parts.erase(held);
+        held = m_lane->parts.end();
+    }
+    if (held == m_lane->parts.end()) {
+        auto constants = m_lane->built_constants;
+        constants[k_phase_constant] = through ? 2U : 1U;
+        auto config = *m_lane->config;
+        if (m_transparent) {
+            const auto solid = pass_shader(m_fragment_shader_id, Portal::Graphics::FragmentPass::Solid);
+            if (solid != Portal::Graphics::INVALID_SHADER) {
+                config.fragment_shader = solid;
+            }
+        }
+        PassPipeline built { .depth = m_lane->depth };
+        built.pipeline = Portal::Graphics::get_render_flow().create_pipeline(
+            config, colors, m_lane->depth, 0U, constants);
+        held = m_lane->parts.emplace(through, built).first;
+    }
+    if (held->second.pipeline == Portal::Graphics::INVALID_RENDER_PIPELINE) {
+        return Portal::Graphics::INVALID_COMMAND_BUFFER;
+    }
+
+    const std::array pipelines { held->second.pipeline };
+    return record_commands(buffer, state->second, pipelines, colors, m_lane->depth, nullptr,
+        through ? backdrop : nullptr);
 }
 
 bool RenderProcessor::blends_over_depth(Portal::Graphics::RenderPipelineID id) const
@@ -1953,7 +2024,8 @@ Portal::Graphics::CommandBufferID RenderProcessor::record_commands(
     std::span<const Portal::Graphics::RenderPipelineID> pipelines,
     std::span<const vk::Format> colors,
     vk::Format depth,
-    const std::shared_ptr<Core::VKImage>& nearest)
+    const std::shared_ptr<Core::VKImage>& nearest,
+    const std::shared_ptr<Core::VKImage>& backdrop)
 {
     std::vector<vk::WriteDescriptorSet> engine_writes;
     std::vector<vk::DescriptorBufferInfo> engine_buffer_infos;
@@ -1995,6 +2067,26 @@ Portal::Graphics::CommandBufferID RenderProcessor::record_commands(
         engine_writes.push_back(write);
     }
 
+    vk::DescriptorImageInfo backdrop_info;
+    if (backdrop) {
+        backdrop_info = vk::DescriptorImageInfo {
+            Portal::Graphics::get_sampler_factory().get_or_create(
+                { .address_mode_u = Portal::Graphics::AddressMode::CLAMP_TO_EDGE,
+                    .address_mode_v = Portal::Graphics::AddressMode::CLAMP_TO_EDGE,
+                    .enable_mipmaps = true }),
+            backdrop->get_image_view(), vk::ImageLayout::eShaderReadOnlyOptimal
+        };
+        std::erase_if(engine_writes, [](const auto& write) {
+            return write.dstBinding == LayerTable::k_backdrop_binding;
+        });
+        vk::WriteDescriptorSet write {};
+        write.dstBinding = LayerTable::k_backdrop_binding;
+        write.descriptorCount = 1;
+        write.descriptorType = vk::DescriptorType::eCombinedImageSampler;
+        write.pImageInfo = &backdrop_info;
+        engine_writes.push_back(write);
+    }
+
     if (const auto missing = flow.first_unwritten_push_binding(pipelines.front(), engine_writes)) {
         MF_RT_ERROR(Journal::Component::Buffers, Journal::Context::BufferProcessing,
             "Set 0 binding {} is used by the shaders but has nothing to write; draw skipped", *missing);
@@ -2007,6 +2099,9 @@ Portal::Graphics::CommandBufferID RenderProcessor::record_commands(
 
     if (nearest) {
         foundry.hold_image(cmd_id, nearest);
+    }
+    if (backdrop) {
+        foundry.hold_image(cmd_id, backdrop);
     }
 
     for (const auto& [binding, texture] : m_texture_bindings) {
@@ -2192,6 +2287,12 @@ void RenderProcessor::cleanup()
             }
         }
         lane->passes.clear();
+        for (const auto& [through, held] : lane->parts) {
+            if (held.pipeline != Portal::Graphics::INVALID_RENDER_PIPELINE) {
+                flow.destroy_pipeline(held.pipeline);
+            }
+        }
+        lane->parts.clear();
         if (lane->fragment != Portal::Graphics::INVALID_SHADER) {
             foundry.destroy_shader(lane->fragment);
             lane->fragment = Portal::Graphics::INVALID_SHADER;

@@ -71,6 +71,12 @@ public:
     /** @brief The set 0 binding of the entry a buffer shows, one uint per slot or instance. */
     static constexpr uint32_t k_entries_binding = 14;
 
+    /**
+     * @brief The set 0 binding of what lit layered shaders see through a surface that
+     *        passes light, a stand-in until a draw supplies the destination's colour.
+     */
+    static constexpr uint32_t k_backdrop_binding = 30;
+
     /** @brief The set 0 binding of the first array; the others follow it. */
     static constexpr uint32_t k_first_array_binding = 15;
 
@@ -129,6 +135,21 @@ public:
      */
     [[nodiscard]] bool blends(std::optional<uint32_t> entry = std::nullopt) const;
 
+    /**
+     * @brief Whether an entry, or with none given any entry, holds a surface that passes
+     *        light through. False for a table of a caller's own shape.
+     */
+    [[nodiscard]] bool transmits(std::optional<uint32_t> entry = std::nullopt) const;
+
+    /** @brief The specialization constant saying which surface layers shaders evaluate. */
+    static constexpr uint32_t k_features_constant = 16;
+
+    /**
+     * @brief The bits of include/radiometry_layers.glsl for the layers any entry holds now,
+     *        zero for a table of a caller's own shape.
+     */
+    [[nodiscard]] uint32_t surface_features() const;
+
     /** @brief The array and layer holding an entry's image, or nullopt where it has none. */
     [[nodiscard]] std::optional<std::pair<uint32_t, uint32_t>> location(uint32_t entry, uint32_t position) const;
 
@@ -160,7 +181,10 @@ public:
     /** @brief The device address a shader reads the entries from. */
     [[nodiscard]] uint64_t records_address() const noexcept { return m_records_address; }
 
-    /** @brief Declare the arrays in a shader config and point its shaders at the records. */
+    /**
+     * @brief Declare the arrays in a shader config, point its shaders at the records and
+     *        switch on the layers the entries hold. A layer set_values() adds later is not drawn.
+     */
     void declare_bindings(ShaderConfig& config) const;
 
     /**
@@ -190,6 +214,7 @@ private:
     std::array<Kakshya::ImageFormat, k_arrays> m_formats {};
     std::array<Portal::Graphics::SamplerConfig, k_arrays> m_samplers {};
     std::shared_ptr<Core::VKImage> m_placeholder;
+    std::shared_ptr<Core::VKImage> m_backdrop;
     VKBufferResources::GenerationSlot m_records;
     uint64_t m_records_address {};
 };

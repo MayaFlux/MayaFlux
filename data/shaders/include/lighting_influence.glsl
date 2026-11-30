@@ -201,8 +201,32 @@ vec3 surround_contribution(SurroundRef from, SurfaceResponse surface, vec3 norma
     }
     vec3 unit = normal * inversesqrt(normal_sq);
     vec2 albedo = surround_albedo(from, max(dot(unit, view), 0.0), surface.roughness);
-    return environment_contribution(surface, unit, view, surround_irradiance(from, unit),
-        surround_radiance(from, reflect(-view, unit), surface.roughness), albedo, 1.0);
+    vec3 bounced = unit;
+#ifdef MF_SURFACE_LAYERS
+    if ((SURFACE_FEATURES & SURFACE_FEATURE_ANISOTROPY) != 0u && surface_layers.anisotropy > 0.0) {
+        vec3 flattened = cross(cross(surface_layers.across, view), surface_layers.across);
+        float bend = surface_layers.anisotropy * (1.0 - surface.roughness);
+        float keep = 1.0 - bend;
+        bounced = normalize(mix(normalize(flattened), unit, keep * keep * keep * keep));
+    }
+#endif
+    vec3 seen = environment_contribution(surface, unit, view, surround_irradiance(from, unit),
+        surround_radiance(from, reflect(-view, bounced), surface.roughness), albedo, 1.0);
+#ifdef MF_SURFACE_LAYERS
+    seen *= layers_beneath(unit, view);
+    if ((SURFACE_FEATURES & SURFACE_FEATURE_SHEEN) != 0u) {
+        seen += surface_layers.sheen * surround_irradiance(from, unit)
+            * (sheen_albedo(max(dot(unit, view), 0.0), surface_layers.sheen_roughness) / MF_PI);
+    }
+    if ((SURFACE_FEATURES & SURFACE_FEATURE_COAT) != 0u && surface_layers.coat > 0.0) {
+        vec3 n = surface_layers.coat_normal;
+        float cos_coat = max(dot(n, view), 0.0);
+        vec2 held = surround_albedo(from, cos_coat, surface_layers.coat_roughness);
+        seen += surround_radiance(from, reflect(-view, n), surface_layers.coat_roughness)
+            * (surface_layers.coat * (0.04 * held.x + held.y));
+    }
+#endif
+    return seen;
 }
 
 /**

@@ -167,8 +167,12 @@ enum class MeshAssemblyAlpha : uint8_t {
  * base_color is the diffuse or base colour with its opacity in the alpha. alpha_cutoff applies
  * under MeshAssemblyAlpha::Mask. normal_scale multiplies the two tangent channels of the normal
  * map, occlusion_strength is how far the occlusion map applies, and an unlit surface shows its
- * colour as it is. A reader that finds none of them leaves the facet out, and a consumer reads it
- * with facets.get<MeshAssemblySurface>().
+ * colour as it is. The members from ior on are the layers glTF's material extensions name, each
+ * absent at its default: transmission is the share of light passing through, thickness the depth
+ * of the volume beneath in mesh units, and attenuation_distance, zero for none, how far light
+ * travels in it to take attenuation_color. Angles are radians and film thicknesses nanometres.
+ * A reader that finds none of them leaves the facet out, and a consumer reads it with
+ * facets.get<MeshAssemblySurface>().
  */
 struct MeshAssemblySurface {
     glm::vec4 base_color { 1.0F };
@@ -181,6 +185,24 @@ struct MeshAssemblySurface {
     float normal_scale { 1.0F };
     float occlusion_strength { 1.0F };
     bool unlit {};
+    float ior { 1.5F };
+    float transmission {};
+    float thickness {};
+    float attenuation_distance {};
+    glm::vec3 attenuation_color { 1.0F };
+    float specular { 1.0F };
+    glm::vec3 specular_color { 1.0F };
+    float clearcoat {};
+    float clearcoat_roughness {};
+    float clearcoat_normal_scale { 1.0F };
+    glm::vec3 sheen_color { 0.0F };
+    float sheen_roughness {};
+    float anisotropy {};
+    float anisotropy_rotation {};
+    float iridescence {};
+    float iridescence_ior { 1.3F };
+    float iridescence_thickness_min { 100.0F };
+    float iridescence_thickness_max { 400.0F };
 };
 
 MF_DESCRIBE(MeshAssemblySurface)
@@ -260,6 +282,18 @@ struct MeshAssemblyMaps {
     std::optional<MeshAssemblyTexture> emissive;
     std::optional<MeshAssemblyTexture> occlusion;
     std::optional<MeshAssemblyTexture> opacity;
+    std::optional<MeshAssemblyTexture> transmission; ///< Read in red, as clearcoat and iridescence are.
+    std::optional<MeshAssemblyTexture> thickness; ///< Read in green, as iridescence_thickness is.
+    std::optional<MeshAssemblyTexture> specular; ///< Read in alpha, as sheen_roughness is.
+    std::optional<MeshAssemblyTexture> specular_color;
+    std::optional<MeshAssemblyTexture> clearcoat;
+    std::optional<MeshAssemblyTexture> clearcoat_roughness; ///< Read in green.
+    std::optional<MeshAssemblyTexture> clearcoat_normal;
+    std::optional<MeshAssemblyTexture> sheen_color;
+    std::optional<MeshAssemblyTexture> sheen_roughness;
+    std::optional<MeshAssemblyTexture> anisotropy; ///< Direction in red and green, strength in blue.
+    std::optional<MeshAssemblyTexture> iridescence;
+    std::optional<MeshAssemblyTexture> iridescence_thickness;
     std::vector<MeshAssemblyNamedTexture> others;
 };
 

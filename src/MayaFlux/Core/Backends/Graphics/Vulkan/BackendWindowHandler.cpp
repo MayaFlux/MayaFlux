@@ -157,6 +157,11 @@ void BackendWindowHandler::setup_backend_service(const std::shared_ptr<Registry:
         return 0;
     };
 
+    display_service->is_swapchain_copyable = [this](const std::shared_ptr<void>& window_ptr) -> bool {
+        auto* context = find_window_context(std::static_pointer_cast<Window>(window_ptr));
+        return context && context->swapchain && context->swapchain->is_copyable();
+    };
+
     display_service->get_swapchain_extent = [this](
                                                 const std::shared_ptr<void>& window_ptr,
                                                 uint32_t& out_width,

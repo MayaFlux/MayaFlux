@@ -1101,6 +1101,59 @@ void RenderFlow::end_rendering(CommandBufferID cmd_id, ImageTarget& target, uint
         "Ended dynamic rendering into an image target");
 }
 
+void RenderFlow::record_backdrop(
+    CommandBufferID cmd_id, vk::Image source, Core::ImageAccess resting, ImageTarget& backdrop)
+{
+    auto cmd = m_shader_foundry->get_command_buffer(cmd_id);
+    const auto image = backdrop.image();
+    if (!cmd || !image || !source) {
+        MF_RT_ERROR(Journal::Component::Portal, Journal::Context::Rendering,
+            "Cannot copy a backdrop without a command buffer and both images");
+        return;
+    }
+    m_shader_foundry->hold_image(cmd_id, image);
+
+    const uint32_t levels = image->get_mip_levels();
+    const auto range = [](uint32_t level, uint32_t count) {
+        return vk::ImageSubresourceRange { vk::ImageAspectFlagBits::eColor, level, count, 0, 1 };
+    };
+    const auto blit = [&](vk::Image from, uint32_t from_level, vk::Extent2D from_extent,
+                          uint32_t to_level, vk::Extent2D to_extent) {
+        vk::ImageBlit region {};
+        region.srcSubresource = { vk::ImageAspectFlagBits::eColor, from_level, 0, 1 };
+        region.srcOffsets[1] = vk::Offset3D { static_cast<int32_t>(from_extent.width),
+            static_cast<int32_t>(from_extent.height), 1 };
+        region.dstSubresource = { vk::ImageAspectFlagBits::eColor, to_level, 0, 1 };
+        region.dstOffsets[1] = vk::Offset3D { static_cast<int32_t>(to_extent.width),
+            static_cast<int32_t>(to_extent.height), 1 };
+        cmd.blitImage(from, vk::ImageLayout::eTransferSrcOptimal, image->get_image(),
+            vk::ImageLayout::eTransferDstOptimal, region, vk::Filter::eLinear);
+    };
+
+    Core::record_image_barrier(cmd, source, range(0, 1), resting, Core::ImageAccess::TRANSFER_SRC);
+    Core::record_image_barrier(cmd, image->get_image(), range(0, levels),
+        resting_use(image), Core::ImageAccess::TRANSFER_DST);
+
+    vk::Extent2D extent { backdrop.width(), backdrop.height() };
+    blit(source, 0, extent, 0, extent);
+    for (uint32_t level = 1; level < levels; ++level) {
+        Core::record_image_barrier(cmd, image->get_image(), range(level - 1, 1),
+            Core::ImageAccess::TRANSFER_DST, Core::ImageAccess::TRANSFER_SRC);
+        const vk::Extent2D smaller { std::max(extent.width / 2, 1U), std::max(extent.height / 2, 1U) };
+        blit(image->get_image(), level - 1, extent, level, smaller);
+        extent = smaller;
+    }
+
+    if (levels > 1) {
+        Core::record_image_barrier(cmd, image->get_image(), range(0, levels - 1),
+            Core::ImageAccess::TRANSFER_SRC, Core::ImageAccess::SHADER_READ);
+    }
+    Core::record_image_barrier(cmd, image->get_image(), range(levels - 1, 1),
+        Core::ImageAccess::TRANSFER_DST, Core::ImageAccess::SHADER_READ);
+    image->set_current_layout(vk::ImageLayout::eShaderReadOnlyOptimal);
+    Core::record_image_barrier(cmd, source, range(0, 1), Core::ImageAccess::TRANSFER_SRC, resting);
+}
+
 void RenderFlow::accumulate_transparency(
     CommandBufferID cmd_id,
     ImageTarget& layers,
@@ -1275,8 +1328,7 @@ Core::TimelinePoint RenderFlow::draw_image_target_split(
     uint32_t layer,
     std::optional<bool> clear,
     const std::function<void(CommandBufferID)>& before,
-    size_t break_at,
-    const std::function<bool(CommandBufferID, bool)>& between)
+    const std::vector<Break>& breaks)
 {
     const auto primary_id = m_shader_foundry->begin_commands(ShaderFoundry::CommandBufferType::GRAPHICS);
     auto primary = m_shader_foundry->get_command_buffer(primary_id);
@@ -1299,23 +1351,23 @@ Core::TimelinePoint RenderFlow::draw_image_target_split(
 
         size_t drawn = 0;
         bool depth_drawn = false;
-        bool broken = !between;
         bool opened = false;
+        auto pending = breaks.begin();
         auto first = draws.begin();
-        const auto split = draws.begin() + static_cast<std::ptrdiff_t>(std::min(break_at, draws.size()));
         do {
-            const auto limit = !broken && first <= split ? split : draws.end();
-            const bool depth = first != limit && first->second;
-            const auto last = std::find_if(first, limit,
+            const auto split = pending != breaks.end()
+                ? draws.begin() + static_cast<std::ptrdiff_t>(std::min(pending->first, draws.size()))
+                : draws.end();
+            const bool depth = first != split && first->second;
+            const auto last = std::find_if(first, split,
                 [depth](const auto& draw) { return draw.second != depth; });
-            const bool breaks = !broken && last == split;
-            const bool depth_later = (!broken && !breaks) || std::any_of(last, draws.end(),
+            const bool breaking = pending != breaks.end() && last == split;
+            const bool depth_later = pending != breaks.end() || std::any_of(last, draws.end(),
                 [](const auto& draw) { return draw.second; });
-            const bool store = depth_later || breaks;
 
             begin_rendering(primary_id, target, depth, layer,
                 opened ? std::optional<bool> { false } : clear,
-                depth && depth_drawn, depth && store);
+                depth && depth_drawn, depth && depth_later);
 
             std::vector<vk::CommandBuffer> secondaries;
             for (auto draw = first; draw != last; ++draw) {
@@ -1326,17 +1378,17 @@ Core::TimelinePoint RenderFlow::draw_image_target_split(
                 primary.executeCommands(secondaries);
             drawn += secondaries.size();
 
-            end_rendering(primary_id, target, layer, !store && keeps_depth(target, depth));
+            end_rendering(primary_id, target, layer, !depth_later && keeps_depth(target, depth));
 
             opened = true;
             depth_drawn = depth_drawn || depth;
             first = last;
 
-            if (breaks) {
-                depth_drawn = between(primary_id, depth_drawn) || depth_drawn;
-                broken = true;
+            if (breaking) {
+                depth_drawn = pending->second(primary_id, depth_drawn) || depth_drawn;
+                ++pending;
             }
-        } while (first != draws.end() || !broken);
+        } while (first != draws.end() || pending != breaks.end());
 
         const auto fence = m_shader_foundry->submit_async(primary_id);
         const auto point = m_shader_foundry->fence_point(fence);

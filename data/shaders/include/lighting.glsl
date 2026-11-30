@@ -106,6 +106,9 @@ vec3 environment_contribution(
     vec3 f0 = surface_f0(surface);
     vec3 specular = reflected * (f0 * albedo.x + albedo.y)
         * multiple_scattering_compensation(f0, albedo.x + albedo.y);
+#ifdef MF_SURFACE_LAYERS
+    diffuse *= 1.0 - surface_layers.transmission;
+#endif
     return diffuse * visibility + specular * specular_occlusion(cos_view, visibility, surface.roughness);
 }
 
@@ -225,7 +228,14 @@ vec3 area_light_contribution(
         vec3 bent = (f0 * fit.albedo.x + fit.albedo.y)
             * multiple_scattering_compensation(f0, fit.albedo.x + fit.albedo.y)
             * transformed_coverage(fit.inverse_lobe, unit, view, corners);
-        return (diffuse + bent) * radiance;
+        vec3 total = diffuse + bent;
+#ifdef MF_SURFACE_LAYERS
+        total = layered_reflectance(total / irradiance, unit, view, seen,
+                    widened_alpha(roughness_to_alpha(surface.roughness), radius, dist)
+                        / roughness_to_alpha(surface.roughness))
+            * irradiance;
+#endif
+        return total * radiance;
     }
 
     float reach = length(nearest);
@@ -238,7 +248,11 @@ vec3 area_light_contribution(
     vec3 specular = surface_specular(surface, unit, view, source, alpha, specular_albedo) * (energy * irradiance);
     vec3 mirror = schlick_fresnel(surface_f0(surface), max(dot(unit, view), 0.0));
 
-    return diffuse * radiance + min(specular, mirror) * radiance;
+    vec3 total = diffuse + min(specular, mirror);
+#ifdef MF_SURFACE_LAYERS
+    total = layered_reflectance(total / irradiance, unit, view, source, wide / alpha) * irradiance;
+#endif
+    return total * radiance;
 }
 
 /**

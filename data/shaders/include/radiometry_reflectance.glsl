@@ -5,6 +5,9 @@
 
 #include "radiometry_fresnel.glsl"
 #include "radiometry_microfacet.glsl"
+#ifdef MF_SURFACE_LAYERS
+#include "radiometry_layers.glsl"
+#endif
 
 /** What a surface point does with arriving radiance, in the metallic and roughness model. */
 struct SurfaceResponse {
@@ -54,6 +57,11 @@ vec3 oren_nayar_energy_preserving(vec3 albedo, float roughness, vec3 normal, vec
 /** Reflectance at normal incidence of both parts of the surface together. */
 vec3 surface_f0(SurfaceResponse surface)
 {
+#ifdef MF_SURFACE_LAYERS
+    if (SURFACE_FEATURES != 0u) {
+        return surface_layers.f0;
+    }
+#endif
     return mix(vec3(surface.dielectric_f0), surface.base_color, surface.metallic);
 }
 
@@ -70,6 +78,9 @@ vec3 surface_diffuse(SurfaceResponse surface, vec3 normal, vec3 view, vec3 sourc
     vec3 entering = (vec3(1.0) - schlick_fresnel(boundary, cos_view))
         * (vec3(1.0) - schlick_fresnel(boundary, cos_source))
         / (vec3(1.0) - schlick_average(boundary));
+#ifdef MF_SURFACE_LAYERS
+    entering *= 1.0 - surface_layers.transmission;
+#endif
     return entering * (1.0 - surface.metallic)
         * oren_nayar_energy_preserving(surface.base_color, surface.diffuse_roughness, normal, view, source);
 }
@@ -85,9 +96,19 @@ vec3 surface_specular(SurfaceResponse surface, vec3 normal, vec3 view, vec3 sour
 
     vec3 halfway = normalize(view + source);
     vec3 f0 = surface_f0(surface);
-    return schlick_fresnel(f0, max(dot(view, halfway), 0.0))
-        * (ggx_density(dot(normal, halfway), alpha) * ggx_visibility(cos_view, cos_source, alpha))
-        * multiple_scattering_compensation(f0, specular_albedo);
+    float lobe = ggx_density(dot(normal, halfway), alpha) * ggx_visibility(cos_view, cos_source, alpha);
+    vec3 reflected = schlick_fresnel(f0, max(dot(view, halfway), 0.0));
+#ifdef MF_SURFACE_LAYERS
+    if (SURFACE_FEATURES != 0u) {
+        reflected = mix(f0, vec3(surface_layers.f90), schlick_fresnel(vec3(0.0), max(dot(view, halfway), 0.0)).r);
+    }
+    if ((SURFACE_FEATURES & SURFACE_FEATURE_ANISOTROPY) != 0u && surface_layers.anisotropy > 0.0) {
+        float stretched = mix(alpha, 1.0, surface_layers.anisotropy * surface_layers.anisotropy);
+        lobe = anisotropic_lobe(normal, view, source, halfway, surface_layers.along, surface_layers.across,
+            stretched, alpha);
+    }
+#endif
+    return reflected * lobe * multiple_scattering_compensation(f0, specular_albedo);
 }
 
 /**
@@ -97,8 +118,12 @@ vec3 surface_specular(SurfaceResponse surface, vec3 normal, vec3 view, vec3 sour
  */
 vec3 surface_reflectance(SurfaceResponse surface, vec3 normal, vec3 view, vec3 source, float specular_albedo)
 {
-    return surface_diffuse(surface, normal, view, source)
+    vec3 base = surface_diffuse(surface, normal, view, source)
         + surface_specular(surface, normal, view, source, roughness_to_alpha(surface.roughness), specular_albedo);
+#ifdef MF_SURFACE_LAYERS
+    base = layered_reflectance(base, normal, view, source, 1.0);
+#endif
+    return base;
 }
 
 #endif

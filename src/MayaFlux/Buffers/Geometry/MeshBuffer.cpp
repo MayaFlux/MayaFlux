@@ -226,6 +226,7 @@ void MeshBuffer::setup_rendering(const RenderConfig& config)
 
     apply_render_config(m_render_config, sc);
     m_render_processor->set_transparent(transparent);
+    m_render_processor->set_transmitting(layered && m_layer_table->transmits());
     if (!m_render_config.depth_test) {
         m_render_processor->enable_depth_test(Portal::Graphics::CompareOp::LESS_OR_EQUAL);
     }

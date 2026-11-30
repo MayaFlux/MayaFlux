@@ -4,6 +4,7 @@
 
 #include <Alembic/AbcCoreFactory/All.h>
 
+#include "MayaFlux/IO/Detail/MaterialMaps.hpp"
 #include "MayaFlux/IO/FileReader.hpp"
 
 #include "MayaFlux/Kakshya/Semantic/MeshAssemblyContainer.hpp"
@@ -912,20 +913,24 @@ namespace {
     void read_surface_field(const std::string& name, const RawValues& raw,
         Kakshya::MeshAssemblySurface& surface, Kakshya::MeshAssemblyMaps& maps)
     {
-        const std::array<std::optional<Kakshya::MeshAssemblyTexture>*, 7> slots {
-            &maps.base_color, &maps.normal, &maps.metalness, &maps.roughness,
-            &maps.emissive, &maps.occlusion, &maps.opacity
+        const auto taken = [&](const char* slot_name, std::optional<Kakshya::MeshAssemblyTexture>& slot) {
+            const std::string prefix = std::string(slot_name) + "Map";
+            if (!name.starts_with(prefix)) {
+                return false;
+            }
+            if (!slot) {
+                slot.emplace();
+            }
+            read_map_field(*slot, std::string_view(name).substr(prefix.size()), raw);
+            return true;
         };
-        for (size_t i = 0; i < slots.size(); ++i) {
-            const std::string prefix = std::string(alembic::k_map_slots[i]) + "Map";
-            if (name.starts_with(prefix)) {
-                auto& slot = *slots[i];
-                if (!slot) {
-                    slot.emplace();
-                }
-                read_map_field(*slot, std::string_view(name).substr(prefix.size()), raw);
+        for (const auto& map : Detail::k_table_maps) {
+            if (taken(map.name, maps.*map.member)) {
                 return;
             }
+        }
+        if (taken(alembic::k_opacity_slot, maps.opacity)) {
+            return;
         }
 
         const auto numbers = raw.numbers();
@@ -953,6 +958,36 @@ namespace {
             surface.occlusion_strength = at(0);
         } else if (name == "unlit") {
             surface.unlit = numbers->front() != 0.0;
+        } else if (name == "attenuationColor" && numbers->size() == 3) {
+            surface.attenuation_color = { at(0), at(1), at(2) };
+        } else if (name == "specularColor" && numbers->size() == 3) {
+            surface.specular_color = { at(0), at(1), at(2) };
+        } else if (name == "sheenColor" && numbers->size() == 3) {
+            surface.sheen_color = { at(0), at(1), at(2) };
+        } else {
+            using Surface = Kakshya::MeshAssemblySurface;
+            static constexpr std::array<std::pair<std::string_view, float Surface::*>, 15> k_factors { {
+                { "ior", &Surface::ior },
+                { "transmission", &Surface::transmission },
+                { "thickness", &Surface::thickness },
+                { "attenuationDistance", &Surface::attenuation_distance },
+                { "specular", &Surface::specular },
+                { "clearcoat", &Surface::clearcoat },
+                { "clearcoatRoughness", &Surface::clearcoat_roughness },
+                { "clearcoatNormalScale", &Surface::clearcoat_normal_scale },
+                { "sheenRoughness", &Surface::sheen_roughness },
+                { "anisotropy", &Surface::anisotropy },
+                { "anisotropyRotation", &Surface::anisotropy_rotation },
+                { "iridescence", &Surface::iridescence },
+                { "iridescenceIor", &Surface::iridescence_ior },
+                { "iridescenceThicknessMin", &Surface::iridescence_thickness_min },
+                { "iridescenceThicknessMax", &Surface::iridescence_thickness_max },
+            } };
+            for (const auto& [field, member] : k_factors) {
+                if (name == field) {
+                    surface.*member = at(0);
+                }
+            }
         }
     }
 
@@ -1043,8 +1078,8 @@ namespace {
         if (maps.base_color) {
             material.diffuse_path = maps.base_color->path;
         }
-        if (maps.base_color || maps.normal || maps.metalness || maps.roughness
-            || maps.emissive || maps.occlusion || maps.opacity) {
+        if (maps.opacity
+            || std::ranges::any_of(Detail::k_table_maps, [&maps](const auto& map) { return (maps.*map.member).has_value(); })) {
             material.facets.set(std::move(maps));
         }
         if (!properties.entries.empty()) {
