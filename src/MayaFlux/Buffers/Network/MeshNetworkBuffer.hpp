@@ -187,6 +187,7 @@ private:
     std::shared_ptr<MeshNetworkProcessor> m_processor;
 
     std::shared_ptr<Core::VKImage> m_diffuse_texture;
+    std::shared_ptr<Core::VKImage> m_untextured;
     std::string m_diffuse_binding { "diffuseTex" };
     std::shared_ptr<LayerTable> m_layer_table;
 

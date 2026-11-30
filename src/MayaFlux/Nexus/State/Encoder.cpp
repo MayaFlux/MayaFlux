@@ -1169,6 +1169,14 @@ bool StateEncoder::encode_fabric(
                     .mouse_sensitivity = nav.mouse_sensitivity,
                     .scroll_speed = nav.scroll_speed,
                 };
+                for (const auto& awaited : locus->awaited_view_buffers()) {
+                    if (auto name = buffer_name(awaited); !name.empty()) {
+                        ent.view_targets.push_back(std::move(name));
+                    } else {
+                        MF_WARN(Journal::Component::Nexus, Journal::Context::FileIO,
+                            "StateEncoder: Locus {} awaits a buffer with no bound name", id);
+                    }
+                }
                 for (const auto& proc : locus->view_targets()) {
                     std::string name;
                     if (m_bindings) {

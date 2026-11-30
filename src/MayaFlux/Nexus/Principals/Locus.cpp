@@ -1,6 +1,7 @@
 #include "Locus.hpp"
 
 #include "MayaFlux/Buffers/Shaders/RenderProcessor.hpp"
+#include "MayaFlux/Buffers/VKBuffer.hpp"
 
 namespace MayaFlux::Nexus {
 
@@ -157,8 +158,50 @@ void Locus::remove_view_target(const std::shared_ptr<Buffers::RenderProcessor>& 
     }
 }
 
+void Locus::add_view_buffer(const std::shared_ptr<Buffers::VKBuffer>& buffer)
+{
+    if (!buffer) {
+        return;
+    }
+    if (auto processor = buffer->get_render_processor()) {
+        add_view_target(std::move(processor));
+        return;
+    }
+    if (std::ranges::none_of(m_awaited, [&buffer](const auto& held) { return held.lock() == buffer; })) {
+        m_awaited.emplace_back(buffer);
+    }
+}
+
+std::vector<std::shared_ptr<Buffers::VKBuffer>> Locus::awaited_view_buffers() const
+{
+    std::vector<std::shared_ptr<Buffers::VKBuffer>> awaited;
+    for (const auto& held : m_awaited) {
+        if (auto buffer = held.lock()) {
+            awaited.push_back(std::move(buffer));
+        }
+    }
+    return awaited;
+}
+
+void Locus::attach_awaited()
+{
+    std::erase_if(m_awaited, [this](const auto& held) {
+        const auto buffer = held.lock();
+        if (!buffer) {
+            return true;
+        }
+        auto processor = buffer->get_render_processor();
+        if (!processor) {
+            return false;
+        }
+        add_view_target(std::move(processor));
+        return true;
+    });
+}
+
 void Locus::invoke_perception(const PerceptionContext& ctx)
 {
+    attach_awaited();
     Agent::invoke_perception(ctx);
 
     if (!m_held->drives(m_driver)) {

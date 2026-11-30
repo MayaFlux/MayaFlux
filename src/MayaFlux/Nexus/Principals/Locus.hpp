@@ -9,6 +9,7 @@
 
 namespace MayaFlux::Buffers {
 class RenderProcessor;
+class VKBuffer;
 }
 
 
@@ -214,6 +215,20 @@ public:
         return m_view_targets;
     }
 
+    /**
+     * @brief add_view_target() a buffer's render processor, now or at the first commit
+     *        after the buffer is given one.
+     *
+     * For a buffer whose rendering is not set up yet, such as one a loaded state made.
+     * A buffer that is destroyed first is forgotten.
+     *
+     * @param buffer Buffer to draw from this viewpoint. Ignored if null.
+     */
+    void add_view_buffer(const std::shared_ptr<Buffers::VKBuffer>& buffer);
+
+    /** @brief The buffers of add_view_buffer() still without a render processor. */
+    [[nodiscard]] std::vector<std::shared_ptr<Buffers::VKBuffer>> awaited_view_buffers() const;
+
     // =========================================================================
     // Perception and influence — Locus behaviour layered on the Agent path
     // =========================================================================
@@ -243,6 +258,7 @@ private:
     Kinesis::NavigationState m_nav;
     Kinesis::ViewTransform m_view {};
     std::vector<std::shared_ptr<Buffers::RenderProcessor>> m_view_targets;
+    std::vector<std::weak_ptr<Buffers::VKBuffer>> m_awaited;
     std::shared_ptr<Memory::OwnedCell<Kinesis::Viewpoint>> m_held;
     uint32_t m_driver {};
     uint32_t m_follower {};
@@ -250,6 +266,7 @@ private:
     glm::mat4 m_follow_offset { 1.0F };
 
     [[nodiscard]] LocusControls& open_locus();
+    void attach_awaited();
     void open_view();
     void join_view(const std::shared_ptr<Memory::OwnedCell<Kinesis::Viewpoint>>& view);
 };

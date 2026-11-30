@@ -234,7 +234,16 @@ void MeshNetworkBuffer::setup_rendering(const RenderConfig& config)
         const auto& order = m_network->sorted_indices();
         for (uint32_t i = 0; i < static_cast<uint32_t>(order.size()); ++i) {
             const auto& slot = slots[order[i]];
-            if (slot.diffuse_texture) {
+            if (!slot.diffuse_texture) {
+                if (!m_diffuse_texture && !m_untextured) {
+                    constexpr std::array<uint8_t, 4> clear {};
+                    m_untextured = Portal::Graphics::get_texture_manager().create_2d(
+                        1, 1, Portal::Graphics::ImageFormat::RGBA8, clear.data());
+                }
+                if (const auto& stand_in = m_diffuse_texture ? m_diffuse_texture : m_untextured) {
+                    m_render_processor->bind_texture({ .image = stand_in, .binding = 3 + i });
+                }
+            } else {
                 auto sampler = m_render_config.default_sampler;
                 if (const auto held = m_slot_samplers.find(order[i]); !sampler && held != m_slot_samplers.end())
                     sampler = held->second;
@@ -478,6 +487,7 @@ void MeshNetworkBuffer::wire_field_pass(size_t record_bytes)
 MeshNetworkBuffer::~MeshNetworkBuffer()
 {
     Portal::Graphics::get_texture_manager().release_image(m_diffuse_texture);
+    Portal::Graphics::get_texture_manager().release_image(m_untextured);
     for (auto& slot : get_buffer_resources().back_buffers) {
         retire_slot(slot);
     }

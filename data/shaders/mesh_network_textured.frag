@@ -2,6 +2,7 @@
 #extension GL_EXT_nonuniform_qualifier : enable
 
 #include "include/mill_shape.glsl"
+#include "include/slot_texture.glsl"
 
 /** Alpha below this discards. Zero for a material that blends. */
 layout(constant_id = 15) const float ALPHA_CUTOFF = 0.5;
@@ -23,6 +24,11 @@ void main()
 
     if (mill_is_wire(in_uv)) {
         out_color = vec4(in_color, coverage);
+        return;
+    }
+
+    if (slot_untextured(diffuseTex[in_slot])) {
+        out_color = vec4(in_color, 1.0);
         return;
     }
 

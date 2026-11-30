@@ -736,12 +736,10 @@ namespace {
             return;
         }
         for (const auto& name : entry.view_targets) {
-            const auto buffer = bound_buffer(load, name);
-            if (const auto processor = buffer ? buffer->get_render_processor() : nullptr) {
-                locus->add_view_target(processor);
+            if (const auto buffer = bound_buffer(load, name)) {
+                locus->add_view_buffer(buffer);
             } else {
-                load.warnings.push_back(who_is(entry) + ": view target '" + name
-                    + "' is not a bound buffer with a render processor");
+                load.warnings.push_back(who_is(entry) + ": view target '" + name + "' is not a bound or loaded buffer");
             }
         }
     }
@@ -840,18 +838,7 @@ namespace {
         case Fabric::Kind::Agent:
             if (const auto agent = fabric.get_agent(entry.id)) {
                 placed(agent);
-                if (const auto locus = std::dynamic_pointer_cast<Locus>(agent)) {
-                    for (const auto& name : entry.view_targets) {
-                        const auto buffer = bound_buffer(load, name);
-                        const auto processor = buffer ? buffer->get_render_processor() : nullptr;
-                        if (!processor) {
-                            load.warnings.push_back(who + ": view target '" + name
-                                + "' is not a bound buffer with a render processor");
-                        } else if (std::ranges::find(locus->view_targets(), processor) == locus->view_targets().end()) {
-                            locus->add_view_target(processor);
-                        }
-                    }
-                }
+                restore_view_targets(*agent, entry, load);
             }
             break;
         }
