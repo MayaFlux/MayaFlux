@@ -170,4 +170,36 @@ vec4 layer_surface_color(uint entry, vec4 color, float plain_cutoff)
     return vec4(surface.rgb, 1.0);
 }
 
+/**
+ * The share of light an entry's surface stops at uv: all or none for an opaque
+ * or masked one, its alpha for a blending one. Never discards.
+ */
+float layer_surface_opacity(uint entry, vec2 uv, vec2 dx, vec2 dy)
+{
+    if (!layer_holds_surface()) {
+        return 1.0;
+    }
+
+    float alpha = layer_present(entry, 0u) ? layer_surface_sample(entry, 0u, uv, dx, dy).a : 1.0;
+    alpha *= layer_value(entry, 0u).a;
+    uint mode = uint(layer_value(entry, 2u).z);
+    if (mode == SURFACE_ALPHA_BLEND) {
+        return alpha >= 0.99 ? 1.0 : alpha;
+    }
+    return mode == SURFACE_ALPHA_MASK && alpha < layer_value(entry, 1u).w ? 0.0 : 1.0;
+}
+
+/**
+ * Whether a texel of a shadow map keeps a fragment of an entry's surface. A
+ * blending surface keeps that share of its texels, so a filtered lookup finds it
+ * casting a shadow as strong as it is opaque. surface tells overlapping surfaces
+ * apart, so that each keeps texels of its own.
+ */
+bool layer_surface_casts(uint entry, vec2 uv, vec2 dx, vec2 dy, vec2 fragment, uint surface)
+{
+    vec2 at = fragment + 5.588238 * float(surface);
+    float threshold = fract(52.9829189 * fract(dot(at, vec2(0.06711056, 0.00583715))));
+    return layer_surface_opacity(entry, uv, dx, dy) > threshold;
+}
+
 #endif
