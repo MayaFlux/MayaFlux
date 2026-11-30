@@ -18,10 +18,9 @@ struct Description<::MayaFlux::Nexus::State::AssetRecord> {
             Member<&::MayaFlux::Nexus::State::AssetRecord::form> { "form" },
             Member<&::MayaFlux::Nexus::State::AssetRecord::index> { "index" },
             Member<&::MayaFlux::Nexus::State::AssetRecord::snapshot> { "snapshot" },
-            Member<&::MayaFlux::Nexus::State::AssetRecord::layered> { "layered" },
             Member<&::MayaFlux::Nexus::State::AssetRecord::make> { "make" },
             Member<&::MayaFlux::Nexus::State::AssetRecord::instances> { "instances" },
-            Member<&::MayaFlux::Nexus::State::AssetRecord::dual_quaternion> { "dual_quaternion" },
+            Member<&::MayaFlux::Nexus::State::AssetRecord::table> { "table" },
             Member<&::MayaFlux::Nexus::State::AssetRecord::resolution> { "resolution" },
             Member<&::MayaFlux::Nexus::State::AssetRecord::realize> { "realize" },
             Member<&::MayaFlux::Nexus::State::AssetRecord::bounds_min> { "bounds_min" },
@@ -225,6 +224,7 @@ struct Description<::MayaFlux::Nexus::State::InstanceRecord> {
             Member<&::MayaFlux::Nexus::State::InstanceRecord::morph_weights> { "morph_weights" },
             Member<&::MayaFlux::Nexus::State::InstanceRecord::palette> { "palette" },
             Member<&::MayaFlux::Nexus::State::InstanceRecord::visible> { "visible" },
+            Member<&::MayaFlux::Nexus::State::InstanceRecord::dual_quaternion> { "dual_quaternion" },
         };
     }
 };

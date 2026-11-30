@@ -116,6 +116,30 @@ MAYAFLUX_API bool holds_materials(const Buffers::LayerTable& table);
 MAYAFLUX_API std::optional<Kakshya::MeshAssemblyMaterial> read_layer_material(
     const Buffers::LayerTable& table, uint32_t entry);
 
+/**
+ * @brief Write what a buffer samples to one .npz file: a LayerTable of any layout and loose
+ *        images, either of which may be absent.
+ *
+ * Images are held as pixels in their own formats, block compressed ones with every mip level, and
+ * a table's with the values and sampling it has now. Blocking.
+ *
+ * @return false, with the reason logged, where there is nothing to write or it cannot be read or written.
+ */
+MAYAFLUX_API bool write_layer_file(const std::string& path,
+    const std::shared_ptr<Buffers::LayerTable>& table,
+    const std::vector<std::shared_ptr<Core::VKImage>>& textures = {});
+
+/** @brief A table, or null, and loose images, null where none was. */
+using LayerFile = std::pair<std::shared_ptr<Buffers::LayerTable>, std::vector<std::shared_ptr<Core::VKImage>>>;
+
+/**
+ * @brief The table and images of a file write_layer_file() wrote, made again.
+ *
+ * The caller holds each image and releases it with TextureLoom::release_image.
+ * @return nullopt, with the reason logged, where the file or one of its images cannot be made.
+ */
+MAYAFLUX_API std::optional<LayerFile> read_layer_file(const std::string& path);
+
 std::shared_ptr<Buffers::VideoContainerBuffer> create_video_container_buffer(
     const std::shared_ptr<Buffers::BufferManager>& buffer_manager,
     const std::shared_ptr<Kakshya::StreamContainer>& container);

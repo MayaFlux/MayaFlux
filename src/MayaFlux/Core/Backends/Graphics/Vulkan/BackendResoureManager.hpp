@@ -197,6 +197,7 @@ public:
     /**
      * @brief Read an image into host memory.
      * Managed images use host image copy. Swapchain images use GPU readback.
+     * @param size The base level's bytes, or those of every level packed from the largest.
      * @param restore_layout Layout to restore after the copy.
      * @param restore_stage Pipeline stage that consumes the restored image.
      */

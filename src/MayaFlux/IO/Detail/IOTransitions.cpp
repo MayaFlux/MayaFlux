@@ -36,6 +36,9 @@
 
 #include "MayaFlux/IO/Spatial/SpatialTransfer.hpp"
 
+#include "MayaFlux/IO/Tensor/NpzFormat.hpp"
+#include "MayaFlux/Kakshya/NDData/Tensor.hpp"
+
 #include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
 
@@ -581,6 +584,281 @@ std::optional<Kakshya::MeshAssemblyMaterial> read_layer_material(
         material.facets.set(std::move(maps));
     }
     return material;
+}
+
+namespace {
+
+    constexpr size_t k_sampler_fields = 12;
+    constexpr uint32_t k_no_image = std::numeric_limits<uint32_t>::max();
+
+    template <typename T>
+    bool add_tensor(Kakshya::TensorSet& set, std::span<const T> values, std::vector<uint64_t> shape, std::string name)
+    {
+        auto tensor = Kakshya::TensorData::from_values<T>(values, std::move(shape), std::move(name));
+        if (tensor) {
+            set.tensors.push_back(std::move(*tensor));
+        }
+        return tensor.has_value();
+    }
+
+    /** @brief Hold an image's pixels in a set under the next free index. */
+    bool add_image(Kakshya::TensorSet& set, uint32_t index, const Kakshya::ImageData& pixels, uint32_t levels)
+    {
+        const std::string name = "image" + std::to_string(index);
+        const std::array<uint32_t, 5> info { pixels.width, pixels.height, pixels.channels,
+            static_cast<uint32_t>(pixels.format), levels };
+        const std::span bytes(static_cast<const uint8_t*>(pixels.data()), pixels.byte_size());
+        return add_tensor<uint8_t>(set, bytes, { bytes.size() }, name)
+            && add_tensor<uint32_t>(set, info, { info.size() }, name + "_info");
+    }
+
+    std::array<float, k_sampler_fields> sampler_fields(const Portal::Graphics::SamplerConfig& sampler)
+    {
+        return { static_cast<float>(sampler.mag_filter), static_cast<float>(sampler.min_filter),
+            static_cast<float>(sampler.address_mode_u), static_cast<float>(sampler.address_mode_v),
+            static_cast<float>(sampler.address_mode_w), sampler.max_anisotropy,
+            sampler.enable_mipmaps ? 1.0F : 0.0F,
+            sampler.mip_filter ? static_cast<float>(*sampler.mip_filter) : -1.0F,
+            static_cast<float>(sampler.border_color), sampler.lod_bias, sampler.min_lod, sampler.max_lod };
+    }
+
+    Portal::Graphics::SamplerConfig sampler_from(std::span<const float, k_sampler_fields> fields)
+    {
+        using Portal::Graphics::AddressMode;
+        using Portal::Graphics::FilterMode;
+        Portal::Graphics::SamplerConfig sampler;
+        sampler.mag_filter = static_cast<FilterMode>(static_cast<int>(fields[0]));
+        sampler.min_filter = static_cast<FilterMode>(static_cast<int>(fields[1]));
+        sampler.address_mode_u = static_cast<AddressMode>(static_cast<int>(fields[2]));
+        sampler.address_mode_v = static_cast<AddressMode>(static_cast<int>(fields[3]));
+        sampler.address_mode_w = static_cast<AddressMode>(static_cast<int>(fields[4]));
+        sampler.max_anisotropy = fields[5];
+        sampler.enable_mipmaps = fields[6] != 0.0F;
+        if (fields[7] >= 0.0F) {
+            sampler.mip_filter = static_cast<FilterMode>(static_cast<int>(fields[7]));
+        }
+        sampler.border_color = static_cast<Portal::Graphics::BorderColor>(static_cast<int>(fields[8]));
+        sampler.lod_bias = fields[9];
+        sampler.min_lod = fields[10];
+        sampler.max_lod = fields[11];
+        return sampler;
+    }
+
+    template <typename T>
+    std::optional<std::vector<T>> tensor_values(IO::NpzReader& reader, const std::string& name)
+    {
+        const auto tensor = reader.read(name);
+        return tensor ? tensor->to_vector<T>() : std::nullopt;
+    }
+
+    std::shared_ptr<Core::VKImage> read_image_entry(IO::NpzReader& reader, uint32_t index)
+    {
+        const std::string name = "image" + std::to_string(index);
+        const auto info = tensor_values<uint32_t>(reader, name + "_info");
+        const auto bytes = tensor_values<uint8_t>(reader, name);
+        if (!info || info->size() != 5 || !bytes) {
+            return nullptr;
+        }
+        const auto format = static_cast<Kakshya::ImageFormat>((*info)[3]);
+        const uint32_t levels = (*info)[4];
+        auto pixels = Kakshya::ImageData::allocate((*info)[0], (*info)[1], (*info)[2], format,
+            Kakshya::block_bytes(format) > 0 ? levels : 1U);
+        if (!pixels || pixels->byte_size() != bytes->size()) {
+            return nullptr;
+        }
+        std::memcpy(pixels->data(), bytes->data(), bytes->size());
+        return Portal::Graphics::get_texture_manager().create_2d(
+            pixels->width, pixels->height, format, pixels->data(), levels);
+    }
+
+}
+
+bool write_layer_file(const std::string& path, const std::shared_ptr<Buffers::LayerTable>& table,
+    const std::vector<std::shared_ptr<Core::VKImage>>& textures)
+{
+    const auto failed = [&path](std::string_view reason) {
+        MF_ERROR(Journal::Component::IO, Journal::Context::FileIO, "write_layer_file: '{}': {}", path, reason);
+        return false;
+    };
+    if (!table && textures.empty()) {
+        return failed("there is no table and no texture");
+    }
+
+    Kakshya::TensorSet set;
+    uint32_t held = 0;
+    bool complete = true;
+
+    if (table) {
+        const uint32_t entries = table->entry_count();
+        const uint32_t images = table->images_per_entry();
+        const uint32_t values = table->values_per_entry();
+        const std::array<uint32_t, 3> shape { entries, images, values };
+        complete = add_tensor<uint32_t>(set, shape, { shape.size() }, "table");
+
+        std::vector<float> numbers;
+        std::vector<uint32_t> references;
+        std::vector<float> samplers;
+        std::map<std::pair<uint32_t, uint32_t>, uint32_t> placed;
+        for (uint32_t entry = 0; entry < entries; ++entry) {
+            for (const auto& value : table->get_values(entry)) {
+                numbers.insert(numbers.end(), { value.x, value.y, value.z, value.w });
+            }
+            for (uint32_t position = 0; position < images; ++position) {
+                const auto fields = sampler_fields(
+                    table->sampler_of(entry, position).value_or(Buffers::LayerTable::default_sampler()));
+                samplers.insert(samplers.end(), fields.begin(), fields.end());
+
+                const auto at = table->location(entry, position);
+                if (!at) {
+                    references.push_back(k_no_image);
+                    continue;
+                }
+                const auto [found, added] = placed.try_emplace(*at, held);
+                if (added) {
+                    const auto pixels = table->download_image(entry, position, true);
+                    if (!pixels) {
+                        return failed("an image of the table cannot be read");
+                    }
+                    complete = complete && add_image(set, held++, *pixels, pixels->mip_levels);
+                }
+                references.push_back(found->second);
+            }
+        }
+        if (!numbers.empty()) {
+            complete = complete && add_tensor<float>(set, numbers, { numbers.size() }, "table_values");
+        }
+        if (!references.empty()) {
+            complete = complete && add_tensor<uint32_t>(set, references, { references.size() }, "table_images")
+                && add_tensor<float>(set, samplers, { samplers.size() }, "table_samplers");
+        }
+    }
+
+    std::vector<uint32_t> loose;
+    std::unordered_map<const Core::VKImage*, uint32_t> placed;
+    for (const auto& texture : textures) {
+        if (!texture) {
+            loose.push_back(k_no_image);
+            continue;
+        }
+        const auto [found, added] = placed.try_emplace(texture.get(), held);
+        if (added) {
+            auto& loom = Portal::Graphics::get_texture_manager();
+            const auto pixels = loom.download_image(texture, vk::ImageLayout::eShaderReadOnlyOptimal,
+                vk::PipelineStageFlagBits2::eFragmentShader, true);
+            if (!pixels) {
+                return failed("a texture cannot be read");
+            }
+            complete = complete && add_image(set, held++, *pixels, texture->get_mip_levels());
+        }
+        loose.push_back(found->second);
+    }
+    if (!loose.empty()) {
+        complete = complete && add_tensor<uint32_t>(set, loose, { loose.size() }, "textures");
+    }
+
+    if (!complete) {
+        return failed("its contents cannot be held as tensors");
+    }
+    IO::NpzWriter writer;
+    return writer.write(path, set) || failed(writer.get_last_error());
+}
+
+std::optional<LayerFile> read_layer_file(const std::string& path)
+{
+    const auto failed = [&path](std::string_view reason) -> std::optional<LayerFile> {
+        MF_ERROR(Journal::Component::IO, Journal::Context::FileIO, "read_layer_file: '{}': {}", path, reason);
+        return std::nullopt;
+    };
+    IO::NpzReader reader;
+    if (!reader.open(path)) {
+        return failed(reader.get_last_error());
+    }
+    const auto described = reader.describe();
+    const auto holds = [&described](std::string_view name) {
+        return std::ranges::any_of(described, [name](const auto& spec) { return spec.name == name; });
+    };
+
+    auto& loom = Portal::Graphics::get_texture_manager();
+    std::map<uint32_t, std::shared_ptr<Core::VKImage>> made;
+    const auto release = [&] {
+        for (const auto& [index, image] : made) {
+            loom.release_image(image);
+        }
+    };
+    bool complete = true;
+    const auto image_at = [&](uint32_t index) -> std::shared_ptr<Core::VKImage> {
+        if (index == k_no_image) {
+            return nullptr;
+        }
+        auto found = made.find(index);
+        if (found == made.end()) {
+            found = made.emplace(index, read_image_entry(reader, index)).first;
+        }
+        complete = complete && found->second != nullptr;
+        return found->second;
+    };
+
+    LayerFile out;
+    if (holds("table")) {
+        const auto shape = tensor_values<uint32_t>(reader, "table");
+        if (!shape || shape->size() != 3) {
+            return failed("its table has no shape");
+        }
+        const size_t entries = (*shape)[0];
+        const size_t images = (*shape)[1];
+        const size_t values = (*shape)[2];
+        const auto numbers = values > 0 ? tensor_values<float>(reader, "table_values") : std::vector<float> {};
+        const auto references = images > 0 ? tensor_values<uint32_t>(reader, "table_images") : std::vector<uint32_t> {};
+        const auto samplers = images > 0 ? tensor_values<float>(reader, "table_samplers") : std::vector<float> {};
+        if (!numbers || !references || !samplers || numbers->size() != entries * values * 4
+            || references->size() != entries * images
+            || samplers->size() != entries * images * k_sampler_fields) {
+            return failed("its table does not fit its shape");
+        }
+
+        std::vector<Buffers::LayerTable::Entry> built(entries);
+        std::vector<std::vector<Portal::Graphics::SamplerConfig>> sampling(entries);
+        for (size_t entry = 0; entry < entries; ++entry) {
+            for (size_t position = 0; position < images; ++position) {
+                const size_t at = entry * images + position;
+                built[entry].first.push_back(image_at((*references)[at]));
+                sampling[entry].push_back(sampler_from(
+                    std::span<const float, k_sampler_fields>(samplers->data() + at * k_sampler_fields, k_sampler_fields)));
+            }
+            for (size_t value = 0; value < values; ++value) {
+                const float* at = numbers->data() + (entry * values + value) * 4;
+                built[entry].second.emplace_back(at[0], at[1], at[2], at[3]);
+            }
+        }
+        if (complete) {
+            out.first = Buffers::LayerTable::create(built, 0, sampling);
+        }
+        release();
+        made.clear();
+        if (!out.first) {
+            return failed("its table cannot be made");
+        }
+    }
+
+    if (holds("textures")) {
+        const auto loose = tensor_values<uint32_t>(reader, "textures");
+        if (!loose) {
+            return failed("its textures are not listed");
+        }
+        for (const uint32_t index : *loose) {
+            auto image = image_at(index);
+            loom.retain_image(image);
+            out.second.push_back(std::move(image));
+        }
+        release();
+        if (!complete) {
+            for (const auto& image : out.second) {
+                loom.release_image(image);
+            }
+            return failed("one of its images cannot be made");
+        }
+    }
+    return out;
 }
 
 TextureResolver make_default_resolver(const std::string& filepath)

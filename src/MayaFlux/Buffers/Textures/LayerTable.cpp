@@ -353,7 +353,8 @@ std::optional<Portal::Graphics::SamplerConfig> LayerTable::sampler_of(uint32_t e
     return m_samplers.at(at->first);
 }
 
-std::optional<Kakshya::ImageData> LayerTable::download_image(uint32_t entry, uint32_t position) const
+std::optional<Kakshya::ImageData> LayerTable::download_image(
+    uint32_t entry, uint32_t position, bool keep_blocks) const
 {
     const auto at = location(entry, position);
     if (!at) {
@@ -362,6 +363,19 @@ std::optional<Kakshya::ImageData> LayerTable::download_image(uint32_t entry, uin
 
     auto& loom = Portal::Graphics::get_texture_manager();
     const auto& array = m_arrays.at(at->first);
+    if (keep_blocks && Kakshya::block_bytes(m_formats.at(at->first)) > 0) {
+        const auto copy = copy_image(entry, position);
+        if (!copy) {
+            return std::nullopt;
+        }
+        auto blocks = loom.download_image(copy, vk::ImageLayout::eShaderReadOnlyOptimal,
+            vk::PipelineStageFlagBits2::eFragmentShader, true);
+        loom.release_image(copy);
+        if (blocks) {
+            blocks->format = m_formats.at(at->first);
+        }
+        return blocks;
+    }
     auto layer = loom.create_2d(array->get_width(), array->get_height(),
         Kakshya::decompressed_format(m_formats.at(at->first)));
     if (!layer) {

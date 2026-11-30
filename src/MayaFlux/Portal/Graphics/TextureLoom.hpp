@@ -360,6 +360,8 @@ public:
      * @param image          Source image. Must satisfy readable_format().
      * @param restore_layout Layout the image is left in.
      * @param restore_stage  Pipeline stage that consumes the image after restore.
+     * @param keep_blocks    Give a block compressed image as its blocks over every
+     *        mip level, in place of its decompressed base level.
      * @return The pixels with width, height, channels and format set, or
      *         nullopt, with an error logged, if the image is not readable or
      *         the loom is not initialised.
@@ -367,7 +369,8 @@ public:
     [[nodiscard]] std::optional<Kakshya::ImageData> download_image(
         const std::shared_ptr<Core::VKImage>& image,
         vk::ImageLayout restore_layout = vk::ImageLayout::eShaderReadOnlyOptimal,
-        vk::PipelineStageFlags2 restore_stage = vk::PipelineStageFlagBits2::eFragmentShader);
+        vk::PipelineStageFlags2 restore_stage = vk::PipelineStageFlagBits2::eFragmentShader,
+        bool keep_blocks = false);
 
     /**
      * @brief Transition every mip level and layer of a VKImage to a new layout.

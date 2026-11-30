@@ -354,7 +354,11 @@ enum class AssetForm : uint8_t {
     Texture, ///< A TextureBuffer over an image file.
 };
 
-/** @brief One slot of an instance network. @p transform is its sixteen values, column by column. */
+/**
+ * @brief One slot of a snapshot: of an instance network, of a mesh network, or the one of a
+ *        mesh buffer. @p transform is its sixteen values, column by column, and @p texture
+ *        the entry of the layer table it shows.
+ */
 struct InstanceRecord {
     std::string name;
     std::vector<float> transform;
@@ -364,6 +368,7 @@ struct InstanceRecord {
     std::vector<float> morph_weights;
     std::vector<float> palette; ///< Sixteen values for each joint, column by column.
     bool visible { true };
+    bool dual_quaternion {}; ///< The skin blends as dual quaternions, which its file does not say.
 
 };
 
@@ -379,10 +384,9 @@ struct AssetRecord {
     AssetForm form { AssetForm::Mesh };
     uint64_t index {};
     bool snapshot {};
-    bool layered {}; ///< A snapshot drawn from a table of its materials, rebuilt when loaded.
     CallRecord make;
     std::vector<InstanceRecord> instances;
-    bool dual_quaternion {}; ///< The instances' skin blends as dual quaternions, which their file does not say.
+    std::string table; ///< A snapshot's layer table and textures, beside its file, or empty.
     std::vector<uint32_t> resolution; ///< Cells of a volume per axis, over bounds_min to bounds_max.
     CallRecord realize; ///< Of a Part, the call that makes its realize options; its bounds are bounds_min to bounds_max.
     std::optional<glm::vec3> bounds_min;

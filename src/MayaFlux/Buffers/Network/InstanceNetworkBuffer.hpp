@@ -74,6 +74,12 @@ public:
 
     [[nodiscard]] bool has_instance_textures() const noexcept { return !m_instance_textures.empty(); }
 
+    /** @brief The images bind_instance_textures() gave, in order. */
+    [[nodiscard]] const std::vector<std::shared_ptr<Core::VKImage>>& get_instance_textures() const noexcept
+    {
+        return m_instance_textures;
+    }
+
     /**
      * @brief Draw the instances from a LayerTable, each showing the entry in GeometrySlot::texture.
      * @param table Table to draw from. Several buffers may share one.

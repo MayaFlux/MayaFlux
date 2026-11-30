@@ -728,7 +728,8 @@ void TextureLoom::download_data(
 std::optional<Kakshya::ImageData> TextureLoom::download_image(
     const std::shared_ptr<Core::VKImage>& image,
     vk::ImageLayout restore_layout,
-    vk::PipelineStageFlags2 restore_stage)
+    vk::PipelineStageFlags2 restore_stage,
+    bool keep_blocks)
 {
     if (!is_initialized()) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::ImageProcessing,
@@ -741,6 +742,16 @@ std::optional<Kakshya::ImageData> TextureLoom::download_image(
         MF_ERROR(Journal::Component::Portal, Journal::Context::ImageProcessing,
             "download_image: image is not readable as a single-layer 2D base level");
         return std::nullopt;
+    }
+
+    if (Kakshya::block_bytes(*format) > 0 && keep_blocks) {
+        auto blocks = Kakshya::ImageData::allocate(image->get_width(), image->get_height(),
+            get_channel_count(*format), *format, image->get_mip_levels());
+        if (!blocks) {
+            return std::nullopt;
+        }
+        download_data(image, blocks->data(), blocks->byte_size(), restore_layout, restore_stage);
+        return blocks;
     }
 
     if (Kakshya::block_bytes(*format) > 0) {

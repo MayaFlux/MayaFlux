@@ -1165,9 +1165,13 @@ void BackendResourceManager::download_image_host(
     }
 
     const size_t layer_bytes = image->get_base_level_size_bytes();
-    const uint32_t layer_count = size == layer_bytes ? 1U : image->get_array_layers();
+    const size_t chain = chain_bytes(*image);
+    const bool whole_chain = image->get_mip_levels() > 1
+        && (size == chain || size == chain * image->get_array_layers());
+    const uint32_t layer_count = size == (whole_chain ? chain : layer_bytes) ? 1U : image->get_array_layers();
+    const uint32_t levels = whole_chain ? image->get_mip_levels() : 1U;
 
-    if (size != layer_bytes * layer_count) {
+    if (size != (whole_chain ? chain : layer_bytes) * layer_count) {
         error<std::invalid_argument>(
             Journal::Component::Core,
             Journal::Context::GraphicsBackend,
@@ -1187,7 +1191,7 @@ void BackendResourceManager::download_image_host(
     const vk::ImageSubresourceRange range {
         image->get_aspect_flags(),
         0,
-        1,
+        levels,
         0,
         layer_count
     };
@@ -1203,16 +1207,20 @@ void BackendResourceManager::download_image_host(
         record_image_barrier(cmd, image->get_image(), range, last_use(old_layout), readable);
     });
 
-    vk::ImageToMemoryCopy region {};
-    region.pHostPointer = data;
-    region.imageSubresource = { image->get_aspect_flags(), 0, 0, layer_count };
-    region.imageExtent = vk::Extent3D { image->get_width(), image->get_height(), image->get_depth() };
+    std::vector<vk::ImageToMemoryCopy> regions(levels);
+    auto* at = static_cast<uint8_t*>(data);
+    for (uint32_t level = 0; level < levels; ++level) {
+        regions[level].pHostPointer = at;
+        regions[level].imageSubresource = { image->get_aspect_flags(), level, 0, layer_count };
+        regions[level].imageExtent = level_extent(*image, level);
+        at += image->get_level_size_bytes(level) * layer_count;
+    }
 
     vk::CopyImageToMemoryInfo copy {};
     copy.srcImage = image->get_image();
     copy.srcImageLayout = copy_layout;
-    copy.regionCount = 1;
-    copy.pRegions = &region;
+    copy.regionCount = levels;
+    copy.pRegions = regions.data();
 
     const auto result = m_context.get_device().copyImageToMemory(&copy);
 
@@ -1519,26 +1527,22 @@ void BackendResourceManager::download_image_data(
         record_layout_transition(cmd, image->get_image(), full_range(*image),
             image->get_current_layout(), vk::ImageLayout::eTransferSrcOptimal);
 
-        vk::BufferImageCopy region {};
-        region.bufferOffset = 0;
-        region.bufferRowLength = 0;
-        region.bufferImageHeight = 0;
-        region.imageSubresource.aspectMask = image->get_aspect_flags();
-        region.imageSubresource.mipLevel = 0;
-        region.imageSubresource.baseArrayLayer = 0;
-        region.imageSubresource.layerCount = image->get_array_layers();
-        region.imageOffset = vk::Offset3D { 0, 0, 0 };
-        region.imageExtent = vk::Extent3D {
-            image->get_width(),
-            image->get_height(),
-            image->get_depth()
-        };
+        const bool whole_chain = image->get_mip_levels() > 1
+            && size == chain_bytes(*image) * image->get_array_layers();
+        std::vector<vk::BufferImageCopy> regions(whole_chain ? image->get_mip_levels() : 1U);
+        vk::DeviceSize offset = 0;
+        for (uint32_t level = 0; level < regions.size(); ++level) {
+            regions[level].bufferOffset = offset;
+            regions[level].imageSubresource = { image->get_aspect_flags(), level, 0, image->get_array_layers() };
+            regions[level].imageExtent = level_extent(*image, level);
+            offset += image->get_level_size_bytes(level) * image->get_array_layers();
+        }
 
         cmd.copyImageToBuffer(
             image->get_image(),
             vk::ImageLayout::eTransferSrcOptimal,
             staging->get_buffer(),
-            1, &region);
+            regions);
 
         record_image_barrier(cmd, image->get_image(), full_range(*image),
             image_access_info(ImageAccess::TRANSFER_SRC), restored_use(restore_layout, restore_stage));

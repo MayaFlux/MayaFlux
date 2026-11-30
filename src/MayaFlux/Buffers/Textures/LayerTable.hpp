@@ -135,10 +135,12 @@ public:
     /**
      * @brief Read an entry's image back, at its array's size and format. Blocking.
      *
-     * A block compressed array reads back decompressed.
+     * A block compressed array reads back decompressed, or with keep_blocks as its
+     * blocks over every mip level.
      * @return nullopt where the entry has none or it cannot be read.
      */
-    [[nodiscard]] std::optional<Kakshya::ImageData> download_image(uint32_t entry, uint32_t position) const;
+    [[nodiscard]] std::optional<Kakshya::ImageData> download_image(
+        uint32_t entry, uint32_t position, bool keep_blocks = false) const;
 
     /**
      * @brief A 2D image holding a copy of an entry's image, with its mip levels, read as stored.
