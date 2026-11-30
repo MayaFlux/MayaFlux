@@ -118,6 +118,7 @@ bool LayerTable::build_arrays(const std::vector<Entry>& entries, uint32_t max_ex
         if (!array) {
             return refuse("an array image could not be created");
         }
+        m_formats.at(m_used_arrays) = group.format;
         m_arrays.at(m_used_arrays++) = array;
 
         for (uint32_t layer = 0; layer < group.sources.size(); ++layer) {
@@ -228,6 +229,28 @@ std::optional<std::pair<uint32_t, uint32_t>> LayerTable::location(uint32_t entry
         return std::nullopt;
     }
     return std::pair { reference >> k_layer_bits, reference & k_layer_mask };
+}
+
+std::optional<Kakshya::ImageData> LayerTable::download_image(uint32_t entry, uint32_t position) const
+{
+    const auto at = location(entry, position);
+    if (!at) {
+        return std::nullopt;
+    }
+
+    auto& loom = Portal::Graphics::get_texture_manager();
+    const auto& array = m_arrays.at(at->first);
+    auto layer = loom.create_2d(array->get_width(), array->get_height(), m_formats.at(at->first));
+    if (!layer) {
+        return std::nullopt;
+    }
+
+    std::optional<Kakshya::ImageData> pixels;
+    if (loom.blit_layer(array, layer, { .src_layer = at->second, .filter = Portal::Graphics::FilterMode::NEAREST })) {
+        pixels = loom.download_image(layer);
+    }
+    loom.release_image(layer);
+    return pixels;
 }
 
 void LayerTable::declare_bindings(ShaderConfig& config) const

@@ -1249,6 +1249,46 @@ namespace {
         return realization;
     }
 
+    /** Give each slot of a snapshot's network its material's entry of a table of the file's. */
+    void bind_saved_materials(const IO::ModelReader& reader, const std::string& path,
+        Nodes::Network::MeshNetwork& network, const std::shared_ptr<Buffers::MeshNetworkBuffer>& buffer)
+    {
+        const auto assembly = reader.create_mesh_assembly();
+        if (!assembly) {
+            return;
+        }
+        const auto& materials = assembly->get_data().materials;
+        for (uint32_t slot = 0; slot < network.slot_count(); ++slot) {
+            const auto placement = assembly->placement(slot);
+            const size_t entry = placement ? placement->material.value_or(materials.size()) : materials.size();
+            network.set_slot_entry(slot, static_cast<uint32_t>(entry));
+        }
+        buffer->set_layer_table(IO::Detail::make_layer_table(materials, path));
+    }
+
+    /** Give one buffer of a snapshot its material's entry of a table of the file's. */
+    void bind_saved_materials(const IO::ModelReader& reader, const std::string& path,
+        uint64_t index, const std::shared_ptr<Buffers::MeshBuffer>& buffer)
+    {
+        const auto assembly = reader.create_mesh_assembly();
+        if (!assembly) {
+            return;
+        }
+        const auto& materials = assembly->get_data().materials;
+        uint64_t seen = 0;
+        for (size_t row = 0; row < assembly->get_total_elements(); ++row) {
+            const auto placement = assembly->placement(row);
+            if (!placement || !placement->source || !assembly->mesh(*placement->source)) {
+                continue;
+            }
+            if (seen++ == index) {
+                buffer->set_layer_table(IO::Detail::make_layer_table(materials, path),
+                    static_cast<uint32_t>(placement->material.value_or(materials.size())));
+                return;
+            }
+        }
+    }
+
     /** The buffers of the records whose names are not bound, made from their files. */
     State::BufferNames load_assets(
         const std::vector<State::AssetRecord>& records,
@@ -1294,12 +1334,21 @@ namespace {
                 }
                 buffer = StateOrchestrator::buffer_of(realization, record.index).first;
             } else if (IO::ModelReader reader; reader.can_read(path) && reader.open(path)) {
-                const auto resolver = IO::Detail::make_default_resolver(path);
+                const auto resolver = record.layered
+                    ? IO::TextureResolver {}
+                    : IO::TextureResolver { IO::Detail::make_default_resolver(path) };
                 if (record.form == State::AssetForm::Network) {
                     if (const auto network = reader.create_mesh_network(resolver)) {
-                        buffer = std::make_shared<Buffers::MeshNetworkBuffer>(network);
+                        auto drawn = std::make_shared<Buffers::MeshNetworkBuffer>(network);
+                        if (record.layered) {
+                            bind_saved_materials(reader, path, *network, drawn);
+                        }
+                        buffer = std::move(drawn);
                     }
                 } else if (const auto meshes = reader.create_mesh_buffers(resolver); record.index < meshes.size()) {
+                    if (record.layered) {
+                        bind_saved_materials(reader, path, record.index, meshes[record.index]);
+                    }
                     buffer = meshes[record.index];
                 }
                 reader.close();

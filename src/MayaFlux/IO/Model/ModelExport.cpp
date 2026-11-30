@@ -5,6 +5,8 @@
 
 #include "MayaFlux/Buffers/Geometry/ComputeMeshBuffer.hpp"
 #include "MayaFlux/Buffers/Geometry/MeshBuffer.hpp"
+#include "MayaFlux/Buffers/Textures/LayerTable.hpp"
+#include "MayaFlux/IO/Detail/IOTransitions.hpp"
 #include "MayaFlux/Buffers/Network/MeshNetworkBuffer.hpp"
 #include "MayaFlux/Buffers/Staging/StagingUtils.hpp"
 
@@ -143,6 +145,17 @@ namespace {
         return mesh_data;
     }
 
+    /** @brief The table a snapshot can rebuild materials from, or null, with a warning for a caller's own. */
+    std::shared_ptr<Buffers::LayerTable> saved_table(const std::shared_ptr<Buffers::LayerTable>& table)
+    {
+        if (table && !Detail::holds_materials(*table)) {
+            MF_WARN(Journal::Component::IO, Journal::Context::FileIO,
+                "save_mesh: a LayerTable of your own layout is not saved");
+            return nullptr;
+        }
+        return table;
+    }
+
     /**
      * @brief A network as an assembly: a row for every slot, parented and placed as the slot is.
      * @return nullptr when no slot has geometry.
@@ -150,10 +163,12 @@ namespace {
     std::shared_ptr<Kakshya::MeshAssemblyContainer> assembly_of(
         const Nodes::Network::MeshNetwork& network,
         const std::string& model_filepath,
-        const std::string& shared_diffuse_path)
+        const std::string& shared_diffuse_path,
+        const std::shared_ptr<Buffers::LayerTable>& table)
     {
         auto assembly = std::make_shared<Kakshya::MeshAssemblyContainer>();
         bool any = false;
+        std::map<uint32_t, std::optional<uint64_t>> entries;
 
         for (const auto& slot : network.slots()) {
             std::optional<uint64_t> source;
@@ -164,13 +179,23 @@ namespace {
                     source = assembly->add_source({ .geometry = std::move(*data), .name = slot.name });
                     any = true;
 
-                    std::string diffuse_path = shared_diffuse_path;
-                    if (slot.diffuse_texture) {
-                        const auto suffix = !slot.name.empty() ? slot.name : std::to_string(slot.index);
-                        diffuse_path = pack_diffuse_texture(slot.diffuse_texture, model_filepath, suffix);
-                    }
-                    if (!diffuse_path.empty()) {
-                        material = assembly->add_material({ .name = slot.name, .diffuse_path = diffuse_path });
+                    if (table) {
+                        const auto [found, added] = entries.try_emplace(slot.entry);
+                        if (added) {
+                            if (auto read = Detail::read_layer_material(*table, slot.entry)) {
+                                found->second = assembly->add_material(std::move(*read));
+                            }
+                        }
+                        material = found->second;
+                    } else {
+                        std::string diffuse_path = shared_diffuse_path;
+                        if (slot.diffuse_texture) {
+                            const auto suffix = !slot.name.empty() ? slot.name : std::to_string(slot.index);
+                            diffuse_path = pack_diffuse_texture(slot.diffuse_texture, model_filepath, suffix);
+                        }
+                        if (!diffuse_path.empty()) {
+                            material = assembly->add_material({ .name = slot.name, .diffuse_path = diffuse_path });
+                        }
                     }
                 }
             }
@@ -215,6 +240,16 @@ bool save_mesh(
     }
 
     auto mesh_data = buffer->get_mesh_data();
+    if (const auto table = saved_table(buffer->get_layer_table())) {
+        auto assembly = std::make_shared<Kakshya::MeshAssemblyContainer>();
+        const size_t source = assembly->add_source({ .geometry = std::move(mesh_data), .name = "mesh" });
+        std::optional<uint64_t> material;
+        if (auto read = Detail::read_layer_material(*table, buffer->get_layer_entry())) {
+            material = assembly->add_material(std::move(*read));
+        }
+        std::ignore = assembly->add_placement({ .name = "mesh", .source = source, .material = material });
+        return save_mesh(std::shared_ptr<const Kakshya::MeshAssemblyContainer>(assembly), filepath, options);
+    }
     if (buffer->has_diffuse_texture()) {
         const auto image_path = pack_diffuse_texture(buffer->get_diffuse_texture(), filepath, "");
         if (!image_path.empty()) {
@@ -262,7 +297,7 @@ bool save_mesh(
         return false;
     }
 
-    const auto assembly = assembly_of(*network, filepath, {});
+    const auto assembly = assembly_of(*network, filepath, {}, nullptr);
     return assembly && save_mesh(assembly, filepath, options);
 }
 
@@ -287,7 +322,8 @@ bool save_mesh(
         ? pack_diffuse_texture(network_buffer->get_diffuse_texture(), filepath, "")
         : std::string {};
 
-    const auto assembly = assembly_of(*net, filepath, shared_diffuse_path);
+    const auto assembly = assembly_of(*net, filepath, shared_diffuse_path,
+        saved_table(network_buffer->get_layer_table()));
     return assembly && save_mesh(assembly, filepath, options);
 }
 

@@ -143,6 +143,8 @@ namespace {
 
         [[nodiscard]] const std::vector<aiTexture*>& embedded() const { return m_embedded; }
 
+        [[nodiscard]] bool inside() const { return m_inside; }
+
     private:
         std::filesystem::path m_model;
         bool m_inside;
@@ -268,6 +270,9 @@ namespace {
         named(aiTextureType_DIFFUSE_ROUGHNESS, maps->roughness);
         named(aiTextureType_EMISSIVE, maps->emissive);
         named(aiTextureType_AMBIENT_OCCLUSION, maps->occlusion);
+        if (textures.inside()) {
+            named(aiTextureType_LIGHTMAP, maps->occlusion);
+        }
         named(aiTextureType_OPACITY, maps->opacity);
 
         for (const auto& other : maps->others) {
@@ -333,7 +338,7 @@ namespace {
             mesh->mVertices[v] = to_ai(mv.position);
             mesh->mNormals[v] = to_ai(mv.normal);
             mesh->mTangents[v] = to_ai(glm::vec3(mv.tangent));
-            mesh->mBitangents[v] = to_ai(glm::cross(mv.normal, glm::vec3(mv.tangent)) * mv.tangent.w);
+            mesh->mBitangents[v] = to_ai(glm::cross(mv.normal, glm::vec3(mv.tangent)) * -mv.tangent.w);
             mesh->mTextureCoords[0][v] = aiVector3D(mv.uv.x, 1.0F - mv.uv.y, 0.0F);
             mesh->mColors[0][v] = aiColor4D(mv.color.x, mv.color.y, mv.color.z, mv.color.w);
         }

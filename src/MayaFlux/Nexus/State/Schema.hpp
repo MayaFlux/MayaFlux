@@ -378,6 +378,7 @@ struct AssetRecord {
     AssetForm form { AssetForm::Mesh };
     uint64_t index {};
     bool snapshot {};
+    bool layered {}; ///< A snapshot drawn from a table of its materials, rebuilt when loaded.
     CallRecord make;
     std::vector<InstanceRecord> instances;
     std::vector<uint32_t> resolution; ///< Cells of a volume per axis, over bounds_min to bounds_max.

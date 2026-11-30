@@ -14,6 +14,7 @@
 #include "MayaFlux/Buffers/State/VolumeGridBuffer.hpp"
 #include "MayaFlux/Buffers/Textures/TextureBuffer.hpp"
 #include "MayaFlux/Buffers/Geometry/MeshBuffer.hpp"
+#include "MayaFlux/IO/Detail/IOTransitions.hpp"
 #include "MayaFlux/Buffers/Network/MeshNetworkBuffer.hpp"
 #include "MayaFlux/Buffers/VKBuffer.hpp"
 
@@ -271,6 +272,11 @@ namespace {
             return std::nullopt;
         }
 
+        if (buffer->get_layer_table()) {
+            MF_WARN(Journal::Component::Nexus, Journal::Context::FileIO,
+                "StateEncoder: an instance snapshot does not keep its LayerTable");
+        }
+
         const std::string file = stem + ".glb";
         auto record = held(
             IO::save_mesh(std::shared_ptr<const Kakshya::MeshAssemblyContainer>(assembly), (directory / file).string()),
@@ -349,11 +355,20 @@ namespace {
         const std::string model = stem + ".glb";
         const std::string model_path = (directory / model).string();
 
+        const auto drawn_from = [](std::optional<State::AssetRecord> record,
+                                    const std::shared_ptr<Buffers::LayerTable>& table) {
+            if (record) {
+                record->layered = table && IO::Detail::holds_materials(*table);
+            }
+            return record;
+        };
         if (const auto mesh = std::dynamic_pointer_cast<Buffers::MeshBuffer>(buffer)) {
-            return held(IO::save_mesh(mesh, model_path), model, State::AssetForm::Mesh);
+            return drawn_from(held(IO::save_mesh(mesh, model_path), model, State::AssetForm::Mesh),
+                mesh->get_layer_table());
         }
         if (const auto network = std::dynamic_pointer_cast<Buffers::MeshNetworkBuffer>(buffer)) {
-            return held(IO::save_mesh(network, model_path), model, State::AssetForm::Network);
+            return drawn_from(held(IO::save_mesh(network, model_path), model, State::AssetForm::Network),
+                network->get_layer_table());
         }
         if (const auto computed = std::dynamic_pointer_cast<Buffers::ComputeMeshBuffer>(buffer)) {
             return held(IO::save_mesh(computed, model_path), model, State::AssetForm::Mesh);

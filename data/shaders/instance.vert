@@ -40,6 +40,7 @@ layout(location = 2) out vec3 out_normal;
 layout(location = 3) out vec3 out_world_pos;
 layout(location = 4) flat out uint out_texture;
 layout(location = 5) flat out float out_scalar;
+layout(location = 6) out vec4 out_tangent;
 layout(location = 8) flat out vec4 out_eye;
 
 void main()
@@ -60,5 +61,7 @@ void main()
     out_uv = in_uv;
     out_normal = normalize(normal_mat * in_normal);
     out_world_pos = world_pos.xyz;
+    out_tangent = vec4(mat3(world_transform) * in_tangent.xyz,
+        in_tangent.w * sign(determinant(mat3(world_transform))));
     out_eye = view_eye(vt.view, vt.projection);
 }

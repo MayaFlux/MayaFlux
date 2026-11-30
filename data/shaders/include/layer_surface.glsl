@@ -21,6 +21,92 @@ bool layer_holds_surface()
     return header.y == SURFACE_IMAGE_COUNT && header.z == SURFACE_VALUE_COUNT;
 }
 
+#define SURFACE_BASE 0u
+#define SURFACE_NORMAL 1u
+#define SURFACE_METALNESS 2u
+#define SURFACE_ROUGHNESS_MAP 3u
+#define SURFACE_EMISSIVE 4u
+#define SURFACE_OCCLUSION 5u
+
+#define SURFACE_WRAP_REPEAT 0u
+#define SURFACE_WRAP_CLAMP 1u
+#define SURFACE_WRAP_MIRROR 2u
+#define SURFACE_WRAP_DECAL 3u
+
+/** A coordinate under a wrap mode, kept half a texel inside where the image does not repeat. */
+float layer_surface_wrap(float at, uint mode, float half_texel)
+{
+    if (mode == SURFACE_WRAP_MIRROR) {
+        at = 1.0 - abs(mod(at, 2.0) - 1.0);
+    } else if (mode != SURFACE_WRAP_CLAMP && mode != SURFACE_WRAP_DECAL) {
+        return at;
+    }
+    return clamp(at, half_texel, 1.0 - half_texel);
+}
+
+float layer_surface_half_texel(uint entry, uint position, int axis)
+{
+    uint array = layer_reference(entry, position) >> 24u;
+    ivec3 size = ivec3(1);
+    switch (array) {
+    case 0u:
+        size = textureSize(layer_array0, 0);
+        break;
+    case 1u:
+        size = textureSize(layer_array1, 0);
+        break;
+    case 2u:
+        size = textureSize(layer_array2, 0);
+        break;
+    case 3u:
+        size = textureSize(layer_array3, 0);
+        break;
+    case 4u:
+        size = textureSize(layer_array4, 0);
+        break;
+    case 5u:
+        size = textureSize(layer_array5, 0);
+        break;
+    case 6u:
+        size = textureSize(layer_array6, 0);
+        break;
+    default:
+        size = textureSize(layer_array7, 0);
+        break;
+    }
+    return 0.5 / float(size[axis]);
+}
+
+/**
+ * The image of an entry's position at uv, under that position's UV transform and
+ * wrap modes. An absent image, and the outside of a decal, sample as one. A
+ * caller's own table is sampled as layer_sample() does.
+ */
+vec4 layer_surface_sample(uint entry, uint position, vec2 uv, vec2 dx, vec2 dy)
+{
+    if (!layer_holds_surface() || !layer_present(entry, position)) {
+        return layer_sample(entry, position, uv, dx, dy);
+    }
+
+    vec4 placed = layer_value(entry, 3u + 2u * position);
+    vec4 sampling = layer_value(entry, 4u + 2u * position);
+    float c = cos(sampling.x);
+    float s = sin(sampling.x);
+    mat2 turn = mat2(c, s, -s, c);
+
+    vec2 at = placed.xy + placed.zw * (turn * uv);
+    uvec2 mode = uvec2(sampling.yz);
+    bool outside_u = mode.x == SURFACE_WRAP_DECAL && (at.x < 0.0 || at.x > 1.0);
+    bool outside_v = mode.y == SURFACE_WRAP_DECAL && (at.y < 0.0 || at.y > 1.0);
+    if (outside_u || outside_v) {
+        return vec4(1.0);
+    }
+    at.x = layer_surface_wrap(at.x, mode.x, layer_surface_half_texel(entry, position, 0));
+    at.y = layer_surface_wrap(at.y, mode.y, layer_surface_half_texel(entry, position, 1));
+
+    return layer_sample(entry, position, at, placed.zw * (turn * dx), placed.zw * (turn * dy));
+}
+
 /** A colour times the entry's base colour factor. */
 vec4 layer_surface_factor(uint entry, vec4 color)
 {

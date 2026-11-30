@@ -35,7 +35,7 @@ void main()
     uint entry = slot_entry[0];
     vec4 sampled = vec4(MILL_ACTIVE ? vec3(1.0) : in_color, 1.0);
     if (layer_present(entry, 0u)) {
-        sampled = layer_sample(entry, 0u, sample_uv, dx, dy);
+        sampled = layer_surface_sample(entry, 0u, sample_uv, dx, dy);
     }
 
     if (MILL_ACTIVE) {

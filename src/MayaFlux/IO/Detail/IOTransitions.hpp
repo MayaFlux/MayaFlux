@@ -79,7 +79,9 @@ MAYAFLUX_API MaterialResolver make_material_resolver(const std::string& filepath
  * metalness, roughness, emissive, occlusion) and fifteen values: base colour
  * factor; emissive factor and alpha cutoff; metallic, roughness and
  * MeshAssemblyAlpha; then for each image its UV offset and scale, and its
- * rotation, wrap u, wrap v and colour channel.
+ * rotation, wrap u, wrap v and colour channel. A negative metallic or roughness
+ * leaves the renderer's. The UV values apply to stored coordinates as
+ * offset + scale * (rotation * uv).
  *
  * A base colour factor multiplies its image. A diffuse colour from a format
  * without one (FBX, OBJ) is replaced by the image, keeping only its opacity.
@@ -97,6 +99,21 @@ MAYAFLUX_API std::shared_ptr<Buffers::LayerTable> make_layer_table(
     const std::vector<Kakshya::MeshAssemblyMaterial>& materials,
     const std::string& model_path,
     uint32_t max_extent = 0);
+
+/** @brief Whether a table has the images and values make_layer_table gives each entry. */
+MAYAFLUX_API bool holds_materials(const Buffers::LayerTable& table);
+
+/**
+ * @brief The material an entry of a make_layer_table table draws, read back from it.
+ *
+ * Images are carried as 8 bit pixels at the table's size, float colour encoded as
+ * sRGB. Metalness and roughness come back packed into one image, green and blue.
+ * Values written since the table was made are kept. Blocking.
+ *
+ * @return nullopt for the blank entry, one past it, or a table of another layout.
+ */
+MAYAFLUX_API std::optional<Kakshya::MeshAssemblyMaterial> read_layer_material(
+    const Buffers::LayerTable& table, uint32_t entry);
 
 std::shared_ptr<Buffers::VideoContainerBuffer> create_video_container_buffer(
     const std::shared_ptr<Buffers::BufferManager>& buffer_manager,

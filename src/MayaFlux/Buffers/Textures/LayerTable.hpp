@@ -1,5 +1,7 @@
 #pragma once
 
+#include "MayaFlux/Kakshya/NDData/ImageData.hpp"
+
 namespace MayaFlux::Core {
 class VKImage;
 }
@@ -79,6 +81,12 @@ public:
     /** @brief The array and layer holding an entry's image, or nullopt where it has none. */
     [[nodiscard]] std::optional<std::pair<uint32_t, uint32_t>> location(uint32_t entry, uint32_t position) const;
 
+    /**
+     * @brief Read an entry's image back, at its array's size and format. Blocking.
+     * @return nullopt where the entry has none or it cannot be read.
+     */
+    [[nodiscard]] std::optional<Kakshya::ImageData> download_image(uint32_t entry, uint32_t position) const;
+
     /** @brief The array images. Those past the formats in use hold an unread placeholder. */
     [[nodiscard]] const std::array<std::shared_ptr<Core::VKImage>, k_arrays>& arrays() const noexcept { return m_arrays; }
 
@@ -106,6 +114,7 @@ private:
     uint32_t m_used_arrays {};
     std::vector<uint32_t> m_references;
     std::array<std::shared_ptr<Core::VKImage>, k_arrays> m_arrays;
+    std::array<Kakshya::ImageFormat, k_arrays> m_formats {};
     std::shared_ptr<Core::VKImage> m_placeholder;
     std::shared_ptr<VKBuffer> m_records;
 };

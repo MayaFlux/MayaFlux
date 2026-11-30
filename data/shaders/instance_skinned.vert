@@ -59,6 +59,7 @@ layout(location = 2) out vec3 out_normal;
 layout(location = 3) out vec3 out_world_pos;
 layout(location = 4) flat out uint out_texture;
 layout(location = 5) flat out float out_scalar;
+layout(location = 6) out vec4 out_tangent;
 
 vec3 delta_at(uint base)
 {
@@ -72,6 +73,7 @@ void main()
 
     vec3 position = in_position;
     vec3 normal = in_normal;
+    vec3 tangent = in_tangent.xyz;
 
     for (uint t = 0; t < payload.target_count; ++t) {
         float weight = morph_weights[gl_InstanceIndex * payload.target_count + t];
@@ -92,6 +94,7 @@ void main()
         position = (skin * vec4(position, 1.0)).xyz;
         mat3 linear = mat3(skin);
         normal = mat3(cross(linear[1], linear[2]), cross(linear[2], linear[0]), cross(linear[0], linear[1])) * normal;
+        tangent = linear * tangent;
     }
 
     mat4 world_transform = vt.geometry * transforms[gl_InstanceIndex];
@@ -104,5 +107,7 @@ void main()
     out_uv = in_uv;
     out_normal = normalize(normal_mat * normal);
     out_world_pos = world_pos.xyz;
+    out_tangent = vec4(mat3(world_transform) * tangent,
+        in_tangent.w * sign(determinant(mat3(world_transform))));
     out_eye = view_eye(vt.view, vt.projection);
 }

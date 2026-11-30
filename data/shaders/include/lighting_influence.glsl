@@ -208,12 +208,12 @@ vec3 surround_contribution(SurroundRef from, SurfaceResponse surface, vec3 norma
 /**
  * Displayable linear colour of a surface point lit by the influences. eye is
  * what view_eye() gives. A zero normal marks geometry without a surface
- * direction.
+ * direction. emissive is added before tone mapping and occlusion scales the
+ * light of the surroundings.
  */
-vec3 influence_shade(vec3 base_color, vec3 at, vec3 normal, vec4 eye)
+vec3 influence_shade_surface(
+    SurfaceResponse surface, vec3 at, vec3 normal, vec4 eye, vec3 emissive, float occlusion)
 {
-    SurfaceResponse surface = SurfaceResponse(
-        base_color, SURFACE_ROUGHNESS, SURFACE_METALLIC, SURFACE_DIFFUSE_ROUGHNESS, 0.04);
     vec3 view = normalize(eye.xyz - at * eye.w);
     vec3 total = vec3(0.0);
 
@@ -231,7 +231,7 @@ vec3 influence_shade(vec3 base_color, vec3 at, vec3 normal, vec4 eye)
             }
         }
         if (around.present != 0u) {
-            total += surround_contribution(around, surface, normal, view);
+            total += surround_contribution(around, surface, normal, view) * occlusion;
         }
     }
 
@@ -249,7 +249,15 @@ vec3 influence_shade(vec3 base_color, vec3 at, vec3 normal, vec4 eye)
         }
     }
 
-    return pbr_neutral(max(total, vec3(0.0)));
+    return pbr_neutral(max(total + emissive, vec3(0.0)));
+}
+
+/** influence_shade_surface() with the renderer's surface and no emission or occlusion. */
+vec3 influence_shade(vec3 base_color, vec3 at, vec3 normal, vec4 eye)
+{
+    SurfaceResponse surface = SurfaceResponse(
+        base_color, SURFACE_ROUGHNESS, SURFACE_METALLIC, SURFACE_DIFFUSE_ROUGHNESS, 0.04);
+    return influence_shade_surface(surface, at, normal, eye, vec3(0.0), 1.0);
 }
 
 #endif

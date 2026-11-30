@@ -14,6 +14,6 @@ void main()
     vec2 dx = dFdx(in_uv);
     vec2 dy = dFdy(in_uv);
 
-    vec4 sampled = layer_sample(in_entry, 0u, in_uv, dx, dy) * vec4(in_color, 1.0);
+    vec4 sampled = layer_surface_sample(in_entry, 0u, in_uv, dx, dy) * vec4(in_color, 1.0);
     out_color = layer_surface_color(in_entry, sampled, 0.5);
 }

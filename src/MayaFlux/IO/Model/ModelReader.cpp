@@ -1873,7 +1873,7 @@ Kakshya::MeshData ModelReader::extract_single_mesh(
         if (mesh->HasTangentsAndBitangents()) {
             const glm::vec3 t { mesh->mTangents[v].x, mesh->mTangents[v].y, mesh->mTangents[v].z };
             const glm::vec3 b { mesh->mBitangents[v].x, mesh->mBitangents[v].y, mesh->mBitangents[v].z };
-            const float handedness = glm::dot(glm::cross(vert.normal, t), b) < 0.0F ? -1.0F : 1.0F;
+            const float handedness = glm::dot(glm::cross(vert.normal, t), b) > 0.0F ? -1.0F : 1.0F;
             vert.tangent = { t.x, t.y, t.z, handedness };
         } else {
             vert.tangent = { 1.0F, 0.0F, 0.0F, 1.0F };

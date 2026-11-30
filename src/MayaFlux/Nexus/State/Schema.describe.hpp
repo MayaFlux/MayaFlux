@@ -18,6 +18,7 @@ struct Description<::MayaFlux::Nexus::State::AssetRecord> {
             Member<&::MayaFlux::Nexus::State::AssetRecord::form> { "form" },
             Member<&::MayaFlux::Nexus::State::AssetRecord::index> { "index" },
             Member<&::MayaFlux::Nexus::State::AssetRecord::snapshot> { "snapshot" },
+            Member<&::MayaFlux::Nexus::State::AssetRecord::layered> { "layered" },
             Member<&::MayaFlux::Nexus::State::AssetRecord::make> { "make" },
             Member<&::MayaFlux::Nexus::State::AssetRecord::instances> { "instances" },
             Member<&::MayaFlux::Nexus::State::AssetRecord::resolution> { "resolution" },
