@@ -4,7 +4,7 @@
 #include "include/lighting_influence.glsl"
 
 #include "include/mill_shape.glsl"
-#include "include/layer_table.glsl"
+#include "include/layer_surface.glsl"
 
 layout(location = 0) in vec3 in_color;
 layout(location = 1) in vec2 in_uv;
@@ -35,16 +35,19 @@ void main()
 
     uint entry = slot_entry[0];
     vec4 base = vec4(in_color, coverage);
-    if (!mill_is_wire(in_uv) && layer_present(entry, 0u)) {
-        base = layer_sample(entry, 0u, sample_uv, dx, dy);
-        if (MILL_ACTIVE) {
-            base.rgb *= in_color;
-            if (!mill_is_point(in_uv)) {
-                float edge_softness = 0.1;
-                float dist_from_center = abs(in_uv.y - 0.5) * 2.0;
-                base.a *= 1.0 - smoothstep(1.0 - edge_softness, 1.0, dist_from_center);
+    if (!mill_is_wire(in_uv)) {
+        if (layer_present(entry, 0u)) {
+            base = layer_sample(entry, 0u, sample_uv, dx, dy);
+            if (MILL_ACTIVE) {
+                base.rgb *= in_color;
+                if (!mill_is_point(in_uv)) {
+                    float edge_softness = 0.1;
+                    float dist_from_center = abs(in_uv.y - 0.5) * 2.0;
+                    base.a *= 1.0 - smoothstep(1.0 - edge_softness, 1.0, dist_from_center);
+                }
             }
         }
+        base = MILL_ACTIVE ? layer_surface_factor(entry, base) : layer_surface_color(entry, base, 0.0);
     }
 
     vec3 normal = MILL_ACTIVE ? vec3(0.0) : in_normal;

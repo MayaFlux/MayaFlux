@@ -20,6 +20,7 @@ class VideoContainerBuffer;
 class SoundContainerBuffer;
 class VolumeGridBuffer;
 class ComputeMeshBuffer;
+class LayerTable;
 }
 
 namespace MayaFlux::Vruta {
@@ -68,6 +69,34 @@ using MaterialResolver = std::function<std::shared_ptr<Core::VKImage>(const Kaks
  * binds one must retain it.
  */
 MAYAFLUX_API MaterialResolver make_material_resolver(const std::string& filepath);
+
+/**
+ * @brief A LayerTable of an imported asset's materials, for the layered shaders.
+ *
+ * Entry n is material n, and one blank entry follows them for what has no material.
+ *
+ * Each entry has six images (base colour with any opacity map as alpha, normal,
+ * metalness, roughness, emissive, occlusion) and fifteen values: base colour
+ * factor; emissive factor and alpha cutoff; metallic, roughness and
+ * MeshAssemblyAlpha; then for each image its UV offset and scale, and its
+ * rotation, wrap u, wrap v and colour channel.
+ *
+ * A base colour factor multiplies its image. A diffuse colour from a format
+ * without one (FBX, OBJ) is replaced by the image, keeping only its opacity.
+ *
+ * Embedded textures are used, and named ones are looked for as written, in a
+ * textures folder and beside the file. 8 bit colour is uploaded as sRGB, 16 bit
+ * colour is decoded to float, and float colour and all data are kept as stored.
+ *
+ * @param materials The materials of the assembly read from the file.
+ * @param model_path The file they came from.
+ * @param max_extent Largest width or height of an image. Zero keeps the sources'.
+ * @return nullptr for no materials or a table that cannot be made.
+ */
+MAYAFLUX_API std::shared_ptr<Buffers::LayerTable> make_layer_table(
+    const std::vector<Kakshya::MeshAssemblyMaterial>& materials,
+    const std::string& model_path,
+    uint32_t max_extent = 0);
 
 std::shared_ptr<Buffers::VideoContainerBuffer> create_video_container_buffer(
     const std::shared_ptr<Buffers::BufferManager>& buffer_manager,

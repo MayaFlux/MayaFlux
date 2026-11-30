@@ -7,6 +7,7 @@
 
 namespace MayaFlux::Kakshya {
 struct MeshAssemblyMaterial;
+struct MeshAssemblyTexture;
 }
 
 namespace MayaFlux::Core {
@@ -364,6 +365,28 @@ namespace Detail {
      */
     [[nodiscard]] MAYAFLUX_API std::optional<Kakshya::ImageData> combine_cutout_alpha(
         const Kakshya::ImageData& color, const Kakshya::ImageData& mask, bool transparency);
+
+    /**
+     * @brief The stored pixels of a material's texture.
+     *
+     * Embedded pixels are returned as they are. A named file is looked for as
+     * written, in a textures folder and then beside the model.
+     *
+     * @return nullptr when there are neither.
+     */
+    [[nodiscard]] std::shared_ptr<const Kakshya::ImageData> texture_pixels(
+        const Kakshya::MeshAssemblyTexture& texture, const std::filesystem::path& model_directory);
+
+    /**
+     * @brief A cut out material's base colour with its opacity map as alpha.
+     *
+     * A map the file connected as transparency (FBX) is read inverted.
+     *
+     * @return nullopt when the material has no base colour, no opacity map of its
+     *         own, or the two cannot be combined.
+     */
+    [[nodiscard]] std::optional<Kakshya::ImageData> cutout_pixels(
+        const Kakshya::MeshAssemblyMaterial& material, const std::filesystem::path& model_directory);
 
 }
 

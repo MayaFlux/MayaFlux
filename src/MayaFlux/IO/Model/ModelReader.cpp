@@ -79,24 +79,6 @@ namespace {
         return decoded.emplace(texture, decode_embedded(*texture)).first->second;
     }
 
-    std::shared_ptr<const Kakshya::ImageData> pixels_of(
-        const Kakshya::MeshAssemblyTexture& texture, const std::filesystem::path& base)
-    {
-        if (texture.image) {
-            return texture.image;
-        }
-        std::string named = texture.path;
-        std::ranges::replace(named, '\\', '/');
-        const auto leaf = std::filesystem::path(named).filename();
-        for (const auto& candidate : { base / named, base / "textures" / leaf, base / leaf }) {
-            if (std::filesystem::exists(candidate)) {
-                auto loaded = ImageReader::load(candidate);
-                return loaded ? std::make_shared<const Kakshya::ImageData>(std::move(*loaded)) : nullptr;
-            }
-        }
-        return nullptr;
-    }
-
     float normalized_channel(const Kakshya::ImageData& image, size_t index)
     {
         return std::visit([&](const auto& pixels) -> float {
@@ -900,32 +882,61 @@ namespace Detail {
         return combined;
     }
 
+    std::shared_ptr<const Kakshya::ImageData> texture_pixels(
+        const Kakshya::MeshAssemblyTexture& texture, const std::filesystem::path& model_directory)
+    {
+        if (texture.image) {
+            return texture.image;
+        }
+        if (texture.path.empty()) {
+            return nullptr;
+        }
+        std::string named = texture.path;
+        std::ranges::replace(named, '\\', '/');
+        const auto leaf = std::filesystem::path(named).filename();
+        for (const auto& candidate : { model_directory / named, model_directory / "textures" / leaf, model_directory / leaf }) {
+            if (std::filesystem::exists(candidate)) {
+                auto loaded = ImageReader::load(candidate);
+                return loaded ? std::make_shared<const Kakshya::ImageData>(std::move(*loaded)) : nullptr;
+            }
+        }
+        return nullptr;
+    }
+
+    std::optional<Kakshya::ImageData> cutout_pixels(
+        const Kakshya::MeshAssemblyMaterial& material, const std::filesystem::path& model_directory)
+    {
+        const auto* maps = material.facets.get<Kakshya::MeshAssemblyMaps>();
+        if (!maps || !maps->base_color || !maps->opacity || maps->opacity->path == maps->base_color->path) {
+            return std::nullopt;
+        }
+
+        const auto color = texture_pixels(*maps->base_color, model_directory);
+        const auto mask = texture_pixels(*maps->opacity, model_directory);
+
+        const auto* properties = material.facets.get<Kakshya::MeshAssemblyProperties>();
+        const bool transparency = properties && std::ranges::any_of(properties->entries, [](const auto& entry) {
+            return entry.key == "$raw.TransparencyFactor|file" || entry.key == "$raw.TransparentColor|file";
+        });
+
+        std::optional<Kakshya::ImageData> combined;
+        if (color && mask) {
+            combined = combine_cutout_alpha(*color, *mask, transparency);
+        }
+        if (!combined) {
+            MF_WARN(Journal::Component::IO, Journal::Context::FileIO,
+                "ModelReader: material '{}' has an opacity map that could not be combined with its colour", material.name);
+        }
+        return combined;
+    }
+
 }
 
 std::shared_ptr<Core::VKImage> ModelReader::load_cutout_texture(
     const Kakshya::MeshAssemblyMaterial& material, const std::string& model_path)
 {
-    const auto* maps = material.facets.get<Kakshya::MeshAssemblyMaps>();
-    if (!maps || !maps->base_color || !maps->opacity || maps->opacity->path == maps->base_color->path) {
-        return nullptr;
-    }
-
-    const auto base = std::filesystem::path(model_path).parent_path();
-    const auto color = pixels_of(*maps->base_color, base);
-    const auto mask = pixels_of(*maps->opacity, base);
-
-    const auto* properties = material.facets.get<Kakshya::MeshAssemblyProperties>();
-    const bool transparency = properties && std::ranges::any_of(properties->entries, [](const auto& entry) {
-        return entry.key == "$raw.TransparencyFactor|file" || entry.key == "$raw.TransparentColor|file";
-    });
-
-    std::optional<Kakshya::ImageData> combined;
-    if (color && mask) {
-        combined = Detail::combine_cutout_alpha(*color, *mask, transparency);
-    }
+    auto combined = Detail::cutout_pixels(material, std::filesystem::path(model_path).parent_path());
     if (!combined) {
-        MF_WARN(Journal::Component::IO, Journal::Context::FileIO,
-            "ModelReader: material '{}' has an opacity map that could not be combined with its colour", material.name);
         return nullptr;
     }
     return upload(std::make_shared<const Kakshya::ImageData>(std::move(*combined)));

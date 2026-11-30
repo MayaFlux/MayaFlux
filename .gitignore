@@ -31,6 +31,7 @@ compile_commands.json
 res/
 mayaflux.json
 planning/
+requests/
 data/out/
 data/log/
 data/cache/

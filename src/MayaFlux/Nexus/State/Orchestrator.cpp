@@ -507,6 +507,8 @@ StateOrchestrator::orchestrate_rows(
     auto realization = Kriya::MeshAssemblyRealization::create(assembly, m_realize_options);
     if (realization && materials) {
         realization->bind_materials(materials);
+    } else if (realization && !file.empty()) {
+        realization->bind_layer_table(IO::Detail::make_layer_table(assembly->get_data().materials, file));
     }
     Rows rows;
 
@@ -550,8 +552,7 @@ StateOrchestrator::orchestrate(const std::string& filepath)
         return {};
     }
 
-    auto [realization, rows] = orchestrate_rows(assembly,
-        m_material_resolver ? m_material_resolver : IO::Detail::make_material_resolver(filepath), filepath);
+    auto [realization, rows] = orchestrate_rows(assembly, m_material_resolver, filepath);
     m_files.emplace_back(assembly, filepath);
     return { std::move(assembly), std::move(realization), std::move(rows) };
 }

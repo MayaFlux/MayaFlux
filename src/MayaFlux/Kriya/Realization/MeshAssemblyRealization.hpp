@@ -11,6 +11,7 @@ namespace MayaFlux::Buffers {
 class MeshNetworkBuffer;
 class InstanceNetworkBuffer;
 class RecordedGeometryBuffer;
+class LayerTable;
 }
 
 namespace MayaFlux::Nodes::Network {
@@ -163,6 +164,17 @@ public:
     size_t bind_materials(const MeshAssemblyMaterialResolver& resolver) const;
 
     /**
+     * @brief Draw the parts of meshes from a table, each slot or instance showing its row's material.
+     * @param table Entry n shows material n. A row with no material is pointed one past the last
+     *        material, where the table should hold a blank entry. Null does nothing.
+     * @return How many parts were given the table.
+     *
+     * Points and curves are left alone. Call it before the buffers are set up. The table takes the
+     * place of the images bind_materials gives.
+     */
+    size_t bind_layer_table(const std::shared_ptr<Buffers::LayerTable>& table) const;
+
+    /**
      * @brief Tint every instance with the colour of its row's material.
      * @return How many instances were tinted.
      *
@@ -170,7 +182,8 @@ public:
      * to its base colour, which the instance shaders multiply into the template's colour. Only instanced
      * parts have a tint of their own: a network's slots and the buffers of points and curves are drawn
      * with the colour of their vertices, which a field or the frames themselves set. Call it when the
-     * parts are made, or again after the facets change.
+     * parts are made, or again after the facets change. A table that already holds the base
+     * colour factors makes this apply them a second time.
      */
     size_t apply_surfaces() const;
 

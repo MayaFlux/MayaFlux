@@ -1224,7 +1224,7 @@ namespace {
         return key;
     }
 
-    /** The assembly of a file realized with the options a record names, and its materials bound. */
+    /** The assembly of a file realized with the options a record names, drawn from a table of its materials. */
     std::shared_ptr<Kriya::MeshAssemblyRealization> realize_file(const std::string& path,
         const State::CallRecord& call, const std::optional<glm::vec3>& low, const std::optional<glm::vec3>& high,
         const Loading& load)
@@ -1244,7 +1244,7 @@ namespace {
 
         auto realization = Kriya::MeshAssemblyRealization::create(assembly, options);
         if (realization) {
-            realization->bind_materials(IO::Detail::make_material_resolver(path));
+            realization->bind_layer_table(IO::Detail::make_layer_table(assembly->get_data().materials, path));
         }
         return realization;
     }

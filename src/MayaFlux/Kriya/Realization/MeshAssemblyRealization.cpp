@@ -386,6 +386,39 @@ size_t MeshAssemblyRealization::bind_materials(const MeshAssemblyMaterialResolve
     return bound;
 }
 
+size_t MeshAssemblyRealization::bind_layer_table(const std::shared_ptr<Buffers::LayerTable>& table) const
+{
+    if (!table) {
+        return 0;
+    }
+
+    const size_t materials = m_assembly->get_data().materials.size();
+    const auto entry_of = [&](uint64_t row) {
+        const auto held = m_assembly->placement(row);
+        return static_cast<uint32_t>(std::min<size_t>(held->material.value_or(materials), materials));
+    };
+
+    size_t given = 0;
+    for (const auto& part : m_parts) {
+        if (part.network && part.network_buffer) {
+            for (size_t slot = 0; slot < part.rows.size(); ++slot) {
+                part.network->set_slot_entry(static_cast<uint32_t>(slot), entry_of(part.rows[slot]));
+            }
+            part.network_buffer->set_layer_table(table);
+            ++given;
+        } else if (part.instances && part.instance_buffer && part.kind == Kakshya::MeshAssemblyRowKind::Mesh) {
+            for (size_t i = 0; i < std::min(part.rows.size(), part.instances->slot_count()); ++i) {
+                auto& slot = part.instances->get_slot(static_cast<uint32_t>(i));
+                slot.texture = entry_of(part.rows[i]);
+                slot.dirty = true;
+            }
+            part.instance_buffer->set_layer_table(table);
+            ++given;
+        }
+    }
+    return given;
+}
+
 size_t MeshAssemblyRealization::apply_surfaces() const
 {
     const auto& materials = m_assembly->get_data().materials;

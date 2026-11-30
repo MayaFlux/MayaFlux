@@ -19,6 +19,9 @@
 #include "MayaFlux/Buffers/Container/SoundContainerBuffer.hpp"
 #include "MayaFlux/Buffers/Container/VideoContainerBuffer.hpp"
 #include "MayaFlux/Buffers/State/VolumeGridBuffer.hpp"
+#include "MayaFlux/Buffers/Textures/LayerTable.hpp"
+
+#include "MayaFlux/Kinesis/ColorSpace.hpp"
 
 #include "MayaFlux/IO/Model/ModelExport.hpp"
 #include "MayaFlux/IO/Model/ModelWriter.hpp"
@@ -105,6 +108,142 @@ namespace {
         }
     };
 
+    /** @brief What tells one texture of a model from another. */
+    std::string texture_identity(const Kakshya::MeshAssemblyTexture& texture)
+    {
+        return texture.image
+            ? std::format("{}", static_cast<const void*>(texture.image.get()))
+            : texture.path;
+    }
+
+    std::shared_ptr<Core::VKImage> upload_layer(const Kakshya::ImageData& stored, bool colour)
+    {
+        using Kakshya::ImageFormat;
+        auto& loom = Portal::Graphics::get_texture_manager();
+
+        if (colour && stored.format == ImageFormat::RGBA16) {
+            const auto* wide = stored.as_uint16();
+            auto linear = Kakshya::ImageData::allocate(stored.width, stored.height, 4, ImageFormat::RGBA32F);
+            if (!wide || !linear) {
+                return nullptr;
+            }
+            Kinesis::srgb_decode_u16(*wide, *linear->as_float(), 4);
+            return loom.create_2d(linear->width, linear->height, linear->format, linear->data());
+        }
+
+        const auto format = colour && stored.format == ImageFormat::RGBA8 ? ImageFormat::RGBA8_SRGB : stored.format;
+        return loom.create_2d(stored.width, stored.height, format, stored.data());
+    }
+
+    Buffers::LayerTable::Entry layer_entry(const Kakshya::MeshAssemblyMaterial& material,
+        const std::filesystem::path& directory, ResolvedTextures& resolved)
+    {
+        const auto* held_maps = material.facets.get<Kakshya::MeshAssemblyMaps>();
+        auto maps = held_maps ? *held_maps : Kakshya::MeshAssemblyMaps {};
+        if (!maps.base_color && !material.diffuse_embedded && !material.diffuse_path.empty()) {
+            maps.base_color = Kakshya::MeshAssemblyTexture { .path = material.diffuse_path };
+        }
+
+        const auto image_of = [&](const std::optional<Kakshya::MeshAssemblyTexture>& texture,
+                                  bool colour) -> std::shared_ptr<Core::VKImage> {
+            if (!texture) {
+                return nullptr;
+            }
+            const std::string key = (colour ? "colour\n" : "data\n") + texture_identity(*texture);
+            if (const auto found = resolved.images.find(key); found != resolved.images.end()) {
+                return found->second;
+            }
+            const auto pixels = texture_pixels(*texture, directory);
+            if (!pixels) {
+                MF_WARN(Journal::Component::IO, Journal::Context::FileIO,
+                    "make_layer_table: no image for '{}' of material '{}'", texture->path, material.name);
+            }
+            auto image = pixels ? upload_layer(*pixels, colour) : nullptr;
+            resolved.images.emplace(key, image);
+            return image;
+        };
+
+        std::shared_ptr<Core::VKImage> base;
+        if (const auto cut = cutout_pixels(material, directory)) {
+            base = upload_layer(*cut, true);
+            resolved.images.emplace("cutout\n" + std::to_string(resolved.images.size()), base);
+        } else {
+            base = image_of(maps.base_color, true);
+        }
+
+        const auto* held_surface = material.facets.get<Kakshya::MeshAssemblySurface>();
+        auto surface = held_surface ? *held_surface : Kakshya::MeshAssemblySurface {};
+        if (surface.alpha == Kakshya::MeshAssemblyAlpha::Opaque && maps.opacity) {
+            surface.alpha = Kakshya::MeshAssemblyAlpha::Mask;
+        }
+
+        const auto* properties = material.facets.get<Kakshya::MeshAssemblyProperties>();
+        const auto names = [properties](std::string_view key) {
+            return properties && std::ranges::any_of(properties->entries, [key](const auto& held) {
+                return held.key == key;
+            });
+        };
+        if (base && names("$clr.diffuse") && !names("$clr.base")) {
+            surface.base_color = glm::vec4(1.0F, 1.0F, 1.0F, surface.base_color.a);
+        }
+
+        Buffers::LayerTable::Entry entry;
+        entry.first = {
+            std::move(base),
+            image_of(maps.normal, false),
+            image_of(maps.metalness, false),
+            image_of(maps.roughness, false),
+            image_of(maps.emissive, true),
+            image_of(maps.occlusion, false)
+        };
+        entry.second = {
+            surface.base_color,
+            glm::vec4(surface.emissive, surface.alpha_cutoff),
+            glm::vec4(surface.metallic, surface.roughness, static_cast<float>(surface.alpha), 0.0F)
+        };
+
+        const bool packed = maps.metalness && maps.roughness
+            && texture_identity(*maps.metalness) == texture_identity(*maps.roughness);
+        const std::array positions {
+            std::pair { &maps.base_color, 0.0F },
+            std::pair { &maps.normal, 0.0F },
+            std::pair { &maps.metalness, packed ? 2.0F : 0.0F },
+            std::pair { &maps.roughness, packed ? 1.0F : 0.0F },
+            std::pair { &maps.emissive, 0.0F },
+            std::pair { &maps.occlusion, 0.0F }
+        };
+        for (const auto& [texture, channel] : positions) {
+            const auto shown = texture->value_or(Kakshya::MeshAssemblyTexture {});
+            const auto transform = shown.transform.value_or(Kakshya::MeshAssemblyUvTransform {});
+            entry.second.emplace_back(transform.offset, transform.scale);
+            entry.second.emplace_back(transform.rotation,
+                static_cast<float>(shown.wrap_u), static_cast<float>(shown.wrap_v), channel);
+        }
+        return entry;
+    }
+
+}
+
+std::shared_ptr<Buffers::LayerTable> make_layer_table(
+    const std::vector<Kakshya::MeshAssemblyMaterial>& materials,
+    const std::string& model_path,
+    uint32_t max_extent)
+{
+    if (materials.empty()) {
+        return nullptr;
+    }
+
+    const auto directory = std::filesystem::path(FileReader::resolve_path(model_path)).parent_path();
+    ResolvedTextures resolved;
+
+    std::vector<Buffers::LayerTable::Entry> entries;
+    entries.reserve(materials.size() + 1);
+    for (const auto& material : materials) {
+        entries.push_back(layer_entry(material, directory, resolved));
+    }
+    entries.push_back(layer_entry({}, directory, resolved));
+
+    return Buffers::LayerTable::create(entries, max_extent);
 }
 
 TextureResolver make_default_resolver(const std::string& filepath)

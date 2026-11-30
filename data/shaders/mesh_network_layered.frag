@@ -2,7 +2,7 @@
 #extension GL_GOOGLE_include_directive : enable
 
 #include "include/mill_shape.glsl"
-#include "include/layer_table.glsl"
+#include "include/layer_surface.glsl"
 
 layout(location = 0) in vec3 in_color;
 layout(location = 1) in vec2 in_uv;
@@ -34,8 +34,5 @@ void main()
     vec4 sampled = layer_present(entry, 0u)
         ? layer_sample(entry, 0u, uv, dx, dy)
         : vec4(in_color, 1.0);
-    if (sampled.a < 0.5)
-        discard;
-
-    out_color = sampled;
+    out_color = layer_surface_color(entry, sampled, 0.5);
 }

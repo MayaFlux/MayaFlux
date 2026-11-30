@@ -94,10 +94,11 @@ public:
     /**
      * @brief The image of each material orchestrate() uses.
      *
-     * Without one, a path given to orchestrate() finds textures beside that file,
-     * and an assembly given directly gets none. A material is bound before the
-     * realization is returned, so present it afterwards. The part that binds an
-     * image retains it; release the hold your resolver took.
+     * Without one, a path given to orchestrate() draws from a table of the file's
+     * materials (IO::Detail::make_layer_table), and an assembly given directly gets
+     * none. Materials are bound before the realization is returned, so present it
+     * afterwards. The part that binds an image retains it; release the hold your
+     * resolver took.
      */
     void set_material_resolver(Kriya::MeshAssemblyMaterialResolver resolver) { m_material_resolver = std::move(resolver); }
 
@@ -336,7 +337,7 @@ private:
         size_t motion, Kriya::CourseEdge edge, bool paused,
         const std::shared_ptr<CarriedCell>& carried) const;
 
-    /** Realize, bind materials with @p materials and make the rows. */
+    /** Realize, bind materials with @p materials or else from a table of @p file's, and make the rows. */
     [[nodiscard]] std::pair<std::shared_ptr<Kriya::MeshAssemblyRealization>, Rows> orchestrate_rows(
         const std::shared_ptr<const Kakshya::MeshAssemblyContainer>& assembly,
         const Kriya::MeshAssemblyMaterialResolver& materials,

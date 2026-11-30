@@ -2,7 +2,7 @@
 #extension GL_GOOGLE_include_directive : enable
 
 #include "include/lighting_influence.glsl"
-#include "include/layer_table.glsl"
+#include "include/layer_surface.glsl"
 
 layout(location = 0) in vec3 in_color;
 layout(location = 1) in vec2 in_uv;
@@ -27,6 +27,7 @@ void main()
     vec4 base = layer_present(entry, 0u)
         ? layer_sample(entry, 0u, in_uv, dx, dy)
         : vec4(in_color, 1.0);
+    base = layer_surface_color(entry, base, 0.0);
 
     out_color = vec4(influence_shade(base.rgb, in_world_pos, in_normal, in_eye), base.a);
 }
