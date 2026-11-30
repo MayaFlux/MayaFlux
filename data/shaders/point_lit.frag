@@ -5,7 +5,7 @@
 #include "include/mill_shape.glsl"
 
 layout(location = 0) in vec3 in_color;
-layout(location = 1) in vec3 in_world_pos;
+layout(location = 1) in vec3 in_placed_pos;
 layout(location = 2) in vec2 in_uv;
 
 layout(location = 8) flat in vec4 in_eye;
@@ -31,5 +31,5 @@ void main()
         alpha = 1.0 - smoothstep(1.0 - edge_softness, 1.0, dist_from_center);
     }
 
-    outColor = vec4(influence_shade(in_color, in_world_pos, vec3(0.0), in_eye), alpha);
+    outColor = vec4(influence_shade(in_color, in_placed_pos, vec3(0.0), in_eye), alpha);
 }

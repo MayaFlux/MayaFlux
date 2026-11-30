@@ -434,6 +434,9 @@ private:
 
     std::vector<std::shared_ptr<Buffers::VKBuffer>> m_managed_buffers;
     std::map<std::shared_ptr<Buffers::VKBuffer>, std::shared_ptr<BufferAllocation>, std::owner_less<>> m_buffer_allocations;
+
+    /** @brief The allocations made through the service's allocate_raw_buffer, by buffer handle. */
+    std::unordered_map<VkBuffer, std::shared_ptr<BufferAllocation>> m_raw_allocations;
     std::map<std::shared_ptr<VKImage>, std::shared_ptr<ImageAllocation>, std::owner_less<>> m_image_allocations;
     std::shared_ptr<Memory::SnapshotCell<AllocationSizes>> m_buffer_allocation_sizes =
         std::make_shared<Memory::SnapshotCell<AllocationSizes>>();

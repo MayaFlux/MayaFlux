@@ -20,9 +20,10 @@ struct SurfaceFragment {
 /**
  * The normal a normal map gives. tangent.w makes cross(normal, tangent) the
  * direction of increasing v, which runs down the image, so the map's green,
- * which points up it, is taken against it.
+ * which points up it, is taken against it. Stored tangents belong to the first
+ * UV set, so a map on another takes its frame from the screen derivatives at at.
  */
-vec3 layer_surface_normal(uint entry, vec2 uv, vec2 dx, vec2 dy, vec3 normal, vec4 tangent)
+vec3 layer_surface_normal(uint entry, vec2 uv, vec2 dx, vec2 dy, vec3 normal, vec4 tangent, vec3 at)
 {
     if (MILL_ACTIVE || !layer_present(entry, SURFACE_NORMAL)) {
         return normal;
@@ -32,6 +33,25 @@ vec3 layer_surface_normal(uint entry, vec2 uv, vec2 dx, vec2 dy, vec3 normal, ve
         return normal;
     }
     vec3 n = normal * inversesqrt(normal_sq);
+    if (layer_surface_set(entry, SURFACE_NORMAL) > 0u) {
+        vec2 set_uv = layer_surface_map_uv(SURFACE_NORMAL);
+        vec3 px = dFdx(at);
+        vec3 py = dFdy(at);
+        vec2 tx = dFdx(set_uv);
+        vec2 ty = dFdy(set_uv);
+        float turn = dot(cross(px, py), n) < 0.0 ? -1.0 : 1.0;
+        vec3 across_y = cross(py, n);
+        vec3 across_x = cross(n, px);
+        vec3 toward_u = turn * (across_y * tx.x + across_x * ty.x);
+        vec3 toward_v = turn * (across_y * tx.y + across_x * ty.y);
+        float longest = max(dot(toward_u, toward_u), dot(toward_v, toward_v));
+        if (!(longest > 0.0)) {
+            return n;
+        }
+        float scale = inversesqrt(longest);
+        vec3 held = layer_surface_sample(entry, SURFACE_NORMAL, uv, dx, dy).xyz * 2.0 - 1.0;
+        return normalize((toward_u * held.x - toward_v * held.y) * scale + n * held.z);
+    }
     vec3 along = tangent.xyz - n * dot(n, tangent.xyz);
     float along_sq = dot(along, along);
     if (!(along_sq > 1e-8)) {
@@ -54,7 +74,7 @@ float layer_surface_scalar(
     if (!layer_present(entry, position)) {
         return factor;
     }
-    uint channel = uint(layer_value(entry, 4u + 2u * position).w);
+    uint channel = uint(layer_value(entry, 4u + 2u * position).w) % 4u;
     return factor * layer_surface_sample(entry, position, uv, dx, dy)[channel];
 }
 
@@ -63,7 +83,7 @@ float layer_surface_scalar(
  * own table gives the renderer's surface, the normal as it is and no emission.
  */
 SurfaceFragment layer_surface_fragment(
-    uint entry, vec3 base_color, vec2 uv, vec2 dx, vec2 dy, vec3 normal, vec4 tangent)
+    uint entry, vec3 base_color, vec2 uv, vec2 dx, vec2 dy, vec3 normal, vec4 tangent, vec3 at)
 {
     SurfaceFragment fragment = SurfaceFragment(
         SurfaceResponse(base_color, SURFACE_ROUGHNESS, SURFACE_METALLIC, SURFACE_DIFFUSE_ROUGHNESS, 0.04),
@@ -77,7 +97,7 @@ SurfaceFragment layer_surface_fragment(
         entry, SURFACE_METALNESS, held.x, uv, dx, dy, SURFACE_METALLIC);
     fragment.response.roughness = layer_surface_scalar(
         entry, SURFACE_ROUGHNESS_MAP, held.y, uv, dx, dy, SURFACE_ROUGHNESS);
-    fragment.normal = layer_surface_normal(entry, uv, dx, dy, normal, tangent);
+    fragment.normal = layer_surface_normal(entry, uv, dx, dy, normal, tangent, at);
     fragment.emissive = layer_value(entry, 1u).rgb;
     if (layer_present(entry, SURFACE_EMISSIVE)) {
         fragment.emissive *= layer_surface_sample(entry, SURFACE_EMISSIVE, uv, dx, dy).rgb;

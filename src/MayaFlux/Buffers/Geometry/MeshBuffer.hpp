@@ -18,6 +18,10 @@ namespace MayaFlux::Core {
 class VKImage;
 }
 
+namespace MayaFlux::Kakshya {
+struct MeshAssemblyVertexSets;
+}
+
 namespace MayaFlux::Buffers {
 
 class MeshProcessor;
@@ -241,6 +245,17 @@ public:
     void set_morphs(std::shared_ptr<const Kakshya::MeshMorphTargets> morphs);
 
     /**
+     * @brief Give the mesh its UV sets past the first, which the maps of a LayerTable may name.
+     *        Call before rendering is set up.
+     */
+    void set_vertex_sets(std::shared_ptr<const Kakshya::MeshAssemblyVertexSets> sets);
+
+    [[nodiscard]] const std::shared_ptr<const Kakshya::MeshAssemblyVertexSets>& get_vertex_sets() const noexcept
+    {
+        return m_vertex_sets;
+    }
+
+    /**
      * @brief Publish the weight of every morph target. Safe from any thread.
      * @return False when no pass is wired yet or the count is not the target count.
      */
@@ -351,6 +366,7 @@ private:
     std::shared_ptr<const Kakshya::MeshSkin> m_skin;
     std::vector<glm::mat4> m_initial_palette;
     std::shared_ptr<const Kakshya::MeshMorphTargets> m_morphs;
+    std::shared_ptr<const Kakshya::MeshAssemblyVertexSets> m_vertex_sets;
     std::shared_ptr<SkinProcessor> m_skin_processor;
     Memory::SnapshotCell<std::shared_ptr<const Kakshya::MeshData>> m_pending;
     std::shared_ptr<Core::VKImage> m_diffuse_texture;

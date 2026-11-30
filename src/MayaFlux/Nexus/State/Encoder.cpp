@@ -218,7 +218,8 @@ namespace {
     std::shared_ptr<Kakshya::MeshAssemblyContainer> template_assembly(
         const Kakshya::MeshData& mesh,
         const std::shared_ptr<const Kakshya::MeshSkin>& skin,
-        const std::shared_ptr<const Kakshya::MeshMorphTargets>& morphs)
+        const std::shared_ptr<const Kakshya::MeshMorphTargets>& morphs,
+        const std::shared_ptr<const Kakshya::MeshAssemblyVertexSets>& sets)
     {
         auto assembly = std::make_shared<Kakshya::MeshAssemblyContainer>();
 
@@ -240,6 +241,9 @@ namespace {
         }
         if (morphs) {
             source.facets.set(Kakshya::MeshMorphTargets { *morphs });
+        }
+        if (sets) {
+            source.facets.set(*sets);
         }
         const size_t held = assembly->add_source(std::move(source));
 
@@ -267,7 +271,7 @@ namespace {
         if (!mesh) {
             return std::nullopt;
         }
-        const auto assembly = template_assembly(*mesh, first.skin, first.morphs);
+        const auto assembly = template_assembly(*mesh, first.skin, first.morphs, first.vertex_sets);
         if (!assembly) {
             return std::nullopt;
         }

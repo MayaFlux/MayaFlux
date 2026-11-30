@@ -10,6 +10,7 @@
 #include "MayaFlux/Buffers/Shaders/RenderProcessor.hpp"
 #include "MayaFlux/Buffers/Shaders/SkinProcessor.hpp"
 #include "MayaFlux/Buffers/Textures/LayerTable.hpp"
+#include "MayaFlux/Buffers/Staging/StagingUtils.hpp"
 #include "MayaFlux/Core/Backends/Graphics/Vulkan/VKImage.hpp"
 #include "MayaFlux/Registry/BackendRegistry.hpp"
 #include "MayaFlux/Registry/Service/BufferService.hpp"
@@ -176,6 +177,10 @@ void MeshBuffer::setup_rendering(const RenderConfig& config)
         m_render_config.default_texture_binding = m_diffuse_binding;
     }
 
+    if (layered && m_render_config.vertex_shader == "triangle.vert.spv") {
+        m_render_config.vertex_shader = "mesh_layered.vert.spv";
+    }
+
     if (layered) {
         m_render_config.fragment_shader = layered_mesh_fragment(m_render_config.fragment_shader);
     } else if (m_render_config.fragment_shader.empty()) {
@@ -212,6 +217,12 @@ void MeshBuffer::setup_rendering(const RenderConfig& config)
         m_render_processor->enable_depth_test(Portal::Graphics::CompareOp::LESS_OR_EQUAL);
     }
 
+    if (layered && m_render_config.triangulate) {
+        auto mill_spec = m_render_processor->get_mill_spec();
+        mill_spec.record_sources = true;
+        m_render_processor->set_mill_spec(mill_spec);
+    }
+
     if (m_render_config.triangulate
         && m_render_config.polygon_mode == Portal::Graphics::PolygonMode::POINT) {
         auto mill_spec = m_render_processor->get_mill_spec();
@@ -243,6 +254,9 @@ void MeshBuffer::setup_rendering(const RenderConfig& config)
 MeshBuffer::~MeshBuffer()
 {
     Portal::Graphics::get_texture_manager().release_image(m_diffuse_texture);
+    for (auto& slot : get_buffer_resources().back_buffers) {
+        retire_slot(slot);
+    }
 
     if (m_layer_entry_buffer && m_layer_entry_buffer->is_initialized()) {
         if (const auto service = Registry::BackendRegistry::instance().get_service<Registry::Service::BufferService>()) {
@@ -302,6 +316,16 @@ void MeshBuffer::bind_layer_table()
     write_layer_entry();
 
     m_layer_table->bind_arrays(m_render_processor);
+
+    const auto& bytes = std::get<std::vector<uint8_t>>(m_mesh_data.vertex_variant);
+    const bool whole = m_mesh_data.layout.stride_bytes == sizeof(Kakshya::MeshVertex);
+    const LayerTable::UvPart part {
+        std::span(reinterpret_cast<const Kakshya::MeshVertex*>(bytes.data()),
+            whole ? bytes.size() / sizeof(Kakshya::MeshVertex) : 0),
+        m_vertex_sets.get()
+    };
+    LayerTable::upload_extra_uvs(std::dynamic_pointer_cast<VKBuffer>(shared_from_this()),
+        LayerTable::pack_extra_uvs({ &part, 1 }));
 
     Portal::Graphics::DescriptorBindingInfo info;
     info.set = 0;
@@ -433,6 +457,16 @@ void MeshBuffer::set_skin(std::shared_ptr<const Kakshya::MeshSkin> skin, std::ve
     }
     m_skin = std::move(skin);
     m_initial_palette = std::move(palette);
+}
+
+void MeshBuffer::set_vertex_sets(std::shared_ptr<const Kakshya::MeshAssemblyVertexSets> sets)
+{
+    if (m_render_processor) {
+        MF_ERROR(Journal::Component::Buffers, Journal::Context::Init,
+            "MeshBuffer::set_vertex_sets: rendering is already set up, the sets are read there");
+        return;
+    }
+    m_vertex_sets = std::move(sets);
 }
 
 void MeshBuffer::set_morphs(std::shared_ptr<const Kakshya::MeshMorphTargets> morphs)

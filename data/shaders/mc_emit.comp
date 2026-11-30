@@ -29,9 +29,9 @@ layout(push_constant) uniform PC {
     vec4 palette[3];
 } pc;
 
-float sample_grid(vec3 world_p)
+float sample_grid(vec3 at)
 {
-    vec3 local = (world_p - pc.bounds_min) / pc.step;
+    vec3 local = (at - pc.bounds_min) / pc.step;
     uint nx = pc.res_x + 1;
     uint ny = pc.res_y + 1;
 

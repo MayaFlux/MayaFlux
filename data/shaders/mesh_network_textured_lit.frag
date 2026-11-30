@@ -8,7 +8,7 @@ layout(location = 0) in vec3 in_color;
 layout(location = 1) in vec2 in_uv;
 layout(location = 2) in vec3 in_normal;
 layout(location = 3) flat in uint in_slot;
-layout(location = 4) in vec3 in_world_pos;
+layout(location = 4) in vec3 in_placed_pos;
 
 layout(set = 0, binding = 3) uniform sampler2D diffuseTex[];
 
@@ -21,5 +21,5 @@ void main()
     vec4 tex = texture(diffuseTex[in_slot], in_uv);
 
     vec3 base = surface_texture_color(tex.rgb);
-    out_color = vec4(influence_shade(base, in_world_pos, in_normal, in_eye), tex.a);
+    out_color = vec4(influence_shade(base, in_placed_pos, in_normal, in_eye), tex.a);
 }

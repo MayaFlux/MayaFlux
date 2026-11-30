@@ -1180,6 +1180,9 @@ namespace {
         if (network->slot_count() > 0) {
             auto& first = network->get_slot(0);
             first.skin = assembly->skin(*source);
+            if (const auto* sets = assembly->get_data().sources[*source].facets.get<Kakshya::MeshAssemblyVertexSets>()) {
+                first.vertex_sets = std::make_shared<const Kakshya::MeshAssemblyVertexSets>(*sets);
+            }
             if (const auto* morphs
                 = assembly->get_data().sources[*source].facets.get<Kakshya::MeshMorphTargets>()) {
                 first.morphs = std::make_shared<const Kakshya::MeshMorphTargets>(*morphs);

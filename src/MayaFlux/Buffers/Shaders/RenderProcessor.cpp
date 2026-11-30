@@ -1677,9 +1677,9 @@ void RenderProcessor::collect_engine_writes(
     std::vector<Portal::Graphics::SlotLease>& leases) const
 {
     const auto& engine_bindings = buffer->get_engine_context().ssbo_bindings;
-    buffer_infos.reserve(1 + engine_bindings.size());
+    buffer_infos.reserve(2 + engine_bindings.size());
     image_infos.reserve(m_texture_bindings.size());
-    writes.reserve(1 + engine_bindings.size() + m_texture_bindings.size());
+    writes.reserve(2 + engine_bindings.size() + m_texture_bindings.size());
 
     if (m_lane->transform_arena.is_initialized()) {
         buffer_infos.emplace_back(m_lane->transform_arena.info(m_lane->transform_slot));
@@ -1749,6 +1749,23 @@ void RenderProcessor::record_draw(const std::shared_ptr<VKBuffer>& buffer, const
 
     auto& foundry = Portal::Graphics::get_shader_foundry();
     auto& flow = Portal::Graphics::get_render_flow();
+
+    constexpr uint32_t source_binding = Portal::Graphics::PrimitiveMill::k_source_binding;
+    if (std::ranges::any_of(m_config.bindings, [](const auto& pair) {
+            return pair.second.set == 0 && pair.second.binding == source_binding;
+        })) {
+        auto held = state.mill && state.draw_source == state.mill->output() ? state.mill->sources() : nullptr;
+        if (!held) {
+            held = state.draw_source;
+        }
+        engine_buffer_infos.emplace_back(held->get_buffer(), 0, held->get_size_bytes());
+        vk::WriteDescriptorSet write {};
+        write.dstBinding = source_binding;
+        write.descriptorCount = 1;
+        write.descriptorType = vk::DescriptorType::eStorageBuffer;
+        write.pBufferInfo = &engine_buffer_infos.back();
+        engine_writes.push_back(write);
+    }
 
     if (const auto missing = flow.first_unwritten_push_binding(m_lane->pipeline, engine_writes)) {
         MF_RT_ERROR(Journal::Component::Buffers, Journal::Context::BufferProcessing,

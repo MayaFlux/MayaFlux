@@ -1,5 +1,7 @@
 #include "InstanceSSBOProcessor.hpp"
 
+#include "MayaFlux/Buffers/Textures/LayerTable.hpp"
+
 #include "MayaFlux/Buffers/Shaders/RenderProcessor.hpp"
 
 #include "MayaFlux/Buffers/Staging/StagingUtils.hpp"
@@ -130,6 +132,38 @@ void InstanceSSBOProcessor::upload_template(const std::shared_ptr<VKBuffer>& ver
     }
 
     upload_indices(vertex_buf);
+    refresh_extra_uvs(vertex_buf);
+}
+
+void InstanceSSBOProcessor::enable_extra_uvs(const std::shared_ptr<VKBuffer>& buffer)
+{
+    m_extra_uvs = true;
+    m_uv_aggregate.clear();
+    refresh_extra_uvs(buffer);
+}
+
+void InstanceSSBOProcessor::refresh_extra_uvs(const std::shared_ptr<VKBuffer>& buffer)
+{
+    if (!m_extra_uvs)
+        return;
+
+    LayerTable::UvPart part {};
+    const auto& slots = m_network->slots();
+    if (!slots.empty() && slots[0].node) {
+        const auto bytes = slots[0].node->get_vertex_data();
+        const auto layout = slots[0].node->get_vertex_layout();
+        if (layout && layout->stride_bytes == sizeof(Kakshya::MeshVertex)) {
+            part = { { reinterpret_cast<const Kakshya::MeshVertex*>(bytes.data()),
+                         bytes.size() / sizeof(Kakshya::MeshVertex) },
+                slots[0].vertex_sets.get() };
+        }
+    }
+    auto stream = LayerTable::pack_extra_uvs({ &part, 1 });
+    if (stream == m_uv_aggregate)
+        return;
+
+    m_uv_aggregate = std::move(stream);
+    LayerTable::upload_extra_uvs(buffer, m_uv_aggregate);
 }
 
 void InstanceSSBOProcessor::upload_indices(const std::shared_ptr<VKBuffer>& vertex_buf)

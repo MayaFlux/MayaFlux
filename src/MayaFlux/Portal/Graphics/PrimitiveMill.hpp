@@ -83,6 +83,9 @@ struct MillSpec {
      * attribute in the vertex layout.
      */
     bool billboard_instances { false };
+
+    /** Whether each output vertex's source index is kept, for shaders that read data beside the vertices. */
+    bool record_sources { false };
 };
 
 /**
@@ -126,6 +129,9 @@ struct MillView {
  */
 class MAYAFLUX_API PrimitiveMill {
 public:
+    /** @brief The set 0 binding a draw reads each vertex's source index from. */
+    static constexpr uint32_t k_source_binding = 24;
+
     /**
      * @param spec Shaping parameters.
      * @param output_ring Number of milled buffers rotated between dispatches, at
@@ -189,6 +195,12 @@ public:
     [[nodiscard]] std::shared_ptr<Buffers::VKBuffer> output() const;
 
     /** @brief Vertices written by the last mill(). */
+    /**
+     * @brief The source index of each vertex of output(), one uint per vertex.
+     * @return nullptr unless the spec records them.
+     */
+    [[nodiscard]] std::shared_ptr<Buffers::VKBuffer> sources() const;
+
     [[nodiscard]] uint32_t milled_count() const { return m_milled_count; }
 
     /** @brief The current shaping parameters. */
@@ -244,6 +256,8 @@ private:
 
     /// Milled buffers rotated between dispatches, all at m_output_capacity.
     std::vector<std::shared_ptr<Buffers::VKBuffer>> m_outputs;
+    /// Source indices rotated with m_outputs, empty unless the spec records them.
+    std::vector<std::shared_ptr<Buffers::VKBuffer>> m_sources;
     std::unique_ptr<SlotArena> m_run_arena;
     std::unique_ptr<SlotArena> m_prefix_arena;
     size_t m_run_slot { 0 };

@@ -999,6 +999,9 @@ ModelReader::create_mesh_buffers(const TextureResolver& resolver) const
         if (morphs) {
             buf->set_morphs(std::move(morphs));
         }
+        if (const auto* sets = assembly->get_data().sources[*placement->source].facets.get<Kakshya::MeshAssemblyVertexSets>()) {
+            buf->set_vertex_sets(std::make_shared<const Kakshya::MeshAssemblyVertexSets>(*sets));
+        }
 
         if (resolver) {
             const auto raw = get_diffuse_path(mesh_data);

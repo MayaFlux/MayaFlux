@@ -8,6 +8,10 @@ namespace MayaFlux::Core {
 class VKImage;
 }
 
+namespace MayaFlux::Kakshya {
+struct MeshAssemblyVertexSets;
+}
+
 namespace MayaFlux::Nodes::Network {
 
 /**
@@ -86,6 +90,9 @@ struct MeshSlot {
 
     /// @brief Entry of the buffer's LayerTable this slot shows. Set it with MeshNetwork::set_slot_entry.
     uint32_t entry {};
+
+    /// @brief Optional UV sets past the first of the node's mesh, read by a layered buffer.
+    std::shared_ptr<const Kakshya::MeshAssemblyVertexSets> vertex_sets;
 };
 
 } // namespace MayaFlux::Nodes::Network

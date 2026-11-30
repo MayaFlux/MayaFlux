@@ -88,8 +88,8 @@ void main()
 
     for (uint i = 0u; i < steps; ++i) {
         float t = enter + (float(i) + 0.5) * step_length;
-        vec3 world = eye + direction * t;
-        vec3 lattice = (world - lo) / cell;
+        vec3 at = eye + direction * t;
+        vec3 lattice = (at - lo) / cell;
 
         float density = sample_field(lattice, dims) * pc.density_scale;
 

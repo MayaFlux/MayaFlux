@@ -13,20 +13,20 @@
 vec4 mill_billboard_clip(
     mat4 view,
     mat4 projection,
-    mat4 world,
+    mat4 placement,
     vec3 position,
     vec4 payload,
     vec2 uv,
     bool ribbon)
 {
-    vec4 view_pos = view * (world * vec4(position, 1.0));
+    vec4 view_pos = view * (placement * vec4(position, 1.0));
 
     if (MILL_BILLBOARD) {
-        float scale = pow(abs(determinant(mat3(world))), 1.0 / 3.0);
+        float scale = pow(abs(determinant(mat3(placement))), 1.0 / 3.0);
         if (mill_is_point(uv)) {
             view_pos.xy += payload.xy * scale;
         } else if (ribbon) {
-            vec3 dir = mat3(view) * (mat3(world) * payload.xyz);
+            vec3 dir = mat3(view) * (mat3(placement) * payload.xyz);
             vec3 side = cross(dir, -view_pos.xyz);
             float side_length = length(side);
             if (side_length > 1e-8) {

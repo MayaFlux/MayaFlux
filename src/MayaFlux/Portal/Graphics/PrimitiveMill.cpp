@@ -81,9 +81,10 @@ namespace {
         float eye_z;
         uint32_t indexed;
         uint32_t tangent_offset;
+        uint32_t record_sources;
     };
 
-    static_assert(sizeof(MillPC) == 16 * sizeof(uint32_t),
+    static_assert(sizeof(MillPC) == 17 * sizeof(uint32_t),
         "MillPC must be tightly packed 4-byte fields matching build_mill_spec's pc() list");
 
     void add_helpers(ShaderSpec::Assemble& assemble)
@@ -112,7 +113,8 @@ namespace {
             "    if (so == 0xffffffffu) { return fb; }\n"
             "    return uintBitsToFloat(src[v * sw + so]);\n");
 
-        assemble.function("void", "copy_vertex", "uint d, uint s, uint sw",
+        assemble.function("void", "copy_vertex", "uint d, uint s, uint sw, uint rec",
+            "    if (rec == 1u) { origins[d] = s; }\n"
             "    uint db = d * sw;\n"
             "    uint sb = s * sw;\n"
             "    for (uint k = 0u; k < sw; ++k) { dst[db + k] = src[sb + k]; }\n");
@@ -295,6 +297,7 @@ namespace {
             .ssbo("prefix", BindingDirection::Input, Kakshya::GpuDataFormat::UINT32)
             .ssbo("dst", BindingDirection::Output, Kakshya::GpuDataFormat::UINT32)
             .ssbo("indices", BindingDirection::Input, Kakshya::GpuDataFormat::UINT32)
+            .ssbo("origins", BindingDirection::Output, Kakshya::GpuDataFormat::UINT32)
             .pc("total", Kakshya::GpuDataFormat::UINT32)
             .pc("run_count", Kakshya::GpuDataFormat::UINT32)
             .pc("stride_words", Kakshya::GpuDataFormat::UINT32)
@@ -311,6 +314,7 @@ namespace {
             .pc("eye_z", Kakshya::GpuDataFormat::FLOAT32)
             .pc("indexed", Kakshya::GpuDataFormat::UINT32)
             .pc("tangent_offset", Kakshya::GpuDataFormat::UINT32)
+            .pc("record_sources", Kakshya::GpuDataFormat::UINT32)
             .workgroup(WORKGROUP);
 
         add_helpers(assemble);
@@ -328,7 +332,7 @@ namespace {
         body += "    uint local = i - prefix[r];\n";
 
         body += "    if (topo == 3u && fill != 1u) {\n";
-        body += "        copy_vertex(i, vertex_at(voff + local, indexed), sw);\n";
+        body += "        copy_vertex(i, vertex_at(voff + local, indexed), sw, record_sources);\n";
         body += "        if (fill == 2u) { write_uv(i, sw, uv_offset, wire_uv(local % 3u)); }\n";
         body += "        return;\n";
         body += "    }\n";
@@ -343,7 +347,7 @@ namespace {
         body += "            if ((tri & 1u) == 1u) { uint t = a; a = b1; b1 = t; }\n";
         body += "        }\n";
         body += "        uint pick = c == 0u ? a : (c == 1u ? b1 : b2);\n";
-        body += "        copy_vertex(i, vertex_at(voff + pick, indexed), sw);\n";
+        body += "        copy_vertex(i, vertex_at(voff + pick, indexed), sw, record_sources);\n";
         body += "        if (fill == 2u) { write_uv(i, sw, uv_offset, wire_uv(c)); }\n";
         body += "        return;\n";
         body += "    }\n";
@@ -374,7 +378,7 @@ namespace {
         body += "        else if (corner == 3u) { o = -rx - ry; uv = vec2(10.0, 10.0); }\n";
         body += "        else if (corner == 4u) { o = rx + ry; uv = vec2(11.0, 11.0); }\n";
         body += "        else { o = -rx + ry; uv = vec2(10.0, 11.0); }\n";
-        body += "        copy_vertex(i, s, sw);\n";
+        body += "        copy_vertex(i, s, sw, record_sources);\n";
         body += "        if (tangent_offset != 0xffffffffu) {\n";
         body += "            write_pos(i, sw, po, p);\n";
         body += "            write_tangent(i, sw, tangent_offset,\n";
@@ -392,6 +396,7 @@ namespace {
         body += "    vec3 p1 = read_pos(s1, sw, po);\n";
         body += "    vec3 d = p1 - p0;\n";
         body += "    if (length(d) < 1e-6) {\n";
+        body += "        if (record_sources == 1u) { origins[i] = s0; }\n";
         body += "        write_pos(i, sw, po, p0);\n";
         body += "        if (tangent_offset != 0xffffffffu) {\n";
         body += "            write_tangent(i, sw, tangent_offset, vec4(0.0));\n";
@@ -438,7 +443,7 @@ namespace {
         body += "    else if (corner == 3u) { pos = p0 - e0; pick = s0; uv = vec2(0.0, 1.0); }\n";
         body += "    else if (corner == 4u) { pos = p1 + e1; pick = s1; uv = vec2(1.0, 0.0); }\n";
         body += "    else { pos = p1 - e1; pick = s1; uv = vec2(1.0, 1.0); }\n";
-        body += "    copy_vertex(i, pick, sw);\n";
+        body += "    copy_vertex(i, pick, sw, record_sources);\n";
         body += "    if (tangent_offset != 0xffffffffu) {\n";
         body += "        float sg = (corner == 0u || corner == 3u || corner == 5u) ? -1.0 : 1.0;\n";
         body += "        float hh = (corner == 0u || corner == 1u || corner == 3u) ? h0 : h1;\n";
@@ -480,7 +485,8 @@ namespace {
             .eye_y = view.eye.y,
             .eye_z = view.eye.z,
             .indexed = indexed ? 1U : 0U,
-            .tangent_offset = billboard ? off.tangent : ABSENT
+            .tangent_offset = billboard ? off.tangent : ABSENT,
+            .record_sources = spec.record_sources ? 1U : 0U
         };
     }
 
@@ -521,6 +527,14 @@ std::shared_ptr<VKBuffer> PrimitiveMill::output() const
         return nullptr;
     }
     return m_outputs[m_output_slot];
+}
+
+std::shared_ptr<VKBuffer> PrimitiveMill::sources() const
+{
+    if (!m_spec.record_sources || m_output_slot >= m_sources.size()) {
+        return nullptr;
+    }
+    return m_sources[m_output_slot];
 }
 
 uint32_t PrimitiveMill::milled_vertex_count(std::span<const DrawRun> runs)
@@ -612,6 +626,24 @@ bool PrimitiveMill::ensure_buffers(
             auto milled_layout = *slot->get_vertex_layout();
             milled_layout.vertex_count = total;
             slot->set_vertex_layout(milled_layout);
+        }
+    }
+
+    if (m_spec.record_sources
+        && (m_sources.size() != m_outputs.size()
+            || m_sources.front()->get_size_bytes() < static_cast<size_t>(m_output_capacity) * sizeof(uint32_t))) {
+        if (!m_sources.empty()) {
+            get_shader_foundry().release_after_submit([svc, outgoing = std::move(m_sources)] {
+                for (const auto& buffer : outgoing) {
+                    svc->destroy_buffer(buffer);
+                }
+            });
+        }
+        m_sources.assign(m_outputs.size(), nullptr);
+        for (auto& slot : m_sources) {
+            slot = std::make_shared<VKBuffer>(static_cast<size_t>(m_output_capacity) * sizeof(uint32_t),
+                VKBuffer::Usage::COMPUTE, Kakshya::DataModality::UNKNOWN);
+            svc->initialize_buffer(slot);
         }
     }
 
@@ -788,6 +820,17 @@ uint32_t PrimitiveMill::mill(
         };
     }
 
+    const auto origins = m_spec.record_sources ? m_sources[m_output_slot] : m_outputs[m_output_slot];
+    if (m_spec.record_sources) {
+        foundry.buffer_barrier(
+            cmd_id,
+            origins->get_buffer(),
+            vk::AccessFlagBits2::eShaderRead,
+            vk::AccessFlagBits2::eShaderWrite,
+            vk::PipelineStageFlagBits2::eVertexShader,
+            vk::PipelineStageFlagBits2::eComputeShader);
+    }
+
     const std::array<SlotLease, 2> leases {
         m_run_arena->lease(m_run_slot), m_prefix_arena->lease(m_prefix_slot)
     };
@@ -799,6 +842,7 @@ uint32_t PrimitiveMill::mill(
                                                    slot_write(2, m_prefix_arena->info(m_prefix_slot)),
                                                    storage_write(3, m_outputs[m_output_slot]),
                                                    index_write,
+                                                   storage_write(5, origins),
                                                },
         leases);
     press.push_constants(cmd_id, m_pipeline, &pc, sizeof(MillPC));
@@ -811,6 +855,16 @@ uint32_t PrimitiveMill::mill(
         vk::AccessFlagBits2::eVertexAttributeRead,
         vk::PipelineStageFlagBits2::eComputeShader,
         vk::PipelineStageFlagBits2::eVertexInput);
+
+    if (m_spec.record_sources) {
+        foundry.buffer_barrier(
+            cmd_id,
+            origins->get_buffer(),
+            vk::AccessFlagBits2::eShaderWrite,
+            vk::AccessFlagBits2::eShaderRead,
+            vk::PipelineStageFlagBits2::eComputeShader,
+            vk::PipelineStageFlagBits2::eVertexShader);
+    }
 
     const FenceID fence = foundry.submit_async(cmd_id);
     if (fence == INVALID_FENCE) {
@@ -855,6 +909,15 @@ void PrimitiveMill::release()
             }
         }
     }
+
+    if (svc && svc->retire_buffer) {
+        for (const auto& buffer : m_sources) {
+            if (buffer && buffer->is_initialized()) {
+                svc->retire_buffer(buffer);
+            }
+        }
+    }
+    m_sources.clear();
 
     m_outputs.clear();
     m_output_slot = 0;

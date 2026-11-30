@@ -6,7 +6,7 @@
 
 layout(location = 0) in vec3 in_color;
 layout(location = 1) in vec2 in_uv;
-layout(location = 2) in vec3 in_world_pos;
+layout(location = 2) in vec3 in_placed_pos;
 
 layout(set = 0, binding = 1) uniform sampler2D diffuseTex;
 
@@ -41,5 +41,5 @@ void main()
     }
 
     vec3 normal = MILL_ACTIVE ? vec3(0.0) : in_normal;
-    out_color = vec4(influence_shade(tex.rgb, in_world_pos, normal, in_eye), tex.a);
+    out_color = vec4(influence_shade(tex.rgb, in_placed_pos, normal, in_eye), tex.a);
 }

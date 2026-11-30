@@ -80,6 +80,19 @@ MAYAFLUX_API void upload_back_buffer(
     std::shared_ptr<VKBuffer>& staging);
 
 /**
+ * @brief Give a slot a new host visible allocation holding data, which shaders read
+ *        by device address.
+ * @param slot Whatever it held is released first, once submitted work is done with it.
+ * @param data Source of @p size bytes.
+ * @return The device address, or 0, leaving the slot empty, on failure.
+ */
+MAYAFLUX_API uint64_t allocate_address_slot(
+    VKBufferResources::GenerationSlot& slot, const void* data, size_t size);
+
+/** @brief Release a raw slot once submitted work is done with it, and empty it. */
+MAYAFLUX_API void retire_slot(VKBufferResources::GenerationSlot& slot);
+
+/**
  * @brief Upload to a back_buffers slot without waiting for completion.
  * @param slot Destination slot, typically from VKBuffer::get_back_buffer().
  * @param data Source pointer, at least @p size bytes. Copied into staging

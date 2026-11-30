@@ -8,7 +8,7 @@ layout(location = 0) in vec3 in_color;
 layout(location = 1) in vec2 in_uv;
 layout(location = 2) in vec3 in_normal;
 layout(location = 3) flat in uint in_slot;
-layout(location = 4) in vec3 in_world_pos;
+layout(location = 4) in vec3 in_placed_pos;
 
 layout(set = 0, binding = 14, std430) readonly buffer SlotEntries {
     uint slot_entry[];
@@ -30,8 +30,8 @@ void main()
         : vec4(in_color, 1.0);
     base = layer_surface_color(entry, base, 0.0);
 
-    SurfaceFragment surface = layer_surface_fragment(entry, base.rgb, in_uv, dx, dy, in_normal, in_tangent);
-    out_color = vec4(influence_shade_surface(surface.response, in_world_pos, surface.normal, in_eye,
+    SurfaceFragment surface = layer_surface_fragment(entry, base.rgb, in_uv, dx, dy, in_normal, in_tangent, in_placed_pos);
+    out_color = vec4(influence_shade_surface(surface.response, in_placed_pos, surface.normal, in_eye,
                          surface.emissive, surface.occlusion),
         base.a);
 }

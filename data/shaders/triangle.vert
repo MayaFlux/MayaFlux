@@ -1,39 +1,4 @@
 #version 460
+#extension GL_GOOGLE_include_directive : enable
 
-#include "include/view_eye.glsl"
-
-layout(location = 0) in vec3 in_position;
-layout(location = 1) in vec3 in_color;
-layout(location = 2) in float in_weight;
-layout(location = 3) in vec2 in_uv;
-layout(location = 4) in vec3 in_normal;
-layout(location = 5) in vec4 in_tangent;
-
-layout(set = 0, binding = 0) uniform RenderTransformBlock {
-    mat4 view;
-    mat4 projection;
-    mat4 geometry;
-} pc;
-
-layout(constant_id = 7) const float DEPTH_OFFSET = 0.0;
-
-layout(location = 0) out vec3 out_color;
-layout(location = 1) out vec2 out_uv;
-layout(location = 2) out vec3 out_world_pos;
-layout(location = 6) out vec4 out_tangent;
-layout(location = 7) out vec3 out_normal;
-layout(location = 8) flat out vec4 out_eye;
-
-void main()
-{
-    vec4 world_pos = pc.geometry * vec4(in_position, 1.0);
-    gl_Position = pc.projection * pc.view * world_pos;
-    gl_Position.z += DEPTH_OFFSET * gl_Position.w;
-    out_color = in_color;
-    out_uv = in_uv;
-    out_world_pos = world_pos.xyz;
-    out_normal = transpose(inverse(mat3(pc.geometry))) * in_normal;
-    out_tangent = vec4(mat3(pc.geometry) * in_tangent.xyz,
-        in_tangent.w * sign(determinant(mat3(pc.geometry))));
-    out_eye = view_eye(pc.view, pc.projection);
-}
+#include "include/triangle_vertex.glsl"

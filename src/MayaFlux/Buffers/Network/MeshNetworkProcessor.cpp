@@ -176,6 +176,33 @@ void MeshNetworkProcessor::processing_function(const std::shared_ptr<Buffer>& bu
         "MeshNetworkProcessor: re-uploaded the data of {} slots", m_model_aggregate.size());
 }
 
+void MeshNetworkProcessor::enable_extra_uvs(const std::shared_ptr<VKBuffer>& buffer)
+{
+    m_extra_uvs = true;
+    m_uv_aggregate.clear();
+    m_network->ensure_sorted();
+    refresh_extra_uvs(buffer);
+}
+
+void MeshNetworkProcessor::refresh_extra_uvs(const std::shared_ptr<VKBuffer>& buffer)
+{
+    if (!m_extra_uvs)
+        return;
+
+    std::vector<LayerTable::UvPart> parts;
+    for (const uint32_t index : m_network->sorted_indices()) {
+        const auto& slot = m_network->slots()[index];
+        if (slot.node)
+            parts.emplace_back(slot.node->get_mesh_vertices(), slot.vertex_sets.get());
+    }
+    auto stream = LayerTable::pack_extra_uvs(parts);
+    if (stream == m_uv_aggregate)
+        return;
+
+    m_uv_aggregate = std::move(stream);
+    LayerTable::upload_extra_uvs(buffer, m_uv_aggregate);
+}
+
 void MeshNetworkProcessor::enable_slot_entries(const std::shared_ptr<VKBuffer>& buffer)
 {
     m_slot_entries = true;
@@ -311,6 +338,8 @@ void MeshNetworkProcessor::upload_combined(
 
     if (m_vertex_aggregate.empty())
         return;
+
+    refresh_extra_uvs(vertex_buf);
 
     const size_t v_required = m_vertex_aggregate.size();
     if (v_required > vertex_buf->get_size_bytes()) {

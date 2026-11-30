@@ -5,7 +5,7 @@
 
 layout(location = 0) in vec3 in_color;
 layout(location = 2) in vec3 in_normal;
-layout(location = 3) in vec3 in_world_pos;
+layout(location = 3) in vec3 in_placed_pos;
 
 layout(location = 8) flat in vec4 in_eye;
 
@@ -13,5 +13,5 @@ layout(location = 0) out vec4 out_color;
 
 void main()
 {
-    out_color = vec4(influence_shade(in_color, in_world_pos, in_normal, in_eye), 1.0);
+    out_color = vec4(influence_shade(in_color, in_placed_pos, in_normal, in_eye), 1.0);
 }

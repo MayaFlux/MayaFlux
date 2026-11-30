@@ -153,6 +153,11 @@ std::shared_ptr<InstanceNetwork> make_instance_network(
         morphs = std::make_shared<const Kakshya::MeshMorphTargets>(*held);
     }
 
+    std::shared_ptr<const Kakshya::MeshAssemblyVertexSets> vertex_sets;
+    if (const auto* held = assembly->get_data().sources[group.source].facets.get<Kakshya::MeshAssemblyVertexSets>(); held && mesh) {
+        vertex_sets = std::make_shared<const Kakshya::MeshAssemblyVertexSets>(*held);
+    }
+
     auto network = std::make_shared<InstanceNetwork>();
     for (const uint64_t row : group.rows) {
         const auto placement = assembly->placement(row);
@@ -161,6 +166,7 @@ std::shared_ptr<InstanceNetwork> make_instance_network(
         slot.transform = world[row];
         slot.skin = skin;
         slot.morphs = morphs;
+        slot.vertex_sets = vertex_sets;
 
         const auto* skeleton = placement && placement->skeleton ? assembly->skeleton(*placement->skeleton) : nullptr;
         if (skin && skeleton) {

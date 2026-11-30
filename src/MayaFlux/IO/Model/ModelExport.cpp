@@ -176,7 +176,11 @@ namespace {
 
             if (slot.node) {
                 if (auto data = slot.node->get_mesh_data()) {
-                    source = assembly->add_source({ .geometry = std::move(*data), .name = slot.name });
+                    Kakshya::MeshAssemblySource made { .geometry = std::move(*data), .name = slot.name };
+                    if (slot.vertex_sets) {
+                        made.facets.set(*slot.vertex_sets);
+                    }
+                    source = assembly->add_source(std::move(made));
                     any = true;
 
                     if (table) {
@@ -242,7 +246,11 @@ bool save_mesh(
     auto mesh_data = buffer->get_mesh_data();
     if (const auto table = saved_table(buffer->get_layer_table())) {
         auto assembly = std::make_shared<Kakshya::MeshAssemblyContainer>();
-        const size_t source = assembly->add_source({ .geometry = std::move(mesh_data), .name = "mesh" });
+        Kakshya::MeshAssemblySource made { .geometry = std::move(mesh_data), .name = "mesh" };
+        if (const auto& sets = buffer->get_vertex_sets()) {
+            made.facets.set(*sets);
+        }
+        const size_t source = assembly->add_source(std::move(made));
         std::optional<uint64_t> material;
         if (auto read = Detail::read_layer_material(*table, buffer->get_layer_entry())) {
             material = assembly->add_material(std::move(*read));

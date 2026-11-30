@@ -12,6 +12,18 @@ namespace MayaFlux::Nodes::Network {
 
 namespace {
 
+    /** @brief Give a slot the further UV sets its row's source keeps. */
+    void adopt_vertex_sets(MeshSlot& slot, const Kakshya::MeshAssemblyContainer& assembly,
+        const std::optional<uint64_t>& source)
+    {
+        if (!source || !slot.node) {
+            return;
+        }
+        if (const auto* held = assembly.get_data().sources[*source].facets.get<Kakshya::MeshAssemblyVertexSets>()) {
+            slot.vertex_sets = std::make_shared<const Kakshya::MeshAssemblyVertexSets>(*held);
+        }
+    }
+
     /** @brief Give a slot the morph targets its row's source keeps, once per source. */
     void adopt_morphs(MeshSlot& slot, const Kakshya::MeshAssemblyContainer& assembly,
         const std::optional<uint64_t>& source,
@@ -423,6 +435,7 @@ std::shared_ptr<MeshNetwork> make_mesh_network(
         const auto placement = assembly->placement(row);
         auto& slot = network->get_slot(static_cast<uint32_t>(row));
         adopt_morphs(slot, *assembly, placement->source, morphs);
+        adopt_vertex_sets(slot, *assembly, placement->source);
         const auto* skeleton = placement->skeleton ? assembly->skeleton(*placement->skeleton) : nullptr;
         const auto skin = placement->source ? assembly->skin(*placement->source) : nullptr;
         if (slot.node && skin && skeleton && skeleton->size() == skin->joint_count()) {
@@ -518,6 +531,7 @@ std::optional<MeshNetworkPart> make_mesh_network(
         const auto held = assembly->placement(part.rows[index]);
         auto& slot = part.network->get_slot(static_cast<uint32_t>(index));
         adopt_morphs(slot, *assembly, held->source, morphs);
+        adopt_vertex_sets(slot, *assembly, held->source);
         const auto* skeleton = held->skeleton ? assembly->skeleton(*held->skeleton) : nullptr;
         const auto skin = held->source ? assembly->skin(*held->source) : nullptr;
         if (!slot.node || !skin || !skeleton || skeleton->size() != skin->joint_count()) {

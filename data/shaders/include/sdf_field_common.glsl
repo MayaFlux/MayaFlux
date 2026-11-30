@@ -23,7 +23,7 @@ layout(push_constant) uniform PC {
 
 /// @brief Compute the grid corner position for the current invocation.
 /// @param idx  gl_GlobalInvocationID.x
-/// @return     World-space position of the corner, or vec3(0) if out of range.
+/// @return     Position of the corner, or vec3(0) if out of range.
 bool sdf_get_corner(uint idx, out vec3 p)
 {
     uint nx = pc.res_x + 1u;

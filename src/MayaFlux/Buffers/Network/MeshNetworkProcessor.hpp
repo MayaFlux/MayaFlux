@@ -86,6 +86,8 @@ private:
     size_t m_entry_slot {};
     std::vector<uint32_t> m_entry_aggregate;
     std::vector<uint32_t> m_entry_scratch;
+    std::vector<uint32_t> m_uv_aggregate;
+    bool m_extra_uvs {};
     bool m_slot_entries {};
 
     /// @brief CPU-side scratch for model matrices, reused each cycle.
@@ -127,6 +129,10 @@ private:
 
     /** @brief Start publishing each slot's LayerTable entry beside the model matrices. */
     void enable_slot_entries(const std::shared_ptr<VKBuffer>& buffer);
+    /** @brief Start publishing the UV sets past the first, rewritten when the geometry changes them. */
+    void enable_extra_uvs(const std::shared_ptr<VKBuffer>& buffer);
+    void refresh_extra_uvs(const std::shared_ptr<VKBuffer>& buffer);
+
     bool collect_slot_entries();
     void upload_slot_entries();
 };

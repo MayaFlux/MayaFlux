@@ -3,6 +3,7 @@
 #include "MayaFlux/Buffers/BufferProcessingChain.hpp"
 #include "MayaFlux/Buffers/Shaders/RenderProcessor.hpp"
 #include "MayaFlux/Buffers/Textures/LayerTable.hpp"
+#include "MayaFlux/Buffers/Staging/StagingUtils.hpp"
 #include "MayaFlux/Nodes/Network/InstanceNetwork.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
@@ -162,6 +163,14 @@ void InstanceNetworkBuffer::setup_rendering(const RenderConfig& config)
             break;
     }
 
+    if (layered) {
+        if (m_render_config.vertex_shader == "instance.vert.spv") {
+            m_render_config.vertex_shader = "instance_layered.vert.spv";
+        } else if (m_render_config.vertex_shader == "instance_skinned.vert.spv") {
+            m_render_config.vertex_shader = "instance_skinned_layered.vert.spv";
+        }
+    }
+
     ShaderConfig sc { m_render_config.vertex_shader };
     sc.bindings["instanceTransforms"] = ShaderBinding(
         0, InstanceSSBOProcessor::k_transform_ssbo_binding,
@@ -171,7 +180,8 @@ void InstanceNetworkBuffer::setup_rendering(const RenderConfig& config)
         0, InstanceSSBOProcessor::k_payload_ssbo_binding,
         vk::DescriptorType::eStorageBuffer);
 
-    if (m_render_config.vertex_shader == "instance_skinned.vert.spv") {
+    if (m_render_config.vertex_shader == "instance_skinned.vert.spv"
+        || m_render_config.vertex_shader == "instance_skinned_layered.vert.spv") {
         sc.bindings["skinInfluences"] = ShaderBinding(0, InstanceSSBOProcessor::k_influence_ssbo_binding, vk::DescriptorType::eStorageBuffer);
         sc.bindings["morphDeltas"] = ShaderBinding(0, InstanceSSBOProcessor::k_delta_ssbo_binding, vk::DescriptorType::eStorageBuffer);
         sc.bindings["skinPalettes"] = ShaderBinding(0, InstanceSSBOProcessor::k_palette_ssbo_binding, vk::DescriptorType::eStorageBuffer);
@@ -207,6 +217,7 @@ void InstanceNetworkBuffer::setup_rendering(const RenderConfig& config)
     if (m_render_config.triangulate) {
         auto mill_spec = m_render_processor->get_mill_spec();
         mill_spec.billboard_instances = true;
+        mill_spec.record_sources = layered;
         m_render_processor->set_mill_spec(mill_spec);
     }
 
@@ -217,6 +228,7 @@ void InstanceNetworkBuffer::setup_rendering(const RenderConfig& config)
 
     if (layered) {
         m_layer_table->bind_arrays(m_render_processor);
+        m_ssbo_processor->enable_extra_uvs(std::dynamic_pointer_cast<VKBuffer>(shared_from_this()));
     }
 
     for (const auto& entry : m_render_config.additional_textures)
@@ -234,6 +246,9 @@ InstanceNetworkBuffer::~InstanceNetworkBuffer()
     auto& loom = Portal::Graphics::get_texture_manager();
     for (const auto& image : m_instance_textures) {
         loom.release_image(image);
+    }
+    for (auto& slot : get_buffer_resources().back_buffers) {
+        retire_slot(slot);
     }
 }
 

@@ -7,7 +7,7 @@
 layout(location = 0) in vec3 in_color;
 layout(location = 1) in vec2 in_uv;
 layout(location = 2) in vec3 in_normal;
-layout(location = 3) in vec3 in_world_pos;
+layout(location = 3) in vec3 in_placed_pos;
 layout(location = 4) flat in uint in_entry;
 
 layout(location = 6) in vec4 in_tangent;
@@ -23,8 +23,8 @@ void main()
     vec4 base = layer_surface_sample(in_entry, 0u, in_uv, dx, dy) * vec4(in_color, 1.0);
     base = layer_surface_color(in_entry, base, 0.0);
 
-    SurfaceFragment surface = layer_surface_fragment(in_entry, base.rgb, in_uv, dx, dy, in_normal, in_tangent);
-    out_color = vec4(influence_shade_surface(surface.response, in_world_pos, surface.normal, in_eye,
+    SurfaceFragment surface = layer_surface_fragment(in_entry, base.rgb, in_uv, dx, dy, in_normal, in_tangent, in_placed_pos);
+    out_color = vec4(influence_shade_surface(surface.response, in_placed_pos, surface.normal, in_eye,
                          surface.emissive, surface.occlusion),
         base.a);
 }

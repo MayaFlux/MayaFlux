@@ -33,22 +33,9 @@ void main()
     }
 
     uint entry = slot_entry[0];
-    vec4 sampled = vec4(MILL_ACTIVE ? vec3(1.0) : in_color, 1.0);
+    vec4 sampled = vec4(in_color, 1.0);
     if (layer_present(entry, 0u)) {
         sampled = layer_surface_sample(entry, 0u, sample_uv, dx, dy);
     }
-
-    if (MILL_ACTIVE) {
-        sampled = layer_surface_factor(entry, sampled);
-        float alpha = sampled.a;
-        if (!mill_is_point(in_uv)) {
-            float edge_softness = 0.1;
-            float dist_from_center = abs(in_uv.y - 0.5) * 2.0;
-            alpha *= 1.0 - smoothstep(1.0 - edge_softness, 1.0, dist_from_center);
-        }
-        out_color = vec4(in_color * sampled.rgb, alpha);
-        return;
-    }
-
     out_color = layer_surface_color(entry, sampled, 0.5);
 }

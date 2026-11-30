@@ -29,6 +29,18 @@ struct MAYAFLUX_API BufferService {
     std::function<void(size_t, uint32_t, uint32_t, bool, void*&, void*&, void*&)> allocate_raw_buffer;
 
     /**
+     * @brief Query the device address of a raw buffer from allocate_raw_buffer.
+     * @param buffer Raw buffer handle, allocated with a device address usage.
+     */
+    std::function<uint64_t(void*)> get_raw_device_address;
+
+    /**
+     * @brief Release a raw buffer and its memory once all submitted GPU work has completed.
+     * @param buffer Raw buffer handle from allocate_raw_buffer. One already released is ignored.
+     */
+    std::function<void(void*)> retire_raw_buffer;
+
+    /**
      * @brief Destroy a buffer and free its associated memory
      * @param buffer Buffer handle to destroy
      *

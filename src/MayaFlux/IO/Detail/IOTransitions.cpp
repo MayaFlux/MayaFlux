@@ -210,6 +210,9 @@ namespace {
         }
 
         const bool legacy = names("$clr.diffuse") && !names("$clr.base");
+        if (legacy && maps.opacity && surface.base_color.a <= 0.0F) {
+            surface.base_color.a = 1.0F;
+        }
         const auto stated = [&](std::string_view key) {
             return held_surface && (!legacy || names(key));
         };
@@ -252,7 +255,8 @@ namespace {
             const auto transform = shown.transform.value_or(Kakshya::MeshAssemblyUvTransform {});
             entry.second.emplace_back(uv_offset(transform), transform.scale);
             entry.second.emplace_back(transform.rotation,
-                static_cast<float>(shown.wrap_u), static_cast<float>(shown.wrap_v), channel);
+                static_cast<float>(shown.wrap_u), static_cast<float>(shown.wrap_v),
+                channel + 4.0F * static_cast<float>(shown.uv_set));
         }
         return entry;
     }
@@ -337,6 +341,7 @@ namespace {
             .wrap_u = static_cast<Kakshya::MeshAssemblyWrap>(static_cast<int>(sampling.y)),
             .wrap_v = static_cast<Kakshya::MeshAssemblyWrap>(static_cast<int>(sampling.z))
         };
+        texture.uv_set = static_cast<uint32_t>(sampling.w) / 4U;
 
         const glm::vec2 offset(placed.x, placed.y);
         const glm::vec2 scale(placed.z, placed.w);
@@ -417,8 +422,8 @@ std::optional<Kakshya::MeshAssemblyMaterial> read_layer_material(
 
     constexpr uint32_t metal = 2;
     constexpr uint32_t rough = 3;
-    const auto metal_channel = static_cast<uint32_t>(values[4 + 2 * metal].w);
-    const auto rough_channel = static_cast<uint32_t>(values[4 + 2 * rough].w);
+    const auto metal_channel = static_cast<uint32_t>(values[4 + 2 * metal].w) % 4U;
+    const auto rough_channel = static_cast<uint32_t>(values[4 + 2 * rough].w) % 4U;
     const auto metal_at = table.location(entry, metal);
     const auto rough_at = table.location(entry, rough);
     if (metal_at && metal_at == rough_at && metal_channel == 2 && rough_channel == 1) {

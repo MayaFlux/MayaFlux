@@ -4,6 +4,7 @@
 #include "MayaFlux/Buffers/Shaders/RenderProcessor.hpp"
 #include "MayaFlux/Buffers/Shaders/SkinProcessor.hpp"
 #include "MayaFlux/Buffers/Textures/LayerTable.hpp"
+#include "MayaFlux/Buffers/Staging/StagingUtils.hpp"
 #include "MayaFlux/Kinesis/Polyhedral/AffineBlend.hpp"
 #include "MayaFlux/Nodes/Network/MeshNetwork.hpp"
 #include "MayaFlux/Nodes/Network/Operators/GpuFieldOperator.hpp"
@@ -166,6 +167,8 @@ void MeshNetworkBuffer::setup_rendering(const RenderConfig& config)
 
     if (m_render_config.vertex_shader.empty())
         m_render_config.vertex_shader = "mesh_network.vert.spv";
+    if (layered && m_render_config.vertex_shader == "mesh_network.vert.spv")
+        m_render_config.vertex_shader = "mesh_network_layered.vert.spv";
 
     if (layered) {
         m_render_config.fragment_shader = layered_fragment(m_render_config.fragment_shader);
@@ -207,6 +210,7 @@ void MeshNetworkBuffer::setup_rendering(const RenderConfig& config)
     if (m_render_config.triangulate) {
         auto mill_spec = m_render_processor->get_mill_spec();
         mill_spec.use_vertex_extent = false;
+        mill_spec.record_sources = layered;
         m_render_processor->set_mill_spec(mill_spec);
     }
 
@@ -254,6 +258,7 @@ void MeshNetworkBuffer::bind_layer_table()
     const auto self = std::dynamic_pointer_cast<VKBuffer>(shared_from_this());
     m_layer_table->bind_arrays(m_render_processor);
     m_processor->enable_slot_entries(self);
+    m_processor->enable_extra_uvs(self);
 }
 
 bool MeshNetworkBuffer::set_slot_palette(uint32_t slot, std::vector<glm::mat4> palette)
@@ -415,6 +420,9 @@ void MeshNetworkBuffer::wire_field_pass(size_t record_bytes)
 MeshNetworkBuffer::~MeshNetworkBuffer()
 {
     Portal::Graphics::get_texture_manager().release_image(m_diffuse_texture);
+    for (auto& slot : get_buffer_resources().back_buffers) {
+        retire_slot(slot);
+    }
 }
 
 // =============================================================================

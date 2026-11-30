@@ -1,8 +1,10 @@
 #include "LayerTable.hpp"
 
 #include "MayaFlux/Buffers/Shaders/RenderProcessor.hpp"
-#include "MayaFlux/Buffers/VKBuffer.hpp"
+#include "MayaFlux/Buffers/Staging/StagingUtils.hpp"
 #include "MayaFlux/Core/Backends/Graphics/Vulkan/VKImage.hpp"
+#include "MayaFlux/Kakshya/NDData/MeshAssemblyData.hpp"
+#include "MayaFlux/Portal/Graphics/PrimitiveMill.hpp"
 #include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
 #include "MayaFlux/Registry/BackendRegistry.hpp"
 #include "MayaFlux/Registry/Service/BufferService.hpp"
@@ -148,22 +150,11 @@ bool LayerTable::build_arrays(const std::vector<Entry>& entries, uint32_t max_ex
 
 bool LayerTable::build_records(const std::vector<Entry>& entries)
 {
-    const auto service = Registry::BackendRegistry::instance().get_service<Registry::Service::BufferService>();
-    if (!service) {
-        return refuse("no buffer service");
-    }
-
     const size_t stride = static_cast<size_t>(stride_words()) * k_word_bytes;
     const size_t bytes = k_word_bytes + std::max(m_entry_count * stride, k_word_bytes);
 
-    auto records = std::make_shared<VKBuffer>(bytes, VKBuffer::Usage::STORAGE_BDA, Kakshya::DataModality::UNKNOWN);
-    service->initialize_buffer(records);
-
-    auto* mapped = static_cast<uint8_t*>(records->get_mapped_ptr());
-    if (!mapped) {
-        return refuse("the records could not be mapped");
-    }
-    std::memset(mapped, 0, bytes);
+    std::vector<uint8_t> records(bytes, 0);
+    auto* mapped = records.data();
 
     const std::array<uint32_t, 4> header {
         m_entry_count, m_images_per_entry, m_values_per_entry, stride_words()
@@ -184,13 +175,13 @@ bool LayerTable::build_records(const std::vector<Entry>& entries)
         }
     }
 
-    m_records = std::move(records);
-    return true;
+    m_records_address = allocate_address_slot(m_records, records.data(), records.size());
+    return m_records_address != 0 || refuse("the records could not be held");
 }
 
 uint8_t* LayerTable::values_of(uint32_t entry) const
 {
-    auto* mapped = m_records ? static_cast<uint8_t*>(m_records->get_mapped_ptr()) : nullptr;
+    auto* mapped = static_cast<uint8_t*>(m_records.mapped_ptr);
     if (!mapped || entry >= m_entry_count) {
         return nullptr;
     }
@@ -253,11 +244,83 @@ std::optional<Kakshya::ImageData> LayerTable::download_image(uint32_t entry, uin
     return pixels;
 }
 
+std::vector<uint32_t> LayerTable::pack_extra_uvs(std::span<const UvPart> parts)
+{
+    size_t sets = 0;
+    size_t vertices = 0;
+    for (const auto& [records, held] : parts) {
+        sets = std::max(sets, held ? held->uvs.size() : 0);
+        vertices += records.size();
+    }
+
+    std::vector<uint32_t> stream { static_cast<uint32_t>(sets), static_cast<uint32_t>(vertices), 0, 0 };
+    stream.reserve(4 + std::max<size_t>(vertices * sets, 1) * 2);
+    for (const auto& [records, held] : parts) {
+        for (size_t vertex = 0; sets > 0 && vertex < records.size(); ++vertex) {
+            for (size_t set = 0; set < sets; ++set) {
+                const bool carried = held && set < held->uvs.size() && held->uvs[set].size() == records.size();
+                const glm::vec2 uv = carried ? held->uvs[set][vertex] : records[vertex].uv;
+                stream.push_back(std::bit_cast<uint32_t>(uv.x));
+                stream.push_back(std::bit_cast<uint32_t>(uv.y));
+            }
+        }
+    }
+    if (stream.size() == 4) {
+        stream.resize(6, 0);
+    }
+    return stream;
+}
+
+bool LayerTable::upload_extra_uvs(const std::shared_ptr<VKBuffer>& owner, std::span<const uint32_t> stream)
+{
+    if (!owner || stream.empty()) {
+        return false;
+    }
+
+    auto& bindings = owner->get_engine_context().ssbo_bindings;
+    const auto bound = std::ranges::find_if(bindings, [](const auto& binding) {
+        return binding.set == 0 && binding.binding == k_uv_stream_binding;
+    });
+
+    auto& slots = owner->get_buffer_resources().back_buffers;
+    auto held = bound == bindings.end()
+        ? slots.end()
+        : std::ranges::find(slots, bound->buffer_info.buffer, &VKBufferResources::GenerationSlot::buffer);
+    if (held == slots.end()) {
+        held = slots.emplace(slots.end());
+    }
+
+    if (allocate_address_slot(*held, stream.data(), stream.size_bytes()) == 0) {
+        if (bound != bindings.end()) {
+            bindings.erase(bound);
+        }
+        return false;
+    }
+
+    Portal::Graphics::DescriptorBindingInfo info;
+    info.set = 0;
+    info.binding = k_uv_stream_binding;
+    info.type = vk::DescriptorType::eStorageBuffer;
+    info.buffer_info = vk::DescriptorBufferInfo { held->buffer, 0, stream.size_bytes() };
+
+    if (bound != bindings.end()) {
+        *bound = info;
+    } else {
+        bindings.push_back(info);
+    }
+    return true;
+}
+
 void LayerTable::declare_bindings(ShaderConfig& config) const
 {
-    const uint64_t address = m_records->get_device_address();
+    const uint64_t address = m_records_address;
     config.specialization_constants[k_records_constant] = static_cast<uint32_t>(address);
     config.specialization_constants[k_records_constant + 1] = static_cast<uint32_t>(address >> 32U);
+
+    config.bindings["extraUvs"] = ShaderBinding(
+        0, k_uv_stream_binding, vk::DescriptorType::eStorageBuffer);
+    config.bindings["millSources"] = ShaderBinding(
+        0, Portal::Graphics::PrimitiveMill::k_source_binding, vk::DescriptorType::eStorageBuffer);
 
     for (uint32_t i = 0; i < k_arrays; ++i) {
         config.bindings["layerArray" + std::to_string(i)] = ShaderBinding(
@@ -280,11 +343,7 @@ LayerTable::~LayerTable()
     }
     loom.release_image(m_placeholder);
 
-    if (m_records && m_records->is_initialized()) {
-        if (const auto service = Registry::BackendRegistry::instance().get_service<Registry::Service::BufferService>()) {
-            service->retire_buffer(m_records);
-        }
-    }
+    retire_slot(m_records);
 }
 
 } // namespace MayaFlux::Buffers

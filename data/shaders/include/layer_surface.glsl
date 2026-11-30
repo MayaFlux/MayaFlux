@@ -9,6 +9,11 @@
 
 #include "layer_table.glsl"
 
+/** The coordinates of each map, from include/map_uvs.glsl. */
+layout(location = 9) in vec4 in_map_uv0;
+layout(location = 10) in vec4 in_map_uv1;
+layout(location = 11) in vec4 in_map_uv2;
+
 #define SURFACE_IMAGE_COUNT 6u
 #define SURFACE_VALUE_COUNT 15u
 
@@ -77,8 +82,20 @@ float layer_surface_half_texel(uint entry, uint position, int axis)
     return 0.5 / float(size[axis]);
 }
 
+/** The further UV set a position of an asset's entry names, zero for the first. */
+uint layer_surface_set(uint entry, uint position)
+{
+    return uint(layer_value(entry, 4u + 2u * position).w) / 4u;
+}
+
+vec2 layer_surface_map_uv(uint position)
+{
+    vec4 pair = position < 2u ? in_map_uv0 : (position < 4u ? in_map_uv1 : in_map_uv2);
+    return position % 2u == 0u ? pair.xy : pair.zw;
+}
+
 /**
- * The image of an entry's position at uv, under that position's UV transform and
+ * The image of an entry's position at uv, or at the further UV set it names, under that position's UV transform and
  * wrap modes. An absent image, and the outside of a decal, sample as one. A
  * caller's own table is sampled as layer_sample() does.
  */
@@ -90,6 +107,12 @@ vec4 layer_surface_sample(uint entry, uint position, vec2 uv, vec2 dx, vec2 dy)
 
     vec4 placed = layer_value(entry, 3u + 2u * position);
     vec4 sampling = layer_value(entry, 4u + 2u * position);
+    if (layer_surface_set(entry, position) > 0u) {
+        uv = layer_surface_map_uv(position);
+        dx = dFdx(uv);
+        dy = dFdy(uv);
+    }
+
     float c = cos(sampling.x);
     float s = sin(sampling.x);
     mat2 turn = mat2(c, s, -s, c);

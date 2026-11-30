@@ -201,6 +201,23 @@ void BackendResourceManager::setup_backend_service(const std::shared_ptr<Registr
         out_buffer = static_cast<VkBuffer>(buf);
         out_memory = static_cast<VkDeviceMemory>(mem);
         out_mapped_ptr = mapped;
+        m_raw_allocations[static_cast<VkBuffer>(buf)] = std::make_shared<BufferAllocation>(
+            m_context.get_device(), m_buffer_allocation_sizes, buf, mem, mapped != nullptr);
+    };
+
+    buffer_service->get_raw_device_address = [this](void* buffer) -> uint64_t {
+        return m_context.get_device().getBufferAddress(
+            vk::BufferDeviceAddressInfo { static_cast<VkBuffer>(buffer) });
+    };
+
+    buffer_service->retire_raw_buffer = [this](void* buffer) {
+        const auto it = m_raw_allocations.find(static_cast<VkBuffer>(buffer));
+        if (it == m_raw_allocations.end()) {
+            return;
+        }
+        auto allocation = std::move(it->second);
+        m_raw_allocations.erase(it);
+        m_command_manager.retire_resource([held = std::move(allocation)] {}, m_command_manager.submitted());
     };
 
     buffer_service->destroy_buffer = [this](const std::shared_ptr<void>& vk_buf) {
@@ -1943,38 +1960,19 @@ void BackendResourceManager::cleanup()
     }
     m_sampler_cache.clear();
 
-    const auto device = m_context.get_device();
-    auto release_slots = [this, &device](Buffers::VKBuffer& owner) {
-        auto& slots = owner.get_buffer_resources().back_buffers;
-        for (auto& slot : slots) {
-            if (slot.mapped_ptr && slot.memory) {
-                device.unmapMemory(slot.memory);
-            }
-            if (slot.buffer) {
-                device.destroyBuffer(slot.buffer);
-            }
-            if (slot.memory) {
-                m_buffer_allocation_sizes->update([key = static_cast<VkDeviceMemory>(slot.memory)](AllocationSizes& sizes) {
-                    return sizes.erase(key);
-                });
-                device.freeMemory(slot.memory);
-            }
-        }
-        slots.clear();
-    };
-
     auto buffers = m_managed_buffers;
     for (const auto& buffer : buffers) {
         if (!buffer) {
             continue;
         }
-        release_slots(*buffer);
+        buffer->get_buffer_resources().back_buffers.clear();
         if (buffer->is_initialized()) {
             cleanup_buffer(buffer);
         }
     }
     m_managed_buffers.clear();
     m_buffer_allocations.clear();
+    m_raw_allocations.clear();
     for (const auto& [image, allocation] : m_image_allocations) {
         image->set_image_resources(VKImageResources {});
         image->set_host_transfer(false);

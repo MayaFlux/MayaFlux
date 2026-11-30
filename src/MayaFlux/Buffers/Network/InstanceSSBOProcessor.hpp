@@ -104,6 +104,8 @@ private:
     std::shared_ptr<VKBuffer> m_index_staging;
 
     std::vector<glm::mat4> m_transform_scratch;
+    std::vector<uint32_t> m_uv_aggregate;
+    bool m_extra_uvs {};
 
     struct Stream {
         std::shared_ptr<Portal::Graphics::SlotArena> arena;
@@ -124,6 +126,9 @@ private:
 
     void upload_template(const std::shared_ptr<VKBuffer>& vertex_buf);
     void upload_indices(const std::shared_ptr<VKBuffer>& vertex_buf);
+    /** @brief Start publishing the template's UV sets past the first, rewritten when it changes them. */
+    void enable_extra_uvs(const std::shared_ptr<VKBuffer>& buffer);
+    void refresh_extra_uvs(const std::shared_ptr<VKBuffer>& buffer);
     void upload_transforms(const std::shared_ptr<VKBuffer>& vertex_buf);
     void upload_payload();
     void push_ssbo_binding(const std::shared_ptr<VKBuffer>& vertex_buf);

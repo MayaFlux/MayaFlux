@@ -202,6 +202,46 @@ void upload_device_local(const std::shared_ptr<VKBuffer>& target, const std::sha
     });
 }
 
+uint64_t allocate_address_slot(VKBufferResources::GenerationSlot& slot, const void* data, size_t size)
+{
+    retire_slot(slot);
+
+    const auto service = Registry::BackendRegistry::instance().get_service<Registry::Service::BufferService>();
+    if (!service || !data || size == 0) {
+        return 0;
+    }
+
+    const auto usage = static_cast<uint32_t>(static_cast<VkBufferUsageFlags>(
+        vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eShaderDeviceAddress));
+    const auto memory = static_cast<uint32_t>(static_cast<VkMemoryPropertyFlags>(
+        vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent));
+
+    void* out_buffer = nullptr;
+    void* out_memory = nullptr;
+    void* out_mapped = nullptr;
+    service->allocate_raw_buffer(size, usage, memory, true, out_buffer, out_memory, out_mapped);
+    if (!out_mapped) {
+        service->retire_raw_buffer(out_buffer);
+        return 0;
+    }
+    std::memcpy(out_mapped, data, size);
+
+    slot.buffer = static_cast<vk::Buffer>(static_cast<VkBuffer>(out_buffer));
+    slot.memory = static_cast<vk::DeviceMemory>(static_cast<VkDeviceMemory>(out_memory));
+    slot.mapped_ptr = out_mapped;
+    return service->get_raw_device_address(out_buffer);
+}
+
+void retire_slot(VKBufferResources::GenerationSlot& slot)
+{
+    if (slot.buffer) {
+        if (const auto service = Registry::BackendRegistry::instance().get_service<Registry::Service::BufferService>()) {
+            service->retire_raw_buffer(static_cast<VkBuffer>(slot.buffer));
+        }
+    }
+    slot = {};
+}
+
 void upload_back_buffer(
     const VKBufferResources::GenerationSlot& slot,
     const void* data,
