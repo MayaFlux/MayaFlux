@@ -19,6 +19,7 @@ struct Description<::MayaFlux::Kakshya::Vertex> {
             Member<&::MayaFlux::Kakshya::Vertex::uv> { "uv" },
             Member<&::MayaFlux::Kakshya::Vertex::normal> { "normal" },
             Member<&::MayaFlux::Kakshya::Vertex::tangent> { "tangent" },
+            Member<&::MayaFlux::Kakshya::Vertex::group> { "group" },
         };
     }
 };

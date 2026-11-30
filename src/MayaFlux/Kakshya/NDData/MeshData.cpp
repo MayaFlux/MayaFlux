@@ -1,6 +1,7 @@
 #include "MeshData.hpp"
 
 #include "MeshInsertion.hpp"
+#include "VertexFormats.hpp"
 
 #include "MayaFlux/Kinesis/Polyhedral/Incidence.hpp"
 #include "MayaFlux/Kinesis/Polyhedral/Triangulation.hpp"
@@ -12,7 +13,7 @@ namespace MayaFlux::Kakshya {
 
 namespace {
 
-    constexpr uint32_t k_canonical_stride = 68;
+    constexpr uint32_t k_canonical_stride = sizeof(MeshVertex);
 
     /**
      * Records the caller owns, or ones built here, and the layout that describes them.

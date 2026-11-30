@@ -88,12 +88,13 @@ std::optional<VertexAccess> as_spatial_vertex_access(
 
     const bool curves = !frame.vertex_counts_per_curve.empty();
 
-    std::array<std::optional<DataVariant>, 5> columns {
+    std::array<std::optional<DataVariant>, 6> columns {
         channel_of<glm::vec4, glm::vec3>(frame, find_attribute(frame, "color")),
         channel_of<float>(frame, find_attribute(frame, "scalar")),
         channel_of<glm::vec2>(frame, find_attribute(frame, "uv")),
         channel_of<glm::vec3>(frame, find_attribute(frame, "normal")),
         channel_of<glm::vec4, glm::vec3>(frame, find_attribute(frame, "tangent")),
+        channel_of<uint32_t>(frame, find_attribute(frame, "group")),
     };
 
     size_t used = 0;
@@ -125,8 +126,11 @@ std::optional<VertexAccess> as_spatial_vertex_access(
         case 3:
             channels.push_back(constant_channel(count, config.default_normal));
             break;
-        default:
+        case 4:
             channels.push_back(constant_channel(count, glm::vec4(config.default_tangent, 1.0F)));
+            break;
+        default:
+            channels.push_back(constant_channel(count, config.default_group));
             break;
         }
     }

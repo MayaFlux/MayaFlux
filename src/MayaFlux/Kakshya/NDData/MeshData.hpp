@@ -58,7 +58,7 @@ struct MAYAFLUX_API MeshData {
     // -------------------------------------------------------------------------
 
     /**
-     * @brief Construct an empty MeshData with the canonical 68-byte mesh layout.
+     * @brief Construct an empty MeshData with the canonical 72-byte mesh layout.
      *
      * Both variants are initialised to empty vectors of the correct type so
      * MeshInsertion can append into them without a type-check on first write.
@@ -68,7 +68,7 @@ struct MAYAFLUX_API MeshData {
         MeshData d;
         d.vertex_variant = std::vector<uint8_t> {};
         d.index_variant = std::vector<uint32_t> {};
-        d.layout = VertexLayout::for_meshes(68);
+        d.layout = VertexLayout::for_meshes();
         return d;
     }
 
@@ -133,7 +133,7 @@ struct MAYAFLUX_API MeshData {
     [[nodiscard]] static std::optional<MeshData> from_vertices(
         const R& vertices, std::span<const uint32_t> triangles)
     {
-        return from_records(canonical_bytes(vertices), VertexLayout::for_meshes(68), triangles);
+        return from_records(canonical_bytes(vertices), VertexLayout::for_meshes(), triangles);
     }
 
     /** @brief As above, from polygons. */
@@ -145,7 +145,7 @@ struct MAYAFLUX_API MeshData {
         bool shorter_quad_diagonal = true,
         float convexity_tolerance = 1.0e-6F)
     {
-        return from_records(canonical_bytes(vertices), VertexLayout::for_meshes(68), std::move(polygons),
+        return from_records(canonical_bytes(vertices), VertexLayout::for_meshes(), std::move(polygons),
             shorter_quad_diagonal, convexity_tolerance);
     }
 
@@ -166,7 +166,7 @@ struct MAYAFLUX_API MeshData {
     [[nodiscard]] static std::optional<MeshData> from_variants(
         const DataVariant& vertices,
         const DataVariant& triangles,
-        const VertexLayout& layout = VertexLayout::for_meshes(68));
+        const VertexLayout& layout = VertexLayout::for_meshes());
 
     /** @brief As above, from polygons. */
     [[nodiscard]] static std::optional<MeshData> from_variants(
@@ -174,7 +174,7 @@ struct MAYAFLUX_API MeshData {
         FaceList polygons,
         bool shorter_quad_diagonal = true,
         float convexity_tolerance = 1.0e-6F,
-        const VertexLayout& layout = VertexLayout::for_meshes(68));
+        const VertexLayout& layout = VertexLayout::for_meshes());
 
     // -------------------------------------------------------------------------
     // Validity

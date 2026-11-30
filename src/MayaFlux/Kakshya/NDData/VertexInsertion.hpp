@@ -16,6 +16,7 @@ namespace MayaFlux::Kakshya {
  *   TEXTURE_COORDS_2D                                        -> vector<glm::vec2>
  *   VERTEX_COLORS_RGBA                                       -> vector<glm::vec4>
  *   SCALAR_F32                                               -> vector<float>
+ *   SCALAR_U32                                               -> vector<uint32_t>
  *
  * For the canonical point, line and mesh layouts the channel order matches the
  * slot order as_point_vertex_access() and its siblings consume, so a read

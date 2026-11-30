@@ -6,7 +6,7 @@
 namespace MayaFlux::Kakshya {
 
 /**
- * @brief Whole 68-byte vertex records of one spatial frame.
+ * @brief Whole 72-byte vertex records of one spatial frame.
  *
  * Every vertex is built complete: position, color, scalar, uv, normal and tangent.
  * Attributes are matched by the names the spatial capture writes: "color" (vec3 or

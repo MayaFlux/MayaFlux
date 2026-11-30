@@ -75,7 +75,7 @@ vec3 interp_edge(vec3 p0, vec3 p1, float v0, float v1)
 
 void write_vertex(uint slot, vec3 pos, vec2 uv, vec3 normal, vec3 color)
 {
-    uint base = slot * 17u;
+    uint base = slot * 18u;
     vertices[base + 0] = pos.x;
     vertices[base + 1] = pos.y;
     vertices[base + 2] = pos.z;
@@ -93,6 +93,7 @@ void write_vertex(uint slot, vec3 pos, vec2 uv, vec3 normal, vec3 color)
     vertices[base + 14] = 0.0;
     vertices[base + 15] = 0.0;
     vertices[base + 16] = 1.0;
+    vertices[base + 17] = 0.0;
 }
 
 vec3 vertex_color(vec3 normal)

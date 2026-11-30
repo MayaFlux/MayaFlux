@@ -8,7 +8,7 @@ namespace MayaFlux::Kakshya {
  *        and up to four joints with weights for every vertex.
  *
  * Kept in the facets of the source whose mesh it skins, as a shared pointer to a whole struct, so the vertex stays the
- * engine's one 68 byte record. It says nothing of which things the joints are: a joint is a number, and
+ * engine's one 72 byte record. It says nothing of which things the joints are: a joint is a number, and
  * whatever shows the mesh names them, as a MeshAssemblyPlacement does through its skeleton.
  * inverse_bind[j] takes a point of the mesh as it was bound to joint j's own space. Vertex v is
  * influenced by the joints influence_joints[v] holds, by the weights influence_weights[v] holds, in

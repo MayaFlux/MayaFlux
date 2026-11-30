@@ -40,7 +40,7 @@ void main() {
     float fx = (float(ix) + 0.5) / float(pc.width);
     float fy = (float(iy) + 0.5) / float(pc.height);
     vec3 rgb = ramp(clamp(cell_state[i], 0.0, 1.0));
-    uint b = i * 17u;
+    uint b = i * 18u;
 
     vertices[b + 0u] = (fx * 2.0 - 1.0) * pc.extent;
     vertices[b + 1u] = (fy * 2.0 - 1.0) * pc.extent;
@@ -64,4 +64,5 @@ void main() {
     vertices[b + 14u] = 0.0;
     vertices[b + 15u] = 0.0;
     vertices[b + 16u] = 1.0;
+    vertices[b + 17u] = 0.0;
 }

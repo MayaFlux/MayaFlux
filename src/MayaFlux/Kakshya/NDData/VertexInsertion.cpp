@@ -35,6 +35,8 @@ namespace {
             return sizeof(glm::vec4);
         case DataModality::SCALAR_F32:
             return sizeof(float);
+        case DataModality::SCALAR_U32:
+            return sizeof(uint32_t);
         default:
             return 0;
         }
@@ -55,6 +57,8 @@ namespace {
             return gather<glm::vec4>(bytes, stride, offset, count);
         case DataModality::SCALAR_F32:
             return gather<float>(bytes, stride, offset, count);
+        case DataModality::SCALAR_U32:
+            return gather<uint32_t>(bytes, stride, offset, count);
         default:
             return gather<glm::vec3>(bytes, stride, offset, count);
         }

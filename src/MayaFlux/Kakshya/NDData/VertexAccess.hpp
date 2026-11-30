@@ -12,6 +12,7 @@ namespace MayaFlux::Kakshya {
  */
 struct MAYAFLUX_API VertexAccessConfig {
     glm::vec4 default_color { 1.0F, 1.0F, 1.0F, 1.0F };
+    uint32_t default_group { 0 };
     float default_size { 3.0F };
     float default_thickness { 1.0F };
     float default_weight { 0.0F };
@@ -21,17 +22,17 @@ struct MAYAFLUX_API VertexAccessConfig {
 };
 /**
  * @struct VertexAccess
- * @brief Memory-compatible view of channel data assembled into full 68-byte vertices.
+ * @brief Memory-compatible view of channel data assembled into full 72-byte vertices.
  *
  * Mirrors TextureAccess: describes what the data IS in memory terms —
  * pointer, byte count, and a VertexLayout — with no knowledge of Vulkan,
  * Portal, or concrete vertex structs (PointVertex, LineVertex, MeshVertex).
  *
- * A vertex is always the canonical 68-byte record:
+ * A vertex is always the canonical 72-byte record:
  *   position (vec3, 12) | color (vec4, 16) | scalar (float, 4) |
  *   uv (vec2, 8) | normal (vec3, 12) | tangent (vec4, 16)
  *
- * Zero-copy path: single vector<uint8_t> channel of N*68 bytes. data_ptr
+ * Zero-copy path: single vector<uint8_t> channel of N*72 bytes. data_ptr
  * points directly into variant storage; conversion_buffer is empty.
  *
  * Assembly path: one or more typed channels supplied in canonical field order.

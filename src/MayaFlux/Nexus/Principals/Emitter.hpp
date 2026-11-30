@@ -1,6 +1,7 @@
 #pragma once
 
 #include "MayaFlux/Nexus/Controls.hpp"
+#include "MayaFlux/Kakshya/NDData/VertexFormats.hpp"
 #include "MayaFlux/Nexus/Pheme/Attachment.hpp"
 #include "MayaFlux/Nexus/Pheme/Influence.hpp"
 #include "MayaFlux/Nexus/Pheme/Sinks.hpp"
@@ -277,8 +278,8 @@ public:
     /**
      * @brief Set pre-packed interleaved vertex bytes to all registered render sinks.
      *
-     * data must point to N contiguous 68-byte Vertex records.
-     * byte_count must be a multiple of 68.
+     * data must point to N contiguous 72-byte Vertex records.
+     * byte_count must be a multiple of 72.
      */
     void set_vertices(const void* data, size_t byte_count);
 
@@ -289,7 +290,7 @@ public:
     template <typename T>
     void set_vertices(std::span<const T> vertices)
     {
-        static_assert(sizeof(T) == 68, "set_vertices: T must be a 68-byte vertex type");
+        static_assert(sizeof(T) == sizeof(Kakshya::Vertex), "set_vertices: T must be a whole vertex record");
         set_vertices(vertices.data(), vertices.size_bytes());
     }
 

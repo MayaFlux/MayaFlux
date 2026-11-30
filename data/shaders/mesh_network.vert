@@ -10,8 +10,8 @@ layout(location = 2) in float in_weight;
 layout(location = 3) in vec2 in_uv;
 layout(location = 4) in vec3 in_normal;
 layout(location = 5) in vec4 in_tangent;
-layout(location = 6) in float in_slot_low;
-layout(location = 7) in float in_slot_high;
+layout(location = 7) in float in_slot_low;
+layout(location = 8) in float in_slot_high;
 
 layout(set = 0, binding = 0) uniform RenderTransformBlock {
     mat4 view;
