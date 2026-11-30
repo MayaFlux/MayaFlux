@@ -378,21 +378,29 @@ namespace {
 
         if (const auto* morphs = source.facets.get<Kakshya::MeshMorphTargets>()) {
             std::vector<aiAnimMesh*> targets;
-            for (const auto& [name, vertices] : *morphs) {
-                if (vertices.size() != count) {
+            for (const auto& [name, moved] : *morphs) {
+                if (moved.size() != count) {
                     continue;
                 }
+                const bool turns = !std::ranges::equal(moved, vertices, {},
+                    &Kakshya::MeshVertex::normal, &Kakshya::MeshVertex::normal);
+                const auto direction = [](const Kakshya::MeshVertex& vertex) { return glm::vec3(vertex.tangent); };
+                const bool leans = !std::ranges::equal(moved, vertices, {}, direction, direction);
                 auto* shape = new aiAnimMesh();
                 shape->mName = aiString(name);
-                shape->mWeight = count > 0 ? vertices.front().weight : 0.0F;
+                shape->mWeight = count > 0 ? moved.front().weight : 0.0F;
                 shape->mNumVertices = static_cast<unsigned int>(count);
                 shape->mVertices = new aiVector3D[count];
-                shape->mNormals = new aiVector3D[count];
-                shape->mTangents = new aiVector3D[count];
+                shape->mNormals = turns ? new aiVector3D[count] : nullptr;
+                shape->mTangents = leans ? new aiVector3D[count] : nullptr;
                 for (size_t v = 0; v < count; ++v) {
-                    shape->mVertices[v] = to_ai(vertices[v].position);
-                    shape->mNormals[v] = to_ai(vertices[v].normal);
-                    shape->mTangents[v] = to_ai(glm::vec3(vertices[v].tangent));
+                    shape->mVertices[v] = to_ai(moved[v].position);
+                    if (turns) {
+                        shape->mNormals[v] = to_ai(moved[v].normal);
+                    }
+                    if (leans) {
+                        shape->mTangents[v] = to_ai(glm::vec3(moved[v].tangent));
+                    }
                 }
                 targets.push_back(shape);
             }

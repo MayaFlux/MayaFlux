@@ -30,7 +30,7 @@ namespace MayaFlux::Nodes::Network {
  * are the template's, read from the first slot like its node, and palette and morph_weights are
  * each instance's own. palette holds one matrix per joint in the space of the template, and an
  * instance with another count is drawn unskinned. vertex_sets holds the template's UV sets past
- * the first, read from the first slot like its node.
+ * the first, read from the first slot like its node. An instance that is not visible is not drawn.
  */
 struct GeometrySlot {
     uint32_t index {};
@@ -45,6 +45,7 @@ struct GeometrySlot {
     std::vector<glm::mat4> palette;
     std::vector<float> morph_weights;
     std::shared_ptr<const Kakshya::MeshAssemblyVertexSets> vertex_sets;
+    bool visible { true };
     bool dirty { true };
 };
 

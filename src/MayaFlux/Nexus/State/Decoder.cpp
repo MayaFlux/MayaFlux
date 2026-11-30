@@ -1175,6 +1175,7 @@ namespace {
             slot.tint = instance.tint;
             slot.scalar = instance.scalar;
             slot.texture = instance.texture;
+            slot.visible = instance.visible;
             slot.morph_weights = instance.morph_weights;
         }
         if (network->slot_count() > 0) {

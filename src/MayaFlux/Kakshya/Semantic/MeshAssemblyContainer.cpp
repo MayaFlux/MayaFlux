@@ -487,6 +487,37 @@ std::vector<glm::mat4> MeshAssemblyContainer::local_transforms() const
     return locals;
 }
 
+std::vector<uint8_t> MeshAssemblyContainer::hidden_rows(std::optional<double> time) const
+{
+    const auto* held = get_data().facets.get<MeshAssemblyVisibility>();
+    if (!held || held->entries.empty()) {
+        return {};
+    }
+
+    std::unordered_map<uint64_t, bool> stated;
+    for (const auto& entry : held->entries) {
+        std::optional<float> keyed;
+        if (time && entry.keys) {
+            keyed = entry.keys->sample(*time, Kinesis::OutOfRange::Hold);
+        }
+        stated[entry.row] = keyed ? *keyed > 0.5F : entry.visible;
+    }
+
+    std::vector<uint8_t> hidden(get_total_elements(), 0);
+    for (size_t row = 0; row < hidden.size(); ++row) {
+        std::optional<uint64_t> at = row;
+        for (size_t step = 0; at && step <= hidden.size(); ++step) {
+            if (const auto found = stated.find(*at); found != stated.end()) {
+                hidden[row] = found->second ? 0 : 1;
+                break;
+            }
+            const auto placed = placement(*at);
+            at = placed ? placed->parent : std::nullopt;
+        }
+    }
+    return hidden;
+}
+
 std::vector<glm::mat4> MeshAssemblyContainer::world_transforms() const
 {
     return world_transforms(local_transforms());

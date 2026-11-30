@@ -327,7 +327,7 @@ void MeshNetworkProcessor::upload_combined(
         for (uint32_t i : indices)
             m_index_aggregate.push_back(i + running_vertex_count);
 
-        m_model_aggregate.push_back(slot.world_transform);
+        m_model_aggregate.push_back(slot.visible ? slot.world_transform : glm::mat4(0.0F));
 
         const auto sorted_slot_pos = static_cast<uint32_t>(m_model_aggregate.size() - 1);
         m_slot_index_aggregate.insert(
@@ -447,7 +447,7 @@ void MeshNetworkProcessor::collect_model_matrices(std::vector<glm::mat4>& out) c
     const auto& slots = m_network->slots();
     for (uint32_t idx : m_network->sorted_indices()) {
         if (slots[idx].node)
-            out.push_back(slots[idx].world_transform);
+            out.push_back(slots[idx].visible ? slots[idx].world_transform : glm::mat4(0.0F));
     }
 }
 

@@ -363,6 +363,7 @@ struct InstanceRecord {
     uint32_t texture {};
     std::vector<float> morph_weights;
     std::vector<float> palette; ///< Sixteen values for each joint, column by column.
+    bool visible { true };
 
 };
 

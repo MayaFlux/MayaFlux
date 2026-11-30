@@ -217,6 +217,14 @@ public:
     /** @brief Placement of every row relative to its parent, identity where a row has none. */
     [[nodiscard]] std::vector<glm::mat4> local_transforms() const;
 
+    /**
+     * @brief Which rows are hidden, from the MeshAssemblyVisibility facet.
+     * @param time Where keyed visibility is read. Absent reads the first shot.
+     * @return One per row, 1 for hidden, or empty when no row states visibility. A row
+     *         without an entry of its own takes its nearest ancestor's.
+     */
+    [[nodiscard]] std::vector<uint8_t> hidden_rows(std::optional<double> time = std::nullopt) const;
+
     /** @brief World placement of every row from its rest placement. */
     [[nodiscard]] std::vector<glm::mat4> world_transforms() const;
 

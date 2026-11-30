@@ -237,7 +237,7 @@ namespace {
         entry.second = {
             surface.base_color,
             glm::vec4(surface.emissive, surface.alpha_cutoff),
-            glm::vec4(metallic, roughness, static_cast<float>(surface.alpha), 0.0F)
+            glm::vec4(metallic, roughness, static_cast<float>(surface.alpha), surface.double_sided ? 1.0F : 0.0F)
         };
 
         const bool packed = maps.metalness && maps.roughness
@@ -442,7 +442,8 @@ std::optional<Kakshya::MeshAssemblyMaterial> read_layer_material(
         .roughness = values[2].y < 0.0F ? 0.5F : values[2].y,
         .emissive = glm::vec3(values[1]),
         .alpha_cutoff = values[1].w,
-        .alpha = static_cast<Kakshya::MeshAssemblyAlpha>(static_cast<int>(values[2].z)) });
+        .alpha = static_cast<Kakshya::MeshAssemblyAlpha>(static_cast<int>(values[2].z)),
+        .double_sided = values[2].w != 0.0F });
     if (maps.base_color) {
         material.diffuse_path = maps.base_color->path;
         material.diffuse_embedded = true;

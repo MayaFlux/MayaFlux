@@ -431,11 +431,13 @@ std::shared_ptr<MeshNetwork> make_mesh_network(
     }
 
     std::map<uint64_t, std::shared_ptr<const Kakshya::MeshMorphTargets>> morphs;
+    const auto hidden = assembly->hidden_rows();
     for (size_t row = 0; row < rows; ++row) {
         const auto placement = assembly->placement(row);
         auto& slot = network->get_slot(static_cast<uint32_t>(row));
         adopt_morphs(slot, *assembly, placement->source, morphs);
         adopt_vertex_sets(slot, *assembly, placement->source);
+        slot.visible = row >= hidden.size() || hidden[row] == 0;
         const auto* skeleton = placement->skeleton ? assembly->skeleton(*placement->skeleton) : nullptr;
         const auto skin = placement->source ? assembly->skin(*placement->source) : nullptr;
         if (slot.node && skin && skeleton && skeleton->size() == skin->joint_count()) {
@@ -527,11 +529,13 @@ std::optional<MeshNetworkPart> make_mesh_network(
     }
 
     std::map<uint64_t, std::shared_ptr<const Kakshya::MeshMorphTargets>> morphs;
+    const auto hidden = assembly->hidden_rows();
     for (size_t index = 0; index < part.rows.size(); ++index) {
         const auto held = assembly->placement(part.rows[index]);
         auto& slot = part.network->get_slot(static_cast<uint32_t>(index));
         adopt_morphs(slot, *assembly, held->source, morphs);
         adopt_vertex_sets(slot, *assembly, held->source);
+        slot.visible = part.rows[index] >= hidden.size() || hidden[part.rows[index]] == 0;
         const auto* skeleton = held->skeleton ? assembly->skeleton(*held->skeleton) : nullptr;
         const auto skin = held->source ? assembly->skin(*held->source) : nullptr;
         if (!slot.node || !skin || !skeleton || skeleton->size() != skin->joint_count()) {

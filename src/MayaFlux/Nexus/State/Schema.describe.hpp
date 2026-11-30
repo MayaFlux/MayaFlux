@@ -223,6 +223,7 @@ struct Description<::MayaFlux::Nexus::State::InstanceRecord> {
             Member<&::MayaFlux::Nexus::State::InstanceRecord::texture> { "texture" },
             Member<&::MayaFlux::Nexus::State::InstanceRecord::morph_weights> { "morph_weights" },
             Member<&::MayaFlux::Nexus::State::InstanceRecord::palette> { "palette" },
+            Member<&::MayaFlux::Nexus::State::InstanceRecord::visible> { "visible" },
         };
     }
 };

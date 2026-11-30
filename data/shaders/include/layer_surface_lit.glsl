@@ -79,11 +79,27 @@ float layer_surface_scalar(
 }
 
 /**
+ * A normal turned toward the viewer where a double sided entry shows its back.
+ * geometric is the surface's own normal, which decides the side.
+ */
+vec3 layer_surface_face(uint entry, vec3 normal, vec3 geometric, vec3 at, vec4 eye)
+{
+    vec3 across = cross(dFdx(at), dFdy(at));
+    if (layer_value(entry, 2u).w < 0.5) {
+        return normal;
+    }
+    if (dot(across, eye.xyz - at * eye.w) < 0.0) {
+        across = -across;
+    }
+    return dot(geometric, across) < 0.0 ? -normal : normal;
+}
+
+/**
  * The fragment of an entry over a base colour and geometric normal. A caller's
  * own table gives the renderer's surface, the normal as it is and no emission.
  */
 SurfaceFragment layer_surface_fragment(
-    uint entry, vec3 base_color, vec2 uv, vec2 dx, vec2 dy, vec3 normal, vec4 tangent, vec3 at)
+    uint entry, vec3 base_color, vec2 uv, vec2 dx, vec2 dy, vec3 normal, vec4 tangent, vec3 at, vec4 eye)
 {
     SurfaceFragment fragment = SurfaceFragment(
         SurfaceResponse(base_color, SURFACE_ROUGHNESS, SURFACE_METALLIC, SURFACE_DIFFUSE_ROUGHNESS, 0.04),
@@ -97,7 +113,8 @@ SurfaceFragment layer_surface_fragment(
         entry, SURFACE_METALNESS, held.x, uv, dx, dy, SURFACE_METALLIC);
     fragment.response.roughness = layer_surface_scalar(
         entry, SURFACE_ROUGHNESS_MAP, held.y, uv, dx, dy, SURFACE_ROUGHNESS);
-    fragment.normal = layer_surface_normal(entry, uv, dx, dy, normal, tangent, at);
+    fragment.normal = layer_surface_face(
+        entry, layer_surface_normal(entry, uv, dx, dy, normal, tangent, at), normal, at, eye);
     fragment.emissive = layer_value(entry, 1u).rgb;
     if (layer_present(entry, SURFACE_EMISSIVE)) {
         fragment.emissive *= layer_surface_sample(entry, SURFACE_EMISSIVE, uv, dx, dy).rgb;

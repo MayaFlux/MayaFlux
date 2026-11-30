@@ -144,6 +144,15 @@ std::shared_ptr<MeshAssemblyRealization> MeshAssemblyRealization::create(
     if (realization->m_parts.empty()) {
         return nullptr;
     }
+
+    const auto hidden = assembly->hidden_rows();
+    for (const auto& part : realization->m_parts) {
+        for (size_t i = 0; i < part.spatial_buffers.size(); ++i) {
+            if (part.spatial_buffers[i] && part.rows[i] < hidden.size() && hidden[part.rows[i]] != 0) {
+                part.spatial_buffers[i]->set_placement(glm::mat4(0.0F));
+            }
+        }
+    }
     return realization;
 }
 

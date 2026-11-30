@@ -102,6 +102,7 @@ MotionReflow::Sink slot_sink(const std::shared_ptr<Nodes::Network::MeshNetwork>&
         for (size_t i = 0; i < count; ++i) {
             auto& slot = held->get_slot(static_cast<uint32_t>(i));
             slot.local_transform = frame->matrices[i];
+            slot.visible = i >= frame->hidden.size() || frame->hidden[i] == 0;
             if (i < frame->weights.size() && !frame->weights[i].empty()) {
                 slot.morph_weights = frame->weights[i];
             }
@@ -140,6 +141,11 @@ MotionReflow::Sink slot_sink(
             auto& slot = held->get_slot(static_cast<uint32_t>(i));
             if (rows[i] < frame->weights.size() && !frame->weights[rows[i]].empty()) {
                 slot.morph_weights = frame->weights[rows[i]];
+            }
+            const bool visible = rows[i] >= frame->hidden.size() || frame->hidden[rows[i]] == 0;
+            if (slot.visible != visible) {
+                slot.visible = visible;
+                slot.dirty = true;
             }
             if (slot.local_transform != matrices[rows[i]]) {
                 slot.local_transform = matrices[rows[i]];
@@ -180,6 +186,11 @@ MotionReflow::Sink instance_sink(
                 slot.morph_weights = frame->weights[rows[i]];
                 slot.dirty = true;
             }
+            const bool visible = rows[i] >= frame->hidden.size() || frame->hidden[rows[i]] == 0;
+            if (slot.visible != visible) {
+                slot.visible = visible;
+                slot.dirty = true;
+            }
             if (slot.transform != frame->world[rows[i]]) {
                 slot.transform = frame->world[rows[i]];
                 slot.dirty = true;
@@ -210,7 +221,8 @@ MotionReflow::Sink placement_sink(const std::shared_ptr<Buffers::RecordedGeometr
             return;
         }
 
-        held->set_placement(frame->world[row]);
+        const bool hidden = row < frame->hidden.size() && frame->hidden[row] != 0;
+        held->set_placement(hidden ? glm::mat4(0.0F) : frame->world[row]);
     };
 }
 

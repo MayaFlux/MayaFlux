@@ -47,7 +47,7 @@ void main()
     base = layer_surface_color(entry, base, 0.0);
 
     SurfaceFragment surface = layer_surface_fragment(
-        entry, base.rgb, sample_uv, dx, dy, in_normal, in_tangent, in_placed_pos);
+        entry, base.rgb, sample_uv, dx, dy, in_normal, in_tangent, in_placed_pos, in_eye);
     out_color = vec4(influence_shade_surface(surface.response, in_placed_pos, surface.normal, in_eye,
                          surface.emissive, surface.occlusion),
         base.a);

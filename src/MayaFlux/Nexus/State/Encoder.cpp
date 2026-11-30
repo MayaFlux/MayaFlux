@@ -295,6 +295,7 @@ namespace {
                 .scalar = slot.scalar,
                 .texture = slot.texture,
                 .morph_weights = slot.morph_weights,
+                .visible = slot.visible,
             };
             append_matrix(instance.transform, slot.transform);
             for (const auto& joint : slot.palette) {

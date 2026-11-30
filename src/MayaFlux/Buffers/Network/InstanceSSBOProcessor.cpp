@@ -193,7 +193,7 @@ void InstanceSSBOProcessor::upload_transforms(const std::shared_ptr<VKBuffer>& v
     m_transform_scratch.resize(slots.size());
 
     for (const auto& slot : slots)
-        m_transform_scratch[slot.index] = slot.transform;
+        m_transform_scratch[slot.index] = slot.visible ? slot.transform : glm::mat4(0.0F);
 
     if (!m_transform_arena)
         return;

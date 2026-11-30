@@ -29,6 +29,9 @@ struct MeshAssemblyLocals {
      * frame with no weighted row.
      */
     std::vector<std::vector<float>> weights {};
+
+    /** @brief Which rows are hidden at this time, one per row, or empty when all are shown. */
+    std::vector<uint8_t> hidden {};
 };
 
 /**

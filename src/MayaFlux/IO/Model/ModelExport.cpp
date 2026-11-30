@@ -169,6 +169,7 @@ namespace {
         auto assembly = std::make_shared<Kakshya::MeshAssemblyContainer>();
         bool any = false;
         std::map<uint32_t, std::optional<uint64_t>> entries;
+        Kakshya::MeshAssemblyVisibility visibility;
 
         for (const auto& slot : network.slots()) {
             std::optional<uint64_t> source;
@@ -208,17 +209,25 @@ namespace {
             if (slot.parent_index) {
                 parent = *slot.parent_index;
             }
-            std::ignore = assembly->add_placement({ .name = slot.name,
+            const auto row = assembly->add_placement({ .name = slot.name,
                 .parent = parent,
                 .source = source,
                 .material = material,
                 .local = slot.local_transform });
+            if (row) {
+                visibility.entries.push_back({ .row = *row, .visible = slot.visible, .keys = {} });
+            }
         }
 
         if (!any) {
             MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
                 "save_mesh: no exportable slots in network");
             return nullptr;
+        }
+        if (std::ranges::any_of(visibility.entries, [](const auto& entry) { return !entry.visible; })) {
+            auto facets = assembly->get_data().facets;
+            facets.set(std::move(visibility));
+            assembly->set_facets(std::move(facets));
         }
         return assembly;
     }

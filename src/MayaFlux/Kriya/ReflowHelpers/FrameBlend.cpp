@@ -416,6 +416,7 @@ FrameOperation<Kakshya::MeshAssemblyLocals> placement_blend(
                 ? Kakshya::resolve_world(*assembly, std::move(locals))
                 : Kakshya::MeshAssemblyLocals { .matrices = std::move(locals), .world = {} };
             blended.weights = std::move(weights);
+            blended.hidden = base.frame->hidden;
             return std::make_shared<const Kakshya::MeshAssemblyLocals>(std::move(blended));
         });
 }
