@@ -204,6 +204,7 @@ void InstanceNetworkBuffer::setup_rendering(const RenderConfig& config)
         sc.bindings[entry.name] = ShaderBinding(0, 2 + binding_idx++, vk::DescriptorType::eCombinedImageSampler);
 
     apply_render_config(m_render_config, sc);
+    m_render_processor->set_transparent(layered && m_layer_table->blends());
     if (!m_render_config.depth_test) {
         m_render_processor->enable_depth_test(Portal::Graphics::CompareOp::LESS_OR_EQUAL);
     }

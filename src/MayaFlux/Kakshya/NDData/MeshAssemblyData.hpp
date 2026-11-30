@@ -195,6 +195,19 @@ struct MeshAssemblyUvTransform {
     float rotation {};
 };
 
+/** @brief How a texture is read between its texels. */
+enum class MeshAssemblyFilter : uint8_t {
+    Nearest,
+    Linear
+};
+
+/** @brief How a texture is read between its mip levels. */
+enum class MeshAssemblyMipFilter : uint8_t {
+    None, ///< Only the full size image is read.
+    Nearest,
+    Linear
+};
+
 /**
  * @struct MeshAssemblyTexture
  * @brief One texture a material names.
@@ -211,6 +224,9 @@ struct MeshAssemblyTexture {
     std::shared_ptr<const std::vector<uint8_t>> encoded;
     MeshAssemblyWrap wrap_u { MeshAssemblyWrap::Repeat };
     MeshAssemblyWrap wrap_v { MeshAssemblyWrap::Repeat };
+    std::optional<MeshAssemblyFilter> mag_filter; ///< Unset where the file states none, as the two below.
+    std::optional<MeshAssemblyFilter> min_filter;
+    std::optional<MeshAssemblyMipFilter> mip_filter;
     std::optional<MeshAssemblyUvTransform> transform;
     uint32_t uv_set {}; ///< 0 is the vertex uv, higher ones are MeshAssemblyVertexSets::uvs[uv_set - 1].
 };

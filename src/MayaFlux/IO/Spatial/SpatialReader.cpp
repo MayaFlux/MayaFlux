@@ -888,6 +888,16 @@ namespace {
         } else if (field == "_wrap" && numbers && numbers->size() == 2) {
             texture.wrap_u = static_cast<Kakshya::MeshAssemblyWrap>(static_cast<int>((*numbers)[0]));
             texture.wrap_v = static_cast<Kakshya::MeshAssemblyWrap>(static_cast<int>((*numbers)[1]));
+        } else if (field == "_filter" && numbers && numbers->size() == 3) {
+            const auto stated = [&numbers](size_t at, auto& filter) {
+                if ((*numbers)[at] >= 0) {
+                    using Filter = typename std::decay_t<decltype(filter)>::value_type;
+                    filter = static_cast<Filter>(static_cast<int>((*numbers)[at]));
+                }
+            };
+            stated(0, texture.mag_filter);
+            stated(1, texture.min_filter);
+            stated(2, texture.mip_filter);
         } else if (field == "_uvSet" && numbers && numbers->size() == 1) {
             texture.uv_set = static_cast<uint32_t>(numbers->front());
         } else if (field == "_transform" && numbers && numbers->size() == 5) {

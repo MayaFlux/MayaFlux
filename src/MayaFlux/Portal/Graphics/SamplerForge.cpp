@@ -177,7 +177,7 @@ vk::Sampler SamplerForge::create_sampler(const SamplerConfig& config)
     sampler_info.compareOp = vk::CompareOp::eAlways;
 
     if (config.enable_mipmaps) {
-        sampler_info.mipmapMode = (config.min_filter == FilterMode::LINEAR)
+        sampler_info.mipmapMode = (config.mip_filter.value_or(config.min_filter) == FilterMode::LINEAR)
             ? vk::SamplerMipmapMode::eLinear
             : vk::SamplerMipmapMode::eNearest;
         const float max_bias = physical_device.getProperties().limits.maxSamplerLodBias;
@@ -220,6 +220,7 @@ size_t SamplerForge::ConfigHash::operator()(const SamplerConfig& config) const
     mix(static_cast<size_t>(config.address_mode_w));
     mix(std::hash<float> {}(config.max_anisotropy));
     mix(static_cast<size_t>(config.enable_mipmaps));
+    mix(config.mip_filter ? static_cast<size_t>(*config.mip_filter) + 1 : 0);
     mix(static_cast<size_t>(config.border_color));
     mix(std::hash<float> {}(config.lod_bias));
     mix(std::hash<float> {}(config.min_lod));
@@ -236,6 +237,7 @@ bool SamplerForge::ConfigEqual::operator()(const SamplerConfig& a, const Sampler
         && a.address_mode_w == b.address_mode_w
         && a.max_anisotropy == b.max_anisotropy
         && a.enable_mipmaps == b.enable_mipmaps
+        && a.mip_filter == b.mip_filter
         && a.border_color == b.border_color
         && a.lod_bias == b.lod_bias
         && a.min_lod == b.min_lod

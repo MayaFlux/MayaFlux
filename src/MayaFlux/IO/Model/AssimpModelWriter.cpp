@@ -187,6 +187,21 @@ namespace {
         out.AddProperty(&u, 1, AI_MATKEY_MAPPINGMODE_U(type, index));
         out.AddProperty(&v, 1, AI_MATKEY_MAPPINGMODE_V(type, index));
 
+        constexpr int k_nearest = 9728;
+        constexpr int k_first_mipmapped = 9984;
+        if (texture.mag_filter) {
+            const int mag = k_nearest + static_cast<int>(*texture.mag_filter);
+            out.AddProperty(&mag, 1, AI_MATKEY_GLTF_MAPPINGFILTER_MAG(type, index));
+        }
+        if (texture.min_filter) {
+            const int within = static_cast<int>(*texture.min_filter);
+            const auto between = texture.mip_filter.value_or(Kakshya::MeshAssemblyMipFilter::Linear);
+            const int min = between == Kakshya::MeshAssemblyMipFilter::None
+                ? k_nearest + within
+                : k_first_mipmapped + within + (between == Kakshya::MeshAssemblyMipFilter::Linear ? 2 : 0);
+            out.AddProperty(&min, 1, AI_MATKEY_GLTF_MAPPINGFILTER_MIN(type, index));
+        }
+
         const int uv_set = static_cast<int>(texture.uv_set);
         out.AddProperty(&uv_set, 1, AI_MATKEY_UVWSRC(type, index));
 

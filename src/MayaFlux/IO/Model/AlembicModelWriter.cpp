@@ -1002,6 +1002,15 @@ namespace {
             };
             OInt32ArrayProperty(params, prefix + "_wrap").set(Int32ArraySample(wrap.data(), wrap.size()));
             OInt32Property(params, prefix + "_uvSet").set(static_cast<int32_t>(texture.uv_set));
+            if (texture.mag_filter || texture.min_filter || texture.mip_filter) {
+                const auto stated = [](const auto& filter) {
+                    return filter ? static_cast<int32_t>(*filter) : -1;
+                };
+                const std::array<int32_t, 3> filters {
+                    stated(texture.mag_filter), stated(texture.min_filter), stated(texture.mip_filter)
+                };
+                OInt32ArrayProperty(params, prefix + "_filter").set(Int32ArraySample(filters.data(), filters.size()));
+            }
             if (texture.transform) {
                 const std::array<float, 5> held {
                     texture.transform->offset.x, texture.transform->offset.y,

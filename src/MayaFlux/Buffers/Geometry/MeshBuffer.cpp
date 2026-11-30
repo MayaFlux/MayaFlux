@@ -23,6 +23,10 @@ namespace MayaFlux::Buffers {
 
 namespace {
 
+    /** The specialization constant of the alpha below which the textured mesh shaders discard. */
+    constexpr uint32_t k_alpha_cutoff_constant = 15;
+
+
     std::string layered_mesh_fragment(const std::string& named)
     {
         if (named.empty() || named == "triangle.frag.spv" || named == "mesh_textured.frag.spv") {
@@ -215,7 +219,13 @@ void MeshBuffer::setup_rendering(const RenderConfig& config)
     wire_skin_pass();
     wire_field_pass();
 
+    const bool transparent = layered ? m_layer_table->blends() : m_diffuse_blends;
+    if (transparent && textured) {
+        sc.specialization_constants[k_alpha_cutoff_constant] = std::bit_cast<uint32_t>(0.0F);
+    }
+
     apply_render_config(m_render_config, sc);
+    m_render_processor->set_transparent(transparent);
     if (!m_render_config.depth_test) {
         m_render_processor->enable_depth_test(Portal::Graphics::CompareOp::LESS_OR_EQUAL);
     }
@@ -236,7 +246,9 @@ void MeshBuffer::setup_rendering(const RenderConfig& config)
     if (layered) {
         bind_layer_table();
     } else if (m_diffuse_texture && !m_render_config.default_texture_binding.empty()) {
-        m_render_processor->bind_texture({ .name = m_render_config.default_texture_binding, .image = m_diffuse_texture });
+        m_render_processor->bind_texture({ .name = m_render_config.default_texture_binding,
+            .image = m_diffuse_texture,
+            .sampler = m_render_config.default_sampler ? m_render_config.default_sampler : m_diffuse_sampler });
     }
 
     for (const auto& entry : m_render_config.additional_textures) {
@@ -313,6 +325,8 @@ void MeshBuffer::adopt_default_table()
         return;
     }
 
+    m_diffuse_blends = table->blends(m_layer_entry.load(std::memory_order_relaxed));
+    m_diffuse_sampler = table->sampler_of(m_layer_entry.load(std::memory_order_relaxed), 0);
     if (const auto colour = table->copy_image(m_layer_entry.load(std::memory_order_relaxed), 0)) {
         const auto binding = m_diffuse_binding;
         bind_diffuse_texture(colour, binding);

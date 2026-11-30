@@ -230,12 +230,51 @@ public:
      *
      * One submission with a scope for each stretch of draws that agree. Color carries
      * from scope to scope, and depth from each scope that has it to the next that does.
+     *
+     * @p before is recorded into the same primary command buffer ahead of every
+     * scope. @p between, when given, is recorded between the first @p break_at
+     * draws and the rest, outside any scope, and is told whether the target's
+     * depth has been drawn. It returns whether that depth holds values afterwards.
      */
     Core::TimelinePoint draw_image_target_split(
         ImageTarget& target,
         const std::vector<std::pair<CommandBufferID, bool>>& draws,
         uint32_t layer = 0,
-        std::optional<bool> clear = std::nullopt);
+        std::optional<bool> clear = std::nullopt,
+        const std::function<void(CommandBufferID)>& before = {},
+        size_t break_at = 0,
+        const std::function<bool(CommandBufferID, bool)>& between = {});
+
+    /**
+     * @brief Execute transparent draws into a destination's transparency images.
+     *
+     * Both images are cleared. The draws test the destination's depth, which they
+     * leave as it is, except that it is cleared first when nothing has drawn it.
+     * Call between two rendering scopes.
+     *
+     * @param cmd_id      A recording primary command buffer.
+     * @param layers      Target holding the accumulation image and the coverage image.
+     * @param depth       View of the destination's depth, or null when the draws test none.
+     * @param depth_drawn Whether that depth holds this frame's values.
+     * @param draws       Secondary command buffers of the Accumulate pass.
+     */
+    void accumulate_transparency(
+        CommandBufferID cmd_id,
+        ImageTarget& layers,
+        vk::ImageView depth,
+        bool depth_drawn,
+        std::span<const CommandBufferID> draws);
+
+    /**
+     * @brief Record the draw that lays accumulated transparency over a destination.
+     *
+     * @param layers Target accumulate_transparency() drew into.
+     * @param colors Formats of the destination's color attachments; only the first is written.
+     * @return A secondary command buffer for a scope of those formats without depth,
+     *         or INVALID_COMMAND_BUFFER.
+     */
+    [[nodiscard]] CommandBufferID record_transparency_composite(
+        const ImageTarget& layers, std::span<const vk::Format> colors);
 
     //==========================================================================
     // Command Recording
@@ -428,6 +467,10 @@ private:
      * data a compute dispatch rewrites each frame.
      */
     void release_draw_inputs(CommandBufferID cmd_id);
+
+    std::vector<std::pair<std::vector<vk::Format>, RenderPipelineID>> m_composite_pipelines;
+    ShaderID m_composite_vertex { INVALID_SHADER };
+    ShaderID m_composite_fragment { INVALID_SHADER };
 
     struct WindowRenderAssociation {
         std::weak_ptr<Core::Window> window;

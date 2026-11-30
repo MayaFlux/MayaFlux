@@ -4,6 +4,7 @@
 #include "SlotMachine.hpp"
 
 #include "ShaderSpec.hpp"
+#include "FragmentRewrite.hpp"
 
 #include "MayaFlux/Core/Backends/Graphics/Vulkan/VKTimeline.hpp"
 #include "MayaFlux/Transitive/Memory/RingBuffer.hpp"
@@ -277,6 +278,18 @@ public:
      * @return ShaderID on success, INVALID_SHADER on compilation failure.
      */
     ShaderID load_shader(const ShaderSpec& spec);
+
+    /**
+     * @brief Load the shader that runs a loaded fragment shader and then applies a pass.
+     *
+     * Cached per source, pass and binding, and held like any loaded shader.
+     *
+     * @param source        A loaded fragment shader.
+     * @param pass          What to add, as rewrite_fragment() describes.
+     * @param depth_binding Binding in set 0 that the depth passes read.
+     * @return INVALID_SHADER when the source cannot take the pass.
+     */
+    ShaderID load_fragment_pass(ShaderID source, FragmentPass pass, uint32_t depth_binding);
 
     /**
      * @brief Hot-reload shader (returns new ID)

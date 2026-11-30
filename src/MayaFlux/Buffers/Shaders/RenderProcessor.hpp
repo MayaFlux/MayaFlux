@@ -432,6 +432,51 @@ public:
 
     [[nodiscard]] bool depth_stamp() const noexcept { return m_depth_stamp; }
 
+    /** @brief The set 0 binding the depth passes of a blended draw read. */
+    static constexpr uint32_t k_nearest_binding = 31;
+
+    /**
+     * @brief Draw as a surface with transparent parts.
+     *
+     * Fragments the shader writes with alpha at or above
+     * Portal::Graphics::k_opaque_alpha draw opaque with the rest of the
+     * destination. The others are gathered with those of every transparent draw
+     * into it and laid over what is behind them, in no particular order, before
+     * anything of a higher band than TRANSLUCENT. A destination holding such a
+     * draw also draws its blended, depth tested buffers in two parts, behind and
+     * in front of the nearest transparent surface. The fragment shader needs a
+     * vec4 output at location 0 and none at location 1.
+     */
+    void set_transparent(bool transparent);
+
+    [[nodiscard]] bool transparent() const noexcept { return m_transparent; }
+
+    /** @brief Whether the draw through a pipeline has transparent parts. */
+    [[nodiscard]] bool draws_transparent(Portal::Graphics::RenderPipelineID id) const;
+
+    /** @brief Whether the draw through a pipeline blends and tests depth, and is not transparent. */
+    [[nodiscard]] bool blends_over_depth(Portal::Graphics::RenderPipelineID id) const;
+
+    /**
+     * @brief Record one part of a draw that transparency splits.
+     *
+     * @param buffer      A buffer this processor draws.
+     * @param pipeline    The pipeline the buffer draws a destination with.
+     * @param pass        Accumulate and NearestDepth record a transparent draw into
+     *                    @p layers; Behind and Front record a blended draw into the
+     *                    destination.
+     * @param layers      The destination's transparency images.
+     * @param scope_depth Depth format of the Accumulate pass, or undefined for none.
+     * @return A secondary command buffer, or INVALID_COMMAND_BUFFER when the draw
+     *         cannot be split.
+     */
+    [[nodiscard]] Portal::Graphics::CommandBufferID record_pass(
+        const std::shared_ptr<VKBuffer>& buffer,
+        Portal::Graphics::RenderPipelineID pipeline,
+        Portal::Graphics::FragmentPass pass,
+        const Portal::Graphics::ImageTarget& layers,
+        vk::Format scope_depth = vk::Format::eUndefined);
+
     /** @brief The viewpoint cell drawn from, or null. */
     [[nodiscard]] const std::shared_ptr<Memory::OwnedCell<Kinesis::Viewpoint>>& get_view_cell() const { return m_view_cell; }
 
@@ -629,6 +674,12 @@ private:
     Portal::Graphics::ShaderID m_tess_eval_shader_id = Portal::Graphics::INVALID_SHADER;
     Portal::Graphics::ShaderID m_fragment_shader_id = Portal::Graphics::INVALID_SHADER;
 
+    /** @brief A pipeline of one part of a split draw, with the depth format it declares. */
+    struct PassPipeline {
+        Portal::Graphics::RenderPipelineID pipeline { Portal::Graphics::INVALID_RENDER_PIPELINE };
+        vk::Format depth {};
+    };
+
     /**
      * @brief One place this processor draws into, with everything that belongs to it alone.
      *
@@ -648,6 +699,9 @@ private:
         Portal::Graphics::ShaderID fragment { Portal::Graphics::INVALID_SHADER };
         std::unordered_map<uint32_t, uint32_t> constants;
         vk::Format depth {}; ///< Depth format the pipelines were built with, which their draws declare.
+        std::shared_ptr<const Portal::Graphics::RenderPipelineConfig> config; ///< What the pipeline was built from.
+        std::unordered_map<uint32_t, uint32_t> built_constants;
+        std::map<std::pair<Portal::Graphics::FragmentPass, bool>, PassPipeline> passes; ///< By pass, and whether it stamps depth.
         Portal::Graphics::SlotArena transform_arena;
         size_t transform_slot {};
         std::optional<Kinesis::RenderTransform> written_transform;
@@ -779,6 +833,25 @@ private:
     bool m_view_transform_active {};
     bool m_view_pinned {};
     bool m_depth_stamp {};
+    bool m_transparent {};
+    std::map<std::pair<Portal::Graphics::ShaderID, Portal::Graphics::FragmentPass>, Portal::Graphics::ShaderID> m_pass_shaders;
+
+    [[nodiscard]] Portal::Graphics::ShaderID pass_shader(Portal::Graphics::ShaderID source, Portal::Graphics::FragmentPass pass);
+    [[nodiscard]] Portal::Graphics::RenderPipelineID pass_pipeline(
+        Portal::Graphics::FragmentPass pass, bool stamp, const Portal::Graphics::ImageTarget& layers, vk::Format scope_depth);
+    [[nodiscard]] Lane* find_pipeline_lane(Portal::Graphics::RenderPipelineID id) const;
+
+    /** @brief Destroy a pipeline once the work that may still use it finishes. */
+    void retire_pipeline(Portal::Graphics::RenderPipelineID pipeline);
+
+    /** @brief Record the current lane's draw into a new secondary command buffer. */
+    [[nodiscard]] Portal::Graphics::CommandBufferID record_commands(
+        const std::shared_ptr<VKBuffer>& buffer,
+        const BufferState& state,
+        std::span<const Portal::Graphics::RenderPipelineID> pipelines,
+        std::span<const vk::Format> colors,
+        vk::Format depth,
+        const std::shared_ptr<Core::VKImage>& nearest);
     uint32_t m_first_vertex { 0 };
     uint32_t m_vertex_count { 0 };
     uint32_t m_instance_count { 1 };

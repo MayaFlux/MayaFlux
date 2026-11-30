@@ -14,6 +14,35 @@
 
 namespace MayaFlux::Buffers {
 
+namespace {
+
+    /** Turn a draw into the one that leaves colour alone and records depth a little behind it. */
+    void make_depth_stamp(
+        Portal::Graphics::RenderPipelineConfig& config, std::unordered_map<uint32_t, uint32_t>& constants)
+    {
+        constexpr uint32_t k_alpha_cutoff_constant = 6;
+        constexpr uint32_t k_depth_offset_constant = 7;
+        constexpr float k_alpha_cutoff = 0.5F;
+        constexpr float k_depth_offset = 2.0e-6F;
+
+        config.depth_stencil.depth_test_enable = true;
+        config.depth_stencil.depth_write_enable = true;
+        config.depth_stencil.depth_compare_op = Portal::Graphics::CompareOp::LESS_OR_EQUAL;
+
+        for (auto& blend : config.blend_attachments) {
+            blend.blend_enable = true;
+            blend.src_color_factor = Portal::Graphics::BlendFactor::ZERO;
+            blend.dst_color_factor = Portal::Graphics::BlendFactor::ONE;
+            blend.src_alpha_factor = Portal::Graphics::BlendFactor::ZERO;
+            blend.dst_alpha_factor = Portal::Graphics::BlendFactor::ONE;
+        }
+
+        constants[k_alpha_cutoff_constant] = std::bit_cast<uint32_t>(k_alpha_cutoff);
+        constants[k_depth_offset_constant] = std::bit_cast<uint32_t>(k_depth_offset);
+    }
+
+}
+
 RenderProcessor::BufferState* RenderProcessor::get_or_cache_buffer_state(const std::shared_ptr<VKBuffer>& buffer)
 {
     auto info_it = m_buffer_info.find(buffer);
@@ -1116,6 +1145,15 @@ void RenderProcessor::initialize_pipeline(const std::shared_ptr<VKBuffer>& buffe
         ? 1U
         : 0U;
 
+    m_lane->config = std::make_shared<const Portal::Graphics::RenderPipelineConfig>(pipeline_config);
+    m_lane->built_constants = constants;
+    if (m_transparent && !values) {
+        pipeline_config.fragment_shader = pass_shader(m_fragment_shader_id, Portal::Graphics::FragmentPass::Solid);
+        if (pipeline_config.fragment_shader == Portal::Graphics::INVALID_SHADER) {
+            pipeline_config.fragment_shader = m_fragment_shader_id;
+        }
+    }
+
     m_lane->pipeline = flow.create_pipeline(
         pipeline_config, destination.colors, depth_format, 0U, constants);
 
@@ -1130,27 +1168,9 @@ void RenderProcessor::initialize_pipeline(const std::shared_ptr<VKBuffer>& buffe
     }
 
     if (m_depth_stamp && depth_enabled && !values && depth_format != vk::Format::eUndefined) {
-        constexpr uint32_t k_alpha_cutoff_constant = 6;
-        constexpr uint32_t k_depth_offset_constant = 7;
-        constexpr float k_alpha_cutoff = 0.5F;
-        constexpr float k_depth_offset = 2.0e-6F;
-
         auto stamp_config = pipeline_config;
-        stamp_config.depth_stencil.depth_test_enable = true;
-        stamp_config.depth_stencil.depth_write_enable = true;
-        stamp_config.depth_stencil.depth_compare_op = Portal::Graphics::CompareOp::LESS_OR_EQUAL;
-
-        for (auto& blend : stamp_config.blend_attachments) {
-            blend.blend_enable = true;
-            blend.src_color_factor = Portal::Graphics::BlendFactor::ZERO;
-            blend.dst_color_factor = Portal::Graphics::BlendFactor::ONE;
-            blend.src_alpha_factor = Portal::Graphics::BlendFactor::ZERO;
-            blend.dst_alpha_factor = Portal::Graphics::BlendFactor::ONE;
-        }
-
         auto stamp_constants = constants;
-        stamp_constants[k_alpha_cutoff_constant] = std::bit_cast<uint32_t>(k_alpha_cutoff);
-        stamp_constants[k_depth_offset_constant] = std::bit_cast<uint32_t>(k_depth_offset);
+        make_depth_stamp(stamp_config, stamp_constants);
 
         m_lane->stamp = flow.create_pipeline(
             stamp_config, destination.colors, depth_format, 0U, stamp_constants);
@@ -1586,23 +1606,11 @@ void RenderProcessor::retire_current_pipeline()
         entry.first->remove_pipeline_window(m_lane->pipeline);
     }
 
-    if (const auto stamp = std::exchange(m_lane->stamp, Portal::Graphics::INVALID_RENDER_PIPELINE);
-        stamp != Portal::Graphics::INVALID_RENDER_PIPELINE) {
-        if (!m_lane->window) {
-            Portal::Graphics::get_shader_foundry().release_after_submit([stamp] {
-                Portal::Graphics::get_render_flow().destroy_pipeline(stamp);
-            });
-        } else {
-            uint64_t stamp_frame = std::numeric_limits<uint64_t>::max();
-            if (m_display_service && m_display_service->get_submitted_frame_count) {
-                stamp_frame = m_display_service->get_submitted_frame_count(m_lane->window);
-            }
-            m_retired.push_back({ .pipeline = stamp,
-                .window = m_lane->window,
-                .transform_ubo = nullptr,
-                .after_frame = stamp_frame });
-        }
+    retire_pipeline(std::exchange(m_lane->stamp, Portal::Graphics::INVALID_RENDER_PIPELINE));
+    for (const auto& [key, held] : m_lane->passes) {
+        retire_pipeline(held.pipeline);
     }
+    m_lane->passes.clear();
 
     if (!m_lane->window) {
         auto retired = std::make_shared<RetiredPipeline>(RetiredPipeline {
@@ -1630,6 +1638,186 @@ void RenderProcessor::retire_current_pipeline()
     m_lane->written_transform.reset();
 
     m_lane->pipeline = Portal::Graphics::INVALID_RENDER_PIPELINE;
+}
+
+void RenderProcessor::retire_pipeline(Portal::Graphics::RenderPipelineID pipeline)
+{
+    if (pipeline == Portal::Graphics::INVALID_RENDER_PIPELINE) {
+        return;
+    }
+
+    if (!m_lane->window) {
+        Portal::Graphics::get_shader_foundry().release_after_submit([pipeline] {
+            Portal::Graphics::get_render_flow().destroy_pipeline(pipeline);
+        });
+        return;
+    }
+
+    uint64_t after_frame = std::numeric_limits<uint64_t>::max();
+    if (m_display_service && m_display_service->get_submitted_frame_count) {
+        after_frame = m_display_service->get_submitted_frame_count(m_lane->window);
+    }
+    m_retired.push_back({ .pipeline = pipeline,
+        .window = m_lane->window,
+        .transform_ubo = nullptr,
+        .after_frame = after_frame });
+}
+
+void RenderProcessor::set_transparent(bool transparent)
+{
+    if (m_transparent == transparent) {
+        return;
+    }
+    m_transparent = transparent;
+    invalidate_pipelines();
+}
+
+RenderProcessor::Lane* RenderProcessor::find_pipeline_lane(Portal::Graphics::RenderPipelineID id) const
+{
+    if (id == Portal::Graphics::INVALID_RENDER_PIPELINE) {
+        return nullptr;
+    }
+    const auto found = std::ranges::find_if(m_lanes, [id](const auto& lane) { return lane->pipeline == id; });
+    return found == m_lanes.end() ? nullptr : found->get();
+}
+
+bool RenderProcessor::draws_transparent(Portal::Graphics::RenderPipelineID id) const
+{
+    const auto* lane = find_pipeline_lane(id);
+    return m_transparent && lane && lane->fragment == Portal::Graphics::INVALID_SHADER;
+}
+
+bool RenderProcessor::blends_over_depth(Portal::Graphics::RenderPipelineID id) const
+{
+    const auto* lane = find_pipeline_lane(id);
+    return !m_transparent && lane && lane->fragment == Portal::Graphics::INVALID_SHADER
+        && is_alpha_blending_enabled() && m_depth_enabled && lane->depth != vk::Format::eUndefined;
+}
+
+Portal::Graphics::ShaderID RenderProcessor::pass_shader(
+    Portal::Graphics::ShaderID source, Portal::Graphics::FragmentPass pass)
+{
+    const auto key = std::make_pair(source, pass);
+    if (const auto held = m_pass_shaders.find(key); held != m_pass_shaders.end()) {
+        return held->second;
+    }
+    const auto derived = Portal::Graphics::get_shader_foundry().load_fragment_pass(source, pass, k_nearest_binding);
+    m_pass_shaders.emplace(key, derived);
+    return derived;
+}
+
+Portal::Graphics::RenderPipelineID RenderProcessor::pass_pipeline(
+    Portal::Graphics::FragmentPass pass,
+    bool stamp,
+    const Portal::Graphics::ImageTarget& layers,
+    vk::Format scope_depth)
+{
+    using Portal::Graphics::BlendFactor;
+    using Portal::Graphics::FragmentPass;
+
+    const bool by_depth = pass == FragmentPass::Behind || pass == FragmentPass::Front;
+    const bool gathers = pass == FragmentPass::Accumulate;
+    const vk::Format depth = pass == FragmentPass::NearestDepth ? layers.depth_format()
+        : gathers                                               ? scope_depth
+                                                                : m_lane->depth;
+
+    const auto key = std::make_pair(pass, stamp);
+    if (const auto held = m_lane->passes.find(key); held != m_lane->passes.end()) {
+        if (held->second.depth == depth) {
+            return held->second.pipeline;
+        }
+        retire_pipeline(held->second.pipeline);
+        m_lane->passes.erase(held);
+    }
+
+    auto config = *m_lane->config;
+    auto constants = m_lane->built_constants;
+    config.fragment_shader = pass_shader(m_fragment_shader_id, pass);
+    auto colors = by_depth ? describe().colors : layers.color_formats();
+
+    if (by_depth) {
+        if (stamp) {
+            make_depth_stamp(config, constants);
+        }
+        if (config.descriptor_sets.empty() || config.descriptor_sets.front().front().set != 0) {
+            config.descriptor_sets.emplace(config.descriptor_sets.begin());
+        }
+        auto& set_zero = config.descriptor_sets.front();
+        set_zero.push_back({ .set = 0,
+            .binding = k_nearest_binding,
+            .type = vk::DescriptorType::eCombinedImageSampler,
+            .buffer_info = {},
+            .name = "nearestTransparent",
+            .count = 1 });
+    } else {
+        config.blend_attachments.assign(colors.size(), {});
+        for (auto& blend : config.blend_attachments) {
+            blend.blend_enable = true;
+        }
+        auto& first = config.blend_attachments[0];
+        auto& second = config.blend_attachments[1];
+        if (gathers) {
+            first.src_color_factor = first.src_alpha_factor = BlendFactor::ONE;
+            first.dst_color_factor = first.dst_alpha_factor = BlendFactor::ONE;
+            second.src_color_factor = second.src_alpha_factor = BlendFactor::ONE;
+            second.dst_color_factor = BlendFactor::ONE_MINUS_SRC_COLOR;
+            second.dst_alpha_factor = BlendFactor::ONE_MINUS_SRC_ALPHA;
+            config.depth_stencil.depth_write_enable = false;
+            config.depth_stencil.depth_test_enable &= depth != vk::Format::eUndefined;
+        } else {
+            for (auto& blend : config.blend_attachments) {
+                blend.src_color_factor = blend.src_alpha_factor = BlendFactor::ZERO;
+                blend.dst_color_factor = blend.dst_alpha_factor = BlendFactor::ONE;
+            }
+            config.depth_stencil.depth_test_enable = true;
+            config.depth_stencil.depth_write_enable = true;
+            config.depth_stencil.depth_compare_op = Portal::Graphics::CompareOp::LESS;
+        }
+    }
+
+    PassPipeline built { .depth = depth };
+    if (config.fragment_shader != Portal::Graphics::INVALID_SHADER) {
+        built.pipeline = Portal::Graphics::get_render_flow().create_pipeline(config, colors, depth, 0U, constants);
+    }
+    m_lane->passes.emplace(key, built);
+    return built.pipeline;
+}
+
+Portal::Graphics::CommandBufferID RenderProcessor::record_pass(
+    const std::shared_ptr<VKBuffer>& buffer,
+    Portal::Graphics::RenderPipelineID pipeline,
+    Portal::Graphics::FragmentPass pass,
+    const Portal::Graphics::ImageTarget& layers,
+    vk::Format scope_depth)
+{
+    using Portal::Graphics::FragmentPass;
+
+    auto* lane = find_pipeline_lane(pipeline);
+    if (!lane) {
+        return Portal::Graphics::INVALID_COMMAND_BUFFER;
+    }
+
+    ActiveLane scope(*this, *lane);
+    if (!m_initialized || !is_visible(buffer) || !destination_ready(*m_lane)) {
+        return Portal::Graphics::INVALID_COMMAND_BUFFER;
+    }
+    const auto state = m_buffer_info.find(buffer);
+    if (state == m_buffer_info.end() || !state->second.geometry_prepared) {
+        return Portal::Graphics::INVALID_COMMAND_BUFFER;
+    }
+
+    const bool by_depth = pass == FragmentPass::Behind || pass == FragmentPass::Front;
+    std::vector<Portal::Graphics::RenderPipelineID> pipelines { pass_pipeline(pass, false, layers, scope_depth) };
+    if (by_depth && m_lane->stamp != Portal::Graphics::INVALID_RENDER_PIPELINE) {
+        pipelines.push_back(pass_pipeline(pass, true, layers, scope_depth));
+    }
+    if (std::ranges::find(pipelines, Portal::Graphics::INVALID_RENDER_PIPELINE) != pipelines.end()) {
+        return Portal::Graphics::INVALID_COMMAND_BUFFER;
+    }
+
+    const auto colors = by_depth ? describe().colors : layers.color_formats();
+    return record_commands(buffer, state->second, pipelines, colors, m_lane->passes.at({ pass, false }).depth,
+        by_depth ? layers.depth_image() : nullptr);
 }
 
 void RenderProcessor::collect_retired_pipelines()
@@ -1741,6 +1929,32 @@ void RenderProcessor::collect_engine_writes(
 
 void RenderProcessor::record_draw(const std::shared_ptr<VKBuffer>& buffer, const BufferState& state)
 {
+    register_pipeline(buffer);
+
+    std::vector<Portal::Graphics::RenderPipelineID> pipelines { m_lane->pipeline };
+    if (m_lane->stamp != Portal::Graphics::INVALID_RENDER_PIPELINE) {
+        pipelines.push_back(m_lane->stamp);
+    }
+
+    const auto cmd_id = record_commands(buffer, state, pipelines, describe().colors, m_lane->depth, nullptr);
+    if (cmd_id == Portal::Graphics::INVALID_COMMAND_BUFFER) {
+        return;
+    }
+    buffer->set_pipeline_command(m_lane->pipeline, cmd_id);
+
+    MF_RT_TRACE(Journal::Component::Buffers, Journal::Context::BufferProcessing,
+        "Recorded secondary command buffer {} for {}",
+        cmd_id, destination_name());
+}
+
+Portal::Graphics::CommandBufferID RenderProcessor::record_commands(
+    const std::shared_ptr<VKBuffer>& buffer,
+    const BufferState& state,
+    std::span<const Portal::Graphics::RenderPipelineID> pipelines,
+    std::span<const vk::Format> colors,
+    vk::Format depth,
+    const std::shared_ptr<Core::VKImage>& nearest)
+{
     std::vector<vk::WriteDescriptorSet> engine_writes;
     std::vector<vk::DescriptorBufferInfo> engine_buffer_infos;
     std::vector<vk::DescriptorImageInfo> engine_image_infos;
@@ -1767,17 +1981,33 @@ void RenderProcessor::record_draw(const std::shared_ptr<VKBuffer>& buffer, const
         engine_writes.push_back(write);
     }
 
-    if (const auto missing = flow.first_unwritten_push_binding(m_lane->pipeline, engine_writes)) {
-        MF_RT_ERROR(Journal::Component::Buffers, Journal::Context::BufferProcessing,
-            "Set 0 binding {} is used by the shaders but has nothing to write; draw skipped", *missing);
-        return;
+    vk::DescriptorImageInfo nearest_info;
+    if (nearest) {
+        nearest_info = vk::DescriptorImageInfo {
+            Portal::Graphics::get_sampler_factory().get_or_create(Portal::Graphics::SamplerPresets::nearest_clamped()),
+            nearest->get_image_view(), vk::ImageLayout::eShaderReadOnlyOptimal
+        };
+        vk::WriteDescriptorSet write {};
+        write.dstBinding = k_nearest_binding;
+        write.descriptorCount = 1;
+        write.descriptorType = vk::DescriptorType::eCombinedImageSampler;
+        write.pImageInfo = &nearest_info;
+        engine_writes.push_back(write);
     }
 
-    register_pipeline(buffer);
+    if (const auto missing = flow.first_unwritten_push_binding(pipelines.front(), engine_writes)) {
+        MF_RT_ERROR(Journal::Component::Buffers, Journal::Context::BufferProcessing,
+            "Set 0 binding {} is used by the shaders but has nothing to write; draw skipped", *missing);
+        return Portal::Graphics::INVALID_COMMAND_BUFFER;
+    }
 
     const DestinationInfo destination = describe();
-    auto cmd_id = foundry.begin_secondary_commands(std::span<const vk::Format> { destination.colors }, m_lane->depth);
+    auto cmd_id = foundry.begin_secondary_commands(colors, depth);
     auto cmd = foundry.get_command_buffer(cmd_id);
+
+    if (nearest) {
+        foundry.hold_image(cmd_id, nearest);
+    }
 
     for (const auto& [binding, texture] : m_texture_bindings) {
         foundry.hold_image(cmd_id, texture.texture);
@@ -1806,8 +2036,6 @@ void RenderProcessor::record_draw(const std::shared_ptr<VKBuffer>& buffer, const
         cmd.setScissor(0, 1, &scissor);
     }
 
-    flow.bind_pipeline(cmd_id, m_lane->pipeline);
-
     auto& descriptor_bindings = buffer->get_pipeline_context().descriptor_buffer_bindings;
     if (!descriptor_bindings.empty()) {
         for (const auto& binding : descriptor_bindings) {
@@ -1828,24 +2056,7 @@ void RenderProcessor::record_draw(const std::shared_ptr<VKBuffer>& buffer, const
         }
     }
 
-    flow.push_descriptors(cmd_id, m_lane->pipeline, engine_writes, engine_leases);
-
-    if (!m_descriptor_set_ids.empty()) {
-        flow.bind_descriptor_sets(
-            cmd_id, m_lane->pipeline,
-            m_descriptor_set_ids,
-            1);
-    }
-
     const auto push_data = resolve_push_constants(buffer);
-    if (!push_data.empty()) {
-        flow.push_constants(
-            cmd_id, m_lane->pipeline, push_data.data(), push_data.size());
-    }
-
-    on_before_execute(cmd_id, buffer);
-
-    flow.bind_vertex_buffers(cmd_id, { state.draw_source });
 
     const auto issue = [&] {
         if (state.vertex_count == 0)
@@ -1868,30 +2079,29 @@ void RenderProcessor::record_draw(const std::shared_ptr<VKBuffer>& buffer, const
         }
     };
 
-    issue();
-
-    if (m_lane->stamp != Portal::Graphics::INVALID_RENDER_PIPELINE) {
-        flow.bind_pipeline(cmd_id, m_lane->stamp);
-        flow.push_descriptors(cmd_id, m_lane->stamp, engine_writes, engine_leases);
+    for (size_t index = 0; index < pipelines.size(); ++index) {
+        const auto pipeline = pipelines[index];
+        flow.bind_pipeline(cmd_id, pipeline);
+        flow.push_descriptors(cmd_id, pipeline, engine_writes, engine_leases);
         if (!m_descriptor_set_ids.empty()) {
-            flow.bind_descriptor_sets(cmd_id, m_lane->stamp, m_descriptor_set_ids, 1);
+            flow.bind_descriptor_sets(cmd_id, pipeline, m_descriptor_set_ids, 1);
         }
         if (!push_data.empty()) {
-            flow.push_constants(cmd_id, m_lane->stamp, push_data.data(), push_data.size());
+            flow.push_constants(cmd_id, pipeline, push_data.data(), push_data.size());
+        }
+        if (index == 0) {
+            on_before_execute(cmd_id, buffer);
+            flow.bind_vertex_buffers(cmd_id, { state.draw_source });
         }
         issue();
     }
 
     foundry.end_commands(cmd_id);
 
-    buffer->set_pipeline_command(m_lane->pipeline, cmd_id);
     if (m_lane->window) {
         m_lane->window->track_frame_command(cmd_id);
     }
-
-    MF_RT_TRACE(Journal::Component::Buffers, Journal::Context::BufferProcessing,
-        "Recorded secondary command buffer {} for {}",
-        cmd_id, destination_name());
+    return cmd_id;
 }
 
 void RenderProcessor::on_attach(const std::shared_ptr<Buffer>& buffer)
@@ -1976,6 +2186,12 @@ void RenderProcessor::cleanup()
                 *pipeline = Portal::Graphics::INVALID_RENDER_PIPELINE;
             }
         }
+        for (const auto& [key, held] : lane->passes) {
+            if (held.pipeline != Portal::Graphics::INVALID_RENDER_PIPELINE) {
+                flow.destroy_pipeline(held.pipeline);
+            }
+        }
+        lane->passes.clear();
         if (lane->fragment != Portal::Graphics::INVALID_SHADER) {
             foundry.destroy_shader(lane->fragment);
             lane->fragment = Portal::Graphics::INVALID_SHADER;
@@ -1986,6 +2202,13 @@ void RenderProcessor::cleanup()
         flow.destroy_pipeline(retired.pipeline);
     }
     m_retired.clear();
+
+    for (const auto& [key, derived] : m_pass_shaders) {
+        if (derived != Portal::Graphics::INVALID_SHADER) {
+            foundry.destroy_shader(derived);
+        }
+    }
+    m_pass_shaders.clear();
 
     if (m_geometry_shader_id != Portal::Graphics::INVALID_SHADER) {
         foundry.destroy_shader(m_geometry_shader_id);

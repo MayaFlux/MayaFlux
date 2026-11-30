@@ -390,6 +390,9 @@ private:
     std::atomic<uint32_t> m_layer_entry { 0 };
 
     void adopt_default_table();
+
+    bool m_diffuse_blends {}; ///< The diffuse texture comes from a material that blends.
+    std::optional<Portal::Graphics::SamplerConfig> m_diffuse_sampler; ///< What its material's file states.
     void bind_layer_table();
     void write_layer_entry();
 

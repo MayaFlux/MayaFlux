@@ -3,6 +3,9 @@
 
 #include "include/mill_shape.glsl"
 
+/** Alpha below this discards. Zero for a material that blends. */
+layout(constant_id = 15) const float ALPHA_CUTOFF = 0.5;
+
 layout(location = 0) in vec3 in_color;
 layout(location = 1) in vec2 in_uv;
 layout(location = 2) in vec3 in_normal;
@@ -24,7 +27,7 @@ void main()
     }
 
     vec4 sampled = texture(diffuseTex[in_slot], mill_surface_uv(in_uv));
-    if (sampled.a < 0.5)
+    if (sampled.a < ALPHA_CUTOFF)
         discard;
 
     out_color = sampled;

@@ -50,6 +50,7 @@ public:
         RenderPipelineID pipeline_id;
         CommandBufferID command_buffer_id;
         bool needs_depth {};
+        bool above_transparency {}; ///< Drawn over transparent surfaces. Set by the batch sort.
     };
 
     /**
@@ -256,6 +257,7 @@ private:
             if (info.buffer) {
                 const auto config = info.buffer->get_render_config();
                 key = { config.draw_band.value_or(DrawBand::BASE), info.buffer->draw_rank(), config.draw_priority };
+                info.above_transparency = std::get<0>(key) > DrawBand::TRANSLUCENT;
             }
             keyed.emplace_back(key, std::move(info));
         }
@@ -480,6 +482,13 @@ private:
     bool m_attached {};
 
     void fallback_renderer(const std::shared_ptr<RootGraphicsBuffer>& root);
+
+    /** @brief The transparency images of each destination that has drawn through them. */
+    std::vector<std::pair<std::weak_ptr<void>, std::shared_ptr<Portal::Graphics::ImageTarget>>> m_transparency;
+
+    /** @brief A destination's transparency images at a size, or null when they cannot be made. */
+    [[nodiscard]] std::shared_ptr<Portal::Graphics::ImageTarget> transparency_for(
+        const std::shared_ptr<void>& destination, uint32_t width, uint32_t height);
 };
 
 } // namespace MayaFlux::Buffers

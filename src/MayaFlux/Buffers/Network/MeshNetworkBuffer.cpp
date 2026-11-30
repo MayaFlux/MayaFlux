@@ -22,6 +22,10 @@ namespace MayaFlux::Buffers {
 
 namespace {
 
+    /** The specialization constant of the alpha below which the textured mesh shaders discard. */
+    constexpr uint32_t k_alpha_cutoff_constant = 15;
+
+
     std::string layered_fragment(const std::string& named)
     {
         if (named.empty() || named == "mesh_network.frag.spv" || named == "mesh_network_textured.frag.spv") {
@@ -202,7 +206,13 @@ void MeshNetworkBuffer::setup_rendering(const RenderConfig& config)
     for (const auto& entry : m_render_config.additional_textures)
         sc.bindings[entry.name] = ShaderBinding(0, binding_idx++, vk::DescriptorType::eCombinedImageSampler);
 
+    const bool transparent = layered ? m_layer_table->blends() : m_diffuse_blends;
+    if (transparent && textured) {
+        sc.specialization_constants[k_alpha_cutoff_constant] = std::bit_cast<uint32_t>(0.0F);
+    }
+
     apply_render_config(m_render_config, sc);
+    m_render_processor->set_transparent(transparent);
     if (!m_render_config.depth_test) {
         m_render_processor->enable_depth_test(Portal::Graphics::CompareOp::LESS_OR_EQUAL);
     }
@@ -224,8 +234,13 @@ void MeshNetworkBuffer::setup_rendering(const RenderConfig& config)
         const auto& order = m_network->sorted_indices();
         for (uint32_t i = 0; i < static_cast<uint32_t>(order.size()); ++i) {
             const auto& slot = slots[order[i]];
-            if (slot.diffuse_texture)
-                m_render_processor->bind_texture({ .image = slot.diffuse_texture, .binding = 3 + i });
+            if (slot.diffuse_texture) {
+                auto sampler = m_render_config.default_sampler;
+                if (const auto held = m_slot_samplers.find(order[i]); !sampler && held != m_slot_samplers.end())
+                    sampler = held->second;
+                m_render_processor->bind_texture(
+                    { .image = slot.diffuse_texture, .sampler = sampler, .binding = 3 + i });
+            }
         }
     } else if (m_diffuse_texture && !m_render_config.default_texture_binding.empty()) {
         m_render_processor->bind_texture({ .name = m_render_config.default_texture_binding, .image = m_diffuse_texture });
@@ -279,6 +294,10 @@ void MeshNetworkBuffer::adopt_network_table()
 
     auto& loom = Portal::Graphics::get_texture_manager();
     for (uint32_t slot = 0; slot < m_network->slot_count(); ++slot) {
+        m_diffuse_blends = m_diffuse_blends || table->blends(m_network->get_slot(slot).entry);
+        if (const auto sampler = table->sampler_of(m_network->get_slot(slot).entry, 0)) {
+            m_slot_samplers.insert_or_assign(slot, *sampler);
+        }
         if (const auto colour = table->copy_image(m_network->get_slot(slot).entry, 0)) {
             m_network->set_slot_texture(slot, colour);
             loom.release_image(colour);

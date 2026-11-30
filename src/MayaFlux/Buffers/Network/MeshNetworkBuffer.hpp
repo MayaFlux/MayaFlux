@@ -193,6 +193,9 @@ private:
     RenderConfig m_render_config;
 
     void adopt_network_table();
+
+    bool m_diffuse_blends {}; ///< A slot texture comes from a material that blends.
+    std::unordered_map<uint32_t, Portal::Graphics::SamplerConfig> m_slot_samplers; ///< By slot, as files state them.
     void bind_layer_table();
     void wire_field_pass(size_t record_bytes);
     void wire_skin_passes(size_t record_bytes);

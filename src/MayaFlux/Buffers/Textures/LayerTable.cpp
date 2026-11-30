@@ -34,6 +34,7 @@ namespace {
         uint32_t width {};
         uint32_t height {};
         bool compressed {};
+        Portal::Graphics::SamplerConfig sampler;
     };
 
     struct Group {
@@ -41,13 +42,15 @@ namespace {
         uint32_t width {};
         uint32_t height {};
         uint32_t levels {};
+        Portal::Graphics::SamplerConfig sampler;
         std::vector<size_t> sources;
     };
 
     /**
      * Groups of sources that can share an array. Compressed sources share one only
      * when format, size and level count agree. Others do too, unless merged, when
-     * one format shares one array at its largest size.
+     * one format shares one array at its largest size. Sources sampled
+     * differently never share.
      */
     std::vector<Group> group_sources(const std::vector<Source>& sources, bool merged)
     {
@@ -58,12 +61,17 @@ namespace {
             const bool stretch = merged && !source.compressed;
 
             auto group = std::ranges::find_if(groups, [&](const Group& held) {
-                return held.format == source.format && held.levels == levels
+                return held.format == source.format && held.levels == levels && held.sampler == source.sampler
                     && held.sources.size() < k_max_layers
                     && (stretch || (held.width == source.width && held.height == source.height));
             });
             if (group == groups.end()) {
-                groups.push_back({ .format = source.format, .width = source.width, .height = source.height, .levels = levels });
+                groups.push_back({ .format = source.format,
+                    .width = source.width,
+                    .height = source.height,
+                    .levels = levels,
+                    .sampler = source.sampler,
+                    .sources = {} });
                 group = std::prev(groups.end());
             }
             group->width = std::max(group->width, source.width);
@@ -75,7 +83,13 @@ namespace {
 
 }
 
-std::shared_ptr<LayerTable> LayerTable::create(const std::vector<Entry>& entries, uint32_t max_extent)
+Portal::Graphics::SamplerConfig LayerTable::default_sampler()
+{
+    return { .max_anisotropy = 16.0F, .enable_mipmaps = true, .lod_bias = -1.0F };
+}
+
+std::shared_ptr<LayerTable> LayerTable::create(const std::vector<Entry>& entries, uint32_t max_extent,
+    const std::vector<std::vector<Portal::Graphics::SamplerConfig>>& samplers)
 {
     if (entries.empty()) {
         refuse("no entries");
@@ -97,13 +111,14 @@ std::shared_ptr<LayerTable> LayerTable::create(const std::vector<Entry>& entries
     table->m_images_per_entry = static_cast<uint32_t>(images);
     table->m_values_per_entry = static_cast<uint32_t>(values);
 
-    if (!table->build_arrays(entries, max_extent) || !table->build_records(entries)) {
+    if (!table->build_arrays(entries, max_extent, samplers) || !table->build_records(entries)) {
         return nullptr;
     }
     return table;
 }
 
-bool LayerTable::build_arrays(const std::vector<Entry>& entries, uint32_t max_extent)
+bool LayerTable::build_arrays(const std::vector<Entry>& entries, uint32_t max_extent,
+    const std::vector<std::vector<Portal::Graphics::SamplerConfig>>& samplers)
 {
     auto& loom = Portal::Graphics::get_texture_manager();
     const auto clamped = [max_extent](uint32_t extent) {
@@ -112,17 +127,29 @@ bool LayerTable::build_arrays(const std::vector<Entry>& entries, uint32_t max_ex
 
     std::vector<Source> sources;
     std::vector<size_t> shown;
-    std::unordered_map<const Core::VKImage*, size_t> placed;
+    std::map<std::pair<const Core::VKImage*, size_t>, size_t> placed;
+    std::vector<Portal::Graphics::SamplerConfig> kinds { default_sampler() };
     constexpr size_t k_absent = std::numeric_limits<size_t>::max();
     shown.reserve(static_cast<size_t>(m_entry_count) * m_images_per_entry);
 
-    for (const auto& entry : entries) {
-        for (const auto& image : entry.first) {
+    for (size_t index = 0; index < entries.size(); ++index) {
+        for (size_t position = 0; position < entries[index].first.size(); ++position) {
+            const auto& image = entries[index].first[position];
             if (!image) {
                 shown.push_back(k_absent);
                 continue;
             }
-            if (const auto found = placed.find(image.get()); found != placed.end()) {
+            const auto sampler = index < samplers.size() && position < samplers[index].size()
+                ? samplers[index][position]
+                : default_sampler();
+            auto kind = std::ranges::find(kinds, sampler);
+            if (kind == kinds.end()) {
+                kind = kinds.insert(kinds.end(), sampler);
+            }
+            const std::pair key { static_cast<const Core::VKImage*>(image.get()),
+                static_cast<size_t>(std::distance(kinds.begin(), kind)) };
+
+            if (const auto found = placed.find(key); found != placed.end()) {
                 shown.push_back(found->second);
                 continue;
             }
@@ -137,7 +164,8 @@ bool LayerTable::build_arrays(const std::vector<Entry>& entries, uint32_t max_ex
                 .format = *format,
                 .width = clamped(image->get_width()),
                 .height = clamped(image->get_height()),
-                .compressed = Kakshya::block_bytes(*format) > 0
+                .compressed = Kakshya::block_bytes(*format) > 0,
+                .sampler = sampler
             };
             if (source.compressed
                 && (source.width != image->get_width() || source.height != image->get_height())) {
@@ -145,7 +173,7 @@ bool LayerTable::build_arrays(const std::vector<Entry>& entries, uint32_t max_ex
                 source.compressed = false;
             }
 
-            placed.emplace(image.get(), sources.size());
+            placed.emplace(key, sources.size());
             shown.push_back(sources.size());
             sources.push_back(std::move(source));
         }
@@ -161,6 +189,12 @@ bool LayerTable::build_arrays(const std::vector<Entry>& entries, uint32_t max_ex
                 source.format = Kakshya::decompressed_format(source.format);
                 source.compressed = false;
             }
+        }
+        groups = group_sources(sources, true);
+    }
+    if (groups.size() > k_arrays) {
+        for (auto& source : sources) {
+            source.sampler = default_sampler();
         }
         groups = group_sources(sources, true);
     }
@@ -189,6 +223,7 @@ bool LayerTable::build_arrays(const std::vector<Entry>& entries, uint32_t max_ex
 
         const auto array_index = m_used_arrays;
         m_formats.at(m_used_arrays) = group.format;
+        m_samplers.at(m_used_arrays) = group.sampler;
         m_arrays.at(m_used_arrays++) = array;
 
         for (uint32_t layer = 0; layer < group.sources.size(); ++layer) {
@@ -230,6 +265,7 @@ bool LayerTable::build_arrays(const std::vector<Entry>& entries, uint32_t max_ex
             return refuse("the placeholder array could not be created");
         }
         std::fill(m_arrays.begin() + m_used_arrays, m_arrays.end(), m_placeholder);
+        std::fill(m_samplers.begin() + m_used_arrays, m_samplers.end(), default_sampler());
     }
     return true;
 }
@@ -308,6 +344,15 @@ std::optional<std::pair<uint32_t, uint32_t>> LayerTable::location(uint32_t entry
     return std::pair { reference >> k_layer_bits, reference & k_layer_mask };
 }
 
+std::optional<Portal::Graphics::SamplerConfig> LayerTable::sampler_of(uint32_t entry, uint32_t position) const
+{
+    const auto at = location(entry, position);
+    if (!at) {
+        return std::nullopt;
+    }
+    return m_samplers.at(at->first);
+}
+
 std::optional<Kakshya::ImageData> LayerTable::download_image(uint32_t entry, uint32_t position) const
 {
     const auto at = location(entry, position);
@@ -329,6 +374,27 @@ std::optional<Kakshya::ImageData> LayerTable::download_image(uint32_t entry, uin
     }
     loom.release_image(layer);
     return pixels;
+}
+
+bool LayerTable::blends(std::optional<uint32_t> entry) const
+{
+    constexpr uint32_t k_surface_images = 6;
+    constexpr uint32_t k_surface_values = 15;
+    constexpr uint32_t k_alpha_value = 2;
+    constexpr float k_blend_mode = 2.0F;
+
+    if (m_images_per_entry != k_surface_images || m_values_per_entry != k_surface_values) {
+        return false;
+    }
+
+    const auto holds = [this](uint32_t index) {
+        const auto values = get_values(index);
+        return values.size() > k_alpha_value && values[k_alpha_value].z == k_blend_mode;
+    };
+    if (entry) {
+        return holds(*entry);
+    }
+    return std::ranges::any_of(std::views::iota(0U, m_entry_count), holds);
 }
 
 std::shared_ptr<Core::VKImage> LayerTable::copy_image(uint32_t entry, uint32_t position) const
@@ -436,11 +502,9 @@ void LayerTable::declare_bindings(ShaderConfig& config) const
 void LayerTable::bind_arrays(const std::shared_ptr<RenderProcessor>& renderer,
     const std::optional<Portal::Graphics::SamplerConfig>& sampler) const
 {
-    const auto used = sampler.value_or(Portal::Graphics::SamplerConfig {
-        .max_anisotropy = 16.0F, .enable_mipmaps = true, .lod_bias = -1.0F });
     for (uint32_t i = 0; i < k_arrays; ++i) {
         renderer->bind_texture({ .image = m_arrays.at(i),
-            .sampler = used,
+            .sampler = sampler.value_or(m_samplers.at(i)),
             .binding = k_first_array_binding + i });
     }
 }

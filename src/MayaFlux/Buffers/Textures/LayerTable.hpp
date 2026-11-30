@@ -79,7 +79,11 @@ public:
      * @param entries One per index. All have the same number of images and of values.
      *        A source is a single layer 2D color image.
      * @param max_extent Largest width or height of an array. Zero keeps the sources' own.
+     * @param samplers How each image is sampled, by entry and position. Empty, or an
+     *        entry left empty, samples with default_sampler().
      *
+     * Images sampled differently take arrays of their own, until the arrays run
+     * out, when they share and are sampled with default_sampler().
      * Sources of one format are stretched to their largest size only where one
      * array per size would take more than k_arrays. Block compressed sources are
      * copied as they are, with the levels they hold, and are decompressed where
@@ -87,7 +91,14 @@ public:
      * @return nullptr, with the reason logged, for unusable entries or more than k_arrays formats.
      */
     [[nodiscard]] static std::shared_ptr<LayerTable> create(
-        const std::vector<Entry>& entries, uint32_t max_extent = 0);
+        const std::vector<Entry>& entries, uint32_t max_extent = 0,
+        const std::vector<std::vector<Portal::Graphics::SamplerConfig>>& samplers = {});
+
+    /** @brief Linear with mip levels, 16x anisotropy and a level bias of -1. */
+    [[nodiscard]] static Portal::Graphics::SamplerConfig default_sampler();
+
+    /** @brief How an entry's image is sampled, or nullopt where it has none. */
+    [[nodiscard]] std::optional<Portal::Graphics::SamplerConfig> sampler_of(uint32_t entry, uint32_t position) const;
 
     ~LayerTable();
 
@@ -110,6 +121,13 @@ public:
 
     /** @brief The values of an entry, empty for one past the end. */
     [[nodiscard]] std::vector<glm::vec4> get_values(uint32_t entry) const;
+
+    /**
+     * @brief Whether an entry, or with none given any entry, holds a surface that blends.
+     *
+     * False for a table of a caller's own shape.
+     */
+    [[nodiscard]] bool blends(std::optional<uint32_t> entry = std::nullopt) const;
 
     /** @brief The array and layer holding an entry's image, or nullopt where it has none. */
     [[nodiscard]] std::optional<std::pair<uint32_t, uint32_t>> location(uint32_t entry, uint32_t position) const;
@@ -145,8 +163,8 @@ public:
 
     /**
      * @brief Bind the arrays to a renderer whose config declared them.
-     * @param sampler How every array is sampled. Unset samples with mip levels, 16x
-     *        anisotropy and a level bias of -1.
+     * @param sampler How every array is sampled. Unset samples each as the table
+     *        was created to.
      */
     void bind_arrays(const std::shared_ptr<RenderProcessor>& renderer,
         const std::optional<Portal::Graphics::SamplerConfig>& sampler = std::nullopt) const;
@@ -154,7 +172,8 @@ public:
 private:
     LayerTable() = default;
 
-    [[nodiscard]] bool build_arrays(const std::vector<Entry>& entries, uint32_t max_extent);
+    [[nodiscard]] bool build_arrays(const std::vector<Entry>& entries, uint32_t max_extent,
+        const std::vector<std::vector<Portal::Graphics::SamplerConfig>>& samplers);
     [[nodiscard]] bool build_records(const std::vector<Entry>& entries);
     [[nodiscard]] uint32_t reference_words() const noexcept { return (m_images_per_entry + 3) / 4; }
     [[nodiscard]] uint32_t stride_words() const noexcept { return reference_words() + m_values_per_entry; }
@@ -167,6 +186,7 @@ private:
     std::vector<uint32_t> m_references;
     std::array<std::shared_ptr<Core::VKImage>, k_arrays> m_arrays;
     std::array<Kakshya::ImageFormat, k_arrays> m_formats {};
+    std::array<Portal::Graphics::SamplerConfig, k_arrays> m_samplers {};
     std::shared_ptr<Core::VKImage> m_placeholder;
     VKBufferResources::GenerationSlot m_records;
     uint64_t m_records_address {};

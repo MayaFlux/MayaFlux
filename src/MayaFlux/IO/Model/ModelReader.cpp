@@ -165,6 +165,35 @@ namespace {
             Portal::Graphics::get_texture_manager().supports_block_compression()));
     }
 
+    /** @brief The filters a texture's sampler states, in the numbering glTF uses. */
+    void read_filters(const aiMaterial& material, aiTextureType type, unsigned int index,
+        Kakshya::MeshAssemblyTexture& texture)
+    {
+        using Kakshya::MeshAssemblyFilter;
+        using Kakshya::MeshAssemblyMipFilter;
+        constexpr int k_nearest = 9728;
+        constexpr int k_linear = 9729;
+        constexpr int k_first_mipmapped = 9984;
+        constexpr int k_last_mipmapped = 9987;
+
+        int code {};
+        if (material.Get(AI_MATKEY_GLTF_MAPPINGFILTER_MAG(type, index), code) == AI_SUCCESS
+            && (code == k_nearest || code == k_linear)) {
+            texture.mag_filter = code == k_nearest ? MeshAssemblyFilter::Nearest : MeshAssemblyFilter::Linear;
+        }
+        if (material.Get(AI_MATKEY_GLTF_MAPPINGFILTER_MIN(type, index), code) != AI_SUCCESS) {
+            return;
+        }
+        if (code == k_nearest || code == k_linear) {
+            texture.min_filter = code == k_nearest ? MeshAssemblyFilter::Nearest : MeshAssemblyFilter::Linear;
+            texture.mip_filter = MeshAssemblyMipFilter::None;
+        } else if (code >= k_first_mipmapped && code <= k_last_mipmapped) {
+            const int kind = code - k_first_mipmapped;
+            texture.min_filter = kind % 2 == 0 ? MeshAssemblyFilter::Nearest : MeshAssemblyFilter::Linear;
+            texture.mip_filter = kind < 2 ? MeshAssemblyMipFilter::Nearest : MeshAssemblyMipFilter::Linear;
+        }
+    }
+
     std::optional<Kakshya::MeshAssemblyTexture> texture_at(
         const aiScene& scene, const aiMaterial& material,
         aiTextureType type, unsigned int index, EmbeddedImages& decoded)
@@ -201,6 +230,7 @@ namespace {
         if (material.Get(AI_MATKEY_MAPPINGMODE_V(type, index), mode) == AI_SUCCESS) {
             texture.wrap_v = wrap(mode);
         }
+        read_filters(material, type, index, texture);
         aiUVTransform transform;
         if (material.Get(AI_MATKEY_UVTRANSFORM(type, index), transform) == AI_SUCCESS) {
             texture.transform = Kakshya::MeshAssemblyUvTransform {

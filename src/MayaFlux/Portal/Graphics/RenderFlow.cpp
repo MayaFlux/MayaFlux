@@ -1,6 +1,7 @@
 #include "RenderFlow.hpp"
 
 #include "ImageTarget.hpp"
+#include "SamplerForge.hpp"
 #include "TextureLoom.hpp"
 
 #include "MayaFlux/Core/Backends/Graphics/Vulkan/ImageAccess.hpp"
@@ -219,6 +220,10 @@ void RenderFlow::shutdown()
             "Cannot shutdown RenderFlow: Vulkan device is null");
         return;
     }
+
+    m_composite_pipelines.clear();
+    m_composite_vertex = INVALID_SHADER;
+    m_composite_fragment = INVALID_SHADER;
 
     cleanup_pipelines();
 
@@ -1096,6 +1101,157 @@ void RenderFlow::end_rendering(CommandBufferID cmd_id, ImageTarget& target, uint
         "Ended dynamic rendering into an image target");
 }
 
+void RenderFlow::accumulate_transparency(
+    CommandBufferID cmd_id,
+    ImageTarget& layers,
+    vk::ImageView depth,
+    bool depth_drawn,
+    std::span<const CommandBufferID> draws)
+{
+    auto cmd = m_shader_foundry->get_command_buffer(cmd_id);
+    if (!cmd || layers.attachment_count() < 2) {
+        MF_RT_ERROR(Journal::Component::Portal, Journal::Context::Rendering,
+            "Cannot accumulate transparency without a command buffer and two images");
+        return;
+    }
+
+    constexpr auto depth_stages = vk::PipelineStageFlagBits2::eEarlyFragmentTests
+        | vk::PipelineStageFlagBits2::eLateFragmentTests;
+    if (depth && depth_drawn) {
+        m_shader_foundry->memory_barrier(cmd_id,
+            vk::AccessFlagBits2::eDepthStencilAttachmentWrite,
+            vk::AccessFlagBits2::eDepthStencilAttachmentRead | vk::AccessFlagBits2::eDepthStencilAttachmentWrite,
+            depth_stages, depth_stages);
+    }
+
+    std::array<vk::RenderingAttachmentInfo, 2> colors {};
+    for (size_t index = 0; index < colors.size(); ++index) {
+        const auto& image = layers.image(index);
+        m_shader_foundry->hold_image(cmd_id, image);
+        Core::record_image_barrier(cmd, image->get_image(), { vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1 },
+            resting_use(image), Core::ImageAccess::COLOR_ATTACHMENT);
+
+        colors[index].imageView = image->get_image_view();
+        colors[index].imageLayout = vk::ImageLayout::eColorAttachmentOptimal;
+        colors[index].loadOp = vk::AttachmentLoadOp::eClear;
+        colors[index].storeOp = vk::AttachmentStoreOp::eStore;
+        colors[index].clearValue.color = vk::ClearColorValue(std::array<float, 4> {});
+    }
+
+    vk::RenderingAttachmentInfo depth_attachment {};
+    if (depth) {
+        depth_attachment.imageView = depth;
+        depth_attachment.imageLayout = vk::ImageLayout::eDepthStencilAttachmentOptimal;
+        depth_attachment.loadOp = depth_drawn ? vk::AttachmentLoadOp::eLoad : vk::AttachmentLoadOp::eClear;
+        depth_attachment.storeOp = vk::AttachmentStoreOp::eStore;
+        depth_attachment.clearValue.depthStencil = vk::ClearDepthStencilValue { 1.0F, 0 };
+    }
+
+    vk::RenderingInfo rendering_info {};
+    rendering_info.flags = vk::RenderingFlagBits::eContentsSecondaryCommandBuffers;
+    rendering_info.renderArea.extent = vk::Extent2D { layers.width(), layers.height() };
+    rendering_info.layerCount = 1;
+    rendering_info.colorAttachmentCount = static_cast<uint32_t>(colors.size());
+    rendering_info.pColorAttachments = colors.data();
+    rendering_info.pDepthAttachment = depth ? &depth_attachment : nullptr;
+
+    cmd.beginRendering(rendering_info);
+
+    std::vector<vk::CommandBuffer> secondaries;
+    for (const auto id : draws) {
+        if (auto secondary = m_shader_foundry->get_command_buffer(id)) {
+            secondaries.push_back(secondary);
+        }
+    }
+    if (!secondaries.empty()) {
+        cmd.executeCommands(secondaries);
+    }
+
+    end_rendering(cmd_id, layers, 0, false);
+}
+
+CommandBufferID RenderFlow::record_transparency_composite(
+    const ImageTarget& layers, std::span<const vk::Format> colors)
+{
+    constexpr uint32_t k_accumulated_binding = 1;
+    constexpr uint32_t k_coverage_binding = 2;
+
+    if (colors.empty() || layers.attachment_count() < 2) {
+        return INVALID_COMMAND_BUFFER;
+    }
+
+    if (m_composite_vertex == INVALID_SHADER) {
+        m_composite_vertex = m_shader_foundry->load_shader("transparency.vert.spv", ShaderStage::VERTEX);
+        m_composite_fragment = m_shader_foundry->load_shader("transparency.frag.spv", ShaderStage::FRAGMENT);
+    }
+
+    const std::vector<vk::Format> formats(colors.begin(), colors.end());
+    auto held = std::ranges::find(m_composite_pipelines, formats,
+        &std::pair<std::vector<vk::Format>, RenderPipelineID>::first);
+
+    if (held == m_composite_pipelines.end()) {
+        RenderPipelineConfig config;
+        config.vertex_shader = m_composite_vertex;
+        config.fragment_shader = m_composite_fragment;
+        config.topology = PrimitiveTopology::TRIANGLE_LIST;
+        config.rasterization.cull_mode = CullMode::NONE;
+        config.depth_stencil.depth_test_enable = false;
+        config.depth_stencil.depth_write_enable = false;
+        config.use_vertex_shader_reflection = false;
+
+        auto over = BlendAttachmentConfig::alpha_blend();
+        over.dst_alpha_factor = BlendFactor::ONE_MINUS_SRC_ALPHA;
+        config.blend_attachments.push_back(over);
+
+        BlendAttachmentConfig untouched;
+        untouched.blend_enable = true;
+        untouched.src_color_factor = untouched.src_alpha_factor = BlendFactor::ZERO;
+        untouched.dst_color_factor = untouched.dst_alpha_factor = BlendFactor::ONE;
+        config.blend_attachments.resize(formats.size(), untouched);
+
+        config.descriptor_sets = { {
+            { .set = 0, .binding = k_accumulated_binding, .type = vk::DescriptorType::eCombinedImageSampler,
+                .buffer_info = {}, .name = "accumulated", .count = 1 },
+            { .set = 0, .binding = k_coverage_binding, .type = vk::DescriptorType::eCombinedImageSampler,
+                .buffer_info = {}, .name = "coverage", .count = 1 },
+        } };
+
+        const auto pipeline = create_pipeline(config, formats, vk::Format::eUndefined, 0U);
+        if (pipeline == INVALID_RENDER_PIPELINE) {
+            return INVALID_COMMAND_BUFFER;
+        }
+        held = m_composite_pipelines.insert(m_composite_pipelines.end(), { formats, pipeline });
+    }
+
+    const auto cmd_id = m_shader_foundry->begin_secondary_commands(std::span<const vk::Format> { formats });
+    auto cmd = m_shader_foundry->get_command_buffer(cmd_id);
+
+    const auto width = static_cast<float>(layers.width());
+    const auto height = static_cast<float>(layers.height());
+    cmd.setViewport(0, vk::Viewport { 0.0F, 0.0F, width, height, 0.0F, 1.0F });
+    cmd.setScissor(0, vk::Rect2D { {}, { layers.width(), layers.height() } });
+    bind_pipeline(cmd_id, held->second);
+
+    const auto sampler = get_sampler_factory().get_or_create(SamplerPresets::nearest_clamped());
+    std::array<vk::DescriptorImageInfo, 2> images {};
+    std::vector<vk::WriteDescriptorSet> writes(images.size());
+    for (size_t index = 0; index < images.size(); ++index) {
+        images[index] = vk::DescriptorImageInfo {
+            sampler, layers.image(index)->get_image_view(), vk::ImageLayout::eShaderReadOnlyOptimal
+        };
+        writes[index].dstBinding = k_accumulated_binding + static_cast<uint32_t>(index);
+        writes[index].descriptorCount = 1;
+        writes[index].descriptorType = vk::DescriptorType::eCombinedImageSampler;
+        writes[index].pImageInfo = &images[index];
+        m_shader_foundry->hold_image(cmd_id, layers.image(index));
+    }
+    push_descriptors(cmd_id, held->second, writes);
+    draw(cmd_id, 3);
+
+    m_shader_foundry->end_commands(cmd_id);
+    return cmd_id;
+}
+
 Core::TimelinePoint RenderFlow::draw_image_target(
     ImageTarget& target,
     const std::vector<CommandBufferID>& secondary_ids,
@@ -1117,7 +1273,10 @@ Core::TimelinePoint RenderFlow::draw_image_target_split(
     ImageTarget& target,
     const std::vector<std::pair<CommandBufferID, bool>>& draws,
     uint32_t layer,
-    std::optional<bool> clear)
+    std::optional<bool> clear,
+    const std::function<void(CommandBufferID)>& before,
+    size_t break_at,
+    const std::function<bool(CommandBufferID, bool)>& between)
 {
     const auto primary_id = m_shader_foundry->begin_commands(ShaderFoundry::CommandBufferType::GRAPHICS);
     auto primary = m_shader_foundry->get_command_buffer(primary_id);
@@ -1134,19 +1293,29 @@ Core::TimelinePoint RenderFlow::draw_image_target_split(
         if (target.depth_image())
             m_shader_foundry->hold_image(primary_id, target.depth_image());
 
+        if (before) {
+            before(primary_id);
+        }
+
         size_t drawn = 0;
         bool depth_drawn = false;
+        bool broken = !between;
+        bool opened = false;
         auto first = draws.begin();
+        const auto split = draws.begin() + static_cast<std::ptrdiff_t>(std::min(break_at, draws.size()));
         do {
-            const bool depth = first != draws.end() && first->second;
-            const auto last = std::find_if(first, draws.end(),
+            const auto limit = !broken && first <= split ? split : draws.end();
+            const bool depth = first != limit && first->second;
+            const auto last = std::find_if(first, limit,
                 [depth](const auto& draw) { return draw.second != depth; });
-            const bool depth_later = std::any_of(last, draws.end(),
+            const bool breaks = !broken && last == split;
+            const bool depth_later = (!broken && !breaks) || std::any_of(last, draws.end(),
                 [](const auto& draw) { return draw.second; });
+            const bool store = depth_later || breaks;
 
             begin_rendering(primary_id, target, depth, layer,
-                first == draws.begin() ? clear : std::optional<bool> { false },
-                depth && depth_drawn, depth && depth_later);
+                opened ? std::optional<bool> { false } : clear,
+                depth && depth_drawn, depth && store);
 
             std::vector<vk::CommandBuffer> secondaries;
             for (auto draw = first; draw != last; ++draw) {
@@ -1157,11 +1326,17 @@ Core::TimelinePoint RenderFlow::draw_image_target_split(
                 primary.executeCommands(secondaries);
             drawn += secondaries.size();
 
-            end_rendering(primary_id, target, layer, !depth_later && keeps_depth(target, depth));
+            end_rendering(primary_id, target, layer, !store && keeps_depth(target, depth));
 
+            opened = true;
             depth_drawn = depth_drawn || depth;
             first = last;
-        } while (first != draws.end());
+
+            if (breaks) {
+                depth_drawn = between(primary_id, depth_drawn) || depth_drawn;
+                broken = true;
+            }
+        } while (first != draws.end() || !broken);
 
         const auto fence = m_shader_foundry->submit_async(primary_id);
         const auto point = m_shader_foundry->fence_point(fence);

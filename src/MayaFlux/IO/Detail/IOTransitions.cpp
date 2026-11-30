@@ -184,6 +184,73 @@ namespace {
         return format == Kakshya::ImageFormat::BC5_SNORM ? 2.0F : 0.0F;
     }
 
+    /** @brief How a table samples a texture: what its file states, over the table's default. */
+    Portal::Graphics::SamplerConfig table_sampler(const Kakshya::MeshAssemblyTexture& texture)
+    {
+        using Portal::Graphics::FilterMode;
+        const auto mode = [](Kakshya::MeshAssemblyFilter filter) {
+            return filter == Kakshya::MeshAssemblyFilter::Nearest ? FilterMode::NEAREST : FilterMode::LINEAR;
+        };
+
+        auto sampler = Buffers::LayerTable::default_sampler();
+        if (texture.mag_filter) {
+            sampler.mag_filter = mode(*texture.mag_filter);
+        }
+        if (texture.min_filter) {
+            sampler.min_filter = mode(*texture.min_filter);
+        }
+        if (texture.mip_filter == Kakshya::MeshAssemblyMipFilter::None) {
+            sampler.enable_mipmaps = false;
+        } else if (texture.mip_filter) {
+            const auto between = texture.mip_filter == Kakshya::MeshAssemblyMipFilter::Nearest
+                ? FilterMode::NEAREST
+                : FilterMode::LINEAR;
+            if (between != sampler.min_filter) {
+                sampler.mip_filter = between;
+            }
+        }
+        if (sampler.min_filter == FilterMode::NEAREST || sampler.mag_filter == FilterMode::NEAREST) {
+            sampler.max_anisotropy = 1.0F;
+            sampler.lod_bias = 0.0F;
+        }
+        return sampler;
+    }
+
+    /** @brief The filters a sampler states where it departs from the table's default. */
+    void read_sampler(const Portal::Graphics::SamplerConfig& sampler, Kakshya::MeshAssemblyTexture& texture)
+    {
+        using Portal::Graphics::FilterMode;
+        if (sampler == Buffers::LayerTable::default_sampler()) {
+            return;
+        }
+        const auto filter = [](FilterMode mode) {
+            return mode == FilterMode::NEAREST ? Kakshya::MeshAssemblyFilter::Nearest : Kakshya::MeshAssemblyFilter::Linear;
+        };
+        texture.mag_filter = filter(sampler.mag_filter);
+        texture.min_filter = filter(sampler.min_filter);
+        if (!sampler.enable_mipmaps) {
+            texture.mip_filter = Kakshya::MeshAssemblyMipFilter::None;
+        } else {
+            texture.mip_filter = sampler.mip_filter.value_or(sampler.min_filter) == FilterMode::NEAREST
+                ? Kakshya::MeshAssemblyMipFilter::Nearest
+                : Kakshya::MeshAssemblyMipFilter::Linear;
+        }
+    }
+
+    /** @brief The samplers of a material's table entry, one per image position. */
+    std::vector<Portal::Graphics::SamplerConfig> entry_samplers(const Kakshya::MeshAssemblyMaterial& material)
+    {
+        const auto* held = material.facets.get<Kakshya::MeshAssemblyMaps>();
+        const auto maps = held ? *held : Kakshya::MeshAssemblyMaps {};
+
+        std::vector<Portal::Graphics::SamplerConfig> samplers;
+        for (const auto* texture : { &maps.base_color, &maps.normal, &maps.metalness,
+                 &maps.roughness, &maps.emissive, &maps.occlusion }) {
+            samplers.push_back(table_sampler(texture->value_or(Kakshya::MeshAssemblyTexture {})));
+        }
+        return samplers;
+    }
+
     Buffers::LayerTable::Entry layer_entry(const Kakshya::MeshAssemblyMaterial& material,
         const std::filesystem::path& directory, ResolvedTextures& resolved)
     {
@@ -304,13 +371,16 @@ std::shared_ptr<Buffers::LayerTable> make_layer_table(
     ResolvedTextures resolved;
 
     std::vector<Buffers::LayerTable::Entry> entries;
+    std::vector<std::vector<Portal::Graphics::SamplerConfig>> samplers;
     entries.reserve(materials.size() + 1);
+    samplers.reserve(materials.size() + 1);
     for (const auto& material : materials) {
         entries.push_back(layer_entry(material, directory, resolved));
+        samplers.push_back(entry_samplers(material));
     }
     entries.push_back(layer_entry({}, directory, resolved));
 
-    return Buffers::LayerTable::create(entries, max_extent);
+    return Buffers::LayerTable::create(entries, max_extent, samplers);
 }
 
 namespace {
@@ -392,9 +462,9 @@ namespace {
         return out;
     }
 
-    /** @brief The wrap modes and UV transform an entry states for a position. */
+    /** @brief The wrap modes, filters and UV transform an entry states for a position. */
     Kakshya::MeshAssemblyTexture layer_texture(const std::vector<glm::vec4>& values, uint32_t position,
-        std::string name, Kakshya::ImageData image)
+        std::string name, Kakshya::ImageData image, const std::optional<Portal::Graphics::SamplerConfig>& sampler)
     {
         const glm::vec4 placed = values[3 + 2 * static_cast<size_t>(position)];
         const glm::vec4 sampling = values[4 + 2 * static_cast<size_t>(position)];
@@ -406,6 +476,9 @@ namespace {
             .wrap_v = static_cast<Kakshya::MeshAssemblyWrap>(static_cast<int>(sampling.z))
         };
         texture.uv_set = static_cast<uint32_t>(sampling.w) / 4U;
+        if (sampler) {
+            read_sampler(*sampler, texture);
+        }
 
         const glm::vec2 offset(placed.x, placed.y);
         const glm::vec2 scale(placed.z, placed.w);
@@ -475,7 +548,8 @@ std::optional<Kakshya::MeshAssemblyMaterial> read_layer_material(
         if (!image) {
             return std::nullopt;
         }
-        return layer_texture(values, position, name + "_" + std::to_string(position), std::move(*image));
+        return layer_texture(values, position, name + "_" + std::to_string(position), std::move(*image),
+            table.sampler_of(entry, position));
     };
 
     Kakshya::MeshAssemblyMaps maps;
@@ -485,7 +559,7 @@ std::optional<Kakshya::MeshAssemblyMaterial> read_layer_material(
         maps.normal = texture(1, false);
     } else if (const auto held = table.download_image(entry, 1)) {
         if (auto rebuilt = rebuilt_normal(*held, normal_channels == 2)) {
-            maps.normal = layer_texture(values, 1, name + "_1", std::move(*rebuilt));
+            maps.normal = layer_texture(values, 1, name + "_1", std::move(*rebuilt), table.sampler_of(entry, 1));
         }
     }
     maps.emissive = texture(4, true);
@@ -502,7 +576,8 @@ std::optional<Kakshya::MeshAssemblyMaterial> read_layer_material(
         maps.metalness = maps.roughness;
     } else if (metal_at || rough_at) {
         auto packed = pack_response(pixels(metal, false), metal_channel, pixels(rough, false), rough_channel);
-        maps.roughness = layer_texture(values, rough_at ? rough : metal, name + "_response", std::move(packed));
+        maps.roughness = layer_texture(values, rough_at ? rough : metal, name + "_response", std::move(packed),
+            table.sampler_of(entry, rough_at ? rough : metal));
         maps.metalness = maps.roughness;
     }
 
