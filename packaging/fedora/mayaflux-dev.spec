@@ -164,8 +164,7 @@ EOF
 %{_libdir}/libMayaFluxLib.so*
 %{_libdir}/libMayaFluxHost.so*
 %{_libdir}/libLila.so*
-%{_libdir}/libminiz.a
-%{_libdir}/libtinyvdb.a
+%{_libdir}/MayaFlux/
 %{_includedir}/MayaFlux/
 %{_includedir}/Lila/
 %{_datadir}/MayaFlux/
