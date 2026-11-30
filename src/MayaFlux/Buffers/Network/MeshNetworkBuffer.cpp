@@ -394,6 +394,12 @@ void MeshNetworkBuffer::wire_skin_passes(size_t record_bytes)
                 });
         }
 
+        if (!follows_joints && !slot.palette.empty() && slot.skin
+            && !entry.processor->set_palette(slot.palette)) {
+            MF_ERROR(Journal::Component::Buffers, Journal::Context::Init,
+                "MeshNetworkBuffer: the palette of slot {} does not match its skin", entry.slot);
+        }
+
         entry.processor->set_first_vertex_source(
             [weak = std::weak_ptr<Nodes::Network::MeshNetwork>(m_network), slot = entry.slot]() -> uint32_t {
                 const auto network = weak.lock();

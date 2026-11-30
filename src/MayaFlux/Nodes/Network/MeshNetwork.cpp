@@ -3,6 +3,7 @@
 #include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Kakshya/NDData/MeshInsertion.hpp"
 #include "MayaFlux/Kakshya/Semantic/MeshAssemblyContainer.hpp"
+#include "MayaFlux/Kinesis/Polyhedral/AffineBlend.hpp"
 #include "MayaFlux/Nodes/Graphics/MeshWriterNode.hpp"
 #include "MayaFlux/Kakshya/NDData/VertexPlacement.hpp"
 #include "MayaFlux/Nodes/Network/Operators/MeshOperator.hpp"
@@ -543,6 +544,13 @@ std::optional<MeshNetworkPart> make_mesh_network(
         }
 
         slot.skin = skin;
+        std::vector<glm::mat4> rest;
+        rest.reserve(skeleton->size());
+        for (const uint64_t joint : *skeleton) {
+            rest.push_back(world[joint]);
+        }
+        slot.palette = Kinesis::relative_transforms(world[part.rows[index]], rest, skin->inverse_bind);
+
         const bool chained = placement == MeshPartPlacement::Chained;
         if (chained && std::ranges::all_of(*skeleton, [&](uint64_t joint) { return slot_of[joint].has_value(); })) {
             for (const uint64_t joint : *skeleton) {

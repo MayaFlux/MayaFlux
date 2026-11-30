@@ -302,8 +302,8 @@ struct MeshNetworkPart {
  * Each row's mesh is copied into the slot of its own, as make_mesh_network(assembly) does, with
  * its submeshes and polygon faces. The material is not applied. A flat part starts at the rows'
  * rest world placement and a chained one at their rest local placement. A skinned row's slot
- * carries its skin; joint slots are named only when a chained part holds every joint, and
- * otherwise the palette is the caller's to publish.
+ * carries its skin and the palette of the assembly's rest pose. Joint slots are named only when
+ * a chained part holds every joint; otherwise a new pose is the caller's to publish.
  */
 [[nodiscard]] MAYAFLUX_API std::optional<MeshNetworkPart> make_mesh_network(
     const std::shared_ptr<const Kakshya::MeshAssemblyContainer>& assembly,
