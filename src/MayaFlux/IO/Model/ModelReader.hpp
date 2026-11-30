@@ -369,13 +369,20 @@ namespace Detail {
         const Kakshya::ImageData& color, const Kakshya::ImageData& mask, bool transparency);
 
     /**
+     * @brief The extension of a texture file that can stay block compressed.
+     * @return "dds" or "ktx2" by what @p bytes begin with, empty for anything else.
+     */
+    [[nodiscard]] std::string_view block_container(std::span<const uint8_t> bytes);
+
+    /**
      * @brief The stored pixels of a material's texture.
      *
-     * Embedded pixels are returned as they are. A named file is looked for as
+     * Embedded pixels are returned as they are, or the blocks of an embedded
+     * DDS or KTX2 file when they are asked for. A named file is looked for as
      * written, in a textures folder and then beside the model.
      *
      * @param reader Decodes a named file; pass the same one for every texture of a model.
-     * @param keep_blocks Keep a named file's block compressed data, for upload alone.
+     * @param keep_blocks Keep block compressed data, for upload alone.
      * @return nullptr when there are neither.
      */
     [[nodiscard]] std::shared_ptr<const Kakshya::ImageData> texture_pixels(

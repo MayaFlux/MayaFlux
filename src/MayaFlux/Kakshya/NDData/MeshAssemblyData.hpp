@@ -201,10 +201,14 @@ struct MeshAssemblyUvTransform {
  *
  * image holds the decoded pixels when the model file carries them, and path is then a reference
  * into that file. Otherwise image is null and path names a file.
+ *
+ * encoded also holds a carried DDS or KTX2 file as it was stored, so that it can be uploaded as
+ * blocks and written out again. image is null where nothing decodes it to pixels.
  */
 struct MeshAssemblyTexture {
     std::string path;
     std::shared_ptr<const ImageData> image;
+    std::shared_ptr<const std::vector<uint8_t>> encoded;
     MeshAssemblyWrap wrap_u { MeshAssemblyWrap::Repeat };
     MeshAssemblyWrap wrap_v { MeshAssemblyWrap::Repeat };
     std::optional<MeshAssemblyUvTransform> transform;

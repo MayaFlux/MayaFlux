@@ -2,6 +2,7 @@
 
 #include "MayaFlux/IO/FileWriter.hpp"
 #include "MayaFlux/IO/Image/FFmpegImageWriter.hpp"
+#include "MayaFlux/IO/Model/ModelReader.hpp"
 
 #include "MayaFlux/Kakshya/NDData/VertexFormats.hpp"
 #include "MayaFlux/Kakshya/Semantic/MeshAssemblyContainer.hpp"
@@ -107,14 +108,20 @@ namespace {
 
         std::string name_of(const Kakshya::MeshAssemblyTexture& texture)
         {
-            if (!texture.image) {
+            if (!texture.image && !texture.encoded) {
                 return texture.path;
             }
-            if (const auto found = m_named.find(texture.image.get()); found != m_named.end()) {
+            const void* identity = texture.encoded
+                ? static_cast<const void*>(texture.encoded.get())
+                : static_cast<const void*>(texture.image.get());
+            if (const auto found = m_named.find(identity); found != m_named.end()) {
                 return found->second;
             }
 
-            const auto bytes = FFmpegImageWriter::encode_png(*texture.image);
+            const std::string extension = texture.encoded
+                ? std::string(Detail::block_container(*texture.encoded))
+                : "png";
+            const auto bytes = texture.encoded ? *texture.encoded : FFmpegImageWriter::encode_png(*texture.image);
             if (bytes.empty()) {
                 MF_WARN(Journal::Component::IO, Journal::Context::FileIO,
                     "AssimpModelWriter: '{}' holds pixels that cannot be written as PNG", texture.path);
@@ -127,17 +134,18 @@ namespace {
                 auto* held = new aiTexture();
                 held->mWidth = static_cast<unsigned int>(bytes.size());
                 held->mHeight = 0;
-                std::strncpy(held->achFormatHint, "png", sizeof(held->achFormatHint) - 1);
+                const std::string hint = extension == "ktx2" ? "kx2" : extension;
+                std::strncpy(held->achFormatHint, hint.c_str(), sizeof(held->achFormatHint) - 1);
                 held->pcData = new aiTexel[(bytes.size() + sizeof(aiTexel) - 1) / sizeof(aiTexel)];
                 std::memcpy(held->pcData, bytes.data(), bytes.size());
                 m_embedded.push_back(held);
             } else {
-                name = m_model.stem().string() + "_texture" + std::to_string(m_named.size()) + ".png";
+                name = m_model.stem().string() + "_texture" + std::to_string(m_named.size()) + "." + extension;
                 std::ofstream file(m_model.parent_path() / name, std::ios::binary | std::ios::trunc);
                 file.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
             }
 
-            m_named.emplace(texture.image.get(), name);
+            m_named.emplace(identity, name);
             return name;
         }
 
@@ -148,7 +156,7 @@ namespace {
     private:
         std::filesystem::path m_model;
         bool m_inside;
-        std::unordered_map<const Kakshya::ImageData*, std::string> m_named;
+        std::unordered_map<const void*, std::string> m_named;
         std::vector<aiTexture*> m_embedded;
     };
 

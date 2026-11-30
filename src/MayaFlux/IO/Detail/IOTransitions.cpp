@@ -115,6 +115,9 @@ namespace {
     /** @brief What tells one texture of a model from another. */
     std::string texture_identity(const Kakshya::MeshAssemblyTexture& texture)
     {
+        if (texture.encoded) {
+            return std::format("{}", static_cast<const void*>(texture.encoded.get()));
+        }
         return texture.image
             ? std::format("{}", static_cast<const void*>(texture.image.get()))
             : texture.path;
@@ -547,17 +550,20 @@ MaterialResolver make_material_resolver(const std::string& filepath)
             return cut;
         }
         if (material.diffuse_embedded) {
-            const auto* maps = material.facets.get<Kakshya::MeshAssemblyMaps>();
-            const auto pixels = maps && maps->base_color ? maps->base_color->image : nullptr;
-            if (!pixels) {
-                return nullptr;
-            }
             const std::string key = "\nembedded" + material.diffuse_path;
             if (const auto found = resolved->images.find(key); found != resolved->images.end()) {
                 return found->second;
             }
-            auto image = Portal::Graphics::get_texture_manager().create_2d(
-                pixels->width, pixels->height, pixels->format, pixels->data());
+            auto& loom = Portal::Graphics::get_texture_manager();
+            const auto* maps = material.facets.get<Kakshya::MeshAssemblyMaps>();
+            const auto pixels = maps && maps->base_color
+                ? texture_pixels(*maps->base_color, base_dir, resolved->reader, loom.supports_block_compression())
+                : nullptr;
+            if (!pixels) {
+                return nullptr;
+            }
+            auto image = loom.create_2d(
+                pixels->width, pixels->height, pixels->format, pixels->data(), pixels->mip_levels);
             resolved->images.emplace(key, image);
             return image;
         }

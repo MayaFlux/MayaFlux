@@ -4,6 +4,7 @@
 
 #include "MayaFlux/IO/FileWriter.hpp"
 #include "MayaFlux/IO/Image/FFmpegImageWriter.hpp"
+#include "MayaFlux/IO/Model/ModelReader.hpp"
 
 #include "MayaFlux/Kakshya/NDData/VertexFormats.hpp"
 #include "MayaFlux/Kakshya/Semantic/MeshAssemblyContainer.hpp"
@@ -962,15 +963,21 @@ namespace {
 
         std::string texture_path(const Kakshya::MeshAssemblyTexture& texture)
         {
-            if (!texture.image) {
+            if (!texture.image && !texture.encoded) {
                 return texture.path;
             }
-            if (const auto found = m_textures.find(texture.image.get()); found != m_textures.end()) {
+            const void* identity = texture.encoded
+                ? static_cast<const void*>(texture.encoded.get())
+                : static_cast<const void*>(texture.image.get());
+            if (const auto found = m_textures.find(identity); found != m_textures.end()) {
                 return found->second;
             }
 
-            const auto bytes = FFmpegImageWriter::encode_png(*texture.image);
-            const std::string name = m_file.stem().string() + "_texture" + std::to_string(m_textures.size()) + ".png";
+            const std::string extension = texture.encoded
+                ? std::string(Detail::block_container(*texture.encoded))
+                : "png";
+            const auto bytes = texture.encoded ? *texture.encoded : FFmpegImageWriter::encode_png(*texture.image);
+            const std::string name = m_file.stem().string() + "_texture" + std::to_string(m_textures.size()) + "." + extension;
             std::ofstream out;
             if (!bytes.empty()) {
                 out.open(m_file.parent_path() / name, std::ios::binary);
@@ -981,7 +988,7 @@ namespace {
                     "AlembicModelWriter: the pixels of '{}' could not be written as PNG", texture.path);
                 return texture.path;
             }
-            m_textures.emplace(texture.image.get(), name);
+            m_textures.emplace(identity, name);
             return name;
         }
 
@@ -1144,7 +1151,7 @@ namespace {
         const Metadata m_none;
         std::vector<std::string> m_material_paths;
         std::map<std::pair<uint64_t, std::optional<uint64_t>>, OObject> m_written;
-        std::unordered_map<const Kakshya::ImageData*, std::string> m_textures;
+        std::unordered_map<const void*, std::string> m_textures;
     };
 
 } // namespace

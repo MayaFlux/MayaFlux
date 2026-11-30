@@ -38,7 +38,9 @@ namespace {
         return sub->diffuse_path;
     }
 
-    using EmbeddedImages = std::unordered_map<const aiTexture*, std::shared_ptr<const Kakshya::ImageData>>;
+    /** Each carried texture's pixels, and its bytes where they can stay block compressed. */
+    using EmbeddedImages = std::unordered_map<const aiTexture*,
+        std::pair<std::shared_ptr<const Kakshya::ImageData>, std::shared_ptr<const std::vector<uint8_t>>>>;
 
     bool is_embedded(const aiScene& scene, const std::string& path)
     {
@@ -64,19 +66,29 @@ namespace {
         return image ? std::make_shared<const Kakshya::ImageData>(std::move(*image)) : nullptr;
     }
 
-    std::shared_ptr<const Kakshya::ImageData> embedded_image(
+    /** The texture a material names inside the file, empty where there is none. */
+    Kakshya::MeshAssemblyTexture embedded_texture(
         const aiScene& scene, const std::string& path, EmbeddedImages& decoded)
     {
+        Kakshya::MeshAssemblyTexture out { .path = path };
         const aiTexture* texture = scene.GetEmbeddedTexture(path.c_str());
         if (!texture) {
-            return nullptr;
+            return out;
         }
 
-        const auto it = decoded.find(texture);
-        if (it != decoded.end()) {
-            return it->second;
+        auto it = decoded.find(texture);
+        if (it == decoded.end()) {
+            std::shared_ptr<const std::vector<uint8_t>> encoded;
+            if (texture->mHeight == 0) {
+                const auto* bytes = reinterpret_cast<const uint8_t*>(texture->pcData);
+                if (!Detail::block_container({ bytes, texture->mWidth }).empty()) {
+                    encoded = std::make_shared<const std::vector<uint8_t>>(bytes, bytes + texture->mWidth);
+                }
+            }
+            it = decoded.emplace(texture, std::pair { decode_embedded(*texture), std::move(encoded) }).first;
         }
-        return decoded.emplace(texture, decode_embedded(*texture)).first->second;
+        std::tie(out.image, out.encoded) = it->second;
+        return out;
     }
 
     float normalized_channel(const Kakshya::ImageData& image, size_t index)
@@ -141,7 +153,16 @@ namespace {
             return nullptr;
         }
         return Portal::Graphics::get_texture_manager().create_2d(
-            image->width, image->height, image->format, image->data());
+            image->width, image->height, image->format, image->data(), image->mip_levels);
+    }
+
+    /** A texture carried inside the file, as blocks where the file and the device allow. */
+    std::shared_ptr<Core::VKImage> upload_embedded(
+        const aiScene& scene, const std::string& path, EmbeddedImages& decoded)
+    {
+        ImageReader reader;
+        return upload(Detail::texture_pixels(embedded_texture(scene, path, decoded), {}, reader,
+            Portal::Graphics::get_texture_manager().supports_block_compression()));
     }
 
     std::optional<Kakshya::MeshAssemblyTexture> texture_at(
@@ -156,7 +177,9 @@ namespace {
         Kakshya::MeshAssemblyTexture texture;
         texture.path = std::filesystem::path(named.C_Str()).generic_string();
         if (is_embedded(scene, named.C_Str())) {
-            texture.image = embedded_image(scene, named.C_Str(), decoded);
+            auto carried = embedded_texture(scene, named.C_Str(), decoded);
+            texture.image = std::move(carried.image);
+            texture.encoded = std::move(carried.encoded);
         }
 
         const auto wrap = [](int mode) {
@@ -882,14 +905,36 @@ namespace Detail {
         return combined;
     }
 
+    std::string_view block_container(std::span<const uint8_t> bytes)
+    {
+        constexpr std::array<uint8_t, 12> ktx2 {
+            0xAB, 'K', 'T', 'X', ' ', '2', '0', 0xBB, '\r', '\n', 0x1A, '\n'
+        };
+        constexpr std::array<uint8_t, 4> dds { 'D', 'D', 'S', ' ' };
+        const auto starts = [bytes](std::span<const uint8_t> with) {
+            return bytes.size() >= with.size() && std::equal(with.begin(), with.end(), bytes.begin());
+        };
+        if (starts(ktx2)) {
+            return "ktx2";
+        }
+        return starts(dds) ? "dds" : std::string_view {};
+    }
+
     std::shared_ptr<const Kakshya::ImageData> texture_pixels(
         const Kakshya::MeshAssemblyTexture& texture, const std::filesystem::path& model_directory,
         ImageReader& reader, bool keep_blocks)
     {
+        if (keep_blocks && texture.encoded) {
+            ImageDecodeOptions options;
+            options.keep_blocks = true;
+            if (auto blocks = reader.decode(texture.encoded->data(), texture.encoded->size(), options)) {
+                return std::make_shared<const Kakshya::ImageData>(std::move(*blocks));
+            }
+        }
         if (texture.image) {
             return texture.image;
         }
-        if (texture.path.empty()) {
+        if (texture.encoded || texture.path.empty()) {
             return nullptr;
         }
         std::string named = texture.path;
@@ -1016,7 +1061,7 @@ ModelReader::create_mesh_buffers(const TextureResolver& resolver) const
                     : nullptr;
                 if (!image) {
                     image = is_embedded(*m_impl->scene, raw)
-                        ? upload(embedded_image(*m_impl->scene, raw, m_impl->embedded))
+                        ? upload_embedded(*m_impl->scene, raw, m_impl->embedded)
                         : resolver(raw);
                 }
                 if (image) {
@@ -1065,7 +1110,7 @@ ModelReader::create_mesh_network(const TextureResolver& resolver) const
             auto image = load_cutout_texture(material, m_impl->path);
             if (!image) {
                 image = material.diffuse_embedded
-                    ? upload(embedded_image(*m_impl->scene, material.diffuse_path, m_impl->embedded))
+                    ? upload_embedded(*m_impl->scene, material.diffuse_path, m_impl->embedded)
                     : resolver(material.diffuse_path);
             }
             if (image) {
