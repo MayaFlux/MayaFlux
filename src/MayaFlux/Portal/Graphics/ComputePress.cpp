@@ -229,10 +229,11 @@ void ComputePress::destroy_pipeline(ComputePipelineID pipeline_id)
         return;
     }
 
-    auto device = m_shader_foundry->get_device();
-
-    if (it->second.pipeline) {
-        it->second.pipeline->cleanup(device);
+    if (auto pipeline = std::move(it->second.pipeline)) {
+        /** Held by the release action, which cleans up whether it runs or is dropped at shutdown. */
+        const std::shared_ptr<void> held(nullptr,
+            [pipeline, device = m_shader_foundry->get_device()](void*) { pipeline->cleanup(device); });
+        m_shader_foundry->release_after_submit([held] { });
     }
 
     m_pipelines.erase(it);

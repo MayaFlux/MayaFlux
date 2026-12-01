@@ -241,7 +241,9 @@ void SkinProcessor::on_attach(const std::shared_ptr<Buffer>& buffer)
             joint_count() * 16 * (m_params.dual_quaternion == 2U ? 2 : 1), sizeof(float), false)
         && m_state_buffer->declare_state(field_name("shares"), vertices, sizeof(float), false)
         && m_state_buffer->declare_state(field_name("deltas"), m_deltas.size(), sizeof(float), false)
-        && m_state_buffer->declare_state(field_name("morph_weights"), std::max<size_t>(1, target_count()), sizeof(float), false);
+        && m_state_buffer->declare_state(field_name("morph_weights"), std::max<size_t>(1, target_count()), sizeof(float), false)
+        && (m_output.empty()
+            || m_state_buffer->declare_state(m_output, vertices * k_mesh_vertex_words, sizeof(float), false));
     if (!declared) {
         m_state_buffer.reset();
         return;
@@ -273,7 +275,7 @@ void SkinProcessor::on_attach(const std::shared_ptr<Buffer>& buffer)
     m_uploaded_revision = 0;
     m_uploaded_weight_revision = 0;
 
-    if (const auto vk_buffer = std::dynamic_pointer_cast<VKBuffer>(buffer)) {
+    if (const auto vk_buffer = std::dynamic_pointer_cast<VKBuffer>(buffer); vk_buffer && m_output.empty()) {
         bind_buffer("vertices", vk_buffer);
     }
 
@@ -337,18 +339,21 @@ bool SkinProcessor::on_before_execute(
         m_uploaded_weight_revision = weight_revision;
     }
 
-    if (const auto layout = buffer->get_vertex_layout(); layout && layout->stride_bytes >= sizeof(Kakshya::MeshVertex)) {
+    if (const auto layout = buffer->get_vertex_layout();
+        m_output.empty() && layout && layout->stride_bytes >= sizeof(Kakshya::MeshVertex)) {
         m_params.stride_words = layout->stride_bytes / sizeof(float);
     } else {
         m_params.stride_words = k_mesh_vertex_words;
     }
 
-    if (m_first_source) {
+    if (!m_output.empty()) {
+        m_params.first_vertex = 0;
+    } else if (m_first_source) {
         m_params.first_vertex = m_first_source();
     }
 
     const size_t capacity = buffer->get_size_bytes() / (static_cast<size_t>(m_params.stride_words) * sizeof(float));
-    if (static_cast<size_t>(m_params.first_vertex) + m_params.vertex_count > capacity) {
+    if (m_output.empty() && static_cast<size_t>(m_params.first_vertex) + m_params.vertex_count > capacity) {
         MF_RT_ERROR(Journal::Component::Buffers, Journal::Context::BufferProcessing,
             "SkinProcessor: the pass covers records [{}, {}) but the buffer holds {}. Dispatch suppressed.",
             m_params.first_vertex, m_params.first_vertex + m_params.vertex_count, capacity);
@@ -377,10 +382,10 @@ void SkinProcessor::collect_push_writes(
     }
 
     for (size_t i = 0; i < k_names.size(); ++i) {
-        if (k_names[i] == "vertices") {
+        if (k_names[i] == "vertices" && m_output.empty()) {
             continue;
         }
-        const std::string name = field_name(k_names[i]);
+        const std::string name = k_names[i] == "vertices" ? m_output : field_name(k_names[i]);
         writes.push_back({
             .binding = m_binding_index[i],
             .type = Portal::Graphics::to_vk_descriptor_type(Portal::Graphics::DescriptorRole::STORAGE),

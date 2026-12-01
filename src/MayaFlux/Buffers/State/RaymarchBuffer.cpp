@@ -2,6 +2,7 @@
 
 #include "MayaFlux/Buffers/BufferProcessingChain.hpp"
 #include "MayaFlux/Buffers/Shaders/RenderProcessor.hpp"
+#include "VolumeGridBuffer.hpp"
 #include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Kinesis/GeometryPrimitives.hpp"
 
@@ -52,6 +53,19 @@ void RaymarchBuffer::setup_rendering(const RenderConfig& config)
     m_render_processor->set_cull_mode(Portal::Graphics::CullMode::FRONT);
     m_render_processor->enable_alpha_blending();
     m_render_processor->disable_depth_test();
+    m_render_processor->set_depth_bounded(true);
+    m_render_processor->layer_geometry_transform(m_followed);
+}
+
+void RaymarchBuffer::follow_placement(const std::shared_ptr<VolumeGridBuffer>& volume)
+{
+    if (!volume) {
+        return;
+    }
+    m_followed = volume->placement_cell();
+    if (m_render_processor) {
+        m_render_processor->layer_geometry_transform(m_followed);
+    }
 }
 
 } // namespace MayaFlux::Buffers

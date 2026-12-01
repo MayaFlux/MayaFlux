@@ -54,6 +54,15 @@ public:
     /** @brief The set 0 binding of the depth a depth split reads. */
     static constexpr uint32_t k_nearest_binding = 31;
 
+    /** @brief The set 0 binding where a depth bounded draw samples its destination's depth. */
+    static constexpr uint32_t k_scene_depth_binding = 29;
+
+    /**
+     * @brief The rank of depth bounded draws: over the destination's own draws and what is
+     *        seen through them, under what is above the translucent band.
+     */
+    static constexpr uint32_t k_depth_bounded_rank = 150;
+
     /** @brief The rank of a destination's own draws. */
     static constexpr uint32_t k_destination_rank = 100;
 
@@ -71,6 +80,9 @@ public:
 
     /** @brief A second draw recording depth behind what the first drew. */
     static constexpr TechniqueID k_depth_stamp = 4;
+
+    /** @brief Draws that read their destination's depth, to stop where it is. */
+    static constexpr TechniqueID k_depth_bounded = 5;
 
     /** @brief One pipeline's draw of a destination. */
     class Draw {
@@ -114,7 +126,13 @@ public:
         std::function<bool(const Draw&, RenderPipelineConfig&, Constants&)> follow_up;
     };
 
-    /** @brief An image a step reads at a set 0 binding. */
+    /**
+     * @brief An image a step reads at a set 0 binding.
+     *
+     * An empty name with depth set is the destination's own depth, for a draw step into the
+     * destination that attaches none. Where the destination has none, the draw keeps what it
+     * binds there itself.
+     */
     struct Read {
         std::string image;
         uint32_t binding {};
@@ -126,7 +144,8 @@ public:
     enum class Depth : uint8_t {
         Draw, ///< The output's, where the draw declares depth.
         Always, ///< The output's.
-        Borrowed ///< That of DrawStep::borrowed, where a selected draw declares depth. Colour starts cleared.
+        Borrowed, ///< That of DrawStep::borrowed, where a selected draw declares depth. Colour starts cleared.
+        Unattached ///< None.
     };
 
     /** @brief Draws recorded again in a varied form. */
@@ -192,6 +211,7 @@ public:
         std::vector<vk::Format> colors;
         vk::Format depth {};
         vk::ImageView depth_view;
+        std::shared_ptr<Core::VKImage> depth_image; ///< The image depth_view is of, or null.
         std::array<float, 4> clear {};
     };
 
@@ -237,6 +257,12 @@ public:
     [[nodiscard]] std::vector<std::pair<RenderPipelineConfig, Constants>> alter(
         const Draw& draw, RenderPipelineConfig& config, Constants& constants) const;
 
+    /**
+     * @brief A one texel depth at the far plane, which a depth bounded draw binds for a
+     *        destination without depth. Null when it cannot be made.
+     */
+    [[nodiscard]] std::shared_ptr<Core::VKImage> far_depth();
+
     /** @brief Arrange a destination's draws, given in draw order. */
     [[nodiscard]] Arrangement arrange(const Destination& destination, std::span<const Placed> placed);
 
@@ -263,7 +289,8 @@ private:
         const Registry& registry, const Destination& destination, std::string_view name);
 
     Memory::SnapshotCell<Registry> m_techniques;
-    std::atomic<TechniqueID> m_next_technique { k_depth_stamp + 1 };
+    std::atomic<TechniqueID> m_next_technique { k_depth_bounded + 1 };
+    std::shared_ptr<Core::VKImage> m_far_depth;
     std::vector<std::pair<std::weak_ptr<void>, Held>> m_images;
 };
 

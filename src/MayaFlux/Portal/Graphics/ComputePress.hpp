@@ -127,6 +127,10 @@ public:
         size_t push_constant_size = 0,
         std::optional<size_t> push_set = std::nullopt);
 
+    /**
+     * @brief Forget a pipeline and destroy it once every submission made so far has completed.
+     * @param pipeline_id Pipeline to destroy. An unknown one is ignored.
+     */
     void destroy_pipeline(ComputePipelineID pipeline_id);
 
     //==========================================================================

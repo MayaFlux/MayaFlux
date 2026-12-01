@@ -3,6 +3,7 @@
 #include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Kakshya/NDData/MeshInsertion.hpp"
 #include "MayaFlux/Kakshya/Semantic/MeshAssemblyContainer.hpp"
+#include "MayaFlux/Kakshya/Semantic/MeshAssemblyParts.hpp"
 #include "MayaFlux/Kinesis/Polyhedral/AffineBlend.hpp"
 #include "MayaFlux/Nodes/Graphics/MeshWriterNode.hpp"
 #include "MayaFlux/Kakshya/NDData/VertexPlacement.hpp"
@@ -12,6 +13,59 @@
 namespace MayaFlux::Nodes::Network {
 
 namespace {
+
+    /** @brief The refinement of a source under a material, or none, made once for every row that shows them. */
+    using Refinements = std::map<std::pair<uint64_t, std::optional<uint64_t>>,
+        std::shared_ptr<const Kakshya::MeshRefinement>>;
+
+    /** @brief The node that shows a source's first mesh, refined where Kakshya::MeshRefinement::create says so. */
+    std::shared_ptr<GpuSync::MeshWriterNode> mesh_node(const Kakshya::MeshAssemblyContainer& assembly,
+        uint64_t source, std::optional<uint64_t> material, uint32_t levels, Refinements& refinements)
+    {
+        const auto* mesh = assembly.mesh(source);
+        if (!mesh) {
+            return nullptr;
+        }
+        const auto [it, inserted] = refinements.try_emplace({ source, material });
+        if (inserted) {
+            it->second = Kakshya::MeshRefinement::create(assembly, source, levels, material);
+        }
+        const auto conform = Kakshya::drawn_mesh(assembly, source, it->second);
+        const auto shown = conform ? conform(*mesh) : *mesh;
+        if (it->second && shown.vertex_count() != it->second->vertex_count()) {
+            it->second.reset();
+        }
+
+        auto node = std::make_shared<GpuSync::MeshWriterNode>(shown.vertex_count());
+        node->set_mesh(shown);
+        return node;
+    }
+
+    /** @brief Give a slot its source's refinement and the coarse vertices a skin or targets deform. */
+    void adopt_refinement(MeshSlot& slot, const Kakshya::MeshAssemblyContainer& assembly,
+        const std::optional<uint64_t>& source, const std::optional<uint64_t>& material,
+        const Refinements& refinements)
+    {
+        const auto found = source ? refinements.find({ *source, material }) : refinements.end();
+        if (!slot.node || found == refinements.end()) {
+            return;
+        }
+        slot.conform = Kakshya::drawn_mesh(assembly, *source, found->second);
+        if (!found->second) {
+            return;
+        }
+        const auto* mesh = assembly.mesh(*source);
+        const auto* bytes = std::get_if<std::vector<uint8_t>>(&mesh->vertex_variant);
+        std::vector<Kakshya::MeshVertex> coarse(bytes->size() / sizeof(Kakshya::MeshVertex));
+        std::memcpy(coarse.data(), bytes->data(), coarse.size() * sizeof(Kakshya::MeshVertex));
+
+        slot.refinement = found->second;
+        slot.coarse_rest = std::make_shared<const std::vector<Kakshya::MeshVertex>>(std::move(coarse));
+        if (slot.vertex_sets) {
+            slot.vertex_sets = std::make_shared<const Kakshya::MeshAssemblyVertexSets>(
+                found->second->apply(*slot.vertex_sets));
+        }
+    }
 
     /** @brief Give a slot the further UV sets its row's source keeps. */
     void adopt_vertex_sets(MeshSlot& slot, const Kakshya::MeshAssemblyContainer& assembly,
@@ -392,7 +446,8 @@ std::optional<Kakshya::MeshData> MeshNetwork::merged_mesh_data(bool placed) cons
 }
 
 std::shared_ptr<MeshNetwork> make_mesh_network(
-    const std::shared_ptr<const Kakshya::MeshAssemblyContainer>& assembly)
+    const std::shared_ptr<const Kakshya::MeshAssemblyContainer>& assembly,
+    uint32_t subdivision_levels)
 {
     if (!assembly) {
         return nullptr;
@@ -405,6 +460,7 @@ std::shared_ptr<MeshNetwork> make_mesh_network(
 
     const auto world = assembly->world_transforms();
     auto network = std::make_shared<MeshNetwork>();
+    Refinements refinements;
 
     for (size_t row = 0; row < rows; ++row) {
         const auto placement = assembly->placement(row);
@@ -414,10 +470,7 @@ std::shared_ptr<MeshNetwork> make_mesh_network(
 
         std::shared_ptr<GpuSync::MeshWriterNode> node;
         if (placement->source) {
-            if (const auto* mesh = assembly->mesh(*placement->source)) {
-                node = std::make_shared<GpuSync::MeshWriterNode>(mesh->vertex_count());
-                node->set_mesh(*mesh);
-            }
+            node = mesh_node(*assembly, *placement->source, placement->material, subdivision_levels, refinements);
         }
 
         std::optional<uint32_t> parent;
@@ -438,6 +491,7 @@ std::shared_ptr<MeshNetwork> make_mesh_network(
         auto& slot = network->get_slot(static_cast<uint32_t>(row));
         adopt_morphs(slot, *assembly, placement->source, morphs);
         adopt_vertex_sets(slot, *assembly, placement->source);
+        adopt_refinement(slot, *assembly, placement->source, placement->material, refinements);
         slot.visible = row >= hidden.size() || hidden[row] == 0;
         const auto* skeleton = placement->skeleton ? assembly->skeleton(*placement->skeleton) : nullptr;
         const auto skin = placement->source ? assembly->skin(*placement->source) : nullptr;
@@ -452,7 +506,8 @@ std::shared_ptr<MeshNetwork> make_mesh_network(
 std::optional<MeshNetworkPart> make_mesh_network(
     const std::shared_ptr<const Kakshya::MeshAssemblyContainer>& assembly,
     std::span<const uint64_t> rows,
-    MeshPartPlacement placement)
+    MeshPartPlacement placement,
+    uint32_t subdivision_levels)
 {
     if (!assembly || rows.empty()) {
         return std::nullopt;
@@ -488,6 +543,7 @@ std::optional<MeshNetworkPart> make_mesh_network(
     MeshNetworkPart part { .network = std::make_shared<MeshNetwork>(), .rows = {} };
     std::vector<std::optional<uint32_t>> slot_of(total);
     bool any_mesh = false;
+    Refinements refinements;
 
     for (size_t row = 0; row < total; ++row) {
         if (!included[row]) {
@@ -500,10 +556,7 @@ std::optional<MeshNetworkPart> make_mesh_network(
 
         std::shared_ptr<GpuSync::MeshWriterNode> node;
         if (shown[row] && held->source) {
-            if (const auto* mesh = assembly->mesh(*held->source)) {
-                node = std::make_shared<GpuSync::MeshWriterNode>(mesh->vertex_count());
-                node->set_mesh(*mesh);
-            }
+            node = mesh_node(*assembly, *held->source, held->material, subdivision_levels, refinements);
         }
 
         const bool flat = placement == MeshPartPlacement::Flat;
@@ -536,6 +589,7 @@ std::optional<MeshNetworkPart> make_mesh_network(
         auto& slot = part.network->get_slot(static_cast<uint32_t>(index));
         adopt_morphs(slot, *assembly, held->source, morphs);
         adopt_vertex_sets(slot, *assembly, held->source);
+        adopt_refinement(slot, *assembly, held->source, held->material, refinements);
         slot.visible = part.rows[index] >= hidden.size() || hidden[part.rows[index]] == 0;
         const auto* skeleton = held->skeleton ? assembly->skeleton(*held->skeleton) : nullptr;
         const auto skin = held->source ? assembly->skin(*held->source) : nullptr;

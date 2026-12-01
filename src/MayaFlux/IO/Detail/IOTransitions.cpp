@@ -6,6 +6,8 @@
 #include "MaterialMaps.hpp"
 
 #include "MayaFlux/Kakshya/NDData/MeshAssemblyData.hpp"
+#include "MayaFlux/Kakshya/Semantic/MeshAssemblyParts.hpp"
+#include "MayaFlux/Nodes/Network/MeshSlot.hpp"
 
 #include "MayaFlux/Kakshya/Processors/ContiguousAccessProcessor.hpp"
 #include "MayaFlux/Kakshya/Processors/FrameAccessProcessor.hpp"
@@ -538,6 +540,174 @@ namespace {
 
 }
 
+void write_keyed_entry(Buffers::LayerTable& table, uint32_t entry,
+    const Kakshya::MeshAssemblyMaterial& material, std::span<const Kakshya::MeshAssemblyMotion> motions)
+{
+    auto values = table.get_values(entry);
+    if (values.size() != k_layer_values) {
+        return;
+    }
+    const auto* held_surface = material.facets.get<Kakshya::MeshAssemblySurface>();
+    const auto surface = held_surface ? *held_surface : Kakshya::MeshAssemblySurface {};
+    const auto* maps = material.facets.get<Kakshya::MeshAssemblyMaps>();
+    const auto colour = [](glm::vec4& into, const glm::vec3& from) { into = glm::vec4(from, into.w); };
+
+    using Value = Kakshya::MeshAssemblyValue;
+    for (const auto& motion : motions) {
+        for (const auto& track : motion.tracks) {
+            if (track.index != entry || Kakshya::target_of(track.value) != Kakshya::MeshAssemblyTarget::Material) {
+                continue;
+            }
+            switch (track.value) {
+            case Value::BaseColor:
+                values[0] = surface.base_color;
+                break;
+            case Value::Emissive:
+                colour(values[1], surface.emissive);
+                break;
+            case Value::AlphaCutoff:
+                values[1].w = surface.alpha_cutoff;
+                break;
+            case Value::Metallic:
+                values[2].x = surface.metallic;
+                break;
+            case Value::Roughness:
+                values[2].y = surface.roughness;
+                break;
+            case Value::NormalScale:
+                values[k_shading_value].x = surface.normal_scale;
+                break;
+            case Value::OcclusionStrength:
+                values[k_shading_value].y = surface.occlusion_strength;
+                break;
+            case Value::Transmission:
+                values[k_shading_value].w = surface.transmission;
+                break;
+            case Value::Ior:
+                values[16].x = surface.ior;
+                break;
+            case Value::Thickness:
+                values[16].y = surface.thickness;
+                break;
+            case Value::AttenuationDistance:
+                values[16].z = surface.attenuation_distance;
+                break;
+            case Value::Specular:
+                values[16].w = surface.specular;
+                break;
+            case Value::SpecularColor:
+                colour(values[17], surface.specular_color);
+                break;
+            case Value::Clearcoat:
+                values[17].w = surface.clearcoat;
+                break;
+            case Value::ClearcoatRoughness:
+                values[18].x = surface.clearcoat_roughness;
+                break;
+            case Value::ClearcoatNormalScale:
+                values[18].y = surface.clearcoat_normal_scale;
+                break;
+            case Value::SheenRoughness:
+                values[18].z = surface.sheen_roughness;
+                break;
+            case Value::Anisotropy:
+                values[18].w = surface.anisotropy;
+                break;
+            case Value::SheenColor:
+                colour(values[19], surface.sheen_color);
+                break;
+            case Value::AnisotropyRotation:
+                values[19].w = surface.anisotropy_rotation;
+                break;
+            case Value::AttenuationColor:
+                colour(values[20], surface.attenuation_color);
+                break;
+            case Value::Iridescence:
+                values[20].w = surface.iridescence;
+                break;
+            case Value::IridescenceIor:
+                values[21].x = surface.iridescence_ior;
+                break;
+            case Value::IridescenceThicknessMin:
+                values[21].y = surface.iridescence_thickness_min;
+                break;
+            case Value::IridescenceThicknessMax:
+                values[21].z = surface.iridescence_thickness_max;
+                break;
+            case Value::Dispersion:
+                values[21].w = surface.dispersion;
+                break;
+            case Value::UvOffset:
+            case Value::UvRotation:
+            case Value::UvScale: {
+                const auto* wanted = maps ? Kakshya::map_at(*maps, track.map) : nullptr;
+                if (!wanted || !*wanted) {
+                    break;
+                }
+                const auto transform = (*wanted)->transform.value_or(Kakshya::MeshAssemblyUvTransform {});
+                for (uint32_t position = 0; position < k_layer_images; ++position) {
+                    const auto member = k_table_maps[position].member;
+                    if (member && &(maps->*member) == wanted) {
+                        values[map_value(position)] = glm::vec4(transform.linear[0], transform.linear[1]);
+                        values[map_value(position) + 1].x = transform.offset.x;
+                        values[map_value(position) + 1].y = transform.offset.y;
+                    }
+                }
+                break;
+            }
+            default:
+                break;
+            }
+        }
+    }
+    table.set_values(entry, values);
+}
+
+void prime_keyed_entries(Buffers::LayerTable& table, std::span<const Kakshya::MeshAssemblyMotion> motions)
+{
+    static constexpr float k_unseen = 1.0e-5F;
+    using Value = Kakshya::MeshAssemblyValue;
+    for (const auto& motion : motions) {
+        for (const auto& track : motion.tracks) {
+            if (Kakshya::target_of(track.value) != Kakshya::MeshAssemblyTarget::Material) {
+                continue;
+            }
+            const auto entry = static_cast<uint32_t>(track.index);
+            auto values = table.get_values(entry);
+            if (values.size() != k_layer_values) {
+                continue;
+            }
+            const auto raise = [](float& value) { value = std::max(value, k_unseen); };
+            switch (track.value) {
+            case Value::Transmission:
+                raise(values[k_shading_value].w);
+                break;
+            case Value::Ior:
+                values[16].x += values[16].x == 1.5F ? k_unseen : 0.0F;
+                break;
+            case Value::Specular:
+                values[16].w -= values[16].w == 1.0F ? k_unseen : 0.0F;
+                break;
+            case Value::Clearcoat:
+                raise(values[17].w);
+                break;
+            case Value::SheenColor:
+                raise(values[19].x);
+                break;
+            case Value::Anisotropy:
+                raise(values[18].w);
+                break;
+            case Value::Iridescence:
+                raise(values[20].w);
+                break;
+            default:
+                continue;
+            }
+            table.set_values(entry, values);
+        }
+    }
+}
+
 std::shared_ptr<Buffers::LayerTable> make_layer_table(
     const std::vector<Kakshya::MeshAssemblyMaterial>& materials,
     const std::string& model_path,
@@ -982,6 +1152,208 @@ bool write_layer_file(const std::string& path, const std::shared_ptr<Buffers::La
     }
     IO::NpzWriter writer;
     return writer.write(path, set) || failed(writer.get_last_error());
+}
+
+bool write_surface_file(const std::string& path, std::span<const Nodes::Network::MeshSlot> slots)
+{
+    const auto failed = [&path](std::string_view reason) {
+        MF_ERROR(Journal::Component::IO, Journal::Context::FileIO, "write_surface_file: '{}': {}", path, reason);
+        return false;
+    };
+    if (std::ranges::none_of(slots, [](const auto& slot) { return slot.refinement != nullptr; })) {
+        return failed("no slot has a refinement");
+    }
+
+    Kakshya::TensorSet set;
+    bool complete = true;
+    const auto words = [&](std::span<const uint32_t> values, const std::string& name) {
+        if (!values.empty()) {
+            complete = complete && add_tensor<uint32_t>(set, values, { values.size() }, name);
+        }
+    };
+    const auto numbers = [&](std::span<const float> values, const std::string& name) {
+        if (!values.empty()) {
+            complete = complete && add_tensor<float>(set, values, { values.size() }, name);
+        }
+    };
+    const auto weights = [&](const Kinesis::VertexWeights& held, const std::string& name) {
+        words(held.offsets, name + "_offsets");
+        words(held.sources, name + "_sources");
+        numbers(held.weights, name + "_weights");
+    };
+
+    const std::array<uint32_t, 1> count { static_cast<uint32_t>(slots.size()) };
+    words(count, "slots");
+
+    for (size_t i = 0; i < slots.size(); ++i) {
+        const auto& slot = slots[i];
+        if (!slot.refinement) {
+            continue;
+        }
+        const auto& tables = slot.refinement->tables();
+        const std::string at = "s" + std::to_string(i) + "_";
+        const std::array<uint32_t, 2> info { tables.coarse_count, tables.smooth_normals ? 1U : 0U };
+        words(info, at + "info");
+        weights(tables.shape, at + "shape");
+        weights(tables.surface, at + "surface");
+        words(tables.pairs.offsets, at + "pair_offsets");
+        words(tables.pairs.neighbours, at + "pair_neighbours");
+        words(tables.faces.sizes, at + "face_sizes");
+        words(tables.faces.corners, at + "face_corners");
+        words(tables.face_vertex, at + "face_vertex");
+        words(tables.coarse_triangles, at + "coarse_triangles");
+        numbers(tables.heights, at + "heights");
+        if (!tables.heights.empty()) {
+            weights(tables.around, at + "around");
+        }
+
+        if (slot.node) {
+            const auto& drawn = slot.node->get_mesh_vertices();
+            std::vector<uint32_t> held(drawn.size() * sizeof(Kakshya::MeshVertex) / sizeof(uint32_t));
+            std::memcpy(held.data(), drawn.data(), held.size() * sizeof(uint32_t));
+            words(held, at + "drawn");
+            words(slot.node->get_mesh_indices(), at + "drawn_triangles");
+        }
+        if (slot.coarse_rest) {
+            const auto& rest = *slot.coarse_rest;
+            std::vector<uint32_t> held(rest.size() * sizeof(Kakshya::MeshVertex) / sizeof(uint32_t));
+            std::memcpy(held.data(), rest.data(), held.size() * sizeof(uint32_t));
+            words(held, at + "coarse_rest");
+        }
+        if (slot.vertex_sets) {
+            const auto flat = [&](const auto& values, const std::string& name) {
+                std::vector<float> held(values.size() * sizeof(values[0]) / sizeof(float));
+                std::memcpy(held.data(), values.data(), held.size() * sizeof(float));
+                numbers(held, name);
+            };
+            const std::array<uint32_t, 2> sets { static_cast<uint32_t>(slot.vertex_sets->uvs.size()),
+                static_cast<uint32_t>(slot.vertex_sets->colors.size()) };
+            words(sets, at + "sets");
+            for (size_t k = 0; k < slot.vertex_sets->uvs.size(); ++k) {
+                flat(slot.vertex_sets->uvs[k], at + "uv" + std::to_string(k));
+            }
+            for (size_t k = 0; k < slot.vertex_sets->colors.size(); ++k) {
+                flat(slot.vertex_sets->colors[k], at + "color" + std::to_string(k));
+            }
+        }
+    }
+
+    if (!complete) {
+        return failed("its contents cannot be held as tensors");
+    }
+    IO::NpzWriter writer;
+    return writer.write(path, set) || failed(writer.get_last_error());
+}
+
+std::optional<std::vector<Nodes::Network::MeshSlot>> read_surface_file(const std::string& path)
+{
+    const auto failed = [&path](std::string_view reason) -> std::optional<std::vector<Nodes::Network::MeshSlot>> {
+        MF_ERROR(Journal::Component::IO, Journal::Context::FileIO, "read_surface_file: '{}': {}", path, reason);
+        return std::nullopt;
+    };
+    IO::NpzReader reader;
+    if (!reader.open(path)) {
+        return failed(reader.get_last_error());
+    }
+    const auto described = reader.describe();
+    bool complete = true;
+    const auto held = [&]<typename T>(std::type_identity<T>, const std::string& name) -> std::vector<T> {
+        if (std::ranges::none_of(described, [&name](const auto& spec) { return spec.name == name; })) {
+            return {};
+        }
+        auto values = tensor_values<T>(reader, name);
+        complete = complete && values.has_value();
+        return values ? std::move(*values) : std::vector<T> {};
+    };
+    const auto words = [&](const std::string& name) { return held(std::type_identity<uint32_t> {}, name); };
+    const auto numbers = [&](const std::string& name) { return held(std::type_identity<float> {}, name); };
+    const auto weights = [&](const std::string& name) {
+        Kinesis::VertexWeights out;
+        out.offsets = words(name + "_offsets");
+        out.sources = words(name + "_sources");
+        out.weights = numbers(name + "_weights");
+        if (out.offsets.empty()) {
+            out.offsets = { 0 };
+        }
+        return out;
+    };
+
+    const auto count = words("slots");
+    if (count.size() != 1) {
+        return failed("it states no slots");
+    }
+    std::vector<Nodes::Network::MeshSlot> slots(count.front());
+
+    for (size_t i = 0; i < slots.size(); ++i) {
+        auto& slot = slots[i];
+        const std::string at = "s" + std::to_string(i) + "_";
+        const auto info = words(at + "info");
+        if (info.size() != 2) {
+            continue;
+        }
+        Kakshya::MeshRefinement::Tables tables;
+        tables.coarse_count = info[0];
+        tables.smooth_normals = info[1] != 0;
+        tables.shape = weights(at + "shape");
+        tables.surface = weights(at + "surface");
+        tables.pairs.offsets = words(at + "pair_offsets");
+        tables.pairs.neighbours = words(at + "pair_neighbours");
+        if (tables.pairs.offsets.empty()) {
+            return failed("a refinement has no corner pairs");
+        }
+        tables.faces.sizes = words(at + "face_sizes");
+        tables.faces.corners = words(at + "face_corners");
+        tables.face_vertex = words(at + "face_vertex");
+        tables.coarse_triangles = words(at + "coarse_triangles");
+        tables.heights = numbers(at + "heights");
+        tables.around = weights(at + "around");
+        slot.refinement = Kakshya::MeshRefinement::restore(std::move(tables));
+        if (!slot.refinement) {
+            return failed("the tables of a refinement do not fit each other");
+        }
+
+        if (const auto drawn = words(at + "drawn"); !drawn.empty()) {
+            std::vector<Kakshya::MeshVertex> vertices(drawn.size() * sizeof(uint32_t) / sizeof(Kakshya::MeshVertex));
+            std::memcpy(vertices.data(), drawn.data(), vertices.size() * sizeof(Kakshya::MeshVertex));
+            const auto triangles = words(at + "drawn_triangles");
+            const auto mesh = Kakshya::MeshData::from_vertices(vertices, std::span<const uint32_t>(triangles));
+            if (!mesh) {
+                return failed("the vertices of a slot do not make a mesh");
+            }
+            slot.node = std::make_shared<Nodes::GpuSync::MeshWriterNode>();
+            slot.node->set_mesh(*mesh);
+            slot.node->compute_frame();
+        }
+        if (const auto rest = words(at + "coarse_rest"); !rest.empty()) {
+            std::vector<Kakshya::MeshVertex> vertices(rest.size() * sizeof(uint32_t) / sizeof(Kakshya::MeshVertex));
+            if (vertices.size() != slot.refinement->coarse_vertex_count()) {
+                return failed("the rest vertices of a slot do not fit its refinement");
+            }
+            std::memcpy(vertices.data(), rest.data(), vertices.size() * sizeof(Kakshya::MeshVertex));
+            slot.coarse_rest = std::make_shared<const std::vector<Kakshya::MeshVertex>>(std::move(vertices));
+        }
+        if (const auto sets = words(at + "sets"); sets.size() == 2) {
+            Kakshya::MeshAssemblyVertexSets out;
+            const auto shaped = [&](auto& into, const std::string& name) {
+                const auto flat = numbers(name);
+                into.resize(flat.size() * sizeof(float) / sizeof(into[0]));
+                std::memcpy(into.data(), flat.data(), into.size() * sizeof(into[0]));
+            };
+            out.uvs.resize(sets[0]);
+            out.colors.resize(sets[1]);
+            for (size_t k = 0; k < out.uvs.size(); ++k) {
+                shaped(out.uvs[k], at + "uv" + std::to_string(k));
+            }
+            for (size_t k = 0; k < out.colors.size(); ++k) {
+                shaped(out.colors[k], at + "color" + std::to_string(k));
+            }
+            slot.vertex_sets = std::make_shared<const Kakshya::MeshAssemblyVertexSets>(std::move(out));
+        }
+    }
+    if (!complete) {
+        return failed("a tensor cannot be read");
+    }
+    return slots;
 }
 
 std::optional<LayerFile> read_layer_file(const std::string& path)

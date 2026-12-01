@@ -125,6 +125,9 @@ void InstanceSSBOProcessor::upload_template(const std::shared_ptr<VKBuffer>& ver
         return;
 
     upload_resizing(span.data(), span.size_bytes(), vertex_buf, m_vertex_staging);
+    if (m_template_observer) {
+        m_template_observer(span);
+    }
 
     if (!vertex_buf->has_vertex_layout()) {
         if (auto layout = slots[0].node->get_vertex_layout()) {

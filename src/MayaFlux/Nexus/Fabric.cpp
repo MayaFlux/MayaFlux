@@ -690,6 +690,8 @@ void Fabric::fire(const std::shared_ptr<Registration>& reg, std::optional<glm::v
             ctx.size = ptr->size();
             ctx.cone = ptr->cone();
             ctx.attenuation = ptr->attenuation();
+            ctx.reflected = ptr->reflected();
+            ctx.isotropic = ptr->isotropic();
             ctx.shape = ptr->shape();
             ctx.extent = ptr->extent();
             ctx.cursor_pos = cursor;
@@ -736,6 +738,8 @@ void Fabric::fire(const std::shared_ptr<Registration>& reg, std::optional<glm::v
             ictx.size = ptr->size();
             ictx.cone = ptr->cone();
             ictx.attenuation = ptr->attenuation();
+            ictx.reflected = ptr->reflected();
+            ictx.isotropic = ptr->isotropic();
             ictx.shape = ptr->shape();
             ictx.extent = ptr->extent();
             if (const auto position = ptr->position()) {

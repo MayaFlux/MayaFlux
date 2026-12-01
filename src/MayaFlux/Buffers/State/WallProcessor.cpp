@@ -25,4 +25,17 @@ WallProcessor::WallProcessor(std::string velocity_field, const Portal::Graphics:
     add_swap_field(m_velocity_field);
 }
 
+void WallProcessor::set_faces_closed(bool closed)
+{
+    m_faces_closed = closed;
+    if (get_volume()) {
+        write_lattice_word3(m_faces_closed ? 1U : 0U);
+    }
+}
+
+void WallProcessor::on_volume_ready()
+{
+    write_lattice_word3(m_faces_closed ? 1U : 0U);
+}
+
 } // namespace MayaFlux::Buffers

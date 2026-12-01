@@ -17,6 +17,7 @@ namespace MayaFlux::Buffers {
 
 class RenderProcessor;
 class SkinProcessor;
+class DisplaceProcessor;
 class LayerTable;
 
 /**
@@ -69,7 +70,7 @@ public:
      * @brief Attach a RenderProcessor with optional texture support.
      *
      * Every slot that carries a skin or morph targets (MeshSlot::skin, MeshSlot::morphs) gets a
-     * pass ahead of the field pass.
+     * pass ahead of the field pass, and so does every slot whose refinement is displaced.
      * Each pass finds its slot's range among the concatenated vertices every cycle, so slots may
      * be added, removed or reordered.
      *
@@ -204,6 +205,8 @@ private:
     struct SkinEntry {
         uint32_t slot {};
         std::shared_ptr<SkinProcessor> processor;
+        bool refined {}; ///< The pass deforms a coarse mesh a RefineProcessor draws from.
+        std::shared_ptr<DisplaceProcessor> displacer; ///< Set for a displaced slot.
     };
     std::vector<SkinEntry> m_skins;
 

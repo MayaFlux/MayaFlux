@@ -16,6 +16,7 @@
 #include "MayaFlux/Buffers/Geometry/MeshBuffer.hpp"
 #include "MayaFlux/IO/Detail/IOTransitions.hpp"
 #include "MayaFlux/Buffers/Network/MeshNetworkBuffer.hpp"
+#include "MayaFlux/Kakshya/Semantic/MeshAssemblyParts.hpp"
 #include "MayaFlux/Buffers/VKBuffer.hpp"
 
 #include "MayaFlux/Nexus/Principals/Locus.hpp"
@@ -308,7 +309,8 @@ namespace {
     std::optional<State::AssetRecord> snapshot_parts(const std::vector<SnapshotPart>& parts,
         State::AssetForm form, const std::shared_ptr<Buffers::LayerTable>& table,
         const std::vector<std::shared_ptr<Core::VKImage>>& textures,
-        const std::filesystem::path& directory, const std::string& stem, TableFiles& tables)
+        const std::filesystem::path& directory, const std::string& stem, TableFiles& tables,
+        std::span<const Nodes::Network::MeshSlot> surfaces = {})
     {
         if (std::ranges::none_of(parts, [](const auto& part) { return part.mesh.has_value(); })) {
             return std::nullopt;
@@ -316,6 +318,13 @@ namespace {
         const auto assembly = snapshot_assembly(parts);
         const std::string file = stem + ".glb";
         auto record = held(assembly && IO::save_mesh(assembly, (directory / file).string()), file, form);
+        if (record && std::ranges::any_of(surfaces, [](const auto& slot) { return slot.refinement != nullptr; })) {
+            const std::string split = stem + "_surface.npz";
+            if (!IO::Detail::write_surface_file((directory / split).string(), surfaces)) {
+                return std::nullopt;
+            }
+            record->surface = split;
+        }
         if (!record || (!table && textures.empty())) {
             return record;
         }
@@ -373,13 +382,22 @@ namespace {
         std::vector<State::InstanceRecord> records;
         std::vector<std::shared_ptr<Core::VKImage>> textures { buffer->get_diffuse_texture() };
         for (const auto& slot : network->slots()) {
+            /** A split mesh that deforms is written as the coarse one its skin and targets cover. */
+            const bool coarse = slot.refinement && slot.coarse_rest && (slot.skin || slot.morphs);
+            std::optional<Kakshya::MeshData> mesh;
+            if (coarse) {
+                mesh = Kakshya::MeshData::from_vertices(*slot.coarse_rest,
+                    std::span<const uint32_t>(slot.refinement->tables().coarse_triangles));
+            } else if (slot.node) {
+                mesh = slot.node->get_mesh_data();
+            }
             parts.push_back({
-                .mesh = slot.node ? slot.node->get_mesh_data() : std::nullopt,
+                .mesh = std::move(mesh),
                 .parent = slot.parent_index,
                 .local = slot.local_transform,
                 .skin = slot.skin,
                 .morphs = slot.morphs,
-                .sets = slot.vertex_sets,
+                .sets = coarse ? nullptr : slot.vertex_sets,
                 .joints = slot.joints,
             });
             auto palette = buffer->get_slot_palette(slot.index);
@@ -399,7 +417,7 @@ namespace {
         }
 
         auto record = snapshot_parts(parts, State::AssetForm::Network, buffer->get_layer_table(), textures,
-            directory, stem, tables);
+            directory, stem, tables, network->slots());
         if (record) {
             record->instances = std::move(records);
         }
@@ -422,8 +440,13 @@ namespace {
         }
 
         const SnapshotPart part { .mesh = mesh, .skin = first.skin, .morphs = first.morphs, .sets = first.vertex_sets };
+        const std::array<Nodes::Network::MeshSlot, 1> surface { Nodes::Network::MeshSlot {
+            .node = node,
+            .vertex_sets = first.vertex_sets,
+            .refinement = first.refinement,
+        } };
         auto record = snapshot_parts({ part }, State::AssetForm::Instances, buffer->get_layer_table(),
-            buffer->get_instance_textures(), directory, stem, tables);
+            buffer->get_instance_textures(), directory, stem, tables, surface);
         if (!record) {
             return std::nullopt;
         }
@@ -518,6 +541,9 @@ namespace {
                 record->resolution = { volume->get_width(), volume->get_height(), volume->get_depth() };
                 record->bounds_min = volume->get_bounds().min;
                 record->bounds_max = volume->get_bounds().max;
+                if (const auto placement = volume->get_placement(); placement != glm::mat4(1.0F)) {
+                    append_matrix(record->placement, placement);
+                }
             }
             return record;
         }
@@ -884,7 +910,14 @@ std::vector<State::MotionRecord> StateEncoder::save_motions(
                         here = fabric->get_agent(live->id()) == live;
                     }
                     if (here) {
-                        record.carried.push_back({ .row = row, .fabric = label, .entity = live->id() });
+                        bool released = false;
+                        if constexpr (std::is_same_v<Principal, Agent>) {
+                            const auto locus = std::dynamic_pointer_cast<Locus>(live);
+                            released = locus && locus->view()
+                                && (locus->is_following() || locus->view()->drives(locus->driver()));
+                        }
+                        record.carried.push_back(
+                            { .row = row, .fabric = label, .entity = live->id(), .released = released });
                         return;
                     }
                 }

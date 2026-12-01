@@ -211,7 +211,7 @@ Kakshya::MeshData generate_sdf_mesh(
                             .uv = uv,
                             .normal = edge_data.normal });
                     }
-                    indices.insert(indices.end(), { base, base + 1, base + 2 });
+                    indices.insert(indices.end(), { base, base + 2, base + 1 });
                 }
             }
         }

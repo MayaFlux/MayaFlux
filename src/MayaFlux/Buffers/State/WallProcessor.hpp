@@ -50,8 +50,18 @@ public:
      */
     WallProcessor(std::string velocity_field, const Portal::Graphics::ShaderSpec& spec);
 
+    /**
+     * @brief Whether the six faces stay walls as well as the solid cells.
+     * @param closed True by default. Read by the solid cell shader alone; the other always
+     *        closes the faces.
+     */
+    void set_faces_closed(bool closed);
+
     /** @brief Name of the constrained field. */
     [[nodiscard]] const std::string& get_velocity_field() const { return m_velocity_field; }
+
+protected:
+    void on_volume_ready() override;
 
 private:
     /**
@@ -62,6 +72,7 @@ private:
     static std::vector<FieldBinding> make_bindings(const std::string& velocity_field);
 
     std::string m_velocity_field;
+    bool m_faces_closed { true };
 };
 
 } // namespace MayaFlux::Buffers

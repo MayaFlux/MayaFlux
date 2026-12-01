@@ -547,6 +547,18 @@ public:
         return quantity_value<glm::vec3>(m_controls.attenuation);
     }
 
+    /** @brief The colour sent on toward an observer, if set. */
+    [[nodiscard]] std::optional<glm::vec3> reflected() const
+    {
+        return quantity_value<glm::vec3>(m_controls.reflected);
+    }
+
+    /** @brief The colour received whatever way the receiver faces, if set. */
+    [[nodiscard]] std::optional<glm::vec3> isotropic() const
+    {
+        return quantity_value<glm::vec3>(m_controls.isotropic);
+    }
+
     /** @brief The shape, if set. Unset is a point. */
     [[nodiscard]] std::optional<SourceShape> shape() const
     {

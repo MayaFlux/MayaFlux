@@ -15,6 +15,8 @@ layout(set = 0, binding = 14, std430) readonly buffer SlotEntries {
     uint slot_entry[];
 };
 
+layout(location = 5) flat in uint in_group;
+
 layout(location = 6) in vec4 in_tangent;
 layout(location = 7) in vec3 in_normal;
 layout(location = 8) flat in vec4 in_eye;
@@ -36,7 +38,7 @@ void main()
     }
 
     if (mill_is_wire(in_uv)) {
-        vec3 wire = layer_surface_unlit(slot_entry[0])
+        vec3 wire = layer_surface_unlit((in_group != 0u ? in_group - 1u : slot_entry[0]))
             ? surface_shown_color(in_color)
             : influence_shade(in_color, in_placed_pos, vec3(0.0), in_eye);
         out_color = vec4(wire, coverage);
@@ -45,7 +47,7 @@ void main()
 
     surface_whole_triangle = !mill_is_shaped(in_uv);
 
-    uint entry = slot_entry[0];
+    uint entry = in_group != 0u ? in_group - 1u : slot_entry[0];
     vec4 base = vec4(in_color, coverage);
     if (layer_present(entry, 0u)) {
         base = layer_surface_sample(entry, 0u, sample_uv, dx, dy) * vec4(in_color, 1.0);

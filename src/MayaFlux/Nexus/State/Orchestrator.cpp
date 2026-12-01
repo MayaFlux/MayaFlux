@@ -142,6 +142,20 @@ namespace {
             controls.shape = SourceShape::Directional;
             return controls;
         }
+        if (light.kind == Kakshya::MeshAssemblyLightKind::Ambient) {
+            controls.shape = SourceShape::Isotropic;
+            if (light.ambient != glm::vec3(0.0F)) {
+                controls.color = light.ambient;
+            }
+            return controls;
+        }
+
+        if (light.specular && *light.specular != light.color) {
+            controls.reflected = *light.specular;
+        }
+        if (light.ambient != glm::vec3(0.0F)) {
+            controls.isotropic = light.ambient;
+        }
 
         const bool spot = light.kind == Kakshya::MeshAssemblyLightKind::Spot;
         if (spot && light.outer_cone > 0.0F && light.outer_cone < glm::pi<float>()) {
@@ -172,6 +186,66 @@ namespace {
             }
         }
         return controls;
+    }
+
+    /** Whether playing @p motion changes where a camera row looks from or through. */
+    bool animates_camera(const Kakshya::MeshAssemblyContainer& assembly, size_t motion, uint64_t row)
+    {
+        const auto placed = assembly.placement(row);
+        if (!placed || !placed->source || !assembly.lens(*placed->source)) {
+            return false;
+        }
+        if (assembly.lens_frames(*placed->source)) {
+            return true;
+        }
+        const auto& motions = assembly.get_data().motions;
+        for (const auto& held : motions) {
+            if (std::ranges::any_of(held.tracks, [&placed](const auto& track) {
+                    return Kakshya::target_of(track.value) == Kakshya::MeshAssemblyTarget::CameraSource
+                        && track.index == *placed->source;
+                })) {
+                return true;
+            }
+        }
+        if (motion >= motions.size()) {
+            return false;
+        }
+        std::optional<uint64_t> at = row;
+        while (at) {
+            if (std::ranges::find(motions[motion].channels, *at, &Kakshya::MeshAssemblyChannel::row)
+                != motions[motion].channels.end()) {
+                return true;
+            }
+            const auto held = assembly.placement(*at);
+            at = held ? held->parent : std::nullopt;
+        }
+        return false;
+    }
+
+    /**
+     * Take a Locus's view for a camera row and answer the sink that drives it. The view goes
+     * back to the Locus, if the sink still drives it, when the last copy of the sink is dropped.
+     */
+    Kriya::MotionReflow::Sink drive_view(const std::shared_ptr<Locus>& locus,
+        const std::shared_ptr<const Kakshya::MeshAssemblyContainer>& assembly, uint64_t row)
+    {
+        const auto view = locus->view();
+        const uint32_t driver = view->join();
+        const std::shared_ptr<void> hold(nullptr,
+            [cell = std::weak_ptr(view), owner = std::weak_ptr<Locus>(locus), driver](void*) {
+                const auto live = cell.lock();
+                if (!live) {
+                    return;
+                }
+                if (const auto back = owner.lock(); back && back->view() == live && live->drives(driver)) {
+                    live->hand_to(back->driver());
+                }
+                live->leave(driver);
+            });
+        view->hand_to(driver);
+        return [sink = Kriya::viewpoint_sink(view, driver, row, assembly), hold](
+                   const std::shared_ptr<const Kakshya::MeshAssemblyLocals>& frame,
+                   const Kriya::FrameContext& context) { sink(frame, context); };
     }
 
     void take_color(
@@ -295,11 +369,12 @@ StateOrchestrator::BufferSlot StateOrchestrator::buffer_of(
 }
 
 State::Carried StateOrchestrator::carried_of(
-    const std::shared_ptr<const Kriya::MeshAssemblyRealization>& realization, const Rows& rows)
+    const std::shared_ptr<const Kriya::MeshAssemblyRealization>& realization, size_t motion, const Rows& rows)
 {
     State::Carried carried;
     for (const auto& [row, member] : rows) {
-        if (as_locus(member) || buffer_of(realization, row).first) {
+        if (buffer_of(realization, row).first
+            || (as_locus(member) && !animates_camera(*realization->assembly(), motion, row))) {
             continue;
         }
         std::visit([&carried, row](const auto& ptr) {
@@ -310,6 +385,23 @@ State::Carried StateOrchestrator::carried_of(
             member);
     }
     return carried;
+}
+
+void StateOrchestrator::publish_carried(CarriedCell& cell,
+    const std::shared_ptr<const Kakshya::MeshAssemblyContainer>& assembly,
+    const State::Carried& carried, std::span<const uint64_t> released)
+{
+    CarriedState state;
+    for (const auto& [row, member] : carried) {
+        const auto* held = std::get_if<std::weak_ptr<Agent>>(&member);
+        const auto locus = held ? std::dynamic_pointer_cast<Locus>(held->lock()) : nullptr;
+        if (!locus) {
+            state.placed.emplace_back(row, member);
+        } else if (std::ranges::find(released, row) == released.end()) {
+            state.viewed.push_back(drive_view(locus, assembly, row));
+        }
+    }
+    cell.publish(std::move(state));
 }
 
 StateOrchestrator::Reflows StateOrchestrator::motion_from(
@@ -323,12 +415,14 @@ StateOrchestrator::Reflows StateOrchestrator::motion_from(
         return {};
     }
 
-    auto carried = carried_of(realization, followers);
+    auto carried = carried_of(realization, motion, followers);
     const auto cell = std::make_shared<CarriedCell>();
-    cell->publish(carried);
     auto reflows = start_motion(realization, motion, edge, paused, cell);
 
     const auto& [placing, deforming, streaming] = reflows;
+    if (placing) {
+        publish_carried(*cell, realization->assembly(), carried);
+    }
     std::vector<std::shared_ptr<Kriya::Course>> courses;
     const auto keep = [&courses](const auto& reflow) {
         if (reflow) {
@@ -399,37 +493,75 @@ StateOrchestrator::Reflows StateOrchestrator::start_motion(
     auto& [placing, deforming, streaming] = reflows;
     const auto& assembly = realization->assembly();
 
-    if (motion < assembly->get_data().motions.size()) {
-        if (const auto frames = Kakshya::MeshAssemblyMotionFrames::create(assembly, motion)) {
-            Kriya::CourseSetting setting;
-            setting.in = frames->extent().first;
-            setting.out = frames->extent().second;
-            setting.edge = edge;
-            Kriya::MotionReflow::Sink carry = [carried](
-                                                  const std::shared_ptr<const Kakshya::MeshAssemblyLocals>& frame,
-                                                  const Kriya::FrameContext&) {
-                const auto held = carried->read();
-                if (!frame || !held) {
-                    return;
+    if (const auto frames = Kakshya::MeshAssemblyMotionFrames::create(assembly, motion)) {
+        Kriya::CourseSetting setting;
+        setting.in = frames->extent().first;
+        setting.out = frames->extent().second;
+        setting.edge = edge;
+        const bool moving = motion < assembly->get_data().motions.size();
+        Kriya::MotionReflow::Sink carry = [carried, moving](
+                                              const std::shared_ptr<const Kakshya::MeshAssemblyLocals>& frame,
+                                              const Kriya::FrameContext& context) {
+            const auto held = carried->read();
+            if (!frame || !held) {
+                return;
+            }
+            for (const auto& sink : held->viewed) {
+                sink(frame, context);
+            }
+            if (!moving) {
+                return;
+            }
+            for (const auto& [row, member] : held->placed) {
+                if (row >= frame->world.size()) {
+                    continue;
                 }
-                for (const auto& [row, member] : *held) {
-                    if (row >= frame->world.size()) {
-                        continue;
+                std::visit([&frame, row](const auto& weak) {
+                    if (const auto live = weak.lock()) {
+                        live->set(placement_of(frame->world[row]));
                     }
-                    std::visit([&frame, row](const auto& weak) {
-                        if (const auto live = weak.lock()) {
-                            live->set(placement_of(frame->world[row]));
-                        }
-                    },
-                        member);
+                },
+                    member);
+            }
+            for (const auto& [row, light] : frame->lights) {
+                for (const auto& [carried_row, member] : held->placed) {
+                    const auto* lamp = carried_row == row ? std::get_if<std::weak_ptr<Emitter>>(&member) : nullptr;
+                    if (const auto live = lamp && row < frame->world.size() ? lamp->lock() : nullptr) {
+                        live->set(controls_of(light, frame->world[row]));
+                    }
                 }
-            };
-            auto placed = Kriya::fan_out<Kakshya::MeshAssemblyLocals>(
-                std::vector<Kriya::MotionReflow::Sink> { realization->placement_sink(), std::move(carry) });
-            placing = Kriya::MotionReflowBuilder::sampling(frames, std::move(placed), 0.0, m_scheduler)
-                          .course(setting, paused)
-                          .start();
+            }
+        };
+        std::vector<std::weak_ptr<Buffers::LayerTable>> tables;
+        for (const auto& part : realization->parts()) {
+            for (const auto& table : { part.network_buffer ? part.network_buffer->get_layer_table() : nullptr,
+                     part.instance_buffer ? part.instance_buffer->get_layer_table() : nullptr }) {
+                if (table && std::ranges::none_of(tables, [&table](const auto& other) { return other.lock() == table; })) {
+                    tables.emplace_back(table);
+                }
+            }
         }
+        Kriya::MotionReflow::Sink surfaces = [tables = std::move(tables), assembly](
+                                                 const std::shared_ptr<const Kakshya::MeshAssemblyLocals>& frame,
+                                                 const Kriya::FrameContext&) {
+            if (!frame) {
+                return;
+            }
+            for (const auto& held : tables) {
+                if (const auto table = held.lock()) {
+                    for (const auto& [index, material] : frame->materials) {
+                        IO::Detail::write_keyed_entry(*table, static_cast<uint32_t>(index), material,
+                            assembly->get_data().motions);
+                    }
+                }
+            }
+        };
+        auto placed = Kriya::fan_out<Kakshya::MeshAssemblyLocals>(
+            std::vector<Kriya::MotionReflow::Sink> {
+                realization->placement_sink(), std::move(carry), std::move(surfaces) });
+        placing = Kriya::MotionReflowBuilder::sampling(frames, std::move(placed), 0.0, m_scheduler)
+                      .course(setting, paused)
+                      .start();
     }
 
     for (auto& route : realization->mesh_routes(edge)) {
@@ -508,7 +640,11 @@ StateOrchestrator::orchestrate_rows(
     if (realization && materials) {
         realization->bind_materials(materials);
     } else if (realization && !file.empty()) {
-        realization->bind_layer_table(IO::Detail::make_layer_table(assembly->get_data().materials, file));
+        const auto table = IO::Detail::make_layer_table(assembly->get_data().materials, file);
+        if (table) {
+            IO::Detail::prime_keyed_entries(*table, assembly->get_data().motions);
+        }
+        realization->bind_layer_table(table);
     }
     Rows rows;
 

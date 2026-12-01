@@ -98,7 +98,7 @@ enum class MeshAssemblyLightKind : uint8_t {
 struct MeshAssemblyLight {
     MeshAssemblyLightKind kind { MeshAssemblyLightKind::Point };
     glm::vec3 color { 1.0F };
-    glm::vec3 specular { 1.0F };
+    std::optional<glm::vec3> specular; ///< Absent where highlights are the light's colour.
     glm::vec3 ambient { 0.0F };
     glm::vec3 attenuation { 1.0F, 0.0F, 0.0F };
     float inner_cone {};
@@ -300,6 +300,18 @@ struct MeshAssemblyMaps {
 };
 
 /**
+ * @struct MeshAssemblyDisplacement
+ * @brief The heights a material moves a surface by, kept in its facets by the readers that decode them.
+ *
+ * heights.image holds one float channel. A vertex moves by its height times scale along the
+ * surface normal, so zero stays where it is.
+ */
+struct MeshAssemblyDisplacement {
+    MeshAssemblyTexture heights;
+    float scale { 1.0F };
+};
+
+/**
  * @struct MeshAssemblyProperties
  * @brief Every property a file gives a material, as the importer named it, kept in the material's facets.
  */
@@ -462,13 +474,107 @@ struct MeshAssemblyChannel {
 };
 
 /**
+ * @enum MeshAssemblyValue
+ * @brief A value of an assembly, other than a placement or a weight, that a motion can key.
+ *
+ * The values up to UvScale belong to a material, the Lens ones to a camera source, the Light
+ * ones to a light source and NodeVisible to a placement row. Keys hold a scalar in x, a pair in
+ * x and y, and a colour in the leading components.
+ */
+enum class MeshAssemblyValue : uint8_t {
+    BaseColor,
+    Emissive,
+    Metallic,
+    Roughness,
+    AlphaCutoff,
+    NormalScale,
+    OcclusionStrength,
+    Ior,
+    Transmission,
+    Thickness,
+    AttenuationDistance,
+    AttenuationColor,
+    Specular,
+    SpecularColor,
+    Clearcoat,
+    ClearcoatRoughness,
+    ClearcoatNormalScale,
+    SheenColor,
+    SheenRoughness,
+    Anisotropy,
+    AnisotropyRotation,
+    Iridescence,
+    IridescenceIor,
+    IridescenceThicknessMin,
+    IridescenceThicknessMax,
+    Dispersion,
+    UvOffset,
+    UvRotation, ///< Radians, as MeshAssemblyUvTransform::linear turns the axes.
+    UvScale,
+    LensVerticalAngle, ///< Radians from the bottom of a perspective view to its top.
+    LensWidth, ///< Scene units an orthographic view spans.
+    LensNear,
+    LensFar,
+    LightColor, ///< Colour times intensity, as MeshAssemblyLight::color.
+    LightInnerCone,
+    LightOuterCone,
+    NodeVisible ///< Hidden at or below a half, and so are the row's descendants.
+};
+
+/** @brief What a MeshAssemblyTrack's index counts. */
+enum class MeshAssemblyTarget : uint8_t {
+    Material,
+    CameraSource,
+    LightSource,
+    Row
+};
+
+[[nodiscard]] constexpr MeshAssemblyTarget target_of(MeshAssemblyValue value) noexcept
+{
+    if (value <= MeshAssemblyValue::UvScale) {
+        return MeshAssemblyTarget::Material;
+    }
+    if (value <= MeshAssemblyValue::LensFar) {
+        return MeshAssemblyTarget::CameraSource;
+    }
+    return value <= MeshAssemblyValue::LightOuterCone ? MeshAssemblyTarget::LightSource : MeshAssemblyTarget::Row;
+}
+
+/** @brief How many maps a MeshAssemblyMaps names, before its others. */
+inline constexpr uint32_t k_assembly_maps = 20;
+
+/** @brief The map at a position in the order MeshAssemblyMaps declares them, or null past the last. */
+template <typename Maps>
+[[nodiscard]] auto map_at(Maps& maps, uint32_t position) noexcept -> decltype(&maps.base_color)
+{
+    const std::array<decltype(&maps.base_color), k_assembly_maps> ordered { &maps.base_color, &maps.normal,
+        &maps.metalness, &maps.roughness, &maps.emissive, &maps.occlusion, &maps.opacity, &maps.transmission,
+        &maps.thickness, &maps.specular, &maps.specular_color, &maps.clearcoat, &maps.clearcoat_roughness,
+        &maps.clearcoat_normal, &maps.sheen_color, &maps.sheen_roughness, &maps.anisotropy, &maps.iridescence,
+        &maps.iridescence_thickness, &maps.lightmap };
+    return position < ordered.size() ? ordered[position] : nullptr;
+}
+
+/**
+ * @struct MeshAssemblyTrack
+ * @brief The keys of one value of an assembly.
+ */
+struct MeshAssemblyTrack {
+    MeshAssemblyValue value { MeshAssemblyValue::BaseColor };
+    uint64_t index {}; ///< A material, source or row, by target_of(value).
+    uint32_t map {}; ///< For the Uv values, the position of the map, as map_at counts.
+    Kinesis::TimedValues<glm::vec4> keys;
+};
+
+/**
  * @struct MeshAssemblyMotion
- * @brief A named set of channels, each targeting a different placement row.
+ * @brief A named set of channels, each targeting a different placement row, and of tracks.
  */
 struct MeshAssemblyMotion {
     std::string name;
     std::vector<MeshAssemblyChannel> channels;
     std::vector<MeshAssemblyWeights> weights {};
+    std::vector<MeshAssemblyTrack> tracks {};
 };
 
 MF_DESCRIBE(MeshAssemblyMotion)

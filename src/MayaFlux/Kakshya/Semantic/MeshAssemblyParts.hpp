@@ -1,8 +1,12 @@
 #pragma once
 
+#include "MayaFlux/Kinesis/Polyhedral/Normals.hpp"
+#include "MayaFlux/Kinesis/Polyhedral/Subdivision.hpp"
 #include "MeshAssemblyContainer.hpp"
 
 namespace MayaFlux::Kakshya {
+
+class MeshRefinement;
 
 /**
  * @enum MeshAssemblyRowKind
@@ -19,6 +23,119 @@ enum class MeshAssemblyRowKind : uint8_t {
 
 /** @brief What the row shows, Joint for a row with no source or a source out of range. */
 [[nodiscard]] MAYAFLUX_API MeshAssemblyRowKind row_kind(const MeshAssemblyContainer& assembly, size_t row);
+
+/**
+ * @brief Turn the vertex groups of a source's mesh from face sets into materials, as the layered shaders read them.
+ * @param assembly The assembly that holds the source.
+ * @param source The source the mesh is a frame or the first shot of.
+ * @param mesh A copy of it, whose vertex groups count the source's face sets from one, zero in none.
+ * @return Whether the source has face sets. Each grouped vertex's group becomes its set's
+ *         material plus one, and zero, drawing with the row's own material, where the set
+ *         names none.
+ *
+ * Call once on each copy.
+ */
+MAYAFLUX_API bool groups_to_materials(const MeshAssemblyContainer& assembly, size_t source, MeshData& mesh);
+
+/**
+ * @brief What a shot of a source's mesh goes through before it is drawn: its face set groups
+ *        turned into materials, then its refinement.
+ * @param assembly The assembly that holds the source. Nothing of it is referred to afterwards.
+ * @param source The source.
+ * @param refinement The source's refinement, or null.
+ * @return Empty where a shot is drawn as it is. A shot the refinement does not fit keeps its
+ *         coarse mesh.
+ */
+[[nodiscard]] MAYAFLUX_API std::function<MeshData(const MeshData&)> drawn_mesh(
+    const MeshAssemblyContainer& assembly, size_t source, std::shared_ptr<const MeshRefinement> refinement);
+
+/**
+ * @class MeshRefinement
+ * @brief A coarse mesh split into a finer one, made once and applied to every shape it takes.
+ */
+class MAYAFLUX_API MeshRefinement {
+public:
+    /** @brief What a refinement is made of, which is all it takes to make one again. */
+    struct Tables {
+        Kinesis::VertexWeights shape; ///< Positions, over coarse vertices.
+        Kinesis::VertexWeights surface; ///< Colours and coordinates, over coarse vertices.
+        Kinesis::CornerPairs pairs;
+        FaceList faces;
+        std::vector<uint32_t> face_vertex; ///< For each finer vertex, a coarse vertex of its face.
+        std::vector<uint32_t> coarse_triangles;
+        uint32_t coarse_count {};
+        bool smooth_normals {}; ///< Normals at rest are blended from the coarse ones.
+        std::vector<float> heights; ///< How far each finer vertex is displaced, or empty.
+        Kinesis::VertexWeights around; ///< With heights, the finer vertices that share each one's point.
+    };
+
+    /**
+     * @brief The refinement of a source that is a subdivision surface or shows a displacement.
+     * @param assembly The assembly that holds the source.
+     * @param source The source.
+     * @param levels Times to split each face.
+     * @param material The material of the placing, which the faces in no face set show.
+     * @return nullptr for no levels, a source that is neither, a subdivision surface that keeps
+     *         no polygons, or rules its faces do not fit.
+     *
+     * A source that is no subdivision surface is split without changing its shape. Vertices at
+     * one point are displaced by their mean height, so the surface stays closed across seams.
+     */
+    [[nodiscard]] static std::shared_ptr<const MeshRefinement> create(
+        const MeshAssemblyContainer& assembly, size_t source, uint32_t levels,
+        std::optional<uint64_t> material = std::nullopt);
+
+    /** @brief A refinement from the tables of another, or nullptr where they do not fit each other. */
+    [[nodiscard]] static std::shared_ptr<const MeshRefinement> restore(Tables tables);
+
+    /**
+     * @brief The finer mesh of one shape of the coarse one, before any displacement.
+     * @param coarse The source's mesh, or a frame of it with the same vertices and faces.
+     * @return Normals from normal_pairs() or blended from the coarse ones, tangents where there
+     *         are texture coordinates, and the group of the face each vertex is part of; nullopt
+     *         for a mesh of another vertex count.
+     */
+    [[nodiscard]] std::optional<MeshData> apply(const MeshData& coarse) const;
+
+    /** @brief The further vertex sets of the coarse mesh, for the vertices of the finer one. */
+    [[nodiscard]] MeshAssemblyVertexSets apply(const MeshAssemblyVertexSets& coarse) const;
+
+    /** @brief Each finer vertex's position over the coarse vertices. */
+    [[nodiscard]] const Kinesis::VertexWeights& shape() const noexcept { return m_tables.shape; }
+
+    /**
+     * @brief Each finer vertex's corners, over the finer vertices: what its normal is made from
+     *        after the coarse mesh has been deformed or the finer one displaced.
+     */
+    [[nodiscard]] const Kinesis::CornerPairs& normal_pairs() const noexcept { return m_tables.pairs; }
+
+    /** @brief Whether the finer vertices are to be displaced. */
+    [[nodiscard]] bool displaced() const noexcept { return !m_tables.heights.empty(); }
+
+    [[nodiscard]] const Tables& tables() const noexcept { return m_tables; }
+
+    [[nodiscard]] size_t coarse_vertex_count() const noexcept { return m_tables.coarse_count; }
+    [[nodiscard]] size_t vertex_count() const noexcept { return m_tables.shape.size(); }
+
+private:
+    MeshRefinement() = default;
+
+    Tables m_tables;
+};
+
+/**
+ * @brief The line strips that trace curves through their control points.
+ * @param frame Curves, their control points in positions and their lengths in vertex_counts_per_curve.
+ * @param form How the control points describe the curves.
+ * @param segments Line segments for each span of a curve, at least one.
+ * @return One strip for each curve. Velocities and per point attributes are carried along the
+ *         curve, attributes given at span ends are read linearly between them, and ids are
+ *         dropped. Linear curves, and a curve too short for one span, keep their points.
+ *
+ * Knotted curves are read as not rational.
+ */
+[[nodiscard]] MAYAFLUX_API SpatialData trace_curves(
+    const SpatialData& frame, const MeshAssemblyCurveForm& form, uint32_t segments);
 
 /**
  * @struct MeshAssemblyPartKey

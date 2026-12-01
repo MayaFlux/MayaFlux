@@ -199,6 +199,12 @@ public:
     [[nodiscard]] const std::vector<T>& values() const noexcept { return m_values; }
     [[nodiscard]] const TimeSampling& sampling() const noexcept { return m_times; }
     [[nodiscard]] ValueKind kind() const noexcept { return m_kind; }
+    /** @brief The incoming tangent of each key, empty where none were given. */
+    [[nodiscard]] const std::vector<T>& in_tangents() const noexcept { return m_in; }
+    /** @brief The outgoing tangent of each key, empty where none were given. */
+    [[nodiscard]] const std::vector<T>& out_tangents() const noexcept { return m_out; }
+    /** @brief The interpolation of keys that were given none of their own. */
+    [[nodiscard]] KeyInterpolation default_mode() const noexcept { return m_default; }
 
     /** @brief Time of the first key. */
     [[nodiscard]] double first_time() const noexcept { return *m_times.time(0); }

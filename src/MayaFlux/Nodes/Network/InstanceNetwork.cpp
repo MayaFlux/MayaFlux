@@ -3,6 +3,7 @@
 #include "Operators/InstanceOperator.hpp"
 
 #include "MayaFlux/Kakshya/Semantic/MeshAssemblyContainer.hpp"
+#include "MayaFlux/Kakshya/Semantic/MeshAssemblyParts.hpp"
 #include "MayaFlux/Kakshya/NDData/SpatialAccess.hpp"
 #include "MayaFlux/Kakshya/NDData/VertexFormats.hpp"
 #include "MayaFlux/Kinesis/Polyhedral/AffineBlend.hpp"
@@ -115,7 +116,8 @@ std::unordered_map<std::string, std::string> InstanceNetwork::get_metadata() con
 
 std::shared_ptr<InstanceNetwork> make_instance_network(
     const std::shared_ptr<const Kakshya::MeshAssemblyContainer>& assembly,
-    const Kakshya::MeshAssemblyGroup& group)
+    const Kakshya::MeshAssemblyGroup& group,
+    uint32_t subdivision_levels)
 {
     if (!assembly) {
         return nullptr;
@@ -133,9 +135,20 @@ std::shared_ptr<InstanceNetwork> make_instance_network(
     }
 
     std::shared_ptr<GpuSync::GeometryWriterNode> node;
+    std::shared_ptr<const Kakshya::MeshRefinement> refinement;
+    std::function<Kakshya::MeshData(const Kakshya::MeshData&)> conform;
     if (mesh) {
         auto mesh_node = std::make_shared<GpuSync::MeshWriterNode>();
-        mesh_node->set_mesh(*mesh);
+        if (!assembly->skin(group.source)
+            && !assembly->get_data().sources[group.source].facets.get<Kakshya::MeshMorphTargets>()) {
+            refinement = Kakshya::MeshRefinement::create(*assembly, group.source, subdivision_levels, group.material);
+        }
+        conform = Kakshya::drawn_mesh(*assembly, group.source, refinement);
+        const auto shown = conform ? conform(*mesh) : *mesh;
+        if (refinement && shown.vertex_count() != refinement->vertex_count()) {
+            refinement.reset();
+        }
+        mesh_node->set_mesh(shown);
         node = std::move(mesh_node);
     } else {
         const auto access = Kakshya::as_spatial_vertex_access(*points);
@@ -155,7 +168,8 @@ std::shared_ptr<InstanceNetwork> make_instance_network(
 
     std::shared_ptr<const Kakshya::MeshAssemblyVertexSets> vertex_sets;
     if (const auto* held = assembly->get_data().sources[group.source].facets.get<Kakshya::MeshAssemblyVertexSets>(); held && mesh) {
-        vertex_sets = std::make_shared<const Kakshya::MeshAssemblyVertexSets>(*held);
+        vertex_sets = std::make_shared<const Kakshya::MeshAssemblyVertexSets>(
+            refinement ? refinement->apply(*held) : *held);
     }
 
     const auto hidden = assembly->hidden_rows();
@@ -170,6 +184,8 @@ std::shared_ptr<InstanceNetwork> make_instance_network(
         slot.skin = skin;
         slot.morphs = morphs;
         slot.vertex_sets = vertex_sets;
+        slot.conform = conform;
+        slot.refinement = refinement;
         slot.visible = row >= hidden.size() || hidden[row] == 0;
 
         const auto* skeleton = placement && placement->skeleton ? assembly->skeleton(*placement->skeleton) : nullptr;

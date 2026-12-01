@@ -2,6 +2,7 @@
 
 #include "FbxExtensions.hpp"
 #include "GltfExtensions.hpp"
+#include "GltfMotion.hpp"
 #include "MayaFlux/IO/Detail/MaterialMaps.hpp"
 
 #include "MayaFlux/IO/Image/ImageReader.hpp"
@@ -680,7 +681,8 @@ namespace {
         return ext == ".fbx" || ext == ".dae" ? 0.5F : 1.0F;
     }
 
-    Kakshya::MeshAssemblyLight light_of(const aiLight& light, float angle_scale)
+    /** @param copies_ambient Whether the importer gives every light its colour as ambient colour, as for glTF. */
+    Kakshya::MeshAssemblyLight light_of(const aiLight& light, float angle_scale, bool copies_ambient)
     {
         const auto color = [](const aiColor3D& c) { return glm::vec3(c.r, c.g, c.b); };
         const auto kind = [&light] {
@@ -700,10 +702,14 @@ namespace {
             }
         }();
 
+        const glm::vec3 diffuse = color(light.mColorDiffuse);
+        const glm::vec3 specular = color(light.mColorSpecular);
         return { .kind = kind,
-            .color = color(light.mColorDiffuse),
-            .specular = color(light.mColorSpecular),
-            .ambient = color(light.mColorAmbient),
+            .color = diffuse,
+            .specular = specular != diffuse ? std::optional { specular } : std::nullopt,
+            .ambient = copies_ambient && kind != Kakshya::MeshAssemblyLightKind::Ambient
+                ? glm::vec3(0.0F)
+                : color(light.mColorAmbient),
             .attenuation = { light.mAttenuationConstant, light.mAttenuationLinear, light.mAttenuationQuadratic },
             .inner_cone = light.mAngleInnerCone * angle_scale,
             .outer_cone = light.mAngleOuterCone * angle_scale,
@@ -1261,6 +1267,55 @@ namespace Detail {
 
 }
 
+namespace {
+
+    /**
+     * The heights a material's displacement map gives as one float channel, black at zero, and
+     * the factor the file states for them, one where it states none.
+     */
+    std::optional<Kakshya::MeshAssemblyDisplacement> displacement_of(const aiMaterial& source,
+        const Kakshya::MeshAssemblyMaterial& material, const std::string& model_path)
+    {
+        const auto* maps = material.facets.get<Kakshya::MeshAssemblyMaps>();
+        if (!maps) {
+            return std::nullopt;
+        }
+        const auto found = std::ranges::find_if(maps->others, [](const auto& held) {
+            return held.use == aiTextureTypeToString(aiTextureType_DISPLACEMENT) && held.index == 0;
+        });
+        if (found == maps->others.end()) {
+            return std::nullopt;
+        }
+
+        ImageReader reader;
+        const auto pixels = Detail::texture_pixels(
+            found->texture, std::filesystem::path(model_path).parent_path(), reader);
+        auto heights = pixels ? Kakshya::ImageData::allocate(pixels->width, pixels->height, 1, Kakshya::ImageFormat::R32F)
+                              : std::nullopt;
+        auto* values = heights ? std::get_if<std::vector<float>>(&heights->pixels) : nullptr;
+        if (!values || pixels->channels == 0) {
+            MF_WARN(Journal::Component::IO, Journal::Context::FileIO,
+                "ModelReader: no heights from '{}', so material '{}' is not displaced",
+                found->texture.path, material.name);
+            return std::nullopt;
+        }
+        for (size_t i = 0; i < values->size(); ++i) {
+            const float held = normalized_channel(*pixels, i * pixels->channels);
+            (*values)[i] = std::isfinite(held) ? held : 0.0F;
+        }
+
+        Kakshya::MeshAssemblyDisplacement out { .heights = found->texture, .scale = 1.0F };
+        out.heights.image = std::make_shared<const Kakshya::ImageData>(std::move(*heights));
+        out.heights.encoded = nullptr;
+        float stated {};
+        if (source.Get("$mat.displacementscaling", 0, 0, stated) == AI_SUCCESS) {
+            out.scale = stated;
+        }
+        return out;
+    }
+
+}
+
 std::shared_ptr<Core::VKImage> ModelReader::load_cutout_texture(
     const Kakshya::MeshAssemblyMaterial& material, const std::string& model_path)
 {
@@ -1524,6 +1579,9 @@ ModelReader::assemble(bool beside_the_tree) const
                     material.facets.set(std::move(maps));
                 }
             }
+            if (auto displacement = displacement_of(*ai_material, material, m_impl->path)) {
+                material.facets.set(std::move(*displacement));
+            }
             material_of[index] = assembly->add_material(std::move(material));
         }
         return material_of[index];
@@ -1624,7 +1682,8 @@ ModelReader::assemble(bool beside_the_tree) const
     for (unsigned int i = 0; i < s->mNumLights; ++i) {
         const aiLight& light = *s->mLights[i];
         const std::string name = light.mName.C_Str();
-        attachments[name].push_back({ .source = assembly->add_source({ .geometry = light_of(light, cone_scale(m_impl->path)), .name = name }),
+        attachments[name].push_back({ .source = assembly->add_source({ .geometry = light_of(light, cone_scale(m_impl->path), uv_transform_reader(m_impl->path) == gltf_uv_transform),
+                                         .name = name }),
             .local = facing(light.mPosition, light.mDirection, light.mUp),
             .name = name });
     }
@@ -1874,6 +1933,7 @@ ModelReader::assemble(bool beside_the_tree) const
         }
     }
 
+    std::vector<Kakshya::MeshAssemblyMotion> motions;
     for (unsigned int a = 0; a < s->mNumAnimations; ++a) {
         const aiAnimation* animation = s->mAnimations[a];
         const double ticks_per_second = animation->mTicksPerSecond > 0.0 ? animation->mTicksPerSecond : 1.0;
@@ -2003,7 +2063,15 @@ ModelReader::assemble(bool beside_the_tree) const
             }
         }
 
-        if (!motion.channels.empty() || !motion.weights.empty()) {
+        motions.push_back(std::move(motion));
+    }
+
+    Kakshya::MeshAssemblyVisibility hidden;
+    if (uv_transform_reader(m_impl->path) == gltf_uv_transform) {
+        hidden = Detail::read_gltf_motions(m_impl->path, *assembly, material_of, rows_by_name, motions);
+    }
+    for (auto& motion : motions) {
+        if (!motion.channels.empty() || !motion.weights.empty() || !motion.tracks.empty()) {
             std::ignore = assembly->add_motion(std::move(motion));
         }
     }
@@ -2017,6 +2085,9 @@ ModelReader::assemble(bool beside_the_tree) const
     });
     if (!metadata.entries.empty()) {
         facets.set(std::move(metadata));
+    }
+    if (!hidden.entries.empty()) {
+        facets.set(std::move(hidden));
     }
     assembly->set_facets(std::move(facets));
 

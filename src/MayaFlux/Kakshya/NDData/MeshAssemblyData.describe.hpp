@@ -62,6 +62,7 @@ struct Description<::MayaFlux::Kakshya::MeshAssemblyMotion> {
             Member<&::MayaFlux::Kakshya::MeshAssemblyMotion::name> { "name" },
             Member<&::MayaFlux::Kakshya::MeshAssemblyMotion::channels> { "channels" },
             Member<&::MayaFlux::Kakshya::MeshAssemblyMotion::weights> { "weights" },
+            Member<&::MayaFlux::Kakshya::MeshAssemblyMotion::tracks> { "tracks" },
         };
     }
 };
@@ -136,6 +137,21 @@ struct Description<::MayaFlux::Kakshya::MeshAssemblySurface> {
             Member<&::MayaFlux::Kakshya::MeshAssemblySurface::iridescence_thickness_min> { "iridescence_thickness_min" },
             Member<&::MayaFlux::Kakshya::MeshAssemblySurface::iridescence_thickness_max> { "iridescence_thickness_max" },
             Member<&::MayaFlux::Kakshya::MeshAssemblySurface::dispersion> { "dispersion" },
+        };
+    }
+};
+
+template <>
+struct Description<::MayaFlux::Kakshya::MeshAssemblyTrack> {
+    static constexpr std::string_view name = "MayaFlux::Kakshya::MeshAssemblyTrack";
+
+    static constexpr auto members()
+    {
+        return std::tuple {
+            Member<&::MayaFlux::Kakshya::MeshAssemblyTrack::value> { "value" },
+            Member<&::MayaFlux::Kakshya::MeshAssemblyTrack::index> { "index" },
+            Member<&::MayaFlux::Kakshya::MeshAssemblyTrack::map> { "map" },
+            Member<&::MayaFlux::Kakshya::MeshAssemblyTrack::keys> { "keys" },
         };
     }
 };

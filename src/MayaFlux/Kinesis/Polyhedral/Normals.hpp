@@ -31,4 +31,26 @@ enum class NormalWeighting : uint8_t {
     const Incidence& incidence,
     NormalWeighting weighting = NormalWeighting::Angle);
 
+/**
+ * @struct CornerPairs
+ * @brief For each vertex, the two neighbours at every face corner that meets it.
+ *
+ * Vertex v has the pairs offsets[v] up to offsets[v + 1], pair i being neighbours[2 * i], the
+ * next vertex round its face, and neighbours[2 * i + 1], the one before.
+ */
+struct CornerPairs {
+    std::vector<uint32_t> offsets { 0 };
+    std::vector<uint32_t> neighbours;
+
+    [[nodiscard]] size_t size() const noexcept { return offsets.size() - 1; }
+};
+
+/**
+ * @brief The unit normal of a vertex from its corner pairs: the sum of their cross products,
+ *        so a corner counts by the area its two edges span.
+ * @return nullopt where the sum has no direction.
+ */
+[[nodiscard]] MAYAFLUX_API std::optional<glm::vec3> corner_pair_normal(
+    std::span<const glm::vec3> positions, const CornerPairs& pairs, size_t vertex);
+
 } // namespace MayaFlux::Kinesis

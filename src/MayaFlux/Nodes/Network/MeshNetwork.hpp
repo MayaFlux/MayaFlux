@@ -246,13 +246,19 @@ private:
  * skin, with the skeleton's rows as its joint slots, so a MeshNetworkBuffer draws it skinned
  * and moving those slots bends it.
  *
+ * A subdivision surface, or a mesh its material displaces, is drawn split subdivision_levels
+ * times, or as its coarse mesh at zero. Its slot keeps the refinement and the coarse vertices,
+ * a skin and morph targets deform those before the finer mesh is made from them, and a
+ * MeshNetworkBuffer displaces the finer one.
+ *
  * Because slot i is row i, an assembly's motion plays on the network by writing one local
  * matrix per slot (Kriya::slot_sink). The material is not applied: a MeshAssemblyMaterial
  * holds a path, and loading and binding the texture is the caller's, with
  * MeshNetwork::set_slot_texture.
  */
 [[nodiscard]] MAYAFLUX_API std::shared_ptr<MeshNetwork> make_mesh_network(
-    const std::shared_ptr<const Kakshya::MeshAssemblyContainer>& assembly);
+    const std::shared_ptr<const Kakshya::MeshAssemblyContainer>& assembly,
+    uint32_t subdivision_levels = 2);
 
 /**
  * @enum MeshPartPlacement
@@ -308,6 +314,7 @@ struct MeshNetworkPart {
 [[nodiscard]] MAYAFLUX_API std::optional<MeshNetworkPart> make_mesh_network(
     const std::shared_ptr<const Kakshya::MeshAssemblyContainer>& assembly,
     std::span<const uint64_t> rows,
-    MeshPartPlacement placement = MeshPartPlacement::Flat);
+    MeshPartPlacement placement = MeshPartPlacement::Flat,
+    uint32_t subdivision_levels = 2);
 
 } // namespace MayaFlux::Nodes::Network

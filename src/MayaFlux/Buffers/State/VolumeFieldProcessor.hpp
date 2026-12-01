@@ -7,6 +7,15 @@ namespace MayaFlux::Buffers {
 class VolumeGridBuffer;
 
 /**
+ * @brief Order a volume stage's dispatch after the compute and transfer writes submitted before it.
+ * @param cmd_id Command buffer the dispatch is recorded into.
+ *
+ * Volume stages submit without waiting, so each records this ahead of its work. Draws that read
+ * a field release it themselves when their rendering ends.
+ */
+MAYAFLUX_API void barrier_before_volume_stage(Portal::Graphics::CommandBufferID cmd_id);
+
+/**
  * @class VolumeFieldProcessor
  * @brief ComputeProcessor operating on named fields of a VolumeGridBuffer.
  *
@@ -37,6 +46,9 @@ class VolumeGridBuffer;
  * descriptor set already bound into an open command buffer cannot be
  * rewritten.
  *
+ * Dispatches are submitted without a host wait. The next stage, a draw and
+ * a field read or write are ordered after them on the GPU.
+ *
  * Slot swaps happen in processing_function after the parent call rather
  * than in on_after_execute, which fires more than once per cycle. A swap
  * is not idempotent.
@@ -62,6 +74,18 @@ public:
         std::string field; ///< Field name on the attached volume.
         FieldAccess access; ///< Which slot of that field.
     };
+
+    /** @brief Binding of the solid cells in set 0. */
+    static constexpr uint32_t k_solid_binding = 7;
+
+    /**
+     * @brief Treat cells of a scalar field above one half as solid.
+     * @param field Name of the field.
+     *
+     * Call before the stage is attached, on one built with a shader that includes
+     * volume_solid.glsl with MF_VOLUME_SOLID defined.
+     */
+    void bind_solid(std::string field);
 
     /** @brief The attached volume, or null if attachment failed validation. */
     [[nodiscard]] const std::shared_ptr<VolumeGridBuffer>& get_volume() const { return m_volume; }
@@ -111,6 +135,11 @@ protected:
      * @return True if a volume survived validation and matches the argument.
      */
     bool on_before_execute(Portal::Graphics::CommandBufferID cmd_id, const std::shared_ptr<VKBuffer>& buffer) override;
+
+    [[nodiscard]] bool waits_on_submit() const override { return false; }
+
+    void on_commands_begin(
+        Portal::Graphics::CommandBufferID cmd_id, const std::shared_ptr<VKBuffer>& buffer) override;
 
     /**
      * @brief Run the shader, then swap the registered fields.

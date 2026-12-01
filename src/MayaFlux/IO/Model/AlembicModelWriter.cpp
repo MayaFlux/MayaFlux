@@ -951,7 +951,7 @@ namespace {
 
             OInt32Property(held, prefix + "kind").set(static_cast<int32_t>(light.kind));
             OV3fProperty(held, prefix + "color").set(to_v3f(light.color));
-            OV3fProperty(held, prefix + "specular").set(to_v3f(light.specular));
+            OV3fProperty(held, prefix + "specular").set(to_v3f(light.specular.value_or(light.color)));
             OV3fProperty(held, prefix + "ambient").set(to_v3f(light.ambient));
             OV3fProperty(held, prefix + "attenuation").set(to_v3f(light.attenuation));
             OFloatProperty(held, prefix + "inner_cone").set(light.inner_cone);

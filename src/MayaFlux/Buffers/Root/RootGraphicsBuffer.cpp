@@ -268,6 +268,7 @@ void draw_image_targets(
                     .colors = target->color_formats(),
                     .depth = target->depth_format(),
                     .depth_view = depth ? depth->get_image_view() : vk::ImageView {},
+                    .depth_image = depth,
                     .clear = target->clear_color() });
             retire_ids.insert(retire_ids.end(), arranged.recorded.begin(), arranged.recorded.end());
 
@@ -628,6 +629,9 @@ void PresentProcessor::fallback_renderer(const std::shared_ptr<RootGraphicsBuffe
                     .depth = depth_view ? static_cast<vk::Format>(display_service->get_depth_format(window))
                                         : vk::Format::eUndefined,
                     .depth_view = depth_view,
+                    .depth_image = depth_view
+                        ? std::static_pointer_cast<Core::VKImage>(display_service->get_depth_image(window))
+                        : nullptr,
                     .clear = window->get_create_info().clear_color });
             retire_ids.insert(retire_ids.end(), arranged.recorded.begin(), arranged.recorded.end());
             for (const auto id : arranged.recorded) {

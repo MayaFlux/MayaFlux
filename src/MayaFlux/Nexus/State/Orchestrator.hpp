@@ -260,9 +260,14 @@ public:
     /**
      * @brief Start moving a realization.
      *
-     * Plays one motion of its assembly through the placement sink, and every source
-     * that has frames of its own through a reflow of its own. Present the
-     * realization first. Nothing is held here: keep what is returned.
+     * Plays one motion of its assembly, its keyed visibility and its lens frames
+     * through the placement sink, and every source that has frames of its own through
+     * a reflow of its own. The motion's tracks play with it: keyed materials are
+     * written into the layer table the realization draws from, so they show where an
+     * asset was orchestrated from a file, and keyed lights into the followers on
+     * their rows. An assembly with no motion plays visibility and lenses as
+     * motion 0 and moves no follower. Present the realization first. Nothing is held
+     * here: keep what is returned.
      *
      * @param realization What moves. Null gives nothing.
      * @param motion      Motion of the assembly. Out of range plays only the frames.
@@ -271,7 +276,10 @@ public:
      * @param followers   Principals the motion carries where nothing draws their row,
      *                    such as joints and lights, usually what orchestrate() answered.
      *                    The motion places them while it plays; they are not retained.
-     *                    A Locus and a principal of a drawn row are left alone.
+     *                    A principal of a drawn row is left alone.
+     *                    A Locus of a camera row the file animates has its view taken
+     *                    by the motion until the reflow is dropped; take it back with
+     *                    view()->hand_to(driver()). Any other Locus is left alone.
      * @return The reflows, empty without a scheduler.
      */
     [[nodiscard]] Reflows motion_from(
@@ -325,11 +333,22 @@ public:
 private:
     friend class StateDecoder;
 
-    using CarriedCell = Memory::SnapshotCell<State::Carried>;
+    /** What a playing motion carries: the principals it places and the sinks that drive camera views. */
+    struct CarriedState {
+        State::Carried placed;
+        std::vector<Kriya::MotionReflow::Sink> viewed;
+    };
 
-    /** The members of @p rows a motion has to place itself. */
+    using CarriedCell = Memory::SnapshotCell<CarriedState>;
+
+    /** The members of @p rows a motion has to place or look through itself. */
     [[nodiscard]] static State::Carried carried_of(
-        const std::shared_ptr<const Kriya::MeshAssemblyRealization>& realization, const Rows& rows);
+        const std::shared_ptr<const Kriya::MeshAssemblyRealization>& realization, size_t motion, const Rows& rows);
+
+    /** Hand @p cell its principals, taking each Locus view whose row is not among @p released. */
+    static void publish_carried(CarriedCell& cell,
+        const std::shared_ptr<const Kakshya::MeshAssemblyContainer>& assembly,
+        const State::Carried& carried, std::span<const uint64_t> released = {});
 
     /** motion_from() without recording it, carrying whatever @p carried holds at each frame. */
     [[nodiscard]] Reflows start_motion(

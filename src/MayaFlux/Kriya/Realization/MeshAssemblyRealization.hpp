@@ -50,6 +50,17 @@ struct MeshAssemblyRealizeOptions {
      * stage has bounds without anyone measuring the geometry.
      */
     std::optional<Kinesis::SamplerBounds> bounds;
+
+    /** Line segments drawn for each span of a curve that is not linear. Zero draws control points. */
+    uint32_t curve_segments { 8 };
+
+    /**
+     * Times the faces of a subdivision surface, or of a mesh its material displaces, are split.
+     * Zero draws the coarse mesh, undisplaced. One that a skin or morph targets deform is made
+     * part of a network however the partition marks it, since every placing of it needs vertices
+     * of its own.
+     */
+    uint32_t subdivision_levels { 2 };
 };
 
 /**
@@ -189,6 +200,12 @@ public:
 
 private:
     MeshAssemblyRealization() = default;
+
+    /** A source's frame as its buffer takes it: curves traced through their control points. */
+    [[nodiscard]] std::shared_ptr<const Kakshya::SpatialData> traced(
+        size_t source, const std::shared_ptr<const Kakshya::SpatialData>& frame) const;
+
+    uint32_t m_curve_segments {};
 
     std::shared_ptr<const Kakshya::MeshAssemblyContainer> m_assembly;
     std::vector<MeshAssemblyRealizedPart> m_parts;

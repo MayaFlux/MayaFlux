@@ -321,6 +321,15 @@ void BackendWindowHandler::setup_backend_service(const std::shared_ptr<Registry:
         return static_cast<void*>(&view);
     };
 
+    display_service->get_depth_image = [this](const std::shared_ptr<void>& window_ptr) -> std::shared_ptr<void> {
+        auto window = std::static_pointer_cast<Window>(window_ptr);
+        auto* ctx = find_window_context(window);
+        if (!ctx || !ctx->depth_image || !ctx->depth_image->is_initialized()) {
+            return nullptr;
+        }
+        return ctx->depth_image;
+    };
+
     display_service->get_depth_format = [this](const std::shared_ptr<void>& window_ptr) -> uint32_t {
         auto window = std::static_pointer_cast<Window>(window_ptr);
         auto* ctx = find_window_context(window);

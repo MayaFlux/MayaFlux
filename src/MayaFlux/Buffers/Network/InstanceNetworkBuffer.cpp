@@ -1,12 +1,14 @@
 #include "InstanceNetworkBuffer.hpp"
 
 #include "MayaFlux/Buffers/BufferProcessingChain.hpp"
+#include "MayaFlux/Buffers/Shaders/RefineProcessor.hpp"
 #include "MayaFlux/Buffers/Shaders/RenderProcessor.hpp"
 #include "MayaFlux/Buffers/Textures/LayerTable.hpp"
 #include "MayaFlux/Buffers/Staging/StagingUtils.hpp"
 #include "MayaFlux/Nodes/Network/InstanceNetwork.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
+#include "MayaFlux/Kakshya/Semantic/MeshAssemblyParts.hpp"
 #include "MayaFlux/Portal/Graphics/GraphicsUtils.hpp"
 #include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
 
@@ -34,7 +36,7 @@ namespace {
 InstanceNetworkBuffer::InstanceNetworkBuffer(
     std::shared_ptr<Nodes::Network::InstanceNetwork> network,
     float over_allocate_factor)
-    : VKBuffer(
+    : StateFieldBuffer(
           estimate_vertex_bytes(network, over_allocate_factor),
           Usage::VERTEX,
           Kakshya::DataModality::VERTEX_POSITIONS_3D)
@@ -256,11 +258,42 @@ void InstanceNetworkBuffer::setup_rendering(const RenderConfig& config)
     for (const auto& entry : m_render_config.additional_textures)
         m_render_processor->bind_texture(entry);
 
+    wire_displacement();
     get_processing_chain()->add_final_processor(m_render_processor, shared_from_this());
 
     MF_INFO(Journal::Component::Buffers, Journal::Context::Init,
         "InstanceNetworkBuffer::setup_rendering: vert={} frag={}",
         m_render_config.vertex_shader, m_render_config.fragment_shader);
+}
+
+void InstanceNetworkBuffer::wire_displacement()
+{
+    const auto& slots = m_network->slots();
+    if (slots.empty() || !slots[0].node || !slots[0].refinement || !slots[0].refinement->displaced()
+        || slots[0].skin || slots[0].morphs) {
+        return;
+    }
+
+    const auto refinement = slots[0].refinement;
+    const auto records = slots[0].node->get_vertex_data();
+    std::shared_ptr<DisplaceProcessor> moved;
+    try {
+        moved = std::make_shared<DisplaceProcessor>(nullptr, "template", refinement->tables().around,
+            refinement->tables().heights, records);
+    } catch (const std::invalid_argument& e) {
+        MF_ERROR(Journal::Component::Buffers, Journal::Context::Init,
+            "InstanceNetworkBuffer: the displacement does not fit the template, so it is not displaced: {}", e.what());
+        return;
+    }
+    auto normals = std::make_shared<SurfaceNormalProcessor>(moved, "template_displaced", refinement->normal_pairs());
+
+    get_processing_chain()->add_processor(moved, shared_from_this());
+    get_processing_chain()->add_processor(normals, shared_from_this());
+    m_ssbo_processor->m_template_observer = [weak = std::weak_ptr<DisplaceProcessor>(moved)](std::span<const uint8_t> uploaded) {
+        if (const auto held = weak.lock()) {
+            held->set_rest(uploaded);
+        }
+    };
 }
 
 InstanceNetworkBuffer::~InstanceNetworkBuffer()

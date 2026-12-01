@@ -22,6 +22,8 @@ struct Description<::MayaFlux::Nexus::AgentControls> {
             Member<&::MayaFlux::Nexus::AgentControls::attenuation> { "attenuation" },
             Member<&::MayaFlux::Nexus::AgentControls::shape> { "shape" },
             Member<&::MayaFlux::Nexus::AgentControls::extent> { "extent" },
+            Member<&::MayaFlux::Nexus::AgentControls::reflected> { "reflected" },
+            Member<&::MayaFlux::Nexus::AgentControls::isotropic> { "isotropic" },
         };
     }
 };
@@ -41,6 +43,8 @@ struct Description<::MayaFlux::Nexus::EmitterControls> {
             Member<&::MayaFlux::Nexus::EmitterControls::attenuation> { "attenuation" },
             Member<&::MayaFlux::Nexus::EmitterControls::shape> { "shape" },
             Member<&::MayaFlux::Nexus::EmitterControls::extent> { "extent" },
+            Member<&::MayaFlux::Nexus::EmitterControls::reflected> { "reflected" },
+            Member<&::MayaFlux::Nexus::EmitterControls::isotropic> { "isotropic" },
         };
     }
 };

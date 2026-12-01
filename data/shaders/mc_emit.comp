@@ -191,11 +191,11 @@ void main()
         write_vertex(base + 0u, p0,
             vec2((p0.x - pc.bounds_min.x) / extent.x, (p0.y - pc.bounds_min.y) / extent.y),
             n0, vertex_color(n0));
-        write_vertex(base + 1u, p1,
-            vec2((p1.x - pc.bounds_min.x) / extent.x, (p1.y - pc.bounds_min.y) / extent.y),
-            n1, vertex_color(n1));
-        write_vertex(base + 2u, p2,
+        write_vertex(base + 1u, p2,
             vec2((p2.x - pc.bounds_min.x) / extent.x, (p2.y - pc.bounds_min.y) / extent.y),
             n2, vertex_color(n2));
+        write_vertex(base + 2u, p1,
+            vec2((p1.x - pc.bounds_min.x) / extent.x, (p1.y - pc.bounds_min.y) / extent.y),
+            n1, vertex_color(n1));
     }
 }

@@ -1,7 +1,7 @@
 #pragma once
 
 #include "InstanceSSBOProcessor.hpp"
-#include "MayaFlux/Buffers/VKBuffer.hpp"
+#include "MayaFlux/Buffers/State/StateFieldBuffer.hpp"
 
 namespace MayaFlux::Core {
 class VKImage;
@@ -18,7 +18,7 @@ class LayerTable;
 
 /**
  * @class InstanceNetworkBuffer
- * @brief VKBuffer that renders an InstanceNetwork as a single instanced draw call.
+ * @brief StateFieldBuffer that renders an InstanceNetwork as a single instanced draw call.
  *
  * Template geometry (from slot 0's node) is uploaded once into the vertex buffer.
  * Per-slot transforms are packed into an SSBO at binding 1 by InstanceSSBOProcessor,
@@ -41,6 +41,9 @@ class LayerTable;
  * template layout. Ribbon::WorldPlane in the mill spec instead holds the
  * expansion in the template plane and the instance transform rotates it.
  *
+ * A template whose first slot carries a displaced refinement is displaced on the GPU, once
+ * for all instances.
+ *
  * Usage:
  * @code
  * auto net = std::make_shared<InstanceNetwork>();
@@ -51,7 +54,7 @@ class LayerTable;
  * buf->setup_rendering({ .target_window = window });
  * @endcode
  */
-class MAYAFLUX_API InstanceNetworkBuffer : public VKBuffer {
+class MAYAFLUX_API InstanceNetworkBuffer : public StateFieldBuffer {
 public:
     explicit InstanceNetworkBuffer(
         std::shared_ptr<Nodes::Network::InstanceNetwork> network,
@@ -114,6 +117,8 @@ public:
     }
 
 private:
+    void wire_displacement();
+
     std::shared_ptr<Nodes::Network::InstanceNetwork> m_network;
     std::shared_ptr<InstanceSSBOProcessor> m_ssbo_processor;
     std::vector<std::shared_ptr<Core::VKImage>> m_instance_textures;

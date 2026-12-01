@@ -1,6 +1,7 @@
 #include "AssimpModelWriter.hpp"
 
 #include "GltfExtensions.hpp"
+#include "GltfMotion.hpp"
 
 #include "MayaFlux/IO/FileWriter.hpp"
 #include "MayaFlux/IO/Image/FFmpegImageWriter.hpp"
@@ -676,7 +677,7 @@ namespace {
         out->mDirection = aiVector3D(0.0F, 0.0F, -1.0F);
         out->mUp = aiVector3D(0.0F, 1.0F, 0.0F);
         out->mColorDiffuse = to_ai_color(light.color);
-        out->mColorSpecular = to_ai_color(light.specular);
+        out->mColorSpecular = to_ai_color(light.specular.value_or(light.color));
         out->mColorAmbient = to_ai_color(light.ambient);
         out->mAttenuationConstant = light.attenuation.x;
         out->mAttenuationLinear = light.attenuation.y;
@@ -972,7 +973,9 @@ namespace {
 
         std::vector<aiAnimation*> animations;
         for (const auto& motion : data.motions) {
-            animations.push_back(animation_of(motion, names, locals));
+            if (!motion.channels.empty() || !motion.weights.empty()) {
+                animations.push_back(animation_of(motion, names, locals));
+            }
         }
 
         scene.mNumMeshes = static_cast<unsigned int>(meshes.size());
@@ -1129,6 +1132,12 @@ bool AssimpModelWriter::write(
             set_error("the material extensions could not be added to the file");
             MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
                 "AssimpModelWriter: '{}' was written without its material extensions", resolved);
+            return false;
+        }
+        if (!Detail::write_gltf_motions(resolved, *assembly, unique_names(*assembly))) {
+            set_error("the motion tracks and visibility could not be added to the file");
+            MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
+                "AssimpModelWriter: '{}' was written without its motion tracks and visibility", resolved);
             return false;
         }
     }

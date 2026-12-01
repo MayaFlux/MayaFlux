@@ -1,4 +1,5 @@
 #include "VolumeSurfaceProcessor.hpp"
+#include "VolumeFieldProcessor.hpp"
 #include "VolumeGridBuffer.hpp"
 
 #include "MayaFlux/Registry/BackendRegistry.hpp"
@@ -31,6 +32,12 @@ VolumeSurfaceProcessor::VolumeSurfaceProcessor(
     set_manual_dispatch((corner_count() + k_workgroup_x - 1) / k_workgroup_x, 1, 1);
 
     rebuild_grid_buffer();
+}
+
+void VolumeSurfaceProcessor::on_commands_begin(
+    Portal::Graphics::CommandBufferID cmd_id, const std::shared_ptr<VKBuffer>& /*buffer*/)
+{
+    barrier_before_volume_stage(cmd_id);
 }
 
 void VolumeSurfaceProcessor::rebuild_grid_buffer()

@@ -42,7 +42,9 @@ MF_DESCRIBE(PlacementControls)
  * `shape` is a SourceShape and `extent` a glm::vec2 of its measures.
  * `cone` is a glm::vec2 of inner and outer angles about forward, radians from the axis, and
  * `attenuation` a glm::vec3 of constant, linear and quadratic terms. Empty, the Emitter
- * lights all ways, falling by the inverse square to zero at its radius.
+ * lights all ways, falling by the inverse square to zero at its radius. `reflected` and
+ * `isotropic` are glm::vec3 colours: what is sent on toward an observer, in place of
+ * `color`, and what is received whatever way the receiver faces.
  */
 struct EmitterControls {
     Quantity intensity;
@@ -53,6 +55,8 @@ struct EmitterControls {
     Quantity attenuation;
     Quantity shape;
     Quantity extent;
+    Quantity reflected;
+    Quantity isotropic;
 };
 
 MF_DESCRIBE(EmitterControls)
@@ -69,7 +73,8 @@ MF_DESCRIBE(SensorControls)
 
 /**
  * @struct AgentControls
- * @brief What an Agent puts out and the radius it queries. `cone`, `attenuation`, `shape` and `extent` as EmitterControls.
+ * @brief What an Agent puts out and the radius it queries. `cone`, `attenuation`, `shape`, `extent`,
+ *        `reflected` and `isotropic` as EmitterControls.
  */
 struct AgentControls {
     Quantity intensity;
@@ -81,6 +86,8 @@ struct AgentControls {
     Quantity attenuation;
     Quantity shape;
     Quantity extent;
+    Quantity reflected;
+    Quantity isotropic;
 };
 
 MF_DESCRIBE(AgentControls)

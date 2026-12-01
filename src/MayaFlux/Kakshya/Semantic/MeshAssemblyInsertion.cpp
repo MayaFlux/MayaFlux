@@ -156,6 +156,19 @@ std::optional<MeshAssemblyGraft> MeshAssemblyInsertion::graft(const MeshAssembly
         for (auto& weights : moved.weights) {
             weights.row = result.rows[weights.row];
         }
+        for (auto& track : moved.tracks) {
+            switch (target_of(track.value)) {
+            case MeshAssemblyTarget::Material:
+                track.index = result.materials[track.index];
+                break;
+            case MeshAssemblyTarget::Row:
+                track.index = result.rows[track.index];
+                break;
+            default:
+                track.index = result.sources[track.index];
+                break;
+            }
+        }
         result.motions.push_back(m_target->add_motion(std::move(moved)).value());
     }
     return result;

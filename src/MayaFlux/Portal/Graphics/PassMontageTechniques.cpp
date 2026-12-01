@@ -269,13 +269,35 @@ namespace {
 
 }
 
+namespace {
+
+    /** @brief Draw enlisted draws with no depth attached, reading the destination's. */
+    PassMontage::Technique depth_bounded()
+    {
+        PassMontage::Technique technique { .name = "depth bounded", .priority = 40 };
+
+        PassMontage::DrawStep through;
+        through.rank = PassMontage::k_depth_bounded_rank;
+        through.select = [](const PassMontage::Draw& draw, bool above) {
+            return !above && draw.enlisted(PassMontage::k_depth_bounded);
+        };
+        through.claim = true;
+        through.depth = PassMontage::Depth::Unattached;
+        through.reads = { { .image = {}, .binding = PassMontage::k_scene_depth_binding, .depth = true } };
+        technique.draws = { through };
+        return technique;
+    }
+
+}
+
 PassMontage::Registry PassMontage::built_in()
 {
     Registry registry {
         { k_transparency, std::make_shared<const Technique>(transparency()) },
         { k_transmission, std::make_shared<const Technique>(transmission()) },
         { k_blended_split, std::make_shared<const Technique>(blended_split()) },
-        { k_depth_stamp, std::make_shared<const Technique>(depth_stamp()) }
+        { k_depth_stamp, std::make_shared<const Technique>(depth_stamp()) },
+        { k_depth_bounded, std::make_shared<const Technique>(depth_bounded()) }
     };
     std::ranges::stable_sort(registry, {}, [](const auto& entry) { return entry.second->priority; });
     return registry;

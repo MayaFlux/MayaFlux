@@ -32,6 +32,15 @@ struct MeshAssemblyLocals {
 
     /** @brief Which rows are hidden at this time, one per row, or empty when all are shown. */
     std::vector<uint8_t> hidden {};
+
+    /** @brief The lens at this time of every camera row whose lens has frames, as (row, lens). */
+    std::vector<std::pair<uint64_t, MeshAssemblyLens>> lenses {};
+
+    /** @brief Every light row the motion keys, as it is at this time, as (row, light). */
+    std::vector<std::pair<uint64_t, MeshAssemblyLight>> lights {};
+
+    /** @brief Every material the motion keys, as it is at this time, as (material, value). */
+    std::vector<std::pair<uint64_t, MeshAssemblyMaterial>> materials {};
 };
 
 /**
@@ -50,12 +59,17 @@ struct MeshAssemblyLocals {
 
 /**
  * @class MeshAssemblyMotionFrames
- * @brief A motion of a MeshAssemblyContainer as a SampledFrames of MeshAssemblyLocals.
+ * @brief A motion of a MeshAssemblyContainer, with its keyed visibility and its lens frames, as a
+ *        SampledFrames of MeshAssemblyLocals.
  *
  * Every time of the motion's range answers with the placements the motion's keys give there, cubic
  * splines and any key spacing included, so a Reflow plays a motion without baking it to frames.
- * The range runs from the earliest key of any channel or morph weight to the latest. A weight
- * outside its keys under Absent is the target's own weight.
+ * The motion's tracks give the lenses, lights, materials and visibility they key. The range runs
+ * from the earliest key of any channel, morph weight, track, visibility or lens frame to
+ * the latest, and visibility and lens frames hold their last state for as long as the one before
+ * it. A lens is the frame at or before the time. An assembly with no motion plays its visibility
+ * and lenses as motion 0, every row at rest. A weight outside its keys under Absent is the
+ * target's own weight.
  *
  * Holds the assembly, so the motion stays readable for as long as the source lives. The assembly
  * must not be changed while the source is read.
@@ -67,7 +81,7 @@ public:
      * @param assembly The assembly. Null gives nullptr.
      * @param motion Motion index.
      * @param policy What a channel answers outside its own keys.
-     * @return nullptr for a null assembly, a motion out of range or a motion with no keyed component.
+     * @return nullptr for a null assembly, a motion out of range or nothing keyed to play.
      */
     [[nodiscard]] static MAYAFLUX_API std::shared_ptr<const MeshAssemblyMotionFrames> create(
         const std::shared_ptr<const MeshAssemblyContainer>& assembly, size_t motion,
@@ -93,6 +107,8 @@ private:
     Kinesis::OutOfRange m_policy;
     double m_first;
     double m_last;
+    std::vector<std::pair<uint64_t, std::shared_ptr<const FrameSource<MeshAssemblyLens>>>> m_lensed;
+    std::vector<std::pair<uint64_t, uint64_t>> m_shown; ///< (row, source) of every keyed camera and light.
 };
 
 /**

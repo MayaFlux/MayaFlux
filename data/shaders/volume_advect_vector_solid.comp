@@ -1,0 +1,4 @@
+#version 460
+
+#define MF_VOLUME_SOLID
+#include "include/volume_advect_vector.glsl"

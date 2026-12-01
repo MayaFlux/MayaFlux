@@ -169,6 +169,8 @@ struct Evolve::Impl {
             config.buoyancy->temperature = resolve_scalar(volume, config.buoyancy->temperature, {}, false);
             config.buoyancy->density = resolve_scalar(volume, config.buoyancy->density, {}, false);
         }
+
+        config.solid = resolve_scalar(volume, config.solid, {}, true);
     }
 
     [[nodiscard]] std::shared_ptr<Buffers::RelaxationGridBuffer> build_grid(

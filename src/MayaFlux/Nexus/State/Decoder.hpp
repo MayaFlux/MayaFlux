@@ -133,7 +133,9 @@ private:
         Fabric& fabric, const std::string& base_path, const State::BufferNames& loaded, State::CourseNames& courses,
         std::map<std::pair<std::string, uint32_t>, uint32_t>& ids, const std::string& label);
 
-    using Moving = std::map<std::string, std::shared_ptr<Memory::SnapshotCell<State::Carried>>>;
+    using Moving = std::map<std::string,
+        std::pair<std::shared_ptr<StateOrchestrator::CarriedCell>,
+            std::shared_ptr<const Kakshya::MeshAssemblyContainer>>>;
     using Realizations = std::map<std::string, std::shared_ptr<Kriya::MeshAssemblyRealization>>;
 
     /** Start the saved motions, naming their courses in @p courses, carrying nothing yet. */

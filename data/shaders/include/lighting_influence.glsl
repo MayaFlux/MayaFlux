@@ -34,6 +34,8 @@ struct InfluenceRecord {
     vec3 attenuation;
     float cone_outer;
     vec3 right;
+    vec3 specular;
+    vec3 ambient;
 };
 
 #define SURROUND_WIDTH 128
@@ -66,7 +68,7 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Su
 /**
  * The block Nexus::InfluenceBlock mirrors, then the addresses InfluenceList
  * gives. A shader of its own appends members by defining
- * MF_INFLUENCE_PUSH_MEMBERS before the include; they start at byte 112.
+ * MF_INFLUENCE_PUSH_MEMBERS before the include; they start at byte 144.
  */
 layout(push_constant) uniform Influence {
     vec3 position;
@@ -81,6 +83,8 @@ layout(push_constant) uniform Influence {
     vec3 attenuation;
     float cone_outer;
     vec3 right;
+    vec3 specular;
+    vec3 ambient;
     uvec2 influence_list_address;
     uvec2 surround_address;
 #ifdef MF_INFLUENCE_PUSH_MEMBERS
@@ -95,7 +99,8 @@ layout(push_constant) uniform Influence {
 Light influence_as_light(InfluenceRecord held)
 {
     Light light = Light(held.position, held.intensity, held.color, held.radius,
-        held.attenuation, vec3(0.0, 0.0, -1.0), 1.0, -1.0, LIGHT_POINT, vec3(1.0, 0.0, 0.0), held.extent);
+        held.attenuation, vec3(0.0, 0.0, -1.0), 1.0, -1.0, LIGHT_POINT, vec3(1.0, 0.0, 0.0), held.extent,
+        held.specular.x < 0.0 ? held.color : held.specular, held.ambient);
     if (held.shape > 0u || held.cone_outer > 0.0) {
         light.direction = normalize(held.direction);
         light.right = normalize(held.right);
@@ -233,7 +238,7 @@ vec3 surround_contribution(SurroundRef from, SurfaceResponse surface, vec3 norma
  * Colour of a surface point lit by the influences, as surface_lit_color() writes
  * it. eye is what view_eye() gives. A zero normal marks geometry without a surface
  * direction. emissive is added before tone mapping and occlusion scales the
- * light of the surroundings.
+ * light of the surroundings and of ambient influences.
  */
 vec3 influence_shade_surface(
     SurfaceResponse surface, vec3 at, vec3 normal, vec4 eye, vec3 emissive, float occlusion)
@@ -260,16 +265,19 @@ vec3 influence_shade_surface(
     }
 
     InfluenceRecord pushed = InfluenceRecord(
-        position, intensity, color, radius, size, shape, extent, direction, cone_inner, attenuation, cone_outer, right);
-    if (pushed.radius > 0.0 || pushed.shape == 1u) {
-        total += light_contribution(influence_as_light(pushed), surface, at, normal, view, specular_albedo, fit);
+        position, intensity, color, radius, size, shape, extent, direction, cone_inner, attenuation, cone_outer, right,
+        specular, ambient);
+    if (pushed.radius > 0.0 || pushed.shape == 1u || pushed.shape == 6u) {
+        total += light_contribution(influence_as_light(pushed), surface, at, normal, view, specular_albedo, fit)
+            * (pushed.shape == 6u ? occlusion : 1.0);
     }
 
     if (any(notEqual(influence_list_address, uvec2(0u)))) {
         InfluenceListRef list = InfluenceListRef(influence_list_address);
         for (uint i = 0u; i < list.count; ++i) {
             total += light_contribution(
-                influence_as_light(list.records[i]), surface, at, normal, view, specular_albedo, fit);
+                         influence_as_light(list.records[i]), surface, at, normal, view, specular_albedo, fit)
+                * (list.records[i].shape == 6u ? occlusion : 1.0);
         }
     }
 

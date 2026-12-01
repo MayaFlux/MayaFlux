@@ -55,4 +55,19 @@ std::optional<std::vector<glm::vec3>> weighted_vertex_normals(
     return normals;
 }
 
+std::optional<glm::vec3> corner_pair_normal(
+    std::span<const glm::vec3> positions, const CornerPairs& pairs, size_t vertex)
+{
+    glm::vec3 sum(0.0F);
+    for (uint32_t i = pairs.offsets[vertex]; i < pairs.offsets[vertex + 1]; ++i) {
+        sum += glm::cross(positions[pairs.neighbours[2 * i]] - positions[vertex],
+            positions[pairs.neighbours[2 * i + 1]] - positions[vertex]);
+    }
+    const float squared = glm::dot(sum, sum);
+    if (!(squared > 0.0F)) {
+        return std::nullopt;
+    }
+    return sum * glm::inversesqrt(squared);
+}
+
 } // namespace MayaFlux::Kinesis

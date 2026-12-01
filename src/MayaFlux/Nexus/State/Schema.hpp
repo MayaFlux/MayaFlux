@@ -389,7 +389,9 @@ struct AssetRecord {
     CallRecord make;
     std::vector<InstanceRecord> instances;
     std::string table; ///< A snapshot's layer table and textures, beside its file, or empty.
+    std::string surface; ///< A snapshot's split and displaced surfaces, beside its file, or empty.
     std::vector<uint32_t> resolution; ///< Cells of a volume per axis, over bounds_min to bounds_max.
+    std::vector<float> placement; ///< A volume's placement, sixteen values column by column, empty for none.
     CallRecord realize; ///< Of a Part, the call that makes its realize options; its bounds are bounds_min to bounds_max.
     std::optional<glm::vec3> bounds_min;
     std::optional<glm::vec3> bounds_max;
@@ -438,6 +440,7 @@ struct CarriedRecord {
     uint64_t row {};
     std::string fabric;
     uint32_t entity {};
+    bool released {}; ///< A camera whose view the motion no longer drives, which loading leaves alone.
 
 };
 
