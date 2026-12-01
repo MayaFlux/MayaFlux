@@ -392,10 +392,32 @@ VolumeGridBuffer::FlowStages VolumeGridBuffer::setup_flow(const FlowConfig& conf
         return stages;
     }
 
+    const bool solid = !config.solid.name.empty();
+    if (solid) {
+        if (!require(config.solid, "solid")) {
+            return stages;
+        }
+        if (get_field_bytes(config.solid) != static_cast<size_t>(get_cell_count()) * sizeof(float)) {
+            MF_ERROR(Journal::Component::Buffers, Journal::Context::Init,
+                "setup_flow: the solid field '{}' has to be scalar", config.solid.name);
+            return stages;
+        }
+    }
+
+    const auto shader = [solid](const std::string& stem) {
+        return stem + (solid ? "_solid.comp.spv" : ".comp.spv");
+    };
+    const auto add = [&](const std::shared_ptr<VolumeFieldProcessor>& stage) {
+        if (solid) {
+            stage->bind_solid(config.solid);
+        }
+        chain->add_processor(stage, self);
+    };
+
     stages.self_advect = std::make_shared<AdvectProcessor>(
-        config.velocity, config.velocity, "volume_advect_vector.comp.spv");
+        config.velocity, config.velocity, shader("volume_advect_vector"));
     stages.self_advect->set_time_step(config.time_step);
-    chain->add_processor(stages.self_advect, self);
+    add(stages.self_advect);
 
     if (config.buoyancy) {
         const auto& b = *config.buoyancy;
@@ -417,35 +439,37 @@ VolumeGridBuffer::FlowStages VolumeGridBuffer::setup_flow(const FlowConfig& conf
 
     if (config.viscosity > 0.0F) {
         stages.diffuse = std::make_shared<DiffuseProcessor>(
-            config.velocity, config.scratch, "volume_diffuse_vector.comp.spv");
+            config.velocity, config.scratch, shader("volume_diffuse_vector"));
         stages.diffuse->set_rate(config.viscosity);
         stages.diffuse->set_time_step(config.time_step);
-        chain->add_processor(stages.diffuse, self);
+        add(stages.diffuse);
     }
 
-    if (config.walls) {
+    if (config.walls || solid) {
         stages.wall_advected = std::make_shared<WallProcessor>(
-            config.velocity, "volume_wall.comp.spv");
-        chain->add_processor(stages.wall_advected, self);
+            config.velocity, shader("volume_wall"));
+        stages.wall_advected->set_faces_closed(config.walls);
+        add(stages.wall_advected);
     }
 
     stages.divergence = std::make_shared<DivergenceProcessor>(
-        config.velocity, config.divergence, "volume_divergence.comp.spv");
-    chain->add_processor(stages.divergence, self);
+        config.velocity, config.divergence, shader("volume_divergence"));
+    add(stages.divergence);
 
     stages.pressure = std::make_shared<PressureProcessor>(
-        config.divergence, config.pressure, "volume_pressure_jacobi.comp.spv");
+        config.divergence, config.pressure, shader("volume_pressure_jacobi"));
     stages.pressure->set_iteration_count(config.jacobi_iterations);
-    chain->add_processor(stages.pressure, self);
+    add(stages.pressure);
 
     stages.solenoidal = std::make_shared<SolenoidalProcessor>(
-        config.pressure, config.velocity, "volume_solenoidal.comp.spv");
-    chain->add_processor(stages.solenoidal, self);
+        config.pressure, config.velocity, shader("volume_solenoidal"));
+    add(stages.solenoidal);
 
-    if (config.walls) {
+    if (config.walls || solid) {
         stages.wall_projected = std::make_shared<WallProcessor>(
-            config.velocity, "volume_wall.comp.spv");
-        chain->add_processor(stages.wall_projected, self);
+            config.velocity, shader("volume_wall"));
+        stages.wall_projected->set_faces_closed(config.walls);
+        add(stages.wall_projected);
     }
 
     for (const auto& carried : config.carried) {
@@ -454,10 +478,10 @@ VolumeGridBuffer::FlowStages VolumeGridBuffer::setup_flow(const FlowConfig& conf
         }
 
         auto advect = std::make_shared<AdvectProcessor>(
-            config.velocity, carried.field, "volume_advect_scalar.comp.spv");
+            config.velocity, carried.field, shader("volume_advect_scalar"));
         advect->set_time_step(config.time_step);
         advect->set_dissipation(carried.dissipation);
-        chain->add_processor(advect, self);
+        add(advect);
 
         stages.carriers.push_back(std::move(advect));
     }

@@ -1,6 +1,8 @@
 #include "VolumeFieldProcessor.hpp"
 #include "VolumeGridBuffer.hpp"
 
+#include "MayaFlux/Portal/Graphics/ShaderFoundry.hpp"
+
 namespace MayaFlux::Buffers {
 
 namespace {
@@ -28,6 +30,16 @@ namespace {
     constexpr size_t k_prefix_size = sizeof(LatticePrefix);
 }
 
+void barrier_before_volume_stage(Portal::Graphics::CommandBufferID cmd_id)
+{
+    Portal::Graphics::get_shader_foundry().memory_barrier(
+        cmd_id,
+        vk::AccessFlagBits2::eShaderWrite | vk::AccessFlagBits2::eTransferWrite,
+        vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eShaderWrite,
+        vk::PipelineStageFlagBits2::eComputeShader | vk::PipelineStageFlagBits2::eAllTransfer,
+        vk::PipelineStageFlagBits2::eComputeShader);
+}
+
 VolumeFieldProcessor::VolumeFieldProcessor(
     std::vector<FieldBinding> bindings, const std::string& shader_path)
     : ComputeProcessor(shader_path, k_workgroup_x)
@@ -50,6 +62,20 @@ void VolumeFieldProcessor::register_bindings()
         m_config.bindings[entry.name]
             = ShaderBinding(0, entry.binding, vk::DescriptorType::eStorageBuffer);
     }
+}
+
+void VolumeFieldProcessor::bind_solid(std::string field)
+{
+    m_config.bindings["solid_in"]
+        = ShaderBinding(0, k_solid_binding, vk::DescriptorType::eStorageBuffer);
+    m_bindings.push_back(
+        { .name = "solid_in", .binding = k_solid_binding, .field = std::move(field), .access = FieldAccess::READ });
+}
+
+void VolumeFieldProcessor::on_commands_begin(
+    Portal::Graphics::CommandBufferID cmd_id, const std::shared_ptr<VKBuffer>& /*buffer*/)
+{
+    barrier_before_volume_stage(cmd_id);
 }
 
 void VolumeFieldProcessor::add_swap_field(std::string field)

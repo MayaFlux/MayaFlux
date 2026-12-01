@@ -15,6 +15,8 @@ layout(set = 0, binding = 0) uniform RenderTransformBlock {
 
 layout(location = 0) out vec3 out_position;
 layout(location = 1) flat out vec3 out_eye;
+layout(location = 2) out vec4 out_clip;
+layout(location = 3) flat out mat4 out_from_clip;
 
 void main()
 {
@@ -22,4 +24,6 @@ void main()
     out_position = in_position;
     vec4 local_eye = inverse(pc.view * pc.geometry) * vec4(0.0, 0.0, 0.0, 1.0);
     out_eye = local_eye.xyz / local_eye.w;
+    out_clip = gl_Position;
+    out_from_clip = inverse(pc.projection * pc.view * pc.geometry);
 }

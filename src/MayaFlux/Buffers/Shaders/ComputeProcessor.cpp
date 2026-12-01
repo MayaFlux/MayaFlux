@@ -205,6 +205,12 @@ void ComputeProcessor::set_iteration_count(uint32_t count)
     m_dispatch_config.iteration_count = std::max(1U, count);
 }
 
+void ComputeProcessor::on_commands_begin(
+    Portal::Graphics::CommandBufferID,
+    const std::shared_ptr<VKBuffer>&)
+{
+}
+
 bool ComputeProcessor::on_iteration(
     Portal::Graphics::CommandBufferID,
     const std::shared_ptr<VKBuffer>&,
@@ -243,6 +249,7 @@ void ComputeProcessor::execute_shader(const std::shared_ptr<VKBuffer>& buffer)
     m_last_command_buffer = cmd_id;
     m_last_processed_buffer = buffer;
 
+    on_commands_begin(cmd_id, buffer);
     compute_press.bind_pipeline(cmd_id, m_pipeline_id);
 
     auto& descriptor_bindings = buffer->get_pipeline_context().descriptor_buffer_bindings;

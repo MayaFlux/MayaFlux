@@ -212,10 +212,16 @@ public:
         ScalarRef pressure; ///< Required.
         VectorRef scratch; ///< Required only when viscosity is above zero.
 
+        /**
+         * Optional. Cells of this field above one half are solid: flow neither enters nor
+         * leaves them and carried scalars stay zero in them. Fill it with seed() or seed_raw().
+         */
+        ScalarRef solid;
+
         float time_step { 1.0F / 60.0F }; ///< Applied to every stage that integrates.
         float viscosity { 0.0F }; ///< Zero omits the diffusion stage entirely.
         uint32_t jacobi_iterations { 32 };
-        bool walls { true }; ///< Free-slip on the six faces, twice per cycle.
+        bool walls { true }; ///< Free-slip on the six faces, twice per cycle. Solid cells do not need it.
 
         std::vector<Carried> carried;
         std::optional<Buoyancy> buoyancy;
@@ -323,6 +329,9 @@ public:
      * divergence, pressure, solenoidal, wall, then one advection per
      * carried scalar. Carriers run last so they are transported by the
      * projected velocity.
+     *
+     * With a solid field the wall stages are built whether or not the faces
+     * are walls, and every stage but buoyancy reads it.
      *
      * Stages added to the chain before this call keep their position
      * ahead of it, which is where an influx stage belongs.

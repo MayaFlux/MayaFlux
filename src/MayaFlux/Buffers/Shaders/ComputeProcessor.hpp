@@ -178,6 +178,17 @@ protected:
     virtual std::array<uint32_t, 3> calculate_dispatch_size(const std::shared_ptr<VKBuffer>& buffer);
 
     /**
+     * @brief Called once as recording of a cycle's dispatches begins, before any of them.
+     * @param cmd_id Command buffer being recorded into.
+     * @param buffer Buffer under processing.
+     *
+     * The place for a barrier against work submitted earlier. Default records nothing.
+     */
+    virtual void on_commands_begin(
+        Portal::Graphics::CommandBufferID cmd_id,
+        const std::shared_ptr<VKBuffer>& buffer);
+
+    /**
      * @brief Called before each iteration's push constants and dispatch.
      * @param cmd_id Command buffer being recorded into.
      * @param buffer Buffer under processing.

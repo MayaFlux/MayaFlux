@@ -464,6 +464,19 @@ public:
      */
     void set_transmitting(bool transmitting) { enlist(Portal::Graphics::PassMontage::k_transmission, transmitting); }
 
+    /**
+     * @brief Draw as something that stops at the depth already in its destination.
+     *
+     * Enlists in PassMontage::k_depth_bounded. Each destination draws such a buffer after what
+     * writes depth there, with no depth attached, and binds its depth at set 0 binding
+     * PassMontage::k_scene_depth_binding, where the fragment shader reads it. A destination
+     * without depth binds the far plane. A buffer above the translucent band is drawn in
+     * place and reads the far plane.
+     */
+    void set_depth_bounded(bool bounded);
+
+    [[nodiscard]] bool depth_bounded() const noexcept { return enlisted(Portal::Graphics::PassMontage::k_depth_bounded); }
+
     /** @brief Take part in a technique of the pass montage, or leave it. */
     void enlist(Portal::Graphics::TechniqueID technique, bool enabled);
 

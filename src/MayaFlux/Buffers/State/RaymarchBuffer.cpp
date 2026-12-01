@@ -53,6 +53,7 @@ void RaymarchBuffer::setup_rendering(const RenderConfig& config)
     m_render_processor->set_cull_mode(Portal::Graphics::CullMode::FRONT);
     m_render_processor->enable_alpha_blending();
     m_render_processor->disable_depth_test();
+    m_render_processor->set_depth_bounded(true);
     m_render_processor->layer_geometry_transform(m_followed);
 }
 

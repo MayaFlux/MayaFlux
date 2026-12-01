@@ -7,6 +7,11 @@
 
 layout(location = 0) in vec3 frag_position;
 layout(location = 1) flat in vec3 eye;
+layout(location = 2) in vec4 frag_clip;
+layout(location = 3) flat in mat4 from_clip;
+
+/** The depth already in the destination, one texel at the far plane where it has none. */
+layout(set = 0, binding = 29) uniform sampler2D scene_depth;
 
 layout(set = 0, binding = 1, std430) readonly buffer VolumeField {
     float field[];
@@ -72,6 +77,13 @@ void main()
 
     float enter = max(max(t_near.x, t_near.y), max(t_near.z, 0.0));
     float exit = min(min(t_far.x, t_far.y), t_far.z);
+
+    ivec2 texel = min(ivec2(gl_FragCoord.xy), textureSize(scene_depth, 0) - 1);
+    float depth = texelFetch(scene_depth, texel, 0).r;
+    if (depth < 1.0) {
+        vec4 hit = from_clip * vec4(frag_clip.xy / frag_clip.w, depth, 1.0);
+        exit = min(exit, dot(hit.xyz / hit.w - eye, direction));
+    }
 
     if (exit <= enter) {
         discard;

@@ -92,6 +92,16 @@ PassMontage::PassMontage()
 void PassMontage::shutdown()
 {
     m_images.clear();
+    m_far_depth.reset();
+}
+
+std::shared_ptr<Core::VKImage> PassMontage::far_depth()
+{
+    if (!m_far_depth) {
+        constexpr float far_plane = 1.0F;
+        m_far_depth = get_texture_manager().create_2d(1, 1, ImageFormat::R32F, &far_plane);
+    }
+    return m_far_depth;
 }
 
 TechniqueID PassMontage::add_technique(const std::function<Technique(TechniqueID)>& describe)
@@ -283,10 +293,13 @@ PassMontage::Arrangement PassMontage::arrange(const Destination& destination, st
         return step.resolve ? &step.resolve->reads : nullptr;
     };
 
+    /** Whether a read is of the destination's own depth, which is there before any step. */
+    const auto own_depth = [](const Read& read) { return read.depth && read.image.empty(); };
+
     std::set<Aspect> filled;
-    const auto readable = [&filled](const std::vector<Read>& reads) {
-        return std::ranges::all_of(reads, [&filled](const Read& read) {
-            return filled.contains({ read.image, read.depth });
+    const auto readable = [&filled, own_depth](const std::vector<Read>& reads) {
+        return std::ranges::all_of(reads, [&filled, own_depth](const Read& read) {
+            return own_depth(read) || filled.contains({ read.image, read.depth });
         });
     };
     for (auto& step : steps) {
@@ -329,7 +342,7 @@ PassMontage::Arrangement PassMontage::arrange(const Destination& destination, st
             own = target->depth_format();
         }
 
-        vk::Format depth = entry.depth ? own : vk::Format::eUndefined;
+        vk::Format depth = entry.depth && described.depth != Depth::Unattached ? own : vk::Format::eUndefined;
         if (described.depth == Depth::Always) {
             depth = own;
         } else if (described.depth == Depth::Borrowed) {
@@ -345,6 +358,11 @@ PassMontage::Arrangement PassMontage::arrange(const Destination& destination, st
 
         Reads reads;
         for (const auto& read : described.reads) {
+            if (own_depth(read)) {
+                if (destination.depth_image)
+                    reads.emplace_back(read.binding, destination.depth_image);
+                continue;
+            }
             const auto target = image(registry, destination, read.image);
             if (!target)
                 return none;
@@ -452,8 +470,8 @@ PassMontage::Arrangement PassMontage::arrange(const Destination& destination, st
                 produced.insert({ step.copy->to, false });
             continue;
         }
-        step.active = std::ranges::all_of(*reads_of(step), [&produced](const Read& read) {
-            return produced.contains({ read.image, read.depth });
+        step.active = std::ranges::all_of(*reads_of(step), [&produced, own_depth](const Read& read) {
+            return own_depth(read) || produced.contains({ read.image, read.depth });
         });
         const std::string& output = step.draw ? step.draw->output : step.resolve->output;
         if (step.active && !output.empty())
@@ -491,7 +509,8 @@ PassMontage::Arrangement PassMontage::arrange(const Destination& destination, st
                 continue;
             }
             for (const auto& [i, command] : step.commands) {
-                const bool depth = step.draw->depth == Depth::Always || placed[i].depth;
+                const bool depth = step.draw->depth == Depth::Always
+                    || (step.draw->depth != Depth::Unattached && placed[i].depth);
                 shown.push_back({ { step.rank, i }, { command, depth } });
             }
             continue;
@@ -544,8 +563,8 @@ PassMontage::Arrangement PassMontage::arrange(const Destination& destination, st
     std::set<std::string> deepened;
     std::vector<std::shared_ptr<ImageTarget>> used;
     std::vector<std::function<void(CommandBufferID)>> ahead;
-    bool borrows_destination = false;
-    size_t borrow_index = 0;
+    /** The lowest rank at which a break needs the destination's depth already drawn. */
+    std::optional<uint32_t> needs_depth_by;
     std::vector<std::pair<uint32_t, std::function<bool(CommandBufferID, bool)>>> among;
 
     /** An empty depth scope, which clears an image's depth or leaves it readable. */
@@ -581,8 +600,7 @@ PassMontage::Arrangement PassMontage::arrange(const Destination& destination, st
             });
         } else if (borrowed && operation.borrows && operation.borrowed.empty()
             && operation.rank >= k_destination_rank) {
-            borrows_destination = true;
-            borrow_index = among.size();
+            needs_depth_by = std::min(needs_depth_by.value_or(operation.rank), operation.rank);
             among.emplace_back(operation.rank,
                 [target, commands, view = destination.depth_view](CommandBufferID primary_id, bool drawn) {
                     get_render_flow().record_borrowed_scope(primary_id, *target, view, drawn, commands);
@@ -656,6 +674,45 @@ PassMontage::Arrangement PassMontage::arrange(const Destination& destination, st
     }
 
     std::ranges::stable_sort(shown, {}, [](const auto& entry) { return entry.first; });
+
+    /** The ranks whose draws read the destination's depth, which is readable around them. */
+    std::set<uint32_t> reading;
+    for (const auto& step : steps) {
+        if (step.active && step.draw && step.draw->output.empty() && destination.depth_image
+            && std::ranges::any_of(step.draw->reads, own_depth)) {
+            reading.insert(step.rank);
+        }
+    }
+    if (!reading.empty()) {
+        const uint32_t first = *reading.begin();
+        const uint32_t last = *reading.rbegin();
+        needs_depth_by = std::min(needs_depth_by.value_or(first), first);
+
+        const auto turn = [](const std::shared_ptr<Core::VKImage>& held, Core::ImageAccess from,
+                              Core::ImageAccess to, vk::ImageLayout layout) {
+            return [held, from, to, layout](CommandBufferID primary_id, bool) {
+                Core::record_image_barrier(get_shader_foundry().get_command_buffer(primary_id), held->get_image(),
+                    { held->get_aspect_flags(), 0, 1, 0, 1 }, from, to);
+                held->set_current_layout(layout);
+                return false;
+            };
+        };
+
+        const bool drawn_after = std::ranges::any_of(shown,
+            [last](const auto& entry) { return entry.first.first > last && entry.second.second; });
+        const bool rests_readable
+            = destination.depth_image->get_current_layout() == vk::ImageLayout::eShaderReadOnlyOptimal;
+
+        among.emplace_back(first, turn(destination.depth_image, Core::ImageAccess::DEPTH_ATTACHMENT,
+                                      Core::ImageAccess::SHADER_READ, vk::ImageLayout::eShaderReadOnlyOptimal));
+        if (drawn_after || !rests_readable) {
+            among.emplace_back(last + 1, turn(destination.depth_image, Core::ImageAccess::SHADER_READ,
+                                             Core::ImageAccess::DEPTH_ATTACHMENT,
+                                             vk::ImageLayout::eDepthStencilAttachmentOptimal));
+        }
+        std::ranges::stable_sort(among, {}, [](const auto& entry) { return entry.first; });
+    }
+
     size_t pending = 0;
     for (const auto& [order, draw] : shown) {
         for (; pending < among.size() && among[pending].first <= order.first; ++pending)
@@ -665,13 +722,13 @@ PassMontage::Arrangement PassMontage::arrange(const Destination& destination, st
     for (; pending < among.size(); ++pending)
         arranged.breaks.emplace_back(arranged.draws.size(), among[pending].second);
 
-    if (borrows_destination) {
-        const auto end = arranged.draws.begin() + static_cast<std::ptrdiff_t>(arranged.breaks[borrow_index].first);
-        if (std::none_of(arranged.draws.begin(), end, [](const auto& draw) { return draw.second; })) {
-            arranged.draws.emplace(arranged.draws.begin(), none, true);
-            for (auto& entry : arranged.breaks)
-                ++entry.first;
-        }
+    if (needs_depth_by
+        && std::ranges::none_of(shown, [by = *needs_depth_by](const auto& entry) {
+               return entry.first.first < by && entry.second.second;
+           })) {
+        arranged.draws.emplace(arranged.draws.begin(), none, true);
+        for (auto& entry : arranged.breaks)
+            ++entry.first;
     }
 
     if (!ahead.empty()) {

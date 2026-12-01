@@ -1643,6 +1643,19 @@ void RenderProcessor::retire_pipeline(Portal::Graphics::RenderPipelineID pipelin
         .after_frame = after_frame });
 }
 
+void RenderProcessor::set_depth_bounded(bool bounded)
+{
+    using Portal::Graphics::PassMontage;
+    if (bounded) {
+        constexpr auto binding = PassMontage::k_scene_depth_binding;
+        add_binding("scene_depth", ShaderBinding(0, binding, vk::DescriptorType::eCombinedImageSampler));
+        bind_texture({ .image = Portal::Graphics::get_pass_montage().far_depth(),
+            .sampler = Portal::Graphics::SamplerPresets::nearest_clamped(),
+            .binding = binding });
+    }
+    enlist(PassMontage::k_depth_bounded, bounded);
+}
+
 void RenderProcessor::enlist(Portal::Graphics::TechniqueID technique, bool enabled)
 {
     if (enlisted(technique) == enabled) {

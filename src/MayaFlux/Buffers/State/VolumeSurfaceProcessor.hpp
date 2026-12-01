@@ -84,7 +84,8 @@ public:
      * @brief The corner grid this stage writes.
      *
      * Pass to SDFMeshProcessor's externally-owned-buffers constructor.
-     * Valid immediately after construction.
+     * Valid immediately after construction. The pass is submitted without a
+     * host wait, so call await_dispatches() before reading the mapping.
      */
     [[nodiscard]] std::shared_ptr<VKBuffer> grid_buf() const { return m_grid_buf; }
 
@@ -136,6 +137,11 @@ protected:
      * @param buffer The attached buffer, expected to be a VolumeGridBuffer.
      */
     void on_attach(const std::shared_ptr<Buffer>& buffer) override;
+
+    [[nodiscard]] bool waits_on_submit() const override { return false; }
+
+    void on_commands_begin(
+        Portal::Graphics::CommandBufferID cmd_id, const std::shared_ptr<VKBuffer>& buffer) override;
 
     /**
      * @brief Push the field's current read slot as binding 0.

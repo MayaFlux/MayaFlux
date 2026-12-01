@@ -209,6 +209,13 @@ struct MAYAFLUX_API DisplayService {
     std::function<void*(const std::shared_ptr<void>&)> get_depth_image_view;
 
     /**
+     * @brief Get the depth image for the window
+     * @param window_handle Window handle
+     * @return Core::VKImage cast to void, or nullptr if no depth image
+     */
+    std::function<std::shared_ptr<void>(const std::shared_ptr<void>&)> get_depth_image;
+
+    /**
      * @brief Get depth image format for the window
      * @param window_handle Window handle
      * @return vk::Format cast to uint32_t, or eUndefined if no depth image

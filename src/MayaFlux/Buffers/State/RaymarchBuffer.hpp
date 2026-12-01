@@ -54,7 +54,11 @@ public:
      * @param config Render target. Shaders default to the raymarch pair.
      *
      * Culls front faces and disables depth writes: a proxy box that writes
-     * depth occludes every later volume at the same geometry.
+     * depth occludes every later volume at the same geometry. The march stops
+     * at the depth in each destination (RenderProcessor::set_depth_bounded),
+     * so draw the volume with the camera the geometry round it is drawn with.
+     * A fragment shader of the caller's reads that depth at set 0 binding
+     * PassMontage::k_scene_depth_binding, or ignores it.
      */
     void setup_rendering(const RenderConfig& config);
 
