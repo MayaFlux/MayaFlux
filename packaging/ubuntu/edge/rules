@@ -9,7 +9,6 @@ export CXX=g++-15
 	dh $@ --parallel
 
 override_dh_auto_configure:
-	export CCACHE_SLOPPINESS=pch_defines,time_macros,include_file_mtime,include_file_ctime && \
 	PATH=/usr/lib/llvm-22/bin:$$PATH cmake --preset launchpad-ship
 
 override_dh_auto_build-arch:
