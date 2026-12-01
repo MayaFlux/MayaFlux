@@ -31,6 +31,10 @@ layout(location = 2) in float in_weight;
 layout(location = 3) in vec2 in_uv;
 layout(location = 4) in vec3 in_normal;
 layout(location = 5) in vec4 in_tangent;
+#ifdef MF_MAP_UVS
+/** One more than the material of the vertex's group, zero where the instance's entry draws it. */
+layout(location = 6) in uint in_group;
+#endif
 
 layout(location = 0) out vec3 out_color;
 layout(location = 1) out vec2 out_uv;
@@ -63,6 +67,7 @@ void main()
         in_tangent.w * sign(determinant(mat3(placed_transform))));
     out_eye = view_eye(vt.view, vt.projection);
 #ifdef MF_MAP_UVS
-    write_map_uvs(payload.texture, in_uv);
+    out_texture = in_group != 0u ? in_group - 1u : payload.texture;
+    write_map_uvs(out_texture, in_uv);
 #endif
 }

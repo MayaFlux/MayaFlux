@@ -374,8 +374,31 @@ namespace {
             generics.emplace_back("velocity", std::move(values));
         }
 
+        /** One more than the position of each face's set among those read_face_sets() keeps. */
+        std::vector<uint32_t> face_group;
+        bool grouped = false;
+        std::vector<std::string> set_names;
+        schema.getFaceSetNames(set_names);
+        uint32_t set_number = 0;
+        for (const auto& set_name : set_names) {
+            IFaceSet face_set = schema.getFaceSet(set_name);
+            auto& set_schema = face_set.getSchema();
+            if (set_schema.getNumSamples() == 0) {
+                continue;
+            }
+            ++set_number;
+            const auto members = set_schema.getValue(ISampleSelector(static_cast<index_t>(0))).getFaces();
+            face_group.resize(face_count, 0);
+            for (size_t i = 0; members && i < members->size(); ++i) {
+                if ((*members)[i] >= 0 && static_cast<size_t>((*members)[i]) < face_count) {
+                    face_group[static_cast<size_t>((*members)[i])] = set_number;
+                    grouped = true;
+                }
+            }
+        }
+
         const auto breaks_points = [](const auto& values) { return values.per_corner_or_face(); };
-        const bool split = uvs.per_corner_or_face() || normals.per_corner_or_face()
+        const bool split = grouped || uvs.per_corner_or_face() || normals.per_corner_or_face()
             || weights.per_corner_or_face()
             || std::ranges::any_of(colors, breaks_points)
             || std::ranges::any_of(uv_sets, breaks_points)
@@ -417,6 +440,9 @@ namespace {
         for (size_t v = 0; v < origins.size(); ++v) {
             const auto& [corner, point, face] = origins[v];
             vertices[v].position = to_vec3((*positions)[point]);
+            if (grouped) {
+                vertices[v].group = face_group[face];
+            }
             if (normals.scope != ValueScope::None) {
                 vertices[v].normal = normals.at(corner, point, face);
             }
@@ -1117,7 +1143,9 @@ namespace {
             } else if (field == "color") {
                 light.color = triple();
             } else if (field == "specular") {
-                light.specular = triple();
+                if (const auto stated = triple(); stated != light.color) {
+                    light.specular = stated;
+                }
             } else if (field == "ambient") {
                 light.ambient = triple();
             } else if (field == "attenuation") {

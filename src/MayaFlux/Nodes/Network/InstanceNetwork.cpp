@@ -3,6 +3,7 @@
 #include "Operators/InstanceOperator.hpp"
 
 #include "MayaFlux/Kakshya/Semantic/MeshAssemblyContainer.hpp"
+#include "MayaFlux/Kakshya/Semantic/MeshAssemblyParts.hpp"
 #include "MayaFlux/Kakshya/NDData/SpatialAccess.hpp"
 #include "MayaFlux/Kakshya/NDData/VertexFormats.hpp"
 #include "MayaFlux/Kinesis/Polyhedral/AffineBlend.hpp"
@@ -115,7 +116,8 @@ std::unordered_map<std::string, std::string> InstanceNetwork::get_metadata() con
 
 std::shared_ptr<InstanceNetwork> make_instance_network(
     const std::shared_ptr<const Kakshya::MeshAssemblyContainer>& assembly,
-    const Kakshya::MeshAssemblyGroup& group)
+    const Kakshya::MeshAssemblyGroup& group,
+    uint32_t subdivision_levels)
 {
     if (!assembly) {
         return nullptr;
@@ -133,9 +135,21 @@ std::shared_ptr<InstanceNetwork> make_instance_network(
     }
 
     std::shared_ptr<GpuSync::GeometryWriterNode> node;
+    std::shared_ptr<const Kakshya::MeshRefinement> refinement;
     if (mesh) {
         auto mesh_node = std::make_shared<GpuSync::MeshWriterNode>();
-        mesh_node->set_mesh(*mesh);
+        auto shown = *mesh;
+        Kakshya::groups_to_materials(*assembly, group.source, shown);
+        if (!assembly->skin(group.source)
+            && !assembly->get_data().sources[group.source].facets.get<Kakshya::MeshMorphTargets>()) {
+            refinement = Kakshya::MeshRefinement::create(*assembly, group.source, subdivision_levels);
+        }
+        if (auto finer = refinement ? refinement->apply(shown) : std::nullopt) {
+            shown = std::move(*finer);
+        } else {
+            refinement.reset();
+        }
+        mesh_node->set_mesh(shown);
         node = std::move(mesh_node);
     } else {
         const auto access = Kakshya::as_spatial_vertex_access(*points);
@@ -155,7 +169,8 @@ std::shared_ptr<InstanceNetwork> make_instance_network(
 
     std::shared_ptr<const Kakshya::MeshAssemblyVertexSets> vertex_sets;
     if (const auto* held = assembly->get_data().sources[group.source].facets.get<Kakshya::MeshAssemblyVertexSets>(); held && mesh) {
-        vertex_sets = std::make_shared<const Kakshya::MeshAssemblyVertexSets>(*held);
+        vertex_sets = std::make_shared<const Kakshya::MeshAssemblyVertexSets>(
+            refinement ? refinement->apply(*held) : *held);
     }
 
     const auto hidden = assembly->hidden_rows();

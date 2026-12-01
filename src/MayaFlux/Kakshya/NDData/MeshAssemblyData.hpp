@@ -98,7 +98,7 @@ enum class MeshAssemblyLightKind : uint8_t {
 struct MeshAssemblyLight {
     MeshAssemblyLightKind kind { MeshAssemblyLightKind::Point };
     glm::vec3 color { 1.0F };
-    glm::vec3 specular { 1.0F };
+    std::optional<glm::vec3> specular; ///< Absent where highlights are the light's colour.
     glm::vec3 ambient { 0.0F };
     glm::vec3 attenuation { 1.0F, 0.0F, 0.0F };
     float inner_cone {};

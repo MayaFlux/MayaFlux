@@ -8,6 +8,11 @@ layout(location = 2) in float in_weight;
 layout(location = 3) in vec2 in_uv;
 layout(location = 4) in vec3 in_normal;
 layout(location = 5) in vec4 in_tangent;
+#ifdef MF_MAP_UVS
+/** One more than the material of the vertex's group, zero where the slot's own entry draws it. */
+layout(location = 6) in uint in_group;
+layout(location = 5) flat out uint out_group;
+#endif
 layout(location = 7) in float in_slot_low;
 layout(location = 8) in float in_slot_high;
 
@@ -59,6 +64,7 @@ void main()
     out_placed_pos = placed.xyz;
     out_eye = view_eye(pc.view, pc.projection);
 #ifdef MF_MAP_UVS
-    write_map_uvs(slot_entry[slot], in_uv);
+    out_group = in_group;
+    write_map_uvs(in_group != 0u ? in_group - 1u : slot_entry[slot], in_uv);
 #endif
 }

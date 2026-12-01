@@ -6,6 +6,11 @@ layout(location = 2) in float in_weight;
 layout(location = 3) in vec2 in_uv;
 layout(location = 4) in vec3 in_normal;
 layout(location = 5) in vec4 in_tangent;
+#ifdef MF_MAP_UVS
+/** One more than the material of the vertex's group, zero where the slot's own entry draws it. */
+layout(location = 6) in uint in_group;
+layout(location = 5) flat out uint out_group;
+#endif
 
 layout(set = 0, binding = 0) uniform RenderTransformBlock {
     mat4 view;
@@ -41,6 +46,7 @@ void main()
         in_tangent.w * sign(determinant(mat3(pc.geometry))));
     out_eye = view_eye(pc.view, pc.projection);
 #ifdef MF_MAP_UVS
-    write_map_uvs(slot_entry[0], in_uv);
+    out_group = in_group;
+    write_map_uvs(in_group != 0u ? in_group - 1u : slot_entry[0], in_uv);
 #endif
 }

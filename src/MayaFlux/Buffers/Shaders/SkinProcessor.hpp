@@ -120,6 +120,15 @@ public:
     /** @brief Whether the last cycle wrote the deformed vertices. For the processing thread. */
     [[nodiscard]] bool is_active() const noexcept { return m_active; }
 
+    /**
+     * @brief Write the deformed records into a state field in place of the attached buffer.
+     * @param field Name of the field to declare, MeshVertex records from the first, whose
+     *        position, normal and tangent are written.
+     *
+     * Call before the processor is attached.
+     */
+    void set_output_state(std::string field) { m_output = std::move(field); }
+
     /** @brief Index in the attached buffer's records of the first vertex. Zero by default. */
     void set_first_vertex(uint32_t first_vertex);
 
@@ -162,6 +171,7 @@ private:
     std::vector<float> m_rest;
     std::vector<float> m_deltas;
     std::string m_tag;
+    std::string m_output; ///< The state field written, or empty for the attached buffer.
     PushBlock m_params;
     std::function<uint32_t()> m_first_source;
     std::function<std::vector<glm::mat4>()> m_palette_source;

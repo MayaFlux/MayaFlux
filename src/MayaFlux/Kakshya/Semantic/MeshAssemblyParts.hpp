@@ -1,6 +1,7 @@
 #pragma once
 
 #include "MeshAssemblyContainer.hpp"
+#include "MayaFlux/Kinesis/Polyhedral/Subdivision.hpp"
 
 namespace MayaFlux::Kakshya {
 
@@ -19,6 +20,90 @@ enum class MeshAssemblyRowKind : uint8_t {
 
 /** @brief What the row shows, Joint for a row with no source or a source out of range. */
 [[nodiscard]] MAYAFLUX_API MeshAssemblyRowKind row_kind(const MeshAssemblyContainer& assembly, size_t row);
+
+/**
+ * @brief Turn the vertex groups of a source's mesh from face sets into materials, as the layered shaders read them.
+ * @param assembly The assembly that holds the source.
+ * @param source The source the mesh is a frame or the first shot of.
+ * @param mesh A copy of it, whose vertex groups count the source's face sets from one, zero in none.
+ * @return Whether the source has face sets. Each grouped vertex's group becomes its set's
+ *         material plus one, and zero, drawing with the row's own material, where the set
+ *         names none.
+ *
+ * Call once on each copy.
+ */
+MAYAFLUX_API bool groups_to_materials(const MeshAssemblyContainer& assembly, size_t source, MeshData& mesh);
+
+/**
+ * @class MeshRefinement
+ * @brief A coarse mesh split into a finer one, made once and applied to every shape it takes.
+ */
+class MAYAFLUX_API MeshRefinement {
+public:
+    /**
+     * @brief The refinement of a source that is a subdivision surface.
+     * @param assembly The assembly that holds the source.
+     * @param source The source.
+     * @param levels Times to split each face.
+     * @return nullptr for no levels, a source that is no subdivision surface or keeps no
+     *         polygons, or rules its faces do not fit.
+     */
+    [[nodiscard]] static std::shared_ptr<const MeshRefinement> create(
+        const MeshAssemblyContainer& assembly, size_t source, uint32_t levels);
+
+    /**
+     * @brief The finer mesh of one shape of the coarse one.
+     * @param coarse The source's mesh, or a frame of it with the same vertices and faces.
+     * @return Smooth normals, tangents where there are texture coordinates, and the group of
+     *         the face each vertex is part of; nullopt for a mesh of another vertex count.
+     */
+    [[nodiscard]] std::optional<MeshData> apply(const MeshData& coarse) const;
+
+    /** @brief The further vertex sets of the coarse mesh, for the vertices of the finer one. */
+    [[nodiscard]] MeshAssemblyVertexSets apply(const MeshAssemblyVertexSets& coarse) const;
+
+    /**
+     * @brief The coarse vertices with the smooth normals of the coarse surface, one for each point.
+     *
+     * What a pass that deforms the coarse mesh and then blends it by shape() rests on, whatever
+     * normals the mesh stores. A mesh of another vertex count is returned as given.
+     */
+    [[nodiscard]] std::vector<MeshVertex> smoothed(std::span<const MeshVertex> coarse) const;
+
+    /** @brief Each finer vertex's position over the coarse vertices. */
+    [[nodiscard]] const Kinesis::VertexWeights& shape() const noexcept { return m_shape; }
+
+    [[nodiscard]] size_t coarse_vertex_count() const noexcept { return m_point_of.size(); }
+    [[nodiscard]] size_t vertex_count() const noexcept { return m_shape.size(); }
+
+private:
+    MeshRefinement() = default;
+
+    Kinesis::VertexWeights m_shape; ///< Positions, over coarse vertices.
+    Kinesis::VertexWeights m_surface; ///< Colours and coordinates, over coarse vertices.
+    Kakshya::FaceList m_faces;
+    Kakshya::FaceList m_point_faces; ///< m_faces by refined point, for normals.
+    std::vector<uint32_t> m_point; ///< The refined point of each finer vertex.
+    std::vector<uint32_t> m_face_vertex; ///< For each finer vertex, a coarse vertex of its face.
+    std::vector<uint32_t> m_point_of; ///< The coarse point of each coarse vertex.
+    Kakshya::FaceList m_coarse_faces; ///< The coarse faces by coarse point.
+    size_t m_coarse_points {};
+    size_t m_points {};
+};
+
+/**
+ * @brief The line strips that trace curves through their control points.
+ * @param frame Curves, their control points in positions and their lengths in vertex_counts_per_curve.
+ * @param form How the control points describe the curves.
+ * @param segments Line segments for each span of a curve, at least one.
+ * @return One strip for each curve. Velocities and per point attributes are carried along the
+ *         curve, attributes given at span ends are read linearly between them, and ids are
+ *         dropped. Linear curves, and a curve too short for one span, keep their points.
+ *
+ * Knotted curves are read as not rational.
+ */
+[[nodiscard]] MAYAFLUX_API SpatialData trace_curves(
+    const SpatialData& frame, const MeshAssemblyCurveForm& form, uint32_t segments);
 
 /**
  * @struct MeshAssemblyPartKey

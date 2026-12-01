@@ -81,7 +81,7 @@ std::shared_ptr<MeshAssemblyRealization> MeshAssemblyRealization::create(
             }
 
             for (const auto& group : groups) {
-                auto instances = Nodes::Network::make_instance_network(assembly, group);
+                auto instances = Nodes::Network::make_instance_network(assembly, group, options.subdivision_levels);
                 if (!instances) {
                     continue;
                 }
@@ -97,7 +97,7 @@ std::shared_ptr<MeshAssemblyRealization> MeshAssemblyRealization::create(
         }
 
         if (part.kind == Kakshya::MeshAssemblyRowKind::Mesh) {
-            auto built = Nodes::Network::make_mesh_network(assembly, part.rows, placement);
+            auto built = Nodes::Network::make_mesh_network(assembly, part.rows, placement, options.subdivision_levels);
             if (!built) {
                 continue;
             }
@@ -125,8 +125,12 @@ std::shared_ptr<MeshAssemblyRealization> MeshAssemblyRealization::create(
         for (const uint64_t row : part.rows) {
             const auto source = assembly->placement(row)->source.value_or(0);
             const auto* spatial = assembly->spatial(source);
-            const size_t capacity = std::max<size_t>(
+            size_t capacity = std::max<size_t>(
                 spatial ? spatial->positions.size() : 0, assembly->spatial_max_vertices(source).value_or(0));
+            const auto* form = assembly->get_data().sources[source].facets.get<Kakshya::MeshAssemblyCurveForm>();
+            if (form && form->type != Kakshya::MeshAssemblyCurveType::Linear && options.curve_segments > 0) {
+                capacity *= options.curve_segments + 1;
+            }
             if (!spatial || capacity == 0 || !drawable(spatial->topology)) {
                 made.spatial_buffers.push_back(nullptr);
                 continue;
@@ -146,6 +150,8 @@ std::shared_ptr<MeshAssemblyRealization> MeshAssemblyRealization::create(
     if (realization->m_parts.empty()) {
         return nullptr;
     }
+    realization->m_curve_segments = options.curve_segments;
+    realization->m_subdivision_levels = options.subdivision_levels;
 
     const auto hidden = assembly->hidden_rows();
     for (const auto& part : realization->m_parts) {
@@ -317,6 +323,20 @@ std::vector<CourseRoute<Kakshya::MeshData>> MeshAssemblyRealization::mesh_routes
         CourseRoute<Kakshya::MeshData> route;
         route.course = course_over(*frames, edge);
         route.source = frames;
+        const auto refinement = Kakshya::MeshRefinement::create(*m_assembly, source, m_subdivision_levels);
+        if (refinement || m_assembly->get_data().sources[source].facets.get<Kakshya::MeshAssemblyFaceSets>()) {
+            route.operations.push_back(FrameOperation<Kakshya::MeshData>::transform(
+                [assembly = m_assembly, source = static_cast<size_t>(source), refinement](
+                    const FrameContext&, const std::shared_ptr<const Kakshya::MeshData>& frame)
+                    -> std::shared_ptr<const Kakshya::MeshData> {
+                    auto shown = std::make_shared<Kakshya::MeshData>(*frame);
+                    Kakshya::groups_to_materials(*assembly, source, *shown);
+                    if (auto finer = refinement ? refinement->apply(*shown) : std::nullopt) {
+                        *shown = std::move(*finer);
+                    }
+                    return shown;
+                }));
+        }
         route.sink = fan_out<Kakshya::MeshData>(std::move(list));
         routes.push_back(std::move(route));
     }
@@ -345,6 +365,15 @@ std::vector<CourseRoute<Kakshya::SpatialData>> MeshAssemblyRealization::spatial_
         CourseRoute<Kakshya::SpatialData> route;
         route.course = course_over(*frames, edge);
         route.source = frames;
+        const auto* form = m_assembly->get_data().sources[source].facets.get<Kakshya::MeshAssemblyCurveForm>();
+        if (form && form->type != Kakshya::MeshAssemblyCurveType::Linear && m_curve_segments > 0) {
+            route.operations.push_back(FrameOperation<Kakshya::SpatialData>::transform(
+                [form = *form, segments = m_curve_segments](
+                    const FrameContext&, const std::shared_ptr<const Kakshya::SpatialData>& frame)
+                    -> std::shared_ptr<const Kakshya::SpatialData> {
+                    return std::make_shared<const Kakshya::SpatialData>(Kakshya::trace_curves(*frame, form, segments));
+                }));
+        }
         route.sink = fan_out<Kakshya::SpatialData>(std::move(list));
         routes.push_back(std::move(route));
     }
@@ -456,6 +485,16 @@ size_t MeshAssemblyRealization::apply_surfaces() const
     return tinted;
 }
 
+std::shared_ptr<const Kakshya::SpatialData> MeshAssemblyRealization::traced(
+    size_t source, const std::shared_ptr<const Kakshya::SpatialData>& frame) const
+{
+    const auto* form = m_assembly->get_data().sources[source].facets.get<Kakshya::MeshAssemblyCurveForm>();
+    if (!frame || !form || form->type == Kakshya::MeshAssemblyCurveType::Linear || m_curve_segments == 0) {
+        return frame;
+    }
+    return std::make_shared<const Kakshya::SpatialData>(Kakshya::trace_curves(*frame, *form, m_curve_segments));
+}
+
 void MeshAssemblyRealization::show_rest() const
 {
     std::map<size_t, std::shared_ptr<const Kakshya::SpatialData>> shots;
@@ -468,7 +507,7 @@ void MeshAssemblyRealization::show_rest() const
             const size_t source = m_assembly->placement(part.rows[i])->source.value_or(0);
             auto& shot = shots[source];
             if (!shot) {
-                shot = std::make_shared<const Kakshya::SpatialData>(*m_assembly->spatial(source));
+                shot = traced(source, std::make_shared<const Kakshya::SpatialData>(*m_assembly->spatial(source)));
             }
             part.spatial_buffers[i]->write_frame(shot);
         }

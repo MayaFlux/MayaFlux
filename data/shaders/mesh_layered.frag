@@ -11,6 +11,8 @@ layout(set = 0, binding = 14, std430) readonly buffer SlotEntries {
     uint slot_entry[];
 };
 
+layout(location = 5) flat in uint in_group;
+
 layout(location = 0) out vec4 out_color;
 
 void main()
@@ -32,7 +34,7 @@ void main()
         return;
     }
 
-    uint entry = slot_entry[0];
+    uint entry = in_group != 0u ? in_group - 1u : slot_entry[0];
     vec4 sampled = vec4(in_color, 1.0);
     if (layer_present(entry, 0u)) {
         sampled = layer_surface_sample(entry, 0u, sample_uv, dx, dy) * vec4(in_color, 1.0);

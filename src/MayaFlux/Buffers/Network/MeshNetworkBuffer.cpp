@@ -2,7 +2,9 @@
 
 #include "MayaFlux/Buffers/BufferProcessingChain.hpp"
 #include "MayaFlux/Buffers/Shaders/RenderProcessor.hpp"
+#include "MayaFlux/Buffers/Shaders/RefineProcessor.hpp"
 #include "MayaFlux/Buffers/Shaders/SkinProcessor.hpp"
+#include "MayaFlux/Kakshya/Semantic/MeshAssemblyParts.hpp"
 #include "MayaFlux/Buffers/Textures/LayerTable.hpp"
 #include "MayaFlux/Buffers/Staging/StagingUtils.hpp"
 #include "MayaFlux/Kinesis/Polyhedral/AffineBlend.hpp"
@@ -355,13 +357,24 @@ void MeshNetworkBuffer::wire_skin_passes(size_t record_bytes)
             continue;
         }
 
-        const auto& vertices = slot.node->get_mesh_vertices();
+        /** A refined slot deforms its coarse mesh, and a second pass makes the finer one from it. */
+        const bool refined = slot.refinement && slot.coarse_rest;
+        const auto& vertices = refined ? *slot.coarse_rest : slot.node->get_mesh_vertices();
         const std::span<const uint8_t> rest(
             reinterpret_cast<const uint8_t*>(vertices.data()), vertices.size() * sizeof(Kakshya::MeshVertex));
 
-        SkinEntry entry { .slot = slot.index, .processor = nullptr };
+        auto morphs = slot.morphs;
+        if (refined && morphs) {
+            auto shapes = *morphs;
+            for (auto& [name, shape] : shapes) {
+                shape = slot.refinement->smoothed(shape);
+            }
+            morphs = std::make_shared<const Kakshya::MeshMorphTargets>(std::move(shapes));
+        }
+
+        SkinEntry entry { .slot = slot.index, .processor = nullptr, .refined = refined };
         try {
-            entry.processor = std::make_shared<SkinProcessor>(slot.skin, rest, "slot" + std::to_string(entry.slot), slot.morphs);
+            entry.processor = std::make_shared<SkinProcessor>(slot.skin, rest, "slot" + std::to_string(entry.slot), morphs);
         } catch (const std::invalid_argument& e) {
             MF_ERROR(Journal::Component::Buffers, Journal::Context::Init,
                 "MeshNetworkBuffer: the skin or morph targets of slot {} do not fit its mesh, so it is not deformed: {}", entry.slot, e.what());
@@ -410,7 +423,7 @@ void MeshNetworkBuffer::wire_skin_passes(size_t record_bytes)
                 "MeshNetworkBuffer: the palette of slot {} does not match its skin", entry.slot);
         }
 
-        entry.processor->set_first_vertex_source(
+        const std::function<uint32_t()> first_vertex =
             [weak = std::weak_ptr<Nodes::Network::MeshNetwork>(m_network), slot = entry.slot]() -> uint32_t {
                 const auto network = weak.lock();
                 if (!network) {
@@ -427,16 +440,29 @@ void MeshNetworkBuffer::wire_skin_passes(size_t record_bytes)
                     }
                 }
                 return first;
-            });
+            };
+
+        std::shared_ptr<RefineProcessor> refine;
+        if (refined) {
+            const std::string field = "coarse_slot" + std::to_string(entry.slot);
+            entry.processor->set_output_state(field);
+            refine = std::make_shared<RefineProcessor>(entry.processor, field, slot.refinement->shape());
+            refine->set_first_vertex_source(first_vertex);
+        } else {
+            entry.processor->set_first_vertex_source(first_vertex);
+        }
 
         get_processing_chain()->add_processor(entry.processor, shared_from_this());
+        if (refine) {
+            get_processing_chain()->add_processor(refine, shared_from_this());
+        }
         m_skins.push_back(std::move(entry));
     }
 
     if (!m_skins.empty()) {
         m_processor->m_geometry_observer = [this](uint32_t slot, const std::vector<Kakshya::MeshVertex>& vertices) {
             const auto entry = std::ranges::find(m_skins, slot, &SkinEntry::slot);
-            if (entry != m_skins.end()) {
+            if (entry != m_skins.end() && !entry->refined) {
                 entry->processor->set_rest({ reinterpret_cast<const uint8_t*>(vertices.data()),
                     vertices.size() * sizeof(Kakshya::MeshVertex) });
             }

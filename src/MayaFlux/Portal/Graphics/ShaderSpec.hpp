@@ -79,6 +79,13 @@ enum class KernelTemplate : uint8_t {
           ///< entries, and each vertex takes its share of the second.
           ///< Position, normal and tangent are written and every other word of a record is left
           ///< alone.
+    WeightedRecords, ///< Makes the position, normal and tangent of MeshVertex records as weighted sums
+                     ///< of source records, one thread per vertex. Bindings in order: source
+                     ///< (FLOAT32, records), ranges (UINT32, where each vertex's terms start, with one
+                     ///< more entry for where the last end), sources (UINT32, the record each term
+                     ///< reads), weights (FLOAT32) and vertices (FLOAT32, the buffer written). Four
+                     ///< UINT32 push constants: first_vertex, vertex_count, stride_words and
+                     ///< source_stride_words. Every vertex needs at least one term.
 };
 
 /**
@@ -884,6 +891,14 @@ namespace detail {
      * from 1 to 1024.
      */
     [[nodiscard]] std::string emit_skin(const ShaderSpec& spec);
+
+    /**
+     * @brief Emit the constants and entry point of the WeightedRecords template.
+     *
+     * Returns an empty string when the spec does not have the template's shape: five bindings
+     * and four UINT32 push constants and a workgroup size from 1 to 1024.
+     */
+    [[nodiscard]] std::string emit_weighted_records(const ShaderSpec& spec);
 
 } // namespace detail
 

@@ -681,7 +681,8 @@ namespace {
         return ext == ".fbx" || ext == ".dae" ? 0.5F : 1.0F;
     }
 
-    Kakshya::MeshAssemblyLight light_of(const aiLight& light, float angle_scale)
+    /** @param copies_ambient Whether the importer gives every light its colour as ambient colour, as for glTF. */
+    Kakshya::MeshAssemblyLight light_of(const aiLight& light, float angle_scale, bool copies_ambient)
     {
         const auto color = [](const aiColor3D& c) { return glm::vec3(c.r, c.g, c.b); };
         const auto kind = [&light] {
@@ -701,10 +702,14 @@ namespace {
             }
         }();
 
+        const glm::vec3 diffuse = color(light.mColorDiffuse);
+        const glm::vec3 specular = color(light.mColorSpecular);
         return { .kind = kind,
-            .color = color(light.mColorDiffuse),
-            .specular = color(light.mColorSpecular),
-            .ambient = color(light.mColorAmbient),
+            .color = diffuse,
+            .specular = specular != diffuse ? std::optional { specular } : std::nullopt,
+            .ambient = copies_ambient && kind != Kakshya::MeshAssemblyLightKind::Ambient
+                ? glm::vec3(0.0F)
+                : color(light.mColorAmbient),
             .attenuation = { light.mAttenuationConstant, light.mAttenuationLinear, light.mAttenuationQuadratic },
             .inner_cone = light.mAngleInnerCone * angle_scale,
             .outer_cone = light.mAngleOuterCone * angle_scale,
@@ -1625,7 +1630,8 @@ ModelReader::assemble(bool beside_the_tree) const
     for (unsigned int i = 0; i < s->mNumLights; ++i) {
         const aiLight& light = *s->mLights[i];
         const std::string name = light.mName.C_Str();
-        attachments[name].push_back({ .source = assembly->add_source({ .geometry = light_of(light, cone_scale(m_impl->path)), .name = name }),
+        attachments[name].push_back({ .source = assembly->add_source({ .geometry = light_of(light, cone_scale(m_impl->path), uv_transform_reader(m_impl->path) == gltf_uv_transform),
+                                         .name = name }),
             .local = facing(light.mPosition, light.mDirection, light.mUp),
             .name = name });
     }

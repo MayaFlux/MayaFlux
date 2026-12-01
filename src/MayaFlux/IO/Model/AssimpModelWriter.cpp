@@ -677,7 +677,7 @@ namespace {
         out->mDirection = aiVector3D(0.0F, 0.0F, -1.0F);
         out->mUp = aiVector3D(0.0F, 1.0F, 0.0F);
         out->mColorDiffuse = to_ai_color(light.color);
-        out->mColorSpecular = to_ai_color(light.specular);
+        out->mColorSpecular = to_ai_color(light.specular.value_or(light.color));
         out->mColorAmbient = to_ai_color(light.ambient);
         out->mAttenuationConstant = light.attenuation.x;
         out->mAttenuationLinear = light.attenuation.y;

@@ -204,6 +204,7 @@ private:
     struct SkinEntry {
         uint32_t slot {};
         std::shared_ptr<SkinProcessor> processor;
+        bool refined {}; ///< The pass deforms a coarse mesh a RefineProcessor draws from.
     };
     std::vector<SkinEntry> m_skins;
 

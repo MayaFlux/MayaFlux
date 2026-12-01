@@ -21,7 +21,7 @@ enum class SourceShape : uint8_t {
     Disk, ///< extent.x is the radius; shines along forward.
     Rectangle, ///< extent is width along local +X and height; shines along forward.
     Tube, ///< extent.x is the radius and extent.y the length, along local +X.
-    Ambient ///< Arrives from every side at every point, so no placement reaches it. Intensity is radiance.
+    Isotropic ///< Arrives from every side at every point, so no placement reaches it. Intensity is radiance.
 };
 
 /**
@@ -50,6 +50,10 @@ struct InfluenceContext {
     std::optional<glm::vec2> cone; ///< Optional inner and outer angles of a cone about forward, radians from the axis.
 
     std::optional<glm::vec3> attenuation; ///< Optional constant, linear and quadratic terms dividing with distance, in place of the inverse square.
+
+    std::optional<glm::vec3> reflected; ///< Optional colour sent on toward an observer, the colour where unset.
+
+    std::optional<glm::vec3> isotropic; ///< Optional colour received whatever way the receiver faces, falling with distance as the rest does.
 
     std::optional<SourceShape> shape; ///< Optional shape, a point where unset.
 
@@ -80,6 +84,8 @@ struct InfluenceContext {
  *     vec3  attenuation;
  *     float cone_outer;
  *     vec3  right;
+ *     vec3  specular;
+ *     vec3  ambient;
  * };
  * @endcode
  *
@@ -99,6 +105,10 @@ struct alignas(16) InfluenceBlock {
     float cone_outer { 0.0F }; ///< Zero or less is no cone.
     glm::vec3 right { 1.0F, 0.0F, 0.0F }; ///< Local +X of the orientation.
     float _pad {};
+    glm::vec3 reflected { -1.0F }; ///< Sent on toward an observer, the colour where x is below zero. `specular` to the lit shaders.
+    float _pad_reflected {};
+    glm::vec3 isotropic { 0.0F }; ///< Received whatever way the receiver faces. `ambient` to the lit shaders.
+    float _pad_isotropic {};
 
     /** @brief The block for @p ctx, with white, size 1, no cone and inverse square falloff where it has none. */
     [[nodiscard]] static InfluenceBlock from(const InfluenceContext& ctx)
@@ -118,11 +128,13 @@ struct alignas(16) InfluenceBlock {
             .attenuation = ctx.attenuation.value_or(glm::vec3(0.0F, 0.0F, 1.0F)),
             .cone_outer = cone.y,
             .right = orientation * glm::vec3(1.0F, 0.0F, 0.0F),
+            .reflected = ctx.reflected.value_or(glm::vec3(-1.0F)),
+            .isotropic = ctx.isotropic.value_or(glm::vec3(0.0F)),
         };
     }
 };
 
-static_assert(sizeof(InfluenceBlock) == 96);
+static_assert(sizeof(InfluenceBlock) == 128);
 
 /**
  * @class Influence

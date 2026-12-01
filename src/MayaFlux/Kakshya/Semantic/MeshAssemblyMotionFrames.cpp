@@ -179,7 +179,6 @@ namespace {
         switch (track.value) {
         case MeshAssemblyValue::LightColor:
             light.color = glm::vec3(value);
-            light.specular = glm::vec3(value);
             break;
         case MeshAssemblyValue::LightInnerCone:
             light.inner_cone = value.x;

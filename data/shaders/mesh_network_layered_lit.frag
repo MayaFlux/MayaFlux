@@ -16,6 +16,8 @@ layout(set = 0, binding = 14, std430) readonly buffer SlotEntries {
     uint slot_entry[];
 };
 
+layout(location = 5) flat in uint in_group;
+
 layout(location = 6) in vec4 in_tangent;
 layout(location = 8) flat in vec4 in_eye;
 
@@ -28,7 +30,7 @@ void main()
 
     surface_whole_triangle = !mill_is_shaped(in_uv);
 
-    uint entry = slot_entry[in_slot];
+    uint entry = in_group != 0u ? in_group - 1u : slot_entry[in_slot];
     vec4 base = layer_present(entry, 0u)
         ? layer_surface_sample(entry, 0u, in_uv, dx, dy) * vec4(in_color, 1.0)
         : vec4(in_color, 1.0);

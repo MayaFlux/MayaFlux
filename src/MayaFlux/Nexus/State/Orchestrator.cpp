@@ -143,11 +143,18 @@ namespace {
             return controls;
         }
         if (light.kind == Kakshya::MeshAssemblyLightKind::Ambient) {
-            controls.shape = SourceShape::Ambient;
+            controls.shape = SourceShape::Isotropic;
             if (light.ambient != glm::vec3(0.0F)) {
                 controls.color = light.ambient;
             }
             return controls;
+        }
+
+        if (light.specular && *light.specular != light.color) {
+            controls.reflected = *light.specular;
+        }
+        if (light.ambient != glm::vec3(0.0F)) {
+            controls.isotropic = light.ambient;
         }
 
         const bool spot = light.kind == Kakshya::MeshAssemblyLightKind::Spot;
