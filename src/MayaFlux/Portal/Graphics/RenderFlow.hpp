@@ -9,6 +9,7 @@ struct DisplayService;
 namespace MayaFlux::Core {
 enum class ImageAccess : uint8_t;
 class VKGraphicsPipeline;
+class VKImage;
 class Window;
 }
 
@@ -249,46 +250,54 @@ public:
         const std::vector<Break>& breaks = {});
 
     /**
-     * @brief Copy a destination's colour into the first level of a target and make its
+     * @brief Copy a colour image into the first level of a target and make its
      *        mip chain, outside any rendering scope.
      * @param cmd_id Primary command buffer to record into.
      * @param source Image to copy, of the target's size.
      * @param resting The use the source is in, which it is returned to.
-     * @param backdrop Target whose colour image takes the copy; it is left readable by shaders.
+     * @param into Target whose colour image takes the copy; it is left readable by shaders.
      */
-    void record_backdrop(CommandBufferID cmd_id, vk::Image source, Core::ImageAccess resting,
-        ImageTarget& backdrop);
+    void record_mipped_copy(CommandBufferID cmd_id, vk::Image source, Core::ImageAccess resting,
+        ImageTarget& into);
 
     /**
-     * @brief Execute transparent draws into a destination's transparency images.
+     * @brief Execute draws into a target's colour images against a depth image that is not its own.
      *
-     * Both images are cleared. The draws test the destination's depth, which they
-     * leave as it is, except that it is cleared first when nothing has drawn it.
-     * Call between two rendering scopes.
+     * The colour images are cleared to zero. A depth given is in attachment use, and
+     * is cleared first when nothing has drawn it. Call between two rendering scopes.
      *
      * @param cmd_id      A recording primary command buffer.
-     * @param layers      Target holding the accumulation image and the coverage image.
-     * @param depth       View of the destination's depth, or null when the draws test none.
-     * @param depth_drawn Whether that depth holds this frame's values.
-     * @param draws       Secondary command buffers of the Accumulate pass.
+     * @param target      Target whose colour images are drawn.
+     * @param depth       View of the borrowed depth, or null when the draws test none.
+     * @param depth_drawn Whether that depth holds values to test against.
+     * @param draws       Secondary command buffers recorded for those formats.
      */
-    void accumulate_transparency(
+    void record_borrowed_scope(
         CommandBufferID cmd_id,
-        ImageTarget& layers,
+        ImageTarget& target,
         vk::ImageView depth,
         bool depth_drawn,
         std::span<const CommandBufferID> draws);
 
     /**
-     * @brief Record the draw that lays accumulated transparency over a destination.
+     * @brief Record one triangle that reads images and blends into the first colour attachment.
      *
-     * @param layers Target accumulate_transparency() drew into.
-     * @param colors Formats of the destination's color attachments; only the first is written.
+     * @param vertex   Vertex shader making the triangle from its vertex index.
+     * @param fragment Fragment shader reading the images.
+     * @param reads    Images read, each with its set 0 binding, sampled unfiltered.
+     * @param blend    Blending of the first attachment; the others are left as they are.
+     * @param colors   Formats of the color attachments.
      * @return A secondary command buffer for a scope of those formats without depth,
      *         or INVALID_COMMAND_BUFFER.
      */
-    [[nodiscard]] CommandBufferID record_transparency_composite(
-        const ImageTarget& layers, std::span<const vk::Format> colors);
+    [[nodiscard]] CommandBufferID record_resolve(
+        const std::string& vertex,
+        const std::string& fragment,
+        std::span<const std::pair<uint32_t, std::shared_ptr<Core::VKImage>>> reads,
+        const BlendAttachmentConfig& blend,
+        std::span<const vk::Format> colors,
+        uint32_t width,
+        uint32_t height);
 
     //==========================================================================
     // Command Recording
@@ -482,9 +491,9 @@ private:
      */
     void release_draw_inputs(CommandBufferID cmd_id);
 
-    std::vector<std::pair<std::vector<vk::Format>, RenderPipelineID>> m_composite_pipelines;
-    ShaderID m_composite_vertex { INVALID_SHADER };
-    ShaderID m_composite_fragment { INVALID_SHADER };
+    /** @brief Resolve pipelines, by shaders and colour formats. */
+    std::vector<std::pair<std::tuple<std::string, std::string, std::vector<vk::Format>>, RenderPipelineID>>
+        m_resolve_pipelines;
 
     struct WindowRenderAssociation {
         std::weak_ptr<Core::Window> window;

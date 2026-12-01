@@ -6,15 +6,16 @@ namespace MayaFlux::Portal::Graphics {
  * @brief What a rewritten fragment shader does beyond the shader it came from.
  *
  * The first three split a draw by the alpha its shader writes to location 0,
- * against an opaque cutoff. The last two split a draw by its depth against the
- * nearest transparent surface, read from a depth image.
+ * against an opaque cutoff. The others split a draw by its depth against the
+ * nearest surface of another draw, read from a depth image.
  */
 enum class FragmentPass : uint8_t {
     Solid, ///< Keeps fragments at or above the cutoff and writes them opaque.
     Accumulate, ///< Keeps the rest; location 0 takes depth weighted premultiplied colour, location 1 the alpha.
     NearestDepth, ///< Keeps what Accumulate keeps, writing nothing of its own.
     Behind, ///< Keeps fragments farther than the nearest transparent surface.
-    Front ///< Keeps the others.
+    Front, ///< Keeps the others.
+    Beyond ///< Keeps what Behind keeps, and every fragment where no nearest surface was drawn.
 };
 
 /** @brief The alpha at or above which a fragment of a transparent draw counts as opaque. */
@@ -32,7 +33,7 @@ inline constexpr float k_opaque_alpha = 0.99F;
  * @param entry_point   Name of that entry point.
  * @param pass          What to add.
  * @param depth_binding Binding in set 0 of the combined image sampler holding the
- *                      nearest transparent depth, read by Behind and Front.
+ *                      nearest depth, cleared to one, read by Behind, Front and Beyond.
  * @return The new module, or nothing when the shader cannot take the pass.
  */
 [[nodiscard]] MAYAFLUX_API std::optional<std::vector<uint32_t>> rewrite_fragment(

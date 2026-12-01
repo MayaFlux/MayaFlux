@@ -285,7 +285,7 @@ SurfaceFragment layer_surface_fragment(
 
 #ifdef MF_SURFACE_LAYERS
 /**
- * What a fragment passes on of the backdrop, to add to its lit colour. The view
+ * What a fragment passes on of the linear backdrop, to add to its emission. The view
  * bends by the index of refraction over the volume's thickness, roughness reads
  * a blurrier level, and the volume tints by the distance travelled. Zero for a
  * fragment that passes nothing.

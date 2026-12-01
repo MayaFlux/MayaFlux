@@ -37,7 +37,7 @@ void main()
 
     if (mill_is_wire(in_uv)) {
         vec3 wire = layer_surface_unlit(slot_entry[0])
-            ? in_color
+            ? surface_shown_color(in_color)
             : influence_shade(in_color, in_placed_pos, vec3(0.0), in_eye);
         out_color = vec4(wire, coverage);
         return;
@@ -53,14 +53,14 @@ void main()
     }
     base = layer_surface_color(entry, base, 0.0);
     if (layer_surface_unlit(entry)) {
-        out_color = base;
+        out_color = vec4(surface_shown_color(base.rgb), base.a);
         return;
     }
 
     SurfaceFragment surface = layer_surface_fragment(
         entry, base.rgb, sample_uv, dx, dy, in_normal, in_tangent, in_placed_pos, in_eye);
+    surface.emissive += layer_surface_transmitted(entry, sample_uv, dx, dy, in_placed_pos, in_eye, surface);
     out_color = vec4(influence_shade_surface(surface.response, in_placed_pos, surface.normal, in_eye,
                          surface.emissive, surface.occlusion),
         base.a);
-    out_color.rgb += layer_surface_transmitted(entry, sample_uv, dx, dy, in_placed_pos, in_eye, surface);
 }

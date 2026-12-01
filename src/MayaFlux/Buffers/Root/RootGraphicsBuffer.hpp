@@ -482,18 +482,6 @@ private:
     bool m_attached {};
 
     void fallback_renderer(const std::shared_ptr<RootGraphicsBuffer>& root);
-
-    /** @brief The transparency images of each destination that has drawn through them. */
-    std::vector<std::pair<std::weak_ptr<void>, std::shared_ptr<Portal::Graphics::ImageTarget>>> m_transparency;
-    std::vector<std::pair<std::weak_ptr<void>, std::shared_ptr<Portal::Graphics::ImageTarget>>> m_backdrops;
-
-    /** @brief The image a destination is copied into for surfaces that pass light, with mip levels. */
-    [[nodiscard]] std::shared_ptr<Portal::Graphics::ImageTarget> backdrop_for(
-        const std::shared_ptr<void>& destination, uint32_t width, uint32_t height);
-
-    /** @brief A destination's transparency images at a size, or null when they cannot be made. */
-    [[nodiscard]] std::shared_ptr<Portal::Graphics::ImageTarget> transparency_for(
-        const std::shared_ptr<void>& destination, uint32_t width, uint32_t height);
 };
 
 } // namespace MayaFlux::Buffers

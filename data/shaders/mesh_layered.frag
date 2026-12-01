@@ -28,7 +28,7 @@ void main()
     }
 
     if (mill_is_wire(in_uv)) {
-        out_color = vec4(in_color, coverage);
+        out_color = vec4(surface_shown_color(in_color), coverage);
         return;
     }
 
@@ -41,4 +41,5 @@ void main()
     if (!layer_surface_unlit(entry)) {
         out_color.rgb += layer_surface_emission(entry, sample_uv, dx, dy);
     }
+    out_color.rgb = surface_shown_color(out_color.rgb);
 }

@@ -20,4 +20,5 @@ void main()
     if (!layer_surface_unlit(in_entry)) {
         out_color.rgb += layer_surface_emission(in_entry, in_uv, dx, dy) * in_scalar;
     }
+    out_color.rgb = surface_shown_color(out_color.rgb);
 }

@@ -221,9 +221,7 @@ void RenderFlow::shutdown()
         return;
     }
 
-    m_composite_pipelines.clear();
-    m_composite_vertex = INVALID_SHADER;
-    m_composite_fragment = INVALID_SHADER;
+    m_resolve_pipelines.clear();
 
     cleanup_pipelines();
 
@@ -1101,14 +1099,14 @@ void RenderFlow::end_rendering(CommandBufferID cmd_id, ImageTarget& target, uint
         "Ended dynamic rendering into an image target");
 }
 
-void RenderFlow::record_backdrop(
-    CommandBufferID cmd_id, vk::Image source, Core::ImageAccess resting, ImageTarget& backdrop)
+void RenderFlow::record_mipped_copy(
+    CommandBufferID cmd_id, vk::Image source, Core::ImageAccess resting, ImageTarget& into)
 {
     auto cmd = m_shader_foundry->get_command_buffer(cmd_id);
-    const auto image = backdrop.image();
+    const auto image = into.image();
     if (!cmd || !image || !source) {
         MF_RT_ERROR(Journal::Component::Portal, Journal::Context::Rendering,
-            "Cannot copy a backdrop without a command buffer and both images");
+            "Cannot copy without a command buffer and both images");
         return;
     }
     m_shader_foundry->hold_image(cmd_id, image);
@@ -1134,7 +1132,7 @@ void RenderFlow::record_backdrop(
     Core::record_image_barrier(cmd, image->get_image(), range(0, levels),
         resting_use(image), Core::ImageAccess::TRANSFER_DST);
 
-    vk::Extent2D extent { backdrop.width(), backdrop.height() };
+    vk::Extent2D extent { into.width(), into.height() };
     blit(source, 0, extent, 0, extent);
     for (uint32_t level = 1; level < levels; ++level) {
         Core::record_image_barrier(cmd, image->get_image(), range(level - 1, 1),
@@ -1154,17 +1152,17 @@ void RenderFlow::record_backdrop(
     Core::record_image_barrier(cmd, source, range(0, 1), Core::ImageAccess::TRANSFER_SRC, resting);
 }
 
-void RenderFlow::accumulate_transparency(
+void RenderFlow::record_borrowed_scope(
     CommandBufferID cmd_id,
-    ImageTarget& layers,
+    ImageTarget& target,
     vk::ImageView depth,
     bool depth_drawn,
     std::span<const CommandBufferID> draws)
 {
     auto cmd = m_shader_foundry->get_command_buffer(cmd_id);
-    if (!cmd || layers.attachment_count() < 2) {
+    if (!cmd) {
         MF_RT_ERROR(Journal::Component::Portal, Journal::Context::Rendering,
-            "Cannot accumulate transparency without a command buffer and two images");
+            "Cannot record a borrowed scope without a command buffer");
         return;
     }
 
@@ -1177,9 +1175,9 @@ void RenderFlow::accumulate_transparency(
             depth_stages, depth_stages);
     }
 
-    std::array<vk::RenderingAttachmentInfo, 2> colors {};
+    std::vector<vk::RenderingAttachmentInfo> colors(target.attachment_count());
     for (size_t index = 0; index < colors.size(); ++index) {
-        const auto& image = layers.image(index);
+        const auto& image = target.image(index);
         m_shader_foundry->hold_image(cmd_id, image);
         Core::record_image_barrier(cmd, image->get_image(), { vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1 },
             resting_use(image), Core::ImageAccess::COLOR_ATTACHMENT);
@@ -1202,7 +1200,7 @@ void RenderFlow::accumulate_transparency(
 
     vk::RenderingInfo rendering_info {};
     rendering_info.flags = vk::RenderingFlagBits::eContentsSecondaryCommandBuffers;
-    rendering_info.renderArea.extent = vk::Extent2D { layers.width(), layers.height() };
+    rendering_info.renderArea.extent = vk::Extent2D { target.width(), target.height() };
     rendering_info.layerCount = 1;
     rendering_info.colorAttachmentCount = static_cast<uint32_t>(colors.size());
     rendering_info.pColorAttachments = colors.data();
@@ -1220,41 +1218,37 @@ void RenderFlow::accumulate_transparency(
         cmd.executeCommands(secondaries);
     }
 
-    end_rendering(cmd_id, layers, 0, false);
+    end_rendering(cmd_id, target, 0, false);
 }
 
-CommandBufferID RenderFlow::record_transparency_composite(
-    const ImageTarget& layers, std::span<const vk::Format> colors)
+CommandBufferID RenderFlow::record_resolve(
+    const std::string& vertex,
+    const std::string& fragment,
+    std::span<const std::pair<uint32_t, std::shared_ptr<Core::VKImage>>> reads,
+    const BlendAttachmentConfig& blend,
+    std::span<const vk::Format> colors,
+    uint32_t width,
+    uint32_t height)
 {
-    constexpr uint32_t k_accumulated_binding = 1;
-    constexpr uint32_t k_coverage_binding = 2;
-
-    if (colors.empty() || layers.attachment_count() < 2) {
+    if (colors.empty() || std::ranges::any_of(reads, [](const auto& read) { return !read.second; })) {
         return INVALID_COMMAND_BUFFER;
     }
 
-    if (m_composite_vertex == INVALID_SHADER) {
-        m_composite_vertex = m_shader_foundry->load_shader("transparency.vert.spv", ShaderStage::VERTEX);
-        m_composite_fragment = m_shader_foundry->load_shader("transparency.frag.spv", ShaderStage::FRAGMENT);
-    }
+    const std::tuple key { vertex, fragment, std::vector<vk::Format>(colors.begin(), colors.end()) };
+    const auto& formats = std::get<2>(key);
+    auto held = std::ranges::find_if(m_resolve_pipelines, [&key](const auto& entry) { return entry.first == key; });
 
-    const std::vector<vk::Format> formats(colors.begin(), colors.end());
-    auto held = std::ranges::find(m_composite_pipelines, formats,
-        &std::pair<std::vector<vk::Format>, RenderPipelineID>::first);
-
-    if (held == m_composite_pipelines.end()) {
+    if (held == m_resolve_pipelines.end()) {
         RenderPipelineConfig config;
-        config.vertex_shader = m_composite_vertex;
-        config.fragment_shader = m_composite_fragment;
+        config.vertex_shader = m_shader_foundry->load_shader(vertex, ShaderStage::VERTEX);
+        config.fragment_shader = m_shader_foundry->load_shader(fragment, ShaderStage::FRAGMENT);
         config.topology = PrimitiveTopology::TRIANGLE_LIST;
         config.rasterization.cull_mode = CullMode::NONE;
         config.depth_stencil.depth_test_enable = false;
         config.depth_stencil.depth_write_enable = false;
         config.use_vertex_shader_reflection = false;
 
-        auto over = BlendAttachmentConfig::alpha_blend();
-        over.dst_alpha_factor = BlendFactor::ONE_MINUS_SRC_ALPHA;
-        config.blend_attachments.push_back(over);
+        config.blend_attachments.push_back(blend);
 
         BlendAttachmentConfig untouched;
         untouched.blend_enable = true;
@@ -1262,41 +1256,43 @@ CommandBufferID RenderFlow::record_transparency_composite(
         untouched.dst_color_factor = untouched.dst_alpha_factor = BlendFactor::ONE;
         config.blend_attachments.resize(formats.size(), untouched);
 
-        config.descriptor_sets = { {
-            { .set = 0, .binding = k_accumulated_binding, .type = vk::DescriptorType::eCombinedImageSampler,
-                .buffer_info = {}, .name = "accumulated", .count = 1 },
-            { .set = 0, .binding = k_coverage_binding, .type = vk::DescriptorType::eCombinedImageSampler,
-                .buffer_info = {}, .name = "coverage", .count = 1 },
-        } };
+        config.descriptor_sets.emplace_back();
+        for (const auto& [binding, image] : reads) {
+            config.descriptor_sets.front().push_back({ .set = 0,
+                .binding = binding,
+                .type = vk::DescriptorType::eCombinedImageSampler,
+                .buffer_info = {},
+                .name = "resolveRead" + std::to_string(binding),
+                .count = 1 });
+        }
 
         const auto pipeline = create_pipeline(config, formats, vk::Format::eUndefined, 0U);
         if (pipeline == INVALID_RENDER_PIPELINE) {
             return INVALID_COMMAND_BUFFER;
         }
-        held = m_composite_pipelines.insert(m_composite_pipelines.end(), { formats, pipeline });
+        held = m_resolve_pipelines.insert(m_resolve_pipelines.end(), { key, pipeline });
     }
 
     const auto cmd_id = m_shader_foundry->begin_secondary_commands(std::span<const vk::Format> { formats });
     auto cmd = m_shader_foundry->get_command_buffer(cmd_id);
 
-    const auto width = static_cast<float>(layers.width());
-    const auto height = static_cast<float>(layers.height());
-    cmd.setViewport(0, vk::Viewport { 0.0F, 0.0F, width, height, 0.0F, 1.0F });
-    cmd.setScissor(0, vk::Rect2D { {}, { layers.width(), layers.height() } });
+    cmd.setViewport(0, vk::Viewport { 0.0F, 0.0F, static_cast<float>(width), static_cast<float>(height), 0.0F, 1.0F });
+    cmd.setScissor(0, vk::Rect2D { {}, { width, height } });
     bind_pipeline(cmd_id, held->second);
 
     const auto sampler = get_sampler_factory().get_or_create(SamplerPresets::nearest_clamped());
-    std::array<vk::DescriptorImageInfo, 2> images {};
-    std::vector<vk::WriteDescriptorSet> writes(images.size());
-    for (size_t index = 0; index < images.size(); ++index) {
+    std::vector<vk::DescriptorImageInfo> images(reads.size());
+    std::vector<vk::WriteDescriptorSet> writes(reads.size());
+    for (size_t index = 0; index < reads.size(); ++index) {
+        const auto& [binding, image] = reads[index];
         images[index] = vk::DescriptorImageInfo {
-            sampler, layers.image(index)->get_image_view(), vk::ImageLayout::eShaderReadOnlyOptimal
+            sampler, image->get_image_view(), vk::ImageLayout::eShaderReadOnlyOptimal
         };
-        writes[index].dstBinding = k_accumulated_binding + static_cast<uint32_t>(index);
+        writes[index].dstBinding = binding;
         writes[index].descriptorCount = 1;
         writes[index].descriptorType = vk::DescriptorType::eCombinedImageSampler;
         writes[index].pImageInfo = &images[index];
-        m_shader_foundry->hold_image(cmd_id, layers.image(index));
+        m_shader_foundry->hold_image(cmd_id, image);
     }
     push_descriptors(cmd_id, held->second, writes);
     draw(cmd_id, 3);

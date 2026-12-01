@@ -3,6 +3,7 @@
 #extension GL_GOOGLE_include_directive : enable
 
 #include "include/volume_common.glsl"
+#include "include/radiometry_tone.glsl"
 
 layout(location = 0) in vec3 frag_position;
 layout(location = 1) flat in vec3 eye;
@@ -106,5 +107,5 @@ void main()
         }
     }
 
-    out_color = vec4(accumulated, 1.0 - transmittance);
+    out_color = vec4(surface_shown_color(accumulated), 1.0 - transmittance);
 }

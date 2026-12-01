@@ -2,6 +2,7 @@
 
 #include "include/glyph_coverage.glsl"
 #include "include/mill_shape.glsl"
+#include "include/radiometry_tone.glsl"
 
 layout(location = 0) in vec3 in_color;
 layout(location = 1) in vec2 in_uv;
@@ -51,7 +52,7 @@ void main()
         if (glyph * coverage < ALPHA_CUTOFF) {
             discard;
         }
-        out_color = vec4(in_color, glyph * coverage);
+        out_color = vec4(surface_shown_color(in_color), glyph * coverage);
         return;
     }
 
@@ -59,5 +60,5 @@ void main()
         discard;
     }
 
-    out_color = vec4(in_color, coverage);
+    out_color = vec4(surface_shown_color(in_color), coverage);
 }

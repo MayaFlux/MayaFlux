@@ -230,8 +230,8 @@ vec3 surround_contribution(SurroundRef from, SurfaceResponse surface, vec3 norma
 }
 
 /**
- * Displayable linear colour of a surface point lit by the influences. eye is
- * what view_eye() gives. A zero normal marks geometry without a surface
+ * Colour of a surface point lit by the influences, as surface_lit_color() writes
+ * it. eye is what view_eye() gives. A zero normal marks geometry without a surface
  * direction. emissive is added before tone mapping and occlusion scales the
  * light of the surroundings.
  */
@@ -273,7 +273,7 @@ vec3 influence_shade_surface(
         }
     }
 
-    return pbr_neutral(max(total + emissive, vec3(0.0)));
+    return surface_lit_color(max(total + emissive, vec3(0.0)));
 }
 
 /** influence_shade_surface() with the renderer's surface and no emission or occlusion. */

@@ -8,6 +8,7 @@
  */
 
 #include "layer_table.glsl"
+#include "radiometry_tone.glsl"
 
 /** The coordinates of the further UV sets a surface names, from include/map_uvs.glsl. */
 layout(location = 9) in vec4 in_map_uv0;

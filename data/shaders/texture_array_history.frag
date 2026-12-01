@@ -1,6 +1,7 @@
 #version 460
 
 #include "include/history_ring.glsl"
+#include "include/radiometry_tone.glsl"
 
 layout(location = 0) in vec2 fragTexCoord;
 layout(location = 0) out vec4 outColor;
@@ -49,10 +50,11 @@ void main()
     }
 
     if (pc.mode == 1u) {
-        outColor = strongest;
+        outColor = vec4(surface_shown_color(strongest.rgb), strongest.a);
     } else if (pc.mode == 2u) {
-        outColor = weakest;
+        outColor = vec4(surface_shown_color(weakest.rgb), weakest.a);
     } else {
-        outColor = accum / max(total, 1e-6);
+        vec4 color = accum / max(total, 1e-6);
+        outColor = vec4(surface_shown_color(color.rgb), color.a);
     }
 }

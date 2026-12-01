@@ -253,7 +253,8 @@ std::optional<std::vector<uint32_t>> rewrite_fragment(
         return std::nullopt;
     }
 
-    const bool by_depth = pass == FragmentPass::Behind || pass == FragmentPass::Front;
+    const bool by_depth = pass == FragmentPass::Behind || pass == FragmentPass::Front
+        || pass == FragmentPass::Beyond;
     if (by_depth) {
         if (module->bound_in_set_zero.contains(depth_binding)) {
             return std::nullopt;
@@ -336,8 +337,13 @@ std::optional<std::vector<uint32_t>> rewrite_fragment(
         const uint32_t image = value(spv::OpImage, image_type, { combined });
         const uint32_t fetched = value(spv::OpImageFetch, vec4_type, { image, texel, spv::ImageOperandsLodMask, level });
         const uint32_t surface = value(spv::OpCompositeExtract, float_type, { fetched, 0 });
-        discard_when(value(pass == FragmentPass::Behind ? spv::OpFOrdLessThanEqual : spv::OpFOrdGreaterThan,
-            bool_type, { depth, surface }));
+        uint32_t outside = value(pass == FragmentPass::Front ? spv::OpFOrdGreaterThan : spv::OpFOrdLessThanEqual,
+            bool_type, { depth, surface });
+        if (pass == FragmentPass::Beyond) {
+            const uint32_t drawn = value(spv::OpFOrdLessThan, bool_type, { surface, real(1.0F) });
+            outside = value(spv::OpLogicalAnd, bool_type, { outside, drawn });
+        }
+        discard_when(outside);
         call();
     } else {
         call();

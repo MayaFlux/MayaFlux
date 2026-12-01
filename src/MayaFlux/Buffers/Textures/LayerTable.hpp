@@ -4,6 +4,7 @@
 #include "MayaFlux/Buffers/VKBuffer.hpp"
 #include "MayaFlux/Kakshya/NDData/VertexFormats.hpp"
 #include "MayaFlux/Portal/Graphics/GraphicsUtils.hpp"
+#include "MayaFlux/Portal/Graphics/PassMontage.hpp"
 
 namespace MayaFlux::Kakshya {
 struct MeshAssemblyVertexSets;
@@ -73,9 +74,9 @@ public:
 
     /**
      * @brief The set 0 binding of what lit layered shaders see through a surface that
-     *        passes light, a stand-in until a draw supplies the destination's colour.
+     *        passes light, a stand-in until a draw supplies the linear colour behind it.
      */
-    static constexpr uint32_t k_backdrop_binding = 30;
+    static constexpr uint32_t k_backdrop_binding = Portal::Graphics::PassMontage::k_backdrop_binding;
 
     /** @brief The set 0 binding of the first array; the others follow it. */
     static constexpr uint32_t k_first_array_binding = 15;

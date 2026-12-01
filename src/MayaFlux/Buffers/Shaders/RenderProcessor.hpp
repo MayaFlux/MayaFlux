@@ -5,6 +5,7 @@
 #include "MayaFlux/Transitive/Memory/OwnedCell.hpp"
 #include "MayaFlux/Kinesis/Viewport/ViewportArea.hpp"
 #include "MayaFlux/Portal/Graphics/ImageTarget.hpp"
+#include "MayaFlux/Portal/Graphics/PassMontage.hpp"
 #include "MayaFlux/Portal/Graphics/PrimitiveMill.hpp"
 #include "MayaFlux/Portal/Graphics/RenderFlow.hpp"
 #include "ShaderProcessor.hpp"
@@ -428,82 +429,71 @@ public:
      * (fragment) and 7 (vertex), as forma_plot.frag and triangle.vert declare.
      * Needs a destination with depth.
      */
-    void set_depth_stamp(bool enabled);
+    void set_depth_stamp(bool enabled) { enlist(Portal::Graphics::PassMontage::k_depth_stamp, enabled); }
 
-    [[nodiscard]] bool depth_stamp() const noexcept { return m_depth_stamp; }
-
-    /** @brief The set 0 binding the depth passes of a blended draw read. */
-    static constexpr uint32_t k_nearest_binding = 31;
+    [[nodiscard]] bool depth_stamp() const noexcept { return enlisted(Portal::Graphics::PassMontage::k_depth_stamp); }
 
     /**
      * @brief Draw as a surface with transparent parts.
      *
-     * Fragments the shader writes with alpha at or above
-     * Portal::Graphics::k_opaque_alpha draw opaque with the rest of the
-     * destination. The others are gathered with those of every transparent draw
-     * into it and laid over what is behind them, in no particular order, before
-     * anything of a higher band than TRANSLUCENT. A destination holding such a
-     * draw also draws its blended, depth tested buffers in two parts, behind and
-     * in front of the nearest transparent surface. The fragment shader needs a
-     * vec4 output at location 0 and none at location 1.
+     * Enlists in PassMontage::k_transparency. Fragments the shader writes with
+     * alpha at or above Portal::Graphics::k_opaque_alpha draw opaque with the
+     * rest of the destination. The others are gathered with those of every
+     * transparent draw into it and laid over what is behind them, in no
+     * particular order, before anything of a higher band than TRANSLUCENT. A
+     * destination holding such a draw also draws its blended, depth tested
+     * buffers in two parts, behind and in front of the nearest transparent
+     * surface. The fragment shader needs a vec4 output at location 0 and none at
+     * location 1.
      */
-    void set_transparent(bool transparent);
+    void set_transparent(bool transparent) { enlist(Portal::Graphics::PassMontage::k_transparency, transparent); }
 
-    [[nodiscard]] bool transparent() const noexcept { return m_transparent; }
-
-    /** @brief The specialization constant naming which surfaces a draw keeps. */
-    static constexpr uint32_t k_phase_constant = 17;
+    [[nodiscard]] bool transparent() const noexcept { return enlisted(Portal::Graphics::PassMontage::k_transparency); }
 
     /**
      * @brief Draw as a surface some of whose parts pass light through to what is behind.
      *
-     * A destination that can be copied draws such a buffer in two parts: the surfaces
-     * that pass no light with the other draws, then, over a copy of what they left, the
-     * ones that do, with that copy at set 0 binding LayerTable::k_backdrop_binding.
-     * The shaders tell the parts apart by k_phase_constant, as the lit layered ones do.
-     * Elsewhere the buffer draws in one part, without passing light.
+     * Enlists in PassMontage::k_transmission. A destination draws such a buffer
+     * in two parts: the surfaces that pass no light with the other draws, then
+     * the ones that do, over an image of what lies behind them, in linear colour,
+     * at set 0 binding LayerTable::k_backdrop_binding. It holds one further
+     * layer of surfaces that pass light, and none beyond it. The shaders tell
+     * the parts apart by PassMontage::k_phase_constant, as the lit layered ones
+     * do.
      */
-    void set_transmitting(bool transmitting);
+    void set_transmitting(bool transmitting) { enlist(Portal::Graphics::PassMontage::k_transmission, transmitting); }
 
-    /** @brief Whether the draw through a pipeline has parts that pass light. */
-    [[nodiscard]] bool transmits(Portal::Graphics::RenderPipelineID id) const;
+    /** @brief Take part in a technique of the pass montage, or leave it. */
+    void enlist(Portal::Graphics::TechniqueID technique, bool enabled);
+
+    [[nodiscard]] bool enlisted(Portal::Graphics::TechniqueID technique) const noexcept
+    {
+        return std::ranges::find(m_techniques, technique) != m_techniques.end();
+    }
+
+    /** @brief What the montage knows of the draw through a pipeline, or null for one it draws as it is. */
+    [[nodiscard]] std::shared_ptr<Portal::Graphics::PassMontage::Draw> montage_draw(
+        Portal::Graphics::RenderPipelineID pipeline) const;
 
     /**
-     * @brief Record one part of a transmitting draw.
-     * @param through The surfaces that pass light, reading @p backdrop; otherwise the others.
-     * @return Invalid where the draw cannot be recorded.
-     */
-    [[nodiscard]] Portal::Graphics::CommandBufferID record_part(
-        const std::shared_ptr<VKBuffer>& buffer,
-        Portal::Graphics::RenderPipelineID pipeline,
-        bool through,
-        const std::shared_ptr<Core::VKImage>& backdrop);
-
-    /** @brief Whether the draw through a pipeline has transparent parts. */
-    [[nodiscard]] bool draws_transparent(Portal::Graphics::RenderPipelineID id) const;
-
-    /** @brief Whether the draw through a pipeline blends and tests depth, and is not transparent. */
-    [[nodiscard]] bool blends_over_depth(Portal::Graphics::RenderPipelineID id) const;
-
-    /**
-     * @brief Record one part of a draw that transparency splits.
+     * @brief Record a buffer's draw through other pipelines.
      *
-     * @param buffer      A buffer this processor draws.
-     * @param pipeline    The pipeline the buffer draws a destination with.
-     * @param pass        Accumulate and NearestDepth record a transparent draw into
-     *                    @p layers; Behind and Front record a blended draw into the
-     *                    destination.
-     * @param layers      The destination's transparency images.
-     * @param scope_depth Depth format of the Accumulate pass, or undefined for none.
+     * @param buffer    A buffer this processor draws.
+     * @param pipeline  The pipeline the buffer draws a destination with.
+     * @param pipelines Drawn in turn.
+     * @param colors    Color formats of the scope the draw will execute in.
+     * @param depth     Depth format of that scope, or undefined for none.
+     * @param reads     Images the pipelines read, in place of any bound at the same binding.
      * @return A secondary command buffer, or INVALID_COMMAND_BUFFER when the draw
-     *         cannot be split.
+     *         cannot be recorded.
      */
-    [[nodiscard]] Portal::Graphics::CommandBufferID record_pass(
+    [[nodiscard]] Portal::Graphics::CommandBufferID record_variant(
         const std::shared_ptr<VKBuffer>& buffer,
         Portal::Graphics::RenderPipelineID pipeline,
-        Portal::Graphics::FragmentPass pass,
-        const Portal::Graphics::ImageTarget& layers,
-        vk::Format scope_depth = vk::Format::eUndefined);
+        std::span<const Portal::Graphics::RenderPipelineID> pipelines,
+        std::span<const vk::Format> colors,
+        vk::Format depth,
+        const Portal::Graphics::PassMontage::Reads& reads);
 
     /** @brief The viewpoint cell drawn from, or null. */
     [[nodiscard]] const std::shared_ptr<Memory::OwnedCell<Kinesis::Viewpoint>>& get_view_cell() const { return m_view_cell; }
@@ -702,12 +692,6 @@ private:
     Portal::Graphics::ShaderID m_tess_eval_shader_id = Portal::Graphics::INVALID_SHADER;
     Portal::Graphics::ShaderID m_fragment_shader_id = Portal::Graphics::INVALID_SHADER;
 
-    /** @brief A pipeline of one part of a split draw, with the depth format it declares. */
-    struct PassPipeline {
-        Portal::Graphics::RenderPipelineID pipeline { Portal::Graphics::INVALID_RENDER_PIPELINE };
-        vk::Format depth {};
-    };
-
     /**
      * @brief One place this processor draws into, with everything that belongs to it alone.
      *
@@ -723,14 +707,11 @@ private:
         std::optional<Kinesis::ViewTransform> view;
         std::function<Kinesis::ViewTransform(glm::uvec2)> view_source;
         Portal::Graphics::RenderPipelineID pipeline { Portal::Graphics::INVALID_RENDER_PIPELINE };
-        Portal::Graphics::RenderPipelineID stamp { Portal::Graphics::INVALID_RENDER_PIPELINE };
+        std::vector<Portal::Graphics::RenderPipelineID> followups; ///< Drawn after the main pipeline.
         Portal::Graphics::ShaderID fragment { Portal::Graphics::INVALID_SHADER };
         std::unordered_map<uint32_t, uint32_t> constants;
         vk::Format depth {}; ///< Depth format the pipelines were built with, which their draws declare.
-        std::shared_ptr<const Portal::Graphics::RenderPipelineConfig> config; ///< What the pipeline was built from.
-        std::unordered_map<uint32_t, uint32_t> built_constants;
-        std::map<std::pair<Portal::Graphics::FragmentPass, bool>, PassPipeline> passes; ///< By pass, and whether it stamps depth.
-        std::map<bool, PassPipeline> parts; ///< The pipelines of a transmitting draw, by whether they pass light.
+        std::shared_ptr<Portal::Graphics::PassMontage::Draw> draw; ///< As the montage knows the main pipeline.
         Portal::Graphics::SlotArena transform_arena;
         size_t transform_slot {};
         std::optional<Kinesis::RenderTransform> written_transform;
@@ -861,14 +842,7 @@ private:
     void collect_retired_pipelines();
     bool m_view_transform_active {};
     bool m_view_pinned {};
-    bool m_depth_stamp {};
-    bool m_transparent {};
-    bool m_transmitting {};
-    std::map<std::pair<Portal::Graphics::ShaderID, Portal::Graphics::FragmentPass>, Portal::Graphics::ShaderID> m_pass_shaders;
-
-    [[nodiscard]] Portal::Graphics::ShaderID pass_shader(Portal::Graphics::ShaderID source, Portal::Graphics::FragmentPass pass);
-    [[nodiscard]] Portal::Graphics::RenderPipelineID pass_pipeline(
-        Portal::Graphics::FragmentPass pass, bool stamp, const Portal::Graphics::ImageTarget& layers, vk::Format scope_depth);
+    std::vector<Portal::Graphics::TechniqueID> m_techniques;
     [[nodiscard]] Lane* find_pipeline_lane(Portal::Graphics::RenderPipelineID id) const;
 
     /** @brief Destroy a pipeline once the work that may still use it finishes. */
@@ -881,8 +855,7 @@ private:
         std::span<const Portal::Graphics::RenderPipelineID> pipelines,
         std::span<const vk::Format> colors,
         vk::Format depth,
-        const std::shared_ptr<Core::VKImage>& nearest,
-        const std::shared_ptr<Core::VKImage>& backdrop = nullptr);
+        const Portal::Graphics::PassMontage::Reads& reads = {});
     uint32_t m_first_vertex { 0 };
     uint32_t m_vertex_count { 0 };
     uint32_t m_instance_count { 1 };

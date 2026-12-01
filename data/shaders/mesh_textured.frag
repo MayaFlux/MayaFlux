@@ -1,6 +1,7 @@
 #version 460
 
 #include "include/mill_shape.glsl"
+#include "include/radiometry_tone.glsl"
 
 /** Alpha below this discards. Zero for a material that blends. */
 layout(constant_id = 15) const float ALPHA_CUTOFF = 0.5;
@@ -20,7 +21,7 @@ void main()
     }
 
     if (mill_is_wire(in_uv)) {
-        out_color = vec4(in_color, coverage);
+        out_color = vec4(surface_shown_color(in_color), coverage);
         return;
     }
 
@@ -37,12 +38,12 @@ void main()
             float dist_from_center = abs(in_uv.y - 0.5) * 2.0;
             alpha *= 1.0 - smoothstep(1.0 - edge_softness, 1.0, dist_from_center);
         }
-        out_color = vec4(in_color * sampled.rgb, alpha);
+        out_color = vec4(surface_shown_color(in_color * sampled.rgb), alpha);
         return;
     }
 
     if (sampled.a < ALPHA_CUTOFF) {
         discard;
     }
-    out_color = sampled;
+    out_color = vec4(surface_shown_color(sampled.rgb), sampled.a);
 }

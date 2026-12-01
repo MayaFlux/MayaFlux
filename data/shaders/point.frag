@@ -1,6 +1,7 @@
 #version 460
 
 #include "include/mill_shape.glsl"
+#include "include/radiometry_tone.glsl"
 
 layout(location = 0) in vec3 in_color;
 layout(location = 2) in vec2 in_uv;
@@ -25,5 +26,5 @@ void main()
         alpha = 1.0 - smoothstep(1.0 - edge_softness, 1.0, dist_from_center);
     }
 
-    outColor = vec4(in_color, alpha);
+    outColor = vec4(surface_shown_color(in_color), alpha);
 }

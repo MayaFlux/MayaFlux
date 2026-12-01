@@ -17,6 +17,7 @@ namespace MayaFlux::Portal::Graphics {
  * - ShaderFoundry (shader compilation + resources)
  * - ComputePress (compute pipeline + dispatch)
  * - RenderFlow (graphics pipeline + rendering)
+ * - PassMontage (composition of a destination's draws)
  *
  * Must be called after backend initialization (VulkanBackend::initialize()).
  */

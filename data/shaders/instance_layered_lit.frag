@@ -28,14 +28,14 @@ void main()
     }
     base = layer_surface_color(in_entry, base, 0.0);
     if (layer_surface_unlit(in_entry)) {
-        out_color = base;
+        out_color = vec4(surface_shown_color(base.rgb), base.a);
         return;
     }
 
     SurfaceFragment surface = layer_surface_fragment(in_entry, base.rgb, in_uv, dx, dy, in_normal, in_tangent, in_placed_pos, in_eye);
     surface.emissive *= in_scalar;
+    surface.emissive += layer_surface_transmitted(in_entry, in_uv, dx, dy, in_placed_pos, in_eye, surface);
     out_color = vec4(influence_shade_surface(surface.response, in_placed_pos, surface.normal, in_eye,
                          surface.emissive, surface.occlusion),
         base.a);
-    out_color.rgb += layer_surface_transmitted(in_entry, in_uv, dx, dy, in_placed_pos, in_eye, surface);
 }

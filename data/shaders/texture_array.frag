@@ -1,5 +1,7 @@
 #version 460
 
+#include "include/radiometry_tone.glsl"
+
 layout(location = 0) in vec2 fragTexCoord;
 layout(location = 0) out vec4 outColor;
 
@@ -54,5 +56,6 @@ void main()
         accum /= total;
     }
 
-    outColor = clamp(accum, 0.0, 1.0);
+    vec4 color = clamp(accum, 0.0, 1.0);
+    outColor = vec4(surface_shown_color(color.rgb), color.a);
 }
