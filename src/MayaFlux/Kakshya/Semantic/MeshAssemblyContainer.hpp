@@ -220,10 +220,13 @@ public:
     /**
      * @brief Which rows are hidden, from the MeshAssemblyVisibility facet.
      * @param time Where keyed visibility is read. Absent reads the first shot.
+     * @param stated Rows that state otherwise than the facet, as (row, shown). A row shown here
+     *        drops its entry and takes its ancestor's.
      * @return One per row, 1 for hidden, or empty when no row states visibility. A row
      *         without an entry of its own takes its nearest ancestor's.
      */
-    [[nodiscard]] std::vector<uint8_t> hidden_rows(std::optional<double> time = std::nullopt) const;
+    [[nodiscard]] std::vector<uint8_t> hidden_rows(std::optional<double> time = std::nullopt,
+        std::span<const std::pair<uint64_t, bool>> stated = {}) const;
 
     /** @brief World placement of every row from its rest placement. */
     [[nodiscard]] std::vector<glm::mat4> world_transforms() const;

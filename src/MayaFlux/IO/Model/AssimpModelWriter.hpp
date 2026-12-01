@@ -50,8 +50,10 @@ namespace MayaFlux::IO {
  *
  * What survives is what Assimp's exporter for the format writes. With 6.0.6, gltf keeps the
  * hierarchy, shared meshes, materials, skins, node animation and morph targets, and drops
- * cameras, lights and morph animation. obj, ply and stl keep geometry. Rows sharing a name are
- * given distinct ones. Step and cubic spline keys are written as linear.
+ * cameras, lights and morph animation. To gltf and glb the writer adds directional, point and
+ * spot lights, cameras, hidden rows and motion tracks itself. obj, ply and stl keep geometry.
+ * Rows sharing a name are given distinct ones. Step and cubic spline keys of node animation
+ * are written as linear.
  */
 class MAYAFLUX_API AssimpModelWriter : public ModelWriter {
 public:

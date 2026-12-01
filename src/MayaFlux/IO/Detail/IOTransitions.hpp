@@ -5,6 +5,8 @@ class VKImage;
 }
 
 namespace MayaFlux::Kakshya {
+struct MeshAssemblyMaterial;
+struct MeshAssemblyMotion;
 class VideoFileContainer;
 class SoundFileContainer;
 class CameraContainer;
@@ -106,6 +108,25 @@ MAYAFLUX_API std::shared_ptr<Buffers::LayerTable> make_layer_table(
     const std::vector<Kakshya::MeshAssemblyMaterial>& materials,
     const std::string& model_path,
     uint32_t max_extent = 0);
+
+/**
+ * @brief Write into an entry of a make_layer_table table the values a material has for what motions key.
+ * @param table The table.
+ * @param entry The entry, which is the material's index.
+ * @param material The material as it is to be drawn.
+ * @param motions Only the values their tracks key for this material are written.
+ */
+MAYAFLUX_API void write_keyed_entry(Buffers::LayerTable& table, uint32_t entry,
+    const Kakshya::MeshAssemblyMaterial& material, std::span<const Kakshya::MeshAssemblyMotion> motions);
+
+/**
+ * @brief Make a table's draws able to show every factor its motions key.
+ *
+ * A factor at the value that switches its part of the surface off, such as no clearcoat, is
+ * moved off it by an amount that does not show, so the part is drawn once a track raises it.
+ * Call before the table is bound.
+ */
+MAYAFLUX_API void prime_keyed_entries(Buffers::LayerTable& table, std::span<const Kakshya::MeshAssemblyMotion> motions);
 
 /** @brief Whether a table has the images and values make_layer_table gives each entry. */
 MAYAFLUX_API bool holds_materials(const Buffers::LayerTable& table);

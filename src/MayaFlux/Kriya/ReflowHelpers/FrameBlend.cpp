@@ -418,6 +418,8 @@ FrameOperation<Kakshya::MeshAssemblyLocals> placement_blend(
             blended.weights = std::move(weights);
             blended.hidden = base.frame->hidden;
             blended.lenses = base.frame->lenses;
+            blended.lights = base.frame->lights;
+            blended.materials = base.frame->materials;
             return std::make_shared<const Kakshya::MeshAssemblyLocals>(std::move(blended));
         });
 }

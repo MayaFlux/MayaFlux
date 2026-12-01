@@ -192,6 +192,14 @@ namespace {
             return true;
         }
         const auto& motions = assembly.get_data().motions;
+        for (const auto& held : motions) {
+            if (std::ranges::any_of(held.tracks, [&placed](const auto& track) {
+                    return Kakshya::target_of(track.value) == Kakshya::MeshAssemblyTarget::CameraSource
+                        && track.index == *placed->source;
+                })) {
+                return true;
+            }
+        }
         if (motion >= motions.size()) {
             return false;
         }
@@ -508,9 +516,42 @@ StateOrchestrator::Reflows StateOrchestrator::start_motion(
                 },
                     member);
             }
+            for (const auto& [row, light] : frame->lights) {
+                for (const auto& [carried_row, member] : held->placed) {
+                    const auto* lamp = carried_row == row ? std::get_if<std::weak_ptr<Emitter>>(&member) : nullptr;
+                    if (const auto live = lamp && row < frame->world.size() ? lamp->lock() : nullptr) {
+                        live->set(controls_of(light, frame->world[row]));
+                    }
+                }
+            }
+        };
+        std::vector<std::weak_ptr<Buffers::LayerTable>> tables;
+        for (const auto& part : realization->parts()) {
+            for (const auto& table : { part.network_buffer ? part.network_buffer->get_layer_table() : nullptr,
+                     part.instance_buffer ? part.instance_buffer->get_layer_table() : nullptr }) {
+                if (table && std::ranges::none_of(tables, [&table](const auto& other) { return other.lock() == table; })) {
+                    tables.emplace_back(table);
+                }
+            }
+        }
+        Kriya::MotionReflow::Sink surfaces = [tables = std::move(tables), assembly](
+                                                 const std::shared_ptr<const Kakshya::MeshAssemblyLocals>& frame,
+                                                 const Kriya::FrameContext&) {
+            if (!frame) {
+                return;
+            }
+            for (const auto& held : tables) {
+                if (const auto table = held.lock()) {
+                    for (const auto& [index, material] : frame->materials) {
+                        IO::Detail::write_keyed_entry(*table, static_cast<uint32_t>(index), material,
+                            assembly->get_data().motions);
+                    }
+                }
+            }
         };
         auto placed = Kriya::fan_out<Kakshya::MeshAssemblyLocals>(
-            std::vector<Kriya::MotionReflow::Sink> { realization->placement_sink(), std::move(carry) });
+            std::vector<Kriya::MotionReflow::Sink> {
+                realization->placement_sink(), std::move(carry), std::move(surfaces) });
         placing = Kriya::MotionReflowBuilder::sampling(frames, std::move(placed), 0.0, m_scheduler)
                       .course(setting, paused)
                       .start();
@@ -592,7 +633,11 @@ StateOrchestrator::orchestrate_rows(
     if (realization && materials) {
         realization->bind_materials(materials);
     } else if (realization && !file.empty()) {
-        realization->bind_layer_table(IO::Detail::make_layer_table(assembly->get_data().materials, file));
+        const auto table = IO::Detail::make_layer_table(assembly->get_data().materials, file);
+        if (table) {
+            IO::Detail::prime_keyed_entries(*table, assembly->get_data().motions);
+        }
+        realization->bind_layer_table(table);
     }
     Rows rows;
 

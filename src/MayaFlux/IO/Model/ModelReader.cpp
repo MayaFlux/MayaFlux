@@ -2,6 +2,7 @@
 
 #include "FbxExtensions.hpp"
 #include "GltfExtensions.hpp"
+#include "GltfMotion.hpp"
 #include "MayaFlux/IO/Detail/MaterialMaps.hpp"
 
 #include "MayaFlux/IO/Image/ImageReader.hpp"
@@ -1874,6 +1875,7 @@ ModelReader::assemble(bool beside_the_tree) const
         }
     }
 
+    std::vector<Kakshya::MeshAssemblyMotion> motions;
     for (unsigned int a = 0; a < s->mNumAnimations; ++a) {
         const aiAnimation* animation = s->mAnimations[a];
         const double ticks_per_second = animation->mTicksPerSecond > 0.0 ? animation->mTicksPerSecond : 1.0;
@@ -2003,7 +2005,15 @@ ModelReader::assemble(bool beside_the_tree) const
             }
         }
 
-        if (!motion.channels.empty() || !motion.weights.empty()) {
+        motions.push_back(std::move(motion));
+    }
+
+    Kakshya::MeshAssemblyVisibility hidden;
+    if (uv_transform_reader(m_impl->path) == gltf_uv_transform) {
+        hidden = Detail::read_gltf_motions(m_impl->path, *assembly, material_of, rows_by_name, motions);
+    }
+    for (auto& motion : motions) {
+        if (!motion.channels.empty() || !motion.weights.empty() || !motion.tracks.empty()) {
             std::ignore = assembly->add_motion(std::move(motion));
         }
     }
@@ -2017,6 +2027,9 @@ ModelReader::assemble(bool beside_the_tree) const
     });
     if (!metadata.entries.empty()) {
         facets.set(std::move(metadata));
+    }
+    if (!hidden.entries.empty()) {
+        facets.set(std::move(hidden));
     }
     assembly->set_facets(std::move(facets));
 

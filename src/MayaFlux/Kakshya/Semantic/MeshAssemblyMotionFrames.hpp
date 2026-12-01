@@ -35,6 +35,12 @@ struct MeshAssemblyLocals {
 
     /** @brief The lens at this time of every camera row whose lens has frames, as (row, lens). */
     std::vector<std::pair<uint64_t, MeshAssemblyLens>> lenses {};
+
+    /** @brief Every light row the motion keys, as it is at this time, as (row, light). */
+    std::vector<std::pair<uint64_t, MeshAssemblyLight>> lights {};
+
+    /** @brief Every material the motion keys, as it is at this time, as (material, value). */
+    std::vector<std::pair<uint64_t, MeshAssemblyMaterial>> materials {};
 };
 
 /**
@@ -58,7 +64,8 @@ struct MeshAssemblyLocals {
  *
  * Every time of the motion's range answers with the placements the motion's keys give there, cubic
  * splines and any key spacing included, so a Reflow plays a motion without baking it to frames.
- * The range runs from the earliest key of any channel, morph weight, visibility or lens frame to
+ * The motion's tracks give the lenses, lights, materials and visibility they key. The range runs
+ * from the earliest key of any channel, morph weight, track, visibility or lens frame to
  * the latest, and visibility and lens frames hold their last state for as long as the one before
  * it. A lens is the frame at or before the time. An assembly with no motion plays its visibility
  * and lenses as motion 0, every row at rest. A weight outside its keys under Absent is the
@@ -101,6 +108,7 @@ private:
     double m_first;
     double m_last;
     std::vector<std::pair<uint64_t, std::shared_ptr<const FrameSource<MeshAssemblyLens>>>> m_lensed;
+    std::vector<std::pair<uint64_t, uint64_t>> m_shown; ///< (row, source) of every keyed camera and light.
 };
 
 /**

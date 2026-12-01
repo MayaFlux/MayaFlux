@@ -23,6 +23,8 @@ FrameOperation<Kakshya::MeshAssemblyLocals> placement_edit(
             edited.weights = frame->weights;
             edited.hidden = frame->hidden;
             edited.lenses = frame->lenses;
+            edited.lights = frame->lights;
+            edited.materials = frame->materials;
             return std::make_shared<const Kakshya::MeshAssemblyLocals>(std::move(edited));
         });
 }
@@ -82,6 +84,8 @@ FrameOperation<Kakshya::MeshAssemblyLocals> placement_time_offset(
             offsetted.weights = std::move(weights);
             offsetted.hidden = std::move(hidden);
             offsetted.lenses = frame->lenses;
+            offsetted.lights = frame->lights;
+            offsetted.materials = frame->materials;
             return std::make_shared<const Kakshya::MeshAssemblyLocals>(std::move(offsetted));
         });
 }

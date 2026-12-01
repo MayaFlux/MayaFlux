@@ -262,7 +262,10 @@ public:
      *
      * Plays one motion of its assembly, its keyed visibility and its lens frames
      * through the placement sink, and every source that has frames of its own through
-     * a reflow of its own. An assembly with no motion plays visibility and lenses as
+     * a reflow of its own. The motion's tracks play with it: keyed materials are
+     * written into the layer table the realization draws from, so they show where an
+     * asset was orchestrated from a file, and keyed lights into the followers on
+     * their rows. An assembly with no motion plays visibility and lenses as
      * motion 0 and moves no follower. Present the realization first. Nothing is held
      * here: keep what is returned.
      *

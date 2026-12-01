@@ -205,15 +205,56 @@ namespace {
                     kept.weights.back().row -= start;
                 }
             }
-            if (!kept.channels.empty() || !kept.weights.empty()) {
+            for (const auto& track : motion.tracks) {
+                const auto target = target_of(track.value);
+                if (target == MeshAssemblyTarget::Row) {
+                    if (track.index < row_map.size() && row_map[track.index]) {
+                        kept.tracks.push_back(track);
+                        kept.tracks.back().index = *row_map[track.index];
+                    }
+                } else if (target == MeshAssemblyTarget::Material) {
+                    if (track.index < material_used.size() && material_used[track.index]) {
+                        kept.tracks.push_back(track);
+                        kept.tracks.back().index = material_map[track.index];
+                    }
+                } else if (track.index < source_used.size() && source_used[track.index]) {
+                    kept.tracks.push_back(track);
+                    kept.tracks.back().index = source_map[track.index];
+                }
+            }
+            if (!kept.channels.empty() || !kept.weights.empty() || !kept.tracks.empty()) {
                 out.motions.push_back(std::move(kept));
             }
         }
         return out;
     }
 
-    bool channels_are_valid(const MeshAssemblyMotion& motion, size_t rows, std::string& error)
+    bool channels_are_valid(const MeshAssemblyMotion& motion, const MeshAssemblyData& data, std::string& error)
     {
+        const size_t rows = data.placements.size();
+        for (const auto& track : motion.tracks) {
+            bool held = false;
+            switch (target_of(track.value)) {
+            case MeshAssemblyTarget::Material:
+                held = track.index < data.materials.size() && track.map < k_assembly_maps;
+                break;
+            case MeshAssemblyTarget::CameraSource:
+                held = track.index < data.sources.size()
+                    && std::holds_alternative<MeshAssemblyLens>(data.sources[track.index].geometry);
+                break;
+            case MeshAssemblyTarget::LightSource:
+                held = track.index < data.sources.size()
+                    && std::holds_alternative<MeshAssemblyLight>(data.sources[track.index].geometry);
+                break;
+            case MeshAssemblyTarget::Row:
+                held = track.index < rows;
+                break;
+            }
+            if (!held) {
+                error = "motion " + motion.name + " keys a value of something that does not exist";
+                return false;
+            }
+        }
         std::vector<bool> targeted(rows, false);
         for (const auto& channel : motion.channels) {
             if (channel.row >= rows) {
@@ -300,7 +341,7 @@ bool MeshAssemblyContainer::validate(const MeshAssemblyData& data, std::string& 
     }
 
     return std::ranges::all_of(data.motions, [&](const MeshAssemblyMotion& motion) {
-        return channels_are_valid(motion, rows, error);
+        return channels_are_valid(motion, data, error);
     });
 }
 
@@ -436,7 +477,7 @@ std::optional<MeshAssemblyPlacement> MeshAssemblyContainer::placement(size_t row
 std::optional<size_t> MeshAssemblyContainer::add_motion(MeshAssemblyMotion motion)
 {
     std::string reason;
-    if (!channels_are_valid(motion, m_data.placements.size(), reason)) {
+    if (!channels_are_valid(motion, m_data, reason)) {
         return std::nullopt;
     }
     m_data.motions.push_back(std::move(motion));
@@ -487,20 +528,30 @@ std::vector<glm::mat4> MeshAssemblyContainer::local_transforms() const
     return locals;
 }
 
-std::vector<uint8_t> MeshAssemblyContainer::hidden_rows(std::optional<double> time) const
+std::vector<uint8_t> MeshAssemblyContainer::hidden_rows(
+    std::optional<double> time, std::span<const std::pair<uint64_t, bool>> overrides) const
 {
     const auto* held = get_data().facets.get<MeshAssemblyVisibility>();
-    if (!held || held->entries.empty()) {
+    if ((!held || held->entries.empty()) && overrides.empty()) {
         return {};
     }
 
     std::unordered_map<uint64_t, bool> stated;
-    for (const auto& entry : held->entries) {
-        std::optional<float> keyed;
-        if (time && entry.keys) {
-            keyed = entry.keys->sample(*time, Kinesis::OutOfRange::Hold);
+    if (held) {
+        for (const auto& entry : held->entries) {
+            std::optional<float> keyed;
+            if (time && entry.keys) {
+                keyed = entry.keys->sample(*time, Kinesis::OutOfRange::Hold);
+            }
+            stated[entry.row] = keyed ? *keyed > 0.5F : entry.visible;
         }
-        stated[entry.row] = keyed ? *keyed > 0.5F : entry.visible;
+    }
+    for (const auto& [row, shown] : overrides) {
+        if (shown) {
+            stated.erase(row);
+        } else {
+            stated[row] = false;
+        }
     }
 
     std::vector<uint8_t> hidden(get_total_elements(), 0);

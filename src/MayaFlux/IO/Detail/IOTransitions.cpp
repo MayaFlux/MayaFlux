@@ -538,6 +538,174 @@ namespace {
 
 }
 
+void write_keyed_entry(Buffers::LayerTable& table, uint32_t entry,
+    const Kakshya::MeshAssemblyMaterial& material, std::span<const Kakshya::MeshAssemblyMotion> motions)
+{
+    auto values = table.get_values(entry);
+    if (values.size() != k_layer_values) {
+        return;
+    }
+    const auto* held_surface = material.facets.get<Kakshya::MeshAssemblySurface>();
+    const auto surface = held_surface ? *held_surface : Kakshya::MeshAssemblySurface {};
+    const auto* maps = material.facets.get<Kakshya::MeshAssemblyMaps>();
+    const auto colour = [](glm::vec4& into, const glm::vec3& from) { into = glm::vec4(from, into.w); };
+
+    using Value = Kakshya::MeshAssemblyValue;
+    for (const auto& motion : motions) {
+        for (const auto& track : motion.tracks) {
+            if (track.index != entry || Kakshya::target_of(track.value) != Kakshya::MeshAssemblyTarget::Material) {
+                continue;
+            }
+            switch (track.value) {
+            case Value::BaseColor:
+                values[0] = surface.base_color;
+                break;
+            case Value::Emissive:
+                colour(values[1], surface.emissive);
+                break;
+            case Value::AlphaCutoff:
+                values[1].w = surface.alpha_cutoff;
+                break;
+            case Value::Metallic:
+                values[2].x = surface.metallic;
+                break;
+            case Value::Roughness:
+                values[2].y = surface.roughness;
+                break;
+            case Value::NormalScale:
+                values[k_shading_value].x = surface.normal_scale;
+                break;
+            case Value::OcclusionStrength:
+                values[k_shading_value].y = surface.occlusion_strength;
+                break;
+            case Value::Transmission:
+                values[k_shading_value].w = surface.transmission;
+                break;
+            case Value::Ior:
+                values[16].x = surface.ior;
+                break;
+            case Value::Thickness:
+                values[16].y = surface.thickness;
+                break;
+            case Value::AttenuationDistance:
+                values[16].z = surface.attenuation_distance;
+                break;
+            case Value::Specular:
+                values[16].w = surface.specular;
+                break;
+            case Value::SpecularColor:
+                colour(values[17], surface.specular_color);
+                break;
+            case Value::Clearcoat:
+                values[17].w = surface.clearcoat;
+                break;
+            case Value::ClearcoatRoughness:
+                values[18].x = surface.clearcoat_roughness;
+                break;
+            case Value::ClearcoatNormalScale:
+                values[18].y = surface.clearcoat_normal_scale;
+                break;
+            case Value::SheenRoughness:
+                values[18].z = surface.sheen_roughness;
+                break;
+            case Value::Anisotropy:
+                values[18].w = surface.anisotropy;
+                break;
+            case Value::SheenColor:
+                colour(values[19], surface.sheen_color);
+                break;
+            case Value::AnisotropyRotation:
+                values[19].w = surface.anisotropy_rotation;
+                break;
+            case Value::AttenuationColor:
+                colour(values[20], surface.attenuation_color);
+                break;
+            case Value::Iridescence:
+                values[20].w = surface.iridescence;
+                break;
+            case Value::IridescenceIor:
+                values[21].x = surface.iridescence_ior;
+                break;
+            case Value::IridescenceThicknessMin:
+                values[21].y = surface.iridescence_thickness_min;
+                break;
+            case Value::IridescenceThicknessMax:
+                values[21].z = surface.iridescence_thickness_max;
+                break;
+            case Value::Dispersion:
+                values[21].w = surface.dispersion;
+                break;
+            case Value::UvOffset:
+            case Value::UvRotation:
+            case Value::UvScale: {
+                const auto* wanted = maps ? Kakshya::map_at(*maps, track.map) : nullptr;
+                if (!wanted || !*wanted) {
+                    break;
+                }
+                const auto transform = (*wanted)->transform.value_or(Kakshya::MeshAssemblyUvTransform {});
+                for (uint32_t position = 0; position < k_layer_images; ++position) {
+                    const auto member = k_table_maps[position].member;
+                    if (member && &(maps->*member) == wanted) {
+                        values[map_value(position)] = glm::vec4(transform.linear[0], transform.linear[1]);
+                        values[map_value(position) + 1].x = transform.offset.x;
+                        values[map_value(position) + 1].y = transform.offset.y;
+                    }
+                }
+                break;
+            }
+            default:
+                break;
+            }
+        }
+    }
+    table.set_values(entry, values);
+}
+
+void prime_keyed_entries(Buffers::LayerTable& table, std::span<const Kakshya::MeshAssemblyMotion> motions)
+{
+    static constexpr float k_unseen = 1.0e-5F;
+    using Value = Kakshya::MeshAssemblyValue;
+    for (const auto& motion : motions) {
+        for (const auto& track : motion.tracks) {
+            if (Kakshya::target_of(track.value) != Kakshya::MeshAssemblyTarget::Material) {
+                continue;
+            }
+            const auto entry = static_cast<uint32_t>(track.index);
+            auto values = table.get_values(entry);
+            if (values.size() != k_layer_values) {
+                continue;
+            }
+            const auto raise = [](float& value) { value = std::max(value, k_unseen); };
+            switch (track.value) {
+            case Value::Transmission:
+                raise(values[k_shading_value].w);
+                break;
+            case Value::Ior:
+                values[16].x += values[16].x == 1.5F ? k_unseen : 0.0F;
+                break;
+            case Value::Specular:
+                values[16].w -= values[16].w == 1.0F ? k_unseen : 0.0F;
+                break;
+            case Value::Clearcoat:
+                raise(values[17].w);
+                break;
+            case Value::SheenColor:
+                raise(values[19].x);
+                break;
+            case Value::Anisotropy:
+                raise(values[18].w);
+                break;
+            case Value::Iridescence:
+                raise(values[20].w);
+                break;
+            default:
+                continue;
+            }
+            table.set_values(entry, values);
+        }
+    }
+}
+
 std::shared_ptr<Buffers::LayerTable> make_layer_table(
     const std::vector<Kakshya::MeshAssemblyMaterial>& materials,
     const std::string& model_path,
