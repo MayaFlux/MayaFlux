@@ -1267,6 +1267,55 @@ namespace Detail {
 
 }
 
+namespace {
+
+    /**
+     * The heights a material's displacement map gives as one float channel, black at zero, and
+     * the factor the file states for them, one where it states none.
+     */
+    std::optional<Kakshya::MeshAssemblyDisplacement> displacement_of(const aiMaterial& source,
+        const Kakshya::MeshAssemblyMaterial& material, const std::string& model_path)
+    {
+        const auto* maps = material.facets.get<Kakshya::MeshAssemblyMaps>();
+        if (!maps) {
+            return std::nullopt;
+        }
+        const auto found = std::ranges::find_if(maps->others, [](const auto& held) {
+            return held.use == aiTextureTypeToString(aiTextureType_DISPLACEMENT) && held.index == 0;
+        });
+        if (found == maps->others.end()) {
+            return std::nullopt;
+        }
+
+        ImageReader reader;
+        const auto pixels = Detail::texture_pixels(
+            found->texture, std::filesystem::path(model_path).parent_path(), reader);
+        auto heights = pixels ? Kakshya::ImageData::allocate(pixels->width, pixels->height, 1, Kakshya::ImageFormat::R32F)
+                              : std::nullopt;
+        auto* values = heights ? std::get_if<std::vector<float>>(&heights->pixels) : nullptr;
+        if (!values || pixels->channels == 0) {
+            MF_WARN(Journal::Component::IO, Journal::Context::FileIO,
+                "ModelReader: no heights from '{}', so material '{}' is not displaced",
+                found->texture.path, material.name);
+            return std::nullopt;
+        }
+        for (size_t i = 0; i < values->size(); ++i) {
+            const float held = normalized_channel(*pixels, i * pixels->channels);
+            (*values)[i] = std::isfinite(held) ? held : 0.0F;
+        }
+
+        Kakshya::MeshAssemblyDisplacement out { .heights = found->texture, .scale = 1.0F };
+        out.heights.image = std::make_shared<const Kakshya::ImageData>(std::move(*heights));
+        out.heights.encoded = nullptr;
+        float stated {};
+        if (source.Get("$mat.displacementscaling", 0, 0, stated) == AI_SUCCESS) {
+            out.scale = stated;
+        }
+        return out;
+    }
+
+}
+
 std::shared_ptr<Core::VKImage> ModelReader::load_cutout_texture(
     const Kakshya::MeshAssemblyMaterial& material, const std::string& model_path)
 {
@@ -1529,6 +1578,9 @@ ModelReader::assemble(bool beside_the_tree) const
                     maps.iridescence_thickness = film->iridescence_thickness;
                     material.facets.set(std::move(maps));
                 }
+            }
+            if (auto displacement = displacement_of(*ai_material, material, m_impl->path)) {
+                material.facets.set(std::move(*displacement));
             }
             material_of[index] = assembly->add_material(std::move(material));
         }

@@ -63,11 +63,16 @@ std::shared_ptr<MeshAssemblyRealization> MeshAssemblyRealization::create(
     std::shared_ptr<MeshAssemblyRealization> realization(new MeshAssemblyRealization());
     realization->m_assembly = assembly;
 
-    /** A subdivision surface a skin or morph targets deform: each placing of it needs vertices of its own. */
-    const auto deforms_finer = [&](uint64_t source) {
+    /**
+     * A split mesh a skin or morph targets deform: each placing of it needs vertices of its own.
+     */
+    const auto deforms_finer = [&](uint64_t source, std::optional<uint64_t> material) {
         const auto& facets = assembly->get_data().sources[source].facets;
-        return options.subdivision_levels > 0 && facets.get<Kakshya::MeshAssemblySubdivision>()
-            && (assembly->skin(source) || facets.get<Kakshya::MeshMorphTargets>());
+        if (options.subdivision_levels == 0 || (!assembly->skin(source) && !facets.get<Kakshya::MeshMorphTargets>())) {
+            return false;
+        }
+        return facets.get<Kakshya::MeshAssemblySubdivision>()
+            || Kakshya::MeshRefinement::create(*assembly, source, 1, material) != nullptr;
     };
 
     for (const auto& part : Kakshya::partition_assembly(*assembly, options.partition)) {
@@ -106,7 +111,7 @@ std::shared_ptr<MeshAssemblyRealization> MeshAssemblyRealization::create(
 
             std::vector<uint64_t> own;
             for (const auto& group : groups) {
-                if (part.kind == Kakshya::MeshAssemblyRowKind::Mesh && deforms_finer(group.source)) {
+                if (part.kind == Kakshya::MeshAssemblyRowKind::Mesh && deforms_finer(group.source, group.material)) {
                     own.insert(own.end(), group.rows.begin(), group.rows.end());
                     continue;
                 }

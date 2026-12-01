@@ -300,6 +300,18 @@ struct MeshAssemblyMaps {
 };
 
 /**
+ * @struct MeshAssemblyDisplacement
+ * @brief The heights a material moves a surface by, kept in its facets by the readers that decode them.
+ *
+ * heights.image holds one float channel. A vertex moves by its height times scale along the
+ * surface normal, so zero stays where it is.
+ */
+struct MeshAssemblyDisplacement {
+    MeshAssemblyTexture heights;
+    float scale { 1.0F };
+};
+
+/**
  * @struct MeshAssemblyProperties
  * @brief Every property a file gives a material, as the importer named it, kept in the material's facets.
  */

@@ -1954,6 +1954,9 @@ std::string emit_spirv_asm(const ShaderSpec& spec)
     case KernelTemplate::CornerNormals:
         src += emit_corner_normals(spec);
         break;
+    case KernelTemplate::DisplacedRecords:
+        src += emit_displaced_records(spec);
+        break;
     case KernelTemplate::BitonicSort:
         src += emit_bitonic_body(spec);
         break;

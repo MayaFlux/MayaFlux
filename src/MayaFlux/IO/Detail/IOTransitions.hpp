@@ -25,6 +25,10 @@ class ComputeMeshBuffer;
 class LayerTable;
 }
 
+namespace MayaFlux::Nodes::Network {
+struct MeshSlot;
+}
+
 namespace MayaFlux::Vruta {
 class TaskScheduler;
 }
@@ -90,7 +94,8 @@ MAYAFLUX_API MaterialResolver make_material_resolver(const std::string& filepath
  * Maps of older lighting models fill what a material leaves empty: specular tints
  * reflectance, reflection stands as metalness, ambient as occlusion unless it is the
  * colour map, shininess becomes roughness, and a height map becomes normals, or is
- * taken as them where it is coloured. Displacement maps are not drawn.
+ * taken as them where it is coloured. Displacement maps are not in the table: a split mesh
+ * is moved by them (Kakshya::MeshRefinement).
  *
  * A base colour factor multiplies its image. A diffuse colour from a format
  * without one (FBX, OBJ) is replaced by the image, keeping only its opacity.
@@ -166,6 +171,22 @@ using LayerFile = std::pair<std::shared_ptr<Buffers::LayerTable>, std::vector<st
  * @return nullopt, with the reason logged, where the file or one of its images cannot be made.
  */
 MAYAFLUX_API std::optional<LayerFile> read_layer_file(const std::string& path);
+
+/**
+ * @brief Write the split surfaces of mesh slots to one .npz file: each slot's refinement with
+ *        any displacement, the vertices it holds, its coarse rest vertices and its further
+ *        vertex sets.
+ *
+ * A slot without a refinement is held as empty, so slots keep their places.
+ * @return false, with the reason logged, where no slot has a refinement or the file cannot be written.
+ */
+MAYAFLUX_API bool write_surface_file(const std::string& path, std::span<const Nodes::Network::MeshSlot> slots);
+
+/**
+ * @brief The slots of a file write_surface_file() wrote, with only what it holds filled.
+ * @return nullopt, with the reason logged, where the file or one of its refinements cannot be made.
+ */
+MAYAFLUX_API std::optional<std::vector<Nodes::Network::MeshSlot>> read_surface_file(const std::string& path);
 
 std::shared_ptr<Buffers::VideoContainerBuffer> create_video_container_buffer(
     const std::shared_ptr<Buffers::BufferManager>& buffer_manager,

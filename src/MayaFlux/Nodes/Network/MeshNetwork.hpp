@@ -246,9 +246,10 @@ private:
  * skin, with the skeleton's rows as its joint slots, so a MeshNetworkBuffer draws it skinned
  * and moving those slots bends it.
  *
- * A subdivision surface is drawn split subdivision_levels times, or as its coarse mesh at
- * zero. Its slot keeps the refinement and the coarse vertices, and a skin and morph targets
- * deform those before the finer mesh is made from them.
+ * A subdivision surface, or a mesh its material displaces, is drawn split subdivision_levels
+ * times, or as its coarse mesh at zero. Its slot keeps the refinement and the coarse vertices,
+ * a skin and morph targets deform those before the finer mesh is made from them, and a
+ * MeshNetworkBuffer displaces the finer one.
  *
  * Because slot i is row i, an assembly's motion plays on the network by writing one local
  * matrix per slot (Kriya::slot_sink). The material is not applied: a MeshAssemblyMaterial

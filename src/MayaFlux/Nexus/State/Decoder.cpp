@@ -1262,7 +1262,8 @@ namespace {
     }
 
     std::shared_ptr<Buffers::VKBuffer> load_network_snapshot(
-        const State::AssetRecord& record, const std::string& path, const IO::Detail::LayerFile& layers)
+        const State::AssetRecord& record, const std::string& path, const IO::Detail::LayerFile& layers,
+        const std::vector<Nodes::Network::MeshSlot>& surfaces)
     {
         const auto assembly = snapshot_assembly(path);
         if (!assembly || record.instances.empty()) {
@@ -1304,6 +1305,13 @@ namespace {
             slot.morph_weights = saved.morph_weights;
             slot.palette = palette_of(saved);
             slot.visible = saved.visible;
+            if (index < surfaces.size() && surfaces[index].refinement && surfaces[index].node) {
+                const auto& split = surfaces[index];
+                slot.node = split.node;
+                slot.refinement = split.refinement;
+                slot.coarse_rest = split.coarse_rest;
+                slot.vertex_sets = split.vertex_sets;
+            }
 
             const auto* skeleton = placement->skeleton ? assembly->skeleton(*placement->skeleton) : nullptr;
             if (parts.skin && skeleton && slot.palette.empty()) {
@@ -1334,7 +1342,8 @@ namespace {
     }
 
     std::shared_ptr<Buffers::VKBuffer> load_instances(
-        const State::AssetRecord& record, const std::string& path, const IO::Detail::LayerFile& layers)
+        const State::AssetRecord& record, const std::string& path, const IO::Detail::LayerFile& layers,
+        const std::vector<Nodes::Network::MeshSlot>& surfaces)
     {
         const auto assembly = snapshot_assembly(path);
         if (!assembly) {
@@ -1352,8 +1361,13 @@ namespace {
             return nullptr;
         }
 
-        const auto parts = source_parts(*assembly, *source,
+        auto parts = source_parts(*assembly, *source,
             record.instances.empty() ? State::InstanceRecord {} : record.instances.front());
+        const bool split = !surfaces.empty() && surfaces.front().refinement && surfaces.front().node;
+        if (split) {
+            parts.node = surfaces.front().node;
+            parts.sets = surfaces.front().vertex_sets;
+        }
 
         auto network = std::make_shared<Nodes::Network::InstanceNetwork>();
         for (const auto& instance : record.instances) {
@@ -1374,6 +1388,9 @@ namespace {
             first.skin = parts.skin;
             first.vertex_sets = parts.sets;
             first.morphs = parts.morphs;
+            if (split) {
+                first.refinement = surfaces.front().refinement;
+            }
         }
         auto buffer = std::make_shared<Buffers::InstanceNetworkBuffer>(network);
         if (layers.first) {
@@ -1499,10 +1516,19 @@ namespace {
                         warnings.push_back("asset '" + record.name + "' lost what it samples, from " + file);
                     }
                 }
+                std::vector<Nodes::Network::MeshSlot> surfaces;
+                if (!record.surface.empty()) {
+                    const std::string file = (directory / record.surface).string();
+                    if (auto read = IO::Detail::read_surface_file(file)) {
+                        surfaces = std::move(*read);
+                    } else {
+                        warnings.push_back("asset '" + record.name + "' lost its split surface, from " + file);
+                    }
+                }
                 if (record.form == State::AssetForm::Instances) {
-                    buffer = load_instances(record, path, layers);
+                    buffer = load_instances(record, path, layers, surfaces);
                 } else if (record.form == State::AssetForm::Network) {
-                    buffer = load_network_snapshot(record, path, layers);
+                    buffer = load_network_snapshot(record, path, layers, surfaces);
                 } else {
                     buffer = load_mesh_snapshot(record, path, layers);
                 }

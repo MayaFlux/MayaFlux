@@ -99,8 +99,9 @@ private:
  *         placement. Nullptr when the group's source is neither a mesh nor a set of points (curves
  *         sources are not instanced) or a row is out of range.
  *
- * A subdivision surface is split subdivision_levels times, unless it has a skin or morph
- * targets: instances deform the vertices they draw, so it keeps its coarse mesh.
+ * A subdivision surface, or a mesh its material displaces, is split subdivision_levels times,
+ * unless it has a skin or morph targets: instances deform the vertices they draw, so it keeps
+ * its coarse mesh and is not displaced.
  *
  * The material is not applied: a MeshAssemblyMaterial holds a path, and loading and
  * binding the texture is the caller's, with InstanceNetworkBuffer::bind_instance_textures.

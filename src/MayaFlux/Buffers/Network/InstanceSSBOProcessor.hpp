@@ -127,6 +127,9 @@ private:
     void upload_deformation();
     static void write_stream(Stream& stream, const void* data, size_t bytes);
 
+    /** @brief Hears the template's records as they are uploaded, to keep a displacement's rest records. */
+    std::function<void(std::span<const uint8_t>)> m_template_observer;
+
     void upload_template(const std::shared_ptr<VKBuffer>& vertex_buf);
     void upload_indices(const std::shared_ptr<VKBuffer>& vertex_buf);
     /**

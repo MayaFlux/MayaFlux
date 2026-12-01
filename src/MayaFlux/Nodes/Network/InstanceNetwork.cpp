@@ -141,7 +141,7 @@ std::shared_ptr<InstanceNetwork> make_instance_network(
         auto mesh_node = std::make_shared<GpuSync::MeshWriterNode>();
         if (!assembly->skin(group.source)
             && !assembly->get_data().sources[group.source].facets.get<Kakshya::MeshMorphTargets>()) {
-            refinement = Kakshya::MeshRefinement::create(*assembly, group.source, subdivision_levels);
+            refinement = Kakshya::MeshRefinement::create(*assembly, group.source, subdivision_levels, group.material);
         }
         conform = Kakshya::drawn_mesh(*assembly, group.source, refinement);
         const auto shown = conform ? conform(*mesh) : *mesh;
@@ -185,6 +185,7 @@ std::shared_ptr<InstanceNetwork> make_instance_network(
         slot.morphs = morphs;
         slot.vertex_sets = vertex_sets;
         slot.conform = conform;
+        slot.refinement = refinement;
         slot.visible = row >= hidden.size() || hidden[row] == 0;
 
         const auto* skeleton = placement && placement->skeleton ? assembly->skeleton(*placement->skeleton) : nullptr;

@@ -6,6 +6,7 @@
 
 namespace MayaFlux::Kakshya {
 struct MeshAssemblyVertexSets;
+class MeshRefinement;
 }
 
 namespace MayaFlux::Nodes::Network {
@@ -49,6 +50,9 @@ struct GeometrySlot {
     /// @brief What a frame written to the template node goes through first. Empty writes it as given.
     /// The sink reads slot 0's.
     std::function<Kakshya::MeshData(const Kakshya::MeshData&)> conform;
+    /// @brief Set where the template is a finer split of a coarse mesh. A displaced one is
+    /// displaced by the buffer. Read from the first slot.
+    std::shared_ptr<const Kakshya::MeshRefinement> refinement;
     bool visible { true };
     bool dirty { true };
 };

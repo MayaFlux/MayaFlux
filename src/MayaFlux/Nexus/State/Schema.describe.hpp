@@ -21,6 +21,7 @@ struct Description<::MayaFlux::Nexus::State::AssetRecord> {
             Member<&::MayaFlux::Nexus::State::AssetRecord::make> { "make" },
             Member<&::MayaFlux::Nexus::State::AssetRecord::instances> { "instances" },
             Member<&::MayaFlux::Nexus::State::AssetRecord::table> { "table" },
+            Member<&::MayaFlux::Nexus::State::AssetRecord::surface> { "surface" },
             Member<&::MayaFlux::Nexus::State::AssetRecord::resolution> { "resolution" },
             Member<&::MayaFlux::Nexus::State::AssetRecord::placement> { "placement" },
             Member<&::MayaFlux::Nexus::State::AssetRecord::realize> { "realize" },

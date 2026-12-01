@@ -55,22 +55,45 @@ MAYAFLUX_API bool groups_to_materials(const MeshAssemblyContainer& assembly, siz
  */
 class MAYAFLUX_API MeshRefinement {
 public:
+    /** @brief What a refinement is made of, which is all it takes to make one again. */
+    struct Tables {
+        Kinesis::VertexWeights shape; ///< Positions, over coarse vertices.
+        Kinesis::VertexWeights surface; ///< Colours and coordinates, over coarse vertices.
+        Kinesis::CornerPairs pairs;
+        FaceList faces;
+        std::vector<uint32_t> face_vertex; ///< For each finer vertex, a coarse vertex of its face.
+        std::vector<uint32_t> coarse_triangles;
+        uint32_t coarse_count {};
+        bool smooth_normals {}; ///< Normals at rest are blended from the coarse ones.
+        std::vector<float> heights; ///< How far each finer vertex is displaced, or empty.
+        Kinesis::VertexWeights around; ///< With heights, the finer vertices that share each one's point.
+    };
+
     /**
-     * @brief The refinement of a source that is a subdivision surface.
+     * @brief The refinement of a source that is a subdivision surface or shows a displacement.
      * @param assembly The assembly that holds the source.
      * @param source The source.
      * @param levels Times to split each face.
-     * @return nullptr for no levels, a source that is no subdivision surface or keeps no
-     *         polygons, or rules its faces do not fit.
+     * @param material The material of the placing, which the faces in no face set show.
+     * @return nullptr for no levels, a source that is neither, a subdivision surface that keeps
+     *         no polygons, or rules its faces do not fit.
+     *
+     * A source that is no subdivision surface is split without changing its shape. Vertices at
+     * one point are displaced by their mean height, so the surface stays closed across seams.
      */
     [[nodiscard]] static std::shared_ptr<const MeshRefinement> create(
-        const MeshAssemblyContainer& assembly, size_t source, uint32_t levels);
+        const MeshAssemblyContainer& assembly, size_t source, uint32_t levels,
+        std::optional<uint64_t> material = std::nullopt);
+
+    /** @brief A refinement from the tables of another, or nullptr where they do not fit each other. */
+    [[nodiscard]] static std::shared_ptr<const MeshRefinement> restore(Tables tables);
 
     /**
-     * @brief The finer mesh of one shape of the coarse one.
+     * @brief The finer mesh of one shape of the coarse one, before any displacement.
      * @param coarse The source's mesh, or a frame of it with the same vertices and faces.
-     * @return Normals from normal_pairs(), tangents where there are texture coordinates, and the group of
-     *         the face each vertex is part of; nullopt for a mesh of another vertex count.
+     * @return Normals from normal_pairs() or blended from the coarse ones, tangents where there
+     *         are texture coordinates, and the group of the face each vertex is part of; nullopt
+     *         for a mesh of another vertex count.
      */
     [[nodiscard]] std::optional<MeshData> apply(const MeshData& coarse) const;
 
@@ -78,26 +101,26 @@ public:
     [[nodiscard]] MeshAssemblyVertexSets apply(const MeshAssemblyVertexSets& coarse) const;
 
     /** @brief Each finer vertex's position over the coarse vertices. */
-    [[nodiscard]] const Kinesis::VertexWeights& shape() const noexcept { return m_shape; }
+    [[nodiscard]] const Kinesis::VertexWeights& shape() const noexcept { return m_tables.shape; }
 
     /**
-     * @brief Each finer vertex's corners, over the finer vertices: what its normal is made from,
-     *        at rest and after the coarse mesh has been deformed.
+     * @brief Each finer vertex's corners, over the finer vertices: what its normal is made from
+     *        after the coarse mesh has been deformed or the finer one displaced.
      */
-    [[nodiscard]] const Kinesis::CornerPairs& normal_pairs() const noexcept { return m_pairs; }
+    [[nodiscard]] const Kinesis::CornerPairs& normal_pairs() const noexcept { return m_tables.pairs; }
 
-    [[nodiscard]] size_t coarse_vertex_count() const noexcept { return m_coarse_count; }
-    [[nodiscard]] size_t vertex_count() const noexcept { return m_shape.size(); }
+    /** @brief Whether the finer vertices are to be displaced. */
+    [[nodiscard]] bool displaced() const noexcept { return !m_tables.heights.empty(); }
+
+    [[nodiscard]] const Tables& tables() const noexcept { return m_tables; }
+
+    [[nodiscard]] size_t coarse_vertex_count() const noexcept { return m_tables.coarse_count; }
+    [[nodiscard]] size_t vertex_count() const noexcept { return m_tables.shape.size(); }
 
 private:
     MeshRefinement() = default;
 
-    Kinesis::VertexWeights m_shape; ///< Positions, over coarse vertices.
-    Kinesis::VertexWeights m_surface; ///< Colours and coordinates, over coarse vertices.
-    Kinesis::CornerPairs m_pairs;
-    Kakshya::FaceList m_faces;
-    std::vector<uint32_t> m_face_vertex; ///< For each finer vertex, a coarse vertex of its face.
-    size_t m_coarse_count {};
+    Tables m_tables;
 };
 
 /**

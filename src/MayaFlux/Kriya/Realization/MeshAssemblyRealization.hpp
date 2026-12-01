@@ -55,9 +55,10 @@ struct MeshAssemblyRealizeOptions {
     uint32_t curve_segments { 8 };
 
     /**
-     * Times a subdivision surface's faces are split. Zero draws its coarse mesh. One that a skin
-     * or morph targets deform is made part of a network however the partition marks it, since
-     * every placing of it needs vertices of its own.
+     * Times the faces of a subdivision surface, or of a mesh its material displaces, are split.
+     * Zero draws the coarse mesh, undisplaced. One that a skin or morph targets deform is made
+     * part of a network however the partition marks it, since every placing of it needs vertices
+     * of its own.
      */
     uint32_t subdivision_levels { 2 };
 };

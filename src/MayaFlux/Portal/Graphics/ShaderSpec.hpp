@@ -92,6 +92,13 @@ enum class KernelTemplate : uint8_t {
                    ///< vertex's pairs start, with one more entry), ring (UINT32, two record indices
                    ///< per pair, counted from first_vertex) and vertices (FLOAT32). Three UINT32
                    ///< push constants: first_vertex, vertex_count and stride_words.
+    DisplacedRecords, ///< Moves the position of each MeshVertex record along the mean of the normals of
+                      ///< a ring of source records by a height each. Bindings in order: source
+                      ///< (FLOAT32, records), ranges (UINT32, where each vertex's ring starts, with
+                      ///< one more entry), ring (UINT32, record indices counted from source_first),
+                      ///< heights (FLOAT32) and vertices (FLOAT32, whose positions are written).
+                      ///< Five UINT32 push constants: first_vertex, vertex_count, stride_words,
+                      ///< source_first and source_stride_words.
 };
 
 /**
@@ -913,6 +920,14 @@ namespace detail {
      * and three UINT32 push constants and a workgroup size from 1 to 1024.
      */
     [[nodiscard]] std::string emit_corner_normals(const ShaderSpec& spec);
+
+    /**
+     * @brief Emit the constants and entry point of the DisplacedRecords template.
+     *
+     * Returns an empty string when the spec does not have the template's shape: five bindings
+     * and five UINT32 push constants and a workgroup size from 1 to 1024.
+     */
+    [[nodiscard]] std::string emit_displaced_records(const ShaderSpec& spec);
 
 } // namespace detail
 

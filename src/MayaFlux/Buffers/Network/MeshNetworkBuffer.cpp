@@ -348,12 +348,52 @@ void MeshNetworkBuffer::wire_skin_passes(size_t record_bytes)
     }
 
     for (const auto& slot : m_network->slots()) {
-        if (!slot.skin && !slot.morphs) {
+        const bool displaced = slot.node && slot.refinement && slot.refinement->displaced();
+        if (!slot.skin && !slot.morphs && !displaced) {
             continue;
         }
         if (!slot.node) {
             MF_ERROR(Journal::Component::Buffers, Journal::Context::Init,
                 "MeshNetworkBuffer: slot {} has no geometry, so it is not skinned", slot.index);
+            continue;
+        }
+
+        const std::function<uint32_t()> first_vertex =
+            [weak = std::weak_ptr<Nodes::Network::MeshNetwork>(m_network), slot = slot.index]() -> uint32_t {
+                const auto network = weak.lock();
+                if (!network) {
+                    return 0;
+                }
+                const auto& all = network->slots();
+                uint32_t first = 0;
+                for (const uint32_t index : network->sorted_indices()) {
+                    if (index == slot) {
+                        break;
+                    }
+                    if (all[index].node) {
+                        first += static_cast<uint32_t>(all[index].node->get_mesh_vertex_count());
+                    }
+                }
+                return first;
+            };
+
+        const auto displace = [&](const std::shared_ptr<SkinProcessor>& deformer) {
+            const auto& nodes = slot.node->get_mesh_vertices();
+            const std::string tag = "slot" + std::to_string(slot.index);
+            const auto& tables = slot.refinement->tables();
+            auto moved = std::make_shared<DisplaceProcessor>(deformer, tag, tables.around, tables.heights,
+                std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(nodes.data()),
+                    nodes.size() * sizeof(Kakshya::MeshVertex)));
+            moved->set_first_vertex_source(first_vertex);
+            auto normals = std::make_shared<SurfaceNormalProcessor>(moved, tag + "_displaced", slot.refinement->normal_pairs());
+            normals->set_first_vertex_source(first_vertex);
+            get_processing_chain()->add_processor(moved, shared_from_this());
+            get_processing_chain()->add_processor(normals, shared_from_this());
+            return moved;
+        };
+
+        if (!slot.skin && !slot.morphs) {
+            m_skins.push_back({ .slot = slot.index, .processor = nullptr, .refined = true, .displacer = displace(nullptr) });
             continue;
         }
 
@@ -414,25 +454,6 @@ void MeshNetworkBuffer::wire_skin_passes(size_t record_bytes)
                 "MeshNetworkBuffer: the palette of slot {} does not match its skin", entry.slot);
         }
 
-        const std::function<uint32_t()> first_vertex =
-            [weak = std::weak_ptr<Nodes::Network::MeshNetwork>(m_network), slot = entry.slot]() -> uint32_t {
-                const auto network = weak.lock();
-                if (!network) {
-                    return 0;
-                }
-                const auto& all = network->slots();
-                uint32_t first = 0;
-                for (const uint32_t index : network->sorted_indices()) {
-                    if (index == slot) {
-                        break;
-                    }
-                    if (all[index].node) {
-                        first += static_cast<uint32_t>(all[index].node->get_mesh_vertex_count());
-                    }
-                }
-                return first;
-            };
-
         std::shared_ptr<RefineProcessor> refine;
         std::shared_ptr<SurfaceNormalProcessor> normals;
         if (refined) {
@@ -451,20 +472,30 @@ void MeshNetworkBuffer::wire_skin_passes(size_t record_bytes)
             get_processing_chain()->add_processor(refine, shared_from_this());
             get_processing_chain()->add_processor(normals, shared_from_this());
         }
+        if (displaced) {
+            entry.displacer = displace(entry.processor);
+        }
         m_skins.push_back(std::move(entry));
     }
 
     if (!m_skins.empty()) {
         m_processor->m_geometry_observer = [this](uint32_t slot, const std::vector<Kakshya::MeshVertex>& vertices) {
             const auto entry = std::ranges::find(m_skins, slot, &SkinEntry::slot);
-            if (entry != m_skins.end() && !entry->refined) {
-                entry->processor->set_rest({ reinterpret_cast<const uint8_t*>(vertices.data()),
-                    vertices.size() * sizeof(Kakshya::MeshVertex) });
+            if (entry == m_skins.end()) {
+                return;
+            }
+            const std::span<const uint8_t> records(reinterpret_cast<const uint8_t*>(vertices.data()),
+                vertices.size() * sizeof(Kakshya::MeshVertex));
+            if (!entry->refined) {
+                entry->processor->set_rest(records);
+            }
+            if (entry->displacer) {
+                entry->displacer->set_rest(records);
             }
         };
 
         MF_INFO(Journal::Component::Buffers, Journal::Context::Init,
-            "MeshNetworkBuffer: {} skin passes wired", m_skins.size());
+            "MeshNetworkBuffer: {} slots deformed or displaced on the GPU", m_skins.size());
     }
 }
 

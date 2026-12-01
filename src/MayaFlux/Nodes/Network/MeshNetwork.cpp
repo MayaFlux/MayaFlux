@@ -14,20 +14,21 @@ namespace MayaFlux::Nodes::Network {
 
 namespace {
 
-    /** @brief A source's refinement, or none, made once for every row that shows it. */
-    using Refinements = std::map<uint64_t, std::shared_ptr<const Kakshya::MeshRefinement>>;
+    /** @brief The refinement of a source under a material, or none, made once for every row that shows them. */
+    using Refinements = std::map<std::pair<uint64_t, std::optional<uint64_t>>,
+        std::shared_ptr<const Kakshya::MeshRefinement>>;
 
-    /** @brief The node that shows a source's first mesh, refined where it is a subdivision surface. */
+    /** @brief The node that shows a source's first mesh, refined where Kakshya::MeshRefinement::create says so. */
     std::shared_ptr<GpuSync::MeshWriterNode> mesh_node(const Kakshya::MeshAssemblyContainer& assembly,
-        uint64_t source, uint32_t levels, Refinements& refinements)
+        uint64_t source, std::optional<uint64_t> material, uint32_t levels, Refinements& refinements)
     {
         const auto* mesh = assembly.mesh(source);
         if (!mesh) {
             return nullptr;
         }
-        const auto [it, inserted] = refinements.try_emplace(source);
+        const auto [it, inserted] = refinements.try_emplace({ source, material });
         if (inserted) {
-            it->second = Kakshya::MeshRefinement::create(assembly, source, levels);
+            it->second = Kakshya::MeshRefinement::create(assembly, source, levels, material);
         }
         const auto conform = Kakshya::drawn_mesh(assembly, source, it->second);
         const auto shown = conform ? conform(*mesh) : *mesh;
@@ -42,9 +43,10 @@ namespace {
 
     /** @brief Give a slot its source's refinement and the coarse vertices a skin or targets deform. */
     void adopt_refinement(MeshSlot& slot, const Kakshya::MeshAssemblyContainer& assembly,
-        const std::optional<uint64_t>& source, const Refinements& refinements)
+        const std::optional<uint64_t>& source, const std::optional<uint64_t>& material,
+        const Refinements& refinements)
     {
-        const auto found = source ? refinements.find(*source) : refinements.end();
+        const auto found = source ? refinements.find({ *source, material }) : refinements.end();
         if (!slot.node || found == refinements.end()) {
             return;
         }
@@ -468,7 +470,7 @@ std::shared_ptr<MeshNetwork> make_mesh_network(
 
         std::shared_ptr<GpuSync::MeshWriterNode> node;
         if (placement->source) {
-            node = mesh_node(*assembly, *placement->source, subdivision_levels, refinements);
+            node = mesh_node(*assembly, *placement->source, placement->material, subdivision_levels, refinements);
         }
 
         std::optional<uint32_t> parent;
@@ -489,7 +491,7 @@ std::shared_ptr<MeshNetwork> make_mesh_network(
         auto& slot = network->get_slot(static_cast<uint32_t>(row));
         adopt_morphs(slot, *assembly, placement->source, morphs);
         adopt_vertex_sets(slot, *assembly, placement->source);
-        adopt_refinement(slot, *assembly, placement->source, refinements);
+        adopt_refinement(slot, *assembly, placement->source, placement->material, refinements);
         slot.visible = row >= hidden.size() || hidden[row] == 0;
         const auto* skeleton = placement->skeleton ? assembly->skeleton(*placement->skeleton) : nullptr;
         const auto skin = placement->source ? assembly->skin(*placement->source) : nullptr;
@@ -554,7 +556,7 @@ std::optional<MeshNetworkPart> make_mesh_network(
 
         std::shared_ptr<GpuSync::MeshWriterNode> node;
         if (shown[row] && held->source) {
-            node = mesh_node(*assembly, *held->source, subdivision_levels, refinements);
+            node = mesh_node(*assembly, *held->source, held->material, subdivision_levels, refinements);
         }
 
         const bool flat = placement == MeshPartPlacement::Flat;
@@ -587,7 +589,7 @@ std::optional<MeshNetworkPart> make_mesh_network(
         auto& slot = part.network->get_slot(static_cast<uint32_t>(index));
         adopt_morphs(slot, *assembly, held->source, morphs);
         adopt_vertex_sets(slot, *assembly, held->source);
-        adopt_refinement(slot, *assembly, held->source, refinements);
+        adopt_refinement(slot, *assembly, held->source, held->material, refinements);
         slot.visible = part.rows[index] >= hidden.size() || hidden[part.rows[index]] == 0;
         const auto* skeleton = held->skeleton ? assembly->skeleton(*held->skeleton) : nullptr;
         const auto skin = held->source ? assembly->skin(*held->source) : nullptr;
