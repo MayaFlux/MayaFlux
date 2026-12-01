@@ -1951,6 +1951,9 @@ std::string emit_spirv_asm(const ShaderSpec& spec)
     case KernelTemplate::WeightedRecords:
         src += emit_weighted_records(spec);
         break;
+    case KernelTemplate::CornerNormals:
+        src += emit_corner_normals(spec);
+        break;
     case KernelTemplate::BitonicSort:
         src += emit_bitonic_body(spec);
         break;

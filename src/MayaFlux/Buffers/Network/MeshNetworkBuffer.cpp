@@ -363,18 +363,9 @@ void MeshNetworkBuffer::wire_skin_passes(size_t record_bytes)
         const std::span<const uint8_t> rest(
             reinterpret_cast<const uint8_t*>(vertices.data()), vertices.size() * sizeof(Kakshya::MeshVertex));
 
-        auto morphs = slot.morphs;
-        if (refined && morphs) {
-            auto shapes = *morphs;
-            for (auto& [name, shape] : shapes) {
-                shape = slot.refinement->smoothed(shape);
-            }
-            morphs = std::make_shared<const Kakshya::MeshMorphTargets>(std::move(shapes));
-        }
-
         SkinEntry entry { .slot = slot.index, .processor = nullptr, .refined = refined };
         try {
-            entry.processor = std::make_shared<SkinProcessor>(slot.skin, rest, "slot" + std::to_string(entry.slot), morphs);
+            entry.processor = std::make_shared<SkinProcessor>(slot.skin, rest, "slot" + std::to_string(entry.slot), slot.morphs);
         } catch (const std::invalid_argument& e) {
             MF_ERROR(Journal::Component::Buffers, Journal::Context::Init,
                 "MeshNetworkBuffer: the skin or morph targets of slot {} do not fit its mesh, so it is not deformed: {}", entry.slot, e.what());
@@ -443,11 +434,14 @@ void MeshNetworkBuffer::wire_skin_passes(size_t record_bytes)
             };
 
         std::shared_ptr<RefineProcessor> refine;
+        std::shared_ptr<SurfaceNormalProcessor> normals;
         if (refined) {
             const std::string field = "coarse_slot" + std::to_string(entry.slot);
             entry.processor->set_output_state(field);
             refine = std::make_shared<RefineProcessor>(entry.processor, field, slot.refinement->shape());
             refine->set_first_vertex_source(first_vertex);
+            normals = std::make_shared<SurfaceNormalProcessor>(entry.processor, field, slot.refinement->normal_pairs());
+            normals->set_first_vertex_source(first_vertex);
         } else {
             entry.processor->set_first_vertex_source(first_vertex);
         }
@@ -455,6 +449,7 @@ void MeshNetworkBuffer::wire_skin_passes(size_t record_bytes)
         get_processing_chain()->add_processor(entry.processor, shared_from_this());
         if (refine) {
             get_processing_chain()->add_processor(refine, shared_from_this());
+            get_processing_chain()->add_processor(normals, shared_from_this());
         }
         m_skins.push_back(std::move(entry));
     }

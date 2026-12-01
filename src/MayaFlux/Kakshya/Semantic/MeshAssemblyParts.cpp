@@ -1,7 +1,6 @@
 #include "MeshAssemblyParts.hpp"
 
 #include "MayaFlux/Kakshya/NDData/VertexFormats.hpp"
-#include "MayaFlux/Kinesis/Polyhedral/Normals.hpp"
 #include "MayaFlux/Kinesis/Polyhedral/VertexRecords.hpp"
 #include "MayaFlux/Portal/Graphics/GraphicsUtils.hpp"
 
@@ -291,6 +290,26 @@ namespace {
         return out;
     }
 
+    bool regroup(MeshData& mesh, const MeshAssemblyFaceSets& held)
+    {
+        auto* bytes = std::get_if<std::vector<uint8_t>>(&mesh.vertex_variant);
+        if (!bytes || mesh.layout.stride_bytes != sizeof(MeshVertex)) {
+            return false;
+        }
+
+        for (size_t at = 0; at + sizeof(MeshVertex) <= bytes->size(); at += sizeof(MeshVertex)) {
+            uint32_t group = 0;
+            std::memcpy(&group, bytes->data() + at + offsetof(MeshVertex, group), sizeof(group));
+            if (group == 0) {
+                continue;
+            }
+            const auto material = group <= held.sets.size() ? held.sets[group - 1].material : std::nullopt;
+            group = material ? static_cast<uint32_t>(*material) + 1 : 0;
+            std::memcpy(bytes->data() + at + offsetof(MeshVertex, group), &group, sizeof(group));
+        }
+        return true;
+    }
+
 }
 
 std::shared_ptr<const MeshRefinement> MeshRefinement::create(
@@ -308,16 +327,18 @@ std::shared_ptr<const MeshRefinement> MeshRefinement::create(
     }
 
     auto made = std::shared_ptr<MeshRefinement>(new MeshRefinement());
+    made->m_coarse_count = coarse.size();
 
     const auto* map = sources[source].facets.get<MeshAssemblyPointMap>();
-    if (map && map->of_vertex.size() == coarse.size()
-        && std::ranges::all_of(map->of_vertex, [map](uint32_t p) { return p < map->point_count; })) {
-        made->m_point_of = map->of_vertex;
+    const bool mapped = map && map->of_vertex.size() == coarse.size()
+        && std::ranges::all_of(map->of_vertex, [map](uint32_t p) { return p < map->point_count; });
+    std::vector<uint32_t> point_of(coarse.size());
+    if (mapped) {
+        point_of = map->of_vertex;
     } else {
-        made->m_point_of.resize(coarse.size());
-        std::iota(made->m_point_of.begin(), made->m_point_of.end(), 0U);
+        std::iota(point_of.begin(), point_of.end(), 0U);
     }
-    const size_t points = map && map->of_vertex.size() == coarse.size() ? map->point_count : coarse.size();
+    const size_t points = mapped ? map->point_count : coarse.size();
 
     /** Vertices that agree on point, colour and coordinates are one to the surface values. */
     using Value = std::tuple<uint32_t, float, float, float, float, float, float, float>;
@@ -327,14 +348,14 @@ std::shared_ptr<const MeshRefinement> MeshRefinement::create(
     std::vector<uint32_t> point_vertex(points, 0);
     for (size_t v = 0; v < coarse.size(); ++v) {
         const auto& held = coarse[v];
-        const Value key { made->m_point_of[v], held.uv.x, held.uv.y, held.color.x, held.color.y, held.color.z,
+        const Value key { point_of[v], held.uv.x, held.uv.y, held.color.x, held.color.y, held.color.z,
             held.color.w, held.weight };
         const auto [it, added] = value_of.try_emplace(key, static_cast<uint32_t>(value_vertex.size()));
         if (added) {
             value_vertex.push_back(static_cast<uint32_t>(v));
         }
         welded[v] = it->second;
-        point_vertex[made->m_point_of[v]] = static_cast<uint32_t>(v);
+        point_vertex[point_of[v]] = static_cast<uint32_t>(v);
     }
 
     Kakshya::FaceList point_faces = *mesh->faces;
@@ -344,7 +365,7 @@ std::shared_ptr<const MeshRefinement> MeshRefinement::create(
         if (v >= coarse.size()) {
             return nullptr;
         }
-        point_faces.corners[c] = made->m_point_of[v];
+        point_faces.corners[c] = point_of[v];
         value_faces.corners[c] = welded[v];
     }
 
@@ -422,29 +443,41 @@ std::shared_ptr<const MeshRefinement> MeshRefinement::create(
     }
 
     std::map<std::tuple<uint32_t, uint32_t, uint32_t>, uint32_t> vertex_of;
-    made->m_coarse_faces = std::move(point_faces);
-    made->m_coarse_points = points;
     made->m_faces = positions->faces;
-    made->m_point_faces = positions->faces;
-    made->m_points = positions->vertices.size();
+    /** The refined point of each finer vertex, and the finer corners round each point. */
+    std::vector<uint32_t> point_at;
+    std::vector<std::vector<std::pair<uint32_t, uint32_t>>> round(positions->vertices.size());
     size_t corner = 0;
     for (size_t f = 0; f < positions->faces.sizes.size(); ++f) {
+        const size_t begin = corner;
         for (uint32_t k = 0; k < positions->faces.sizes[f]; ++k, ++corner) {
             const uint32_t point = positions->faces.corners[corner];
             const uint32_t value = values->faces.corners[corner];
             const uint32_t member = first_of[positions->parents[f]];
             const auto [it, added] = vertex_of.try_emplace(
-                { point, value, coarse[member].group }, static_cast<uint32_t>(made->m_point.size()));
+                { point, value, coarse[member].group }, static_cast<uint32_t>(point_at.size()));
             if (added) {
-                made->m_point.push_back(point);
+                point_at.push_back(point);
                 made->m_face_vertex.push_back(member);
                 append(positions->vertices, point, point_vertex, made->m_shape);
                 append(values->vertices, value, value_vertex, made->m_surface);
             }
             made->m_faces.corners[corner] = it->second;
         }
+        const size_t size = corner - begin;
+        for (size_t k = 0; k < size; ++k) {
+            round[positions->faces.corners[begin + k]].emplace_back(
+                made->m_faces.corners[begin + (k + 1) % size], made->m_faces.corners[begin + (k + size - 1) % size]);
+        }
     }
 
+    for (const uint32_t point : point_at) {
+        for (const auto& [next, before] : round[point]) {
+            made->m_pairs.neighbours.push_back(next);
+            made->m_pairs.neighbours.push_back(before);
+        }
+        made->m_pairs.offsets.push_back(static_cast<uint32_t>(made->m_pairs.neighbours.size() / 2));
+    }
     return made;
 }
 
@@ -467,21 +500,18 @@ std::optional<MeshData> MeshRefinement::apply(const MeshData& coarse) const
     }
 
     std::vector<MeshVertex> out(vertex_count());
-    std::vector<glm::vec3> points(m_points, glm::vec3(0.0F));
+    std::vector<glm::vec3> placed(vertex_count());
     for (size_t v = 0; v < out.size(); ++v) {
         out[v].position = m_shape.blend<glm::vec3>(position, v);
         out[v].color = m_surface.blend<glm::vec4>(color, v);
         out[v].uv = m_surface.blend<glm::vec2>(uv, v);
         out[v].weight = m_surface.blend<float>(weight, v);
         out[v].group = held[m_face_vertex[v]].group;
-        points[m_point[v]] = out[v].position;
+        placed[v] = out[v].position;
     }
-
-    if (const auto incidence = Kinesis::Incidence::create(m_point_faces, m_points)) {
-        if (const auto normals = Kinesis::weighted_vertex_normals(points, *incidence)) {
-            for (size_t v = 0; v < out.size(); ++v) {
-                out[v].normal = (*normals)[m_point[v]];
-            }
+    for (size_t v = 0; v < out.size(); ++v) {
+        if (const auto normal = Kinesis::corner_pair_normal(placed, m_pairs, v)) {
+            out[v].normal = *normal;
         }
     }
 
@@ -517,46 +547,32 @@ MeshAssemblyVertexSets MeshRefinement::apply(const MeshAssemblyVertexSets& coars
     return out;
 }
 
-std::vector<MeshVertex> MeshRefinement::smoothed(std::span<const MeshVertex> coarse) const
-{
-    std::vector<MeshVertex> out(coarse.begin(), coarse.end());
-    if (out.size() != coarse_vertex_count()) {
-        return out;
-    }
-    std::vector<glm::vec3> points(m_coarse_points, glm::vec3(0.0F));
-    for (size_t v = 0; v < out.size(); ++v) {
-        points[m_point_of[v]] = out[v].position;
-    }
-    if (const auto incidence = Kinesis::Incidence::create(m_coarse_faces, m_coarse_points)) {
-        if (const auto normals = Kinesis::weighted_vertex_normals(points, *incidence)) {
-            for (size_t v = 0; v < out.size(); ++v) {
-                out[v].normal = (*normals)[m_point_of[v]];
-            }
-        }
-    }
-    return out;
-}
-
 bool groups_to_materials(const MeshAssemblyContainer& assembly, size_t source, MeshData& mesh)
 {
     const auto& sources = assembly.get_data().sources;
     const auto* held = source < sources.size() ? sources[source].facets.get<MeshAssemblyFaceSets>() : nullptr;
-    auto* bytes = std::get_if<std::vector<uint8_t>>(&mesh.vertex_variant);
-    if (!held || !bytes || mesh.layout.stride_bytes != sizeof(MeshVertex)) {
-        return false;
-    }
+    return held && regroup(mesh, *held);
+}
 
-    for (size_t at = 0; at + sizeof(MeshVertex) <= bytes->size(); at += sizeof(MeshVertex)) {
-        uint32_t group = 0;
-        std::memcpy(&group, bytes->data() + at + offsetof(MeshVertex, group), sizeof(group));
-        if (group == 0) {
-            continue;
-        }
-        const auto material = group <= held->sets.size() ? held->sets[group - 1].material : std::nullopt;
-        group = material ? static_cast<uint32_t>(*material) + 1 : 0;
-        std::memcpy(bytes->data() + at + offsetof(MeshVertex, group), &group, sizeof(group));
+std::function<MeshData(const MeshData&)> drawn_mesh(
+    const MeshAssemblyContainer& assembly, size_t source, std::shared_ptr<const MeshRefinement> refinement)
+{
+    const auto& sources = assembly.get_data().sources;
+    const auto* held = source < sources.size() ? sources[source].facets.get<MeshAssemblyFaceSets>() : nullptr;
+    if (!held && !refinement) {
+        return {};
     }
-    return true;
+    return [sets = held ? std::optional { *held } : std::nullopt, refinement = std::move(refinement)](
+               const MeshData& shot) {
+        MeshData out = shot;
+        if (sets) {
+            (void)regroup(out, *sets);
+        }
+        if (auto finer = refinement ? refinement->apply(out) : std::nullopt) {
+            out = std::move(*finer);
+        }
+        return out;
+    };
 }
 
 std::vector<MeshAssemblyPart> partition_assembly(

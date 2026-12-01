@@ -31,8 +31,14 @@ MeshReflow::Sink slot_geometry_sink(const std::shared_ptr<Nodes::Network::MeshNe
         if (!held || slot >= held->slot_count()) {
             return;
         }
-        if (const auto& node = held->get_slot(slot).node) {
-            node->set_mesh(*frame);
+        const auto& shown = held->get_slot(slot);
+        if (!shown.node) {
+            return;
+        }
+        if (shown.conform) {
+            shown.node->set_mesh(shown.conform(*frame));
+        } else {
+            shown.node->set_mesh(*frame);
         }
     };
 }
@@ -48,8 +54,13 @@ MeshReflow::Sink instance_geometry_sink(const std::shared_ptr<Nodes::Network::In
         if (!held || held->slot_count() == 0) {
             return;
         }
-        if (const auto node = std::dynamic_pointer_cast<Nodes::GpuSync::MeshWriterNode>(held->get_slot(0).node)) {
-            node->set_mesh(*frame);
+        const auto& first = held->get_slot(0);
+        if (const auto node = std::dynamic_pointer_cast<Nodes::GpuSync::MeshWriterNode>(first.node)) {
+            if (first.conform) {
+                node->set_mesh(first.conform(*frame));
+            } else {
+                node->set_mesh(*frame);
+            }
         }
     };
 }

@@ -86,6 +86,12 @@ enum class KernelTemplate : uint8_t {
                      ///< reads), weights (FLOAT32) and vertices (FLOAT32, the buffer written). Four
                      ///< UINT32 push constants: first_vertex, vertex_count, stride_words and
                      ///< source_stride_words. Every vertex needs at least one term.
+    CornerNormals, ///< Makes the normal of each MeshVertex record from the positions round it, the
+                   ///< sum of the cross products of its corner pairs, normalised, and turns the
+                   ///< tangent perpendicular to it. Bindings in order: ranges (UINT32, where each
+                   ///< vertex's pairs start, with one more entry), ring (UINT32, two record indices
+                   ///< per pair, counted from first_vertex) and vertices (FLOAT32). Three UINT32
+                   ///< push constants: first_vertex, vertex_count and stride_words.
 };
 
 /**
@@ -899,6 +905,14 @@ namespace detail {
      * and four UINT32 push constants and a workgroup size from 1 to 1024.
      */
     [[nodiscard]] std::string emit_weighted_records(const ShaderSpec& spec);
+
+    /**
+     * @brief Emit the constants and entry point of the CornerNormals template.
+     *
+     * Returns an empty string when the spec does not have the template's shape: three bindings
+     * and three UINT32 push constants and a workgroup size from 1 to 1024.
+     */
+    [[nodiscard]] std::string emit_corner_normals(const ShaderSpec& spec);
 
 } // namespace detail
 

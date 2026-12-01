@@ -46,6 +46,8 @@ using MeshReflowBuilder = ReflowBuilder<Kakshya::MeshData>;
  *
  * @param network The network.
  * @param slot The slot to show the frames in.
+ *
+ * A frame goes through the slot's conform first, as a network made from an assembly sets it.
  */
 [[nodiscard]] MAYAFLUX_API MeshReflow::Sink slot_geometry_sink(
     const std::shared_ptr<Nodes::Network::MeshNetwork>& network, uint32_t slot);
@@ -55,6 +57,8 @@ using MeshReflowBuilder = ReflowBuilder<Kakshya::MeshData>;
  *
  * The instances draw one template, the first slot's node, so the frame goes there once however
  * many instances there are. The network is held weakly.
+ *
+ * A frame goes through the slot's conform first, as a network made from an assembly sets it.
  */
 [[nodiscard]] MAYAFLUX_API MeshReflow::Sink instance_geometry_sink(
     const std::shared_ptr<Nodes::Network::InstanceNetwork>& instances);

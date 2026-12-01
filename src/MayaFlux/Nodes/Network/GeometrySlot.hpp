@@ -45,6 +45,10 @@ struct GeometrySlot {
     std::vector<glm::mat4> palette;
     std::vector<float> morph_weights;
     std::shared_ptr<const Kakshya::MeshAssemblyVertexSets> vertex_sets;
+
+    /// @brief What a frame written to the template node goes through first. Empty writes it as given.
+    /// The sink reads slot 0's.
+    std::function<Kakshya::MeshData(const Kakshya::MeshData&)> conform;
     bool visible { true };
     bool dirty { true };
 };

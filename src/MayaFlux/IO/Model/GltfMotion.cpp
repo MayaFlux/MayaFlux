@@ -307,6 +307,95 @@ namespace {
         }
     }
 
+    /** @brief The weights a pointer keys for one row, by target. */
+    using Weighted = std::map<size_t, Kinesis::TimedValues<float>>;
+
+    /**
+     * @brief The keys of @p count targets from one sampler, its numbers key by key and target by
+     *        target within each, as glTF lays out weights.
+     */
+    std::vector<Kinesis::TimedValues<float>> weight_keys(const Json& document, const std::vector<uint8_t>& binary,
+        const std::filesystem::path& directory, const Json& sampler, size_t count)
+    {
+        const auto times = numbers_of(document, binary, directory, sampler.at("input").get<size_t>());
+        const auto values = numbers_of(document, binary, directory, sampler.at("output").get<size_t>());
+        const std::string mode = sampler.value("interpolation", std::string { "LINEAR" });
+        const size_t per_key = mode == "CUBICSPLINE" ? 3 : 1;
+        std::vector<Kinesis::TimedValues<float>> out;
+        if (!times || !values || count == 0 || values->size() != times->size() * per_key * count) {
+            return out;
+        }
+
+        for (size_t target = 0; target < count; ++target) {
+            std::array<std::vector<float>, 3> slots;
+            for (size_t key = 0; key < times->size(); ++key) {
+                for (size_t slot = 0; slot < per_key; ++slot) {
+                    slots[per_key == 1 ? 1 : slot].push_back((*values)[(key * per_key + slot) * count + target]);
+                }
+            }
+            auto sampling = Kinesis::TimeSampling::acyclic(std::vector<double>(times->begin(), times->end()));
+            if (!sampling) {
+                return {};
+            }
+            auto keys = Kinesis::TimedValues<float>::create({ .times = std::move(*sampling),
+                .values = std::move(slots[1]),
+                .in_tangents = std::move(slots[0]),
+                .out_tangents = std::move(slots[2]),
+                .default_mode = mode == "STEP" ? Kinesis::KeyInterpolation::Step
+                    : per_key == 3             ? Kinesis::KeyInterpolation::CubicSpline
+                                               : Kinesis::KeyInterpolation::Linear });
+            if (!keys) {
+                return {};
+            }
+            out.push_back(std::move(*keys));
+        }
+        return out;
+    }
+
+    /** @brief The morph targets of a row's source, or null. */
+    const Kakshya::MeshMorphTargets* targets_of(const Kakshya::MeshAssemblyContainer& assembly, uint64_t row)
+    {
+        const auto placed = assembly.placement(row);
+        return placed && placed->source
+            ? assembly.get_data().sources[*placed->source].facets.get<Kakshya::MeshMorphTargets>()
+            : nullptr;
+    }
+
+    /**
+     * @brief Give a motion's rows the weights pointers keyed. A target none of them names keeps
+     *        the keys the row had, or else holds the weight its shape rests at.
+     */
+    void add_weights(Kakshya::MeshAssemblyMotion& motion, const Kakshya::MeshAssemblyContainer& assembly,
+        const std::map<uint64_t, Weighted>& keyed)
+    {
+        for (const auto& [row, by_target] : keyed) {
+            const auto* targets = targets_of(assembly, row);
+            if (!targets || by_target.empty()) {
+                continue;
+            }
+            auto held = std::ranges::find(motion.weights, row, &Kakshya::MeshAssemblyWeights::row);
+            if (held == motion.weights.end()) {
+                motion.weights.push_back({ .row = row, .targets = {} });
+                held = std::prev(motion.weights.end());
+            }
+            std::vector<Kinesis::TimedValues<float>> all;
+            for (size_t t = 0; t < targets->size(); ++t) {
+                if (const auto found = by_target.find(t); found != by_target.end()) {
+                    all.push_back(found->second);
+                } else if (t < held->targets.size()) {
+                    all.push_back(held->targets[t]);
+                } else {
+                    const auto& shape = (*targets)[t].second;
+                    auto still = Kinesis::TimedValues<float>::create(
+                        { .times = Kinesis::TimeSampling::acyclic({ 0.0 }).value(),
+                            .values = { shape.empty() ? 0.0F : shape.front().weight } });
+                    all.push_back(std::move(*still));
+                }
+            }
+            held->targets = std::move(all);
+        }
+    }
+
     /** @brief The node holding a camera or a light of the file. */
     std::string node_showing(const Json& document, size_t index, bool light)
     {
@@ -480,7 +569,48 @@ Kakshya::MeshAssemblyVisibility read_gltf_motions(const std::string& file,
             /** The value and factor of each emissive material and light, by index. */
             std::map<size_t, std::pair<std::optional<Keyed>, std::optional<Keyed>>> emissive;
             std::map<size_t, std::pair<std::optional<Keyed>, std::optional<Keyed>>> shining;
+            std::map<uint64_t, Weighted> weighted;
             size_t unread = 0;
+
+            /**
+             * Read "weights" or "weights/N" for every row of each node in @p pointed,
+             * whether the pointer named the node or its mesh.
+             */
+            const auto take_weights = [&](std::span<const size_t> pointed, std::string_view below, const Json& sampler) {
+                constexpr std::string_view whole = "weights";
+                std::optional<size_t> one;
+                if (below != whole) {
+                    size_t target = 0;
+                    const auto digits = below.substr(std::min(below.size(), whole.size() + 1));
+                    const auto read = std::from_chars(digits.data(), digits.data() + digits.size(), target);
+                    if (!below.starts_with("weights/") || read.ec != std::errc {} || read.ptr != digits.data() + digits.size()) {
+                        return false;
+                    }
+                    one = target;
+                }
+
+                bool taken = false;
+                for (const size_t node : pointed) {
+                    const auto found = node < nodes.size()
+                        ? rows.find(nodes[node].value("name", std::string {}))
+                        : rows.end();
+                    if (found == rows.end()) {
+                        continue;
+                    }
+                    for (const uint64_t row : found->second) {
+                        const auto* targets = targets_of(assembly, row);
+                        if (!targets || (one && *one >= targets->size())) {
+                            continue;
+                        }
+                        auto keys = weight_keys(document, binary, directory, sampler, one ? 1 : targets->size());
+                        for (size_t t = 0; t < keys.size(); ++t) {
+                            weighted[row].insert_or_assign(one ? *one : t, std::move(keys[t]));
+                            taken = true;
+                        }
+                    }
+                }
+                return taken;
+            };
 
             for (const auto& channel : animation.at("channels")) {
                 const auto target = channel.at("target");
@@ -563,6 +693,19 @@ Kakshya::MeshAssemblyVisibility read_gltf_motions(const std::string& file,
                             taken = true;
                         }
                     }
+                } else if (pointer && pointer->collection == "meshes") {
+                    /** A mesh's weights are those of each node showing it that states none of its own. */
+                    std::vector<size_t> showing;
+                    for (size_t node = 0; node < nodes.size(); ++node) {
+                        if (nodes[node].contains("mesh") && nodes[node].at("mesh").get<size_t>() == pointer->index
+                            && !nodes[node].contains("weights")) {
+                            showing.push_back(node);
+                        }
+                    }
+                    taken = take_weights(showing, pointer->below, sampler);
+                } else if (pointer && pointer->collection == "nodes" && pointer->below.starts_with("weights")) {
+                    const std::array<size_t, 1> node { pointer->index };
+                    taken = take_weights(node, pointer->below, sampler);
                 } else if (pointer && pointer->collection == "nodes") {
                     const auto row = row_of(pointer->index);
                     if (!row) {
@@ -615,11 +758,13 @@ Kakshya::MeshAssemblyVisibility read_gltf_motions(const std::string& file,
                 }
             }
 
+            add_weights(motion, assembly, weighted);
+
             if (unread > 0) {
                 MF_WARN(Journal::Component::IO, Journal::Context::FileIO,
                     "read_gltf_motions: {} pointers of animation '{}' in '{}' are not read", unread, name, file);
             }
-            if (existing == motions.end() && (!added.channels.empty() || !added.tracks.empty())) {
+            if (existing == motions.end() && (!added.channels.empty() || !added.weights.empty() || !added.tracks.empty())) {
                 motions.push_back(std::move(added));
             }
         }

@@ -1,9 +1,12 @@
 #pragma once
 
-#include "MeshAssemblyContainer.hpp"
+#include "MayaFlux/Kinesis/Polyhedral/Normals.hpp"
 #include "MayaFlux/Kinesis/Polyhedral/Subdivision.hpp"
+#include "MeshAssemblyContainer.hpp"
 
 namespace MayaFlux::Kakshya {
+
+class MeshRefinement;
 
 /**
  * @enum MeshAssemblyRowKind
@@ -35,6 +38,18 @@ enum class MeshAssemblyRowKind : uint8_t {
 MAYAFLUX_API bool groups_to_materials(const MeshAssemblyContainer& assembly, size_t source, MeshData& mesh);
 
 /**
+ * @brief What a shot of a source's mesh goes through before it is drawn: its face set groups
+ *        turned into materials, then its refinement.
+ * @param assembly The assembly that holds the source. Nothing of it is referred to afterwards.
+ * @param source The source.
+ * @param refinement The source's refinement, or null.
+ * @return Empty where a shot is drawn as it is. A shot the refinement does not fit keeps its
+ *         coarse mesh.
+ */
+[[nodiscard]] MAYAFLUX_API std::function<MeshData(const MeshData&)> drawn_mesh(
+    const MeshAssemblyContainer& assembly, size_t source, std::shared_ptr<const MeshRefinement> refinement);
+
+/**
  * @class MeshRefinement
  * @brief A coarse mesh split into a finer one, made once and applied to every shape it takes.
  */
@@ -54,7 +69,7 @@ public:
     /**
      * @brief The finer mesh of one shape of the coarse one.
      * @param coarse The source's mesh, or a frame of it with the same vertices and faces.
-     * @return Smooth normals, tangents where there are texture coordinates, and the group of
+     * @return Normals from normal_pairs(), tangents where there are texture coordinates, and the group of
      *         the face each vertex is part of; nullopt for a mesh of another vertex count.
      */
     [[nodiscard]] std::optional<MeshData> apply(const MeshData& coarse) const;
@@ -62,18 +77,16 @@ public:
     /** @brief The further vertex sets of the coarse mesh, for the vertices of the finer one. */
     [[nodiscard]] MeshAssemblyVertexSets apply(const MeshAssemblyVertexSets& coarse) const;
 
-    /**
-     * @brief The coarse vertices with the smooth normals of the coarse surface, one for each point.
-     *
-     * What a pass that deforms the coarse mesh and then blends it by shape() rests on, whatever
-     * normals the mesh stores. A mesh of another vertex count is returned as given.
-     */
-    [[nodiscard]] std::vector<MeshVertex> smoothed(std::span<const MeshVertex> coarse) const;
-
     /** @brief Each finer vertex's position over the coarse vertices. */
     [[nodiscard]] const Kinesis::VertexWeights& shape() const noexcept { return m_shape; }
 
-    [[nodiscard]] size_t coarse_vertex_count() const noexcept { return m_point_of.size(); }
+    /**
+     * @brief Each finer vertex's corners, over the finer vertices: what its normal is made from,
+     *        at rest and after the coarse mesh has been deformed.
+     */
+    [[nodiscard]] const Kinesis::CornerPairs& normal_pairs() const noexcept { return m_pairs; }
+
+    [[nodiscard]] size_t coarse_vertex_count() const noexcept { return m_coarse_count; }
     [[nodiscard]] size_t vertex_count() const noexcept { return m_shape.size(); }
 
 private:
@@ -81,14 +94,10 @@ private:
 
     Kinesis::VertexWeights m_shape; ///< Positions, over coarse vertices.
     Kinesis::VertexWeights m_surface; ///< Colours and coordinates, over coarse vertices.
+    Kinesis::CornerPairs m_pairs;
     Kakshya::FaceList m_faces;
-    Kakshya::FaceList m_point_faces; ///< m_faces by refined point, for normals.
-    std::vector<uint32_t> m_point; ///< The refined point of each finer vertex.
     std::vector<uint32_t> m_face_vertex; ///< For each finer vertex, a coarse vertex of its face.
-    std::vector<uint32_t> m_point_of; ///< The coarse point of each coarse vertex.
-    Kakshya::FaceList m_coarse_faces; ///< The coarse faces by coarse point.
-    size_t m_coarse_points {};
-    size_t m_points {};
+    size_t m_coarse_count {};
 };
 
 /**

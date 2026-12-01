@@ -136,17 +136,16 @@ std::shared_ptr<InstanceNetwork> make_instance_network(
 
     std::shared_ptr<GpuSync::GeometryWriterNode> node;
     std::shared_ptr<const Kakshya::MeshRefinement> refinement;
+    std::function<Kakshya::MeshData(const Kakshya::MeshData&)> conform;
     if (mesh) {
         auto mesh_node = std::make_shared<GpuSync::MeshWriterNode>();
-        auto shown = *mesh;
-        Kakshya::groups_to_materials(*assembly, group.source, shown);
         if (!assembly->skin(group.source)
             && !assembly->get_data().sources[group.source].facets.get<Kakshya::MeshMorphTargets>()) {
             refinement = Kakshya::MeshRefinement::create(*assembly, group.source, subdivision_levels);
         }
-        if (auto finer = refinement ? refinement->apply(shown) : std::nullopt) {
-            shown = std::move(*finer);
-        } else {
+        conform = Kakshya::drawn_mesh(*assembly, group.source, refinement);
+        const auto shown = conform ? conform(*mesh) : *mesh;
+        if (refinement && shown.vertex_count() != refinement->vertex_count()) {
             refinement.reset();
         }
         mesh_node->set_mesh(shown);
@@ -185,6 +184,7 @@ std::shared_ptr<InstanceNetwork> make_instance_network(
         slot.skin = skin;
         slot.morphs = morphs;
         slot.vertex_sets = vertex_sets;
+        slot.conform = conform;
         slot.visible = row >= hidden.size() || hidden[row] == 0;
 
         const auto* skeleton = placement && placement->skeleton ? assembly->skeleton(*placement->skeleton) : nullptr;

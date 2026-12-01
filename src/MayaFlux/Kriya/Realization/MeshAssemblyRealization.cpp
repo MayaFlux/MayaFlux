@@ -63,8 +63,32 @@ std::shared_ptr<MeshAssemblyRealization> MeshAssemblyRealization::create(
     std::shared_ptr<MeshAssemblyRealization> realization(new MeshAssemblyRealization());
     realization->m_assembly = assembly;
 
+    /** A subdivision surface a skin or morph targets deform: each placing of it needs vertices of its own. */
+    const auto deforms_finer = [&](uint64_t source) {
+        const auto& facets = assembly->get_data().sources[source].facets;
+        return options.subdivision_levels > 0 && facets.get<Kakshya::MeshAssemblySubdivision>()
+            && (assembly->skin(source) || facets.get<Kakshya::MeshMorphTargets>());
+    };
+
     for (const auto& part : Kakshya::partition_assembly(*assembly, options.partition)) {
         const auto placement = options.placement ? options.placement(part) : Nodes::Network::MeshPartPlacement::Flat;
+
+        const auto add_network = [&](const std::vector<uint64_t>& rows) {
+            auto built = Nodes::Network::make_mesh_network(assembly, rows, placement, options.subdivision_levels);
+            if (!built) {
+                return;
+            }
+            MeshAssemblyRealizedPart made;
+            made.kind = part.kind;
+            made.placement = placement;
+            made.rows = std::move(built->rows);
+            made.network_buffer = std::make_shared<Buffers::MeshNetworkBuffer>(built->network);
+            for (auto& slot : built->network->slots()) {
+                slot.joints.clear();
+            }
+            made.network = std::move(built->network);
+            realization->m_parts.push_back(std::move(made));
+        };
 
         if (part.key.instanced && (part.kind == Kakshya::MeshAssemblyRowKind::Mesh || part.kind == Kakshya::MeshAssemblyRowKind::Points)) {
             std::map<std::pair<uint64_t, std::optional<uint64_t>>, size_t> found;
@@ -80,7 +104,12 @@ std::shared_ptr<MeshAssemblyRealization> MeshAssemblyRealization::create(
                 groups[it->second].rows.push_back(row);
             }
 
+            std::vector<uint64_t> own;
             for (const auto& group : groups) {
+                if (part.kind == Kakshya::MeshAssemblyRowKind::Mesh && deforms_finer(group.source)) {
+                    own.insert(own.end(), group.rows.begin(), group.rows.end());
+                    continue;
+                }
                 auto instances = Nodes::Network::make_instance_network(assembly, group, options.subdivision_levels);
                 if (!instances) {
                     continue;
@@ -93,24 +122,14 @@ std::shared_ptr<MeshAssemblyRealization> MeshAssemblyRealization::create(
                 made.instances = std::move(instances);
                 realization->m_parts.push_back(std::move(made));
             }
+            if (!own.empty()) {
+                add_network(own);
+            }
             continue;
         }
 
         if (part.kind == Kakshya::MeshAssemblyRowKind::Mesh) {
-            auto built = Nodes::Network::make_mesh_network(assembly, part.rows, placement, options.subdivision_levels);
-            if (!built) {
-                continue;
-            }
-            MeshAssemblyRealizedPart made;
-            made.kind = part.kind;
-            made.placement = placement;
-            made.rows = std::move(built->rows);
-            made.network_buffer = std::make_shared<Buffers::MeshNetworkBuffer>(built->network);
-            for (auto& slot : built->network->slots()) {
-                slot.joints.clear();
-            }
-            made.network = std::move(built->network);
-            realization->m_parts.push_back(std::move(made));
+            add_network(part.rows);
             continue;
         }
 
@@ -151,7 +170,6 @@ std::shared_ptr<MeshAssemblyRealization> MeshAssemblyRealization::create(
         return nullptr;
     }
     realization->m_curve_segments = options.curve_segments;
-    realization->m_subdivision_levels = options.subdivision_levels;
 
     const auto hidden = assembly->hidden_rows();
     for (const auto& part : realization->m_parts) {
@@ -323,20 +341,6 @@ std::vector<CourseRoute<Kakshya::MeshData>> MeshAssemblyRealization::mesh_routes
         CourseRoute<Kakshya::MeshData> route;
         route.course = course_over(*frames, edge);
         route.source = frames;
-        const auto refinement = Kakshya::MeshRefinement::create(*m_assembly, source, m_subdivision_levels);
-        if (refinement || m_assembly->get_data().sources[source].facets.get<Kakshya::MeshAssemblyFaceSets>()) {
-            route.operations.push_back(FrameOperation<Kakshya::MeshData>::transform(
-                [assembly = m_assembly, source = static_cast<size_t>(source), refinement](
-                    const FrameContext&, const std::shared_ptr<const Kakshya::MeshData>& frame)
-                    -> std::shared_ptr<const Kakshya::MeshData> {
-                    auto shown = std::make_shared<Kakshya::MeshData>(*frame);
-                    Kakshya::groups_to_materials(*assembly, source, *shown);
-                    if (auto finer = refinement ? refinement->apply(*shown) : std::nullopt) {
-                        *shown = std::move(*finer);
-                    }
-                    return shown;
-                }));
-        }
         route.sink = fan_out<Kakshya::MeshData>(std::move(list));
         routes.push_back(std::move(route));
     }

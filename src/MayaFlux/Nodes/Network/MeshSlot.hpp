@@ -108,8 +108,11 @@ struct MeshSlot {
     /// @brief Set where the node's mesh is a finer split of a coarse one, which a skin and morph targets cover.
     std::shared_ptr<const Kakshya::MeshRefinement> refinement;
 
-    /// @brief The coarse mesh's rest vertices, with a refinement.
+    /// @brief The coarse mesh's rest vertices, with a refinement: what the skin and morph targets cover.
     std::shared_ptr<const std::vector<Kakshya::MeshVertex>> coarse_rest;
+
+    /// @brief What a frame written to this slot goes through before it is the node's mesh. Empty writes it as given.
+    std::function<Kakshya::MeshData(const Kakshya::MeshData&)> conform;
 };
 
 } // namespace MayaFlux::Nodes::Network

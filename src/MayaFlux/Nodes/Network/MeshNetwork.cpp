@@ -14,7 +14,6 @@ namespace MayaFlux::Nodes::Network {
 
 namespace {
 
-    /** @brief Give a slot the further UV sets its row's source keeps. */
     /** @brief A source's refinement, or none, made once for every row that shows it. */
     using Refinements = std::map<uint64_t, std::shared_ptr<const Kakshya::MeshRefinement>>;
 
@@ -26,19 +25,14 @@ namespace {
         if (!mesh) {
             return nullptr;
         }
-        auto shown = *mesh;
-        Kakshya::groups_to_materials(assembly, source, shown);
-
         const auto [it, inserted] = refinements.try_emplace(source);
         if (inserted) {
             it->second = Kakshya::MeshRefinement::create(assembly, source, levels);
         }
-        if (it->second) {
-            if (auto finer = it->second->apply(shown)) {
-                shown = std::move(*finer);
-            } else {
-                it->second.reset();
-            }
+        const auto conform = Kakshya::drawn_mesh(assembly, source, it->second);
+        const auto shown = conform ? conform(*mesh) : *mesh;
+        if (it->second && shown.vertex_count() != it->second->vertex_count()) {
+            it->second.reset();
         }
 
         auto node = std::make_shared<GpuSync::MeshWriterNode>(shown.vertex_count());
@@ -51,7 +45,11 @@ namespace {
         const std::optional<uint64_t>& source, const Refinements& refinements)
     {
         const auto found = source ? refinements.find(*source) : refinements.end();
-        if (!slot.node || found == refinements.end() || !found->second) {
+        if (!slot.node || found == refinements.end()) {
+            return;
+        }
+        slot.conform = Kakshya::drawn_mesh(assembly, *source, found->second);
+        if (!found->second) {
             return;
         }
         const auto* mesh = assembly.mesh(*source);
@@ -60,13 +58,14 @@ namespace {
         std::memcpy(coarse.data(), bytes->data(), coarse.size() * sizeof(Kakshya::MeshVertex));
 
         slot.refinement = found->second;
-        slot.coarse_rest = std::make_shared<const std::vector<Kakshya::MeshVertex>>(found->second->smoothed(coarse));
+        slot.coarse_rest = std::make_shared<const std::vector<Kakshya::MeshVertex>>(std::move(coarse));
         if (slot.vertex_sets) {
             slot.vertex_sets = std::make_shared<const Kakshya::MeshAssemblyVertexSets>(
                 found->second->apply(*slot.vertex_sets));
         }
     }
 
+    /** @brief Give a slot the further UV sets its row's source keeps. */
     void adopt_vertex_sets(MeshSlot& slot, const Kakshya::MeshAssemblyContainer& assembly,
         const std::optional<uint64_t>& source)
     {
