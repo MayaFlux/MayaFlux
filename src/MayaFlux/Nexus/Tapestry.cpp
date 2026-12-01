@@ -16,21 +16,33 @@ Tapestry::Tapestry(
 {
 }
 
-Tapestry::~Tapestry() = default;
+Tapestry::~Tapestry()
+{
+    shutdown();
+}
 
-namespace {
-
-    void remove_all(Fabric& fabric)
-    {
-        for (const uint32_t id : fabric.all_ids()) {
-            fabric.remove(id);
-        }
+void Tapestry::shutdown()
+{
+    if (std::exchange(m_shut_down, true)) {
+        return;
     }
+    stop_commits();
 
+    const auto fabrics = std::exchange(m_fabrics, {});
+    m_named_fabrics.clear();
+    for (const auto& fabric : fabrics) {
+        fabric->shutdown();
+    }
+    m_expanses.clear();
 }
 
 std::shared_ptr<Fabric> Tapestry::create_fabric(float cell_size)
 {
+    if (m_shut_down) {
+        MF_ERROR(Journal::Component::Nexus, Journal::Context::Init,
+            "Tapestry::create_fabric: the Tapestry has shut down");
+        return nullptr;
+    }
     auto fabric = std::make_shared<Fabric>(m_scheduler, m_event_manager, m_buffers, cell_size);
     fabric->set_id(m_next_id++);
     m_fabrics.push_back(fabric);
@@ -39,6 +51,11 @@ std::shared_ptr<Fabric> Tapestry::create_fabric(float cell_size)
 
 std::shared_ptr<Fabric> Tapestry::create_fabric(std::string name, float cell_size)
 {
+    if (m_shut_down) {
+        MF_ERROR(Journal::Component::Nexus, Journal::Context::Init,
+            "Tapestry::create_fabric: the Tapestry has shut down");
+        return nullptr;
+    }
     if (m_named_fabrics.contains(name)) {
         MF_WARN(Journal::Component::Nexus, Journal::Context::Init,
             "Tapestry::create_fabric: name '{}' already registered, returning existing", name);
@@ -59,16 +76,17 @@ void Tapestry::remove_fabric(const std::shared_ptr<Fabric>& fabric)
     if (it == m_fabrics.end()) {
         return;
     }
-    remove_all(**it);
+    const auto removed = *it;
     m_fabrics.erase(it);
 
     for (auto nit = m_named_fabrics.begin(); nit != m_named_fabrics.end();) {
-        if (nit->second.lock() == fabric) {
+        if (nit->second.lock() == removed) {
             nit = m_named_fabrics.erase(nit);
         } else {
             ++nit;
         }
     }
+    removed->shutdown();
 }
 
 void Tapestry::remove_fabric(std::string_view name)
@@ -80,8 +98,8 @@ void Tapestry::remove_fabric(std::string_view name)
     auto fabric = nit->second.lock();
     m_named_fabrics.erase(nit);
     if (fabric) {
-        remove_all(*fabric);
         std::erase(m_fabrics, fabric);
+        fabric->shutdown();
     }
 }
 
@@ -126,6 +144,11 @@ std::shared_ptr<Expanse> Tapestry::create_expanse(
 
 std::shared_ptr<Expanse> Tapestry::claim(std::string name, std::shared_ptr<Expanse> expanse)
 {
+    if (m_shut_down) {
+        MF_ERROR(Journal::Component::Nexus, Journal::Context::Init,
+            "Tapestry::create_expanse: the Tapestry has shut down");
+        return nullptr;
+    }
     const auto [it, inserted] = m_expanses.try_emplace(std::move(name), std::move(expanse));
     if (!inserted) {
         MF_WARN(Journal::Component::Nexus, Journal::Context::Init,
@@ -147,9 +170,28 @@ void Tapestry::remove_expanse(std::string_view name)
 
 void Tapestry::commit_all()
 {
-    for (auto& fabric : m_fabrics) {
+    const auto fabrics = m_fabrics;
+    for (const auto& fabric : fabrics) {
         fabric->commit();
     }
+}
+
+void Tapestry::commit_every(Vruta::ProcessingToken token)
+{
+    commit_every(0.0, token);
+}
+
+void Tapestry::commit_every(double interval_seconds, Vruta::ProcessingToken token)
+{
+    if (m_shut_down) {
+        return;
+    }
+    Fabric::schedule_commits(*m_scheduler, m_commits, interval_seconds, token, [this] { commit_all(); });
+}
+
+void Tapestry::stop_commits()
+{
+    Fabric::cancel_commits(*m_scheduler, m_commits);
 }
 
 } // namespace MayaFlux::Nexus

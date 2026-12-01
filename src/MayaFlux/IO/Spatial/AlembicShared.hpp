@@ -42,9 +42,8 @@ namespace MayaFlux::IO::alembic {
     inline constexpr const char* k_weight_param = "mayaflux_weight";
     inline constexpr const char* k_orthographic_property = "mayaflux_orthographic_width";
 
-    inline constexpr std::array<const char*, 7> k_map_slots {
-        "baseColor", "normal", "metalness", "roughness", "emissive", "occlusion", "opacity"
-    };
+    /** The opacity map, which a layer table folds into base colour. */
+    inline constexpr const char* k_opacity_slot = "opacity";
 
     inline GeometryScope to_alembic_scope(Kakshya::SpatialScope scope)
     {

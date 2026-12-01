@@ -168,12 +168,10 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/third_party/tinyvdb/NOTICE)
         DESTINATION share/MayaFlux/licenses/tinyvdb)
 endif()
 
-install(TARGETS tinyvdb
-    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
-)
-
-install(TARGETS miniz
-    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+# Vendored static libraries stay out of the shared library directory, where a
+# prefix shared with system packages already holds files of the same names.
+install(TARGETS tinyvdb miniz
+    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}/MayaFlux
 )
 
 install(FILES
@@ -183,6 +181,12 @@ install(FILES
 
 install(FILES ${CMAKE_SOURCE_DIR}/third_party/tinyexr/LICENSE
     DESTINATION share/MayaFlux/licenses/tinyexr)
+
+install(FILES
+    ${CMAKE_SOURCE_DIR}/third_party/basisu/LICENSE
+    ${CMAKE_SOURCE_DIR}/third_party/basisu/NOTICE
+    DESTINATION share/MayaFlux/licenses/basisu
+)
 
 install(FILES ${CMAKE_SOURCE_DIR}/third_party/magic_enum/LICENSE
     DESTINATION share/MayaFlux/licenses/magic_enum)

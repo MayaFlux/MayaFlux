@@ -12,6 +12,8 @@
 #include "MayaFlux/Kakshya/Source/AudioOutputContainer.hpp"
 #include "MayaFlux/Kakshya/Source/CameraContainer.hpp"
 #include "MayaFlux/Kakshya/Semantic/CompositeContainer.hpp"
+#include "MayaFlux/Kakshya/Semantic/MeshAssemblyContainer.hpp"
+#include "MayaFlux/Kakshya/NDData/MeshAssemblyData.hpp"
 #include "MayaFlux/Kakshya/Source/DynamicVideoStream.hpp"
 #include "MayaFlux/Kakshya/Source/SoundFileContainer.hpp"
 #include "MayaFlux/Kakshya/Source/VideoFileContainer.hpp"
@@ -42,8 +44,9 @@
 #include "Composite/XmlWriter.hpp"
 
 #include "Image/EXRWriter.hpp"
+#include "Image/FFmpegImageWriter.hpp"
 #include "Image/ImageExport.hpp"
-#include "Image/STBImageWriter.hpp"
+#include "Image/ImageReader.hpp"
 
 #include "Model/AlembicModelWriter.hpp"
 #include "Model/AssimpModelWriter.hpp"
@@ -98,7 +101,7 @@ IOManager::IOManager(Core::GlobalStreamInfo& stream_info, uint32_t frame_rate, c
         dispatch_frame_request(reader_id);
     };
 
-    STBImageWriter::register_with_registry();
+    FFmpegImageWriter::register_with_registry();
     EXRWriter::register_with_registry();
     VDBWriter::register_with_registry();
     AssimpModelWriter::register_with_registry();
@@ -773,10 +776,10 @@ IOManager::open_camera(const CameraConfig& config)
 }
 
 std::shared_ptr<Buffers::TextureBuffer>
-IOManager::load_image(const std::string& filepath, int desired_channels,
+IOManager::load_image(const std::string& filepath, ImageDecodeOptions options,
     std::optional<Kakshya::Region> region)
 {
-    auto reader = std::make_shared<IO::ImageReader>(desired_channels, std::move(region));
+    auto reader = std::make_shared<IO::ImageReader>(options, std::move(region));
 
     if (!reader->open(filepath)) {
         MF_ERROR(Journal::Component::API, Journal::Context::FileIO,
@@ -1036,11 +1039,33 @@ IOManager::load_mesh(const std::string& filepath, TextureResolver resolver)
         return {};
     }
 
-    if (!resolver)
-        resolver = Detail::make_default_resolver(filepath);
+    std::shared_ptr<const Kakshya::MeshAssemblyContainer> assembly;
+    std::shared_ptr<Buffers::LayerTable> table;
+    if (!resolver) {
+        assembly = reader->create_mesh_assembly();
+        if (assembly) {
+            table = Detail::make_layer_table(assembly->get_data().materials, filepath);
+        }
+        if (!table) {
+            resolver = Detail::make_default_resolver(filepath);
+        }
+    }
 
     auto buffers = reader->create_mesh_buffers(resolver);
     reader->close();
+
+    if (table) {
+        const size_t blank = assembly->get_data().materials.size();
+        size_t index = 0;
+        for (size_t row = 0; row < assembly->get_total_elements() && index < buffers.size(); ++row) {
+            const auto placement = assembly->placement(row);
+            if (!placement || !placement->source || !assembly->mesh(*placement->source)) {
+                continue;
+            }
+            buffers[index++]->set_default_layer_table(table,
+                static_cast<uint32_t>(placement->material.value_or(blank)));
+        }
+    }
 
     if (buffers.empty()) {
         MF_ERROR(Journal::Component::API, Journal::Context::FileIO,
@@ -1074,11 +1099,30 @@ IOManager::load_mesh_network(const std::string& filepath, TextureResolver resolv
         return nullptr;
     }
 
-    if (!resolver)
-        resolver = Detail::make_default_resolver(filepath);
+    std::shared_ptr<const Kakshya::MeshAssemblyContainer> assembly;
+    std::shared_ptr<Buffers::LayerTable> table;
+    if (!resolver) {
+        assembly = reader->create_mesh_assembly();
+        if (assembly) {
+            table = Detail::make_layer_table(assembly->get_data().materials, filepath);
+        }
+        if (!table) {
+            resolver = Detail::make_default_resolver(filepath);
+        }
+    }
 
     auto net = reader->create_mesh_network(resolver);
     reader->close();
+
+    if (net && table) {
+        const size_t blank = assembly->get_data().materials.size();
+        for (uint32_t slot = 0; slot < net->slot_count(); ++slot) {
+            const auto placement = assembly->placement(slot);
+            net->set_slot_entry(slot, static_cast<uint32_t>(
+                placement ? placement->material.value_or(blank) : blank));
+        }
+        net->set_layer_table(table);
+    }
 
     if (!net) {
         MF_ERROR(Journal::Component::API, Journal::Context::FileIO,

@@ -53,7 +53,6 @@ install_arch() {
         "ffmpeg"
         "assimp"
         "alembic"
-        "stb"
         "hidapi"
         "asio"
         "freetype2"
@@ -61,6 +60,7 @@ install_arch() {
         "fontconfig"
         "nlohmann-json"
         "pugixml"
+        "zstd"
         "libpipewire"
     )
     if pacman -Qs jack >/dev/null 2>&1; then
@@ -107,7 +107,6 @@ install_fedora() {
         "ffmpeg-free-devel"
         "assimp-devel"
         "alembic-devel"
-        "stb-devel"
         "tbb-devel"
         "gtest-devel"
         "libshaderc-devel"
@@ -121,6 +120,7 @@ install_fedora() {
         "fontconfig-devel"
         "json-devel"
         "pugixml-devel"
+        "libzstd-devel"
         "pipewire-devel"
         "alsa-lib-devel"
         "dbus-devel"
@@ -162,7 +162,6 @@ install_ubuntu() {
         "libshaderc-dev"
         "libglm-dev"
         "libeigen3-dev"
-        "libstb-dev"
         "ffmpeg"
         "libassimp-dev"
         "libalembic-graphics-dev"
@@ -180,6 +179,7 @@ install_ubuntu() {
         "libdbus-1-dev"
         "nlohmann-json3-dev"
         "libpugixml-dev"
+        "libzstd-dev"
     )
 
     echo -e "${YELLOW}Installing: ${PACKAGES[*]}${NC}"

@@ -1,9 +1,11 @@
 #include "AlembicModelWriter.hpp"
 
+#include "MayaFlux/IO/Detail/MaterialMaps.hpp"
 #include "MayaFlux/IO/Spatial/AlembicShared.hpp"
 
 #include "MayaFlux/IO/FileWriter.hpp"
-#include "MayaFlux/IO/Image/STBImageWriter.hpp"
+#include "MayaFlux/IO/Image/FFmpegImageWriter.hpp"
+#include "MayaFlux/IO/Model/ModelReader.hpp"
 
 #include "MayaFlux/Kakshya/NDData/VertexFormats.hpp"
 #include "MayaFlux/Kakshya/Semantic/MeshAssemblyContainer.hpp"
@@ -962,15 +964,21 @@ namespace {
 
         std::string texture_path(const Kakshya::MeshAssemblyTexture& texture)
         {
-            if (!texture.image) {
+            if (!texture.image && !texture.encoded) {
                 return texture.path;
             }
-            if (const auto found = m_textures.find(texture.image.get()); found != m_textures.end()) {
+            const void* identity = texture.encoded
+                ? static_cast<const void*>(texture.encoded.get())
+                : static_cast<const void*>(texture.image.get());
+            if (const auto found = m_textures.find(identity); found != m_textures.end()) {
                 return found->second;
             }
 
-            const auto bytes = STBImageWriter::encode_png(*texture.image);
-            const std::string name = m_file.stem().string() + "_texture" + std::to_string(m_textures.size()) + ".png";
+            const std::string extension = texture.encoded
+                ? std::string(Detail::block_container(*texture.encoded))
+                : "png";
+            const auto bytes = texture.encoded ? *texture.encoded : FFmpegImageWriter::encode_png(*texture.image);
+            const std::string name = m_file.stem().string() + "_texture" + std::to_string(m_textures.size()) + "." + extension;
             std::ofstream out;
             if (!bytes.empty()) {
                 out.open(m_file.parent_path() / name, std::ios::binary);
@@ -981,7 +989,7 @@ namespace {
                     "AlembicModelWriter: the pixels of '{}' could not be written as PNG", texture.path);
                 return texture.path;
             }
-            m_textures.emplace(texture.image.get(), name);
+            m_textures.emplace(identity, name);
             return name;
         }
 
@@ -995,10 +1003,19 @@ namespace {
             };
             OInt32ArrayProperty(params, prefix + "_wrap").set(Int32ArraySample(wrap.data(), wrap.size()));
             OInt32Property(params, prefix + "_uvSet").set(static_cast<int32_t>(texture.uv_set));
+            if (texture.mag_filter || texture.min_filter || texture.mip_filter) {
+                const auto stated = [](const auto& filter) {
+                    return filter ? static_cast<int32_t>(*filter) : -1;
+                };
+                const std::array<int32_t, 3> filters {
+                    stated(texture.mag_filter), stated(texture.min_filter), stated(texture.mip_filter)
+                };
+                OInt32ArrayProperty(params, prefix + "_filter").set(Int32ArraySample(filters.data(), filters.size()));
+            }
             if (texture.transform) {
-                const std::array<float, 5> held {
-                    texture.transform->offset.x, texture.transform->offset.y,
-                    texture.transform->scale.x, texture.transform->scale.y, texture.transform->rotation
+                const auto& [linear, offset] = *texture.transform;
+                const std::array<float, 6> held {
+                    linear[0].x, linear[0].y, linear[1].x, linear[1].y, offset.x, offset.y
                 };
                 OFloatArrayProperty(params, prefix + "_transform").set(FloatArraySample(held.data(), held.size()));
             }
@@ -1015,11 +1032,9 @@ namespace {
                 maps.base_color = Kakshya::MeshAssemblyTexture { .path = material.diffuse_path };
             }
 
-            const std::array<const std::optional<Kakshya::MeshAssemblyTexture>*, 7> slots {
-                &maps.base_color, &maps.normal, &maps.metalness, &maps.roughness,
-                &maps.emissive, &maps.occlusion, &maps.opacity
-            };
-            if (!surface && std::ranges::none_of(slots, [](const auto* slot) { return slot->has_value(); })) {
+            const bool mapped = maps.opacity
+                || std::ranges::any_of(Detail::k_table_maps, [&maps](const auto& map) { return (maps.*map.member).has_value(); });
+            if (!surface && !mapped) {
                 return;
             }
 
@@ -1036,11 +1051,44 @@ namespace {
                 OFloatProperty(params, "alphaCutoff").set(surface->alpha_cutoff);
                 OInt32Property(params, "alpha").set(static_cast<int32_t>(surface->alpha));
                 OBoolProperty(params, "doubleSided").set(Alembic::Util::bool_t(surface->double_sided));
-            }
-            for (size_t i = 0; i < slots.size(); ++i) {
-                if (*slots[i]) {
-                    write_map(params, std::string(alembic::k_map_slots[i]) + "Map", **slots[i]);
+                OFloatProperty(params, "normalScale").set(surface->normal_scale);
+                OFloatProperty(params, "occlusionStrength").set(surface->occlusion_strength);
+                OBoolProperty(params, "unlit").set(Alembic::Util::bool_t(surface->unlit));
+                const std::array<std::pair<const char*, float>, 15> factors { {
+                    { "ior", surface->ior },
+                    { "transmission", surface->transmission },
+                    { "thickness", surface->thickness },
+                    { "attenuationDistance", surface->attenuation_distance },
+                    { "specular", surface->specular },
+                    { "clearcoat", surface->clearcoat },
+                    { "clearcoatRoughness", surface->clearcoat_roughness },
+                    { "clearcoatNormalScale", surface->clearcoat_normal_scale },
+                    { "sheenRoughness", surface->sheen_roughness },
+                    { "anisotropy", surface->anisotropy },
+                    { "anisotropyRotation", surface->anisotropy_rotation },
+                    { "iridescence", surface->iridescence },
+                    { "iridescenceIor", surface->iridescence_ior },
+                    { "iridescenceThicknessMin", surface->iridescence_thickness_min },
+                    { "dispersion", surface->dispersion },
+                } };
+                for (const auto& [name, value] : factors) {
+                    OFloatProperty(params, name).set(value);
                 }
+                OFloatProperty(params, "iridescenceThicknessMax").set(surface->iridescence_thickness_max);
+                const auto colour = [&params](const char* name, const glm::vec3& value) {
+                    OC3fProperty(params, name).set(C3f(value.r, value.g, value.b));
+                };
+                colour("attenuationColor", surface->attenuation_color);
+                colour("specularColor", surface->specular_color);
+                colour("sheenColor", surface->sheen_color);
+            }
+            for (const auto& map : Detail::k_table_maps) {
+                if (const auto& texture = maps.*map.member) {
+                    write_map(params, std::string(map.name) + "Map", *texture);
+                }
+            }
+            if (maps.opacity) {
+                write_map(params, std::string(alembic::k_opacity_slot) + "Map", *maps.opacity);
             }
         }
 
@@ -1144,7 +1192,7 @@ namespace {
         const Metadata m_none;
         std::vector<std::string> m_material_paths;
         std::map<std::pair<uint64_t, std::optional<uint64_t>>, OObject> m_written;
-        std::unordered_map<const Kakshya::ImageData*, std::string> m_textures;
+        std::unordered_map<const void*, std::string> m_textures;
     };
 
 } // namespace

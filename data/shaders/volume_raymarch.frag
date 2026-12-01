@@ -3,6 +3,7 @@
 #extension GL_GOOGLE_include_directive : enable
 
 #include "include/volume_common.glsl"
+#include "include/radiometry_tone.glsl"
 
 layout(location = 0) in vec3 frag_position;
 layout(location = 1) flat in vec3 eye;
@@ -88,8 +89,8 @@ void main()
 
     for (uint i = 0u; i < steps; ++i) {
         float t = enter + (float(i) + 0.5) * step_length;
-        vec3 world = eye + direction * t;
-        vec3 lattice = (world - lo) / cell;
+        vec3 at = eye + direction * t;
+        vec3 lattice = (at - lo) / cell;
 
         float density = sample_field(lattice, dims) * pc.density_scale;
 
@@ -106,5 +107,5 @@ void main()
         }
     }
 
-    out_color = vec4(accumulated, 1.0 - transmittance);
+    out_color = vec4(surface_shown_color(accumulated), 1.0 - transmittance);
 }

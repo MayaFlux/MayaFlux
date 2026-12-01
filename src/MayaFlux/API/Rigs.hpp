@@ -480,8 +480,8 @@ MAYAFLUX_API std::shared_ptr<Yantra::Vision::VisionWorkflow> create_vision_workf
  * callable answers for it, then the sources of points and curves show their first shot (show_rest).
  * What a reflow plays afterwards, the placement sink and the lanes, is yours to start.
  *
- * Bind materials (MeshAssemblyRealization::bind_materials) before this, so the textured shaders find
- * their images when the buffers are set up.
+ * Bind materials (MeshAssemblyRealization::bind_layer_table or bind_materials) before this, as the
+ * buffers read them when they are set up.
  *
  * @code{.cpp}
  * auto level = Kriya::MeshAssemblyRealization::create(assembly, { .partition = Kakshya::Partitions::instanced(4) });

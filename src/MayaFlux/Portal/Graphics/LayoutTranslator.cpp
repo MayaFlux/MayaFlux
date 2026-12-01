@@ -35,6 +35,9 @@ vk::Format VertexLayoutTranslator::modality_to_vk_format(Kakshya::DataModality m
     case DataModality::SCALAR_F32:
         return vk::Format::eR32Sfloat;
 
+    case DataModality::SCALAR_U32:
+        return vk::Format::eR32Uint;
+
     default:
         MF_WARN(Journal::Component::Portal, Journal::Context::Rendering,
             "Unknown modality for vertex format conversion, defaulting to R32G32B32Sfloat");
@@ -105,7 +108,7 @@ uint32_t VertexLayoutTranslator::get_modality_size_bytes(Kakshya::DataModality m
 
     switch (modality) {
     case DataModality::VERTICES_3D:
-        return 68;
+        return 72;
     case DataModality::VERTEX_POSITIONS_3D:
     case DataModality::VERTEX_NORMALS_3D:
     case DataModality::VERTEX_TANGENTS_3D:
@@ -128,6 +131,7 @@ uint32_t VertexLayoutTranslator::get_modality_size_bytes(Kakshya::DataModality m
         return 64; // 4x4 * float32
 
     case DataModality::SCALAR_F32:
+    case DataModality::SCALAR_U32:
     default:
         return 4;
     }

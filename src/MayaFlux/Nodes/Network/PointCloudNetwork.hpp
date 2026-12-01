@@ -276,7 +276,16 @@ public:
 
     void set_operator(std::unique_ptr<NetworkOperator> op);
 
+    /**
+     * @brief Say that the cloud's vertices' scalars are full widths in their positions'
+     *        own units, which the buffer takes into RenderConfig::unit_extents where
+     *        that is unset.
+     */
+    void set_unit_extents(bool enabled) { m_unit_extents = enabled; }
+    [[nodiscard]] bool has_unit_extents() const { return m_unit_extents; }
+
 private:
+    bool m_unit_extents {};
     size_t m_num_points {};
     Kinesis::SamplerBounds m_bounds;
     Kinesis::SpatialDistribution m_init_mode { Kinesis::SpatialDistribution::RANDOM_CUBE };

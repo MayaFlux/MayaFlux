@@ -20,6 +20,7 @@ class VideoContainerBuffer;
 class SoundContainerBuffer;
 class VolumeGridBuffer;
 class ComputeMeshBuffer;
+class LayerTable;
 }
 
 namespace MayaFlux::Vruta {
@@ -68,6 +69,82 @@ using MaterialResolver = std::function<std::shared_ptr<Core::VKImage>(const Kaks
  * binds one must retain it.
  */
 MAYAFLUX_API MaterialResolver make_material_resolver(const std::string& filepath);
+
+/**
+ * @brief A LayerTable of an imported asset's materials, for the layered shaders.
+ *
+ * Entry n is material n, and one blank entry follows them for what has no material.
+ *
+ * Each entry has nineteen images (base colour with any opacity map as alpha, normal,
+ * metalness, roughness, emissive, occlusion, transmission, thickness, specular, specular
+ * colour, clearcoat, clearcoat roughness, clearcoat normal, sheen colour, sheen roughness,
+ * anisotropy, iridescence, iridescence thickness, lightmap) and 49 values, laid out as
+ * include/layer_surface.glsl reads them: the surface's factors, up to three further UV sets,
+ * and for each image the two columns of its UV matrix, then its UV offset, wrap u plus four
+ * times wrap v, and colour channel plus four times the place of its UV set among the three. A
+ * negative metallic or roughness leaves the renderer's. The UV values apply to stored
+ * coordinates as matrix * uv + offset.
+ *
+ * Maps of older lighting models fill what a material leaves empty: specular tints
+ * reflectance, reflection stands as metalness, ambient as occlusion unless it is the
+ * colour map, shininess becomes roughness, and a height map becomes normals, or is
+ * taken as them where it is coloured. Displacement maps are not drawn.
+ *
+ * A base colour factor multiplies its image. A diffuse colour from a format
+ * without one (FBX, OBJ) is replaced by the image, keeping only its opacity.
+ *
+ * Embedded textures are used, and named ones are looked for as written, in a
+ * textures folder and beside the file. 8 bit colour is uploaded as sRGB, 16 bit
+ * colour is decoded to float, and float colour and all data are kept as stored.
+ *
+ * @param materials The materials of the assembly read from the file.
+ * @param model_path The file they came from.
+ * @param max_extent Largest width or height of an image. Zero keeps the sources'.
+ * @return nullptr for no materials or a table that cannot be made.
+ */
+MAYAFLUX_API std::shared_ptr<Buffers::LayerTable> make_layer_table(
+    const std::vector<Kakshya::MeshAssemblyMaterial>& materials,
+    const std::string& model_path,
+    uint32_t max_extent = 0);
+
+/** @brief Whether a table has the images and values make_layer_table gives each entry. */
+MAYAFLUX_API bool holds_materials(const Buffers::LayerTable& table);
+
+/**
+ * @brief The material an entry of a make_layer_table table draws, read back from it.
+ *
+ * Images are carried as 8 bit pixels at the table's size, float colour encoded as
+ * sRGB. Metalness and roughness come back packed into one image, green and blue.
+ * Values written since the table was made are kept. Blocking.
+ *
+ * @return nullopt for the blank entry, one past it, or a table of another layout.
+ */
+MAYAFLUX_API std::optional<Kakshya::MeshAssemblyMaterial> read_layer_material(
+    const Buffers::LayerTable& table, uint32_t entry);
+
+/**
+ * @brief Write what a buffer samples to one .npz file: a LayerTable of any layout and loose
+ *        images, either of which may be absent.
+ *
+ * Images are held as pixels in their own formats, block compressed ones with every mip level, and
+ * a table's with the values and sampling it has now. Blocking.
+ *
+ * @return false, with the reason logged, where there is nothing to write or it cannot be read or written.
+ */
+MAYAFLUX_API bool write_layer_file(const std::string& path,
+    const std::shared_ptr<Buffers::LayerTable>& table,
+    const std::vector<std::shared_ptr<Core::VKImage>>& textures = {});
+
+/** @brief A table, or null, and loose images, null where none was. */
+using LayerFile = std::pair<std::shared_ptr<Buffers::LayerTable>, std::vector<std::shared_ptr<Core::VKImage>>>;
+
+/**
+ * @brief The table and images of a file write_layer_file() wrote, made again.
+ *
+ * The caller holds each image and releases it with TextureLoom::release_image.
+ * @return nullopt, with the reason logged, where the file or one of its images cannot be made.
+ */
+MAYAFLUX_API std::optional<LayerFile> read_layer_file(const std::string& path);
 
 std::shared_ptr<Buffers::VideoContainerBuffer> create_video_container_buffer(
     const std::shared_ptr<Buffers::BufferManager>& buffer_manager,

@@ -37,7 +37,6 @@ BuildRequires:  vulkan-validation-layers
 BuildRequires:  ffmpeg-free-devel
 BuildRequires:  assimp-devel
 BuildRequires:  alembic-devel
-BuildRequires:  stb-devel
 BuildRequires:  tbb-devel
 BuildRequires:  gtest-devel
 BuildRequires:  libshaderc-devel
@@ -52,6 +51,7 @@ BuildRequires:  utf8proc-devel
 BuildRequires:  fontconfig-devel
 BuildRequires:  json-devel
 BuildRequires:  pugixml-devel
+BuildRequires:  libzstd-devel
 BuildRequires:  pipewire-devel
 BuildRequires:  alsa-lib-devel
 BuildRequires:  dbus-devel
@@ -80,7 +80,6 @@ Requires:       vulkan-validation-layers
 Requires:       ffmpeg-free-devel
 Requires:       assimp-devel
 Requires:       alembic-devel
-Requires:       stb-devel
 Requires:       tbb-devel
 Requires:       gtest-devel
 Requires:       libshaderc-devel
@@ -97,12 +96,15 @@ Requires:       pipewire-devel
 Requires:       alsa-lib-devel
 Requires:       json-devel
 Requires:       pugixml-devel
+Requires:       libzstd-devel
 
 Provides:       mayaflux = %{version}-%{release}
 Provides:       bundled(tinyvdb)
 Provides:       bundled(tinyexr)
 Provides:       bundled(miniz)
 Provides:       bundled(magic_enum)
+Provides:       bundled(basis_universal) = 2.50
+Provides:       bundled(dlpack) = 1.4
 Conflicts:      mayaflux
 
 %description
@@ -162,8 +164,7 @@ EOF
 %{_libdir}/libMayaFluxLib.so*
 %{_libdir}/libMayaFluxHost.so*
 %{_libdir}/libLila.so*
-%{_libdir}/libminiz.a
-%{_libdir}/libtinyvdb.a
+%{_libdir}/MayaFlux/
 %{_includedir}/MayaFlux/
 %{_includedir}/Lila/
 %{_datadir}/MayaFlux/

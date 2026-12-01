@@ -197,6 +197,7 @@ public:
     /**
      * @brief Read an image into host memory.
      * Managed images use host image copy. Swapchain images use GPU readback.
+     * @param size The base level's bytes, or those of every level packed from the largest.
      * @param restore_layout Layout to restore after the copy.
      * @param restore_stage Pipeline stage that consumes the restored image.
      */
@@ -216,6 +217,23 @@ public:
         uint32_t layer,
         const void* data,
         size_t size);
+
+    /**
+     * @brief Copy one array layer between two images of the same size and texel block, without conversion.
+     *
+     * Copies every mip level the images share. Both are returned to the layout
+     * they held, or shader read when it was transient.
+     * @return True if the copy was recorded, executed or submitted.
+     */
+    bool copy_image_layer(
+        const std::shared_ptr<VKImage>& src,
+        const std::shared_ptr<VKImage>& dst,
+        uint32_t src_layer,
+        uint32_t dst_layer,
+        SubmitMode mode = SubmitMode::IMMEDIATE);
+
+    /** @brief True when the device has textureCompressionBC, which the backend enables whenever it is there. */
+    [[nodiscard]] bool supports_block_compression() const;
 
     /**
      * @brief Whether a blit between two formats is supported with a filter.
@@ -409,6 +427,13 @@ private:
         uint32_t layer_count,
         const void* data,
         size_t size);
+    /** @brief Upload through a staging buffer, for formats the host cannot copy into. Blocking. */
+    void upload_image_staged(
+        const std::shared_ptr<VKImage>& image,
+        uint32_t base_layer,
+        uint32_t layer_count,
+        const void* data,
+        size_t size);
     void download_image_host(
         const std::shared_ptr<VKImage>& image,
         void* data,
@@ -434,6 +459,9 @@ private:
 
     std::vector<std::shared_ptr<Buffers::VKBuffer>> m_managed_buffers;
     std::map<std::shared_ptr<Buffers::VKBuffer>, std::shared_ptr<BufferAllocation>, std::owner_less<>> m_buffer_allocations;
+
+    /** @brief The allocations made through the service's allocate_raw_buffer, by buffer handle. */
+    std::unordered_map<VkBuffer, std::shared_ptr<BufferAllocation>> m_raw_allocations;
     std::map<std::shared_ptr<VKImage>, std::shared_ptr<ImageAllocation>, std::owner_less<>> m_image_allocations;
     std::shared_ptr<Memory::SnapshotCell<AllocationSizes>> m_buffer_allocation_sizes =
         std::make_shared<Memory::SnapshotCell<AllocationSizes>>();

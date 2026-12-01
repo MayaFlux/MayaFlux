@@ -3,6 +3,8 @@
 #include "MayaFlux/Buffers/BufferProcessingChain.hpp"
 #include "MayaFlux/Buffers/Shaders/RenderProcessor.hpp"
 #include "MayaFlux/Buffers/Shaders/SkinProcessor.hpp"
+#include "MayaFlux/Buffers/Textures/LayerTable.hpp"
+#include "MayaFlux/Buffers/Staging/StagingUtils.hpp"
 #include "MayaFlux/Kinesis/Polyhedral/AffineBlend.hpp"
 #include "MayaFlux/Nodes/Network/MeshNetwork.hpp"
 #include "MayaFlux/Nodes/Network/Operators/GpuFieldOperator.hpp"
@@ -17,6 +19,25 @@
 #include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
 
 namespace MayaFlux::Buffers {
+
+namespace {
+
+    /** The specialization constant of the alpha below which the textured mesh shaders discard. */
+    constexpr uint32_t k_alpha_cutoff_constant = 15;
+
+
+    std::string layered_fragment(const std::string& named)
+    {
+        if (named.empty() || named == "mesh_network.frag.spv" || named == "mesh_network_textured.frag.spv") {
+            return "mesh_network_layered.frag.spv";
+        }
+        if (named == "mesh_network_lit.frag.spv" || named == "mesh_network_textured_lit.frag.spv") {
+            return "mesh_network_layered_lit.frag.spv";
+        }
+        return named;
+    }
+
+}
 
 // =============================================================================
 // Construction
@@ -41,7 +62,6 @@ MeshNetworkBuffer::MeshNetworkBuffer(
     RenderConfig defaults;
     defaults.topology = Portal::Graphics::PrimitiveTopology::TRIANGLE_LIST;
     set_default_render_config(defaults);
-    set_needs_depth_attachment(true);
 
     m_render_config = defaults;
 
@@ -87,6 +107,7 @@ void MeshNetworkBuffer::setup_rendering(const RenderConfig& config)
         m_diffuse_binding = config.default_texture_binding;
     }
 
+    m_render_config.default_sampler = config.default_sampler;
     m_render_config.target_window = config.target_window;
     m_render_config.target_images = config.target_images;
     m_render_config.depth_test = config.depth_test;
@@ -134,21 +155,31 @@ void MeshNetworkBuffer::setup_rendering(const RenderConfig& config)
 
     const auto slot_count = static_cast<uint32_t>(m_network->slot_count());
 
-    const bool has_slot_textures = std::ranges::any_of(
-        m_network->slots(),
-        [](const auto& slot) { return slot.diffuse_texture != nullptr; });
+    adopt_network_table();
 
-    const bool textured = m_diffuse_texture != nullptr
-        || !m_render_config.default_texture_binding.empty()
-        || has_slot_textures;
+    const bool layered = m_layer_table != nullptr;
+
+    const bool has_slot_textures = !layered
+        && std::ranges::any_of(
+            m_network->slots(),
+            [](const auto& slot) { return slot.diffuse_texture != nullptr; });
+
+    const bool textured = !layered
+        && (m_diffuse_texture != nullptr
+            || !m_render_config.default_texture_binding.empty()
+            || has_slot_textures);
 
     if (textured && m_render_config.default_texture_binding.empty())
         m_render_config.default_texture_binding = m_diffuse_binding;
 
     if (m_render_config.vertex_shader.empty())
         m_render_config.vertex_shader = "mesh_network.vert.spv";
+    if (layered && m_render_config.vertex_shader == "mesh_network.vert.spv")
+        m_render_config.vertex_shader = "mesh_network_layered.vert.spv";
 
-    if (m_render_config.fragment_shader.empty()) {
+    if (layered) {
+        m_render_config.fragment_shader = layered_fragment(m_render_config.fragment_shader);
+    } else if (m_render_config.fragment_shader.empty()) {
         m_render_config.fragment_shader = textured
             ? "mesh_network_textured.frag.spv" : "mesh_network.frag.spv";
     }
@@ -165,11 +196,27 @@ void MeshNetworkBuffer::setup_rendering(const RenderConfig& config)
             0, 3, vk::DescriptorType::eCombinedImageSampler);
     }
 
+    if (layered) {
+        m_layer_table->declare_bindings(sc);
+        sc.bindings["slotEntries"] = ShaderBinding(
+            0, LayerTable::k_entries_binding, vk::DescriptorType::eStorageBuffer);
+    }
+
     uint32_t binding_idx = 4;
     for (const auto& entry : m_render_config.additional_textures)
         sc.bindings[entry.name] = ShaderBinding(0, binding_idx++, vk::DescriptorType::eCombinedImageSampler);
 
+    const bool transparent = layered ? m_layer_table->blends() : m_diffuse_blends;
+    if (transparent && textured) {
+        sc.specialization_constants[k_alpha_cutoff_constant] = std::bit_cast<uint32_t>(0.0F);
+    }
+
     apply_render_config(m_render_config, sc);
+    m_render_processor->set_transparent(transparent);
+    m_render_processor->set_transmitting(layered && m_layer_table->transmits());
+    if (!m_render_config.depth_test) {
+        m_render_processor->enable_depth_test(Portal::Graphics::CompareOp::LESS_OR_EQUAL);
+    }
 
     auto self = std::dynamic_pointer_cast<MeshNetworkBuffer>(shared_from_this());
     m_render_processor->set_buffer_vertex_layout(self, vertex_layout);
@@ -177,16 +224,33 @@ void MeshNetworkBuffer::setup_rendering(const RenderConfig& config)
     if (m_render_config.triangulate) {
         auto mill_spec = m_render_processor->get_mill_spec();
         mill_spec.use_vertex_extent = false;
+        mill_spec.record_sources = layered;
         m_render_processor->set_mill_spec(mill_spec);
     }
 
-    if (has_slot_textures) {
+    if (layered) {
+        bind_layer_table();
+    } else if (has_slot_textures) {
         const auto& slots = m_network->slots();
         const auto& order = m_network->sorted_indices();
         for (uint32_t i = 0; i < static_cast<uint32_t>(order.size()); ++i) {
             const auto& slot = slots[order[i]];
-            if (slot.diffuse_texture)
-                m_render_processor->bind_texture({ .image = slot.diffuse_texture, .binding = 3 + i });
+            if (!slot.diffuse_texture) {
+                if (!m_diffuse_texture && !m_untextured) {
+                    constexpr std::array<uint8_t, 4> clear {};
+                    m_untextured = Portal::Graphics::get_texture_manager().create_2d(
+                        1, 1, Portal::Graphics::ImageFormat::RGBA8, clear.data());
+                }
+                if (const auto& stand_in = m_diffuse_texture ? m_diffuse_texture : m_untextured) {
+                    m_render_processor->bind_texture({ .image = stand_in, .binding = 3 + i });
+                }
+            } else {
+                auto sampler = m_render_config.default_sampler;
+                if (const auto held = m_slot_samplers.find(order[i]); !sampler && held != m_slot_samplers.end())
+                    sampler = held->second;
+                m_render_processor->bind_texture(
+                    { .image = slot.diffuse_texture, .sampler = sampler, .binding = 3 + i });
+            }
         }
     } else if (m_diffuse_texture && !m_render_config.default_texture_binding.empty()) {
         m_render_processor->bind_texture({ .name = m_render_config.default_texture_binding, .image = m_diffuse_texture });
@@ -200,10 +264,63 @@ void MeshNetworkBuffer::setup_rendering(const RenderConfig& config)
         shared_from_this());
 
     MF_INFO(Journal::Component::Buffers, Journal::Context::Init,
-        "MeshNetworkBuffer::setup_rendering: vert={} frag={} textured={}",
+        "MeshNetworkBuffer::setup_rendering: vert={} frag={} textured={} layered={}",
         m_render_config.vertex_shader,
         m_render_config.fragment_shader,
-        textured);
+        textured,
+        layered);
+}
+
+void MeshNetworkBuffer::set_layer_table(const std::shared_ptr<LayerTable>& table)
+{
+    if (m_render_processor) {
+        MF_ERROR(Journal::Component::Buffers, Journal::Context::Init,
+            "MeshNetworkBuffer::set_layer_table: rendering is already set up, so the table is not taken");
+        return;
+    }
+    m_layer_table = table;
+}
+
+void MeshNetworkBuffer::adopt_network_table()
+{
+    const auto table = m_network->get_layer_table();
+    if (!table || m_layer_table || m_diffuse_texture
+        || std::ranges::any_of(m_network->slots(), [](const auto& slot) { return slot.diffuse_texture != nullptr; })) {
+        return;
+    }
+
+    const auto& vertex = m_render_config.vertex_shader;
+    const auto& fragment = m_render_config.fragment_shader;
+    const bool own_vertex = !vertex.empty()
+        && vertex != "mesh_network.vert.spv" && vertex != "mesh_network_layered.vert.spv";
+    const bool own_fragment = !fragment.empty()
+        && layered_fragment(fragment) == fragment
+        && fragment != "mesh_network_layered.frag.spv" && fragment != "mesh_network_layered_lit.frag.spv";
+
+    if (!own_vertex && !own_fragment && m_render_config.default_texture_binding.empty()) {
+        m_layer_table = table;
+        return;
+    }
+
+    auto& loom = Portal::Graphics::get_texture_manager();
+    for (uint32_t slot = 0; slot < m_network->slot_count(); ++slot) {
+        m_diffuse_blends = m_diffuse_blends || table->blends(m_network->get_slot(slot).entry);
+        if (const auto sampler = table->sampler_of(m_network->get_slot(slot).entry, 0)) {
+            m_slot_samplers.insert_or_assign(slot, *sampler);
+        }
+        if (const auto colour = table->copy_image(m_network->get_slot(slot).entry, 0)) {
+            m_network->set_slot_texture(slot, colour);
+            loom.release_image(colour);
+        }
+    }
+}
+
+void MeshNetworkBuffer::bind_layer_table()
+{
+    const auto self = std::dynamic_pointer_cast<VKBuffer>(shared_from_this());
+    m_layer_table->bind_arrays(m_render_processor, m_render_config.default_sampler);
+    m_processor->enable_slot_entries(self);
+    m_processor->enable_extra_uvs(self);
 }
 
 bool MeshNetworkBuffer::set_slot_palette(uint32_t slot, std::vector<glm::mat4> palette)
@@ -287,6 +404,12 @@ void MeshNetworkBuffer::wire_skin_passes(size_t record_bytes)
                 });
         }
 
+        if (!follows_joints && !slot.palette.empty() && slot.skin
+            && !entry.processor->set_palette(slot.palette)) {
+            MF_ERROR(Journal::Component::Buffers, Journal::Context::Init,
+                "MeshNetworkBuffer: the palette of slot {} does not match its skin", entry.slot);
+        }
+
         entry.processor->set_first_vertex_source(
             [weak = std::weak_ptr<Nodes::Network::MeshNetwork>(m_network), slot = entry.slot]() -> uint32_t {
                 const auto network = weak.lock();
@@ -365,6 +488,10 @@ void MeshNetworkBuffer::wire_field_pass(size_t record_bytes)
 MeshNetworkBuffer::~MeshNetworkBuffer()
 {
     Portal::Graphics::get_texture_manager().release_image(m_diffuse_texture);
+    Portal::Graphics::get_texture_manager().release_image(m_untextured);
+    for (auto& slot : get_buffer_resources().back_buffers) {
+        retire_slot(slot);
+    }
 }
 
 // =============================================================================

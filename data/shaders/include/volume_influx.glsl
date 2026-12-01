@@ -53,9 +53,9 @@ void main()
 
     vec3 cell = vec3(pc.cell_size_x, pc.cell_size_y, pc.cell_size_z);
     vec3 lo = vec3(pc.bounds_min_x, pc.bounds_min_y, pc.bounds_min_z);
-    vec3 world = lo + (vec3(gid) + 0.5) * cell;
+    vec3 at = lo + (vec3(gid) + 0.5) * cell;
 
-    float s = shape(world, pc.elapsed);
+    float s = shape(at, pc.elapsed);
 
     field_out[index] = field_in[index] + s * pc.rate * pc.time_step;
 }

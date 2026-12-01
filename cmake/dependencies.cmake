@@ -18,6 +18,7 @@ if(WIN32)
     find_package(utf8proc CONFIG REQUIRED)
     find_package(nlohmann_json CONFIG REQUIRED)
     find_package(pugixml CONFIG REQUIRED)
+    find_package(zstd CONFIG REQUIRED)
 
     cmake_path(CONVERT "$ENV{LLVM_DEV_DIR}" TO_CMAKE_PATH_LIST _llvm_hint NORMALIZE)
     cmake_path(CONVERT "$ENV{Clang_DEV_DIR}" TO_CMAKE_PATH_LIST _clang_hint NORMALIZE)
@@ -86,6 +87,7 @@ else()
     pkg_check_modules(UTF8PROC REQUIRED IMPORTED_TARGET libutf8proc)
     pkg_check_modules(nlohmann_json REQUIRED IMPORTED_TARGET nlohmann_json)
     pkg_check_modules(PUGIXML REQUIRED IMPORTED_TARGET pugixml)
+    pkg_check_modules(ZSTD REQUIRED IMPORTED_TARGET libzstd)
 
     set(MAYAFLUX_EIGEN_INCLUDE ${Eigen_INCLUDE_DIRS})
     list(GET FREETYPE_INCLUDE_DIRS 0 MAYAFLUX_FREETYPE_INCLUDE)
@@ -133,6 +135,33 @@ target_include_directories(tinyvdb PUBLIC
     $<INSTALL_INTERFACE:include/MayaFlux/thirdparty/tinyvdb>
 )
 target_link_libraries(tinyvdb PUBLIC miniz)
+
+add_library(basisu_transcoder STATIC
+    ${CMAKE_SOURCE_DIR}/third_party/basisu/transcoder/basisu_transcoder.cpp
+)
+set_target_properties(basisu_transcoder PROPERTIES
+    POSITION_INDEPENDENT_CODE ON
+    CXX_STANDARD 17
+    CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON
+)
+target_compile_definitions(basisu_transcoder PUBLIC
+    BASISD_SUPPORT_KTX2=1
+    BASISD_SUPPORT_KTX2_ZSTD=1
+)
+target_compile_options(basisu_transcoder PRIVATE
+    $<IF:$<CXX_COMPILER_ID:MSVC>,/w,-w>
+    $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-fno-strict-aliasing>
+)
+target_include_directories(basisu_transcoder SYSTEM PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}/third_party/basisu/transcoder>
+)
+if(WIN32)
+    target_link_libraries(basisu_transcoder PRIVATE
+        $<IF:$<TARGET_EXISTS:zstd::libzstd_shared>,zstd::libzstd_shared,zstd::libzstd_static>)
+else()
+    target_link_libraries(basisu_transcoder PRIVATE PkgConfig::ZSTD)
+endif()
 
 add_library(magic_enum INTERFACE)
 target_include_directories(magic_enum INTERFACE

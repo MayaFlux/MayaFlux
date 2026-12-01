@@ -11,8 +11,8 @@ namespace MayaFlux::Buffers {
 class StateFieldBuffer;
 
 /**
- * @brief The spec of the Skin kernel: rest, joints, weights, palette, vertices, deltas and
- *        morph_weights, in that binding order.
+ * @brief The spec of the Skin kernel: rest, joints, weights, palette, vertices, deltas,
+ *        morph_weights and ranges, in that binding order.
  * @param workgroup Invocations per group, from 1 to 1024.
  */
 [[nodiscard]] MAYAFLUX_API Portal::Graphics::ShaderSpec skin_spec(uint32_t workgroup = 256);
@@ -33,7 +33,7 @@ class StateFieldBuffer;
  *
  * Every cycle it reads the rest position, normal and tangent of each vertex, adds each morph
  * target's difference from the rest by that target's weight, blends the palette matrices of the
- * vertex's joints by its weights and writes the result into the attached buffer, leaving every
+ * vertex's joints by its weights, as the skin's blend says, and writes the result into the attached buffer, leaving every
  * other word of a record as the producer uploaded it. Either of the two may be absent. The rest
  * records, joints, weights, target differences and palette live as state fields of the buffer.
  * Because it writes from the rest records and never from the vertices it last wrote, it needs no
@@ -151,9 +151,11 @@ private:
         uint32_t stride_words {};
         uint32_t palette_base {};
         uint32_t target_count {};
+        uint32_t dual_quaternion {};
+        uint32_t dual_base {};
     };
 
-    static_assert(sizeof(PushBlock) == 20);
+    static_assert(sizeof(PushBlock) == 28);
 
     std::shared_ptr<const Kakshya::MeshSkin> m_skin;
     std::shared_ptr<const Kakshya::MeshMorphTargets> m_morphs;
@@ -175,7 +177,7 @@ private:
 
     std::shared_ptr<StateFieldBuffer> m_state_buffer;
     std::shared_ptr<VKBuffer> m_staging;
-    std::array<uint32_t, 7> m_binding_index {};
+    std::array<uint32_t, 9> m_binding_index {};
     bool m_declared {};
     bool m_rest_pending {};
     bool m_rest_fits { true };

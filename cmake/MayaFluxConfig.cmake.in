@@ -239,7 +239,7 @@ endif()
 
 if(NOT TARGET miniz)
     find_library(MINIZ_LIB NAMES miniz
-        PATHS "${_MAYAFLUX_LIBDIR}"
+        PATHS "${_MAYAFLUX_LIBDIR}/MayaFlux"
         NO_DEFAULT_PATH
     )
     add_library(miniz STATIC IMPORTED)
@@ -259,7 +259,7 @@ endif()
 
 if(NOT TARGET tinyvdb)
     find_library(TINYVDB_LIB NAMES tinyvdb
-        PATHS "${_MAYAFLUX_LIBDIR}"
+        PATHS "${_MAYAFLUX_LIBDIR}/MayaFlux"
         NO_DEFAULT_PATH
     )
     add_library(tinyvdb STATIC IMPORTED)

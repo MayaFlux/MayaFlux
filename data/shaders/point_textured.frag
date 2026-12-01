@@ -1,6 +1,7 @@
 #version 460
 
 #include "include/mill_shape.glsl"
+#include "include/radiometry_tone.glsl"
 
 layout(location = 0) in vec3 in_color;
 layout(location = 2) in vec2 in_uv;
@@ -16,12 +17,12 @@ void main()
         discard;
 
     if (mill_is_wire(in_uv)) {
-        out_color = vec4(in_color, coverage);
+        out_color = vec4(surface_shown_color(in_color), coverage);
         return;
     }
 
     vec2 sample_uv = mill_is_point(in_uv) ? mill_point_coord(in_uv)
         : (MILL_ACTIVE ? mill_surface_uv(in_uv) : gl_PointCoord);
     vec4 tex = texture(texSampler, sample_uv);
-    out_color = vec4(in_color * tex.rgb, tex.a * coverage);
+    out_color = vec4(surface_shown_color(in_color * tex.rgb), tex.a * coverage);
 }

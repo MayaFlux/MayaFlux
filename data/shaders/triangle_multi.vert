@@ -17,18 +17,18 @@ layout(set = 0, binding = 0) uniform RenderTransformBlock {
 
 layout(location = 0) out vec3 out_color;
 layout(location = 1) out vec2 out_uv;
-layout(location = 2) out vec3 out_world_pos;
+layout(location = 2) out vec3 out_placed_pos;
 layout(location = 3) out float out_weight;
 layout(location = 7) out vec3 out_normal;
 layout(location = 8) flat out vec4 out_eye;
 
 void main()
 {
-    vec4 world_pos = pc.geometry * vec4(in_position, 1.0);
-    gl_Position = pc.projection * pc.view * world_pos;
+    vec4 placed_pos = pc.geometry * vec4(in_position, 1.0);
+    gl_Position = pc.projection * pc.view * placed_pos;
     out_color = in_color;
     out_uv = in_uv;
-    out_world_pos = world_pos.xyz;
+    out_placed_pos = placed_pos.xyz;
     out_weight = in_weight;
     out_normal = transpose(inverse(mat3(pc.geometry))) * in_normal;
     out_eye = view_eye(pc.view, pc.projection);

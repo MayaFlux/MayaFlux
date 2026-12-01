@@ -5,6 +5,7 @@ struct AVFormatContext;
 struct AVStream;
 struct AVDictionaryEntry;
 struct AVDictionary;
+struct AVIOContext;
 }
 
 #include "MayaFlux/Transitive/Reflect/Describe.hpp"
@@ -87,6 +88,17 @@ public:
      * @return True on success; false sets internal error string.
      */
     bool open(const std::string& filepath);
+
+    /**
+     * @brief Open media held in memory, identified by its content.
+     *
+     * Reads only the container header, so stream parameters that need packets to
+     * be known are left unset.
+     *
+     * @param bytes Must stay valid until close().
+     * @return True on success; false sets internal error string.
+     */
+    bool open_memory(std::span<const uint8_t> bytes);
 
     /**
      * @brief Close the format context and release all demux resources.
@@ -202,7 +214,13 @@ public:
     AVFormatContext* format_context = nullptr; ///< Owned; freed in destructor.
 
 private:
+    static int read_memory(void* opaque, uint8_t* buffer, int size);
+    static int64_t seek_memory(void* opaque, int64_t offset, int whence);
+
     std::string m_last_error;
+    AVIOContext* m_io = nullptr;
+    std::span<const uint8_t> m_memory;
+    size_t m_memory_position = 0;
 
     static std::atomic<bool> s_ffmpeg_initialized;
     static std::mutex s_ffmpeg_init_mutex;

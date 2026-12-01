@@ -37,7 +37,7 @@ MF_DESCRIBE(FieldControls)
  * ACCUMULATE mode: applies on top of current state. Produces drift
  * and evolution, frame-rate dependent.
  *
- * Works with both PointVertex and LineVertex (identical 68-byte layout).
+ * Works with both PointVertex and LineVertex (identical 72-byte layout).
  *
  * Implemented targets:
  *   POSITION   VectorField displacement added to position
@@ -214,7 +214,7 @@ private:
     std::vector<Kinesis::SpatialField> m_scalar_fields;
     std::vector<Kinesis::UVField> m_uv_fields;
 
-    static constexpr size_t k_stride = 68;
+    static constexpr size_t k_stride = sizeof(Kakshya::Vertex);
     static constexpr size_t k_position_offset = 0;
     static constexpr size_t k_color_offset = 12;
     static constexpr size_t k_scalar_offset = 28;

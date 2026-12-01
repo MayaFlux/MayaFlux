@@ -41,8 +41,12 @@ class StateDecoder;
  *
  * Spatial queries read the last published snapshot and are safe from any
  * thread.
+ *
+ * Any callback the Fabric runs may remove entities, expanses or the Fabric's own
+ * wirings, including its own. The removal is seen at once, and what the entity
+ * holds is released when its last running callback returns.
  */
-class MAYAFLUX_API Fabric {
+class MAYAFLUX_API Fabric : public std::enable_shared_from_this<Fabric> {
 public:
     enum class Kind : uint8_t {
         Emitter,
@@ -82,6 +86,16 @@ public:
         float cell_size = 1.0F);
 
     ~Fabric();
+
+    /**
+     * @brief Release everything the Fabric holds and refuse any more. Final.
+     *
+     * Stops the commit schedule, fires the exits of every Expanse, then removes
+     * every entity as remove() does. Afterwards wire() yields a Wiring that does
+     * nothing, and expanses and commit schedules are ignored. The destructor
+     * calls this.
+     */
+    void shutdown();
 
     Fabric(const Fabric&) = delete;
     Fabric& operator=(const Fabric&) = delete;
@@ -136,9 +150,10 @@ public:
     /**
      * @brief Remove a registered object by id, cancelling any associated tasks.
      *
-     * Runs the wiring's detach callbacks and releases what the object holds: an
-     * attached buffer gets its placement back and its audio and render sinks are
-     * unregistered.
+     * Fires the exits of the Expanses it was inside, runs the wiring's detach
+     * callbacks and releases what the object holds: an attached buffer gets its
+     * placement back, its audio and render sinks are unregistered and its id
+     * returns to zero.
      *
      * @param id Stable id assigned at registration.
      */
@@ -194,7 +209,7 @@ public:
     void set_all(const C& incoming)
     {
         for (auto& [id, reg] : m_registrations) {
-            std::visit([&incoming](const auto& ptr) { ptr->set(incoming); }, reg.member);
+            std::visit([&incoming](const auto& ptr) { ptr->set(incoming); }, reg->member);
         }
     }
 
@@ -207,9 +222,10 @@ public:
     template <typename C, typename Make>
     void set_each(const Make& make)
     {
-        for (auto& [id, reg] : m_registrations) {
-            if (const std::optional<C> incoming = make(id)) {
-                std::visit([&incoming](const auto& ptr) { ptr->set(*incoming); }, reg.member);
+        for (const uint32_t id : all_ids()) {
+            const std::optional<C> incoming = make(id);
+            if (const auto it = m_registrations.find(id); incoming && it != m_registrations.end()) {
+                std::visit([&incoming](const auto& ptr) { ptr->set(*incoming); }, it->second->member);
             }
         }
     }
@@ -228,7 +244,7 @@ public:
         }
         for (const uint32_t id : *inside) {
             if (const auto it = m_registrations.find(id); it != m_registrations.end()) {
-                std::visit([&incoming](const auto& ptr) { ptr->set(incoming); }, it->second.member);
+                std::visit([&incoming](const auto& ptr) { ptr->set(incoming); }, it->second->member);
             }
         }
     }
@@ -245,6 +261,26 @@ public:
      * context built from the new snapshot.
      */
     void commit();
+
+    /**
+     * @brief Commit on every cycle of a clock, replacing any earlier commit schedule.
+     *
+     * The audio and multi rate tokens cycle once per sample, and the conditional
+     * token without pause. Give an interval to commit less often.
+     *
+     * @param token Clock the commits run on.
+     */
+    void commit_every(Vruta::ProcessingToken token = Vruta::ProcessingToken::FRAME_ACCURATE);
+
+    /**
+     * @brief Commit at a fixed interval, replacing any earlier commit schedule.
+     * @param interval_seconds Time between commits; zero or less commits every cycle.
+     * @param token            Clock the interval is measured on.
+     */
+    void commit_every(double interval_seconds, Vruta::ProcessingToken token = Vruta::ProcessingToken::FRAME_ACCURATE);
+
+    /** @brief Stop the commits commit_every() scheduled. Wirings are unaffected. */
+    void stop_commits();
 
     /**
      * @brief Fire a single object against the current snapshot without republishing.
@@ -407,11 +443,20 @@ public:
 
 private:
     friend class Wiring;
+    friend class Tapestry;
     friend class StateEncoder;
     friend class StateDecoder;
 
     /** Drop the wiring of a registered entity and answer a new one to finalise under the same id. */
     [[nodiscard]] Wiring rewire(uint32_t id);
+
+    /** @brief A scheduled commit: its task name and the flag its routine checks. */
+    using CommitTask = std::pair<std::string, std::shared_ptr<bool>>;
+
+    static void schedule_commits(Vruta::TaskScheduler& scheduler, CommitTask& task,
+        double interval_seconds, Vruta::ProcessingToken token, std::function<void()> commit);
+
+    static void cancel_commits(Vruta::TaskScheduler& scheduler, CommitTask& task);
 
     std::string m_name;
 
@@ -425,14 +470,42 @@ private:
         std::optional<Wiring> wiring;
         Wiring::PlacementFn placement;
         std::shared_ptr<WiringEnding> ending;
+        uint32_t id {};
+        uint32_t running {}; ///< Callbacks of this registration now on the stack.
+        bool removed {};
+        bool foreign_events {}; ///< Has events whose callbacks are not all counted.
     };
 
+    /** @brief Holds a registration, and its Fabric, while one of its callbacks runs. */
+    class Visit {
+    public:
+        Visit(Fabric& fabric, std::shared_ptr<Registration> reg);
+        ~Visit();
+
+        Visit(const Visit&) = delete;
+        Visit& operator=(const Visit&) = delete;
+        Visit(Visit&&) = delete;
+        Visit& operator=(Visit&&) = delete;
+
+    private:
+        std::shared_ptr<Fabric> m_keep;
+        std::shared_ptr<Buffers::BufferManager> m_buffers;
+        std::shared_ptr<Registration> m_reg;
+    };
+
+    /** Releases what a removed entity holds, once none of its callbacks is running. */
+    static void settle(Registration& reg, Buffers::BufferManager& buffers);
+
     uint32_t assign_id(Member& m);
-    void fire(const Registration& reg, std::optional<glm::vec2> cursor, const Core::WindowEvent* input) const;
+    void fire(const std::shared_ptr<Registration>& reg, std::optional<glm::vec2> cursor, const Core::WindowEvent* input);
     static void apply_placement(const Registration& reg);
     void track(uint32_t id, Registration& reg, const glm::vec3& position);
     void untrack(Registration& reg);
-    void release(Registration& reg);
+    void withdraw(Registration& reg);
+    void cancel_events(Registration& reg);
+    void collect_retired();
+    void depart(uint32_t id);
+    void evaluate_expanses();
     void translate(std::vector<Kinesis::QueryResult>& results) const;
 
     std::shared_ptr<Vruta::TaskScheduler> m_scheduler;
@@ -440,11 +513,18 @@ private:
     std::shared_ptr<Buffers::BufferManager> m_buffers;
 
     std::unique_ptr<Kinesis::SpatialIndex3D> m_index;
-    std::map<uint32_t, Registration> m_registrations;
+    std::map<uint32_t, std::shared_ptr<Registration>> m_registrations;
     std::map<uint32_t, std::shared_ptr<Expanse>> m_expanses;
     std::unordered_map<uint32_t, uint32_t> m_entity_of_spatial;
 
     float m_cell_size;
+    CommitTask m_commits;
+    std::vector<std::string> m_retired; ///< Events told to stop, cancelled once finished.
+    std::vector<uint32_t> m_departed; ///< Removed while expanses were being evaluated.
+    std::vector<std::shared_ptr<Expanse>> m_dropped; ///< Expanses removed during evaluation.
+    bool m_committing {};
+    bool m_evaluating {};
+    bool m_shut_down {};
     uint32_t m_fabric_id { 0 };
     uint32_t m_next_id { 1 };
 

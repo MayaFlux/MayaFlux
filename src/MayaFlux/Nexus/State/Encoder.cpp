@@ -14,6 +14,7 @@
 #include "MayaFlux/Buffers/State/VolumeGridBuffer.hpp"
 #include "MayaFlux/Buffers/Textures/TextureBuffer.hpp"
 #include "MayaFlux/Buffers/Geometry/MeshBuffer.hpp"
+#include "MayaFlux/IO/Detail/IOTransitions.hpp"
 #include "MayaFlux/Buffers/Network/MeshNetworkBuffer.hpp"
 #include "MayaFlux/Buffers/VKBuffer.hpp"
 
@@ -158,6 +159,7 @@ namespace {
                 rec.depth_write = config.depth_write;
                 rec.view_pinned = config.view_pinned;
                 rec.triangulate = config.triangulate;
+                rec.unit_extents = config.unit_extents;
                 rec.draw_band = config.draw_band;
                 rec.draw_priority = config.draw_priority;
                 rec.extra_string_params = config.extra_string_params;
@@ -210,51 +212,203 @@ namespace {
         }
     }
 
+    /** One slot of a mesh snapshot, as its file holds it. */
+    struct SnapshotPart {
+        std::optional<Kakshya::MeshData> mesh;
+        std::optional<uint32_t> parent;
+        glm::mat4 local { 1.0F };
+        std::shared_ptr<const Kakshya::MeshSkin> skin;
+        std::shared_ptr<const Kakshya::MeshMorphTargets> morphs;
+        std::shared_ptr<const Kakshya::MeshAssemblyVertexSets> sets;
+        std::vector<uint32_t> joints; ///< Parts that are the skin's joints, or empty.
+    };
+
+    /** The layer files of one save, so buffers drawing from one table share its file. */
+    using TableFiles = std::map<const Buffers::LayerTable*, std::string>;
+
     /**
-     * The template of an instance network as an assembly of one mesh, so its skin and morph
-     * targets are written with it. A skin's joints become rows where the mesh was bound.
+     * Parts as an assembly, a row for each in order, named by its place, so their skins and
+     * morph targets are written with them. A skin without joint parts gets rows of its own
+     * where the mesh was bound.
      */
-    std::shared_ptr<Kakshya::MeshAssemblyContainer> template_assembly(
-        const Kakshya::MeshData& mesh,
-        const std::shared_ptr<const Kakshya::MeshSkin>& skin,
-        const std::shared_ptr<const Kakshya::MeshMorphTargets>& morphs)
+    std::shared_ptr<const Kakshya::MeshAssemblyContainer> snapshot_assembly(
+        const std::vector<SnapshotPart>& parts)
     {
         auto assembly = std::make_shared<Kakshya::MeshAssemblyContainer>();
-
-        std::vector<uint64_t> joints;
-        if (skin) {
-            for (size_t j = 0; j < skin->joint_count(); ++j) {
-                const auto row = assembly->add_placement(
-                    { .name = "joint_" + std::to_string(j), .local = glm::inverse(skin->inverse_bind[j]) });
-                if (!row) {
-                    return nullptr;
+        for (size_t i = 0; i < parts.size(); ++i) {
+            const auto& part = parts[i];
+            const std::string name = "slot" + std::to_string(i);
+            std::optional<uint64_t> source;
+            if (part.mesh) {
+                Kakshya::MeshAssemblySource made { .geometry = *part.mesh, .name = name };
+                if (part.skin) {
+                    made.facets.set(part.skin);
                 }
-                joints.push_back(*row);
+                if (part.morphs) {
+                    made.facets.set(Kakshya::MeshMorphTargets { *part.morphs });
+                }
+                if (part.sets) {
+                    made.facets.set(*part.sets);
+                }
+                source = assembly->add_source(std::move(made));
+            }
+            std::optional<uint64_t> parent;
+            if (part.parent && *part.parent < i) {
+                parent = *part.parent;
+            }
+            if (!assembly->add_placement({ .name = name, .parent = parent, .source = source, .local = part.local })) {
+                return nullptr;
             }
         }
 
-        Kakshya::MeshAssemblySource source { .geometry = mesh, .name = "template" };
-        if (skin) {
-            source.facets.set(skin);
-        }
-        if (morphs) {
-            source.facets.set(Kakshya::MeshMorphTargets { *morphs });
-        }
-        const size_t held = assembly->add_source(std::move(source));
-
-        std::optional<uint64_t> skeleton;
-        if (skin) {
-            skeleton = assembly->add_skeleton(std::move(joints));
-        }
-        if (!assembly->add_placement({ .name = "template", .source = held, .skeleton = skeleton })) {
-            return nullptr;
+        for (size_t i = 0; i < parts.size(); ++i) {
+            const auto& part = parts[i];
+            if (!part.mesh || !part.skin) {
+                continue;
+            }
+            std::vector<uint64_t> joints(part.joints.begin(), part.joints.end());
+            if (joints.size() != part.skin->joint_count()) {
+                joints.clear();
+                for (size_t j = 0; j < part.skin->joint_count(); ++j) {
+                    const auto row = assembly->add_placement(
+                        { .name = "slot" + std::to_string(i) + "_joint" + std::to_string(j),
+                            .local = glm::inverse(part.skin->inverse_bind[j]) });
+                    if (!row) {
+                        return nullptr;
+                    }
+                    joints.push_back(*row);
+                }
+            }
+            const auto skeleton = assembly->add_skeleton(std::move(joints));
+            if (!skeleton || !assembly->set_row_skeleton(i, *skeleton)) {
+                return nullptr;
+            }
         }
         return assembly;
     }
 
+    State::InstanceRecord slot_record(const std::string& name, const glm::mat4& transform,
+        const std::vector<glm::mat4>& palette, const std::shared_ptr<const Kakshya::MeshSkin>& skin)
+    {
+        State::InstanceRecord record {
+            .name = name,
+            .dual_quaternion = skin && skin->blend == Kakshya::MeshSkinBlend::DualQuaternion,
+        };
+        if (skin && skin->blend == Kakshya::MeshSkinBlend::Mixed) {
+            record.dual_shares = skin->dual_shares;
+        }
+        append_matrix(record.transform, transform);
+        for (const auto& joint : palette) {
+            append_matrix(record.palette, joint);
+        }
+        return record;
+    }
+
+    /** The geometry of parts as a glb file, and what they sample in a layer file beside it. */
+    std::optional<State::AssetRecord> snapshot_parts(const std::vector<SnapshotPart>& parts,
+        State::AssetForm form, const std::shared_ptr<Buffers::LayerTable>& table,
+        const std::vector<std::shared_ptr<Core::VKImage>>& textures,
+        const std::filesystem::path& directory, const std::string& stem, TableFiles& tables)
+    {
+        if (std::ranges::none_of(parts, [](const auto& part) { return part.mesh.has_value(); })) {
+            return std::nullopt;
+        }
+        const auto assembly = snapshot_assembly(parts);
+        const std::string file = stem + ".glb";
+        auto record = held(assembly && IO::save_mesh(assembly, (directory / file).string()), file, form);
+        if (!record || (!table && textures.empty())) {
+            return record;
+        }
+
+        if (textures.empty()) {
+            if (const auto found = tables.find(table.get()); found != tables.end()) {
+                record->table = found->second;
+                return record;
+            }
+        }
+        const std::string layers = stem + ".npz";
+        if (!IO::Detail::write_layer_file((directory / layers).string(), table, textures)) {
+            return std::nullopt;
+        }
+        record->table = layers;
+        if (textures.empty()) {
+            tables.emplace(table.get(), layers);
+        }
+        return record;
+    }
+
+    std::optional<State::AssetRecord> snapshot_mesh(const std::shared_ptr<Buffers::MeshBuffer>& buffer,
+        const std::filesystem::path& directory, const std::string& stem, TableFiles& tables)
+    {
+        const SnapshotPart part {
+            .mesh = buffer->get_mesh_data(),
+            .skin = buffer->get_skin(),
+            .morphs = buffer->get_morphs(),
+            .sets = buffer->get_vertex_sets(),
+        };
+        std::vector<std::shared_ptr<Core::VKImage>> textures;
+        if (buffer->has_diffuse_texture()) {
+            textures.push_back(buffer->get_diffuse_texture());
+        }
+        auto record = snapshot_parts({ part }, State::AssetForm::Mesh, buffer->get_layer_table(), textures,
+            directory, stem, tables);
+        if (record) {
+            auto slot = slot_record("mesh", glm::mat4(1.0F), buffer->get_palette(), part.skin);
+            slot.texture = buffer->get_layer_entry();
+            slot.morph_weights = buffer->get_morph_weights();
+            record->instances.push_back(std::move(slot));
+        }
+        return record;
+    }
+
+    std::optional<State::AssetRecord> snapshot_network(const std::shared_ptr<Buffers::MeshNetworkBuffer>& buffer,
+        const std::filesystem::path& directory, const std::string& stem, TableFiles& tables)
+    {
+        const auto network = buffer->get_network();
+        if (!network) {
+            return std::nullopt;
+        }
+
+        std::vector<SnapshotPart> parts;
+        std::vector<State::InstanceRecord> records;
+        std::vector<std::shared_ptr<Core::VKImage>> textures { buffer->get_diffuse_texture() };
+        for (const auto& slot : network->slots()) {
+            parts.push_back({
+                .mesh = slot.node ? slot.node->get_mesh_data() : std::nullopt,
+                .parent = slot.parent_index,
+                .local = slot.local_transform,
+                .skin = slot.skin,
+                .morphs = slot.morphs,
+                .sets = slot.vertex_sets,
+                .joints = slot.joints,
+            });
+            auto palette = buffer->get_slot_palette(slot.index);
+            if (palette.empty()) {
+                palette = slot.palette;
+            }
+            auto record = slot_record(slot.name, slot.local_transform,
+                slot.joints.empty() ? palette : std::vector<glm::mat4> {}, slot.skin);
+            record.texture = slot.entry;
+            record.morph_weights = slot.morph_weights;
+            record.visible = slot.visible;
+            records.push_back(std::move(record));
+            textures.push_back(slot.diffuse_texture);
+        }
+        if (std::ranges::none_of(textures, [](const auto& texture) { return texture != nullptr; })) {
+            textures.clear();
+        }
+
+        auto record = snapshot_parts(parts, State::AssetForm::Network, buffer->get_layer_table(), textures,
+            directory, stem, tables);
+        if (record) {
+            record->instances = std::move(records);
+        }
+        return record;
+    }
+
     std::optional<State::AssetRecord> snapshot_instances(
         const std::shared_ptr<Buffers::InstanceNetworkBuffer>& buffer,
-        const std::filesystem::path& directory, const std::string& stem)
+        const std::filesystem::path& directory, const std::string& stem, TableFiles& tables)
     {
         const auto network = buffer->get_network();
         if (!network || network->slot_count() == 0) {
@@ -266,30 +420,20 @@ namespace {
         if (!mesh) {
             return std::nullopt;
         }
-        const auto assembly = template_assembly(*mesh, first.skin, first.morphs);
-        if (!assembly) {
-            return std::nullopt;
-        }
 
-        const std::string file = stem + ".glb";
-        auto record = held(
-            IO::save_mesh(std::shared_ptr<const Kakshya::MeshAssemblyContainer>(assembly), (directory / file).string()),
-            file, State::AssetForm::Instances);
+        const SnapshotPart part { .mesh = mesh, .skin = first.skin, .morphs = first.morphs, .sets = first.vertex_sets };
+        auto record = snapshot_parts({ part }, State::AssetForm::Instances, buffer->get_layer_table(),
+            buffer->get_instance_textures(), directory, stem, tables);
         if (!record) {
             return std::nullopt;
         }
         for (const auto& slot : network->slots()) {
-            State::InstanceRecord instance {
-                .name = slot.name,
-                .tint = slot.tint,
-                .scalar = slot.scalar,
-                .texture = slot.texture,
-                .morph_weights = slot.morph_weights,
-            };
-            append_matrix(instance.transform, slot.transform);
-            for (const auto& joint : slot.palette) {
-                append_matrix(instance.palette, joint);
-            }
+            auto instance = slot_record(slot.name, slot.transform, slot.palette, first.skin);
+            instance.tint = slot.tint;
+            instance.scalar = slot.scalar;
+            instance.texture = slot.texture;
+            instance.morph_weights = slot.morph_weights;
+            instance.visible = slot.visible;
             record->instances.push_back(std::move(instance));
         }
         return record;
@@ -344,22 +488,28 @@ namespace {
 
     std::optional<State::AssetRecord> write_snapshot(
         const std::shared_ptr<Buffers::VKBuffer>& buffer,
-        const std::filesystem::path& directory, const std::string& stem)
+        const std::filesystem::path& directory, const std::string& stem, TableFiles& tables)
     {
-        const std::string model = stem + ".glb";
-        const std::string model_path = (directory / model).string();
-
         if (const auto mesh = std::dynamic_pointer_cast<Buffers::MeshBuffer>(buffer)) {
-            return held(IO::save_mesh(mesh, model_path), model, State::AssetForm::Mesh);
+            return snapshot_mesh(mesh, directory, stem, tables);
         }
         if (const auto network = std::dynamic_pointer_cast<Buffers::MeshNetworkBuffer>(buffer)) {
-            return held(IO::save_mesh(network, model_path), model, State::AssetForm::Network);
+            return snapshot_network(network, directory, stem, tables);
         }
         if (const auto computed = std::dynamic_pointer_cast<Buffers::ComputeMeshBuffer>(buffer)) {
-            return held(IO::save_mesh(computed, model_path), model, State::AssetForm::Mesh);
+            const SnapshotPart part { .mesh = IO::download_compute_mesh(computed) };
+            std::vector<std::shared_ptr<Core::VKImage>> textures;
+            if (computed->has_diffuse_texture()) {
+                textures.push_back(computed->get_diffuse_texture());
+            }
+            auto record = snapshot_parts({ part }, State::AssetForm::Mesh, nullptr, textures, directory, stem, tables);
+            if (record) {
+                record->instances.push_back(slot_record("mesh", glm::mat4(1.0F), {}, nullptr));
+            }
+            return record;
         }
         if (const auto instances = std::dynamic_pointer_cast<Buffers::InstanceNetworkBuffer>(buffer)) {
-            return snapshot_instances(instances, directory, stem);
+            return snapshot_instances(instances, directory, stem, tables);
         }
         if (const auto volume = std::dynamic_pointer_cast<Buffers::VolumeGridBuffer>(buffer)) {
             const std::string file = stem + ".vdb";
@@ -632,6 +782,7 @@ std::vector<State::AssetRecord> StateEncoder::save_assets(const std::string& dir
         return folder;
     };
 
+    TableFiles tables;
     for (const auto& [name, buffer] : m_bindings->buffers) {
         if (const auto declared = m_bindings->assets.find(name); declared != m_bindings->assets.end()) {
             const auto& source = declared->second;
@@ -660,7 +811,7 @@ std::vector<State::AssetRecord> StateEncoder::save_assets(const std::string& dir
         const bool plain = name.find_first_of("/\\") == std::string::npos && name != "." && name != "..";
         const std::string stem = snapshot_folder() + "/"
             + (plain ? name : "asset_" + std::to_string(records.size()));
-        if (auto record = write_snapshot(buffer, directory, stem)) {
+        if (auto record = write_snapshot(buffer, directory, stem, tables)) {
             record->name = name;
             record->snapshot = true;
             records.push_back(std::move(*record));
@@ -1022,6 +1173,14 @@ bool StateEncoder::encode_fabric(
                     .mouse_sensitivity = nav.mouse_sensitivity,
                     .scroll_speed = nav.scroll_speed,
                 };
+                for (const auto& awaited : locus->awaited_view_buffers()) {
+                    if (auto name = buffer_name(awaited); !name.empty()) {
+                        ent.view_targets.push_back(std::move(name));
+                    } else {
+                        MF_WARN(Journal::Component::Nexus, Journal::Context::FileIO,
+                            "StateEncoder: Locus {} awaits a buffer with no bound name", id);
+                    }
+                }
                 for (const auto& proc : locus->view_targets()) {
                     std::string name;
                     if (m_bindings) {

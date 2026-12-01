@@ -1,0 +1,6 @@
+name:     basis_universal (transcoder only)
+repo:     https://github.com/BinomialLLC/basis_universal.git
+ref:      v2_50
+commit:   9bebe16726b3a61c8c213eeee3b7cffb462ef34e
+license:  Apache-2.0
+vendored: 2026-11-30

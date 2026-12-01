@@ -3,6 +3,8 @@
 #include "MayaFlux/Core/Backends/Graphics/Vulkan/VKEnumUtils.hpp"
 #include "MayaFlux/Journal/Archivist.hpp"
 
+#include <vulkan/vulkan_format_traits.hpp>
+
 namespace MayaFlux::Core {
 
 VKImage::VKImage(
@@ -96,17 +98,29 @@ vk::ImageAspectFlags VKImage::get_aspect_flags() const
     }
 }
 
+namespace {
+
+    size_t level_bytes(vk::Format format, uint32_t width, uint32_t height, uint32_t depth)
+    {
+        const auto block = vk::blockExtent(format);
+        if (block[0] <= 1) {
+            return static_cast<size_t>(width) * height * depth * vk_format_bytes_per_pixel(format);
+        }
+        return static_cast<size_t>((width + block[0] - 1) / block[0])
+            * ((height + block[1] - 1) / block[1]) * depth * vk::blockSize(format);
+    }
+
+}
+
 size_t VKImage::get_size_bytes() const
 {
-    const size_t bpp = vk_format_bytes_per_pixel(m_format);
-
     size_t total = 0;
     uint32_t mip_w = m_width;
     uint32_t mip_h = m_height;
     uint32_t mip_d = m_depth;
 
     for (uint32_t i = 0; i < m_mip_levels; ++i) {
-        total += static_cast<size_t>(mip_w) * mip_h * mip_d * bpp;
+        total += level_bytes(m_format, mip_w, mip_h, mip_d);
         mip_w = std::max(1U, mip_w / 2);
         mip_h = std::max(1U, mip_h / 2);
         mip_d = std::max(1U, mip_d / 2);
@@ -117,8 +131,13 @@ size_t VKImage::get_size_bytes() const
 
 size_t VKImage::get_base_level_size_bytes() const
 {
-    return static_cast<size_t>(m_width) * m_height * m_depth
-        * vk_format_bytes_per_pixel(m_format);
+    return level_bytes(m_format, m_width, m_height, m_depth);
+}
+
+size_t VKImage::get_level_size_bytes(uint32_t level) const
+{
+    return level_bytes(m_format, std::max(1U, m_width >> level),
+        std::max(1U, m_height >> level), std::max(1U, m_depth >> level));
 }
 
 void VKImage::infer_dimensions_from_parameters()

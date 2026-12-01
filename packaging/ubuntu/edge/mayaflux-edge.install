@@ -7,8 +7,8 @@ usr/lib/*.so*
 # Pkg-config and CMake configuration files
 usr/lib/pkgconfig/*.pc
 usr/lib/cmake/MayaFlux/*
-usr/lib/libminiz.a
-usr/lib/libtinyvdb.a
+usr/lib/MayaFlux/libminiz.a
+usr/lib/MayaFlux/libtinyvdb.a
 
 # Headers (MayaFlux and Lila)
 usr/include/MayaFlux/*

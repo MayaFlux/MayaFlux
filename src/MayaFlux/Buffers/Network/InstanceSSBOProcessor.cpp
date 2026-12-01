@@ -1,9 +1,13 @@
 #include "InstanceSSBOProcessor.hpp"
 
+#include "MayaFlux/Buffers/Textures/LayerTable.hpp"
+
 #include "MayaFlux/Buffers/Shaders/RenderProcessor.hpp"
 
 #include "MayaFlux/Buffers/Staging/StagingUtils.hpp"
 #include "MayaFlux/Buffers/Shaders/SkinProcessor.hpp"
+#include "MayaFlux/Kakshya/NDData/MeshAssemblyData.hpp"
+#include "MayaFlux/Kinesis/Polyhedral/AffineBlend.hpp"
 #include "MayaFlux/Nodes/Network/InstanceNetwork.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
@@ -100,6 +104,7 @@ void InstanceSSBOProcessor::processing_function(const std::shared_ptr<Buffer>& b
     if (any_slot_dirty() || refit) {
         upload_transforms(vk_buf);
         clear_dirty_flags();
+        vk_buf->mark_content_dirty();
     }
 
     push_ssbo_binding(vk_buf);
@@ -129,6 +134,51 @@ void InstanceSSBOProcessor::upload_template(const std::shared_ptr<VKBuffer>& ver
     }
 
     upload_indices(vertex_buf);
+    refresh_extra_uvs(vertex_buf);
+}
+
+void InstanceSSBOProcessor::enable_extra_uvs(const std::shared_ptr<VKBuffer>& buffer, bool own_set)
+{
+    m_extra_uvs = true;
+    m_own_uv_set = own_set;
+    m_uv_aggregate.clear();
+    refresh_extra_uvs(buffer);
+}
+
+void InstanceSSBOProcessor::refresh_extra_uvs(const std::shared_ptr<VKBuffer>& buffer)
+{
+    if (!m_extra_uvs)
+        return;
+
+    LayerTable::UvPart part {};
+    const auto& slots = m_network->slots();
+    if (!slots.empty() && slots[0].node) {
+        const auto bytes = slots[0].node->get_vertex_data();
+        const auto layout = slots[0].node->get_vertex_layout();
+        if (layout && layout->stride_bytes == sizeof(Kakshya::MeshVertex)) {
+            part = { { reinterpret_cast<const Kakshya::MeshVertex*>(bytes.data()),
+                         bytes.size() / sizeof(Kakshya::MeshVertex) },
+                slots[0].vertex_sets.get() };
+        }
+    }
+    Kakshya::MeshAssemblyVertexSets with_own;
+    if (m_own_uv_set && !part.first.empty()) {
+        if (part.second) {
+            with_own.uvs = part.second->uvs;
+        }
+        auto& own = with_own.uvs.emplace_back();
+        own.reserve(part.first.size());
+        for (const auto& record : part.first) {
+            own.push_back(record.uv);
+        }
+        part.second = &with_own;
+    }
+    auto stream = LayerTable::pack_extra_uvs({ &part, 1 });
+    if (stream == m_uv_aggregate)
+        return;
+
+    m_uv_aggregate = std::move(stream);
+    LayerTable::upload_extra_uvs(buffer, m_uv_aggregate);
 }
 
 void InstanceSSBOProcessor::upload_indices(const std::shared_ptr<VKBuffer>& vertex_buf)
@@ -158,7 +208,7 @@ void InstanceSSBOProcessor::upload_transforms(const std::shared_ptr<VKBuffer>& v
     m_transform_scratch.resize(slots.size());
 
     for (const auto& slot : slots)
-        m_transform_scratch[slot.index] = slot.transform;
+        m_transform_scratch[slot.index] = slot.visible ? slot.transform : glm::mat4(0.0F);
 
     if (!m_transform_arena)
         return;
@@ -242,15 +292,23 @@ void InstanceSSBOProcessor::upload_deformation_template()
         return;
     }
 
-    struct Influence {
-        glm::uvec4 joints { 0 };
-        glm::vec4 weights { 0.0F };
-    };
-    std::vector<Influence> influences(vertices);
-    for (size_t v = 0; first.skin && v < vertices; ++v) {
-        influences[v] = { first.skin->influence_joints[v], first.skin->influence_weights[v] };
+    std::vector<uint32_t> influences(vertices + 2, 0U);
+    m_dual_quaternion = first.skin && first.skin->blend != Kakshya::MeshSkinBlend::Linear;
+    m_mixed = first.skin && first.skin->blend == Kakshya::MeshSkinBlend::Mixed;
+    if (first.skin) {
+        influences[0] = m_mixed ? 2U : (m_dual_quaternion ? 1U : 0U);
+        std::ranges::copy(first.skin->influence_offsets, influences.begin() + 1);
+        for (size_t i = 0; i < first.skin->influence_joints.size(); ++i) {
+            influences.push_back(first.skin->influence_joints[i]);
+            influences.push_back(std::bit_cast<uint32_t>(first.skin->influence_weights[i]));
+        }
+        if (m_mixed) {
+            for (const float share : first.skin->dual_shares) {
+                influences.push_back(std::bit_cast<uint32_t>(share));
+            }
+        }
     }
-    write_stream(m_influences, influences.data(), influences.size() * sizeof(Influence));
+    write_stream(m_influences, influences.data(), influences.size() * sizeof(uint32_t));
 
     std::vector<Kakshya::MeshVertex> base(vertices);
     std::memcpy(base.data(), data.data(), data.size());
@@ -270,11 +328,18 @@ void InstanceSSBOProcessor::upload_deformation()
     }
 
     const auto& slots = m_network->slots();
-    std::vector<glm::mat4> palettes(std::max<size_t>(1, slots.size() * m_joint_count), glm::mat4(1.0F));
+    const size_t held = static_cast<size_t>(m_joint_count) * (m_mixed ? 2 : 1);
+    std::vector<glm::mat4> palettes(std::max<size_t>(1, slots.size() * held), glm::mat4(1.0F));
     std::vector<float> weights(std::max<size_t>(1, slots.size() * m_target_count), 0.0F);
     for (const auto& slot : slots) {
         if (slot.palette.size() == m_joint_count) {
-            std::ranges::copy(slot.palette, palettes.begin() + static_cast<std::ptrdiff_t>(slot.index * m_joint_count));
+            auto at = palettes.begin() + static_cast<std::ptrdiff_t>(slot.index * held);
+            if (!m_dual_quaternion || m_mixed) {
+                at = std::ranges::copy(slot.palette, at).out;
+            }
+            if (m_dual_quaternion) {
+                std::ranges::copy(Kinesis::rotation_stretch_factors(slot.palette), at);
+            }
         }
         if (slot.morph_weights.size() == m_target_count) {
             std::ranges::copy(slot.morph_weights, weights.begin() + static_cast<std::ptrdiff_t>(slot.index * m_target_count));

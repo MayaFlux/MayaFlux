@@ -7,6 +7,10 @@ namespace MayaFlux::Kakshya {
 class MeshAssemblyContainer;
 }
 
+namespace MayaFlux::Buffers {
+class LayerTable;
+}
+
 namespace MayaFlux::Nodes::Network {
 
 /**
@@ -80,6 +84,24 @@ public:
      * @param image Texture for the slot, or null to clear it.
      */
     void set_slot_texture(uint32_t index, std::shared_ptr<Core::VKImage> image);
+
+    /**
+     * @brief The table a buffer drawing this network starts from, as a loader gives one.
+     * @param table Entries are chosen per slot with set_slot_entry().
+     *
+     * A MeshNetworkBuffer reads it in setup_rendering(). A table of the buffer's own,
+     * or a diffuse texture on the buffer or a slot, is drawn instead.
+     */
+    void set_layer_table(const std::shared_ptr<Buffers::LayerTable>& table) { m_layer_table = table; }
+
+    [[nodiscard]] const std::shared_ptr<Buffers::LayerTable>& get_layer_table() const noexcept { return m_layer_table; }
+
+    /**
+     * @brief Choose the LayerTable entry a slot shows, when its buffer has a table.
+     * @param index Slot index as returned by add_slot().
+     * @param entry Entry index in the table.
+     */
+    void set_slot_entry(uint32_t index, uint32_t entry);
 
     /**
      * @brief Find a slot by name.
@@ -192,6 +214,7 @@ public:
 
 private:
     std::vector<MeshSlot> m_slots;
+    std::shared_ptr<Buffers::LayerTable> m_layer_table;
     std::map<uint32_t, std::shared_ptr<Core::VKImage>> m_held_textures;
 
     /// @brief Processing order: indices into m_slots, parents before children.
@@ -279,8 +302,8 @@ struct MeshNetworkPart {
  * Each row's mesh is copied into the slot of its own, as make_mesh_network(assembly) does, with
  * its submeshes and polygon faces. The material is not applied. A flat part starts at the rows'
  * rest world placement and a chained one at their rest local placement. A skinned row's slot
- * carries its skin; joint slots are named only when a chained part holds every joint, and
- * otherwise the palette is the caller's to publish.
+ * carries its skin and the palette of the assembly's rest pose. Joint slots are named only when
+ * a chained part holds every joint; otherwise a new pose is the caller's to publish.
  */
 [[nodiscard]] MAYAFLUX_API std::optional<MeshNetworkPart> make_mesh_network(
     const std::shared_ptr<const Kakshya::MeshAssemblyContainer>& assembly,

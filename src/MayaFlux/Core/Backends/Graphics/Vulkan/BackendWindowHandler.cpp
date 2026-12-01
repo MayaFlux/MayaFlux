@@ -157,6 +157,11 @@ void BackendWindowHandler::setup_backend_service(const std::shared_ptr<Registry:
         return 0;
     };
 
+    display_service->is_swapchain_copyable = [this](const std::shared_ptr<void>& window_ptr) -> bool {
+        auto* context = find_window_context(std::static_pointer_cast<Window>(window_ptr));
+        return context && context->swapchain && context->swapchain->is_copyable();
+    };
+
     display_service->get_swapchain_extent = [this](
                                                 const std::shared_ptr<void>& window_ptr,
                                                 uint32_t& out_width,
@@ -528,6 +533,18 @@ bool BackendWindowHandler::recreate_swapchain_internal(WindowRenderContext& cont
         context.depth_image.reset();
     }
 
+    try {
+        const auto device = m_context.get_device();
+        while (context.render_finished.size() < context.swapchain->get_image_count()) {
+            context.render_finished.push_back(device.createSemaphore({}));
+        }
+    } catch (const vk::SystemError& e) {
+        MF_RT_ERROR(Journal::Component::Core, Journal::Context::GraphicsCallback,
+            "Failed to create presentation semaphores for window '{}': {}",
+            context.window->get_create_info().title, e.what());
+        return false;
+    }
+
     return true;
 }
 
@@ -617,7 +634,6 @@ void BackendWindowHandler::render_empty_window(WindowRenderContext& ctx)
     try {
         size_t frame_index = ctx.current_frame;
         auto& image_available = ctx.image_available[frame_index];
-        auto& render_finished = ctx.render_finished[frame_index];
 
         auto cmd_buffer = ctx.clear_command_buffers[frame_index];
         if (!cmd_buffer) {
@@ -874,7 +890,7 @@ TimelinePoint BackendWindowHandler::submit_and_present(
 
     size_t frame_index = ctx->current_frame;
     auto& image_available = ctx->image_available[frame_index];
-    auto& render_finished = ctx->render_finished[frame_index];
+    auto& render_finished = ctx->render_finished[ctx->current_image_index];
 
     std::vector<vk::SemaphoreSubmitInfo> wait_infos;
     wait_infos.emplace_back(image_available, 0, vk::PipelineStageFlagBits2::eColorAttachmentOutput);
@@ -896,8 +912,12 @@ TimelinePoint BackendWindowHandler::submit_and_present(
     ctx->slot_point[frame_index] = point;
     ctx->slot_submission[frame_index] = ++ctx->submitted_frames;
 
-    bool present_success = ctx->swapchain->present(
-        ctx->current_image_index, render_finished, graphics_queue);
+    bool present_success {};
+    {
+        const auto hold = m_command_manager.hold_queue(graphics_queue);
+        present_success = ctx->swapchain->present(
+            ctx->current_image_index, render_finished, graphics_queue);
+    }
 
     if (!present_success) {
         ctx->needs_recreation = true;

@@ -21,7 +21,7 @@ class RenderProcessor;
  *        NetworkGeometryBuffer runs: hash, density colour, claims and the field pass.
  *
  * The geometry is not simulated here. Each frame handed to write_frame replaces the
- * vertices: whole 68-byte records with every column the frame carries, the rest from
+ * vertices: whole 72-byte records with every column the frame carries, the rest from
  * the access config, and the frame's cluster ids. Frames may differ in size. The buffer
  * holds capacity records, the stages dispatch over all of them, and a record past the
  * current frame is marked dead so none of them sees it. A frame with more vertices than
@@ -33,7 +33,7 @@ class RenderProcessor;
  * With a GpuFieldOperator the buffer wires what its SpatialFieldConfig asks for, as a
  * NetworkGeometryBuffer does. There is no network to derive anything from, so the
  * config must name its cell_size and the buffer takes the bounds the grid covers. The
- * operator's layout must be the 68-byte vertex record. While the operator has fields
+ * operator's layout must be the 72-byte vertex record. While the operator has fields
  * bound, the frame is written again every cycle, since the field pass displaces the
  * records in place. Cluster ids and liveness are written once per frame.
  *
@@ -81,6 +81,14 @@ public:
     void setup_rendering(const RenderConfig& config);
 
     /**
+     * @brief Say that the stream's frames carry widths in their positions' own units.
+     *
+     * setup_rendering() takes it into RenderConfig::unit_extents where that is
+     * unset, as it does from a frame already written. Call it before.
+     */
+    void set_unit_extents(bool enabled) { m_unit_extents = enabled; }
+
+    /**
      * @brief Replace the geometry with a frame.
      * @param frame Frame to show from the next graphics cycle. Null shows nothing.
      */
@@ -122,6 +130,7 @@ private:
     Kinesis::SamplerBounds m_bounds;
     std::shared_ptr<Nodes::Network::GpuFieldOperator> m_field_op;
     Kakshya::VertexAccessConfig m_access;
+    bool m_unit_extents {};
     std::shared_ptr<RecordedGeometryProcessor> m_processor;
 
     Memory::SnapshotCell<std::shared_ptr<const Kakshya::SpatialData>> m_pending;

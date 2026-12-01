@@ -1,6 +1,7 @@
 #include "PixelStorage.hpp"
 
 #include "MayaFlux/Kakshya/NDData/SmallFloat.hpp"
+#include "MayaFlux/Kinesis/ColorSpace.hpp"
 #include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
 
 namespace MayaFlux::Kakshya {
@@ -21,6 +22,7 @@ size_t storage_element_size(ImageFormat format)
 
     case ImageFormat::R16:
     case ImageFormat::RG16:
+    case ImageFormat::RGB16:
     case ImageFormat::RGBA16:
     case ImageFormat::R16F:
     case ImageFormat::RG16F:
@@ -30,12 +32,97 @@ size_t storage_element_size(ImageFormat format)
 
     case ImageFormat::R32F:
     case ImageFormat::RG32F:
+    case ImageFormat::RGB32F:
     case ImageFormat::RGBA32F:
     case ImageFormat::DEPTH32F:
         return 4;
 
     default:
         return 1;
+    }
+}
+
+size_t block_bytes(ImageFormat format)
+{
+    switch (format) {
+    case ImageFormat::BC1:
+    case ImageFormat::BC1_SRGB:
+    case ImageFormat::BC4:
+    case ImageFormat::BC4_SNORM:
+        return 8;
+
+    case ImageFormat::BC2:
+    case ImageFormat::BC2_SRGB:
+    case ImageFormat::BC3:
+    case ImageFormat::BC3_SRGB:
+    case ImageFormat::BC5:
+    case ImageFormat::BC5_SNORM:
+    case ImageFormat::BC6H_UFLOAT:
+    case ImageFormat::BC6H_SFLOAT:
+    case ImageFormat::BC7:
+    case ImageFormat::BC7_SRGB:
+        return 16;
+
+    default:
+        return 0;
+    }
+}
+
+size_t compressed_image_bytes(ImageFormat format, uint32_t width, uint32_t height, uint32_t levels)
+{
+    const size_t block = block_bytes(format);
+    size_t total = 0;
+    for (uint32_t level = 0; level < levels; ++level) {
+        const size_t columns = (static_cast<size_t>(std::max(width >> level, 1U)) + 3) / 4;
+        const size_t rows = (static_cast<size_t>(std::max(height >> level, 1U)) + 3) / 4;
+        total += columns * rows * block;
+    }
+    return total;
+}
+
+ImageFormat with_srgb(ImageFormat format, bool srgb)
+{
+    constexpr std::array<std::pair<ImageFormat, ImageFormat>, 6> pairs { {
+        { ImageFormat::RGBA8, ImageFormat::RGBA8_SRGB },
+        { ImageFormat::BGRA8, ImageFormat::BGRA8_SRGB },
+        { ImageFormat::BC1, ImageFormat::BC1_SRGB },
+        { ImageFormat::BC2, ImageFormat::BC2_SRGB },
+        { ImageFormat::BC3, ImageFormat::BC3_SRGB },
+        { ImageFormat::BC7, ImageFormat::BC7_SRGB },
+    } };
+    for (const auto& [linear, encoded] : pairs) {
+        if (format == linear || format == encoded) {
+            return srgb ? encoded : linear;
+        }
+    }
+    return format;
+}
+
+ImageFormat decompressed_format(ImageFormat format)
+{
+    switch (format) {
+    case ImageFormat::BC1_SRGB:
+    case ImageFormat::BC2_SRGB:
+    case ImageFormat::BC3_SRGB:
+    case ImageFormat::BC7_SRGB:
+        return ImageFormat::RGBA8_SRGB;
+
+    case ImageFormat::BC4_SNORM:
+    case ImageFormat::BC5_SNORM:
+    case ImageFormat::BC6H_UFLOAT:
+    case ImageFormat::BC6H_SFLOAT:
+        return ImageFormat::RGBA16F;
+
+    case ImageFormat::BC1:
+    case ImageFormat::BC2:
+    case ImageFormat::BC3:
+    case ImageFormat::BC4:
+    case ImageFormat::BC5:
+    case ImageFormat::BC7:
+        return ImageFormat::RGBA8;
+
+    default:
+        return format;
     }
 }
 
@@ -47,6 +134,7 @@ bool is_float_format(ImageFormat format)
     case ImageFormat::RGBA16F:
     case ImageFormat::R32F:
     case ImageFormat::RG32F:
+    case ImageFormat::RGB32F:
     case ImageFormat::RGBA32F:
     case ImageFormat::DEPTH32F:
         return true;
@@ -79,6 +167,34 @@ bool blend_frames(ImageFormat format, std::span<const uint8_t> a, std::span<cons
 {
     if (a.size() != b.size()) {
         return false;
+    }
+
+    if (format == ImageFormat::RGBA8_SRGB || format == ImageFormat::BGRA8_SRGB) {
+        if (a.size() % 4 != 0)
+            return false;
+        const float second_weight = static_cast<float>(weight);
+        const float first_weight = 1.0F - second_weight;
+        for (size_t pixel = 0; pixel < a.size(); pixel += 4) {
+            const auto decode = [pixel](std::span<const uint8_t> source) {
+                return Kinesis::srgb_to_linear(glm::vec3 {
+                    static_cast<float>(source[pixel]),
+                    static_cast<float>(source[pixel + 1]),
+                    static_cast<float>(source[pixel + 2]) }
+                    / 255.0F);
+            };
+            const glm::vec3 linear_a = decode(a);
+            const glm::vec3 linear_b = decode(b);
+            const glm::vec3 encoded = Kinesis::linear_to_srgb(
+                linear_a * first_weight + linear_b * second_weight);
+            for (size_t channel = 0; channel < 3; ++channel) {
+                out[pixel + channel] = static_cast<uint8_t>(std::lround(
+                    std::clamp(encoded[static_cast<int>(channel)], 0.0F, 1.0F) * 255.0F));
+            }
+            out[pixel + 3] = static_cast<uint8_t>(std::lround(
+                static_cast<double>(a[pixel + 3]) * (1.0 - weight)
+                + static_cast<double>(b[pixel + 3]) * weight));
+        }
+        return true;
     }
 
     switch (storage_element_size(format)) {

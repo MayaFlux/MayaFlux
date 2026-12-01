@@ -223,6 +223,8 @@ public:
      *
      * uint8_t source is divided by 255.0f. uint16_t by 65535.0f.
      * float source is zero-copy into the variant's own storage.
+     * For an sRGB image these are encoded storage values; Vulkan sampling
+     * decodes RGB to linear values, so the two results differ.
      * Returns empty span if layer is out of range or the variant
      * holds a non-pixel type.
      *

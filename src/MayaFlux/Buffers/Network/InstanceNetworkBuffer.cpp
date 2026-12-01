@@ -2,6 +2,8 @@
 
 #include "MayaFlux/Buffers/BufferProcessingChain.hpp"
 #include "MayaFlux/Buffers/Shaders/RenderProcessor.hpp"
+#include "MayaFlux/Buffers/Textures/LayerTable.hpp"
+#include "MayaFlux/Buffers/Staging/StagingUtils.hpp"
 #include "MayaFlux/Nodes/Network/InstanceNetwork.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
@@ -9,6 +11,21 @@
 #include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
 
 namespace MayaFlux::Buffers {
+
+namespace {
+
+    std::string layered_instance_fragment(const std::string& named)
+    {
+        if (named.empty() || named == "triangle.frag.spv" || named == "instance_textured.frag.spv") {
+            return "instance_layered.frag.spv";
+        }
+        if (named == "instance_lit.frag.spv" || named == "instance_textured_lit.frag.spv") {
+            return "instance_layered_lit.frag.spv";
+        }
+        return named;
+    }
+
+}
 
 // =============================================================================
 // Construction
@@ -40,8 +57,6 @@ InstanceNetworkBuffer::InstanceNetworkBuffer(
     defaults.topology = topo;
     set_default_render_config(defaults);
     m_render_config = defaults;
-
-    set_needs_depth_attachment(true);
 
     MF_INFO(Journal::Component::Buffers, Journal::Context::Init,
         "InstanceNetworkBuffer: {} slots, {} bytes estimated",
@@ -81,6 +96,7 @@ void InstanceNetworkBuffer::setup_rendering(const RenderConfig& config)
     if (!config.fragment_shader.empty())
         m_render_config.fragment_shader = config.fragment_shader;
 
+    m_render_config.default_sampler = config.default_sampler;
     m_render_config.target_window = config.target_window;
     m_render_config.target_images = config.target_images;
     m_render_config.depth_test = config.depth_test;
@@ -92,30 +108,32 @@ void InstanceNetworkBuffer::setup_rendering(const RenderConfig& config)
     m_render_config.polygon_mode = config.polygon_mode;
     m_render_config.cull_mode = config.cull_mode;
     m_render_config.triangulate = config.triangulate;
+    m_render_config.unit_extents = config.unit_extents.value_or(m_network->has_unit_extents());
 
     for (const auto& entry : config.additional_textures)
         m_render_config.additional_textures.push_back(entry);
 
-    m_render_config.triangulate |= Portal::Graphics::needs_triangulation(
-        m_render_config.topology, m_render_config.polygon_mode);
-    if (m_render_config.triangulate)
-        m_render_config.geometry_shader.clear();
     const auto topology_draws_triangles = m_render_config.topology != Portal::Graphics::PrimitiveTopology::POINT_LIST
         && m_render_config.topology != Portal::Graphics::PrimitiveTopology::LINE_LIST
         && m_render_config.topology != Portal::Graphics::PrimitiveTopology::LINE_STRIP;
-    const bool textured = !m_instance_textures.empty() && topology_draws_triangles;
+    const bool layered = m_layer_table != nullptr;
+    const bool layered_triangles = layered && topology_draws_triangles;
+    const bool layered_sparse = layered && !topology_draws_triangles;
+    const bool textured = !layered && !m_instance_textures.empty() && topology_draws_triangles;
     if (!m_instance_textures.empty() && !topology_draws_triangles) {
         MF_WARN(Journal::Component::Buffers, Journal::Context::Init,
-            "InstanceNetworkBuffer: instance textures are ignored for a point or line template");
+            "InstanceNetworkBuffer::setup_rendering: instance textures are ignored for a point or line template");
     }
+
+    const bool layered_lines = layered_sparse
+        && m_render_config.topology != Portal::Graphics::PrimitiveTopology::POINT_LIST;
+    m_render_config.triangulate |= layered_lines || m_render_config.unit_extents.value_or(false)
+        || Portal::Graphics::needs_triangulation(m_render_config.topology, m_render_config.polygon_mode);
+    if (m_render_config.triangulate)
+        m_render_config.geometry_shader.clear();
 
     const auto& slots = m_network->slots();
     const bool deformed = !slots.empty() && (slots[0].skin || slots[0].morphs) && topology_draws_triangles;
-    if (deformed && m_render_config.triangulate) {
-        MF_WARN(Journal::Component::Buffers, Journal::Context::Init,
-            "InstanceNetworkBuffer: a milled draw has no template vertex numbers, so the instances are not deformed");
-    }
-
     switch (m_render_config.topology) {
         case Portal::Graphics::PrimitiveTopology::POINT_LIST:
             if (m_render_config.vertex_shader.empty())
@@ -136,13 +154,33 @@ void InstanceNetworkBuffer::setup_rendering(const RenderConfig& config)
 
         default:
             if (m_render_config.vertex_shader.empty())
-                m_render_config.vertex_shader = deformed && !m_render_config.triangulate
-                    ? "instance_skinned.vert.spv" : "instance.vert.spv";
-            if (m_render_config.fragment_shader.empty()) {
+                m_render_config.vertex_shader = deformed ? "instance_skinned.vert.spv" : "instance.vert.spv";
+            if (layered_triangles) {
+                m_render_config.fragment_shader = layered_instance_fragment(m_render_config.fragment_shader);
+            } else if (m_render_config.fragment_shader.empty()) {
                 m_render_config.fragment_shader = textured
                     ? "instance_textured.frag.spv" : "triangle.frag.spv";
             }
             break;
+    }
+
+    if (layered_sparse) {
+        if (m_render_config.vertex_shader == "instance_point.vert.spv"
+            || m_render_config.vertex_shader == "instance_line.vert.spv") {
+            m_render_config.vertex_shader = "instance_point_line_layered.vert.spv";
+        }
+        if (m_render_config.fragment_shader == "point.frag.spv"
+            || m_render_config.fragment_shader == "line.frag.spv") {
+            m_render_config.fragment_shader = "instance_point_line_layered.frag.spv";
+        }
+    }
+
+    if (layered_triangles) {
+        if (m_render_config.vertex_shader == "instance.vert.spv") {
+            m_render_config.vertex_shader = "instance_layered.vert.spv";
+        } else if (m_render_config.vertex_shader == "instance_skinned.vert.spv") {
+            m_render_config.vertex_shader = "instance_skinned_layered.vert.spv";
+        }
     }
 
     ShaderConfig sc { m_render_config.vertex_shader };
@@ -154,11 +192,14 @@ void InstanceNetworkBuffer::setup_rendering(const RenderConfig& config)
         0, InstanceSSBOProcessor::k_payload_ssbo_binding,
         vk::DescriptorType::eStorageBuffer);
 
-    if (m_render_config.vertex_shader == "instance_skinned.vert.spv") {
+    if (m_render_config.vertex_shader == "instance_skinned.vert.spv"
+        || m_render_config.vertex_shader == "instance_skinned_layered.vert.spv") {
         sc.bindings["skinInfluences"] = ShaderBinding(0, InstanceSSBOProcessor::k_influence_ssbo_binding, vk::DescriptorType::eStorageBuffer);
         sc.bindings["morphDeltas"] = ShaderBinding(0, InstanceSSBOProcessor::k_delta_ssbo_binding, vk::DescriptorType::eStorageBuffer);
         sc.bindings["skinPalettes"] = ShaderBinding(0, InstanceSSBOProcessor::k_palette_ssbo_binding, vk::DescriptorType::eStorageBuffer);
         sc.bindings["morphWeights"] = ShaderBinding(0, InstanceSSBOProcessor::k_weight_ssbo_binding, vk::DescriptorType::eStorageBuffer);
+        sc.bindings["millSources"] = ShaderBinding(
+            0, Portal::Graphics::PrimitiveMill::k_source_binding, vk::DescriptorType::eStorageBuffer);
     }
 
     const auto texture_count = static_cast<uint32_t>(m_instance_textures.size());
@@ -167,11 +208,20 @@ void InstanceNetworkBuffer::setup_rendering(const RenderConfig& config)
             0, 2, vk::DescriptorType::eCombinedImageSampler, texture_count);
     }
 
+    if (layered) {
+        m_layer_table->declare_bindings(sc);
+    }
+
     uint32_t binding_idx = textured ? texture_count : 0;
     for (const auto& entry : m_render_config.additional_textures)
         sc.bindings[entry.name] = ShaderBinding(0, 2 + binding_idx++, vk::DescriptorType::eCombinedImageSampler);
 
     apply_render_config(m_render_config, sc);
+    m_render_processor->set_transparent(layered && m_layer_table->blends());
+    m_render_processor->set_transmitting(layered_triangles && m_layer_table->transmits());
+    if (!m_render_config.depth_test) {
+        m_render_processor->enable_depth_test(Portal::Graphics::CompareOp::LESS_OR_EQUAL);
+    }
 
     if (m_render_config.triangulate
         && m_render_config.polygon_mode == Portal::Graphics::PolygonMode::POINT) {
@@ -183,12 +233,24 @@ void InstanceNetworkBuffer::setup_rendering(const RenderConfig& config)
     if (m_render_config.triangulate) {
         auto mill_spec = m_render_processor->get_mill_spec();
         mill_spec.billboard_instances = true;
+        mill_spec.record_sources = layered || deformed;
+        if (m_render_config.unit_extents.value_or(false)
+            && m_render_config.polygon_mode != Portal::Graphics::PolygonMode::POINT) {
+            mill_spec.width_scale = 1.0F;
+            mill_spec.point_scale = 1.0F;
+        }
         m_render_processor->set_mill_spec(mill_spec);
     }
 
     if (textured) {
         for (uint32_t i = 0; i < texture_count; ++i)
             m_render_processor->bind_texture({ .image = m_instance_textures[i], .binding = 2 + i });
+    }
+
+    if (layered) {
+        m_layer_table->bind_arrays(m_render_processor, m_render_config.default_sampler);
+        m_ssbo_processor->enable_extra_uvs(
+            std::dynamic_pointer_cast<VKBuffer>(shared_from_this()), layered_sparse);
     }
 
     for (const auto& entry : m_render_config.additional_textures)
@@ -206,6 +268,9 @@ InstanceNetworkBuffer::~InstanceNetworkBuffer()
     auto& loom = Portal::Graphics::get_texture_manager();
     for (const auto& image : m_instance_textures) {
         loom.release_image(image);
+    }
+    for (auto& slot : get_buffer_resources().back_buffers) {
+        retire_slot(slot);
     }
 }
 
@@ -225,6 +290,16 @@ void InstanceNetworkBuffer::bind_instance_textures(std::vector<std::shared_ptr<C
             "InstanceNetworkBuffer::bind_instance_textures: the pipeline was compiled before the "
             "textures were given; call before setup_rendering()");
     }
+}
+
+void InstanceNetworkBuffer::set_layer_table(const std::shared_ptr<LayerTable>& table)
+{
+    if (m_render_processor) {
+        MF_ERROR(Journal::Component::Buffers, Journal::Context::Init,
+            "InstanceNetworkBuffer::set_layer_table: rendering is already set up, so the table is not taken");
+        return;
+    }
+    m_layer_table = table;
 }
 
 // =============================================================================

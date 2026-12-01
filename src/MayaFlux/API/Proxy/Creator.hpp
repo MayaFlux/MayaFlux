@@ -6,6 +6,7 @@
 #include "Registry.hpp"
 
 #include "MayaFlux/API/Depot.hpp"
+#include "MayaFlux/IO/Image/ImageDecodeOptions.hpp"
 #include "MayaFlux/Kakshya/Semantic/CompositeContainer.hpp"
 #include "Generated/CreatorIncludes.hpp"
 
@@ -172,24 +173,52 @@ public:
         return container;
     }
 
-    auto read_image(const std::string& filepath,
-        int desired_channels = 4,
+    /** @deprecated Pass IO::ImageDecodeOptions to read_image instead. */
+    [[deprecated("pass IO::ImageDecodeOptions to read_image")]]
+    auto read_image(const std::string& filepath, int desired_channels,
         std::optional<Kakshya::Region> region = std::nullopt)
         -> std::shared_ptr<Buffers::TextureBuffer>
     {
-        auto buffer = load_image_buffer(filepath, desired_channels, std::move(region));
+        return read_image(filepath, IO::ImageDecodeOptions { desired_channels }, std::move(region));
+    }
+
+    /**
+     * @brief Load an image with explicit decode options (channels, precision and encoding).
+     * @param filepath Image file path
+     * @param options  Channel count, and Linear or Srgb encoding
+     * @param region   Optional source-pixel rectangle
+     */
+    auto read_image(const std::string& filepath,
+        IO::ImageDecodeOptions options = {},
+        std::optional<Kakshya::Region> region = std::nullopt)
+        -> std::shared_ptr<Buffers::TextureBuffer>
+    {
+        auto buffer = load_image_buffer(filepath, options, std::move(region));
         MF_LIVE_EXPOSE_AUTO(buffer);
         return buffer;
     }
 
-    auto read_image(int desired_channels = 4,
+    /**
+     * @brief Present a file dialog and load the chosen image.
+     * @param options Channel count, and Linear or Srgb encoding
+     * @param region  Optional source-pixel rectangle
+     */
+    auto read_image(IO::ImageDecodeOptions options = {},
         std::optional<Kakshya::Region> region = std::nullopt)
         -> std::shared_ptr<Buffers::TextureBuffer>
     {
-        auto buffer = choose_image(desired_channels, std::move(region));
+        auto buffer = choose_image(options, std::move(region));
         if (buffer)
             MF_LIVE_EXPOSE_AUTO(buffer);
         return buffer;
+    }
+
+    /** @deprecated Pass IO::ImageDecodeOptions to read_image instead. */
+    [[deprecated("pass IO::ImageDecodeOptions to read_image")]]
+    auto read_image(int desired_channels, std::optional<Kakshya::Region> region = std::nullopt)
+        -> std::shared_ptr<Buffers::TextureBuffer>
+    {
+        return read_image(IO::ImageDecodeOptions { desired_channels }, std::move(region));
     }
 
     /**
@@ -419,7 +448,7 @@ private:
         const std::string& filepath,
         std::optional<Kakshya::CompositeLayout> layout);
     std::shared_ptr<Buffers::TextureBuffer> load_image_buffer(
-        const std::string& filepath, int desired_channels,
+        const std::string& filepath, IO::ImageDecodeOptions options,
         std::optional<Kakshya::Region> region);
     std::shared_ptr<Buffers::VolumeGridBuffer> load_volume_buffer(const std::string& filepath);
     std::vector<std::shared_ptr<Buffers::MeshBuffer>> load_mesh_buffers(const std::string& filepath);

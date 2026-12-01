@@ -8,6 +8,10 @@ namespace MayaFlux::Core {
 class VKImage;
 }
 
+namespace MayaFlux::Kakshya {
+struct MeshAssemblyVertexSets;
+}
+
 namespace MayaFlux::Nodes::Network {
 
 /**
@@ -35,9 +39,10 @@ namespace MayaFlux::Nodes::Network {
  * skin, when set before the buffer's setup_rendering, makes MeshNetworkBuffer deform the
  * node's vertices by it. joints names the slot that is each of the skin's joints, and the
  * buffer then recomputes the palette from those slots' world transforms every cycle, so
- * moving a joint slot bends the mesh. With joints empty the palette is whatever is
- * published with MeshNetworkBuffer::set_slot_palette. morphs likewise gives the slot a pass
- * that blends its targets by morph_weights, or by the file's weights while that is empty.
+ * moving a joint slot bends the mesh. With joints empty the buffer starts from palette and
+ * then draws whatever is published with MeshNetworkBuffer::set_slot_palette. morphs likewise
+ * gives the slot a pass that blends its targets by morph_weights, or by the file's weights
+ * while that is empty.
  *
  * diffuse_texture is optional. When set, MeshNetworkBuffer binds it to the
  * shader's diffuse slot for this slot's draw range. Slots sharing the same
@@ -72,6 +77,9 @@ struct MeshSlot {
     /// @brief Slot indices of the skin's joints, in the skin's order, or empty.
     std::vector<uint32_t> joints;
 
+    /// @brief The palette a skin without joint slots starts from, read when the buffer sets up rendering.
+    std::vector<glm::mat4> palette;
+
     /// @brief Optional morph targets of the node's mesh, read when the buffer sets up rendering.
     std::shared_ptr<const Kakshya::MeshMorphTargets> morphs;
 
@@ -83,6 +91,15 @@ struct MeshSlot {
 
     /// @brief Optional diffuse texture. Null means untextured. Set it with MeshNetwork::set_slot_texture so the network holds it.
     std::shared_ptr<Core::VKImage> diffuse_texture;
+
+    /// @brief Entry of the buffer's LayerTable this slot shows. Set it with MeshNetwork::set_slot_entry.
+    uint32_t entry {};
+
+    /// @brief Whether the slot is drawn. Set dirty after a change. Its children are not affected.
+    bool visible { true };
+
+    /// @brief Optional UV sets past the first of the node's mesh, read by a layered buffer.
+    std::shared_ptr<const Kakshya::MeshAssemblyVertexSets> vertex_sets;
 };
 
 } // namespace MayaFlux::Nodes::Network

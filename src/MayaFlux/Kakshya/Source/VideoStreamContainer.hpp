@@ -192,8 +192,9 @@ public:
      *
      * Valid after FrameAccessProcessor has written processed_data.
      * uint8_t source values are divided by 255.0f. float source is
-     * zero-copy. Returns empty span if frame_index is out of range or
-     * the variant holds a non-pixel type.
+     * zero-copy. For an sRGB image the returned RGB values remain encoded;
+     * Vulkan sampling decodes them to linear values. Returns empty span if
+     * frame_index is out of range or the variant holds a non-pixel type.
      *
      * The cache covers the last requested frame_index only. A call with
      * a different index invalidates and recomputes.

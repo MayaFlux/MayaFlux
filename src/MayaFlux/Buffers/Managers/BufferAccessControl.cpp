@@ -231,8 +231,11 @@ void BufferAccessControl::add_graphics_buffer(
 
         try {
             if (!vk_buffer->is_initialized()) {
+                initialize_buffer_service();
                 if (!m_buffer_service) {
-                    initialize_buffer_service();
+                    error<std::runtime_error>(Journal::Component::Core, Journal::Context::BufferManagement,
+                        std::source_location::current(),
+                        "No buffer service is registered");
                 }
                 m_buffer_service->initialize_buffer(vk_buffer);
                 vk_buffer->setup_processors(token);
@@ -354,29 +357,24 @@ void BufferAccessControl::initialize_buffer_service()
 void BufferAccessControl::terminate_active_buffers()
 {
     for (const auto& token : m_unit_manager.get_active_audio_tokens()) {
-        auto& unit = m_unit_manager.get_audio_unit_mutable(token);
+        const auto& unit = m_unit_manager.get_audio_unit(token);
         for (uint32_t channel = 0; channel < unit.channel_count; ++channel) {
-            auto root_buffer = unit.get_buffer(channel);
+            const auto root_buffer = unit.get_buffer(channel);
             root_buffer->clear();
-            for (auto& child : root_buffer->get_child_buffers()) {
-                if (child)
-                    child->clear();
+            const auto children = root_buffer->get_child_buffers();
+            for (const auto& child : children) {
+                root_buffer->remove_child_buffer(child);
             }
-            unit.root_buffers[channel].reset();
         }
     }
 
     for (const auto& token : m_unit_manager.get_active_graphics_tokens()) {
-        auto& unit = m_unit_manager.get_graphics_unit_mutable(token);
-        auto root_buffer = unit.get_buffer();
+        const auto root_buffer = m_unit_manager.get_graphics_unit(token).get_buffer();
         root_buffer->clear();
-        for (auto& child : root_buffer->get_child_buffers()) {
-            if (child) {
-                remove_graphics_buffer(child, token);
-                child->clear();
-            }
+        const auto children = root_buffer->get_child_buffers();
+        for (const auto& child : children) {
+            remove_graphics_buffer(child, token);
         }
-        unit.root_buffer.reset();
     }
 }
 

@@ -102,19 +102,20 @@ struct VertexLayout {
     }
 
     /**
-     * @brief Factory: layout for PointVertex (position, color, size, uv, normal, tangent)
+     * @brief Factory: layout for PointVertex (position, color, size, uv, normal, tangent, group)
      *
-     * Matches PointVertex field order exactly (68 bytes):
+     * Matches PointVertex field order exactly (72 bytes):
      *   loc 0  offset  0  VERTEX_POSITIONS_3D  position
      *   loc 1  offset 12  VERTEX_COLORS_RGBA   color
      *   loc 2  offset 28  UNKNOWN              size
      *   loc 3  offset 32  TEXTURE_COORDS_2D    uv
      *   loc 4  offset 40  VERTEX_NORMALS_3D    normal
      *   loc 5  offset 52  VERTEX_TANGENTS_4D   tangent
+     *   loc 6  offset 68  SCALAR_U32           group
      *
-     * @param stride Override stride (default: sizeof(PointVertex) == 68)
+     * @param stride Override stride (default: sizeof(PointVertex) == 72)
      */
-    static VertexLayout for_points(uint32_t stride = 68)
+    static VertexLayout for_points(uint32_t stride = 72)
     {
         VertexLayout layout;
         layout.stride_bytes = stride;
@@ -143,23 +144,28 @@ struct VertexLayout {
             .offset_in_vertex = 52,
             .name = "tangent" });
 
+        layout.attributes.push_back({ .component_modality = DataModality::SCALAR_U32,
+            .offset_in_vertex = 68,
+            .name = "group" });
+
         return layout;
     }
 
     /**
-     * @brief Factory: layout for LineVertex (position, color, thickness, uv, normal, tangent)
+     * @brief Factory: layout for LineVertex (position, color, thickness, uv, normal, tangent, group)
      *
-     * Matches LineVertex field order exactly (68 bytes):
+     * Matches LineVertex field order exactly (72 bytes):
      *   loc 0  offset  0  VERTEX_POSITIONS_3D  position
      *   loc 1  offset 12  VERTEX_COLORS_RGBA   color
      *   loc 2  offset 28  UNKNOWN              thickness
      *   loc 3  offset 32  TEXTURE_COORDS_2D    uv
      *   loc 4  offset 40  VERTEX_NORMALS_3D    normal
      *   loc 5  offset 52  VERTEX_TANGENTS_4D   tangent
+     *   loc 6  offset 68  SCALAR_U32           group
      *
-     * @param stride Override stride (default: sizeof(LineVertex) == 68)
+     * @param stride Override stride (default: sizeof(LineVertex) == 72)
      */
-    static VertexLayout for_lines(uint32_t stride = 68)
+    static VertexLayout for_lines(uint32_t stride = 72)
     {
         VertexLayout layout;
         layout.stride_bytes = stride;
@@ -187,26 +193,31 @@ struct VertexLayout {
         layout.attributes.push_back({ .component_modality = DataModality::VERTEX_TANGENTS_4D,
             .offset_in_vertex = 52,
             .name = "tangent" });
+
+        layout.attributes.push_back({ .component_modality = DataModality::SCALAR_U32,
+            .offset_in_vertex = 68,
+            .name = "group" });
         return layout;
     }
 
     /**
-     * @brief Factory: layout for MeshVertex (position, color, weight, uv, normal, tangent)
+     * @brief Factory: layout for MeshVertex (position, color, weight, uv, normal, tangent, group)
      *
-     * Matches MeshVertex field order exactly (68 bytes):
+     * Matches MeshVertex field order exactly (72 bytes):
      *   loc 0  offset  0  VERTEX_POSITIONS_3D  position
      *   loc 1  offset 12  VERTEX_COLORS_RGBA   color
      *   loc 2  offset 28  SCALAR_F32           weight
      *   loc 3  offset 32  TEXTURE_COORDS_2D    uv
      *   loc 4  offset 40  VERTEX_NORMALS_3D    normal
      *   loc 5  offset 52  VERTEX_TANGENTS_4D   tangent
+     *   loc 6  offset 68  SCALAR_U32           group
      *
      * Identical offset table to for_points() and for_lines().
      * FieldOperator processes all three types with the same constants.
      *
-     * @param stride Override stride (default: sizeof(MeshVertex) == 68)
+     * @param stride Override stride (default: sizeof(MeshVertex) == 72)
      */
-    static VertexLayout for_meshes(uint32_t stride = 68)
+    static VertexLayout for_meshes(uint32_t stride = 72)
     {
         VertexLayout layout;
         layout.stride_bytes = stride;
@@ -235,25 +246,30 @@ struct VertexLayout {
             .offset_in_vertex = 52,
             .name = "tangent" });
 
+        layout.attributes.push_back({ .component_modality = DataModality::SCALAR_U32,
+            .offset_in_vertex = 68,
+            .name = "group" });
+
         return layout;
     }
 
     /**
      * @brief Factory: layout for raw vertex data with common attributes
      *
-     * Matches PointVertex/LineVertex/MeshVertex field order exactly (68 bytes):
+     * Matches PointVertex/LineVertex/MeshVertex field order exactly (72 bytes):
      *   loc 0  offset  0  VERTEX_POSITIONS_3D  position
      *   loc 1  offset 12  VERTEX_COLORS_RGBA   color
      *   loc 2  offset 28  SCALAR_F32           scalar
      *   loc 3  offset 32  TEXTURE_COORDS_2D    uv
      *   loc 4  offset 40  VERTEX_NORMALS_3D    normal
      *   loc 5  offset 52  VERTEX_TANGENTS_4D   tangent
+     *   loc 6  offset 68  SCALAR_U32           group
      *
      * Use when vertex data is pre-packed or doesn't fit standard structs.
      *
-     * @param stride Override stride (default: 68 bytes for these attributes)
+     * @param stride Override stride (default: 72 bytes for these attributes)
      */
-    static VertexLayout for_raw(uint32_t stride = 68)
+    static VertexLayout for_raw(uint32_t stride = 72)
     {
         VertexLayout layout;
         layout.stride_bytes = stride;
@@ -275,6 +291,10 @@ struct VertexLayout {
         layout.attributes.push_back({ .component_modality = DataModality::VERTEX_TANGENTS_4D,
             .offset_in_vertex = 52,
             .name = "tangent" });
+
+        layout.attributes.push_back({ .component_modality = DataModality::SCALAR_U32,
+            .offset_in_vertex = 68,
+            .name = "group" });
         return layout;
     }
 
@@ -326,6 +346,9 @@ private:
         case DataModality::AUDIO_1D:
         case DataModality::AUDIO_MULTICHANNEL:
             return sizeof(double); // 8
+
+        case DataModality::SCALAR_U32:
+            return sizeof(uint32_t);
 
         default:
             return 4; // Conservative default

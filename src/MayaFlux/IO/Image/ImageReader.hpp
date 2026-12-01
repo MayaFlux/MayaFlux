@@ -2,6 +2,7 @@
 
 #include "MayaFlux/Transitive/Reflect/Describe.hpp"
 #include "MayaFlux/IO/FileReader.hpp"
+#include "MayaFlux/IO/Image/ImageDecodeOptions.hpp"
 #include "MayaFlux/Kakshya/NDData/ImageData.hpp"
 #include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
 
@@ -11,6 +12,8 @@ class TextureBuffer;
 }
 
 namespace MayaFlux::IO {
+
+class ImageCodecContext;
 
 /**
  * @struct ImageInfo
@@ -32,20 +35,28 @@ using ImageData = Kakshya::ImageData;
  * @class ImageReader
  * @brief File reader for image formats (PNG, JPG, BMP, TGA, etc.)
  *
- * Uses STB Image library for decoding. Supports:
- * - PNG, JPG, BMP, TGA, PSD, GIF, HDR, PIC, PNM
- * - Automatic format detection
+ * Decodes EXR with tinyexr, KTX2 holding Basis data with the Basis transcoder,
+ * KTX2 holding a Vulkan format ImageFormat has as it is stored, and everything
+ * else with FFmpeg. Supports:
+ * - PNG, JPG, WebP, TIFF, BMP, TGA, PSD, GIF, HDR, PNM, DDS, KTX2, EXR
+ * - Format detection from content
  * - Channel conversion (force RGBA, etc.)
  * - Direct GPU texture creation
+ *
+ * An instance keeps its decoders from one image to the next, so many images are
+ * best decoded through one. Instances are independent; use one per thread.
  *
  * Implements the FileReader interface for consistency with other readers.
  */
 class MAYAFLUX_API ImageReader : public FileReader {
 public:
-    /** @brief Configure channel conversion and an optional source-pixel crop for open(). */
-    ImageReader(int desired_channels = 4,
+    /** @brief Configure decoding and an optional source-pixel crop for open(). */
+    ImageReader(ImageDecodeOptions options = {},
         std::optional<Kakshya::Region> region = std::nullopt);
     ~ImageReader() override;
+
+    ImageReader(const ImageReader&) = delete;
+    ImageReader& operator=(const ImageReader&) = delete;
 
     // FileReader interface implementation
     [[nodiscard]] bool can_read(const std::string& filepath) const override;
@@ -55,7 +66,7 @@ public:
     [[nodiscard]] std::optional<FileMetadata> get_metadata() const override;
     [[nodiscard]] std::vector<FileRegion> get_regions() const override;
     std::vector<Kakshya::DataVariant> read_all() override;
-    /** @brief Read a pixel rectangle with exclusive end coordinates. */
+    /** @brief Read a pixel rectangle with exclusive end coordinates and the loaded element type. */
     std::vector<Kakshya::DataVariant> read_region(const FileRegion& region) override;
     std::shared_ptr<Kakshya::SignalSourceContainer> create_container() override;
     bool load_into_container(std::shared_ptr<Kakshya::SignalSourceContainer> container) override;
@@ -71,44 +82,55 @@ public:
     [[nodiscard]] std::vector<uint64_t> get_dimension_sizes() const override;
 
     /**
-     * @brief Load image from memory (static utility)
-     * @param data Pointer to image data in memory
-     * @param size Size of the image data in bytes
-     * @return Image data or nullopt on failure
+     * @brief Decode an image held in memory, reusing this reader's decoders
+     * @param data Pointer to encoded image bytes
+     * @param size Byte count
+     * @param options Channels and encoding
+     * @return Decoded image or nullopt on failure
      */
-    static std::optional<ImageData> load_from_memory(const void* data, size_t size);
+    std::optional<ImageData> decode(
+        const void* data, size_t size, ImageDecodeOptions options = {});
+
+    /** @brief decode() of a file, with an optional inclusive source-pixel crop. */
+    std::optional<ImageData> decode_file(
+        const std::filesystem::path& path, ImageDecodeOptions options = {},
+        std::optional<Kakshya::Region> region = std::nullopt);
 
     /**
-     * @brief Load image from file (static utility)
+     * @brief Decode an image held in memory
+     * @param data Pointer to encoded image bytes
+     * @param size Byte count
+     * @param options Channels, precision and encoding; defaults match load()
+     * @return Decoded image or nullopt on failure
+     */
+    static std::optional<ImageData> load_from_memory(
+        const void* data, size_t size, ImageDecodeOptions options = {});
+
+    /**
+     * @brief Load an image file
      * @param path Image file path
-     * @param desired_channels Force channel count (0 = keep original, 4 = RGBA)
+     * @param options Channels, precision and encoding
      * @param region Optional source-pixel rectangle with inclusive end coordinates
      * @return Image data or nullopt on failure
      */
     static std::optional<ImageData> load(
-        const std::string& path, int desired_channels = 4,
+        const std::string& path, ImageDecodeOptions options = {},
         std::optional<Kakshya::Region> region = std::nullopt);
 
-    /**
-     * @brief Load image from file (static utility)
-     * @param path Image file path
-     * @param desired_channels Force channel count (0 = keep original, 4 = RGBA)
-     * @param region Optional source-pixel rectangle with inclusive end coordinates
-     * @return Image data or nullopt on failure
-     */
+    /** @brief Filesystem path overload of load(). */
     static std::optional<ImageData> load(
-        const std::filesystem::path& path, int desired_channels = 4,
+        const std::filesystem::path& path, ImageDecodeOptions options = {},
         std::optional<Kakshya::Region> region = std::nullopt);
 
     /**
-     * @brief Load image directly into GPU texture (static utility)
+     * @brief Load an image file directly into a GPU texture
      * @param path Image file path
-     * @param desired_channels Force channel count (0 = keep original, 4 = RGBA)
+     * @param options Channels, precision and encoding
      * @param region Optional source-pixel rectangle with inclusive end coordinates
      * @return Initialized VKImage or nullptr on failure
      */
     static std::shared_ptr<Core::VKImage> load_texture(
-        const std::string& path, int desired_channels = 4,
+        const std::string& path, ImageDecodeOptions options = {},
         std::optional<Kakshya::Region> region = std::nullopt);
 
     /**
@@ -136,12 +158,13 @@ public:
     bool load_into_buffer(const std::shared_ptr<Buffers::VKBuffer>& buffer);
 
 private:
-    int m_desired_channels;
+    ImageDecodeOptions m_decode_options;
     std::optional<Kakshya::Region> m_region;
     std::string m_filepath;
     std::optional<ImageData> m_image_data;
     std::string m_last_error;
     bool m_is_open;
+    std::unique_ptr<ImageCodecContext> m_codec;
 };
 
 } // namespace MayaFlux::IO

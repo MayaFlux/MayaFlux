@@ -1,6 +1,7 @@
 #include "SeriesBuilder.hpp"
 
 #include "MayaFlux/Kakshya/Source/PlotContainer.hpp"
+#include "MayaFlux/Kakshya/NDData/VertexFormats.hpp"
 
 namespace MayaFlux::Portal::Forma::Plot {
 
@@ -84,16 +85,17 @@ namespace {
     }
 
     /** Vertex field offsets — derived from VertexLayout, never hardcoded.
-     * All three vertex types share the 68-byte layout:
+     * All three vertex types share the 72-byte layout:
      *   offset  0 — position  vec3  (12)
      *   offset 12 — color     vec4  (16)
      *   offset 28 — scalar    float  (4)  [size / thickness / weight]
      *   offset 32 — uv        vec2   (8)
      *   offset 40 — normal    vec3  (12)
      *   offset 52 — tangent   vec4  (16)
+     *   offset 68 — group     uint   (4)
      **/
 
-    constexpr uint32_t k_stride = 68;
+    constexpr uint32_t k_stride = sizeof(Kakshya::LineVertex);
     constexpr uint32_t k_off_pos = 0;
     constexpr uint32_t k_off_color = 12;
     constexpr uint32_t k_off_scalar = 28;

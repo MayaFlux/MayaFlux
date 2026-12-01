@@ -37,15 +37,15 @@ layout(location = 5) in vec4 in_tangent;
 layout(location = 0) out vec3 out_color;
 layout(location = 1) out float out_thickness;
 layout(location = 2) out vec2 out_uv;
-layout(location = 3) out vec3 out_world_pos;
+layout(location = 3) out vec3 out_placed_pos;
 layout(location = 8) flat out vec4 out_eye;
 
 void main()
 {
     mat4 instance_transform = transforms[gl_InstanceIndex];
     InstancePayload payload = payloads[gl_InstanceIndex];
-    vec4 world_pos = vt.geometry * (instance_transform * vec4(in_position, 1.0));
-    gl_Position = vt.projection * vt.view * world_pos;
+    vec4 placed_pos = vt.geometry * (instance_transform * vec4(in_position, 1.0));
+    gl_Position = vt.projection * vt.view * placed_pos;
     if (MILL_BILLBOARD) {
         gl_Position = mill_billboard_clip(vt.view, vt.projection,
             vt.geometry * instance_transform, in_position, in_tangent, in_uv, true);
@@ -53,6 +53,6 @@ void main()
     out_color = in_color * payload.tint;
     out_thickness = in_thickness * payload.scalar;
     out_uv = in_uv;
-    out_world_pos = world_pos.xyz;
+    out_placed_pos = placed_pos.xyz;
     out_eye = view_eye(vt.view, vt.projection);
 }

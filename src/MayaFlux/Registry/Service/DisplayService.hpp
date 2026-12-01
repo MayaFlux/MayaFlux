@@ -123,6 +123,9 @@ struct MAYAFLUX_API DisplayService {
      */
     std::function<int(const std::shared_ptr<void>&)> get_swapchain_format;
 
+    /** @brief Whether a window's swapchain images can be copied from. */
+    std::function<bool(const std::shared_ptr<void>&)> is_swapchain_copyable;
+
     /**
      * @brief Get swapchain extent for a window
      * @param window_handle Window handle

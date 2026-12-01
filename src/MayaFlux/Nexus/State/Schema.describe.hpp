@@ -20,6 +20,7 @@ struct Description<::MayaFlux::Nexus::State::AssetRecord> {
             Member<&::MayaFlux::Nexus::State::AssetRecord::snapshot> { "snapshot" },
             Member<&::MayaFlux::Nexus::State::AssetRecord::make> { "make" },
             Member<&::MayaFlux::Nexus::State::AssetRecord::instances> { "instances" },
+            Member<&::MayaFlux::Nexus::State::AssetRecord::table> { "table" },
             Member<&::MayaFlux::Nexus::State::AssetRecord::resolution> { "resolution" },
             Member<&::MayaFlux::Nexus::State::AssetRecord::realize> { "realize" },
             Member<&::MayaFlux::Nexus::State::AssetRecord::bounds_min> { "bounds_min" },
@@ -222,6 +223,9 @@ struct Description<::MayaFlux::Nexus::State::InstanceRecord> {
             Member<&::MayaFlux::Nexus::State::InstanceRecord::texture> { "texture" },
             Member<&::MayaFlux::Nexus::State::InstanceRecord::morph_weights> { "morph_weights" },
             Member<&::MayaFlux::Nexus::State::InstanceRecord::palette> { "palette" },
+            Member<&::MayaFlux::Nexus::State::InstanceRecord::visible> { "visible" },
+            Member<&::MayaFlux::Nexus::State::InstanceRecord::dual_quaternion> { "dual_quaternion" },
+            Member<&::MayaFlux::Nexus::State::InstanceRecord::dual_shares> { "dual_shares" },
         };
     }
 };
@@ -314,6 +318,7 @@ struct Description<::MayaFlux::Nexus::State::RenderSinkRecord> {
             Member<&::MayaFlux::Nexus::State::RenderSinkRecord::depth_write> { "depth_write" },
             Member<&::MayaFlux::Nexus::State::RenderSinkRecord::view_pinned> { "view_pinned" },
             Member<&::MayaFlux::Nexus::State::RenderSinkRecord::triangulate> { "triangulate" },
+            Member<&::MayaFlux::Nexus::State::RenderSinkRecord::unit_extents> { "unit_extents" },
             Member<&::MayaFlux::Nexus::State::RenderSinkRecord::draw_band> { "draw_band" },
             Member<&::MayaFlux::Nexus::State::RenderSinkRecord::draw_priority> { "draw_priority" },
             Member<&::MayaFlux::Nexus::State::RenderSinkRecord::extra_string_params> { "extra_string_params" },

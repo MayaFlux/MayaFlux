@@ -348,6 +348,12 @@ TimelinePoint VKCommandManager::submit(
     return submit_now(queue, commands, ordered, signals, fence);
 }
 
+Memory::SerializedSeqlockWriteGuard VKCommandManager::hold_queue(vk::Queue queue)
+{
+    const uint32_t index = timeline_index(queue);
+    return Memory::SerializedSeqlockWriteGuard { m_timelines[index < timeline_count() ? index : 0]->gate };
+}
+
 TimelinePoint VKCommandManager::submit_now(
     vk::Queue queue,
     std::span<const vk::CommandBuffer> commands,
@@ -370,10 +376,8 @@ TimelinePoint VKCommandManager::submit_now(
         command_infos.emplace_back(command);
     }
 
-    const uint64_t value = timeline.submitted.load(std::memory_order_relaxed) + 1;
-
     std::vector<vk::SemaphoreSubmitInfo> signal_infos(signals.begin(), signals.end());
-    signal_infos.emplace_back(timeline.semaphore, value, vk::PipelineStageFlagBits2::eAllCommands);
+    signal_infos.emplace_back(timeline.semaphore, 0, vk::PipelineStageFlagBits2::eAllCommands);
 
     vk::SubmitInfo2 submit_info {};
     submit_info.waitSemaphoreInfoCount = static_cast<uint32_t>(waits.size());
@@ -382,6 +386,10 @@ TimelinePoint VKCommandManager::submit_now(
     submit_info.pCommandBufferInfos = command_infos.data();
     submit_info.signalSemaphoreInfoCount = static_cast<uint32_t>(signal_infos.size());
     submit_info.pSignalSemaphoreInfos = signal_infos.data();
+
+    const Memory::SerializedSeqlockWriteGuard hold(timeline.gate);
+    const uint64_t value = timeline.submitted.load(std::memory_order_relaxed) + 1;
+    signal_infos.back().value = value;
 
     try {
         if (auto result = queue.submit2(1, &submit_info, fence); result != vk::Result::eSuccess) {

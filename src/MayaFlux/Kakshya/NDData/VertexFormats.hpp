@@ -7,7 +7,7 @@ namespace MayaFlux::Kakshya {
 
 /**
  * @struct Vertex
- * @brief Type-neutral vertex carrying the universal 68-byte attribute layout.
+ * @brief Type-neutral vertex carrying the universal 72-byte attribute layout.
  *
  * The common substrate for geometry construction and spatial sampling before
  * a concrete vertex type is chosen. Shares the exact byte layout of
@@ -22,13 +22,18 @@ namespace MayaFlux::Kakshya {
  * generation (UVFieldProcessor, FieldOperator UV fields). normal and tangent
  * default to the canonical Z-up / X-right frame; tangent.w is the bitangent handedness sign (+1 or -1).
  *
- * Layout (68 bytes):
+ * group says which group of the geometry a vertex belongs to, zero where nothing is grouped.
+ * It means only that: what a group stands for, such as a cluster, a curve, a part, a material
+ * or a texture, is in a table its consumer keeps.
+ *
+ * Layout (72 bytes):
  *   offset  0  position  vec3   (12)
  *   offset 12  color     vec4   (16)
  *   offset 28  scalar    float   (4)
  *   offset 32  uv        vec2    (8)
  *   offset 40  normal    vec3   (12)
  *   offset 52  tangent   vec4   (16)
+ *   offset 68  group     uint    (4)
  */
 struct Vertex {
     glm::vec3 position;
@@ -37,12 +42,13 @@ struct Vertex {
     glm::vec2 uv { 0.0F }; ///< Texture coordinates; zero unless set by UV generation
     glm::vec3 normal { 0.0F, 0.0F, 1.0F };
     glm::vec4 tangent { 1.0F, 0.0F, 0.0F, 1.0F };
+    uint32_t group {}; ///< Which group of the geometry the vertex belongs to
 };
 
 MF_DESCRIBE(Vertex)
 
-static_assert(sizeof(Vertex) == 68,
-    "Vertex layout changed — must match VertexLayout::for_raw() stride and the other 68-byte vertex types");
+static_assert(sizeof(Vertex) == 72,
+    "Vertex layout changed — must match VertexLayout::for_raw() stride and the other 72-byte vertex types");
 
 static_assert(offsetof(Vertex, position) == 0, "position must be at offset 0");
 static_assert(offsetof(Vertex, color) == 12, "color must be at offset 12");
@@ -50,18 +56,20 @@ static_assert(offsetof(Vertex, scalar) == 28, "scalar must be at offset 28");
 static_assert(offsetof(Vertex, uv) == 32, "uv must be at offset 32");
 static_assert(offsetof(Vertex, normal) == 40, "normal must be at offset 40");
 static_assert(offsetof(Vertex, tangent) == 52, "tangent must be at offset 52");
+static_assert(offsetof(Vertex, group) == 68, "group must be at offset 68");
 
 /**
  * @struct PointVertex
  * @brief Vertex type for point primitives (POINT_LIST topology)
  *
- * Layout (68 bytes):
+ * Layout (72 bytes):
  *   offset  0 — position  vec3  (12)
  *   offset 12 — color     vec4  (16)
  *   offset 28 — size      float  (4)
  *   offset 32 — uv        vec2   (8)
  *   offset 40 — normal    vec3  (12)
  *   offset 52 — tangent   vec4  (16)
+ *   offset 68 — group     uint   (4)
  */
 struct PointVertex {
     glm::vec3 position;
@@ -70,19 +78,21 @@ struct PointVertex {
     glm::vec2 uv = glm::vec2(0.0F);
     glm::vec3 normal = glm::vec3(0.0F, 0.0F, 1.0F);
     glm::vec4 tangent = glm::vec4(1.0F, 0.0F, 0.0F, 1.0F);
+    uint32_t group = 0;
 };
 
 /**
  * @struct LineVertex
  * @brief Vertex type for line primitives (LINE_LIST / LINE_STRIP topology)
  *
- * Layout (68 bytes):
+ * Layout (72 bytes):
  *   offset  0 — position  vec3  (12)
  *   offset 12 — color     vec4  (16)
  *   offset 28 — thickness float  (4)
  *   offset 32 — uv        vec2   (8)
  *   offset 40 — normal    vec3  (12)
  *   offset 52 — tangent   vec4  (16)
+ *   offset 68 — group     uint   (4)
  */
 struct LineVertex {
     glm::vec3 position;
@@ -91,25 +101,27 @@ struct LineVertex {
     glm::vec2 uv = glm::vec2(0.0F);
     glm::vec3 normal = glm::vec3(0.0F, 0.0F, 1.0F);
     glm::vec4 tangent = glm::vec4(1.0F, 0.0F, 0.0F, 1.0F);
+    uint32_t group = 0;
 };
 
 /**
  * @struct MeshVertex
  * @brief Vertex type for indexed triangle mesh primitives (TRIANGLE_LIST topology)
  *
- * Shares the universal 68-byte layout with PointVertex and LineVertex.
+ * Shares the universal 72-byte layout with PointVertex and LineVertex.
  * The scalar field at offset 28 is interpreted as a per-vertex weight
  * (displacement magnitude, blend factor, or any user-defined scalar).
  * FieldOperator works identically on MeshVertex data: same stride,
  * same offsets, same raw byte buffer approach.
  *
- * Layout (68 bytes):
+ * Layout (72 bytes):
  *   offset  0  position  vec3  (12)
  *   offset 12  color     vec4  (16)
  *   offset 28  weight    float  (4)
  *   offset 32  uv        vec2   (8)
  *   offset 40  normal    vec3  (12)
  *   offset 52  tangent   vec4  (16)
+ *   offset 68  group     uint   (4)
  *
  * Intended for use with an external index buffer (uint32_t).
  * GeometryWriterNode::set_vertices<MeshVertex>() populates vertex data.
@@ -122,13 +134,14 @@ struct MeshVertex {
     glm::vec2 uv = glm::vec2(0.0F);
     glm::vec3 normal = glm::vec3(0.0F, 0.0F, 1.0F);
     glm::vec4 tangent = glm::vec4(1.0F, 0.0F, 0.0F, 1.0F);
+    uint32_t group = 0;
 };
 
-static_assert(sizeof(PointVertex) == 68,
+static_assert(sizeof(PointVertex) == 72,
     "PointVertex layout changed — update VertexLayout::for_points(), VertexAccess write helpers, and shaders");
-static_assert(sizeof(LineVertex) == 68,
+static_assert(sizeof(LineVertex) == 72,
     "LineVertex layout changed — update VertexLayout::for_lines(), VertexAccess write helpers, and shaders");
-static_assert(sizeof(MeshVertex) == 68,
+static_assert(sizeof(MeshVertex) == 72,
     "MeshVertex layout changed — must match PointVertex/LineVertex stride for FieldOperator compatibility");
 
 static_assert(offsetof(MeshVertex, position) == 0, "position must be at offset 0");
@@ -137,6 +150,9 @@ static_assert(offsetof(MeshVertex, weight) == 28, "weight must be at offset 28")
 static_assert(offsetof(MeshVertex, uv) == 32, "uv must be at offset 32");
 static_assert(offsetof(MeshVertex, normal) == 40, "normal must be at offset 40");
 static_assert(offsetof(MeshVertex, tangent) == 52, "tangent must be at offset 52");
+static_assert(offsetof(MeshVertex, group) == 68, "group must be at offset 68");
+static_assert(offsetof(PointVertex, group) == 68, "group must be at offset 68");
+static_assert(offsetof(LineVertex, group) == 68, "group must be at offset 68");
 
 /**
  * @struct TextureQuadVertex
@@ -152,7 +168,7 @@ struct TextureQuadVertex {
 
 /**
  * @concept CanonicalVertex
- * @brief One of the four vertex structs that share the 68 byte record layout: Vertex,
+ * @brief One of the four vertex structs that share the 72 byte record layout: Vertex,
  *        PointVertex, LineVertex and MeshVertex.
  *
  * Their bytes are interchangeable, so a contiguous range of any of them can be read as
@@ -205,6 +221,7 @@ VertexLayout vertex_layout_for()
         .uv = glm::vec2(0.0F),
         .normal = s.normal,
         .tangent = s.tangent,
+        .group = s.group,
     };
 }
 
@@ -225,6 +242,7 @@ VertexLayout vertex_layout_for()
         .uv = glm::vec2(0.0F),
         .normal = s.normal,
         .tangent = s.tangent,
+        .group = s.group,
     };
 }
 
@@ -247,6 +265,7 @@ VertexLayout vertex_layout_for()
         .uv = glm::vec2(0.0F),
         .normal = s.normal,
         .tangent = s.tangent,
+        .group = s.group,
     };
 }
 

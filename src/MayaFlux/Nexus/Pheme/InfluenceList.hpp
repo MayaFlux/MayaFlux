@@ -88,7 +88,11 @@ public:
 
     [[nodiscard]] uint32_t capacity() const noexcept;
 
-    /** @brief The storage buffer: a count and three unused words, then the blocks. */
+    /**
+     * @brief The storage buffer: a count and three unused words, then the blocks.
+     *
+     * Released once the list, its targets and the renderers it was bound to are gone.
+     */
     [[nodiscard]] const std::shared_ptr<Buffers::VKBuffer>& buffer() const noexcept;
 
 private:

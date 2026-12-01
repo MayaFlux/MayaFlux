@@ -37,6 +37,58 @@ vec3 pbr_neutral(vec3 color)
     return mix(color, vec3(new_peak), g);
 }
 
+/**
+ * The linear colour pbr_neutral() maps to a given one. Components above 0.9 are
+ * held there, since the source of a colour nearer one is so bright that no tint
+ * shows on it. A saturated colour with no source takes the brightest colour of
+ * the same ratios that has one.
+ */
+vec3 inverse_pbr_neutral(vec3 mapped)
+{
+    const float start = 0.8 - 0.04;
+    const float desaturation = 0.15;
+    const float limit = 0.9;
+
+    vec3 color = clamp(mapped, vec3(0.0), vec3(limit));
+
+    float new_peak = max(color.r, max(color.g, color.b));
+    if (new_peak >= start) {
+        const float d = 1.0 - start;
+        float least = min(color.r, min(color.g, color.b)) / new_peak;
+        if (least < 1.0) {
+            float spread = 2.0 * d + least / (desaturation * (1.0 - least));
+            float reach = 0.5 * (spread + sqrt(max(spread * spread - 4.0 * d * d, 0.0)));
+            float highest = 1.0 - d * d / reach;
+            if (highest < new_peak) {
+                color *= highest / new_peak;
+                new_peak = highest;
+            }
+        }
+        float peak = d * d / (1.0 - new_peak) - d + start;
+        float g = 1.0 - 1.0 / (desaturation * (peak - new_peak) + 1.0);
+        color = max((color - vec3(new_peak * g)) / (1.0 - g), vec3(0.0)) * (peak / new_peak);
+    }
+
+    float low = min(color.r, min(color.g, color.b));
+    float held = low < 0.04 ? sqrt(low / 6.25) : low + 0.04;
+    return color + (held - low);
+}
+
+/** Whether a draw writes linear colour, as the one behind surfaces that pass light does. */
+layout(constant_id = 18) const bool SURFACE_LINEAR = false;
+
+/** Lit linear colour as a draw writes it: tone mapped unless the draw is linear. */
+vec3 surface_lit_color(vec3 color)
+{
+    return SURFACE_LINEAR ? color : pbr_neutral(color);
+}
+
+/** A colour shown as it is, as a draw writes it. A linear draw writes what tone maps back to it. */
+vec3 surface_shown_color(vec3 color)
+{
+    return SURFACE_LINEAR ? inverse_pbr_neutral(color) : color;
+}
+
 /** Decode sRGB encoded components to linear. */
 vec3 srgb_to_linear(vec3 encoded)
 {

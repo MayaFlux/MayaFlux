@@ -295,6 +295,7 @@ struct SamplerConfig {
     AddressMode address_mode_w = AddressMode::REPEAT;
     float max_anisotropy = 1.0F; // 1.0 = disabled, 16.0 = max quality
     bool enable_mipmaps = false;
+    std::optional<FilterMode> mip_filter; ///< Between mip levels. Unset follows min_filter
     BorderColor border_color = BorderColor::DEFAULT;
     float lod_bias = 0.0F; ///< Added to the computed level; positive blurs, negative sharpens
     float min_lod = 0.0F; ///< Lowest level the sampler reads
@@ -415,6 +416,14 @@ struct RenderConfig {
      * milled wire and point fragments while retaining native behavior.
      */
     bool triangulate { false };
+
+    /**
+     * @brief Take each vertex's scalar as the full width of its point or ribbon in
+     *        the geometry's own units, which draws through the mill.
+     *
+     * Unset leaves it to the buffer, which takes it from what it draws.
+     */
+    std::optional<bool> unit_extents;
 
     /**
      * @brief Textures bound besides the default one, each under its shader binding name.

@@ -679,6 +679,7 @@ bool VKDevice::create_logical_device(vk::Instance /*instance*/, const GraphicsBa
     device_features.shaderSampledImageArrayDynamicIndexing = m_physical_device.getFeatures().shaderSampledImageArrayDynamicIndexing;
     device_features.shaderFloat64 = m_physical_device.getFeatures().shaderFloat64;
     device_features.independentBlend = m_physical_device.getFeatures().independentBlend;
+    device_features.textureCompressionBC = m_physical_device.getFeatures().textureCompressionBC;
 
     std::vector<const char*> device_extensions;
 
@@ -723,6 +724,12 @@ bool VKDevice::create_logical_device(vk::Instance /*instance*/, const GraphicsBa
     feature_chain.get<vk::PhysicalDeviceVulkan13Features>().synchronization2 = VK_TRUE;
     feature_chain.get<vk::PhysicalDeviceVulkan13Features>().shaderDemoteToHelperInvocation = VK_TRUE;
     feature_chain.get<vk::PhysicalDeviceVulkan12Features>().bufferDeviceAddress = VK_TRUE;
+    feature_chain.get<vk::PhysicalDeviceVulkan12Features>().descriptorBindingPartiallyBound = VK_TRUE;
+
+    const auto supported12 = m_physical_device.getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan12Features>()
+                                 .get<vk::PhysicalDeviceVulkan12Features>();
+    feature_chain.get<vk::PhysicalDeviceVulkan12Features>().runtimeDescriptorArray = supported12.runtimeDescriptorArray;
+    feature_chain.get<vk::PhysicalDeviceVulkan12Features>().shaderSampledImageArrayNonUniformIndexing = supported12.shaderSampledImageArrayNonUniformIndexing;
     feature_chain.get<vk::PhysicalDeviceVulkan14Features>().pushDescriptor = VK_TRUE;
     feature_chain.get<vk::PhysicalDeviceVulkan14Features>().hostImageCopy = VK_TRUE;
     feature_chain.get<vk::PhysicalDeviceVulkan14Features>().maintenance5 = VK_TRUE;

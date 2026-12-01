@@ -62,16 +62,23 @@ enum class KernelTemplate : uint8_t {
                      ///< NaN never wins. A segment with no non-NaN value yields a NaN and the
                      ///< index 0xFFFFFFFF.
     Skin, ///< Morphs and skins the vertices of a MeshVertex buffer, one thread per vertex, from rest
-          ///< records, joint indices and weights and a palette of affine joint matrices.
+          ///< records, any number of joint indices and weights per vertex and a palette of joints.
           ///< Bindings in order: rest (FLOAT32, ten words per vertex: position, normal, tangent),
-          ///< joints (UINT32, four per vertex), weights (FLOAT32, four per vertex), palette
-          ///< (FLOAT32, sixteen per joint, column major), vertices (FLOAT32, the buffer that is
-          ///< drawn), deltas (FLOAT32, nine words per vertex per morph target, target after target)
-          ///< and morph_weights (FLOAT32, one per target). Five UINT32 push constants:
-          ///< first_vertex (record of the buffer the first thread writes), vertex_count,
-          ///< stride_words (words of one record of the buffer), palette_base (the first joint of
-          ///< the skin in the palette) and target_count. Position, normal and tangent are written
-          ///< and every other word of a record is left alone.
+          ///< joints (UINT32), weights (FLOAT32), palette (FLOAT32, sixteen per joint, column
+          ///< major), vertices (FLOAT32, the buffer that is drawn), deltas (FLOAT32, nine words per
+          ///< vertex per morph target, target after target), morph_weights (FLOAT32, one per
+          ///< target), ranges (UINT32, where each vertex's joints and weights start, with one
+          ///< more entry for where the last end) and shares (FLOAT32, one per vertex). Seven
+          ///< UINT32 push constants: first_vertex (record
+          ///< of the buffer the first thread writes), vertex_count, stride_words (words of one
+          ///< record of the buffer), palette_base (the first joint of the skin in the palette),
+          ///< target_count, dual_quaternion and dual_base. When dual_quaternion is zero the
+          ///< palette holds affine matrices and they are summed; when one it holds what
+          ///< Kinesis::rotation_stretch_factors() packs and they blend as dual quaternions;
+          ///< when two it holds the matrices and, dual_base joints further on, the packed
+          ///< entries, and each vertex takes its share of the second.
+          ///< Position, normal and tangent are written and every other word of a record is left
+          ///< alone.
 };
 
 /**
@@ -872,9 +879,9 @@ namespace detail {
     /**
      * @brief Emit the constants and entry point of the Skin template.
      *
-     * Returns an empty string when the spec does not have the template's shape: bindings of
-     * the formats FLOAT32, UINT32, FLOAT32, FLOAT32 and FLOAT32, four UINT32 push constants and
-     * a workgroup size from 1 to 1024.
+     * Returns an empty string when the spec does not have the template's shape: the eight
+     * bindings and six UINT32 push constants KernelTemplate::Skin lists and a workgroup size
+     * from 1 to 1024.
      */
     [[nodiscard]] std::string emit_skin(const ShaderSpec& spec);
 

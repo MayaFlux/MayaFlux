@@ -30,7 +30,7 @@ namespace MayaFlux::Kakshya {
  * ins.insert_flat(
  *     std::span<const uint8_t>{ raw_bytes, byte_count },
  *     std::span<const uint32_t>{ indices, index_count },
- *     VertexLayout::for_meshes(68));
+ *     VertexLayout::for_meshes());
  * auto access = ins.build();
  * @endcode
  *
@@ -97,7 +97,7 @@ public:
         std::span<const uint32_t> index_data,
         std::string_view name = {},
         std::string_view material_name = {},
-        const VertexLayout& layout = VertexLayout::for_meshes(68));
+        const VertexLayout& layout = VertexLayout::for_meshes());
 
     /**
      * @brief Append one submesh batch under a Region the producer already built.
@@ -117,7 +117,7 @@ public:
         std::span<const uint8_t> vertex_bytes,
         std::span<const uint32_t> index_data,
         const Region& carried,
-        const VertexLayout& layout = VertexLayout::for_meshes(68));
+        const VertexLayout& layout = VertexLayout::for_meshes());
 
     /**
      * @brief Clear both variants and reset all internal state.

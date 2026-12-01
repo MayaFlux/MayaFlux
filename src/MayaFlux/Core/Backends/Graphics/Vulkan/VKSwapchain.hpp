@@ -90,6 +90,9 @@ public:
     [[nodiscard]] vk::SwapchainKHR get_swapchain() const { return m_swapchain; }
     [[nodiscard]] vk::Format get_image_format() const { return m_image_format; }
     [[nodiscard]] vk::Extent2D get_extent() const { return m_extent; }
+
+    /** @brief Whether the images can be copied from. */
+    [[nodiscard]] bool is_copyable() const { return m_copyable; }
     [[nodiscard]] uint32_t get_image_count() const { return static_cast<uint32_t>(m_images.size()); }
     [[nodiscard]] const std::vector<vk::Image>& get_images() const { return m_images; }
     [[nodiscard]] const std::vector<vk::ImageView>& get_image_views() const { return m_image_views; }
@@ -119,6 +122,7 @@ private:
 
     vk::Format m_image_format;
     vk::Extent2D m_extent;
+    bool m_copyable {};
 
     /**
      * @brief Choose best surface format from available formats based on config

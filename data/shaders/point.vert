@@ -21,11 +21,11 @@ layout(location = 8) flat out vec4 out_eye;
 
 void main()
 {
-    vec4 world_pos = transform.geometry * vec4(inPosition, 1.0);
-    gl_Position = transform.projection * transform.view * world_pos;
+    vec4 placed_pos = transform.geometry * vec4(inPosition, 1.0);
+    gl_Position = transform.projection * transform.view * placed_pos;
     gl_PointSize = inSize;
     out_color = inColor;
-    out_position = world_pos.xyz;
+    out_position = placed_pos.xyz;
     out_uv = inUV;
     out_weight = inSize;
     out_eye = view_eye(transform.view, transform.projection);

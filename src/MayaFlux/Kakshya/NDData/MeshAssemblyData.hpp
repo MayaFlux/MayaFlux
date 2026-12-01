@@ -165,8 +165,14 @@ enum class MeshAssemblyAlpha : uint8_t {
  * @brief The colour and factors a material names, kept in its facets by the readers that know them.
  *
  * base_color is the diffuse or base colour with its opacity in the alpha. alpha_cutoff applies
- * under MeshAssemblyAlpha::Mask. A reader that finds none of them leaves the facet out, and a
- * consumer reads it with facets.get<MeshAssemblySurface>().
+ * under MeshAssemblyAlpha::Mask. normal_scale multiplies the two tangent channels of the normal
+ * map, occlusion_strength is how far the occlusion map applies, and an unlit surface shows its
+ * colour as it is. The members from ior on are the layers glTF's material extensions name, each
+ * absent at its default: transmission is the share of light passing through, thickness the depth
+ * of the volume beneath in mesh units, and attenuation_distance, zero for none, how far light
+ * travels in it to take attenuation_color. Angles are radians and film thicknesses nanometres.
+ * A reader that finds none of them leaves the facet out, and a consumer reads it with
+ * facets.get<MeshAssemblySurface>().
  */
 struct MeshAssemblySurface {
     glm::vec4 base_color { 1.0F };
@@ -176,6 +182,28 @@ struct MeshAssemblySurface {
     float alpha_cutoff { 0.5F };
     MeshAssemblyAlpha alpha { MeshAssemblyAlpha::Opaque };
     bool double_sided {};
+    float normal_scale { 1.0F };
+    float occlusion_strength { 1.0F };
+    bool unlit {};
+    float ior { 1.5F };
+    float transmission {};
+    float thickness {};
+    float attenuation_distance {};
+    glm::vec3 attenuation_color { 1.0F };
+    float specular { 1.0F };
+    glm::vec3 specular_color { 1.0F };
+    float clearcoat {};
+    float clearcoat_roughness {};
+    float clearcoat_normal_scale { 1.0F };
+    glm::vec3 sheen_color { 0.0F };
+    float sheen_roughness {};
+    float anisotropy {};
+    float anisotropy_rotation {};
+    float iridescence {};
+    float iridescence_ior { 1.3F };
+    float iridescence_thickness_min { 100.0F };
+    float iridescence_thickness_max { 400.0F };
+    float dispersion {}; ///< How far the index of refraction spreads over colour, 20 over the Abbe number.
 };
 
 MF_DESCRIBE(MeshAssemblySurface)
@@ -188,11 +216,27 @@ enum class MeshAssemblyWrap : uint8_t {
     Decal
 };
 
-/** @brief The offset, scale and rotation in radians a material applies to texture coordinates. */
+/**
+ * @brief The affine map a material applies to texture coordinates: linear * uv + offset.
+ *
+ * Both sides are stored coordinates, whose v runs down the image.
+ */
 struct MeshAssemblyUvTransform {
+    glm::mat2 linear { 1.0F };
     glm::vec2 offset { 0.0F };
-    glm::vec2 scale { 1.0F };
-    float rotation {};
+};
+
+/** @brief How a texture is read between its texels. */
+enum class MeshAssemblyFilter : uint8_t {
+    Nearest,
+    Linear
+};
+
+/** @brief How a texture is read between its mip levels. */
+enum class MeshAssemblyMipFilter : uint8_t {
+    None, ///< Only the full size image is read.
+    Nearest,
+    Linear
 };
 
 /**
@@ -201,12 +245,19 @@ struct MeshAssemblyUvTransform {
  *
  * image holds the decoded pixels when the model file carries them, and path is then a reference
  * into that file. Otherwise image is null and path names a file.
+ *
+ * encoded also holds a carried DDS or KTX2 file as it was stored, so that it can be uploaded as
+ * blocks and written out again. image is null where nothing decodes it to pixels.
  */
 struct MeshAssemblyTexture {
     std::string path;
     std::shared_ptr<const ImageData> image;
+    std::shared_ptr<const std::vector<uint8_t>> encoded;
     MeshAssemblyWrap wrap_u { MeshAssemblyWrap::Repeat };
     MeshAssemblyWrap wrap_v { MeshAssemblyWrap::Repeat };
+    std::optional<MeshAssemblyFilter> mag_filter; ///< Unset where the file states none, as the two below.
+    std::optional<MeshAssemblyFilter> min_filter;
+    std::optional<MeshAssemblyMipFilter> mip_filter;
     std::optional<MeshAssemblyUvTransform> transform;
     uint32_t uv_set {}; ///< 0 is the vertex uv, higher ones are MeshAssemblyVertexSets::uvs[uv_set - 1].
 };
@@ -232,6 +283,19 @@ struct MeshAssemblyMaps {
     std::optional<MeshAssemblyTexture> emissive;
     std::optional<MeshAssemblyTexture> occlusion;
     std::optional<MeshAssemblyTexture> opacity;
+    std::optional<MeshAssemblyTexture> transmission; ///< Read in red, as clearcoat and iridescence are.
+    std::optional<MeshAssemblyTexture> thickness; ///< Read in green, as iridescence_thickness is.
+    std::optional<MeshAssemblyTexture> specular; ///< Read in alpha, as sheen_roughness is.
+    std::optional<MeshAssemblyTexture> specular_color;
+    std::optional<MeshAssemblyTexture> clearcoat;
+    std::optional<MeshAssemblyTexture> clearcoat_roughness; ///< Read in green.
+    std::optional<MeshAssemblyTexture> clearcoat_normal;
+    std::optional<MeshAssemblyTexture> sheen_color;
+    std::optional<MeshAssemblyTexture> sheen_roughness;
+    std::optional<MeshAssemblyTexture> anisotropy; ///< Direction in red and green, strength in blue.
+    std::optional<MeshAssemblyTexture> iridescence;
+    std::optional<MeshAssemblyTexture> iridescence_thickness;
+    std::optional<MeshAssemblyTexture> lightmap; ///< Baked light on the surface, where occlusion is another map.
     std::vector<MeshAssemblyNamedTexture> others;
 };
 

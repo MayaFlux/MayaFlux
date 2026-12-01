@@ -3,6 +3,7 @@
 #include "MayaFlux/Buffers/Network/InstanceNetworkBuffer.hpp"
 #include "MayaFlux/Buffers/Network/MeshNetworkBuffer.hpp"
 #include "MayaFlux/Buffers/Network/RecordedGeometryBuffer.hpp"
+#include "MayaFlux/Kakshya/NDData/SpatialAccess.hpp"
 #include "MayaFlux/Kinesis/Polyhedral/AffineBlend.hpp"
 #include "MayaFlux/Nodes/Network/InstanceNetwork.hpp"
 
@@ -134,6 +135,7 @@ std::shared_ptr<MeshAssemblyRealization> MeshAssemblyRealization::create(
                 static_cast<uint32_t>(capacity), spatial->topology,
                 options.bounds.value_or(bounds_of(*spatial)),
                 options.spatial_field ? options.spatial_field(part, row) : nullptr));
+            made.spatial_buffers.back()->set_unit_extents(Kakshya::spatial_widths_are_extents(*spatial));
             any = true;
         }
         if (any) {
@@ -143,6 +145,15 @@ std::shared_ptr<MeshAssemblyRealization> MeshAssemblyRealization::create(
 
     if (realization->m_parts.empty()) {
         return nullptr;
+    }
+
+    const auto hidden = assembly->hidden_rows();
+    for (const auto& part : realization->m_parts) {
+        for (size_t i = 0; i < part.spatial_buffers.size(); ++i) {
+            if (part.spatial_buffers[i] && part.rows[i] < hidden.size() && hidden[part.rows[i]] != 0) {
+                part.spatial_buffers[i]->set_placement(glm::mat4(0.0F));
+            }
+        }
     }
     return realization;
 }
@@ -384,6 +395,39 @@ size_t MeshAssemblyRealization::bind_materials(const MeshAssemblyMaterialResolve
         }
     }
     return bound;
+}
+
+size_t MeshAssemblyRealization::bind_layer_table(const std::shared_ptr<Buffers::LayerTable>& table) const
+{
+    if (!table) {
+        return 0;
+    }
+
+    const size_t materials = m_assembly->get_data().materials.size();
+    const auto entry_of = [&](uint64_t row) {
+        const auto held = m_assembly->placement(row);
+        return static_cast<uint32_t>(std::min<size_t>(held->material.value_or(materials), materials));
+    };
+
+    size_t given = 0;
+    for (const auto& part : m_parts) {
+        if (part.network && part.network_buffer) {
+            for (size_t slot = 0; slot < part.rows.size(); ++slot) {
+                part.network->set_slot_entry(static_cast<uint32_t>(slot), entry_of(part.rows[slot]));
+            }
+            part.network_buffer->set_layer_table(table);
+            ++given;
+        } else if (part.instances && part.instance_buffer) {
+            for (size_t i = 0; i < std::min(part.rows.size(), part.instances->slot_count()); ++i) {
+                auto& slot = part.instances->get_slot(static_cast<uint32_t>(i));
+                slot.texture = entry_of(part.rows[i]);
+                slot.dirty = true;
+            }
+            part.instance_buffer->set_layer_table(table);
+            ++given;
+        }
+    }
+    return given;
 }
 
 size_t MeshAssemblyRealization::apply_surfaces() const

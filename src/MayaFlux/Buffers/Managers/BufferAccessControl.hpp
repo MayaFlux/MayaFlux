@@ -248,7 +248,9 @@ public:
     void initialize_buffer_service();
 
     /**
-     * @brief Terminates all active Audio and VK buffers
+     * @brief Clears and removes every buffer attached to the units, releasing graphics resources
+     *
+     * Root buffers and units stay valid and empty.
      */
     void terminate_active_buffers();
 

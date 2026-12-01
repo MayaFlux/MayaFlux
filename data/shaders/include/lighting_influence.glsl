@@ -201,19 +201,43 @@ vec3 surround_contribution(SurroundRef from, SurfaceResponse surface, vec3 norma
     }
     vec3 unit = normal * inversesqrt(normal_sq);
     vec2 albedo = surround_albedo(from, max(dot(unit, view), 0.0), surface.roughness);
-    return environment_contribution(surface, unit, view, surround_irradiance(from, unit),
-        surround_radiance(from, reflect(-view, unit), surface.roughness), albedo, 1.0);
+    vec3 bounced = unit;
+#ifdef MF_SURFACE_LAYERS
+    if ((SURFACE_FEATURES & SURFACE_FEATURE_ANISOTROPY) != 0u && surface_layers.anisotropy > 0.0) {
+        vec3 flattened = cross(cross(surface_layers.across, view), surface_layers.across);
+        float bend = surface_layers.anisotropy * (1.0 - surface.roughness);
+        float keep = 1.0 - bend;
+        bounced = normalize(mix(normalize(flattened), unit, keep * keep * keep * keep));
+    }
+#endif
+    vec3 seen = environment_contribution(surface, unit, view, surround_irradiance(from, unit),
+        surround_radiance(from, reflect(-view, bounced), surface.roughness), albedo, 1.0);
+#ifdef MF_SURFACE_LAYERS
+    seen *= layers_beneath(unit, view);
+    if ((SURFACE_FEATURES & SURFACE_FEATURE_SHEEN) != 0u) {
+        seen += surface_layers.sheen * surround_irradiance(from, unit)
+            * (sheen_albedo(max(dot(unit, view), 0.0), surface_layers.sheen_roughness) / MF_PI);
+    }
+    if ((SURFACE_FEATURES & SURFACE_FEATURE_COAT) != 0u && surface_layers.coat > 0.0) {
+        vec3 n = surface_layers.coat_normal;
+        float cos_coat = max(dot(n, view), 0.0);
+        vec2 held = surround_albedo(from, cos_coat, surface_layers.coat_roughness);
+        seen += surround_radiance(from, reflect(-view, n), surface_layers.coat_roughness)
+            * (surface_layers.coat * (0.04 * held.x + held.y));
+    }
+#endif
+    return seen;
 }
 
 /**
- * Displayable linear colour of a surface point lit by the influences. eye is
- * what view_eye() gives. A zero normal marks geometry without a surface
- * direction.
+ * Colour of a surface point lit by the influences, as surface_lit_color() writes
+ * it. eye is what view_eye() gives. A zero normal marks geometry without a surface
+ * direction. emissive is added before tone mapping and occlusion scales the
+ * light of the surroundings.
  */
-vec3 influence_shade(vec3 base_color, vec3 at, vec3 normal, vec4 eye)
+vec3 influence_shade_surface(
+    SurfaceResponse surface, vec3 at, vec3 normal, vec4 eye, vec3 emissive, float occlusion)
 {
-    SurfaceResponse surface = SurfaceResponse(
-        base_color, SURFACE_ROUGHNESS, SURFACE_METALLIC, SURFACE_DIFFUSE_ROUGHNESS, 0.04);
     vec3 view = normalize(eye.xyz - at * eye.w);
     vec3 total = vec3(0.0);
 
@@ -231,7 +255,7 @@ vec3 influence_shade(vec3 base_color, vec3 at, vec3 normal, vec4 eye)
             }
         }
         if (around.present != 0u) {
-            total += surround_contribution(around, surface, normal, view);
+            total += surround_contribution(around, surface, normal, view) * occlusion;
         }
     }
 
@@ -249,7 +273,15 @@ vec3 influence_shade(vec3 base_color, vec3 at, vec3 normal, vec4 eye)
         }
     }
 
-    return pbr_neutral(max(total, vec3(0.0)));
+    return surface_lit_color(max(total + emissive, vec3(0.0)));
+}
+
+/** influence_shade_surface() with the renderer's surface and no emission or occlusion. */
+vec3 influence_shade(vec3 base_color, vec3 at, vec3 normal, vec4 eye)
+{
+    SurfaceResponse surface = SurfaceResponse(
+        base_color, SURFACE_ROUGHNESS, SURFACE_METALLIC, SURFACE_DIFFUSE_ROUGHNESS, 0.04);
+    return influence_shade_surface(surface, at, normal, eye, vec3(0.0), 1.0);
 }
 
 #endif

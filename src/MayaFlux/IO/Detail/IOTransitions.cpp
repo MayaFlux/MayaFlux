@@ -3,6 +3,7 @@
 #include "MayaFlux/IO/FileReader.hpp"
 #include "MayaFlux/IO/Image/ImageReader.hpp"
 #include "MayaFlux/IO/Model/ModelReader.hpp"
+#include "MaterialMaps.hpp"
 
 #include "MayaFlux/Kakshya/NDData/MeshAssemblyData.hpp"
 
@@ -19,6 +20,12 @@
 #include "MayaFlux/Buffers/Container/SoundContainerBuffer.hpp"
 #include "MayaFlux/Buffers/Container/VideoContainerBuffer.hpp"
 #include "MayaFlux/Buffers/State/VolumeGridBuffer.hpp"
+#include "MayaFlux/Buffers/Textures/LayerTable.hpp"
+#include "MayaFlux/Core/Backends/Graphics/Vulkan/VKImage.hpp"
+
+#include "MayaFlux/Kinesis/ColorSpace.hpp"
+#include "MayaFlux/Kakshya/NDData/SmallFloat.hpp"
+#include "MayaFlux/Kakshya/Utils/PixelStorage.hpp"
 
 #include "MayaFlux/IO/Model/ModelExport.hpp"
 #include "MayaFlux/IO/Model/ModelWriter.hpp"
@@ -29,6 +36,9 @@
 #include "MayaFlux/IO/Volume/VolumeWriter.hpp"
 
 #include "MayaFlux/IO/Spatial/SpatialTransfer.hpp"
+
+#include "MayaFlux/IO/Tensor/NpzFormat.hpp"
+#include "MayaFlux/Kakshya/NDData/Tensor.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
@@ -93,8 +103,26 @@ void configure_camera_container(
 
 namespace {
 
+    constexpr uint32_t k_layer_images = static_cast<uint32_t>(k_table_maps.size());
+    constexpr uint32_t k_first_maps = 6;
+    constexpr uint32_t k_layer_values = 49;
+    constexpr uint32_t k_shading_value = 15;
+    constexpr uint32_t k_sets_value = 22;
+    constexpr uint32_t k_later_maps_value = 23;
+    constexpr uint32_t k_further_sets = 3;
+
+    /** @brief The first of the two values placing the map at a position. */
+    constexpr size_t map_value(uint32_t position)
+    {
+        return position < k_first_maps ? 3 + 2 * static_cast<size_t>(position)
+                                       : k_later_maps_value + 2 * static_cast<size_t>(position - k_first_maps);
+    }
+
     struct ResolvedTextures {
         std::unordered_map<std::string, std::shared_ptr<Core::VKImage>> images;
+        IO::ImageReader reader;
+        /** Pixels made from older maps, kept so that their addresses name them throughout. */
+        std::vector<std::shared_ptr<const Kakshya::ImageData>> made;
 
         ~ResolvedTextures()
         {
@@ -105,6 +133,953 @@ namespace {
         }
     };
 
+    /** @brief What tells one texture of a model from another. */
+    std::string texture_identity(const Kakshya::MeshAssemblyTexture& texture)
+    {
+        if (texture.encoded) {
+            return std::format("{}", static_cast<const void*>(texture.encoded.get()));
+        }
+        return texture.image
+            ? std::format("{}", static_cast<const void*>(texture.image.get()))
+            : texture.path;
+    }
+
+    std::shared_ptr<Core::VKImage> upload_layer(const Kakshya::ImageData& stored, bool colour)
+    {
+        using Kakshya::ImageFormat;
+        auto& loom = Portal::Graphics::get_texture_manager();
+
+        if (Kakshya::block_bytes(stored.format) > 0) {
+            return loom.create_2d(stored.width, stored.height, Kakshya::with_srgb(stored.format, colour),
+                stored.data(), stored.mip_levels);
+        }
+
+        if (colour && stored.format == ImageFormat::RGBA16) {
+            const auto* wide = stored.as_uint16();
+            auto linear = Kakshya::ImageData::allocate(stored.width, stored.height, 4, ImageFormat::RGBA32F);
+            if (!wide || !linear) {
+                return nullptr;
+            }
+            Kinesis::srgb_decode_u16(*wide, *linear->as_float(), 4);
+            return loom.create_2d(linear->width, linear->height, linear->format, linear->data());
+        }
+
+        const auto format = colour && stored.format == ImageFormat::RGBA8 ? ImageFormat::RGBA8_SRGB : stored.format;
+        return loom.create_2d(stored.width, stored.height, format, stored.data());
+    }
+
+    /**
+     * The channel a normal position states: 0 for a map holding all three, 1 for
+     * two unsigned channels and 2 for two signed ones, whose third is rebuilt.
+     */
+    float normal_layout(const std::shared_ptr<Core::VKImage>& image)
+    {
+        if (!image) {
+            return 0.0F;
+        }
+        const auto format = Portal::Graphics::TextureLoom::from_vulkan_format(image->get_format());
+        if (format == Kakshya::ImageFormat::BC5) {
+            return 1.0F;
+        }
+        return format == Kakshya::ImageFormat::BC5_SNORM ? 2.0F : 0.0F;
+    }
+
+    /** @brief How a table samples a texture: what its file states, over the table's default. */
+    Portal::Graphics::SamplerConfig table_sampler(const Kakshya::MeshAssemblyTexture& texture)
+    {
+        using Portal::Graphics::FilterMode;
+        const auto mode = [](Kakshya::MeshAssemblyFilter filter) {
+            return filter == Kakshya::MeshAssemblyFilter::Nearest ? FilterMode::NEAREST : FilterMode::LINEAR;
+        };
+
+        auto sampler = Buffers::LayerTable::default_sampler();
+        if (texture.mag_filter) {
+            sampler.mag_filter = mode(*texture.mag_filter);
+        }
+        if (texture.min_filter) {
+            sampler.min_filter = mode(*texture.min_filter);
+        }
+        if (texture.mip_filter == Kakshya::MeshAssemblyMipFilter::None) {
+            sampler.enable_mipmaps = false;
+        } else if (texture.mip_filter) {
+            const auto between = texture.mip_filter == Kakshya::MeshAssemblyMipFilter::Nearest
+                ? FilterMode::NEAREST
+                : FilterMode::LINEAR;
+            if (between != sampler.min_filter) {
+                sampler.mip_filter = between;
+            }
+        }
+        if (sampler.min_filter == FilterMode::NEAREST || sampler.mag_filter == FilterMode::NEAREST) {
+            sampler.max_anisotropy = 1.0F;
+            sampler.lod_bias = 0.0F;
+        }
+        return sampler;
+    }
+
+    /** @brief The filters a sampler states where it departs from the table's default. */
+    void read_sampler(const Portal::Graphics::SamplerConfig& sampler, Kakshya::MeshAssemblyTexture& texture)
+    {
+        using Portal::Graphics::FilterMode;
+        if (sampler == Buffers::LayerTable::default_sampler()) {
+            return;
+        }
+        const auto filter = [](FilterMode mode) {
+            return mode == FilterMode::NEAREST ? Kakshya::MeshAssemblyFilter::Nearest : Kakshya::MeshAssemblyFilter::Linear;
+        };
+        texture.mag_filter = filter(sampler.mag_filter);
+        texture.min_filter = filter(sampler.min_filter);
+        if (!sampler.enable_mipmaps) {
+            texture.mip_filter = Kakshya::MeshAssemblyMipFilter::None;
+        } else {
+            texture.mip_filter = sampler.mip_filter.value_or(sampler.min_filter) == FilterMode::NEAREST
+                ? Kakshya::MeshAssemblyMipFilter::Nearest
+                : Kakshya::MeshAssemblyMipFilter::Linear;
+        }
+    }
+
+    /** @brief The samplers of a material's table entry, one per image position. */
+    std::vector<Portal::Graphics::SamplerConfig> entry_samplers(const Kakshya::MeshAssemblyMaterial& material)
+    {
+        const auto* held = material.facets.get<Kakshya::MeshAssemblyMaps>();
+        const auto maps = held ? *held : Kakshya::MeshAssemblyMaps {};
+
+        std::vector<Portal::Graphics::SamplerConfig> samplers;
+        for (const auto& map : k_table_maps) {
+            samplers.push_back(table_sampler((maps.*map.member).value_or(Kakshya::MeshAssemblyTexture {})));
+        }
+        return samplers;
+    }
+
+    /** @brief One channel of a pixel as a share of its range. */
+    float channel_share(const Kakshya::ImageData& pixels, size_t pixel, uint32_t channel)
+    {
+        const size_t at = pixel * pixels.channels + std::min(channel, pixels.channels - 1U);
+        if (const auto* narrow = pixels.as_uint8()) {
+            return static_cast<float>((*narrow)[at]) / 255.0F;
+        }
+        if (const auto* wide = pixels.as_uint16()) {
+            return pixels.format == Kakshya::ImageFormat::RGBA16F
+                ? Kakshya::half_to_float((*wide)[at])
+                : static_cast<float>((*wide)[at]) / 65535.0F;
+        }
+        return (*pixels.as_float())[at];
+    }
+
+    /** @brief The first number a material's properties hold under a key. */
+    std::optional<float> stated_number(const Kakshya::MeshAssemblyProperties* properties, std::string_view key)
+    {
+        if (!properties) {
+            return std::nullopt;
+        }
+        for (const auto& entry : properties->entries) {
+            if (entry.key != key) {
+                continue;
+            }
+            if (const auto* held = std::get_if<std::vector<float>>(&entry.value); held && !held->empty()) {
+                return held->front();
+            }
+            if (const auto* held = std::get_if<std::vector<double>>(&entry.value); held && !held->empty()) {
+                return static_cast<float>(held->front());
+            }
+        }
+        return std::nullopt;
+    }
+
+    /** @brief Whether the channels of an image differ, as those of a normal map do and a height map's do not. */
+    bool is_coloured(const Kakshya::ImageData& pixels)
+    {
+        if (pixels.channels < 3) {
+            return false;
+        }
+        constexpr float k_apart = 0.05F;
+        const size_t count = static_cast<size_t>(pixels.width) * pixels.height;
+        for (size_t pixel = 0; pixel < count; ++pixel) {
+            const float red = channel_share(pixels, pixel, 0);
+            if (std::abs(red - channel_share(pixels, pixel, 1)) > k_apart
+                || std::abs(red - channel_share(pixels, pixel, 2)) > k_apart) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** @brief The tangent space normals of a height map that repeats, green up the image. */
+    Kakshya::ImageData normals_of_height(const Kakshya::ImageData& height, float scale)
+    {
+        constexpr float k_slope_per_texel = 4.0F;
+        auto out = *Kakshya::ImageData::allocate(height.width, height.height, 4, Kakshya::ImageFormat::RGBA8);
+        auto& bytes = *out.as_uint8();
+        const auto at = [&height](uint32_t x, uint32_t y) {
+            return channel_share(height, static_cast<size_t>(y) * height.width + x, 0);
+        };
+        for (uint32_t y = 0; y < height.height; ++y) {
+            const uint32_t above = (y + height.height - 1) % height.height;
+            const uint32_t below = (y + 1) % height.height;
+            for (uint32_t x = 0; x < height.width; ++x) {
+                const float right = at((x + 1) % height.width, y) - at((x + height.width - 1) % height.width, y);
+                const float up = at(x, above) - at(x, below);
+                const glm::vec3 normal = glm::normalize(glm::vec3(
+                    glm::vec2(-right, -up) * (0.5F * k_slope_per_texel * scale), 1.0F));
+                const size_t pixel = (static_cast<size_t>(y) * height.width + x) * 4;
+                for (uint32_t c = 0; c < 3; ++c) {
+                    bytes[pixel + c] = static_cast<uint8_t>(
+                        std::lround((normal[static_cast<int>(c)] * 0.5F + 0.5F) * 255.0F));
+                }
+                bytes[pixel + 3] = 255;
+            }
+        }
+        return out;
+    }
+
+    /** @brief The roughness of a Blinn-Phong exponent that a shininess map shares out of @p most. */
+    Kakshya::ImageData roughness_of_shininess(const Kakshya::ImageData& shininess, float most)
+    {
+        auto out = *Kakshya::ImageData::allocate(shininess.width, shininess.height, 4, Kakshya::ImageFormat::RGBA8);
+        auto& bytes = *out.as_uint8();
+        const size_t count = static_cast<size_t>(shininess.width) * shininess.height;
+        for (size_t pixel = 0; pixel < count; ++pixel) {
+            const float exponent = std::max(channel_share(shininess, pixel, 0), 0.0F) * most;
+            const float roughness = std::pow(2.0F / (exponent + 2.0F), 0.25F);
+            const auto held = static_cast<uint8_t>(std::lround(std::clamp(roughness, 0.0F, 1.0F) * 255.0F));
+            std::fill_n(bytes.begin() + static_cast<std::ptrdiff_t>(pixel * 4), 3, held);
+            bytes[pixel * 4 + 3] = 255;
+        }
+        return out;
+    }
+
+    /**
+     * @brief Give the maps older lighting models name the positions that draw them,
+     *        where a material leaves those empty.
+     *
+     * Specular tints reflectance, reflection stands as metalness, ambient as
+     * occlusion unless it is the colour map again, shininess becomes roughness and
+     * a height map becomes normals, or is taken as them where it is coloured.
+     */
+    void take_older_maps(Kakshya::MeshAssemblyMaps& maps, const Kakshya::MeshAssemblyProperties* properties,
+        const std::filesystem::path& directory, ResolvedTextures& resolved)
+    {
+        const auto older = [&maps](std::string_view use) -> const Kakshya::MeshAssemblyTexture* {
+            const auto found = std::ranges::find_if(maps.others,
+                [use](const auto& held) { return held.use == use && held.index == 0; });
+            return found == maps.others.end() ? nullptr : &found->texture;
+        };
+        const auto pixels_of = [&](const Kakshya::MeshAssemblyTexture& texture) {
+            return texture_pixels(texture, directory, resolved.reader, false);
+        };
+        const auto holding = [&resolved](Kakshya::MeshAssemblyTexture texture, Kakshya::ImageData pixels) {
+            resolved.made.push_back(std::make_shared<const Kakshya::ImageData>(std::move(pixels)));
+            texture.image = resolved.made.back();
+            texture.encoded = nullptr;
+            return texture;
+        };
+
+        if (const auto* held = older("Specular"); held && !maps.specular_color) {
+            maps.specular_color = *held;
+        }
+        if (const auto* held = older("Reflection"); held && !maps.metalness) {
+            maps.metalness = *held;
+        }
+        if (const auto* held = older("Ambient"); held && !maps.occlusion
+            && !(maps.base_color && texture_identity(*held) == texture_identity(*maps.base_color))
+            && !(maps.base_color && held->path == maps.base_color->path)) {
+            maps.occlusion = *held;
+        }
+        if (const auto* held = older("Shininess"); held && !maps.roughness) {
+            if (const auto pixels = pixels_of(*held)) {
+                constexpr float k_exponent = 1000.0F;
+                const float stated = stated_number(properties, "$mat.shininess").value_or(0.0F);
+                maps.roughness = holding(*held, roughness_of_shininess(*pixels, stated > 0.0F ? stated : k_exponent));
+            }
+        }
+        if (const auto* held = older("Height"); held && !maps.normal) {
+            if (const auto pixels = pixels_of(*held)) {
+                if (is_coloured(*pixels)) {
+                    maps.normal = *held;
+                } else {
+                    const float scale = stated_number(properties, "$tex.bumpmult")
+                                            .value_or(stated_number(properties, "$mat.bumpscaling").value_or(1.0F));
+                    maps.normal = holding(*held, normals_of_height(*pixels, scale));
+                }
+            }
+        }
+    }
+
+    Buffers::LayerTable::Entry layer_entry(const Kakshya::MeshAssemblyMaterial& material,
+        const std::filesystem::path& directory, ResolvedTextures& resolved)
+    {
+        const auto* held_maps = material.facets.get<Kakshya::MeshAssemblyMaps>();
+        auto maps = held_maps ? *held_maps : Kakshya::MeshAssemblyMaps {};
+        if (!maps.base_color && !material.diffuse_embedded && !material.diffuse_path.empty()) {
+            maps.base_color = Kakshya::MeshAssemblyTexture { .path = material.diffuse_path };
+        }
+        take_older_maps(maps, material.facets.get<Kakshya::MeshAssemblyProperties>(), directory, resolved);
+
+        const auto image_of = [&](const std::optional<Kakshya::MeshAssemblyTexture>& texture,
+                                  bool colour) -> std::shared_ptr<Core::VKImage> {
+            if (!texture) {
+                return nullptr;
+            }
+            const std::string key = (colour ? "colour\n" : "data\n") + texture_identity(*texture);
+            if (const auto found = resolved.images.find(key); found != resolved.images.end()) {
+                return found->second;
+            }
+            const auto pixels = texture_pixels(*texture, directory, resolved.reader,
+                Portal::Graphics::get_texture_manager().supports_block_compression());
+            if (!pixels) {
+                MF_WARN(Journal::Component::IO, Journal::Context::FileIO,
+                    "make_layer_table: no image for '{}' of material '{}'", texture->path, material.name);
+            }
+            auto image = pixels ? upload_layer(*pixels, colour) : nullptr;
+            resolved.images.emplace(key, image);
+            return image;
+        };
+
+        std::shared_ptr<Core::VKImage> base;
+        if (const auto cut = cutout_pixels(material, directory, resolved.reader)) {
+            base = upload_layer(*cut, true);
+            resolved.images.emplace("cutout\n" + std::to_string(resolved.images.size()), base);
+        } else {
+            base = image_of(maps.base_color, true);
+        }
+
+        const auto* held_surface = material.facets.get<Kakshya::MeshAssemblySurface>();
+        auto surface = held_surface ? *held_surface : Kakshya::MeshAssemblySurface {};
+        if (surface.alpha == Kakshya::MeshAssemblyAlpha::Opaque && maps.opacity) {
+            surface.alpha = Kakshya::MeshAssemblyAlpha::Mask;
+        }
+
+        const auto* properties = material.facets.get<Kakshya::MeshAssemblyProperties>();
+        const auto names = [properties](std::string_view key) {
+            return properties && std::ranges::any_of(properties->entries, [key](const auto& held) {
+                return held.key == key;
+            });
+        };
+        if (base && names("$clr.diffuse") && !names("$clr.base")) {
+            surface.base_color = glm::vec4(1.0F, 1.0F, 1.0F, surface.base_color.a);
+        }
+
+        const bool legacy = names("$clr.diffuse") && !names("$clr.base");
+        if (legacy && maps.opacity && surface.base_color.a <= 0.0F) {
+            surface.base_color.a = 1.0F;
+        }
+        const auto stated = [&](std::string_view key) {
+            return held_surface && (!legacy || names(key));
+        };
+        const auto factor = [&](std::string_view key, float value, bool mapped) {
+            return stated(key) ? value : (mapped ? 1.0F : -1.0F);
+        };
+        const float metallic = factor("$mat.metallicFactor", surface.metallic, maps.metalness.has_value());
+        const float roughness = factor("$mat.roughnessFactor", surface.roughness, maps.roughness.has_value());
+        if (legacy && maps.emissive && !names("$clr.emissive")) {
+            surface.emissive = glm::vec3(1.0F);
+        }
+
+        Buffers::LayerTable::Entry entry;
+        entry.first.push_back(std::move(base));
+        for (uint32_t position = 1; position < k_layer_images; ++position) {
+            const auto& map = k_table_maps[position];
+            entry.first.push_back(image_of(maps.*map.member, map.colour));
+        }
+
+        entry.second.assign(k_layer_values, glm::vec4(0.0F));
+        entry.second[0] = surface.base_color;
+        entry.second[1] = glm::vec4(surface.emissive, surface.alpha_cutoff);
+        entry.second[2] = glm::vec4(metallic, roughness, static_cast<float>(surface.alpha),
+            surface.double_sided ? 1.0F : 0.0F);
+        entry.second[k_shading_value] = glm::vec4(surface.normal_scale, surface.occlusion_strength,
+            surface.unlit ? 1.0F : 0.0F, surface.transmission);
+        entry.second[16] = glm::vec4(surface.ior, surface.thickness, surface.attenuation_distance, surface.specular);
+        entry.second[17] = glm::vec4(surface.specular_color, surface.clearcoat);
+        entry.second[18] = glm::vec4(surface.clearcoat_roughness, surface.clearcoat_normal_scale,
+            surface.sheen_roughness, surface.anisotropy);
+        entry.second[19] = glm::vec4(surface.sheen_color, surface.anisotropy_rotation);
+        entry.second[20] = glm::vec4(surface.attenuation_color, surface.iridescence);
+        entry.second[21] = glm::vec4(surface.iridescence_ior, surface.iridescence_thickness_min,
+            surface.iridescence_thickness_max, surface.dispersion);
+
+        const bool packed = maps.metalness && maps.roughness
+            && texture_identity(*maps.metalness) == texture_identity(*maps.roughness);
+        std::vector<uint32_t> sets;
+        for (uint32_t position = 0; position < k_layer_images; ++position) {
+            const auto shown = (maps.*k_table_maps[position].member).value_or(Kakshya::MeshAssemblyTexture {});
+            float channel = 0.0F;
+            if (position == 1 || position == 12) {
+                channel = normal_layout(entry.first[position]);
+            } else if (packed && (position == 2 || position == 3)) {
+                channel = position == 2 ? 2.0F : 1.0F;
+            }
+
+            uint32_t slot = 0;
+            if (shown.uv_set > 0) {
+                const auto found = std::ranges::find(sets, shown.uv_set);
+                if (found != sets.end()) {
+                    slot = static_cast<uint32_t>(found - sets.begin()) + 1;
+                } else if (sets.size() < k_further_sets) {
+                    sets.push_back(shown.uv_set);
+                    slot = static_cast<uint32_t>(sets.size());
+                } else {
+                    MF_WARN(Journal::Component::IO, Journal::Context::FileIO,
+                        "make_layer_table: material '{}' names more than {} further UV sets, so its {} map uses the first",
+                        material.name, k_further_sets, k_table_maps[position].name);
+                }
+            }
+
+            const auto transform = shown.transform.value_or(Kakshya::MeshAssemblyUvTransform {});
+            entry.second[map_value(position)] = glm::vec4(transform.linear[0], transform.linear[1]);
+            entry.second[map_value(position) + 1] = glm::vec4(transform.offset,
+                static_cast<float>(shown.wrap_u) + 4.0F * static_cast<float>(shown.wrap_v),
+                channel + 4.0F * static_cast<float>(slot));
+        }
+        for (size_t i = 0; i < sets.size(); ++i) {
+            entry.second[k_sets_value][static_cast<glm::length_t>(i)] = static_cast<float>(sets[i]);
+        }
+        return entry;
+    }
+
+}
+
+std::shared_ptr<Buffers::LayerTable> make_layer_table(
+    const std::vector<Kakshya::MeshAssemblyMaterial>& materials,
+    const std::string& model_path,
+    uint32_t max_extent)
+{
+    if (materials.empty()) {
+        return nullptr;
+    }
+
+    const auto directory = std::filesystem::path(FileReader::resolve_path(model_path)).parent_path();
+    ResolvedTextures resolved;
+
+    std::vector<Buffers::LayerTable::Entry> entries;
+    std::vector<std::vector<Portal::Graphics::SamplerConfig>> samplers;
+    entries.reserve(materials.size() + 1);
+    samplers.reserve(materials.size() + 1);
+    for (const auto& material : materials) {
+        entries.push_back(layer_entry(material, directory, resolved));
+        samplers.push_back(entry_samplers(material));
+    }
+    entries.push_back(layer_entry({}, directory, resolved));
+
+    return Buffers::LayerTable::create(entries, max_extent, samplers);
+}
+
+namespace {
+
+    /** @brief Four channel pixels as 8 bit, float colour encoded as sRGB. */
+    std::optional<Kakshya::ImageData> eight_bit(const Kakshya::ImageData& pixels, bool colour)
+    {
+        using Kakshya::ImageFormat;
+        if (pixels.channels != 4 || !pixels.is_consistent()) {
+            return std::nullopt;
+        }
+        auto out = Kakshya::ImageData::allocate(pixels.width, pixels.height, 4, ImageFormat::RGBA8);
+        if (!out) {
+            return std::nullopt;
+        }
+        auto& bytes = *out->as_uint8();
+        if (const auto* narrow = pixels.as_uint8()) {
+            bytes = *narrow;
+            return out;
+        }
+
+        const bool half = pixels.format == ImageFormat::RGBA16F;
+        const bool linear = colour && (half || pixels.as_float());
+        std::visit([&](const auto& held) {
+            using Element = typename std::decay_t<decltype(held)>::value_type;
+            for (size_t i = 0; i < held.size(); ++i) {
+                float value {};
+                if constexpr (std::is_same_v<Element, uint16_t>) {
+                    value = half ? Kakshya::half_to_float(held[i]) : static_cast<float>(held[i]) / 65535.0F;
+                } else {
+                    value = static_cast<float>(held[i]);
+                }
+                value = std::isfinite(value) ? std::clamp(value, 0.0F, 1.0F) : 0.0F;
+                if (linear && i % 4 != 3) {
+                    value = Kinesis::linear_to_srgb(glm::vec3(value)).x;
+                }
+                bytes[i] = static_cast<uint8_t>(value * 255.0F + 0.5F);
+            }
+        }, pixels.pixels);
+        return out;
+    }
+
+    /** @brief A two channel normal map as 8 bit, with the third channel rebuilt. */
+    std::optional<Kakshya::ImageData> rebuilt_normal(const Kakshya::ImageData& pixels, bool signed_channels)
+    {
+        if (pixels.channels != 4 || !pixels.is_consistent()) {
+            return std::nullopt;
+        }
+        auto out = Kakshya::ImageData::allocate(pixels.width, pixels.height, 4, Kakshya::ImageFormat::RGBA8);
+        if (!out) {
+            return std::nullopt;
+        }
+        auto& bytes = *out->as_uint8();
+        const auto* narrow = pixels.as_uint8();
+        const auto* wide = pixels.as_uint16();
+        if (!narrow && !wide) {
+            return std::nullopt;
+        }
+
+        const auto encoded = [](float value) {
+            return static_cast<uint8_t>(std::clamp(value * 0.5F + 0.5F, 0.0F, 1.0F) * 255.0F + 0.5F);
+        };
+        for (size_t at = 0; at < bytes.size(); at += 4) {
+            const auto read = [&](size_t channel) {
+                const float held = narrow
+                    ? static_cast<float>((*narrow)[at + channel]) / 255.0F
+                    : Kakshya::half_to_float((*wide)[at + channel]);
+                return signed_channels ? held : held * 2.0F - 1.0F;
+            };
+            const glm::vec2 across(read(0), read(1));
+            bytes[at] = encoded(across.x);
+            bytes[at + 1] = encoded(across.y);
+            bytes[at + 2] = encoded(std::sqrt(std::max(1.0F - glm::dot(across, across), 0.0F)));
+            bytes[at + 3] = 255;
+        }
+        return out;
+    }
+
+    /** @brief The wrap modes, filters and UV transform an entry states for a position. */
+    Kakshya::MeshAssemblyTexture layer_texture(const std::vector<glm::vec4>& values, uint32_t position,
+        std::string name, Kakshya::ImageData image, const std::optional<Portal::Graphics::SamplerConfig>& sampler)
+    {
+        const glm::vec4 linear = values[map_value(position)];
+        const glm::vec4 sampling = values[map_value(position) + 1];
+        const auto wraps = static_cast<uint32_t>(sampling.z);
+
+        Kakshya::MeshAssemblyTexture texture {
+            .path = std::move(name),
+            .image = std::make_shared<const Kakshya::ImageData>(std::move(image)),
+            .wrap_u = static_cast<Kakshya::MeshAssemblyWrap>(wraps % 4U),
+            .wrap_v = static_cast<Kakshya::MeshAssemblyWrap>(wraps / 4U)
+        };
+        if (const uint32_t slot = static_cast<uint32_t>(sampling.w) / 4U; slot > 0 && slot <= k_further_sets) {
+            texture.uv_set = static_cast<uint32_t>(values[k_sets_value][static_cast<glm::length_t>(slot - 1)]);
+        }
+        if (sampler) {
+            read_sampler(*sampler, texture);
+        }
+
+        const Kakshya::MeshAssemblyUvTransform transform {
+            .linear = { glm::vec2(linear.x, linear.y), glm::vec2(linear.z, linear.w) },
+            .offset = { sampling.x, sampling.y }
+        };
+        if (transform.linear != glm::mat2(1.0F) || transform.offset != glm::vec2(0.0F)) {
+            texture.transform = transform;
+        }
+        return texture;
+    }
+
+    /** @brief One image holding roughness in green and metalness in blue, each from its own channel. */
+    Kakshya::ImageData pack_response(const std::optional<Kakshya::ImageData>& metalness, uint32_t metal_channel,
+        const std::optional<Kakshya::ImageData>& roughness, uint32_t rough_channel)
+    {
+        const uint32_t width = std::max(metalness ? metalness->width : 1U, roughness ? roughness->width : 1U);
+        const uint32_t height = std::max(metalness ? metalness->height : 1U, roughness ? roughness->height : 1U);
+        auto packed = *Kakshya::ImageData::allocate(width, height, 4, Kakshya::ImageFormat::RGBA8);
+        auto& out = *packed.as_uint8();
+
+        const auto read = [width, height](const std::optional<Kakshya::ImageData>& from,
+                              uint32_t channel, uint32_t x, uint32_t y) -> uint8_t {
+            if (!from) {
+                return 255;
+            }
+            const size_t column = static_cast<size_t>(x) * from->width / width;
+            const size_t row = static_cast<size_t>(y) * from->height / height;
+            return (*from->as_uint8())[(row * from->width + column) * 4 + std::min(channel, 3U)];
+        };
+        for (uint32_t y = 0; y < height; ++y) {
+            for (uint32_t x = 0; x < width; ++x) {
+                const size_t at = (static_cast<size_t>(y) * width + x) * 4;
+                out[at] = 255;
+                out[at + 1] = read(roughness, rough_channel, x, y);
+                out[at + 2] = read(metalness, metal_channel, x, y);
+                out[at + 3] = 255;
+            }
+        }
+        return packed;
+    }
+
+}
+
+bool holds_materials(const Buffers::LayerTable& table)
+{
+    return table.images_per_entry() == k_layer_images && table.values_per_entry() == k_layer_values;
+}
+
+std::optional<Kakshya::MeshAssemblyMaterial> read_layer_material(
+    const Buffers::LayerTable& table, uint32_t entry)
+{
+    if (!holds_materials(table) || entry + 1 >= table.entry_count()) {
+        return std::nullopt;
+    }
+
+    const auto values = table.get_values(entry);
+    const auto name = "layer" + std::to_string(entry);
+    const auto pixels = [&table, entry](uint32_t position, bool colour) -> std::optional<Kakshya::ImageData> {
+        const auto held = table.download_image(entry, position);
+        return held ? eight_bit(*held, colour) : std::nullopt;
+    };
+    const auto texture = [&](uint32_t position, bool colour) -> std::optional<Kakshya::MeshAssemblyTexture> {
+        auto image = pixels(position, colour);
+        if (!image) {
+            return std::nullopt;
+        }
+        return layer_texture(values, position, name + "_" + std::to_string(position), std::move(*image),
+            table.sampler_of(entry, position));
+    };
+
+    Kakshya::MeshAssemblyMaps maps;
+    const auto normal_map = [&](uint32_t position) -> std::optional<Kakshya::MeshAssemblyTexture> {
+        const auto channels = static_cast<uint32_t>(values[map_value(position) + 1].w) % 4U;
+        if (channels == 0) {
+            return texture(position, false);
+        }
+        const auto held = table.download_image(entry, position);
+        auto rebuilt = held ? rebuilt_normal(*held, channels == 2) : std::nullopt;
+        return rebuilt
+            ? std::optional(layer_texture(values, position, name + "_" + std::to_string(position),
+                  std::move(*rebuilt), table.sampler_of(entry, position)))
+            : std::nullopt;
+    };
+    for (uint32_t position = 0; position < k_layer_images; ++position) {
+        if (position == 2 || position == 3) {
+            continue;
+        }
+        const auto& map = k_table_maps[position];
+        maps.*map.member = position == 1 || position == 12 ? normal_map(position) : texture(position, map.colour);
+    }
+
+    constexpr uint32_t metal = 2;
+    constexpr uint32_t rough = 3;
+    const auto metal_channel = static_cast<uint32_t>(values[map_value(metal) + 1].w) % 4U;
+    const auto rough_channel = static_cast<uint32_t>(values[map_value(rough) + 1].w) % 4U;
+    const auto metal_at = table.location(entry, metal);
+    const auto rough_at = table.location(entry, rough);
+    if (metal_at && metal_at == rough_at && metal_channel == 2 && rough_channel == 1) {
+        maps.roughness = texture(rough, false);
+        maps.metalness = maps.roughness;
+    } else if (metal_at || rough_at) {
+        auto packed = pack_response(pixels(metal, false), metal_channel, pixels(rough, false), rough_channel);
+        maps.roughness = layer_texture(values, rough_at ? rough : metal, name + "_response", std::move(packed),
+            table.sampler_of(entry, rough_at ? rough : metal));
+        maps.metalness = maps.roughness;
+    }
+
+    Kakshya::MeshAssemblyMaterial material { .name = name };
+    material.facets.set(Kakshya::MeshAssemblySurface {
+        .base_color = values[0],
+        .metallic = values[2].x < 0.0F ? 0.0F : values[2].x,
+        .roughness = values[2].y < 0.0F ? 0.5F : values[2].y,
+        .emissive = glm::vec3(values[1]),
+        .alpha_cutoff = values[1].w,
+        .alpha = static_cast<Kakshya::MeshAssemblyAlpha>(static_cast<int>(values[2].z)),
+        .double_sided = values[2].w != 0.0F,
+        .normal_scale = values[k_shading_value].x,
+        .occlusion_strength = values[k_shading_value].y,
+        .unlit = values[k_shading_value].z != 0.0F,
+        .ior = values[16].x,
+        .transmission = values[k_shading_value].w,
+        .thickness = values[16].y,
+        .attenuation_distance = values[16].z,
+        .attenuation_color = glm::vec3(values[20]),
+        .specular = values[16].w,
+        .specular_color = glm::vec3(values[17]),
+        .clearcoat = values[17].w,
+        .clearcoat_roughness = values[18].x,
+        .clearcoat_normal_scale = values[18].y,
+        .sheen_color = glm::vec3(values[19]),
+        .sheen_roughness = values[18].z,
+        .anisotropy = values[18].w,
+        .anisotropy_rotation = values[19].w,
+        .iridescence = values[20].w,
+        .iridescence_ior = values[21].x,
+        .iridescence_thickness_min = values[21].y,
+        .iridescence_thickness_max = values[21].z,
+        .dispersion = values[21].w });
+    if (maps.base_color) {
+        material.diffuse_path = maps.base_color->path;
+        material.diffuse_embedded = true;
+    }
+    if (std::ranges::any_of(k_table_maps, [&maps](const auto& map) { return (maps.*map.member).has_value(); })) {
+        material.facets.set(std::move(maps));
+    }
+    return material;
+}
+
+namespace {
+
+    constexpr size_t k_sampler_fields = 12;
+    constexpr uint32_t k_no_image = std::numeric_limits<uint32_t>::max();
+
+    template <typename T>
+    bool add_tensor(Kakshya::TensorSet& set, std::span<const T> values, std::vector<uint64_t> shape, std::string name)
+    {
+        auto tensor = Kakshya::TensorData::from_values<T>(values, std::move(shape), std::move(name));
+        if (tensor) {
+            set.tensors.push_back(std::move(*tensor));
+        }
+        return tensor.has_value();
+    }
+
+    /** @brief Hold an image's pixels in a set under the next free index. */
+    bool add_image(Kakshya::TensorSet& set, uint32_t index, const Kakshya::ImageData& pixels, uint32_t levels)
+    {
+        const std::string name = "image" + std::to_string(index);
+        const std::array<uint32_t, 5> info { pixels.width, pixels.height, pixels.channels,
+            static_cast<uint32_t>(pixels.format), levels };
+        const std::span bytes(static_cast<const uint8_t*>(pixels.data()), pixels.byte_size());
+        return add_tensor<uint8_t>(set, bytes, { bytes.size() }, name)
+            && add_tensor<uint32_t>(set, info, { info.size() }, name + "_info");
+    }
+
+    std::array<float, k_sampler_fields> sampler_fields(const Portal::Graphics::SamplerConfig& sampler)
+    {
+        return { static_cast<float>(sampler.mag_filter), static_cast<float>(sampler.min_filter),
+            static_cast<float>(sampler.address_mode_u), static_cast<float>(sampler.address_mode_v),
+            static_cast<float>(sampler.address_mode_w), sampler.max_anisotropy,
+            sampler.enable_mipmaps ? 1.0F : 0.0F,
+            sampler.mip_filter ? static_cast<float>(*sampler.mip_filter) : -1.0F,
+            static_cast<float>(sampler.border_color), sampler.lod_bias, sampler.min_lod, sampler.max_lod };
+    }
+
+    Portal::Graphics::SamplerConfig sampler_from(std::span<const float, k_sampler_fields> fields)
+    {
+        using Portal::Graphics::AddressMode;
+        using Portal::Graphics::FilterMode;
+        Portal::Graphics::SamplerConfig sampler;
+        sampler.mag_filter = static_cast<FilterMode>(static_cast<int>(fields[0]));
+        sampler.min_filter = static_cast<FilterMode>(static_cast<int>(fields[1]));
+        sampler.address_mode_u = static_cast<AddressMode>(static_cast<int>(fields[2]));
+        sampler.address_mode_v = static_cast<AddressMode>(static_cast<int>(fields[3]));
+        sampler.address_mode_w = static_cast<AddressMode>(static_cast<int>(fields[4]));
+        sampler.max_anisotropy = fields[5];
+        sampler.enable_mipmaps = fields[6] != 0.0F;
+        if (fields[7] >= 0.0F) {
+            sampler.mip_filter = static_cast<FilterMode>(static_cast<int>(fields[7]));
+        }
+        sampler.border_color = static_cast<Portal::Graphics::BorderColor>(static_cast<int>(fields[8]));
+        sampler.lod_bias = fields[9];
+        sampler.min_lod = fields[10];
+        sampler.max_lod = fields[11];
+        return sampler;
+    }
+
+    template <typename T>
+    std::optional<std::vector<T>> tensor_values(IO::NpzReader& reader, const std::string& name)
+    {
+        const auto tensor = reader.read(name);
+        return tensor ? tensor->to_vector<T>() : std::nullopt;
+    }
+
+    std::shared_ptr<Core::VKImage> read_image_entry(IO::NpzReader& reader, uint32_t index)
+    {
+        const std::string name = "image" + std::to_string(index);
+        const auto info = tensor_values<uint32_t>(reader, name + "_info");
+        const auto bytes = tensor_values<uint8_t>(reader, name);
+        if (!info || info->size() != 5 || !bytes) {
+            return nullptr;
+        }
+        const auto format = static_cast<Kakshya::ImageFormat>((*info)[3]);
+        const uint32_t levels = (*info)[4];
+        auto pixels = Kakshya::ImageData::allocate((*info)[0], (*info)[1], (*info)[2], format,
+            Kakshya::block_bytes(format) > 0 ? levels : 1U);
+        if (!pixels || pixels->byte_size() != bytes->size()) {
+            return nullptr;
+        }
+        std::memcpy(pixels->data(), bytes->data(), bytes->size());
+        return Portal::Graphics::get_texture_manager().create_2d(
+            pixels->width, pixels->height, format, pixels->data(), levels);
+    }
+
+}
+
+bool write_layer_file(const std::string& path, const std::shared_ptr<Buffers::LayerTable>& table,
+    const std::vector<std::shared_ptr<Core::VKImage>>& textures)
+{
+    const auto failed = [&path](std::string_view reason) {
+        MF_ERROR(Journal::Component::IO, Journal::Context::FileIO, "write_layer_file: '{}': {}", path, reason);
+        return false;
+    };
+    if (!table && textures.empty()) {
+        return failed("there is no table and no texture");
+    }
+
+    Kakshya::TensorSet set;
+    uint32_t held = 0;
+    bool complete = true;
+
+    if (table) {
+        const uint32_t entries = table->entry_count();
+        const uint32_t images = table->images_per_entry();
+        const uint32_t values = table->values_per_entry();
+        const std::array<uint32_t, 3> shape { entries, images, values };
+        complete = add_tensor<uint32_t>(set, shape, { shape.size() }, "table");
+
+        std::vector<float> numbers;
+        std::vector<uint32_t> references;
+        std::vector<float> samplers;
+        std::map<std::pair<uint32_t, uint32_t>, uint32_t> placed;
+        for (uint32_t entry = 0; entry < entries; ++entry) {
+            for (const auto& value : table->get_values(entry)) {
+                numbers.insert(numbers.end(), { value.x, value.y, value.z, value.w });
+            }
+            for (uint32_t position = 0; position < images; ++position) {
+                const auto fields = sampler_fields(
+                    table->sampler_of(entry, position).value_or(Buffers::LayerTable::default_sampler()));
+                samplers.insert(samplers.end(), fields.begin(), fields.end());
+
+                const auto at = table->location(entry, position);
+                if (!at) {
+                    references.push_back(k_no_image);
+                    continue;
+                }
+                const auto [found, added] = placed.try_emplace(*at, held);
+                if (added) {
+                    const auto pixels = table->download_image(entry, position, true);
+                    if (!pixels) {
+                        return failed("an image of the table cannot be read");
+                    }
+                    complete = complete && add_image(set, held++, *pixels, pixels->mip_levels);
+                }
+                references.push_back(found->second);
+            }
+        }
+        if (!numbers.empty()) {
+            complete = complete && add_tensor<float>(set, numbers, { numbers.size() }, "table_values");
+        }
+        if (!references.empty()) {
+            complete = complete && add_tensor<uint32_t>(set, references, { references.size() }, "table_images")
+                && add_tensor<float>(set, samplers, { samplers.size() }, "table_samplers");
+        }
+    }
+
+    std::vector<uint32_t> loose;
+    std::unordered_map<const Core::VKImage*, uint32_t> placed;
+    for (const auto& texture : textures) {
+        if (!texture) {
+            loose.push_back(k_no_image);
+            continue;
+        }
+        const auto [found, added] = placed.try_emplace(texture.get(), held);
+        if (added) {
+            auto& loom = Portal::Graphics::get_texture_manager();
+            const auto pixels = loom.download_image(texture, vk::ImageLayout::eShaderReadOnlyOptimal,
+                vk::PipelineStageFlagBits2::eFragmentShader, true);
+            if (!pixels) {
+                return failed("a texture cannot be read");
+            }
+            complete = complete && add_image(set, held++, *pixels, texture->get_mip_levels());
+        }
+        loose.push_back(found->second);
+    }
+    if (!loose.empty()) {
+        complete = complete && add_tensor<uint32_t>(set, loose, { loose.size() }, "textures");
+    }
+
+    if (!complete) {
+        return failed("its contents cannot be held as tensors");
+    }
+    IO::NpzWriter writer;
+    return writer.write(path, set) || failed(writer.get_last_error());
+}
+
+std::optional<LayerFile> read_layer_file(const std::string& path)
+{
+    const auto failed = [&path](std::string_view reason) -> std::optional<LayerFile> {
+        MF_ERROR(Journal::Component::IO, Journal::Context::FileIO, "read_layer_file: '{}': {}", path, reason);
+        return std::nullopt;
+    };
+    IO::NpzReader reader;
+    if (!reader.open(path)) {
+        return failed(reader.get_last_error());
+    }
+    const auto described = reader.describe();
+    const auto holds = [&described](std::string_view name) {
+        return std::ranges::any_of(described, [name](const auto& spec) { return spec.name == name; });
+    };
+
+    auto& loom = Portal::Graphics::get_texture_manager();
+    std::map<uint32_t, std::shared_ptr<Core::VKImage>> made;
+    const auto release = [&] {
+        for (const auto& [index, image] : made) {
+            loom.release_image(image);
+        }
+    };
+    bool complete = true;
+    const auto image_at = [&](uint32_t index) -> std::shared_ptr<Core::VKImage> {
+        if (index == k_no_image) {
+            return nullptr;
+        }
+        auto found = made.find(index);
+        if (found == made.end()) {
+            found = made.emplace(index, read_image_entry(reader, index)).first;
+        }
+        complete = complete && found->second != nullptr;
+        return found->second;
+    };
+
+    LayerFile out;
+    if (holds("table")) {
+        const auto shape = tensor_values<uint32_t>(reader, "table");
+        if (!shape || shape->size() != 3) {
+            return failed("its table has no shape");
+        }
+        const size_t entries = (*shape)[0];
+        const size_t images = (*shape)[1];
+        const size_t values = (*shape)[2];
+        const auto numbers = values > 0 ? tensor_values<float>(reader, "table_values") : std::vector<float> {};
+        const auto references = images > 0 ? tensor_values<uint32_t>(reader, "table_images") : std::vector<uint32_t> {};
+        const auto samplers = images > 0 ? tensor_values<float>(reader, "table_samplers") : std::vector<float> {};
+        if (!numbers || !references || !samplers || numbers->size() != entries * values * 4
+            || references->size() != entries * images
+            || samplers->size() != entries * images * k_sampler_fields) {
+            return failed("its table does not fit its shape");
+        }
+
+        std::vector<Buffers::LayerTable::Entry> built(entries);
+        std::vector<std::vector<Portal::Graphics::SamplerConfig>> sampling(entries);
+        for (size_t entry = 0; entry < entries; ++entry) {
+            for (size_t position = 0; position < images; ++position) {
+                const size_t at = entry * images + position;
+                built[entry].first.push_back(image_at((*references)[at]));
+                sampling[entry].push_back(sampler_from(
+                    std::span<const float, k_sampler_fields>(samplers->data() + at * k_sampler_fields, k_sampler_fields)));
+            }
+            for (size_t value = 0; value < values; ++value) {
+                const float* at = numbers->data() + (entry * values + value) * 4;
+                built[entry].second.emplace_back(at[0], at[1], at[2], at[3]);
+            }
+        }
+        if (complete) {
+            out.first = Buffers::LayerTable::create(built, 0, sampling);
+        }
+        release();
+        made.clear();
+        if (!out.first) {
+            return failed("its table cannot be made");
+        }
+    }
+
+    if (holds("textures")) {
+        const auto loose = tensor_values<uint32_t>(reader, "textures");
+        if (!loose) {
+            return failed("its textures are not listed");
+        }
+        for (const uint32_t index : *loose) {
+            auto image = image_at(index);
+            loom.retain_image(image);
+            out.second.push_back(std::move(image));
+        }
+        release();
+        if (!complete) {
+            for (const auto& image : out.second) {
+                loom.release_image(image);
+            }
+            return failed("one of its images cannot be made");
+        }
+    }
+    return out;
 }
 
 TextureResolver make_default_resolver(const std::string& filepath)
@@ -132,17 +1107,20 @@ MaterialResolver make_material_resolver(const std::string& filepath)
             return cut;
         }
         if (material.diffuse_embedded) {
-            const auto* maps = material.facets.get<Kakshya::MeshAssemblyMaps>();
-            const auto pixels = maps && maps->base_color ? maps->base_color->image : nullptr;
-            if (!pixels) {
-                return nullptr;
-            }
             const std::string key = "\nembedded" + material.diffuse_path;
             if (const auto found = resolved->images.find(key); found != resolved->images.end()) {
                 return found->second;
             }
-            auto image = Portal::Graphics::get_texture_manager().create_2d(
-                pixels->width, pixels->height, pixels->format, pixels->data());
+            auto& loom = Portal::Graphics::get_texture_manager();
+            const auto* maps = material.facets.get<Kakshya::MeshAssemblyMaps>();
+            const auto pixels = maps && maps->base_color
+                ? texture_pixels(*maps->base_color, base_dir, resolved->reader, loom.supports_block_compression())
+                : nullptr;
+            if (!pixels) {
+                return nullptr;
+            }
+            auto image = loom.create_2d(
+                pixels->width, pixels->height, pixels->format, pixels->data(), pixels->mip_levels);
             resolved->images.emplace(key, image);
             return image;
         }

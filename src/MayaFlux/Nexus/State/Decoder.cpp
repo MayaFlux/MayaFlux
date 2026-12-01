@@ -18,6 +18,7 @@
 #include "MayaFlux/Buffers/Shaders/RenderProcessor.hpp"
 #include "MayaFlux/Buffers/VKBuffer.hpp"
 
+#include "MayaFlux/IO/FileWriter.hpp"
 #include "MayaFlux/IO/Detail/IOTransitions.hpp"
 #include "MayaFlux/IO/FileReader.hpp"
 #include "MayaFlux/IO/Image/ImageReader.hpp"
@@ -26,6 +27,7 @@
 #include "MayaFlux/IO/Volume/VolumeReader.hpp"
 #include "MayaFlux/IO/Model/ModelReader.hpp"
 #include "MayaFlux/Journal/Archivist.hpp"
+#include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
 #include "MayaFlux/Kinesis/Morphology.hpp"
 #include "MayaFlux/Kriya/Course.hpp"
 #include "MayaFlux/Nodes/Graphics/MeshWriterNode.hpp"
@@ -691,6 +693,7 @@ namespace {
             config.depth_write = sink.depth_write;
             config.view_pinned = sink.view_pinned;
             config.triangulate = sink.triangulate;
+            config.unit_extents = sink.unit_extents;
             config.draw_band = sink.draw_band;
             config.draw_priority = sink.draw_priority;
             config.extra_string_params = sink.extra_string_params;
@@ -734,12 +737,10 @@ namespace {
             return;
         }
         for (const auto& name : entry.view_targets) {
-            const auto buffer = bound_buffer(load, name);
-            if (const auto processor = buffer ? buffer->get_render_processor() : nullptr) {
-                locus->add_view_target(processor);
+            if (const auto buffer = bound_buffer(load, name)) {
+                locus->add_view_buffer(buffer);
             } else {
-                load.warnings.push_back(who_is(entry) + ": view target '" + name
-                    + "' is not a bound buffer with a render processor");
+                load.warnings.push_back(who_is(entry) + ": view target '" + name + "' is not a bound or loaded buffer");
             }
         }
     }
@@ -838,18 +839,7 @@ namespace {
         case Fabric::Kind::Agent:
             if (const auto agent = fabric.get_agent(entry.id)) {
                 placed(agent);
-                if (const auto locus = std::dynamic_pointer_cast<Locus>(agent)) {
-                    for (const auto& name : entry.view_targets) {
-                        const auto buffer = bound_buffer(load, name);
-                        const auto processor = buffer ? buffer->get_render_processor() : nullptr;
-                        if (!processor) {
-                            load.warnings.push_back(who + ": view target '" + name
-                                + "' is not a bound buffer with a render processor");
-                        } else if (std::ranges::find(locus->view_targets(), processor) == locus->view_targets().end()) {
-                            locus->add_view_target(processor);
-                        }
-                    }
-                }
+                restore_view_targets(*agent, entry, load);
             }
             break;
         }
@@ -1135,14 +1125,218 @@ namespace {
         return matrix;
     }
 
-    std::shared_ptr<Buffers::VKBuffer> load_instances(const State::AssetRecord& record, const std::string& path)
+    /**
+     * @p file inside @p directory as given where it is there, otherwise where the encoder
+     * writes it. An empty directory resolves the file's own path.
+     */
+    std::string saved_at(const std::string& directory, const std::string& file)
+    {
+        const std::string given = directory.empty() ? file : directory + "/" + file;
+        std::error_code ec;
+        if (std::filesystem::exists(given, ec)) {
+            return given;
+        }
+        return directory.empty() ? IO::resolve_write_path(file)
+                                 : IO::resolve_write_path(directory) + "/" + file;
+    }
+
+    /** The assembly of a snapshot's model file, or null. */
+    std::shared_ptr<Kakshya::MeshAssemblyContainer> snapshot_assembly(const std::string& path)
     {
         IO::ModelReader reader;
         if (!reader.can_read(path) || !reader.open(path)) {
             return nullptr;
         }
-        const auto assembly = reader.create_mesh_assembly();
+        auto assembly = reader.create_mesh_assembly();
         reader.close();
+        return assembly;
+    }
+
+    /** What a snapshot's slot takes from the source its row shows. */
+    struct SourceParts {
+        std::shared_ptr<Nodes::GpuSync::MeshWriterNode> node;
+        std::shared_ptr<const Kakshya::MeshSkin> skin;
+        std::shared_ptr<const Kakshya::MeshMorphTargets> morphs;
+        std::shared_ptr<const Kakshya::MeshAssemblyVertexSets> sets;
+    };
+
+    std::shared_ptr<const Kakshya::MeshSkin> blended_as(
+        std::shared_ptr<const Kakshya::MeshSkin> skin, const State::InstanceRecord& saved)
+    {
+        const bool mixed = skin && saved.dual_shares.size() == skin->vertex_count() && !saved.dual_shares.empty();
+        if (!skin || (!saved.dual_quaternion && !mixed)) {
+            return skin;
+        }
+        auto turned = std::make_shared<Kakshya::MeshSkin>(*skin);
+        turned->blend = mixed ? Kakshya::MeshSkinBlend::Mixed : Kakshya::MeshSkinBlend::DualQuaternion;
+        turned->dual_shares = saved.dual_shares;
+        return turned;
+    }
+
+    SourceParts source_parts(
+        const Kakshya::MeshAssemblyContainer& assembly, size_t source, const State::InstanceRecord& saved)
+    {
+        SourceParts parts;
+        const auto* mesh = assembly.mesh(source);
+        if (!mesh) {
+            return parts;
+        }
+        parts.node = std::make_shared<Nodes::GpuSync::MeshWriterNode>();
+        parts.node->set_mesh(*mesh);
+        parts.node->compute_frame();
+        parts.skin = blended_as(assembly.skin(source), saved);
+        const auto& facets = assembly.get_data().sources[source].facets;
+        if (const auto* sets = facets.get<Kakshya::MeshAssemblyVertexSets>()) {
+            parts.sets = std::make_shared<const Kakshya::MeshAssemblyVertexSets>(*sets);
+        }
+        if (const auto* morphs = facets.get<Kakshya::MeshMorphTargets>()) {
+            parts.morphs = std::make_shared<const Kakshya::MeshMorphTargets>(*morphs);
+        }
+        return parts;
+    }
+
+    std::vector<glm::mat4> palette_of(const State::InstanceRecord& record)
+    {
+        std::vector<glm::mat4> palette;
+        for (size_t first = 0; first + 16 <= record.palette.size(); first += 16) {
+            palette.push_back(matrix_at(record.palette, first));
+        }
+        return palette;
+    }
+
+    /** The rows of a snapshot's slots, by slot. */
+    std::vector<std::optional<size_t>> slot_rows(const Kakshya::MeshAssemblyContainer& assembly, size_t slots)
+    {
+        std::vector<std::optional<size_t>> rows(slots);
+        std::unordered_map<std::string, size_t> named;
+        for (size_t row = 0; row < assembly.get_total_elements(); ++row) {
+            if (const auto placement = assembly.placement(row)) {
+                named.emplace(placement->name, row);
+            }
+        }
+        for (size_t slot = 0; slot < slots; ++slot) {
+            if (const auto found = named.find("slot" + std::to_string(slot)); found != named.end()) {
+                rows[slot] = found->second;
+            }
+        }
+        return rows;
+    }
+
+    std::shared_ptr<Buffers::VKBuffer> load_mesh_snapshot(
+        const State::AssetRecord& record, const std::string& path, const IO::Detail::LayerFile& layers)
+    {
+        const auto assembly = snapshot_assembly(path);
+        if (!assembly || record.instances.size() != 1) {
+            return nullptr;
+        }
+        const auto& saved = record.instances.front();
+        const auto row = slot_rows(*assembly, 1).front();
+        const auto placement = row ? assembly->placement(*row) : std::nullopt;
+        if (!placement || !placement->source || !assembly->mesh(*placement->source)) {
+            return nullptr;
+        }
+        const auto parts = source_parts(*assembly, *placement->source, saved);
+        auto buffer = std::make_shared<Buffers::MeshBuffer>(*assembly->mesh(*placement->source));
+        if (parts.sets) {
+            buffer->set_vertex_sets(parts.sets);
+        }
+        if (parts.skin) {
+            buffer->set_skin(parts.skin, palette_of(saved));
+        }
+        if (parts.morphs) {
+            auto shapes = std::make_shared<Kakshya::MeshMorphTargets>(*parts.morphs);
+            for (size_t i = 0; i < std::min(shapes->size(), saved.morph_weights.size()); ++i) {
+                for (auto& vertex : (*shapes)[i].second) {
+                    vertex.weight = saved.morph_weights[i];
+                }
+            }
+            buffer->set_morphs(std::move(shapes));
+        }
+        if (layers.first) {
+            buffer->set_layer_table(layers.first, saved.texture);
+        }
+        if (!layers.second.empty() && layers.second.front()) {
+            buffer->bind_diffuse_texture(layers.second.front());
+        }
+        return buffer;
+    }
+
+    std::shared_ptr<Buffers::VKBuffer> load_network_snapshot(
+        const State::AssetRecord& record, const std::string& path, const IO::Detail::LayerFile& layers)
+    {
+        const auto assembly = snapshot_assembly(path);
+        if (!assembly || record.instances.empty()) {
+            return nullptr;
+        }
+        const auto rows = slot_rows(*assembly, record.instances.size());
+        std::unordered_map<size_t, uint32_t> slot_at;
+        for (uint32_t slot = 0; slot < rows.size(); ++slot) {
+            if (!rows[slot]) {
+                return nullptr;
+            }
+            slot_at.emplace(*rows[slot], slot);
+        }
+
+        auto network = std::make_shared<Nodes::Network::MeshNetwork>();
+        for (uint32_t index = 0; index < rows.size(); ++index) {
+            const auto& saved = record.instances[index];
+            const auto placement = assembly->placement(*rows[index]);
+            const auto parts = placement->source
+                ? source_parts(*assembly, *placement->source, saved)
+                : SourceParts {};
+            std::optional<uint32_t> parent;
+            if (placement->parent) {
+                if (const auto found = slot_at.find(*placement->parent); found != slot_at.end() && found->second < index) {
+                    parent = found->second;
+                }
+            }
+            network->add_slot(saved.name, parts.node, parent);
+            auto& slot = network->get_slot(index);
+            if (saved.transform.size() == 16) {
+                slot.local_transform = matrix_at(saved.transform, 0);
+            }
+            slot.world_transform = parent
+                ? network->get_slot(*parent).world_transform * slot.local_transform
+                : slot.local_transform;
+            slot.skin = parts.skin;
+            slot.morphs = parts.morphs;
+            slot.vertex_sets = parts.sets;
+            slot.morph_weights = saved.morph_weights;
+            slot.palette = palette_of(saved);
+            slot.visible = saved.visible;
+
+            const auto* skeleton = placement->skeleton ? assembly->skeleton(*placement->skeleton) : nullptr;
+            if (parts.skin && skeleton && slot.palette.empty()) {
+                for (const uint64_t joint : *skeleton) {
+                    if (const auto found = slot_at.find(joint); found != slot_at.end()) {
+                        slot.joints.push_back(found->second);
+                    }
+                }
+            }
+            network->set_slot_entry(index, saved.texture);
+        }
+
+        auto buffer = std::make_shared<Buffers::MeshNetworkBuffer>(network);
+        if (layers.first) {
+            buffer->set_layer_table(layers.first);
+        }
+        for (size_t i = 0; i < std::min(layers.second.size(), rows.size() + 1); ++i) {
+            if (!layers.second[i]) {
+                continue;
+            }
+            if (i == 0) {
+                buffer->bind_diffuse_texture(layers.second[i]);
+            } else {
+                network->set_slot_texture(static_cast<uint32_t>(i - 1), layers.second[i]);
+            }
+        }
+        return buffer;
+    }
+
+    std::shared_ptr<Buffers::VKBuffer> load_instances(
+        const State::AssetRecord& record, const std::string& path, const IO::Detail::LayerFile& layers)
+    {
+        const auto assembly = snapshot_assembly(path);
         if (!assembly) {
             return nullptr;
         }
@@ -1158,34 +1352,37 @@ namespace {
             return nullptr;
         }
 
-        auto node = std::make_shared<Nodes::GpuSync::MeshWriterNode>();
-        node->set_mesh(*assembly->mesh(*source));
-        node->compute_frame();
+        const auto parts = source_parts(*assembly, *source,
+            record.instances.empty() ? State::InstanceRecord {} : record.instances.front());
 
         auto network = std::make_shared<Nodes::Network::InstanceNetwork>();
         for (const auto& instance : record.instances) {
-            const uint32_t index = network->add_slot(instance.name, node);
+            const uint32_t index = network->add_slot(instance.name, parts.node);
             auto& slot = network->get_slot(index);
             if (instance.transform.size() == 16) {
                 slot.transform = matrix_at(instance.transform, 0);
             }
-            for (size_t first = 0; first + 16 <= instance.palette.size(); first += 16) {
-                slot.palette.push_back(matrix_at(instance.palette, first));
-            }
+            slot.palette = palette_of(instance);
             slot.tint = instance.tint;
             slot.scalar = instance.scalar;
             slot.texture = instance.texture;
+            slot.visible = instance.visible;
             slot.morph_weights = instance.morph_weights;
         }
         if (network->slot_count() > 0) {
             auto& first = network->get_slot(0);
-            first.skin = assembly->skin(*source);
-            if (const auto* morphs
-                = assembly->get_data().sources[*source].facets.get<Kakshya::MeshMorphTargets>()) {
-                first.morphs = std::make_shared<const Kakshya::MeshMorphTargets>(*morphs);
-            }
+            first.skin = parts.skin;
+            first.vertex_sets = parts.sets;
+            first.morphs = parts.morphs;
         }
-        return std::make_shared<Buffers::InstanceNetworkBuffer>(network);
+        auto buffer = std::make_shared<Buffers::InstanceNetworkBuffer>(network);
+        if (layers.first) {
+            buffer->set_layer_table(layers.first);
+        }
+        if (!layers.second.empty()) {
+            buffer->bind_instance_textures(layers.second);
+        }
+        return buffer;
     }
 
     std::shared_ptr<Buffers::VKBuffer> load_texture(const std::string& path)
@@ -1224,7 +1421,7 @@ namespace {
         return key;
     }
 
-    /** The assembly of a file realized with the options a record names, and its materials bound. */
+    /** The assembly of a file realized with the options a record names, drawn from a table of its materials. */
     std::shared_ptr<Kriya::MeshAssemblyRealization> realize_file(const std::string& path,
         const State::CallRecord& call, const std::optional<glm::vec3>& low, const std::optional<glm::vec3>& high,
         const Loading& load)
@@ -1244,7 +1441,7 @@ namespace {
 
         auto realization = Kriya::MeshAssemblyRealization::create(assembly, options);
         if (realization) {
-            realization->bind_materials(IO::Detail::make_material_resolver(path));
+            realization->bind_layer_table(IO::Detail::make_layer_table(assembly->get_data().materials, path));
         }
         return realization;
     }
@@ -1260,6 +1457,7 @@ namespace {
     {
         State::BufferNames loaded;
         const auto directory = std::filesystem::path(IO::FileReader::resolve_path(schema_path)).parent_path();
+        std::map<std::string, std::shared_ptr<Buffers::LayerTable>> tables;
 
         for (const auto& record : records) {
             if (record.form == State::AssetForm::Call || (bindings && bindings->buffers.contains(record.name))) {
@@ -1280,8 +1478,35 @@ namespace {
                 }
                 continue;
             }
-            if (record.form == State::AssetForm::Instances) {
-                buffer = load_instances(record, path);
+            const bool modelled = record.form == State::AssetForm::Instances
+                || (record.snapshot
+                    && (record.form == State::AssetForm::Mesh || record.form == State::AssetForm::Network));
+            if (modelled) {
+                IO::Detail::LayerFile layers;
+                if (!record.table.empty()) {
+                    const std::string file = (directory / record.table).string();
+                    const auto shared = tables.find(file);
+                    if (shared != tables.end()) {
+                        layers.first = shared->second;
+                    } else if (auto read = IO::Detail::read_layer_file(file)) {
+                        layers = std::move(*read);
+                        if (layers.second.empty()) {
+                            tables.emplace(file, layers.first);
+                        }
+                    } else {
+                        warnings.push_back("asset '" + record.name + "' lost what it samples, from " + file);
+                    }
+                }
+                if (record.form == State::AssetForm::Instances) {
+                    buffer = load_instances(record, path, layers);
+                } else if (record.form == State::AssetForm::Network) {
+                    buffer = load_network_snapshot(record, path, layers);
+                } else {
+                    buffer = load_mesh_snapshot(record, path, layers);
+                }
+                for (const auto& image : layers.second) {
+                    Portal::Graphics::get_texture_manager().release_image(image);
+                }
             } else if (record.form == State::AssetForm::Texture) {
                 buffer = load_texture(path);
             } else if (record.form == State::AssetForm::Volume) {
@@ -1294,7 +1519,7 @@ namespace {
                 }
                 buffer = StateOrchestrator::buffer_of(realization, record.index).first;
             } else if (IO::ModelReader reader; reader.can_read(path) && reader.open(path)) {
-                const auto resolver = IO::Detail::make_default_resolver(path);
+                const IO::TextureResolver resolver { IO::Detail::make_default_resolver(path) };
                 if (record.form == State::AssetForm::Network) {
                     if (const auto network = reader.create_mesh_network(resolver)) {
                         buffer = std::make_shared<Buffers::MeshNetworkBuffer>(network);
@@ -1585,13 +1810,15 @@ void StateDecoder::patch_sinks(Fabric& fabric, const State::EntityRecord& entry,
                 manager.remove_buffer(sink.buf, Buffers::ProcessingToken::AUDIO_BACKEND, sink.channel);
                 return true;
             });
+            std::vector<RenderSink> replaced;
             std::erase_if(entity->m_render_sinks, [&](const RenderSink& sink) {
                 if (entity->made_by_configure(sink.buf.get())) {
                     return false;
                 }
-                manager.remove_buffer(sink.buf, Buffers::ProcessingToken::GRAPHICS_BACKEND);
+                replaced.push_back(sink);
                 return true;
             });
+            release_render_sinks(replaced, manager);
             restore_sinks(*entity, entry, load);
             return;
         }
@@ -1638,7 +1865,7 @@ bool StateDecoder::decode(Fabric& fabric, const std::string& base_path)
     m_patched_count = 0;
     m_missing_count = 0;
 
-    const std::string json_path = base_path + ".json";
+    const std::string json_path = saved_at({}, base_path + ".json");
 
     IO::JSONSerializer ser;
     auto schema_opt = ser.read<State::FabricSchema>(json_path);
@@ -1720,7 +1947,7 @@ StateDecoder::ReconstructionResult StateDecoder::reconstruct_fabric(
     ReconstructionResult result;
     m_last_error.clear();
 
-    const std::string json_path = base_path + ".json";
+    const std::string json_path = saved_at({}, base_path + ".json");
 
     IO::JSONSerializer ser;
     auto schema_opt = ser.read<State::FabricSchema>(json_path);
@@ -1873,7 +2100,7 @@ StateDecoder::ReconstructionResult StateDecoder::reconstruct(
     ReconstructionResult total;
     m_last_error.clear();
 
-    const std::string tapestry_path = base_dir + "/tapestry.json";
+    const std::string tapestry_path = saved_at(base_dir, "tapestry.json");
     IO::JSONSerializer ser;
     auto schema_opt = ser.read<State::TapestrySchema>(tapestry_path);
     if (!schema_opt) {

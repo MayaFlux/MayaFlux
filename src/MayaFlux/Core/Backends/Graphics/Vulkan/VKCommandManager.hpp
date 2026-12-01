@@ -3,6 +3,7 @@
 #include "VKTimeline.hpp"
 
 #include "MayaFlux/Transitive/Memory/FlatMap.hpp"
+#include "MayaFlux/Transitive/Memory/SeqLock.hpp"
 #include "MayaFlux/Transitive/Memory/SnapshotCell.hpp"
 #include "MayaFlux/Transitive/Memory/SweepList.hpp"
 
@@ -32,10 +33,11 @@ namespace MayaFlux::Core {
  * no lock and no thread of its own. A command buffer, like any Vulkan object,
  * must be used by one thread at a time.
  *
- * Submission is externally synchronized, as vkQueueSubmit is. Two threads must
- * not call submit() concurrently, and so must not call flush_deferred() or
- * end_single_time_commands() concurrently on the same queue. The retire lists
- * are lock-free Memory::SweepList instances.
+ * Any thread may submit. One submission at a time reaches a queue: callers on the
+ * same queue spin while another chooses its value and submits, and other queues
+ * are not waited on. Anything else that uses a queue, such as presentation, does
+ * so under hold_queue(). The retire lists are lock-free Memory::SweepList
+ * instances.
  */
 class MAYAFLUX_API VKCommandManager {
 public:
@@ -165,6 +167,15 @@ public:
         vk::Fence fence = {});
 
     /**
+     * @brief Hold a queue for the calling thread while the guard lives
+     * @param queue A queue passed to initialize(); any other holds the first one
+     *
+     * For queue operations that do not go through submit(). Not reentrant: do not
+     * submit to the same queue while holding it.
+     */
+    [[nodiscard]] Memory::SerializedSeqlockWriteGuard hold_queue(vk::Queue queue);
+
+    /**
      * @brief Free a command buffer once its submission has completed
      * @param command_buffer Command buffer to free
      * @param completion Point returned by submit(), or a snapshot of several
@@ -260,6 +271,7 @@ private:
         vk::Queue queue;
         vk::Semaphore semaphore;
         std::atomic<uint64_t> submitted { 0 };
+        Memory::Seqlock gate;
     };
 
     struct RetiredCommand {

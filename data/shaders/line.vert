@@ -16,16 +16,16 @@ layout(location = 3) in vec2 inUV;
 layout(location = 0) out vec3 out_color;
 layout(location = 1) out float out_thickness;
 layout(location = 2) out vec2 out_uv;
-layout(location = 3) out vec3 out_world_pos;
+layout(location = 3) out vec3 out_placed_pos;
 layout(location = 8) flat out vec4 out_eye;
 
 void main()
 {
-    vec4 world_pos = transform.geometry * vec4(inPosition, 1.0);
-    gl_Position = transform.projection * transform.view * world_pos;
+    vec4 placed_pos = transform.geometry * vec4(inPosition, 1.0);
+    gl_Position = transform.projection * transform.view * placed_pos;
     out_color = inColor;
     out_thickness = inThickness;
     out_uv = inUV;
-    out_world_pos = world_pos.xyz;
+    out_placed_pos = placed_pos.xyz;
     out_eye = view_eye(transform.view, transform.projection);
 }

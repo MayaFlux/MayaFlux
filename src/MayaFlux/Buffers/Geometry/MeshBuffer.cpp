@@ -9,7 +9,11 @@
 #include "MayaFlux/Buffers/Network/SpatialFieldWiring.hpp"
 #include "MayaFlux/Buffers/Shaders/RenderProcessor.hpp"
 #include "MayaFlux/Buffers/Shaders/SkinProcessor.hpp"
+#include "MayaFlux/Buffers/Textures/LayerTable.hpp"
+#include "MayaFlux/Buffers/Staging/StagingUtils.hpp"
 #include "MayaFlux/Core/Backends/Graphics/Vulkan/VKImage.hpp"
+#include "MayaFlux/Registry/BackendRegistry.hpp"
+#include "MayaFlux/Registry/Service/BufferService.hpp"
 #include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Nodes/Network/Operators/GpuFieldOperator.hpp"
 #include "MayaFlux/Portal/Graphics/GraphicsUtils.hpp"
@@ -18,6 +22,21 @@
 namespace MayaFlux::Buffers {
 
 namespace {
+
+    /** The specialization constant of the alpha below which the textured mesh shaders discard. */
+    constexpr uint32_t k_alpha_cutoff_constant = 15;
+
+
+    std::string layered_mesh_fragment(const std::string& named)
+    {
+        if (named.empty() || named == "triangle.frag.spv" || named == "mesh_textured.frag.spv") {
+            return "mesh_layered.frag.spv";
+        }
+        if (named == "triangle_lit.frag.spv" || named == "mesh_textured_lit.frag.spv") {
+            return "mesh_layered_lit.frag.spv";
+        }
+        return named;
+    }
 
     size_t initial_vertex_bytes(size_t bytes)
     {
@@ -50,8 +69,6 @@ MeshBuffer::MeshBuffer(Kakshya::MeshData data)
     defaults.vertex_shader = "triangle.vert.spv";
     defaults.topology = Portal::Graphics::PrimitiveTopology::TRIANGLE_LIST;
     set_default_render_config(defaults);
-
-    set_needs_depth_attachment(true);
 
     MF_INFO(Journal::Component::Buffers, Journal::Context::Init,
         "MeshBuffer: {} vertices, {} indices ({} faces), stride {} bytes",
@@ -89,7 +106,6 @@ MeshBuffer::MeshBuffer(std::shared_ptr<Nodes::GpuSync::MeshWriterNode> node)
     defaults.vertex_shader = "triangle.vert.spv";
     defaults.topology = Portal::Graphics::PrimitiveTopology::TRIANGLE_LIST;
     set_default_render_config(defaults);
-    set_needs_depth_attachment(true);
 }
 
 // =============================================================================
@@ -135,6 +151,7 @@ void MeshBuffer::setup_rendering(const RenderConfig& config)
         m_diffuse_binding = m_render_config.default_texture_binding;
     }
 
+    m_render_config.default_sampler = config.default_sampler;
     m_render_config.target_window = config.target_window;
     m_render_config.target_images = config.target_images;
     m_render_config.depth_test = config.depth_test;
@@ -156,14 +173,24 @@ void MeshBuffer::setup_rendering(const RenderConfig& config)
         }
     }
 
-    const bool textured = m_diffuse_texture != nullptr
-        || !m_render_config.default_texture_binding.empty();
+    adopt_default_table();
+
+    const bool layered = m_layer_table != nullptr;
+    const bool textured = !layered
+        && (m_diffuse_texture != nullptr
+            || !m_render_config.default_texture_binding.empty());
 
     if (textured && m_render_config.default_texture_binding.empty()) {
         m_render_config.default_texture_binding = m_diffuse_binding;
     }
 
-    if (m_render_config.fragment_shader.empty()) {
+    if (layered && m_render_config.vertex_shader == "triangle.vert.spv") {
+        m_render_config.vertex_shader = "mesh_layered.vert.spv";
+    }
+
+    if (layered) {
+        m_render_config.fragment_shader = layered_mesh_fragment(m_render_config.fragment_shader);
+    } else if (m_render_config.fragment_shader.empty()) {
         m_render_config.fragment_shader = textured
             ? "mesh_textured.frag.spv"
             : "triangle.frag.spv";
@@ -183,10 +210,32 @@ void MeshBuffer::setup_rendering(const RenderConfig& config)
             0, binding_index++, vk::DescriptorType::eCombinedImageSampler);
     }
 
+    if (layered) {
+        m_layer_table->declare_bindings(sc);
+        sc.bindings["slotEntries"] = ShaderBinding(
+            0, LayerTable::k_entries_binding, vk::DescriptorType::eStorageBuffer);
+    }
+
     wire_skin_pass();
     wire_field_pass();
 
+    const bool transparent = layered ? m_layer_table->blends() : m_diffuse_blends;
+    if (transparent && textured) {
+        sc.specialization_constants[k_alpha_cutoff_constant] = std::bit_cast<uint32_t>(0.0F);
+    }
+
     apply_render_config(m_render_config, sc);
+    m_render_processor->set_transparent(transparent);
+    m_render_processor->set_transmitting(layered && m_layer_table->transmits());
+    if (!m_render_config.depth_test) {
+        m_render_processor->enable_depth_test(Portal::Graphics::CompareOp::LESS_OR_EQUAL);
+    }
+
+    if (layered && m_render_config.triangulate) {
+        auto mill_spec = m_render_processor->get_mill_spec();
+        mill_spec.record_sources = true;
+        m_render_processor->set_mill_spec(mill_spec);
+    }
 
     if (m_render_config.triangulate
         && m_render_config.polygon_mode == Portal::Graphics::PolygonMode::POINT) {
@@ -195,8 +244,12 @@ void MeshBuffer::setup_rendering(const RenderConfig& config)
         m_render_processor->set_mill_spec(mill_spec);
     }
 
-    if (m_diffuse_texture && !m_render_config.default_texture_binding.empty()) {
-        m_render_processor->bind_texture({ .name = m_render_config.default_texture_binding, .image = m_diffuse_texture });
+    if (layered) {
+        bind_layer_table();
+    } else if (m_diffuse_texture && !m_render_config.default_texture_binding.empty()) {
+        m_render_processor->bind_texture({ .name = m_render_config.default_texture_binding,
+            .image = m_diffuse_texture,
+            .sampler = m_render_config.default_sampler ? m_render_config.default_sampler : m_diffuse_sampler });
     }
 
     for (const auto& entry : m_render_config.additional_textures) {
@@ -217,6 +270,135 @@ void MeshBuffer::setup_rendering(const RenderConfig& config)
 MeshBuffer::~MeshBuffer()
 {
     Portal::Graphics::get_texture_manager().release_image(m_diffuse_texture);
+    for (auto& slot : get_buffer_resources().back_buffers) {
+        retire_slot(slot);
+    }
+
+    if (m_layer_entry_buffer && m_layer_entry_buffer->is_initialized()) {
+        if (const auto service = Registry::BackendRegistry::instance().get_service<Registry::Service::BufferService>()) {
+            service->retire_buffer(m_layer_entry_buffer);
+        }
+    }
+}
+
+// =============================================================================
+// Layer table
+// =============================================================================
+
+void MeshBuffer::set_layer_table(const std::shared_ptr<LayerTable>& table, uint32_t entry)
+{
+    if (m_render_processor) {
+        MF_ERROR(Journal::Component::Buffers, Journal::Context::Init,
+            "MeshBuffer::set_layer_table: rendering is already set up, so the table is not taken");
+        return;
+    }
+    m_layer_table = table;
+    m_layer_entry.store(entry, std::memory_order_relaxed);
+}
+
+void MeshBuffer::set_default_layer_table(const std::shared_ptr<LayerTable>& table, uint32_t entry)
+{
+    if (m_render_processor) {
+        MF_ERROR(Journal::Component::Buffers, Journal::Context::Init,
+            "MeshBuffer::set_default_layer_table: rendering is already set up, so the table is not taken");
+        return;
+    }
+    m_default_table = table;
+    m_layer_entry.store(entry, std::memory_order_relaxed);
+}
+
+void MeshBuffer::adopt_default_table()
+{
+    const auto table = std::exchange(m_default_table, nullptr);
+    if (!table || m_layer_table || m_diffuse_texture) {
+        return;
+    }
+
+    const auto& vertex = m_render_config.vertex_shader;
+    const auto& fragment = m_render_config.fragment_shader;
+    const bool own_vertex = !vertex.empty() && vertex != "triangle.vert.spv" && vertex != "mesh_layered.vert.spv";
+    const bool own_fragment = !fragment.empty()
+        && layered_mesh_fragment(fragment) == fragment
+        && fragment != "mesh_layered.frag.spv" && fragment != "mesh_layered_lit.frag.spv";
+
+    if (!own_vertex && !own_fragment && m_render_config.default_texture_binding.empty()) {
+        m_layer_table = table;
+        return;
+    }
+
+    m_diffuse_blends = table->blends(m_layer_entry.load(std::memory_order_relaxed));
+    m_diffuse_sampler = table->sampler_of(m_layer_entry.load(std::memory_order_relaxed), 0);
+    if (const auto colour = table->copy_image(m_layer_entry.load(std::memory_order_relaxed), 0)) {
+        const auto binding = m_diffuse_binding;
+        bind_diffuse_texture(colour, binding);
+        Portal::Graphics::get_texture_manager().release_image(colour);
+    }
+}
+
+void MeshBuffer::set_layer_entry(uint32_t entry)
+{
+    m_layer_entry.store(entry, std::memory_order_relaxed);
+    write_layer_entry();
+    mark_content_dirty();
+}
+
+void MeshBuffer::write_layer_entry()
+{
+    if (!m_layer_entry_buffer) {
+        return;
+    }
+    if (auto* mapped = m_layer_entry_buffer->get_mapped_ptr()) {
+        const uint32_t entry = m_layer_entry.load(std::memory_order_relaxed);
+        std::memcpy(mapped, &entry, sizeof(entry));
+    }
+}
+
+void MeshBuffer::bind_layer_table()
+{
+    const auto service = Registry::BackendRegistry::instance().get_service<Registry::Service::BufferService>();
+    if (!service) {
+        MF_ERROR(Journal::Component::Buffers, Journal::Context::Init,
+            "MeshBuffer: no buffer service, so the layer table is not bound");
+        return;
+    }
+
+    if (!m_layer_entry_buffer) {
+        auto entry_buffer = std::make_shared<VKBuffer>(
+            sizeof(glm::uvec4), VKBuffer::Usage::HOST_STORAGE, Kakshya::DataModality::UNKNOWN);
+        service->initialize_buffer(entry_buffer);
+        m_layer_entry_buffer = std::move(entry_buffer);
+    }
+    write_layer_entry();
+
+    m_layer_table->bind_arrays(m_render_processor, m_render_config.default_sampler);
+
+    const auto& bytes = std::get<std::vector<uint8_t>>(m_mesh_data.vertex_variant);
+    const bool whole = m_mesh_data.layout.stride_bytes == sizeof(Kakshya::MeshVertex);
+    const LayerTable::UvPart part {
+        std::span(reinterpret_cast<const Kakshya::MeshVertex*>(bytes.data()),
+            whole ? bytes.size() / sizeof(Kakshya::MeshVertex) : 0),
+        m_vertex_sets.get()
+    };
+    LayerTable::upload_extra_uvs(std::dynamic_pointer_cast<VKBuffer>(shared_from_this()),
+        LayerTable::pack_extra_uvs({ &part, 1 }));
+
+    Portal::Graphics::DescriptorBindingInfo info;
+    info.set = 0;
+    info.binding = LayerTable::k_entries_binding;
+    info.type = vk::DescriptorType::eStorageBuffer;
+    info.buffer_info = vk::DescriptorBufferInfo {
+        m_layer_entry_buffer->get_buffer(), 0, m_layer_entry_buffer->get_size_bytes()
+    };
+
+    auto& bindings = get_engine_context().ssbo_bindings;
+    const auto held = std::ranges::find_if(bindings, [](const auto& binding) {
+        return binding.set == 0 && binding.binding == LayerTable::k_entries_binding;
+    });
+    if (held != bindings.end()) {
+        *held = info;
+    } else {
+        bindings.push_back(info);
+    }
 }
 
 // =============================================================================
@@ -330,6 +512,16 @@ void MeshBuffer::set_skin(std::shared_ptr<const Kakshya::MeshSkin> skin, std::ve
     }
     m_skin = std::move(skin);
     m_initial_palette = std::move(palette);
+}
+
+void MeshBuffer::set_vertex_sets(std::shared_ptr<const Kakshya::MeshAssemblyVertexSets> sets)
+{
+    if (m_render_processor) {
+        MF_ERROR(Journal::Component::Buffers, Journal::Context::Init,
+            "MeshBuffer::set_vertex_sets: rendering is already set up, the sets are read there");
+        return;
+    }
+    m_vertex_sets = std::move(sets);
 }
 
 void MeshBuffer::set_morphs(std::shared_ptr<const Kakshya::MeshMorphTargets> morphs)

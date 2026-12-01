@@ -2,6 +2,7 @@
 
 #include "MayaFlux/Buffers/BufferManager.hpp"
 #include "MayaFlux/Buffers/BufferProcessingChain.hpp"
+#include "MayaFlux/Buffers/Root/RootGraphicsBuffer.hpp"
 #include "MayaFlux/Buffers/Shaders/RenderProcessor.hpp"
 #include "MayaFlux/Buffers/Staging/AudioWriteProcessor.hpp"
 #include "MayaFlux/Buffers/Staging/DataWriteProcessor.hpp"
@@ -10,6 +11,27 @@
 #include "MayaFlux/Journal/Archivist.hpp"
 
 namespace MayaFlux::Nexus {
+
+namespace {
+
+    /**
+     * Finish with a sink's buffer: unregister it, detach what the sink attached so
+     * nothing keeps it alive, and redraw the window it leaves.
+     */
+    void discard(const RenderSink& sink, Buffers::BufferManager& mgr)
+    {
+        mgr.remove_buffer(sink.buf, Buffers::ProcessingToken::GRAPHICS_BACKEND);
+        if (const auto chain = sink.buf->get_processing_chain()) {
+            chain->remove_processor_anywhere(sink.renderer, sink.buf);
+        }
+        sink.buf->set_default_processor(nullptr);
+        if (sink.window) {
+            mgr.get_root_graphics_buffer(Buffers::ProcessingToken::GRAPHICS_BACKEND)
+                ->request_presentation_refresh(sink.window);
+        }
+    }
+
+}
 
 // =============================================================================
 // Audio
@@ -218,7 +240,7 @@ void remove_render_sink(
         return;
     }
 
-    mgr.remove_buffer(it->buf, Buffers::ProcessingToken::GRAPHICS_BACKEND);
+    discard(*it, mgr);
     sinks.erase(it);
 
     MF_DEBUG(Journal::Component::Buffers, Journal::Context::Init,
@@ -240,7 +262,7 @@ void remove_render_sink(
         return;
     }
 
-    mgr.remove_buffer(it->buf, Buffers::ProcessingToken::GRAPHICS_BACKEND);
+    discard(*it, mgr);
     sinks.erase(it);
 
     MF_DEBUG(Journal::Component::Buffers, Journal::Context::Init,
@@ -250,7 +272,7 @@ void remove_render_sink(
 void release_render_sinks(std::vector<RenderSink>& sinks, Buffers::BufferManager& mgr)
 {
     for (const auto& s : sinks) {
-        mgr.remove_buffer(s.buf, Buffers::ProcessingToken::GRAPHICS_BACKEND);
+        discard(s, mgr);
     }
     sinks.clear();
 }

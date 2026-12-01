@@ -4,21 +4,22 @@
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 // ---------------------------------------------------------------------------
-// Vertex SSBO — matches the 68-byte vertex layout exactly.
+// Vertex SSBO — matches the 72-byte vertex layout exactly.
 // Uses scalar block layout to suppress std430 vec3 padding (16-byte alignment
 // would expand the struct, corrupting every field after position).
 layout(set = 0, binding = 0, scalar) buffer VertexBuffer {
     float data[];
 };
 
-// Offsets within one 68-byte vertex (in float units, stride = 17 floats):
+// Offsets within one 72-byte vertex (in float units, stride = 18 words):
 //   position  offset  0  (3 floats)
 //   color     offset  3  (4 floats)
 //   scalar    offset  7  (1 float)
 //   uv        offset  8  (2 floats)
 //   normal    offset 10  (3 floats)
 //   tangent   offset 13  (4 floats)
-const uint STRIDE = 17u;
+//   group     offset 17  (1 uint)
+const uint STRIDE = 18u;
 const uint OFF_POS = 0u;
 const uint OFF_COLOR = 3u;
 const uint OFF_UV = 8u;

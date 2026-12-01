@@ -185,6 +185,16 @@ public:
         uint32_t target_height = 0,
         int target_format = -1);
 
+    /** @brief Apply a decoded frame's YUV matrix and range before scaling. */
+    [[nodiscard]] bool configure_scaler_for_frame(const AVFrame* frame);
+
+    /** @brief True when the fixed packed output has verified sRGB encoding. */
+    [[nodiscard]] bool output_is_srgb() const { return m_output_is_srgb; }
+
+    /** @brief Tag a packed RGBA or BGRA format as sRGB when the output is verified sRGB. */
+    [[nodiscard]] Portal::Graphics::ImageFormat output_image_format(
+        Portal::Graphics::ImageFormat decoded) const;
+
     // =========================================================================
     // Codec flush
     // =========================================================================
@@ -246,6 +256,12 @@ public:
 
 private:
     std::string m_last_error;
+    bool m_output_is_srgb {};
+    int m_configured_matrix { -1 };
+    int m_configured_range { -1 };
+    int m_default_source_table[4] {};
+    int m_default_source_range {};
+    bool m_have_default_colorspace {};
 
     /**
      * @brief Allocate and initialise the SwsContext for pixel format conversion.

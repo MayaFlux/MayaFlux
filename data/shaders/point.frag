@@ -1,6 +1,7 @@
 #version 460
 
 #include "include/mill_shape.glsl"
+#include "include/radiometry_tone.glsl"
 
 layout(location = 0) in vec3 in_color;
 layout(location = 2) in vec2 in_uv;
@@ -19,11 +20,11 @@ void main()
         if (length(coord) > 0.5) {
             discard;
         }
-    } else if (!mill_is_wire(in_uv) && !mill_is_point(in_uv)) {
+    } else if (mill_is_ribbon(in_uv)) {
         float edge_softness = 0.1;
-        float dist_from_center = abs(in_uv.y - 0.5) * 2.0;
+        float dist_from_center = abs(mill_surface_uv(in_uv).y - 0.5) * 2.0;
         alpha = 1.0 - smoothstep(1.0 - edge_softness, 1.0, dist_from_center);
     }
 
-    outColor = vec4(in_color, alpha);
+    outColor = vec4(surface_shown_color(in_color), alpha);
 }

@@ -4,6 +4,7 @@
 #include "MayaFlux/Nodes/Network/Operators/OperatorChain.hpp"
 
 #include "MayaFlux/Buffers/Staging/StagingUtils.hpp"
+#include "MayaFlux/Buffers/Textures/LayerTable.hpp"
 #include "MayaFlux/Registry/Service/BufferService.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
@@ -111,6 +112,10 @@ void MeshNetworkProcessor::on_detach(const std::shared_ptr<Buffer>& /*buffer*/)
     }
     m_model_arena.reset();
     m_slot_index_arena.reset();
+    if (m_entry_arena) {
+        m_entry_arena->release();
+    }
+    m_entry_arena.reset();
 }
 
 // =============================================================================
@@ -151,16 +156,99 @@ void MeshNetworkProcessor::processing_function(const std::shared_ptr<Buffer>& bu
     }
 
     collect_model_matrices(m_model_scratch);
+    const bool reassigned = collect_slot_entries();
     clear_slot_dirty_flags();
-    if (m_model_scratch == m_model_aggregate)
+    const bool moved = m_model_scratch != m_model_aggregate;
+    if (!moved && !reassigned)
         return;
 
-    m_model_aggregate = m_model_scratch;
-    upload_model_matrices();
+    if (moved) {
+        m_model_aggregate = m_model_scratch;
+        upload_model_matrices();
+    }
+    if (reassigned) {
+        upload_slot_entries();
+    }
     push_ssbo_bindings(vk_buf);
+    vk_buf->mark_content_dirty();
 
     MF_RT_TRACE(Journal::Component::Buffers, Journal::Context::BufferProcessing,
-        "MeshNetworkProcessor: re-uploaded {} model matrices", m_model_aggregate.size());
+        "MeshNetworkProcessor: re-uploaded the data of {} slots", m_model_aggregate.size());
+}
+
+void MeshNetworkProcessor::enable_extra_uvs(const std::shared_ptr<VKBuffer>& buffer)
+{
+    m_extra_uvs = true;
+    m_uv_aggregate.clear();
+    m_network->ensure_sorted();
+    refresh_extra_uvs(buffer);
+}
+
+void MeshNetworkProcessor::refresh_extra_uvs(const std::shared_ptr<VKBuffer>& buffer)
+{
+    if (!m_extra_uvs)
+        return;
+
+    std::vector<LayerTable::UvPart> parts;
+    for (const uint32_t index : m_network->sorted_indices()) {
+        const auto& slot = m_network->slots()[index];
+        if (slot.node)
+            parts.emplace_back(slot.node->get_mesh_vertices(), slot.vertex_sets.get());
+    }
+    auto stream = LayerTable::pack_extra_uvs(parts);
+    if (stream == m_uv_aggregate)
+        return;
+
+    m_uv_aggregate = std::move(stream);
+    LayerTable::upload_extra_uvs(buffer, m_uv_aggregate);
+}
+
+void MeshNetworkProcessor::enable_slot_entries(const std::shared_ptr<VKBuffer>& buffer)
+{
+    m_slot_entries = true;
+    m_network->ensure_sorted();
+    collect_slot_entries();
+    upload_slot_entries();
+    push_ssbo_bindings(buffer);
+}
+
+bool MeshNetworkProcessor::collect_slot_entries()
+{
+    if (!m_slot_entries)
+        return false;
+
+    m_entry_scratch.clear();
+    const auto& slots = m_network->slots();
+    for (uint32_t idx : m_network->sorted_indices()) {
+        if (slots[idx].node)
+            m_entry_scratch.push_back(slots[idx].entry);
+    }
+    if (m_entry_scratch == m_entry_aggregate)
+        return false;
+
+    m_entry_aggregate = m_entry_scratch;
+    return true;
+}
+
+void MeshNetworkProcessor::upload_slot_entries()
+{
+    if (m_entry_aggregate.empty())
+        return;
+
+    constexpr auto usage = Portal::Graphics::BufferUsageHint::HOST_STORAGE;
+    const size_t bytes = m_entry_aggregate.size() * sizeof(uint32_t);
+
+    if (!m_entry_arena) {
+        m_entry_arena = std::make_shared<Portal::Graphics::SlotArena>();
+        m_entry_arena->initialize(bytes, usage, 3);
+    } else if (bytes > m_entry_arena->slot_bytes()) {
+        m_entry_arena->initialize(bytes * 3 / 2, usage, 3);
+    }
+    if (!m_entry_arena->is_initialized())
+        return;
+
+    m_entry_slot = m_entry_arena->acquire();
+    m_entry_arena->write(m_entry_slot, m_entry_aggregate.data(), bytes);
 }
 
 // =============================================================================
@@ -239,7 +327,7 @@ void MeshNetworkProcessor::upload_combined(
         for (uint32_t i : indices)
             m_index_aggregate.push_back(i + running_vertex_count);
 
-        m_model_aggregate.push_back(slot.world_transform);
+        m_model_aggregate.push_back(slot.visible ? slot.world_transform : glm::mat4(0.0F));
 
         const auto sorted_slot_pos = static_cast<uint32_t>(m_model_aggregate.size() - 1);
         m_slot_index_aggregate.insert(
@@ -250,6 +338,8 @@ void MeshNetworkProcessor::upload_combined(
 
     if (m_vertex_aggregate.empty())
         return;
+
+    refresh_extra_uvs(vertex_buf);
 
     const size_t v_required = m_vertex_aggregate.size();
     if (v_required > vertex_buf->get_size_bytes()) {
@@ -357,7 +447,7 @@ void MeshNetworkProcessor::collect_model_matrices(std::vector<glm::mat4>& out) c
     const auto& slots = m_network->slots();
     for (uint32_t idx : m_network->sorted_indices()) {
         if (slots[idx].node)
-            out.push_back(slots[idx].world_transform);
+            out.push_back(slots[idx].visible ? slots[idx].world_transform : glm::mat4(0.0F));
     }
 }
 
@@ -434,6 +524,9 @@ void MeshNetworkProcessor::upload_ssbos()
 
     m_slot_index_slot = m_slot_index_arena->acquire();
     m_slot_index_arena->write(m_slot_index_slot, m_slot_index_aggregate.data(), slot_index_bytes);
+
+    collect_slot_entries();
+    upload_slot_entries();
 }
 
 void MeshNetworkProcessor::upload_model_matrices()
@@ -478,6 +571,9 @@ void MeshNetworkProcessor::push_ssbo_bindings(const std::shared_ptr<VKBuffer>& b
     push(1, m_model_arena, m_model_slot);
     if (m_slot_index_arena && m_slot_index_arena->is_initialized()) {
         push(2, m_slot_index_arena, m_slot_index_slot);
+    }
+    if (m_entry_arena && m_entry_arena->is_initialized()) {
+        push(LayerTable::k_entries_binding, m_entry_arena, m_entry_slot);
     }
 }
 

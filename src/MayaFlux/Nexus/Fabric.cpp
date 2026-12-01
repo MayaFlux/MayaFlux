@@ -2,6 +2,7 @@
 
 #include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Kinesis/Spatial/SpatialIndex.hpp"
+#include "MayaFlux/Kriya/Tasks.hpp"
 #include "MayaFlux/Vruta/EventManager.hpp"
 #include "MayaFlux/Vruta/Scheduler.hpp"
 
@@ -14,6 +15,25 @@ namespace {
     {
         return std::shared_ptr<T>(&object, [](T*) { });
     }
+
+    /** Holds a flag true for the length of a scope. */
+    class Raised {
+    public:
+        explicit Raised(bool& flag)
+            : m_flag(flag)
+        {
+            m_flag = true;
+        }
+        ~Raised() { m_flag = false; }
+
+        Raised(const Raised&) = delete;
+        Raised& operator=(const Raised&) = delete;
+        Raised(Raised&&) = delete;
+        Raised& operator=(Raised&&) = delete;
+
+    private:
+        bool& m_flag;
+    };
 
 } // namespace
 
@@ -41,41 +61,112 @@ Fabric::Fabric(
 
 Fabric::~Fabric()
 {
-    for (auto& [id, expanse] : m_expanses) {
-        expanse->evict(m_fabric_id);
-    }
+    shutdown();
+}
 
-    for (auto& [id, reg] : m_registrations) {
-        if (reg.ending) {
-            reg.ending->closed = true;
+void Fabric::shutdown()
+{
+    if (std::exchange(m_shut_down, true)) {
+        return;
+    }
+    const auto keep = weak_from_this().lock();
+
+    stop_commits();
+
+    const std::vector<std::pair<uint32_t, std::shared_ptr<Expanse>>> expanses(m_expanses.begin(), m_expanses.end());
+    for (const auto& [id, expanse] : expanses) {
+        if (m_evaluating) {
+            m_dropped.push_back(expanse);
+        } else {
+            expanse->evict(m_fabric_id);
         }
-        if (!reg.task_name.empty()) {
-            m_scheduler->cancel_task(reg.task_name);
-        }
-        if (!reg.chain_name.empty()) {
-            m_scheduler->cancel_task(reg.chain_name);
-        }
-        for (const auto& name : reg.event_names) {
-            m_event_manager->cancel_event(name);
-        }
-        release(reg);
+    }
+    m_expanses.clear();
+
+    while (!m_registrations.empty()) {
+        remove(m_registrations.begin()->first);
+    }
+    collect_retired();
+}
+
+// =============================================================================
+// Running callbacks
+// =============================================================================
+
+Fabric::Visit::Visit(Fabric& fabric, std::shared_ptr<Registration> reg)
+    : m_keep(fabric.weak_from_this().lock())
+    , m_buffers(fabric.m_buffers)
+    , m_reg(std::move(reg))
+{
+    ++m_reg->running;
+}
+
+Fabric::Visit::~Visit()
+{
+    m_keep.reset();
+    if (--m_reg->running == 0 && m_reg->removed) {
+        settle(*m_reg, *m_buffers);
     }
 }
 
-void Fabric::release(Registration& reg)
+void Fabric::settle(Registration& reg, Buffers::BufferManager& buffers)
 {
-    if (reg.ending) {
-        reg.ending->release();
-    }
-
-    std::visit([this](const auto& ptr) {
+    std::visit([&reg, &buffers](const auto& ptr) {
         using T = std::decay_t<decltype(*ptr)>;
         if constexpr (std::is_same_v<T, Emitter> || std::is_same_v<T, Agent>) {
             ptr->detach();
-            ptr->release_sinks(*m_buffers);
+            ptr->release_sinks(buffers);
+        }
+        if (ptr->m_id == reg.id) {
+            ptr->m_id = 0;
         }
     },
         reg.member);
+}
+
+void Fabric::withdraw(Registration& reg)
+{
+    if (reg.ending) {
+        reg.ending->closed = true;
+        reg.ending->withdrawn = true;
+    }
+    if (!reg.task_name.empty()) {
+        m_scheduler->cancel_task(reg.task_name);
+        reg.task_name.clear();
+    }
+    if (!reg.chain_name.empty()) {
+        m_scheduler->cancel_task(reg.chain_name);
+        reg.chain_name.clear();
+    }
+    cancel_events(reg);
+}
+
+void Fabric::cancel_events(Registration& reg)
+{
+    const auto names = std::exchange(reg.event_names, {});
+    for (const auto& name : names) {
+        if (reg.running == 0 && !reg.foreign_events) {
+            m_event_manager->cancel_event(name);
+        } else if (const auto event = m_event_manager->get_event(name)) {
+            event->set_should_terminate(true);
+            m_retired.push_back(name);
+        }
+    }
+    reg.foreign_events = false;
+}
+
+void Fabric::collect_retired()
+{
+    std::erase_if(m_retired, [this](const std::string& name) {
+        const auto event = m_event_manager->get_event(name);
+        if (event && !event->done()) {
+            return false;
+        }
+        if (event) {
+            m_event_manager->cancel_event(name);
+        }
+        return true;
+    });
 }
 
 // =============================================================================
@@ -84,11 +175,18 @@ void Fabric::release(Registration& reg)
 
 Wiring Fabric::wire(std::shared_ptr<Emitter> emitter)
 {
+    if (m_shut_down) {
+        MF_WARN(Journal::Component::Nexus, Journal::Context::Init,
+            "Fabric::wire ignored: the Fabric has shut down");
+        return Wiring { *this, 0 };
+    }
     Member m = emitter;
     uint32_t id = assign_id(m);
-    Registration reg { .member = std::move(m) };
+    auto reg = std::make_shared<Registration>();
+    reg->member = std::move(m);
+    reg->id = id;
     if (const auto position = emitter->position()) {
-        track(id, reg, *position);
+        track(id, *reg, *position);
     }
     m_registrations.try_emplace(id, std::move(reg));
     return Wiring { *this, id };
@@ -96,11 +194,18 @@ Wiring Fabric::wire(std::shared_ptr<Emitter> emitter)
 
 Wiring Fabric::wire(std::shared_ptr<Sensor> sensor)
 {
+    if (m_shut_down) {
+        MF_WARN(Journal::Component::Nexus, Journal::Context::Init,
+            "Fabric::wire ignored: the Fabric has shut down");
+        return Wiring { *this, 0 };
+    }
     Member m = sensor;
     uint32_t id = assign_id(m);
-    Registration reg { .member = std::move(m) };
+    auto reg = std::make_shared<Registration>();
+    reg->member = std::move(m);
+    reg->id = id;
     if (const auto position = sensor->position()) {
-        track(id, reg, *position);
+        track(id, *reg, *position);
     }
     m_registrations.try_emplace(id, std::move(reg));
     return Wiring { *this, id };
@@ -108,11 +213,18 @@ Wiring Fabric::wire(std::shared_ptr<Sensor> sensor)
 
 Wiring Fabric::wire(std::shared_ptr<Agent> agent)
 {
+    if (m_shut_down) {
+        MF_WARN(Journal::Component::Nexus, Journal::Context::Init,
+            "Fabric::wire ignored: the Fabric has shut down");
+        return Wiring { *this, 0 };
+    }
     Member m = agent;
     uint32_t id = assign_id(m);
-    Registration reg { .member = std::move(m) };
+    auto reg = std::make_shared<Registration>();
+    reg->member = std::move(m);
+    reg->id = id;
     if (const auto position = agent->position()) {
-        track(id, reg, *position);
+        track(id, *reg, *position);
     }
     m_registrations.try_emplace(id, std::move(reg));
     return Wiring { *this, id };
@@ -120,36 +232,48 @@ Wiring Fabric::wire(std::shared_ptr<Agent> agent)
 
 void Fabric::remove(uint32_t id)
 {
-    auto it = m_registrations.find(id);
+    collect_retired();
+
+    const auto it = m_registrations.find(id);
     if (it == m_registrations.end()) {
         return;
     }
 
-    auto& reg = it->second;
-
-    if (reg.ending) {
-        reg.ending->closed = true;
-    }
-    if (!reg.task_name.empty()) {
-        m_scheduler->cancel_task(reg.task_name);
-    }
-    if (!reg.chain_name.empty()) {
-        m_scheduler->cancel_task(reg.chain_name);
-    }
-    for (const auto& name : reg.event_names) {
-        m_event_manager->cancel_event(name);
-    }
-    untrack(reg);
-    release(reg);
-
+    const auto keep = weak_from_this().lock();
+    const auto reg = it->second;
     m_registrations.erase(it);
+    reg->removed = true;
+
+    const auto ending = reg->ending;
+    withdraw(*reg);
+    untrack(*reg);
+    depart(id);
+    if (ending) {
+        ending->release();
+    }
+    if (reg->running == 0) {
+        settle(*reg, *m_buffers);
+    }
+}
+
+void Fabric::depart(uint32_t id)
+{
+    if (m_evaluating) {
+        m_departed.push_back(id);
+        return;
+    }
+
+    const std::vector<std::pair<uint32_t, std::shared_ptr<Expanse>>> expanses(m_expanses.begin(), m_expanses.end());
+    for (const auto& [xid, expanse] : expanses) {
+        expanse->evict(m_fabric_id, id);
+    }
 }
 
 Wiring Fabric::rewire(uint32_t id)
 {
     cancel_wiring(id);
     if (const auto it = m_registrations.find(id); it != m_registrations.end()) {
-        it->second.wiring.reset();
+        it->second->wiring.reset();
     }
     return Wiring(*this, id);
 }
@@ -157,14 +281,23 @@ Wiring Fabric::rewire(uint32_t id)
 void Fabric::cancel_wiring(uint32_t id)
 {
     const auto it = m_registrations.find(id);
-    if (it != m_registrations.end() && it->second.wiring.has_value()) {
-        it->second.wiring->cancel();
+    if (it == m_registrations.end()) {
+        return;
+    }
+    const auto reg = it->second;
+    if (reg->wiring.has_value()) {
+        reg->wiring->cancel();
     }
 }
 
 uint32_t Fabric::add_expanse(std::shared_ptr<Expanse> expanse)
 {
     const uint32_t id = expanse->id();
+    if (m_shut_down) {
+        MF_WARN(Journal::Component::Nexus, Journal::Context::Init,
+            "Fabric::add_expanse ignored: the Fabric has shut down");
+        return id;
+    }
 
     if (!expanse->fn_name().empty() && expanse->fn_call().second.empty() && expanse->contains_fn()) {
         m_expanse_fns.try_emplace(
@@ -232,8 +365,13 @@ void Fabric::remove_expanse(uint32_t id)
         return;
     }
 
-    it->second->evict(m_fabric_id);
+    const auto expanse = it->second;
     m_expanses.erase(it);
+    if (m_evaluating) {
+        m_dropped.push_back(expanse);
+    } else {
+        expanse->evict(m_fabric_id);
+    }
 }
 
 std::vector<uint32_t> Fabric::all_ids() const
@@ -248,7 +386,7 @@ std::vector<uint32_t> Fabric::all_ids() const
 
 Fabric::Kind Fabric::kind(uint32_t id) const
 {
-    const auto& reg = m_registrations.at(id);
+    const auto& reg = *m_registrations.at(id);
     return std::visit([](const auto& ptr) -> Kind {
         using T = std::decay_t<decltype(*ptr)>;
         if constexpr (std::is_same_v<T, Emitter>) {
@@ -267,7 +405,7 @@ std::shared_ptr<Emitter> Fabric::get_emitter(uint32_t id) const
     auto it = m_registrations.find(id);
     if (it == m_registrations.end())
         return nullptr;
-    if (auto* ptr = std::get_if<std::shared_ptr<Emitter>>(&it->second.member)) {
+    if (auto* ptr = std::get_if<std::shared_ptr<Emitter>>(&it->second->member)) {
         return *ptr;
     }
     return nullptr;
@@ -278,7 +416,7 @@ std::shared_ptr<Sensor> Fabric::get_sensor(uint32_t id) const
     auto it = m_registrations.find(id);
     if (it == m_registrations.end())
         return nullptr;
-    if (auto* ptr = std::get_if<std::shared_ptr<Sensor>>(&it->second.member)) {
+    if (auto* ptr = std::get_if<std::shared_ptr<Sensor>>(&it->second->member)) {
         return *ptr;
     }
     return nullptr;
@@ -289,7 +427,7 @@ std::shared_ptr<Agent> Fabric::get_agent(uint32_t id) const
     auto it = m_registrations.find(id);
     if (it == m_registrations.end())
         return nullptr;
-    if (auto* ptr = std::get_if<std::shared_ptr<Agent>>(&it->second.member)) {
+    if (auto* ptr = std::get_if<std::shared_ptr<Agent>>(&it->second->member)) {
         return *ptr;
     }
     return nullptr;
@@ -301,44 +439,140 @@ std::shared_ptr<Agent> Fabric::get_agent(uint32_t id) const
 
 void Fabric::commit()
 {
-    for (auto& [id, reg] : m_registrations) {
-        if (reg.commit_driven) {
-            apply_placement(reg);
+    if (m_shut_down) {
+        return;
+    }
+    if (m_committing) {
+        MF_RT_WARN(Journal::Component::Nexus, Journal::Context::Runtime,
+            "Fabric::commit ignored: called from within a commit");
+        return;
+    }
+    const auto keep = weak_from_this().lock();
+    collect_retired();
+    const Raised committing(m_committing);
+
+    const std::vector<std::pair<uint32_t, std::shared_ptr<Registration>>> members(
+        m_registrations.begin(), m_registrations.end());
+
+    for (const auto& [id, reg] : members) {
+        if (reg->removed) {
+            continue;
+        }
+        const Visit visit(*this, reg);
+        if (reg->commit_driven) {
+            apply_placement(*reg);
+        }
+        if (reg->removed) {
+            continue;
         }
         std::visit([&](const auto& ptr) {
             const auto position = ptr->position();
             if (!position.has_value()) {
-                untrack(reg);
+                untrack(*reg);
                 return;
             }
-            if (reg.spatial_id.has_value()) {
-                m_index->update(*reg.spatial_id, *position);
+            if (reg->spatial_id.has_value()) {
+                m_index->update(*reg->spatial_id, *position);
             } else {
-                track(id, reg, *position);
+                track(id, *reg, *position);
             }
         },
-            reg.member);
+            reg->member);
     }
 
     m_index->publish();
 
     if (!m_expanses.empty()) {
-        auto snapshot = m_index->all();
-        for (auto& [spatial_id, position] : snapshot) {
-            if (const auto it = m_entity_of_spatial.find(spatial_id); it != m_entity_of_spatial.end()) {
-                spatial_id = it->second;
-            }
-        }
-
-        for (auto& [xid, expanse] : m_expanses)
-            expanse->evaluate(m_fabric_id, snapshot);
+        evaluate_expanses();
     }
 
-    for (auto& [id, reg] : m_registrations) {
-        if (reg.commit_driven) {
+    for (const auto& [id, reg] : members) {
+        if (!reg->removed && reg->commit_driven) {
             fire(reg, std::nullopt, nullptr);
         }
     }
+}
+
+void Fabric::evaluate_expanses()
+{
+    auto snapshot = m_index->all();
+    for (auto& [spatial_id, position] : snapshot) {
+        if (const auto it = m_entity_of_spatial.find(spatial_id); it != m_entity_of_spatial.end()) {
+            spatial_id = it->second;
+        }
+    }
+
+    const std::vector<std::pair<uint32_t, std::shared_ptr<Expanse>>> expanses(m_expanses.begin(), m_expanses.end());
+    {
+        const Raised evaluating(m_evaluating);
+        for (const auto& [xid, expanse] : expanses) {
+            if (!m_expanses.contains(xid)) {
+                continue;
+            }
+            std::erase_if(snapshot, [this](const auto& entry) { return !m_registrations.contains(entry.first); });
+            expanse->evaluate(m_fabric_id, snapshot);
+        }
+    }
+
+    for (const auto& expanse : std::exchange(m_dropped, {})) {
+        if (!m_expanses.contains(expanse->id())) {
+            expanse->evict(m_fabric_id);
+        }
+    }
+    for (const uint32_t id : std::exchange(m_departed, {})) {
+        depart(id);
+    }
+}
+
+void Fabric::commit_every(Vruta::ProcessingToken token)
+{
+    commit_every(0.0, token);
+}
+
+void Fabric::commit_every(double interval_seconds, Vruta::ProcessingToken token)
+{
+    if (m_shut_down) {
+        return;
+    }
+    schedule_commits(*m_scheduler, m_commits, interval_seconds, token, [this] { commit(); });
+}
+
+void Fabric::stop_commits()
+{
+    cancel_commits(*m_scheduler, m_commits);
+}
+
+void Fabric::schedule_commits(Vruta::TaskScheduler& scheduler, CommitTask& task,
+    double interval_seconds, Vruta::ProcessingToken token, std::function<void()> commit)
+{
+    cancel_commits(scheduler, task);
+
+    auto live = std::make_shared<bool>(true);
+    auto cycle = [live, commit = std::move(commit)] {
+        if (*live) {
+            commit();
+        }
+    };
+
+    const auto routine = interval_seconds > 0.0
+        ? Kriya::metro(interval_seconds, std::move(cycle), token)
+        : Kriya::each_cycle(std::move(cycle), token);
+    if (!routine) {
+        return;
+    }
+
+    task = { "nexus_commit_" + std::to_string(scheduler.get_next_task_id()), std::move(live) };
+    scheduler.add_task(routine, task.first, false);
+}
+
+void Fabric::cancel_commits(Vruta::TaskScheduler& scheduler, CommitTask& task)
+{
+    if (!task.second) {
+        return;
+    }
+    *task.second = false;
+    scheduler.cancel_task(task.first);
+    task = {};
 }
 
 void Fabric::fire(uint32_t id, std::optional<glm::vec2> cursor, const Core::WindowEvent* input)
@@ -349,8 +583,12 @@ void Fabric::fire(uint32_t id, std::optional<glm::vec2> cursor, const Core::Wind
             "Fabric::fire: id {} not registered", id);
         return;
     }
-    apply_placement(it->second);
-    fire(it->second, cursor, input);
+    const auto reg = it->second;
+    const Visit visit(*this, reg);
+    apply_placement(*reg);
+    if (!reg->removed) {
+        fire(reg, cursor, input);
+    }
 }
 
 void Fabric::apply_placement(const Registration& reg)
@@ -385,10 +623,10 @@ std::vector<Kinesis::QueryResult> Fabric::k_nearest(
 const Wiring* Fabric::wiring_for(uint32_t id) const
 {
     auto it = m_registrations.find(id);
-    if (it == m_registrations.end() || !it->second.wiring.has_value()) {
+    if (it == m_registrations.end() || !it->second->wiring.has_value()) {
         return nullptr;
     }
-    return &*it->second.wiring;
+    return &*it->second->wiring;
 }
 
 // =============================================================================
@@ -433,8 +671,9 @@ uint32_t Fabric::assign_id(Member& m)
     return id;
 }
 
-void Fabric::fire(const Registration& reg, std::optional<glm::vec2> cursor, const Core::WindowEvent* input) const
+void Fabric::fire(const std::shared_ptr<Registration>& reg, std::optional<glm::vec2> cursor, const Core::WindowEvent* input)
 {
+    const Visit visit(*this, reg);
     std::visit([&](const auto& ptr) {
         using T = std::decay_t<decltype(*ptr)>;
 
@@ -485,6 +724,9 @@ void Fabric::fire(const Registration& reg, std::optional<glm::vec2> cursor, cons
                 pctx.spatial_results = std::span(results);
             }
             ptr->invoke_perception(pctx);
+            if (reg->removed) {
+                return;
+            }
 
             InfluenceContext ictx;
             ictx.orientation = ptr->orientation();
@@ -504,7 +746,7 @@ void Fabric::fire(const Registration& reg, std::optional<glm::vec2> cursor, cons
             ptr->invoke_influence(ictx);
         }
     },
-        reg.member);
+        reg->member);
 }
 
 std::shared_ptr<Emitter::InfluenceFn> Fabric::resolve_influence_fn(std::string_view name) const

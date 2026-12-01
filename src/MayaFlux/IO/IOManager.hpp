@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Image/ImageDecodeOptions.hpp"
 #include "Image/ImageWriter.hpp"
 
 #include "Model/ModelWriter.hpp"
@@ -20,8 +21,10 @@
 
 #include <future>
 
+extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavutil/pixfmt.h>
+}
 
 namespace MayaFlux::Core {
 class VKImage;
@@ -577,17 +580,13 @@ public:
     /**
      * @brief Load an image file into a TextureBuffer.
      *
-     * Opens the file via ImageReader, decodes to the requested channel layout,
-     * and creates a TextureBuffer containing the pixel data. The reader is retained
-     * for the lifetime of IOManager.
-     *
      * @param filepath Path to the image file (PNG, JPG, BMP, TGA, etc.).
-     * @param desired_channels Channel count passed to ImageReader (0 keeps the source layout).
+     * @param options Channels, precision and encoding passed to ImageReader.
      * @param region Optional source-pixel rectangle with inclusive end coordinates.
      * @return TextureBuffer with pixel data, or nullptr on failure.
      */
     [[nodiscard]] std::shared_ptr<Buffers::TextureBuffer>
-    load_image(const std::string& filepath, int desired_channels = 4,
+    load_image(const std::string& filepath, ImageDecodeOptions options = {},
         std::optional<Kakshya::Region> region = std::nullopt);
 
     /**

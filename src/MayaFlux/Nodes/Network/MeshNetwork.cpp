@@ -3,6 +3,7 @@
 #include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Kakshya/NDData/MeshInsertion.hpp"
 #include "MayaFlux/Kakshya/Semantic/MeshAssemblyContainer.hpp"
+#include "MayaFlux/Kinesis/Polyhedral/AffineBlend.hpp"
 #include "MayaFlux/Nodes/Graphics/MeshWriterNode.hpp"
 #include "MayaFlux/Kakshya/NDData/VertexPlacement.hpp"
 #include "MayaFlux/Nodes/Network/Operators/MeshOperator.hpp"
@@ -11,6 +12,18 @@
 namespace MayaFlux::Nodes::Network {
 
 namespace {
+
+    /** @brief Give a slot the further UV sets its row's source keeps. */
+    void adopt_vertex_sets(MeshSlot& slot, const Kakshya::MeshAssemblyContainer& assembly,
+        const std::optional<uint64_t>& source)
+    {
+        if (!source || !slot.node) {
+            return;
+        }
+        if (const auto* held = assembly.get_data().sources[*source].facets.get<Kakshya::MeshAssemblyVertexSets>()) {
+            slot.vertex_sets = std::make_shared<const Kakshya::MeshAssemblyVertexSets>(*held);
+        }
+    }
 
     /** @brief Give a slot the morph targets its row's source keeps, once per source. */
     void adopt_morphs(MeshSlot& slot, const Kakshya::MeshAssemblyContainer& assembly,
@@ -66,6 +79,13 @@ void MeshNetwork::set_slot_texture(uint32_t index, std::shared_ptr<Core::VKImage
         m_held_textures.emplace(index, image);
     }
     slot.diffuse_texture = std::move(image);
+}
+
+void MeshNetwork::set_slot_entry(uint32_t index, uint32_t entry)
+{
+    auto& slot = get_slot(index);
+    slot.entry = entry;
+    slot.dirty = true;
 }
 
 uint32_t MeshNetwork::add_slot(
@@ -412,10 +432,13 @@ std::shared_ptr<MeshNetwork> make_mesh_network(
     }
 
     std::map<uint64_t, std::shared_ptr<const Kakshya::MeshMorphTargets>> morphs;
+    const auto hidden = assembly->hidden_rows();
     for (size_t row = 0; row < rows; ++row) {
         const auto placement = assembly->placement(row);
         auto& slot = network->get_slot(static_cast<uint32_t>(row));
         adopt_morphs(slot, *assembly, placement->source, morphs);
+        adopt_vertex_sets(slot, *assembly, placement->source);
+        slot.visible = row >= hidden.size() || hidden[row] == 0;
         const auto* skeleton = placement->skeleton ? assembly->skeleton(*placement->skeleton) : nullptr;
         const auto skin = placement->source ? assembly->skin(*placement->source) : nullptr;
         if (slot.node && skin && skeleton && skeleton->size() == skin->joint_count()) {
@@ -507,10 +530,13 @@ std::optional<MeshNetworkPart> make_mesh_network(
     }
 
     std::map<uint64_t, std::shared_ptr<const Kakshya::MeshMorphTargets>> morphs;
+    const auto hidden = assembly->hidden_rows();
     for (size_t index = 0; index < part.rows.size(); ++index) {
         const auto held = assembly->placement(part.rows[index]);
         auto& slot = part.network->get_slot(static_cast<uint32_t>(index));
         adopt_morphs(slot, *assembly, held->source, morphs);
+        adopt_vertex_sets(slot, *assembly, held->source);
+        slot.visible = part.rows[index] >= hidden.size() || hidden[part.rows[index]] == 0;
         const auto* skeleton = held->skeleton ? assembly->skeleton(*held->skeleton) : nullptr;
         const auto skin = held->source ? assembly->skin(*held->source) : nullptr;
         if (!slot.node || !skin || !skeleton || skeleton->size() != skin->joint_count()) {
@@ -518,6 +544,13 @@ std::optional<MeshNetworkPart> make_mesh_network(
         }
 
         slot.skin = skin;
+        std::vector<glm::mat4> rest;
+        rest.reserve(skeleton->size());
+        for (const uint64_t joint : *skeleton) {
+            rest.push_back(world[joint]);
+        }
+        slot.palette = Kinesis::relative_transforms(world[part.rows[index]], rest, skin->inverse_bind);
+
         const bool chained = placement == MeshPartPlacement::Chained;
         if (chained && std::ranges::all_of(*skeleton, [&](uint64_t joint) { return slot_of[joint].has_value(); })) {
             for (const uint64_t joint : *skeleton) {

@@ -153,6 +153,7 @@ enum class DataModality : uint8_t {
     TEXTURE_COORDS_2D, // glm::vec2 - UV coordinates
     TRANSFORMATION_MATRIX, // glm::mat4 - transform matrices
     SCALAR_F32, ///< Single-channel float data
+    SCALAR_U32, ///< Single-channel unsigned integer data
     UNKNOWN ///< Unknown or undefined modality
 };
 

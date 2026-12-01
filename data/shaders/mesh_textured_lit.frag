@@ -6,7 +6,7 @@
 
 layout(location = 0) in vec3 in_color;
 layout(location = 1) in vec2 in_uv;
-layout(location = 2) in vec3 in_world_pos;
+layout(location = 2) in vec3 in_placed_pos;
 
 layout(set = 0, binding = 1) uniform sampler2D diffuseTex;
 
@@ -30,16 +30,16 @@ void main()
         }
         tex = texture(diffuseTex, sample_uv);
         tex.rgb = surface_texture_color(tex.rgb);
-        if (MILL_ACTIVE) {
+        if (mill_is_point(in_uv) || mill_is_ribbon(in_uv)) {
             tex.rgb *= in_color;
-            if (!mill_is_point(in_uv)) {
+            if (mill_is_ribbon(in_uv)) {
                 float edge_softness = 0.1;
-                float dist_from_center = abs(in_uv.y - 0.5) * 2.0;
+                float dist_from_center = abs(mill_surface_uv(in_uv).y - 0.5) * 2.0;
                 tex.a *= 1.0 - smoothstep(1.0 - edge_softness, 1.0, dist_from_center);
             }
         }
     }
 
-    vec3 normal = MILL_ACTIVE ? vec3(0.0) : in_normal;
-    out_color = vec4(influence_shade(tex.rgb, in_world_pos, normal, in_eye), tex.a);
+    vec3 normal = mill_is_shaped(in_uv) ? vec3(0.0) : in_normal;
+    out_color = vec4(influence_shade(tex.rgb, in_placed_pos, normal, in_eye), tex.a);
 }

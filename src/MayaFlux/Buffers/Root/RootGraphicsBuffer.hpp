@@ -50,6 +50,7 @@ public:
         RenderPipelineID pipeline_id;
         CommandBufferID command_buffer_id;
         bool needs_depth {};
+        bool above_transparency {}; ///< Drawn over transparent surfaces. Set by the batch sort.
     };
 
     /**
@@ -256,6 +257,7 @@ private:
             if (info.buffer) {
                 const auto config = info.buffer->get_render_config();
                 key = { config.draw_band.value_or(DrawBand::BASE), info.buffer->draw_rank(), config.draw_priority };
+                info.above_transparency = std::get<0>(key) > DrawBand::TRANSLUCENT;
             }
             keyed.emplace_back(key, std::move(info));
         }

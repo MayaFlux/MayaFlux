@@ -200,6 +200,9 @@ public:
     [[nodiscard]] size_t get_size_bytes() const;
     [[nodiscard]] size_t get_base_level_size_bytes() const;
 
+    /** @brief Bytes of one layer of one mip level, tightly packed. */
+    [[nodiscard]] size_t get_level_size_bytes(uint32_t level) const;
+
 private:
     VKImageResources m_resources;
 

@@ -46,7 +46,6 @@
     VcpkgPackages = @{
         glm        = @{}
         eigen3     = @{}
-        stb        = @{}
         hidapi     = @{}
         asio       = @{}
         assimp     = @{}
@@ -55,6 +54,7 @@
         utf8proc   = @{}
         "nlohmann-json" = @{}
         pugixml    = @{}
+        zstd       = @{}
     }
 
     SpecialPackages    = @{

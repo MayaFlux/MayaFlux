@@ -25,7 +25,7 @@ list(APPEND MAYAFLUX_HEAVY_SOURCES
     "${CMAKE_CURRENT_LIST_DIR}/Image/EXRWriter.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/Image/ImageExport.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/Image/ImageReader.cpp"
-    "${CMAKE_CURRENT_LIST_DIR}/Image/STBImageWriter.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/Image/FFmpegImageWriter.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/Model/AlembicModelWriter.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/Model/AssimpModelWriter.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/Model/ModelExport.cpp"

@@ -608,6 +608,46 @@ ShaderID ShaderFoundry::load_shader(const ShaderSpec& spec)
     return id;
 }
 
+ShaderID ShaderFoundry::load_fragment_pass(ShaderID source, FragmentPass pass, uint32_t depth_binding)
+{
+    const auto found = m_shaders.find(source);
+    if (found == m_shaders.end() || found->second.stage != ShaderStage::FRAGMENT) {
+        MF_ERROR(Journal::Component::Portal, Journal::Context::ShaderCompilation,
+            "Shader {} is not a loaded fragment shader", source);
+        return INVALID_SHADER;
+    }
+
+    const std::string key = "pass_" + std::to_string(source) + "_"
+        + std::to_string(static_cast<int>(pass)) + "_" + std::to_string(depth_binding);
+    if (const auto cached = m_shader_filepath_cache.find(key); cached != m_shader_filepath_cache.end()) {
+        retain_shader(cached->second);
+        return cached->second;
+    }
+
+    const std::string entry_point = found->second.entry_point;
+    const auto code = rewrite_fragment(found->second.module->get_spirv(), entry_point, pass, depth_binding);
+    if (!code) {
+        MF_WARN(Journal::Component::Portal, Journal::Context::ShaderCompilation,
+            "Fragment shader '{}' cannot take pass {}", found->second.filepath, static_cast<int>(pass));
+        return INVALID_SHADER;
+    }
+
+    auto module = create_shader_module();
+    if (!module->create_from_spirv(get_device(), *code, vk::ShaderStageFlagBits::eFragment,
+            entry_point, m_config.enable_reflection)) {
+        return INVALID_SHADER;
+    }
+
+    const ShaderID id = m_next_shader_id++;
+    auto& state = m_shaders[id];
+    state.module = module;
+    state.filepath = key;
+    state.stage = ShaderStage::FRAGMENT;
+    state.entry_point = entry_point;
+    m_shader_filepath_cache[key] = id;
+    return id;
+}
+
 std::optional<std::filesystem::path> ShaderFoundry::resolve_shader_path(const std::string& filepath) const
 {
     namespace fs = std::filesystem;
@@ -773,7 +813,8 @@ std::vector<DescriptorBindingInfo> ShaderFoundry::get_active_descriptor_bindings
         bindings.push_back({ .set = binding.set,
             .binding = binding.binding,
             .type = binding.type,
-            .name = binding.name });
+            .name = binding.name,
+            .count = binding.count });
     }
 
     return bindings;
@@ -1804,7 +1845,9 @@ std::optional<ShaderStage> ShaderFoundry::detect_stage_from_extension(const std:
 
 std::shared_ptr<Core::VKShaderModule> ShaderFoundry::create_shader_module()
 {
-    return std::make_shared<Core::VKShaderModule>();
+    auto module = std::make_shared<Core::VKShaderModule>();
+    module->set_preserve_spirv(true);
+    return module;
 }
 
 vk::Device ShaderFoundry::get_device() const

@@ -75,7 +75,16 @@ public:
     const NetworkOperator* get_operator() const override { return m_operator.get(); }
     bool has_operator() const override { return m_operator != nullptr; }
 
+    /**
+     * @brief Say that the template's vertices' scalars are full widths in their positions'
+     *        own units, which the buffer takes into RenderConfig::unit_extents where
+     *        that is unset.
+     */
+    void set_unit_extents(bool enabled) { m_unit_extents = enabled; }
+    [[nodiscard]] bool has_unit_extents() const { return m_unit_extents; }
+
 private:
+    bool m_unit_extents {};
     std::vector<GeometrySlot> m_slots;
     std::shared_ptr<NetworkOperator> m_operator;
 };

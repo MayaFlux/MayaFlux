@@ -1,6 +1,7 @@
 #include "Graphics.hpp"
 
 #include "ComputePress.hpp"
+#include "PassMontage.hpp"
 #include "RenderFlow.hpp"
 #include "SamplerForge.hpp"
 #include "TextureLoom.hpp"
@@ -60,6 +61,12 @@ bool initialize(const std::shared_ptr<Core::VulkanBackend>& backend)
         return false;
     }
 
+    if (!PassMontage::instance().initialize()) {
+        MF_ERROR(Journal::Component::Portal, Journal::Context::API,
+            "Failed to initialize PassMontage");
+        return false;
+    }
+
     g_initialized = true;
     MF_INFO(Journal::Component::Portal, Journal::Context::API,
         "Portal::Graphics initialized successfully");
@@ -93,6 +100,7 @@ void shutdown()
     MF_INFO(Journal::Component::Portal, Journal::Context::API,
         "Shutting down Portal::Graphics...");
 
+    PassMontage::instance().shutdown();
     RenderFlow::instance().shutdown();
     ComputePress::instance().shutdown();
     ShaderFoundry::instance().shutdown();

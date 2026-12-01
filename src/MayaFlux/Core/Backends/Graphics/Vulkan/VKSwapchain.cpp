@@ -93,7 +93,8 @@ bool VKSwapchain::build(VKContext& context,
     create_info.imageArrayLayers = 1;
     create_info.imageUsage = vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eTransferDst;
 
-    if (support.capabilities.supportedUsageFlags & vk::ImageUsageFlagBits::eTransferSrc) {
+    m_copyable = static_cast<bool>(support.capabilities.supportedUsageFlags & vk::ImageUsageFlagBits::eTransferSrc);
+    if (m_copyable) {
         create_info.imageUsage |= vk::ImageUsageFlagBits::eTransferSrc;
     } else {
         MF_WARN(Journal::Component::Core, Journal::Context::GraphicsBackend,

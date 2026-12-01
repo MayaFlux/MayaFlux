@@ -53,6 +53,7 @@ std::shared_ptr<const MeshAssemblyLocals> MeshAssemblyMotionFrames::sample(doubl
     }
 
     auto frame = resolve_world(*m_assembly, std::move(*matrices));
+    frame.hidden = m_assembly->hidden_rows(time);
     const auto& data = m_assembly->get_data();
     for (const auto& weights : data.motions[m_motion].weights) {
         const auto placement = m_assembly->placement(weights.row);
@@ -79,8 +80,10 @@ std::shared_ptr<const MeshAssemblyRestFrames> MeshAssemblyRestFrames::create(
     if (!assembly || assembly->get_total_elements() == 0) {
         return nullptr;
     }
+    auto frame = resolve_world(*assembly, assembly->local_transforms());
+    frame.hidden = assembly->hidden_rows();
     return std::shared_ptr<const MeshAssemblyRestFrames>(new MeshAssemblyRestFrames(
-        std::make_shared<const MeshAssemblyLocals>(resolve_world(*assembly, assembly->local_transforms()))));
+        std::make_shared<const MeshAssemblyLocals>(std::move(frame))));
 }
 
 } // namespace MayaFlux::Kakshya

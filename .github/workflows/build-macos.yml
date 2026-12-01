@@ -127,7 +127,7 @@ jobs:
         run: |
           eval "$(/opt/homebrew/bin/brew shellenv)"
           missing=()
-          for tool in ccache ffmpeg assimp alembic pugixml shaderc googletest pkg-config cmake eigen glm llvm vulkan-headers vulkan-loader vulkan-tools vulkan-validationlayers vulkan-utility-libraries spirv-tools spirv-cross glslang mesa hidapi utf8proc freetype; do
+          for tool in ccache ffmpeg assimp alembic pugixml zstd shaderc googletest pkg-config cmake eigen glm llvm vulkan-headers vulkan-loader vulkan-tools vulkan-validationlayers vulkan-utility-libraries spirv-tools spirv-cross glslang mesa hidapi utf8proc freetype; do
             brew list --versions "$tool" >/dev/null 2>&1 || missing+=("$tool")
           done
           if [ "${#missing[@]}" -gt 0 ]; then
@@ -219,15 +219,6 @@ jobs:
           pkg-config --exists glm && echo "✅ glm found" || echo "❌ glm not found"
           pkg-config --exists asio && echo "✅ asio found" || echo "❌ asio not found"
 
-      - name: Install STB
-        shell: bash
-        run: |
-          echo "Installing STB tap..."
-          brew tap mayaflux/mayaflux
-          brew install mayaflux/mayaflux/stb
-          STB_INCLUDE_DIR="$(brew --prefix stb)/include/stb"
-          echo "STB_ROOT=$STB_INCLUDE_DIR" >> $GITHUB_ENV
-
       - name: Build and test
         uses: ./.github/actions/build-and-test
         with:
@@ -237,7 +228,6 @@ jobs:
           check_reflection: ${{ inputs.run_reflect_check }}
           environment: |
             eval "$(/opt/homebrew/bin/brew shellenv)"
-            export CMAKE_PREFIX_PATH="${STB_ROOT}:${CMAKE_PREFIX_PATH}"
           test_library_path: ${{ github.workspace }}/build/src/MayaFlux:${{ github.workspace }}/build/src/Lila
 
       - name: Save compiler cache
@@ -335,8 +325,6 @@ jobs:
           echo "  ✓ FFmpeg"
           echo "  ✓ Eigen3, GLM, magic_enum"
           echo "  ✓ Vulkan SDK"
-          echo "  [Tier 3 - Header-Only Direct]"
-          echo "  ✓ STB (direct git clone)"
           echo ""
           echo "Distribution Package:"
           echo "  ✓ ${{ env.PACKAGE_NAME }}.tar.gz"

@@ -45,7 +45,7 @@ void main() {
         rgb = vec3(0.8, 0.2, 0.1);
     }
 
-    uint b = i * 17u;
+    uint b = i * 18u;
 
     vertices[b + 0u] = (fx * 2.0 - 1.0) * pc.extent;
     vertices[b + 1u] = (fy * 2.0 - 1.0) * pc.extent;
@@ -69,4 +69,5 @@ void main() {
     vertices[b + 14u] = 0.0;
     vertices[b + 15u] = 0.0;
     vertices[b + 16u] = 1.0;
+    vertices[b + 17u] = 0.0;
 }

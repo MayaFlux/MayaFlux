@@ -7,7 +7,9 @@ struct DisplayService;
 }
 
 namespace MayaFlux::Core {
+enum class ImageAccess : uint8_t;
 class VKGraphicsPipeline;
+class VKImage;
 class Window;
 }
 
@@ -132,6 +134,10 @@ public:
      * @param swapchain_image Swapchain image to render to
      * @param clear_color Clear color (RGBA)
      * @param depth_image_view Optional depth attachment view (nullptr = no depth)
+     * @param resume Continue a pass whose previous scope the caller has ended, keeping
+     *        the color drawn so far.
+     * @param load_depth Keep the depth an earlier scope of the pass stored, in place of clearing.
+     * @param store_depth Keep this scope's depth for a later one.
      *
      * Uses vkCmdBeginRendering - no render pass objects needed.
      * When depth_image_view is provided, depth clear value is 1.0.
@@ -141,7 +147,10 @@ public:
         const std::shared_ptr<Core::Window>& window,
         vk::Image swapchain_image,
         const std::array<float, 4>& clear_color = default_color,
-        vk::ImageView depth_image_view = nullptr);
+        vk::ImageView depth_image_view = nullptr,
+        bool resume = false,
+        bool load_depth = false,
+        bool store_depth = false);
 
     /**
      * @brief End dynamic rendering
@@ -161,6 +170,8 @@ public:
      *        is attached, each as that layer.
      * @param clear Whether the scope clears. Unset asks the target, which consumes a pending
      *        clear request, so a caller drawing several layers of one target decides once.
+     * @param load_depth Keep the depth an earlier scope stored, in place of clearing.
+     * @param store_depth Keep this scope's depth for a later one.
      *
      * Moves each color image from the use its tracked layout says, such as shader read or
      * a compute pass's storage use, to color attachment, and clears the first to the
@@ -173,7 +184,9 @@ public:
         ImageTarget& target,
         bool use_depth = true,
         uint32_t layer = 0,
-        std::optional<bool> clear = std::nullopt);
+        std::optional<bool> clear = std::nullopt,
+        bool load_depth = false,
+        bool store_depth = false);
 
     /**
      * @brief End dynamic rendering into an image target
@@ -207,6 +220,84 @@ public:
         bool use_depth = true,
         uint32_t layer = 0,
         std::optional<bool> clear = std::nullopt);
+
+    /** @brief Work recorded between two draws of a destination, after the first @c first of them. */
+    using Break = std::pair<size_t, std::function<bool(CommandBufferID, bool)>>;
+
+    /**
+     * @brief Draw into an image target draws that differ in whether they declare depth
+     * @param target Target to draw into
+     * @param draws Secondary command buffers in draw order, each with whether it was
+     *        recorded with the target's depth format
+     * @param layer The layer to draw into, as begin_rendering takes it
+     * @param clear Whether the first scope clears, as begin_rendering takes it
+     * @return As draw_image_target
+     *
+     * One submission with a scope for each stretch of draws that agree. Color carries
+     * from scope to scope, and depth from each scope that has it to the next that does.
+     *
+     * @p before is recorded into the same primary command buffer ahead of every
+     * scope. Each of @p breaks is recorded after the number of draws it names,
+     * outside any scope, and is told whether the target's depth has been drawn.
+     * It returns whether that depth holds values afterwards.
+     */
+    Core::TimelinePoint draw_image_target_split(
+        ImageTarget& target,
+        const std::vector<std::pair<CommandBufferID, bool>>& draws,
+        uint32_t layer = 0,
+        std::optional<bool> clear = std::nullopt,
+        const std::function<void(CommandBufferID)>& before = {},
+        const std::vector<Break>& breaks = {});
+
+    /**
+     * @brief Copy a colour image into the first level of a target and make its
+     *        mip chain, outside any rendering scope.
+     * @param cmd_id Primary command buffer to record into.
+     * @param source Image to copy, of the target's size.
+     * @param resting The use the source is in, which it is returned to.
+     * @param into Target whose colour image takes the copy; it is left readable by shaders.
+     */
+    void record_mipped_copy(CommandBufferID cmd_id, vk::Image source, Core::ImageAccess resting,
+        ImageTarget& into);
+
+    /**
+     * @brief Execute draws into a target's colour images against a depth image that is not its own.
+     *
+     * The colour images are cleared to zero. A depth given is in attachment use, and
+     * is cleared first when nothing has drawn it. Call between two rendering scopes.
+     *
+     * @param cmd_id      A recording primary command buffer.
+     * @param target      Target whose colour images are drawn.
+     * @param depth       View of the borrowed depth, or null when the draws test none.
+     * @param depth_drawn Whether that depth holds values to test against.
+     * @param draws       Secondary command buffers recorded for those formats.
+     */
+    void record_borrowed_scope(
+        CommandBufferID cmd_id,
+        ImageTarget& target,
+        vk::ImageView depth,
+        bool depth_drawn,
+        std::span<const CommandBufferID> draws);
+
+    /**
+     * @brief Record one triangle that reads images and blends into the first colour attachment.
+     *
+     * @param vertex   Vertex shader making the triangle from its vertex index.
+     * @param fragment Fragment shader reading the images.
+     * @param reads    Images read, each with its set 0 binding, sampled unfiltered.
+     * @param blend    Blending of the first attachment; the others are left as they are.
+     * @param colors   Formats of the color attachments.
+     * @return A secondary command buffer for a scope of those formats without depth,
+     *         or INVALID_COMMAND_BUFFER.
+     */
+    [[nodiscard]] CommandBufferID record_resolve(
+        const std::string& vertex,
+        const std::string& fragment,
+        std::span<const std::pair<uint32_t, std::shared_ptr<Core::VKImage>>> reads,
+        const BlendAttachmentConfig& blend,
+        std::span<const vk::Format> colors,
+        uint32_t width,
+        uint32_t height);
 
     //==========================================================================
     // Command Recording
@@ -399,6 +490,10 @@ private:
      * data a compute dispatch rewrites each frame.
      */
     void release_draw_inputs(CommandBufferID cmd_id);
+
+    /** @brief Resolve pipelines, by shaders and colour formats. */
+    std::vector<std::pair<std::tuple<std::string, std::string, std::vector<vk::Format>>, RenderPipelineID>>
+        m_resolve_pipelines;
 
     struct WindowRenderAssociation {
         std::weak_ptr<Core::Window> window;

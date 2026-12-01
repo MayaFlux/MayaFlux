@@ -6,6 +6,8 @@
 
 #include "MayaFlux/Buffers/VKBuffer.hpp"
 #include "MayaFlux/Journal/Archivist.hpp"
+
+#include <vulkan/vulkan_format_traits.hpp>
 #include "MayaFlux/Registry/Service/BufferService.hpp"
 
 namespace MayaFlux::Core {
@@ -159,6 +161,23 @@ namespace {
         return layer_count > 1 ? vk::ImageViewType::e2DArray : vk::ImageViewType::e2D;
     }
 
+    /** @brief Bytes of one layer over every mip level of an image. */
+    size_t chain_bytes(const VKImage& image)
+    {
+        size_t total = 0;
+        for (uint32_t level = 0; level < image.get_mip_levels(); ++level) {
+            total += image.get_level_size_bytes(level);
+        }
+        return total;
+    }
+
+    vk::Extent3D level_extent(const VKImage& image, uint32_t level)
+    {
+        return { std::max(1U, image.get_width() >> level),
+            std::max(1U, image.get_height() >> level),
+            std::max(1U, image.get_depth() >> level) };
+    }
+
     /** @brief Host image copy takes one aspect: color, or depth for a depth-only format. */
     bool host_copy_aspect(const VKImage& image)
     {
@@ -201,6 +220,23 @@ void BackendResourceManager::setup_backend_service(const std::shared_ptr<Registr
         out_buffer = static_cast<VkBuffer>(buf);
         out_memory = static_cast<VkDeviceMemory>(mem);
         out_mapped_ptr = mapped;
+        m_raw_allocations[static_cast<VkBuffer>(buf)] = std::make_shared<BufferAllocation>(
+            m_context.get_device(), m_buffer_allocation_sizes, buf, mem, mapped != nullptr);
+    };
+
+    buffer_service->get_raw_device_address = [this](void* buffer) -> uint64_t {
+        return m_context.get_device().getBufferAddress(
+            vk::BufferDeviceAddressInfo { static_cast<VkBuffer>(buffer) });
+    };
+
+    buffer_service->retire_raw_buffer = [this](void* buffer) {
+        const auto it = m_raw_allocations.find(static_cast<VkBuffer>(buffer));
+        if (it == m_raw_allocations.end()) {
+            return;
+        }
+        auto allocation = std::move(it->second);
+        m_raw_allocations.erase(it);
+        m_command_manager.retire_resource([held = std::move(allocation)] {}, m_command_manager.submitted());
     };
 
     buffer_service->destroy_buffer = [this](const std::shared_ptr<void>& vk_buf) {
@@ -695,16 +731,17 @@ void BackendResourceManager::initialize_image(const std::shared_ptr<VKImage>& im
     image_info.initialLayout = vk::ImageLayout::eUndefined;
     image_info.usage = image->get_usage_flags();
 
-    auto format_properties = vk::StructureChain {
-        vk::FormatProperties2 {},
-        vk::FormatProperties3 {}
-    };
-    m_context.get_physical_device().getFormatProperties2(
-        image->get_format(), &format_properties.get<vk::FormatProperties2>());
+    const auto optimal_features = m_context.get_format_properties(image->get_format()).optimalTilingFeatures;
+    if ((image_info.usage & vk::ImageUsageFlagBits::eSampled)
+        && !(optimal_features & vk::FormatFeatureFlagBits2::eSampledImage)) {
+        MF_ERROR(Journal::Component::Core, Journal::Context::GraphicsBackend,
+            "Format {} does not support optimal-tiling sampled images",
+            vk::to_string(image->get_format()));
+        return;
+    }
 
     const bool host_transfer = static_cast<bool>(
-        format_properties.get<vk::FormatProperties3>().optimalTilingFeatures
-        & vk::FormatFeatureFlagBits2::eHostImageTransfer);
+        optimal_features & vk::FormatFeatureFlagBits2::eHostImageTransfer);
 
     if (host_transfer) {
         image_info.usage |= vk::ImageUsageFlagBits::eHostTransfer;
@@ -1024,16 +1061,19 @@ void BackendResourceManager::upload_image_host(
     }
 
     const size_t layer_bytes = image->get_base_level_size_bytes();
+    const bool whole_chain = size == chain_bytes(*image) * layer_count;
 
-    if (size != layer_bytes * layer_count) {
+    if (!whole_chain && size != layer_bytes * layer_count) {
         error<std::invalid_argument>(
             Journal::Component::Core,
             Journal::Context::GraphicsBackend,
             std::source_location::current(),
-            "Host image upload has {} bytes; {} required",
+            "Host image upload has {} bytes; {} required for the base level or {} for every level",
             size,
-            layer_bytes * layer_count);
+            layer_bytes * layer_count,
+            chain_bytes(*image) * layer_count);
     }
+    const uint32_t levels = whole_chain ? image->get_mip_levels() : 1U;
 
     load_host_copy_layouts();
 
@@ -1050,7 +1090,7 @@ void BackendResourceManager::upload_image_host(
     const vk::ImageSubresourceRange target {
         image->get_aspect_flags(),
         0,
-        1,
+        levels,
         base_layer,
         layer_count
     };
@@ -1065,16 +1105,20 @@ void BackendResourceManager::upload_image_host(
         vk::ImageLayout::eGeneral,
         transition_range);
 
-    vk::MemoryToImageCopy region {};
-    region.pHostPointer = data;
-    region.imageSubresource = { image->get_aspect_flags(), 0, base_layer, layer_count };
-    region.imageExtent = vk::Extent3D { image->get_width(), image->get_height(), image->get_depth() };
+    std::vector<vk::MemoryToImageCopy> regions(levels);
+    const auto* source = static_cast<const uint8_t*>(data);
+    for (uint32_t level = 0; level < levels; ++level) {
+        regions[level].pHostPointer = source;
+        regions[level].imageSubresource = { image->get_aspect_flags(), level, base_layer, layer_count };
+        regions[level].imageExtent = level_extent(*image, level);
+        source += image->get_level_size_bytes(level) * layer_count;
+    }
 
     vk::CopyMemoryToImageInfo copy {};
     copy.dstImage = image->get_image();
     copy.dstImageLayout = vk::ImageLayout::eGeneral;
-    copy.regionCount = 1;
-    copy.pRegions = &region;
+    copy.regionCount = levels;
+    copy.pRegions = regions.data();
 
     const auto result = m_context.get_device().copyMemoryToImage(&copy);
 
@@ -1121,9 +1165,13 @@ void BackendResourceManager::download_image_host(
     }
 
     const size_t layer_bytes = image->get_base_level_size_bytes();
-    const uint32_t layer_count = size == layer_bytes ? 1U : image->get_array_layers();
+    const size_t chain = chain_bytes(*image);
+    const bool whole_chain = image->get_mip_levels() > 1
+        && (size == chain || size == chain * image->get_array_layers());
+    const uint32_t layer_count = size == (whole_chain ? chain : layer_bytes) ? 1U : image->get_array_layers();
+    const uint32_t levels = whole_chain ? image->get_mip_levels() : 1U;
 
-    if (size != layer_bytes * layer_count) {
+    if (size != (whole_chain ? chain : layer_bytes) * layer_count) {
         error<std::invalid_argument>(
             Journal::Component::Core,
             Journal::Context::GraphicsBackend,
@@ -1143,7 +1191,7 @@ void BackendResourceManager::download_image_host(
     const vk::ImageSubresourceRange range {
         image->get_aspect_flags(),
         0,
-        1,
+        levels,
         0,
         layer_count
     };
@@ -1159,16 +1207,20 @@ void BackendResourceManager::download_image_host(
         record_image_barrier(cmd, image->get_image(), range, last_use(old_layout), readable);
     });
 
-    vk::ImageToMemoryCopy region {};
-    region.pHostPointer = data;
-    region.imageSubresource = { image->get_aspect_flags(), 0, 0, layer_count };
-    region.imageExtent = vk::Extent3D { image->get_width(), image->get_height(), image->get_depth() };
+    std::vector<vk::ImageToMemoryCopy> regions(levels);
+    auto* at = static_cast<uint8_t*>(data);
+    for (uint32_t level = 0; level < levels; ++level) {
+        regions[level].pHostPointer = at;
+        regions[level].imageSubresource = { image->get_aspect_flags(), level, 0, layer_count };
+        regions[level].imageExtent = level_extent(*image, level);
+        at += image->get_level_size_bytes(level) * layer_count;
+    }
 
     vk::CopyImageToMemoryInfo copy {};
     copy.srcImage = image->get_image();
     copy.srcImageLayout = copy_layout;
-    copy.regionCount = 1;
-    copy.pRegions = &region;
+    copy.regionCount = levels;
+    copy.pRegions = regions.data();
 
     const auto result = m_context.get_device().copyImageToMemory(&copy);
 
@@ -1366,7 +1418,11 @@ void BackendResourceManager::upload_image_data(
     }
 
     if (!deferred) {
-        upload_image_host(image, 0, image->get_array_layers(), data, size);
+        if (image->supports_host_transfer()) {
+            upload_image_host(image, 0, image->get_array_layers(), data, size);
+        } else {
+            upload_image_staged(image, 0, image->get_array_layers(), data, size);
+        }
 
         MF_DEBUG(Journal::Component::Core, Journal::Context::GraphicsBackend,
             "Uploaded {} bytes to image {}x{}",
@@ -1471,26 +1527,22 @@ void BackendResourceManager::download_image_data(
         record_layout_transition(cmd, image->get_image(), full_range(*image),
             image->get_current_layout(), vk::ImageLayout::eTransferSrcOptimal);
 
-        vk::BufferImageCopy region {};
-        region.bufferOffset = 0;
-        region.bufferRowLength = 0;
-        region.bufferImageHeight = 0;
-        region.imageSubresource.aspectMask = image->get_aspect_flags();
-        region.imageSubresource.mipLevel = 0;
-        region.imageSubresource.baseArrayLayer = 0;
-        region.imageSubresource.layerCount = image->get_array_layers();
-        region.imageOffset = vk::Offset3D { 0, 0, 0 };
-        region.imageExtent = vk::Extent3D {
-            image->get_width(),
-            image->get_height(),
-            image->get_depth()
-        };
+        const bool whole_chain = image->get_mip_levels() > 1
+            && size == chain_bytes(*image) * image->get_array_layers();
+        std::vector<vk::BufferImageCopy> regions(whole_chain ? image->get_mip_levels() : 1U);
+        vk::DeviceSize offset = 0;
+        for (uint32_t level = 0; level < regions.size(); ++level) {
+            regions[level].bufferOffset = offset;
+            regions[level].imageSubresource = { image->get_aspect_flags(), level, 0, image->get_array_layers() };
+            regions[level].imageExtent = level_extent(*image, level);
+            offset += image->get_level_size_bytes(level) * image->get_array_layers();
+        }
 
         cmd.copyImageToBuffer(
             image->get_image(),
             vk::ImageLayout::eTransferSrcOptimal,
             staging->get_buffer(),
-            1, &region);
+            regions);
 
         record_image_barrier(cmd, image->get_image(), full_range(*image),
             image_access_info(ImageAccess::TRANSFER_SRC), restored_use(restore_layout, restore_stage));
@@ -1554,48 +1606,190 @@ bool BackendResourceManager::upload_image_layer(
     }
 
     const size_t layer_bytes = image->get_base_level_size_bytes();
-    if (size != layer_bytes) {
+    if (size != layer_bytes && size != chain_bytes(*image)) {
         MF_ERROR(Journal::Component::Core, Journal::Context::GraphicsBackend,
-            "upload_image_layer: {} bytes given, layer needs {}", size, layer_bytes);
+            "upload_image_layer: {} bytes given, layer needs {} or {} with every level",
+            size, layer_bytes, chain_bytes(*image));
         return false;
     }
 
-    upload_image_host(image, layer, 1, data, size);
+    if (image->supports_host_transfer()) {
+        upload_image_host(image, layer, 1, data, size);
+    } else {
+        upload_image_staged(image, layer, 1, data, size);
+    }
 
     return true;
+}
+
+void BackendResourceManager::upload_image_staged(
+    const std::shared_ptr<VKImage>& image,
+    uint32_t base_layer,
+    uint32_t layer_count,
+    const void* data,
+    size_t size)
+{
+    const bool whole_chain = size == chain_bytes(*image) * layer_count;
+    if (!image->is_initialized()
+        || (!whole_chain && size != image->get_base_level_size_bytes() * layer_count)) {
+        error<std::invalid_argument>(
+            Journal::Component::Core,
+            Journal::Context::GraphicsBackend,
+            std::source_location::current(),
+            "Staged image upload requires initialized image storage and {} bytes or {} with every level, not {}",
+            image->get_base_level_size_bytes() * layer_count, chain_bytes(*image) * layer_count, size);
+    }
+
+    auto staging = std::make_shared<Buffers::VKBuffer>(
+        size,
+        Buffers::VKBuffer::Usage::STAGING,
+        Kakshya::DataModality::IMAGE_COLOR);
+    initialize_buffer(staging);
+
+    void* mapped = staging->get_mapped_ptr();
+    if (!mapped) {
+        MF_ERROR(Journal::Component::Core, Journal::Context::GraphicsBackend,
+            "upload_image_staged: staging buffer has no mapped pointer");
+        cleanup_buffer(staging);
+        return;
+    }
+    std::memcpy(mapped, data, size);
+
+    auto range = mapped_memory_range(staging->get_buffer_resources().memory, 0, VK_WHOLE_SIZE);
+    if (auto result = m_context.get_device().flushMappedMemoryRanges(1, &range);
+        result != vk::Result::eSuccess) {
+        MF_ERROR(Journal::Component::Core, Journal::Context::GraphicsBackend,
+            "upload_image_staged: staging flush failed: {}", vk::to_string(result));
+    }
+
+    std::vector<vk::BufferImageCopy> regions(whole_chain ? image->get_mip_levels() : 1U);
+    vk::DeviceSize offset = 0;
+    for (uint32_t level = 0; level < regions.size(); ++level) {
+        regions[level].bufferOffset = offset;
+        regions[level].imageSubresource = { image->get_aspect_flags(), level, base_layer, layer_count };
+        regions[level].imageExtent = level_extent(*image, level);
+        offset += image->get_level_size_bytes(level) * layer_count;
+    }
+
+    execute_immediate_commands([&](vk::CommandBuffer cmd) {
+        record_layout_transition(cmd, image->get_image(), full_range(*image),
+            image->get_current_layout(), vk::ImageLayout::eTransferDstOptimal);
+        cmd.copyBufferToImage(staging->get_buffer(), image->get_image(),
+            vk::ImageLayout::eTransferDstOptimal, regions);
+        record_layout_transition(cmd, image->get_image(), full_range(*image),
+            vk::ImageLayout::eTransferDstOptimal, vk::ImageLayout::eShaderReadOnlyOptimal);
+    });
+
+    image->set_current_layout(vk::ImageLayout::eShaderReadOnlyOptimal);
+    cleanup_buffer(staging);
+}
+
+bool BackendResourceManager::copy_image_layer(
+    const std::shared_ptr<VKImage>& src,
+    const std::shared_ptr<VKImage>& dst,
+    uint32_t src_layer,
+    uint32_t dst_layer,
+    SubmitMode mode)
+{
+    if (!src || !dst || src == dst
+        || src_layer >= src->get_array_layers() || dst_layer >= dst->get_array_layers()
+        || vk::blockSize(src->get_format()) != vk::blockSize(dst->get_format())
+        || vk::blockExtent(src->get_format()) != vk::blockExtent(dst->get_format())
+        || src->get_width() != dst->get_width() || src->get_height() != dst->get_height()) {
+        MF_ERROR(Journal::Component::Core, Journal::Context::GraphicsBackend,
+            "copy_image_layer: needs two distinct images of one size and texel block, and layers they have");
+        return false;
+    }
+
+    const auto settled_layout = [](const std::shared_ptr<VKImage>& image) {
+        const auto layout = image->get_current_layout();
+        const bool transient = layout == vk::ImageLayout::eUndefined
+            || layout == vk::ImageLayout::eTransferSrcOptimal
+            || layout == vk::ImageLayout::eTransferDstOptimal;
+        return transient ? vk::ImageLayout::eShaderReadOnlyOptimal : layout;
+    };
+    const auto src_restore = settled_layout(src);
+    const auto dst_restore = settled_layout(dst);
+
+    std::vector<vk::ImageCopy> regions(std::min(src->get_mip_levels(), dst->get_mip_levels()));
+    for (uint32_t level = 0; level < regions.size(); ++level) {
+        regions[level].srcSubresource = { src->get_aspect_flags(), level, src_layer, 1 };
+        regions[level].dstSubresource = { dst->get_aspect_flags(), level, dst_layer, 1 };
+        regions[level].extent = level_extent(*src, level);
+    }
+
+    auto record_command = [&](vk::CommandBuffer cmd) {
+        record_layout_transition(cmd, src->get_image(), full_range(*src),
+            src->get_current_layout(), vk::ImageLayout::eTransferSrcOptimal);
+        record_layout_transition(cmd, dst->get_image(), full_range(*dst),
+            dst->get_current_layout(), vk::ImageLayout::eTransferDstOptimal);
+
+        cmd.copyImage(
+            src->get_image(), vk::ImageLayout::eTransferSrcOptimal,
+            dst->get_image(), vk::ImageLayout::eTransferDstOptimal,
+            regions);
+
+        record_layout_transition(cmd, src->get_image(), full_range(*src),
+            vk::ImageLayout::eTransferSrcOptimal, src_restore);
+        record_layout_transition(cmd, dst->get_image(), full_range(*dst),
+            vk::ImageLayout::eTransferDstOptimal, dst_restore);
+    };
+
+    switch (mode) {
+    case SubmitMode::DEFERRED:
+        record_deferred_commands(record_command, { src, dst });
+        break;
+    case SubmitMode::ASYNC:
+        if (!execute_async(record_command, { src, dst })) {
+            return false;
+        }
+        break;
+    case SubmitMode::IMMEDIATE:
+        execute_immediate_commands(record_command);
+        break;
+    }
+
+    src->set_current_layout(src_restore);
+    dst->set_current_layout(dst_restore);
+
+    return true;
+}
+
+bool BackendResourceManager::supports_block_compression() const
+{
+    return m_context.get_physical_device().getFeatures().textureCompressionBC == VK_TRUE;
 }
 
 bool BackendResourceManager::supports_blit(
     vk::Format src_format, vk::Format dst_format, vk::Filter filter) const
 {
-    const auto physical = m_context.get_physical_device();
-    const auto src_features = physical.getFormatProperties(src_format).optimalTilingFeatures;
-    const auto dst_features = physical.getFormatProperties(dst_format).optimalTilingFeatures;
+    const auto src_features = m_context.get_format_properties(src_format).optimalTilingFeatures;
+    const auto dst_features = m_context.get_format_properties(dst_format).optimalTilingFeatures;
 
-    if (!(src_features & vk::FormatFeatureFlagBits::eBlitSrc)
-        || !(dst_features & vk::FormatFeatureFlagBits::eBlitDst)) {
+    if (!(src_features & vk::FormatFeatureFlagBits2::eBlitSrc)
+        || !(dst_features & vk::FormatFeatureFlagBits2::eBlitDst)) {
         return false;
     }
 
     return filter != vk::Filter::eLinear
-        || static_cast<bool>(src_features & vk::FormatFeatureFlagBits::eSampledImageFilterLinear);
+        || static_cast<bool>(src_features & vk::FormatFeatureFlagBits2::eSampledImageFilterLinear);
 }
 
 bool BackendResourceManager::supports_render_target(vk::Format format, bool storage) const
 {
-    const auto features = m_context.get_physical_device().getFormatProperties(format).optimalTilingFeatures;
-    vk::FormatFeatureFlags required = vk::FormatFeatureFlagBits::eColorAttachment
-        | vk::FormatFeatureFlagBits::eSampledImage;
+    const auto features = m_context.get_format_properties(format).optimalTilingFeatures;
+    vk::FormatFeatureFlags2 required = vk::FormatFeatureFlagBits2::eColorAttachment
+        | vk::FormatFeatureFlagBits2::eSampledImage;
     if (storage) {
-        required |= vk::FormatFeatureFlagBits::eStorageImage;
+        required |= vk::FormatFeatureFlagBits2::eStorageImage;
     }
     return (features & required) == required;
 }
 
 bool BackendResourceManager::supports_color_blend(vk::Format format) const
 {
-    const auto features = m_context.get_physical_device().getFormatProperties(format).optimalTilingFeatures;
-    return static_cast<bool>(features & vk::FormatFeatureFlagBits::eColorAttachmentBlend);
+    const auto features = m_context.get_format_properties(format).optimalTilingFeatures;
+    return static_cast<bool>(features & vk::FormatFeatureFlagBits2::eColorAttachmentBlend);
 }
 
 bool BackendResourceManager::supports_independent_blend() const
@@ -1943,38 +2137,19 @@ void BackendResourceManager::cleanup()
     }
     m_sampler_cache.clear();
 
-    const auto device = m_context.get_device();
-    auto release_slots = [this, &device](Buffers::VKBuffer& owner) {
-        auto& slots = owner.get_buffer_resources().back_buffers;
-        for (auto& slot : slots) {
-            if (slot.mapped_ptr && slot.memory) {
-                device.unmapMemory(slot.memory);
-            }
-            if (slot.buffer) {
-                device.destroyBuffer(slot.buffer);
-            }
-            if (slot.memory) {
-                m_buffer_allocation_sizes->update([key = static_cast<VkDeviceMemory>(slot.memory)](AllocationSizes& sizes) {
-                    return sizes.erase(key);
-                });
-                device.freeMemory(slot.memory);
-            }
-        }
-        slots.clear();
-    };
-
     auto buffers = m_managed_buffers;
     for (const auto& buffer : buffers) {
         if (!buffer) {
             continue;
         }
-        release_slots(*buffer);
+        buffer->get_buffer_resources().back_buffers.clear();
         if (buffer->is_initialized()) {
             cleanup_buffer(buffer);
         }
     }
     m_managed_buffers.clear();
     m_buffer_allocations.clear();
+    m_raw_allocations.clear();
     for (const auto& [image, allocation] : m_image_allocations) {
         image->set_image_resources(VKImageResources {});
         image->set_host_transfer(false);

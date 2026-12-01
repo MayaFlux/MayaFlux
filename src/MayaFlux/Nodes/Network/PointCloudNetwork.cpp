@@ -423,6 +423,11 @@ std::shared_ptr<PointCloudNetwork> make_point_cloud_network(
     const auto layout = Kakshya::VertexLayout::for_points();
     std::vector<Kakshya::Vertex> vertices;
     std::optional<bool> lines;
+    const bool extents = std::ranges::all_of(rows, [&assembly](uint64_t row) {
+        const auto placement = assembly->placement(row);
+        const auto* spatial = placement && placement->source ? assembly->spatial(*placement->source) : nullptr;
+        return spatial && Kakshya::spatial_widths_are_extents(*spatial);
+    });
 
     for (const uint64_t row : rows) {
         const auto placement = assembly->placement(row);
@@ -437,7 +442,13 @@ std::shared_ptr<PointCloudNetwork> make_point_cloud_network(
         }
         lines = is_line;
 
-        const auto access = Kakshya::as_spatial_vertex_access(*spatial);
+        std::optional<Kakshya::SpatialData> unsized;
+        if (!extents && Kakshya::spatial_widths_are_extents(*spatial)) {
+            unsized = *spatial;
+            std::erase_if(unsized->attributes, [](const auto& attribute) { return attribute.name == "width"; });
+        }
+
+        const auto access = Kakshya::as_spatial_vertex_access(unsized ? *unsized : *spatial);
         if (!access) {
             return nullptr;
         }
@@ -450,6 +461,12 @@ std::shared_ptr<PointCloudNetwork> make_point_cloud_network(
 
         std::vector<Kakshya::Vertex> held(bytes.size() / sizeof(Kakshya::Vertex));
         std::memcpy(held.data(), bytes.data(), held.size() * sizeof(Kakshya::Vertex));
+        if (extents) {
+            const float scale = std::cbrt(std::abs(glm::determinant(glm::mat3(world[row]))));
+            for (auto& vertex : held) {
+                vertex.scalar *= scale;
+            }
+        }
 
         if (spatial->topology != PrimitiveTopology::LINE_STRIP) {
             vertices.insert(vertices.end(), held.begin(), held.end());
@@ -475,6 +492,7 @@ std::shared_ptr<PointCloudNetwork> make_point_cloud_network(
     };
 
     auto network = std::make_shared<PointCloudNetwork>();
+    network->set_unit_extents(extents);
     auto* held = network->create_operator<FieldOperator>();
     if (*lines) {
         held->initialize(fill(std::type_identity<LineVertex> {}));

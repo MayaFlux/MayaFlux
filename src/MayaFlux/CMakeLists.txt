@@ -60,9 +60,6 @@ function(mayaflux_library_requirements target)
     if(WIN32)
         target_include_directories(${target} PRIVATE ${Vulkan_INCLUDE_DIRS})
     endif()
-    if(APPLE)
-        target_include_directories(${target} PRIVATE ${STB_INCLUDE_DIR})
-    endif()
 
     if(UNIX AND NOT APPLE)
         if(MAYAFLUX_AUDIO_BACKEND STREQUAL "PIPEWIRE_BACKEND")
@@ -167,6 +164,14 @@ function(mayaflux_library_requirements target)
             tinyvdb
             dlpack
         )
+    endif()
+
+    target_link_libraries(${target} PRIVATE basisu_transcoder)
+    if(WIN32)
+        target_link_libraries(${target} PRIVATE
+            $<IF:$<TARGET_EXISTS:zstd::libzstd_shared>,zstd::libzstd_shared,zstd::libzstd_static>)
+    else()
+        target_link_libraries(${target} PRIVATE PkgConfig::ZSTD)
     endif()
 endfunction()
 

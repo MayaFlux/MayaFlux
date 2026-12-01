@@ -31,22 +31,43 @@ enum class ImageFormat : uint8_t {
     R16, ///< Single channel 16-bit unsigned integer
     RG16, ///< Two channel 16-bit unsigned integer
     RGBA16, ///< Four channel 16-bit unsigned integer
+    RGB16, ///< Three channel 16-bit unsigned integer
+    RGB32F, ///< Three channel 32-bit float
 
     // Depth/stencil formats
     DEPTH16, ///< 16-bit depth
     DEPTH24, ///< 24-bit depth
     DEPTH32F, ///< 32-bit float depth
-    DEPTH24_STENCIL8 ///< 24-bit depth + 8-bit stencil
+    DEPTH24_STENCIL8, ///< 24-bit depth + 8-bit stencil
+
+    // Block compressed formats, 4x4 pixel blocks
+    BC1, ///< RGB with 1-bit alpha, 8 bytes per block
+    BC1_SRGB, ///< BC1 sRGB
+    BC2, ///< RGB with 4-bit alpha, 16 bytes per block
+    BC2_SRGB, ///< BC2 sRGB
+    BC3, ///< RGB with interpolated alpha, 16 bytes per block
+    BC3_SRGB, ///< BC3 sRGB
+    BC4, ///< Single channel, 8 bytes per block
+    BC4_SNORM, ///< BC4 signed
+    BC5, ///< Two channels, 16 bytes per block
+    BC5_SNORM, ///< BC5 signed
+    BC6H_UFLOAT, ///< Unsigned half float RGB, 16 bytes per block
+    BC6H_SFLOAT, ///< Signed half float RGB, 16 bytes per block
+    BC7, ///< RGBA, 16 bytes per block
+    BC7_SRGB ///< BC7 sRGB
 };
 
 /**
  * @struct ImageData
  * @brief Raw image data loaded from file or read back from a GPU image.
  *
- * Pixel storage is a variant over uint8, uint16, and float, chosen by the
- * loader based on the source format. 8-bit formats (PNG, JPG, BMP, TGA)
- * populate the uint8 variant. 16-bit PNG populates the uint16 variant.
- * Floating-point formats (EXR, HDR) populate the float variant.
+ * Pixel storage is a variant over uint8, uint16, and float. The image reader
+ * follows the decoder's source precision: 8-bit sources are uint8, 16-bit
+ * sources are uint16, and float sources (Radiance HDR, EXR) are float. sRGB
+ * RGBA8 is uint8 with format RGBA8_SRGB; other sRGB sources are decoded to float.
+ *
+ * Block compressed formats hold their blocks as uint8, every mip level packed
+ * one after another from the largest.
  *
  * The declared ImageFormat must match the active variant. Accessors below
  * enforce this; direct member access is permitted but callers are
@@ -63,6 +84,7 @@ struct MAYAFLUX_API ImageData {
     uint32_t height { 0 };
     uint32_t channels { 0 };
     ImageFormat format { ImageFormat::RGBA8 };
+    uint32_t mip_levels { 1 }; ///< Levels held; more than one only for block compressed formats
 
     /**
      * @brief Total byte size of pixel storage, dispatched on variant.
@@ -101,14 +123,19 @@ struct MAYAFLUX_API ImageData {
      * formats, uint16 for the 16-bit and half-float formats, float for the
      * 32-bit float formats. Holds width * height * channels elements.
      *
+     * A block compressed format is sized by its blocks over @p levels mip levels
+     * instead.
+     *
      * @return The sized ImageData, or nullopt when any dimension or the
-     *         channel count is zero, or the format has no storage mapping.
+     *         channel count is zero, the format has no storage mapping, or an
+     *         uncompressed format asks for more than one level.
      */
     [[nodiscard]] static std::optional<ImageData> allocate(
         uint32_t width,
         uint32_t height,
         uint32_t channels,
-        ImageFormat format);
+        ImageFormat format,
+        uint32_t levels = 1);
 
     /**
      * @brief Build an ImageData from raw pixel bytes in @p format's layout.

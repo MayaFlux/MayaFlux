@@ -237,6 +237,13 @@ MAYAFLUX_API void destroy(Surface& surface, uint32_t id);
  * Returns the Mapped<shared_ptr<PlotContainer>> from Plot::place, plus the
  * Surface owning the window and layer.
  *
+ * Nothing syncs the plot on its own. Register a live one to be synced each frame,
+ * or call sync() at your own rate:
+ * @code
+ * auto [el, surface] = Portal::Forma::plot("Live", 1280, 720, container, spec);
+ * Portal::Forma::bridge().register_element(surface.layer(), el);
+ * @endcode
+ *
  * @param title      Window title.
  * @param width      Window width in pixels.
  * @param height     Window height in pixels.

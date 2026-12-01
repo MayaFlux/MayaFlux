@@ -37,7 +37,7 @@ namespace MayaFlux::Portal::Forma {
  *
  * @param view   View the mesh is drawn with, read on each event.
  * @param model  Placement of the mesh, read on each event.
- * @param mesh   Mesh with the canonical 68 byte vertex layout, read on each
+ * @param mesh   Mesh with the canonical 72 byte vertex layout, read on each
  *               event. Another layout is reported once and never hit.
  * @param bounds The host element's rectangle.
  */

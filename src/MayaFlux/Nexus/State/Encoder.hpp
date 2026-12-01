@@ -33,7 +33,9 @@ namespace MayaFlux::Nexus {
  * the arguments of its call. Buffers, windows and network sources are written by
  * the names the Bindings give them, and every bound buffer is recorded as its
  * declared file or written as a snapshot into a new assets directory beside the
- * state. Bound courses have their playback written. What cannot be written, such as an anonymous
+ * state. A mesh or instance snapshot keeps its geometry, skin and morph targets in a
+ * glb, and its layer table and textures as they are in an npz beside it. Bound courses
+ * have their playback written. What cannot be written, such as an anonymous
  * function or an unbound window, is warned and listed in the record.
  */
 class MAYAFLUX_API StateEncoder {

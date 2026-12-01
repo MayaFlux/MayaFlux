@@ -57,12 +57,101 @@ bool FFmpegDemuxContext::open(const std::string& filepath)
     return true;
 }
 
+bool FFmpegDemuxContext::open_memory(std::span<const uint8_t> bytes)
+{
+    close();
+    init_ffmpeg();
+
+    if (bytes.empty()) {
+        m_last_error = "open_memory: no bytes";
+        return false;
+    }
+
+    m_memory = bytes;
+    m_memory_position = 0;
+
+    constexpr int k_io_bytes = 32 * 1024;
+    auto* buffer = static_cast<unsigned char*>(av_malloc(k_io_bytes));
+    if (buffer) {
+        m_io = avio_alloc_context(buffer, k_io_bytes, 0, this,
+            &FFmpegDemuxContext::read_memory, nullptr, &FFmpegDemuxContext::seek_memory);
+        if (!m_io) {
+            av_free(buffer);
+        }
+    }
+
+    format_context = m_io ? avformat_alloc_context() : nullptr;
+    if (!format_context) {
+        close();
+        m_last_error = "open_memory: allocation failed";
+        return false;
+    }
+    format_context->pb = m_io;
+    format_context->flags |= AVFMT_FLAG_CUSTOM_IO;
+
+    if (avformat_open_input(&format_context, nullptr, nullptr, nullptr) < 0) {
+        close();
+        m_last_error = "open_memory: the content was not recognised";
+        return false;
+    }
+
+    return true;
+}
+
+int FFmpegDemuxContext::read_memory(void* opaque, uint8_t* buffer, int size)
+{
+    auto& self = *static_cast<FFmpegDemuxContext*>(opaque);
+    const size_t left = self.m_memory.size() - self.m_memory_position;
+    if (left == 0 || size <= 0) {
+        return AVERROR_EOF;
+    }
+    const size_t count = std::min(left, static_cast<size_t>(size));
+    std::memcpy(buffer, self.m_memory.data() + self.m_memory_position, count);
+    self.m_memory_position += count;
+    return static_cast<int>(count);
+}
+
+int64_t FFmpegDemuxContext::seek_memory(void* opaque, int64_t offset, int whence)
+{
+    auto& self = *static_cast<FFmpegDemuxContext*>(opaque);
+    const auto size = static_cast<int64_t>(self.m_memory.size());
+    if ((whence & AVSEEK_SIZE) != 0) {
+        return size;
+    }
+
+    int64_t base = 0;
+    switch (whence & ~AVSEEK_FORCE) {
+    case SEEK_SET:
+        break;
+    case SEEK_CUR:
+        base = static_cast<int64_t>(self.m_memory_position);
+        break;
+    case SEEK_END:
+        base = size;
+        break;
+    default:
+        return AVERROR(EINVAL);
+    }
+
+    if (offset < -base || offset > size - base) {
+        return AVERROR(EINVAL);
+    }
+    self.m_memory_position = static_cast<size_t>(base + offset);
+    return base + offset;
+}
+
 void FFmpegDemuxContext::close()
 {
     if (format_context) {
         avformat_close_input(&format_context);
         format_context = nullptr;
     }
+    if (m_io) {
+        av_freep(&m_io->buffer);
+        avio_context_free(&m_io);
+    }
+    m_memory = {};
+    m_memory_position = 0;
     m_last_error.clear();
 }
 

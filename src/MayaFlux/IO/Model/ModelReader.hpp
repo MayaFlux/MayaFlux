@@ -1,11 +1,13 @@
 #pragma once
 
-#include "MayaFlux/Transitive/Reflect/Describe.hpp"
 #include "MayaFlux/IO/FileReader.hpp"
+#include "MayaFlux/Kakshya/NDData/ImageData.hpp"
 #include "MayaFlux/Kakshya/NDData/MeshData.hpp"
+#include "MayaFlux/Transitive/Reflect/Describe.hpp"
 
 namespace MayaFlux::Kakshya {
 struct MeshAssemblyMaterial;
+struct MeshAssemblyTexture;
 }
 
 namespace MayaFlux::Core {
@@ -26,6 +28,8 @@ class MeshAssemblyContainer;
 }
 
 namespace MayaFlux::IO {
+
+class ImageReader;
 
 /**
  * @struct ModelInfo
@@ -57,7 +61,7 @@ using TextureResolver = std::function<std::shared_ptr<Core::VKImage>(const std::
  *
  * Produces vector<Kakshya::MeshData> — one entry per assimp mesh in the
  * imported scene. Each MeshData owns its vertex bytes (vector<uint8_t> in
- * the canonical 68-byte interleaved MeshVertex format) and index array
+ * the canonical 72-byte interleaved MeshVertex format) and index array
  * (vector<uint32_t>). Submesh identity is preserved in the single-entry case
  * via MeshData::submeshes (a RegionGroup named "submeshes" with one Region).
  * Multi-mesh files produce one MeshData per aiMesh, each with its own
@@ -342,6 +346,62 @@ private:
 
     void set_error(std::string msg) const { m_last_error = std::move(msg); }
 };
+
+namespace Detail {
+
+    /**
+     * @brief Multiply a colour image's alpha by the opacity that a mask gives each texel.
+     *
+     * The colour image must have four channels and a consistent variant. The mask's
+     * first channel is sampled at each texel centre with bilinear interpolation, in
+     * its normalized value (8-bit over 255, 16-bit over 65535, half float decoded,
+     * float as stored). With @p transparency set the opacity is one minus the mask.
+     * Opacity is clamped to [0, 1]; a non-finite mask value gives zero opacity.
+     *
+     * The result keeps the colour's format and precision. Alpha is written back
+     * normalized and clamped to [0, 1]; a non-finite alpha becomes zero. Colour
+     * channels are copied unchanged.
+     *
+     * @return The combined image, or nullopt when either image is empty, inconsistent,
+     *         or the colour image does not have four channels.
+     */
+    [[nodiscard]] MAYAFLUX_API std::optional<Kakshya::ImageData> combine_cutout_alpha(
+        const Kakshya::ImageData& color, const Kakshya::ImageData& mask, bool transparency);
+
+    /**
+     * @brief The extension of a texture file that can stay block compressed.
+     * @return "dds" or "ktx2" by what @p bytes begin with, empty for anything else.
+     */
+    [[nodiscard]] std::string_view block_container(std::span<const uint8_t> bytes);
+
+    /**
+     * @brief The stored pixels of a material's texture.
+     *
+     * Embedded pixels are returned as they are, or the blocks of an embedded
+     * DDS or KTX2 file when they are asked for. A named file is looked for as
+     * written, in a textures folder and then beside the model.
+     *
+     * @param reader Decodes a named file; pass the same one for every texture of a model.
+     * @param keep_blocks Keep block compressed data, for upload alone.
+     * @return nullptr when there are neither.
+     */
+    [[nodiscard]] std::shared_ptr<const Kakshya::ImageData> texture_pixels(
+        const Kakshya::MeshAssemblyTexture& texture, const std::filesystem::path& model_directory,
+        ImageReader& reader, bool keep_blocks = false);
+
+    /**
+     * @brief A cut out material's base colour with its opacity map as alpha.
+     *
+     * A map the file connected as transparency (FBX) is read inverted.
+     *
+     * @return nullopt when the material has no base colour, no opacity map of its
+     *         own, or the two cannot be combined.
+     */
+    [[nodiscard]] std::optional<Kakshya::ImageData> cutout_pixels(
+        const Kakshya::MeshAssemblyMaterial& material, const std::filesystem::path& model_directory,
+        ImageReader& reader);
+
+}
 
 } // namespace MayaFlux::IO
 #include "ModelReader.describe.hpp"

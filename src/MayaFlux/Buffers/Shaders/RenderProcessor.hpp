@@ -5,6 +5,7 @@
 #include "MayaFlux/Transitive/Memory/OwnedCell.hpp"
 #include "MayaFlux/Kinesis/Viewport/ViewportArea.hpp"
 #include "MayaFlux/Portal/Graphics/ImageTarget.hpp"
+#include "MayaFlux/Portal/Graphics/PassMontage.hpp"
 #include "MayaFlux/Portal/Graphics/PrimitiveMill.hpp"
 #include "MayaFlux/Portal/Graphics/RenderFlow.hpp"
 #include "ShaderProcessor.hpp"
@@ -155,6 +156,12 @@ public:
 
     /** @brief Whether a pipeline belongs to one of this processor's destinations. */
     [[nodiscard]] bool owns_pipeline(Portal::Graphics::RenderPipelineID id) const;
+
+    /**
+     * @brief Whether draws of a pipeline declare a depth format, so the scope that
+     *        executes them has to attach depth.
+     */
+    [[nodiscard]] bool draws_with_depth(Portal::Graphics::RenderPipelineID id) const;
 
     /** @brief Whether this processor draws into the window. */
     [[nodiscard]] bool targets_window(const std::shared_ptr<Core::Window>& window) const { return find_lane(window) != nullptr; }
@@ -422,9 +429,71 @@ public:
      * (fragment) and 7 (vertex), as forma_plot.frag and triangle.vert declare.
      * Needs a destination with depth.
      */
-    void set_depth_stamp(bool enabled);
+    void set_depth_stamp(bool enabled) { enlist(Portal::Graphics::PassMontage::k_depth_stamp, enabled); }
 
-    [[nodiscard]] bool depth_stamp() const noexcept { return m_depth_stamp; }
+    [[nodiscard]] bool depth_stamp() const noexcept { return enlisted(Portal::Graphics::PassMontage::k_depth_stamp); }
+
+    /**
+     * @brief Draw as a surface with transparent parts.
+     *
+     * Enlists in PassMontage::k_transparency. Fragments the shader writes with
+     * alpha at or above Portal::Graphics::k_opaque_alpha draw opaque with the
+     * rest of the destination. The others are gathered with those of every
+     * transparent draw into it and laid over what is behind them, in no
+     * particular order, before anything of a higher band than TRANSLUCENT. A
+     * destination holding such a draw also draws its blended, depth tested
+     * buffers in two parts, behind and in front of the nearest transparent
+     * surface. The fragment shader needs a vec4 output at location 0 and none at
+     * location 1.
+     */
+    void set_transparent(bool transparent) { enlist(Portal::Graphics::PassMontage::k_transparency, transparent); }
+
+    [[nodiscard]] bool transparent() const noexcept { return enlisted(Portal::Graphics::PassMontage::k_transparency); }
+
+    /**
+     * @brief Draw as a surface some of whose parts pass light through to what is behind.
+     *
+     * Enlists in PassMontage::k_transmission. A destination draws such a buffer
+     * in two parts: the surfaces that pass no light with the other draws, then
+     * the ones that do, over an image of what lies behind them, in linear colour,
+     * at set 0 binding LayerTable::k_backdrop_binding. It holds one further
+     * layer of surfaces that pass light, and none beyond it. The shaders tell
+     * the parts apart by PassMontage::k_phase_constant, as the lit layered ones
+     * do.
+     */
+    void set_transmitting(bool transmitting) { enlist(Portal::Graphics::PassMontage::k_transmission, transmitting); }
+
+    /** @brief Take part in a technique of the pass montage, or leave it. */
+    void enlist(Portal::Graphics::TechniqueID technique, bool enabled);
+
+    [[nodiscard]] bool enlisted(Portal::Graphics::TechniqueID technique) const noexcept
+    {
+        return std::ranges::find(m_techniques, technique) != m_techniques.end();
+    }
+
+    /** @brief What the montage knows of the draw through a pipeline, or null for one it draws as it is. */
+    [[nodiscard]] std::shared_ptr<Portal::Graphics::PassMontage::Draw> montage_draw(
+        Portal::Graphics::RenderPipelineID pipeline) const;
+
+    /**
+     * @brief Record a buffer's draw through other pipelines.
+     *
+     * @param buffer    A buffer this processor draws.
+     * @param pipeline  The pipeline the buffer draws a destination with.
+     * @param pipelines Drawn in turn.
+     * @param colors    Color formats of the scope the draw will execute in.
+     * @param depth     Depth format of that scope, or undefined for none.
+     * @param reads     Images the pipelines read, in place of any bound at the same binding.
+     * @return A secondary command buffer, or INVALID_COMMAND_BUFFER when the draw
+     *         cannot be recorded.
+     */
+    [[nodiscard]] Portal::Graphics::CommandBufferID record_variant(
+        const std::shared_ptr<VKBuffer>& buffer,
+        Portal::Graphics::RenderPipelineID pipeline,
+        std::span<const Portal::Graphics::RenderPipelineID> pipelines,
+        std::span<const vk::Format> colors,
+        vk::Format depth,
+        const Portal::Graphics::PassMontage::Reads& reads);
 
     /** @brief The viewpoint cell drawn from, or null. */
     [[nodiscard]] const std::shared_ptr<Memory::OwnedCell<Kinesis::Viewpoint>>& get_view_cell() const { return m_view_cell; }
@@ -638,9 +707,11 @@ private:
         std::optional<Kinesis::ViewTransform> view;
         std::function<Kinesis::ViewTransform(glm::uvec2)> view_source;
         Portal::Graphics::RenderPipelineID pipeline { Portal::Graphics::INVALID_RENDER_PIPELINE };
-        Portal::Graphics::RenderPipelineID stamp { Portal::Graphics::INVALID_RENDER_PIPELINE };
+        std::vector<Portal::Graphics::RenderPipelineID> followups; ///< Drawn after the main pipeline.
         Portal::Graphics::ShaderID fragment { Portal::Graphics::INVALID_SHADER };
         std::unordered_map<uint32_t, uint32_t> constants;
+        vk::Format depth {}; ///< Depth format the pipelines were built with, which their draws declare.
+        std::shared_ptr<Portal::Graphics::PassMontage::Draw> draw; ///< As the montage knows the main pipeline.
         Portal::Graphics::SlotArena transform_arena;
         size_t transform_slot {};
         std::optional<Kinesis::RenderTransform> written_transform;
@@ -771,7 +842,20 @@ private:
     void collect_retired_pipelines();
     bool m_view_transform_active {};
     bool m_view_pinned {};
-    bool m_depth_stamp {};
+    std::vector<Portal::Graphics::TechniqueID> m_techniques;
+    [[nodiscard]] Lane* find_pipeline_lane(Portal::Graphics::RenderPipelineID id) const;
+
+    /** @brief Destroy a pipeline once the work that may still use it finishes. */
+    void retire_pipeline(Portal::Graphics::RenderPipelineID pipeline);
+
+    /** @brief Record the current lane's draw into a new secondary command buffer. */
+    [[nodiscard]] Portal::Graphics::CommandBufferID record_commands(
+        const std::shared_ptr<VKBuffer>& buffer,
+        const BufferState& state,
+        std::span<const Portal::Graphics::RenderPipelineID> pipelines,
+        std::span<const vk::Format> colors,
+        vk::Format depth,
+        const Portal::Graphics::PassMontage::Reads& reads = {});
     uint32_t m_first_vertex { 0 };
     uint32_t m_vertex_count { 0 };
     uint32_t m_instance_count { 1 };

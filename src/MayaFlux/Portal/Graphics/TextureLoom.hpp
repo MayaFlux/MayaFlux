@@ -207,7 +207,9 @@ public:
      *                (layer 0 first). Must be exactly
      *                width * height * bpp(format) * layers bytes when non-null.
      *                Pass nullptr to allocate without uploading; the image is
-     *                transitioned to eShaderReadOnlyOptimal.
+     *                transitioned to eShaderReadOnlyOptimal. Block compressed data
+     *                holds every mip level, each level's layers together.
+     * @param mip_levels Number of mipmap levels. Generated from the data unless block compressed.
      * @return Initialised VKImage with array_layers == layers, or nullptr on failure.
      */
     std::shared_ptr<Core::VKImage> create_2d_array(
@@ -215,7 +217,8 @@ public:
         uint32_t height,
         uint32_t layers,
         ImageFormat format = ImageFormat::RGBA8,
-        const void* data = nullptr);
+        const void* data = nullptr,
+        uint32_t mip_levels = 1);
 
     /**
      * @brief Create a render target (color attachment)
@@ -357,6 +360,8 @@ public:
      * @param image          Source image. Must satisfy readable_format().
      * @param restore_layout Layout the image is left in.
      * @param restore_stage  Pipeline stage that consumes the image after restore.
+     * @param keep_blocks    Give a block compressed image as its blocks over every
+     *        mip level, in place of its decompressed base level.
      * @return The pixels with width, height, channels and format set, or
      *         nullopt, with an error logged, if the image is not readable or
      *         the loom is not initialised.
@@ -364,7 +369,8 @@ public:
     [[nodiscard]] std::optional<Kakshya::ImageData> download_image(
         const std::shared_ptr<Core::VKImage>& image,
         vk::ImageLayout restore_layout = vk::ImageLayout::eShaderReadOnlyOptimal,
-        vk::PipelineStageFlags2 restore_stage = vk::PipelineStageFlagBits2::eFragmentShader);
+        vk::PipelineStageFlags2 restore_stage = vk::PipelineStageFlagBits2::eFragmentShader,
+        bool keep_blocks = false);
 
     /**
      * @brief Transition every mip level and layer of a VKImage to a new layout.
@@ -397,6 +403,22 @@ public:
         uint32_t layer,
         const void* data,
         size_t size);
+
+    /**
+     * @brief Copy one array layer to another image of the same size and texel block, without conversion.
+     *
+     * Copies every mip level the two images share, which is how block compressed
+     * images fill an array.
+     */
+    bool copy_layer(
+        const std::shared_ptr<Core::VKImage>& src,
+        const std::shared_ptr<Core::VKImage>& dst,
+        uint32_t src_layer,
+        uint32_t dst_layer,
+        SubmitMode mode = SubmitMode::IMMEDIATE);
+
+    /** @brief Whether the device samples the BC formats. */
+    [[nodiscard]] bool supports_block_compression() const;
 
     /**
      * @brief Copy a layer of one image into a layer of another, scaling to fit.

@@ -60,7 +60,7 @@ void AssembledGeometryBuffer::setup_rendering(const RenderConfig& config)
     const auto resolved = resolve_geometry_render_config(requested, topologies);
 
     apply_render_config(resolved, ShaderConfig { resolved.vertex_shader });
-    tune_point_mill(m_render_processor, resolved);
+    tune_mill(m_render_processor, resolved);
 
     get_processing_chain()->add_final_processor(m_render_processor, shared_from_this());
 
