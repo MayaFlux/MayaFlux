@@ -105,7 +105,7 @@ namespace {
 
     constexpr uint32_t k_layer_images = static_cast<uint32_t>(k_table_maps.size());
     constexpr uint32_t k_first_maps = 6;
-    constexpr uint32_t k_layer_values = 47;
+    constexpr uint32_t k_layer_values = 49;
     constexpr uint32_t k_shading_value = 15;
     constexpr uint32_t k_sets_value = 22;
     constexpr uint32_t k_later_maps_value = 23;
@@ -121,6 +121,8 @@ namespace {
     struct ResolvedTextures {
         std::unordered_map<std::string, std::shared_ptr<Core::VKImage>> images;
         IO::ImageReader reader;
+        /** Pixels made from older maps, kept so that their addresses name them throughout. */
+        std::vector<std::shared_ptr<const Kakshya::ImageData>> made;
 
         ~ResolvedTextures()
         {
@@ -248,6 +250,160 @@ namespace {
         return samplers;
     }
 
+    /** @brief One channel of a pixel as a share of its range. */
+    float channel_share(const Kakshya::ImageData& pixels, size_t pixel, uint32_t channel)
+    {
+        const size_t at = pixel * pixels.channels + std::min(channel, pixels.channels - 1U);
+        if (const auto* narrow = pixels.as_uint8()) {
+            return static_cast<float>((*narrow)[at]) / 255.0F;
+        }
+        if (const auto* wide = pixels.as_uint16()) {
+            return pixels.format == Kakshya::ImageFormat::RGBA16F
+                ? Kakshya::half_to_float((*wide)[at])
+                : static_cast<float>((*wide)[at]) / 65535.0F;
+        }
+        return (*pixels.as_float())[at];
+    }
+
+    /** @brief The first number a material's properties hold under a key. */
+    std::optional<float> stated_number(const Kakshya::MeshAssemblyProperties* properties, std::string_view key)
+    {
+        if (!properties) {
+            return std::nullopt;
+        }
+        for (const auto& entry : properties->entries) {
+            if (entry.key != key) {
+                continue;
+            }
+            if (const auto* held = std::get_if<std::vector<float>>(&entry.value); held && !held->empty()) {
+                return held->front();
+            }
+            if (const auto* held = std::get_if<std::vector<double>>(&entry.value); held && !held->empty()) {
+                return static_cast<float>(held->front());
+            }
+        }
+        return std::nullopt;
+    }
+
+    /** @brief Whether the channels of an image differ, as those of a normal map do and a height map's do not. */
+    bool is_coloured(const Kakshya::ImageData& pixels)
+    {
+        if (pixels.channels < 3) {
+            return false;
+        }
+        constexpr float k_apart = 0.05F;
+        const size_t count = static_cast<size_t>(pixels.width) * pixels.height;
+        for (size_t pixel = 0; pixel < count; ++pixel) {
+            const float red = channel_share(pixels, pixel, 0);
+            if (std::abs(red - channel_share(pixels, pixel, 1)) > k_apart
+                || std::abs(red - channel_share(pixels, pixel, 2)) > k_apart) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** @brief The tangent space normals of a height map that repeats, green up the image. */
+    Kakshya::ImageData normals_of_height(const Kakshya::ImageData& height, float scale)
+    {
+        constexpr float k_slope_per_texel = 4.0F;
+        auto out = *Kakshya::ImageData::allocate(height.width, height.height, 4, Kakshya::ImageFormat::RGBA8);
+        auto& bytes = *out.as_uint8();
+        const auto at = [&height](uint32_t x, uint32_t y) {
+            return channel_share(height, static_cast<size_t>(y) * height.width + x, 0);
+        };
+        for (uint32_t y = 0; y < height.height; ++y) {
+            const uint32_t above = (y + height.height - 1) % height.height;
+            const uint32_t below = (y + 1) % height.height;
+            for (uint32_t x = 0; x < height.width; ++x) {
+                const float right = at((x + 1) % height.width, y) - at((x + height.width - 1) % height.width, y);
+                const float up = at(x, above) - at(x, below);
+                const glm::vec3 normal = glm::normalize(glm::vec3(
+                    glm::vec2(-right, -up) * (0.5F * k_slope_per_texel * scale), 1.0F));
+                const size_t pixel = (static_cast<size_t>(y) * height.width + x) * 4;
+                for (uint32_t c = 0; c < 3; ++c) {
+                    bytes[pixel + c] = static_cast<uint8_t>(
+                        std::lround((normal[static_cast<int>(c)] * 0.5F + 0.5F) * 255.0F));
+                }
+                bytes[pixel + 3] = 255;
+            }
+        }
+        return out;
+    }
+
+    /** @brief The roughness of a Blinn-Phong exponent that a shininess map shares out of @p most. */
+    Kakshya::ImageData roughness_of_shininess(const Kakshya::ImageData& shininess, float most)
+    {
+        auto out = *Kakshya::ImageData::allocate(shininess.width, shininess.height, 4, Kakshya::ImageFormat::RGBA8);
+        auto& bytes = *out.as_uint8();
+        const size_t count = static_cast<size_t>(shininess.width) * shininess.height;
+        for (size_t pixel = 0; pixel < count; ++pixel) {
+            const float exponent = std::max(channel_share(shininess, pixel, 0), 0.0F) * most;
+            const float roughness = std::pow(2.0F / (exponent + 2.0F), 0.25F);
+            const auto held = static_cast<uint8_t>(std::lround(std::clamp(roughness, 0.0F, 1.0F) * 255.0F));
+            std::fill_n(bytes.begin() + static_cast<std::ptrdiff_t>(pixel * 4), 3, held);
+            bytes[pixel * 4 + 3] = 255;
+        }
+        return out;
+    }
+
+    /**
+     * @brief Give the maps older lighting models name the positions that draw them,
+     *        where a material leaves those empty.
+     *
+     * Specular tints reflectance, reflection stands as metalness, ambient as
+     * occlusion unless it is the colour map again, shininess becomes roughness and
+     * a height map becomes normals, or is taken as them where it is coloured.
+     */
+    void take_older_maps(Kakshya::MeshAssemblyMaps& maps, const Kakshya::MeshAssemblyProperties* properties,
+        const std::filesystem::path& directory, ResolvedTextures& resolved)
+    {
+        const auto older = [&maps](std::string_view use) -> const Kakshya::MeshAssemblyTexture* {
+            const auto found = std::ranges::find_if(maps.others,
+                [use](const auto& held) { return held.use == use && held.index == 0; });
+            return found == maps.others.end() ? nullptr : &found->texture;
+        };
+        const auto pixels_of = [&](const Kakshya::MeshAssemblyTexture& texture) {
+            return texture_pixels(texture, directory, resolved.reader, false);
+        };
+        const auto holding = [&resolved](Kakshya::MeshAssemblyTexture texture, Kakshya::ImageData pixels) {
+            resolved.made.push_back(std::make_shared<const Kakshya::ImageData>(std::move(pixels)));
+            texture.image = resolved.made.back();
+            texture.encoded = nullptr;
+            return texture;
+        };
+
+        if (const auto* held = older("Specular"); held && !maps.specular_color) {
+            maps.specular_color = *held;
+        }
+        if (const auto* held = older("Reflection"); held && !maps.metalness) {
+            maps.metalness = *held;
+        }
+        if (const auto* held = older("Ambient"); held && !maps.occlusion
+            && !(maps.base_color && texture_identity(*held) == texture_identity(*maps.base_color))
+            && !(maps.base_color && held->path == maps.base_color->path)) {
+            maps.occlusion = *held;
+        }
+        if (const auto* held = older("Shininess"); held && !maps.roughness) {
+            if (const auto pixels = pixels_of(*held)) {
+                constexpr float k_exponent = 1000.0F;
+                const float stated = stated_number(properties, "$mat.shininess").value_or(0.0F);
+                maps.roughness = holding(*held, roughness_of_shininess(*pixels, stated > 0.0F ? stated : k_exponent));
+            }
+        }
+        if (const auto* held = older("Height"); held && !maps.normal) {
+            if (const auto pixels = pixels_of(*held)) {
+                if (is_coloured(*pixels)) {
+                    maps.normal = *held;
+                } else {
+                    const float scale = stated_number(properties, "$tex.bumpmult")
+                                            .value_or(stated_number(properties, "$mat.bumpscaling").value_or(1.0F));
+                    maps.normal = holding(*held, normals_of_height(*pixels, scale));
+                }
+            }
+        }
+    }
+
     Buffers::LayerTable::Entry layer_entry(const Kakshya::MeshAssemblyMaterial& material,
         const std::filesystem::path& directory, ResolvedTextures& resolved)
     {
@@ -256,6 +412,7 @@ namespace {
         if (!maps.base_color && !material.diffuse_embedded && !material.diffuse_path.empty()) {
             maps.base_color = Kakshya::MeshAssemblyTexture { .path = material.diffuse_path };
         }
+        take_older_maps(maps, material.facets.get<Kakshya::MeshAssemblyProperties>(), directory, resolved);
 
         const auto image_of = [&](const std::optional<Kakshya::MeshAssemblyTexture>& texture,
                                   bool colour) -> std::shared_ptr<Core::VKImage> {
@@ -338,7 +495,7 @@ namespace {
         entry.second[19] = glm::vec4(surface.sheen_color, surface.anisotropy_rotation);
         entry.second[20] = glm::vec4(surface.attenuation_color, surface.iridescence);
         entry.second[21] = glm::vec4(surface.iridescence_ior, surface.iridescence_thickness_min,
-            surface.iridescence_thickness_max, 0.0F);
+            surface.iridescence_thickness_max, surface.dispersion);
 
         const bool packed = maps.metalness && maps.roughness
             && texture_identity(*maps.metalness) == texture_identity(*maps.roughness);
@@ -638,7 +795,8 @@ std::optional<Kakshya::MeshAssemblyMaterial> read_layer_material(
         .iridescence = values[20].w,
         .iridescence_ior = values[21].x,
         .iridescence_thickness_min = values[21].y,
-        .iridescence_thickness_max = values[21].z });
+        .iridescence_thickness_max = values[21].z,
+        .dispersion = values[21].w });
     if (maps.base_color) {
         material.diffuse_path = maps.base_color->path;
         material.diffuse_embedded = true;

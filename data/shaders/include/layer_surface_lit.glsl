@@ -281,6 +281,9 @@ SurfaceFragment layer_surface_fragment(
         fragment.occlusion = mix(1.0, layer_surface_sample(entry, SURFACE_OCCLUSION, uv, dx, dy).r,
             layer_value(entry, SURFACE_SHADING).y);
     }
+    if (layer_present(entry, SURFACE_LIGHTMAP)) {
+        fragment.emissive += base_color * layer_surface_sample(entry, SURFACE_LIGHTMAP, uv, dx, dy).rgb;
+    }
 #ifdef MF_SURFACE_LAYERS
     if (SURFACE_FEATURES != 0u) {
         layer_surface_layers(entry, uv, dx, dy, normal, tangent, at, eye, fragment);
@@ -291,10 +294,42 @@ SurfaceFragment layer_surface_fragment(
 
 #ifdef MF_SURFACE_LAYERS
 /**
+ * The linear backdrop where a ray through an entry's volume at an index of
+ * refraction leaves it, tinted by the distance travelled. across and down are the
+ * screen derivatives of the position.
+ */
+vec3 layer_surface_behind(uint entry, float ior, float thickness, vec3 normal, vec3 view,
+    vec3 across, vec3 down, float blur)
+{
+    vec4 volume = layer_value(entry, SURFACE_VOLUME);
+    vec3 bent = refract(-view, normal, 1.0 / max(ior, 1.0)) * thickness;
+
+    vec2 moved = vec2(0.0);
+    float aa = dot(across, across);
+    float ab = dot(across, down);
+    float bb = dot(down, down);
+    float spread = aa * bb - ab * ab;
+    if (spread > 1e-24) {
+        vec2 along = vec2(dot(across, bent), dot(down, bent));
+        moved = vec2(bb * along.x - ab * along.y, aa * along.y - ab * along.x) / spread;
+    }
+
+    vec2 size = vec2(textureSize(layerBackdrop, 0));
+    vec2 sampled_at = clamp((gl_FragCoord.xy + moved) / size, vec2(0.0), vec2(1.0));
+    vec3 behind = textureLod(layerBackdrop, sampled_at, log2(size.x) * blur).rgb;
+
+    if (volume.z > 0.0 && thickness > 0.0) {
+        vec3 tint = max(layer_value(entry, SURFACE_ATTENUATION).rgb, vec3(1e-4));
+        behind *= pow(tint, vec3(length(bent) / volume.z));
+    }
+    return behind;
+}
+
+/**
  * What a fragment passes on of the linear backdrop, to add to its emission. The view
- * bends by the index of refraction over the volume's thickness, roughness reads
- * a blurrier level, and the volume tints by the distance travelled. Zero for a
- * fragment that passes nothing.
+ * bends by the index of refraction over the volume's thickness, apart for red and
+ * blue under dispersion, roughness reads a blurrier level, and the volume tints by
+ * the distance travelled. Zero for a fragment that passes nothing.
  */
 vec3 layer_surface_transmitted(
     uint entry, vec2 uv, vec2 dx, vec2 dy, vec3 at, vec4 eye, SurfaceFragment surface)
@@ -309,26 +344,13 @@ vec3 layer_surface_transmitted(
     vec3 view = normalize(eye.xyz - at * eye.w);
     vec3 normal = normal_sq > 1e-8 ? surface.normal * inversesqrt(normal_sq) : view;
     float thickness = volume.y * layer_surface_map(entry, SURFACE_THICKNESS_MAP, uv, dx, dy).g;
-    vec3 bent = refract(-view, normal, 1.0 / max(volume.x, 1.0)) * thickness;
-
-    vec2 moved = vec2(0.0);
-    float aa = dot(across, across);
-    float ab = dot(across, down);
-    float bb = dot(down, down);
-    float spread = aa * bb - ab * ab;
-    if (spread > 1e-24) {
-        vec2 along = vec2(dot(across, bent), dot(down, bent));
-        moved = vec2(bb * along.x - ab * along.y, aa * along.y - ab * along.x) / spread;
-    }
-
-    vec2 size = vec2(textureSize(layerBackdrop, 0));
-    vec2 sampled_at = clamp((gl_FragCoord.xy + moved) / size, vec2(0.0), vec2(1.0));
     float blur = surface.response.roughness * clamp(volume.x * 2.0 - 2.0, 0.0, 1.0);
-    vec3 behind = textureLod(layerBackdrop, sampled_at, log2(size.x) * blur).rgb;
+    vec3 behind = layer_surface_behind(entry, volume.x, thickness, normal, view, across, down, blur);
 
-    if (volume.z > 0.0 && thickness > 0.0) {
-        vec3 tint = max(layer_value(entry, SURFACE_ATTENUATION).rgb, vec3(1e-4));
-        behind *= pow(tint, vec3(length(bent) / volume.z));
+    float separation = layer_value(entry, SURFACE_FILM).w * 0.025 * (volume.x - 1.0);
+    if (separation > 0.0) {
+        behind.r = layer_surface_behind(entry, volume.x - separation, thickness, normal, view, across, down, blur).r;
+        behind.b = layer_surface_behind(entry, volume.x + separation, thickness, normal, view, across, down, blur).b;
     }
     vec3 reflected = schlick_fresnel(surface_layers.f0, max(dot(normal, view), 0.0));
     return behind * surface.response.base_color * (vec3(1.0) - reflected)

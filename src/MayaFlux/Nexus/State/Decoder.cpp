@@ -1161,18 +1161,20 @@ namespace {
     };
 
     std::shared_ptr<const Kakshya::MeshSkin> blended_as(
-        std::shared_ptr<const Kakshya::MeshSkin> skin, bool dual_quaternion)
+        std::shared_ptr<const Kakshya::MeshSkin> skin, const State::InstanceRecord& saved)
     {
-        if (!skin || !dual_quaternion) {
+        const bool mixed = skin && saved.dual_shares.size() == skin->vertex_count() && !saved.dual_shares.empty();
+        if (!skin || (!saved.dual_quaternion && !mixed)) {
             return skin;
         }
         auto turned = std::make_shared<Kakshya::MeshSkin>(*skin);
-        turned->blend = Kakshya::MeshSkinBlend::DualQuaternion;
+        turned->blend = mixed ? Kakshya::MeshSkinBlend::Mixed : Kakshya::MeshSkinBlend::DualQuaternion;
+        turned->dual_shares = saved.dual_shares;
         return turned;
     }
 
     SourceParts source_parts(
-        const Kakshya::MeshAssemblyContainer& assembly, size_t source, bool dual_quaternion)
+        const Kakshya::MeshAssemblyContainer& assembly, size_t source, const State::InstanceRecord& saved)
     {
         SourceParts parts;
         const auto* mesh = assembly.mesh(source);
@@ -1182,7 +1184,7 @@ namespace {
         parts.node = std::make_shared<Nodes::GpuSync::MeshWriterNode>();
         parts.node->set_mesh(*mesh);
         parts.node->compute_frame();
-        parts.skin = blended_as(assembly.skin(source), dual_quaternion);
+        parts.skin = blended_as(assembly.skin(source), saved);
         const auto& facets = assembly.get_data().sources[source].facets;
         if (const auto* sets = facets.get<Kakshya::MeshAssemblyVertexSets>()) {
             parts.sets = std::make_shared<const Kakshya::MeshAssemblyVertexSets>(*sets);
@@ -1233,7 +1235,7 @@ namespace {
         if (!placement || !placement->source || !assembly->mesh(*placement->source)) {
             return nullptr;
         }
-        const auto parts = source_parts(*assembly, *placement->source, saved.dual_quaternion);
+        const auto parts = source_parts(*assembly, *placement->source, saved);
         auto buffer = std::make_shared<Buffers::MeshBuffer>(*assembly->mesh(*placement->source));
         if (parts.sets) {
             buffer->set_vertex_sets(parts.sets);
@@ -1280,7 +1282,7 @@ namespace {
             const auto& saved = record.instances[index];
             const auto placement = assembly->placement(*rows[index]);
             const auto parts = placement->source
-                ? source_parts(*assembly, *placement->source, saved.dual_quaternion)
+                ? source_parts(*assembly, *placement->source, saved)
                 : SourceParts {};
             std::optional<uint32_t> parent;
             if (placement->parent) {
@@ -1351,7 +1353,7 @@ namespace {
         }
 
         const auto parts = source_parts(*assembly, *source,
-            !record.instances.empty() && record.instances.front().dual_quaternion);
+            record.instances.empty() ? State::InstanceRecord {} : record.instances.front());
 
         auto network = std::make_shared<Nodes::Network::InstanceNetwork>();
         for (const auto& instance : record.instances) {

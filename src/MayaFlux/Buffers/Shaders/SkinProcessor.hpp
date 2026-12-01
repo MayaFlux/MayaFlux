@@ -152,9 +152,10 @@ private:
         uint32_t palette_base {};
         uint32_t target_count {};
         uint32_t dual_quaternion {};
+        uint32_t dual_base {};
     };
 
-    static_assert(sizeof(PushBlock) == 24);
+    static_assert(sizeof(PushBlock) == 28);
 
     std::shared_ptr<const Kakshya::MeshSkin> m_skin;
     std::shared_ptr<const Kakshya::MeshMorphTargets> m_morphs;
@@ -176,7 +177,7 @@ private:
 
     std::shared_ptr<StateFieldBuffer> m_state_buffer;
     std::shared_ptr<VKBuffer> m_staging;
-    std::array<uint32_t, 8> m_binding_index {};
+    std::array<uint32_t, 9> m_binding_index {};
     bool m_declared {};
     bool m_rest_pending {};
     bool m_rest_fits { true };

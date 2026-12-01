@@ -370,6 +370,7 @@ struct InstanceRecord {
     std::vector<float> palette; ///< Sixteen values for each joint, column by column.
     bool visible { true };
     bool dual_quaternion {}; ///< The skin blends as dual quaternions, which its file does not say.
+    std::vector<float> dual_shares; ///< Per vertex shares of a skin mixing both blends, which its file does not say.
 
 };
 

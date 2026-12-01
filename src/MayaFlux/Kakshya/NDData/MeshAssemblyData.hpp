@@ -203,6 +203,7 @@ struct MeshAssemblySurface {
     float iridescence_ior { 1.3F };
     float iridescence_thickness_min { 100.0F };
     float iridescence_thickness_max { 400.0F };
+    float dispersion {}; ///< How far the index of refraction spreads over colour, 20 over the Abbe number.
 };
 
 MF_DESCRIBE(MeshAssemblySurface)
@@ -294,6 +295,7 @@ struct MeshAssemblyMaps {
     std::optional<MeshAssemblyTexture> anisotropy; ///< Direction in red and green, strength in blue.
     std::optional<MeshAssemblyTexture> iridescence;
     std::optional<MeshAssemblyTexture> iridescence_thickness;
+    std::optional<MeshAssemblyTexture> lightmap; ///< Baked light on the surface, where occlusion is another map.
     std::vector<MeshAssemblyNamedTexture> others;
 };
 

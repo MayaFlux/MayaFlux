@@ -1,7 +1,7 @@
 #include "ModelReader.hpp"
 
-#include "FbxSkinning.hpp"
-#include "GltfIridescence.hpp"
+#include "FbxExtensions.hpp"
+#include "GltfExtensions.hpp"
 #include "MayaFlux/IO/Detail/MaterialMaps.hpp"
 
 #include "MayaFlux/IO/Image/ImageReader.hpp"
@@ -262,9 +262,87 @@ namespace {
         return ext == ".fbx" ? fbx_uv_transform : centred_uv_transform;
     }
 
+    /**
+     * The blend share of each vertex of a mesh, from the geometry whose control
+     * points hold every one of its positions. nullopt when none does.
+     */
+    std::optional<std::vector<float>> blend_shares_of(const aiMesh& mesh, const Detail::FbxBlendShares& geometries)
+    {
+        const auto key = [](float x, float y, float z) {
+            return std::array { std::bit_cast<uint32_t>(x + 0.0F), std::bit_cast<uint32_t>(y + 0.0F),
+                std::bit_cast<uint32_t>(z + 0.0F) };
+        };
+        for (const auto& [points, shares] : geometries) {
+            std::map<std::array<uint32_t, 3>, float> at;
+            for (size_t i = 0; i < std::min(points.size(), shares.size()); ++i) {
+                at.emplace(key(points[i].x, points[i].y, points[i].z), shares[i]);
+            }
+            std::vector<float> out;
+            out.reserve(mesh.mNumVertices);
+            for (unsigned int v = 0; v < mesh.mNumVertices; ++v) {
+                const aiVector3D& position = mesh.mVertices[v];
+                const auto found = at.find(key(position.x, position.y, position.z));
+                if (found == at.end()) {
+                    break;
+                }
+                out.push_back(found->second);
+            }
+            if (out.size() == mesh.mNumVertices) {
+                return out;
+            }
+        }
+        MF_WARN(Journal::Component::IO, Journal::Context::FileIO,
+            "ModelReader: the blend weights of a skinned mesh match none of its geometry, so it blends linearly");
+        return std::nullopt;
+    }
+
+    /** The pivots and exchanged axes an FBX file states for a material's texture. */
+    std::optional<std::tuple<glm::vec2, glm::vec2, bool>> fbx_placement(const aiScene& scene,
+        const aiMaterial& material, const char* path, const Detail::FbxTexturePlacements& placements)
+    {
+        aiString name;
+        if (placements.empty() || material.Get(AI_MATKEY_NAME, name) != AI_SUCCESS) {
+            return std::nullopt;
+        }
+        std::string file = path;
+        if (const aiTexture* carried = scene.GetEmbeddedTexture(path); carried && carried->mFilename.length > 0) {
+            file = carried->mFilename.C_Str();
+        }
+        std::ranges::replace(file, '\\', '/');
+        if (const size_t slash = file.rfind('/'); slash != std::string::npos) {
+            file.erase(0, slash + 1);
+        }
+        std::ranges::transform(file, file.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        const auto found = placements.find({ name.C_Str(), file });
+        return found == placements.end() ? std::nullopt : std::optional(found->second);
+    }
+
+    /**
+     * Turning and scaling about pivots differs from doing both about the origin by a
+     * translation, which is added to the one Assimp reports, whose v and angle its
+     * flip has negated.
+     */
+    void move_to_pivots(aiUVTransform& held, const glm::vec2& turned_about, const glm::vec2& scaled_about)
+    {
+        const float turn = glm::radians(-held.mRotation);
+        const glm::mat2 rotation(std::cos(turn), std::sin(turn), -std::sin(turn), std::cos(turn));
+        const glm::vec2 scaled = scaled_about * glm::vec2(held.mScaling.x, held.mScaling.y);
+        const glm::vec2 moved = turned_about - rotation * turned_about + rotation * (scaled_about - scaled);
+        held.mTranslation.x += moved.x;
+        held.mTranslation.y -= moved.y;
+    }
+
+    /** A transform whose result has u and v exchanged, as they run in a file whose v runs up. */
+    Kakshya::MeshAssemblyUvTransform exchanged_axes(const Kakshya::MeshAssemblyUvTransform& placed)
+    {
+        const glm::mat2 exchange(0.0F, -1.0F, -1.0F, 0.0F);
+        return { .linear = exchange * placed.linear, .offset = exchange * placed.offset + glm::vec2(1.0F) };
+    }
+
     std::optional<Kakshya::MeshAssemblyTexture> texture_at(
         const aiScene& scene, const aiMaterial& material,
-        aiTextureType type, unsigned int index, EmbeddedImages& decoded, UvTransformReader placed)
+        aiTextureType type, unsigned int index, EmbeddedImages& decoded, UvTransformReader placed,
+        const Detail::FbxTexturePlacements& placements)
     {
         aiString named;
         if (material.GetTexture(type, index, &named) != AI_SUCCESS || named.length == 0) {
@@ -299,9 +377,16 @@ namespace {
             texture.wrap_v = wrap(mode);
         }
         read_filters(material, type, index, texture);
+        const auto pivoted = fbx_placement(scene, material, named.C_Str(), placements);
         aiUVTransform transform;
         if (material.Get(AI_MATKEY_UVTRANSFORM(type, index), transform) == AI_SUCCESS) {
+            if (pivoted) {
+                move_to_pivots(transform, std::get<0>(*pivoted), std::get<1>(*pivoted));
+            }
             texture.transform = placed(transform);
+        }
+        if (pivoted && std::get<2>(*pivoted)) {
+            texture.transform = exchanged_axes(texture.transform.value_or(Kakshya::MeshAssemblyUvTransform {}));
         }
         int uv_set {};
         if (material.Get(AI_MATKEY_UVWSRC(type, index), uv_set) == AI_SUCCESS && uv_set > 0) {
@@ -311,7 +396,7 @@ namespace {
     }
 
     Kakshya::MeshAssemblyMaps maps_of(const aiScene& scene, const aiMaterial& material, EmbeddedImages& decoded,
-        UvTransformReader placed)
+        UvTransformReader placed, const Detail::FbxTexturePlacements& placements)
     {
         Kakshya::MeshAssemblyMaps maps;
         std::vector<aiTextureType> claimed;
@@ -319,7 +404,7 @@ namespace {
 
         const auto first = [&](std::initializer_list<aiTextureType> types) -> std::optional<Kakshya::MeshAssemblyTexture> {
             for (const aiTextureType type : types) {
-                if (auto texture = texture_at(scene, material, type, 0, decoded, placed)) {
+                if (auto texture = texture_at(scene, material, type, 0, decoded, placed, placements)) {
                     claimed.push_back(type);
                     return texture;
                 }
@@ -335,7 +420,7 @@ namespace {
                     if (std::ranges::find(claimed_at, std::pair { type, index }) != claimed_at.end()) {
                         continue;
                     }
-                    if (auto texture = texture_at(scene, material, type, index, decoded, placed)) {
+                    if (auto texture = texture_at(scene, material, type, index, decoded, placed, placements)) {
                         maps.others.push_back({ .use = aiTextureTypeToString(type),
                             .index = index,
                             .texture = std::move(*texture) });
@@ -353,13 +438,20 @@ namespace {
         maps.opacity = first({ aiTextureType_OPACITY });
 
         const auto at = [&](aiTextureType type, unsigned int index) -> std::optional<Kakshya::MeshAssemblyTexture> {
-            auto texture = texture_at(scene, material, type, index, decoded, placed);
+            auto texture = texture_at(scene, material, type, index, decoded, placed, placements);
             if (texture) {
                 claimed_at.emplace_back(type, index);
             }
             return texture;
         };
         if (placed != gltf_uv_transform) {
+            if (std::ranges::find(claimed, aiTextureType_AMBIENT_OCCLUSION) != claimed.end()) {
+                if (auto baked = texture_at(scene, material, aiTextureType_LIGHTMAP, 0, decoded, placed, placements);
+                    baked && baked->path != maps.occlusion->path) {
+                    maps.lightmap = std::move(baked);
+                    claimed.push_back(aiTextureType_LIGHTMAP);
+                }
+            }
             collect_others();
             return maps;
         }
@@ -1371,6 +1463,11 @@ ModelReader::assemble(bool beside_the_tree) const
 
     collect_metadata(s->mMetaData, std::nullopt, {}, metadata);
 
+    std::string kind = std::filesystem::path(m_impl->path).extension().string();
+    std::ranges::transform(kind, kind.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const bool fbx = kind == ".fbx";
+    const auto placements = fbx ? Detail::fbx_texture_placements(m_impl->path) : Detail::FbxTexturePlacements {};
+
     std::vector<Kakshya::MeshAssemblyMaterial> iridescent;
     if (uv_transform_reader(m_impl->path) == gltf_uv_transform) {
         iridescent.resize(s->mNumMaterials);
@@ -1379,7 +1476,7 @@ ModelReader::assemble(bool beside_the_tree) const
         for (auto& material : iridescent) {
             wanted.push_back(&material);
         }
-        Detail::read_gltf_iridescence(m_impl->path, wanted);
+        Detail::read_gltf_extensions(m_impl->path, wanted);
     }
 
     const auto material_index = [&](unsigned int index) -> std::optional<uint64_t> {
@@ -1393,7 +1490,8 @@ ModelReader::assemble(bool beside_the_tree) const
             if (ai_material->Get(AI_MATKEY_NAME, name) == AI_SUCCESS) {
                 material.name = name.C_Str();
             }
-            auto maps = maps_of(*s, *ai_material, m_impl->embedded, uv_transform_reader(m_impl->path));
+            auto maps = maps_of(
+                *s, *ai_material, m_impl->embedded, uv_transform_reader(m_impl->path), placements);
             if (maps.base_color) {
                 material.diffuse_path = maps.base_color->path;
                 material.diffuse_embedded = is_embedded(*s, material.diffuse_path);
@@ -1415,6 +1513,7 @@ ModelReader::assemble(bool beside_the_tree) const
                     surface.iridescence_ior = film->iridescence_ior;
                     surface.iridescence_thickness_min = film->iridescence_thickness_min;
                     surface.iridescence_thickness_max = film->iridescence_thickness_max;
+                    surface.dispersion = film->dispersion;
                     material.facets.set(surface);
                 }
                 if (const auto* film = iridescent[index].facets.get<Kakshya::MeshAssemblyMaps>()) {
@@ -1690,11 +1789,10 @@ ModelReader::assemble(bool beside_the_tree) const
 
     const bool skinned = std::any_of(s->mMeshes, s->mMeshes + s->mNumMeshes,
         [](const aiMesh* mesh) { return mesh->mNumBones > 0; });
-    auto extension = std::filesystem::path(m_impl->path).extension().string();
-    std::ranges::transform(extension, extension.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    const auto blend = skinned && extension == ".fbx" && Detail::fbx_skins_are_dual_quaternion(m_impl->path)
+    const auto blend = skinned && fbx && Detail::fbx_skins_are_dual_quaternion(m_impl->path)
         ? Kakshya::MeshSkinBlend::DualQuaternion
         : Kakshya::MeshSkinBlend::Linear;
+    const auto mixed = skinned && fbx ? Detail::fbx_blend_shares(m_impl->path) : Detail::FbxBlendShares {};
 
     for (unsigned int i = 0; i < s->mNumMeshes; ++i) {
         const aiMesh* ai_mesh = s->mMeshes[i];
@@ -1744,6 +1842,13 @@ ModelReader::assemble(bool beside_the_tree) const
                 weight /= total;
             }
             skin.add_vertex(held_influences);
+        }
+
+        if (!mixed.empty()) {
+            if (auto shares = blend_shares_of(*ai_mesh, mixed)) {
+                skin.blend = Kakshya::MeshSkinBlend::Mixed;
+                skin.dual_shares = std::move(*shares);
+            }
         }
 
         if (!skin.valid(ai_mesh->mNumVertices)) {

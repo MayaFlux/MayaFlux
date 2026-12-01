@@ -12,7 +12,7 @@ struct MaterialMap {
 };
 
 /** @brief The maps a layer table holds, in the order of its positions. */
-inline constexpr std::array<MaterialMap, 18> k_table_maps { {
+inline constexpr std::array<MaterialMap, 19> k_table_maps { {
     { &Kakshya::MeshAssemblyMaps::base_color, "baseColor", true },
     { &Kakshya::MeshAssemblyMaps::normal, "normal", false },
     { &Kakshya::MeshAssemblyMaps::metalness, "metalness", false },
@@ -31,6 +31,7 @@ inline constexpr std::array<MaterialMap, 18> k_table_maps { {
     { &Kakshya::MeshAssemblyMaps::anisotropy, "anisotropy", false },
     { &Kakshya::MeshAssemblyMaps::iridescence, "iridescence", false },
     { &Kakshya::MeshAssemblyMaps::iridescence_thickness, "iridescenceThickness", false },
+    { &Kakshya::MeshAssemblyMaps::lightmap, "lightmap", true },
 } };
 
 }

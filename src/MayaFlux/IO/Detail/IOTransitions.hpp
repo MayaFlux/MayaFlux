@@ -75,15 +75,20 @@ MAYAFLUX_API MaterialResolver make_material_resolver(const std::string& filepath
  *
  * Entry n is material n, and one blank entry follows them for what has no material.
  *
- * Each entry has eighteen images (base colour with any opacity map as alpha, normal,
+ * Each entry has nineteen images (base colour with any opacity map as alpha, normal,
  * metalness, roughness, emissive, occlusion, transmission, thickness, specular, specular
  * colour, clearcoat, clearcoat roughness, clearcoat normal, sheen colour, sheen roughness,
- * anisotropy, iridescence, iridescence thickness) and 47 values, laid out as
+ * anisotropy, iridescence, iridescence thickness, lightmap) and 49 values, laid out as
  * include/layer_surface.glsl reads them: the surface's factors, up to three further UV sets,
  * and for each image the two columns of its UV matrix, then its UV offset, wrap u plus four
  * times wrap v, and colour channel plus four times the place of its UV set among the three. A
  * negative metallic or roughness leaves the renderer's. The UV values apply to stored
  * coordinates as matrix * uv + offset.
+ *
+ * Maps of older lighting models fill what a material leaves empty: specular tints
+ * reflectance, reflection stands as metalness, ambient as occlusion unless it is the
+ * colour map, shininess becomes roughness, and a height map becomes normals, or is
+ * taken as them where it is coloured. Displacement maps are not drawn.
  *
  * A base colour factor multiplies its image. A diffuse colour from a format
  * without one (FBX, OBJ) is replaced by the image, keeping only its opacity.

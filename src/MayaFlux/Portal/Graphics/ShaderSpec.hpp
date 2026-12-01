@@ -67,13 +67,16 @@ enum class KernelTemplate : uint8_t {
           ///< joints (UINT32), weights (FLOAT32), palette (FLOAT32, sixteen per joint, column
           ///< major), vertices (FLOAT32, the buffer that is drawn), deltas (FLOAT32, nine words per
           ///< vertex per morph target, target after target), morph_weights (FLOAT32, one per
-          ///< target) and ranges (UINT32, where each vertex's joints and weights start, with one
-          ///< more entry for where the last end). Six UINT32 push constants: first_vertex (record
+          ///< target), ranges (UINT32, where each vertex's joints and weights start, with one
+          ///< more entry for where the last end) and shares (FLOAT32, one per vertex). Seven
+          ///< UINT32 push constants: first_vertex (record
           ///< of the buffer the first thread writes), vertex_count, stride_words (words of one
           ///< record of the buffer), palette_base (the first joint of the skin in the palette),
-          ///< target_count and dual_quaternion. When that is zero the palette holds affine
-          ///< matrices and they are summed; otherwise it holds what
-          ///< Kinesis::rotation_stretch_factors() packs and they blend as dual quaternions.
+          ///< target_count, dual_quaternion and dual_base. When dual_quaternion is zero the
+          ///< palette holds affine matrices and they are summed; when one it holds what
+          ///< Kinesis::rotation_stretch_factors() packs and they blend as dual quaternions;
+          ///< when two it holds the matrices and, dual_base joints further on, the packed
+          ///< entries, and each vertex takes its share of the second.
           ///< Position, normal and tangent are written and every other word of a record is left
           ///< alone.
 };

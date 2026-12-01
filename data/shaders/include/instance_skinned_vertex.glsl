@@ -25,9 +25,11 @@ layout(std430, set = 0, binding = 8) readonly buffer InstancePayloads {
 };
 
 /**
- * Whether the joints blend as dual quaternions, then where each vertex's
- * influences start, with one more for where the last end, then a joint and the
- * bits of its weight for each influence.
+ * How the joints blend, linear, as dual quaternions or both, then where each
+ * vertex's influences start, with one more for where the last end, then a joint
+ * and the bits of its weight for each influence, then for both the bits of each
+ * vertex's share of the second. For both, an instance's palette holds the
+ * matrices and then the same joints packed.
  */
 layout(std430, set = 0, binding = 9) readonly buffer SkinInfluences {
     uint skin_words[];
@@ -152,10 +154,19 @@ void main()
         uint first_word = payload.vertex_count + 2u;
         uint begin = skin_words[1u + vertex];
         uint end = skin_words[2u + vertex];
-        uint palette_base = gl_InstanceIndex * payload.joint_count;
-        mat4 skin = skin_words[0] != 0u
-            ? skin_dual_quaternion(first_word, begin, end, palette_base)
-            : skin_linear(first_word, begin, end, palette_base);
+        bool mixed = skin_words[0] == 2u;
+        uint palette_base = gl_InstanceIndex * payload.joint_count * (mixed ? 2u : 1u);
+        mat4 skin;
+        if (mixed) {
+            uint share_word = first_word + 2u * skin_words[1u + payload.vertex_count] + vertex;
+            mat4 summed = skin_linear(first_word, begin, end, palette_base);
+            mat4 turned = skin_dual_quaternion(first_word, begin, end, palette_base + payload.joint_count);
+            skin = summed + (turned - summed) * uintBitsToFloat(skin_words[share_word]);
+        } else {
+            skin = skin_words[0] != 0u
+                ? skin_dual_quaternion(first_word, begin, end, palette_base)
+                : skin_linear(first_word, begin, end, palette_base);
+        }
         position = (skin * vec4(position, 1.0)).xyz;
         mat3 linear = mat3(skin);
         normal = mat3(cross(linear[1], linear[2]), cross(linear[2], linear[0]), cross(linear[0], linear[1])) * normal;

@@ -30,8 +30,9 @@ enum class ColorEncoding : uint8_t {
  * ## Block compression
  *
  * With keep_blocks, a DDS file holding BC1 to BC7 data gives those blocks and
- * their mip levels untouched, and a KTX2 file of Basis data gives them
- * transcoded to BC7, or BC6H for HDR data, whatever channel count is asked for.
+ * their mip levels untouched, as a KTX2 file holding them does, and a KTX2 file
+ * of Basis data gives them transcoded to BC7, or BC6H for HDR data, whatever
+ * channel count is asked for. A KTX2 file of BC data is read only this way.
  * The Srgb encoding names the sRGB variant of the format where it has one.
  *
  * ## Encoding

@@ -1,5 +1,7 @@
 #include "AssimpModelWriter.hpp"
 
+#include "GltfExtensions.hpp"
+
 #include "MayaFlux/IO/FileWriter.hpp"
 #include "MayaFlux/IO/Image/FFmpegImageWriter.hpp"
 #include "MayaFlux/IO/Model/ModelReader.hpp"
@@ -347,9 +349,9 @@ namespace {
                 number(surface->anisotropy, AI_MATKEY_ANISOTROPY_FACTOR);
                 number(surface->anisotropy_rotation, AI_MATKEY_ANISOTROPY_ROTATION);
             }
-            if (surface->iridescence > 0.0F) {
+            if (!textures.inside() && (surface->iridescence > 0.0F || surface->dispersion > 0.0F)) {
                 MF_WARN(Journal::Component::IO, Journal::Context::FileIO,
-                    "AssimpModelWriter: the iridescence of '{}' is not written", name);
+                    "AssimpModelWriter: the iridescence and dispersion of '{}' are only written to glTF", name);
             }
             int shading {};
             const bool held_unlit = out->Get(AI_MATKEY_SHADING_MODEL, shading) == AI_SUCCESS
@@ -383,6 +385,12 @@ namespace {
         named(aiTextureType_AMBIENT_OCCLUSION, maps->occlusion);
         if (textures.inside()) {
             named(aiTextureType_LIGHTMAP, maps->occlusion);
+            if (maps->lightmap) {
+                MF_WARN(Journal::Component::IO, Journal::Context::FileIO,
+                    "AssimpModelWriter: the lightmap of '{}' is not written, as glTF has no place for one", name);
+            }
+        } else {
+            named(aiTextureType_LIGHTMAP, maps->lightmap);
         }
         named(aiTextureType_OPACITY, maps->opacity);
 
@@ -1108,6 +1116,21 @@ bool AssimpModelWriter::write(
             "AssimpModelWriter: export failed for '{}' (format '{}'): {}",
             resolved, format_id, m_last_error);
         return false;
+    }
+
+    if (textures.inside()) {
+        auto materials = assembly->get_data().materials;
+        if (!options.material_name_override.empty()) {
+            for (auto& material : materials) {
+                material.name = options.material_name_override;
+            }
+        }
+        if (!Detail::write_gltf_extensions(resolved, materials)) {
+            set_error("the material extensions could not be added to the file");
+            MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
+                "AssimpModelWriter: '{}' was written without its material extensions", resolved);
+            return false;
+        }
     }
 
     MF_INFO(Journal::Component::IO, Journal::Context::FileIO,

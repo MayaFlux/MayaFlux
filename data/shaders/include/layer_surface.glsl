@@ -14,8 +14,8 @@
 layout(location = 9) in vec4 in_map_uv0;
 layout(location = 10) in vec4 in_map_uv1;
 
-#define SURFACE_IMAGE_COUNT 18u
-#define SURFACE_VALUE_COUNT 47u
+#define SURFACE_IMAGE_COUNT 19u
+#define SURFACE_VALUE_COUNT 49u
 /** The normal scale, occlusion strength, whether unlit and transmission. */
 #define SURFACE_SHADING 15u
 /** IOR, thickness, attenuation distance and specular. */
@@ -28,7 +28,7 @@ layout(location = 10) in vec4 in_map_uv1;
 #define SURFACE_SHEEN 19u
 /** Attenuation colour and iridescence. */
 #define SURFACE_ATTENUATION 20u
-/** Film IOR and thickness range. */
+/** Film IOR and thickness range, and dispersion. */
 #define SURFACE_FILM 21u
 /** The numbers of up to three further UV sets. */
 #define SURFACE_SETS 22u
@@ -60,6 +60,7 @@ bool layer_holds_surface()
 #define SURFACE_ANISOTROPY_MAP 15u
 #define SURFACE_FILM_MAP 16u
 #define SURFACE_FILM_THICKNESS_MAP 17u
+#define SURFACE_LIGHTMAP 18u
 
 /** The first of the two values placing the map at a position. */
 uint layer_surface_place(uint position)

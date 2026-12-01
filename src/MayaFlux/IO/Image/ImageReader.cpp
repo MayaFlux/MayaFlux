@@ -12,8 +12,11 @@
 #include "MayaFlux/Kakshya/NDData/SmallFloat.hpp"
 #include "MayaFlux/Kakshya/Utils/PixelStorage.hpp"
 
+#include "miniz.h"
+
 #include <basisu_transcoder.h>
 #include <tinyexr.h>
+#include <zstd.h>
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -774,6 +777,182 @@ namespace {
         return file.transcode_image_level(level, 0, 0, out, static_cast<uint32_t>(count), target);
     }
 
+    /** The little endian value of @p T at a place in a file already known to hold it. */
+    template <typename T>
+    T ktx2_value(std::span<const uint8_t> bytes, size_t at)
+    {
+        T value {};
+        std::memcpy(&value, bytes.data() + at, sizeof(value));
+        return value;
+    }
+
+    /** The bytes of one level of a KTX2 file, unpacked under its supercompression. */
+    std::optional<std::vector<uint8_t>> ktx2_level(std::span<const uint8_t> bytes, uint32_t level, size_t expected)
+    {
+        constexpr size_t k_index_at = 80;
+        constexpr size_t k_index_entry = 24;
+        constexpr uint32_t k_none = 0;
+        constexpr uint32_t k_zstd = 2;
+        constexpr uint32_t k_zlib = 3;
+
+        const size_t entry = k_index_at + static_cast<size_t>(level) * k_index_entry;
+        if (bytes.size() < entry + k_index_entry) {
+            return std::nullopt;
+        }
+        const auto offset = ktx2_value<uint64_t>(bytes, entry);
+        const auto length = ktx2_value<uint64_t>(bytes, entry + 8);
+        if (offset > bytes.size() || length > bytes.size() - offset) {
+            return std::nullopt;
+        }
+        const uint8_t* stored = bytes.data() + offset;
+        const auto scheme = ktx2_value<uint32_t>(bytes, 44);
+
+        if (scheme == k_none) {
+            if (length < expected) {
+                return std::nullopt;
+            }
+            return std::vector<uint8_t>(stored, stored + expected);
+        }
+
+        std::vector<uint8_t> out(expected);
+        if (scheme == k_zstd) {
+            const size_t written = ZSTD_decompress(out.data(), out.size(), stored, length);
+            if (ZSTD_isError(written) != 0 || written != expected) {
+                return std::nullopt;
+            }
+            return out;
+        }
+        if (scheme == k_zlib) {
+            auto written = static_cast<mz_ulong>(expected);
+            if (mz_uncompress(out.data(), &written, stored, static_cast<mz_ulong>(length)) != MZ_OK
+                || written != expected) {
+                return std::nullopt;
+            }
+            return out;
+        }
+        return std::nullopt;
+    }
+
+    /** The ImageFormat holding the texels a Vulkan format number names. */
+    std::optional<Kakshya::ImageFormat> format_of_ktx2(uint32_t code)
+    {
+        const auto named = static_cast<vk::Format>(code);
+        if (named == vk::Format::eBc1RgbUnormBlock) {
+            return Kakshya::ImageFormat::BC1;
+        }
+        if (named == vk::Format::eBc1RgbSrgbBlock) {
+            return Kakshya::ImageFormat::BC1_SRGB;
+        }
+        if (named == vk::Format::eR8G8B8Srgb) {
+            return Kakshya::ImageFormat::RGB8;
+        }
+        return Portal::Graphics::TextureLoom::from_vulkan_format(named);
+    }
+
+    /**
+     * A KTX2 file of one 2D image in a Vulkan format ImageFormat holds. Block data
+     * is read only when blocks are kept, with every level; other formats give the
+     * first level.
+     */
+    std::optional<ImageData> decode_raw_ktx2(std::span<const uint8_t> bytes, ImageDecodeOptions options)
+    {
+        using Kakshya::ImageFormat;
+        const auto refuse = [](const char* reason) -> std::optional<ImageData> {
+            MF_ERROR(Journal::Component::IO, Journal::Context::FileIO, "KTX2: {}", reason);
+            return std::nullopt;
+        };
+
+        constexpr size_t k_header_bytes = 80;
+        constexpr uint32_t k_max_extent = 1U << 16U;
+        if (bytes.size() < k_header_bytes) {
+            return refuse("the file is damaged");
+        }
+        const auto format = format_of_ktx2(ktx2_value<uint32_t>(bytes, 12));
+        const auto width = ktx2_value<uint32_t>(bytes, 20);
+        const auto height = ktx2_value<uint32_t>(bytes, 24);
+        if (!format) {
+            return refuse("its Vulkan format has no ImageFormat");
+        }
+        if (width == 0 || height == 0 || width > k_max_extent || height > k_max_extent) {
+            return refuse("the image has no pixels or is too large");
+        }
+        if (ktx2_value<uint32_t>(bytes, 28) > 0 || ktx2_value<uint32_t>(bytes, 32) > 1
+            || ktx2_value<uint32_t>(bytes, 36) != 1) {
+            return refuse("volumes, cube maps and arrays are not read");
+        }
+
+        if (Kakshya::block_bytes(*format) > 0) {
+            if (!options.keep_blocks) {
+                return refuse("block data is read only where blocks are kept");
+            }
+            const auto full = static_cast<uint32_t>(std::bit_width(std::max(width, height)));
+            const uint32_t levels = std::clamp(ktx2_value<uint32_t>(bytes, 40), 1U, full);
+            const bool srgb = options.encoding == ColorEncoding::Srgb;
+            auto image = ImageData::allocate(width, height,
+                Portal::Graphics::TextureLoom::get_channel_count(*format),
+                srgb ? Kakshya::with_srgb(*format, true) : *format, levels);
+            if (!image) {
+                return refuse("the image has no pixels");
+            }
+            auto* out = static_cast<uint8_t*>(image->data());
+            for (uint32_t level = 0; level < levels; ++level) {
+                const size_t length = Kakshya::compressed_image_bytes(
+                    *format, std::max(width >> level, 1U), std::max(height >> level, 1U));
+                const auto held = ktx2_level(bytes, level, length);
+                if (!held) {
+                    return refuse("a level is damaged or compressed in a way that is not read");
+                }
+                std::memcpy(out, held->data(), length);
+                out += length;
+            }
+            return image;
+        }
+
+        if (*format == ImageFormat::DEPTH16 || *format == ImageFormat::DEPTH24
+            || *format == ImageFormat::DEPTH32F || *format == ImageFormat::DEPTH24_STENCIL8) {
+            return refuse("depth data is not an image to read");
+        }
+
+        const uint32_t channels = Portal::Graphics::TextureLoom::get_channel_count(*format);
+        const bool half = *format == ImageFormat::R16F || *format == ImageFormat::RG16F
+            || *format == ImageFormat::RGBA16F;
+        const bool whole = *format == ImageFormat::R32F || *format == ImageFormat::RG32F
+            || *format == ImageFormat::RGB32F || *format == ImageFormat::RGBA32F;
+        const bool wide = *format == ImageFormat::R16 || *format == ImageFormat::RG16
+            || *format == ImageFormat::RGB16 || *format == ImageFormat::RGBA16;
+        const auto precision = half || whole ? SourcePrecision::F32
+                                             : (wide ? SourcePrecision::U16 : SourcePrecision::U8);
+
+        const size_t samples = static_cast<size_t>(width) * height * channels;
+        const size_t stored_size = half || wide ? 2U : (whole ? 4U : 1U);
+        const auto held = ktx2_level(bytes, 0, samples * stored_size);
+        if (!held) {
+            return refuse("the image is damaged or compressed in a way that is not read");
+        }
+        const auto target = integer_or_float_format(channels, precision);
+        auto image = target ? ImageData::allocate(width, height, channels, *target) : std::nullopt;
+        if (!image) {
+            return refuse("the image could not be held");
+        }
+
+        if (half) {
+            auto& out = std::get<std::vector<float>>(image->pixels);
+            for (size_t i = 0; i < samples; ++i) {
+                out[i] = Kakshya::half_to_float(ktx2_value<uint16_t>(*held, i * 2));
+            }
+        } else {
+            std::memcpy(image->data(), held->data(), held->size());
+        }
+
+        if (*format == ImageFormat::BGRA8 || *format == ImageFormat::BGRA8_SRGB) {
+            auto& out = std::get<std::vector<uint8_t>>(image->pixels);
+            for (size_t at = 0; at + 3 < out.size(); at += 4) {
+                std::swap(out[at], out[at + 2]);
+            }
+        }
+        return apply_options(std::move(*image), precision, options);
+    }
+
     /**
      * A KTX2 file of Basis data holding one 2D image. With kept blocks it gives
      * every level as BC7, or BC6H for HDR data, otherwise the pixels of the first.
@@ -787,6 +966,10 @@ namespace {
             MF_ERROR(Journal::Component::IO, Journal::Context::FileIO, "KTX2: {}", reason);
             return std::nullopt;
         };
+
+        if (bytes.size() >= 16 && ktx2_value<uint32_t>(bytes, 12) != 0) {
+            return decode_raw_ktx2(bytes, options);
+        }
 
         basist::ktx2_transcoder file;
         if (bytes.size() > std::numeric_limits<uint32_t>::max()

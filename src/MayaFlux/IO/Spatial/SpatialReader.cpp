@@ -966,7 +966,7 @@ namespace {
             surface.sheen_color = { at(0), at(1), at(2) };
         } else {
             using Surface = Kakshya::MeshAssemblySurface;
-            static constexpr std::array<std::pair<std::string_view, float Surface::*>, 15> k_factors { {
+            static constexpr std::array<std::pair<std::string_view, float Surface::*>, 16> k_factors { {
                 { "ior", &Surface::ior },
                 { "transmission", &Surface::transmission },
                 { "thickness", &Surface::thickness },
@@ -982,6 +982,7 @@ namespace {
                 { "iridescenceIor", &Surface::iridescence_ior },
                 { "iridescenceThicknessMin", &Surface::iridescence_thickness_min },
                 { "iridescenceThicknessMax", &Surface::iridescence_thickness_max },
+                { "dispersion", &Surface::dispersion },
             } };
             for (const auto& [field, member] : k_factors) {
                 if (name == field) {

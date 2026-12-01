@@ -1054,7 +1054,7 @@ namespace {
                 OFloatProperty(params, "normalScale").set(surface->normal_scale);
                 OFloatProperty(params, "occlusionStrength").set(surface->occlusion_strength);
                 OBoolProperty(params, "unlit").set(Alembic::Util::bool_t(surface->unlit));
-                const std::array<std::pair<const char*, float>, 14> factors { {
+                const std::array<std::pair<const char*, float>, 15> factors { {
                     { "ior", surface->ior },
                     { "transmission", surface->transmission },
                     { "thickness", surface->thickness },
@@ -1069,6 +1069,7 @@ namespace {
                     { "iridescence", surface->iridescence },
                     { "iridescenceIor", surface->iridescence_ior },
                     { "iridescenceThicknessMin", surface->iridescence_thickness_min },
+                    { "dispersion", surface->dispersion },
                 } };
                 for (const auto& [name, value] : factors) {
                     OFloatProperty(params, name).set(value);

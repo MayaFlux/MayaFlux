@@ -294,6 +294,9 @@ namespace {
             .name = name,
             .dual_quaternion = skin && skin->blend == Kakshya::MeshSkinBlend::DualQuaternion,
         };
+        if (skin && skin->blend == Kakshya::MeshSkinBlend::Mixed) {
+            record.dual_shares = skin->dual_shares;
+        }
         append_matrix(record.transform, transform);
         for (const auto& joint : palette) {
             append_matrix(record.palette, joint);

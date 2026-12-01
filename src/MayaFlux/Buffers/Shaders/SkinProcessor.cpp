@@ -14,7 +14,7 @@ namespace {
     constexpr uint32_t k_rest_words = 10;
     constexpr uint32_t k_mesh_vertex_words = sizeof(Kakshya::MeshVertex) / sizeof(float);
 
-    constexpr std::array<std::string_view, 8> k_names { "rest", "joints", "weights", "palette", "vertices", "deltas", "morph_weights", "ranges" };
+    constexpr std::array<std::string_view, 9> k_names { "rest", "joints", "weights", "palette", "vertices", "deltas", "morph_weights", "ranges", "shares" };
 
 } // namespace
 
@@ -51,12 +51,14 @@ Portal::Graphics::ShaderSpec skin_spec(uint32_t workgroup)
         .ssbo("deltas", BindingDirection::Input, GpuDataFormat::FLOAT32)
         .ssbo("morph_weights", BindingDirection::Input, GpuDataFormat::FLOAT32)
         .ssbo("ranges", BindingDirection::Input, GpuDataFormat::UINT32)
+        .ssbo("shares", BindingDirection::Input, GpuDataFormat::FLOAT32)
         .pc("first_vertex", GpuDataFormat::UINT32)
         .pc("vertex_count", GpuDataFormat::UINT32)
         .pc("stride_words", GpuDataFormat::UINT32)
         .pc("palette_base", GpuDataFormat::UINT32)
         .pc("target_count", GpuDataFormat::UINT32)
         .pc("dual_quaternion", GpuDataFormat::UINT32)
+        .pc("dual_base", GpuDataFormat::UINT32)
         .workgroup(workgroup)
         .build();
 }
@@ -88,7 +90,12 @@ SkinProcessor::SkinProcessor(
     m_params.vertex_count = static_cast<uint32_t>(vertices);
     m_params.stride_words = k_mesh_vertex_words;
     m_params.target_count = static_cast<uint32_t>(target_count());
-    m_params.dual_quaternion = m_skin && m_skin->blend == Kakshya::MeshSkinBlend::DualQuaternion ? 1U : 0U;
+    if (m_skin && m_skin->blend == Kakshya::MeshSkinBlend::DualQuaternion) {
+        m_params.dual_quaternion = 1U;
+    } else if (m_skin && m_skin->blend == Kakshya::MeshSkinBlend::Mixed) {
+        m_params.dual_quaternion = 2U;
+        m_params.dual_base = static_cast<uint32_t>(m_skin->joint_count());
+    }
     pack_rest(rest_vertices);
 
     std::vector<Kakshya::MeshVertex> base(vertices);
@@ -230,7 +237,9 @@ void SkinProcessor::on_attach(const std::shared_ptr<Buffer>& buffer)
         && m_state_buffer->declare_state(field_name("joints"), influences, sizeof(uint32_t), false)
         && m_state_buffer->declare_state(field_name("weights"), influences, sizeof(float), false)
         && m_state_buffer->declare_state(field_name("ranges"), vertices + 1, sizeof(uint32_t), false)
-        && m_state_buffer->declare_state(field_name("palette"), joint_count() * 16, sizeof(float), false)
+        && m_state_buffer->declare_state(field_name("palette"),
+            joint_count() * 16 * (m_params.dual_quaternion == 2U ? 2 : 1), sizeof(float), false)
+        && m_state_buffer->declare_state(field_name("shares"), vertices, sizeof(float), false)
         && m_state_buffer->declare_state(field_name("deltas"), m_deltas.size(), sizeof(float), false)
         && m_state_buffer->declare_state(field_name("morph_weights"), std::max<size_t>(1, target_count()), sizeof(float), false);
     if (!declared) {
@@ -254,6 +263,12 @@ void SkinProcessor::on_attach(const std::shared_ptr<Buffer>& buffer)
         m_skin ? m_skin->influence_offsets.data() : no_ranges.data(), (vertices + 1) * sizeof(uint32_t), m_staging);
     upload_back_buffer(m_state_buffer->write_state_slot(field_name("deltas")),
         m_deltas.data(), m_deltas.size() * sizeof(float), m_staging);
+    std::vector<float> shares(vertices, 0.0F);
+    if (m_params.dual_quaternion == 2U) {
+        std::copy_n(m_skin->dual_shares.begin(), std::min(shares.size(), m_skin->dual_shares.size()), shares.begin());
+    }
+    upload_back_buffer(m_state_buffer->write_state_slot(field_name("shares")),
+        shares.data(), shares.size() * sizeof(float), m_staging);
     m_rest_pending = false;
     m_uploaded_revision = 0;
     m_uploaded_weight_revision = 0;
@@ -301,11 +316,13 @@ bool SkinProcessor::on_before_execute(
         if (!held || held->size() != joint_count()) {
             return false;
         }
-        const auto packed = m_params.dual_quaternion != 0
-            ? Kinesis::rotation_stretch_factors(*held)
-            : std::vector<glm::mat4> {};
+        std::vector<glm::mat4> sent = m_params.dual_quaternion == 1U ? std::vector<glm::mat4> {} : *held;
+        if (m_params.dual_quaternion != 0) {
+            const auto packed = Kinesis::rotation_stretch_factors(*held);
+            sent.insert(sent.end(), packed.begin(), packed.end());
+        }
         upload_back_buffer(m_state_buffer->write_state_slot(field_name("palette")),
-            m_params.dual_quaternion != 0 ? packed.data() : held->data(), held->size() * sizeof(glm::mat4), m_staging);
+            sent.data(), sent.size() * sizeof(glm::mat4), m_staging);
         m_uploaded_revision = revision;
     }
 

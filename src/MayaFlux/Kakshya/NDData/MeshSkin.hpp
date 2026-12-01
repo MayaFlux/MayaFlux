@@ -5,7 +5,8 @@ namespace MayaFlux::Kakshya {
 /** @brief How the joints of a vertex are combined. */
 enum class MeshSkinBlend : uint8_t {
     Linear, ///< Their matrices, summed by weight.
-    DualQuaternion ///< Their rotations and translations as dual quaternions, their stretch by matrix sum.
+    DualQuaternion, ///< Their rotations and translations as dual quaternions, their stretch by matrix sum.
+    Mixed ///< Both, each vertex taking its share of the second from MeshSkin::dual_shares.
 };
 
 /**
@@ -29,6 +30,7 @@ struct MeshSkin {
     std::vector<uint32_t> influence_joints;
     std::vector<float> influence_weights;
     MeshSkinBlend blend { MeshSkinBlend::Linear };
+    std::vector<float> dual_shares; ///< One per vertex under MeshSkinBlend::Mixed, zero for linear.
 
     /** @brief Joints the skin is bound to. */
     [[nodiscard]] size_t joint_count() const noexcept { return inverse_bind.size(); }
@@ -92,6 +94,7 @@ struct MeshSkin {
             || influence_offsets.back() != influence_joints.size()
             || influence_joints.size() != influence_weights.size()
             || (vertices != 0 && vertex_count() != vertices)
+            || (blend == MeshSkinBlend::Mixed && dual_shares.size() != vertex_count())
             || !std::ranges::is_sorted(influence_offsets)) {
             return false;
         }

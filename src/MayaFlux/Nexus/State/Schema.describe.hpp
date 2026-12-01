@@ -225,6 +225,7 @@ struct Description<::MayaFlux::Nexus::State::InstanceRecord> {
             Member<&::MayaFlux::Nexus::State::InstanceRecord::palette> { "palette" },
             Member<&::MayaFlux::Nexus::State::InstanceRecord::visible> { "visible" },
             Member<&::MayaFlux::Nexus::State::InstanceRecord::dual_quaternion> { "dual_quaternion" },
+            Member<&::MayaFlux::Nexus::State::InstanceRecord::dual_shares> { "dual_shares" },
         };
     }
 };

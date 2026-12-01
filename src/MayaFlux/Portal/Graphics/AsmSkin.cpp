@@ -10,7 +10,9 @@
  * left over, so a vertex no joint moves stays where it is. With dual_quaternion zero the entries are
  * matrices and are summed. Otherwise each holds a stretch, a translation and a quaternion: the
  * stretches are summed, the rotations and translations are summed as dual quaternions, each turned
- * to the half of the sum so far, and the normalised result follows the stretch. The blended matrix
+ * to the half of the sum so far, and the normalised result follows the stretch. With it two, both
+ * are made, the matrices from palette_base and the packed entries from dual_base further on, and
+ * each element moves from the first to the second by the vertex's share. The blended matrix
  * carries the position, its upper 3x3 carries the tangent, and the
  * cofactor of that 3x3 carries the normal, which is exact under non uniform scale and needs no
  * inverse. The tangent's handedness follows the sign of the 3x3's determinant.
@@ -45,6 +47,7 @@ namespace {
             const std::string& deltas = spec.bindings[5].name;
             const std::string& morph_weights = spec.bindings[6].name;
             const std::string& ranges = spec.bindings[7].name;
+            const std::string& shares = spec.bindings[8].name;
 
             m_text += "%main = OpFunction %void None %voidfn\n";
             m_text += "%entry = OpLabel\n";
@@ -56,6 +59,7 @@ namespace {
             const Id base = push_constant(3);
             const Id targets = push_constant(4);
             const Id dual_flag = push_constant(5);
+            const Id dual_base = push_constant(6);
 
             const Id inside = ins("%bool", "OpULessThan", { v, count });
             m_text += "OpSelectionMerge %sk_end None\n";
@@ -101,18 +105,43 @@ namespace {
 
             const Id begin = load_u32(ranges, v);
             const Id end = load_u32(ranges, uadd(v, one));
-            const Id dual = ins("%bool", "OpINotEqual", { dual_flag, zero });
+            const Id two = u(2);
+            const Id mixed = ins("%bool", "OpIEqual", { dual_flag, two });
             m_text += "OpSelectionMerge %sk_blended None\n";
-            m_text += "OpBranchConditional " + dual + " %sk_dq_pre %sk_lin_pre\n";
+            m_text += "OpBranchConditional " + mixed + " %sk_mix %sk_one\n";
 
             const Influences influences { joints, weights, palette, begin, end, base };
-            const std::array<Id, 16> linear = blend_matrices(influences);
-            const std::array<Id, 16> turned = blend_dual_quaternions(influences);
+
+            m_text += "%sk_mix = OpLabel\n";
+            const Influences packed { joints, weights, palette, begin, end, uadd(base, dual_base) };
+            m_text += "OpBranch %sk_mixlin_pre\n";
+            const std::array<Id, 16> mix_linear = blend_matrices(influences, "mixlin", "%sk_mixdq_pre");
+            const std::array<Id, 16> mix_turned = blend_dual_quaternions(packed, "mixdq", "%sk_mix_join");
+            m_text += "%sk_mix_join = OpLabel\n";
+            const Id share = load_f32(shares, v);
+            std::array<Id, 16> between;
+            for (const uint32_t e : k_elements) {
+                between[e] = fadd(mix_linear[e], fmul(share, fsub(mix_turned[e], mix_linear[e])));
+            }
+            m_text += "OpBranch %sk_blended\n";
+
+            m_text += "%sk_one = OpLabel\n";
+            const Id dual = ins("%bool", "OpINotEqual", { dual_flag, zero });
+            m_text += "OpSelectionMerge %sk_one_done None\n";
+            m_text += "OpBranchConditional " + dual + " %sk_dq_pre %sk_lin_pre\n";
+            const std::array<Id, 16> linear = blend_matrices(influences, "lin", "%sk_one_done");
+            const std::array<Id, 16> turned = blend_dual_quaternions(influences, "dq", "%sk_one_done");
+            m_text += "%sk_one_done = OpLabel\n";
+            std::array<Id, 16> single;
+            for (const uint32_t e : k_elements) {
+                single[e] = ins("%f32", "OpPhi", { linear[e], "%sk_lin_end", turned[e], "%sk_dq_end" });
+            }
+            m_text += "OpBranch %sk_blended\n";
 
             m_text += "%sk_blended = OpLabel\n";
             std::array<Id, 16> m;
             for (const uint32_t e : k_elements) {
-                m[e] = ins("%f32", "OpPhi", { linear[e], "%sk_lin_end", turned[e], "%sk_dq_end" });
+                m[e] = ins("%f32", "OpPhi", { between[e], "%sk_mix_join", single[e], "%sk_one_done" });
             }
 
             const Vec3 a0 { m[0], m[1], m[2] };
@@ -204,11 +233,11 @@ namespace {
             return held;
         }
 
-        /** The weighted sum of the joint matrices, from the block sk_lin_pre to sk_lin_end. */
-        std::array<Id, 16> blend_matrices(const Influences& in)
+        /** The weighted sum of the joint matrices, in blocks of @p name from its pre to its end, then to @p next. */
+        std::array<Id, 16> blend_matrices(const Influences& in, const std::string& name, const std::string& next)
         {
-            m_text += "%sk_lin_pre = OpLabel\n";
-            const auto sums = influence_loop("lin", in, k_elements.size() + 1,
+            m_text += "%sk_" + name + "_pre = OpLabel\n";
+            const auto sums = influence_loop(name, in, k_elements.size() + 1,
                 [&](const Id& entry, const Id& weight, const std::vector<Id>& held) {
                     std::vector<Id> values;
                     for (size_t k = 0; k < k_elements.size(); ++k) {
@@ -224,14 +253,14 @@ namespace {
                 const uint32_t e = k_elements[k];
                 m[e] = e == 0 || e == 5 || e == 10 ? fadd(sums[k], leftover) : sums[k];
             }
-            m_text += "OpBranch %sk_lin_end\n";
-            m_text += "%sk_lin_end = OpLabel\n";
-            m_text += "OpBranch %sk_blended\n";
+            m_text += "OpBranch %sk_" + name + "_end\n";
+            m_text += "%sk_" + name + "_end = OpLabel\n";
+            m_text += "OpBranch " + next + "\n";
             return m;
         }
 
-        /** The dual quaternion blend after the summed stretch, from sk_dq_pre to sk_dq_end. */
-        std::array<Id, 16> blend_dual_quaternions(const Influences& in)
+        /** The dual quaternion blend after the summed stretch, in blocks of @p name as blend_matrices(). */
+        std::array<Id, 16> blend_dual_quaternions(const Influences& in, const std::string& name, const std::string& next)
         {
             constexpr std::array<uint32_t, 9> stretch_words { 0, 1, 2, 4, 5, 6, 8, 9, 10 };
             constexpr std::array<uint32_t, 3> translation_words { 3, 7, 11 };
@@ -240,8 +269,8 @@ namespace {
             constexpr size_t k_dual = 13;
             constexpr size_t k_total = 17;
 
-            m_text += "%sk_dq_pre = OpLabel\n";
-            const auto sums = influence_loop("dq", in, k_total + 1,
+            m_text += "%sk_" + name + "_pre = OpLabel\n";
+            const auto sums = influence_loop(name, in, k_total + 1,
                 [&](const Id& entry, const Id& weight, const std::vector<Id>& held) {
                     const auto word = [&](uint32_t at) { return load_f32(in.palette, uadd(entry, u(at))); };
                     std::vector<Id> values(k_total + 1);
@@ -322,9 +351,9 @@ namespace {
             m[12] = translation.x;
             m[13] = translation.y;
             m[14] = translation.z;
-            m_text += "OpBranch %sk_dq_end\n";
-            m_text += "%sk_dq_end = OpLabel\n";
-            m_text += "OpBranch %sk_blended\n";
+            m_text += "OpBranch %sk_" + name + "_end\n";
+            m_text += "%sk_" + name + "_end = OpLabel\n";
+            m_text += "OpBranch " + next + "\n";
             return m;
         }
 
@@ -436,12 +465,12 @@ namespace {
 std::string emit_skin(const ShaderSpec& spec)
 {
     using Format = Kakshya::GpuDataFormat;
-    constexpr std::array<Format, 8> formats {
+    constexpr std::array<Format, 9> formats {
         Format::FLOAT32, Format::UINT32, Format::FLOAT32, Format::FLOAT32,
-        Format::FLOAT32, Format::FLOAT32, Format::FLOAT32, Format::UINT32
+        Format::FLOAT32, Format::FLOAT32, Format::FLOAT32, Format::UINT32, Format::FLOAT32
     };
 
-    bool shaped = spec.bindings.size() == formats.size() && spec.pc_fields.size() == 6;
+    bool shaped = spec.bindings.size() == formats.size() && spec.pc_fields.size() == 7;
     for (size_t i = 0; shaped && i < formats.size(); ++i) {
         shaped = spec.bindings[i].format == formats[i];
     }

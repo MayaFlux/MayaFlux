@@ -135,6 +135,7 @@ struct Description<::MayaFlux::Kakshya::MeshAssemblySurface> {
             Member<&::MayaFlux::Kakshya::MeshAssemblySurface::iridescence_ior> { "iridescence_ior" },
             Member<&::MayaFlux::Kakshya::MeshAssemblySurface::iridescence_thickness_min> { "iridescence_thickness_min" },
             Member<&::MayaFlux::Kakshya::MeshAssemblySurface::iridescence_thickness_max> { "iridescence_thickness_max" },
+            Member<&::MayaFlux::Kakshya::MeshAssemblySurface::dispersion> { "dispersion" },
         };
     }
 };

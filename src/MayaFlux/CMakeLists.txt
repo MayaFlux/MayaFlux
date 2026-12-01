@@ -167,6 +167,12 @@ function(mayaflux_library_requirements target)
     endif()
 
     target_link_libraries(${target} PRIVATE basisu_transcoder)
+    if(WIN32)
+        target_link_libraries(${target} PRIVATE
+            $<IF:$<TARGET_EXISTS:zstd::libzstd_shared>,zstd::libzstd_shared,zstd::libzstd_static>)
+    else()
+        target_link_libraries(${target} PRIVATE PkgConfig::ZSTD)
+    endif()
 endfunction()
 
 mayaflux_library_requirements(MayaFluxHeavy)

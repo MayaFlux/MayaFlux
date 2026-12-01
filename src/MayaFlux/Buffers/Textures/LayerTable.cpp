@@ -399,8 +399,8 @@ std::optional<Kakshya::ImageData> LayerTable::download_image(
 
 namespace {
 
-    constexpr uint32_t k_surface_images = 18;
-    constexpr uint32_t k_surface_values = 47;
+    constexpr uint32_t k_surface_images = 19;
+    constexpr uint32_t k_surface_values = 49;
 
 }
 
