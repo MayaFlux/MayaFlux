@@ -20,7 +20,8 @@ enum class SourceShape : uint8_t {
     Sphere, ///< extent.x is the radius. Intensity is radiance, as for the shapes below.
     Disk, ///< extent.x is the radius; shines along forward.
     Rectangle, ///< extent is width along local +X and height; shines along forward.
-    Tube ///< extent.x is the radius and extent.y the length, along local +X.
+    Tube, ///< extent.x is the radius and extent.y the length, along local +X.
+    Ambient ///< Arrives from every side at every point, so no placement reaches it. Intensity is radiance.
 };
 
 /**

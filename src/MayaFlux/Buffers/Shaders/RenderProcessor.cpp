@@ -730,6 +730,24 @@ void RenderProcessor::set_geometry_transform_source(std::function<glm::mat4()> f
     m_geometry_transform.reset();
 }
 
+void RenderProcessor::layer_geometry_transform(std::shared_ptr<Memory::SnapshotCell<glm::mat4>> placement)
+{
+    if (!placement) {
+        return;
+    }
+    std::function<glm::mat4()> outer = m_geometry_transform_source;
+    if (!outer && m_geometry_transform) {
+        outer = [matrix = *m_geometry_transform] { return matrix; };
+    }
+    set_geometry_transform_source([cell = std::move(placement), outer = std::move(outer)] {
+        glm::mat4 own { 1.0F };
+        if (const auto held = cell->read()) {
+            own = *held;
+        }
+        return outer ? outer() * own : own;
+    });
+}
+
 void RenderProcessor::bind_image(uint32_t binding, const std::shared_ptr<Core::VKImage>& texture)
 {
     if (!texture || !texture->is_initialized() || !texture->get_image_view()) {

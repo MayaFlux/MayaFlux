@@ -1,6 +1,7 @@
 #include "MotionReflow.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
+#include "MayaFlux/Kinesis/MatrixTransforms.hpp"
 #include "MayaFlux/Buffers/Network/RecordedGeometryBuffer.hpp"
 #include "MayaFlux/Nodes/Network/InstanceNetwork.hpp"
 #include "MayaFlux/Nodes/Network/MeshNetwork.hpp"
@@ -20,6 +21,8 @@ FrameOperation<Kakshya::MeshAssemblyLocals> placement_edit(
             edit(std::span<glm::mat4>(locals), context);
             auto edited = Kakshya::resolve_world(*assembly, std::move(locals));
             edited.weights = frame->weights;
+            edited.hidden = frame->hidden;
+            edited.lenses = frame->lenses;
             return std::make_shared<const Kakshya::MeshAssemblyLocals>(std::move(edited));
         });
 }
@@ -38,6 +41,7 @@ FrameOperation<Kakshya::MeshAssemblyLocals> placement_time_offset(
 
             std::vector<glm::mat4> locals = frame->matrices;
             auto weights = frame->weights;
+            auto hidden = frame->hidden;
             std::map<double, std::shared_ptr<const Kakshya::MeshAssemblyLocals>> read;
             bool moved = false;
 
@@ -65,6 +69,9 @@ FrameOperation<Kakshya::MeshAssemblyLocals> placement_time_offset(
                 if (row < other->weights.size() && row < weights.size()) {
                     weights[row] = other->weights[row];
                 }
+                if (row < other->hidden.size() && row < hidden.size()) {
+                    hidden[row] = other->hidden[row];
+                }
                 moved = true;
             }
 
@@ -73,6 +80,8 @@ FrameOperation<Kakshya::MeshAssemblyLocals> placement_time_offset(
             }
             auto offsetted = Kakshya::resolve_world(*assembly, std::move(locals));
             offsetted.weights = std::move(weights);
+            offsetted.hidden = std::move(hidden);
+            offsetted.lenses = frame->lenses;
             return std::make_shared<const Kakshya::MeshAssemblyLocals>(std::move(offsetted));
         });
 }
@@ -246,7 +255,17 @@ MotionReflow::Sink viewpoint_sink(
         if (!frame || !cell || row >= frame->world.size() || !cell->drives(driver)) {
             return;
         }
-        cell->write(driver, { frame->world[row], still ? *still : cell->read().second });
+        const auto parts = Kinesis::decompose_transform(frame->world[row]);
+        if (!parts) {
+            return;
+        }
+        const auto rigid = Kinesis::compose_transform(std::get<0>(*parts), std::get<1>(*parts), glm::vec3(1.0F));
+        const auto lens = std::ranges::find(frame->lenses, row, &std::pair<uint64_t, Kakshya::MeshAssemblyLens>::first);
+        if (lens != frame->lenses.end()) {
+            cell->write(driver, { rigid, Kakshya::frustum_of(lens->second) });
+            return;
+        }
+        cell->write(driver, { rigid, still ? *still : cell->read().second });
     };
 }
 

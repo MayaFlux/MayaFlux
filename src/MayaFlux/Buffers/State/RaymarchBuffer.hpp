@@ -3,8 +3,11 @@
 #include "MayaFlux/Buffers/Geometry/MeshBuffer.hpp"
 
 #include "RaymarchProcessor.hpp"
+#include "MayaFlux/Transitive/Memory/SnapshotCell.hpp"
 
 namespace MayaFlux::Buffers {
+
+class VolumeGridBuffer;
 
 /**
  * @class RaymarchBuffer
@@ -55,6 +58,14 @@ public:
      */
     void setup_rendering(const RenderConfig& config);
 
+    /**
+     * @brief Draw with the placement of a volume, as it is now and as it changes.
+     * @param volume The volume whose VolumeGridBuffer::set_placement to follow. Null does nothing.
+     *
+     * Call once, before or after setup_rendering.
+     */
+    void follow_placement(const std::shared_ptr<VolumeGridBuffer>& volume);
+
     /** @brief The march staging stage, valid after setup_processors. */
     [[nodiscard]] std::shared_ptr<RaymarchProcessor> march_processor() const { return m_march_processor; }
 
@@ -67,6 +78,7 @@ private:
     size_t m_field_bytes;
 
     std::shared_ptr<RaymarchProcessor> m_march_processor;
+    std::shared_ptr<Memory::SnapshotCell<glm::mat4>> m_followed;
 };
 
 } // namespace MayaFlux::Buffers

@@ -21,8 +21,8 @@ using VolumeReflowBuilder = ReflowBuilder<Kakshya::VolumeData>;
  * Every field of the frame the buffer declares is written together through
  * VolumeGridBuffer::write_fields, in single precision, a vector field padded from vec3 to the
  * vec4 the buffer stores. Each goes into the field's write slot and becomes the one read, so a
- * surface, a raymarch or a simulation chain on the buffer sees the new frame whole. A frame's
- * volume_placement is not applied: place what draws the volume.
+ * surface, a raymarch or a simulation chain on the buffer sees the new frame whole. The frame's
+ * volume_placement, identity where it has none, is given to VolumeGridBuffer::set_placement.
  *
  * What the sink needs of the frame is checked, and each failure is logged once until it
  * clears: the frame's lattice must equal the buffer's, and a field the buffer does not

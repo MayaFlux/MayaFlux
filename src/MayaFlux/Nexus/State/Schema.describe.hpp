@@ -22,6 +22,7 @@ struct Description<::MayaFlux::Nexus::State::AssetRecord> {
             Member<&::MayaFlux::Nexus::State::AssetRecord::instances> { "instances" },
             Member<&::MayaFlux::Nexus::State::AssetRecord::table> { "table" },
             Member<&::MayaFlux::Nexus::State::AssetRecord::resolution> { "resolution" },
+            Member<&::MayaFlux::Nexus::State::AssetRecord::placement> { "placement" },
             Member<&::MayaFlux::Nexus::State::AssetRecord::realize> { "realize" },
             Member<&::MayaFlux::Nexus::State::AssetRecord::bounds_min> { "bounds_min" },
             Member<&::MayaFlux::Nexus::State::AssetRecord::bounds_max> { "bounds_max" },
@@ -82,6 +83,7 @@ struct Description<::MayaFlux::Nexus::State::CarriedRecord> {
             Member<&::MayaFlux::Nexus::State::CarriedRecord::row> { "row" },
             Member<&::MayaFlux::Nexus::State::CarriedRecord::fabric> { "fabric" },
             Member<&::MayaFlux::Nexus::State::CarriedRecord::entity> { "entity" },
+            Member<&::MayaFlux::Nexus::State::CarriedRecord::released> { "released" },
         };
     }
 };

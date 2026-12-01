@@ -518,6 +518,9 @@ namespace {
                 record->resolution = { volume->get_width(), volume->get_height(), volume->get_depth() };
                 record->bounds_min = volume->get_bounds().min;
                 record->bounds_max = volume->get_bounds().max;
+                if (const auto placement = volume->get_placement(); placement != glm::mat4(1.0F)) {
+                    append_matrix(record->placement, placement);
+                }
             }
             return record;
         }
@@ -884,7 +887,14 @@ std::vector<State::MotionRecord> StateEncoder::save_motions(
                         here = fabric->get_agent(live->id()) == live;
                     }
                     if (here) {
-                        record.carried.push_back({ .row = row, .fabric = label, .entity = live->id() });
+                        bool released = false;
+                        if constexpr (std::is_same_v<Principal, Agent>) {
+                            const auto locus = std::dynamic_pointer_cast<Locus>(live);
+                            released = locus && locus->view()
+                                && (locus->is_following() || locus->view()->drives(locus->driver()));
+                        }
+                        record.carried.push_back(
+                            { .row = row, .fabric = label, .entity = live->id(), .released = released });
                         return;
                     }
                 }

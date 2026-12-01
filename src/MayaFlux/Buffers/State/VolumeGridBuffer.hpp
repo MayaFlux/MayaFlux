@@ -7,6 +7,7 @@
 #include "MayaFlux/Buffers/Staging/StagingUtils.hpp"
 
 #include "InfluxProcessor.hpp"
+#include "MayaFlux/Transitive/Memory/SnapshotCell.hpp"
 
 namespace MayaFlux::Buffers {
 
@@ -360,6 +361,22 @@ public:
      */
     [[nodiscard]] std::optional<uint32_t> get_live_vertex_count() const;
 
+    /**
+     * @brief Place what the volume draws, inside whatever transform its renderers already have.
+     * @param placement As Kakshya::volume_placement: a lattice point p is drawn at placement * p.
+     *
+     * Fields, lattice and bounds are unchanged. An identity given before any other placement
+     * does nothing. A renderer made after a call is reached by the next one. For the graphics
+     * thread.
+     */
+    void set_placement(const glm::mat4& placement);
+
+    /** @brief The placement drawn with, identity until set. */
+    [[nodiscard]] glm::mat4 get_placement() const;
+
+    /** @brief The cell set_placement writes, for another renderer to draw with. */
+    [[nodiscard]] const std::shared_ptr<Memory::SnapshotCell<glm::mat4>>& placement_cell() const { return m_placement; }
+
     /** @brief The lattice every field is discretized over. */
     [[nodiscard]] const Kinesis::Lattice3D& get_lattice() const { return m_lattice; }
 
@@ -631,7 +648,14 @@ private:
     std::unordered_map<std::string, Field> m_fields;
 
     void settle_transfers();
+    void place_renderers();
     std::optional<SurfaceConfig> m_surface;
+
+    std::shared_ptr<Memory::SnapshotCell<glm::mat4>> m_placement {
+        std::make_shared<Memory::SnapshotCell<glm::mat4>>(glm::mat4(1.0F))
+    };
+    std::vector<std::weak_ptr<RenderProcessor>> m_placed;
+    bool m_is_placed {};
 
     std::shared_ptr<VKBuffer> m_transfer_staging; ///< Reused across seed and read calls.
     std::shared_ptr<VolumeSurfaceProcessor> m_surface_processor;

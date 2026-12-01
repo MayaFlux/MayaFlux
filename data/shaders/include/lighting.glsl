@@ -18,12 +18,13 @@
 #define LIGHT_DISK 4u
 #define LIGHT_RECTANGLE 5u
 #define LIGHT_TUBE 6u
+#define LIGHT_AMBIENT 7u
 
 struct Light {
     vec3 position;
     /**
      * Radiant intensity for point and spot lights, irradiance for directional
-     * ones, radiance for sphere, disk, rectangle and tube lights.
+     * ones, radiance for sphere, disk, rectangle, tube and ambient lights.
      */
     float intensity;
     /** Linear colour. */
@@ -258,11 +259,19 @@ vec3 area_light_contribution(
 /**
  * Radiance one light adds toward view. A zero normal marks geometry without a
  * surface direction, such as points and lines: it receives from every side and
- * reflects diffusely.
+ * reflects diffusely. An ambient light adds the base colour times its radiance,
+ * whatever the position, normal and view.
  */
 vec3 light_contribution(
     Light light, SurfaceResponse surface, vec3 at, vec3 normal, vec3 view, float specular_albedo, LobeFit fit)
 {
+    if (light.kind == LIGHT_AMBIENT) {
+        vec3 added = surface.base_color * light.color * light.intensity;
+#ifdef MF_SURFACE_LAYERS
+        added *= 1.0 - surface_layers.transmission * (1.0 - surface.metallic);
+#endif
+        return added;
+    }
     if (light.kind >= LIGHT_SPHERE) {
         return area_light_contribution(light, surface, at, normal, view, specular_albedo, fit);
     }

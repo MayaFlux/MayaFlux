@@ -296,6 +296,45 @@ void VolumeGridBuffer::setup_rendering(const RenderConfig& config)
     get_processing_chain()->add_final_processor(m_render_processor, shared_from_this());
 
     m_render_processor->set_vertex_range(0, 0);
+
+    if (m_is_placed) {
+        place_renderers();
+    }
+}
+
+void VolumeGridBuffer::set_placement(const glm::mat4& placement)
+{
+    if (!m_is_placed && placement == glm::mat4(1.0F)) {
+        return;
+    }
+    m_is_placed = true;
+    if (placement != get_placement()) {
+        m_placement->publish(placement);
+    }
+    place_renderers();
+}
+
+glm::mat4 VolumeGridBuffer::get_placement() const
+{
+    const auto held = m_placement->read();
+    return held ? *held : glm::mat4(1.0F);
+}
+
+void VolumeGridBuffer::place_renderers()
+{
+    auto renderers = get_additional_render_processors();
+    if (auto primary = get_render_processor()) {
+        renderers.push_back(std::move(primary));
+    }
+
+    for (const auto& renderer : renderers) {
+        const bool known = std::ranges::any_of(m_placed,
+            [&renderer](const auto& placed) { return placed.lock() == renderer; });
+        if (!known) {
+            renderer->layer_geometry_transform(m_placement);
+            m_placed.emplace_back(renderer);
+        }
+    }
 }
 
 std::shared_ptr<InfluxProcessor> VolumeGridBuffer::influx(

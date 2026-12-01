@@ -233,7 +233,7 @@ vec3 surround_contribution(SurroundRef from, SurfaceResponse surface, vec3 norma
  * Colour of a surface point lit by the influences, as surface_lit_color() writes
  * it. eye is what view_eye() gives. A zero normal marks geometry without a surface
  * direction. emissive is added before tone mapping and occlusion scales the
- * light of the surroundings.
+ * light of the surroundings and of ambient influences.
  */
 vec3 influence_shade_surface(
     SurfaceResponse surface, vec3 at, vec3 normal, vec4 eye, vec3 emissive, float occlusion)
@@ -261,15 +261,17 @@ vec3 influence_shade_surface(
 
     InfluenceRecord pushed = InfluenceRecord(
         position, intensity, color, radius, size, shape, extent, direction, cone_inner, attenuation, cone_outer, right);
-    if (pushed.radius > 0.0 || pushed.shape == 1u) {
-        total += light_contribution(influence_as_light(pushed), surface, at, normal, view, specular_albedo, fit);
+    if (pushed.radius > 0.0 || pushed.shape == 1u || pushed.shape == 6u) {
+        total += light_contribution(influence_as_light(pushed), surface, at, normal, view, specular_albedo, fit)
+            * (pushed.shape == 6u ? occlusion : 1.0);
     }
 
     if (any(notEqual(influence_list_address, uvec2(0u)))) {
         InfluenceListRef list = InfluenceListRef(influence_list_address);
         for (uint i = 0u; i < list.count; ++i) {
             total += light_contribution(
-                influence_as_light(list.records[i]), surface, at, normal, view, specular_albedo, fit);
+                         influence_as_light(list.records[i]), surface, at, normal, view, specular_albedo, fit)
+                * (list.records[i].shape == 6u ? occlusion : 1.0);
         }
     }
 

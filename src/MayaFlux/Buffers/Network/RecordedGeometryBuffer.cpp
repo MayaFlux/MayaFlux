@@ -145,19 +145,7 @@ void RecordedGeometryBuffer::set_placement(const glm::mat4& placement)
             continue;
         }
 
-        std::function<glm::mat4()> outer = renderer->get_geometry_transform_source();
-        if (!outer) {
-            if (const auto& fixed = renderer->get_geometry_transform()) {
-                outer = [matrix = *fixed] { return matrix; };
-            }
-        }
-        renderer->set_geometry_transform_source([cell = m_placement, outer = std::move(outer)] {
-            glm::mat4 own { 1.0F };
-            if (const auto held = cell->read()) {
-                own = *held;
-            }
-            return outer ? outer() * own : own;
-        });
+        renderer->layer_geometry_transform(m_placement);
         m_placed.emplace_back(renderer);
     }
 }

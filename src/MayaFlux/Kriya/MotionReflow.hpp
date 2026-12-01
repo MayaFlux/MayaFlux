@@ -128,10 +128,11 @@ using PlacementEdit = std::function<void(std::span<glm::mat4> locals, const Fram
  * @brief A sink that drives a viewpoint cell with a camera row of an assembly.
  * @param view The viewpoint, held weakly.
  * @param driver An id the cell's join() gave. Nothing is written until the cell is handed to it.
- * @param row The row that places the camera. The frame needs its world placements.
+ * @param row The row that places the camera. The frame needs its world placements, whose scale
+ *        is left out.
  * @param assembly When given and the row's lens has no frames of its own, that lens's frustum is
- *        written with each placement. Otherwise only the placement is, and frustum_sink writes
- *        the frustum.
+ *        written with each placement. A frame that holds the row's lens has its frustum written.
+ *        Otherwise only the placement is, and frustum_sink writes the frustum.
  *
  * @code
  * const auto path = view->join();

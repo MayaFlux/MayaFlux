@@ -1407,7 +1407,9 @@ namespace {
             .resolution = { record.resolution[0], record.resolution[1], record.resolution[2] },
             .bounds = { .min = *record.bounds_min, .max = *record.bounds_max },
         };
-        const auto data = reader.load(path, lattice);
+        IO::VolumeReadOptions options;
+        options.placement = record.placement.size() == 16 ? matrix_at(record.placement, 0) : glm::mat4(1.0F);
+        const auto data = reader.load(path, lattice, options);
         return data ? IO::Detail::create_volume_grid_buffer(manager, *data) : nullptr;
     }
 
@@ -1717,7 +1719,7 @@ StateDecoder::Moving StateDecoder::start_motions(const std::vector<State::Motion
             realization = realize_file(path, record.realize, record.bounds_min, record.bounds_max, realizing);
         }
 
-        const auto cell = std::make_shared<Memory::SnapshotCell<State::Carried>>();
+        const auto cell = std::make_shared<StateOrchestrator::CarriedCell>();
         auto reflows = orchestrator.start_motion(realization, record.motion, record.edge, true, cell);
         const auto& [placing, deforming, streaming] = reflows;
 
@@ -1749,7 +1751,7 @@ StateDecoder::Moving StateDecoder::start_motions(const std::vector<State::Motion
             }
         }
         result.motions.insert_or_assign(record.name, std::pair { realization, std::move(reflows) });
-        moving.emplace(record.name, cell);
+        moving.emplace(record.name, std::pair { cell, realization->assembly() });
     }
     return moving;
 }
@@ -1759,16 +1761,20 @@ void StateDecoder::carry(const std::vector<State::MotionRecord>& records, const 
     const std::function<Fabric*(const std::string&)>& fabric_named)
 {
     for (const auto& record : records) {
-        const auto cell = moving.find(record.name);
-        if (cell == moving.end()) {
+        const auto found = moving.find(record.name);
+        if (found == moving.end()) {
             continue;
         }
         State::Carried carried;
+        std::vector<uint64_t> released;
         for (const auto& held : record.carried) {
             const auto id = ids.find({ held.fabric, held.entity });
             Fabric* fabric = id == ids.end() ? nullptr : fabric_named(held.fabric);
             if (!fabric) {
                 continue;
+            }
+            if (held.released) {
+                released.push_back(held.row);
             }
             if (const auto emitter = fabric->get_emitter(id->second)) {
                 carried.emplace_back(held.row, std::weak_ptr<Emitter>(emitter));
@@ -1778,7 +1784,8 @@ void StateDecoder::carry(const std::vector<State::MotionRecord>& records, const 
                 carried.emplace_back(held.row, std::weak_ptr<Agent>(agent));
             }
         }
-        cell->second->publish(std::move(carried));
+        const auto& [cell, assembly] = found->second;
+        StateOrchestrator::publish_carried(*cell, assembly, carried, released);
     }
 }
 
