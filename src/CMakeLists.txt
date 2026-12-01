@@ -18,6 +18,7 @@ set_target_properties(lila_server PROPERTIES
 )
 
 if(WIN32)
+    target_link_options(lila_server PRIVATE /STACK:16777216)
     set_target_properties(lila_server PROPERTIES
         VS_DEBUGGER_ENVIRONMENT "PATH=${CMAKE_BINARY_DIR}/bin;$ENV{PATH}"
     )
@@ -53,6 +54,7 @@ set_target_properties(project_launcher PROPERTIES
 )
 
 if(WIN32)
+    target_link_options(project_launcher PRIVATE /STACK:16777216)
     add_custom_command(TARGET project_launcher POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             $<TARGET_RUNTIME_DLLS:project_launcher>
