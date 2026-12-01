@@ -64,11 +64,12 @@ struct MillSpec {
      * Lets a fragment shader run a gradient, dash or edge falloff along a
      * ribbon. Ignored when the layout carries no texture coordinates.
      *
-     * Point quad corners land in [MILL_POINT_UV_MARKER, +1] instead of [0, 1]
+     * Point quad corners land in [MILL_POINT_UV_MARKER, +1] and ribbon corners
+     * in [MILL_RIBBON_UV_MARKER, +1] instead of [0, 1]
      * (data/shaders/include/mill_shape.glsl), which is how a shared fragment
-     * shader tells a point quad from a ribbon or a passthrough triangle. Use
-     * mill_is_point() and mill_point_local_uv() rather than testing the
-     * threshold directly.
+     * shader tells them from a passthrough triangle. Use mill_surface_uv() for
+     * the local coordinates and mill_is_point() and mill_is_ribbon() rather than
+     * testing the thresholds directly.
      */
     bool synthesize_uv { true };
 

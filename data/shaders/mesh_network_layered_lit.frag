@@ -4,6 +4,7 @@
 #define MF_SURFACE_LAYERS
 #include "include/lighting_influence.glsl"
 #include "include/layer_surface_lit.glsl"
+#include "include/mill_marker.glsl"
 
 layout(location = 0) in vec3 in_color;
 layout(location = 1) in vec2 in_uv;
@@ -24,6 +25,8 @@ void main()
 {
     vec2 dx = dFdx(in_uv);
     vec2 dy = dFdy(in_uv);
+
+    surface_whole_triangle = !mill_is_shaped(in_uv);
 
     uint entry = slot_entry[in_slot];
     vec4 base = layer_present(entry, 0u)

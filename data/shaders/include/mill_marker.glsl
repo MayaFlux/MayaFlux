@@ -16,6 +16,13 @@ const float MILL_POINT_UV_MARKER = 10.0;
 /// (MARKER + b0, b1); the third is 1 - b0 - b1. It replaces the source UV.
 const float MILL_WIRE_UV_MARKER = 20.0;
 
+/// @brief UV threshold marking a milled line ribbon corner.
+///
+/// A ribbon corner uses [MARKER, MARKER + 1] instead of [0,1], where the mill
+/// synthesizes UVs. A ribbon keeping its source UV cannot be told from a
+/// triangle.
+const float MILL_RIBBON_UV_MARKER = 30.0;
+
 /// @brief Whether a milled fragment's UV marks it as a point-quad corner.
 bool mill_is_point(vec2 uv)
 {
@@ -26,7 +33,20 @@ bool mill_is_point(vec2 uv)
 ///        wireframe triangle.
 bool mill_is_wire(vec2 uv)
 {
-    return MILL_ACTIVE && uv.x >= MILL_WIRE_UV_MARKER;
+    return MILL_ACTIVE && uv.x >= MILL_WIRE_UV_MARKER && uv.x < MILL_RIBBON_UV_MARKER;
+}
+
+/// @brief Whether a milled fragment's UV marks it as part of a line ribbon.
+bool mill_is_ribbon(vec2 uv)
+{
+    return MILL_ACTIVE && uv.x >= MILL_RIBBON_UV_MARKER;
+}
+
+/// @brief Whether a fragment belongs to a shape the mill made, and so has no
+///        tangent frame: a point quad, a wire edge or a ribbon.
+bool mill_is_shaped(vec2 uv)
+{
+    return mill_is_point(uv) || mill_is_wire(uv) || mill_is_ribbon(uv);
 }
 
 #endif

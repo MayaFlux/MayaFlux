@@ -3,6 +3,7 @@
 #include "MayaFlux/Buffers/Network/InstanceNetworkBuffer.hpp"
 #include "MayaFlux/Buffers/Network/MeshNetworkBuffer.hpp"
 #include "MayaFlux/Buffers/Network/RecordedGeometryBuffer.hpp"
+#include "MayaFlux/Kakshya/NDData/SpatialAccess.hpp"
 #include "MayaFlux/Kinesis/Polyhedral/AffineBlend.hpp"
 #include "MayaFlux/Nodes/Network/InstanceNetwork.hpp"
 
@@ -134,6 +135,7 @@ std::shared_ptr<MeshAssemblyRealization> MeshAssemblyRealization::create(
                 static_cast<uint32_t>(capacity), spatial->topology,
                 options.bounds.value_or(bounds_of(*spatial)),
                 options.spatial_field ? options.spatial_field(part, row) : nullptr));
+            made.spatial_buffers.back()->set_unit_extents(Kakshya::spatial_widths_are_extents(*spatial));
             any = true;
         }
         if (any) {
@@ -415,7 +417,7 @@ size_t MeshAssemblyRealization::bind_layer_table(const std::shared_ptr<Buffers::
             }
             part.network_buffer->set_layer_table(table);
             ++given;
-        } else if (part.instances && part.instance_buffer && part.kind == Kakshya::MeshAssemblyRowKind::Mesh) {
+        } else if (part.instances && part.instance_buffer) {
             for (size_t i = 0; i < std::min(part.rows.size(), part.instances->slot_count()); ++i) {
                 auto& slot = part.instances->get_slot(static_cast<uint32_t>(i));
                 slot.texture = entry_of(part.rows[i]);

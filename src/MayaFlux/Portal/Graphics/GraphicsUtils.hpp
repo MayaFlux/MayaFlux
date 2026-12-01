@@ -418,6 +418,14 @@ struct RenderConfig {
     bool triangulate { false };
 
     /**
+     * @brief Take each vertex's scalar as the full width of its point or ribbon in
+     *        the geometry's own units, which draws through the mill.
+     *
+     * Unset leaves it to the buffer, which takes it from what it draws.
+     */
+    std::optional<bool> unit_extents;
+
+    /**
      * @brief Textures bound besides the default one, each under its shader binding name.
      *
      * An entry may carry its own sampler. A null image reserves the binding for a

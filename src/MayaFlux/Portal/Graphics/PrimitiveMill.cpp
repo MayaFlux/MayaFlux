@@ -453,7 +453,7 @@ namespace {
         body += "        write_pos(i, sw, po, pos);\n";
         body += "    }\n";
         body += "    if (fill == 2u) { write_uv(i, sw, uv_offset, wire_uv(corner % 3u)); }\n";
-        body += "    else if (synth_uv == 1u) { write_uv(i, sw, uv_offset, uv); }\n";
+        body += "    else if (synth_uv == 1u) { write_uv(i, sw, uv_offset, uv + vec2(30.0)); }\n";
 
         assemble.kernel(KernelSource { .body = std::move(body) });
 

@@ -43,6 +43,8 @@ void main()
         return;
     }
 
+    surface_whole_triangle = !mill_is_shaped(in_uv);
+
     uint entry = slot_entry[0];
     vec4 base = vec4(in_color, coverage);
     if (layer_present(entry, 0u)) {

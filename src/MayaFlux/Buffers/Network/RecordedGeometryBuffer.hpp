@@ -81,6 +81,14 @@ public:
     void setup_rendering(const RenderConfig& config);
 
     /**
+     * @brief Say that the stream's frames carry widths in their positions' own units.
+     *
+     * setup_rendering() takes it into RenderConfig::unit_extents where that is
+     * unset, as it does from a frame already written. Call it before.
+     */
+    void set_unit_extents(bool enabled) { m_unit_extents = enabled; }
+
+    /**
      * @brief Replace the geometry with a frame.
      * @param frame Frame to show from the next graphics cycle. Null shows nothing.
      */
@@ -122,6 +130,7 @@ private:
     Kinesis::SamplerBounds m_bounds;
     std::shared_ptr<Nodes::Network::GpuFieldOperator> m_field_op;
     Kakshya::VertexAccessConfig m_access;
+    bool m_unit_extents {};
     std::shared_ptr<RecordedGeometryProcessor> m_processor;
 
     Memory::SnapshotCell<std::shared_ptr<const Kakshya::SpatialData>> m_pending;

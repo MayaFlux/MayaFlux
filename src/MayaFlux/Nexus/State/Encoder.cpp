@@ -159,6 +159,7 @@ namespace {
                 rec.depth_write = config.depth_write;
                 rec.view_pinned = config.view_pinned;
                 rec.triangulate = config.triangulate;
+                rec.unit_extents = config.unit_extents;
                 rec.draw_band = config.draw_band;
                 rec.draw_priority = config.draw_priority;
                 rec.extra_string_params = config.extra_string_params;

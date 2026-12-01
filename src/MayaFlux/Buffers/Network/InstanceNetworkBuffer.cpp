@@ -108,23 +108,29 @@ void InstanceNetworkBuffer::setup_rendering(const RenderConfig& config)
     m_render_config.polygon_mode = config.polygon_mode;
     m_render_config.cull_mode = config.cull_mode;
     m_render_config.triangulate = config.triangulate;
+    m_render_config.unit_extents = config.unit_extents.value_or(m_network->has_unit_extents());
 
     for (const auto& entry : config.additional_textures)
         m_render_config.additional_textures.push_back(entry);
 
-    m_render_config.triangulate |= Portal::Graphics::needs_triangulation(
-        m_render_config.topology, m_render_config.polygon_mode);
-    if (m_render_config.triangulate)
-        m_render_config.geometry_shader.clear();
     const auto topology_draws_triangles = m_render_config.topology != Portal::Graphics::PrimitiveTopology::POINT_LIST
         && m_render_config.topology != Portal::Graphics::PrimitiveTopology::LINE_LIST
         && m_render_config.topology != Portal::Graphics::PrimitiveTopology::LINE_STRIP;
-    const bool layered = m_layer_table && topology_draws_triangles;
+    const bool layered = m_layer_table != nullptr;
+    const bool layered_triangles = layered && topology_draws_triangles;
+    const bool layered_sparse = layered && !topology_draws_triangles;
     const bool textured = !layered && !m_instance_textures.empty() && topology_draws_triangles;
-    if ((m_layer_table || !m_instance_textures.empty()) && !topology_draws_triangles) {
+    if (!m_instance_textures.empty() && !topology_draws_triangles) {
         MF_WARN(Journal::Component::Buffers, Journal::Context::Init,
-            "InstanceNetworkBuffer: instance textures and layer tables are ignored for a point or line template");
+            "InstanceNetworkBuffer::setup_rendering: instance textures are ignored for a point or line template");
     }
+
+    const bool layered_lines = layered_sparse
+        && m_render_config.topology != Portal::Graphics::PrimitiveTopology::POINT_LIST;
+    m_render_config.triangulate |= layered_lines || m_render_config.unit_extents.value_or(false)
+        || Portal::Graphics::needs_triangulation(m_render_config.topology, m_render_config.polygon_mode);
+    if (m_render_config.triangulate)
+        m_render_config.geometry_shader.clear();
 
     const auto& slots = m_network->slots();
     const bool deformed = !slots.empty() && (slots[0].skin || slots[0].morphs) && topology_draws_triangles;
@@ -149,7 +155,7 @@ void InstanceNetworkBuffer::setup_rendering(const RenderConfig& config)
         default:
             if (m_render_config.vertex_shader.empty())
                 m_render_config.vertex_shader = deformed ? "instance_skinned.vert.spv" : "instance.vert.spv";
-            if (layered) {
+            if (layered_triangles) {
                 m_render_config.fragment_shader = layered_instance_fragment(m_render_config.fragment_shader);
             } else if (m_render_config.fragment_shader.empty()) {
                 m_render_config.fragment_shader = textured
@@ -158,7 +164,18 @@ void InstanceNetworkBuffer::setup_rendering(const RenderConfig& config)
             break;
     }
 
-    if (layered) {
+    if (layered_sparse) {
+        if (m_render_config.vertex_shader == "instance_point.vert.spv"
+            || m_render_config.vertex_shader == "instance_line.vert.spv") {
+            m_render_config.vertex_shader = "instance_point_line_layered.vert.spv";
+        }
+        if (m_render_config.fragment_shader == "point.frag.spv"
+            || m_render_config.fragment_shader == "line.frag.spv") {
+            m_render_config.fragment_shader = "instance_point_line_layered.frag.spv";
+        }
+    }
+
+    if (layered_triangles) {
         if (m_render_config.vertex_shader == "instance.vert.spv") {
             m_render_config.vertex_shader = "instance_layered.vert.spv";
         } else if (m_render_config.vertex_shader == "instance_skinned.vert.spv") {
@@ -201,7 +218,7 @@ void InstanceNetworkBuffer::setup_rendering(const RenderConfig& config)
 
     apply_render_config(m_render_config, sc);
     m_render_processor->set_transparent(layered && m_layer_table->blends());
-    m_render_processor->set_transmitting(layered && m_layer_table->transmits());
+    m_render_processor->set_transmitting(layered_triangles && m_layer_table->transmits());
     if (!m_render_config.depth_test) {
         m_render_processor->enable_depth_test(Portal::Graphics::CompareOp::LESS_OR_EQUAL);
     }
@@ -217,6 +234,11 @@ void InstanceNetworkBuffer::setup_rendering(const RenderConfig& config)
         auto mill_spec = m_render_processor->get_mill_spec();
         mill_spec.billboard_instances = true;
         mill_spec.record_sources = layered || deformed;
+        if (m_render_config.unit_extents.value_or(false)
+            && m_render_config.polygon_mode != Portal::Graphics::PolygonMode::POINT) {
+            mill_spec.width_scale = 1.0F;
+            mill_spec.point_scale = 1.0F;
+        }
         m_render_processor->set_mill_spec(mill_spec);
     }
 
@@ -227,7 +249,8 @@ void InstanceNetworkBuffer::setup_rendering(const RenderConfig& config)
 
     if (layered) {
         m_layer_table->bind_arrays(m_render_processor, m_render_config.default_sampler);
-        m_ssbo_processor->enable_extra_uvs(std::dynamic_pointer_cast<VKBuffer>(shared_from_this()));
+        m_ssbo_processor->enable_extra_uvs(
+            std::dynamic_pointer_cast<VKBuffer>(shared_from_this()), layered_sparse);
     }
 
     for (const auto& entry : m_render_config.additional_textures)

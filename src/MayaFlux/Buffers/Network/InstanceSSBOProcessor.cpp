@@ -6,6 +6,7 @@
 
 #include "MayaFlux/Buffers/Staging/StagingUtils.hpp"
 #include "MayaFlux/Buffers/Shaders/SkinProcessor.hpp"
+#include "MayaFlux/Kakshya/NDData/MeshAssemblyData.hpp"
 #include "MayaFlux/Kinesis/Polyhedral/AffineBlend.hpp"
 #include "MayaFlux/Nodes/Network/InstanceNetwork.hpp"
 
@@ -136,9 +137,10 @@ void InstanceSSBOProcessor::upload_template(const std::shared_ptr<VKBuffer>& ver
     refresh_extra_uvs(vertex_buf);
 }
 
-void InstanceSSBOProcessor::enable_extra_uvs(const std::shared_ptr<VKBuffer>& buffer)
+void InstanceSSBOProcessor::enable_extra_uvs(const std::shared_ptr<VKBuffer>& buffer, bool own_set)
 {
     m_extra_uvs = true;
+    m_own_uv_set = own_set;
     m_uv_aggregate.clear();
     refresh_extra_uvs(buffer);
 }
@@ -158,6 +160,18 @@ void InstanceSSBOProcessor::refresh_extra_uvs(const std::shared_ptr<VKBuffer>& b
                          bytes.size() / sizeof(Kakshya::MeshVertex) },
                 slots[0].vertex_sets.get() };
         }
+    }
+    Kakshya::MeshAssemblyVertexSets with_own;
+    if (m_own_uv_set && !part.first.empty()) {
+        if (part.second) {
+            with_own.uvs = part.second->uvs;
+        }
+        auto& own = with_own.uvs.emplace_back();
+        own.reserve(part.first.size());
+        for (const auto& record : part.first) {
+            own.push_back(record.uv);
+        }
+        part.second = &with_own;
     }
     auto stream = LayerTable::pack_extra_uvs({ &part, 1 });
     if (stream == m_uv_aggregate)

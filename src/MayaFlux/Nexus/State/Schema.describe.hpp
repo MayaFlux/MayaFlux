@@ -317,6 +317,7 @@ struct Description<::MayaFlux::Nexus::State::RenderSinkRecord> {
             Member<&::MayaFlux::Nexus::State::RenderSinkRecord::depth_write> { "depth_write" },
             Member<&::MayaFlux::Nexus::State::RenderSinkRecord::view_pinned> { "view_pinned" },
             Member<&::MayaFlux::Nexus::State::RenderSinkRecord::triangulate> { "triangulate" },
+            Member<&::MayaFlux::Nexus::State::RenderSinkRecord::unit_extents> { "unit_extents" },
             Member<&::MayaFlux::Nexus::State::RenderSinkRecord::draw_band> { "draw_band" },
             Member<&::MayaFlux::Nexus::State::RenderSinkRecord::draw_priority> { "draw_priority" },
             Member<&::MayaFlux::Nexus::State::RenderSinkRecord::extra_string_params> { "extra_string_params" },

@@ -8,6 +8,7 @@
 #include "MayaFlux/Buffers/Shaders/RenderProcessor.hpp"
 #include "MayaFlux/Buffers/Staging/StagingUtils.hpp"
 #include "MayaFlux/Nodes/Network/Operators/GraphicsOperator.hpp"
+#include "MayaFlux/Nodes/Network/PointCloudNetwork.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Portal/Graphics/GraphicsUtils.hpp"
@@ -80,10 +81,14 @@ void NetworkGeometryBuffer::setup_rendering(const RenderConfig& config)
             run_topologies.push_back(run.topology);
     }
 
-    const auto resolved_config = resolve_geometry_render_config(config, run_topologies);
+    auto requested = config;
+    if (const auto cloud = std::dynamic_pointer_cast<Nodes::Network::PointCloudNetwork>(m_network)) {
+        requested.unit_extents = requested.unit_extents.value_or(cloud->has_unit_extents());
+    }
+    const auto resolved_config = resolve_geometry_render_config(requested, run_topologies);
 
     apply_render_config(resolved_config, ShaderConfig { resolved_config.vertex_shader });
-    tune_point_mill(m_render_processor, resolved_config);
+    tune_mill(m_render_processor, resolved_config);
 
     get_processing_chain()->add_processor(m_render_processor, shared_from_this());
 

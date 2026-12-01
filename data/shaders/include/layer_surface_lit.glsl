@@ -20,6 +20,12 @@ layout(constant_id = 17) const uint SURFACE_PHASE = 0u;
 #define SURFACE_PHASE_SOLID 1u
 #define SURFACE_PHASE_THROUGH 2u
 
+/**
+ * Set true by a milled draw's fragment that belongs to a whole triangle, whose
+ * normal maps then apply. mill_is_shaped() tells which does not.
+ */
+bool surface_whole_triangle = false;
+
 /** A copy of what lies behind the surfaces that pass light, with its mip levels. */
 layout(set = 0, binding = 30) uniform sampler2D layerBackdrop;
 
@@ -71,7 +77,7 @@ vec3 layer_surface_normal_vector(uint entry, uint position, float scale, vec2 uv
 vec3 layer_surface_mapped_normal(
     uint entry, uint position, float scale, vec2 uv, vec2 dx, vec2 dy, vec3 normal, vec4 tangent, vec3 at)
 {
-    if (MILL_ACTIVE || !layer_present(entry, position)) {
+    if ((MILL_ACTIVE && !surface_whole_triangle) || !layer_present(entry, position)) {
         return normal;
     }
     float normal_sq = dot(normal, normal);

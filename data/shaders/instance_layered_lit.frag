@@ -4,6 +4,7 @@
 #define MF_SURFACE_LAYERS
 #include "include/lighting_influence.glsl"
 #include "include/layer_surface_lit.glsl"
+#include "include/mill_marker.glsl"
 
 layout(location = 0) in vec3 in_color;
 layout(location = 1) in vec2 in_uv;
@@ -21,6 +22,8 @@ void main()
 {
     vec2 dx = dFdx(in_uv);
     vec2 dy = dFdy(in_uv);
+
+    surface_whole_triangle = !mill_is_shaped(in_uv);
 
     vec4 base = layer_surface_sample(in_entry, 0u, in_uv, dx, dy) * vec4(in_color, 1.0);
     if (layer_surface_skipped(in_entry)) {

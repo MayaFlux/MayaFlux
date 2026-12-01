@@ -161,6 +161,7 @@ std::shared_ptr<InstanceNetwork> make_instance_network(
     const auto hidden = assembly->hidden_rows();
 
     auto network = std::make_shared<InstanceNetwork>();
+    network->set_unit_extents(!mesh && Kakshya::spatial_widths_are_extents(*points));
     for (const uint64_t row : group.rows) {
         const auto placement = assembly->placement(row);
         const auto index = network->add_slot(placement ? placement->name : std::string {}, node);

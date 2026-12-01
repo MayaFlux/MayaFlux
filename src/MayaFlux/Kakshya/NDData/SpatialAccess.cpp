@@ -88,9 +88,14 @@ std::optional<VertexAccess> as_spatial_vertex_access(
 
     const bool curves = !frame.vertex_counts_per_curve.empty();
 
+    auto scalar = channel_of<float>(frame, find_attribute(frame, "scalar"));
+    if (!scalar) {
+        scalar = channel_of<float>(frame, find_attribute(frame, "width"));
+    }
+
     std::array<std::optional<DataVariant>, 6> columns {
         channel_of<glm::vec4, glm::vec3>(frame, find_attribute(frame, "color")),
-        channel_of<float>(frame, find_attribute(frame, "scalar")),
+        std::move(scalar),
         channel_of<glm::vec2>(frame, find_attribute(frame, "uv")),
         channel_of<glm::vec3>(frame, find_attribute(frame, "normal")),
         channel_of<glm::vec4, glm::vec3>(frame, find_attribute(frame, "tangent")),
@@ -136,6 +141,12 @@ std::optional<VertexAccess> as_spatial_vertex_access(
     }
 
     return curves ? as_line_vertex_access(channels, config) : as_point_vertex_access(channels, config);
+}
+
+bool spatial_widths_are_extents(const SpatialData& frame)
+{
+    return !channel_of<float>(frame, find_attribute(frame, "scalar"))
+        && channel_of<float>(frame, find_attribute(frame, "width"));
 }
 
 std::vector<uint32_t> spatial_cluster_ids(const SpatialData& frame)

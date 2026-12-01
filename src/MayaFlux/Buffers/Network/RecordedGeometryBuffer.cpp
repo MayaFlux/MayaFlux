@@ -6,6 +6,7 @@
 
 #include "MayaFlux/Buffers/BufferProcessingChain.hpp"
 #include "MayaFlux/Buffers/Shaders/RenderProcessor.hpp"
+#include "MayaFlux/Kakshya/NDData/SpatialAccess.hpp"
 #include "MayaFlux/Kakshya/NDData/VertexFormats.hpp"
 #include "MayaFlux/Nodes/Network/Operators/GpuFieldOperator.hpp"
 
@@ -100,10 +101,15 @@ void RecordedGeometryBuffer::wire_field()
 void RecordedGeometryBuffer::setup_rendering(const RenderConfig& config)
 {
     const std::array run_topologies { m_topology };
-    const auto resolved_config = resolve_geometry_render_config(config, run_topologies);
+    auto requested = config;
+    if (!requested.unit_extents) {
+        const auto frame = current_frame();
+        requested.unit_extents = m_unit_extents || (frame && Kakshya::spatial_widths_are_extents(*frame));
+    }
+    const auto resolved_config = resolve_geometry_render_config(requested, run_topologies);
 
     apply_render_config(resolved_config, ShaderConfig { resolved_config.vertex_shader });
-    tune_point_mill(m_render_processor, resolved_config);
+    tune_mill(m_render_processor, resolved_config);
 
     get_processing_chain()->add_processor(m_render_processor, shared_from_this());
 

@@ -12,21 +12,22 @@ class RenderProcessor;
  * @param run_topologies Topology of every span the buffer will draw, or none when its
  *        spans are not known yet.
  * @return The config to apply: a point topology becomes the first non point span topology,
- *         triangulation is switched on when the topology or any span needs it, and every
- *         shader the caller left empty takes the default for the topology.
+ *         triangulation is switched on when the topology, any span or unit_extents needs
+ *         it, and every shader the caller left empty takes the default for the topology.
  */
 [[nodiscard]] MAYAFLUX_API Portal::Graphics::RenderConfig resolve_geometry_render_config(
     const Portal::Graphics::RenderConfig& requested,
     std::span<const Portal::Graphics::PrimitiveTopology> run_topologies);
 
 /**
- * @brief Make a triangulating point mill draw its whole range instead of the vertex extent.
+ * @brief Set what a config's mill takes each vertex's size from.
  * @param render Processor whose mill is adjusted. Null is ignored.
  * @param resolved Config returned by resolve_geometry_render_config.
  *
- * Only a triangulating render of points as quads is touched.
+ * A triangulating render of points as quads draws them all one size. Otherwise a
+ * config with unit_extents takes each vertex's scalar as it is.
  */
-MAYAFLUX_API void tune_point_mill(
+MAYAFLUX_API void tune_mill(
     const std::shared_ptr<RenderProcessor>& render,
     const Portal::Graphics::RenderConfig& resolved);
 

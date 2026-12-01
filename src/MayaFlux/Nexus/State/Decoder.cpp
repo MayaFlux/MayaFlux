@@ -693,6 +693,7 @@ namespace {
             config.depth_write = sink.depth_write;
             config.view_pinned = sink.view_pinned;
             config.triangulate = sink.triangulate;
+            config.unit_extents = sink.unit_extents;
             config.draw_band = sink.draw_band;
             config.draw_priority = sink.draw_priority;
             config.extra_string_params = sink.extra_string_params;

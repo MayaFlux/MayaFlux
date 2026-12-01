@@ -40,10 +40,14 @@ vec2 mill_point_coord(vec2 uv)
     return mill_is_point(uv) ? mill_point_local_uv(uv) : gl_PointCoord;
 }
 
-/// @brief Source UV where retained, or local coordinates for a milled point.
-///        Emulated wire UV contains barycentric markers, not source UV.
+/// @brief Source UV where retained, or local [0,1] coordinates for a milled
+///        point or ribbon. Emulated wire UV contains barycentric markers, not
+///        source UV.
 vec2 mill_surface_uv(vec2 uv)
 {
+    if (mill_is_ribbon(uv)) {
+        return uv - vec2(MILL_RIBBON_UV_MARKER);
+    }
     return mill_is_point(uv) ? mill_point_local_uv(uv) : uv;
 }
 

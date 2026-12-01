@@ -164,13 +164,13 @@ public:
     size_t bind_materials(const MeshAssemblyMaterialResolver& resolver) const;
 
     /**
-     * @brief Draw the parts of meshes from a table, each slot or instance showing its row's material.
+     * @brief Draw the parts of meshes and the instanced parts of points from a table, each slot or instance showing its row's material.
      * @param table Entry n shows material n. A row with no material is pointed one past the last
      *        material, where the table should hold a blank entry. Null does nothing.
      * @return How many parts were given the table.
      *
-     * Points and curves are left alone. Call it before the buffers are set up. The table takes the
-     * place of the images bind_materials gives.
+     * Points and curves that are not instanced are left alone. Call it before the buffers are set
+     * up. The table takes the place of the images bind_materials gives.
      */
     size_t bind_layer_table(const std::shared_ptr<Buffers::LayerTable>& table) const;
 

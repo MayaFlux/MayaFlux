@@ -84,8 +84,10 @@ public:
      * @brief Draw the instances from a LayerTable, each showing the entry in GeometrySlot::texture.
      * @param table Table to draw from. Several buffers may share one.
      *
-     * Call before setup_rendering(). With a table, instance textures are not drawn. A
-     * template that is not triangles ignores it. Position 0 of an entry is its colour,
+     * Call before setup_rendering(). With a table, instance textures are not drawn.
+     * Points and lines show their entry's colour, alpha mode and emission without
+     * light, sampled at each source vertex's coordinates, with
+     * instance_point_line_layered shaders, and lines are milled. Position 0 of an entry is its colour,
      * tinted as the instance is; an entry without one shows the tinted vertex colour.
      * The sample is used as read, so give colour images in an sRGB format.
      *

@@ -67,12 +67,13 @@ RenderConfig resolve_geometry_render_config(
         [&](auto topology) {
             return Portal::Graphics::needs_triangulation(topology, resolved.polygon_mode);
         });
+    resolved.triangulate |= resolved.unit_extents.value_or(false);
     configure_shader_defaults(resolved, requested);
 
     return resolved;
 }
 
-void tune_point_mill(
+void tune_mill(
     const std::shared_ptr<RenderProcessor>& render,
     const RenderConfig& resolved)
 {
@@ -84,6 +85,11 @@ void tune_point_mill(
         && resolved.polygon_mode == Portal::Graphics::PolygonMode::POINT) {
         auto mill_spec = render->get_mill_spec();
         mill_spec.use_vertex_extent = false;
+        render->set_mill_spec(mill_spec);
+    } else if (resolved.unit_extents.value_or(false)) {
+        auto mill_spec = render->get_mill_spec();
+        mill_spec.width_scale = 1.0F;
+        mill_spec.point_scale = 1.0F;
         render->set_mill_spec(mill_spec);
     }
 }

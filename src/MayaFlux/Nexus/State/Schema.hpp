@@ -207,6 +207,7 @@ struct RenderSinkRecord {
     bool depth_write { true };
     bool view_pinned { false };
     bool triangulate { false };
+    std::optional<bool> unit_extents;
     std::optional<Portal::Graphics::DrawBand> draw_band;
     int64_t draw_priority {};
     std::unordered_map<std::string, std::string> extra_string_params;
