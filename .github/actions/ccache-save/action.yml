@@ -1,5 +1,5 @@
 name: "Save compiler cache"
-description: "Save the platform's compiler cache and drop the copies it supersedes"
+description: "Save the platform's one compiler cache from develop and drop the copies it supersedes"
 
 inputs:
   platform:
@@ -10,12 +10,14 @@ runs:
   using: composite
   steps:
     - name: Save compiler cache
+      if: ${{ github.ref_name == 'develop' }}
       uses: actions/cache/save@v4
       with:
         path: .ccache
         key: mf-ccache-${{ inputs.platform }}-${{ github.run_id }}-${{ github.run_attempt }}
 
     - name: Drop superseded compiler caches
+      if: ${{ github.ref_name == 'develop' }}
       uses: ./.github/actions/prune-cache
       with:
         prefix: mf-ccache-${{ inputs.platform }}-

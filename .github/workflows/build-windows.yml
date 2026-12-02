@@ -180,9 +180,7 @@ jobs:
         id: vcpkg-cache
         with:
           path: ${{ env.VCPKG_ROOT }}
-          key: vcpkg-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            vcpkg-${{ runner.os }}-
+          key: vcpkg-windows-x64-${{ hashFiles('.github/workflows/vcpkg.json') }}
 
       - name: Restore LLVM cache
         uses: actions/cache/restore@v4
@@ -190,7 +188,6 @@ jobs:
         with:
           path: ${{ env.LLVM_ROOT }}
           key: llvm-22.1.6-windows-x64
-          restore-keys: llvm-22.1.6-windows-x64
 
       - name: Restore FFmpeg cache
         uses: actions/cache/restore@v4
@@ -242,19 +239,11 @@ jobs:
           Write-Host "✓ vcpkg setup complete" -ForegroundColor Green
 
       - name: Save vcpkg cache
-        id: save-vcpkg
-        if: ${{ always() && steps.install-vcpkg.outputs.changed == 'true' }}
+        if: ${{ steps.install-vcpkg.outcome == 'success' && steps.install-vcpkg.outputs.changed == 'true' && steps.vcpkg-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v4
         with:
           path: ${{ env.VCPKG_ROOT }}
           key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
-
-      - name: Remove superseded vcpkg caches
-        if: ${{ always() && steps.save-vcpkg.outcome == 'success' }}
-        uses: ./.github/actions/prune-cache
-        with:
-          prefix: vcpkg-${{ runner.os }}-
-          keep: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
 
       - name: Install LLVM 22 (Lila JIT)
         id: install-llvm
