@@ -116,10 +116,10 @@ jobs:
 
       - name: Restore Homebrew cache
         uses: actions/cache/restore@v4
+        id: homebrew-cache
         with:
           path: /opt/homebrew
-          key: homebrew-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: homebrew-${{ runner.os }}-${{ runner.arch }}-
+          key: homebrew-macos-arm64-${{ hashFiles('.github/workflows/macos-brew-tools.txt') }}
 
       - name: Install missing Homebrew tools
         id: homebrew
@@ -127,9 +127,9 @@ jobs:
         run: |
           eval "$(/opt/homebrew/bin/brew shellenv)"
           missing=()
-          for tool in ccache ffmpeg assimp alembic pugixml zstd shaderc googletest pkg-config cmake eigen glm llvm vulkan-headers vulkan-loader vulkan-tools vulkan-validationlayers vulkan-utility-libraries spirv-tools spirv-cross glslang mesa hidapi utf8proc freetype; do
+          while read -r tool; do
             brew list --versions "$tool" >/dev/null 2>&1 || missing+=("$tool")
-          done
+          done < .github/workflows/macos-brew-tools.txt
           if [ "${#missing[@]}" -gt 0 ]; then
             echo "Installing: ${missing[*]}"
             brew install "${missing[@]}"
@@ -137,18 +137,11 @@ jobs:
           fi
 
       - name: Save Homebrew cache
-        if: ${{ always() && steps.homebrew.outputs.installed == 'true' && github.event_name != 'pull_request' }}
+        if: ${{ steps.homebrew.outcome == 'success' && steps.homebrew.outputs.installed == 'true' && steps.homebrew-cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request' }}
         uses: actions/cache/save@v4
         with:
           path: /opt/homebrew
-          key: homebrew-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
-
-      - name: Drop superseded Homebrew caches
-        if: ${{ always() && steps.homebrew.outputs.installed == 'true' && github.event_name != 'pull_request' }}
-        uses: ./.github/actions/prune-cache
-        with:
-          prefix: homebrew-${{ runner.os }}-${{ runner.arch }}-
-          keep: homebrew-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ${{ steps.homebrew-cache.outputs.cache-primary-key }}
 
       - name: Compiler cache
         uses: ./.github/actions/ccache
