@@ -10,6 +10,7 @@ class Window;
 namespace MayaFlux::Buffers {
 class FormaProcessor;
 class RenderProcessor;
+class SeriesTable;
 
 /**
  * @class FormaBuffer
@@ -167,6 +168,17 @@ public:
     [[nodiscard]] Portal::Graphics::PrimitiveTopology topology() const { return m_topology; }
 
     /**
+     * @brief The table of series this buffer's triangles can read from device memory.
+     *
+     * Made on the first call and handed to the render processor, which rebuilds its
+     * pipeline once. A vertex whose tangent.w is negative is then placed from a row
+     * of the table (see series_pull.glsl), and every other vertex draws as before.
+     *
+     * @return The table, or null before setup_rendering() or when device memory is unavailable.
+     */
+    [[nodiscard]] std::shared_ptr<SeriesTable> series_table();
+
+    /**
      * @brief Submit a contiguous sequence of vertices.
      *
      * Accepts any contiguous range of trivially-copyable vertex structs:
@@ -207,6 +219,7 @@ public:
 private:
     Portal::Graphics::PrimitiveTopology m_topology;
     std::shared_ptr<Buffers::FormaProcessor> m_processor;
+    std::shared_ptr<SeriesTable> m_series_table;
 
     /// @brief Geometry bytes from submit() before setup_processors(). Drained in setup_processors().
     std::vector<uint8_t> m_pending_geometry;

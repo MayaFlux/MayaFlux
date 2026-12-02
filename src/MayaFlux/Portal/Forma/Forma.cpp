@@ -174,24 +174,10 @@ plot(
 
     const auto batch = atelier.surface_batch(surface);
 
-    std::optional<uint32_t> background_id;
-    if (spec.background_fn) {
-        auto bg = atelier.create_element<float>(
-            surface,
-            FormaTarget::slice_of(batch, Graphics::PrimitiveTopology::TRIANGLE_STRIP),
-            *spec.background_fn, 0.F);
-        background_id = bg.element.id;
-    }
-
     auto mapped = Plot::place(
         surface, FormaTarget::slice_of(batch, spec.topology), spec, std::move(container));
 
-    if (background_id) {
-        surface.layer().relate(mapped.element.id, *background_id);
-        surface.layer().send_to_back(*background_id);
-    }
-
-    internal::atelier().place_adornments(surface, spec, mapped.element.id, batch);
+    atelier.place_frame(surface, spec, mapped.element.id, batch);
 
     return { std::move(mapped), std::move(surface) };
 }

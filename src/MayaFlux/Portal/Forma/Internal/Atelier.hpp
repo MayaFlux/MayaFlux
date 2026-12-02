@@ -367,6 +367,24 @@ namespace internal {
             uint32_t relate_to,
             const std::shared_ptr<Buffers::FormaBuffer>& batch = {});
 
+        /**
+         * @brief Place the background behind a data element, then its adornments.
+         *
+         * The background declared by @p spec, if any, is related to @p data_id and
+         * sent behind everything, and place_adornments() places the labels, ticks
+         * and legend. The data element is the caller's.
+         *
+         * @param surface Surface to place on.
+         * @param spec    Series spec carrying the background and adornment declarations.
+         * @param data_id Element the frame belongs to.
+         * @param batch   Buffer for the frame. When empty, the surface's shared buffer.
+         */
+        void place_frame(
+            Surface& surface,
+            const Plot::SeriesSpec& spec,
+            uint32_t data_id,
+            const std::shared_ptr<Buffers::FormaBuffer>& batch = {});
+
     private:
         Atelier();
         ~Atelier();

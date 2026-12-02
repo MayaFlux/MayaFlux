@@ -2,6 +2,7 @@
 
 #include "MayaFlux/Buffers/BufferProcessingChain.hpp"
 #include "MayaFlux/Buffers/Forma/FormaProcessor.hpp"
+#include "MayaFlux/Buffers/Forma/SeriesTable.hpp"
 #include "MayaFlux/Buffers/Shaders/RenderProcessor.hpp"
 #include "MayaFlux/Buffers/Staging/StagingUtils.hpp"
 
@@ -14,6 +15,8 @@
 namespace MayaFlux::Buffers {
 
 namespace {
+    /** The specialization constant of the low word of the series table's address, as in series_pull.glsl. */
+    constexpr uint32_t k_series_rows_constant = 15;
     constexpr size_t k_capacity_bytes = 4 * 1024 * 1024; // 4 MiB default capacity, can be overridden by constructor
 }
 
@@ -30,6 +33,28 @@ FormaBuffer::FormaBuffer(
     Portal::Graphics::PrimitiveTopology topology)
     : FormaBuffer(k_capacity_bytes, topology)
 {
+}
+
+std::shared_ptr<SeriesTable> FormaBuffer::series_table()
+{
+    if (m_series_table) {
+        return m_series_table;
+    }
+    const auto render = get_render_processor();
+    if (!render) {
+        MF_ERROR(Journal::Component::Buffers, Journal::Context::BufferManagement,
+            "FormaBuffer::series_table: rendering is not set up, so the table has no processor to read it through");
+        return nullptr;
+    }
+    auto table = std::make_shared<SeriesTable>();
+    if (!table->valid()) {
+        return nullptr;
+    }
+    const uint64_t address = table->address();
+    render->set_specialization_constant(k_series_rows_constant, static_cast<uint32_t>(address));
+    render->set_specialization_constant(k_series_rows_constant + 1, static_cast<uint32_t>(address >> 32U));
+    m_series_table = std::move(table);
+    return m_series_table;
 }
 
 void FormaBuffer::setup_processors(ProcessingToken token)

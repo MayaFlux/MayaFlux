@@ -390,4 +390,24 @@ void Atelier::place_adornments(
     }
 }
 
+void Atelier::place_frame(
+    Surface& surface,
+    const Plot::SeriesSpec& spec,
+    uint32_t data_id,
+    const std::shared_ptr<Buffers::FormaBuffer>& batch)
+{
+    const auto target = batch ? batch : surface_batch(surface);
+
+    if (spec.background_fn) {
+        auto background = create_element<float>(
+            surface,
+            FormaTarget::slice_of(target, Graphics::PrimitiveTopology::TRIANGLE_STRIP),
+            *spec.background_fn, 0.F);
+        surface.layer().relate(data_id, background.element.id);
+        surface.layer().send_to_back(background.element.id);
+    }
+
+    place_adornments(surface, spec, data_id, target);
+}
+
 } // namespace MayaFlux::Portal::Forma::internal
