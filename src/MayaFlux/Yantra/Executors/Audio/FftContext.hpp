@@ -2,6 +2,7 @@
 
 #include <bit>
 
+#include "MayaFlux/Kakshya/Semantic/TensorContainer.hpp"
 #include "MayaFlux/Yantra/Executors/ShaderSpecBinding.hpp"
 #include "MayaFlux/Yantra/Executors/WordPairExecutionContext.hpp"
 
@@ -101,6 +102,34 @@ public:
             interleaved[2 * i] = real[i];
         }
         return transform_complex(interleaved, geometry, window);
+    }
+
+    /**
+     * @brief Transform windows of a one channel tensor and return the spectra as a tensor.
+     * @param signal Tensor of samples with one channel: a one dimensional tensor, or one whose
+     *        other axes are a single element.
+     * @param geometry Window length, stride, first offset and count, in samples.
+     * @param window Coefficients applied to each window, points of them. Empty is rectangular.
+     * @return A float64 tensor of shape { windows, values_per_window() }, or null when there are no windows.
+     * @throws std::invalid_argument When @p signal is null or holds more than one channel.
+     */
+    [[nodiscard]] std::shared_ptr<Kakshya::TensorContainer> transform(
+        const std::shared_ptr<Kakshya::TensorContainer>& signal, const SegmentGeometry& geometry,
+        std::span<const double> window = {})
+    {
+        const auto channels = OperationHelper::extract_numeric_data(signal);
+        if (channels.size() != 1) {
+            error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
+                std::source_location::current(), "FftContext::transform: a tensor must hold one channel, this one holds {}",
+                channels.size());
+        }
+        const auto spectra = transform(std::span<const double>(channels[0].data(), channels[0].size()), geometry, window);
+        if (spectra.empty()) {
+            return nullptr;
+        }
+        auto data = Kakshya::TensorData::from_values<double>(
+            spectra, { geometry.count, static_cast<uint64_t>(values_per_window()) }, "spectra");
+        return std::make_shared<Kakshya::TensorContainer>(std::move(*data));
     }
 
     /**
