@@ -28,21 +28,34 @@ namespace {
         return extent.y > 0 ? static_cast<float>(extent.x) / static_cast<float>(extent.y) : 1.F;
     }
 
-    void require(const DevicePlotSpec& spec)
+    void require_source(const SeriesSource& source, const char* who)
     {
-        detail::require_series_format(spec.format, "DevicePlot");
-
-        const uint32_t least = std::holds_alternative<PlotLine>(spec.look) ? 2U : 1U;
-        if (spec.count < least) {
+        if (!source) {
+            error<std::invalid_argument>(Journal::Component::Portal, Journal::Context::API,
+                std::source_location::current(), "DevicePlot: the {} source is empty", who);
+        }
+        if (!detail::series_readable(source.format)) {
             error<std::invalid_argument>(Journal::Component::Portal, Journal::Context::API,
                 std::source_location::current(),
-                "DevicePlot: this look needs a count of at least {}, got {}", least, spec.count);
+                "DevicePlot: {} element format {} is not drawable, use FLOAT32, FLOAT64 or VEC2_U32",
+                who, static_cast<int>(source.format));
         }
+    }
 
-        const auto* raster = std::get_if<PlotRaster>(&spec.look);
-        if (raster && raster->rows < 1) {
+    void require(const DevicePlotSpec& spec)
+    {
+        require_source(spec.data, "data");
+
+        const bool raster = std::holds_alternative<PlotRaster>(spec.look);
+        if (!raster && spec.data.width != 1) {
             error<std::invalid_argument>(Journal::Component::Portal, Journal::Context::API,
-                std::source_location::current(), "DevicePlot: a raster needs at least one row");
+                std::source_location::current(),
+                "DevicePlot: this look takes a series, the data has {} elements a record; select one with field()",
+                spec.data.width);
+        }
+        if (std::holds_alternative<PlotLine>(spec.look) && spec.data.records < 2) {
+            error<std::invalid_argument>(Journal::Component::Portal, Journal::Context::API,
+                std::source_location::current(), "DevicePlot: a line needs two records, got {}", spec.data.records);
         }
 
         if (!spec.x) {
@@ -52,10 +65,11 @@ namespace {
             error<std::invalid_argument>(Journal::Component::Portal, Journal::Context::API,
                 std::source_location::current(), "DevicePlot: a raster takes no x source");
         }
-        detail::require_series_format(spec.x->format, "DevicePlot x");
-        if (spec.x->source.address == 0) {
+        require_source(spec.x->data, "x");
+        if (spec.x->data.width != 1 || spec.x->data.records < spec.data.records) {
             error<std::invalid_argument>(Journal::Component::Portal, Journal::Context::API,
-                std::source_location::current(), "DevicePlot: the x source has no device address");
+                std::source_location::current(),
+                "DevicePlot: x must be a series of at least {} records", spec.data.records);
         }
     }
 
@@ -65,14 +79,15 @@ namespace {
         return span != 0.F ? std::clamp((value - range.min) / span, 0.F, 1.F) : 0.F;
     }
 
-    [[nodiscard]] Buffers::SeriesRow row_of(const DevicePlotSpec& spec, uint64_t source, float aspect)
+    [[nodiscard]] Buffers::SeriesRow row_of(const DevicePlotSpec& spec, float aspect)
     {
+        const auto& data = spec.data;
         Buffers::SeriesRow row {
-            .source = source,
-            .count = spec.count,
-            .stride = spec.stride,
-            .first = spec.offset,
-            .encoding = series_encoding(spec.format),
+            .source = data.address,
+            .count = data.records,
+            .stride = data.record_stride,
+            .first = data.offset,
+            .encoding = series_encoding(data.format),
             .range_min = spec.range.min,
             .range_max = spec.range.max,
             .bounds = { spec.bounds.min.x, spec.bounds.min.y, spec.bounds.max.x, spec.bounds.max.y },
@@ -81,8 +96,8 @@ namespace {
 
         if (const auto* raster = std::get_if<PlotRaster>(&spec.look)) {
             row.kind = 1;
-            row.rows = raster->rows;
-            row.row_stride = raster->row_stride;
+            row.rows = data.width;
+            row.row_stride = data.element_stride;
             row.scale = raster->logarithmic ? 1U : 0U;
             if (raster->logarithmic) {
                 row.range_min = std::log(std::max(spec.range.min, k_smallest));
@@ -91,7 +106,6 @@ namespace {
             return row;
         }
 
-        row.stride = std::max(spec.stride, 1U);
         if (const auto* line = std::get_if<PlotLine>(&spec.look)) {
             row.look.x = line->thickness * 0.5F;
         } else if (const auto* points = std::get_if<PlotPoints>(&spec.look)) {
@@ -104,10 +118,10 @@ namespace {
         }
 
         if (spec.x) {
-            row.x_source = spec.x->source.address;
-            row.x_first = spec.x->offset;
-            row.x_stride = std::max(spec.x->stride, 1U);
-            row.x_encoding = series_encoding(spec.x->format);
+            row.x_source = spec.x->data.address;
+            row.x_first = spec.x->data.offset;
+            row.x_stride = spec.x->data.record_stride;
+            row.x_encoding = series_encoding(spec.x->data.format);
             row.x_min = spec.x->range.min;
             row.x_max = spec.x->range.max;
         }
@@ -152,7 +166,7 @@ namespace {
         }
 
         const bool line = std::holds_alternative<PlotLine>(spec.look);
-        const uint32_t items = line ? spec.count - 1 : spec.count;
+        const uint32_t items = line ? spec.data.records - 1 : spec.data.records;
 
         std::vector<Kakshya::MeshVertex> out;
         out.reserve(static_cast<size_t>(items) * k_vertices_per_item);
@@ -187,7 +201,7 @@ namespace {
         if (std::holds_alternative<PlotRaster>(a.look)) {
             return a.bounds.min != b.bounds.min || a.bounds.max != b.bounds.max;
         }
-        return a.count != b.count || a.color != b.color;
+        return a.data.records != b.data.records || a.color != b.color;
     }
 
 } // namespace
@@ -198,7 +212,6 @@ namespace {
 
 struct DevicePlot::Drawing {
     DevicePlotSpec drawn;
-    SeriesSource source;
     FormaTarget target;
     std::shared_ptr<Buffers::SeriesTable> table;
     uint32_t row { 0 };
@@ -211,7 +224,7 @@ struct DevicePlot::Drawing {
         if (!next) {
             return false;
         }
-        const auto taken = next->add(row_of(drawn, source.address, aspect));
+        const auto taken = next->add(row_of(drawn, aspect));
         if (!taken) {
             return false;
         }
@@ -223,7 +236,7 @@ struct DevicePlot::Drawing {
         return true;
     }
 
-    void write_row() const { table->set(row, row_of(drawn, source.address, aspect)); }
+    void write_row() const { table->set(row, row_of(drawn, aspect)); }
 
     void write_vertices() const { target.submit(vertices_of(drawn, row)); }
 
@@ -257,13 +270,9 @@ struct DevicePlot::Placed {
 // =============================================================================
 
 DevicePlot DevicePlot::place(
-    Surface& surface, const std::shared_ptr<Buffers::FormaBuffer>& batch, SeriesSource source, DevicePlotSpec spec, uint32_t relate_to)
+    Surface& surface, const std::shared_ptr<Buffers::FormaBuffer>& batch, DevicePlotSpec spec, uint32_t relate_to)
 {
     require(spec);
-    if (source.address == 0) {
-        error<std::invalid_argument>(Journal::Component::Portal, Journal::Context::API,
-            std::source_location::current(), "DevicePlot: the source has no device address");
-    }
     if (!batch) {
         error<std::invalid_argument>(Journal::Component::Portal, Journal::Context::API,
             std::source_location::current(), "DevicePlot: the batch is null");
@@ -272,7 +281,6 @@ DevicePlot DevicePlot::place(
 
     auto drawing = std::make_shared<Drawing>();
     drawing->drawn = spec;
-    drawing->source = std::move(source);
     drawing->aspect = series_aspect(surface);
     drawing->target = FormaTarget::slice_of(batch, Portal::Graphics::PrimitiveTopology::TRIANGLE_LIST);
 
@@ -335,9 +343,9 @@ DevicePlot DevicePlot::place(
     return out;
 }
 
-DevicePlot DevicePlot::place(Surface& surface, SeriesSource source, DevicePlotSpec spec, uint32_t relate_to)
+DevicePlot DevicePlot::place(Surface& surface, DevicePlotSpec spec, uint32_t relate_to)
 {
-    return place(surface, internal::atelier().surface_batch(surface), std::move(source), std::move(spec), relate_to);
+    return place(surface, internal::atelier().surface_batch(surface), std::move(spec), relate_to);
 }
 
 void DevicePlot::sync()
@@ -378,23 +386,6 @@ void DevicePlot::frame(const SeriesSpec& frame)
     }
     internal::atelier().place_frame(
         m_placed->surface, frame, m_placed->mapped.element.id, m_placed->drawing->target.buffer());
-}
-
-void DevicePlot::set_source(SeriesSource source)
-{
-    if (!m_placed || m_placed->drawing->removed) {
-        MF_WARN(Journal::Component::Portal, Journal::Context::API,
-            "DevicePlot::set_source: the plot is empty or removed, nothing changed");
-        return;
-    }
-    auto& drawing = *m_placed->drawing;
-    if (source.address == 0) {
-        MF_WARN(Journal::Component::Portal, Journal::Context::API,
-            "DevicePlot '{}': the new source has no device address, the plot keeps its source", drawing.drawn.name);
-        return;
-    }
-    drawing.source = std::move(source);
-    drawing.write_row();
 }
 
 void DevicePlot::remove()

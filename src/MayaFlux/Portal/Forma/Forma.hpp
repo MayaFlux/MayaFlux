@@ -2,6 +2,7 @@
 
 #include "LocalPoint.hpp"
 #include "PickImage.hpp"
+#include "Plot/DeviceBuilder.hpp"
 #include "Primitives/Picker.hpp"
 #include "Primitives/Prompt.hpp"
 #include "Tend.hpp"
@@ -259,6 +260,27 @@ MAYAFLUX_API void destroy(Surface& surface, uint32_t id);
         uint32_t height,
         std::shared_ptr<Kakshya::PlotContainer> container,
         Plot::SeriesSpec spec);
+
+/**
+ * @brief Create a window showing values in device memory.
+ *
+ * Creates the window, shows it, constructs the Surface and places the design's plot and
+ * frame. The plot is driven by the Bridge from the start: write its state() to change it.
+ *
+ * @code
+ * auto [plot, surface] = Portal::Forma::plot("Levels", 1280, 720,
+ *     Plot::device(storage.source()).line().range(-1.F, 1.F).y_ticks(5).done());
+ * @endcode
+ *
+ * @throws As Plot::DevicePlot::place.
+ */
+[[nodiscard]] MAYAFLUX_API
+    std::pair<Plot::DevicePlot, Surface>
+    plot(
+        std::string title,
+        uint32_t width,
+        uint32_t height,
+        const Plot::DevicePlotDesign& design);
 
 // =============================================================================
 // Introspection

@@ -182,6 +182,28 @@ plot(
     return { std::move(mapped), std::move(surface) };
 }
 
+std::pair<Plot::DevicePlot, Surface>
+plot(
+    std::string title,
+    uint32_t width,
+    uint32_t height,
+    const Plot::DevicePlotDesign& design)
+{
+    auto& atelier = internal::atelier();
+
+    auto window = atelier.create_window(
+        Core::WindowCreateInfo { .title = std::move(title), .width = width, .height = height });
+
+    auto surface = atelier.create_surface(SurfaceConfig {
+        .window = window,
+        .name = window->get_create_info().title,
+    });
+
+    auto placed = Plot::place(surface, design);
+
+    return { std::move(placed), std::move(surface) };
+}
+
 // =============================================================================
 // Bridge
 // =============================================================================
