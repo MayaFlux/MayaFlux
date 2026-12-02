@@ -535,6 +535,8 @@ public:
     BufferPipeline& on_complete(std::function<void()> cb);
 
 private:
+    friend class Earshot;
+
     enum class DataState : uint8_t {
         EMPTY, ///< No data available
         READY, ///< Data ready for processing

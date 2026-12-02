@@ -214,6 +214,7 @@ namespace Kriya {
 
         friend class BufferOperation;
         friend class BufferPipeline;
+        friend class Earshot;
     };
 
     /**

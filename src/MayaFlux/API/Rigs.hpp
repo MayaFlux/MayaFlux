@@ -2,6 +2,7 @@
 
 #include "MayaFlux/Kakshya/Source/DynamicVideoStream.hpp"
 #include "MayaFlux/Kinesis/VertexSampler.hpp"
+#include "MayaFlux/Kriya/Earshot.hpp"
 #include "MayaFlux/Kriya/MeshReflow.hpp"
 #include "MayaFlux/Kriya/SpatialReflow.hpp"
 #include "MayaFlux/Kriya/VolumeReflow.hpp"
@@ -197,6 +198,26 @@ MAYAFLUX_API Kriya::TapSetBuilder create_tap_set(
  */
 MAYAFLUX_API Kriya::TapSetBuilder create_tap_set_from_stream(
     std::shared_ptr<Kakshya::DynamicSoundStream> stream);
+
+/**
+ * @brief Follow an input channel as it arrives. Audio input must be enabled.
+ *
+ * To follow any other audio buffer, pass the buffer instead.
+ *
+ * Set up its capture, operations and hooks, then call start(). Keep the result
+ * alive for as long as it should listen.
+ *
+ * @code{.cpp}
+ * auto earshot = MayaFlux::create_earshot(0);
+ * earshot->capture().with_window(1024, 0.75F);
+ * earshot->hook(analyzer, [](const auto& spectrum) { });
+ * earshot->start();
+ * @endcode
+ */
+MAYAFLUX_API std::shared_ptr<Kriya::Earshot> create_earshot(uint32_t input_channel);
+
+/** @brief As create_earshot for a channel, following any audio buffer. See Kriya::Earshot for how it is read. */
+MAYAFLUX_API std::shared_ptr<Kriya::Earshot> create_earshot(const std::shared_ptr<Buffers::AudioBuffer>& source);
 
 /**
  * @brief Begin assembling the layers of a TextureArrayBuffer from what feeds each.
