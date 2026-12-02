@@ -21,16 +21,18 @@ layout(location = 1) out vec2 out_uv;
 layout(location = 2) out vec3 out_placed_pos;
 layout(location = 3) out float out_weight;
 layout(location = 7) out vec3 out_normal;
+layout(location = 6) flat out vec4 out_series;
 layout(location = 8) flat out vec4 out_eye;
 
 void main()
 {
-    const bool pulled = series_pulls() && in_tangent.w < 0.0;
+    const bool pulled = series_pulls() && in_tangent.w == -1.0;
     const vec3 source_position = pulled ? series_vertex_position(in_tangent) : in_position;
     vec4 placed_pos = pc.geometry * vec4(source_position, 1.0);
     gl_Position = pc.projection * pc.view * placed_pos;
     out_color = in_color;
     out_uv = in_uv;
+    out_series = in_tangent;
     out_placed_pos = placed_pos.xyz;
     out_weight = in_weight;
     out_normal = transpose(inverse(mat3(pc.geometry))) * in_normal;

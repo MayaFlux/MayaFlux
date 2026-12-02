@@ -36,7 +36,7 @@ layout(set = 0, binding = 14, std430) readonly buffer SlotEntries {
 
 void main()
 {
-    const bool pulled = series_pulls() && in_tangent.w < 0.0;
+    const bool pulled = series_pulls() && in_tangent.w == -1.0;
     const vec3 source_position = pulled ? series_vertex_position(in_tangent) : in_position;
     vec4 placed_pos = pc.geometry * vec4(source_position, 1.0);
     gl_Position = pc.projection * pc.view * placed_pos;

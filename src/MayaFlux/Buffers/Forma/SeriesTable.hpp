@@ -6,12 +6,17 @@ namespace MayaFlux::Buffers {
 
 /**
  * @struct SeriesRow
- * @brief One series a Forma batch draws by reading its values from device memory.
+ * @brief One series or raster a Forma batch draws by reading its values from device memory.
  *
- * The layout is that of SeriesRow in data/shaders/include/series_pull.glsl, 64 bytes.
- * Element i of the series is read at first + i * stride, counted in elements of the
- * encoding. The value range maps to the height of bounds and values outside it are
- * clamped to it.
+ * The layout is that of SeriesRow in data/shaders/include/series_pull.glsl, 112 bytes.
+ * A series reads element i at first + i * stride, counted in elements of the encoding,
+ * and maps the value range to the height of bounds, clamping values outside it. Its x
+ * is i spread across bounds, or, when x_source is set, the element x_first + i * x_stride
+ * of that source mapped through x_min and x_max. The kind says what is drawn at each
+ * point: 0 a line, 2 a square, 3 a bar from a baseline level to the value.
+ * A raster (kind 1) is count columns by rows rows: the element of column c and row r is
+ * at first + c * stride + r * row_stride, and its value is mapped through the range to a
+ * colour.
  */
 struct SeriesRow {
     /** Device address of element zero of the buffer holding the values. */
@@ -28,11 +33,31 @@ struct SeriesRow {
     float range_max { 1.F };
     /** x0, y0, x1, y1 of the plot area in the space of the batch. */
     glm::vec4 bounds { -1.F, -1.F, 1.F, 1.F };
-    /** x is half the ribbon width in units of the vertical axis, y the aspect ratio of the surface. */
+    /**
+     * x is half the ribbon width, the half size of a square or the half width of a bar, in units of the
+     * vertical axis, y the aspect ratio of the surface, z the level of a bar's baseline from 0 at the
+     * bottom of bounds to 1 at the top.
+     */
     glm::vec4 look { 0.005F, 1.F, 0.F, 0.F };
+    /** Rows of a raster. */
+    uint32_t rows { 1 };
+    /** Elements between neighbouring rows of a raster. */
+    uint32_t row_stride { 0 };
+    /** 0 a line, 1 a raster, 2 squares, 3 bars. */
+    uint32_t kind { 0 };
+    /** 0 maps values linearly, 1 maps their natural logarithm, with the range given in logarithms. */
+    uint32_t scale { 0 };
+    /** Device address of the x values, 0 to spread the points evenly. */
+    uint64_t x_source { 0 };
+    uint32_t x_first { 0 };
+    uint32_t x_stride { 1 };
+    uint32_t x_encoding { 0 };
+    /** Values mapped to the left and right of bounds. */
+    float x_min { 0.F };
+    float x_max { 1.F };
 };
 
-static_assert(sizeof(SeriesRow) == 64, "SeriesRow layout changed: update series_pull.glsl");
+static_assert(sizeof(SeriesRow) == 112, "SeriesRow layout changed: update series_pull.glsl");
 
 /**
  * @class SeriesTable
@@ -40,7 +65,7 @@ static_assert(sizeof(SeriesRow) == 64, "SeriesRow layout changed: update series_
  *
  * A batch owns one, made by FormaBuffer::series_table(), and the batch's vertex
  * shader reads rows from it by address. Rows are written in place, so changing a
- * series is a write of 64 bytes and never a vertex upload. Add, set and release
+ * series is a write of one row and never a vertex upload. Add, set and release
  * are for one thread at a time. The draw may read a row while it is written, and
  * then shows the old or the new row for that frame.
  */

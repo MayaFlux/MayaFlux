@@ -3,11 +3,13 @@
 #include "include/glyph_coverage.glsl"
 #include "include/mill_shape.glsl"
 #include "include/radiometry_tone.glsl"
+#include "include/series_pull.glsl"
 
 layout(location = 0) in vec3 in_color;
 layout(location = 1) in vec2 in_uv;
 layout(location = 2) in vec3 in_placed_pos;
 layout(location = 3) in float in_weight;
+layout(location = 6) flat in vec4 in_series;
 
 layout(set = 0, binding = 1) uniform sampler2D textures[8];
 
@@ -45,6 +47,11 @@ void main()
     float coverage = mill_coverage(in_uv);
     if (clipped || coverage <= 0.0) {
         discard;
+    }
+
+    if (series_pulls() && in_series.w == -2.0) {
+        out_color = vec4(srgb_to_linear(series_raster_color(in_series, in_uv)), 1.0);
+        return;
     }
 
     if (!mill_is_wire(in_uv) && glyph_is_coverage(in_weight)) {

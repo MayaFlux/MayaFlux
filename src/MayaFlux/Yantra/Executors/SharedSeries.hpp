@@ -2,22 +2,22 @@
 
 #include "GpuResourceManager.hpp"
 
-#include "MayaFlux/Portal/Forma/Plot/Trace.hpp"
+#include "MayaFlux/Portal/Forma/Plot/SeriesSource.hpp"
 
 namespace MayaFlux::Yantra {
 
 /**
  * @class SharedSeries
- * @brief Follows a shared device buffer so a Forma trace can draw it where it is.
+ * @brief Follows a shared device buffer so a Forma plot can draw it where it is.
  *
  * Any owner with shared_buffer_info, shared_buffer_address and shared_hold can
  * be followed: a GpuResourceManager, a GpuDispatchCore, and so the context of any
- * analysis or kernel, such as the probabilities of SileroVadModel or any other values a producer leaves on the device. The trace reads the
+ * analysis or kernel, such as the probabilities of SileroVadModel or any other values a producer leaves on the device. The plot reads the
  * buffer by address as it draws, so the values are never copied or downloaded.
  * The source holds the allocation, so a draw never reads freed memory.
  *
  * The owner replaces its buffer when it grows. changed() reports that, and
- * hands back the source to repoint the trace to.
+ * hands back the source to repoint the plot to.
  *
  * The analysis must have been submitted before the frame that draws it reads,
  * and finished on the queue the draw runs on or waited for.
@@ -25,10 +25,10 @@ namespace MayaFlux::Yantra {
  * @code
  * Yantra::SharedSeries follow(buffer.set, buffer.binding);
  * spec.format = *follow.format(*buffer.context);
- * auto trace = Plot::Trace::place(surface, *follow.changed(*buffer.context), spec);
+ * auto plot = Plot::DevicePlot::place(surface, *follow.changed(*buffer.context), spec);
  * // each frame:
  * if (auto source = follow.changed(*buffer.context)) {
- *     trace.set_source(std::move(*source));
+ *     plot.set_source(std::move(*source));
  * }
  * @endcode
  */
@@ -64,9 +64,9 @@ public:
      * @brief The drawable format the owner declared for the buffer.
      *
      * The element type the owner gave ensure_shared_buffer, as the format of a
-     * TraceSpec, so a trace reads the buffer the way it was written.
+     * DevicePlotSpec, so a plot reads the buffer the way it was written.
      *
-     * @return Nothing when the buffer does not exist or holds something a trace cannot draw.
+     * @return Nothing when the buffer does not exist or holds something a plot cannot draw.
      */
     template <typename Owner>
     [[nodiscard]] std::optional<Kakshya::GpuDataFormat> format(const Owner& owner) const

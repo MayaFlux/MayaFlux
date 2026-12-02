@@ -2,14 +2,17 @@
 #define MF_SERIES_PULL_GLSL
 
 /**
- * The shader side of Portal::Forma::Plot::SeriesTable. A series stays where a
- * producer wrote it and the vertices of a ribbon read it by address, so the
- * values never reach the host and no pass runs to move them.
+ * The shader side of Buffers::SeriesTable. A series stays where a producer wrote it and
+ * the vertices of what draws it read it by address, so the values never reach the host
+ * and no pass runs to move them.
  *
- * A vertex is pulled when its tangent.w is negative: tangent.x is the row of
- * the series in the table, tangent.y the point index and tangent.z the side
- * of the ribbon, -1 or +1. All three are small integers, exact as floats, and
- * the mill copies attributes bit for bit.
+ * A vertex of a series is pulled when its tangent.w is -1: tangent.x is the row of the
+ * series in the table, tangent.y the point index and tangent.z the corner of what is drawn
+ * at the point. A ribbon has corners -1 and +1, the two sides of the line. A square or a bar
+ * has corners 0 to 3: bit 0 picks the left or right, bit 1 the bottom or top, which for a bar
+ * is its baseline or its value. A vertex of a raster has tangent.w -2 and keeps its own
+ * position; its tangent.x is the row, and the fragment shader reads the cells. All of them
+ * are small integers, exact as floats, and the mill copies attributes bit for bit.
  */
 
 #extension GL_EXT_buffer_reference : require
@@ -28,10 +31,16 @@ layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer Ser
 };
 
 /**
- * One series, 64 bytes. source is the device address of the first element.
+ * One series or raster, 112 bytes. source is the device address of the first element.
  * encoding 0 is float32, 1 is a double as two uint32 words, low word first.
- * Element i is read at offset + i * stride. bounds is x0, y0, x1, y1 in the
- * space of the batch; look is half the ribbon width and the aspect ratio.
+ * A series reads element i at first + i * stride, and its x is i spread across bounds or,
+ * with x_source set, the element x_first + i * x_stride of that source mapped through
+ * x_min and x_max. kind 0 draws a line, 2 a square at each point, 3 a bar at each point
+ * from the baseline level look.z to the value. A raster (kind 1) is count columns by rows
+ * rows and reads column c, row r at first + c * stride + r * row_stride; scale 1 maps the
+ * natural logarithm of a raster value, with the range in logarithms.
+ * bounds is x0, y0, x1, y1 in the space of the batch; look.x is half the ribbon width,
+ * half the size of a square or half the width of a bar and look.y the aspect ratio.
  */
 struct SeriesRow {
     uvec2 source;
@@ -43,6 +52,16 @@ struct SeriesRow {
     float range_max;
     vec4 bounds;
     vec4 look;
+    uint rows;
+    uint row_stride;
+    uint kind;
+    uint scale;
+    uvec2 x_source;
+    uint x_first;
+    uint x_stride;
+    uint x_encoding;
+    float x_min;
+    float x_max;
 };
 
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer SeriesRows {
@@ -81,42 +100,113 @@ float series_decode_word_pair(uvec2 word)
     return uintBitsToFloat(sign_bit | (uint(exponent) << 23) | mantissa);
 }
 
-float series_value(SeriesRow row, uint index)
+/** One element of a source, narrowed to float. A value that is not finite reads as @p fallback. */
+float series_read(uvec2 source, uint encoding, uint element, float fallback)
 {
-    const uint element = row.first + index * row.stride;
     float raw;
-    if (row.encoding == 1u) {
-        raw = series_decode_word_pair(SeriesWords(row.source).series_word[element]);
+    if (encoding == 1u) {
+        raw = series_decode_word_pair(SeriesWords(source).series_word[element]);
     } else {
-        raw = SeriesFloats(row.source).series_float[element];
+        raw = SeriesFloats(source).series_float[element];
     }
-    return (isnan(raw) || isinf(raw)) ? row.range_min : raw;
+    return (isnan(raw) || isinf(raw)) ? fallback : raw;
+}
+
+float series_element(SeriesRow row, uint element)
+{
+    return series_read(row.source, row.encoding, element, row.range_min);
+}
+
+SeriesRow series_row_of(float row_index)
+{
+    return SeriesRows(uvec2(SERIES_ROWS_LOW, SERIES_ROWS_HIGH)).series_row[uint(row_index)];
+}
+
+/** The level of the value of a point, 0 at the bottom of the range and 1 at the top. */
+float series_level(SeriesRow row, uint index)
+{
+    const float span = row.range_max - row.range_min;
+    const float value = series_element(row, row.first + index * row.stride);
+    return span != 0.0 ? clamp((value - row.range_min) / span, 0.0, 1.0) : 0.5;
+}
+
+/** How far across the bounds a point is, 0 to 1. */
+float series_along(SeriesRow row, uint index)
+{
+    if ((row.x_source.x | row.x_source.y) != 0u) {
+        const float span = row.x_max - row.x_min;
+        const float x = series_read(row.x_source, row.x_encoding, row.x_first + index * row.x_stride, row.x_min);
+        return span != 0.0 ? clamp((x - row.x_min) / span, 0.0, 1.0) : 0.5;
+    }
+    const uint last = max(row.count, 1u) - 1u;
+    return last == 0u ? 0.5 : float(index) / float(last);
 }
 
 vec2 series_point(SeriesRow row, uint index)
 {
-    const uint last = max(row.count, 1u) - 1u;
-    const float along = last == 0u ? 0.5 : float(index) / float(last);
-    const float span = row.range_max - row.range_min;
-    const float level = span != 0.0
-        ? clamp((series_value(row, index) - row.range_min) / span, 0.0, 1.0)
-        : 0.5;
-    return vec2(mix(row.bounds.x, row.bounds.z, along), mix(row.bounds.y, row.bounds.w, level));
+    return vec2(mix(row.bounds.x, row.bounds.z, series_along(row, index)),
+        mix(row.bounds.y, row.bounds.w, series_level(row, index)));
+}
+
+/** Viridis, the polynomial fit of the map for t in [0, 1], sRGB encoded as the map is defined. */
+vec3 series_viridis(float t)
+{
+    const vec3 c0 = vec3(0.2777273272234177, 0.005407344544966578, 0.3340998053353061);
+    const vec3 c1 = vec3(0.1050930431085774, 1.404613529898575, 1.384590162594685);
+    const vec3 c2 = vec3(-0.3308618287255563, 0.214847559468213, 0.09509516302823659);
+    const vec3 c3 = vec3(-4.634230498983486, -5.799100973351585, -19.33244095627987);
+    const vec3 c4 = vec3(6.228269936347081, 14.17993336680509, 56.69055260068105);
+    const vec3 c5 = vec3(4.776384997670288, -13.74514537774601, -65.35303263337234);
+    const vec3 c6 = vec3(-5.435455855934631, 4.645852612178535, 26.3124352495832);
+    return clamp(c0 + t * (c1 + t * (c2 + t * (c3 + t * (c4 + t * (c5 + t * c6))))), 0.0, 1.0);
 }
 
 /**
- * The position of a pulled vertex: the point's position moved half the ribbon
- * width along the normal of the series there, on the side the vertex names.
- * The tangent comes from the neighbours, so a ribbon is as thick at any slope.
+ * The colour of a raster fragment. The tag is the vertex tag with tangent.x the row of
+ * the raster in the table and tangent.w -2, and uv runs 0 to 1 across the quad with
+ * v 0 at the bottom, so row 0 is the bottom row. The value of the cell the fragment
+ * falls in is mapped through the range to viridis.
+ */
+vec3 series_raster_color(vec4 tag, vec2 uv)
+{
+    const SeriesRow row = series_row_of(tag.x);
+    const uint column = min(uint(clamp(uv.x, 0.0, 1.0) * float(row.count)), row.count - 1u);
+    const uint line = min(uint(clamp(uv.y, 0.0, 1.0) * float(row.rows)), row.rows - 1u);
+    float value = series_element(row, row.first + column * row.stride + line * row.row_stride);
+    if (row.scale == 1u) {
+        value = log(max(value, 1.0e-30));
+    }
+    const float span = row.range_max - row.range_min;
+    return series_viridis(span != 0.0 ? clamp((value - row.range_min) / span, 0.0, 1.0) : 0.5);
+}
+
+/**
+ * The position of a pulled vertex. A line is the point moved half the ribbon width along
+ * the normal of the series there, on the side the vertex names, the tangent taken from the
+ * neighbours so a ribbon is as thick at any slope. A square is the point moved to one of its
+ * corners. A bar is a column from the baseline to the value at the point.
  */
 vec3 series_vertex_position(vec4 tag)
 {
-    const SeriesRow row = SeriesRows(uvec2(SERIES_ROWS_LOW, SERIES_ROWS_HIGH)).series_row[uint(tag.x)];
+    const SeriesRow row = series_row_of(tag.x);
     const uint last = max(row.count, 1u) - 1u;
     const uint index = min(uint(tag.y), last);
     const float aspect = row.look.y;
-
     const vec2 here = series_point(row, index);
+
+    if (row.kind == 2u) {
+        const uint corner = uint(tag.z);
+        const vec2 offset = vec2(float(corner & 1u) * 2.0 - 1.0, float((corner >> 1u) & 1u) * 2.0 - 1.0);
+        return vec3(here + vec2(offset.x / aspect, offset.y) * row.look.x, 0.0);
+    }
+
+    if (row.kind == 3u) {
+        const uint corner = uint(tag.z);
+        const float baseline = mix(row.bounds.y, row.bounds.w, row.look.z);
+        const float side = float(corner & 1u) * 2.0 - 1.0;
+        return vec3(here.x + side * row.look.x / aspect, mix(baseline, here.y, float((corner >> 1u) & 1u)), 0.0);
+    }
+
     const vec2 before = series_point(row, index > 0u ? index - 1u : 0u);
     const vec2 after = series_point(row, index < last ? index + 1u : last);
 
