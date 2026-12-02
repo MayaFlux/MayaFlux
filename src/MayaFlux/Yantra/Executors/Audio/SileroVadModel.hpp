@@ -78,8 +78,9 @@ public:
      * @brief As above, appending to a recording the caller shares with other work.
      *
      * With a shared recording the network and a consumer such as the interval
-     * extractor go to the device in one submission. The recording must be
-     * compute isolated.
+     * extractor go to the device in one submission. The model follows the
+     * recording's compute isolation, so a recording on the graphics queue
+     * (compute_isolated false) orders the probabilities before a draw that reads them.
      *
      * @param weights A set that diagnose accepts.
      * @param recording Recording the model records into. A null recording gives the model its own.

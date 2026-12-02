@@ -238,7 +238,8 @@ struct HubertPhonemeModel::Impl {
     Impl(const Kakshya::TensorSet& weights, std::shared_ptr<GpuDispatchRecorder> shared)
         : recording(shared ? std::move(shared) : std::make_shared<GpuDispatchRecorder>(true))
         , context(std::make_unique<ShaderExecutionContext<>>(
-              GpuComputeConfig { .shader_path = TensorKernels::conv1d_shader, .workgroup_size = { TensorKernels::element_workgroup, 1, 1 }, .push_constant_size = sizeof(TensorKernels::Conv1dPC) }))
+              GpuComputeConfig { .shader_path = TensorKernels::conv1d_shader, .workgroup_size = { TensorKernels::element_workgroup, 1, 1 }, .push_constant_size = sizeof(TensorKernels::Conv1dPC) },
+              std::vector<GpuBufferBinding> {}, "HubertPhonemeModel", recording->compute_isolated()))
     {
         context->set_recording(recording);
         if (!context->ensure_gpu_ready()) {

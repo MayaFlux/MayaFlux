@@ -329,7 +329,7 @@ public:
      * With a shared recording the extractor's scans go to the device in the same
      * submission as the work that produced their scores. Call it before anything
      * creates the extractor's context, that is before the first extraction or
-     * bind. The recording must be compute isolated.
+     * bind. The scans follow the recording's compute isolation, so it must agree with the recording that produced their scores.
      *
      * @throws std::logic_error when the extractor has already started.
      */
@@ -697,7 +697,8 @@ private:
             m_recording = std::make_shared<GpuDispatchRecorder>(true);
         }
         m_context = std::make_unique<ShaderExecutionContext<>>(
-            GpuComputeConfig { .shader_path = interval_scan_shader, .workgroup_size = { 1, 1, 1 }, .push_constant_size = sizeof(IntervalScanPC) });
+            GpuComputeConfig { .shader_path = interval_scan_shader, .workgroup_size = { 1, 1, 1 }, .push_constant_size = sizeof(IntervalScanPC) },
+            std::vector<GpuBufferBinding> {}, "IntervalScan", m_recording->compute_isolated());
         m_context->set_recording(m_recording);
         if (!m_context->ensure_gpu_ready()) {
             error<std::runtime_error>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,

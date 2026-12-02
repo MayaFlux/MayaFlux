@@ -30,13 +30,16 @@ public:
      * @param bindings Binding list. The first output or in/out binding is the primary output.
      * @param order_key True to stage order keys, false to stage the IEEE 754 bits unchanged.
      * @param name Name used in diagnostics.
+     * @param compute_isolated False to record on the graphics queue, so a draw that reads the
+     *        result is ordered after it. True uses a dedicated compute queue when there is one.
      */
     WordPairExecutionContext(
         GpuComputeConfig config,
         std::vector<GpuBufferBinding> bindings,
         bool order_key,
-        std::string name = "WordPairExecutionContext")
-        : ShaderExecutionContext<>(std::move(config), std::move(bindings), std::move(name))
+        std::string name = "WordPairExecutionContext",
+        bool compute_isolated = true)
+        : ShaderExecutionContext<>(std::move(config), std::move(bindings), std::move(name), compute_isolated)
         , m_order_key(order_key)
     {
     }

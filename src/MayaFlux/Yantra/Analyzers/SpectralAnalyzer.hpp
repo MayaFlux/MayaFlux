@@ -135,7 +135,7 @@ public:
      *
      * With a shared recording the transform goes to the device in the same
      * submission as the work recorded around it. Call it before the first
-     * analysis or record. The recording must be compute isolated.
+     * analysis or record. The transform follows the recording's compute isolation, so a recording on the graphics queue (compute_isolated false) orders the spectra before a draw that reads them.
      *
      * @throws std::logic_error when the analyzer has already started.
      */
@@ -343,7 +343,8 @@ private:
         const ContextKey key { cfg.window_size, cfg.band_edges };
         if (!m_context || !(m_key == key)) {
             const auto weights = weights_for(cfg);
-            m_context = std::make_unique<FftContext>(cfg.window_size, weights);
+            m_context = std::make_unique<FftContext>(
+                cfg.window_size, weights, m_recording ? m_recording->compute_isolated() : true);
             if (m_recording) {
                 m_context->set_recording(m_recording);
             }

@@ -104,7 +104,7 @@ public:
     /**
      * @brief As above, appending to a recording the caller shares with other work.
      * @param weights A set that diagnose accepts.
-     * @param recording Recording the model records into, compute isolated. A null recording gives the model its own.
+     * @param recording Recording the model records into. The model follows its compute isolation, so one on the graphics queue orders the posteriors before a draw that reads them. A null recording gives the model its own, compute isolated.
      */
     HubertPhonemeModel(const Kakshya::TensorSet& weights, std::shared_ptr<GpuDispatchRecorder> recording);
     ~HubertPhonemeModel();

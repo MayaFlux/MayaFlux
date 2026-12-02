@@ -29,12 +29,14 @@ public:
      * @param combine Sum, Max or Min.
      * @param map Pointwise map applied before the combine.
      * @param workgroup Invocations per segment. A power of two, at least 2.
+     * @param compute_isolated False to record on the graphics queue, as a recording shared with a draw needs.
      */
     SegmentedReductionContext(
         Portal::Graphics::KernelOp combine,
         Portal::Graphics::ReductionMap map = Portal::Graphics::ReductionMap::Identity,
-        uint32_t workgroup = 256)
-        : SegmentedReductionContext(reduction_spec(combine, map, workgroup))
+        uint32_t workgroup = 256,
+        bool compute_isolated = true)
+        : SegmentedReductionContext(reduction_spec(combine, map, workgroup), compute_isolated)
     {
     }
 
@@ -120,8 +122,8 @@ private:
         uint32_t offset;
     };
 
-    explicit SegmentedReductionContext(const Portal::Graphics::ShaderSpec& spec)
-        : WordPairExecutionContext(config_from_spec(spec), bindings_from_spec(spec), false, "SegmentedReductionContext")
+    SegmentedReductionContext(const Portal::Graphics::ShaderSpec& spec, bool compute_isolated)
+        : WordPairExecutionContext(config_from_spec(spec), bindings_from_spec(spec), false, "SegmentedReductionContext", compute_isolated)
     {
     }
 

@@ -89,7 +89,8 @@ struct SileroVadModel::Impl {
     Impl(TensorKernels::PackedWeights packed, std::shared_ptr<GpuDispatchRecorder> shared)
         : recording(shared ? std::move(shared) : std::make_shared<GpuDispatchRecorder>(true))
         , context(std::make_unique<ShaderExecutionContext<>>(
-              GpuComputeConfig { .shader_path = TensorKernels::frame_audio_shader, .workgroup_size = { TensorKernels::element_workgroup, 1, 1 }, .push_constant_size = sizeof(TensorKernels::FrameAudioPC) }))
+              GpuComputeConfig { .shader_path = TensorKernels::frame_audio_shader, .workgroup_size = { TensorKernels::element_workgroup, 1, 1 }, .push_constant_size = sizeof(TensorKernels::FrameAudioPC) },
+              std::vector<GpuBufferBinding> {}, "SileroVadModel", recording->compute_isolated()))
         , tail(context_samples, 0.0F)
     {
         context->set_recording(recording);

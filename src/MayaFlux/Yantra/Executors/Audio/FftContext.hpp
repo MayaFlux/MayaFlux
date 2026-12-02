@@ -41,12 +41,14 @@ public:
      * @param points Points per window.
      * @param output Complex bins or the power spectrum.
      * @param inverse True for the inverse transform, scaled by 1 / points.
+     * @param compute_isolated False to record on the graphics queue, as a recording shared with a draw needs.
      */
     explicit FftContext(
         uint32_t points,
         Portal::Graphics::SpectrumOutput output = Portal::Graphics::SpectrumOutput::Complex,
-        bool inverse = false)
-        : FftContext(fft_spec(points, output), points, output, inverse)
+        bool inverse = false,
+        bool compute_isolated = true)
+        : FftContext(fft_spec(points, output), points, output, inverse, {}, compute_isolated)
     {
     }
 
@@ -54,11 +56,12 @@ public:
      * @brief A projecting context.
      * @param points Points per window.
      * @param weights Rows of points / 2 + 1 weights, row major. The row count is weights.size() divided by that.
+     * @param compute_isolated False to record on the graphics queue, as a recording shared with a draw needs.
      */
-    FftContext(uint32_t points, std::span<const double> weights)
+    FftContext(uint32_t points, std::span<const double> weights, bool compute_isolated = true)
         : FftContext(
               fft_spec(points, Portal::Graphics::SpectrumOutput::Projection, row_count(points, weights.size())),
-              points, Portal::Graphics::SpectrumOutput::Projection, false, weights)
+              points, Portal::Graphics::SpectrumOutput::Projection, false, weights, compute_isolated)
     {
     }
 
@@ -231,8 +234,9 @@ private:
     }
 
     FftContext(const Portal::Graphics::ShaderSpec& spec, uint32_t points,
-        Portal::Graphics::SpectrumOutput output, bool inverse, std::span<const double> weights = {})
-        : WordPairExecutionContext(config_from_spec(spec), bindings_from_spec(spec), false, "FftContext")
+        Portal::Graphics::SpectrumOutput output, bool inverse, std::span<const double> weights = {},
+        bool compute_isolated = true)
+        : WordPairExecutionContext(config_from_spec(spec), bindings_from_spec(spec), false, "FftContext", compute_isolated)
         , m_points(points)
         , m_power(output == Portal::Graphics::SpectrumOutput::Power)
         , m_projection(output == Portal::Graphics::SpectrumOutput::Projection)

@@ -164,7 +164,7 @@ public:
      * With a shared recording the network goes to the device in the same
      * submission as the work recorded around it, and analyze_speech submits
      * and waits for all of it. Call it before the first analysis or record. The
-     * recording must be compute isolated.
+     * network follows the recording's compute isolation.
      *
      * @throws std::logic_error when the network has already been created.
      */
