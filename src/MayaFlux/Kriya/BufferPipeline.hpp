@@ -426,15 +426,24 @@ public:
      *
      * Two cadences in one pipeline, for work that takes longer than a buffer over
      * audio that must not be missed: analysis, GPU compute, a model. Captures run
-     * every buffer cycle. Each frame that has new samples is one cycle: every
-     * capture hands on all that arrived since the last, as one std::vector<double>,
-     * and the remaining operations and branches run as under execute_frame_rate.
+     * every buffer cycle. A pipeline cycle runs at a frame, once for each time a
+     * capture's settings are satisfied, with what it gathered as one
+     * std::vector<double>, and the remaining operations and branches run as under
+     * execute_frame_rate.
      *
-     * Captures take an audio buffer, transient, once a cycle. An on_data_ready
-     * callback of a capture runs every buffer cycle. When frames fall further
-     * behind than k_capture_queue_samples the newest samples are lost, counted by
-     * dropped_samples(). The capture and process timing modes and the strategy do
-     * not apply.
+     * A capture takes an audio buffer, and its settings mean:
+     * - plain: everything that arrived since the last frame
+     * - for_cycles(n): every n blocks joined
+     * - with_window(size, overlap): each complete window, counted in samples and
+     *   carried across frames, so one frame may run several cycles
+     * - as_circular(size): the newest size samples, when new ones arrived
+     * - until_condition: as a plain capture, of the blocks for which it held; it is
+     *   asked every buffer cycle
+     *
+     * An on_data_ready callback of a capture runs every buffer cycle. When frames
+     * fall further behind than k_capture_queue_samples the newest samples are
+     * lost, counted by dropped_samples(). The capture and process timing modes and
+     * the strategy do not apply.
      *
      * @code
      * *pipeline
@@ -443,8 +452,8 @@ public:
      * pipeline->execute_capture_to_frame();
      * @endcode
      *
-     * @param max_cycles Frame cycles with samples to run, 0 to run until end() or stop_continuous().
-     * @throws std::invalid_argument When there is no capture, or one is not as described.
+     * @param max_cycles Pipeline cycles to run, 0 to run until end() or stop_continuous().
+     * @throws std::invalid_argument When there is no capture, or one does not take an audio buffer.
      * @throws std::logic_error When the pipeline is already running.
      * @throws std::runtime_error When the pipeline has no scheduler.
      */

@@ -142,6 +142,7 @@ void BufferPipeline::capture_operation(BufferOperation& op, uint64_t cycle)
     }
 
     auto capture_mode = op.m_capture.get_mode();
+    bool gated_off = false;
 
     switch (capture_mode) {
     case BufferCapture::CaptureMode::TRANSIENT:
@@ -227,6 +228,9 @@ void BufferPipeline::capture_operation(BufferOperation& op, uint64_t cycle)
     case BufferCapture::CaptureMode::TRIGGERED: {
         if (op.m_capture.m_stop_condition && op.m_capture.m_stop_condition()) {
             m_operation_data[&op] = buffer_data;
+        } else {
+            m_operation_data.erase(&op);
+            gated_off = true;
         }
         break;
     }
@@ -236,13 +240,23 @@ void BufferPipeline::capture_operation(BufferOperation& op, uint64_t cycle)
         break;
     }
 
-    if (has_immediate_routing(op)) {
+    const bool hands_on_gathered = capture_mode == BufferCapture::CaptureMode::WINDOWED
+        || capture_mode == BufferCapture::CaptureMode::CIRCULAR;
+
+    if (!hands_on_gathered && has_immediate_routing(op)) {
         auto current_it = std::ranges::find_if(m_operations,
             [&op](const BufferOperation& o) { return &o == &op; });
 
         if (current_it != m_operations.end()) {
             auto next_it = std::next(current_it);
             if (next_it != m_operations.end() && next_it->get_type() == BufferOperation::OpType::ROUTE) {
+                const auto route_index = static_cast<size_t>(std::distance(m_operations.begin(), next_it));
+                if (gated_off) {
+                    if (route_index < m_data_states.size()) {
+                        m_data_states[route_index] = DataState::CONSUMED;
+                    }
+                    return;
+                }
 
                 if (next_it->m_target_audio_buffer) {
                     if (!m_buffer_manager) {
@@ -269,7 +283,6 @@ void BufferPipeline::capture_operation(BufferOperation& op, uint64_t cycle)
                     detail::write_to_container(next_it->m_target_graphics_stream, buffer_data);
                 }
 
-                size_t route_index = std::distance(m_operations.begin(), next_it);
                 if (route_index < m_data_states.size()) {
                     m_data_states[route_index] = DataState::CONSUMED;
                 }
