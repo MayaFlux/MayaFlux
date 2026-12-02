@@ -7,7 +7,7 @@
  * values never reach the host and no pass runs to move them.
  *
  * A vertex is pulled when its tangent.w is negative: tangent.x is the row of
- * the series in the table, tangent.y the sample index and tangent.z the side
+ * the series in the table, tangent.y the point index and tangent.z the side
  * of the ribbon, -1 or +1. All three are small integers, exact as floats, and
  * the mill copies attributes bit for bit.
  */
@@ -105,7 +105,7 @@ vec2 series_point(SeriesRow row, uint index)
 }
 
 /**
- * The position of a pulled vertex: the sample's point moved half the ribbon
+ * The position of a pulled vertex: the point's position moved half the ribbon
  * width along the normal of the series there, on the side the vertex names.
  * The tangent comes from the neighbours, so a ribbon is as thick at any slope.
  */

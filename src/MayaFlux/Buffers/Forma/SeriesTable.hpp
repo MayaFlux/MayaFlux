@@ -16,11 +16,11 @@ namespace MayaFlux::Buffers {
 struct SeriesRow {
     /** Device address of element zero of the buffer holding the values. */
     uint64_t source { 0 };
-    /** Samples drawn. */
+    /** Points drawn. */
     uint32_t count { 0 };
-    /** Elements between neighbouring samples. */
+    /** Elements between neighbouring points. */
     uint32_t stride { 1 };
-    /** Elements before the first sample. */
+    /** Elements before the first point. */
     uint32_t first { 0 };
     /** 0 for float32 elements, 1 for a double stored as two uint32 words, low word first. */
     uint32_t encoding { 0 };

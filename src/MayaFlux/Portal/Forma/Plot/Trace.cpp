@@ -40,7 +40,7 @@ namespace {
         require_format(spec.format, "Trace");
         if (spec.count < 2) {
             error<std::invalid_argument>(Journal::Component::Portal, Journal::Context::API,
-                std::source_location::current(), "Trace: a trace needs at least two samples, got {}", spec.count);
+                std::source_location::current(), "Trace: a trace needs at least two points, got {}", spec.count);
         }
     }
 

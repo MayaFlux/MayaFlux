@@ -84,9 +84,12 @@ private:
  * @struct TraceSpec
  * @brief What a Trace draws and where.
  *
- * Element i is read at offset + i * stride, counted in elements of the encoding,
- * so one column of a window major table or one row of a class major table is a
- * series. The range is used as given: values on the device cannot be scanned, so
+ * Element i is read at offset + i * stride, counted in elements of the format,
+ * so one column of a table stored by rows or one row of a table stored by columns
+ * is a series. Point i is placed at i / (count - 1) of the way across bounds and
+ * its value is mapped through range to the height. The data may be of any origin:
+ * the draw knows an address, a format, a count and a stride, nothing more. The range
+ * is used as given: values on the device cannot be scanned, so
  * AxisRange::auto_scaling has no effect here.
  */
 struct TraceSpec {
@@ -97,7 +100,7 @@ struct TraceSpec {
     glm::vec4 color { 1.F };
     /** Full width in units of the vertical axis. */
     float thickness { 0.01F };
-    /** Samples drawn, at least two. */
+    /** Points drawn, at least two. */
     uint32_t count { 0 };
     uint32_t stride { 1 };
     uint32_t offset { 0 };
@@ -113,7 +116,7 @@ struct TraceSpec {
  * It occupies a TRIANGLE_LIST slice of a batch like any element, so it orders,
  * hides, relates and removes like the axes and labels around it, and it shares the
  * batch's pipeline and draw. Its vertices are written once and carry only which
- * sample and which side of the line they are. Changing the spec writes a 64 byte
+ * point and which side of the line they are. Changing the spec writes a 64 byte
  * row, and changing the values changes the plot with no work on the host at all.
  *
  * The source must outlive the trace. Work that writes it must be visible to the
@@ -131,7 +134,7 @@ public:
      * @param spec      What to draw. count must be at least two.
      * @param relate_to If non-zero, the element is related to this id.
      * @throws std::invalid_argument When the source has no address, the spec has fewer than
-     *         two samples, or the batch is null.
+     *         two points, or the batch is null.
      * @throws std::runtime_error When the batch's table of series is full or cannot be made.
      */
     [[nodiscard]] static Trace place(
@@ -152,8 +155,8 @@ public:
         uint32_t relate_to = 0);
 
     /**
-     * @brief Change what is drawn. A new sample count rewrites the slice.
-     * @throws std::invalid_argument When the spec has fewer than two samples. Nothing changes then.
+     * @brief Change what is drawn. A new point count rewrites the slice.
+     * @throws std::invalid_argument When the spec has fewer than two points. Nothing changes then.
      */
     void update(TraceSpec spec);
 
