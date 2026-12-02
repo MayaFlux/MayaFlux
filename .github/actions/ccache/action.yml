@@ -22,7 +22,11 @@ runs:
         mkdir -p "$GITHUB_WORKSPACE/.ccache"
         echo "CCACHE_DIR=$GITHUB_WORKSPACE/.ccache" >> "$GITHUB_ENV"
         export CCACHE_DIR="$GITHUB_WORKSPACE/.ccache"
-        ccache --set-config=max_size=1.5G
+        case "$RUNNER_OS" in
+          Windows) ccache --set-config=max_size=3G ;;
+          macOS) ccache --set-config=max_size=2.5G ;;
+          *) ccache --set-config=max_size=1.5G ;;
+        esac
         ccache --set-config=sloppiness=pch_defines,time_macros,include_file_mtime,include_file_ctime
         ccache --set-config=compiler_check=content
         if [ "$RUNNER_OS" != "Windows" ]; then
