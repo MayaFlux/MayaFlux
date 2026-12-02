@@ -306,6 +306,12 @@ public:
         return m_resources.shared_buffer_info(set, binding_index);
     }
 
+    /** @brief A hold that keeps the shared buffer alive for a reader outside this context. See GpuResourceManager::shared_hold. */
+    [[nodiscard]] std::shared_ptr<const void> shared_hold(uint32_t set, size_t binding_index) const
+    {
+        return m_resources.shared_hold(set, binding_index);
+    }
+
     /**
      * @brief Resolve a binding of this context to a shared buffer owned by another context.
      *

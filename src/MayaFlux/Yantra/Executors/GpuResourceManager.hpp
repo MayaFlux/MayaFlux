@@ -204,6 +204,17 @@ public:
     [[nodiscard]] std::optional<SharedBufferInfo> shared_buffer_info(uint32_t set, size_t binding_index) const;
 
     /**
+     * @brief A hold on the shared buffer at (set, binding_index), or null when absent.
+     *
+     * While the hold lives the memory is not freed, whether the owner replaces
+     * the buffer or is destroyed. After the last hold goes, it is freed once
+     * the work recorded with it has completed. A reader that uses the device
+     * address outside this manager, such as a draw, keeps the hold for as long
+     * as it reads.
+     */
+    [[nodiscard]] std::shared_ptr<const void> shared_hold(uint32_t set, size_t binding_index) const;
+
+    /**
      * @brief Make the shared buffer of another manager readable at a binding of this one.
      *
      * The binding then resolves to the source buffer for every unit of this

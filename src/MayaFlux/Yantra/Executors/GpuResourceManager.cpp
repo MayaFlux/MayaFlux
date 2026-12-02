@@ -922,6 +922,11 @@ uint64_t GpuResourceManager::shared_buffer_address(uint32_t set, size_t binding_
     return allocation ? allocation->slot.address : 0U;
 }
 
+std::shared_ptr<const void> GpuResourceManager::shared_hold(uint32_t set, size_t binding_index) const
+{
+    return shared_allocation(set, binding_index);
+}
+
 void GpuResourceManager::download_shared(uint32_t set, size_t binding_index, void* dest, size_t byte_size)
 {
     read_slot(m_recording.get(), require_shared_allocation(set, binding_index)->slot, dest, byte_size);
