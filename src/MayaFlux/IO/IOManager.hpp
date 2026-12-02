@@ -664,9 +664,9 @@ public:
      * @brief Open a tensor file for inspection and selective reading.
      *
      * The format is chosen by name when given, otherwise by file content and
-     * then extension (safetensors, npy and npz are built in). The reader
-     * parses only the file's index; describe() lists the tensors without
-     * reading data. IOManager does not retain the reader.
+     * then extension (safetensors, npy, npz and PyTorch checkpoints are built
+     * in). The reader parses only the file's index; describe() lists the
+     * tensors without reading data. IOManager does not retain the reader.
      *
      * @param filepath Path to a supported tensor file.
      * @param format Optional registered format name that overrides detection.
