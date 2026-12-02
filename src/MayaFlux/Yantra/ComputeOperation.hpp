@@ -372,7 +372,7 @@ protected:
     output_type convert_result(std::vector<std::vector<double>>& result_data, DataStructureInfo& metadata)
     {
         constexpr bool can_reconstruct_from_double =
-            (ComputeData<output_type> && !is_IO<output_type>::value && !CompositeData<output_type> && !TensorContainerData<output_type>)
+            (ComputeData<output_type> && !is_IO<output_type>::value && !CompositeData<output_type>)
             || (is_IO<output_type>::value && !detail::is_structured_operation_data_v<output_type>)
             || CompositeArrayData<output_type>
             || (is_IO<output_type>::value && CompositeArrayData<std::decay_t<decltype(std::declval<output_type>().data)>>);

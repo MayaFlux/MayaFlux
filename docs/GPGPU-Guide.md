@@ -197,7 +197,7 @@ Containers are pure storage with processing state and optional reader support. T
 
 `SignalSourceContainer` - abstract base. Covers streaming, file-backed, and in-memory sources. Subclasses: `SoundFileContainer`, `SoundStreamContainer`, `AudioOutputContainer`, `DynamicSoundStream`, `VideoFileContainer`, `VideoStreamContainer`, `CameraContainer`, `PlotContainer`, `WindowContainer`, `TextureContainer`.
 
-`TensorContainer` - one N-dimensional tensor, for model weights, activations and other numeric arrays that are not signals. Tensors are read from safetensors and NumPy files with `IOManager::load_tensors`, and `TensorConverter` changes their element type (half, bfloat16, float, double, integers with optional quantization).
+`TensorContainer` - one N-dimensional tensor, for model weights, activations and other numeric arrays that are not signals. Tensors are read from safetensors and NumPy files with `IOManager::load_tensors`, and `TensorConverter` changes their element type (half, bfloat16, float, double, integers with optional quantization). A numeric operation reads a tensor as double channels: the axis with the `CHANNEL` role splits it, each channel holds the other axes in C order, and a tensor with no `CHANNEL` axis is one channel. Any element type converts and strides are honoured, and the values are copied. A tensor result is a float64 tensor that takes the shape and axes of the source when the channel count and length allow, and `[channels, length]` otherwise.
 
 `TextureContainer` - layer-aware image data. Key methods: `get_layer_count()`, `to_image(layer)`, `from_image(layer, img)`, `set_pixels(...)`, `pixel_bytes()`. Used as the input/output carrier for `TextureExecutionContext` and for array shaders.
 
