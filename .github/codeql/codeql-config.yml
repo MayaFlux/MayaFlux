@@ -1,0 +1,4 @@
+name: MayaFlux CodeQL configuration
+
+paths-ignore:
+  - third_party/**
