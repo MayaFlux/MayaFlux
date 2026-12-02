@@ -47,6 +47,7 @@ env:
   VCVARS_PATH: 'C:\Program Files\Microsoft Visual
     Studio\18\Enterprise\VC\Auxiliary\Build\vcvarsall.bat'
   VCPKG_ROOT: ${{ github.workspace }}/vcpkg
+  VCPKG_COMMIT: 6af24fcd31b5a05b2a2df14fe48b2e1f9411973e
   LLVM_ROOT: "C:/LLVM_CI"
   CCACHE_VERSION: "4.14.3"
 
@@ -175,13 +176,6 @@ jobs:
       # ============================================
       # PHASE 2: Dependency Management (Parallelizable)
       # ============================================
-      - name: Restore vcpkg cache
-        uses: actions/cache/restore@v4
-        id: vcpkg-cache
-        with:
-          path: ${{ env.VCPKG_ROOT }}
-          key: vcpkg-windows-x64-${{ hashFiles('.github/workflows/vcpkg.json') }}
-
       - name: Restore LLVM cache
         uses: actions/cache/restore@v4
         id: llvm-cache
@@ -203,47 +197,39 @@ jobs:
       # ============================================
 
       - name: Install vcpkg and dependencies
-        id: install-vcpkg
         shell: pwsh
+        env:
+          FEED_URL: https://nuget.pkg.github.com/${{ github.repository_owner }}/index.json
         run: |
-          $stamp = "${{ env.VCPKG_ROOT }}\mayaflux-manifest.stamp"
-          $manifest = "${{ hashFiles('.github/workflows/vcpkg.json') }}"
-          if ((Test-Path $stamp) -and ((Get-Content $stamp -Raw).Trim() -eq $manifest)) {
-            Write-Host "✓ Cached vcpkg tree matches the manifest" -ForegroundColor Green
-            exit 0
-          }
-          "changed=true" >> $env:GITHUB_OUTPUT
+          $root = "${{ env.VCPKG_ROOT }}".Replace('/', '\')
+          New-Item -ItemType Directory -Path $root -Force | Out-Null
+          Set-Location $root
+          git init
+          git remote add origin https://github.com/Microsoft/vcpkg.git
+          git fetch --depth 1 origin ${{ env.VCPKG_COMMIT }}
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git checkout FETCH_HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "$root\bootstrap-vcpkg.bat"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          if (-not (Test-Path "${{ env.VCPKG_ROOT }}\.git")) {
-            git clone https://github.com/Microsoft/vcpkg.git ${{ env.VCPKG_ROOT }}
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          if (-not (Test-Path "${{ env.VCPKG_ROOT }}\vcpkg.exe")) {
-            & "${{ env.VCPKG_ROOT }}\bootstrap-vcpkg.bat"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
+          $nuget = & "$root\vcpkg.exe" fetch nuget | Select-Object -Last 1
+          & $nuget sources add -Source $env:FEED_URL -StorePasswordInClearText -Name GitHubPackages `
+            -UserName "${{ github.repository_owner }}" -Password "${{ secrets.GITHUB_TOKEN }}"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $nuget setapikey "${{ secrets.GITHUB_TOKEN }}" -Source $env:FEED_URL
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          $env:VCPKG_DEFAULT_BINARY_CACHE = "$("${{ env.VCPKG_ROOT }}".Replace('/', '\'))\archives"
-          New-Item -ItemType Directory -Path $env:VCPKG_DEFAULT_BINARY_CACHE -Force | Out-Null
-
-          cd ${{ github.workspace }}/.github/workflows
-          & "${{ env.VCPKG_ROOT }}\vcpkg.exe" install `
+          $env:VCPKG_BINARY_SOURCES = "clear;nuget,$env:FEED_URL,readwrite"
+          Set-Location "${{ github.workspace }}/.github/workflows"
+          & "$root\vcpkg.exe" install `
             --triplet x64-windows `
             --x-install-root=${{ env.VCPKG_ROOT }}/installed `
             --x-feature=tests `
             --clean-buildtrees-after-build `
             --clean-packages-after-build
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-          Set-Content -Path $stamp -Value $manifest
-          Write-Host "✓ vcpkg setup complete" -ForegroundColor Green
-
-      - name: Save vcpkg cache
-        if: ${{ steps.install-vcpkg.outcome == 'success' && steps.install-vcpkg.outputs.changed == 'true' && steps.vcpkg-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ env.VCPKG_ROOT }}
-          key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
+          Write-Host "vcpkg setup complete" -ForegroundColor Green
 
       - name: Install LLVM 22 (Lila JIT)
         id: install-llvm

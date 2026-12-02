@@ -23,6 +23,7 @@ on:
 permissions:
   contents: read
   actions: write
+  packages: write
 
 jobs:
   build_macos:
