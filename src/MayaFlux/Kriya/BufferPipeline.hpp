@@ -418,6 +418,41 @@ public:
      */
     void execute_frame_rate(uint64_t max_cycles = 0, uint64_t frames_per_operation = 0);
 
+    /** @brief Samples one capture can hold for the frame side under execute_capture_to_frame, about 2.7 s at 48 kHz. */
+    static constexpr size_t k_capture_queue_samples = size_t { 1 } << 17;
+
+    /**
+     * @brief Capture at audio buffer rate and do everything else at frame rate.
+     *
+     * Two cadences in one pipeline, for work that takes longer than a buffer over
+     * audio that must not be missed: analysis, GPU compute, a model. Captures run
+     * every buffer cycle. Each frame that has new samples is one cycle: every
+     * capture hands on all that arrived since the last, as one std::vector<double>,
+     * and the remaining operations and branches run as under execute_frame_rate.
+     *
+     * Captures take an audio buffer, transient, once a cycle. An on_data_ready
+     * callback of a capture runs every buffer cycle. When frames fall further
+     * behind than k_capture_queue_samples the newest samples are lost, counted by
+     * dropped_samples(). The capture and process timing modes and the strategy do
+     * not apply.
+     *
+     * @code
+     * *pipeline
+     *     >> BufferOperation::capture_from(listener)
+     *     >> BufferOperation::dispatch_to([](Kakshya::DataVariant& heard, uint32_t) { });
+     * pipeline->execute_capture_to_frame();
+     * @endcode
+     *
+     * @param max_cycles Frame cycles with samples to run, 0 to run until end() or stop_continuous().
+     * @throws std::invalid_argument When there is no capture, or one is not as described.
+     * @throws std::logic_error When the pipeline is already running.
+     * @throws std::runtime_error When the pipeline has no scheduler.
+     */
+    void execute_capture_to_frame(uint64_t max_cycles = 0);
+
+    /** @brief Samples the last execute_capture_to_frame run could not hand on. */
+    [[nodiscard]] uint64_t dropped_samples() const;
+
     /**
      * @brief Execute pipeline synchronized to audio hardware cycle boundaries
      *
@@ -519,6 +554,10 @@ private:
         std::shared_ptr<Buffers::DataReadProcessor> processor;
     };
 
+    struct CaptureQueues;
+
+    std::shared_ptr<CaptureQueues> m_capture_queues;
+    std::shared_ptr<Vruta::Routine> m_capture_routine;
     std::map<std::pair<const BufferOperation*, const Buffers::VKBuffer*>, GraphicsReader> m_readers;
     std::vector<BranchInfo> m_branches;
     std::vector<std::shared_ptr<Vruta::Routine>> m_branch_tasks;
@@ -534,6 +573,9 @@ private:
     Vruta::DelayContext m_process_timing { Vruta::DelayContext::SAMPLE_BASED };
 
     void capture_operation(BufferOperation& op, uint64_t cycle);
+    static Vruta::SoundRoutine capture_into_queues(std::shared_ptr<CaptureQueues> queues);
+    Vruta::GraphicsRoutine process_from_queues(uint64_t max_cycles, bool continuous);
+    void stop_capture();
     bool route_image(BufferOperation& op);
     std::optional<Kakshya::DataVariant> read_graphics_buffer(BufferOperation& op, const std::shared_ptr<Buffers::VKBuffer>& buffer);
     void reset_accumulated_data();
