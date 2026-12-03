@@ -32,6 +32,7 @@ struct Description<::MayaFlux::Yantra::VadAnalyzerConfig> {
             Member<&::MayaFlux::Yantra::VadAnalyzerConfig::hop_size> { "hop_size" },
             Member<&::MayaFlux::Yantra::VadAnalyzerConfig::granularity> { "granularity" },
             Member<&::MayaFlux::Yantra::VadAnalyzerConfig::classification_enabled> { "classification_enabled" },
+            Member<&::MayaFlux::Yantra::VadAnalyzerConfig::weights_path> { "weights_path" },
             Member<&::MayaFlux::Yantra::VadAnalyzerConfig::flush_tail> { "flush_tail" },
             Member<&::MayaFlux::Yantra::VadAnalyzerConfig::sample_rate> { "sample_rate" },
             Member<&::MayaFlux::Yantra::VadAnalyzerConfig::keep_embeddings> { "keep_embeddings" },

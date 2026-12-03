@@ -35,6 +35,9 @@ struct PitchAnalyzerConfig : AnalyzerConfig {
         hop_size = SwiftF0Model::hop;
     }
 
+    /** Weights file, read when the analyzer is built from its config. Ignored when it was built from tensors. */
+    std::string weights_path { "data/tensors/swiftf0/weights.pt" };
+
     /** Also end the stream after each call's samples. Off for a stream, on for a whole clip. */
     bool flush_tail { false };
     /** Sample rate in Hz of the input. The network runs at 16000 only, so any other value is refused. */
@@ -135,9 +138,10 @@ MF_DESCRIBE(PitchAnalysis)
  * With a matrix as OutputType the output data has two columns, the pitch in Hz
  * and the confidence.
  *
- * The weights are an explicit dependency: the caller loads weights.pt and
- * passes it. It is not registered with the default registry, and it must not
- * run on the audio thread.
+ * Built from a config it reads the weights at weights_path; it can also be
+ * given tensors the caller holds. It is not in the default registry, since
+ * its weights may not have been fetched; see InferenceAnalyzer for using it in
+ * a grammar. It must not run on the audio thread.
  */
 template <ComputeData InputType = std::vector<Kakshya::DataVariant>, ComputeData OutputType = Eigen::MatrixXd>
 class PitchAnalyzer : public InferenceAnalyzer<SwiftF0Model, InputType, OutputType> {
@@ -146,6 +150,19 @@ public:
     using output_type = Datum<OutputType>;
     using base_type = InferenceAnalyzer<SwiftF0Model, InputType, OutputType>;
     using supports = Supports<PitchAnalyzerConfig>;
+
+    /**
+     * @brief Construct from the weights file the config names.
+     * @param config Analysis settings.
+     * @throws std::runtime_error When there are no weights at config.weights_path.
+     * @throws std::invalid_argument When diagnose refuses the config, or the network refuses the weights.
+     */
+    explicit PitchAnalyzer(PitchAnalyzerConfig config = {})
+    {
+        this->require(diagnose(config), "PitchAnalyzer");
+        this->load(config.weights_path, "PitchAnalyzer");
+        this->set_config(std::move(config));
+    }
 
     /**
      * @brief Construct from the network weights.
@@ -216,6 +233,9 @@ public:
     [[nodiscard]] size_t record(std::span<const float> samples)
     {
         this->require(diagnose(this->template config<PitchAnalyzerConfig>()), "PitchAnalyzer");
+        if (this->follow(this->template config<PitchAnalyzerConfig>().weights_path, "PitchAnalyzer")) {
+            reset();
+        }
         const std::vector<float> taken(samples.begin(), samples.end());
         const size_t frames = this->network().record(taken);
         hear(taken);
@@ -242,6 +262,9 @@ public:
             this->require(diagnose(cfg), "PitchAnalyzer");
             DataStructureInfo structure_info;
             const auto samples = this->samples_of(data, structure_info);
+            if (this->follow(cfg.weights_path, "PitchAnalyzer")) {
+                reset();
+            }
             const size_t first = this->network().next_frame();
             if (!this->network().submit(samples, cfg.flush_tail)) {
                 return false;
@@ -344,6 +367,9 @@ protected:
             DataStructureInfo structure_info;
             const auto samples = this->samples_of(input, structure_info);
 
+            if (this->follow(cfg.weights_path, "PitchAnalyzer")) {
+                reset();
+            }
             size_t first = this->network().next_frame();
             auto results = this->network().process(samples);
             hear(samples);

@@ -74,6 +74,8 @@ struct SpeechSettings {
  * as the network runs at that rate only.
  */
 struct SpeechSegmenterConfig : ExtractorConfig {
+    /** Weights file of the speech network, read when the segmenter is built from its config. */
+    std::string weights_path { VadAnalyzerConfig {}.weights_path };
     /** Sample rate in Hz of the input. Only 16000 is accepted. */
     double sample_rate { static_cast<double>(SileroVadModel::sample_rate) };
     /** How speech is found and measured. */
@@ -277,6 +279,22 @@ public:
     static constexpr Target target = targets::vulkan;
 
     /**
+     * @brief Construct from the weights file the config names.
+     * @param config Segmentation settings.
+     * @throws std::runtime_error When there are no weights at config.weights_path.
+     * @throws std::invalid_argument When diagnose refuses the config, or the weights are refused by the network.
+     */
+    explicit SpeechSegmenter(SpeechSegmenterConfig config = {})
+        : m_vad(vad_settings(config))
+    {
+        if (const std::string reason = diagnose(config); !reason.empty()) {
+            error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
+                std::source_location::current(), "SpeechSegmenter: {}", reason);
+        }
+        this->set_config(std::move(config));
+    }
+
+    /**
      * @brief Construct from the weights of the speech network.
      * @param vad_weights Tensors of Silero VAD at 16 kHz, as in silero_vad_16k.safetensors.
      * @param config Segmentation settings.
@@ -415,6 +433,7 @@ private:
         VadAnalyzerConfig settings;
         settings.flush_tail = true;
         settings.sample_rate = config.sample_rate;
+        settings.weights_path = config.weights_path;
         return settings;
     }
 

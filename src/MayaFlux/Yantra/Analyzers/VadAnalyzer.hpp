@@ -36,6 +36,9 @@ struct VadAnalyzerConfig : AnalyzerConfig {
         hop_size = framing.chunk_samples;
     }
 
+    /** Weights file, read when the analyzer is built from its config. Ignored when it was built from tensors. */
+    std::string weights_path { "data/tensors/silero/silero_vad_16k.safetensors" };
+
     /** Also run the partial chunk left at the end of each call, padded with zeros. Off for a stream, on for a whole clip. */
     bool flush_tail { false };
     /** Sample rate in Hz of the input. The network runs at 16000 only, so any other value is refused. */
@@ -89,11 +92,12 @@ MF_DESCRIBE(VadAnalysis)
  * successive calls continue one signal. Call reset for a new one. For a whole
  * clip, set flush_tail so the final partial chunk is run too. One channel only.
  *
- * The weights are an explicit dependency: the caller loads the network's
- * tensors and passes them. The network runs in native float on the vulkan
- * target and has no CPU twin. It is not registered with the default registry,
- * because it has no selection to resolve by, and its result arrives a chunk
- * late, so it must not run on the audio thread.
+ * Built from a config it reads the weights at weights_path; it can also be
+ * given tensors the caller holds. The network runs in native float on the vulkan
+ * target and has no CPU twin. It is not in the default registry, since its
+ * weights may not have been fetched; see InferenceAnalyzer for using it in a
+ * grammar. Its result arrives a chunk late, so it must not run on the audio
+ * thread.
  */
 template <ComputeData InputType = std::vector<Kakshya::DataVariant>, ComputeData OutputType = Eigen::MatrixXd>
 class VadAnalyzer : public InferenceAnalyzer<SileroVadModel, InputType, OutputType> {
@@ -102,6 +106,19 @@ public:
     using output_type = Datum<OutputType>;
     using base_type = InferenceAnalyzer<SileroVadModel, InputType, OutputType>;
     using supports = Supports<VadAnalyzerConfig>;
+
+    /**
+     * @brief Construct from the weights file the config names.
+     * @param config Analysis settings.
+     * @throws std::runtime_error When there are no weights at config.weights_path.
+     * @throws std::invalid_argument When diagnose refuses the config, or the network refuses the weights.
+     */
+    explicit VadAnalyzer(VadAnalyzerConfig config = {})
+    {
+        this->require(diagnose(config), "VadAnalyzer");
+        this->load(config.weights_path, "VadAnalyzer");
+        this->set_config(std::move(config));
+    }
 
     /**
      * @brief Construct from the network weights.
@@ -172,6 +189,9 @@ public:
     {
         const auto& cfg = this->template config<VadAnalyzerConfig>();
         this->require(diagnose(cfg), "VadAnalyzer");
+        if (this->follow(cfg.weights_path, "VadAnalyzer")) {
+            reset();
+        }
         const size_t chunks = this->network().record(samples);
         m_chunks_done += chunks;
         return chunks;
@@ -196,6 +216,9 @@ public:
             this->require(diagnose(cfg), "VadAnalyzer");
             DataStructureInfo structure_info;
             const auto samples = this->samples_of(data, structure_info);
+            if (this->follow(cfg.weights_path, "VadAnalyzer")) {
+                reset();
+            }
             this->network().keep_hidden(cfg.keep_embeddings);
             if (!this->network().submit(samples, cfg.flush_tail)) {
                 return false;
@@ -298,6 +321,9 @@ protected:
 
             VadAnalysis analysis;
             analysis.config = cfg;
+            if (this->follow(cfg.weights_path, "VadAnalyzer")) {
+                reset();
+            }
             this->network().keep_hidden(cfg.keep_embeddings);
             analysis.probabilities = this->network().process(samples);
             if (cfg.flush_tail) {

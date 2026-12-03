@@ -39,6 +39,7 @@ struct Description<::MayaFlux::Yantra::PitchAnalyzerConfig> {
             Member<&::MayaFlux::Yantra::PitchAnalyzerConfig::hop_size> { "hop_size" },
             Member<&::MayaFlux::Yantra::PitchAnalyzerConfig::granularity> { "granularity" },
             Member<&::MayaFlux::Yantra::PitchAnalyzerConfig::classification_enabled> { "classification_enabled" },
+            Member<&::MayaFlux::Yantra::PitchAnalyzerConfig::weights_path> { "weights_path" },
             Member<&::MayaFlux::Yantra::PitchAnalyzerConfig::flush_tail> { "flush_tail" },
             Member<&::MayaFlux::Yantra::PitchAnalyzerConfig::sample_rate> { "sample_rate" },
             Member<&::MayaFlux::Yantra::PitchAnalyzerConfig::min_frequency> { "min_frequency" },

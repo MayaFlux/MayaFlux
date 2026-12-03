@@ -74,6 +74,10 @@ struct VoicingGate {
 struct PhonemeExtractorConfig : ExtractorConfig {
     /** Which phonemes the output holds, as a PhonemeSelection value. */
     Reflect::EnumByte<PhonemeSelection> method { PhonemeSelection::ALL };
+    /** Weights file of the speech network, read when the extractor is built from its config. */
+    std::string vad_weights_path { VadAnalyzerConfig {}.weights_path };
+    /** Weights file of the phoneme network, read when the extractor is built from its config. */
+    std::string weights_path { PhonemeAnalyzerConfig {}.weights_path };
     /** Sample rate in Hz of the input. Only 16000 is accepted. */
     double sample_rate { static_cast<double>(SileroVadModel::sample_rate) };
     /** Join output ranges that touch, so a run of phonemes is one range. */
@@ -102,6 +106,7 @@ MF_DESCRIBE(PhonemeExtractorConfig)
 {
     SpeechSegmenterConfig segmenter;
     segmenter.sample_rate = config.sample_rate;
+    segmenter.weights_path = config.vad_weights_path;
     segmenter.speech = config.speech;
     segmenter.speech.measure = false;
     if (segmenter.speech.max_run == 0 || segmenter.speech.max_run > HubertPhonemeModel::max_samples) {
@@ -194,6 +199,23 @@ public:
     using supports = Supports<PhonemeExtractorConfig>;
 
     static constexpr Target target = targets::vulkan;
+
+    /**
+     * @brief Construct from the two weights files the config names.
+     * @param config Extraction settings.
+     * @throws std::runtime_error When either file is not there.
+     * @throws std::invalid_argument When diagnose refuses the config, or a network refuses its weights.
+     */
+    explicit PhonemeExtractor(PhonemeExtractorConfig config = {})
+        : m_speech(speech_segmenter_config(config))
+        , m_phonemes(phoneme_settings(config))
+    {
+        if (const std::string reason = diagnose(config); !reason.empty()) {
+            error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
+                std::source_location::current(), "PhonemeExtractor: {}", reason);
+        }
+        this->set_config(std::move(config));
+    }
 
     /**
      * @brief Construct from the weights of both networks.
@@ -327,6 +349,7 @@ private:
         settings.method = PhonemeMethod::HELD_CLASSES;
         settings.sample_rate = config.sample_rate;
         settings.keep_embeddings = config.keep_embeddings;
+        settings.weights_path = config.weights_path;
         return settings;
     }
 

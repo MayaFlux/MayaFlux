@@ -32,6 +32,7 @@ struct Description<::MayaFlux::Yantra::SpeechSegmenterConfig> {
     {
         return std::tuple {
             Member<&::MayaFlux::Yantra::SpeechSegmenterConfig::scope> { "scope" },
+            Member<&::MayaFlux::Yantra::SpeechSegmenterConfig::weights_path> { "weights_path" },
             Member<&::MayaFlux::Yantra::SpeechSegmenterConfig::sample_rate> { "sample_rate" },
             Member<&::MayaFlux::Yantra::SpeechSegmenterConfig::speech> { "speech" },
         };

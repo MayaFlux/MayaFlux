@@ -37,6 +37,8 @@ struct Description<::MayaFlux::Yantra::PhonemeExtractorConfig> {
         return std::tuple {
             Member<&::MayaFlux::Yantra::PhonemeExtractorConfig::scope> { "scope" },
             Member<&::MayaFlux::Yantra::PhonemeExtractorConfig::method> { "method" },
+            Member<&::MayaFlux::Yantra::PhonemeExtractorConfig::vad_weights_path> { "vad_weights_path" },
+            Member<&::MayaFlux::Yantra::PhonemeExtractorConfig::weights_path> { "weights_path" },
             Member<&::MayaFlux::Yantra::PhonemeExtractorConfig::sample_rate> { "sample_rate" },
             Member<&::MayaFlux::Yantra::PhonemeExtractorConfig::merge_adjacent> { "merge_adjacent" },
             Member<&::MayaFlux::Yantra::PhonemeExtractorConfig::speech> { "speech" },

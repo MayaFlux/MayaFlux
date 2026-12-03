@@ -50,6 +50,8 @@ struct PhonemeAnalyzerConfig : AnalyzerConfig {
 
     /** Values reported as the output data, as a PhonemeMethod value. */
     Reflect::EnumByte<PhonemeMethod> method { PhonemeMethod::POSTERIORS };
+    /** Weights file, read when the analyzer is built from its config. Ignored when it was built from tensors. */
+    std::string weights_path { "data/tensors/hubert_phoneme/hubert_base_phoneme_en.safetensors" };
     /** Sample rate in Hz of the input. The network runs at 16000 only, so any other value is refused. */
     double sample_rate { static_cast<double>(HubertPhonemeModel::sample_rate) };
     /** Also read back the network's state of every frame. They are large: 768 values per frame. */
@@ -218,11 +220,11 @@ inline const Facet<uint32_t> phoneme_class {};
  * IntervalExtractor, which also keeps the network off everything that is not
  * speech. One channel only.
  *
- * The weights are an explicit dependency: the caller loads the network's
- * tensors and passes them. The network runs in native float on the vulkan
- * target and has no CPU twin. It is not in the default registry, because it
- * cannot be built without its weights; catalog it with a factory to use it in
- * a grammar. It must not run on the audio thread.
+ * Built from a config it reads the weights at weights_path; it can also be
+ * given tensors the caller holds. The network runs in native float on the vulkan
+ * target and has no CPU twin. It is not in the default registry, since its
+ * weights may not have been fetched; see InferenceAnalyzer for using it in a
+ * grammar. It must not run on the audio thread.
  *
  * submit, ready and collect run the same analysis without waiting, which is
  * what lets Kriya::Earshot hook the analyzer, most usefully with on_span, where
@@ -243,6 +245,19 @@ public:
     using output_type = Datum<OutputType>;
     using base_type = InferenceAnalyzer<HubertPhonemeModel, InputType, OutputType>;
     using supports = Supports<PhonemeAnalyzerConfig>;
+
+    /**
+     * @brief Construct from the weights file the config names.
+     * @param config Analysis settings.
+     * @throws std::runtime_error When there are no weights at config.weights_path.
+     * @throws std::invalid_argument When diagnose refuses the config, or the network refuses the weights.
+     */
+    explicit PhonemeAnalyzer(PhonemeAnalyzerConfig config = {})
+    {
+        this->require(diagnose(config), "PhonemeAnalyzer");
+        this->load(config.weights_path, "PhonemeAnalyzer");
+        this->set_config(std::move(config));
+    }
 
     /**
      * @brief Construct from the network weights.
@@ -311,6 +326,7 @@ public:
             this->require(diagnose(cfg), "PhonemeAnalyzer");
             DataStructureInfo structure_info;
             const auto samples = this->samples_of(data, structure_info);
+            static_cast<void>(this->follow(cfg.weights_path, "PhonemeAnalyzer"));
             if (!this->network().submit(samples)) {
                 return false;
             }
@@ -393,6 +409,7 @@ protected:
 
             DataStructureInfo structure_info;
             const auto samples = this->samples_of(input, structure_info);
+            static_cast<void>(this->follow(cfg.weights_path, "PhonemeAnalyzer"));
             auto posteriors = this->network().process(samples);
             const PhonemeAnalysis analysis = analysis_of(cfg, std::move(posteriors), samples.size());
 
