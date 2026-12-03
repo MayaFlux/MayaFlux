@@ -43,6 +43,7 @@ Build-Depends:
     nlohmann-json3-dev,
     libpugixml-dev,
     libzstd-dev,
+    libminiz-dev,
     libpipewire-0.3-dev,
     libasound2-dev,
     libdbus-1-dev,
@@ -93,6 +94,7 @@ Depends:
     nlohmann-json3-dev,
     libpugixml-dev,
     libzstd-dev,
+    libminiz-dev,
     libpipewire-0.3-dev,
     libasound2-dev,
     libfreetype-dev

@@ -168,9 +168,7 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/third_party/tinyvdb/NOTICE)
         DESTINATION share/MayaFlux/licenses/tinyvdb)
 endif()
 
-# Vendored static libraries stay out of the shared library directory, where a
-# prefix shared with system packages already holds files of the same names.
-install(TARGETS tinyvdb miniz
+install(TARGETS tinyvdb
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}/MayaFlux
 )
 

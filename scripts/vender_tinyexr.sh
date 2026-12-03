@@ -17,8 +17,6 @@ mkdir -p "$DEST"
 cp "$TMP/tinyexr/tinyexr.h"          "$DEST/"
 cp "$TMP/tinyexr/exr_reader.hh"      "$DEST/"
 cp "$TMP/tinyexr/streamreader.hh"    "$DEST/"
-cp "$TMP/tinyexr/deps/miniz/miniz.h" "$DEST/"
-cp "$TMP/tinyexr/deps/miniz/miniz.c" "$DEST/"
 cp "$TMP/tinyexr/LICENSE"            "$DEST/"
 
 echo "Vendored tinyexr ($BRANCH) -> $DEST"

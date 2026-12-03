@@ -71,6 +71,7 @@ if(WIN32)
     find_dependency(utf8proc CONFIG)
     find_dependency(nlohmann_json CONFIG)
     find_dependency(pugixml CONFIG)
+    find_dependency(miniz CONFIG)
 
     find_library(SPIRV_CROSS_CORE_LIB NAMES spirv-cross-core 
         PATHS "$ENV{VULKAN_SDK}/Lib" REQUIRED NO_DEFAULT_PATH)
@@ -230,6 +231,7 @@ else()
     pkg_check_modules(LIBAVDEVICE REQUIRED IMPORTED_TARGET libavdevice)
     pkg_check_modules(nlohmann_json REQUIRED IMPORTED_TARGET nlohmann_json)
     pkg_check_modules(PUGIXML REQUIRED IMPORTED_TARGET pugixml)
+    pkg_check_modules(MINIZ REQUIRED IMPORTED_TARGET miniz)
 
 endif()
 
@@ -237,24 +239,16 @@ endif()
 # Vendered dependencies
 # ============================================================================
 
-if(NOT TARGET miniz)
-    find_library(MINIZ_LIB NAMES miniz
-        PATHS "${_MAYAFLUX_LIBDIR}/MayaFlux"
-        NO_DEFAULT_PATH
-    )
-    add_library(miniz STATIC IMPORTED)
-    set_target_properties(miniz PROPERTIES
-        IMPORTED_LOCATION "${MINIZ_LIB}"
-        INTERFACE_INCLUDE_DIRECTORIES "${PACKAGE_PREFIX_DIR}/include/MayaFlux/thirdparty/tinyexr"
-    )
-endif()
-
 if(NOT TARGET tinyexr)
     add_library(tinyexr INTERFACE IMPORTED)
     set_target_properties(tinyexr PROPERTIES
         INTERFACE_INCLUDE_DIRECTORIES "${PACKAGE_PREFIX_DIR}/include/MayaFlux/thirdparty/tinyexr"
-        INTERFACE_LINK_LIBRARIES "miniz"
     )
+    if(WIN32)
+        target_link_libraries(tinyexr INTERFACE miniz::miniz)
+    else()
+        target_link_libraries(tinyexr INTERFACE PkgConfig::MINIZ)
+    endif()
 endif()
 
 if(NOT TARGET tinyvdb)
@@ -266,8 +260,12 @@ if(NOT TARGET tinyvdb)
     set_target_properties(tinyvdb PROPERTIES
         IMPORTED_LOCATION "${TINYVDB_LIB}"
         INTERFACE_INCLUDE_DIRECTORIES "${PACKAGE_PREFIX_DIR}/include/MayaFlux/thirdparty/tinyvdb"
-        INTERFACE_LINK_LIBRARIES "miniz"
     )
+    if(WIN32)
+        target_link_libraries(tinyvdb INTERFACE miniz::miniz)
+    else()
+        target_link_libraries(tinyvdb INTERFACE PkgConfig::MINIZ)
+    endif()
 endif()
 
 if(NOT TARGET magic_enum)

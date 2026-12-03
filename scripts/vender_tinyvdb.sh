@@ -27,8 +27,6 @@ mkdir -p "$DEST"
 # third_party/nanovdb is reached by a src/-relative include path.
 cp -R "$SRC"/. "$DEST/"
 
-# miniz is already built as its own target from third_party/tinyexr. A second
-# copy here would define mz_* twice at link.
 rm -f "$DEST/miniz.c" "$DEST/miniz.h"
 
 # GLSL compute sources are compiled to SPIR-V by upstream's build via
@@ -98,7 +96,7 @@ done
     echo "commit:   $SHA"
     echo "license:  Apache-2.0"
     echo "vendored: $(date -u +%Y-%m-%d)"
-    echo "excluded: miniz (built from third_party/tinyexr)"
+    echo "excluded: miniz (system dependency)"
     if [ -n "$PATCHED" ]; then
         echo "patched:  $(printf '%s' "$PATCHED" | tr '\n' ' ')"
     fi
