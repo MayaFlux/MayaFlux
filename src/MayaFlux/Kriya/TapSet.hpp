@@ -55,6 +55,13 @@ public:
     [[nodiscard]] Kakshya::StreamSlice& slice(size_t tap, size_t output = 0);
 
     /**
+     * @brief Where a tap is in its stream, in frames. See SamplingPipeline::position.
+     * @param tap    Tap number, in declaration order.
+     * @param output Which of the tap's outputs, in the order its channels were given.
+     */
+    [[nodiscard]] std::optional<uint64_t> position(size_t tap, size_t output = 0) const;
+
+    /**
      * @brief The sampling pipeline that plays one output of a tap.
      *
      * Taps on the same output channel share one pipeline. Its buffer can be

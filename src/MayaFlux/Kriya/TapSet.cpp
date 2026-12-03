@@ -19,6 +19,12 @@ void TapSet::speed(size_t tap, double ratio)
     *target.velocity = ratio * target.rate;
 }
 
+std::optional<uint64_t> TapSet::position(size_t tap, size_t output) const
+{
+    const auto& seat = m_taps.at(tap).seats.at(output);
+    return seat.sampler->position(seat.slot);
+}
+
 std::shared_ptr<SamplingPipeline> TapSet::sampler(size_t tap, size_t output) const
 {
     return m_taps.at(tap).seats.at(output).sampler;
