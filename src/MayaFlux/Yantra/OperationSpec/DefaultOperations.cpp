@@ -1,6 +1,7 @@
 #include "OperationRegistry.hpp"
 
 #include "MayaFlux/Yantra/Analyzers/EnergyAnalyzer.hpp"
+#include "MayaFlux/Yantra/Analyzers/GpuEnergyAnalyzer.hpp"
 #include "MayaFlux/Yantra/Analyzers/SpectralAnalyzer.hpp"
 #include "MayaFlux/Yantra/Analyzers/StatisticalAnalyzer.hpp"
 #include "MayaFlux/Yantra/Analyzers/VisionAnalyzer.hpp"
@@ -26,6 +27,8 @@ OperationRegistry make_default_registry()
         .add<ContainerStatisticalAnalyzer>()
         .add<StandardEnergyAnalyzer>()
         .add<ContainerEnergyAnalyzer>()
+        .add<StandardGpuEnergyAnalyzer>()
+        .add<ContainerGpuEnergyAnalyzer>()
         .add<StandardSpectralAnalyzer>()
         .add<ContainerSpectralAnalyzer>()
         .add<StandardWaveformAnalyzer>()

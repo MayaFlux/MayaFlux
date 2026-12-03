@@ -44,6 +44,7 @@ enum class EnergyLevel : uint8_t {
     PEAK
 };
 
+/** @brief Energy results of one channel, one entry per window. */
 struct MAYAFLUX_API ChannelEnergy {
     std::vector<double> energy_values;
     double mean_energy {};
@@ -394,10 +395,15 @@ private:
         return output;
     }
 
+protected:
     /**
-     * @brief Compute energy values using span (zero-copy processing)
+     * @brief One value per window of a channel, under the configured method.
+     *
+     * The step a device candidate replaces. Event positions, summaries and
+     * classifications are derived from these values and the samples here.
      */
-    [[nodiscard]] static std::vector<double> compute_energy_values(std::span<const double> data, const EnergyAnalyzerConfig& cfg)
+    [[nodiscard]] virtual std::vector<double> compute_energy_values(
+        std::span<const double> data, const EnergyAnalyzerConfig& cfg)
     {
         namespace D = MayaFlux::Kinesis::Discrete;
         const uint32_t hop = cfg.hop_size;
