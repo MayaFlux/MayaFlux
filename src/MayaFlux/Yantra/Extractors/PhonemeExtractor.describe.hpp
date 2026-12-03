@@ -18,6 +18,10 @@ struct Description<::MayaFlux::Yantra::PhonemeExtraction> {
             Member<&::MayaFlux::Yantra::PhonemeExtraction::events> { "events" },
             Member<&::MayaFlux::Yantra::PhonemeExtraction::segments> { "segments" },
             Member<&::MayaFlux::Yantra::PhonemeExtraction::voiced> { "voiced" },
+            Member<&::MayaFlux::Yantra::PhonemeExtraction::probabilities> { "probabilities" },
+            Member<&::MayaFlux::Yantra::PhonemeExtraction::confidence> { "confidence" },
+            Member<&::MayaFlux::Yantra::PhonemeExtraction::event_confidence> { "event_confidence" },
+            Member<&::MayaFlux::Yantra::PhonemeExtraction::speech_embeddings> { "speech_embeddings" },
         };
     }
 };

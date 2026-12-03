@@ -27,6 +27,8 @@ namespace MayaFlux::Yantra {
  * ends after min_silence without speech, and is widened by padding on both
  * sides. Runs shorter than min_speech are dropped. max_run caps one speech
  * interval in samples, 0 for no cap. All lengths are in samples at 16 kHz.
+ * leave_margin, leave_floor, gap_at_limit, use_longest_gap and emit_on_close
+ * are those of IntervalScanSettings.
  *
  * With measure on, each speech interval also gets a voiced fraction and a
  * pitch from the waveform windows whose start lies in it. A window is voiced
@@ -49,6 +51,18 @@ struct SpeechSettings {
     bool measure { false };
     /** Periodicity at or above which a window is voiced. */
     double voicing_threshold { 0.5 };
+    /** How far below threshold a probability must fall to count as silence. */
+    double leave_margin { 0.15 };
+    /** Lowest probability the leave threshold can reach. */
+    double leave_floor { 0.01 };
+    /** Silences longer than this are candidates for cutting a capped interval, in samples. */
+    uint32_t gap_at_limit { 1568 };
+    /** Cut a capped interval at its longest silence instead of the last one. */
+    bool use_longest_gap { true };
+    /** Pad each interval fully on both sides, even where neighbours then overlap. */
+    bool emit_on_close { false };
+    /** Also keep the network's recurrent output of every chunk. */
+    bool keep_embeddings { false };
 };
 
 /**
@@ -69,7 +83,10 @@ struct SpeechSegmenterConfig : ExtractorConfig {
  * @struct SpeechSegmentation
  * @brief Record of one SpeechSegmenter run, stored on the output's facets.
  *
- * speech holds the speech intervals as half open sample ranges. voiced_fraction
+ * speech holds the speech intervals as half open sample ranges. probabilities
+ * holds the network's value for every chunk, chunk i starting at sample
+ * i * SileroVadModel::chunk_samples, and confidence the mean of those over each
+ * interval, padding included, weighted by overlap. voiced_fraction
  * and f0 are filled only when the run measured, one entry per interval: the
  * share of its windows that are voiced, and the median frequency in Hz of the
  * voiced ones, 0 when none is.
@@ -83,15 +100,23 @@ struct SpeechSegmentation {
     std::vector<double> voiced_fraction;
     /** Median frequency of each interval's voiced windows, empty unless measured. */
     std::vector<double> f0;
+    /** Speech probability of every chunk of the recording. */
+    std::vector<float> probabilities;
+    /** Mean speech probability over each interval. */
+    std::vector<double> confidence;
+    /** SileroVadModel::hidden_width values per chunk, kept on request. */
+    std::vector<float> embeddings;
 };
 
 MF_DESCRIBE(SpeechSegmentation)
 
+/** @brief Region attribute: the mean speech probability over the region's range. */
+inline const Facet<double> speech_probability {};
+
 /**
  * @brief The interval scan settings of speech runs, for a recording of the given length.
  *
- * Scores are the probabilities of 512 sample chunks, and the leave threshold is
- * the one IntervalExtractorConfig gives by default, as in Silero.
+ * Scores are the probabilities of 512 sample chunks.
  */
 [[nodiscard]] inline IntervalExtractorConfig speech_scan_settings(const SpeechSettings& speech, size_t samples)
 {
@@ -102,6 +127,11 @@ MF_DESCRIBE(SpeechSegmentation)
     scan.scan.min_gap = speech.min_silence;
     scan.scan.padding = speech.padding;
     scan.scan.max_run = speech.max_run;
+    scan.scan.leave_margin = speech.leave_margin;
+    scan.scan.leave_floor = speech.leave_floor;
+    scan.scan.gap_at_limit = speech.gap_at_limit;
+    scan.scan.use_longest_gap = speech.use_longest_gap;
+    scan.scan.emit_on_close = speech.emit_on_close;
     scan.flush = true;
     scan.length = static_cast<uint32_t>(samples);
     return scan;
@@ -224,8 +254,8 @@ struct SpeechVoicing {
  * also is; the speech intervals are what say the sound is speech.
  *
  * OutputType selects the output: Kakshya::RegionGroup (one region per speech
- * interval, the default) or std::vector<Kakshya::DataVariant> (the speech
- * audio, concatenated). The facet SpeechSegmentation is always set. Blocking,
+ * interval, the default, each carrying speech_probability) or
+ * std::vector<Kakshya::DataVariant> (the speech audio, concatenated). The facet SpeechSegmentation is always set. Blocking,
  * one channel, not in the default registry. It must not run on the audio thread.
  */
 template <ComputeData InputType = std::vector<Kakshya::DataVariant>, ComputeData OutputType = Kakshya::RegionGroup>
@@ -276,6 +306,9 @@ public:
         }
         if (!std::isfinite(config.speech.voicing_threshold) || config.speech.voicing_threshold <= 0.0) {
             return "voicing_threshold must be finite and greater than 0";
+        }
+        if (!std::isfinite(config.speech.leave_margin) || !std::isfinite(config.speech.leave_floor)) {
+            return "leave_margin and leave_floor must be finite";
         }
         const auto scan = speech_scan_settings(config.speech, 0);
         return Kinesis::Discrete::diagnose_interval_scan(interval_scan_config(scan.scan, scan.length));
@@ -380,9 +413,14 @@ private:
     void find_speech(std::span<const double> samples, const SpeechSegmenterConfig& cfg, SpeechSegmentation& record)
     {
         m_vad.reset();
-        const auto probabilities = m_vad.analyze_speech(
-            std::vector<Kakshya::DataVariant> { std::vector<double>(samples.begin(), samples.end()) })
-                                       .probabilities;
+        auto settings = vad_settings(cfg);
+        settings.keep_embeddings = cfg.speech.keep_embeddings;
+        m_vad.set_config(settings);
+        auto analysis = m_vad.analyze_speech(
+            std::vector<Kakshya::DataVariant> { std::vector<double>(samples.begin(), samples.end()) });
+        record.probabilities = std::move(analysis.probabilities);
+        record.embeddings = std::move(analysis.embeddings);
+        const auto& probabilities = record.probabilities;
         if (probabilities.empty()) {
             return;
         }
@@ -396,6 +434,8 @@ private:
         if (!intervals.channels.empty()) {
             record.speech = intervals.channels[0].intervals;
         }
+        const std::vector<double> values(probabilities.begin(), probabilities.end());
+        record.confidence = Kinesis::Discrete::interval_weighted_mean(values, SileroVadModel::chunk_samples, record.speech);
     }
 
     void measure_speech(std::span<const double> samples, const SpeechSegmenterConfig& cfg, SpeechSegmentation& record)
@@ -415,6 +455,12 @@ private:
             intervals.intervals = record.speech;
             output_type output;
             output.data = interval_regions(intervals, 0, 0, "speech");
+            size_t region = 0;
+            for (size_t k = 0; k < record.speech.size(); ++k) {
+                if (record.speech[k].second > record.speech[k].first) {
+                    output.data.regions[region++].set(speech_probability, record.confidence[k]);
+                }
+            }
             return output;
         } else {
             std::vector<std::vector<double>> channel { Kinesis::Discrete::slice_intervals(samples, record.speech) };

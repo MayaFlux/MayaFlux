@@ -105,6 +105,9 @@ MF_DESCRIBE(PhonemeExtractorConfig)
  * recording order, and segments gives for each the index of its speech
  * interval. The sample, start and end of an event count from the start of the
  * recording; its frame counts from the start of its speech interval.
+ * probabilities, confidence and speech_embeddings are the speech network's, as
+ * in SpeechSegmentation. event_confidence is the mean speech probability over
+ * each event's estimated range, which is low where a range runs into a pause.
  */
 struct PhonemeExtraction {
     /** Settings the extraction was produced under. */
@@ -117,6 +120,14 @@ struct PhonemeExtraction {
     std::vector<uint32_t> segments;
     /** Voiced stretches of the recording, filled only when the gate trimmed vowels. */
     std::vector<std::pair<size_t, size_t>> voiced;
+    /** Speech probability of every chunk of the recording. */
+    std::vector<float> probabilities;
+    /** Mean speech probability over each speech interval. */
+    std::vector<double> confidence;
+    /** Mean speech probability over each event's range. */
+    std::vector<double> event_confidence;
+    /** The speech network's recurrent output of every chunk, kept on request. */
+    std::vector<float> speech_embeddings;
 };
 
 MF_DESCRIBE(PhonemeExtraction)
@@ -144,7 +155,8 @@ MF_DESCRIBE(PhonemeExtraction)
  * min_silence stay inside a range.
  *
  * OutputType selects the output: Kakshya::CompositeArray (records, the
- * default), Kakshya::RegionGroup (regions) or std::vector<Kakshya::DataVariant>
+ * default), Kakshya::RegionGroup (regions, each carrying phoneme_probability,
+ * phoneme_class and speech_probability) or std::vector<Kakshya::DataVariant>
  * (audio of the selected phonemes). Blocking, one channel, not in the default
  * registry. It must not run on the audio thread.
  */
@@ -251,8 +263,13 @@ protected:
             PhonemeExtraction record;
             record.config = cfg;
             if (!samples.empty()) {
-                record.speech = m_speech.segment(samples, speech_segmenter_config(cfg)).speech;
+                auto segmentation = m_speech.segment(samples, speech_segmenter_config(cfg));
+                record.speech = std::move(segmentation.speech);
+                record.probabilities = std::move(segmentation.probabilities);
+                record.confidence = std::move(segmentation.confidence);
+                record.speech_embeddings = std::move(segmentation.embeddings);
                 recognise_phonemes(samples, record);
+                weigh_events(record);
                 if (gate_applies(cfg)) {
                     record.voiced = find_voiced(samples, cfg);
                 }
@@ -342,6 +359,17 @@ private:
         }
     }
 
+    static void weigh_events(PhonemeExtraction& record)
+    {
+        std::vector<std::pair<size_t, size_t>> ranges;
+        ranges.reserve(record.events.size());
+        for (const auto& event : record.events) {
+            ranges.emplace_back(event.start, event.end);
+        }
+        const std::vector<double> values(record.probabilities.begin(), record.probabilities.end());
+        record.event_confidence = Kinesis::Discrete::interval_weighted_mean(values, SileroVadModel::chunk_samples, ranges);
+    }
+
     static bool is_selected(const PhonemeEvent& event, PhonemeSelection selection)
     {
         switch (selection) {
@@ -406,6 +434,7 @@ private:
                     std::string(HubertPhonemeModel::label(event.phoneme)));
                 region.set(phoneme_probability, static_cast<double>(event.probability));
                 region.set(phoneme_class, event.phoneme);
+                region.set(speech_probability, record.event_confidence[piece.row]);
                 group.add_region(region);
             }
             output_type output;

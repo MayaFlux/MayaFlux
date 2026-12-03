@@ -17,6 +17,9 @@ struct Description<::MayaFlux::Yantra::SpeechSegmentation> {
             Member<&::MayaFlux::Yantra::SpeechSegmentation::speech> { "speech" },
             Member<&::MayaFlux::Yantra::SpeechSegmentation::voiced_fraction> { "voiced_fraction" },
             Member<&::MayaFlux::Yantra::SpeechSegmentation::f0> { "f0" },
+            Member<&::MayaFlux::Yantra::SpeechSegmentation::probabilities> { "probabilities" },
+            Member<&::MayaFlux::Yantra::SpeechSegmentation::confidence> { "confidence" },
+            Member<&::MayaFlux::Yantra::SpeechSegmentation::embeddings> { "embeddings" },
         };
     }
 };
@@ -49,6 +52,12 @@ struct Description<::MayaFlux::Yantra::SpeechSettings> {
             Member<&::MayaFlux::Yantra::SpeechSettings::max_run> { "max_run" },
             Member<&::MayaFlux::Yantra::SpeechSettings::measure> { "measure" },
             Member<&::MayaFlux::Yantra::SpeechSettings::voicing_threshold> { "voicing_threshold" },
+            Member<&::MayaFlux::Yantra::SpeechSettings::leave_margin> { "leave_margin" },
+            Member<&::MayaFlux::Yantra::SpeechSettings::leave_floor> { "leave_floor" },
+            Member<&::MayaFlux::Yantra::SpeechSettings::gap_at_limit> { "gap_at_limit" },
+            Member<&::MayaFlux::Yantra::SpeechSettings::use_longest_gap> { "use_longest_gap" },
+            Member<&::MayaFlux::Yantra::SpeechSettings::emit_on_close> { "emit_on_close" },
+            Member<&::MayaFlux::Yantra::SpeechSettings::keep_embeddings> { "keep_embeddings" },
         };
     }
 };

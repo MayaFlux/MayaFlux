@@ -131,6 +131,35 @@ public:
      */
     [[nodiscard]] size_t record(std::span<const float> samples);
 
+    /**
+     * @brief Run every chunk the samples complete and submit, without waiting.
+     *
+     * For a live caller that must not block. Poll ready, then collect. One
+     * submission is outstanding at a time, and process, record and flush are
+     * refused while one is. With a shared recording everything recorded on it so
+     * far goes in the same submission. At most 4096 chunks run per call and the
+     * rest stay pending for the next.
+     *
+     * @param samples Mono samples at 16 kHz, continuing the previous call.
+     * @param flush_tail Also run the partial chunk left at the end, padded with zeros.
+     * @return False when an earlier submission has not been collected; the samples are then not taken.
+     */
+    [[nodiscard]] bool submit(std::span<const float> samples, bool flush_tail = false);
+
+    /** @brief True when nothing is outstanding or the submission has completed. Never waits. */
+    [[nodiscard]] bool ready() const;
+
+    /**
+     * @brief The probabilities of the outstanding submission, once it has completed.
+     *
+     * With keep_hidden on, the recurrent output of those chunks is then there for take_hidden.
+     * Work recorded on a shared recording since submit is submitted and waited for by the readback.
+     *
+     * @return One probability per chunk it ran, which may be none. Nothing when
+     *         nothing is outstanding or it has not completed. Never waits.
+     */
+    [[nodiscard]] std::optional<std::vector<float>> collect();
+
     /** @brief Probabilities the latest run left in probability_buffer. */
     [[nodiscard]] size_t resident_count() const noexcept;
 
@@ -153,7 +182,7 @@ public:
 
     /**
      * @brief The recurrent output kept since the last call, hidden_width values per chunk, chunk after chunk.
-     * @return Empty unless keep_hidden is on. Chunks run by record are not kept.
+     * @return Empty unless keep_hidden is on. Chunks run by record are not kept; those of submit are kept by collect.
      */
     [[nodiscard]] std::vector<float> take_hidden();
 
@@ -165,6 +194,8 @@ public:
 
     /**
      * @brief Forget the recurrent state, the context and any pending samples.
+     *
+     * Waits for an outstanding submission and discards its result.
      */
     void reset();
 

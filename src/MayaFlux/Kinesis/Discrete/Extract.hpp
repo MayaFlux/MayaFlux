@@ -89,6 +89,24 @@ namespace MayaFlux::Kinesis::Discrete {
     const std::vector<std::pair<size_t, size_t>>& intervals);
 
 /**
+ * @brief Mean of an evenly spaced series over each interval, each value weighted by its overlap
+ *
+ * Value i covers [i * value_span, (i + 1) * value_span). Unlike interval_median,
+ * which takes the values that start inside an interval, an interval shorter than
+ * value_span still reads the values it lies on. Positions past the last value
+ * do not count.
+ *
+ * @param values One value per stretch of value_span positions
+ * @param value_span Positions each value covers
+ * @param intervals [start, end) pairs
+ * @return One mean per interval, 0 for an interval that overlaps no value
+ */
+[[nodiscard]] MAYAFLUX_API std::vector<double> interval_weighted_mean(
+    std::span<const double> values,
+    size_t value_span,
+    const std::vector<std::pair<size_t, size_t>>& intervals);
+
+/**
  * @brief Build [start, end) intervals centred on a set of positions
  * @param positions Sample indices of region centres
  * @param half_region Radius in samples on each side
