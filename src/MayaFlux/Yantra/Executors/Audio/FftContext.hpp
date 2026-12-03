@@ -184,12 +184,37 @@ public:
      */
     void stage(std::span<const double> interleaved, const SegmentGeometry& geometry, std::span<const double> window = {})
     {
+        stage_words(0, interleaved);
+        stage(geometry, window);
+    }
+
+    /**
+     * @brief Stage window and geometry for values that are already on the device.
+     *
+     * The values are whatever binding 0 resolves to, interleaved re, im: a
+     * shared buffer of this context, or one imported from another with
+     * import_shared. The complex result of a forward context has that layout,
+     * so an inverse context on the same recording imports it and transforms it
+     * back with a stride and window length of points, without a read back.
+     *
+     * @code
+     * forward.ensure_shared_buffer(0, FftContext::result_binding, windows * points * 2, VEC2_U32);
+     * inverse.import_shared(0, 0, forward.shared_slot(0, FftContext::result_binding), VEC2_U32);
+     * forward.record_real(signal, analysis, taper);
+     * inverse.stage({ .length = points, .stride = points, .offset = 0, .count = windows });
+     * static_cast<void>(inverse.dispatch_async({ }));
+     * @endcode
+     *
+     * @param geometry Window length, stride, first offset and count, in complex elements.
+     * @param window Coefficients applied to each window, points of them. Empty is rectangular.
+     */
+    void stage(const SegmentGeometry& geometry, std::span<const double> window = {})
+    {
         m_windows = geometry.count;
 
         std::vector<double> coefficients(m_points, window.empty() ? 1.0 : 0.0);
         std::copy_n(window.begin(), std::min<size_t>(window.size(), m_points), coefficients.begin());
 
-        stage_words(0, interleaved);
         stage_words(1, m_twiddle);
         stage_words(2, coefficients);
         if (m_projection) {

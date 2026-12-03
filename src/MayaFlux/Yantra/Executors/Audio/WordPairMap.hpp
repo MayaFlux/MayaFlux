@@ -39,6 +39,11 @@ namespace MayaFlux::Yantra {
  * b 1, result 2, or a 0 and result 1 for Sqrt and ToFloat32. The result of ToFloat32
  * is float32, the double rounded to nearest even, so it can feed a network.
  *
+ * A binary kernel takes three UINT32 push constants, count, repeat and period,
+ * and reads b[(i / repeat) % period] for result i; repeat and period must be at
+ * least 1. word_pair_map_stage sets them, b[i] unless the second operand says
+ * otherwise. A unary kernel takes count alone.
+ *
  * @param op Operation applied to every element.
  * @param workgroup Invocations per group, from 1 to 1024.
  */
@@ -54,10 +59,13 @@ namespace MayaFlux::Yantra {
         assemble.ssbo("b", BindingDirection::Input, Kakshya::GpuDataFormat::VEC2_U32);
     }
     const auto result = op == Portal::Graphics::WordPairOp::ToFloat32 ? Kakshya::GpuDataFormat::FLOAT32 : Kakshya::GpuDataFormat::VEC2_U32;
-    return assemble.ssbo("result", BindingDirection::Output, result)
-        .pc("count", Kakshya::GpuDataFormat::UINT32)
-        .workgroup(workgroup)
-        .build();
+    assemble.ssbo("result", BindingDirection::Output, result)
+        .pc("count", Kakshya::GpuDataFormat::UINT32);
+    if (!word_pair_unary(op)) {
+        assemble.pc("repeat", Kakshya::GpuDataFormat::UINT32)
+            .pc("period", Kakshya::GpuDataFormat::UINT32);
+    }
+    return assemble.workgroup(workgroup).build();
 }
 
 /**
@@ -87,17 +95,21 @@ namespace MayaFlux::Yantra {
     WordPairExecutionContext& context, const GpuComputeConfig& config, Portal::Graphics::WordPairOp op,
     size_t count, uint32_t workgroup = 256)
 {
-    const uint32_t result_binding = word_pair_unary(op) ? 1U : 2U;
-    const std::array<uint32_t, 1> push { static_cast<uint32_t>(count) };
+    const bool unary = word_pair_unary(op);
+    const uint32_t result_binding = unary ? 1U : 2U;
+    const std::array<uint32_t, 3> push {
+        static_cast<uint32_t>(count), 1U, std::max<uint32_t>(1U, static_cast<uint32_t>(count))
+    };
+    const size_t push_bytes = (unary ? 1U : 3U) * sizeof(uint32_t);
     const uint32_t groups = std::max<uint32_t>(1U, static_cast<uint32_t>((count + workgroup - 1) / workgroup));
 
     return DependencyStage {
         .config = config,
-        .stage_fn = [&context, count, result_binding, element_bytes = word_pair_result_bytes(op), push](GpuDispatchCore&) {
+        .stage_fn = [&context, count, result_binding, element_bytes = word_pair_result_bytes(op), push, push_bytes](GpuDispatchCore&) {
             if (!context.shared_buffer_info(0, result_binding)) {
                 context.set_output_size(result_binding, count * element_bytes);
             }
-            context.set_push_constants(push);
+            context.set_push_constants(push.data(), push_bytes);
         },
         .explicit_groups = std::array<uint32_t, 3> { groups, 1U, 1U },
     };
@@ -110,10 +122,33 @@ namespace MayaFlux::Yantra {
  * A host sequence is staged by the stage. An operand on the device is whatever
  * its binding already resolves to, a shared buffer of the context or one
  * imported from another context.
+ *
+ * The second operand may repeat, so that one short sequence serves a long first
+ * one. A mask of one value per bin applied to windows of interleaved complex:
+ * @code
+ * WordPairOperand(mask).repeating(points, 2)
+ * @endcode
  */
 struct WordPairOperand {
     std::span<const double> host;
     bool resident { false };
+    /** Consecutive results that read the same element. */
+    uint32_t repeat { 1 };
+    /** Elements after which the operand starts again, 0 for never. */
+    size_t period { 0 };
+
+    /**
+     * @brief The same operand read at (i / each) % elements. Second operand only.
+     * @param elements Elements in one pass of the operand, 0 for no wrap.
+     * @param each Consecutive results that read the same element, at least 1.
+     */
+    [[nodiscard]] WordPairOperand repeating(size_t elements, uint32_t each = 1) const
+    {
+        WordPairOperand operand = *this;
+        operand.period = elements;
+        operand.repeat = each;
+        return operand;
+    }
 
     WordPairOperand() = default;
     WordPairOperand(std::span<const double> values)
@@ -147,37 +182,59 @@ struct WordPairOperand {
  * @param config Config of the spec the context was built from.
  * @param op Operation of the spec.
  * @param count Elements to compute.
- * @param a First operand. A host operand must hold at least count elements.
- * @param b Second operand, ignored for Sqrt. A host operand must hold at least count elements.
+ * @param a First operand. A host operand must hold at least count elements. It cannot repeat.
+ * @param b Second operand, ignored for Sqrt. A host operand must hold the elements it is
+ *          read at: its period, or without one count / repeat rounded up.
  * @param workgroup Workgroup size of the spec.
- * @throws std::invalid_argument when a host operand holds fewer than count elements.
+ * @throws std::invalid_argument when a host operand holds too few elements, a repeats, or b repeats 0 times.
  */
 [[nodiscard]] inline DependencyStage word_pair_map_stage(
     WordPairExecutionContext& context, const GpuComputeConfig& config, Portal::Graphics::WordPairOp op,
     size_t count, const WordPairOperand& a, const WordPairOperand& b, uint32_t workgroup = 256)
 {
     const bool unary = word_pair_unary(op);
-    const auto check = [count](const WordPairOperand& operand) {
-        if (!operand.resident && operand.host.size() < count) {
-            error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::BufferProcessing,
-                std::source_location::current(),
-                "word_pair_map_stage: a host operand holds {} elements, {} are required", operand.host.size(), count);
-        }
-    };
-    check(a);
-    if (!unary) {
-        check(b);
+    if (a.repeat != 1 || a.period != 0) {
+        error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::BufferProcessing,
+            std::source_location::current(), "word_pair_map_stage: only the second operand can repeat");
+    }
+    if (!unary && b.repeat == 0) {
+        error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::BufferProcessing,
+            std::source_location::current(), "word_pair_map_stage: an operand repeats each element at least once");
     }
 
+    const size_t each = unary ? 1 : b.repeat;
+    const size_t reached = (count + each - 1) / each;
+    const size_t b_elements = b.period != 0 ? b.period : reached;
+
+    const auto check = [](const WordPairOperand& operand, size_t required) {
+        if (!operand.resident && operand.host.size() < required) {
+            error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::BufferProcessing,
+                std::source_location::current(),
+                "word_pair_map_stage: a host operand holds {} elements, {} are required", operand.host.size(), required);
+        }
+    };
+    check(a, count);
+    if (!unary) {
+        check(b, b_elements);
+    }
+
+    const std::array<uint32_t, 3> push {
+        static_cast<uint32_t>(count), static_cast<uint32_t>(each),
+        std::max<uint32_t>(1U, static_cast<uint32_t>(b.period != 0 ? b.period : count))
+    };
+
     auto stage = word_pair_map_stage(context, config, op, count, workgroup);
-    stage.stage_fn = [&context, a, b, unary, count, resident = std::move(stage.stage_fn)](GpuDispatchCore& core) {
+    stage.stage_fn = [&context, a, b, unary, count, b_elements, push, resident = std::move(stage.stage_fn)](GpuDispatchCore& core) {
         if (!a.resident) {
             context.stage_words(0, a.host.first(count));
         }
         if (!unary && !b.resident) {
-            context.stage_words(1, b.host.first(count));
+            context.stage_words(1, b.host.first(b_elements));
         }
         resident(core);
+        if (!unary) {
+            context.set_push_constants(push);
+        }
     };
     return stage;
 }

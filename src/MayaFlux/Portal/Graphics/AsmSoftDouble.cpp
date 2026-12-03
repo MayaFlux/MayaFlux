@@ -1,5 +1,7 @@
 #include "ShaderSpec.hpp"
 
+#include <bit>
+
 namespace MayaFlux::Portal::Graphics::detail {
 
 namespace {
@@ -503,7 +505,13 @@ namespace {
             m_text += "%entry = OpLabel\n";
             const Id local_id = ins("%u32", "OpCompositeExtract", { ins("%v3u32", "OpLoad", { "%lid_var" }), "0" });
             const Id group = ins("%u32", "OpCompositeExtract", { ins("%v3u32", "OpLoad", { "%wgid_var" }), "0" });
-            const Id count = ins("%u32", "OpLoad", { ins("%ppc_u32", "OpAccessChain", { "%pc", k(0) }) });
+            const auto push_constant = [this](uint32_t member) {
+                const Id pointer = ins("%ppc_u32", "OpAccessChain", { "%pc", k(member) });
+                return ins("%u32", "OpLoad", { pointer });
+            };
+            const Id count = push_constant(0);
+            const Id repeat = unary ? Id {} : push_constant(1);
+            const Id period = unary ? Id {} : push_constant(2);
             const Id index = add(word("OpIMul", group, k(local)), local_id);
 
             const Id inside = ult(index, count);
@@ -511,7 +519,7 @@ namespace {
             m_text += "OpBranchConditional " + inside + " %wm_body %wm_end\n";
             m_text += "%wm_body = OpLabel\n";
             const Id a = load_global(first, index);
-            const Id b = unary ? a : load_global(second, index);
+            const Id b = unary ? a : load_global(second, word("OpUMod", word("OpUDiv", index, repeat), period));
             const Id value = op == WordPairOp::ToFloat32
                 ? ins("%f32", "OpBitcast", { ins("%u32", "OpFunctionCall", { function, a, b }) })
                 : ins("%v2u32", "OpFunctionCall", { function, a, b });
@@ -525,6 +533,108 @@ namespace {
             std::string globals;
             globals += "%lid_var = OpVariable %ptr_in_v3u32 Input\n";
             globals += "%wgid_var = OpVariable %ptr_in_v3u32 Input\n\n";
+            return declarations() + globals + m_text;
+        }
+
+        [[nodiscard]] std::string overlap_add(const ShaderSpec& spec)
+        {
+            const uint32_t local = spec.workgroup_size[0];
+            const std::string& frames_name = spec.bindings[0].name;
+            const std::string& taper = spec.bindings[1].name;
+            const std::string& result = spec.bindings[2].name;
+            const auto floor_bits = std::bit_cast<uint64_t>(1.0e-10);
+
+            k(local);
+            emit_add();
+            emit_mul();
+            emit_div();
+            emit_less();
+
+            const auto load_global = [this](const std::string& binding, const Id& index) {
+                const Id pointer = ins("%pelem_" + binding, "OpAccessChain", { "%buf_" + binding, "%c0u", index });
+                return ins("%v2u32", "OpLoad", { pointer });
+            };
+            const auto mulf = [this](const Id& a, const Id& b) {
+                return ins("%v2u32", "OpFunctionCall", { soft_double_mul, a, b });
+            };
+            const auto addf = [this](const Id& a, const Id& b) {
+                return ins("%v2u32", "OpFunctionCall", { soft_double_add, a, b });
+            };
+            const auto push_constant = [this](uint32_t member) {
+                const Id pointer = ins("%ppc_u32", "OpAccessChain", { "%pc", k(member) });
+                return ins("%u32", "OpLoad", { pointer });
+            };
+
+            m_text += "%main = OpFunction %void None %voidfn\n";
+            m_text += "%entry = OpLabel\n";
+            m_text += "%ola_acc = OpVariable %ola_pf_v2 Function\n";
+            m_text += "%ola_norm = OpVariable %ola_pf_v2 Function\n";
+            m_text += "%ola_f = OpVariable %ola_pf_u32 Function\n";
+
+            const Id local_id = ins("%u32", "OpCompositeExtract", { ins("%v3u32", "OpLoad", { "%lid_var" }), "0" });
+            const Id group = ins("%u32", "OpCompositeExtract", { ins("%v3u32", "OpLoad", { "%wgid_var" }), "0" });
+            const Id length = push_constant(0);
+            const Id stride = push_constant(1);
+            const Id offset = push_constant(2);
+            const Id frames = push_constant(3);
+            const Id hop = push_constant(4);
+            const Id samples = push_constant(5);
+            const Id index = add(word("OpIMul", group, k(local)), local_id);
+            const Id zero = pair(k(0), k(0));
+
+            const Id inside = ult(index, samples);
+            m_text += "OpSelectionMerge %ola_end None\n";
+            m_text += "OpBranchConditional " + inside + " %ola_body %ola_end\n";
+            m_text += "%ola_body = OpLabel\n";
+
+            const Id later = add(word("OpUDiv", sub(index, length), hop), k(1));
+            const Id first = sel(ult(index, length), k(0), later);
+            const Id last = umin(frames, add(word("OpUDiv", index, hop), k(1)));
+
+            m_text += "OpStore %ola_acc " + zero + "\n";
+            m_text += "OpStore %ola_norm " + zero + "\n";
+            m_text += "OpStore %ola_f " + first + "\n";
+            m_text += "OpBranch %ola_h\n";
+            m_text += "%ola_h = OpLabel\n";
+            m_text += "OpLoopMerge %ola_m %ola_c None\n";
+            m_text += "OpBranch %ola_t\n";
+            m_text += "%ola_t = OpLabel\n";
+            const Id frame = ins("%u32", "OpLoad", { "%ola_f" });
+            m_text += "OpBranchConditional " + ult(frame, last) + " %ola_b %ola_m\n";
+            m_text += "%ola_b = OpLabel\n";
+            const Id within = sub(index, word("OpIMul", frame, hop));
+            const Id element = add(add(offset, word("OpIMul", frame, stride)), within);
+            const Id value = load_global(frames_name, shl(element, k(1)));
+            const Id weight = load_global(taper, within);
+            m_text += "OpStore %ola_acc " + addf(ins("%v2u32", "OpLoad", { "%ola_acc" }), mulf(value, weight)) + "\n";
+            m_text += "OpStore %ola_norm " + addf(ins("%v2u32", "OpLoad", { "%ola_norm" }), mulf(weight, weight)) + "\n";
+            m_text += "OpBranch %ola_c\n";
+            m_text += "%ola_c = OpLabel\n";
+            m_text += "OpStore %ola_f " + add(ins("%u32", "OpLoad", { "%ola_f" }), k(1)) + "\n";
+            m_text += "OpBranch %ola_h\n";
+            m_text += "%ola_m = OpLabel\n";
+
+            const Id acc = ins("%v2u32", "OpLoad", { "%ola_acc" });
+            const Id norm = ins("%v2u32", "OpLoad", { "%ola_norm" });
+            const Id floor = pair(k(static_cast<uint32_t>(floor_bits & 0xFFFFFFFFU)), k(static_cast<uint32_t>(floor_bits >> 32U)));
+            const Id divides = ins("%bool", "OpFunctionCall", { soft_double_less, floor, norm });
+            const Id quotient = ins("%v2u32", "OpFunctionCall", { soft_double_div, acc, norm });
+            const Word64 divided = unpack(quotient);
+            const Word64 undivided = unpack(acc);
+            const Id out = pair(sel(divides, divided.lo, undivided.lo), sel(divides, divided.hi, undivided.hi));
+            const Id pointer = ins("%pelem_" + result, "OpAccessChain", { "%buf_" + result, "%c0u", index });
+            m_text += "OpStore " + pointer + " " + out + "\n";
+
+            m_text += "OpBranch %ola_end\n";
+            m_text += "%ola_end = OpLabel\n";
+            m_text += "OpReturn\n";
+            m_text += "OpFunctionEnd\n";
+
+            std::string globals;
+            globals += "%lid_var = OpVariable %ptr_in_v3u32 Input\n";
+            globals += "%wgid_var = OpVariable %ptr_in_v3u32 Input\n";
+            globals += "%ola_pf_v2 = OpTypePointer Function %v2u32\n";
+            globals += "%ola_pf_u32 = OpTypePointer Function %u32\n\n";
             return declarations() + globals + m_text;
         }
 
@@ -1186,6 +1296,25 @@ std::string emit_lagged_pair(const ShaderSpec& spec)
     return builder.lagged_pair(spec);
 }
 
+std::string emit_overlap_add(const ShaderSpec& spec)
+{
+    const uint32_t local = spec.workgroup_size[0];
+    const bool shaped = spec.bindings.size() == 3 && spec.pc_fields.size() == 6
+        && std::ranges::all_of(spec.bindings, [](const BindingSlot& b) {
+               return b.format == Kakshya::GpuDataFormat::VEC2_U32;
+           })
+        && std::ranges::all_of(spec.pc_fields, [](const PushConstantField& f) {
+               return f.format == Kakshya::GpuDataFormat::UINT32;
+           });
+    const bool sized = local >= 1 && local <= 1024;
+    if (!shaped || !sized) {
+        return {};
+    }
+
+    Builder builder;
+    return builder.overlap_add(spec);
+}
+
 std::string emit_segmented_argmax(const ShaderSpec& spec)
 {
     const uint32_t local = spec.workgroup_size[0];
@@ -1217,8 +1346,11 @@ std::string emit_word_pair_map(const ShaderSpec& spec)
     for (size_t i = 0; formats && i < spec.bindings.size(); ++i) {
         formats = spec.bindings[i].format == expected(i);
     }
-    const bool shaped = formats && spec.pc_fields.size() == 1
-        && spec.pc_fields[0].format == Kakshya::GpuDataFormat::UINT32;
+    const size_t constants = spec.word_op == WordPairOp::Sqrt || to_float ? 1U : 3U;
+    const bool shaped = formats && spec.pc_fields.size() == constants
+        && std::ranges::all_of(spec.pc_fields, [](const PushConstantField& f) {
+               return f.format == Kakshya::GpuDataFormat::UINT32;
+           });
     const bool sized = local >= 1 && local <= 1024;
     if (!shaped || !sized) {
         return {};

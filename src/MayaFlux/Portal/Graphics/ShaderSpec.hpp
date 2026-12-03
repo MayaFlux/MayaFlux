@@ -99,6 +99,14 @@ enum class KernelTemplate : uint8_t {
                       ///< heights (FLOAT32) and vertices (FLOAT32, whose positions are written).
                       ///< Five UINT32 push constants: first_vertex, vertex_count, stride_words,
                       ///< source_first and source_stride_words.
+    OverlapAdd, ///< Weighted overlap add of the real parts of word-pair complex frames, one thread
+                ///< per output sample. Bindings in order: frames (interleaved re, im), taper (one
+                ///< real per frame sample) and result (VEC2_U32). Six UINT32 push constants:
+                ///< length (samples of a frame), stride and offset (frame f starts at complex
+                ///< element offset + f * stride), frames, hop (output samples between frame
+                ///< starts, at least 1) and samples (output length). Result i is the sum over the
+                ///< frames covering i of re * taper, divided by the sum of the squared tapers
+                ///< where that exceeds 1e-10 and left undivided elsewhere.
 };
 
 /**
@@ -882,10 +890,20 @@ namespace detail {
      *
      * Returns an empty string when the spec does not have the template's shape:
      * VEC2_U32 bindings (a, b and result, or a and result for Sqrt and ToFloat32),
-     * a FLOAT32 result for ToFloat32, one UINT32 push constant and a workgroup
+     * a FLOAT32 result for ToFloat32, UINT32 push constants (one for a unary
+     * operation; count, repeat and period for a binary one) and a workgroup
      * size from 1 to 1024.
      */
     [[nodiscard]] std::string emit_word_pair_map(const ShaderSpec& spec);
+
+    /**
+     * @brief Emit the globals, soft-double functions and entry point of the OverlapAdd template.
+     *
+     * Returns an empty string when the spec does not have the template's shape:
+     * three VEC2_U32 bindings, six UINT32 push constants and a workgroup size
+     * from 1 to 1024.
+     */
+    [[nodiscard]] std::string emit_overlap_add(const ShaderSpec& spec);
 
     /**
      * @brief Emit the globals and entry point of the SegmentedArgMax template.
