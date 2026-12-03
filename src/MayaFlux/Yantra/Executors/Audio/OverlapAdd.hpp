@@ -26,12 +26,14 @@ namespace MayaFlux::Yantra {
  * result 2.
  *
  * @param workgroup Invocations per group, from 1 to 1024.
+ * @param addressed Reach the buffers through device addresses, for the stage that takes them.
  */
-[[nodiscard]] inline Portal::Graphics::ShaderSpec overlap_add_spec(uint32_t workgroup = 256)
+[[nodiscard]] inline Portal::Graphics::ShaderSpec overlap_add_spec(uint32_t workgroup = 256, bool addressed = false)
 {
     using Portal::Graphics::BindingDirection;
     return Portal::Graphics::ShaderSpec::Assemble {}
         .tmpl(Portal::Graphics::KernelTemplate::OverlapAdd)
+        .addressed(addressed)
         .ssbo("frames", BindingDirection::Input, Kakshya::GpuDataFormat::VEC2_U32)
         .ssbo("taper", BindingDirection::Input, Kakshya::GpuDataFormat::VEC2_U32)
         .ssbo("result", BindingDirection::Output, Kakshya::GpuDataFormat::VEC2_U32)
@@ -109,6 +111,38 @@ namespace MayaFlux::Yantra {
                 context.set_output_size(2, result_bytes);
             }
             context.set_push_constants(push);
+        },
+        .explicit_groups = std::array<uint32_t, 3> { groups, 1U, 1U },
+    };
+}
+
+/**
+ * @brief The stage of an addressed spec, whose frames, taper and result are device addresses.
+ *
+ * As the other overlap_add_stage, with the taper already on the device,
+ * frames.length doubles of it.
+ *
+ * @param config Config of overlap_add_spec(workgroup, true).
+ * @throws std::invalid_argument when frames.length, hop or samples is 0.
+ */
+[[nodiscard]] inline DependencyStage overlap_add_stage(
+    const GpuComputeConfig& config, const SegmentGeometry& frames, uint32_t hop, uint32_t samples,
+    uint64_t values, uint64_t taper, uint64_t result, uint32_t workgroup = 256)
+{
+    if (frames.length == 0 || hop == 0 || samples == 0) {
+        error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::BufferProcessing,
+            std::source_location::current(),
+            "overlap_add_stage: the frame length, hop and sample count must be at least 1");
+    }
+
+    const std::array<uint64_t, 3> addresses { values, taper, result };
+    const std::array<uint32_t, 6> fields { frames.length, frames.stride, frames.offset, frames.count, hop, samples };
+    const auto groups = static_cast<uint32_t>((static_cast<size_t>(samples) + workgroup - 1) / workgroup);
+
+    return DependencyStage {
+        .config = config,
+        .stage_fn = [push = addressed_push(addresses, fields)](GpuDispatchCore& core) {
+            core.set_push_constants(push.data(), push.size());
         },
         .explicit_groups = std::array<uint32_t, 3> { groups, 1U, 1U },
     };

@@ -111,4 +111,20 @@ namespace MayaFlux::Yantra {
     };
 }
 
+/**
+ * @brief The push constant bytes of an addressed spec: its device addresses, then its uint32 fields.
+ *
+ * @param addresses One device address per binding of the spec, in declaration order.
+ * @param fields The declared push constant fields, all uint32, in declaration order.
+ */
+[[nodiscard]] inline std::vector<uint8_t> addressed_push(
+    std::span<const uint64_t> addresses, std::span<const uint32_t> fields)
+{
+    const size_t bytes = addresses.size_bytes() + fields.size_bytes();
+    std::vector<uint8_t> push((bytes + 7U) / 8U * 8U, 0U);
+    std::memcpy(push.data(), addresses.data(), addresses.size_bytes());
+    std::memcpy(push.data() + addresses.size_bytes(), fields.data(), fields.size_bytes());
+    return push;
+}
+
 } // namespace MayaFlux::Yantra

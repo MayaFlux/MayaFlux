@@ -85,13 +85,11 @@ namespace {
             emit_add();
             emit_mul();
 
-            const auto load_global = [this](const std::string& binding, const Id& index) {
-                const Id pointer = ins("%pelem_" + binding, "OpAccessChain", { "%buf_" + binding, "%c0u", index });
-                return ins("%v2u32", "OpLoad", { pointer });
+            const auto load_global = [this, &spec](const std::string& binding, const Id& index) {
+                return load_element(spec, binding, index);
             };
-            const auto store_global = [this](const std::string& binding, const Id& index, const Id& value) {
-                const Id pointer = ins("%pelem_" + binding, "OpAccessChain", { "%buf_" + binding, "%c0u", index });
-                m_text += "OpStore " + pointer + " " + value + "\n";
+            const auto store_global = [this, &spec](const std::string& binding, const Id& index, const Id& value) {
+                store_element(spec, binding, index, value);
             };
             const auto load_shared = [this](std::string_view array, const Id& index) {
                 const Id pointer = ins("%fft_p_sh", "OpAccessChain", { array, index });
@@ -119,8 +117,8 @@ namespace {
             const auto barrier = [this] {
                 m_text += "OpControlBarrier " + k(2) + " " + k(2) + " " + k(264) + "\n";
             };
-            const auto push_constant = [this](uint32_t member) {
-                const Id pointer = ins("%ppc_u32", "OpAccessChain", { "%pc", k(member) });
+            const auto push_constant = [this, &spec](uint32_t member) {
+                const Id pointer = ins("%ppc_u32", "OpAccessChain", { "%pc", push_member(spec, member) });
                 return ins("%u32", "OpLoad", { pointer });
             };
             const auto bit_reverse = [this, stages](const Id& index) {
@@ -306,13 +304,11 @@ namespace {
                 emit_div();
             }
 
-            const auto load_global = [this](const std::string& binding, const Id& index) {
-                const Id pointer = ins("%pelem_" + binding, "OpAccessChain", { "%buf_" + binding, "%c0u", index });
-                return ins("%v2u32", "OpLoad", { pointer });
+            const auto load_global = [this, &spec](const std::string& binding, const Id& index) {
+                return load_element(spec, binding, index);
             };
-            const auto store_global = [this](const std::string& binding, const Id& index, const Id& value) {
-                const Id pointer = ins("%pelem_" + binding, "OpAccessChain", { "%buf_" + binding, "%c0u", index });
-                m_text += "OpStore " + pointer + " " + value + "\n";
+            const auto store_global = [this, &spec](const std::string& binding, const Id& index, const Id& value) {
+                store_element(spec, binding, index, value);
             };
             const auto load_shared = [this](const Id& index) {
                 const Id pointer = ins("%lp_p_sh", "OpAccessChain", { "%lp_shared", index });
@@ -338,8 +334,8 @@ namespace {
             const auto barrier = [this] {
                 m_text += "OpControlBarrier " + k(2) + " " + k(2) + " " + k(264) + "\n";
             };
-            const auto push_constant = [this](uint32_t member) {
-                const Id pointer = ins("%ppc_u32", "OpAccessChain", { "%pc", k(member) });
+            const auto push_constant = [this, &spec](uint32_t member) {
+                const Id pointer = ins("%ppc_u32", "OpAccessChain", { "%pc", push_member(spec, member) });
                 return ins("%u32", "OpLoad", { pointer });
             };
             const auto non_negative = [this](const Id& value) {
@@ -438,6 +434,12 @@ namespace {
                     const Word64 d = unpack(addf(a, negf(b)));
                     return pair(d.lo, band(d.hi, k(2147483647)));
                 }
+                case PairMap::RectifiedDifference: {
+                    const Id d = addf(b, negf(a));
+                    const Word64 w = unpack(d);
+                    const Id kept = non_negative(d);
+                    return pair(sel(kept, w.lo, k(0)), sel(kept, w.hi, k(0)));
+                }
                 case PairMap::Product:
                 default:
                     return mulf(a, b);
@@ -508,17 +510,16 @@ namespace {
                 : op == WordPairOp::Sqrt                              ? soft_double_sqrt
                                                                       : soft_double_to_float32;
 
-            const auto load_global = [this](const std::string& binding, const Id& index) {
-                const Id pointer = ins("%pelem_" + binding, "OpAccessChain", { "%buf_" + binding, "%c0u", index });
-                return ins("%v2u32", "OpLoad", { pointer });
+            const auto load_global = [this, &spec](const std::string& binding, const Id& index) {
+                return load_element(spec, binding, index);
             };
 
             m_text += "%main = OpFunction %void None %voidfn\n";
             m_text += "%entry = OpLabel\n";
             const Id local_id = ins("%u32", "OpCompositeExtract", { ins("%v3u32", "OpLoad", { "%lid_var" }), "0" });
             const Id group = ins("%u32", "OpCompositeExtract", { ins("%v3u32", "OpLoad", { "%wgid_var" }), "0" });
-            const auto push_constant = [this](uint32_t member) {
-                const Id pointer = ins("%ppc_u32", "OpAccessChain", { "%pc", k(member) });
+            const auto push_constant = [this, &spec](uint32_t member) {
+                const Id pointer = ins("%ppc_u32", "OpAccessChain", { "%pc", push_member(spec, member) });
                 return ins("%u32", "OpLoad", { pointer });
             };
             const Id count = push_constant(0);
@@ -547,8 +548,7 @@ namespace {
             } else {
                 value = ins("%v2u32", "OpFunctionCall", { function, a, b });
             }
-            const Id pointer = ins("%pelem_" + result, "OpAccessChain", { "%buf_" + result, "%c0u", index });
-            m_text += "OpStore " + pointer + " " + value + "\n";
+            store_element(spec, result, index, value);
             m_text += "OpBranch %wm_end\n";
             m_text += "%wm_end = OpLabel\n";
             m_text += "OpReturn\n";
@@ -574,9 +574,8 @@ namespace {
             emit_div();
             emit_less();
 
-            const auto load_global = [this](const std::string& binding, const Id& index) {
-                const Id pointer = ins("%pelem_" + binding, "OpAccessChain", { "%buf_" + binding, "%c0u", index });
-                return ins("%v2u32", "OpLoad", { pointer });
+            const auto load_global = [this, &spec](const std::string& binding, const Id& index) {
+                return load_element(spec, binding, index);
             };
             const auto mulf = [this](const Id& a, const Id& b) {
                 return ins("%v2u32", "OpFunctionCall", { soft_double_mul, a, b });
@@ -584,8 +583,8 @@ namespace {
             const auto addf = [this](const Id& a, const Id& b) {
                 return ins("%v2u32", "OpFunctionCall", { soft_double_add, a, b });
             };
-            const auto push_constant = [this](uint32_t member) {
-                const Id pointer = ins("%ppc_u32", "OpAccessChain", { "%pc", k(member) });
+            const auto push_constant = [this, &spec](uint32_t member) {
+                const Id pointer = ins("%ppc_u32", "OpAccessChain", { "%pc", push_member(spec, member) });
                 return ins("%u32", "OpLoad", { pointer });
             };
 
@@ -646,8 +645,7 @@ namespace {
             const Word64 divided = unpack(quotient);
             const Word64 undivided = unpack(acc);
             const Id out = pair(sel(divides, divided.lo, undivided.lo), sel(divides, divided.hi, undivided.hi));
-            const Id pointer = ins("%pelem_" + result, "OpAccessChain", { "%buf_" + result, "%c0u", index });
-            m_text += "OpStore " + pointer + " " + out + "\n";
+            store_element(spec, result, index, out);
 
             m_text += "OpBranch %ola_end\n";
             m_text += "%ola_end = OpLabel\n";
@@ -662,6 +660,109 @@ namespace {
             return declarations() + globals + m_text;
         }
 
+        [[nodiscard]] std::string complex_multiply_accumulate(const ShaderSpec& spec)
+        {
+            const uint32_t local = spec.workgroup_size[0];
+            const std::string& first = spec.bindings[0].name;
+            const std::string& second = spec.bindings[1].name;
+            const std::string& result = spec.bindings[2].name;
+
+            k(local);
+            emit_add();
+            emit_mul();
+
+            const auto mulf = [this](const Id& a, const Id& b) {
+                return ins("%v2u32", "OpFunctionCall", { soft_double_mul, a, b });
+            };
+            const auto addf = [this](const Id& a, const Id& b) {
+                return ins("%v2u32", "OpFunctionCall", { soft_double_add, a, b });
+            };
+            const auto flip = [this](const Id& value, const Id& sign) {
+                const Word64 w = unpack(value);
+                return pair(w.lo, bxor(w.hi, sign));
+            };
+            const auto push_constant = [this, &spec](uint32_t member) {
+                const Id pointer = ins("%ppc_u32", "OpAccessChain", { "%pc", push_member(spec, member) });
+                return ins("%u32", "OpLoad", { pointer });
+            };
+
+            m_text += "%main = OpFunction %void None %voidfn\n";
+            m_text += "%entry = OpLabel\n";
+            m_text += "%cma_re = OpVariable %cma_pf_v2 Function\n";
+            m_text += "%cma_im = OpVariable %cma_pf_v2 Function\n";
+            m_text += "%cma_p = OpVariable %cma_pf_u32 Function\n";
+
+            const Id local_id = ins("%u32", "OpCompositeExtract", { ins("%v3u32", "OpLoad", { "%lid_var" }), "0" });
+            const Id group = ins("%u32", "OpCompositeExtract", { ins("%v3u32", "OpLoad", { "%wgid_var" }), "0" });
+            const Id width = push_constant(0);
+            const Id rows = push_constant(1);
+            const Id terms = push_constant(2);
+            const Id a_offset = push_constant(3);
+            const Id a_row = push_constant(4);
+            const Id a_term = push_constant(5);
+            const Id b_offset = push_constant(6);
+            const Id b_row = push_constant(7);
+            const Id b_term = push_constant(8);
+            const Id sign = shl(push_constant(9), k(31));
+            const Id index = add(word("OpIMul", group, k(local)), local_id);
+            const Id zero = pair(k(0), k(0));
+
+            const Id inside = ult(index, word("OpIMul", rows, width));
+            m_text += "OpSelectionMerge %cma_end None\n";
+            m_text += "OpBranchConditional " + inside + " %cma_body %cma_end\n";
+            m_text += "%cma_body = OpLabel\n";
+
+            const Id row = word("OpUDiv", index, width);
+            const Id column = word("OpUMod", index, width);
+            const Id a_base = add(add(a_offset, word("OpIMul", row, a_row)), column);
+            const Id b_base = add(add(b_offset, word("OpIMul", row, b_row)), column);
+
+            m_text += "OpStore %cma_re " + zero + "\n";
+            m_text += "OpStore %cma_im " + zero + "\n";
+            m_text += "OpStore %cma_p " + k(0) + "\n";
+            m_text += "OpBranch %cma_h\n";
+            m_text += "%cma_h = OpLabel\n";
+            m_text += "OpLoopMerge %cma_m %cma_c None\n";
+            m_text += "OpBranch %cma_t\n";
+            m_text += "%cma_t = OpLabel\n";
+            const Id term = ins("%u32", "OpLoad", { "%cma_p" });
+            m_text += "OpBranchConditional " + ult(term, terms) + " %cma_b %cma_m\n";
+            m_text += "%cma_b = OpLabel\n";
+
+            const Id a_at = shl(add(a_base, word("OpIMul", term, a_term)), k(1));
+            const Id b_at = shl(add(b_base, word("OpIMul", term, b_term)), k(1));
+            const Id ar = load_element(spec, first, a_at);
+            const Id ai = load_element(spec, first, add(a_at, k(1)));
+            const Id br = load_element(spec, second, b_at);
+            const Id bi = flip(load_element(spec, second, add(b_at, k(1))), sign);
+            const Id re = addf(mulf(ar, br), flip(mulf(ai, bi), k(2147483648)));
+            const Id im = addf(mulf(ar, bi), mulf(ai, br));
+            m_text += "OpStore %cma_re " + addf(ins("%v2u32", "OpLoad", { "%cma_re" }), re) + "\n";
+            m_text += "OpStore %cma_im " + addf(ins("%v2u32", "OpLoad", { "%cma_im" }), im) + "\n";
+
+            m_text += "OpBranch %cma_c\n";
+            m_text += "%cma_c = OpLabel\n";
+            m_text += "OpStore %cma_p " + add(ins("%u32", "OpLoad", { "%cma_p" }), k(1)) + "\n";
+            m_text += "OpBranch %cma_h\n";
+            m_text += "%cma_m = OpLabel\n";
+
+            const Id out = shl(index, k(1));
+            store_element(spec, result, out, ins("%v2u32", "OpLoad", { "%cma_re" }));
+            store_element(spec, result, add(out, k(1)), ins("%v2u32", "OpLoad", { "%cma_im" }));
+
+            m_text += "OpBranch %cma_end\n";
+            m_text += "%cma_end = OpLabel\n";
+            m_text += "OpReturn\n";
+            m_text += "OpFunctionEnd\n";
+
+            std::string globals;
+            globals += "%lid_var = OpVariable %ptr_in_v3u32 Input\n";
+            globals += "%wgid_var = OpVariable %ptr_in_v3u32 Input\n";
+            globals += "%cma_pf_v2 = OpTypePointer Function %v2u32\n";
+            globals += "%cma_pf_u32 = OpTypePointer Function %u32\n\n";
+            return declarations() + globals + m_text;
+        }
+
         [[nodiscard]] std::string segmented_argmax(const ShaderSpec& spec)
         {
             const uint32_t local = spec.workgroup_size[0];
@@ -670,13 +771,11 @@ namespace {
 
             k(local);
 
-            const auto load_global = [this](const std::string& binding, const Id& index) {
-                const Id pointer = ins("%pelem_" + binding, "OpAccessChain", { "%buf_" + binding, "%c0u", index });
-                return ins("%v2u32", "OpLoad", { pointer });
+            const auto load_global = [this, &spec](const std::string& binding, const Id& index) {
+                return load_element(spec, binding, index);
             };
-            const auto store_global = [this](const std::string& binding, const Id& index, const Id& value) {
-                const Id pointer = ins("%pelem_" + binding, "OpAccessChain", { "%buf_" + binding, "%c0u", index });
-                m_text += "OpStore " + pointer + " " + value + "\n";
+            const auto store_global = [this, &spec](const std::string& binding, const Id& index, const Id& value) {
+                store_element(spec, binding, index, value);
             };
             const auto load_value = [this](const Id& index) {
                 const Id pointer = ins("%am_p_sh_v2", "OpAccessChain", { "%am_shared_v", index });
@@ -694,8 +793,8 @@ namespace {
                 const Id pointer = ins("%am_p_sh_u32", "OpAccessChain", { "%am_shared_i", index });
                 m_text += "OpStore " + pointer + " " + value + "\n";
             };
-            const auto push_constant = [this](uint32_t member) {
-                const Id pointer = ins("%ppc_u32", "OpAccessChain", { "%pc", k(member) });
+            const auto push_constant = [this, &spec](uint32_t member) {
+                const Id pointer = ins("%ppc_u32", "OpAccessChain", { "%pc", push_member(spec, member) });
                 return ins("%u32", "OpLoad", { pointer });
             };
             const auto barrier = [this] {
@@ -804,6 +903,52 @@ namespace {
         std::string m_text;
         std::set<uint32_t> m_constants;
         uint32_t m_next { 0 };
+
+        [[nodiscard]] static size_t binding_of(const ShaderSpec& spec, const std::string& name)
+        {
+            const auto found = std::ranges::find(spec.bindings, name, &BindingSlot::name);
+            return static_cast<size_t>(found - spec.bindings.begin());
+        }
+
+        /** Index of a declared push constant field in the block, past the addresses of an addressed spec. */
+        Id push_member(const ShaderSpec& spec, uint32_t member)
+        {
+            return k(spec.addressed ? static_cast<uint32_t>(spec.bindings.size()) + member : member);
+        }
+
+        /** Pointer to one element of a binding, through its descriptor or its device address. */
+        Id element_pointer(const ShaderSpec& spec, const std::string& name, const Id& index)
+        {
+            if (!spec.addressed) {
+                return ins("%pelem_" + name, "OpAccessChain", { "%buf_" + name, "%c0u", index });
+            }
+            const size_t slot = binding_of(spec, name);
+            const bool single = spec.bindings[slot].format == Kakshya::GpuDataFormat::FLOAT32;
+            const uint32_t shift = single ? 2 : 3;
+            const Id source = ins("%ppc_v2u32", "OpAccessChain", { "%pc", k(static_cast<uint32_t>(slot)) });
+            const Word64 base = unpack(ins("%v2u32", "OpLoad", { source }));
+            const Word64 address = add64(base, Word64 { shl(index, k(shift)), shr(index, k(32 - shift)) });
+            return ins(single ? "%pa_f32" : "%pa_v2u32", "OpBitcast", { pair(address.lo, address.hi) });
+        }
+
+        Id load_element(const ShaderSpec& spec, const std::string& name, const Id& index)
+        {
+            const Id pointer = element_pointer(spec, name, index);
+            return spec.addressed
+                ? ins("%v2u32", "OpLoad", { pointer, "Aligned", "8" })
+                : ins("%v2u32", "OpLoad", { pointer });
+        }
+
+        void store_element(const ShaderSpec& spec, const std::string& name, const Id& index, const Id& value)
+        {
+            const Id pointer = element_pointer(spec, name, index);
+            m_text += "OpStore " + pointer + " " + value;
+            if (spec.addressed) {
+                const bool single = spec.bindings[binding_of(spec, name)].format == Kakshya::GpuDataFormat::FLOAT32;
+                m_text += single ? " Aligned 4" : " Aligned 8";
+            }
+            m_text += "\n";
+        }
 
         [[nodiscard]] std::string declarations() const
         {
@@ -1337,6 +1482,25 @@ std::string emit_overlap_add(const ShaderSpec& spec)
 
     Builder builder;
     return builder.overlap_add(spec);
+}
+
+std::string emit_complex_multiply_accumulate(const ShaderSpec& spec)
+{
+    const uint32_t local = spec.workgroup_size[0];
+    const bool shaped = spec.bindings.size() == 3 && spec.pc_fields.size() == 10
+        && std::ranges::all_of(spec.bindings, [](const BindingSlot& b) {
+               return b.format == Kakshya::GpuDataFormat::VEC2_U32;
+           })
+        && std::ranges::all_of(spec.pc_fields, [](const PushConstantField& f) {
+               return f.format == Kakshya::GpuDataFormat::UINT32;
+           });
+    const bool sized = local >= 1 && local <= 1024;
+    if (!shaped || !sized) {
+        return {};
+    }
+
+    Builder builder;
+    return builder.complex_multiply_accumulate(spec);
 }
 
 std::string emit_segmented_argmax(const ShaderSpec& spec)

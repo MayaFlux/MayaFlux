@@ -47,13 +47,15 @@ namespace MayaFlux::Yantra {
  *
  * @param op Operation applied to every element.
  * @param workgroup Invocations per group, from 1 to 1024.
+ * @param addressed Reach the operands through device addresses, for the stage that takes them.
  */
 [[nodiscard]] inline Portal::Graphics::ShaderSpec word_pair_map_spec(
-    Portal::Graphics::WordPairOp op, uint32_t workgroup = 256)
+    Portal::Graphics::WordPairOp op, uint32_t workgroup = 256, bool addressed = false)
 {
     using Portal::Graphics::BindingDirection;
     auto assemble = Portal::Graphics::ShaderSpec::Assemble {};
     assemble.tmpl(Portal::Graphics::KernelTemplate::WordPairMap)
+        .addressed(addressed)
         .word_op(op)
         .ssbo("a", BindingDirection::Input, Kakshya::GpuDataFormat::VEC2_U32);
     if (!word_pair_unary(op)) {
@@ -274,6 +276,61 @@ struct WordPairOperand {
     const size_t count = unary ? a.size() : std::min(a.size(), b.size());
 
     return word_pair_map_stage(context, config, op, count, WordPairOperand(a), WordPairOperand(b), workgroup);
+}
+
+/**
+ * @brief The stage of an addressed spec, whose operands and result are device addresses.
+ *
+ * One context records any number of these over different buffers, as the stages
+ * of TensorKernels are recorded, with no bindings and no imports. Result i is
+ * op(a[i], b[(i / repeat) % period]).
+ *
+ * @code
+ * const auto config = config_from_spec(word_pair_map_spec(WordPairOp::Mul, 256, true));
+ * context.record_stages({ word_pair_map_stage(config, WordPairOp::Mul, count,
+ *     context.shared_buffer_address(0, spectrum), context.shared_buffer_address(0, gains),
+ *     context.shared_buffer_address(0, product), 2, points) });
+ * @endcode
+ *
+ * @param config Config of word_pair_map_spec(op, workgroup, true).
+ * @param op Operation of the spec.
+ * @param count Elements to compute.
+ * @param a Device address of the first operand.
+ * @param b Device address of the second operand, ignored by a unary operation.
+ * @param result Device address of the result.
+ * @param repeat Consecutive results that read the same element of b, at least 1.
+ * @param period Elements of b after which it starts again, 0 for never.
+ * @param workgroup Workgroup size of the spec.
+ * @throws std::invalid_argument when repeat is 0 or PairPower is given an odd count.
+ */
+[[nodiscard]] inline DependencyStage word_pair_map_stage(
+    const GpuComputeConfig& config, Portal::Graphics::WordPairOp op, size_t count,
+    uint64_t a, uint64_t b, uint64_t result, uint32_t repeat = 1, size_t period = 0, uint32_t workgroup = 256)
+{
+    if (repeat == 0 || (op == Portal::Graphics::WordPairOp::PairPower && count % 2 != 0)) {
+        error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::BufferProcessing,
+            std::source_location::current(),
+            "word_pair_map_stage: an operand repeats each element at least once, and PairPower takes pairs");
+    }
+
+    std::vector<uint8_t> push;
+    if (word_pair_unary(op)) {
+        const std::array<uint64_t, 2> addresses { a, result };
+        const std::array<uint32_t, 1> fields { static_cast<uint32_t>(count) };
+        push = addressed_push(addresses, fields);
+    } else {
+        const std::array<uint64_t, 3> addresses { a, b, result };
+        const std::array<uint32_t, 3> fields { static_cast<uint32_t>(count), repeat,
+            std::max<uint32_t>(1U, static_cast<uint32_t>(period != 0 ? period : count)) };
+        push = addressed_push(addresses, fields);
+    }
+    const uint32_t groups = std::max<uint32_t>(1U, static_cast<uint32_t>((count + workgroup - 1) / workgroup));
+
+    return DependencyStage {
+        .config = config,
+        .stage_fn = [push = std::move(push)](GpuDispatchCore& core) { core.set_push_constants(push.data(), push.size()); },
+        .explicit_groups = std::array<uint32_t, 3> { groups, 1U, 1U },
+    };
 }
 
 /**

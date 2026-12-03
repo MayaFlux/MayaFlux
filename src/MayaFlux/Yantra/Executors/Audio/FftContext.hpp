@@ -237,11 +237,12 @@ public:
      * @brief The spec of the template instance this context drives.
      */
     [[nodiscard]] static Portal::Graphics::ShaderSpec fft_spec(
-        uint32_t points, Portal::Graphics::SpectrumOutput output, uint32_t descriptors = 0)
+        uint32_t points, Portal::Graphics::SpectrumOutput output, uint32_t descriptors = 0, bool addressed = false)
     {
         using Portal::Graphics::BindingDirection;
         auto assemble = Portal::Graphics::ShaderSpec::Assemble {};
         assemble.tmpl(Portal::Graphics::KernelTemplate::FFT)
+            .addressed(addressed)
             .points(points)
             .spectrum(output)
             .descriptors(descriptors)
@@ -260,6 +261,22 @@ public:
             .pc("scale_hi", Kakshya::GpuDataFormat::UINT32)
             .workgroup(std::max<uint32_t>(std::min<uint32_t>(points / 2, 256U), 1U))
             .build();
+    }
+
+    /**
+     * @brief The twiddle factors the template reads: cos and sin for each k below points / 2.
+     */
+    [[nodiscard]] static std::vector<double> twiddles(uint32_t points, bool inverse)
+    {
+        const uint32_t half = points / 2;
+        std::vector<double> out;
+        out.reserve(static_cast<size_t>(half) * 2);
+        for (uint32_t k = 0; k < half; ++k) {
+            const double angle = 2.0 * std::numbers::pi * static_cast<double>(k) / static_cast<double>(points);
+            out.push_back(std::cos(angle));
+            out.push_back(inverse ? std::sin(angle) : -std::sin(angle));
+        }
+        return out;
     }
 
 protected:
@@ -297,14 +314,8 @@ private:
         , m_descriptors(spec.descriptors)
         , m_scale(inverse && points > 0 ? 1.0 / static_cast<double>(points) : 1.0)
         , m_weights(weights.begin(), weights.end())
+        , m_twiddle(twiddles(points, inverse))
     {
-        const uint32_t half = points / 2;
-        m_twiddle.reserve(static_cast<size_t>(half) * 2);
-        for (uint32_t k = 0; k < half; ++k) {
-            const double angle = 2.0 * std::numbers::pi * static_cast<double>(k) / static_cast<double>(points);
-            m_twiddle.push_back(std::cos(angle));
-            m_twiddle.push_back(inverse ? std::sin(angle) : -std::sin(angle));
-        }
     }
 
     uint32_t m_points;
@@ -316,5 +327,42 @@ private:
     uint32_t m_windows { 1 };
     std::vector<double> m_twiddle;
 };
+
+/**
+ * @brief The stage of an addressed FFT over buffers named by device address.
+ *
+ * As FftContext runs it: one workgroup per window, offsets and strides in
+ * complex elements. The window holds points coefficients and the twiddles are
+ * FftContext::twiddles of the direction.
+ *
+ * @param config Config of FftContext::fft_spec(points, output, descriptors, true).
+ * @param geometry Window length, stride, first offset and count.
+ * @param scale Applied to the output, 1 / points for an inverse.
+ * @param values Device address of the interleaved re, im input.
+ * @param twiddle Device address of the twiddle factors.
+ * @param window Device address of the window coefficients.
+ * @param result Device address of the output.
+ * @param weights Device address of the rows of a projection, 0 for complex or power output.
+ */
+[[nodiscard]] inline DependencyStage fft_stage(
+    const GpuComputeConfig& config, const SegmentGeometry& geometry, double scale,
+    uint64_t values, uint64_t twiddle, uint64_t window, uint64_t result, uint64_t weights = 0)
+{
+    const auto scale_bits = std::bit_cast<uint64_t>(scale);
+    std::vector<uint64_t> addresses { values, twiddle, window, result };
+    if (weights != 0) {
+        addresses.push_back(weights);
+    }
+    const std::array<uint32_t, 5> fields { geometry.length, geometry.stride, geometry.offset,
+        static_cast<uint32_t>(scale_bits & 0xFFFFFFFFU), static_cast<uint32_t>(scale_bits >> 32U) };
+
+    return DependencyStage {
+        .config = config,
+        .stage_fn = [push = addressed_push(addresses, fields)](GpuDispatchCore& core) {
+            core.set_push_constants(push.data(), push.size());
+        },
+        .explicit_groups = std::array<uint32_t, 3> { geometry.count, 1U, 1U },
+    };
+}
 
 } // namespace MayaFlux::Yantra
