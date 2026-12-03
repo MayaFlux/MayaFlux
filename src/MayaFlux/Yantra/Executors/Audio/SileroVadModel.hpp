@@ -1,6 +1,7 @@
 #pragma once
 
 #include "MayaFlux/Kakshya/NDData/Tensor.hpp"
+#include "MayaFlux/Yantra/Executors/GpuResourceManager.hpp"
 
 /**
  * @file SileroVadModel.hpp
@@ -9,7 +10,6 @@
 
 namespace MayaFlux::Yantra {
 
-class GpuDispatchCore;
 class GpuDispatchRecorder;
 
 /**
@@ -101,20 +101,13 @@ public:
     [[nodiscard]] std::vector<float> process(std::span<const float> samples);
 
     /**
-     * @brief Where the probabilities of the latest run are on the device.
+     * @brief The device buffer of the probabilities. It exists from this call on.
      *
-     * The buffer holds float32 probabilities, one per chunk, and is overwritten
-     * by the next run. A consumer on the same recording imports it with
-     * import_shared. It follows the model when the buffer grows.
+     * It holds float32 probabilities, one per chunk, and is overwritten by the
+     * next run. A consumer on the same recording imports it with import_shared.
+     * It follows the model when the buffer grows.
      */
-    struct ProbabilityBuffer {
-        const GpuDispatchCore* context { nullptr };
-        uint32_t set { 0 };
-        size_t binding { 0 };
-    };
-
-    /** @brief The device buffer of the probabilities. It exists from this call on. */
-    [[nodiscard]] ProbabilityBuffer probability_buffer();
+    [[nodiscard]] SharedSlot probability_buffer();
 
     /**
      * @brief Run every chunk the samples complete, without waiting for the result.
@@ -172,7 +165,7 @@ public:
      * tell speech from other sound, so nothing else is claimed of it. It is
      * overwritten by the next run and follows the model when it grows.
      */
-    [[nodiscard]] ProbabilityBuffer hidden_buffer();
+    [[nodiscard]] SharedSlot hidden_buffer();
 
     /**
      * @brief Keep the recurrent output of every chunk process and flush run, for take_hidden.

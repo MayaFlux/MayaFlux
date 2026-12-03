@@ -279,7 +279,7 @@ public:
     /**
      * @brief Where the probabilities of the latest run are on the device, for a consumer on the same recording.
      */
-    [[nodiscard]] SileroVadModel::ProbabilityBuffer probability_buffer()
+    [[nodiscard]] SharedSlot probability_buffer()
     {
         return network().probability_buffer();
     }
@@ -287,7 +287,7 @@ public:
     /**
      * @brief Where the network's recurrent output of the latest run is on the device, SileroVadModel::hidden_width values per chunk.
      */
-    [[nodiscard]] SileroVadModel::ProbabilityBuffer hidden_buffer()
+    [[nodiscard]] SharedSlot hidden_buffer()
     {
         return network().hidden_buffer();
     }

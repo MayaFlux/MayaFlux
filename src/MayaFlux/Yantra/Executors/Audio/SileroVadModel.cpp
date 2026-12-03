@@ -259,16 +259,16 @@ std::vector<float> SileroVadModel::process(std::span<const float> samples)
     return probabilities;
 }
 
-SileroVadModel::ProbabilityBuffer SileroVadModel::probability_buffer()
+SharedSlot SileroVadModel::probability_buffer()
 {
     m_impl->ensure_capacity(std::max<size_t>(m_impl->capacity, 1));
-    return { .context = m_impl->context.get(), .set = 0, .binding = Probability };
+    return m_impl->context->shared_slot(0, Probability);
 }
 
-SileroVadModel::ProbabilityBuffer SileroVadModel::hidden_buffer()
+SharedSlot SileroVadModel::hidden_buffer()
 {
     m_impl->ensure_capacity(std::max<size_t>(m_impl->capacity, 1));
-    return { .context = m_impl->context.get(), .set = 0, .binding = Hidden };
+    return m_impl->context->shared_slot(0, Hidden);
 }
 
 void SileroVadModel::keep_hidden(bool keep)

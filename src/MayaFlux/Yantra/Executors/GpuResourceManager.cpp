@@ -427,7 +427,53 @@ struct SharedCell {
     GpuBufferBinding::ElementType element_type { GpuBufferBinding::ElementType::FLOAT32 };
     uint64_t generation { 0 };
     std::weak_ptr<SharedOwnerToken> owner;
+    std::shared_ptr<GpuDispatchRecorder> recording;
 };
+
+namespace {
+
+    std::optional<SharedBufferInfo> describe_cell(const SharedCell& cell)
+    {
+        if (!cell.allocation)
+            return std::nullopt;
+        const size_t width = Portal::Graphics::element_type_bytes(cell.element_type);
+        const size_t bytes = cell.allocation->slot.allocated_bytes;
+        return SharedBufferInfo {
+            .element_type = cell.element_type,
+            .element_count = width > 0 ? bytes / width : 0,
+            .byte_size = bytes,
+            .generation = cell.generation,
+        };
+    }
+
+}
+
+SharedSlot::SharedSlot(std::shared_ptr<SharedCell> cell)
+    : m_cell(std::move(cell))
+{
+}
+
+SharedSlot::operator bool() const noexcept
+{
+    return m_cell && m_cell->allocation;
+}
+
+std::optional<SharedBufferInfo> SharedSlot::info() const
+{
+    return m_cell ? describe_cell(*m_cell) : std::nullopt;
+}
+
+uint64_t SharedSlot::address() const
+{
+    return *this ? m_cell->allocation->slot.address : 0U;
+}
+
+std::shared_ptr<const void> SharedSlot::hold() const
+{
+    if (!*this)
+        return nullptr;
+    return m_cell->allocation;
+}
 
 struct GpuResourceManager::SharedBuffers {
     std::map<std::pair<uint32_t, size_t>, std::shared_ptr<SharedCell>> cells;
@@ -823,6 +869,7 @@ void GpuResourceManager::ensure_shared_buffer(uint32_t set, size_t binding_index
     }
 
     cell.element_type = element_type;
+    cell.recording = m_recording;
     if (held_bytes >= required_bytes)
         return;
 
@@ -860,42 +907,49 @@ std::shared_ptr<SharedAllocation> GpuResourceManager::require_shared_allocation(
 
 std::optional<SharedBufferInfo> GpuResourceManager::shared_buffer_info(uint32_t set, size_t binding_index) const
 {
-    const auto it = m_shared->cells.find({ set, binding_index });
-    if (it == m_shared->cells.end() || !it->second->allocation)
-        return std::nullopt;
+    return shared_slot(set, binding_index).info();
+}
 
-    const auto& cell = *it->second;
-    const size_t width = Portal::Graphics::element_type_bytes(cell.element_type);
-    const size_t bytes = cell.allocation->slot.allocated_bytes;
-    return SharedBufferInfo {
-        .element_type = cell.element_type,
-        .element_count = width > 0 ? bytes / width : 0,
-        .byte_size = bytes,
-        .generation = cell.generation,
-    };
+SharedSlot GpuResourceManager::shared_slot(uint32_t set, size_t binding_index) const
+{
+    const auto it = m_shared->cells.find({ set, binding_index });
+    return it == m_shared->cells.end() ? SharedSlot {} : SharedSlot { it->second };
 }
 
 void GpuResourceManager::import_shared(uint32_t set, size_t binding_index, const GpuResourceManager& source,
     uint32_t source_set, size_t source_binding_index, GpuBufferBinding::ElementType element_type)
+{
+    const auto slot = source.shared_slot(source_set, source_binding_index);
+    if (!slot) {
+        error<std::invalid_argument>(
+            Journal::Component::Yantra,
+            Journal::Context::BufferProcessing,
+            std::source_location::current(),
+            "GpuResourceManager: cannot import ({}, {}) as ({}, {}): the source holds no shared buffer there",
+            source_set, source_binding_index, set, binding_index);
+    }
+    import_shared(set, binding_index, slot, element_type);
+}
+
+void GpuResourceManager::import_shared(uint32_t set, size_t binding_index, const SharedSlot& source,
+    GpuBufferBinding::ElementType element_type)
 {
     const auto fail = [&](std::string_view reason) {
         error<std::invalid_argument>(
             Journal::Component::Yantra,
             Journal::Context::BufferProcessing,
             std::source_location::current(),
-            "GpuResourceManager: cannot import ({}, {}) as ({}, {}): {}",
-            source_set, source_binding_index, set, binding_index, reason);
+            "GpuResourceManager: cannot import a shared buffer as ({}, {}): {}",
+            set, binding_index, reason);
     };
 
-    const auto found = source.m_shared->cells.find({ source_set, source_binding_index });
-    if (found == source.m_shared->cells.end() || !found->second->allocation) {
-        fail("the source holds no shared buffer there");
+    if (!source) {
+        fail("the slot holds no shared buffer");
     }
-    if (!m_recording || m_recording != source.m_recording) {
+    const auto& cell = source.m_cell;
+    if (!m_recording || m_recording != cell->recording) {
         fail("both managers must append to the same recording");
     }
-
-    const auto& cell = found->second;
     if (Portal::Graphics::element_type_bytes(element_type) != Portal::Graphics::element_type_bytes(cell->element_type)) {
         fail("the element widths differ");
     }
@@ -952,6 +1006,10 @@ void GpuResourceManager::set_recording(std::shared_ptr<GpuDispatchRecorder> reco
             "GpuResourceManager: recording and context must agree on compute isolation");
     }
     m_recording = std::move(recording);
+    for (auto& [index, cell] : m_shared->cells) {
+        if (cell && cell->owner.lock() == m_owner)
+            cell->recording = m_recording;
+    }
 }
 
 void GpuResourceManager::bind_images_batch(const std::string& key, const std::vector<ImageBind>& images)

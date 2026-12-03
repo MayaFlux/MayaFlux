@@ -7,23 +7,19 @@
 namespace MayaFlux::Yantra {
 
 /**
- * @brief The shared buffer of an owner as a series source of the given shape.
+ * @brief A shared buffer as a series source of the given shape.
  *
- * Any owner with shared_buffer_info, shared_buffer_address and shared_hold: a
- * GpuResourceManager, a GpuDispatchCore, and so the context of any analysis or kernel.
  * The format is the element type the owner declared for the buffer. The source holds the
  * allocation, so a reader never reads freed memory, and nothing is copied or downloaded.
  *
  * @param records Records of the table, which is contiguous.
  * @param width   Elements a record, 1 for a series.
- * @return An empty source when the buffer does not exist, holds an element type a series
+ * @return An empty source when the slot is empty, holds an element type a series
  *         cannot be read in, or is smaller than records * width.
  */
-template <typename Owner>
-[[nodiscard]] Portal::Forma::Plot::SeriesSource shared_series(
-    const Owner& owner, uint32_t set, size_t binding, size_t records, size_t width = 1)
+[[nodiscard]] inline Portal::Forma::Plot::SeriesSource shared_series(const SharedSlot& slot, size_t records, size_t width = 1)
 {
-    const auto info = owner.shared_buffer_info(set, binding);
+    const auto info = slot.info();
     if (!info || records == 0 || width == 0 || records > info->element_count / width) {
         return {};
     }
@@ -43,8 +39,8 @@ template <typename Owner>
         return {};
     }
 
-    auto hold = owner.shared_hold(set, binding);
-    const uint64_t address = owner.shared_buffer_address(set, binding);
+    auto hold = slot.hold();
+    const uint64_t address = slot.address();
     if (!hold || address == 0) {
         return {};
     }
@@ -59,6 +55,20 @@ template <typename Owner>
 }
 
 /**
+ * @brief The shared buffer of an owner as a series source of the given shape.
+ *
+ * Any owner with shared_slot: a GpuResourceManager, a GpuDispatchCore, and so the
+ * context of any analysis or kernel.
+ */
+template <typename Owner>
+    requires requires(const Owner& owner) { owner.shared_slot(0U, size_t {}); }
+[[nodiscard]] Portal::Forma::Plot::SeriesSource shared_series(
+    const Owner& owner, uint32_t set, size_t binding, size_t records, size_t width = 1)
+{
+    return shared_series(owner.shared_slot(set, binding), records, width);
+}
+
+/**
  * @brief The descriptors of a spectral record as windows records of values_per_window.
  * @param buffer What SpectralAnalyzer::descriptor_buffer returned after the record.
  * @return Empty before a record.
@@ -66,9 +76,7 @@ template <typename Owner>
 template <typename Buffer>
 [[nodiscard]] Portal::Forma::Plot::SeriesSource spectral_series(const Buffer& buffer)
 {
-    return buffer.context
-        ? shared_series(*buffer.context, buffer.set, buffer.binding, buffer.windows, buffer.values_per_window)
-        : Portal::Forma::Plot::SeriesSource {};
+    return shared_series(buffer.slot, buffer.windows, buffer.values_per_window);
 }
 
 /**
@@ -90,12 +98,9 @@ template <typename Buffer>
  * @param count  The model's resident_count, or the number process returned.
  * @return Empty when count is zero or more than the buffer holds.
  */
-template <typename Buffer>
-[[nodiscard]] Portal::Forma::Plot::SeriesSource probability_series(const Buffer& buffer, size_t count)
+[[nodiscard]] inline Portal::Forma::Plot::SeriesSource probability_series(const SharedSlot& buffer, size_t count)
 {
-    return buffer.context
-        ? shared_series(*buffer.context, buffer.set, buffer.binding, count)
-        : Portal::Forma::Plot::SeriesSource {};
+    return shared_series(buffer, count);
 }
 
 /**
@@ -109,11 +114,11 @@ template <typename Buffer>
  * it reads, and finished on the queue the draw runs on or waited for.
  *
  * @code
- * Yantra::SharedSeries follow(buffer.set, buffer.binding);
- * spec.data = *follow.changed(*buffer.context, count);
+ * Yantra::SharedSeries follow(analyzer.probability_buffer());
+ * spec.data = *follow.changed(count);
  * auto plot = Plot::DevicePlot::place(surface, spec);
  * // each frame:
- * if (auto data = follow.changed(*buffer.context, count)) {
+ * if (auto data = follow.changed(count)) {
  *     spec.data = std::move(*data);
  *     plot.state()->write(spec);
  * }
@@ -127,18 +132,40 @@ public:
     {
     }
 
+    /** @brief Follow a slot already in hand. */
+    explicit SharedSeries(SharedSlot slot)
+        : m_slot(std::move(slot))
+    {
+    }
+
     /**
      * @brief The source when the buffer was replaced or the shape asked for is new.
      * @return Nothing when neither changed, or when shared_series would give an empty source.
      */
     template <typename Owner>
+        requires requires(const Owner& owner) { owner.shared_slot(0U, size_t {}); }
     [[nodiscard]] std::optional<Portal::Forma::Plot::SeriesSource> changed(const Owner& owner, size_t records, size_t width = 1)
     {
-        const auto info = owner.shared_buffer_info(m_set, m_binding);
+        return changed_in(owner.shared_slot(m_set, m_binding), records, width);
+    }
+
+    /** @brief As above, for a SharedSeries made from a slot. */
+    [[nodiscard]] std::optional<Portal::Forma::Plot::SeriesSource> changed(size_t records, size_t width = 1)
+    {
+        return changed_in(m_slot, records, width);
+    }
+
+    /** @brief Forget what was seen, so the next changed() reports the buffer again. */
+    void reset() noexcept { m_seen = 0; }
+
+private:
+    [[nodiscard]] std::optional<Portal::Forma::Plot::SeriesSource> changed_in(const SharedSlot& slot, size_t records, size_t width)
+    {
+        const auto info = slot.info();
         if (!info || (info->generation == m_seen && records == m_records && width == m_width)) {
             return std::nullopt;
         }
-        auto source = shared_series(owner, m_set, m_binding, records, width);
+        auto source = shared_series(slot, records, width);
         if (!source) {
             return std::nullopt;
         }
@@ -148,12 +175,9 @@ public:
         return source;
     }
 
-    /** @brief Forget what was seen, so the next changed() reports the buffer again. */
-    void reset() noexcept { m_seen = 0; }
-
-private:
-    uint32_t m_set;
-    size_t m_binding;
+    SharedSlot m_slot;
+    uint32_t m_set { 0 };
+    size_t m_binding { 0 };
     uint64_t m_seen { 0 };
     size_t m_records { 0 };
     size_t m_width { 0 };

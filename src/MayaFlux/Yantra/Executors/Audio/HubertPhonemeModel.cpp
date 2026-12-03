@@ -535,17 +535,17 @@ size_t HubertPhonemeModel::resident_frames() const noexcept
     return m_impl->resident;
 }
 
-HubertPhonemeModel::DeviceBuffer HubertPhonemeModel::posterior_buffer()
+SharedSlot HubertPhonemeModel::posterior_buffer()
 {
     m_impl->context->ensure_shared_buffer(0, Posterior, k_classes, GpuBufferBinding::ElementType::FLOAT32);
-    return { .context = m_impl->context.get(), .set = 0, .binding = Posterior };
+    return m_impl->context->shared_slot(0, Posterior);
 }
 
-HubertPhonemeModel::DeviceBuffer HubertPhonemeModel::hidden_buffer()
+SharedSlot HubertPhonemeModel::hidden_buffer()
 {
     m_impl->context->ensure_shared_buffer(0, Hidden, k_width, GpuBufferBinding::ElementType::FLOAT32,
         Portal::Graphics::BufferUsageHint::COMPUTE);
-    return { .context = m_impl->context.get(), .set = 0, .binding = Hidden };
+    return m_impl->context->shared_slot(0, Hidden);
 }
 
 } // namespace MayaFlux::Yantra

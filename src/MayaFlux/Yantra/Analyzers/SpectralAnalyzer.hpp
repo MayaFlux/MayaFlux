@@ -123,9 +123,7 @@ public:
      * total power, the first moment, then the power of each band.
      */
     struct SpectralBuffer {
-        const GpuDispatchCore* context { nullptr };
-        uint32_t set { 0 };
-        size_t binding { 0 };
+        SharedSlot slot;
         size_t windows { 0 };
         size_t values_per_window { 0 };
     };
@@ -187,7 +185,7 @@ public:
         const auto& cfg = this->template config<SpectralAnalyzerConfig>();
         auto& context = this->context(cfg);
         context.ensure_shared_buffer(0, FftContext::result_binding, 1, GpuBufferBinding::ElementType::VEC2_U32);
-        return { .context = &context, .set = 0, .binding = FftContext::result_binding,
+        return { .slot = context.shared_slot(0, FftContext::result_binding),
             .windows = m_resident_windows, .values_per_window = context.descriptors() };
     }
 

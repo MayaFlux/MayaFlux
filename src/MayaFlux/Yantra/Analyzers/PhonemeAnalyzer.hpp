@@ -384,7 +384,7 @@ public:
     /**
      * @brief Where the states of the latest utterance are on the device, for a consumer on the same recording.
      */
-    [[nodiscard]] HubertPhonemeModel::DeviceBuffer hidden_buffer()
+    [[nodiscard]] SharedSlot hidden_buffer()
     {
         return network().hidden_buffer();
     }
@@ -392,7 +392,7 @@ public:
     /**
      * @brief Where the probabilities of the latest utterance are on the device, for a consumer on the same recording.
      */
-    [[nodiscard]] HubertPhonemeModel::DeviceBuffer posterior_buffer()
+    [[nodiscard]] SharedSlot posterior_buffer()
     {
         return network().posterior_buffer();
     }

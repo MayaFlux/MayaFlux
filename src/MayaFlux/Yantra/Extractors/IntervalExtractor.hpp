@@ -351,19 +351,24 @@ public:
      * scores are the gate. Run it with submit_resident or extract_resident.
      *
      * @param channel Channel whose scores the buffer holds.
-     * @param source Context that owns the buffer.
-     * @param set Set of the buffer.
-     * @param binding Binding of the buffer.
-     * @throws std::invalid_argument when the buffer is missing, not float32 sized, or on another recording.
+     * @param scores The buffer.
+     * @throws std::invalid_argument when the slot is empty, not float32 sized, or on another recording.
      */
-    void bind_scores(size_t channel, const GpuDispatchCore& source, uint32_t set, size_t binding)
+    void bind_scores(size_t channel, const SharedSlot& scores)
     {
         ensure_context();
-        m_context->import_shared(0, binding_of(channel, Scores), source, set, binding, GpuBufferBinding::ElementType::FLOAT32);
+        m_context->import_shared(0, binding_of(channel, Scores), scores, GpuBufferBinding::ElementType::FLOAT32);
         if (m_resident.size() <= channel) {
             m_resident.resize(channel + 1, false);
         }
         m_resident[channel] = true;
+    }
+
+    /** @brief bind_scores with the buffer named by its context, set and binding. */
+    [[deprecated("use bind_scores(channel, source.shared_slot(set, binding))")]]
+    void bind_scores(size_t channel, const GpuDispatchCore& source, uint32_t set, size_t binding)
+    {
+        bind_scores(channel, source.shared_slot(set, binding));
     }
 
     /**

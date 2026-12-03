@@ -1,6 +1,7 @@
 #pragma once
 
 #include "MayaFlux/Kakshya/NDData/Tensor.hpp"
+#include "MayaFlux/Yantra/Executors/GpuResourceManager.hpp"
 
 #include "Phonemes.hpp"
 
@@ -11,7 +12,6 @@
 
 namespace MayaFlux::Yantra {
 
-class GpuDispatchCore;
 class GpuDispatchRecorder;
 
 /**
@@ -169,24 +169,16 @@ public:
     [[nodiscard]] size_t resident_frames() const noexcept;
 
     /**
-     * @brief Where a result of the latest utterance is on the device.
+     * @brief The device buffer of the distributions, classes rows of resident_frames() float32 values.
      *
-     * The buffer holds float32 values, one row of resident_frames() values
-     * per class or per state channel, and is overwritten by the next call. A
+     * It exists from this call on and is overwritten by the next call. A
      * consumer on the same recording imports it with import_shared. It follows
      * the model when the buffer grows.
      */
-    struct DeviceBuffer {
-        const GpuDispatchCore* context { nullptr };
-        uint32_t set { 0 };
-        size_t binding { 0 };
-    };
+    [[nodiscard]] SharedSlot posterior_buffer();
 
-    /** @brief The device buffer of the distributions, classes rows of frames. It exists from this call on. */
-    [[nodiscard]] DeviceBuffer posterior_buffer();
-
-    /** @brief The device buffer of the states, hidden_width rows of frames. It exists from this call on. */
-    [[nodiscard]] DeviceBuffer hidden_buffer();
+    /** @brief As posterior_buffer, for the states: hidden_width rows of frames. */
+    [[nodiscard]] SharedSlot hidden_buffer();
 
 private:
     struct Impl;
