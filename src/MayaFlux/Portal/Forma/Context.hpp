@@ -229,6 +229,37 @@ public:
     void on_drag(uint32_t id, IO::MouseButtons btn, MoveFn fn);
 
     /**
+     * @brief Called when an element becomes the one @p btn drags.
+     *
+     * That is after its press callbacks when the button goes down on it, and,
+     * for a button pressed over nothing, when the drag first reaches it. Only an
+     * element with a drag callback or subscription becomes dragged by a press.
+     */
+    void on_drag_begin(uint32_t id, IO::MouseButtons btn, MoveFn fn);
+
+    /**
+     * @brief Called once for each begin, when the drag is over.
+     *
+     * Unlike on_release, which goes to whatever is under the pointer, this goes
+     * to the element that was dragged wherever the button comes up, and also on
+     * feed_cancel(). The position is the pointer's, or the last one the element
+     * could map when it cannot map this one. An element unbound during a drag,
+     * and one whose window closes, hear no end.
+     */
+    void on_drag_end(uint32_t id, IO::MouseButtons btn, MoveFn fn);
+
+    /**
+     * @brief Follow an element's drags beside its own callbacks.
+     * @param id    Element id.
+     * @param btn   Mouse button that must be held.
+     * @param move  Called as on_drag calls, may be empty.
+     * @param begin Called as on_drag_begin calls, may be empty.
+     * @param end   Called as on_drag_end calls, may be empty.
+     * @return False, subscribing nothing, when all three are empty.
+     */
+    bool subscribe_drag(uint32_t id, IO::MouseButtons btn, MoveFn move, MoveFn begin = {}, MoveFn end = {});
+
+    /**
      * @brief Called once when the cursor enters an element's region.
      */
     void on_enter(uint32_t id, EnterFn fn);
@@ -544,6 +575,15 @@ private:
         std::unordered_map<int, PressFn> press;
         std::unordered_map<int, PressFn> release;
         std::unordered_map<int, MoveFn> drag;
+        std::unordered_map<int, MoveFn> drag_begin;
+        std::unordered_map<int, MoveFn> drag_end;
+        struct DragSubscription {
+            int button;
+            MoveFn move;
+            MoveFn begin;
+            MoveFn end;
+        };
+        std::vector<DragSubscription> drag_subscribers;
         std::unordered_map<int, KeyFn> key_press;
         std::unordered_map<int, KeyFn> key_release;
         std::unordered_map<int, KeyFn> key_held;
@@ -627,6 +667,11 @@ private:
     void detach_window(bool cancel_close = true);
 
     std::optional<uint32_t> m_dragging[3];
+    glm::vec2 m_drag_at[3] {};
+
+    void begin_drag(int button, uint32_t id, glm::vec2 ndc);
+    void end_drag(int button, std::optional<glm::vec2> screen);
+    void tell_drag(uint32_t id, int button, MoveFn ElementCallbacks::DragSubscription::* which, glm::vec2 ndc);
     std::optional<uint32_t> m_focused;
 
     /**

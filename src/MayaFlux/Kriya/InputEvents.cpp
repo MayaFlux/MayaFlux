@@ -210,27 +210,48 @@ Vruta::Event mouse_moved(
 Vruta::Event mouse_dragged(
     std::shared_ptr<Core::Window> window,
     IO::MouseButtons button,
-    std::function<void(double, double)> callback)
+    std::function<void(double, double)> callback,
+    std::function<void(double, double)> on_start,
+    std::function<void(double, double)> on_end)
 {
     auto& promise = co_await GetEventPromise {};
     auto& source = window->get_event_source();
+    bool dragging = false;
 
-    Vruta::WindowEventFilter filter;
-    filter.event_type = Core::WindowEventType::MOUSE_MOTION;
+    const auto at_pointer = [&source](const std::function<void(double, double)>& fn) {
+        if (fn) {
+            const auto [x, y] = source.get_mouse_position();
+            fn(x, y);
+        }
+    };
 
     while (true) {
         if (promise.should_terminate)
             break;
 
-        auto event = co_await WindowEventAwaiter(source, filter);
+        auto event = co_await WindowEventAwaiter(source, Vruta::WindowEventFilter {});
         if (promise.should_terminate)
             break;
 
-        if (!source.is_mouse_pressed(static_cast<int>(button)))
+        if (event.type == Core::WindowEventType::MOUSE_MOTION) {
+            if (!source.is_mouse_pressed(static_cast<int>(button)))
+                continue;
+            if (auto* pos = std::get_if<Core::WindowEvent::MousePosData>(&event.data); pos && callback)
+                callback(pos->x, pos->y);
+            continue;
+        }
+
+        const auto* pressed = std::get_if<Core::WindowEvent::MouseButtonData>(&event.data);
+        if (!pressed || pressed->button != static_cast<int8_t>(button))
             continue;
 
-        if (auto* pos = std::get_if<Core::WindowEvent::MousePosData>(&event.data))
-            callback(pos->x, pos->y);
+        if (event.type == Core::WindowEventType::MOUSE_BUTTON_PRESSED) {
+            if (std::exchange(dragging, true))
+                at_pointer(on_end);
+            at_pointer(on_start);
+        } else if (event.type == Core::WindowEventType::MOUSE_BUTTON_RELEASED && std::exchange(dragging, false)) {
+            at_pointer(on_end);
+        }
     }
 }
 

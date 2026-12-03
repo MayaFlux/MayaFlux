@@ -247,6 +247,8 @@ void on_mouse_drag(
     const std::shared_ptr<Core::Window>& window,
     IO::MouseButtons button,
     std::function<void(double, double)> callback,
+    std::function<void(double, double)> on_start,
+    std::function<void(double, double)> on_end,
     std::string name)
 {
     auto event_manager = get_event_manager();
@@ -255,9 +257,18 @@ void on_mouse_drag(
     }
 
     auto event = std::make_shared<Vruta::Event>(
-        Kriya::mouse_dragged(window, button, std::move(callback)));
+        Kriya::mouse_dragged(window, button, std::move(callback), std::move(on_start), std::move(on_end)));
 
     event_manager->add_event(event, name);
+}
+
+void on_mouse_drag(
+    const std::shared_ptr<Core::Window>& window,
+    IO::MouseButtons button,
+    std::function<void(double, double)> callback,
+    std::string name)
+{
+    on_mouse_drag(window, button, std::move(callback), nullptr, nullptr, std::move(name));
 }
 
 void on_scroll(

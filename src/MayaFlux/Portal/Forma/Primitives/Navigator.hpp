@@ -90,8 +90,16 @@ public:
     /** @brief Also call @p fn whenever the visible part of either axis changes. */
     void on_view(ViewFn fn);
 
-    /** @brief Also call @p fn whenever the selection changes, during a drag included. */
-    void on_select(SelectFn fn);
+    /**
+     * @brief Also follow the selection.
+     *
+     * @p changed is called whenever the selection changes, during a drag
+     * included. @p begin is called when a left press starts a new one, by when
+     * what was selected is cleared. @p end is called once for each begin when
+     * the button comes up anywhere, with the final selection, nothing for a
+     * click. select() calls changed and end. Any of the three may be empty.
+     */
+    void on_select(SelectFn changed, SelectFn begin = {}, SelectFn end = {});
 
     /** @brief Also call @p fn when the navigator is detached. */
     void on_detach(std::function<void()> fn);

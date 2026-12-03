@@ -68,6 +68,8 @@ struct Navigator::State {
 
     std::vector<ViewFn> view_fns;
     std::vector<SelectFn> select_fns;
+    std::vector<SelectFn> begin_fns;
+    std::vector<SelectFn> end_fns;
     std::vector<std::function<void()>> detach_fns;
 
     void mark()
@@ -92,17 +94,35 @@ struct Navigator::State {
         }
     }
 
-    void select(const std::optional<NavigatorSelection>& chosen)
+    void tell(const std::vector<SelectFn>& registered) const
+    {
+        const auto chosen = selection;
+        const auto listeners = registered;
+        for (const auto& fn : listeners) {
+            fn(chosen);
+        }
+    }
+
+    bool choose(const std::optional<NavigatorSelection>& chosen)
     {
         if (selection == chosen) {
-            return;
+            return false;
         }
         selection = chosen;
         mark();
-        const auto listeners = select_fns;
-        for (const auto& fn : listeners) {
-            fn(selection);
+        tell(select_fns);
+        return true;
+    }
+
+    void stretch_to(glm::vec2 at)
+    {
+        if (*pressed == at && !selection) {
+            return;
         }
+        choose(NavigatorSelection {
+            .across = across.between(pressed->x, at.x),
+            .up = up.between(pressed->y, at.y),
+        });
     }
 
     void viewed(const Kinesis::AABB1D& across_before, const Kinesis::AABB1D& up_before)
@@ -202,33 +222,33 @@ Navigator Navigator::attach(
     using Type = Core::WindowEventType;
     listen(Type::MOUSE_BUTTON_PRESSED, IO::MouseButtons::Left, [](State& self, const Core::WindowEvent&, glm::vec2 at) {
         self.pressed = at;
-        self.select(std::nullopt);
-    });
-    listen(Type::MOUSE_MOTION, IO::MouseButtons::Left, [](State& self, const Core::WindowEvent&, glm::vec2 at) {
-        if (!self.pressed || (*self.pressed == at && !self.selection)) {
-            return;
-        }
-        self.select(NavigatorSelection {
-            .across = self.across.between(self.pressed->x, at.x),
-            .up = self.up.between(self.pressed->y, at.y),
-        });
     });
     listen(Type::MOUSE_BUTTON_PRESSED, IO::MouseButtons::Middle, [](State& self, const Core::WindowEvent&, glm::vec2 at) {
         self.grabbed = at;
     });
-    listen(Type::MOUSE_MOTION, IO::MouseButtons::Middle, [](State& self, const Core::WindowEvent&, glm::vec2 at) {
-        if (self.grabbed) {
-            self.pan(at);
-        }
-    });
-    listen(Type::MOUSE_MOTION, std::nullopt, [](State& self, const Core::WindowEvent&, glm::vec2) {
-        if (!self.surface.ctx().button_down(IO::MouseButtons::Left)) {
+
+    const auto dragging = [weak](std::optional<glm::vec2> State::* held, void (*act)(State&, glm::vec2)) {
+        return [weak, held, act](uint32_t, glm::vec2 at) {
+            if (const auto self = weak.lock(); self && self->attached && (*self).*held) {
+                act(*self, at);
+            }
+        };
+    };
+    ctx.subscribe_drag(element, IO::MouseButtons::Left,
+        dragging(&State::pressed, [](State& self, glm::vec2 at) { self.stretch_to(at); }),
+        dragging(&State::pressed, [](State& self, glm::vec2) {
+            self.choose(std::nullopt);
+            self.tell(self.begin_fns);
+        }),
+        dragging(&State::pressed, [](State& self, glm::vec2 at) {
+            self.stretch_to(at);
             self.pressed.reset();
-        }
-        if (!self.surface.ctx().button_down(IO::MouseButtons::Middle)) {
-            self.grabbed.reset();
-        }
-    });
+            self.tell(self.end_fns);
+        }));
+    ctx.subscribe_drag(element, IO::MouseButtons::Middle,
+        dragging(&State::grabbed, [](State& self, glm::vec2 at) { self.pan(at); }),
+        {},
+        dragging(&State::grabbed, [](State& self, glm::vec2) { self.grabbed.reset(); }));
     listen(Type::MOUSE_SCROLLED, std::nullopt, [](State& self, const Core::WindowEvent& event, glm::vec2 at) {
         const auto* scroll = std::get_if<Core::WindowEvent::ScrollData>(&event.data);
         if (!scroll) {
@@ -252,10 +272,19 @@ void Navigator::on_view(ViewFn fn)
     }
 }
 
-void Navigator::on_select(SelectFn fn)
+void Navigator::on_select(SelectFn changed, SelectFn begin, SelectFn end)
 {
-    if (m_state && fn) {
-        m_state->select_fns.push_back(std::move(fn));
+    if (!m_state) {
+        return;
+    }
+    if (changed) {
+        m_state->select_fns.push_back(std::move(changed));
+    }
+    if (begin) {
+        m_state->begin_fns.push_back(std::move(begin));
+    }
+    if (end) {
+        m_state->end_fns.push_back(std::move(end));
     }
 }
 
@@ -283,8 +312,8 @@ std::optional<NavigatorSelection> Navigator::selection() const
 
 void Navigator::select(const std::optional<NavigatorSelection>& chosen)
 {
-    if (*this) {
-        m_state->select(chosen);
+    if (*this && m_state->choose(chosen)) {
+        m_state->tell(m_state->end_fns);
     }
 }
 
@@ -366,6 +395,8 @@ void Navigator::detach()
     }
     self.view_fns.clear();
     self.select_fns.clear();
+    self.begin_fns.clear();
+    self.end_fns.clear();
 }
 
 Navigator::operator bool() const noexcept
