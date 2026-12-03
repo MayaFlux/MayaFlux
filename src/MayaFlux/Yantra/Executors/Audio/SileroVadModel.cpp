@@ -1,10 +1,9 @@
 #include "SileroVadModel.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
-#include "MayaFlux/Yantra/Executors/GpuDispatchCore.hpp"
+#include "MayaFlux/Yantra/Executors/InferenceRuntime.hpp"
 #include "MayaFlux/Yantra/Executors/TensorKernels/Stages.hpp"
 #include "MayaFlux/Yantra/Executors/TensorKernels/Weights.hpp"
-#include "MayaFlux/Yantra/Executors/ShaderExecutionContext.hpp"
 
 namespace MayaFlux::Yantra {
 
@@ -76,14 +75,8 @@ namespace {
 }
 
 struct SileroVadModel::Impl {
-    struct Outstanding {
-        size_t chunks { 0 };
-        Portal::Graphics::FenceID fence { Portal::Graphics::INVALID_FENCE };
-    };
-
-    std::optional<Outstanding> outstanding;
-    std::shared_ptr<GpuDispatchRecorder> recording;
-    std::unique_ptr<ShaderExecutionContext<>> context;
+    InferenceRuntime runtime;
+    ShaderExecutionContext<>* context;
     TensorKernels::PackedWeights layout;
     size_t capacity {};
     std::vector<float> pending;
@@ -93,17 +86,12 @@ struct SileroVadModel::Impl {
     std::vector<float> kept_hidden;
 
     Impl(TensorKernels::PackedWeights packed, std::shared_ptr<GpuDispatchRecorder> shared)
-        : recording(shared ? std::move(shared) : std::make_shared<GpuDispatchRecorder>(true))
-        , context(std::make_unique<ShaderExecutionContext<>>(
+        : runtime("SileroVadModel",
               GpuComputeConfig { .shader_path = TensorKernels::frame_audio_shader, .workgroup_size = { TensorKernels::element_workgroup, 1, 1 }, .push_constant_size = sizeof(TensorKernels::FrameAudioPC) },
-              std::vector<GpuBufferBinding> {}, "SileroVadModel", recording->compute_isolated()))
+              std::move(shared))
+        , context(&runtime.context())
         , tail(context_samples, 0.0F)
     {
-        context->set_recording(recording);
-        if (!context->ensure_gpu_ready()) {
-            error<std::runtime_error>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
-                std::source_location::current(), "SileroVadModel needs a graphics device and none is available");
-        }
         TensorKernels::upload_packed_weights(*context, 0, Weights, packed);
         packed.values = std::vector<float> {};
         layout = std::move(packed);
@@ -138,14 +126,6 @@ struct SileroVadModel::Impl {
         capacity = chunks;
     }
 
-    void refuse_outstanding() const
-    {
-        if (outstanding) {
-            error<std::logic_error>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
-                std::source_location::current(), "SileroVadModel: an earlier submit has not been collected");
-        }
-    }
-
     [[nodiscard]] std::vector<float> read_back(size_t chunks)
     {
         std::vector<float> probabilities(chunks);
@@ -160,7 +140,7 @@ struct SileroVadModel::Impl {
 
     [[nodiscard]] uint64_t address(uint32_t buffer) const
     {
-        return context->shared_buffer_address(0, buffer);
+        return runtime.address(buffer);
     }
 
     [[nodiscard]] uint64_t weight_address(size_t slot) const
@@ -248,7 +228,7 @@ SileroVadModel::~SileroVadModel() = default;
 
 std::vector<float> SileroVadModel::process(std::span<const float> samples)
 {
-    m_impl->refuse_outstanding();
+    m_impl->runtime.refuse_outstanding();
     m_impl->pending.insert(m_impl->pending.end(), samples.begin(), samples.end());
 
     std::vector<float> probabilities;
@@ -286,7 +266,7 @@ std::vector<float> SileroVadModel::take_hidden()
 
 bool SileroVadModel::submit(std::span<const float> samples, bool flush_tail)
 {
-    if (m_impl->outstanding) {
+    if (m_impl->runtime.busy()) {
         return false;
     }
     auto& pending = m_impl->pending;
@@ -295,33 +275,31 @@ bool SileroVadModel::submit(std::span<const float> samples, bool flush_tail)
         pending.resize((pending.size() / chunk_samples + 1) * chunk_samples, 0.0F);
     }
 
-    Impl::Outstanding outstanding { .chunks = std::min<size_t>(pending.size() / chunk_samples, k_max_chunks) };
-    if (outstanding.chunks > 0) {
-        static_cast<void>(m_impl->consume(outstanding.chunks, false));
-        outstanding.fence = m_impl->recording->submit();
+    const size_t chunks = std::min<size_t>(pending.size() / chunk_samples, k_max_chunks);
+    if (chunks > 0) {
+        static_cast<void>(m_impl->consume(chunks, false));
     }
-    m_impl->outstanding = outstanding;
+    m_impl->runtime.submit(chunks);
     return true;
 }
 
 bool SileroVadModel::ready() const
 {
-    return !m_impl->outstanding || m_impl->recording->is_complete(m_impl->outstanding->fence);
+    return m_impl->runtime.ready();
 }
 
 std::optional<std::vector<float>> SileroVadModel::collect()
 {
-    if (!m_impl->outstanding || !ready()) {
+    const auto chunks = m_impl->runtime.take();
+    if (!chunks) {
         return std::nullopt;
     }
-    const size_t chunks = m_impl->outstanding->chunks;
-    m_impl->outstanding.reset();
-    return chunks > 0 ? m_impl->read_back(chunks) : std::vector<float> {};
+    return *chunks > 0 ? m_impl->read_back(*chunks) : std::vector<float> {};
 }
 
 size_t SileroVadModel::record(std::span<const float> samples)
 {
-    m_impl->refuse_outstanding();
+    m_impl->runtime.refuse_outstanding();
     m_impl->pending.insert(m_impl->pending.end(), samples.begin(), samples.end());
 
     const size_t chunks = std::min(m_impl->pending.size() / chunk_samples, k_max_chunks);
@@ -339,7 +317,7 @@ size_t SileroVadModel::resident_count() const noexcept
 
 std::vector<float> SileroVadModel::flush()
 {
-    m_impl->refuse_outstanding();
+    m_impl->runtime.refuse_outstanding();
     if (m_impl->pending.empty()) {
         return {};
     }
@@ -349,10 +327,7 @@ std::vector<float> SileroVadModel::flush()
 
 void SileroVadModel::reset()
 {
-    if (m_impl->outstanding) {
-        m_impl->recording->wait();
-        m_impl->outstanding.reset();
-    }
+    m_impl->runtime.discard();
     m_impl->pending.clear();
     m_impl->tail.assign(context_samples, 0.0F);
     m_impl->clear_state();

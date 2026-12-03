@@ -1,8 +1,7 @@
 #include "HubertPhonemeModel.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
-#include "MayaFlux/Yantra/Executors/GpuDispatchCore.hpp"
-#include "MayaFlux/Yantra/Executors/ShaderExecutionContext.hpp"
+#include "MayaFlux/Yantra/Executors/InferenceRuntime.hpp"
 #include "MayaFlux/Yantra/Executors/TensorKernels/Stages.hpp"
 #include "MayaFlux/Yantra/Executors/TensorKernels/Weights.hpp"
 
@@ -245,30 +244,18 @@ namespace {
 }
 
 struct HubertPhonemeModel::Impl {
-    struct Outstanding {
-        uint32_t frames { 0 };
-        Portal::Graphics::FenceID fence { Portal::Graphics::INVALID_FENCE };
-    };
-
-    std::optional<Outstanding> outstanding;
-    std::shared_ptr<GpuDispatchRecorder> recording;
-    std::unique_ptr<ShaderExecutionContext<>> context;
+    InferenceRuntime runtime;
+    ShaderExecutionContext<>* context;
     TensorKernels::PackedWeights front;
     std::array<TensorKernels::PackedWeights, k_blocks> blocks;
     size_t resident { 0 };
 
     Impl(const Kakshya::TensorSet& weights, std::shared_ptr<GpuDispatchRecorder> shared)
-        : recording(shared ? std::move(shared) : std::make_shared<GpuDispatchRecorder>(true))
-        , context(std::make_unique<ShaderExecutionContext<>>(
+        : runtime("HubertPhonemeModel",
               GpuComputeConfig { .shader_path = TensorKernels::conv1d_shader, .workgroup_size = { TensorKernels::element_workgroup, 1, 1 }, .push_constant_size = sizeof(TensorKernels::Conv1dPC) },
-              std::vector<GpuBufferBinding> {}, "HubertPhonemeModel", recording->compute_isolated()))
+              std::move(shared))
+        , context(&runtime.context())
     {
-        context->set_recording(recording);
-        if (!context->ensure_gpu_ready()) {
-            error<std::runtime_error>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
-                std::source_location::current(), "HubertPhonemeModel needs a graphics device and none is available");
-        }
-
         front = pack(weights, front_specs());
         TensorKernels::upload_packed_weights(*context, 0, WeightsFront, front);
         front.values = std::vector<float> {};
@@ -304,7 +291,7 @@ struct HubertPhonemeModel::Impl {
 
     [[nodiscard]] uint64_t address(uint32_t buffer) const
     {
-        return context->shared_buffer_address(0, buffer);
+        return runtime.address(buffer);
     }
 
     void upload_normalised(std::span<const float> samples)
@@ -475,10 +462,7 @@ namespace {
 
 std::vector<float> HubertPhonemeModel::process(std::span<const float> samples)
 {
-    if (m_impl->outstanding) {
-        error<std::logic_error>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
-            std::source_location::current(), "HubertPhonemeModel: an earlier submit has not been collected");
-    }
+    m_impl->runtime.refuse_outstanding();
     check_length(samples.size());
     if (samples.size() < frame_span) {
         m_impl->resident = 0;
@@ -489,34 +473,32 @@ std::vector<float> HubertPhonemeModel::process(std::span<const float> samples)
 
 bool HubertPhonemeModel::submit(std::span<const float> samples)
 {
-    if (m_impl->outstanding) {
+    if (m_impl->runtime.busy()) {
         return false;
     }
     check_length(samples.size());
-    Impl::Outstanding outstanding;
+    uint32_t frames = 0;
     if (samples.size() < frame_span) {
         m_impl->resident = 0;
     } else {
-        outstanding.frames = m_impl->record(samples);
-        outstanding.fence = m_impl->recording->submit();
+        frames = m_impl->record(samples);
     }
-    m_impl->outstanding = outstanding;
+    m_impl->runtime.submit(frames);
     return true;
 }
 
 bool HubertPhonemeModel::ready() const
 {
-    return !m_impl->outstanding || m_impl->recording->is_complete(m_impl->outstanding->fence);
+    return m_impl->runtime.ready();
 }
 
 std::optional<std::vector<float>> HubertPhonemeModel::collect()
 {
-    if (!m_impl->outstanding || !ready()) {
+    const auto frames = m_impl->runtime.take();
+    if (!frames) {
         return std::nullopt;
     }
-    const uint32_t frames = m_impl->outstanding->frames;
-    m_impl->outstanding.reset();
-    return frames > 0 ? m_impl->read_posteriors(frames) : std::vector<float> {};
+    return *frames > 0 ? m_impl->read_posteriors(static_cast<uint32_t>(*frames)) : std::vector<float> {};
 }
 
 std::vector<float> HubertPhonemeModel::hidden_states()

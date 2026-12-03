@@ -4,7 +4,7 @@
 #include "MayaFlux/Transitive/Reflect/EnumReflect.hpp"
 #include "MayaFlux/Yantra/OperationSpec/OperationHelper.hpp"
 
-#include "Analyzer.hpp"
+#include "InferenceAnalyzer.hpp"
 #include <Eigen/Dense>
 
 #include "MayaFlux/Kakshya/Semantic/TensorContainer.hpp"
@@ -237,14 +237,12 @@ inline const Facet<uint32_t> phoneme_class {};
  * analysis is the same either way.
  */
 template <ComputeData InputType = std::vector<Kakshya::DataVariant>, ComputeData OutputType = Eigen::MatrixXd>
-class PhonemeAnalyzer : public Analyzer<InputType, OutputType> {
+class PhonemeAnalyzer : public InferenceAnalyzer<HubertPhonemeModel, InputType, OutputType> {
 public:
     using input_type = Datum<InputType>;
     using output_type = Datum<OutputType>;
-    using base_type = Analyzer<InputType, OutputType>;
+    using base_type = InferenceAnalyzer<HubertPhonemeModel, InputType, OutputType>;
     using supports = Supports<PhonemeAnalyzerConfig>;
-
-    static constexpr Target target = targets::vulkan;
 
     /**
      * @brief Construct from the network weights.
@@ -254,15 +252,8 @@ public:
      */
     explicit PhonemeAnalyzer(const Kakshya::TensorSet& weights, PhonemeAnalyzerConfig config = {})
     {
-        if (const std::string reason = diagnose(config); !reason.empty()) {
-            error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
-                std::source_location::current(), "PhonemeAnalyzer: {}", reason);
-        }
-        if (const std::string reason = HubertPhonemeModel::diagnose(weights); !reason.empty()) {
-            error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
-                std::source_location::current(), "PhonemeAnalyzer: {}", reason);
-        }
-        m_weights = std::make_shared<const Kakshya::TensorSet>(weights);
+        this->require(diagnose(config), "PhonemeAnalyzer");
+        this->adopt(weights, "PhonemeAnalyzer");
         this->set_config(std::move(config));
     }
 
@@ -304,23 +295,6 @@ public:
     }
 
     /**
-     * @brief Append to a recording the caller shares with other work.
-     *
-     * Call it before the first analysis. The recording must be compute
-     * isolated.
-     *
-     * @throws std::logic_error when the network has already been created.
-     */
-    void share_recording(std::shared_ptr<GpuDispatchRecorder> recording)
-    {
-        if (m_model) {
-            error<std::logic_error>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
-                std::source_location::current(), "The recording can only be shared before the network starts");
-        }
-        m_recording = std::move(recording);
-    }
-
-    /**
      * @brief Start the analysis of one utterance without waiting for it.
      *
      * Poll ready, then collect. One submission is outstanding at a time.
@@ -334,13 +308,10 @@ public:
         }
         try {
             const auto& cfg = this->template config<PhonemeAnalyzerConfig>();
-            if (const std::string reason = diagnose(cfg); !reason.empty()) {
-                error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
-                    std::source_location::current(), "PhonemeAnalyzer: {}", reason);
-            }
+            this->require(diagnose(cfg), "PhonemeAnalyzer");
             DataStructureInfo structure_info;
-            const auto samples = samples_of(data, structure_info);
-            if (!network().submit(samples)) {
+            const auto samples = this->samples_of(data, structure_info);
+            if (!this->network().submit(samples)) {
                 return false;
             }
             m_outstanding = Outstanding { .config = cfg, .samples = samples.size() };
@@ -359,7 +330,7 @@ public:
     /** @brief True when nothing is outstanding or the submission has completed. Never waits. */
     [[nodiscard]] bool ready() const
     {
-        return !m_outstanding || m_model->ready();
+        return !m_outstanding || this->m_model->ready();
     }
 
     /**
@@ -371,7 +342,7 @@ public:
         if (!m_outstanding) {
             return std::nullopt;
         }
-        auto posteriors = m_model->collect();
+        auto posteriors = this->m_model->collect();
         if (!posteriors) {
             return std::nullopt;
         }
@@ -386,7 +357,7 @@ public:
      */
     [[nodiscard]] SharedSlot hidden_buffer()
     {
-        return network().hidden_buffer();
+        return this->network().hidden_buffer();
     }
 
     /**
@@ -394,13 +365,13 @@ public:
      */
     [[nodiscard]] SharedSlot posterior_buffer()
     {
-        return network().posterior_buffer();
+        return this->network().posterior_buffer();
     }
 
     /** @brief Frames the latest utterance left on the device. */
     [[nodiscard]] size_t resident_frames() const noexcept
     {
-        return m_model ? m_model->resident_frames() : 0;
+        return this->m_model ? this->m_model->resident_frames() : 0;
     }
 
     [[nodiscard]] AnalysisType get_analysis_type() const override
@@ -413,27 +384,16 @@ public:
         return "PhonemeAnalyzer";
     }
 
-    /**
-     * @brief One while a device is up, zero otherwise.
-     */
-    static float fitness(const input_type& /*input*/)
-    {
-        return Portal::Graphics::get_shader_foundry().is_initialized() ? 1.0F : 0.0F;
-    }
-
 protected:
     output_type analyze_implementation(const input_type& input) override
     {
         try {
             const auto& cfg = this->template config<PhonemeAnalyzerConfig>();
-            if (const std::string reason = diagnose(cfg); !reason.empty()) {
-                error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
-                    std::source_location::current(), "PhonemeAnalyzer: {}", reason);
-            }
+            this->require(diagnose(cfg), "PhonemeAnalyzer");
 
             DataStructureInfo structure_info;
-            const auto samples = samples_of(input, structure_info);
-            auto posteriors = network().process(samples);
+            const auto samples = this->samples_of(input, structure_info);
+            auto posteriors = this->network().process(samples);
             const PhonemeAnalysis analysis = analysis_of(cfg, std::move(posteriors), samples.size());
 
             this->store_current_analysis(analysis);
@@ -458,17 +418,6 @@ private:
         size_t samples { 0 };
     };
 
-    static std::vector<float> samples_of(const input_type& input, DataStructureInfo& structure_info)
-    {
-        auto [data_span, info] = OperationHelper::extract_structured_double(const_cast<input_type&>(input));
-        if (data_span.size() != 1) {
-            error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
-                std::source_location::current(), "PhonemeAnalyzer analyses one channel and was given {}", data_span.size());
-        }
-        structure_info = info;
-        return { data_span[0].begin(), data_span[0].end() };
-    }
-
     PhonemeAnalysis analysis_of(const PhonemeAnalyzerConfig& cfg, std::vector<float> posteriors, size_t samples)
     {
         PhonemeAnalysis analysis;
@@ -476,19 +425,11 @@ private:
         analysis.posteriors = std::move(posteriors);
         analysis.frames = analysis.posteriors.size() / HubertPhonemeModel::classes;
         if (cfg.keep_embeddings) {
-            analysis.embeddings = network().hidden_states();
+            analysis.embeddings = this->network().hidden_states();
         }
         describe_frames(analysis);
         bound_events(analysis, samples);
         return analysis;
-    }
-
-    HubertPhonemeModel& network() const
-    {
-        if (!m_model) {
-            m_model = std::make_unique<HubertPhonemeModel>(*m_weights, m_recording);
-        }
-        return *m_model;
     }
 
     static output_type empty_output()
@@ -655,9 +596,6 @@ private:
         return columns;
     }
 
-    std::shared_ptr<const Kakshya::TensorSet> m_weights;
-    std::shared_ptr<GpuDispatchRecorder> m_recording;
-    mutable std::unique_ptr<HubertPhonemeModel> m_model;
     std::optional<Outstanding> m_outstanding;
 };
 
