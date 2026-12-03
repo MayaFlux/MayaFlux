@@ -20,60 +20,7 @@ namespace {
     constexpr size_t k_batch_samples = size_t { 1 } << 22;
     constexpr size_t k_batch_headroom = 256;
     constexpr size_t k_batch_limit = 4096;
-
-    struct Map {
-        GpuComputeConfig config;
-        std::unique_ptr<WordPairExecutionContext> context;
-        WordPairOp op;
-    };
-
-    Map make_map(WordPairOp op, const std::shared_ptr<GpuDispatchRecorder>& recording)
-    {
-        const auto spec = word_pair_map_spec(op);
-        Map map { .config = config_from_spec(spec), .context = nullptr, .op = op };
-        map.context = std::make_unique<WordPairExecutionContext>(
-            map.config, bindings_from_spec(spec), false, "SpectralChain", recording->compute_isolated());
-        map.context->set_recording(recording);
-        return map;
-    }
-
-    void record_map(Map& map, size_t count, const WordPairOperand& a, const WordPairOperand& b = {})
-    {
-        map.context->record_stages({ word_pair_map_stage(*map.context, map.config, map.op, count, a, b) });
-    }
-
-    std::unique_ptr<FftContext> make_fft(uint32_t points, bool inverse, const std::shared_ptr<GpuDispatchRecorder>& recording)
-    {
-        auto context = std::make_unique<FftContext>(points, SpectrumOutput::Complex, inverse, recording->compute_isolated());
-        context->set_recording(recording);
-        if (!context->ensure_gpu_ready()) {
-            error<std::runtime_error>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
-                std::source_location::current(), "SpectralChain needs a graphics device and none is available");
-        }
-        return context;
-    }
-
-    struct Overlap {
-        GpuComputeConfig config;
-        std::unique_ptr<WordPairExecutionContext> context;
-    };
-
-    Overlap make_overlap(const std::shared_ptr<GpuDispatchRecorder>& recording)
-    {
-        const auto spec = overlap_add_spec();
-        Overlap overlap { .config = config_from_spec(spec), .context = nullptr };
-        overlap.context = std::make_unique<WordPairExecutionContext>(
-            overlap.config, bindings_from_spec(spec), false, "SpectralChain", recording->compute_isolated());
-        overlap.context->set_recording(recording);
-        return overlap;
-    }
-
-    /** Make the result of a context a shared buffer and let another context read it at a binding. */
-    void feed(GpuDispatchCore& from, uint32_t result, GpuDispatchCore& to, uint32_t binding)
-    {
-        from.ensure_shared_buffer(0, result, 1, k_word);
-        to.import_shared(0, binding, from.shared_slot(0, result), k_word);
-    }
+    constexpr uint32_t k_workgroup = 256;
 
     /** Frames one batch holds, the ones it repeats from the batch before included. */
     size_t batch_frames(uint32_t points, uint32_t hop, size_t lead)
@@ -88,31 +35,130 @@ namespace {
         return samples >= points ? (samples - points) / hop + 1 : 1;
     }
 
-    /** Record the transforms of frames [first, first + count) of the signal. */
-    void record_forward(FftContext& forward, std::span<const double> signal, uint32_t hop,
-        size_t first, size_t count, std::span<const double> taper)
+    void require_hop(uint32_t hop)
     {
-        const uint32_t points = forward.points();
+        if (hop == 0) {
+            error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
+                std::source_location::current(), "SpectralChain: the hop must be at least 1");
+        }
+    }
+
+}
+
+/**
+ * One context records every step over its own shared buffers, which the kernels reach by device address.
+ * Spectrum holds a batch's transforms, Product the edited ones, Restored their inverses and Output the
+ * overlap added samples. apply_gains fills Gains, gate computes Mask from Power, and stretch fills Product
+ * from the host.
+ */
+struct SpectralChain::Contexts {
+    enum Buffer : uint32_t {
+        Taper,
+        Flat,
+        Twiddle,
+        Untwiddle,
+        Signal,
+        Spectrum,
+        Gains,
+        Threshold,
+        Power,
+        Mask,
+        Product,
+        Restored,
+        Output
+    };
+
+    uint32_t points;
+    GpuComputeConfig fft;
+    GpuComputeConfig multiply;
+    GpuComputeConfig pair_power;
+    GpuComputeConfig at_least;
+    GpuComputeConfig add;
+    std::shared_ptr<GpuDispatchRecorder> recording;
+    std::unique_ptr<WordPairExecutionContext> context;
+
+    explicit Contexts(uint32_t size)
+        : points(size)
+        , fft(config_from_spec(FftContext::fft_spec(size, SpectrumOutput::Complex, 0, true)))
+        , multiply(config_from_spec(word_pair_map_spec(WordPairOp::Mul, k_workgroup, true)))
+        , pair_power(config_from_spec(word_pair_map_spec(WordPairOp::PairPower, k_workgroup, true)))
+        , at_least(config_from_spec(word_pair_map_spec(WordPairOp::AtLeast, k_workgroup, true)))
+        , add(config_from_spec(overlap_add_spec(k_workgroup, true)))
+        , recording(std::make_shared<GpuDispatchRecorder>(true))
+        , context(std::make_unique<WordPairExecutionContext>(
+              fft, std::vector<GpuBufferBinding> {}, false, "SpectralChain", recording->compute_isolated()))
+    {
+        context->set_recording(recording);
+        if (!context->ensure_gpu_ready()) {
+            error<std::runtime_error>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
+                std::source_location::current(), "SpectralChain needs a graphics device and none is available");
+        }
+        upload(Taper, Kinesis::Discrete::hann(size));
+        upload(Flat, std::vector<double>(size, 1.0));
+        upload(Twiddle, FftContext::twiddles(size, false));
+        upload(Untwiddle, FftContext::twiddles(size, true));
+    }
+
+    void ensure(Buffer buffer, size_t count)
+    {
+        context->ensure_shared_buffer(0, buffer, count, k_word);
+    }
+
+    /** The address changes when a buffer grows, so size every buffer of a pass before staging it. */
+    [[nodiscard]] uint64_t address(Buffer buffer) const
+    {
+        return context->shared_buffer_address(0, buffer);
+    }
+
+    void upload(Buffer buffer, std::span<const double> values)
+    {
+        ensure(buffer, values.size());
+        const auto words = OperationHelper::encode_word_pairs(values, 0, false, false);
+        context->upload_shared_raw(0, buffer, words.data(), words.size());
+    }
+
+    [[nodiscard]] std::vector<double> download(Buffer buffer, size_t count)
+    {
+        return context->download_words(buffer, count);
+    }
+
+    /** Upload the samples of frames [first, first + count) and give the stage that transforms them. */
+    [[nodiscard]] DependencyStage forward(std::span<const double> signal, uint32_t hop, size_t first, size_t count)
+    {
         const size_t start = first * hop;
         const size_t reach = std::min(signal.size() - start, (count - 1) * hop + points);
+        std::vector<double> interleaved(reach * 2, 0.0);
+        for (size_t i = 0; i < reach; ++i) {
+            interleaved[2 * i] = signal[start + i];
+        }
+        upload(Signal, interleaved);
+        ensure(Spectrum, count * points * 2);
+
         const SegmentGeometry geometry {
             .length = static_cast<uint32_t>(std::min<size_t>(points, signal.size())),
             .stride = hop,
             .offset = 0,
             .count = static_cast<uint32_t>(count)
         };
-        forward.record_real(signal.subspan(start, reach), geometry, taper);
+        return fft_stage(fft, geometry, 1.0, address(Signal), address(Twiddle), address(Taper), address(Spectrum));
+    }
+
+    /** The stage that inverts count spectra of Product into Restored. */
+    [[nodiscard]] DependencyStage inverse(size_t count)
+    {
+        ensure(Restored, count * points * 2);
+        const SegmentGeometry geometry { .length = points, .stride = points, .offset = 0, .count = static_cast<uint32_t>(count) };
+        return fft_stage(fft, geometry, 1.0 / static_cast<double>(points),
+            address(Product), address(Untwiddle), address(Flat), address(Restored));
     }
 
     /**
      * Overlap add total samples from frames in batches. Each batch repeats the frames before it that still
      * reach its first sample, so every sample is the sum over all its frames, in frame order.
-     * record_frames(from, count) records the work that leaves frames [from, from + count) in the inverse
-     * result.
+     * stages_of(from, count) gives the stages that leave frames [from, from + count) in Restored.
      */
-    template <typename RecordFrames>
-    std::vector<double> overlap_batches(Overlap& overlap, uint32_t points, uint32_t hop,
-        size_t frames, size_t total, std::span<const double> taper, RecordFrames record_frames)
+    template <typename StagesOf>
+    std::vector<double> overlap_batches(uint32_t hop, size_t frames, size_t total, StagesOf stages_of)
     {
         std::vector<double> out(total, 0.0);
         const size_t lead = (points - 1) / hop;
@@ -126,12 +172,14 @@ namespace {
             const size_t end = last ? total : to * hop;
             const auto samples = static_cast<uint32_t>(end - from * hop);
 
-            record_frames(from, count);
-            overlap.context->record_stages({ overlap_add_stage(*overlap.context, overlap.config,
+            ensure(Output, samples);
+            std::vector<DependencyStage> stages = stages_of(from, count);
+            stages.push_back(overlap_add_stage(add,
                 { .length = points, .stride = points, .offset = 0, .count = static_cast<uint32_t>(count) },
-                hop, samples, taper) });
+                hop, samples, address(Restored), address(Taper), address(Output), k_workgroup));
+            context->record_stages(stages);
 
-            const auto local = overlap.context->download_words(2, samples);
+            const auto local = download(Output, samples);
             std::copy(local.begin() + static_cast<std::ptrdiff_t>((first - from) * hop), local.end(),
                 out.begin() + static_cast<std::ptrdiff_t>(first * hop));
 
@@ -143,94 +191,23 @@ namespace {
         return out;
     }
 
-    void record_inverse(FftContext& inverse, uint32_t points, size_t count)
-    {
-        inverse.stage({ .length = points, .stride = points, .offset = 0, .count = static_cast<uint32_t>(count) });
-        static_cast<void>(inverse.dispatch_async(Datum<std::vector<Kakshya::DataVariant>> {}));
-    }
-
-    /** Put doubles from the host into a shared buffer of a context, in order with its recording. */
-    void upload_words(GpuDispatchCore& context, uint32_t binding, std::span<const double> values)
-    {
-        context.ensure_shared_buffer(0, binding, values.size(), k_word);
-        const auto words = OperationHelper::encode_word_pairs(values, 0, false, false);
-        context.upload_shared_raw(0, binding, words.data(), words.size());
-    }
-
-    void require_hop(uint32_t hop)
-    {
-        if (hop == 0) {
-            error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
-                std::source_location::current(), "SpectralChain: the hop must be at least 1");
-        }
-    }
-
-}
-
-/**
- * One recording and one context for each step. Each step reads the one before in place: forward into product,
- * product into inverse, inverse into overlap. mask owns the second operand of the product, which apply_gains
- * fills from the host and gate computes with it. stretch fills the product result from the host, so the same
- * inverse and overlap add serve it. power is made for the first gate.
- */
-struct SpectralChain::Contexts {
-    std::shared_ptr<GpuDispatchRecorder> recording;
-    std::unique_ptr<FftContext> forward;
-    Map mask;
-    Map product;
-    std::unique_ptr<FftContext> inverse;
-    Overlap overlap;
-    std::optional<Map> power;
-
-    static std::unique_ptr<Contexts> make(uint32_t points)
-    {
-        auto recording = std::make_shared<GpuDispatchRecorder>(true);
-        auto contexts = std::make_unique<Contexts>(Contexts {
-            .recording = recording,
-            .forward = make_fft(points, false, recording),
-            .mask = make_map(WordPairOp::AtLeast, recording),
-            .product = make_map(WordPairOp::Mul, recording),
-            .inverse = make_fft(points, true, recording),
-            .overlap = make_overlap(recording),
-            .power = std::nullopt,
-        });
-        feed(*contexts->forward, FftContext::result_binding, *contexts->product.context, 0);
-        feed(*contexts->mask.context, 2, *contexts->product.context, 1);
-        feed(*contexts->product.context, 2, *contexts->inverse, 0);
-        feed(*contexts->inverse, FftContext::result_binding, *contexts->overlap.context, 0);
-        return contexts;
-    }
-
-    void make_power()
-    {
-        if (power) {
-            return;
-        }
-        power = make_map(WordPairOp::PairPower, recording);
-        power->context->import_shared(0, 0, forward->shared_slot(0, FftContext::result_binding), k_word);
-        feed(*power->context, 1, *mask.context, 0);
-    }
-
     /**
-     * One edit of every window. record_edit(words) records the stages that leave the edited spectra in the
-     * product result.
+     * One edit of every window. edit(words) gives the stages that take the transforms in Spectrum to the
+     * edited ones in Product, which is sized when it is called.
      */
-    template <typename RecordEdit>
-    std::vector<double> run_edit(std::span<const double> signal, uint32_t hop, RecordEdit record_edit)
+    template <typename Edit>
+    std::vector<double> run_edit(std::span<const double> signal, uint32_t hop, Edit edit)
     {
-        const uint32_t points = forward->points();
-        const auto taper = Kinesis::Discrete::hann(points);
-
-        return overlap_batches(overlap, points, hop, analysis_frames(signal.size(), points, hop),
-            signal.size(), taper, [&](size_t from, size_t count) {
+        return overlap_batches(hop, analysis_frames(signal.size(), points, hop), signal.size(),
+            [&](size_t from, size_t count) {
                 const size_t words = count * points * 2;
-                forward->ensure_shared_buffer(0, FftContext::result_binding, words, k_word);
-                product.context->ensure_shared_buffer(0, 2, words, k_word);
-                inverse->ensure_shared_buffer(0, FftContext::result_binding, words, k_word);
-
-                record_forward(*forward, signal, hop, from, count, taper);
-                record_edit(words);
-                record_inverse(*inverse, points, count);
+                ensure(Product, words);
+                std::vector<DependencyStage> stages { forward(signal, hop, from, count) };
+                for (auto& stage : edit(words)) {
+                    stages.push_back(std::move(stage));
+                }
+                stages.push_back(inverse(count));
+                return stages;
             });
     }
 };
@@ -257,12 +234,13 @@ std::vector<double> SpectralChain::apply_gains(
     if (signal.empty()) {
         return {};
     }
-    auto& contexts = this->contexts();
-    upload_words(*contexts.mask.context, 2, gains);
+    auto& c = this->contexts();
+    c.upload(Contexts::Gains, gains);
 
-    return contexts.run_edit(signal, hop, [&](size_t words) {
-        record_map(contexts.product, words, WordPairOperand::on_device(),
-            WordPairOperand::on_device().repeating(m_points, 2));
+    return c.run_edit(signal, hop, [&](size_t words) {
+        return std::vector<DependencyStage> { word_pair_map_stage(c.multiply, WordPairOp::Mul, words,
+            c.address(Contexts::Spectrum), c.address(Contexts::Gains), c.address(Contexts::Product),
+            2, m_points, k_workgroup) };
     });
 }
 
@@ -272,18 +250,23 @@ std::vector<double> SpectralChain::gate(std::span<const double> signal, uint32_t
     if (signal.empty()) {
         return {};
     }
-    auto& contexts = this->contexts();
-    contexts.make_power();
+    auto& c = this->contexts();
     const std::array<double, 1> threshold { power };
+    c.upload(Contexts::Threshold, threshold);
 
-    return contexts.run_edit(signal, hop, [&](size_t words) {
-        contexts.power->context->ensure_shared_buffer(0, 1, words, k_word);
-        contexts.mask.context->ensure_shared_buffer(0, 2, words, k_word);
-
-        record_map(*contexts.power, words, WordPairOperand::on_device());
-        record_map(contexts.mask, words, WordPairOperand::on_device(),
-            WordPairOperand(std::span<const double>(threshold)).repeating(1));
-        record_map(contexts.product, words, WordPairOperand::on_device(), WordPairOperand::on_device());
+    return c.run_edit(signal, hop, [&](size_t words) {
+        c.ensure(Contexts::Power, words);
+        c.ensure(Contexts::Mask, words);
+        return std::vector<DependencyStage> {
+            word_pair_map_stage(c.pair_power, WordPairOp::PairPower, words,
+                c.address(Contexts::Spectrum), 0, c.address(Contexts::Power), 1, 0, k_workgroup),
+            word_pair_map_stage(c.at_least, WordPairOp::AtLeast, words,
+                c.address(Contexts::Power), c.address(Contexts::Threshold), c.address(Contexts::Mask),
+                1, 1, k_workgroup),
+            word_pair_map_stage(c.multiply, WordPairOp::Mul, words,
+                c.address(Contexts::Spectrum), c.address(Contexts::Mask), c.address(Contexts::Product),
+                1, 0, k_workgroup),
+        };
     });
 }
 
@@ -302,9 +285,7 @@ std::vector<double> SpectralChain::stretch(std::span<const double> signal, uint3
             std::source_location::current(), "SpectralChain: a hop of {} stretched by {} rounds to 0", hop, factor);
     }
 
-    auto& contexts = this->contexts();
-
-    const auto taper = Kinesis::Discrete::hann(m_points);
+    auto& c = this->contexts();
     const size_t width = static_cast<size_t>(m_points) * 2;
     const size_t frames = analysis_frames(signal.size(), m_points, hop);
     const size_t per_batch = std::clamp<size_t>(k_batch_words / width, 1, k_batch_limit);
@@ -313,22 +294,18 @@ std::vector<double> SpectralChain::stretch(std::span<const double> signal, uint3
     spectra.reserve(frames * width);
     for (size_t from = 0; from < frames; from += per_batch) {
         const size_t count = std::min(per_batch, frames - from);
-        contexts.forward->ensure_shared_buffer(0, FftContext::result_binding, count * width, k_word);
-        record_forward(*contexts.forward, signal, hop, from, count, taper);
-        const auto part = contexts.forward->download_words(FftContext::result_binding, count * width);
+        c.context->record_stages({ c.forward(signal, hop, from, count) });
+        const auto part = c.download(Contexts::Spectrum, count * width);
         spectra.insert(spectra.end(), part.begin(), part.end());
     }
 
     Kinesis::Discrete::phase_vocoder_rephase(spectra, m_points, hop, synthesis_hop);
 
     const auto length = static_cast<size_t>(static_cast<double>(signal.size()) * factor);
-    auto out = overlap_batches(contexts.overlap, m_points, synthesis_hop, frames, length + m_points, taper,
-        [&](size_t from, size_t count) {
-            contexts.inverse->ensure_shared_buffer(0, FftContext::result_binding, count * width, k_word);
-            upload_words(*contexts.product.context, 2,
-                std::span<const double>(spectra).subspan(from * width, count * width));
-            record_inverse(*contexts.inverse, m_points, count);
-        });
+    auto out = c.overlap_batches(synthesis_hop, frames, length + m_points, [&](size_t from, size_t count) {
+        c.upload(Contexts::Product, std::span<const double>(spectra).subspan(from * width, count * width));
+        return std::vector<DependencyStage> { c.inverse(count) };
+    });
     out.resize(length);
     return out;
 }
@@ -336,7 +313,7 @@ std::vector<double> SpectralChain::stretch(std::span<const double> signal, uint3
 SpectralChain::Contexts& SpectralChain::contexts()
 {
     if (!m_contexts) {
-        m_contexts = Contexts::make(m_points);
+        m_contexts = std::make_unique<Contexts>(m_points);
     }
     return *m_contexts;
 }
