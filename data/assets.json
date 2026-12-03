@@ -63,6 +63,31 @@
         "spdx": "Apache-2.0",
         "notice": "tensors/hubert_phoneme/MODEL_CARD.md"
       }
+    },
+    {
+      "id": "swiftf0",
+      "description": "SwiftF0 monophonic pitch network at 16 kHz.",
+      "source": {
+        "kind": "git",
+        "repo": "https://github.com/lars76/swift-f0-training",
+        "ref": "a3095d23d79097ed7f5fad59d1cb2e2a826501a8"
+      },
+      "files": [
+        {
+          "from": "runs/seed1/weights.pt",
+          "to": "tensors/swiftf0/weights.pt",
+          "sha256": "d8bdd618261574949f091e48bc2a4a314f35618bd53899fa39f333c474ff7659",
+          "size_bytes": 85120
+        },
+        {
+          "from": "LICENSE",
+          "to": "tensors/swiftf0/LICENSE"
+        }
+      ],
+      "license": {
+        "spdx": "MIT",
+        "notice": "tensors/swiftf0/LICENSE"
+      }
     }
   ]
 }
