@@ -191,6 +191,12 @@ protected:
         return this->template config<FeatureExtractorConfig>().scope;
     }
 
+    /** @brief Where the measuring steps run; the host unless a subclass says otherwise. */
+    [[nodiscard]] virtual const ExtractionMeasures& measures()
+    {
+        return host_extraction_measures();
+    }
+
     /**
      * @brief Core extraction implementation - delegates to ExtractionHelper
      * @param input Input data
@@ -217,7 +223,7 @@ protected:
             switch (static_cast<ExtractionMethod>(cfg.method)) {
 
             case ExtractionMethod::HIGH_ENERGY_DATA:
-                extracted_data = extract_high_energy(channels, cfg.energy_threshold, window, hop);
+                extracted_data = extract_high_energy(channels, cfg.energy_threshold, window, hop, measures());
                 break;
 
             case ExtractionMethod::PEAK_DATA:
@@ -225,15 +231,15 @@ protected:
                 break;
 
             case ExtractionMethod::OUTLIER_DATA:
-                extracted_data = extract_outliers(channels, cfg.std_dev_threshold, window, hop);
+                extracted_data = extract_outliers(channels, cfg.std_dev_threshold, window, hop, measures());
                 break;
 
             case ExtractionMethod::HIGH_SPECTRAL_DATA:
-                extracted_data = extract_high_spectral(channels, cfg.spectral_threshold, window, hop);
+                extracted_data = extract_high_spectral(channels, cfg.spectral_threshold, window, hop, measures());
                 break;
 
             case ExtractionMethod::ABOVE_MEAN_DATA:
-                extracted_data = extract_above_mean(channels, cfg.mean_multiplier, window, hop);
+                extracted_data = extract_above_mean(channels, cfg.mean_multiplier, window, hop, measures());
                 break;
 
             case ExtractionMethod::OVERLAPPING_WINDOWS:
@@ -251,7 +257,7 @@ protected:
                 extracted_data = extract_silence(channels,
                     cfg.silence_threshold,
                     cfg.silence_min_duration,
-                    window, hop);
+                    window, hop, measures());
                 break;
 
             case ExtractionMethod::ONSET_DATA:
@@ -259,7 +265,7 @@ protected:
                     cfg.onset_threshold,
                     cfg.onset_region_size,
                     cfg.onset_fft_window_size,
-                    hop);
+                    hop, measures());
                 break;
 
             default:

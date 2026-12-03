@@ -1,5 +1,6 @@
 #pragma once
 
+#include "MayaFlux/Kinesis/Discrete/Analysis.hpp"
 #include "Extractor.hpp"
 
 #include "MayaFlux/Kinesis/Discrete/Extract.hpp"
@@ -197,6 +198,10 @@ struct SpeechVoicing {
 
 /**
  * @brief Voiced share and median frequency of the waveform windows that start in each interval.
+ *
+ * The frequency of each voiced window is the whole lag the analyzer found,
+ * sharpened with Kinesis::Discrete::refine_fundamental around the window's
+ * centre. That does not correct an octave error.
  * @param analyzer Analyzer built from voicing_analyzer_config.
  * @param samples One channel of samples.
  * @param speech Half open sample intervals.
@@ -228,11 +233,14 @@ struct SpeechVoicing {
     voicing.voiced_fraction = Kinesis::Discrete::interval_share_above(
         waveform.periodicity, starts, speech, voicing_threshold);
 
+    const double sample_rate = analyzer.config<WaveformAnalyzerConfig>().sample_rate;
     std::vector<double> voiced_frequency;
     std::vector<size_t> voiced_starts;
     for (size_t window = 0; window < starts.size() && window < waveform.periodicity.size(); ++window) {
         if (waveform.periodicity[window] >= voicing_threshold) {
-            voiced_frequency.push_back(waveform.frequency[window]);
+            const auto& [first, last] = waveform.window_positions[window];
+            voiced_frequency.push_back(Kinesis::Discrete::refine_fundamental(
+                samples, (first + last) / 2, waveform.frequency[window], sample_rate));
             voiced_starts.push_back(starts[window]);
         }
     }

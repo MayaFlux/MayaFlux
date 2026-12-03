@@ -440,7 +440,7 @@ namespace MayaFlux::Kinesis::Discrete {
  * @param sample_rate Samples per second.
  * @param harmonics   Most partials read, below 0.475 of the sample rate.
  * @param reach_cents Furthest a partial and the result may be from the estimate.
- * @param periods     Window length in periods of the estimate, held between 512 and 2048 samples. Longer
+ * @param periods     Window length in periods of the estimate, held between 32 and 128 ms. Longer
  *                    separates the partials of low sound better, shorter follows movement more closely.
  * @return The refined frequency in Hz, or @p estimate when no partial is within reach.
  */
@@ -471,6 +471,22 @@ namespace MayaFlux::Kinesis::Discrete {
     std::span<const double> data,
     double threshold = 0.0,
     size_t min_distance = 1);
+
+/**
+ * @brief Sample indices of the onsets of a spectral flux curve.
+ *
+ * The curve is divided by its largest value, and its local maxima above the
+ * threshold are onsets. Value i is the flux from frame i to frame i + 1.
+ *
+ * @param flux Half-wave-rectified flux between successive frames
+ * @param hop_size Samples between frames
+ * @param threshold Normalised flux threshold in [0, 1]
+ * @return Sorted sample indices of detected onsets
+ */
+[[nodiscard]] MAYAFLUX_API std::vector<size_t> onset_peaks(
+    std::span<const double> flux,
+    uint32_t hop_size,
+    double threshold);
 
 /**
  * @brief Sample indices of onsets detected via spectral flux

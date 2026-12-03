@@ -7,11 +7,13 @@
 #include "MayaFlux/Yantra/Analyzers/VisionAnalyzer.hpp"
 #include "MayaFlux/Yantra/Analyzers/WaveformAnalyzer.hpp"
 #include "MayaFlux/Yantra/Extractors/FeatureExtractor.hpp"
+#include "MayaFlux/Yantra/Extractors/GpuFeatureExtractor.hpp"
 #include "MayaFlux/Yantra/Extractors/IntervalExtractor.hpp"
 #include "MayaFlux/Yantra/Extractors/VisionExtractor.hpp"
 #include "MayaFlux/Yantra/Sorters/BitonicSorter.hpp"
 #include "MayaFlux/Yantra/Sorters/StandardSorter.hpp"
 #include "MayaFlux/Yantra/Transformers/ConvolutionTransformer.hpp"
+#include "MayaFlux/Yantra/Transformers/GpuConvolutionTransformer.hpp"
 #include "MayaFlux/Yantra/Transformers/GpuSpectralTransformer.hpp"
 #include "MayaFlux/Yantra/Transformers/MathematicalTransformer.hpp"
 #include "MayaFlux/Yantra/Transformers/SpectralTransformer.hpp"
@@ -35,6 +37,8 @@ OperationRegistry make_default_registry()
         .add<ContainerWaveformAnalyzer>()
         .add<StandardFeatureExtractor>()
         .add<ContainerFeatureExtractor>()
+        .add<StandardGpuFeatureExtractor>()
+        .add<ContainerGpuFeatureExtractor>()
         .add<MatrixIntervalExtractor>()
         .add<StandardIntervalExtractor>()
         .add<VisionAnalyzer>()
@@ -47,7 +51,8 @@ OperationRegistry make_default_registry()
         .add<TemporalTransformer<>>()
         .add<SpectralTransformer<>>()
         .add<GpuSpectralTransformer<>>()
-        .add<ConvolutionTransformer<>>();
+        .add<ConvolutionTransformer<>>()
+        .add<GpuConvolutionTransformer<>>();
 
     return registry;
 }

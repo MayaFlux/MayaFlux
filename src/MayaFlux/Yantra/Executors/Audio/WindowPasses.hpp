@@ -61,6 +61,17 @@ public:
     [[nodiscard]] std::vector<double> power_sums(std::span<const double> signal, uint32_t window, uint32_t hop,
         std::span<const double> weights);
 
+    /**
+     * @brief The half-wave-rectified rise of the magnitude spectrum from each window to the next.
+     *
+     * Every bin of the full transform counts, windows tapered by
+     * Kinesis::Discrete::hann, as the flux of onset_positions does.
+     *
+     * @return One value per pair of successive whole windows.
+     * @throws std::invalid_argument when window is not a power of two from 2 to max_points or hop is 0.
+     */
+    [[nodiscard]] std::vector<double> spectral_flux(std::span<const double> signal, uint32_t window, uint32_t hop);
+
 private:
     struct Contexts;
 

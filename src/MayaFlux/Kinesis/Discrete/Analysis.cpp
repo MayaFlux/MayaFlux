@@ -699,14 +699,16 @@ double refine_fundamental(
     if (!(estimate > 0.0) || !(sample_rate > 0.0) || data.empty())
         return estimate;
 
-    constexpr size_t shortest = 512;
-    constexpr size_t longest = 2048;
-    constexpr size_t step = 32;
+    constexpr double shortest_seconds = 0.032;
+    constexpr double longest_seconds = 0.128;
+    constexpr double step_seconds = 0.002;
     constexpr int iterations = 3;
     constexpr double two_pi = 2.0 * std::numbers::pi;
 
     const auto length = static_cast<size_t>(std::clamp(periods * sample_rate / estimate,
-        static_cast<double>(shortest), static_cast<double>(longest)));
+        std::max(2.0, std::round(shortest_seconds * sample_rate)),
+        std::max(2.0, std::round(longest_seconds * sample_rate))));
+    const auto step = static_cast<size_t>(std::max(1.0, std::round(step_seconds * sample_rate)));
 
     const auto windowed = [&](int64_t middle) {
         std::vector<double> out(length, 0.0);
@@ -784,6 +786,28 @@ std::vector<size_t> peak_positions(std::span<const double> data, double threshol
     return pos;
 }
 
+std::vector<size_t> onset_peaks(std::span<const double> flux, uint32_t hop_size, double threshold)
+{
+    if (flux.empty())
+        return {};
+
+    std::vector<double> curve(flux.begin(), flux.end());
+    const double mx = *std::ranges::max_element(curve);
+    if (mx > 0.0) {
+        for (double& f : curve) {
+            f /= mx;
+        }
+    }
+
+    std::vector<size_t> pos;
+    for (size_t i = 1; i + 1 < curve.size(); ++i) {
+        if (curve[i] > threshold && curve[i] > curve[i - 1] && curve[i] >= curve[i + 1])
+            pos.push_back((i + 1) * hop_size);
+    }
+
+    return pos;
+}
+
 std::vector<size_t> onset_positions(std::span<const double> data, uint32_t window_size, uint32_t hop_size, double threshold)
 {
     const size_t nw = num_windows(data.size(), window_size, hop_size);
@@ -818,20 +842,7 @@ std::vector<size_t> onset_positions(std::span<const double> data, uint32_t windo
         prev_spec = spec;
     }
 
-    const double mx = *std::ranges::max_element(flux);
-    if (mx > 0.0) {
-        for (double& f : flux) {
-            f /= mx;
-        }
-    }
-
-    std::vector<size_t> pos;
-    for (size_t i = 1; i + 1 < flux.size(); ++i) {
-        if (flux[i] > threshold && flux[i] > flux[i - 1] && flux[i] >= flux[i + 1])
-            pos.push_back((i + 1) * hop_size);
-    }
-
-    return pos;
+    return onset_peaks(flux, hop_size, threshold);
 }
 
 } // namespace MayaFlux::Kinesis::Discrete

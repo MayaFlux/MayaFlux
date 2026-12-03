@@ -6,6 +6,7 @@
 #include "FftContext.hpp"
 #include "LaggedPair.hpp"
 #include "SegmentedReductionContext.hpp"
+#include "WordPairMap.hpp"
 
 namespace MayaFlux::Yantra {
 
@@ -26,7 +27,10 @@ namespace {
         Twiddle,
         Taper,
         Weights,
-        Result
+        Result,
+        Spectrum,
+        Power,
+        Magnitude
     };
 
     size_t window_count(size_t samples, uint32_t window, uint32_t hop)
@@ -44,6 +48,10 @@ struct WindowPasses::Contexts {
     std::map<std::pair<KernelOp, ReductionMap>, GpuComputeConfig> reductions;
     std::optional<GpuComputeConfig> crossings;
     std::map<uint32_t, GpuComputeConfig> transforms;
+    std::map<uint32_t, GpuComputeConfig> spectra;
+    std::optional<GpuComputeConfig> pair_power;
+    std::optional<GpuComputeConfig> root;
+    std::optional<GpuComputeConfig> rise;
     std::shared_ptr<GpuDispatchRecorder> recording;
     std::unique_ptr<WordPairExecutionContext> context;
 
@@ -194,6 +202,77 @@ std::vector<double> WindowPasses::power_sums(std::span<const double> signal, uin
         return fft_stage(config, geometry, 1.0, c.address(Values), c.address(Twiddle), c.address(Taper),
             c.address(Result), c.address(Weights));
     });
+}
+
+std::vector<double> WindowPasses::spectral_flux(std::span<const double> signal, uint32_t window, uint32_t hop)
+{
+    using Portal::Graphics::WordPairOp;
+
+    const size_t windows = window_count(signal.size(), window, hop);
+    if (window < 2 || window > max_points || !std::has_single_bit(window)) {
+        error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
+            std::source_location::current(), "WindowPasses: a window of {} cannot be transformed", window);
+    }
+    if (windows < 2) {
+        return {};
+    }
+    auto& c = contexts();
+    auto found = c.spectra.find(window);
+    if (found == c.spectra.end()) {
+        found = c.spectra.emplace(window,
+                             config_from_spec(FftContext::fft_spec(window, SpectrumOutput::Complex, 0, true)))
+                    .first;
+    }
+    const GpuComputeConfig& transform = found->second;
+    if (!c.rise) {
+        c.pair_power = config_from_spec(word_pair_map_spec(WordPairOp::PairPower, k_workgroup, true));
+        c.root = config_from_spec(word_pair_map_spec(WordPairOp::Sqrt, k_workgroup, true));
+        c.rise = config_from_spec(lagged_pair_spec(PairMap::RectifiedDifference, false, k_workgroup, true));
+    }
+    c.ensure_context(transform);
+
+    c.upload(Twiddle, FftContext::twiddles(window, false));
+    c.upload(Taper, Kinesis::Discrete::hann(window));
+
+    const uint32_t width = window * 2;
+    const size_t per_chunk = std::max<size_t>(2,
+        std::min({ k_chunk_samples / hop, k_chunk_windows, k_chunk_samples / width }));
+
+    std::vector<double> out;
+    out.reserve(windows - 1);
+    for (size_t first = 0; first + 1 < windows; first += per_chunk - 1) {
+        const size_t count = std::min(per_chunk, windows - first);
+        const auto chunk = signal.subspan(first * hop, (count - 1) * hop + window);
+        std::vector<double> interleaved(chunk.size() * 2, 0.0);
+        for (size_t i = 0; i < chunk.size(); ++i) {
+            interleaved[2 * i] = chunk[i];
+        }
+
+        const size_t words = count * width;
+        c.upload(Values, interleaved);
+        c.ensure(Spectrum, words);
+        c.ensure(Power, words);
+        c.ensure(Magnitude, words);
+        c.ensure(Result, count - 1);
+
+        const SegmentGeometry frames { .length = window, .stride = hop, .offset = 0, .count = static_cast<uint32_t>(count) };
+        const SegmentGeometry pairs {
+            .length = width * 2, .stride = width, .offset = 0, .count = static_cast<uint32_t>(count - 1)
+        };
+        c.context->record_stages({
+            fft_stage(transform, frames, 1.0, c.address(Values), c.address(Twiddle), c.address(Taper), c.address(Spectrum)),
+            word_pair_map_stage(*c.pair_power, WordPairOp::PairPower, words,
+                c.address(Spectrum), 0, c.address(Power), 1, 0, k_workgroup),
+            word_pair_map_stage(*c.root, WordPairOp::Sqrt, words,
+                c.address(Power), 0, c.address(Magnitude), 1, 0, k_workgroup),
+            lagged_pair_stage(*c.rise, pairs, width, 1, c.address(Magnitude), c.address(Result)),
+        });
+
+        for (const double value : c.context->download_words(Result, count - 1)) {
+            out.push_back(value / 2.0);
+        }
+    }
+    return out;
 }
 
 } // namespace MayaFlux::Yantra
