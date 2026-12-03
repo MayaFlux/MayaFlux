@@ -328,16 +328,15 @@ void phase_vocoder_rephase(
     }
 }
 
-std::vector<double> pitch_shift(
+std::vector<double> pitch_shift_by_ratio(
     std::span<const double> src,
-    double semitones,
+    double pitch_ratio,
     uint32_t window_size,
     uint32_t analysis_hop)
 {
-    if (src.empty() || semitones == 0.0)
+    if (src.empty() || pitch_ratio == 1.0)
         return { src.begin(), src.end() };
 
-    const double pitch_ratio = std::pow(2.0, semitones / 12.0);
     std::vector<double> stretched = phase_vocoder_stretch(src, pitch_ratio, window_size, analysis_hop);
 
     if (stretched.empty())
@@ -357,6 +356,73 @@ std::vector<double> pitch_shift(
     }
 
     return out;
+}
+
+std::vector<double> pitch_shift(
+    std::span<const double> src,
+    double semitones,
+    uint32_t window_size,
+    uint32_t analysis_hop)
+{
+    return pitch_shift_by_ratio(src, std::pow(2.0, semitones / 12.0), window_size, analysis_hop);
+}
+
+std::vector<double> frequency_shift_gains(
+    double shift_hz,
+    double sample_rate,
+    uint32_t window_size)
+{
+    const double bin_hz = sample_rate / static_cast<double>(window_size);
+    std::vector<double> gains(window_size, 0.0);
+    for (uint32_t k = 0; k < window_size; ++k) {
+        const double moved = static_cast<double>(std::min(k, window_size - k)) * bin_hz + shift_hz;
+        if (moved >= 0.0 && moved <= sample_rate / 2.0)
+            gains[k] = 1.0;
+    }
+    return gains;
+}
+
+std::vector<double> rotate_analytic(
+    std::span<const double> real,
+    std::span<const double> hilbert,
+    double shift_hz,
+    double sample_rate)
+{
+    const size_t count = std::min(real.size(), hilbert.size());
+    const double step = shift_hz / sample_rate;
+    std::vector<double> out(count);
+    for (size_t n = 0; n < count; ++n) {
+        const double turns = step * static_cast<double>(n);
+        const double angle = k_tau * (turns - std::floor(turns));
+        out[n] = real[n] * std::cos(angle) - hilbert[n] * std::sin(angle);
+    }
+    return out;
+}
+
+std::vector<double> frequency_shift(
+    std::span<const double> src,
+    double shift_hz,
+    double sample_rate,
+    uint32_t window_size,
+    uint32_t hop_size)
+{
+    const auto gains = frequency_shift_gains(shift_hz, sample_rate, window_size);
+
+    const auto real = apply_spectral(src, window_size, hop_size,
+        [&gains](std::vector<std::complex<double>>& spec, size_t) {
+            for (size_t b = 0; b < spec.size(); ++b)
+                spec[b] *= gains[b];
+        });
+
+    const auto hilbert = apply_spectral(src, window_size, hop_size,
+        [&gains](std::vector<std::complex<double>>& spec, size_t) {
+            for (size_t b = 1; b + 1 < spec.size(); ++b)
+                spec[b] = std::complex<double> { spec[b].imag(), -spec[b].real() } * gains[b];
+            spec.front() = {};
+            spec.back() = {};
+        });
+
+    return rotate_analytic(real, hilbert, shift_hz, sample_rate);
 }
 
 std::vector<double> spectral_projection(

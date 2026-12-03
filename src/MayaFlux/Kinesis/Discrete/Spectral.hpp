@@ -166,21 +166,83 @@ MAYAFLUX_API void phase_vocoder_rephase(
 /**
  * @brief Pitch-shift by resampling around a phase vocoder stretch
  *
- * Stretches by 1/pitch_ratio, then resamples back to the original length
- * using linear interpolation. This preserves duration while shifting pitch,
- * which is the standard phase vocoder pitch-shift approach.
+ * Stretches by pitch_ratio with phase_vocoder_stretch, then resamples back to
+ * the original length with linear interpolation, which preserves duration while
+ * shifting pitch.
  *
  * @param src          Input samples
- * @param semitones    Pitch shift in semitones (positive = up, negative = down)
+ * @param pitch_ratio  Output frequency over input frequency, 2.0 is one octave up
  * @param window_size  FFT frame size
  * @param analysis_hop Analysis hop
- * @return             Pitch-shifted output, same length as src
+ * @return             Pitch-shifted output, same length as src; a copy for a
+ *                     ratio of 1 and empty when the ratio is not positive
  */
-[[nodiscard]] MAYAFLUX_API std::vector<double> pitch_shift(
+[[nodiscard]] MAYAFLUX_API std::vector<double> pitch_shift_by_ratio(
+    std::span<const double> src,
+    double pitch_ratio,
+    uint32_t window_size = 2048,
+    uint32_t analysis_hop = 512);
+
+/** @brief pitch_shift_by_ratio() with the ratio given in semitones. */
+[[deprecated("use pitch_shift_by_ratio")]] [[nodiscard]] MAYAFLUX_API std::vector<double> pitch_shift(
     std::span<const double> src,
     double semitones,
     uint32_t window_size = 2048,
     uint32_t analysis_hop = 512);
+
+// ============================================================================
+// Frequency shift
+// ============================================================================
+
+/**
+ * @brief The gain of every bin of a window under a frequency shift: 0 for a
+ *        component the shift would carry below 0 Hz or above Nyquist, 1 for
+ *        the rest.
+ * @param shift_hz    Shift in Hz, negative to move down
+ * @param sample_rate Sample rate in Hz
+ * @param window_size FFT frame size
+ * @return            window_size values, equal at k and window_size - k
+ */
+[[nodiscard]] MAYAFLUX_API std::vector<double> frequency_shift_gains(
+    double shift_hz,
+    double sample_rate,
+    uint32_t window_size);
+
+/**
+ * @brief Turn a signal and its Hilbert transform by a rising phase.
+ * @param real     The signal
+ * @param hilbert  Its Hilbert transform, of the same length
+ * @param shift_hz Frequency added to every component
+ * @param sample_rate Sample rate in Hz
+ * @return real[n] * cos(w n) - hilbert[n] * sin(w n), with w from shift_hz
+ */
+[[nodiscard]] MAYAFLUX_API std::vector<double> rotate_analytic(
+    std::span<const double> real,
+    std::span<const double> hilbert,
+    double shift_hz,
+    double sample_rate);
+
+/**
+ * @brief Move every component of a signal by the same number of Hz.
+ *
+ * Single sideband modulation through apply_spectral: the analytic signal of the
+ * windows is turned by shift_hz. Unlike a pitch shift the ratios between
+ * partials change. Components that would leave 0 Hz to Nyquist are removed
+ * rather than folded.
+ *
+ * @param src         Input samples
+ * @param shift_hz    Shift in Hz, negative to move down
+ * @param sample_rate Sample rate in Hz
+ * @param window_size FFT frame size
+ * @param hop_size    Analysis hop
+ * @return            Shifted output, same length as src
+ */
+[[nodiscard]] MAYAFLUX_API std::vector<double> frequency_shift(
+    std::span<const double> src,
+    double shift_hz,
+    double sample_rate,
+    uint32_t window_size = 1024,
+    uint32_t hop_size = 256);
 
 // ============================================================================
 // Spectral projections

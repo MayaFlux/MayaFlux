@@ -19,11 +19,13 @@ namespace MayaFlux::Yantra {
  * @brief Applies one STFT-based operation to every channel on the GPU, as SpectralTransformer does on the CPU.
  *
  * Takes the same settings and gives the same samples to rounding, in doubles on
- * word pairs. PITCH_SHIFT transforms and resynthesises on the device and
- * advances phases on the host.
+ * word pairs. PITCH_SHIFT and TIME_STRETCH transform and resynthesise on the
+ * device and advance phases on the host. FREQUENCY_SHIFT turns the analytic
+ * signal on the host.
  *
  * The device runs windows that are a power of two from 2 to 2048, hops up to
- * 4194304 samples and a pitch ratio whose stretched hop does not round to 0.
+ * 4194304 samples and a pitch ratio or stretch factor whose stretched hop does
+ * not round to 0.
  * validate_input declines anything else, so the grammar then takes the CPU
  * candidate. A grammar judges the settings the operation holds before a call,
  * so give settings that differ in this respect on the rule, not in the call's
@@ -91,13 +93,15 @@ public:
         if (config.hop_size == 0 || config.hop_size > max_hop) {
             return false;
         }
-        if (static_cast<SpectralOperation>(config.operation) != SpectralOperation::PITCH_SHIFT) {
+        const auto operation = static_cast<SpectralOperation>(config.operation);
+        if (operation != SpectralOperation::PITCH_SHIFT && operation != SpectralOperation::TIME_STRETCH) {
             return true;
         }
-        if (!std::isfinite(config.pitch_ratio) || config.pitch_ratio <= 0.0) {
+        const double factor = operation == SpectralOperation::PITCH_SHIFT ? config.pitch_ratio : config.stretch_factor;
+        if (!std::isfinite(factor) || factor <= 0.0) {
             return false;
         }
-        const double stretched = std::round(config.hop_size * stretch_factor(config));
+        const double stretched = std::round(config.hop_size * factor);
         return stretched >= 1.0 && stretched <= static_cast<double>(max_hop);
     }
 
@@ -108,8 +112,31 @@ protected:
         const uint32_t hop = cfg.hop_size;
 
         switch (static_cast<SpectralOperation>(cfg.operation)) {
-        case SpectralOperation::FREQUENCY_SHIFT:
-            return apply_band(input, std::max(0.0, cfg.shift_hz), cfg.sample_rate / 2.0 + cfg.shift_hz);
+        case SpectralOperation::FREQUENCY_SHIFT: {
+            const auto gains = Kinesis::Discrete::frequency_shift_gains(cfg.shift_hz, cfg.sample_rate, cfg.window_size);
+            std::vector<double> response(gains.size() * 2, 0.0);
+            for (size_t k = 1; k < gains.size(); ++k) {
+                if (2 * k == gains.size()) {
+                    continue;
+                }
+                response[2 * k + 1] = 2 * k < gains.size() ? -gains[k] : gains[k];
+            }
+            return apply_per_channel(input, [&](std::span<const double> ch) {
+                const auto real = chain().apply_gains(ch, hop, gains);
+                const auto hilbert = chain().apply_response(ch, hop, response);
+                return Kinesis::Discrete::rotate_analytic(real, hilbert, cfg.shift_hz, cfg.sample_rate);
+            });
+        }
+
+        case SpectralOperation::INVERT:
+            return apply_per_channel(input, [&](std::span<const double> ch) {
+                return chain().invert(ch, hop);
+            });
+
+        case SpectralOperation::TIME_STRETCH:
+            return apply_per_channel(input, [&](std::span<const double> ch) {
+                return chain().stretch(ch, hop, cfg.stretch_factor);
+            });
 
         case SpectralOperation::SPECTRAL_FILTER:
             return apply_band(input, cfg.low_freq, cfg.high_freq);
@@ -140,7 +167,7 @@ protected:
                     return std::vector<double>(ch.begin(), ch.end());
                 });
             }
-            const double factor = stretch_factor(cfg);
+            const double factor = cfg.pitch_ratio;
             return apply_per_channel(input, [&](std::span<const double> ch) {
                 const auto stretched = chain().stretch(ch, hop, factor);
                 if (stretched.empty()) {
@@ -159,13 +186,6 @@ protected:
 
 private:
     std::unique_ptr<SpectralChain> m_chain;
-
-    /** The ratio as the CPU transformer reaches it, through semitones. */
-    static double stretch_factor(const SpectralTransformerConfig& config)
-    {
-        const double semitones = 12.0 * std::log2(config.pitch_ratio);
-        return std::pow(2.0, semitones / 12.0);
-    }
 
     /** The chain of the configured window, made on first use so a transformer can be created before any device. */
     SpectralChain& chain()
@@ -206,7 +226,9 @@ private:
         }
         if (this->is_in_place()) {
             for (size_t i = 0; i < channels.size(); ++i) {
-                std::ranges::copy(results[i], channels[i].begin());
+                std::ranges::copy_n(results[i].begin(),
+                    static_cast<std::ptrdiff_t>(std::min(results[i].size(), channels[i].size())),
+                    channels[i].begin());
             }
         }
         return create_output(OperationHelper::reconstruct_from_double<input_type>(results, structure_info));

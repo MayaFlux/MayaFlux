@@ -49,6 +49,30 @@ public:
         std::span<const double> signal, uint32_t hop, std::span<const double> gains);
 
     /**
+     * @brief Multiply every bin of every window by a complex value.
+     *
+     * @param signal Input samples.
+     * @param hop Samples between windows, at least 1.
+     * @param response points() interleaved re, im values, one per bin of the
+     *                 full transform. A real result needs the value at
+     *                 points() - k to be the conjugate of the one at k.
+     * @return As many samples as signal.
+     * @throws std::invalid_argument when hop is 0 or response has another size.
+     */
+    [[nodiscard]] std::vector<double> apply_response(
+        std::span<const double> signal, uint32_t hop, std::span<const double> response);
+
+    /**
+     * @brief Conjugate every bin of every window, as spectral_invert does.
+     *
+     * @param signal Input samples.
+     * @param hop Samples between windows, at least 1.
+     * @return As many samples as signal.
+     * @throws std::invalid_argument when hop is 0.
+     */
+    [[nodiscard]] std::vector<double> invert(std::span<const double> signal, uint32_t hop);
+
+    /**
      * @brief Zero every bin whose squared magnitude is below a threshold, as spectral_gate does.
      *
      * @param signal Input samples.

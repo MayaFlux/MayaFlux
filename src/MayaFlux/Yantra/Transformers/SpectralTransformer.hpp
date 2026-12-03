@@ -13,11 +13,13 @@ namespace D = MayaFlux::Kinesis::Discrete;
  * @brief Frequency-domain operations applied by SpectralTransformer
  */
 enum class SpectralOperation : uint8_t {
-    FREQUENCY_SHIFT, ///< Bandpass repositioning (approximate frequency shift)
+    FREQUENCY_SHIFT, ///< Every component moved by the same number of Hz
     PITCH_SHIFT, ///< Phase-vocoder pitch shift, duration preserved
     SPECTRAL_FILTER, ///< Hard bandpass filter
     HARMONIC_ENHANCE, ///< Linear spectral tilt
     SPECTRAL_GATE, ///< Hard magnitude gate
+    INVERT, ///< Every bin conjugated
+    TIME_STRETCH, ///< Phase-vocoder time stretch, pitch preserved
 };
 
 /**
@@ -27,10 +29,12 @@ enum class SpectralOperation : uint8_t {
 struct SpectralTransformerConfig : TransformerConfig {
     /** Spectral operation to apply. */
     Reflect::EnumByte<SpectralOperation> operation { SpectralOperation::FREQUENCY_SHIFT };
-    /** FREQUENCY_SHIFT: shift applied to the passband, in Hz. */
+    /** FREQUENCY_SHIFT: shift applied to every component, in Hz. */
     double shift_hz { 0.0 };
     /** PITCH_SHIFT: frequency ratio, 2.0 is one octave up. */
     double pitch_ratio { 1.0 };
+    /** TIME_STRETCH: output length over input length, above 1 is slower. */
+    double stretch_factor { 1.0 };
     /** SPECTRAL_FILTER: lower edge of the passband, in Hz. */
     double low_freq { 20.0 };
     /** SPECTRAL_FILTER: upper edge of the passband, in Hz. */
@@ -93,18 +97,16 @@ protected:
         switch (static_cast<SpectralOperation>(cfg.operation)) {
         case SpectralOperation::FREQUENCY_SHIFT: {
             const double shift = cfg.shift_hz;
-            const double lo = std::max(0.0, shift);
-            const double hi = sample_rate / 2.0 + shift;
             return apply_per_channel(input,
-                [lo, hi, sample_rate, window, hop](std::span<double> ch) {
-                    return D::spectral_filter(ch, lo, hi, sample_rate, window, hop);
+                [shift, sample_rate, window, hop](std::span<double> ch) {
+                    return D::frequency_shift(ch, shift, sample_rate, window, hop);
                 });
         }
         case SpectralOperation::PITCH_SHIFT: {
-            const double semitones = 12.0 * std::log2(cfg.pitch_ratio);
+            const double ratio = cfg.pitch_ratio;
             return apply_per_channel(input,
-                [semitones, window, hop](std::span<double> ch) {
-                    return D::pitch_shift(ch, semitones, window, hop);
+                [ratio, window, hop](std::span<double> ch) {
+                    return D::pitch_shift_by_ratio(ch, ratio, window, hop);
                 });
         }
         case SpectralOperation::SPECTRAL_FILTER: {
@@ -129,6 +131,18 @@ protected:
                     return D::spectral_gate(ch, threshold, window, hop);
                 });
         }
+        case SpectralOperation::INVERT:
+            return apply_per_channel(input,
+                [window, hop](std::span<double> ch) {
+                    return D::spectral_invert(ch, window, hop);
+                });
+        case SpectralOperation::TIME_STRETCH: {
+            const double factor = cfg.stretch_factor;
+            return apply_per_channel(input,
+                [factor, window, hop](std::span<double> ch) {
+                    return D::phase_vocoder_stretch(ch, factor, window, hop);
+                });
+        }
         default:
             return create_output(input);
         }
@@ -146,7 +160,9 @@ private:
             m_working_buffer[i] = func(channels[i]);
         if (this->is_in_place())
             for (size_t i = 0; i < channels.size(); ++i)
-                std::ranges::copy(m_working_buffer[i], channels[i].begin());
+                std::ranges::copy_n(m_working_buffer[i].begin(),
+                    static_cast<std::ptrdiff_t>(std::min(m_working_buffer[i].size(), channels[i].size())),
+                    channels[i].begin());
         return create_output(
             OperationHelper::reconstruct_from_double<input_type>(m_working_buffer, structure_info));
     }

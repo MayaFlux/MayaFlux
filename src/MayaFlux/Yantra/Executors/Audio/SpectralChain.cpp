@@ -4,6 +4,7 @@
 #include "MayaFlux/Kinesis/Discrete/Spectral.hpp"
 #include "MayaFlux/Kinesis/Discrete/Taper.hpp"
 
+#include "ComplexMultiplyAccumulate.hpp"
 #include "FftContext.hpp"
 #include "OverlapAdd.hpp"
 #include "WordPairMap.hpp"
@@ -48,8 +49,8 @@ namespace {
 /**
  * One context records every step over its own shared buffers, which the kernels reach by device address.
  * Spectrum holds a batch's transforms, Product the edited ones, Restored their inverses and Output the
- * overlap added samples. apply_gains fills Gains, gate computes Mask from Power, and stretch fills Product
- * from the host.
+ * overlap added samples. apply_gains fills Gains, apply_response fills Response, invert fills Conjugator,
+ * gate computes Mask from Power, and stretch fills Product from the host.
  */
 struct SpectralChain::Contexts {
     enum Buffer : uint32_t {
@@ -65,7 +66,9 @@ struct SpectralChain::Contexts {
         Mask,
         Product,
         Restored,
-        Output
+        Output,
+        Response,
+        Conjugator
     };
 
     uint32_t points;
@@ -74,6 +77,7 @@ struct SpectralChain::Contexts {
     GpuComputeConfig pair_power;
     GpuComputeConfig at_least;
     GpuComputeConfig add;
+    GpuComputeConfig complex_multiply;
     std::shared_ptr<GpuDispatchRecorder> recording;
     std::unique_ptr<WordPairExecutionContext> context;
 
@@ -84,6 +88,7 @@ struct SpectralChain::Contexts {
         , pair_power(config_from_spec(word_pair_map_spec(WordPairOp::PairPower, k_workgroup, true)))
         , at_least(config_from_spec(word_pair_map_spec(WordPairOp::AtLeast, k_workgroup, true)))
         , add(config_from_spec(overlap_add_spec(k_workgroup, true)))
+        , complex_multiply(config_from_spec(complex_multiply_accumulate_spec(k_workgroup, true)))
         , recording(std::make_shared<GpuDispatchRecorder>(true))
         , context(std::make_unique<WordPairExecutionContext>(
               fft, std::vector<GpuBufferBinding> {}, false, "SpectralChain", recording->compute_isolated()))
@@ -241,6 +246,52 @@ std::vector<double> SpectralChain::apply_gains(
         return std::vector<DependencyStage> { word_pair_map_stage(c.multiply, WordPairOp::Mul, words,
             c.address(Contexts::Spectrum), c.address(Contexts::Gains), c.address(Contexts::Product),
             2, m_points, k_workgroup) };
+    });
+}
+
+std::vector<double> SpectralChain::apply_response(
+    std::span<const double> signal, uint32_t hop, std::span<const double> response)
+{
+    require_hop(hop);
+    if (response.size() != static_cast<size_t>(m_points) * 2) {
+        error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
+            std::source_location::current(), "SpectralChain: {} words were given for {} complex bins",
+            response.size(), m_points);
+    }
+    if (signal.empty()) {
+        return {};
+    }
+    auto& c = this->contexts();
+    c.upload(Contexts::Response, response);
+
+    return c.run_edit(signal, hop, [&](size_t words) {
+        const auto row = static_cast<int32_t>(m_points);
+        const ComplexSumGeometry geometry {
+            .width = m_points,
+            .rows = static_cast<uint32_t>(words / (static_cast<size_t>(m_points) * 2)),
+            .terms = 1,
+            .a = { .offset = 0, .row_step = row, .term_step = 0 },
+            .b = {},
+        };
+        return std::vector<DependencyStage> { complex_multiply_accumulate_stage(c.complex_multiply, geometry,
+            c.address(Contexts::Spectrum), c.address(Contexts::Response), c.address(Contexts::Product), k_workgroup) };
+    });
+}
+
+std::vector<double> SpectralChain::invert(std::span<const double> signal, uint32_t hop)
+{
+    require_hop(hop);
+    if (signal.empty()) {
+        return {};
+    }
+    auto& c = this->contexts();
+    const std::array<double, 2> conjugator { 1.0, -1.0 };
+    c.upload(Contexts::Conjugator, conjugator);
+
+    return c.run_edit(signal, hop, [&](size_t words) {
+        return std::vector<DependencyStage> { word_pair_map_stage(c.multiply, WordPairOp::Mul, words,
+            c.address(Contexts::Spectrum), c.address(Contexts::Conjugator), c.address(Contexts::Product),
+            1, 2, k_workgroup) };
     });
 }
 
