@@ -11,6 +11,7 @@
 #include "MayaFlux/Yantra/Sorters/BitonicSorter.hpp"
 #include "MayaFlux/Yantra/Sorters/StandardSorter.hpp"
 #include "MayaFlux/Yantra/Transformers/ConvolutionTransformer.hpp"
+#include "MayaFlux/Yantra/Transformers/GpuSpectralTransformer.hpp"
 #include "MayaFlux/Yantra/Transformers/MathematicalTransformer.hpp"
 #include "MayaFlux/Yantra/Transformers/SpectralTransformer.hpp"
 #include "MayaFlux/Yantra/Transformers/TemporalTransformer.hpp"
@@ -42,6 +43,7 @@ OperationRegistry make_default_registry()
         .add<MathematicalTransformer<>>()
         .add<TemporalTransformer<>>()
         .add<SpectralTransformer<>>()
+        .add<GpuSpectralTransformer<>>()
         .add<ConvolutionTransformer<>>();
 
     return registry;

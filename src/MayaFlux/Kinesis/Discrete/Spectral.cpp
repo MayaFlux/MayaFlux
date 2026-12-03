@@ -52,6 +52,32 @@ namespace {
         return full;
     }
 
+    /**
+     * @brief The synthesis value of one bin: its magnitude at the accumulated phase.
+     *
+     * accumulated and previous are the bin's state, taken from the bin itself
+     * on the first frame.
+     */
+    [[nodiscard]] std::complex<double> advance_bin(
+        std::complex<double> bin, bool first, double omega,
+        uint32_t analysis_hop, uint32_t synthesis_hop,
+        double& accumulated, double& previous)
+    {
+        const double mag = std::abs(bin);
+        const double phase = std::arg(bin);
+
+        if (first) {
+            accumulated = phase;
+        } else {
+            const double true_f = omega + wrap_phase(phase - previous - omega);
+            accumulated += static_cast<double>(synthesis_hop) * true_f
+                / static_cast<double>(analysis_hop);
+        }
+        previous = phase;
+
+        return std::polar(mag, accumulated);
+    }
+
 } // namespace
 
 // ============================================================================
@@ -241,24 +267,8 @@ std::vector<double> phase_vocoder_stretch(
 
         std::vector<std::complex<double>> synth(bins);
         for (uint32_t b = 0; b < bins; ++b) {
-            const std::complex<double> bin = spectrum(static_cast<Eigen::Index>(b));
-            const double mag = std::abs(bin);
-            const double phase = std::arg(bin);
-
-            if (f == 0) {
-                phase_accum[b] = phase;
-            } else {
-                const double delta = phase - prev_phase[b]
-                    - omega_factor * static_cast<double>(b);
-                const double true_f = omega_factor * static_cast<double>(b)
-                    + wrap_phase(delta);
-
-                phase_accum[b] += static_cast<double>(Hs) * true_f
-                    / static_cast<double>(Ha);
-            }
-            prev_phase[b] = phase;
-
-            synth[b] = std::polar(mag, phase_accum[b]);
+            synth[b] = advance_bin(spectrum(static_cast<Eigen::Index>(b)), f == 0,
+                omega_factor * static_cast<double>(b), Ha, Hs, phase_accum[b], prev_phase[b]);
         }
 
         Eigen::VectorXcd full = to_full_spectrum(synth, N);
@@ -281,6 +291,41 @@ std::vector<double> phase_vocoder_stretch(
         static_cast<size_t>(static_cast<double>(src.size()) * stretch_factor));
 
     return output;
+}
+
+void phase_vocoder_rephase(
+    std::span<double> frames,
+    uint32_t window_size,
+    uint32_t analysis_hop,
+    uint32_t synthesis_hop)
+{
+    if (window_size < 2 || analysis_hop == 0)
+        return;
+
+    const uint32_t N = window_size;
+    const uint32_t bins = N / 2 + 1;
+    const size_t width = static_cast<size_t>(N) * 2;
+    const double omega_factor = k_tau * static_cast<double>(analysis_hop) / static_cast<double>(N);
+
+    std::vector<double> phase_accum(bins, 0.0);
+    std::vector<double> prev_phase(bins, 0.0);
+
+    for (size_t f = 0; f < frames.size() / width; ++f) {
+        const std::span<double> frame = frames.subspan(f * width, width);
+        for (uint32_t b = 0; b < bins; ++b) {
+            const bool real_bin = b == 0 || 2 * b == N;
+            const std::complex<double> bin { frame[2 * b], real_bin ? 0.0 : frame[2 * b + 1] };
+            const auto synth = advance_bin(bin, f == 0, omega_factor * static_cast<double>(b),
+                analysis_hop, synthesis_hop, phase_accum[b], prev_phase[b]);
+
+            frame[2 * b] = synth.real();
+            frame[2 * b + 1] = synth.imag();
+            if (!real_bin) {
+                frame[2 * (N - b)] = synth.real();
+                frame[2 * (N - b) + 1] = -synth.imag();
+            }
+        }
+    }
 }
 
 std::vector<double> pitch_shift(

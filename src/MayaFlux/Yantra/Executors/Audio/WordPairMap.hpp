@@ -19,7 +19,8 @@ namespace MayaFlux::Yantra {
  */
 [[nodiscard]] constexpr bool word_pair_unary(Portal::Graphics::WordPairOp op) noexcept
 {
-    return op == Portal::Graphics::WordPairOp::Sqrt || op == Portal::Graphics::WordPairOp::ToFloat32;
+    return op == Portal::Graphics::WordPairOp::Sqrt || op == Portal::Graphics::WordPairOp::ToFloat32
+        || op == Portal::Graphics::WordPairOp::PairPower;
 }
 
 /**
@@ -35,8 +36,8 @@ namespace MayaFlux::Yantra {
  *
  * Result i is op(a[i], b[i]) in the template's emulated IEEE 754 binary64
  * arithmetic, rounded to nearest even, with the IEEE results for signed zeros,
- * infinities, NaN and subnormals. Sqrt and ToFloat32 take only a. Bindings: a 0,
- * b 1, result 2, or a 0 and result 1 for Sqrt and ToFloat32. The result of ToFloat32
+ * infinities, NaN and subnormals. Sqrt, ToFloat32 and PairPower take only a. Bindings:
+ * a 0, b 1, result 2, or a 0 and result 1 for those three. The result of ToFloat32
  * is float32, the double rounded to nearest even, so it can feed a network.
  *
  * A binary kernel takes three UINT32 push constants, count, repeat and period,
@@ -95,6 +96,11 @@ namespace MayaFlux::Yantra {
     WordPairExecutionContext& context, const GpuComputeConfig& config, Portal::Graphics::WordPairOp op,
     size_t count, uint32_t workgroup = 256)
 {
+    if (op == Portal::Graphics::WordPairOp::PairPower && count % 2 != 0) {
+        error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::BufferProcessing,
+            std::source_location::current(), "word_pair_map_stage: PairPower takes pairs and was given {} elements", count);
+    }
+
     const bool unary = word_pair_unary(op);
     const uint32_t result_binding = unary ? 1U : 2U;
     const std::array<uint32_t, 3> push {
@@ -183,7 +189,7 @@ struct WordPairOperand {
  * @param op Operation of the spec.
  * @param count Elements to compute.
  * @param a First operand. A host operand must hold at least count elements. It cannot repeat.
- * @param b Second operand, ignored for Sqrt. A host operand must hold the elements it is
+ * @param b Second operand, ignored by a unary operation. A host operand must hold the elements it is
  *          read at: its period, or without one count / repeat rounded up.
  * @param workgroup Workgroup size of the spec.
  * @throws std::invalid_argument when a host operand holds too few elements, a repeats, or b repeats 0 times.

@@ -8,6 +8,11 @@ namespace {
 
     using Id = std::string;
 
+    [[nodiscard]] constexpr bool word_pair_unary_op(WordPairOp op) noexcept
+    {
+        return op == WordPairOp::Sqrt || op == WordPairOp::ToFloat32 || op == WordPairOp::PairPower;
+    }
+
     struct Word64 {
         Word64(Id low, Id high)
             : lo(std::move(low))
@@ -467,7 +472,7 @@ namespace {
         {
             const uint32_t local = spec.workgroup_size[0];
             const WordPairOp op = spec.word_op;
-            const bool unary = op == WordPairOp::Sqrt || op == WordPairOp::ToFloat32;
+            const bool unary = word_pair_unary_op(op);
             const std::string& first = spec.bindings[0].name;
             const std::string& second = unary ? first : spec.bindings[1].name;
             const std::string& result = spec.bindings.back().name;
@@ -488,6 +493,13 @@ namespace {
                 break;
             case WordPairOp::ToFloat32:
                 emit_to_float32();
+                break;
+            case WordPairOp::PairPower:
+                emit_add();
+                emit_mul();
+                break;
+            case WordPairOp::AtLeast:
+                emit_less();
                 break;
             }
             const std::string_view function = op == WordPairOp::Add ? soft_double_add
@@ -520,9 +532,21 @@ namespace {
             m_text += "%wm_body = OpLabel\n";
             const Id a = load_global(first, index);
             const Id b = unary ? a : load_global(second, word("OpUMod", word("OpUDiv", index, repeat), period));
-            const Id value = op == WordPairOp::ToFloat32
-                ? ins("%f32", "OpBitcast", { ins("%u32", "OpFunctionCall", { function, a, b }) })
-                : ins("%v2u32", "OpFunctionCall", { function, a, b });
+            Id value;
+            if (op == WordPairOp::ToFloat32) {
+                value = ins("%f32", "OpBitcast", { ins("%u32", "OpFunctionCall", { function, a, b }) });
+            } else if (op == WordPairOp::PairPower) {
+                const Id other = load_global(first, bxor(index, k(1)));
+                const auto square = [this](const Id& x) {
+                    return ins("%v2u32", "OpFunctionCall", { soft_double_mul, x, x });
+                };
+                value = ins("%v2u32", "OpFunctionCall", { soft_double_add, square(a), square(other) });
+            } else if (op == WordPairOp::AtLeast) {
+                const Id below = ins("%bool", "OpFunctionCall", { soft_double_less, a, b });
+                value = pair(k(0), sel(below, k(0), k(1072693248)));
+            } else {
+                value = ins("%v2u32", "OpFunctionCall", { function, a, b });
+            }
             const Id pointer = ins("%pelem_" + result, "OpAccessChain", { "%buf_" + result, "%c0u", index });
             m_text += "OpStore " + pointer + " " + value + "\n";
             m_text += "OpBranch %wm_end\n";
@@ -1338,7 +1362,8 @@ std::string emit_word_pair_map(const ShaderSpec& spec)
 {
     const uint32_t local = spec.workgroup_size[0];
     const bool to_float = spec.word_op == WordPairOp::ToFloat32;
-    const size_t bindings = spec.word_op == WordPairOp::Sqrt || to_float ? 2U : 3U;
+    const bool unary = word_pair_unary_op(spec.word_op);
+    const size_t bindings = unary ? 2U : 3U;
     const auto expected = [&](size_t index) {
         return to_float && index + 1 == bindings ? Kakshya::GpuDataFormat::FLOAT32 : Kakshya::GpuDataFormat::VEC2_U32;
     };
@@ -1346,7 +1371,7 @@ std::string emit_word_pair_map(const ShaderSpec& spec)
     for (size_t i = 0; formats && i < spec.bindings.size(); ++i) {
         formats = spec.bindings[i].format == expected(i);
     }
-    const size_t constants = spec.word_op == WordPairOp::Sqrt || to_float ? 1U : 3U;
+    const size_t constants = unary ? 1U : 3U;
     const bool shaped = formats && spec.pc_fields.size() == constants
         && std::ranges::all_of(spec.pc_fields, [](const PushConstantField& f) {
                return f.format == Kakshya::GpuDataFormat::UINT32;

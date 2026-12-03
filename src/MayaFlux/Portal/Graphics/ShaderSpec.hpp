@@ -123,6 +123,10 @@ enum class WordPairOp : uint8_t {
     Sqrt, ///< sqrt(a). Unary: no b binding.
     ToFloat32, ///< float32(a) rounded to nearest even, with IEEE results for zeros, infinities, NaN, overflow and
                ///< float subnormals. Unary: no b binding, and the result binding is FLOAT32.
+    PairPower, ///< For interleaved re, im: a[i] * a[i] + a[i ^ 1] * a[i ^ 1], so both words of a pair receive
+               ///< its squared magnitude. Unary: no b binding. The count must be even.
+    AtLeast, ///< 0.0 when a orders before b, else 1.0, by the library order key: -0.0 equals +0.0 and
+             ///< every NaN is the largest.
 };
 
 /**
@@ -889,7 +893,7 @@ namespace detail {
      * @brief Emit the globals, soft-double function and entry point of the WordPairMap template.
      *
      * Returns an empty string when the spec does not have the template's shape:
-     * VEC2_U32 bindings (a, b and result, or a and result for Sqrt and ToFloat32),
+     * VEC2_U32 bindings (a, b and result, or a and result for a unary operation),
      * a FLOAT32 result for ToFloat32, UINT32 push constants (one for a unary
      * operation; count, repeat and period for a binary one) and a workgroup
      * size from 1 to 1024.

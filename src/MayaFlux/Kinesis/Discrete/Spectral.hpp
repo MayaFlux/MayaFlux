@@ -144,6 +144,26 @@ using SpectrumProcessor = std::function<void(std::vector<std::complex<double>>&,
     uint32_t analysis_hop = 512);
 
 /**
+ * @brief The phase step of phase_vocoder_stretch, on transforms made elsewhere
+ *
+ * Replaces every bin of consecutive full complex spectra by its magnitude at
+ * the accumulated synthesis phase, in frame order, and mirrors the upper half.
+ * The DC and Nyquist bins of the input are read as real, which they are for a
+ * real signal. A transform made on a device is rephased with this, then
+ * inverted and overlap added at the synthesis hop.
+ *
+ * @param frames        window_size interleaved re, im bins per frame, rewritten in place
+ * @param window_size   Bins per frame (power of 2)
+ * @param analysis_hop  Samples between the frames that were transformed
+ * @param synthesis_hop Samples between the frames as they will be added
+ */
+MAYAFLUX_API void phase_vocoder_rephase(
+    std::span<double> frames,
+    uint32_t window_size,
+    uint32_t analysis_hop,
+    uint32_t synthesis_hop);
+
+/**
  * @brief Pitch-shift by resampling around a phase vocoder stretch
  *
  * Stretches by 1/pitch_ratio, then resamples back to the original length
