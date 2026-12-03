@@ -18,7 +18,8 @@ enum class TemporalOperation : uint8_t {
     DELAY, ///< Add temporal delay
     FADE_IN_OUT, ///< Apply fade envelope
     SLICE, ///< Extract temporal slice
-    INTERPOLATE ///< Temporal interpolation
+    INTERPOLATE, ///< Temporal interpolation
+    PITCH_SYNCHRONOUS ///< Pitch shift and time stretch that follow a pitch contour and keep formants
 };
 
 /**
@@ -28,7 +29,7 @@ enum class TemporalOperation : uint8_t {
 struct TemporalTransformerConfig : TransformerConfig {
     /** Temporal operation to apply. */
     Reflect::EnumByte<TemporalOperation> operation { TemporalOperation::TIME_REVERSE };
-    /** TIME_STRETCH: length multiplier, above 1 is slower. */
+    /** TIME_STRETCH and PITCH_SYNCHRONOUS: length multiplier, above 1 is slower. */
     double stretch_factor { 1.0 };
     /** DELAY: number of samples prepended. */
     uint32_t delay_samples { 1000 };
@@ -46,6 +47,22 @@ struct TemporalTransformerConfig : TransformerConfig {
     size_t target_size { 0 };
     /** INTERPOLATE: use cubic rather than linear interpolation. */
     bool use_cubic { false };
+    /** PITCH_SYNCHRONOUS: output pitch over input pitch. */
+    double pitch_ratio { 1.0 };
+    /** PITCH_SYNCHRONOUS: sample rate of the input, in Hz. */
+    double sample_rate { 48000.0 };
+    /**
+     * PITCH_SYNCHRONOUS: sample of each point of the pitch contour, ascending, at the input's sample rate. A
+     * PitchAnalyzer counts at 16000 Hz, so scale its positions by sample_rate / 16000. Every channel follows
+     * the one contour.
+     */
+    std::vector<size_t> contour_positions;
+    /** PITCH_SYNCHRONOUS: pitch in Hz at each contour position. */
+    std::vector<double> contour_frequencies;
+    /** PITCH_SYNCHRONOUS: confidence at each contour position. Empty takes every point as pitched. */
+    std::vector<double> contour_confidence;
+    /** PITCH_SYNCHRONOUS: a point below this confidence is unpitched. */
+    double confidence_threshold { 0.5 };
 };
 
 MF_DESCRIBE(TemporalTransformerConfig)
@@ -133,6 +150,17 @@ protected:
                 return out;
             });
         }
+        case TemporalOperation::PITCH_SYNCHRONOUS: {
+            std::vector<double> frequencies = cfg.contour_frequencies;
+            for (size_t i = 0; i < std::min(frequencies.size(), cfg.contour_confidence.size()); ++i) {
+                if (!(cfg.contour_confidence[i] >= cfg.confidence_threshold))
+                    frequencies[i] = 0.0;
+            }
+            return apply_per_channel(input, [&cfg, &frequencies](std::span<const double> ch) {
+                return D::pitch_synchronous_overlap_add(ch, cfg.contour_positions, frequencies,
+                    cfg.sample_rate, cfg.pitch_ratio, cfg.stretch_factor);
+            });
+        }
         default:
             return create_output(input);
         }
@@ -156,7 +184,9 @@ private:
         }
         if (this->is_in_place())
             for (size_t i = 0; i < channels.size(); ++i)
-                std::ranges::copy(m_working_buffer[i], channels[i].begin());
+                std::ranges::copy_n(m_working_buffer[i].begin(),
+                    static_cast<std::ptrdiff_t>(std::min(m_working_buffer[i].size(), channels[i].size())),
+                    channels[i].begin());
         return create_output(
             OperationHelper::reconstruct_from_double<input_type>(m_working_buffer, structure_info));
     }

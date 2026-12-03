@@ -27,6 +27,12 @@ struct Description<::MayaFlux::Yantra::TemporalTransformerConfig> {
             Member<&::MayaFlux::Yantra::TemporalTransformerConfig::end_ratio> { "end_ratio" },
             Member<&::MayaFlux::Yantra::TemporalTransformerConfig::target_size> { "target_size" },
             Member<&::MayaFlux::Yantra::TemporalTransformerConfig::use_cubic> { "use_cubic" },
+            Member<&::MayaFlux::Yantra::TemporalTransformerConfig::pitch_ratio> { "pitch_ratio" },
+            Member<&::MayaFlux::Yantra::TemporalTransformerConfig::sample_rate> { "sample_rate" },
+            Member<&::MayaFlux::Yantra::TemporalTransformerConfig::contour_positions> { "contour_positions" },
+            Member<&::MayaFlux::Yantra::TemporalTransformerConfig::contour_frequencies> { "contour_frequencies" },
+            Member<&::MayaFlux::Yantra::TemporalTransformerConfig::contour_confidence> { "contour_confidence" },
+            Member<&::MayaFlux::Yantra::TemporalTransformerConfig::confidence_threshold> { "confidence_threshold" },
         };
     }
 };

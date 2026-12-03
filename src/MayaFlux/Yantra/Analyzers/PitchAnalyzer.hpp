@@ -7,6 +7,7 @@
 #include <Eigen/Dense>
 
 #include "MayaFlux/Kinesis/Discrete/Analysis.hpp"
+#include "MayaFlux/Kinesis/Discrete/Kernels.hpp"
 #include "MayaFlux/Yantra/Executors/Audio/SwiftF0Model.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
@@ -55,6 +56,18 @@ struct PitchAnalyzerConfig : AnalyzerConfig {
      * shorter follows vibrato and fast movement more closely. It changes nothing above about 160 Hz.
      */
     double refine_periods { 5.0 };
+    /**
+     * Samples between the points of a finer contour than the network's frames, 0 for none. Each point reads the
+     * network between its two frames and, with refine on, measures the audio there.
+     */
+    uint32_t refine_hop { 0 };
+    /** Whole multiples of the pitch whose amplitude is measured in every frame, 0 for none. */
+    uint32_t harmonics { 0 };
+    /**
+     * Pitches reported for every frame, from the peaks of the network's scores. 1 reports only the pitch. The
+     * network was trained on one pitch at a time, so a second candidate is a possibility and not a second voice.
+     */
+    uint32_t candidates { 1 };
 };
 
 MF_DESCRIBE(PitchAnalyzerConfig)
@@ -74,6 +87,21 @@ struct PitchAnalysis {
     std::vector<float> confidence;
     /** Sample each frame is centred on, counted from the start of the stream. */
     std::vector<size_t> positions;
+    /** Sample of each point of the finer contour, a multiple of refine_hop. Empty when that is 0. */
+    std::vector<size_t> fine_positions;
+    /** Pitch in Hz at each point of the finer contour. */
+    std::vector<float> fine_frequencies;
+    /** Confidence at each point of the finer contour, between those of the two frames beside it. */
+    std::vector<float> fine_confidence;
+    /**
+     * Amplitude of the sinusoid at each multiple of the pitch, config.harmonics values per frame, the pitch
+     * itself first. Multiples at or above Nyquist are 0.
+     */
+    std::vector<float> harmonic_amplitudes;
+    /** Candidate pitches in Hz, config.candidates per frame, the strongest first, 0 where there are fewer. */
+    std::vector<float> candidate_frequencies;
+    /** Each candidate's score over the strongest one's, 1 for the first and 0 where there is none. */
+    std::vector<float> candidate_strengths;
 };
 
 MF_DESCRIBE(PitchAnalysis)
@@ -192,6 +220,7 @@ public:
         const size_t frames = this->network().record(taken);
         hear(taken);
         forget();
+        m_last.reset();
         return frames;
     }
 
@@ -252,10 +281,11 @@ public:
             return std::nullopt;
         }
         PitchAnalysis analysis = decode(m_outstanding->config, *results, m_outstanding->first_frame);
-        refine(analysis);
+        measure(analysis);
         if (m_outstanding->ends) {
             m_heard.clear();
             m_heard_start = 0;
+            m_last.reset();
         } else {
             forget();
         }
@@ -291,6 +321,7 @@ public:
         m_outstanding.reset();
         m_heard.clear();
         m_heard_start = 0;
+        m_last.reset();
     }
 
     [[nodiscard]] AnalysisType get_analysis_type() const override
@@ -324,10 +355,11 @@ protected:
                 results.insert(results.end(), tail.begin(), tail.end());
             }
             PitchAnalysis analysis = decode(cfg, results, first);
-            refine(analysis);
+            measure(analysis);
             if (cfg.flush_tail) {
                 m_heard.clear();
                 m_heard_start = 0;
+                m_last.reset();
             } else {
                 forget();
             }
@@ -366,7 +398,7 @@ private:
     /** Drops the audio no frame still to come can read. */
     void forget()
     {
-        constexpr size_t behind = 1056;
+        constexpr size_t behind = 1056 + SwiftF0Model::hop;
         const size_t next = this->network().next_frame() * SwiftF0Model::hop;
         const size_t keep = next > behind ? next - behind : 0;
         if (keep > m_heard_start) {
@@ -376,18 +408,90 @@ private:
         }
     }
 
-    void refine(PitchAnalysis& analysis) const
+    /** The pitch at a sample of the stream, sharpened from an estimate while its audio is held. */
+    float refined(const PitchAnalyzerConfig& config, size_t position, float estimate) const
     {
-        if (!analysis.config.refine) {
+        if (!config.refine || position < m_heard_start || !(estimate > 0.0F)) {
+            return estimate;
+        }
+        return static_cast<float>(Kinesis::Discrete::refine_fundamental(m_heard, position - m_heard_start,
+            estimate, SwiftF0Model::sample_rate, 8, 60.0, config.refine_periods));
+    }
+
+    /** Everything read from the audio rather than from the network. */
+    void measure(PitchAnalysis& analysis)
+    {
+        const auto& config = analysis.config;
+        for (size_t i = 0; i < analysis.frequencies.size(); ++i) {
+            analysis.frequencies[i] = refined(config, analysis.positions[i], analysis.network_frequencies[i]);
+        }
+        for (size_t i = 0; i < analysis.candidate_frequencies.size(); ++i) {
+            analysis.candidate_frequencies[i] = refined(
+                config, analysis.positions[i / config.candidates], analysis.candidate_frequencies[i]);
+        }
+        measure_harmonics(analysis);
+        measure_between(analysis);
+    }
+
+    void measure_harmonics(PitchAnalysis& analysis) const
+    {
+        const auto& config = analysis.config;
+        if (config.harmonics == 0) {
             return;
         }
+        constexpr double rate = SwiftF0Model::sample_rate;
+        constexpr double longest = 2048.0;
+
+        analysis.harmonic_amplitudes.assign(analysis.frequencies.size() * config.harmonics, 0.0F);
+        std::vector<double> window;
         for (size_t i = 0; i < analysis.frequencies.size(); ++i) {
-            if (analysis.positions[i] < m_heard_start) {
+            const double pitch = analysis.frequencies[i];
+            if (!(pitch > 0.0)) {
                 continue;
             }
-            analysis.frequencies[i] = static_cast<float>(Kinesis::Discrete::refine_fundamental(m_heard,
-                analysis.positions[i] - m_heard_start, analysis.network_frequencies[i], SwiftF0Model::sample_rate,
-                8, 60.0, analysis.config.refine_periods));
+            const auto length = static_cast<size_t>(std::clamp(std::round(config.refine_periods * rate / pitch), 2.0, longest));
+            const int64_t first = static_cast<int64_t>(analysis.positions[i]) - static_cast<int64_t>(length / 2)
+                - static_cast<int64_t>(m_heard_start);
+            window.assign(length, 0.0);
+            for (size_t n = 0; n < length; ++n) {
+                const int64_t at = first + static_cast<int64_t>(n);
+                if (at >= 0 && at < static_cast<int64_t>(m_heard.size())) {
+                    window[n] = m_heard[static_cast<size_t>(at)];
+                }
+            }
+            for (uint32_t k = 0; k < config.harmonics && (k + 1) * pitch < rate / 2.0; ++k) {
+                const std::array<double, 2> chosen { (k + 1) * pitch / rate, 1.0 };
+                analysis.harmonic_amplitudes[i * config.harmonics + k]
+                    = static_cast<float>(std::sqrt(std::max(0.0, Kinesis::Discrete::goertzel(window, chosen))));
+            }
+        }
+    }
+
+    /** The points of the finer contour up to each new frame, continuing from the frame before. */
+    void measure_between(PitchAnalysis& analysis)
+    {
+        const size_t step = analysis.config.refine_hop;
+        if (step == 0) {
+            m_last.reset();
+            return;
+        }
+        for (size_t i = 0; i < analysis.positions.size(); ++i) {
+            const Frame now { .position = analysis.positions[i],
+                .frequency = analysis.network_frequencies[i], .confidence = analysis.confidence[i] };
+            const Frame before = m_last && m_last->position < now.position ? *m_last : now;
+            size_t at = before.position == now.position
+                ? (now.position + step - 1) / step * step
+                : (before.position / step + 1) * step;
+            for (; at <= now.position; at += step) {
+                const float along = now.position == before.position
+                    ? 1.0F
+                    : static_cast<float>(at - before.position) / static_cast<float>(now.position - before.position);
+                const float estimate = before.frequency * std::pow(now.frequency / before.frequency, along);
+                analysis.fine_positions.push_back(at);
+                analysis.fine_frequencies.push_back(refined(analysis.config, at, estimate));
+                analysis.fine_confidence.push_back(std::lerp(before.confidence, now.confidence, along));
+            }
+            m_last = now;
         }
     }
 
@@ -434,27 +538,56 @@ private:
                 }
             }
 
-            double weight_sum = 0.0;
-            double log_sum = 0.0;
-            const size_t low = best > 0 ? best - 1 : best;
-            const size_t high = std::min(best + 1, bins - 1);
-            for (size_t bin = low; bin <= high; ++bin) {
-                if (!allowed[bin]) {
-                    continue;
+            const auto around = [&](size_t centre) {
+                double weight_sum = 0.0;
+                double log_sum = 0.0;
+                const size_t low = centre > 0 ? centre - 1 : centre;
+                const size_t high = std::min(centre + 1, bins - 1);
+                for (size_t bin = low; bin <= high; ++bin) {
+                    if (!allowed[bin]) {
+                        continue;
+                    }
+                    const double weight = std::exp(static_cast<double>(scores[bin]) - static_cast<double>(scores[centre]));
+                    weight_sum += weight;
+                    log_sum += weight * logs[bin];
                 }
-                const double weight = std::exp(static_cast<double>(scores[bin]) - static_cast<double>(scores[best]));
-                weight_sum += weight;
-                log_sum += weight * logs[bin];
+                return static_cast<float>(std::exp(log_sum / weight_sum));
+            };
+
+            analysis.network_frequencies.push_back(around(best));
+            analysis.frequencies.push_back(analysis.network_frequencies.back());
+
+            if (config.candidates > 1) {
+                std::vector<size_t> peaks;
+                for (size_t bin = 0; bin < bins; ++bin) {
+                    if (bin != best && allowed[bin]
+                        && (bin == 0 || scores[bin] > scores[bin - 1])
+                        && (bin + 1 == bins || scores[bin] >= scores[bin + 1])) {
+                        peaks.push_back(bin);
+                    }
+                }
+                std::ranges::stable_sort(peaks, [scores](size_t a, size_t b) { return scores[a] > scores[b]; });
+                peaks.insert(peaks.begin(), best);
+                for (uint32_t k = 0; k < config.candidates; ++k) {
+                    const bool present = k < peaks.size();
+                    analysis.candidate_frequencies.push_back(present ? around(peaks[k]) : 0.0F);
+                    analysis.candidate_strengths.push_back(present ? std::exp(scores[peaks[k]] - scores[best]) : 0.0F);
+                }
             }
 
-            analysis.network_frequencies.push_back(static_cast<float>(std::exp(log_sum / weight_sum)));
-            analysis.frequencies.push_back(analysis.network_frequencies.back());
             analysis.confidence.push_back(allowed[overall] ? scores[bins] : 0.0F);
             analysis.positions.push_back((first_frame + t) * SwiftF0Model::hop);
         }
         return analysis;
     }
 
+    struct Frame {
+        size_t position { 0 };
+        float frequency { 0.0F };
+        float confidence { 0.0F };
+    };
+
+    std::optional<Frame> m_last;
     std::optional<Outstanding> m_outstanding;
     std::vector<double> m_heard;
     size_t m_heard_start { 0 };
