@@ -115,6 +115,11 @@ enum class KernelTemplate : uint8_t {
                                ///< b. Result element r * width + k is the sum over p below terms of
                                ///< a[oa + r * ra + p * ta + k] * b[ob + r * rb + p * tb + k], added
                                ///< in the order of p.
+    StockhamPass, ///< One radix 2 Stockham pass of a complex word-pair FFT of any power of two points, one
+                  ///< thread per butterfly. Bindings in order: source (interleaved re, im), twiddle (cos,
+                  ///< sin per k below points / 2) and result (VEC2_U32). Two UINT32 push constants: half
+                  ///< (points / 2) and span (1, 2, 4 and so on up to half). Passes of every span in that
+                  ///< order, source and result exchanged after each, leave the transform in natural order.
 };
 
 /**
@@ -540,7 +545,7 @@ struct ShaderSpec {
     WordPairOp word_op { WordPairOp::Add }; ///< WordPairMap only.
     /**
      * The word pair templates only: SegmentedReduction, FFT, LaggedPair,
-     * WordPairMap, SegmentedArgMax, OverlapAdd and ComplexMultiplyAccumulate.
+     * WordPairMap, SegmentedArgMax, OverlapAdd, ComplexMultiplyAccumulate and StockhamPass.
      * The buffers are reached through
      * device addresses in the push constants instead of descriptor bindings, so
      * the shaders of one context can each read different buffers. The declared
@@ -963,6 +968,15 @@ namespace detail {
      * from 1 to 1024.
      */
     [[nodiscard]] std::string emit_complex_multiply_accumulate(const ShaderSpec& spec);
+
+    /**
+     * @brief Emit the globals, soft-double functions and entry point of the StockhamPass template.
+     *
+     * Returns an empty string when the spec does not have the template's shape:
+     * three VEC2_U32 bindings, two UINT32 push constants and a workgroup size
+     * from 1 to 1024.
+     */
+    [[nodiscard]] std::string emit_stockham_pass(const ShaderSpec& spec);
 
     /**
      * @brief Emit the globals and entry point of the SegmentedArgMax template.

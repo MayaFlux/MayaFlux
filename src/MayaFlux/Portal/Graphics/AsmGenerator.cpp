@@ -50,6 +50,9 @@
  * KernelTemplate::ComplexMultiplyAccumulate: emit_complex_multiply_accumulate (AsmSoftDouble.cpp)
  * sums products of complex word-pair doubles over a number of terms, one thread per output element.
  *
+ * KernelTemplate::StockhamPass: emit_stockham_pass (AsmSoftDouble.cpp) runs one pass of an
+ * FFT of any power of two points, one invocation per butterfly.
+ *
  * KernelTemplate::SegmentedArgMax: emit_segmented_argmax (AsmSoftDouble.cpp) finds
  * the first maximum of each segment of word-pair doubles and its index, one
  * workgroup per segment, comparing by the library order key with NaN smallest.
@@ -199,7 +202,7 @@ namespace {
         } else if (spec.tmpl == KernelTemplate::LaggedPair) {
             iface += " %lid_var %wgid_var %lp_shared";
         } else if (spec.tmpl == KernelTemplate::WordPairMap || spec.tmpl == KernelTemplate::OverlapAdd
-            || spec.tmpl == KernelTemplate::ComplexMultiplyAccumulate) {
+            || spec.tmpl == KernelTemplate::ComplexMultiplyAccumulate || spec.tmpl == KernelTemplate::StockhamPass) {
             iface += " %lid_var %wgid_var";
         } else if (spec.tmpl == KernelTemplate::SegmentedArgMax) {
             iface += " %lid_var %wgid_var %am_shared_v %am_shared_i";
@@ -278,7 +281,7 @@ namespace {
         } else if (spec.tmpl == KernelTemplate::SegmentedReduction || spec.tmpl == KernelTemplate::FFT
             || spec.tmpl == KernelTemplate::LaggedPair || spec.tmpl == KernelTemplate::WordPairMap
             || spec.tmpl == KernelTemplate::SegmentedArgMax || spec.tmpl == KernelTemplate::OverlapAdd
-            || spec.tmpl == KernelTemplate::ComplexMultiplyAccumulate) {
+            || spec.tmpl == KernelTemplate::ComplexMultiplyAccumulate || spec.tmpl == KernelTemplate::StockhamPass) {
             o += "OpDecorate %lid_var BuiltIn LocalInvocationId\n";
             o += "OpDecorate %wgid_var BuiltIn WorkgroupId\n";
         }
@@ -1954,7 +1957,8 @@ std::string emit_spirv_asm(const ShaderSpec& spec)
     if (spec.addressed && spec.tmpl != KernelTemplate::WordPairMap
         && spec.tmpl != KernelTemplate::FFT && spec.tmpl != KernelTemplate::OverlapAdd
         && spec.tmpl != KernelTemplate::SegmentedReduction && spec.tmpl != KernelTemplate::LaggedPair
-        && spec.tmpl != KernelTemplate::SegmentedArgMax && spec.tmpl != KernelTemplate::ComplexMultiplyAccumulate) {
+        && spec.tmpl != KernelTemplate::SegmentedArgMax && spec.tmpl != KernelTemplate::ComplexMultiplyAccumulate
+        && spec.tmpl != KernelTemplate::StockhamPass) {
         return {};
     }
 
@@ -2002,6 +2006,9 @@ std::string emit_spirv_asm(const ShaderSpec& spec)
         break;
     case KernelTemplate::OverlapAdd:
         src += emit_overlap_add(spec);
+        break;
+    case KernelTemplate::StockhamPass:
+        src += emit_stockham_pass(spec);
         break;
     case KernelTemplate::ComplexMultiplyAccumulate:
         src += emit_complex_multiply_accumulate(spec);

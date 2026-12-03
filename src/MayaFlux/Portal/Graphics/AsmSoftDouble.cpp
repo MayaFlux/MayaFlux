@@ -763,6 +763,79 @@ namespace {
             return declarations() + globals + m_text;
         }
 
+        [[nodiscard]] std::string stockham_pass(const ShaderSpec& spec)
+        {
+            const uint32_t local = spec.workgroup_size[0];
+            const std::string& source = spec.bindings[0].name;
+            const std::string& twiddle = spec.bindings[1].name;
+            const std::string& result = spec.bindings[2].name;
+
+            k(local);
+            emit_add();
+            emit_mul();
+
+            const auto mulf = [this](const Id& a, const Id& b) {
+                return ins("%v2u32", "OpFunctionCall", { soft_double_mul, a, b });
+            };
+            const auto addf = [this](const Id& a, const Id& b) {
+                return ins("%v2u32", "OpFunctionCall", { soft_double_add, a, b });
+            };
+            const auto negf = [this](const Id& value) {
+                const Word64 w = unpack(value);
+                return pair(w.lo, bxor(w.hi, k(2147483648)));
+            };
+            const auto push_constant = [this, &spec](uint32_t member) {
+                const Id pointer = ins("%ppc_u32", "OpAccessChain", { "%pc", push_member(spec, member) });
+                return ins("%u32", "OpLoad", { pointer });
+            };
+
+            m_text += "%main = OpFunction %void None %voidfn\n";
+            m_text += "%entry = OpLabel\n";
+
+            const Id local_id = ins("%u32", "OpCompositeExtract", { ins("%v3u32", "OpLoad", { "%lid_var" }), "0" });
+            const Id group = ins("%u32", "OpCompositeExtract", { ins("%v3u32", "OpLoad", { "%wgid_var" }), "0" });
+            const Id half = push_constant(0);
+            const Id span = push_constant(1);
+            const Id index = add(word("OpIMul", group, k(local)), local_id);
+
+            const Id inside = ult(index, half);
+            m_text += "OpSelectionMerge %sp_end None\n";
+            m_text += "OpBranchConditional " + inside + " %sp_body %sp_end\n";
+            m_text += "%sp_body = OpLabel\n";
+
+            const Id within = band(index, sub(span, k(1)));
+            const Id turn = word("OpIMul", within, word("OpUDiv", half, span));
+            const Id low_at = shl(index, k(1));
+            const Id high_at = shl(add(index, half), k(1));
+            const Id turn_at = shl(turn, k(1));
+            const Id ar = load_element(spec, source, low_at);
+            const Id ai = load_element(spec, source, add(low_at, k(1)));
+            const Id br = load_element(spec, source, high_at);
+            const Id bi = load_element(spec, source, add(high_at, k(1)));
+            const Id wr = load_element(spec, twiddle, turn_at);
+            const Id wi = load_element(spec, twiddle, add(turn_at, k(1)));
+            const Id tr = addf(mulf(br, wr), negf(mulf(bi, wi)));
+            const Id ti = addf(mulf(br, wi), mulf(bi, wr));
+
+            const Id first = sub(shl(index, k(1)), within);
+            const Id upper = shl(first, k(1));
+            const Id lower = shl(add(first, span), k(1));
+            store_element(spec, result, upper, addf(ar, tr));
+            store_element(spec, result, add(upper, k(1)), addf(ai, ti));
+            store_element(spec, result, lower, addf(ar, negf(tr)));
+            store_element(spec, result, add(lower, k(1)), addf(ai, negf(ti)));
+
+            m_text += "OpBranch %sp_end\n";
+            m_text += "%sp_end = OpLabel\n";
+            m_text += "OpReturn\n";
+            m_text += "OpFunctionEnd\n";
+
+            std::string globals;
+            globals += "%lid_var = OpVariable %ptr_in_v3u32 Input\n";
+            globals += "%wgid_var = OpVariable %ptr_in_v3u32 Input\n\n";
+            return declarations() + globals + m_text;
+        }
+
         [[nodiscard]] std::string segmented_argmax(const ShaderSpec& spec)
         {
             const uint32_t local = spec.workgroup_size[0];
@@ -1501,6 +1574,25 @@ std::string emit_complex_multiply_accumulate(const ShaderSpec& spec)
 
     Builder builder;
     return builder.complex_multiply_accumulate(spec);
+}
+
+std::string emit_stockham_pass(const ShaderSpec& spec)
+{
+    const uint32_t local = spec.workgroup_size[0];
+    const bool shaped = spec.bindings.size() == 3 && spec.pc_fields.size() == 2
+        && std::ranges::all_of(spec.bindings, [](const BindingSlot& b) {
+               return b.format == Kakshya::GpuDataFormat::VEC2_U32;
+           })
+        && std::ranges::all_of(spec.pc_fields, [](const PushConstantField& f) {
+               return f.format == Kakshya::GpuDataFormat::UINT32;
+           });
+    const bool sized = local >= 1 && local <= 1024;
+    if (!shaped || !sized) {
+        return {};
+    }
+
+    Builder builder;
+    return builder.stockham_pass(spec);
 }
 
 std::string emit_segmented_argmax(const ShaderSpec& spec)
