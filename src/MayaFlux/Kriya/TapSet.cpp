@@ -1,8 +1,6 @@
 #include "TapSet.hpp"
 
 #include "MayaFlux/Kakshya/Source/DynamicSoundStream.hpp"
-#include "MayaFlux/Kinesis/Tendency/TendencyFactories.hpp"
-#include "MayaFlux/Kinesis/Tendency/TimeMap.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
 
@@ -74,27 +72,27 @@ TapSetBuilder& TapSetBuilder::tap()
 
 TapSetBuilder& TapSetBuilder::enters_after(double seconds)
 {
-    current().delay = std::max(seconds, 0.0);
+    current().tap.enters_after = std::max(seconds, 0.0);
     return *this;
 }
 
 TapSetBuilder& TapSetBuilder::speed(double ratio)
 {
-    auto& spec = current();
-    spec.ratio = std::abs(ratio);
-    spec.backward = spec.backward || ratio < 0.0;
+    auto& tap = current().tap;
+    tap.speed = std::abs(ratio);
+    tap.backward = tap.backward || ratio < 0.0;
     return *this;
 }
 
 TapSetBuilder& TapSetBuilder::backward(bool enable)
 {
-    current().backward = enable;
+    current().tap.backward = enable;
     return *this;
 }
 
 TapSetBuilder& TapSetBuilder::level(double gain)
 {
-    current().level = gain;
+    current().tap.level = gain;
     return *this;
 }
 
@@ -114,7 +112,7 @@ TapSetBuilder& TapSetBuilder::on_channels(const std::vector<uint32_t>& channels)
 
 TapSetBuilder& TapSetBuilder::from_channel(uint32_t channel)
 {
-    current().source = channel;
+    current().tap.source_channel = channel;
     return *this;
 }
 
@@ -125,7 +123,7 @@ TapSetBuilder& TapSetBuilder::lag(double seconds)
 
 TapSetBuilder& TapSetBuilder::lag(Kinesis::TimeMap seconds)
 {
-    current().lag = std::make_shared<const Kinesis::TimeMap>(std::move(seconds));
+    current().tap.lag = std::make_shared<const Kinesis::TimeMap>(std::move(seconds));
     return *this;
 }
 
@@ -136,7 +134,7 @@ TapSetBuilder& TapSetBuilder::repeat_every(double seconds)
 
 TapSetBuilder& TapSetBuilder::repeat_every(Kinesis::TimeMap seconds)
 {
-    current().repeat = std::make_shared<const Kinesis::TimeMap>(std::move(seconds));
+    current().tap.repeat = std::make_shared<const Kinesis::TimeMap>(std::move(seconds));
     return *this;
 }
 
@@ -177,26 +175,22 @@ TapSet TapSetBuilder::start()
     }
 
     const auto rate = static_cast<double>(m_stream->get_sample_rate());
-    const auto first = static_cast<double>(m_start_frame);
-    const auto last = static_cast<double>(end_frame - 1);
     const uint32_t source_count = std::max<uint32_t>(m_stream->get_num_channels(), 1);
-    const double shortest = 2.0 * static_cast<double>(m_buf_size) / rate;
 
     std::vector<uint32_t> channels;
     std::vector<size_t> slot_counts;
 
     for (const auto& spec : m_specs) {
+        TapSetting setting = spec.tap;
+        setting.loop = m_looping;
+        setting.start_frame = m_start_frame;
+        setting.end_frame = end_frame;
+
         TapSet::Tap built;
         built.rate = rate;
-        built.velocity = std::make_shared<double>((spec.backward ? -spec.ratio : spec.ratio) * rate);
+        built.velocity = std::make_shared<double>((setting.backward ? -setting.speed : setting.speed) * rate);
 
-        Kinesis::TimeMap lag_frames;
-        if (spec.lag) {
-            lag_frames = Kinesis::TimeMap { .fn = [lag = spec.lag, rate, shortest](const double& t) -> double {
-                return std::max((*lag)(t), shortest) * rate;
-            } };
-        }
-        const double origin = static_cast<double>(m_stream->get_write_head(0)) + rate * spec.delay;
+        const uint64_t head = m_stream->get_write_head(0);
 
         for (const uint32_t output : spec.channels) {
             auto found = std::ranges::find(channels, output);
@@ -214,17 +208,10 @@ TapSet TapSetBuilder::start()
             const auto& sampler = taps.m_pipelines[pipeline];
             const size_t slot = slot_counts[pipeline]++;
 
-            auto slice = sampler->slice_from_range(m_start_frame, end_frame - 1, static_cast<uint8_t>(slot));
-            slice.looping = m_looping;
-            slice.scale = spec.level;
-            slice.source_channel = spec.source.value_or(output % source_count);
-            if (!spec.lag) {
-                slice.repeat = spec.repeat;
-            }
-            slice.with_time_map(spec.lag
-                    ? Kinesis::TimeMaps::lagged(origin, rate, lag_frames)
-                    : Kinesis::TimeMaps::integrated(spec.backward ? last : first, built.velocity));
-            sampler->load(slot, std::move(slice));
+            setting.source_channel = spec.tap.source_channel.value_or(output % source_count);
+            auto slice = tap_slice(m_stream, setting, m_buf_size, built.velocity, head);
+            slice->index = static_cast<uint8_t>(slot);
+            sampler->load(slot, std::move(*slice));
 
             built.seats.push_back({ .sampler = sampler, .slot = slot });
         }
@@ -236,14 +223,14 @@ TapSet TapSetBuilder::start()
     for (size_t i = 0; i < order.size(); ++i) {
         order[i] = i;
     }
-    std::ranges::stable_sort(order, {}, [this](size_t i) { return m_specs[i].delay; });
+    std::ranges::stable_sort(order, {}, [this](size_t i) { return m_specs[i].tap.enters_after; });
 
     auto entries = std::make_shared<EventChain>(m_scheduler);
     double elapsed = 0.0;
 
     for (const size_t i : order) {
         const auto& seats = taps.m_taps[i].seats;
-        const double delay = m_specs[i].delay;
+        const double delay = m_specs[i].tap.enters_after;
 
         if (delay <= 0.0) {
             for (const auto& seat : seats) {

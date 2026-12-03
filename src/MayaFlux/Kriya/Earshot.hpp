@@ -114,7 +114,8 @@ public:
      * The slice's region, speed, looping, loop count, time map, repeat, level and
      * envelope apply, as on a sampler voice, and it is not sent to any output. It
      * starts with the Earshot and delivers nothing once it has ended. Over this
-     * Earshot's own record it is a second reading of what was heard. A stream's
+     * Earshot's own record it is a second reading of what was heard, and
+     * tap_slice makes such a slice from the settings a TapSet tap takes. A stream's
      * length is read when the cut is made, so give a ring or a filled stream.
      *
      * @param cut The next unused number, 1 or more.

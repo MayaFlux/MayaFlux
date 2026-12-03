@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Chain.hpp"
+#include "PipelineHelpers/TapSetting.hpp"
 #include "SamplingPipeline.hpp"
 
 namespace MayaFlux::Kriya {
@@ -241,14 +242,8 @@ public:
 
 private:
     struct Spec {
-        double delay { 0.0 };
-        double ratio { 1.0 };
-        bool backward { false };
-        double level { 1.0 };
+        TapSetting tap;
         std::vector<uint32_t> channels { 0 };
-        std::optional<uint32_t> source;
-        std::shared_ptr<const Kinesis::TimeMap> repeat;
-        std::shared_ptr<const Kinesis::TimeMap> lag;
     };
 
     Spec& current();
