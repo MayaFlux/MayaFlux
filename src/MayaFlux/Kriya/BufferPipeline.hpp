@@ -463,6 +463,19 @@ public:
     [[nodiscard]] uint64_t dropped_samples() const;
 
     /**
+     * @brief Where the current delivery of a capture came from, under execute_capture_to_frame.
+     *
+     * [first, end) stretches in the order heard. For a capture of a buffer they
+     * count samples from the start of the run, blocks its condition refused and
+     * samples that were lost included, so a delivery that spans a gap has more
+     * than one. Read it from an operation of the same cycle.
+     *
+     * @param operation Index of the capture among the pipeline's operations.
+     * @return Empty when that capture delivered nothing this cycle, or is not one.
+     */
+    [[nodiscard]] std::vector<std::pair<uint64_t, uint64_t>> capture_stretches(size_t operation) const;
+
+    /**
      * @brief Execute pipeline synchronized to audio hardware cycle boundaries
      *
      * Creates a coroutine and registers it with the scheduler using the processing hook

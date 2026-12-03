@@ -2,9 +2,9 @@
 
 #include "BufferPipeline.hpp"
 #include "Capture.hpp"
+#include "PipelineHelpers/EarshotConsumer.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
-#include "MayaFlux/Portal/Graphics/ShaderUtils.hpp"
 #include "MayaFlux/Transitive/Memory/PendingQueue.hpp"
 #include "MayaFlux/Transitive/Memory/RingBuffer.hpp"
 #include "MayaFlux/Transitive/Parallel/AsyncGroup.hpp"
@@ -14,32 +14,12 @@ class AudioBuffer;
 class BufferManager;
 }
 
+namespace MayaFlux::Kakshya {
+class DynamicSoundStream;
+struct StreamSlice;
+}
+
 namespace MayaFlux::Kriya {
-
-/** @brief Consumer that runs in three calls and never waits, as IntervalExtractor does. */
-template <typename C>
-concept SubmittableConsumer = requires(C& c, const typename C::input_type& in) {
-    { c.submit(in) } -> std::convertible_to<bool>;
-    { c.ready() } -> std::convertible_to<bool>;
-    { c.collect().has_value() } -> std::convertible_to<bool>;
-};
-
-/** @brief Compute context dispatched with a fence, as ShaderExecutionContext is. */
-template <typename C>
-concept DispatchableConsumer = !SubmittableConsumer<C> && requires(C& c, const typename C::input_type& in) {
-    { c.dispatch_async(in) } -> std::convertible_to<Portal::Graphics::FenceID>;
-    c.collect_result();
-};
-
-/** @brief Operation with only a blocking call, as analyzers have. */
-template <typename C>
-concept BlockingConsumer = !SubmittableConsumer<C> && !DispatchableConsumer<C>
-    && requires(C& c, const typename C::input_type& in) { c.apply_operation(in); };
-
-/** @brief Something Earshot can hand what it hears to. Its input_type is built from one channel of samples. */
-template <typename C>
-concept EarshotConsumer = (SubmittableConsumer<C> || DispatchableConsumer<C> || BlockingConsumer<C>)
-    && std::constructible_from<typename C::input_type, std::vector<Kakshya::DataVariant>>;
 
 /**
  * @class Earshot
@@ -54,13 +34,20 @@ concept EarshotConsumer = (SubmittableConsumer<C> || DispatchableConsumer<C> || 
  * captured every buffer cycle, everything else at frames. capture() and
  * pipeline() are the ordinary CaptureBuilder and BufferPipeline, so every capture
  * setting and operation applies. What Earshot adds is hook(), which hands what is
- * captured to a Yantra context or operation and brings the result back on a
- * later frame, and on_span(), which gives whole gated stretches.
+ * captured to Yantra (a context, an operation, a pipeline, a grammar or a matrix
+ * chain) and brings the result back on a later frame; on_span(), which gives
+ * whole gated stretches; further cuts through capture(n), of the source or of a
+ * stream through a slice; and record_to(), which keeps what is heard.
+ *
+ * Every delivery knows where it was heard, as heard_regions. A consumer's Datum
+ * carries it, and a handler takes the result, or the result and that
+ * RegionGroup.
  *
  * A hooked consumer has one run in flight. What arrives meanwhile waits in order,
  * k_backlog deliveries at most, after which the oldest are dropped and counted. A
  * SubmittableConsumer and a DispatchableConsumer run on the frame; a
- * BlockingConsumer runs on another thread through std::async.
+ * BlockingConsumer and a matrix chain run on another thread through std::async.
+ * An operation that keeps state between runs belongs to one hook.
  *
  * Set everything up before start(). One Earshot hears one way; make another for
  * another.
@@ -69,6 +56,16 @@ concept EarshotConsumer = (SubmittableConsumer<C> || DispatchableConsumer<C> || 
  * auto earshot = MayaFlux::create_earshot(0);
  * earshot->capture().with_window(1024, 0.75F);
  * earshot->hook(analyzer, [](const auto& spectrum) { });
+ *
+ * auto kept = std::make_shared<Kakshya::DynamicSoundStream>(48000, 1);
+ * kept->enable_circular_buffer(48000 * 8);
+ * earshot->record_to(kept);
+ *
+ * earshot->capture(1, Kakshya::StreamSlice::from_stream(kept).with_looping(true).with_speed(0.5))
+ *     .with_window(4096, 0.5F);
+ * earshot->hook(
+ *     matrix, [](auto chain) { return chain.template then<Shape>("shape").to_io(); },
+ *     [](const auto& shaped, const Kakshya::RegionGroup& from) { }, 1);
  * earshot->start();
  * @endcode
  */
@@ -98,18 +95,77 @@ public:
     Earshot(Earshot&&) = delete;
     Earshot& operator=(Earshot&&) = delete;
 
-    /** @brief How the source is captured. See execute_capture_to_frame for what each setting means. */
-    [[nodiscard]] CaptureBuilder& capture() { return m_capture; }
+    /**
+     * @brief How a cut is captured. See execute_capture_to_frame for what each setting means.
+     *
+     * Cut 0 is the Earshot's own. Asking for the next number makes another cut of
+     * the same source, with its own settings and hooks. Source processing,
+     * record_to() and on_span() follow cut 0. Operations added to pipeline() read
+     * cut 0, or a later cut on a cycle where cut 0 has nothing.
+     *
+     * @throws std::invalid_argument When @p cut skips a number.
+     * @throws std::logic_error When it would make a cut after start().
+     */
+    [[nodiscard]] CaptureBuilder& capture(size_t cut = 0);
+
+    /**
+     * @brief Make the next cut one that hears a stream through a slice, not the source.
+     *
+     * The slice's region, speed, looping, loop count, time map, repeat, level and
+     * envelope apply, as on a sampler voice, and it is not sent to any output. It
+     * starts with the Earshot and delivers nothing once it has ended. Over this
+     * Earshot's own record it is a second reading of what was heard. A stream's
+     * length is read when the cut is made, so give a ring or a filled stream.
+     *
+     * @param cut The next unused number, 1 or more.
+     * @return The cut's capture settings.
+     * @throws std::invalid_argument When @p cut is not the next number or the slice has no stream.
+     * @throws std::logic_error After start().
+     */
+    CaptureBuilder& capture(size_t cut, Kakshya::StreamSlice slice);
+
+    /**
+     * @brief The slice of a cut made over one. Edits take effect on its next block.
+     * @throws std::invalid_argument When the cut was not made over a slice.
+     */
+    [[nodiscard]] Kakshya::StreamSlice& slice(size_t cut);
+
+    /**
+     * @brief Start a slice cut again from the beginning of its region, with its slice as it now is.
+     * @throws std::invalid_argument When the cut was not made over a slice.
+     */
+    void trigger(size_t cut);
 
     /** @brief Operations added here run after the capture, each pipeline cycle. */
     [[nodiscard]] BufferPipeline& pipeline() { return *m_pipeline; }
 
-    /** @brief Hand each captured delivery to @p consumer and its result to @p handler. */
+    /** @brief Hand each delivery of a cut to @p consumer and its result to @p handler. */
     template <EarshotConsumer C, typename Handler>
-    void hook(std::shared_ptr<C> consumer, Handler handler)
+    void hook(std::shared_ptr<C> consumer, Handler handler, size_t cut = 0)
     {
-        add_consumer(adapt(std::move(consumer), std::move(handler)), false);
+        add_consumer(adapt(std::move(consumer), std::move(handler)), false, cut);
     }
+
+    /** @brief Run @p chain over @p matrix on each delivery of a cut and hand its result to @p handler. */
+    template <typename M, typename Chain, typename Handler>
+        requires HeardChain<M, Chain>
+    void hook(std::shared_ptr<M> matrix, Chain chain, Handler handler, size_t cut = 0)
+    {
+        add_consumer(adapt_chain(std::move(matrix), std::move(chain), std::move(handler)), false, cut);
+    }
+
+    /**
+     * @brief Append everything heard on cut 0 to a stream, a block at a time on the capture side.
+     *
+     * Blocks a condition refuses are kept too, so frame n of a stream that began
+     * empty is position n of cut 0, modulo the capacity of a ring. A linear
+     * stream grows on the capture side when it runs out, so give a ring or one
+     * sized with ensure_capacity.
+     *
+     * @throws std::invalid_argument When there is no stream or no such channel.
+     * @throws std::logic_error When already started.
+     */
+    void record_to(std::shared_ptr<Kakshya::DynamicSoundStream> stream, uint32_t channel = 0);
 
     /**
      * @brief Everything captured while the capture's condition held, once, after it stops holding.
@@ -124,7 +180,16 @@ public:
     void on_span(std::shared_ptr<C> consumer, Handler handler, double max_seconds = 30.0)
     {
         set_span_limit(max_seconds);
-        add_consumer(adapt(std::move(consumer), std::move(handler)), true);
+        add_consumer(adapt(std::move(consumer), std::move(handler)), true, 0);
+    }
+
+    /** @brief As on_span, running @p chain over @p matrix on each span. */
+    template <typename M, typename Chain, typename Handler>
+        requires HeardChain<M, Chain>
+    void on_span(std::shared_ptr<M> matrix, Chain chain, Handler handler, double max_seconds = 30.0)
+    {
+        set_span_limit(max_seconds);
+        add_consumer(adapt_chain(std::move(matrix), std::move(chain), std::move(handler)), true, 0);
     }
 
     /**
@@ -143,99 +208,156 @@ public:
     [[nodiscard]] uint64_t dropped() const;
 
 private:
-    using Delivery = std::shared_ptr<const std::vector<double>>;
+    struct Delivery {
+        std::shared_ptr<const std::vector<double>> samples;
+        std::shared_ptr<const Kakshya::RegionGroup> where;
+    };
 
     struct Consumer {
-        std::function<bool(const std::vector<double>&)> begin;
+        std::function<bool(const Delivery&)> begin;
         std::function<bool()> finish;
         Memory::FixedQueue<Delivery, std::bit_ceil(k_backlog + 1)> backlog {};
+        size_t cut { 0 };
         bool running { false };
         bool spans { false };
     };
 
     struct State;
+    struct Cut;
 
     template <typename Input>
-    static Input input_of(const std::vector<double>& samples)
+    static Input input_of(const Delivery& heard)
     {
-        return Input { std::vector<Kakshya::DataVariant> { Kakshya::DataVariant { samples } } };
+        Input input { std::vector<Kakshya::DataVariant> { Kakshya::DataVariant { *heard.samples } } };
+        if constexpr (requires { input.facets.set(heard_regions, *heard.where); }) {
+            input.facets.set(heard_regions, *heard.where);
+        }
+        return input;
     }
 
     [[nodiscard]] static bool fence_signaled(Portal::Graphics::FenceID fence);
 
+    template <typename Handler, typename Result>
+    static void hand(Handler& handler, Result&& result, const Kakshya::RegionGroup& where)
+    {
+        if constexpr (std::invocable<Handler&, Result, const Kakshya::RegionGroup&>) {
+            handler(std::forward<Result>(result), where);
+        } else {
+            handler(std::forward<Result>(result));
+        }
+    }
+
+    /** A consumer whose work blocks: one run at a time on another thread, its result handed back on the frame. */
+    template <typename Input, typename Work, typename Handler>
+    static Consumer adapt_work(Work work, Handler handler)
+    {
+        using Result = std::remove_cvref_t<std::invoke_result_t<Work&, const Input&>>;
+        using Finished = std::pair<std::optional<Result>, std::shared_ptr<const Kakshya::RegionGroup>>;
+
+        auto done = std::make_shared<Memory::PendingQueue<Finished, 2>>();
+        auto running = std::make_shared<Parallel::AsyncGroup<void>>();
+
+        Consumer out;
+        out.begin = [work, done, running](const Delivery& heard) {
+            running->submit(std::async(std::launch::async,
+                [work, done, input = input_of<Input>(heard), where = heard.where]() mutable {
+                    Finished finished { std::nullopt, where };
+                    try {
+                        finished.first = work(input);
+                    } catch (const std::exception& e) {
+                        MF_ERROR(Journal::Component::Kriya, Journal::Context::AsyncIO,
+                            "Earshot: a hooked operation failed: {}", e.what());
+                    }
+                    static_cast<void>(done->push(std::move(finished)));
+                }));
+            return true;
+        };
+        out.finish = [done, running, handler]() mutable {
+            bool finished = false;
+            done->drain([&](Finished&& result) {
+                finished = true;
+                if (result.first) {
+                    hand(handler, *result.first, *result.second);
+                }
+            });
+            return finished;
+        };
+        return out;
+    }
+
+    template <typename M, typename Chain, typename Handler>
+    static Consumer adapt_chain(std::shared_ptr<M> matrix, Chain chain, Handler handler)
+    {
+        return adapt_work<HeardDatum>(
+            [matrix = std::move(matrix), chain = std::move(chain)](const HeardDatum& input) mutable {
+                return chain(matrix->with(input));
+            },
+            std::move(handler));
+    }
+
     template <typename C, typename Handler>
     static Consumer adapt(std::shared_ptr<C> consumer, Handler handler)
     {
-        using Input = typename C::input_type;
+        using Input = heard_input_t<C>;
         Consumer out;
 
+        auto where = std::make_shared<std::shared_ptr<const Kakshya::RegionGroup>>();
         if constexpr (SubmittableConsumer<C>) {
-            out.begin = [consumer](const std::vector<double>& samples) {
-                return static_cast<bool>(consumer->submit(input_of<Input>(samples)));
+            out.begin = [consumer, where](const Delivery& heard) {
+                *where = heard.where;
+                return static_cast<bool>(consumer->submit(input_of<Input>(heard)));
             };
-            out.finish = [consumer, handler]() mutable {
+            out.finish = [consumer, where, handler]() mutable {
                 if (!consumer->ready()) {
                     return false;
                 }
                 if (auto result = consumer->collect()) {
-                    handler(*result);
+                    hand(handler, *result, **where);
                 }
                 return true;
             };
         } else if constexpr (DispatchableConsumer<C>) {
             auto fence = std::make_shared<Portal::Graphics::FenceID>(Portal::Graphics::INVALID_FENCE);
-            out.begin = [consumer, fence](const std::vector<double>& samples) {
-                *fence = consumer->dispatch_async(input_of<Input>(samples));
+            out.begin = [consumer, fence, where](const Delivery& heard) {
+                *where = heard.where;
+                *fence = consumer->dispatch_async(input_of<Input>(heard));
                 return *fence != Portal::Graphics::INVALID_FENCE;
             };
-            out.finish = [consumer, fence, handler]() mutable {
+            out.finish = [consumer, fence, where, handler]() mutable {
                 if (!fence_signaled(*fence)) {
                     return false;
                 }
-                handler(consumer->collect_result());
+                hand(handler, consumer->collect_result(), **where);
                 return true;
             };
         } else {
-            using Result = std::remove_cvref_t<decltype(consumer->apply_operation(std::declval<const Input&>()))>;
-            auto done = std::make_shared<Memory::PendingQueue<std::optional<Result>, 2>>();
-            auto running = std::make_shared<Parallel::AsyncGroup<void>>();
-            out.begin = [consumer, done, running](const std::vector<double>& samples) {
-                running->submit(std::async(std::launch::async, [consumer, done, input = input_of<Input>(samples)]() {
-                    std::optional<Result> result;
-                    try {
-                        result = consumer->apply_operation(input);
-                    } catch (const std::exception& e) {
-                        MF_ERROR(Journal::Component::Kriya, Journal::Context::AsyncIO,
-                            "Earshot: a hooked operation failed: {}", e.what());
+            return adapt_work<Input>(
+                [consumer](const Input& input) {
+                    if constexpr (OperationConsumer<C>) {
+                        return consumer->apply_operation(input);
+                    } else {
+                        return consumer->process(input);
                     }
-                    static_cast<void>(done->push(std::move(result)));
-                }));
-                return true;
-            };
-            out.finish = [done, running, handler]() mutable {
-                bool finished = false;
-                done->drain([&](std::optional<Result>&& result) {
-                    finished = true;
-                    if (result) {
-                        handler(*result);
-                    }
-                });
-                return finished;
-            };
+                },
+                std::move(handler));
         }
         return out;
     }
 
-    void add_consumer(Consumer consumer, bool spans);
+    void add_consumer(Consumer consumer, bool spans, size_t cut);
     void set_span_limit(double max_seconds);
-    static void deliver(State& state, const Delivery& samples, bool spans);
+    static void deliver(State& state, const Delivery& heard, bool spans, size_t cut);
     static Vruta::GraphicsRoutine attend(std::shared_ptr<State> state);
 
     std::shared_ptr<Buffers::BufferManager> m_buffer_manager;
     std::shared_ptr<Vruta::TaskScheduler> m_scheduler;
     std::shared_ptr<Buffers::AudioBuffer> m_source;
     std::optional<uint32_t> m_channel;
-    CaptureBuilder m_capture;
+    [[nodiscard]] Cut& voiced_cut(size_t cut) const;
+
+    std::vector<std::unique_ptr<Cut>> m_cuts;
+    std::shared_ptr<Kakshya::DynamicSoundStream> m_record;
+    uint32_t m_record_channel { 0 };
     std::shared_ptr<BufferPipeline> m_pipeline;
     std::shared_ptr<State> m_state;
     std::shared_ptr<Vruta::Routine> m_routine;

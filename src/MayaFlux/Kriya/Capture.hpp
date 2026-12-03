@@ -10,6 +10,10 @@ namespace Buffers {
     class VKBuffer;
 }
 
+namespace Kakshya {
+    class DynamicSoundStream;
+}
+
 namespace Kriya {
 
     class BufferOperation;
@@ -205,6 +209,9 @@ namespace Kriya {
         float m_overlap_ratio {};
 
         std::function<bool()> m_stop_condition;
+        std::function<std::span<const std::pair<uint64_t, uint64_t>>()> m_origin;
+        std::shared_ptr<Kakshya::DynamicSoundStream> m_keep;
+        uint32_t m_keep_channel {};
         OperationFunction m_data_ready_callback;
         std::function<void(uint32_t)> m_cycle_callback;
         std::function<void(const Kakshya::DataVariant&, uint32_t)> m_data_expired_callback;

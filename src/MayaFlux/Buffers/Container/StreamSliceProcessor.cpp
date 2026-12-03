@@ -132,6 +132,7 @@ void StreamSliceProcessor::processing_function(const std::shared_ptr<Buffer>& bu
     std::ranges::fill(dst, 0.0);
 
     for (auto& slot : m_slots) {
+        slot.visited.clear();
         if (!slot.slice.active || !slot.slice.stream || !slot.proc)
             continue;
 
@@ -148,6 +149,8 @@ void StreamSliceProcessor::processing_function(const std::shared_ptr<Buffer>& bu
 
         apply_slice(slot.slice, *slot.proc);
         slot.proc->process(slot.slice.stream);
+        const auto read = slot.proc->visited();
+        slot.visited.assign(read.begin(), read.end());
 
         if (offset > 0) {
             slot.proc->set_frames_per_block(m_frames_per_block);

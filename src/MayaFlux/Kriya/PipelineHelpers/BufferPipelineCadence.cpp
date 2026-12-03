@@ -2,13 +2,35 @@
 
 #include "MayaFlux/Buffers/AudioBuffer.hpp"
 #include "MayaFlux/Journal/Archivist.hpp"
+#include "MayaFlux/Kakshya/Source/DynamicSoundStream.hpp"
 #include "MayaFlux/Kriya/Awaiters/DelayAwaiters.hpp"
 #include "MayaFlux/Transitive/Memory/RingBuffer.hpp"
 
 namespace MayaFlux::Kriya {
 
 struct BufferPipeline::CaptureQueues {
+    using Stretch = std::pair<uint64_t, uint64_t>;
+
+    /**
+     * Says where the samples from index on came from. With end zero they follow
+     * one another from first; otherwise they were read from [first, end).
+     */
+    struct Mark {
+        uint64_t index;
+        uint64_t first;
+        uint64_t end;
+    };
+
     using Queue = Memory::LockFreeQueue<double, k_capture_queue_samples>;
+    using Marks = Memory::LockFreeQueue<Mark, size_t { 1 } << 13>;
+
+    /** Held samples that share one account of where they came from. */
+    struct Run {
+        size_t samples { 0 };
+        uint64_t first { 0 };
+        bool follows { false };
+        std::vector<Stretch> read {};
+    };
 
     struct Lane {
         size_t operation;
@@ -16,30 +38,131 @@ struct BufferPipeline::CaptureQueues {
         bool process_source;
         OperationFunction on_data;
         std::function<bool()> gate;
+        std::function<std::span<const Stretch>()> origin;
+        std::shared_ptr<Kakshya::DynamicSoundStream> keep;
+        uint32_t keep_channel;
         std::unique_ptr<Queue> queue;
+        std::unique_ptr<Marks> marks;
 
         BufferCapture::CaptureMode mode;
         uint32_t blocks;
         uint32_t window;
         uint32_t hop;
+
+        uint64_t seen { 0 };
+        uint64_t pushed { 0 };
+        uint64_t expected { std::numeric_limits<uint64_t>::max() };
+
         std::vector<double> held {};
+        std::vector<Run> runs {};
+        std::optional<Mark> pending {};
+        std::vector<Stretch> delivered {};
+        uint64_t taken { 0 };
         bool fresh { false };
+
+        /** One block, on the capture side. False when part of it could not be queued. */
+        [[nodiscard]] size_t offer(std::span<const double> data, std::span<const Stretch> read, uint64_t first)
+        {
+            if (origin) {
+                for (const auto& [from, to] : read) {
+                    if (!marks->push({ .index = pushed, .first = from, .end = to })) {
+                        return data.size();
+                    }
+                }
+            } else if (first != expected && !marks->push({ .index = pushed, .first = first, .end = 0 })) {
+                return data.size();
+            }
+
+            size_t count = 0;
+            while (count < data.size() && queue->push(data[count])) {
+                ++count;
+            }
+            pushed += count;
+            expected = first + count;
+            return data.size() - count;
+        }
 
         /** Join what the queue holds onto what is already held. */
         void take()
         {
             while (const auto sample = queue->pop()) {
+                bool opened = false;
+                while (true) {
+                    if (!pending) {
+                        pending = marks->pop();
+                    }
+                    if (!pending || pending->index != taken) {
+                        break;
+                    }
+                    if (!opened) {
+                        runs.emplace_back();
+                        opened = true;
+                    }
+                    if (pending->end == 0) {
+                        runs.back().follows = true;
+                        runs.back().first = pending->first;
+                    } else {
+                        runs.back().read.emplace_back(pending->first, pending->end);
+                    }
+                    pending.reset();
+                }
                 held.push_back(*sample);
+                ++runs.back().samples;
+                ++taken;
                 fresh = true;
             }
             if (mode == BufferCapture::CaptureMode::CIRCULAR && held.size() > window) {
-                held.erase(held.begin(), held.end() - window);
+                forget(held.size() - window);
+            }
+        }
+
+        /** Where the oldest count held samples came from, touching stretches joined. */
+        [[nodiscard]] std::vector<Stretch> stretches(size_t count) const
+        {
+            std::vector<Stretch> out;
+            const auto add = [&out](Stretch stretch) {
+                if (!out.empty() && stretch.first >= out.back().first && stretch.first <= out.back().second) {
+                    out.back().second = std::max(out.back().second, stretch.second);
+                } else {
+                    out.push_back(stretch);
+                }
+            };
+            for (const auto& run : runs) {
+                const size_t part = std::min(count, run.samples);
+                if (part == 0) {
+                    continue;
+                }
+                if (run.follows) {
+                    add({ run.first, run.first + part });
+                } else {
+                    std::ranges::for_each(run.read, add);
+                }
+                count -= part;
+            }
+            return out;
+        }
+
+        /** Drop the oldest count held samples. The newest run stays, for what follows it without a mark. */
+        void forget(size_t count)
+        {
+            held.erase(held.begin(), held.begin() + static_cast<std::ptrdiff_t>(count));
+            while (count > 0) {
+                auto& run = runs.front();
+                if (runs.size() > 1 && run.samples <= count) {
+                    count -= run.samples;
+                    runs.erase(runs.begin());
+                    continue;
+                }
+                run.samples -= count;
+                run.first += count;
+                count = 0;
             }
         }
 
         /** The next delivery the capture's settings are satisfied by, if there is one. */
         [[nodiscard]] std::optional<std::vector<double>> next()
         {
+            delivered.clear();
             size_t size = 0;
             size_t advance = 0;
 
@@ -57,6 +180,7 @@ struct BufferPipeline::CaptureQueues {
                     return std::nullopt;
                 }
                 fresh = false;
+                delivered = stretches(held.size());
                 return held;
             default:
                 size = held.size();
@@ -68,7 +192,8 @@ struct BufferPipeline::CaptureQueues {
                 return std::nullopt;
             }
             std::vector<double> out(held.begin(), held.begin() + static_cast<std::ptrdiff_t>(size));
-            held.erase(held.begin(), held.begin() + static_cast<std::ptrdiff_t>(advance));
+            delivered = stretches(size);
+            forget(advance);
             return out;
         }
     };
@@ -113,7 +238,11 @@ void BufferPipeline::execute_capture_to_frame(uint64_t max_cycles)
                 .process_source = op.m_capture.get_processing_control() == BufferCapture::ProcessingControl::ON_CAPTURE,
                 .on_data = op.m_capture.m_data_ready_callback,
                 .gate = mode == BufferCapture::CaptureMode::TRIGGERED ? op.m_capture.m_stop_condition : std::function<bool()> {},
+                .origin = op.m_capture.m_origin,
+                .keep = op.m_capture.m_keep,
+                .keep_channel = op.m_capture.m_keep_channel,
                 .queue = std::make_unique<CaptureQueues::Queue>(),
+                .marks = std::make_unique<CaptureQueues::Marks>(),
                 .mode = mode,
                 .blocks = std::max(op.m_capture.get_cycle_count(), 1U),
                 .window = window,
@@ -147,6 +276,18 @@ uint64_t BufferPipeline::dropped_samples() const
     return m_capture_queues ? m_capture_queues->dropped.load(std::memory_order_relaxed) : 0;
 }
 
+std::vector<std::pair<uint64_t, uint64_t>> BufferPipeline::capture_stretches(size_t operation) const
+{
+    if (m_capture_queues) {
+        for (const auto& lane : m_capture_queues->lanes) {
+            if (lane.operation == operation) {
+                return lane.delivered;
+            }
+        }
+    }
+    return {};
+}
+
 void BufferPipeline::stop_capture()
 {
     if (m_capture_routine && m_scheduler) {
@@ -172,19 +313,20 @@ Vruta::SoundRoutine BufferPipeline::capture_into_queues(std::shared_ptr<CaptureQ
                 lane.source->process_default();
             }
             const auto& data = lane.source->get_data();
+            const uint64_t first = lane.seen;
+            lane.seen += data.size();
 
-            if (lane.mode == BufferCapture::CaptureMode::TRIGGERED && !(lane.gate && lane.gate())) {
-                if (lane.on_data) {
-                    Kakshya::DataVariant block = std::vector<double>(data.begin(), data.end());
-                    lane.on_data(block, cycle);
-                }
-                continue;
+            if (lane.keep) {
+                static_cast<void>(lane.keep->append_frames(data, lane.keep_channel));
             }
 
-            for (size_t i = 0; i < data.size(); ++i) {
-                if (!lane.queue->push(data[i])) {
-                    queues->dropped.fetch_add(data.size() - i, std::memory_order_relaxed);
-                    break;
+            const auto read = lane.origin ? lane.origin() : std::span<const CaptureQueues::Stretch> {};
+            const bool sounding = !lane.origin || !read.empty();
+            const bool refused = lane.mode == BufferCapture::CaptureMode::TRIGGERED && !(lane.gate && lane.gate());
+
+            if (sounding && !refused) {
+                if (const size_t lost = lane.offer(data, read, first); lost > 0) {
+                    queues->dropped.fetch_add(lost, std::memory_order_relaxed);
                 }
             }
 

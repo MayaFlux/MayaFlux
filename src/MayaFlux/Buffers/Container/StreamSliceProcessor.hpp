@@ -77,6 +77,18 @@ public:
     [[nodiscard]] const Kakshya::StreamSlice& slice(size_t index) const { return m_slots[index].slice; }
 
     /**
+     * @brief The source frames a slot read in the last block, as CursorAccessProcessor::visited gives them.
+     * @return Empty for a slot that did not sound in that block.
+     */
+    [[nodiscard]] std::span<const std::pair<uint64_t, uint64_t>> visited(size_t index) const
+    {
+        if (index >= m_slots.size()) {
+            return {};
+        }
+        return m_slots[index].visited;
+    }
+
+    /**
      * @brief Check if any slot is active.
      * @return True if any slot is active, false if all are inactive.
      */
@@ -100,6 +112,7 @@ private:
         std::shared_ptr<Kakshya::CursorAccessProcessor> proc;
         uint64_t played {};
         uint32_t offset {};
+        std::vector<std::pair<uint64_t, uint64_t>> visited;
     };
 
     std::vector<Slot> m_slots;
