@@ -74,6 +74,9 @@ namespace detail {
     if (layer.c_in == 0 || layer.c_out == 0 || batch == 0 || t_out == 0) {
         detail::refuse("Conv1d has no input channels, output channels, batch or output length");
     }
+    if (layer.activation > Activation::Gelu) {
+        detail::refuse("Conv1d applies no activation, ReLU, sigmoid or GELU");
+    }
     const uint32_t flags = (bias != 0 ? conv1d_flag_bias : 0U)
         | (layer.relu_input ? conv1d_flag_relu_input : 0U)
         | (static_cast<uint32_t>(layer.activation) << conv1d_activation_shift);
@@ -116,6 +119,9 @@ namespace detail {
     }
     if (layer.c_in % layer.groups != 0 || layer.c_out % layer.groups != 0) {
         detail::refuse("Grouped Conv1d needs channel counts that are multiples of its groups");
+    }
+    if (layer.activation > Activation::Gelu) {
+        detail::refuse("Grouped Conv1d applies no activation, ReLU, sigmoid or GELU");
     }
     const uint32_t flags = (bias != 0 ? conv1d_flag_bias : 0U)
         | (static_cast<uint32_t>(layer.activation) << conv1d_activation_shift);
@@ -316,6 +322,53 @@ namespace detail {
     }
     const LstmPC pc { .x = x, .w_ih = w_ih, .w_hh = w_hh, .b_ih = b_ih, .b_hh = b_hh, .state = state, .hs = hs, .steps = steps, .hidden = hidden };
     return detail::make_stage(lstm_sequence_shader, lstm_workgroup, pc, 1);
+}
+
+/**
+ * @brief One nn_map dispatch: function(scale * x + shift) of rows runs of inner floats.
+ *
+ * Run r is read at src + r * src_stride and written at dst + r * dst_stride,
+ * both in floats, so the same stage applies a function, copies, crops or places
+ * channels. Addresses need only float alignment. dst may be src when the
+ * strides are equal.
+ *
+ * @throws std::invalid_argument When rows or inner is 0, or a stride is shorter than inner while rows exceed 1.
+ */
+[[nodiscard]] inline DependencyStage map_stage(uint64_t src, uint64_t dst, uint32_t rows, uint32_t inner,
+    uint32_t src_stride, uint32_t dst_stride, Activation function = Activation::None, float scale = 1.0F, float shift = 0.0F)
+{
+    if (rows == 0 || inner == 0) {
+        detail::refuse("Map needs at least one run of at least one element");
+    }
+    if (rows > 1 && (src_stride < inner || dst_stride < inner)) {
+        detail::refuse("Map strides must not be shorter than a run");
+    }
+    const MapPC pc { .src = src, .dst = dst, .rows = rows, .inner = inner, .src_stride = src_stride, .dst_stride = dst_stride,
+        .function = static_cast<uint32_t>(function), .scale = scale, .shift = shift, .reserved = 0 };
+    return detail::make_grid_stage(map_shader, pc, static_cast<size_t>(rows) * inner);
+}
+
+/**
+ * @brief One nn_reduce dispatch: [outer, extent, inner] reduced along extent into [outer, inner], times scale.
+ *
+ * A mean is a Sum with a scale of one over extent.
+ *
+ * @param op Sum, Max or Min.
+ * @throws std::invalid_argument When an extent is 0 or the op is another.
+ */
+[[nodiscard]] inline DependencyStage reduce_stage(uint64_t src, uint64_t dst, uint32_t outer, uint32_t extent,
+    uint32_t inner, Portal::Graphics::KernelOp op, float scale = 1.0F)
+{
+    using Portal::Graphics::KernelOp;
+    if (outer == 0 || extent == 0 || inner == 0) {
+        detail::refuse("Reduce needs an outer, a reduced and an inner extent of at least 1");
+    }
+    if (op != KernelOp::Sum && op != KernelOp::Max && op != KernelOp::Min) {
+        detail::refuse("Reduce combines by Sum, Max or Min");
+    }
+    const ReducePC pc { .src = src, .dst = dst, .outer = outer, .extent = extent, .inner = inner,
+        .op = op == KernelOp::Sum ? 0U : (op == KernelOp::Max ? 1U : 2U), .scale = scale, .reserved = 0 };
+    return detail::make_grid_stage(reduce_shader, pc, static_cast<size_t>(outer) * inner);
 }
 
 } // namespace MayaFlux::Yantra::TensorKernels

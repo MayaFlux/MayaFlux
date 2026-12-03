@@ -11,13 +11,16 @@ namespace MayaFlux::Yantra::TensorKernels {
 
 /**
  * @enum Activation
- * @brief Output activation of a layer.
+ * @brief A pointwise function. Convolutions and normalisations apply it to their output and take
+ * None to Gelu; map_stage applies any of them.
  */
 enum class Activation : uint8_t {
     None,
     Relu,
     Sigmoid,
-    Gelu
+    Gelu,
+    Log,
+    Exp
 };
 
 /**

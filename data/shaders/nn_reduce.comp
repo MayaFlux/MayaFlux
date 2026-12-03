@@ -1,0 +1,67 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer SourceRef {
+    float v[];
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer ResultRef {
+    float v[];
+};
+
+layout(push_constant) uniform PC {
+    SourceRef src;
+    ResultRef dst;
+    uint outer;
+    uint extent;
+    uint inner;
+    uint op;
+    float scale;
+    uint reserved;
+} pc;
+
+const uint OP_SUM = 0u;
+const uint OP_MAX = 1u;
+
+uint invocation_index()
+{
+    return gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+}
+
+/**
+ * @brief Reduces a tensor [outer, extent, inner] along extent into [outer, inner], times scale.
+ *
+ * op is 0 sum (compensated), 1 maximum, 2 minimum.
+ */
+void main()
+{
+    const uint idx = invocation_index();
+    if (idx >= pc.outer * pc.inner)
+        return;
+
+    const uint o = idx / pc.inner;
+    const uint i = idx % pc.inner;
+    const uint base = o * pc.extent * pc.inner + i;
+
+    float result;
+    if (pc.op == OP_SUM) {
+        precise float sum = 0.0;
+        precise float carry = 0.0;
+        for (uint l = 0u; l < pc.extent; ++l) {
+            precise float y = pc.src.v[base + l * pc.inner] - carry;
+            precise float t = sum + y;
+            carry = (t - sum) - y;
+            sum = t;
+        }
+        result = sum;
+    } else {
+        result = pc.src.v[base];
+        for (uint l = 1u; l < pc.extent; ++l) {
+            const float x = pc.src.v[base + l * pc.inner];
+            result = pc.op == OP_MAX ? max(result, x) : min(result, x);
+        }
+    }
+    pc.dst.v[idx] = result * pc.scale;
+}
