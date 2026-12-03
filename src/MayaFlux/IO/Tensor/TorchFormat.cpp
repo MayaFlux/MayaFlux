@@ -213,13 +213,15 @@ namespace {
         Global,
         Storage,
         Tensor,
-        Opaque
+        Opaque,
+        Unsupported
     };
 
     struct Storage {
         std::string key;
         Kakshya::TensorDType dtype;
         uint64_t numel {};
+        std::string unsupported;
     };
 
     struct TensorView {
@@ -274,7 +276,7 @@ namespace {
     std::optional<Kakshya::TensorDType> storage_dtype(std::string_view global)
     {
         using Kakshya::TensorDType;
-        static const std::array<std::pair<std::string_view, TensorDType>, 13> table { {
+        static const std::array<std::pair<std::string_view, TensorDType>, 14> table { {
             { "torch DoubleStorage", TensorDType::of<double>() },
             { "torch FloatStorage", TensorDType::of<float>() },
             { "torch HalfStorage", TensorDType::float16() },
@@ -288,6 +290,7 @@ namespace {
             { "torch ComplexFloatStorage", TensorDType::of<std::complex<float>>() },
             { "torch ComplexDoubleStorage", TensorDType::of<std::complex<double>>() },
             { "torch UntypedStorage", TensorDType::of<uint8_t>() },
+            { "torch.storage UntypedStorage", TensorDType::of<uint8_t>() },
         } };
         for (const auto& [name, dtype] : table) {
             if (name == global) {
@@ -295,6 +298,55 @@ namespace {
             }
         }
         return std::nullopt;
+    }
+
+    /** @brief The element type a torch.dtype names, as _rebuild_tensor_v3 records it beside untyped storage. */
+    std::optional<Kakshya::TensorDType> element_dtype(std::string_view global)
+    {
+        using Kakshya::TensorDType;
+        using Kind = Kakshya::TensorDTypeKind;
+        static const std::array<std::pair<std::string_view, TensorDType>, 22> table { {
+            { "torch float64", TensorDType::of<double>() },
+            { "torch float32", TensorDType::of<float>() },
+            { "torch float16", TensorDType::float16() },
+            { "torch bfloat16", TensorDType::bfloat16() },
+            { "torch int64", TensorDType::of<int64_t>() },
+            { "torch int32", TensorDType::of<int32_t>() },
+            { "torch int16", TensorDType::of<int16_t>() },
+            { "torch int8", TensorDType::of<int8_t>() },
+            { "torch uint64", TensorDType::of<uint64_t>() },
+            { "torch uint32", TensorDType::of<uint32_t>() },
+            { "torch uint16", TensorDType::of<uint16_t>() },
+            { "torch uint8", TensorDType::of<uint8_t>() },
+            { "torch bool", TensorDType::of<bool>() },
+            { "torch complex32", { .kind = Kind::COMPLEX, .bits = 32, .lanes = 1 } },
+            { "torch complex64", TensorDType::of<std::complex<float>>() },
+            { "torch complex128", TensorDType::of<std::complex<double>>() },
+            { "torch float8_e4m3fn", { .kind = Kind::FLOAT8_E4M3FN, .bits = 8, .lanes = 1 } },
+            { "torch float8_e4m3fnuz", { .kind = Kind::FLOAT8_E4M3FNUZ, .bits = 8, .lanes = 1 } },
+            { "torch float8_e4m3b11fnuz", { .kind = Kind::FLOAT8_E4M3B11FNUZ, .bits = 8, .lanes = 1 } },
+            { "torch float8_e5m2", { .kind = Kind::FLOAT8_E5M2, .bits = 8, .lanes = 1 } },
+            { "torch float8_e5m2fnuz", { .kind = Kind::FLOAT8_E5M2FNUZ, .bits = 8, .lanes = 1 } },
+            { "torch float8_e8m0fnu", { .kind = Kind::FLOAT8_E8M0FNU, .bits = 8, .lanes = 1 } },
+        } };
+        for (const auto& [name, dtype] : table) {
+            if (name == global) {
+                return dtype;
+            }
+        }
+        return std::nullopt;
+    }
+
+    Ref make_unsupported(std::string reason)
+    {
+        return make_text(Kind::Unsupported, std::move(reason));
+    }
+
+    /** @brief The readable form of a global recorded as "module name". */
+    std::string dotted(std::string global)
+    {
+        std::ranges::replace(global, ' ', '.');
+        return global;
     }
 
     int64_t as_int(const Ref& value, std::string_view what)
@@ -453,7 +505,7 @@ namespace {
             if (pairs.size() % 2 != 0) {
                 throw Malformed("data.pkl sets a key without a value");
             }
-            if (target->kind != Kind::Dict) {
+            if (target->kind != Kind::Dict && target->kind != Kind::Opaque) {
                 return;
             }
             for (size_t i = 0; i < pairs.size(); i += 2) {
@@ -463,11 +515,12 @@ namespace {
 
         static void append_items(const Ref& target, std::vector<Ref> items)
         {
-            if (target->kind != Kind::List) {
-                return;
-            }
-            for (auto& item : items) {
-                target->items.push_back(std::move(item));
+            if (target->kind == Kind::List) {
+                std::ranges::move(items, std::back_inserter(target->items));
+            } else if (target->kind == Kind::Opaque) {
+                for (auto& item : items) {
+                    target->entries.emplace_back(make_int(static_cast<int64_t>(target->entries.size())), std::move(item));
+                }
             }
         }
 
@@ -481,15 +534,17 @@ namespace {
                 throw Malformed("a storage record lacks its type or key");
             }
             const auto dtype = storage_dtype(fields[1]->text);
-            if (!dtype) {
-                throw Malformed("storage type '" + fields[1]->text + "' is not supported");
-            }
             const int64_t numel = as_int(fields[4], "a storage size");
             if (numel < 0) {
                 throw Malformed("a storage has a negative size");
             }
             auto value = make(Kind::Storage);
-            value->storage = Storage { .key = fields[2]->text, .dtype = *dtype, .numel = static_cast<uint64_t>(numel) };
+            value->storage = Storage {
+                .key = fields[2]->text,
+                .dtype = dtype.value_or(Kakshya::TensorDType::of<uint8_t>()),
+                .numel = static_cast<uint64_t>(numel),
+                .unsupported = dtype ? std::string {} : "storage type " + dotted(fields[1]->text) + " is not supported",
+            };
             return value;
         }
 
@@ -497,6 +552,9 @@ namespace {
         {
             if (args.size() < 4 || !args[0] || args[0]->kind != Kind::Storage) {
                 throw Malformed("a tensor record lacks its storage, offset, size or stride");
+            }
+            if (!args[0]->storage->unsupported.empty()) {
+                return make_unsupported(args[0]->storage->unsupported);
             }
             TensorView view { .storage = *args[0]->storage };
             const int64_t offset = as_int(args[1], "a storage offset");
@@ -522,18 +580,63 @@ namespace {
             return value;
         }
 
+        /**
+         * @brief Why the metadata of a tensor record means its stored bytes are not its values.
+         * @return Empty when they are.
+         */
+        static std::string pending_bits(const std::vector<Ref>& args, size_t index)
+        {
+            if (index >= args.size() || !args[index] || args[index]->kind != Kind::Dict) {
+                return {};
+            }
+            for (const auto& [key, flag] : args[index]->entries) {
+                if (!key || !flag || flag->integer == 0) {
+                    continue;
+                }
+                if (key->text == "conj") {
+                    return "it has the conjugate bit set; save it after resolve_conj()";
+                }
+                if (key->text == "neg") {
+                    return "it has the negative bit set; save it after resolve_neg()";
+                }
+            }
+            return {};
+        }
+
+        static Ref rebuild_typed(const std::vector<Ref>& args)
+        {
+            if (args.size() < 7 || !args[0] || args[0]->kind != Kind::Storage || !args[6] || args[6]->kind != Kind::Global) {
+                throw Malformed("a tensor record lacks its storage or element type");
+            }
+            const auto dtype = element_dtype(args[6]->text);
+            if (!dtype) {
+                return make_unsupported("element type " + dotted(args[6]->text) + " is not supported");
+            }
+            if (auto reason = pending_bits(args, 7); !reason.empty()) {
+                return make_unsupported(std::move(reason));
+            }
+            Ref value = rebuild_tensor(args);
+            if (value->kind == Kind::Tensor) {
+                value->tensor->storage.dtype = *dtype;
+            }
+            return value;
+        }
+
         static Ref call(const Ref& callable, const Ref& arguments)
         {
             if (!callable || callable->kind != Kind::Global) {
                 return make(Kind::Opaque);
             }
-            const std::string& name = callable->text;
+            std::string name = callable->text;
+            if (constexpr std::string_view python2 = "__builtin__ "; name.starts_with(python2)) {
+                name.replace(0, python2.size(), "builtins ");
+            }
             static const std::vector<Ref> no_arguments;
             const auto& args = arguments && (arguments->kind == Kind::Tuple || arguments->kind == Kind::List)
                 ? arguments->items
                 : no_arguments;
 
-            if (name == "collections OrderedDict" || name == "builtins dict" || name == "__builtin__ dict") {
+            if (name == "collections OrderedDict" || name == "builtins dict") {
                 auto dict = make(Kind::Dict);
                 if (!args.empty() && args[0] && (args[0]->kind == Kind::List || args[0]->kind == Kind::Tuple)) {
                     for (const auto& pair : args[0]->items) {
@@ -545,7 +648,13 @@ namespace {
                 return dict;
             }
             if (name == "torch._utils _rebuild_tensor_v2" || name == "torch._utils _rebuild_tensor") {
+                if (auto reason = pending_bits(args, 6); !reason.empty()) {
+                    return make_unsupported(std::move(reason));
+                }
                 return rebuild_tensor(args);
+            }
+            if (name == "torch._utils _rebuild_tensor_v3") {
+                return rebuild_typed(args);
             }
             if (name == "torch._utils _rebuild_parameter" || name == "torch._utils _rebuild_parameter_with_state") {
                 return args.empty() ? make(Kind::Opaque) : args[0];
@@ -560,6 +669,13 @@ namespace {
                     sequence->items = args[0]->items;
                 }
                 return sequence;
+            }
+            const bool rebuilds = name.starts_with("torch._utils _rebuild") || name.starts_with("torch._tensor _rebuild");
+            const bool given_tensor = std::ranges::any_of(args, [](const Ref& argument) {
+                return argument && (argument->kind == Kind::Tensor || argument->kind == Kind::Unsupported);
+            });
+            if (rebuilds || given_tensor) {
+                return make_unsupported(dotted(name) + " is not supported");
             }
             return make(Kind::Opaque);
         }
@@ -816,6 +932,7 @@ namespace {
     struct Walk {
         std::vector<std::pair<std::string, TensorView>> tensors;
         std::map<std::string, std::string> metadata;
+        std::vector<std::pair<std::string, std::string>> skipped;
         std::vector<const Value*> active;
         size_t visits {};
     };
@@ -823,6 +940,30 @@ namespace {
     std::string joined(const std::string& path, const std::string& part)
     {
         return path.empty() ? part : path + "." + part;
+    }
+
+    void collect(const Ref& value, const std::string& path, Walk& walk);
+
+    /**
+     * @brief Collect the values of a dictionary. A tensor under a key that cannot name it is reported as skipped.
+     */
+    void collect_entries(const Value& value, const std::string& path, Walk& walk)
+    {
+        for (const auto& [key, item] : value.entries) {
+            if (key && key->kind == Kind::String) {
+                collect(item, joined(path, key->text), walk);
+            } else if (key && key->kind == Kind::Int) {
+                collect(item, joined(path, std::to_string(key->integer)), walk);
+            } else {
+                Walk unnamed { .active = walk.active, .visits = walk.visits };
+                collect(item, path, unnamed);
+                walk.visits = unnamed.visits;
+                const size_t lost = unnamed.tensors.size() + unnamed.skipped.size();
+                for (size_t i = 0; i < lost; ++i) {
+                    walk.skipped.emplace_back(path, "its key is neither a string nor an integer");
+                }
+            }
+        }
     }
 
     /**
@@ -834,7 +975,11 @@ namespace {
      */
     void collect(const Ref& value, const std::string& path, Walk& walk)
     {
-        if (!value || walk.active.size() > max_depth || std::ranges::find(walk.active, value.get()) != walk.active.end()) {
+        if (!value || std::ranges::find(walk.active, value.get()) != walk.active.end()) {
+            return;
+        }
+        if (walk.active.size() > max_depth) {
+            walk.skipped.emplace_back(path, "it is nested deeper than this reader follows");
             return;
         }
         if (++walk.visits > max_visits) {
@@ -845,14 +990,11 @@ namespace {
         case Kind::Tensor:
             walk.tensors.emplace_back(path, *value->tensor);
             break;
+        case Kind::Unsupported:
+            walk.skipped.emplace_back(path, value->text);
+            break;
         case Kind::Dict:
-            for (const auto& [key, item] : value->entries) {
-                if (key && key->kind == Kind::String) {
-                    collect(item, joined(path, key->text), walk);
-                } else if (key && key->kind == Kind::Int) {
-                    collect(item, joined(path, std::to_string(key->integer)), walk);
-                }
-            }
+            collect_entries(*value, path, walk);
             break;
         case Kind::List:
         case Kind::Tuple:
@@ -861,6 +1003,7 @@ namespace {
             }
             break;
         case Kind::Opaque:
+            collect_entries(*value, path, walk);
             for (const auto& state : value->items) {
                 collect(state, path, walk);
             }
@@ -1014,6 +1157,10 @@ bool TorchCheckpointReader::open(const std::string& filepath, FileReadOptions)
         Walk walk;
         collect(root, {}, walk);
         m_metadata = std::move(walk.metadata);
+        for (const auto& [path, reason] : walk.skipped) {
+            MF_WARN(Journal::Component::IO, Journal::Context::FileIO,
+                "TorchCheckpointReader: skipping '{}' in '{}' because {}", path, m_path, reason);
+        }
 
         std::unordered_map<std::string, std::pair<mz_uint, uint64_t>> storages;
         for (auto& [path, view] : walk.tensors) {

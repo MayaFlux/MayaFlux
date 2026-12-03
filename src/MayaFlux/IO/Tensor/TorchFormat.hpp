@@ -18,7 +18,12 @@ namespace Detail {
  * numbers, strings, lists, tuples, dictionaries and tensor descriptions. It
  * never imports or calls anything the pickle names, so opening a checkpoint
  * cannot run code. Objects it does not know become opaque, and the tensors
- * held inside them are still found.
+ * held in their items and state are still found.
+ *
+ * Sparse, quantized, nested and meta tensors, tensors with the conjugate or
+ * negative bit set, and tensors handed to an unknown constructor are not
+ * listed. Each is reported in a warning with its name and the reason, and the
+ * rest of the file stays readable.
  *
  * Every tensor reachable from the saved object is listed, named by its path of
  * dictionary keys and list indices joined with dots: a state_dict gives its own
