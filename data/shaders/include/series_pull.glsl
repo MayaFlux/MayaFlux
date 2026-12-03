@@ -38,7 +38,8 @@ layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer Ser
  * x_min and x_max. kind 0 draws a line, 2 a square at each point, 3 a bar at each point
  * from the baseline level look.z to the value. A raster (kind 1) is count columns by rows
  * rows and reads column c, row r at first + c * stride + r * row_stride; scale 1 maps the
- * natural logarithm of a raster value, with the range in logarithms.
+ * natural logarithm of a raster value, with the range in logarithms. A raster draws the part
+ * of its table from x_min to x_max across and look.z to look.w up, as fractions.
  * bounds is x0, y0, x1, y1 in the space of the batch; look.x is half the ribbon width,
  * half the size of a square or half the width of a bar and look.y the aspect ratio.
  */
@@ -170,8 +171,9 @@ vec3 series_viridis(float t)
 vec3 series_raster_color(vec4 tag, vec2 uv)
 {
     const SeriesRow row = series_row_of(tag.x);
-    const uint column = min(uint(clamp(uv.x, 0.0, 1.0) * float(row.count)), row.count - 1u);
-    const uint line = min(uint(clamp(uv.y, 0.0, 1.0) * float(row.rows)), row.rows - 1u);
+    const vec2 at = clamp(mix(vec2(row.x_min, row.look.z), vec2(row.x_max, row.look.w), clamp(uv, 0.0, 1.0)), 0.0, 1.0);
+    const uint column = min(uint(at.x * float(row.count)), row.count - 1u);
+    const uint line = min(uint(at.y * float(row.rows)), row.rows - 1u);
     float value = series_element(row, row.first + column * row.stride + line * row.row_stride);
     if (row.scale == 1u) {
         value = log(max(value, 1.0e-30));

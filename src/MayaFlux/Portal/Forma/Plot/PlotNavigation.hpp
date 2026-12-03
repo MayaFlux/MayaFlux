@@ -11,9 +11,10 @@ namespace MayaFlux::Portal::Forma::Plot {
  *
  * Content across is record numbers: 0 to records for a raster and 0 to
  * records - 1 for a series, whose points sit on its edges. Content up is rows
- * for a raster and values for a series. Zooming shows a slice of the plot's
- * series, which copies nothing, or narrows its value range. The grid and, for
- * rasters and series across, the smallest extent of @p options are set here.
+ * for a raster and values for a series. A raster zooms and pans smoothly, down
+ * to a fraction of a cell, by narrowing PlotRaster::window. A series shows a
+ * slice of whole records, which copies nothing, and narrows its value range.
+ * The grid and the smallest extents of @p options are set here.
  *
  * The data the plot has now is the whole: after giving it other data, detach
  * and navigate again. Detaching restores that data and range. Tick labels do

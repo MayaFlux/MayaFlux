@@ -16,7 +16,8 @@ namespace MayaFlux::Buffers {
  * point: 0 a line, 2 a square, 3 a bar from a baseline level to the value.
  * A raster (kind 1) is count columns by rows rows: the element of column c and row r is
  * at first + c * stride + r * row_stride, and its value is mapped through the range to a
- * colour.
+ * colour. What of the table is drawn runs from x_min to x_max across its columns and from
+ * look.z to look.w up its rows, as fractions.
  */
 struct SeriesRow {
     /** Device address of element zero of the buffer holding the values. */
@@ -36,9 +37,9 @@ struct SeriesRow {
     /**
      * x is half the ribbon width, the half size of a square or the half width of a bar, in units of the
      * vertical axis, y the aspect ratio of the surface, z the level of a bar's baseline from 0 at the
-     * bottom of bounds to 1 at the top.
+     * bottom of bounds to 1 at the top. A raster reads z and w as the bottom and top of what it draws.
      */
-    glm::vec4 look { 0.005F, 1.F, 0.F, 0.F };
+    glm::vec4 look { 0.005F, 1.F, 0.F, 1.F };
     /** Rows of a raster. */
     uint32_t rows { 1 };
     /** Elements between neighbouring rows of a raster. */
@@ -52,7 +53,7 @@ struct SeriesRow {
     uint32_t x_first { 0 };
     uint32_t x_stride { 1 };
     uint32_t x_encoding { 0 };
-    /** Values mapped to the left and right of bounds. */
+    /** Values mapped to the left and right of bounds. A raster reads them as the left and right of what it draws. */
     float x_min { 0.F };
     float x_max { 1.F };
 };

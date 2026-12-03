@@ -99,6 +99,10 @@ namespace {
             row.rows = data.width;
             row.row_stride = data.element_stride;
             row.scale = raster->logarithmic ? 1U : 0U;
+            row.x_min = raster->window.min.x;
+            row.x_max = raster->window.max.x;
+            row.look.z = raster->window.min.y;
+            row.look.w = raster->window.max.y;
             if (raster->logarithmic) {
                 row.range_min = std::log(std::max(spec.range.min, k_smallest));
                 row.range_max = std::log(std::max(spec.range.max, k_smallest));

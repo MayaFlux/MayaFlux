@@ -49,6 +49,11 @@ struct PlotRaster {
      * that spans orders of magnitude, such as energies.
      */
     bool logarithmic { false };
+    /**
+     * The part of the table drawn across bounds, as fractions of its columns and rows
+     * from the bottom left, 0 to 1. A window narrower than a cell shows part of that cell.
+     */
+    Kinesis::AABB2D window { .min = { 0.F, 0.F }, .max = { 1.F, 1.F } };
 };
 
 /** @brief What a DevicePlot draws with its values. */

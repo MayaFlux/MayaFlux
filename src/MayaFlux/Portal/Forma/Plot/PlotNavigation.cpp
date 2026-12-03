@@ -31,10 +31,11 @@ Navigator navigate(Surface& surface, DevicePlot plot, NavigatorOptions options)
               falling ? Kinesis::AABB1D { .min = height.max, .max = height.min } : height,
               { .min = low, .max = high });
 
-    options.smallest_across = 1.0;
-    options.grid_across = 1.0;
-    options.smallest_up = raster ? 1.0 : (high - low) * 1.0e-6;
-    options.grid_up = raster ? 1.0 : 0.0;
+    constexpr double finest_cell = 1.0 / 64.0;
+    options.smallest_across = raster ? std::max<double>(finest_cell, records * 1.0e-6) : 1.0;
+    options.grid_across = raster ? 0.0 : 1.0;
+    options.smallest_up = raster ? std::max<double>(finest_cell, static_cast<double>(whole.data.width) * 1.0e-6) : (high - low) * 1.0e-6;
+    options.grid_up = 0.0;
 
     auto navigator = Navigator::attach(surface, plot.id(), across, up, options);
 
@@ -43,14 +44,20 @@ Navigator navigate(Surface& surface, DevicePlot plot, NavigatorOptions options)
             return;
         }
         DevicePlotSpec next = plot.spec();
-        next.data = whole.data.slice(
-            static_cast<uint32_t>(std::llround(x.visible.min)),
-            static_cast<uint32_t>(std::llround(x.visible.width())) + (raster ? 0U : 1U));
         if (raster) {
-            next.data = next.data.fields(
-                static_cast<uint32_t>(std::llround(y.visible.min)),
-                static_cast<uint32_t>(std::llround(y.visible.width())));
+            const auto share = [](double value, const Kinesis::AABB1D& full) {
+                return full.width() > 0.0 ? static_cast<float>((value - full.min) / full.width()) : 0.F;
+            };
+            auto look = std::get<PlotRaster>(next.look);
+            look.window = {
+                .min = { share(x.visible.min, x.full), share(y.visible.min, y.full) },
+                .max = { share(x.visible.max, x.full), share(y.visible.max, y.full) },
+            };
+            next.look = look;
         } else {
+            next.data = whole.data.slice(
+                static_cast<uint32_t>(std::llround(x.visible.min)),
+                static_cast<uint32_t>(std::llround(x.visible.width())) + 1U);
             next.range.min = static_cast<float>(falling ? y.visible.max : y.visible.min);
             next.range.max = static_cast<float>(falling ? y.visible.min : y.visible.max);
         }
@@ -66,6 +73,7 @@ Navigator navigate(Surface& surface, DevicePlot plot, NavigatorOptions options)
         DevicePlotSpec next = plot.spec();
         next.data = whole.data;
         next.range = whole.range;
+        next.look = whole.look;
         plot.sync(std::move(next));
     });
 
