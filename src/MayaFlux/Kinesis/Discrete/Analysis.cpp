@@ -687,6 +687,79 @@ double estimate_frequency(
     return sample_rate / (2.0 * mean_half_period);
 }
 
+double refine_fundamental(
+    std::span<const double> data,
+    size_t centre,
+    double estimate,
+    double sample_rate,
+    uint32_t harmonics,
+    double reach_cents,
+    double periods)
+{
+    if (!(estimate > 0.0) || !(sample_rate > 0.0) || data.empty())
+        return estimate;
+
+    constexpr size_t shortest = 512;
+    constexpr size_t longest = 2048;
+    constexpr size_t step = 32;
+    constexpr int iterations = 3;
+    constexpr double two_pi = 2.0 * std::numbers::pi;
+
+    const auto length = static_cast<size_t>(std::clamp(periods * sample_rate / estimate,
+        static_cast<double>(shortest), static_cast<double>(longest)));
+
+    const auto windowed = [&](int64_t middle) {
+        std::vector<double> out(length, 0.0);
+        const int64_t first = middle - static_cast<int64_t>(length / 2);
+        for (size_t i = 0; i < length; ++i) {
+            const int64_t at = first + static_cast<int64_t>(i);
+            if (at >= 0 && at < static_cast<int64_t>(data.size()))
+                out[i] = data[static_cast<size_t>(at)] * (0.5 - 0.5 * std::cos(two_pi * static_cast<double>(i) / static_cast<double>(length - 1)));
+        }
+        return out;
+    };
+    const auto earlier = windowed(static_cast<int64_t>(centre) - static_cast<int64_t>(step / 2));
+    const auto later = windowed(static_cast<int64_t>(centre) + static_cast<int64_t>(step / 2));
+
+    const auto within = [&](double frequency) {
+        return frequency > 0.0 && std::abs(1200.0 * std::log2(frequency / estimate)) <= reach_cents;
+    };
+
+    double refined = estimate;
+    for (int iteration = 0; iteration < iterations; ++iteration) {
+        double weighted = 0.0;
+        double total = 0.0;
+        for (uint32_t k = 1; k <= harmonics; ++k) {
+            const double partial = k * refined;
+            if (partial > 0.475 * sample_rate)
+                break;
+
+            const std::complex<double> turn = std::polar(1.0, -two_pi * partial / sample_rate);
+            std::complex<double> phasor { 1.0, 0.0 };
+            std::complex<double> first {};
+            std::complex<double> second {};
+            for (size_t i = 0; i < length; ++i) {
+                first += earlier[i] * phasor;
+                second += later[i] * phasor;
+                phasor *= turn;
+            }
+
+            const double expected = two_pi * partial * static_cast<double>(step) / sample_rate;
+            const double excess = std::arg(second * std::conj(first) * std::polar(1.0, -expected));
+            const double fundamental = (partial + excess * sample_rate / (two_pi * static_cast<double>(step))) / k;
+            if (!within(fundamental))
+                continue;
+            const double energy = std::norm(first);
+            weighted += energy * fundamental;
+            total += energy;
+        }
+        if (total <= 0.0)
+            break;
+        refined = weighted / total;
+    }
+    return within(refined) ? refined : estimate;
+}
+
 std::vector<size_t> peak_positions(std::span<const double> data, double threshold, size_t min_distance)
 {
     if (data.size() < 3)
