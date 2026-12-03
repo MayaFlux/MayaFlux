@@ -26,7 +26,10 @@ namespace MayaFlux::Yantra {
 enum class PhonemeMethod : uint8_t {
     POSTERIORS, ///< One column per class: the probability of each of the network's classes
     BROAD_CLASSES, ///< Three columns: the summed probability of the vowels, of the consonants, and of everything else
-    HELD_CLASSES ///< Three columns of 0 or 1: whether the frame's centre lies in the estimated range of a vowel, of a consonant, or of neither
+    HELD_CLASSES, ///< Three columns of 0 or 1: whether the frame's centre lies in the estimated range of a vowel, of a consonant, or of neither
+    FAMILIES, ///< One column per family at family_column, the last for everything that is not a phoneme: summed probability
+    HELD_FAMILIES, ///< The columns of FAMILIES, 0 or 1 by the estimated range the frame's centre lies in, the last for no range
+    HELD_PHONEMES ///< One column of 0 or 1 per Phoneme at its value, then one for no range
 };
 
 /**
@@ -68,8 +71,8 @@ MF_DESCRIBE(PhonemeAnalyzerConfig)
  * sample 0 and the last ends with the utterance.
  */
 struct MAYAFLUX_API PhonemeEvent {
-    /** Class of the phoneme, 0 to HubertPhonemeModel::phonemes - 1. */
-    uint32_t phoneme { 0 };
+    /** The phoneme. Its value is the network's class. */
+    Phoneme phoneme {};
     /** Frame it was recognised on. */
     size_t frame { 0 };
     /** First sample of that frame. The frame spans 400 samples from there. */
@@ -139,7 +142,8 @@ MF_DESCRIBE(PhonemeAnalysis)
  * phoneme is the ARPABET symbol, class its class, frame the frame it was
  * recognised on, sample the first sample of that frame, start and end the
  * estimated sample range as in PhonemeEvent, probability what the network gave
- * it on its frame, and vowel is 1 for a vowel and 0 otherwise.
+ * it on its frame, vowel is 1 for a vowel and 0 otherwise, and family is its
+ * PhonemeFamily flag.
  */
 [[nodiscard]] inline Kakshya::CompositeLayout phoneme_record_layout()
 {
@@ -152,6 +156,7 @@ MF_DESCRIBE(PhonemeAnalysis)
     layout.add_field<uint64_t>("end");
     layout.add_field<double>("probability");
     layout.add_field<uint8_t>("vowel");
+    layout.add_field<uint8_t>("family");
     return layout;
 }
 
@@ -183,7 +188,7 @@ inline const Facet<uint32_t> phoneme_class {};
         auto region = Kakshya::Region::audio_span(event.start, event.end - 1,
             first_channel, last_channel, std::string(HubertPhonemeModel::label(event.phoneme)));
         region.set(phoneme_probability, static_cast<double>(event.probability));
-        region.set(phoneme_class, event.phoneme);
+        region.set(phoneme_class, static_cast<uint32_t>(event.phoneme));
         group.add_region(region);
     }
     return group;
@@ -219,10 +224,15 @@ inline const Facet<uint32_t> phoneme_class {};
  * cannot be built without its weights; catalog it with a factory to use it in
  * a grammar. It must not run on the audio thread.
  *
+ * submit, ready and collect run the same analysis without waiting, which is
+ * what lets Kriya::Earshot hook the analyzer, most usefully with on_span, where
+ * each delivery is a whole utterance. The samples must already be 16 kHz.
+ *
  * With a matrix as OutputType the output data is the per frame values the
- * method selects. HELD_CLASSES is the one made for IntervalExtractor: with
+ * method selects. The HELD methods are made for IntervalExtractor, for vowels
+ * and consonants, families or single phonemes: with
  * samples_per_score 320 and min_run, min_gap and padding set for single frames
- * it gives the vowel and consonant intervals of the utterance. With Kakshya::CompositeArray it is one record per recognised
+ * it gives the intervals of each column over the utterance. With Kakshya::CompositeArray it is one record per recognised
  * phoneme in the layout of phoneme_record_layout, whatever the method. The
  * analysis is the same either way.
  */
@@ -311,6 +321,67 @@ public:
     }
 
     /**
+     * @brief Start the analysis of one utterance without waiting for it.
+     *
+     * Poll ready, then collect. One submission is outstanding at a time.
+     *
+     * @return False when an earlier submission has not been collected, or the input could not be submitted.
+     */
+    bool submit(const input_type& data)
+    {
+        if (m_outstanding) {
+            return false;
+        }
+        try {
+            const auto& cfg = this->template config<PhonemeAnalyzerConfig>();
+            if (const std::string reason = diagnose(cfg); !reason.empty()) {
+                error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
+                    std::source_location::current(), "PhonemeAnalyzer: {}", reason);
+            }
+            DataStructureInfo structure_info;
+            const auto samples = samples_of(data, structure_info);
+            if (!network().submit(samples)) {
+                return false;
+            }
+            m_outstanding = Outstanding { .config = cfg, .samples = samples.size() };
+            return true;
+        } catch (const std::exception& e) {
+            MF_ERROR(Journal::Component::Yantra, Journal::Context::ComputeMatrix, "Phoneme submit failed: {}", e.what());
+            return false;
+        }
+    }
+
+    bool submit(const InputType& data)
+    {
+        return this->submit(input_type { data });
+    }
+
+    /** @brief True when nothing is outstanding or the submission has completed. Never waits. */
+    [[nodiscard]] bool ready() const
+    {
+        return !m_outstanding || m_model->ready();
+    }
+
+    /**
+     * @brief The analysis of the outstanding utterance, once it has completed.
+     * @return Nothing when none is outstanding or it has not completed. Never waits.
+     */
+    [[nodiscard]] std::optional<PhonemeAnalysis> collect()
+    {
+        if (!m_outstanding) {
+            return std::nullopt;
+        }
+        auto posteriors = m_model->collect();
+        if (!posteriors) {
+            return std::nullopt;
+        }
+        PhonemeAnalysis analysis = analysis_of(m_outstanding->config, std::move(*posteriors), m_outstanding->samples);
+        m_outstanding.reset();
+        this->store_current_analysis(analysis);
+        return analysis;
+    }
+
+    /**
      * @brief Where the states of the latest utterance are on the device, for a consumer on the same recording.
      */
     [[nodiscard]] HubertPhonemeModel::DeviceBuffer hidden_buffer()
@@ -360,26 +431,10 @@ protected:
                     std::source_location::current(), "PhonemeAnalyzer: {}", reason);
             }
 
-            auto [data_span, structure_info] = OperationHelper::extract_structured_double(
-                const_cast<input_type&>(input));
-
-            if (data_span.size() != 1) {
-                error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
-                    std::source_location::current(), "PhonemeAnalyzer analyses one channel and was given {}", data_span.size());
-            }
-
-            const std::vector<float> samples(data_span[0].begin(), data_span[0].end());
-
-            constexpr size_t classes = HubertPhonemeModel::classes;
-            PhonemeAnalysis analysis;
-            analysis.config = cfg;
-            analysis.posteriors = network().process(samples);
-            analysis.frames = analysis.posteriors.size() / classes;
-            if (cfg.keep_embeddings) {
-                analysis.embeddings = network().hidden_states();
-            }
-            describe_frames(analysis);
-            bound_events(analysis, samples.size());
+            DataStructureInfo structure_info;
+            const auto samples = samples_of(input, structure_info);
+            auto posteriors = network().process(samples);
+            const PhonemeAnalysis analysis = analysis_of(cfg, std::move(posteriors), samples.size());
 
             this->store_current_analysis(analysis);
 
@@ -398,6 +453,36 @@ protected:
     }
 
 private:
+    struct Outstanding {
+        PhonemeAnalyzerConfig config;
+        size_t samples { 0 };
+    };
+
+    static std::vector<float> samples_of(const input_type& input, DataStructureInfo& structure_info)
+    {
+        auto [data_span, info] = OperationHelper::extract_structured_double(const_cast<input_type&>(input));
+        if (data_span.size() != 1) {
+            error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
+                std::source_location::current(), "PhonemeAnalyzer analyses one channel and was given {}", data_span.size());
+        }
+        structure_info = info;
+        return { data_span[0].begin(), data_span[0].end() };
+    }
+
+    PhonemeAnalysis analysis_of(const PhonemeAnalyzerConfig& cfg, std::vector<float> posteriors, size_t samples)
+    {
+        PhonemeAnalysis analysis;
+        analysis.config = cfg;
+        analysis.posteriors = std::move(posteriors);
+        analysis.frames = analysis.posteriors.size() / HubertPhonemeModel::classes;
+        if (cfg.keep_embeddings) {
+            analysis.embeddings = network().hidden_states();
+        }
+        describe_frames(analysis);
+        bound_events(analysis, samples);
+        return analysis;
+    }
+
     HubertPhonemeModel& network() const
     {
         if (!m_model) {
@@ -419,7 +504,7 @@ private:
     {
         if constexpr (CompositeArrayData<OutputType>) {
             structure_info.composite_layout = phoneme_record_layout();
-            std::vector<std::vector<double>> columns(7);
+            std::vector<std::vector<double>> columns(8);
             for (const auto& event : analysis.events) {
                 columns[0].push_back(static_cast<double>(event.phoneme));
                 columns[1].push_back(static_cast<double>(event.frame));
@@ -428,6 +513,7 @@ private:
                 columns[4].push_back(static_cast<double>(event.end));
                 columns[5].push_back(static_cast<double>(event.probability));
                 columns[6].push_back(HubertPhonemeModel::is_vowel(event.phoneme) ? 1.0 : 0.0);
+                columns[7].push_back(static_cast<double>(family_of(event.phoneme)));
             }
             output_type output = this->convert_result(columns, structure_info);
             for (size_t row = 0; row < analysis.events.size(); ++row) {
@@ -453,7 +539,7 @@ private:
             analysis.best.push_back(top);
             analysis.frame_positions.emplace_back(start, start + HubertPhonemeModel::frame_span);
             if (top != previous && top < HubertPhonemeModel::phonemes) {
-                analysis.events.push_back({ .phoneme = top, .frame = frame, .sample = start, .probability = row[top] });
+                analysis.events.push_back({ .phoneme = static_cast<Phoneme>(top), .frame = frame, .sample = start, .probability = row[top] });
             }
             previous = top;
         }
@@ -486,8 +572,8 @@ private:
         for (size_t k = 0; k + 1 < events.size(); ++k) {
             const size_t first = events[k].frame;
             const size_t last = events[k + 1].frame;
-            const uint32_t earlier = events[k].phoneme;
-            const uint32_t later = events[k + 1].phoneme;
+            const auto earlier = static_cast<uint32_t>(events[k].phoneme);
+            const auto later = static_cast<uint32_t>(events[k + 1].phoneme);
 
             double score = 0.0;
             for (size_t frame = first + 1; frame <= last; ++frame) {
@@ -512,8 +598,15 @@ private:
     static std::vector<std::vector<double>> select_values(const PhonemeAnalysis& analysis, PhonemeMethod method)
     {
         constexpr size_t classes = HubertPhonemeModel::classes;
-        if (method == PhonemeMethod::HELD_CLASSES) {
-            std::vector<std::vector<double>> held(3, std::vector<double>(analysis.frames, 0.0));
+        constexpr size_t phonemes = HubertPhonemeModel::phonemes;
+        constexpr size_t families = phoneme_family_columns;
+
+        const auto broad = [](uint32_t phoneme) { return size_t { HubertPhonemeModel::is_vowel(phoneme) ? 0U : 1U }; };
+        const auto family = [](uint32_t phoneme) { return family_column(family_of(static_cast<Phoneme>(phoneme))); };
+        const auto itself = [](uint32_t phoneme) { return static_cast<size_t>(phoneme); };
+
+        const auto held = [&](size_t width, const auto& column_of) {
+            std::vector<std::vector<double>> columns(width, std::vector<double>(analysis.frames, 0.0));
             size_t current = 0;
             for (size_t frame = 0; frame < analysis.frames; ++frame) {
                 const size_t centre = frame * HubertPhonemeModel::frame_hop + HubertPhonemeModel::frame_span / 2;
@@ -521,22 +614,42 @@ private:
                     ++current;
                 }
                 const bool inside = current < analysis.events.size() && analysis.events[current].start <= centre;
-                held[!inside ? 2 : HubertPhonemeModel::is_vowel(analysis.events[current].phoneme) ? 0 : 1][frame] = 1.0;
+                columns[inside ? column_of(static_cast<uint32_t>(analysis.events[current].phoneme)) : width - 1][frame] = 1.0;
             }
-            return held;
-        }
-        const bool broad = method == PhonemeMethod::BROAD_CLASSES;
-        std::vector<std::vector<double>> columns(broad ? 3 : classes, std::vector<double>(analysis.frames, 0.0));
-        for (size_t frame = 0; frame < analysis.frames; ++frame) {
-            const float* row = analysis.posteriors.data() + frame * classes;
-            for (uint32_t index = 0; index < classes; ++index) {
-                if (!broad) {
-                    columns[index][frame] = row[index];
-                } else if (index >= HubertPhonemeModel::phonemes) {
-                    columns[2][frame] += row[index];
-                } else {
-                    columns[HubertPhonemeModel::is_vowel(index) ? 0 : 1][frame] += row[index];
+            return columns;
+        };
+
+        const auto summed = [&](size_t width, const auto& column_of) {
+            std::vector<std::vector<double>> columns(width, std::vector<double>(analysis.frames, 0.0));
+            for (size_t frame = 0; frame < analysis.frames; ++frame) {
+                const float* row = analysis.posteriors.data() + frame * classes;
+                for (uint32_t index = 0; index < classes; ++index) {
+                    columns[index < phonemes ? column_of(index) : width - 1][frame] += row[index];
                 }
+            }
+            return columns;
+        };
+
+        switch (method) {
+        case PhonemeMethod::BROAD_CLASSES:
+            return summed(3, broad);
+        case PhonemeMethod::HELD_CLASSES:
+            return held(3, broad);
+        case PhonemeMethod::FAMILIES:
+            return summed(families, family);
+        case PhonemeMethod::HELD_FAMILIES:
+            return held(families, family);
+        case PhonemeMethod::HELD_PHONEMES:
+            return held(phonemes + 1, itself);
+        case PhonemeMethod::POSTERIORS:
+        default:
+            break;
+        }
+
+        std::vector<std::vector<double>> columns(classes, std::vector<double>(analysis.frames, 0.0));
+        for (size_t frame = 0; frame < analysis.frames; ++frame) {
+            for (size_t index = 0; index < classes; ++index) {
+                columns[index][frame] = analysis.posteriors[frame * classes + index];
             }
         }
         return columns;
@@ -545,6 +658,7 @@ private:
     std::shared_ptr<const Kakshya::TensorSet> m_weights;
     std::shared_ptr<GpuDispatchRecorder> m_recording;
     mutable std::unique_ptr<HubertPhonemeModel> m_model;
+    std::optional<Outstanding> m_outstanding;
 };
 
 /// Standard phoneme analyzer: DataVariant -> MatrixXd

@@ -25,7 +25,8 @@ namespace MayaFlux::Yantra {
 enum class PhonemeSelection : uint8_t {
     ALL, ///< Every recognised phoneme
     VOWELS, ///< Vowel phonemes only
-    CONSONANTS ///< Phonemes that are not vowels
+    CONSONANTS, ///< Phonemes that are not vowels
+    LISTED ///< The phonemes named in PhonemeExtractorConfig::phonemes or belonging to one of its families
 };
 
 /**
@@ -35,9 +36,10 @@ enum class PhonemeSelection : uint8_t {
  * Vowels are periodic and most consonants are not, so a vowel range that
  * strays into a burst or a fricative loses that part. A voiced consonant such
  * as m or n is periodic too and is not removed. Off by default, because it
- * runs a waveform analysis over the whole recording. It acts on the audio and
- * region outputs when the selection is VOWELS; records, which describe what
- * was recognised, and the other selections are not changed.
+ * runs a waveform analysis over the whole recording. It acts on the vowel
+ * ranges of the audio and region outputs when the selection is VOWELS, or is
+ * LISTED and takes in a vowel. Consonant ranges, records, which describe what
+ * was recognised, and the ALL and CONSONANTS selections are not changed.
  *
  * A window is voiced when its periodicity, divided by the share of pairs its
  * lag can pair, is at least threshold. A voiced window stands for the hop
@@ -62,6 +64,12 @@ struct VoicingGate {
  * SpeechSegmenter, except that max_run is held to what one call of the phoneme
  * network accepts and measure is ignored. merge_adjacent joins output ranges
  * that touch, for slicing. gate trims vowel ranges to voiced stretches.
+ *
+ * With method LISTED the output holds every phoneme in phonemes, for instance
+ * { Phoneme::S, Phoneme::SH } or phonemes_from_text("S SH Z"), and every
+ * phoneme of a family in families, for instance
+ * PhonemeFamily::NASAL | PhonemeFamily::LIQUID. The other selections read
+ * neither.
  */
 struct PhonemeExtractorConfig : ExtractorConfig {
     /** Which phonemes the output holds, as a PhonemeSelection value. */
@@ -74,6 +82,12 @@ struct PhonemeExtractorConfig : ExtractorConfig {
     SpeechSettings speech {};
     /** Trims vowel ranges to voiced stretches. */
     VoicingGate gate {};
+    /** Phonemes the LISTED selection keeps. */
+    std::vector<Phoneme> phonemes {};
+    /** Families the LISTED selection keeps, besides phonemes, as PhonemeFamily flags. */
+    Reflect::EnumByte<PhonemeFamily> families {};
+    /** Also keep the phoneme network's state of every frame, 768 values each. */
+    bool keep_embeddings { false };
 };
 
 MF_DESCRIBE(PhonemeExtractorConfig)
@@ -108,6 +122,13 @@ MF_DESCRIBE(PhonemeExtractorConfig)
  * probabilities, confidence and speech_embeddings are the speech network's, as
  * in SpeechSegmentation. event_confidence is the mean speech probability over
  * each event's estimated range, which is low where a range runs into a pause.
+ *
+ * posteriors has one entry per speech interval: the probability of every class
+ * on every frame, HubertPhonemeModel::classes values a frame, frame 0 starting
+ * where the interval does and each next one frame_hop samples later. The entry
+ * is empty for an interval shorter than one frame. So event k was recognised in
+ * posteriors[segments[k]] at row events[k].frame. embeddings is laid out the
+ * same way, hidden_width values a frame, and is empty unless kept.
  */
 struct PhonemeExtraction {
     /** Settings the extraction was produced under. */
@@ -128,6 +149,10 @@ struct PhonemeExtraction {
     std::vector<double> event_confidence;
     /** The speech network's recurrent output of every chunk, kept on request. */
     std::vector<float> speech_embeddings;
+    /** Class probabilities of every frame, per speech interval. */
+    std::vector<std::vector<float>> posteriors;
+    /** The phoneme network's state of every frame, per speech interval, kept on request. */
+    std::vector<std::vector<float>> embeddings;
 };
 
 MF_DESCRIBE(PhonemeExtraction)
@@ -206,6 +231,11 @@ public:
     {
         if (config.gate.enabled && (!std::isfinite(config.gate.threshold) || config.gate.threshold <= 0.0 || config.gate.hop == 0)) {
             return "gate threshold must be finite and greater than 0, and its hop greater than 0";
+        }
+        if (static_cast<PhonemeSelection>(config.method) == PhonemeSelection::LISTED) {
+            if (config.phonemes.empty() && !any_flag(static_cast<PhonemeFamily>(config.families))) {
+                return "the LISTED selection needs at least one of phonemes or families";
+            }
         }
         return SpeechSegmenter<>::diagnose(speech_segmenter_config(config));
     }
@@ -296,12 +326,21 @@ private:
         PhonemeAnalyzerConfig settings;
         settings.method = PhonemeMethod::HELD_CLASSES;
         settings.sample_rate = config.sample_rate;
+        settings.keep_embeddings = config.keep_embeddings;
         return settings;
     }
 
     static bool gate_applies(const PhonemeExtractorConfig& cfg)
     {
-        return cfg.gate.enabled && static_cast<PhonemeSelection>(cfg.method) == PhonemeSelection::VOWELS;
+        if (!cfg.gate.enabled) {
+            return false;
+        }
+        const auto selection = static_cast<PhonemeSelection>(cfg.method);
+        if (selection != PhonemeSelection::LISTED) {
+            return selection == PhonemeSelection::VOWELS;
+        }
+        return has_flag(static_cast<PhonemeFamily>(cfg.families), PhonemeFamily::VOWEL)
+            || std::ranges::any_of(cfg.phonemes, [](Phoneme phoneme) { return HubertPhonemeModel::is_vowel(phoneme); });
     }
 
     std::vector<std::pair<size_t, size_t>> find_voiced(std::span<const double> samples, const PhonemeExtractorConfig& cfg)
@@ -328,7 +367,7 @@ private:
             if (event.end <= event.start) {
                 continue;
             }
-            if (!gated) {
+            if (!gated || !HubertPhonemeModel::is_vowel(event.phoneme)) {
                 pieces.push_back({ event.start, event.end, row });
                 continue;
             }
@@ -341,14 +380,23 @@ private:
 
     void recognise_phonemes(std::span<const double> samples, PhonemeExtraction& record)
     {
+        m_phonemes.set_config(phoneme_settings(record.config));
+        record.posteriors.resize(record.speech.size());
+        if (record.config.keep_embeddings) {
+            record.embeddings.resize(record.speech.size());
+        }
         for (uint32_t index = 0; index < record.speech.size(); ++index) {
             const auto [first, last] = record.speech[index];
             if (last <= first || last > samples.size() || last - first < HubertPhonemeModel::frame_span) {
                 continue;
             }
             const auto part = samples.subspan(first, last - first);
-            const auto analysis = m_phonemes.analyze_phonemes(
+            auto analysis = m_phonemes.analyze_phonemes(
                 std::vector<Kakshya::DataVariant> { std::vector<double>(part.begin(), part.end()) });
+            record.posteriors[index] = std::move(analysis.posteriors);
+            if (record.config.keep_embeddings) {
+                record.embeddings[index] = std::move(analysis.embeddings);
+            }
             for (auto event : analysis.events) {
                 event.sample += first;
                 event.start += first;
@@ -370,9 +418,12 @@ private:
         record.event_confidence = Kinesis::Discrete::interval_weighted_mean(values, SileroVadModel::chunk_samples, ranges);
     }
 
-    static bool is_selected(const PhonemeEvent& event, PhonemeSelection selection)
+    static bool is_selected(const PhonemeEvent& event, const PhonemeExtractorConfig& config)
     {
-        switch (selection) {
+        switch (static_cast<PhonemeSelection>(config.method)) {
+        case PhonemeSelection::LISTED:
+            return std::ranges::find(config.phonemes, event.phoneme) != config.phonemes.end()
+                || any_flag(static_cast<PhonemeFamily>(config.families) & family_of(event.phoneme));
         case PhonemeSelection::VOWELS:
             return HubertPhonemeModel::is_vowel(event.phoneme);
         case PhonemeSelection::CONSONANTS:
@@ -385,10 +436,9 @@ private:
 
     static std::vector<size_t> selected_rows(const PhonemeExtraction& record)
     {
-        const auto selection = static_cast<PhonemeSelection>(record.config.method);
         std::vector<size_t> rows;
         for (size_t row = 0; row < record.events.size(); ++row) {
-            if (is_selected(record.events[row], selection)) {
+            if (is_selected(record.events[row], record.config)) {
                 rows.push_back(row);
             }
         }
@@ -409,7 +459,7 @@ private:
     {
         if constexpr (CompositeArrayData<OutputType>) {
             info.composite_layout = phoneme_extraction_layout();
-            std::vector<std::vector<double>> columns(8);
+            std::vector<std::vector<double>> columns(9);
             for (const size_t row : rows) {
                 const auto& event = record.events[row];
                 columns[0].push_back(static_cast<double>(event.phoneme));
@@ -419,7 +469,8 @@ private:
                 columns[4].push_back(static_cast<double>(event.end));
                 columns[5].push_back(static_cast<double>(event.probability));
                 columns[6].push_back(HubertPhonemeModel::is_vowel(event.phoneme) ? 1.0 : 0.0);
-                columns[7].push_back(static_cast<double>(record.segments[row]));
+                columns[7].push_back(static_cast<double>(family_of(event.phoneme)));
+                columns[8].push_back(static_cast<double>(record.segments[row]));
             }
             output_type output = this->convert_result(columns, info);
             for (size_t k = 0; k < rows.size(); ++k) {
@@ -433,7 +484,7 @@ private:
                 auto region = Kakshya::Region::audio_span(piece.start, piece.end - 1, 0, 0,
                     std::string(HubertPhonemeModel::label(event.phoneme)));
                 region.set(phoneme_probability, static_cast<double>(event.probability));
-                region.set(phoneme_class, event.phoneme);
+                region.set(phoneme_class, static_cast<uint32_t>(event.phoneme));
                 region.set(speech_probability, record.event_confidence[piece.row]);
                 group.add_region(region);
             }

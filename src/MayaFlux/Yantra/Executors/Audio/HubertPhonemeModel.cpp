@@ -30,13 +30,29 @@ namespace {
     constexpr std::array<uint32_t, k_feature_layers> k_feature_kernels { 10, 3, 3, 3, 3, 2, 2 };
     constexpr std::array<uint32_t, k_feature_layers> k_feature_strides { 5, 2, 2, 2, 2, 2, 2 };
 
-    constexpr std::array<std::string_view, k_classes> k_labels {
-        "AA", "AE", "AH", "AO", "AW", "AY", "B", "CH", "D", "DH", "EH", "ER", "EY", "F", "G", "HH", "IH", "IY", "JH", "K",
-        "L", "M", "N", "NG", "OW", "OY", "P", "R", "S", "SH", "T", "TH", "UH", "UW", "V", "W", "Y", "Z", "ZH",
-        "[UNK]", "[PAD]", "<s>", "</s>"
-    };
+    static_assert(Reflect::enum_count<Phoneme>() == HubertPhonemeModel::phonemes);
+
+    constexpr std::array<std::string_view, k_classes> k_labels = [] {
+        std::array<std::string_view, k_classes> out {};
+        for (const auto phoneme : Reflect::get_enum_values<Phoneme>()) {
+            out[static_cast<size_t>(phoneme)] = Reflect::enum_to_string(phoneme);
+        }
+        out[HubertPhonemeModel::phonemes] = "[UNK]";
+        out[HubertPhonemeModel::blank_class] = "[PAD]";
+        out[HubertPhonemeModel::blank_class + 1] = "<s>";
+        out[HubertPhonemeModel::blank_class + 2] = "</s>";
+        return out;
+    }();
 
     constexpr std::array<uint32_t, 15> k_vowels { 0, 1, 2, 3, 4, 5, 10, 11, 12, 16, 17, 24, 25, 32, 33 };
+
+    constexpr std::array<PhonemeFamily, k_classes> k_families = [] {
+        std::array<PhonemeFamily, k_classes> out {};
+        for (const auto phoneme : Reflect::get_enum_values<Phoneme>()) {
+            out[static_cast<size_t>(phoneme)] = family_of(phoneme);
+        }
+        return out;
+    }();
 
     enum Front : size_t {
         FeatureWeight0,
@@ -229,6 +245,12 @@ namespace {
 }
 
 struct HubertPhonemeModel::Impl {
+    struct Outstanding {
+        uint32_t frames { 0 };
+        Portal::Graphics::FenceID fence { Portal::Graphics::INVALID_FENCE };
+    };
+
+    std::optional<Outstanding> outstanding;
     std::shared_ptr<GpuDispatchRecorder> recording;
     std::unique_ptr<ShaderExecutionContext<>> context;
     TensorKernels::PackedWeights front;
@@ -305,7 +327,14 @@ struct HubertPhonemeModel::Impl {
         context->upload_shared_raw(0, Audio, reinterpret_cast<const uint8_t*>(normalised.data()), normalised.size() * sizeof(float));
     }
 
-    [[nodiscard]] std::vector<float> run(std::span<const float> samples)
+    [[nodiscard]] std::vector<float> read_posteriors(uint32_t frames)
+    {
+        std::vector<float> rows(static_cast<size_t>(k_classes) * frames);
+        context->download_shared(0, Posterior, rows.data(), rows.size() * sizeof(float));
+        return frame_major(rows, k_classes, frames);
+    }
+
+    [[nodiscard]] uint32_t record(std::span<const float> samples)
     {
         const auto lengths = feature_lengths(samples.size());
         const uint32_t frames = lengths.back();
@@ -371,10 +400,7 @@ struct HubertPhonemeModel::Impl {
 
         context->record_stages(stages);
         resident = frames;
-
-        std::vector<float> rows(static_cast<size_t>(k_classes) * frames);
-        context->download_shared(0, Posterior, rows.data(), rows.size() * sizeof(float));
-        return frame_major(rows, k_classes, frames);
+        return frames;
     }
 };
 
@@ -406,7 +432,7 @@ bool HubertPhonemeModel::is_vowel(uint32_t index) noexcept
 
 PhonemeVocabulary HubertPhonemeModel::vocabulary() noexcept
 {
-    return { k_labels, phonemes, blank_class, k_vowels };
+    return { k_labels, phonemes, blank_class, k_vowels, k_families };
 }
 
 uint32_t HubertPhonemeModel::frame_count(size_t samples) noexcept
@@ -433,19 +459,64 @@ HubertPhonemeModel::HubertPhonemeModel(const Kakshya::TensorSet& weights, std::s
 
 HubertPhonemeModel::~HubertPhonemeModel() = default;
 
+namespace {
+
+    void check_length(size_t samples)
+    {
+        if (samples > HubertPhonemeModel::max_samples) {
+            error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
+                std::source_location::current(),
+                "HubertPhonemeModel: an utterance of {} samples is longer than the {} one call accepts; run it in pieces, for instance the intervals a voice activity analysis gives",
+                samples, HubertPhonemeModel::max_samples);
+        }
+    }
+
+}
+
 std::vector<float> HubertPhonemeModel::process(std::span<const float> samples)
 {
-    if (samples.size() > max_samples) {
-        error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
-            std::source_location::current(),
-            "HubertPhonemeModel: an utterance of {} samples is longer than the {} one call accepts; run it in pieces, for instance the intervals a voice activity analysis gives",
-            samples.size(), max_samples);
+    if (m_impl->outstanding) {
+        error<std::logic_error>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
+            std::source_location::current(), "HubertPhonemeModel: an earlier submit has not been collected");
     }
+    check_length(samples.size());
     if (samples.size() < frame_span) {
         m_impl->resident = 0;
         return {};
     }
-    return m_impl->run(samples);
+    return m_impl->read_posteriors(m_impl->record(samples));
+}
+
+bool HubertPhonemeModel::submit(std::span<const float> samples)
+{
+    if (m_impl->outstanding) {
+        return false;
+    }
+    check_length(samples.size());
+    Impl::Outstanding outstanding;
+    if (samples.size() < frame_span) {
+        m_impl->resident = 0;
+    } else {
+        outstanding.frames = m_impl->record(samples);
+        outstanding.fence = m_impl->recording->submit();
+    }
+    m_impl->outstanding = outstanding;
+    return true;
+}
+
+bool HubertPhonemeModel::ready() const
+{
+    return !m_impl->outstanding || m_impl->recording->is_complete(m_impl->outstanding->fence);
+}
+
+std::optional<std::vector<float>> HubertPhonemeModel::collect()
+{
+    if (!m_impl->outstanding || !ready()) {
+        return std::nullopt;
+    }
+    const uint32_t frames = m_impl->outstanding->frames;
+    m_impl->outstanding.reset();
+    return frames > 0 ? m_impl->read_posteriors(frames) : std::vector<float> {};
 }
 
 std::vector<float> HubertPhonemeModel::hidden_states()
