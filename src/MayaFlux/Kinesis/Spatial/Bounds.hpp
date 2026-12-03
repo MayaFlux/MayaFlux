@@ -44,6 +44,17 @@ struct AABB1D {
     {
         return { .min = min - margin, .max = max + margin };
     }
+
+    /** @brief What both intervals cover, which is a single point where they only touch, or nothing. */
+    [[nodiscard]] std::optional<AABB1D> intersection(const AABB1D& other) const noexcept
+    {
+        if (!overlaps(other)) {
+            return std::nullopt;
+        }
+        return AABB1D { .min = std::max<double>(min, other.min), .max = std::min<double>(max, other.max) };
+    }
+
+    [[nodiscard]] bool operator==(const AABB1D&) const noexcept = default;
 };
 
 // =============================================================================
