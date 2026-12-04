@@ -38,6 +38,8 @@ public:
         Target target { targets::cpu };
         Fitness fitness;
         bool sticky { false };
+        /** @brief The shared_ptr to the constructed implementation, as the type it was cataloged with. */
+        std::any instance;
     };
 
     /** @brief Catalog an implementation for an enum vocabulary. A factory may supply its dependencies. */
@@ -142,6 +144,7 @@ private:
                 }
                 using Input = std::remove_cvref_t<decltype(std::declval<typename Op::input_type>().data)>;
                 using Output = std::remove_cvref_t<decltype(std::declval<typename Op::output_type>().data)>;
+                std::any instance = operation;
                 std::shared_ptr<ComputeOperation<Input, Output>> base = std::move(operation);
                 return Binding {
                     .type = std::type_index(typeid(Op)),
@@ -158,6 +161,7 @@ private:
                     .target = target_of_v<Op>,
                     .fitness = fitness_of<Op>(),
                     .sticky = stateful_v<Op>,
+                    .instance = std::move(instance),
                 };
             });
         return *this;

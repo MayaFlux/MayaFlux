@@ -94,6 +94,46 @@ public:
     }
 
     /**
+     * @brief The operation added as OpClass, when there is exactly one.
+     * @return Null when there is none or more than one.
+     */
+    template <typename OpClass>
+    [[nodiscard]] std::shared_ptr<OpClass> get_operation()
+    {
+        const auto names = m_operations.list_names_by_type<OpClass>();
+        return names.size() == 1 ? m_operations.get<OpClass>(names.front()) : nullptr;
+    }
+
+    /** @brief The names of the operations added as OpClass, in no particular order. */
+    template <typename OpClass>
+    [[nodiscard]] std::vector<std::string> list_operations() const
+    {
+        return m_operations.list_names_by_type<OpClass>();
+    }
+
+    /**
+     * @brief Remove every operation added as OpClass.
+     * @return How many were removed.
+     */
+    template <typename OpClass>
+    size_t remove_operations()
+    {
+        return m_operations.remove_by_type<OpClass>();
+    }
+
+    /**
+     * @brief The type a named operation was added as, or nothing when there is none.
+     *
+     * For code that cannot name the type. It is the type get_operation() answers
+     * to, which is the static type of the pointer given to add_operation(): an
+     * operation added through a base pointer reports the base.
+     */
+    [[nodiscard]] std::optional<std::type_index> operation_type(const std::string& name) const
+    {
+        return m_operations.get_type(name);
+    }
+
+    /**
      * @brief Remove a named operation from this matrix
      * @param name Operation name to remove
      * @return true if removed successfully
@@ -445,6 +485,19 @@ public:
         m_profiling_enabled = enabled;
     }
 
+    /** @brief Whether execution times are measured. */
+    [[nodiscard]] bool is_profiling() const { return m_profiling_enabled; }
+
+    /** @brief The timeout given to each execution's context, zero for none. */
+    [[nodiscard]] std::chrono::milliseconds get_default_timeout() const { return m_default_timeout; }
+
+    [[nodiscard]] size_t get_total_executions() const { return m_total_executions.load(); }
+
+    [[nodiscard]] size_t get_failed_executions() const { return m_failed_executions.load(); }
+
+    /** @brief Mean execution time in milliseconds, measured only while profiling. */
+    [[nodiscard]] double get_average_execution_time() const { return m_average_execution_time.load(); }
+
     /**
      * @brief Get execution statistics
      */
@@ -628,6 +681,9 @@ public:
     {
         return m_last_error;
     }
+
+    /** @brief The operation type of the last error, typeid(void) when none or when it escaped a chain. */
+    [[nodiscard]] std::type_index get_last_error_type() const { return m_last_error_type; }
 
     /**
      * @brief Block until all in-flight async chains complete.

@@ -51,8 +51,9 @@ namespace detail {
 
 /**
  * @brief A value as text: a number, `true` or `false`, a string, an enumerator
- *        name, or space separated components or elements of a sequence of
- *        numbers. Any other type gives its short type name.
+ *        name, the names of the flags set, or space separated components or
+ *        elements of a sequence of numbers or enumerators. Any other type gives
+ *        its short type name.
  */
 template <typename T>
 [[nodiscard]] std::string value_text(const T& value)
@@ -65,6 +66,18 @@ template <typename T>
         return std::string(std::string_view(value));
     } else if constexpr (std::is_enum_v<T>) {
         if constexpr (Reflect::is_enum_listable<T>) {
+            if constexpr (Reflect::FlagSet<T>) {
+                static constexpr auto choices = Reflect::enum_choices<T>();
+                std::string out;
+                for (size_t i = 0; i < choices.second; ++i) {
+                    if (!has_flag(value, choices.first[i]))
+                        continue;
+                    if (!out.empty())
+                        out += ' ';
+                    out += Reflect::enum_to_string(choices.first[i]);
+                }
+                return out;
+            }
             const auto name = Reflect::enum_to_string(value);
             if (!name.empty())
                 return std::string(name);
@@ -83,7 +96,8 @@ template <typename T>
         }
         return out;
     } else if constexpr (std::ranges::input_range<const T>) {
-        if constexpr (std::is_arithmetic_v<std::ranges::range_value_t<const T>>) {
+        using Element = std::ranges::range_value_t<const T>;
+        if constexpr (std::is_arithmetic_v<Element> || std::is_enum_v<Element>) {
             std::string out;
             for (const auto element : value) {
                 if (!out.empty())
@@ -106,7 +120,8 @@ template <typename T>
  * The type is fixed when made; as() returns the functions only for that type.
  * The key identifies what is reached, FacetMember<&S::m>::id() for a member,
  * and facets carry whatever a consumer of one kind wants to attach. An accessor
- * of an enum whose enumerators can be listed carries its ControlType there.
+ * of an enum whose enumerators can be listed, or of a vector of one, carries
+ * its ControlType there.
  */
 class Accessor {
 public:
@@ -151,6 +166,26 @@ public:
     [[nodiscard]] std::any from_number(double value) const
     {
         return m_writable && m_from_number ? m_from_number(value) : std::any {};
+    }
+
+    /**
+     * @brief Which of ControlType::names are chosen, as indices, for a flag enum or a vector of an enum.
+     * @return Nothing for any other type, or when there is nothing to read.
+     */
+    [[nodiscard]] std::optional<std::vector<size_t>> chosen() const
+    {
+        return m_chosen ? m_chosen() : std::nullopt;
+    }
+
+    /**
+     * @brief The value choosing these means, in this accessor's type.
+     *
+     * A vector keeps the order given. Empty for any other type, a read only
+     * accessor or an index outside the names.
+     */
+    [[nodiscard]] std::any from_chosen(std::span<const size_t> indices) const
+    {
+        return m_writable && m_from_chosen ? m_from_chosen(indices) : std::any {};
     }
 
     /**
@@ -231,8 +266,14 @@ public:
             };
         }
         if constexpr (std::is_enum_v<T>) {
-            if constexpr (Reflect::is_enum_listable<T>)
+            if constexpr (Reflect::is_enum_listable<T>) {
                 out.facets.set(control_type_of<T>());
+                if constexpr (Reflect::FlagSet<T>)
+                    out.offer_flags<T>(access->read);
+            }
+        } else if constexpr (Reflect::EnumSequence<T>) {
+            out.facets.set(control_type_of<T>());
+            out.offer_sequence<T>(access->read);
         }
         return out;
     }
@@ -245,6 +286,69 @@ public:
     }
 
 private:
+    template <typename T>
+    void offer_flags(const std::function<std::optional<T>()>& read)
+    {
+        static constexpr auto choices = Reflect::enum_choices<T>();
+
+        if (read) {
+            m_chosen = [read]() -> std::optional<std::vector<size_t>> {
+                const auto value = read();
+                if (!value)
+                    return std::nullopt;
+                std::vector<size_t> indices;
+                for (size_t i = 0; i < choices.second; ++i) {
+                    if (has_flag(*value, choices.first[i]))
+                        indices.push_back(i);
+                }
+                return indices;
+            };
+        }
+        m_from_chosen = [](std::span<const size_t> indices) -> std::any {
+            T bits {};
+            for (const size_t index : indices) {
+                if (index >= choices.second)
+                    return {};
+                bits |= choices.first[index];
+            }
+            return bits;
+        };
+    }
+
+    template <typename T>
+    void offer_sequence(const std::function<std::optional<T>()>& read)
+    {
+        using E = typename Reflect::SequencedEnum<T>::type;
+        static constexpr auto choices = Reflect::enum_choices<E>();
+
+        if (read) {
+            m_chosen = [read]() -> std::optional<std::vector<size_t>> {
+                const auto value = read();
+                if (!value)
+                    return std::nullopt;
+                std::vector<size_t> indices;
+                for (const E element : *value) {
+                    for (size_t i = 0; i < choices.second; ++i) {
+                        if (choices.first[i] == element) {
+                            indices.push_back(i);
+                            break;
+                        }
+                    }
+                }
+                return indices;
+            };
+        }
+        m_from_chosen = [](std::span<const size_t> indices) -> std::any {
+            T value;
+            for (const size_t index : indices) {
+                if (index >= choices.second)
+                    return {};
+                value.push_back(choices.first[index]);
+            }
+            return value;
+        };
+    }
+
     std::shared_ptr<const void> m_access;
     std::function<std::shared_ptr<const void>()> m_strip;
     std::function<std::string()> m_text;
@@ -252,6 +356,8 @@ private:
     std::function<std::optional<double>()> m_number;
     std::function<std::any(double)> m_from_number;
     std::function<bool(const std::any&)> m_assign;
+    std::function<std::optional<std::vector<size_t>>()> m_chosen;
+    std::function<std::any(std::span<const size_t>)> m_from_chosen;
     bool m_writable {};
 };
 

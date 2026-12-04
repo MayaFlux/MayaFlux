@@ -188,6 +188,49 @@ EnumType string_to_enum_or_throw_case_insensitive(std::string_view str,
     return *result;
 }
 
+/** @brief An enum whose values are bits that combine, as one declared with MF_BITMASK_OPERATORS. */
+template <typename E>
+concept FlagSet = std::is_enum_v<E> && requires(E flags) { any_flag(flags); };
+
+/** @brief The enum a vector holds, as `type`. Empty for anything else. */
+template <typename T>
+struct SequencedEnum { };
+
+template <typename E, typename A>
+    requires std::is_enum_v<E>
+struct SequencedEnum<std::vector<E, A>> {
+    using type = E;
+};
+
+/** @brief A vector of an enum whose enumerators can be listed. */
+template <typename T>
+concept EnumSequence = requires { typename SequencedEnum<T>::type; }
+    && is_enum_listable<typename SequencedEnum<T>::type>;
+
+/**
+ * @brief The enumerators of E that can each be chosen, and how many there are.
+ *
+ * Every one of a plain enum. For a FlagSet only those of a single bit, so
+ * neither the empty set nor a named combination is among them.
+ */
+template <typename E>
+    requires std::is_enum_v<E>
+[[nodiscard]] constexpr auto enum_choices() noexcept
+{
+    constexpr auto all = get_enum_values<E>();
+    std::array<E, all.size()> choices {};
+    size_t count = 0;
+    for (const E value : all) {
+        if constexpr (FlagSet<E>) {
+            using U = std::make_unsigned_t<std::underlying_type_t<E>>;
+            if (!std::has_single_bit(static_cast<U>(value)))
+                continue;
+        }
+        choices[count++] = value;
+    }
+    return std::pair { choices, count };
+}
+
 /**
  * @struct EnumByte
  * @brief Stores a scoped enum in its underlying integer type.

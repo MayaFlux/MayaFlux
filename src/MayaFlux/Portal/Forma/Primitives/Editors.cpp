@@ -6,6 +6,7 @@
 
 #include "MayaFlux/Portal/Forma/Context.hpp"
 #include "MayaFlux/Portal/Forma/Forma.hpp"
+#include "MayaFlux/Portal/Forma/Layer.hpp"
 
 namespace MayaFlux::Portal::Forma {
 
@@ -43,7 +44,7 @@ Editor dropdown_editor()
         .rows = 1.F,
         .place = [](Presented& view, const Accessor& accessor) -> std::shared_ptr<Arranged> {
             const ControlType* type = accessor.facets.get<ControlType>();
-            if (!type || !type->enumeration || type->names.empty() || type->names.size() != type->values.size())
+            if (!type || !type->enumeration || type->combines || type->names.empty() || type->names.size() != type->values.size())
                 return nullptr;
 
             const auto now = accessor.number();
@@ -80,6 +81,82 @@ Editor dropdown_editor()
 
             return Arranged::element(view.surface().layer_ptr(), id, one_row(view),
                 [dropdown](const Kinesis::AABB2D& to) { dropdown->reposition(to); });
+        },
+    };
+}
+
+Editor choice_editor(uint32_t per_row, glm::vec3 off, glm::vec3 on)
+{
+    return {
+        .rows = 1.F,
+        .place = [per_row, off, on](Presented& view, const Accessor& accessor) -> std::shared_ptr<Arranged> {
+            const ControlType* type = accessor.facets.get<ControlType>();
+            if (!type || !type->combines || type->names.empty())
+                return nullptr;
+
+            const auto now = accessor.chosen();
+            if (!now)
+                return nullptr;
+
+            const std::span<const std::string_view> names = type->names;
+            const auto params = [off, on, height = static_cast<uint32_t>(view.row_pixels())](bool chosen) {
+                return Portal::Text::PressParams {
+                    .color = { 0.92F, 0.92F, 0.94F, 1.F },
+                    .background = glm::vec4(chosen ? on : off, 1.F),
+                    .render_bounds = { 64, height },
+                    .budget_h = height,
+                };
+            };
+
+            const auto box = first_box(view);
+            auto grid = Arranged::group(Kinesis::grid_partition(per_row));
+            std::vector<uint32_t> ids;
+            ids.reserve(names.size());
+
+            for (size_t i = 0; i < names.size(); ++i) {
+                const std::string name(names[i]);
+                const bool chosen = std::ranges::find(*now, i) != now->end();
+                auto element = Element {}
+                                   .with_name(name)
+                                   .with_bounds(box)
+                                   .with_buffer(internal::atelier().batch_slice(
+                                       view.surface(), Graphics::PrimitiveTopology::TRIANGLE_LIST))
+                                   .with_text(name, params(chosen), box);
+                const uint32_t id = view.surface().layer().add(element).id();
+                ids.push_back(id);
+                view.adopt(id);
+
+                view.surface().ctx().on_press(id, IO::MouseButtons::Left,
+                    [weak = view.weak_from_this(), target = &accessor, i](uint32_t, glm::vec2) {
+                        const auto held = weak.lock();
+                        if (!held || held->closed())
+                            return;
+                        auto next = target->chosen();
+                        if (!next)
+                            return;
+                        if (std::erase(*next, i) == 0)
+                            next->push_back(i);
+                        held->enter(*target, target->from_chosen(*next));
+                    });
+
+                grid->add(Arranged::element(view.surface().layer_ptr(), id, one_row(view)));
+            }
+
+            view.watch(ids.front(),
+                [shown = view.weak_from_this(), target = &accessor, ids, names, params, seen = *now]() mutable {
+                    const auto held = shown.lock();
+                    auto next = target->chosen();
+                    if (!held || !next || *next == seen)
+                        return;
+                    seen = std::move(*next);
+                    for (size_t i = 0; i < ids.size(); ++i) {
+                        if (auto* element = held->surface().layer().get(ids[i]))
+                            element->set_text(std::string(names[i]),
+                                params(std::ranges::find(seen, i) != seen.end()));
+                    }
+                });
+
+            return grid;
         },
     };
 }

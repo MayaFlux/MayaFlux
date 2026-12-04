@@ -25,7 +25,10 @@ struct ControlType {
 
     bool enumeration {};
 
-    /** @brief Enumerator names of an enum, in order. */
+    /** @brief Any set of the names may be chosen: a flag enum, or a vector of an enum. */
+    bool combines {};
+
+    /** @brief Enumerator names of an enum, in order. For a flag enum, those of a single bit. */
     std::span<const std::string_view> names;
 
     /** @brief The number each enumerator is held as, in the order of names. */
@@ -38,21 +41,42 @@ template <typename T>
 {
     if constexpr (std::is_enum_v<T>) {
         if constexpr (Reflect::is_enum_listable<T>) {
-            static constexpr auto names = Reflect::get_enum_names<T>();
-            static constexpr auto values = [] {
-                constexpr auto enumerators = Reflect::get_enum_values<T>();
-                std::array<double, enumerators.size()> result {};
-                for (size_t i = 0; i < enumerators.size(); ++i) {
-                    result[i] = static_cast<double>(static_cast<std::underlying_type_t<T>>(enumerators[i]));
+            static constexpr auto choices = Reflect::enum_choices<T>();
+            static constexpr auto names = [] {
+                std::array<std::string_view, choices.first.size()> result {};
+                for (size_t i = 0; i < choices.second; ++i) {
+                    result[i] = Reflect::enum_to_string(choices.first[i]);
                 }
                 return result;
             }();
-            static const ControlType type { .id = typeid(T), .enumeration = true, .names = names, .values = values };
+            static constexpr auto values = [] {
+                std::array<double, choices.first.size()> result {};
+                for (size_t i = 0; i < choices.second; ++i) {
+                    result[i] = static_cast<double>(static_cast<std::underlying_type_t<T>>(choices.first[i]));
+                }
+                return result;
+            }();
+            static const ControlType type {
+                .id = typeid(T),
+                .enumeration = true,
+                .combines = Reflect::FlagSet<T>,
+                .names = std::span<const std::string_view>(names).first(choices.second),
+                .values = std::span<const double>(values).first(choices.second),
+            };
             return type;
         } else {
             static const ControlType type { .id = typeid(T), .enumeration = true };
             return type;
         }
+    } else if constexpr (Reflect::EnumSequence<T>) {
+        using E = typename Reflect::SequencedEnum<T>::type;
+        static const ControlType type {
+            .id = typeid(T),
+            .combines = true,
+            .names = control_type_of<E>().names,
+            .values = control_type_of<E>().values,
+        };
+        return type;
     } else {
         static const ControlType type { .id = typeid(T), .number = std::is_arithmetic_v<T> && !std::same_as<T, bool> };
         return type;
