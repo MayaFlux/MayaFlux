@@ -250,7 +250,7 @@ void PhysicsOperator::read_controls(PhysicsControls& controls) const
     controls.interaction_radius.observe(m_interaction_radius);
     controls.spring_stiffness.observe(m_spring_stiffness);
     controls.repulsion_strength.observe(m_repulsion_strength);
-    controls.spatial_interactions.observe(m_spatial_interactions_enabled ? 1.0 : 0.0);
+    controls.spatial_interactions.observe(m_spatial_interactions_enabled);
     controls.point_size.observe(m_point_size);
     controls.attraction_strength.observe(m_attraction_strength);
     controls.turbulence.observe(m_turbulence_strength);
@@ -261,9 +261,9 @@ void PhysicsOperator::read_controls(PhysicsControls& controls) const
     controls.bounds_mode.observe(m_bounds_mode);
     controls.bond_stiffness.observe(m_bond_stiffness);
     controls.bond_rest_length.observe(m_bond_rest_length);
-    controls.bonds_enabled.observe(m_bonds_enabled ? 1.0 : 0.0);
+    controls.bonds_enabled.observe(m_bonds_enabled);
     controls.internal_dt.observe(m_internal_dt);
-    controls.force_internal_dt.observe(m_force_internal_dt ? 1.0 : 0.0);
+    controls.force_internal_dt.observe(m_force_internal_dt);
 }
 
 void PhysicsOperator::apply_controls()

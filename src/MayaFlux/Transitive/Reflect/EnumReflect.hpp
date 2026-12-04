@@ -103,6 +103,15 @@ std::vector<std::string> get_enum_names_lowercase() noexcept
 }
 
 /**
+ * @brief Whether the enumerators of E can be listed.
+ *
+ * False for an enum whose values all lie outside magic_enum's range. The
+ * functions below do not compile for such an enum.
+ */
+template <typename EnumType>
+inline constexpr bool is_enum_listable = magic_enum::detail::is_reflected_v<EnumType, magic_enum::detail::subtype_v<EnumType>>;
+
+/**
  * @brief Get all enum values as strings (original case)
  * @tparam EnumType Any enum type
  * @return Vector of all enum value names
