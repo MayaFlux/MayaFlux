@@ -32,6 +32,7 @@ struct Description<::MayaFlux::Yantra::TemporalTransformerConfig> {
             Member<&::MayaFlux::Yantra::TemporalTransformerConfig::contour_positions> { "contour_positions" },
             Member<&::MayaFlux::Yantra::TemporalTransformerConfig::contour_frequencies> { "contour_frequencies" },
             Member<&::MayaFlux::Yantra::TemporalTransformerConfig::contour_confidence> { "contour_confidence" },
+            Member<&::MayaFlux::Yantra::TemporalTransformerConfig::contour_targets> { "contour_targets" },
             Member<&::MayaFlux::Yantra::TemporalTransformerConfig::confidence_threshold> { "confidence_threshold" },
         };
     }

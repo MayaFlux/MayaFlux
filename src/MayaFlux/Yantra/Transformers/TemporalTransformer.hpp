@@ -61,6 +61,8 @@ struct TemporalTransformerConfig : TransformerConfig {
     std::vector<double> contour_frequencies;
     /** PITCH_SYNCHRONOUS: confidence at each contour position. Empty takes every point as pitched. */
     std::vector<double> contour_confidence;
+    /** PITCH_SYNCHRONOUS: pitch in Hz wanted at each contour position, 0 to keep pitch_ratio there. Empty for none. */
+    std::vector<double> contour_targets;
     /** PITCH_SYNCHRONOUS: a point below this confidence is unpitched. */
     double confidence_threshold { 0.5 };
 };
@@ -158,7 +160,7 @@ protected:
             }
             return apply_per_channel(input, [&cfg, &frequencies](std::span<const double> ch) {
                 return D::pitch_synchronous_overlap_add(ch, cfg.contour_positions, frequencies,
-                    cfg.sample_rate, cfg.pitch_ratio, cfg.stretch_factor);
+                    cfg.sample_rate, cfg.pitch_ratio, cfg.stretch_factor, cfg.contour_targets);
             });
         }
         default:

@@ -220,7 +220,7 @@ Navigator Navigator::attach(
     };
 
     using Type = Core::WindowEventType;
-    listen(Type::MOUSE_BUTTON_PRESSED, IO::MouseButtons::Left, [](State& self, const Core::WindowEvent&, glm::vec2 at) {
+    listen(Type::MOUSE_BUTTON_PRESSED, options.select_button, [](State& self, const Core::WindowEvent&, glm::vec2 at) {
         self.pressed = at;
     });
     listen(Type::MOUSE_BUTTON_PRESSED, IO::MouseButtons::Middle, [](State& self, const Core::WindowEvent&, glm::vec2 at) {
@@ -234,7 +234,7 @@ Navigator Navigator::attach(
             }
         };
     };
-    ctx.subscribe_drag(element, IO::MouseButtons::Left,
+    ctx.subscribe_drag(element, options.select_button,
         dragging(&State::pressed, [](State& self, glm::vec2 at) { self.stretch_to(at); }),
         dragging(&State::pressed, [](State& self, glm::vec2) {
             self.choose(std::nullopt);
