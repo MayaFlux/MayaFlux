@@ -58,6 +58,16 @@ struct ColorPicker {
     /// @brief Set by place(); moves the placed parts into a Scrollable.
     std::function<void(Scrollable&, Layer&)> m_track;
 
+    /// @brief Set by place().
+    std::function<void(Kinesis::AABB2D)> m_reposition;
+
+    /**
+     * @brief Move or resize the whole picker.
+     *
+     * Valid after place(). A picker tracked by a Scrollable is moved by that panel instead.
+     */
+    MAYAFLUX_API ColorPicker& reposition(Kinesis::AABB2D bounds);
+
     /** @brief Scroll the placed picker with @p panel, drawing and hit regions together. */
     ColorPicker& track(Scrollable& panel, Layer& layer)
     {

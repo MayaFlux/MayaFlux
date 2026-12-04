@@ -12,6 +12,7 @@ class FormaBuffer;
 namespace MayaFlux::Portal::Forma {
 
 class Context;
+class Layer;
 class Surface;
 
 /**
@@ -311,6 +312,8 @@ private:
     ///        happens after they were registered - the same reason params
     ///        is a shared_ptr instead of a captured-by-value copy.
     std::shared_ptr<Kinesis::AABB2D> m_live_bounds;
+
+    std::weak_ptr<Layer> m_layer;
 
     void wire(Context& ctx);
 };

@@ -151,6 +151,53 @@ void Scrollable::scroll_by(Layer& layer, glm::vec2 delta)
     reflow(*scroll, *offset, *m_tracked, layer, m_indicator.get());
 }
 
+Scrollable& Scrollable::reposition(Layer& layer, Kinesis::AABB2D viewport)
+{
+    if (!scroll || !m_tracked)
+        return *this;
+
+    const glm::vec2 delta { viewport.min.x - viewport_bounds.min.x, viewport.max.y - viewport_bounds.max.y };
+    viewport_bounds = viewport;
+    scroll->viewport_bounds = viewport;
+
+    buf.submit(Kinesis::filled_rect(viewport, glm::vec4(m_background, 1.F)));
+    layer.clip_batch(buf.buffer(), viewport);
+    layer.set_bounds(viewport_id, viewport);
+
+    for (auto& tracked : *m_tracked) {
+        tracked.base_bounds = tracked.base_bounds.translated(delta);
+        layer.set_clip(tracked.id, viewport);
+    }
+
+    measure_content();
+    scroll_by(layer, { 0.F, 0.F });
+    return *this;
+}
+
+Scrollable& Scrollable::rebase(Layer& layer, uint32_t id, Kinesis::AABB2D bounds)
+{
+    if (!scroll || !m_tracked)
+        return *this;
+
+    const auto found = std::ranges::find(*m_tracked, id, &Tracked::id);
+    if (found == m_tracked->end())
+        return *this;
+
+    found->base_bounds = bounds.translated(-scroll->offset);
+    measure_content();
+    scroll_by(layer, { 0.F, 0.F });
+    return *this;
+}
+
+void Scrollable::measure_content()
+{
+    scroll->content_bounds = viewport_bounds;
+    for (const auto& tracked : *m_tracked) {
+        scroll->content_bounds.min = glm::min(scroll->content_bounds.min, tracked.base_bounds.min);
+        scroll->content_bounds.max = glm::max(scroll->content_bounds.max, tracked.base_bounds.max);
+    }
+}
+
 Scrollable& Scrollable::indicator(Surface& surface, Mapped<glm::vec2> el, Kinesis::AABB2D track)
 {
     if (!scroll || !offset || !m_tracked || !m_indicator)

@@ -511,6 +511,18 @@ void Context::move_focus(std::optional<uint32_t> target, glm::vec2 ndc)
     }
 }
 
+void Context::unwire(uint32_t id)
+{
+    const auto found = m_callbacks.find(id);
+    if (found == m_callbacks.end())
+        return;
+
+    ElementCallbacks kept;
+    kept.subscribers = std::move(found->second.subscribers);
+    kept.drag_subscribers = std::move(found->second.drag_subscribers);
+    found->second = std::move(kept);
+}
+
 void Context::unbind(uint32_t id)
 {
     if (m_focused == id)

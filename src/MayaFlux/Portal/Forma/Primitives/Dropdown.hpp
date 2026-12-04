@@ -64,6 +64,16 @@ struct Dropdown {
     /// @brief Set by place(); moves the header and list into a Scrollable.
     std::function<void(Scrollable&, Layer&)> m_track;
 
+    /// @brief Set by place().
+    std::function<void(Kinesis::AABB2D)> m_reposition;
+
+    /**
+     * @brief Move or resize the header, with the list under it in rows of the header's height.
+     *
+     * Valid after place(). A dropdown tracked by a Scrollable is moved by that panel instead.
+     */
+    MAYAFLUX_API Dropdown& reposition(Kinesis::AABB2D header);
+
     /**
      * @brief Scroll the placed dropdown with @p panel.
      *

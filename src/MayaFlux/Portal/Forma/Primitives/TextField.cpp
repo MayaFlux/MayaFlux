@@ -308,6 +308,7 @@ TextField& TextField::place(
 
     render_tail(*slice, state->value, *params);
 
+    m_layer = surface.layer_ptr();
     wire(surface.ctx());
 
     return *this;
@@ -540,6 +541,9 @@ TextField& TextField::scrollable(
 
 void TextField::reposition(Kinesis::AABB2D new_bounds)
 {
+    if (const auto layer = m_layer.lock())
+        layer->set_bounds(element_id, new_bounds);
+
     field_bounds = new_bounds;
     if (m_live_bounds)
         *m_live_bounds = new_bounds;

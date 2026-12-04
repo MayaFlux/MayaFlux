@@ -226,6 +226,23 @@ struct Scrollable {
     MAYAFLUX_API void scroll_by(Layer& layer, glm::vec2 delta);
 
     /**
+     * @brief Move or resize the viewport, carrying the tracked content with its top left corner.
+     *
+     * The scroll offset is kept, within what the new size allows. cursor_out
+     * and an indicator's drag region are not moved.
+     *
+     * @param layer Layer the viewport and every tracked element were registered on.
+     */
+    MAYAFLUX_API Scrollable& reposition(Layer& layer, Kinesis::AABB2D viewport);
+
+    /**
+     * @brief Give a tracked element new bounds, as seen now, such as after laying it out again.
+     *
+     * Its reposition callback is called. An id that is not tracked is ignored.
+     */
+    MAYAFLUX_API Scrollable& rebase(Layer& layer, uint32_t id, Kinesis::AABB2D bounds);
+
+    /**
      * @brief A self-contained wheel-scroll handler bound to this
      *        Scrollable's own state.
      *
@@ -291,6 +308,8 @@ struct Scrollable {
     MAYAFLUX_API Scrollable& indicator(Surface& surface, Mapped<glm::vec2> el, Kinesis::AABB2D track);
 
 private:
+    void measure_content();
+
     std::shared_ptr<std::vector<Tracked>> m_tracked;
     std::shared_ptr<Mapped<glm::vec2>> m_indicator;
 };

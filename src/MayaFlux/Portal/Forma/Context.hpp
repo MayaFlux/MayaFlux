@@ -330,6 +330,15 @@ public:
     void unbind(uint32_t id);
 
     /**
+     * @brief Drop an element's own callbacks and keep its subscriptions.
+     *
+     * Removes what the on_ calls and wire_drag set, so a Form can be wired
+     * again, such as after it is made for another region. What subscribe() and
+     * subscribe_drag() added stays, and so do focus, hover and a drag in progress.
+     */
+    void unwire(uint32_t id);
+
+    /**
      * @brief Called when a key is pressed while the element has focus.
      *
      * Focus is transferred on mouse press. The callback fires only once per
