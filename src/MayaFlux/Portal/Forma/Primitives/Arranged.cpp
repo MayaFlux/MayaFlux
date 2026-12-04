@@ -26,7 +26,14 @@ std::shared_ptr<Arranged> Arranged::element(
     const std::shared_ptr<Layer>& layer, uint32_t id, Claim claim, Place place)
 {
     const std::weak_ptr<Layer> weak = layer;
+    std::function<void(const Kinesis::AABB2D&, glm::uvec2)> fit;
     if (!place) {
+        fit = [weak, id](const Kinesis::AABB2D& box, glm::uvec2 extent) {
+            const auto held = weak.lock();
+            auto* target = held ? held->get(id) : nullptr;
+            if (target && target->text_slice && extent.x > 0 && extent.y > 0)
+                target->refit(row_pixel_dims(extent, box.min.x, box.max.x, box.height()));
+        };
         place = [weak, id](const Kinesis::AABB2D& box) {
             const auto held = weak.lock();
             auto* target = held ? held->get(id) : nullptr;
@@ -65,7 +72,9 @@ std::shared_ptr<Arranged> Arranged::element(
         }
     };
 
-    return leaf(claim, std::move(place), std::move(show));
+    auto node = leaf(claim, std::move(place), std::move(show));
+    node->m_fit = std::move(fit);
+    return node;
 }
 
 std::shared_ptr<Arranged> Arranged::add(std::shared_ptr<Arranged> child)
@@ -110,6 +119,8 @@ void Arranged::arrange(const Kinesis::AABB2D& area, glm::uvec2 extent)
         m_show(true);
     if (m_place)
         m_place(area);
+    if (m_fit)
+        m_fit(area, extent);
 
     std::vector<std::shared_ptr<Arranged>> placed;
     std::vector<Kinesis::Extent> parts;

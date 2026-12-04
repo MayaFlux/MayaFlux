@@ -86,8 +86,8 @@ public:
     /**
      * @brief A layer element and whatever is related to it.
      *
-     * Without @p place the element's hit bounds follow the box, and its text or
-     * texture is drawn there. Geometry of its own needs a @p place that draws it,
+     * Without @p place the element's hit bounds follow the box, and its text,
+     * laid out for the size given to arrange(), or its texture is drawn there. Geometry of its own needs a @p place that draws it,
      * such as a Dropdown's reposition, or use arranged_form(). Hiding it keeps
      * which of its related elements were showing and restores that.
      */
@@ -135,6 +135,7 @@ private:
 
     Kinesis::BoxPartition m_partition;
     Place m_place;
+    std::function<void(const Kinesis::AABB2D&, glm::uvec2)> m_fit;
     Show m_show;
     Kinesis::AABB2D m_box {};
     glm::uvec2 m_extent {};
@@ -152,7 +153,8 @@ struct Formed {
  *
  * The Form is made for the box it is given, and made again when the box changes,
  * with the same element and state. Context::unwire drops the old interaction
- * first, so what was subscribed on the element stays.
+ * first, so what was subscribed on the element stays. Placing does not write
+ * the state, so a version change always means its value was written.
  *
  * @param surface Surface drawn on. Needs Forma running.
  * @param make Returns the Form for a box, such as a FormFactory call. The
@@ -193,7 +195,7 @@ template <typename S>
             context->unwire(id);
             if (current->wire)
                 current->wire(*context, id, drawn->state);
-            drawn->state->write(drawn->state->value);
+            drawn->force_redraw_on_sync = true;
             drawn->sync(held.get());
         });
 
