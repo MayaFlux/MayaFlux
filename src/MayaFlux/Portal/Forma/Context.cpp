@@ -1022,7 +1022,7 @@ void Context::handle_key_press(int key_code)
 
     auto key_it = it->second.key_press.find(key_code);
     if (key_it != it->second.key_press.end())
-        key_it->second(*m_focused);
+        notify(key_it->second, *m_focused);
 }
 
 void Context::handle_key_release(IO::Keys key)
@@ -1037,7 +1037,7 @@ void Context::handle_key_release(IO::Keys key)
     const int key_code = static_cast<int>(key);
     auto key_it = it->second.key_release.find(key_code);
     if (key_it != it->second.key_release.end())
-        key_it->second(*m_focused);
+        notify(key_it->second, *m_focused);
 }
 
 void Context::handle_key_held(int key_code)
@@ -1051,7 +1051,7 @@ void Context::handle_key_held(int key_code)
 
     auto key_it = it->second.key_held.find(key_code);
     if (key_it != it->second.key_held.end())
-        key_it->second(*m_focused);
+        notify(key_it->second, *m_focused);
 }
 
 void Context::handle_text(uint32_t codepoint)

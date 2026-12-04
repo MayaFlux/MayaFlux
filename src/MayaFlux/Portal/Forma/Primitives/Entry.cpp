@@ -17,43 +17,29 @@ Entry make_entry(
     const Kinesis::AABB2D advanced = cursor.advance(row_h);
     const Kinesis::AABB2D row_rect { .min = { x_min, advanced.min.y }, .max = { x_max, advanced.max.y } };
 
-    const glm::uvec2 dims = row_pixel_dims(surface.extent(), x_min, x_max, row_h);
-
-    auto params = std::make_shared<Portal::Text::PressParams>(Portal::Text::PressParams {
+    const Portal::Text::PressParams params {
         .color = { 1.F, 1.F, 1.F, 1.F },
         .background = { bg, 1.F },
-        .render_bounds = dims,
-    });
+        .render_bounds = row_pixel_dims(surface.extent(), x_min, x_max, row_h),
+    };
 
     Element el;
     el.buffer = row_buf.buf;
     el.bounds_hint = row_rect;
     el.interactive = false;
     el.name = spec.label;
-    el.with_text(spec.label, *params, row_rect);
+    el.with_text(spec.label, params, row_rect);
     const uint32_t id = surface.layer().add(el);
 
-    auto compose = [reader = spec.reader,
-                       label = spec.label,
-                       el,
-                       params,
-                       last = std::optional<std::string> {}]() mutable {
-        if (!reader)
-            return;
-
-        std::string text = label + ": " + reader();
-        if (last && *last == text)
-            return;
-        last = text;
-
-        el.set_text(text, *params);
+    auto compose = [reader = spec.reader, label = spec.label, el]() mutable {
+        if (reader)
+            el.rewrite(label + ": " + reader());
     };
 
     surface.ctx().on_resize(id,
-        [el, surface, params, label = spec.label, reader = spec.reader,
-            x_min, x_max, row_h](uint32_t, uint32_t) mutable {
-            params->render_bounds = row_pixel_dims(surface.extent(), x_min, x_max, row_h);
-            el.set_text(reader ? (label + ": " + reader()) : label, *params);
+        [surface, id, compose](uint32_t, uint32_t) mutable {
+            refit_text(surface.layer(), id, surface.extent());
+            compose();
         });
 
     Link link(compose, compose);

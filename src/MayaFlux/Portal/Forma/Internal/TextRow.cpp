@@ -1,5 +1,8 @@
 #include "TextRow.hpp"
 
+#include "TextSlice.hpp"
+#include "MayaFlux/Portal/Text/TextRun.hpp"
+
 #include "Atelier.hpp"
 
 #include "MayaFlux/Portal/Forma/Surface.hpp"
@@ -45,21 +48,26 @@ std::pair<uint32_t, std::shared_ptr<Element>> add_text_row(
     return { surface.add(*row), row };
 }
 
+void paint_text_row(Element& row, std::string_view text, glm::vec4 background)
+{
+    if (!row.text_slice)
+        return;
+
+    Text::PressParams params = row.text_slice->run().params();
+    params.background = background;
+    row.set_text(text, params);
+}
+
 void hover_text_row(
     Surface& surface,
     uint32_t id,
     const std::shared_ptr<Element>& row,
-    std::string_view label,
-    const std::shared_ptr<glm::uvec2>& dims)
+    std::string_view label)
 {
     const std::string caption = row_caption(label);
 
-    surface.ctx().on_enter(id, [row, caption, dims](uint32_t) {
-        row->set_text(caption, row_press_params(*dims, row_hover_color()));
-    });
-    surface.ctx().on_leave(id, [row, caption, dims](uint32_t) {
-        row->set_text(caption, row_press_params(*dims, row_idle_color()));
-    });
+    surface.ctx().on_enter(id, [row, caption](uint32_t) { paint_text_row(*row, caption, row_hover_color()); });
+    surface.ctx().on_leave(id, [row, caption](uint32_t) { paint_text_row(*row, caption, row_idle_color()); });
 }
 
 } // namespace MayaFlux::Portal::Forma::internal

@@ -7,6 +7,10 @@
 #include "Primitives/Prompt.hpp"
 #include "Tend.hpp"
 
+namespace MayaFlux::Core {
+struct WindowCreateInfo;
+}
+
 namespace MayaFlux::Vruta {
 class Event;
 }
@@ -206,6 +210,13 @@ MAYAFLUX_API uint32_t readout(
  *         Context, built fresh or supplied.
  */
 [[nodiscard]] MAYAFLUX_API Surface create_surface(SurfaceConfig config);
+
+/**
+ * @brief Open and show a window, and make a Surface on it.
+ * @param window The window to make.
+ * @param name Unique name scoping the Surface's event coroutines.
+ */
+[[nodiscard]] MAYAFLUX_API Surface create_surface(const Core::WindowCreateInfo& window, std::string name);
 
 /**
  * @brief Tear down an element and everything related to it.

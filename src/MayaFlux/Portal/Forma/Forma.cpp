@@ -87,6 +87,11 @@ Surface create_surface(SurfaceConfig config)
     return internal::atelier().create_surface(std::move(config));
 }
 
+Surface create_surface(const Core::WindowCreateInfo& window, std::string name)
+{
+    return internal::atelier().create_surface(window, std::move(name));
+}
+
 void destroy(Surface& surface, uint32_t id)
 {
     surface.destroy(id);

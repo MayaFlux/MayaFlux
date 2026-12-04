@@ -1,4 +1,6 @@
 #include "Collapsible.hpp"
+
+#include "MayaFlux/Portal/Forma/Internal/TextRow.hpp"
 #include "Entry.hpp"
 
 #include "MayaFlux/Portal/Forma/Surface.hpp"
@@ -102,28 +104,23 @@ Collapsible& Collapsible::place(
                 m.sync();
             });
     } else {
-        const glm::uvec2 dims = row_pixel_dims(surface.extent(), x_min, x_max, row_h);
-
-        auto params = std::make_shared<Portal::Text::PressParams>(Portal::Text::PressParams {
+        const Portal::Text::PressParams params {
             .color = m_label_color,
             .background = { m_initially_open ? m_color_open : m_color_closed, 1.F },
-            .render_bounds = dims,
-        });
+            .render_bounds = row_pixel_dims(surface.extent(), x_min, x_max, row_h),
+        };
 
         Element el;
         el.buffer = buf;
         el.bounds_hint = row_rect;
-        el.with_text(m_label_text, *params, row_rect);
+        el.with_text(m_label_text, params, row_rect);
 
         hid = surface.layer().add(el);
         open_state->id = hid;
 
-        auto repress = [el, surface, params, label_text = m_label_text,
-                           open = open_state, color_closed = m_color_closed,
-                           color_open = m_color_open, at]() mutable {
-            params->render_bounds = row_pixel_dims(surface.extent(), at->min.x, at->max.x, at->height());
-            params->background = { open->value ? color_open : color_closed, 1.F };
-            el.set_text(label_text, *params);
+        auto repress = [el, label_text = m_label_text, open = open_state,
+                           color_closed = m_color_closed, color_open = m_color_open]() mutable {
+            internal::paint_text_row(el, label_text, { open->value ? color_open : color_closed, 1.F });
         };
 
         surface.ctx().on_press(hid, IO::MouseButtons::Left,
@@ -136,17 +133,17 @@ Collapsible& Collapsible::place(
             });
 
         surface.ctx().on_resize(hid,
-            [repress](uint32_t, uint32_t) mutable { repress(); });
+            [surface, hid](uint32_t, uint32_t) mutable { refit_text(surface.layer(), hid, surface.extent()); });
 
-        m_reposition = [at, repress, layer = std::weak_ptr<Layer>(surface.layer_ptr()), hid](Kinesis::AABB2D to) mutable {
+        m_reposition = [window = surface.window(), image = surface.image(), area = surface.area(),
+                           layer = std::weak_ptr<Layer>(surface.layer_ptr()), hid](Kinesis::AABB2D to) {
             const auto held = layer.lock();
             auto* element = held ? held->get(hid) : nullptr;
             if (!element)
                 return;
-            *at = to;
             element->retarget(to);
             held->set_bounds(hid, to);
-            repress();
+            refit_text(*held, hid, Surface::extent_of(window, image, area));
         };
     }
 

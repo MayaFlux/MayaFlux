@@ -41,11 +41,10 @@ Dropdown& Dropdown::place(
 
     const auto labels = std::make_shared<std::vector<std::string>>(m_labels);
     const size_t initial = std::min(m_initial, labels->size() - 1);
-    const auto dims = std::make_shared<glm::uvec2>(
-        row_pixel_dims(surface.extent(), x_min, x_max, row_h));
+    const glm::uvec2 dims = row_pixel_dims(surface.extent(), x_min, x_max, row_h);
     const auto at = std::make_shared<Kinesis::AABB2D>(header_rect);
 
-    auto header = internal::add_text_row(surface, header_label(labels->at(initial), false), header_rect, *dims);
+    auto header = internal::add_text_row(surface, header_label(labels->at(initial), false), header_rect, dims);
     const uint32_t hid = header.first;
     const auto& header_row = header.second;
 
@@ -54,10 +53,10 @@ Dropdown& Dropdown::place(
     auto open_state = std::make_shared<MappedState<bool>>();
     open_state->write(false);
 
-    auto refresh_header = [header_row, labels, selected_state, open_state, dims]() {
-        header_row->set_text(
+    auto refresh_header = [header_row, labels, selected_state, open_state]() {
+        internal::paint_text_row(*header_row,
             internal::row_caption(header_label(labels->at(selected_state->value), open_state->value)),
-            internal::row_press_params(*dims, internal::row_idle_color()));
+            internal::row_idle_color());
     };
 
     auto set_open = [layer_ptr, hid, open_state, refresh_header](bool next) {
@@ -101,13 +100,13 @@ Dropdown& Dropdown::place(
         const float top = list_top - row_h * static_cast<float>(i);
         const Kinesis::AABB2D row_rect { .min = { x_min, top - row_h }, .max = { x_max, top } };
 
-        auto made = internal::add_text_row(surface, labels->at(i), row_rect, *dims, scroll_batch);
+        auto made = internal::add_text_row(surface, labels->at(i), row_rect, dims, scroll_batch);
         const uint32_t id = made.first;
         const auto& row = made.second;
         rows->push_back(row);
         row_ids->push_back(id);
 
-        internal::hover_text_row(surface, id, row, labels->at(i), dims);
+        internal::hover_text_row(surface, id, row, labels->at(i));
         ctx.on_press(id, IO::MouseButtons::Left, [choose, i](uint32_t, glm::vec2) { choose(i); });
 
         if (panel) {
@@ -125,12 +124,14 @@ Dropdown& Dropdown::place(
         [open_state, set_open](uint32_t, glm::vec2) { set_open(!open_state->value); });
 
     ctx.on_resize(hid,
-        [window = surface.window(), image = surface.image(), area = surface.area(), at, dims, labels, rows, refresh_header](uint32_t, uint32_t) {
-            *dims = row_pixel_dims(Surface::extent_of(window, image, area), at->min.x, at->max.x, at->height());
-            refresh_header();
-            const auto idle = internal::row_press_params(*dims, internal::row_idle_color());
-            for (size_t i = 0; i < rows->size(); ++i)
-                rows->at(i)->set_text(internal::row_caption(labels->at(i)), idle);
+        [window = surface.window(), image = surface.image(), area = surface.area(), layer = std::weak_ptr<Layer>(layer_ptr), hid, row_ids](uint32_t, uint32_t) {
+            const auto held = layer.lock();
+            if (!held)
+                return;
+            const glm::uvec2 extent = Surface::extent_of(window, image, area);
+            refit_text(*held, hid, extent);
+            for (const uint32_t id : *row_ids)
+                refit_text(*held, id, extent);
         });
 
     set_open(false);
@@ -153,7 +154,7 @@ Dropdown& Dropdown::place(
         return Kinesis::AABB2D { .min = { at->min.x, top - height }, .max = { at->max.x, top } };
     };
 
-    m_reposition = [at, row_at, dims, header_row, rows, row_ids, labels, refresh_header, panel, visible, hid,
+    m_reposition = [at, row_at, header_row, rows, row_ids, panel, visible, hid,
                        window = surface.window(), image = surface.image(), area = surface.area(),
                        layer = std::weak_ptr<Layer>(layer_ptr)](Kinesis::AABB2D to) mutable {
         const auto held = layer.lock();
@@ -161,17 +162,16 @@ Dropdown& Dropdown::place(
             return;
 
         *at = to;
-        *dims = row_pixel_dims(Surface::extent_of(window, image, area), to.min.x, to.max.x, to.height());
+        const glm::uvec2 extent = Surface::extent_of(window, image, area);
         header_row->retarget(to);
         held->set_bounds(hid, to);
-        refresh_header();
+        refit_text(*held, hid, extent);
 
         if (panel) {
             panel->reposition(*held,
                 { .min = { to.min.x, to.min.y - to.height() * static_cast<float>(visible) }, .max = { to.max.x, to.min.y } });
         }
 
-        const auto idle = internal::row_press_params(*dims, internal::row_idle_color());
         for (size_t i = 0; i < rows->size(); ++i) {
             const auto rect = row_at(i);
             if (panel) {
@@ -180,7 +180,7 @@ Dropdown& Dropdown::place(
                 rows->at(i)->retarget(rect);
                 held->set_bounds(row_ids->at(i), rect);
             }
-            rows->at(i)->set_text(internal::row_caption(labels->at(i)), idle);
+            refit_text(*held, row_ids->at(i), extent);
         }
     };
 

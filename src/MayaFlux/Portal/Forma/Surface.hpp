@@ -455,6 +455,13 @@ private:
 };
 
 /**
+ * @brief Lay an element's text out for the size its bounds have on a target of @p extent pixels.
+ *
+ * No-op without the element, its text, bounds or an extent.
+ */
+MAYAFLUX_API void refit_text(Layer& layer, uint32_t id, glm::uvec2 extent);
+
+/**
  * @brief Convert an NDC row rect into integer pixel dimensions.
  *
  * Clamps width to at least 1 pixel and height to at least the default

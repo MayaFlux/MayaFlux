@@ -28,11 +28,9 @@ std::shared_ptr<Arranged> Arranged::element(
     const std::weak_ptr<Layer> weak = layer;
     std::function<void(const Kinesis::AABB2D&, glm::uvec2)> fit;
     if (!place) {
-        fit = [weak, id](const Kinesis::AABB2D& box, glm::uvec2 extent) {
-            const auto held = weak.lock();
-            auto* target = held ? held->get(id) : nullptr;
-            if (target && target->text_slice && extent.x > 0 && extent.y > 0)
-                target->refit(row_pixel_dims(extent, box.min.x, box.max.x, box.height()));
+        fit = [weak, id](const Kinesis::AABB2D&, glm::uvec2 extent) {
+            if (const auto held = weak.lock())
+                refit_text(*held, id, extent);
         };
         place = [weak, id](const Kinesis::AABB2D& box) {
             const auto held = weak.lock();
