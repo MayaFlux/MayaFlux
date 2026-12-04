@@ -637,6 +637,54 @@ std::vector<std::array<uint32_t, 3>> triangulate_polygon(
     return clip_ears(pts, std::move(merged));
 }
 
+std::vector<Kakshya::Vertex> fill_polygon(
+    std::span<const glm::vec2> pts,
+    std::span<const std::array<uint32_t, 3>> triangles,
+    std::span<const glm::vec4> colors)
+{
+    const size_t count = std::min(pts.size(), colors.size());
+    std::vector<Kakshya::Vertex> out;
+    out.reserve(triangles.size() * 3);
+    for (const auto& tri : triangles) {
+        if (std::ranges::any_of(tri, [count](uint32_t k) { return k >= count; })) {
+            continue;
+        }
+        for (const uint32_t k : tri) {
+            out.push_back(vert2(pts[k], colors[k]));
+        }
+    }
+    return out;
+}
+
+std::vector<Kakshya::LineVertex> ring_outlines(
+    std::span<const glm::vec2> pts,
+    std::span<const uint32_t> ring_starts,
+    std::span<const glm::vec4> colors,
+    float thickness)
+{
+    if (colors.size() != pts.size()) {
+        return {};
+    }
+
+    std::vector<Kakshya::LineVertex> out;
+    out.reserve(pts.size() * 2);
+
+    size_t begin = 0;
+    for (size_t ring = 0; ring <= ring_starts.size(); ++ring) {
+        const size_t end = ring < ring_starts.size() ? std::min<size_t>(ring_starts[ring], pts.size()) : pts.size();
+        const size_t count = end > begin ? end - begin : 0;
+        for (size_t k = 0; k < count; ++k) {
+            const size_t from = begin + k;
+            const size_t to = begin + (k + 1) % count;
+            out.push_back(lvert2(pts[from], colors[from], thickness));
+            out.push_back(lvert2(pts[to], colors[to], thickness));
+        }
+        begin = std::max(begin, end);
+    }
+
+    return out;
+}
+
 std::vector<Kakshya::Vertex> fill_polygon(std::span<const glm::vec2> pts, glm::vec4 color)
 {
     const auto tris = triangulate_polygon(pts);

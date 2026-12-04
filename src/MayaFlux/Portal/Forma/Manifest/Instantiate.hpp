@@ -678,7 +678,7 @@ namespace Detail {
             }
             auto vertices = vertex_form(*input);
             apply_hit(vertices, hit);
-            return Detail::form_placer<Placer, std::monostate>(std::move(vertices), std::monostate {});
+            return Detail::place_form<std::monostate>(std::move(vertices), std::monostate {});
         }
 
         bool check_relations(const SurfaceInstances& entry)

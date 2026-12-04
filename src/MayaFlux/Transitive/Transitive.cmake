@@ -20,6 +20,7 @@ target_sources(Transitive_Free INTERFACE
     FILES
         ${CMAKE_CURRENT_LIST_DIR}/Facet/Facets.hpp
         ${CMAKE_CURRENT_LIST_DIR}/Memory/FlatMap.hpp
+        ${CMAKE_CURRENT_LIST_DIR}/Memory/NameTable.hpp
         ${CMAKE_CURRENT_LIST_DIR}/Memory/PendingQueue.hpp
         ${CMAKE_CURRENT_LIST_DIR}/Memory/RingBuffer.hpp
         ${CMAKE_CURRENT_LIST_DIR}/Memory/SeqLock.hpp

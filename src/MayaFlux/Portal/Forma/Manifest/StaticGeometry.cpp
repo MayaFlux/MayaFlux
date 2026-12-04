@@ -12,47 +12,11 @@ namespace {
         std::span<const glm::vec4> colors, float thickness)
     {
         std::vector<uint8_t> out;
-
         if (thickness > 0.F) {
-            std::vector<size_t> bounds { 0 };
-            bounds.insert(bounds.end(), starts.begin(), starts.end());
-            bounds.push_back(ndc.size());
-
-            std::vector<Kakshya::LineVertex> verts;
-            verts.reserve(ndc.size() * 2);
-            for (size_t ring = 0; ring + 1 < bounds.size(); ++ring) {
-                const size_t begin = bounds[ring];
-                const size_t count = bounds[ring + 1] - begin;
-                for (size_t k = 0; k < count; ++k) {
-                    const size_t from = begin + k;
-                    const size_t to = begin + (k + 1) % count;
-                    verts.push_back(Kakshya::LineVertex {
-                        .position = { ndc[from].x, ndc[from].y, 0.F },
-                        .color = colors[from],
-                        .thickness = thickness,
-                    });
-                    verts.push_back(Kakshya::LineVertex {
-                        .position = { ndc[to].x, ndc[to].y, 0.F },
-                        .color = colors[to],
-                        .thickness = thickness,
-                    });
-                }
-            }
-            Geometry::write_verts(out, verts);
-            return out;
+            Geometry::write_verts(out, Kinesis::ring_outlines(ndc, starts, colors, thickness));
+        } else {
+            Geometry::write_verts(out, Kakshya::to_mesh_vertices(Kinesis::fill_polygon(ndc, triangles, colors)));
         }
-
-        std::vector<Kakshya::Vertex> verts;
-        verts.reserve(triangles.size() * 3);
-        for (const auto& triangle : triangles) {
-            for (const uint32_t k : triangle) {
-                verts.push_back(Kakshya::Vertex {
-                    .position = { ndc[k].x, ndc[k].y, 0.F },
-                    .color = colors[k],
-                });
-            }
-        }
-        Geometry::write_verts(out, Kakshya::to_mesh_vertices(verts));
         return out;
     }
 

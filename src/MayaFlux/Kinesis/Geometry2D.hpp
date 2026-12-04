@@ -106,6 +106,21 @@ namespace MayaFlux::Kinesis {
     glm::vec4 color = glm::vec4(1.F));
 
 /**
+ * @brief Filled triangles over a point list with a color at each point, TRIANGLE_LIST.
+ *
+ * For a triangulation already made, such as by triangulate_polygon, so it can be
+ * kept while colors or a positive scale along an axis change.
+ *
+ * @param pts       Points the triangles index.
+ * @param triangles Index triples. One that reaches past @p pts or @p colors is left out.
+ * @param colors    One for each point.
+ */
+[[nodiscard]] MAYAFLUX_API std::vector<Kakshya::Vertex> fill_polygon(
+    std::span<const glm::vec2> pts,
+    std::span<const std::array<uint32_t, 3>> triangles,
+    std::span<const glm::vec4> colors);
+
+/**
  * @brief Filled rect with per-corner colors, TRIANGLE_STRIP (4 vertices).
  *
  * Vertex order matches filled_rect: BL, BL-top, BR, BR-top (TRIANGLE_STRIP).
@@ -275,6 +290,22 @@ namespace MayaFlux::Kinesis {
  */
 [[nodiscard]] MAYAFLUX_API std::vector<Kakshya::LineVertex> polyline_colored(
     std::span<const glm::vec2> pts,
+    std::span<const glm::vec4> colors,
+    float thickness = 1.F);
+
+/**
+ * @brief Closed outlines of one or more rings as a LINE_LIST, such as a polygon and its holes.
+ *
+ * Rings are laid out as for triangulate_polygon.
+ *
+ * @param pts         Ring points: the first ring, then each further one.
+ * @param ring_starts Index of the first point of each ring after the first, increasing.
+ * @param colors      One for each point. A mismatch yields an empty vector.
+ * @param thickness   Line thickness.
+ */
+[[nodiscard]] MAYAFLUX_API std::vector<Kakshya::LineVertex> ring_outlines(
+    std::span<const glm::vec2> pts,
+    std::span<const uint32_t> ring_starts,
     std::span<const glm::vec4> colors,
     float thickness = 1.F);
 

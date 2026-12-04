@@ -3,7 +3,7 @@
 #include "MayaFlux/Kinesis/Spatial/Bounds.hpp"
 #include "MayaFlux/Portal/Forma/Primitives/FormFactory.hpp"
 #include "MayaFlux/Portal/Forma/Primitives/Geometry.hpp"
-#include "MayaFlux/Transitive/Memory/FlatMap.hpp"
+#include "MayaFlux/Transitive/Memory/NameTable.hpp"
 
 namespace MayaFlux::Portal::Forma {
 
@@ -47,33 +47,30 @@ public:
     bool merge(const InteractionTable& other, std::string_view prefix,
         std::string& error, bool replace = false)
     {
-        return m_providers.merge_prefixed(other.m_providers, prefix, error, replace);
+        return m_providers.merge(other.m_providers, prefix, error, replace);
     }
 
     [[nodiscard]] bool contains(std::string_view name) const
     {
-        return m_providers.find(name) != m_providers.end();
+        return m_providers.contains(name);
     }
 
     /** @brief Registered names in sorted order. */
     [[nodiscard]] std::vector<std::string> names() const
     {
-        std::vector<std::string> result;
-        for (const auto& entry : m_providers)
-            result.push_back(entry.first);
-        return result;
+        return m_providers.names();
     }
 
     /** @brief Run the provider of this name on a source. */
     [[nodiscard]] std::optional<InteractionFn<T>> resolve(
         std::string_view name, const InteractionSource& source, std::string& error) const
     {
-        const auto provider = m_providers.find(name);
-        if (provider == m_providers.end()) {
+        const auto* provider = m_providers.find(name);
+        if (!provider) {
             error = "no registered interaction " + std::string(name);
             return std::nullopt;
         }
-        return std::invoke(provider->second, source, error);
+        return std::invoke(*provider, source, error);
     }
 
     /**
@@ -98,7 +95,7 @@ public:
     }
 
 private:
-    Memory::FlatMap<std::string, InteractionProvider<T>, std::less<>> m_providers;
+    Memory::NameTable<InteractionProvider<T>> m_providers;
 };
 
 /** @brief Provider for an interaction that needs nothing from the placement. */
