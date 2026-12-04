@@ -3,6 +3,7 @@
 #include "MayaFlux/Kakshya/Region/RegionGroup.hpp"
 #include "MayaFlux/Kakshya/Source/DynamicSoundStream.hpp"
 #include "MayaFlux/Kinesis/Spatial/Bounds.hpp"
+#include "MayaFlux/Kriya/PipelineHelpers/TapSetting.hpp"
 #include "MayaFlux/Portal/Forma/Primitives/Mapped.hpp"
 #include "MayaFlux/Portal/Forma/Primitives/Navigator.hpp"
 #include "MayaFlux/Portal/Forma/Surface.hpp"
@@ -40,6 +41,9 @@ inline constexpr std::array<glm::vec2, 3> k_play_shape { { { -0.6F, -0.85F }, { 
 inline constexpr std::array<glm::vec2, 4> k_stop_shape { { { -0.65F, -0.65F }, { 0.65F, -0.65F }, { 0.65F, 0.65F }, { -0.65F, 0.65F } } };
 inline constexpr std::array<glm::vec2, 3> k_up_shape { { { -0.8F, -0.5F }, { 0.8F, -0.5F }, { 0.0F, 0.7F } } };
 inline constexpr std::array<glm::vec2, 3> k_down_shape { { { -0.8F, 0.5F }, { 0.0F, -0.7F }, { 0.8F, 0.5F } } };
+/** @brief The two parts of the restart icon, a bar and a triangle against it. */
+inline constexpr std::array<glm::vec2, 4> k_bar_shape { { { -0.75F, -0.75F }, { -0.45F, -0.75F }, { -0.45F, 0.75F }, { -0.75F, 0.75F } } };
+inline constexpr std::array<glm::vec2, 3> k_back_shape { { { 0.75F, -0.75F }, { 0.75F, 0.75F }, { -0.45F, 0.0F } } };
 
 /**
  * @brief The first FFT bin of each band, and the last bin after them. Bands widen as
@@ -60,11 +64,39 @@ struct MAYAFLUX_API Curve {
 };
 
 /**
+ * @struct AudioVoice
+ * @brief One reader of a source, as a tap reads: its settings and where it sounds.
+ */
+struct AudioVoice {
+    /** @brief Where it sounds: an output channel and the slot it holds there. */
+    struct Seat {
+        uint32_t output {};
+        uint8_t slot {};
+    };
+
+    Kriya::TapSetting setting;
+    std::shared_ptr<double> velocity; ///< Frames a second, negative backwards
+    std::vector<Seat> seats;
+};
+
+/**
  * @struct AudioSource
  * @brief A stream, what was measured of it and what was done over it.
  *
  * A player and an editor read and write it, so one can be put away and the other
- * made over it with the selection, zoom, marks, curves and playback carried over.
+ * made over it with the selection, zoom, marks, curves, voices and playback
+ * carried over.
+ *
+ * A voice is a Kriya::TapSetting read through Kriya::tap_slice by a
+ * Kriya::SamplingPipeline, one pipeline for each output. open_output and outputs
+ * are given by whoever holds the source. The voice calls belong to one thread and
+ * ignore an index there is no voice at.
+ *
+ * @code
+ * const auto voice = source->add_voice({ 0, 48000 });
+ * source->route_voice(*voice, 1, true);
+ * source->play_voice(*voice);
+ * @endcode
  */
 struct AudioSource {
     std::string name;
@@ -91,12 +123,48 @@ struct AudioSource {
     bool loop { false };
     double volume { 1.0 };
     double speed { 1.0 };
-    std::shared_ptr<Kriya::SamplingPipeline> voice;
+    std::shared_ptr<Kriya::SamplingPipeline> audition;
+
+    std::vector<AudioVoice> voices;
+    /** @brief A built pipeline playing this stream on an output, or null. */
+    std::function<std::shared_ptr<Kriya::SamplingPipeline>(uint32_t output)> open_output;
+    uint32_t outputs { 1 }; ///< Outputs a voice can be sent to
+    std::vector<std::shared_ptr<Kriya::SamplingPipeline>> samplers; ///< By output, made when first used
 
     bool editing { false }; ///< Shown by an editor
     std::array<bool, 3> hidden {}; ///< The editor's waveform, spectrogram and pitch
 
     [[nodiscard]] MAYAFLUX_API bool sounding() const;
+
+    /**
+     * @brief A looping voice over a stretch, on the first output, at the source's
+     *        volume and speed. It does not sound until played.
+     * @return Its index, or nothing for a stretch under two frames or no output.
+     */
+    MAYAFLUX_API std::optional<size_t> add_voice(const Stretch& stretch);
+
+    /** @brief Start a voice from the beginning of its stretch, restarting one that sounds. */
+    MAYAFLUX_API void play_voice(size_t index);
+    MAYAFLUX_API void stop_voice(size_t index);
+    MAYAFLUX_API void stop_voices();
+    MAYAFLUX_API void remove_voice(size_t index);
+
+    /** @brief Give a voice another stretch, heard from the next block. */
+    MAYAFLUX_API void place_voice(size_t index, const Stretch& stretch);
+    MAYAFLUX_API void loop_voice(size_t index, bool loop);
+
+    /** @brief Add or drop an output of a voice. A sounding voice restarts so its outputs stay in step. */
+    MAYAFLUX_API void route_voice(size_t index, uint32_t output, bool on);
+
+    [[nodiscard]] MAYAFLUX_API bool voice_routed(size_t index, uint32_t output) const;
+    [[nodiscard]] MAYAFLUX_API bool voice_sounding(size_t index) const;
+
+    /** @brief The frame a voice reads next, on its first output. */
+    [[nodiscard]] MAYAFLUX_API std::optional<uint64_t> voice_position(size_t index) const;
+
+private:
+    [[nodiscard]] std::optional<Kakshya::StreamSlice> slice_of(const AudioVoice& voice, const AudioVoice::Seat& seat) const;
+    bool seat_voice(AudioVoice& voice, uint32_t output);
 };
 
 /** @brief The lanes a view can lay out, top to bottom. */
@@ -104,10 +172,11 @@ enum class AudioLane : uint8_t {
     Waveform,
     Spectrogram,
     Pitch,
-    Marks
+    Marks,
+    Voices
 };
 
-inline constexpr size_t k_audio_lanes = 4;
+inline constexpr size_t k_audio_lanes = 5;
 
 /**
  * @class AudioPlayer
@@ -118,7 +187,15 @@ inline constexpr size_t k_audio_lanes = 4;
  * Right drag selects, scroll zooms, middle drag pans, a left press on a region
  * takes it and selects its frames, so that playing plays it. Regions that overlap are stacked in rows, each a line of text high,
  * and the waveform takes the rest. "-", the slider and "+" zoom about the middle of what
- * is shown. Use it from the graphics thread. Hold it by shared_ptr, build() it,
+ * is shown.
+ *
+ * The voices lane sits above the marks. "+" makes a voice over the selection, or
+ * over all of the source. Each voice has a row: play or stop, restart, loop, a
+ * button for each output and remove, and a bar over its stretch which a left drag
+ * moves, or reshapes from an end. A sounding voice shows where it is on its row
+ * and on the waveform, in its colour. The header plays or stops them all.
+ *
+ * Use it from the graphics thread. Hold it by shared_ptr, build() it,
  * and clear() it before letting go.
  */
 class MAYAFLUX_API AudioPlayer : public std::enable_shared_from_this<AudioPlayer> {
@@ -208,8 +285,11 @@ public:
 
     /**
      * @brief Where a part of it is: "time", "play", "switch", "zoom out", "zoom",
-     *        "zoom in", or a lane by its name, "waveform", "spectrogram", "pitch" or
-     *        "marks". Nothing for a lane not shown.
+     *        "zoom in", or a lane by its name, "waveform", "spectrogram", "pitch",
+     *        "marks" or "voices". Of the voices, "add voice", "play voices", and
+     *        for voice N from 1, "voice N bar", "voice N play", "voice N restart",
+     *        "voice N loop", "voice N remove" and "voice N out K" for output K from
+     *        1. Nothing for what is not shown.
      */
     [[nodiscard]] std::optional<Kinesis::AABB2D> area(std::string_view part) const;
 
@@ -248,7 +328,7 @@ protected:
     virtual void draw_lanes() { }
     virtual void attached() { }
     virtual void pressed(glm::vec2 at);
-    virtual void dragged(glm::vec2 /*at*/) { }
+    virtual void dragged(glm::vec2 at);
 
     [[nodiscard]] bool open(AudioLane lane) const { return m_open[static_cast<size_t>(lane)]; }
     [[nodiscard]] const Kinesis::AABB2D& lane_box(AudioLane lane) const { return m_boxes[static_cast<size_t>(lane)]; }
@@ -292,6 +372,24 @@ private:
     void show_span(double span);
     void reflect_zoom();
 
+    /** What is held of a bar being dragged. */
+    struct Grab {
+        size_t voice {};
+        int end {}; ///< -1 its start, 1 its end, 0 all of it
+        int64_t offset {}; ///< Frames from its start to where it was taken
+    };
+
+    [[nodiscard]] float voice_pitch() const;
+    [[nodiscard]] Kinesis::AABB2D voice_row(size_t index) const;
+    [[nodiscard]] Kinesis::AABB2D voice_cell(size_t index, float from, float cells) const;
+    [[nodiscard]] float cell_width() const;
+    [[nodiscard]] Kinesis::AABB2D header_cell(int from_right) const;
+    [[nodiscard]] std::optional<Kinesis::AABB2D> voice_area(std::string_view part) const;
+    [[nodiscard]] std::vector<uint32_t> voice_state() const;
+    void build_voices();
+    void draw_voices();
+    void follow_voices();
+
     std::array<Kinesis::AABB2D, k_audio_lanes> m_boxes {};
     std::array<bool, k_audio_lanes> m_open {};
     float m_top { 0.0F };
@@ -320,6 +418,14 @@ private:
     uint64_t m_zoom_seen { 0 };
     bool m_zooming { false }; ///< The slider is moving the view, so it is not moved back
     size_t m_mark_rows { 1 }; ///< Rows the marks lane was laid out for
+    Portal::Forma::Mapped<std::vector<float>> m_bars;
+    Portal::Forma::Mapped<std::vector<float>> m_heads;
+    std::vector<std::array<uint32_t, 2>> m_voice_icons; ///< Play and stop of each row
+    std::array<uint32_t, 2> m_all_icons {};
+    std::vector<uint32_t> m_voice_laid; ///< What the rows were laid out for
+    std::vector<uint64_t> m_voice_drawn; ///< The stretches the bars show
+    std::optional<Grab> m_grab;
+    bool m_heads_shown { false };
 };
 
 } // namespace MayaFlux::Yantra::Common

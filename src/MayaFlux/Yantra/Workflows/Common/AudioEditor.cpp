@@ -190,6 +190,7 @@ std::vector<AudioPlayer::LaneSpec> AudioEditor::lanes() const
         plot(AudioLane::Waveform),
         plot(AudioLane::Spectrogram),
         plot(AudioLane::Pitch),
+        { .lane = AudioLane::Voices, .laid = true, .open = true, .eye = false },
         { .lane = AudioLane::Marks, .laid = true, .open = true, .eye = false },
     };
 }
@@ -261,6 +262,7 @@ void AudioEditor::pressed(glm::vec2 at)
 
 void AudioEditor::dragged(glm::vec2 at)
 {
+    AudioPlayer::dragged(at);
     if (m_stroking) {
         stroke(m_stroking->second, at);
         m_stroking->second = at;
