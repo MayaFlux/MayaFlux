@@ -1,0 +1,158 @@
+#pragma once
+
+#include "MayaFlux/Kinesis/Spatial/Bounds.hpp"
+#include "MayaFlux/Portal/Forma/Mirrored.hpp"
+#include "MayaFlux/Portal/Forma/Surface.hpp"
+
+/**
+ * @file ConfigView.hpp
+ * @brief The values of any AccessorTree: a scrolling list, and a stage for the one selected.
+ */
+
+namespace MayaFlux::Yantra::Common {
+
+/** @brief Something to do, shown as a button under the stage. */
+struct ConfigAction {
+    std::string name;
+    std::function<void()> run;
+};
+
+/**
+ * @class ConfigView
+ * @brief An AccessorTree in a box, such as config() gives of any operation.
+ *
+ * On the left a row for each value with what it holds, and a header for each
+ * subtree that folds it. Only the rows that fit are made; the wheel and the
+ * arrows move through the rest. The first subtree of the root starts open.
+ *
+ * On the right the stage shows the selected value large. A number is scrubbed by
+ * a left drag, on its row or on the stage, in steps that follow its size, so it
+ * needs no range. An enum shows every name, a bool both states, and anything
+ * else its text. "type" asks for the text in a window of its own.
+ *
+ * Values go in through Portal::Forma::Mirrored, so Bridge::feed and deliver apply
+ * to them. Use it from the graphics thread, hold it by shared_ptr, build() it,
+ * call follow() once a frame and clear() it before letting go.
+ *
+ * @code
+ * auto view = std::make_shared<ConfigView>(surface, config(operation));
+ * view->build({ .min = { -0.98F, -0.98F }, .max = { 0.98F, 0.98F } });
+ * @endcode
+ */
+class MAYAFLUX_API ConfigView : public std::enable_shared_from_this<ConfigView> {
+public:
+    ConfigView(Portal::Forma::Surface surface, AccessorTree tree, std::vector<ConfigAction> actions = {});
+
+    void build(const Kinesis::AABB2D& box);
+    void clear();
+
+    /** @brief Show what the values now hold. Call once a frame. */
+    void follow();
+
+    /** @brief Select a value by its name, or by "subtree/name". Nothing happens for none. */
+    void select(std::string_view value);
+
+    /** @brief The selected value as "subtree/name", empty for none. */
+    [[nodiscard]] const std::string& selected() const { return m_selected; }
+
+    /**
+     * @brief Where a part is: "row " and a value's or subtree's name, "up",
+     *        "down", "action " and its name, or on the stage "stage scrub",
+     *        "stage half", "stage double", "stage reset", "stage type" and
+     *        "stage " with an enumerator, "on" or "off". Nothing for what is not shown.
+     */
+    [[nodiscard]] std::optional<Kinesis::AABB2D> area(std::string_view part) const;
+
+    [[nodiscard]] AccessorTree& tree() { return m_values->tree(); }
+
+private:
+    /** One line of the list: a value, or the header of a subtree. */
+    struct Line {
+        std::string path;
+        std::string name;
+        const Accessor* value {};
+        uint32_t depth {};
+        bool open {};
+    };
+
+    struct Row {
+        std::string path;
+        uint32_t highlight {};
+        uint32_t text {};
+        Portal::Forma::Element element;
+        Kinesis::AABB2D box {};
+        std::string shown;
+    };
+
+    struct Scrub {
+        std::string path;
+        double from {};
+        float x {};
+    };
+
+    [[nodiscard]] std::vector<Line> lines() const;
+    [[nodiscard]] const Accessor* find(std::string_view path) const;
+    void build_list();
+    void build_stage();
+    void drop(std::vector<uint32_t>& owned);
+    void press_row(const std::string& path, bool header, glm::vec2 at);
+    void begin_scrub(const std::string& path, glm::vec2 at);
+    void scrub(glm::vec2 at);
+    void enter_number(const std::string& path, double value);
+    void ask_text(const std::string& path);
+    void scroll(int by);
+
+    Portal::Forma::Surface m_surface;
+    std::shared_ptr<Portal::Forma::Mirrored> m_values;
+    std::vector<ConfigAction> m_actions;
+
+    Kinesis::AABB2D m_box {};
+    Kinesis::AABB2D m_list {};
+    Kinesis::AABB2D m_stage {};
+
+    std::vector<uint32_t> m_frame;
+    std::vector<uint32_t> m_list_elements;
+    std::vector<uint32_t> m_stage_elements;
+    std::vector<Row> m_rows;
+    std::vector<std::pair<std::string, Kinesis::AABB2D>> m_stage_parts;
+    std::vector<std::pair<std::string, Kinesis::AABB2D>> m_frame_parts;
+
+    std::vector<std::string> m_folded;
+    std::vector<std::string> m_unfolded;
+    std::vector<std::string> m_laid; ///< Paths of every line, for noticing a change of shape
+    std::string m_selected;
+    std::string m_first_text; ///< What the selected value held when it was selected
+    std::string m_staged_text; ///< What the stage shows
+    Portal::Forma::Element m_big;
+    Kinesis::AABB2D m_big_box {};
+    std::optional<Scrub> m_scrub;
+    size_t m_first { 0 };
+    size_t m_fit { 0 };
+    bool m_relist { false };
+    bool m_restage { false };
+};
+
+/**
+ * @class ConfigWindow
+ * @brief A ConfigView in a window of its own, which follows itself every frame.
+ *
+ * Letting go of this closes it. Needs Portal::Forma running.
+ */
+class MAYAFLUX_API ConfigWindow {
+public:
+    ConfigWindow(AccessorTree tree, std::vector<ConfigAction> actions, const std::string& title);
+    ~ConfigWindow();
+
+    ConfigWindow(const ConfigWindow&) = delete;
+    ConfigWindow& operator=(const ConfigWindow&) = delete;
+    ConfigWindow(ConfigWindow&&) = delete;
+    ConfigWindow& operator=(ConfigWindow&&) = delete;
+
+    [[nodiscard]] bool open() const;
+
+private:
+    struct State;
+    std::shared_ptr<State> m_state;
+};
+
+} // namespace MayaFlux::Yantra::Common

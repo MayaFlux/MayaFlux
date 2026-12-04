@@ -539,9 +539,7 @@ bool AudioSource::voice_routed(size_t index, uint32_t output) const
 
 bool AudioSource::voice_sounding(size_t index) const
 {
-    return index < voices.size() && std::ranges::any_of(voices[index].seats, [this](const auto& seat) {
-        return samplers[seat.output]->slice(seat.slot).active;
-    });
+    return index < voices.size() && std::ranges::any_of(voices[index].seats, [this](const auto& seat) { return samplers[seat.output]->slice(seat.slot).active; });
 }
 
 std::optional<uint64_t> AudioSource::voice_position(size_t index) const
@@ -918,13 +916,11 @@ void AudioPlayer::build_map(float bottom)
             if (const auto source = weak.lock()) {
                 source->open_map_window(id);
                 source->mapped.reset();
-            }
-        },
+            } },
         .close = [weak] {
             if (const auto source = weak.lock()) {
                 source->mapped.reset();
-            }
-        },
+            } },
     };
     m_map = std::make_shared<TimeMapEditor>(m_surface, m_source->voice_map(id), std::move(events));
     m_map->build({ .min = { m_side_start, bottom }, .max = { m_right, m_bottom - m_metrics.gap.y } });
