@@ -18,6 +18,7 @@ target_sources(Transitive_Free INTERFACE
     FILE_SET HEADERS
     BASE_DIRS ${CMAKE_CURRENT_LIST_DIR}/../..
     FILES
+        ${CMAKE_CURRENT_LIST_DIR}/Facet/Access.hpp
         ${CMAKE_CURRENT_LIST_DIR}/Facet/Facets.hpp
         ${CMAKE_CURRENT_LIST_DIR}/Memory/FlatMap.hpp
         ${CMAKE_CURRENT_LIST_DIR}/Memory/NameTable.hpp

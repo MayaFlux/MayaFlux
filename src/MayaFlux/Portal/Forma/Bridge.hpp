@@ -3,6 +3,7 @@
 #include "Primitives/Mapped.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
+#include "MayaFlux/Transitive/Facet/Access.hpp"
 
 namespace MayaFlux::Core {
 class Window;
@@ -423,6 +424,80 @@ public:
     BindingHandle deliver(const std::shared_ptr<MappedState<T>>& state, std::type_identity_t<std::function<void(const T&)>> sink)
     {
         return add_stage<T>(state, {}, std::move(sink));
+    }
+
+    /**
+     * @brief Register a state that draws nothing and has no element, so it can
+     *        be fed and delivered.
+     *
+     * It lasts until unbind() on the state, or with the Bridge.
+     *
+     * @param layer Layer the state belongs to, owned by a shared_ptr.
+     * @param state The state.
+     */
+    template <typename T>
+    void attach(Layer& layer, const std::shared_ptr<MappedState<T>>& state)
+    {
+        if (!state)
+            return;
+        register_element<T>(ElementRef { layer.weak_from_this(), m_next_loose++ }, state,
+            std::shared_ptr<Buffers::FormaBuffer> {});
+    }
+
+    /**
+     * @brief Keep a state and a value reached by functions in step.
+     *
+     * The state takes what read() gives now and whatever it newly answers
+     * later, and is written back through write() when it changes by anything
+     * else. What came from read() is not written back, so something that applies
+     * a write later is not undone in the meantime. Newly answers is judged
+     * against read()'s own last answer, which needs T to be equality
+     * comparable; without it only the first read is taken.
+     *
+     * Stages fed before this run before the read back, and stages fed after may
+     * change what is written.
+     *
+     * @param state A registered or attached state.
+     * @return The read and write bindings, empty where there is no such function.
+     */
+    template <typename T>
+    std::array<BindingHandle, 2> mirror(const std::shared_ptr<MappedState<T>>& state, const std::type_identity_t<Access<T>>& access)
+    {
+        std::array<BindingHandle, 2> handles {};
+        if (!state)
+            return handles;
+
+        const std::optional<T> first = access.read ? access.read() : std::nullopt;
+        if (first)
+            state->write(*first);
+        const auto from_read = std::make_shared<std::optional<T>>(state->value);
+
+        if constexpr (std::equality_comparable<T>) {
+            if (access.read) {
+                handles[0] = feed(state,
+                    [read = access.read, last = std::make_shared<std::optional<T>>(first), from_read](const T&) -> std::optional<T> {
+                        auto now = read();
+                        if (!now || (*last && **last == *now))
+                            return std::nullopt;
+                        *last = now;
+                        *from_read = now;
+                        return now;
+                    });
+            }
+        }
+        if (access.write) {
+            handles[1] = deliver(state, [write = access.write, from_read](const T& next) {
+                const auto came = std::exchange(*from_read, std::nullopt);
+                if constexpr (std::equality_comparable<T>) {
+                    if (came && *came == next)
+                        return;
+                } else if (came) {
+                    return;
+                }
+                write(next);
+            });
+        }
+        return handles;
     }
 
     /** @brief Remove one stage or sink. Safe from inside one, and for a handle already released. */
@@ -888,6 +963,9 @@ private:
 
     mutable uint32_t m_next_id { 0 };
     uint64_t m_next_stage { 0 };
+
+    /** Ids for attached states, above any a Layer hands out. */
+    uint32_t m_next_loose { 0x80000000U };
 
     std::map<std::weak_ptr<Layer>, std::unordered_map<uint32_t, ElementRecord>, std::owner_less<>> m_records;
     std::map<std::weak_ptr<Layer>, std::vector<std::string>, std::owner_less<>> m_layer_tasks;
