@@ -1,5 +1,7 @@
 #include "Earshot.hpp"
 
+#include <deque>
+
 #include "MayaFlux/Buffers/AudioBuffer.hpp"
 #include "MayaFlux/Buffers/BufferManager.hpp"
 #include "MayaFlux/Buffers/Container/StreamSliceProcessor.hpp"
@@ -17,7 +19,11 @@ struct Earshot::State {
 
     std::vector<Consumer> consumers;
     std::vector<SpanFunction> span_handlers;
+    std::vector<HeardFunction> span_streams;
+    std::vector<std::pair<size_t, HeardFunction>> heard_handlers;
     bool wants_spans { false };
+    uint32_t rate { 48000 };
+    std::shared_ptr<Kakshya::DynamicSoundStream> record;
     double max_seconds { 30.0 };
 
     Memory::LockFreeQueue<Span, 64> closed;
@@ -26,7 +32,14 @@ struct Earshot::State {
     uint64_t open_length { 0 };
     uint64_t max_length { 0 };
 
-    std::vector<double> heard;
+    /** The channels of one cut, each delivery held until every channel has it. */
+    struct Joined {
+        std::vector<std::deque<std::vector<double>>> blocks;
+        std::deque<std::vector<std::pair<uint64_t, uint64_t>>> stretches;
+    };
+
+    std::vector<std::shared_ptr<Joined>> joined;
+    std::vector<std::vector<double>> heard;
     std::optional<Span> due;
     const BufferPipeline* pipeline { nullptr };
     uint64_t lost { 0 };
@@ -36,23 +49,38 @@ struct Earshot::State {
 };
 
 struct Earshot::Cut {
+    /** One channel of a slice cut: its own buffer and voice. */
+    struct Voice {
+        std::shared_ptr<Buffers::AudioBuffer> buffer;
+        std::shared_ptr<Buffers::StreamSliceProcessor> processor;
+    };
+
     CaptureBuilder capture;
-    std::shared_ptr<Buffers::AudioBuffer> buffer;
-    std::shared_ptr<Buffers::StreamSliceProcessor> voice;
+    std::vector<Voice> voices;
+    std::shared_ptr<Kakshya::DynamicSoundStream> record;
+    uint32_t record_channel { 0 };
 };
 
 namespace {
 
     std::shared_ptr<const Kakshya::RegionGroup> regions_of(
-        std::span<const std::pair<uint64_t, uint64_t>> stretches, uint32_t channel)
+        std::span<const std::pair<uint64_t, uint64_t>> stretches, uint32_t channel, size_t count)
     {
         auto group = std::make_shared<Kakshya::RegionGroup>("heard");
+        const auto last = channel + static_cast<uint32_t>(count) - 1;
         for (const auto& [first, end] : stretches) {
             if (end > first) {
-                group->add_region(Kakshya::Region::audio_span(first, end - 1, channel, channel));
+                group->add_region(Kakshya::Region::audio_span(first, end - 1, channel, last));
             }
         }
         return group;
+    }
+
+    std::shared_ptr<Kakshya::DynamicSoundStream> stream_of(const std::vector<std::vector<double>>& channels, uint32_t rate)
+    {
+        auto stream = std::make_shared<Kakshya::DynamicSoundStream>(rate, static_cast<uint32_t>(channels.size()));
+        stream->write_frames(std::vector<std::span<const double>>(channels.begin(), channels.end()), 0);
+        return stream;
     }
 
 }
@@ -60,24 +88,48 @@ namespace {
 Earshot::Earshot(const std::shared_ptr<Buffers::BufferManager>& buffer_manager,
     const std::shared_ptr<Vruta::TaskScheduler>& scheduler,
     uint32_t input_channel)
-    : Earshot(buffer_manager, scheduler, std::make_shared<Buffers::AudioBuffer>(input_channel))
+    : Earshot(buffer_manager, scheduler, std::vector<uint32_t> { input_channel })
 {
-    m_channel = input_channel;
+}
+
+Earshot::Earshot(const std::shared_ptr<Buffers::BufferManager>& buffer_manager,
+    const std::shared_ptr<Vruta::TaskScheduler>& scheduler,
+    const std::vector<uint32_t>& input_channels)
+    : Earshot(buffer_manager, scheduler, [&input_channels] {
+        std::vector<std::shared_ptr<Buffers::AudioBuffer>> listeners;
+        listeners.reserve(input_channels.size());
+        for (const uint32_t channel : input_channels) {
+            listeners.push_back(std::make_shared<Buffers::AudioBuffer>(channel));
+        }
+        return listeners;
+    }())
+{
+    m_channels = input_channels;
 }
 
 Earshot::Earshot(const std::shared_ptr<Buffers::BufferManager>& buffer_manager,
     const std::shared_ptr<Vruta::TaskScheduler>& scheduler,
     const std::shared_ptr<Buffers::AudioBuffer>& source)
+    : Earshot(buffer_manager, scheduler, std::vector<std::shared_ptr<Buffers::AudioBuffer>> { source })
+{
+}
+
+Earshot::Earshot(const std::shared_ptr<Buffers::BufferManager>& buffer_manager,
+    const std::shared_ptr<Vruta::TaskScheduler>& scheduler,
+    const std::vector<std::shared_ptr<Buffers::AudioBuffer>>& sources)
     : m_buffer_manager(buffer_manager)
     , m_scheduler(scheduler)
-    , m_source(source)
+    , m_sources(sources)
     , m_state(std::make_shared<State>())
 {
-    if (!m_buffer_manager || !m_scheduler || !m_source) {
+    const bool whole = !m_sources.empty() && std::ranges::all_of(m_sources, [this](const auto& source) {
+        return source && m_sources.front() && source->get_data().size() == m_sources.front()->get_data().size();
+    });
+    if (!m_buffer_manager || !m_scheduler || !whole) {
         error<std::invalid_argument>(Journal::Component::Kriya, Journal::Context::Configuration,
-            std::source_location::current(), "Earshot needs a buffer manager, a scheduler and a source");
+            std::source_location::current(), "Earshot needs a buffer manager, a scheduler and sources of one block size");
     }
-    m_cuts.push_back(std::make_unique<Cut>(Cut { .capture = CaptureBuilder(m_source), .buffer = {}, .voice = {} }));
+    m_cuts.push_back(std::make_unique<Cut>(Cut { .capture = CaptureBuilder(m_sources.front()), .voices = {} }));
     m_pipeline = BufferPipeline::create(m_scheduler, m_buffer_manager);
 }
 
@@ -102,7 +154,7 @@ CaptureBuilder& Earshot::capture(size_t cut)
             error<std::logic_error>(Journal::Component::Kriya, Journal::Context::Configuration,
                 std::source_location::current(), "Earshot: make cuts before start");
         }
-        m_cuts.push_back(std::make_unique<Cut>(Cut { .capture = CaptureBuilder(m_source), .buffer = {}, .voice = {} }));
+        m_cuts.push_back(std::make_unique<Cut>(Cut { .capture = CaptureBuilder(m_sources.front()), .voices = {} }));
     }
     return m_cuts[cut]->capture;
 }
@@ -118,50 +170,98 @@ CaptureBuilder& Earshot::capture(size_t cut, Kakshya::StreamSlice slice)
             std::source_location::current(), "Earshot: a slice cut takes the next number, {}, and a slice with a stream", m_cuts.size());
     }
 
-    auto buffer = std::make_shared<Buffers::AudioBuffer>(0, static_cast<uint32_t>(m_source->get_data().size()));
-    auto voice = std::make_shared<Buffers::StreamSliceProcessor>();
-    buffer->set_default_processor(voice);
-    if (!slice.source_channel) {
-        slice.source_channel = 0;
+    const uint32_t held = std::max<uint32_t>(slice.stream->get_num_channels(), 1);
+    uint32_t first = 0;
+    uint32_t last = held - 1;
+    if (slice.source_channel) {
+        first = last = *slice.source_channel;
+    } else if (slice.region.start_coordinates.size() > 1 && slice.region.end_coordinates.size() > 1) {
+        first = std::min<uint32_t>(slice.start_channel(), held - 1);
+        last = std::clamp<uint32_t>(slice.end_channel(), first, held - 1);
     }
-    voice->load(0, std::move(slice));
 
-    CaptureBuilder builder(buffer);
-    m_cuts.push_back(std::make_unique<Cut>(Cut { .capture = std::move(builder), .buffer = buffer, .voice = voice }));
+    std::vector<Cut::Voice> voices;
+    for (uint32_t channel = first; channel <= last; ++channel) {
+        Cut::Voice voice {
+            .buffer = std::make_shared<Buffers::AudioBuffer>(0, static_cast<uint32_t>(m_sources.front()->get_data().size())),
+            .processor = std::make_shared<Buffers::StreamSliceProcessor>(),
+        };
+        voice.buffer->set_default_processor(voice.processor);
+        auto own = slice;
+        own.source_channel = channel;
+        voice.processor->load(0, std::move(own));
+        voices.push_back(std::move(voice));
+    }
+
+    CaptureBuilder builder(voices.front().buffer);
+    m_cuts.push_back(std::make_unique<Cut>(Cut { .capture = std::move(builder), .voices = std::move(voices) }));
     return m_cuts.back()->capture;
 }
 
 Earshot::Cut& Earshot::voiced_cut(size_t cut) const
 {
-    if (cut >= m_cuts.size() || !m_cuts[cut]->voice) {
+    if (cut >= m_cuts.size() || m_cuts[cut]->voices.empty()) {
         error<std::invalid_argument>(Journal::Component::Kriya, Journal::Context::Configuration,
             std::source_location::current(), "Earshot: cut {} was not made over a slice", cut);
     }
     return *m_cuts[cut];
 }
 
-Kakshya::StreamSlice& Earshot::slice(size_t cut)
+size_t Earshot::channels(size_t cut) const
 {
-    return voiced_cut(cut).voice->slice(0);
+    if (cut >= m_cuts.size()) {
+        return 0;
+    }
+    return m_cuts[cut]->voices.empty() ? m_sources.size() : m_cuts[cut]->voices.size();
+}
+
+Kakshya::StreamSlice& Earshot::slice(size_t cut, size_t channel)
+{
+    auto& voices = voiced_cut(cut).voices;
+    if (channel >= voices.size()) {
+        error<std::invalid_argument>(Journal::Component::Kriya, Journal::Context::Configuration,
+            std::source_location::current(), "Earshot: cut {} has {} channels, not a channel {}", cut, voices.size(), channel);
+    }
+    return voices[channel].processor->slice(0);
 }
 
 void Earshot::trigger(size_t cut)
 {
-    voiced_cut(cut).voice->bind(0);
+    for (auto& voice : voiced_cut(cut).voices) {
+        voice.processor->bind(0);
+    }
 }
 
-void Earshot::record_to(std::shared_ptr<Kakshya::DynamicSoundStream> stream, uint32_t channel)
+void Earshot::record_to(std::shared_ptr<Kakshya::DynamicSoundStream> stream, uint32_t channel, size_t cut)
 {
     if (m_started) {
         error<std::logic_error>(Journal::Component::Kriya, Journal::Context::Configuration,
             std::source_location::current(), "Earshot: ask for a record before start");
     }
-    if (!stream || channel >= stream->get_num_channels()) {
+    if (cut >= m_cuts.size()) {
         error<std::invalid_argument>(Journal::Component::Kriya, Journal::Context::Configuration,
-            std::source_location::current(), "Earshot: a record needs a stream that has channel {}", channel);
+            std::source_location::current(), "Earshot: a record of cut {}, which was never made", cut);
     }
-    m_record = std::move(stream);
-    m_record_channel = channel;
+    if (!stream || channel + channels(cut) > stream->get_num_channels()) {
+        error<std::invalid_argument>(Journal::Component::Kriya, Journal::Context::Configuration,
+            std::source_location::current(), "Earshot: a record needs a stream with {} channels from channel {}", channels(cut), channel);
+    }
+    m_cuts[cut]->record = std::move(stream);
+    m_cuts[cut]->record_channel = channel;
+}
+
+std::shared_ptr<Kakshya::DynamicSoundStream> Earshot::record(size_t cut) const
+{
+    return cut < m_cuts.size() ? m_cuts[cut]->record : nullptr;
+}
+
+void Earshot::on_heard(HeardFunction handler, size_t cut)
+{
+    if (m_started) {
+        error<std::logic_error>(Journal::Component::Kriya, Journal::Context::Configuration,
+            std::source_location::current(), "Earshot: ask for what is heard before start");
+    }
+    m_state->heard_handlers.emplace_back(cut, std::move(handler));
 }
 
 void Earshot::add_consumer(Consumer consumer, bool spans, size_t cut)
@@ -196,6 +296,17 @@ void Earshot::on_span(SpanFunction handler, double max_seconds)
     m_state->span_handlers.push_back(std::move(handler));
 }
 
+void Earshot::on_span(HeardFunction handler, double max_seconds)
+{
+    if (m_started) {
+        error<std::logic_error>(Journal::Component::Kriya, Journal::Context::Configuration,
+            std::source_location::current(), "Earshot: ask for spans before start");
+    }
+    set_span_limit(max_seconds);
+    m_state->wants_spans = true;
+    m_state->span_streams.push_back(std::move(handler));
+}
+
 void Earshot::start()
 {
     if (m_started) {
@@ -211,11 +322,18 @@ void Earshot::start()
         }
     }
 
+    for (const auto& [cut, handler] : state->heard_handlers) {
+        if (cut >= m_cuts.size()) {
+            error<std::invalid_argument>(Journal::Component::Kriya, Journal::Context::Configuration,
+                std::source_location::current(), "Earshot: a handler names cut {}, which was never made", cut);
+        }
+    }
+    state->rate = m_scheduler->get_rate();
+    state->record = m_cuts.front()->record;
+
     CaptureBuilder configured = m_cuts.front()->capture;
     BufferOperation capture = configured;
     const auto control = capture.m_capture.get_processing_control();
-    capture.m_capture.m_keep = m_record;
-    capture.m_capture.m_keep_channel = m_record_channel;
 
     if (state->wants_spans) {
         if (capture.m_capture.get_mode() != BufferCapture::CaptureMode::TRIGGERED) {
@@ -224,7 +342,7 @@ void Earshot::start()
         }
         state->max_length = std::max<uint64_t>(m_scheduler->seconds_to_samples(state->max_seconds), 1);
 
-        capture.m_capture.m_stop_condition = [state, source = m_source, inner = capture.m_capture.m_stop_condition] {
+        capture.m_capture.m_stop_condition = [state, source = m_sources.front(), inner = capture.m_capture.m_stop_condition] {
             const auto close = [&] {
                 if (state->closed.push({ .first = state->open_first, .length = state->open_length })) {
                     state->open_length = 0;
@@ -253,57 +371,134 @@ void Earshot::start()
     std::vector<BufferOperation> leading;
     bool source_taken = false;
 
-    const auto add_cut = [&](size_t cut, BufferOperation op) {
-        const size_t index = leading.size();
-        const auto& voice = m_cuts[cut]->voice;
-        uint32_t channel = m_record_channel;
+    state->joined.assign(m_cuts.size(), nullptr);
+    state->heard.assign(channels(0), {});
 
-        if (voice) {
-            channel = *voice->slice(0).source_channel;
-            op.m_capture.set_processing_control(BufferCapture::ProcessingControl::ON_CAPTURE);
-            op.m_capture.m_origin = [voice] { return voice->visited(0); };
-        } else {
-            op.m_capture.set_processing_control(source_taken ? BufferCapture::ProcessingControl::AUTOMATIC : control);
-            source_taken = true;
+    /*
+     * A capture for each channel of a cut, channel 0 last so that operations added
+     * to the pipeline read it. The first of them asks the cut's condition, once a
+     * cycle, and the rest are told its answer.
+     */
+    const auto add_cut = [&](size_t cut, const BufferOperation& configuration) {
+        const auto& voices = m_cuts[cut]->voices;
+        const size_t count = channels(cut);
+        const auto record = m_cuts[cut]->record;
+
+        uint32_t base = record ? m_cuts[cut]->record_channel : m_cuts.front()->record_channel;
+        if (!voices.empty()) {
+            base = *voices.front().processor->slice(0).source_channel;
         }
 
-        leading.push_back(std::move(op));
-        leading.push_back(BufferOperation::dispatch_to([state, cut, index, channel](Kakshya::DataVariant& data, uint32_t) {
-            const auto stretches = state->pipeline->capture_stretches(index);
-            const auto* samples = std::get_if<std::vector<double>>(&data);
-            if (stretches.empty() || !samples || samples->empty() || state->stopped) {
-                return;
+        auto joined = std::make_shared<State::Joined>();
+        joined->blocks.resize(count);
+        state->joined[cut] = joined;
+        const auto open = std::make_shared<bool>(false);
+
+        for (size_t channel = count; channel-- > 0;) {
+            BufferOperation op = configuration;
+            const size_t index = leading.size();
+
+            op.m_capture.m_audio_buffer = voices.empty() ? m_sources[channel] : voices[channel].buffer;
+            op.m_capture.m_keep = record;
+            op.m_capture.m_keep_channel = m_cuts[cut]->record_channel + static_cast<uint32_t>(channel);
+
+            if (!voices.empty()) {
+                op.m_capture.set_processing_control(BufferCapture::ProcessingControl::ON_CAPTURE);
+                op.m_capture.m_origin = [processor = voices[channel].processor] { return processor->visited(0); };
+            } else {
+                op.m_capture.set_processing_control(source_taken ? BufferCapture::ProcessingControl::AUTOMATIC : control);
             }
-            if (cut == 0 && state->wants_spans) {
-                state->heard.insert(state->heard.end(), samples->begin(), samples->end());
+
+            if (op.m_capture.m_stop_condition) {
+                if (channel == count - 1) {
+                    op.m_capture.m_stop_condition = [open, inner = op.m_capture.m_stop_condition] {
+                        *open = inner();
+                        return *open;
+                    };
+                } else {
+                    op.m_capture.m_stop_condition = [open] { return *open; };
+                }
             }
-            if (!state->consumers.empty()) {
-                deliver(*state,
-                    { .samples = std::make_shared<const std::vector<double>>(*samples), .where = regions_of(stretches, channel) },
-                    false, cut);
+            if (channel != 0) {
+                op.m_capture.m_data_ready_callback = {};
+                op.m_capture.m_cycle_callback = {};
+                op.m_capture.m_data_expired_callback = {};
             }
-        }));
+
+            leading.push_back(std::move(op));
+            leading.push_back(BufferOperation::dispatch_to([state, joined, cut, channel, index, base, record, voices](Kakshya::DataVariant& data, uint32_t) {
+                const auto stretches = state->pipeline->capture_stretches(index);
+                const auto* samples = std::get_if<std::vector<double>>(&data);
+                if (stretches.empty() || !samples || samples->empty() || state->stopped) {
+                    return;
+                }
+                joined->blocks[channel].push_back(*samples);
+                if (channel == 0) {
+                    joined->stretches.push_back(stretches);
+                }
+
+                while (!state->stopped && !joined->stretches.empty()
+                    && std::ranges::none_of(joined->blocks, [](const auto& queued) { return queued.empty(); })) {
+                    auto whole = std::make_shared<std::vector<std::vector<double>>>();
+                    size_t length = std::numeric_limits<size_t>::max();
+                    for (auto& queued : joined->blocks) {
+                        length = std::min(length, queued.front().size());
+                        whole->push_back(std::move(queued.front()));
+                        queued.pop_front();
+                    }
+                    for (auto& each : *whole) {
+                        each.resize(length);
+                    }
+                    const auto where = std::move(joined->stretches.front());
+                    joined->stretches.pop_front();
+
+                    if (cut == 0 && state->wants_spans) {
+                        for (size_t c = 0; c < whole->size(); ++c) {
+                            state->heard[c].insert(state->heard[c].end(), (*whole)[c].begin(), (*whole)[c].end());
+                        }
+                    }
+                    const bool consumed = std::ranges::any_of(state->consumers, [cut](const Consumer& c) { return !c.spans && c.cut == cut; });
+                    const bool handled = std::ranges::any_of(state->heard_handlers, [cut](const auto& h) { return h.first == cut; });
+                    if (!consumed && !handled) {
+                        continue;
+                    }
+                    const Delivery heard {
+                        .channels = whole,
+                        .where = regions_of(where, base, whole->size()),
+                        .stream = stream_of(*whole, state->rate),
+                        .from = voices.empty() ? record : voices.front().processor->slice(0).stream,
+                    };
+                    deliver(*state, heard, false, cut);
+                    for (const auto& [wanted, handler] : state->heard_handlers) {
+                        if (wanted == cut && !state->stopped) {
+                            handler(heard.stream, *heard.where);
+                        }
+                    }
+                }
+            }));
+        }
+        source_taken = source_taken || voices.empty();
     };
 
     for (size_t cut = m_cuts.size() - 1; cut > 0; --cut) {
         CaptureBuilder further = m_cuts[cut]->capture;
         add_cut(cut, further);
     }
-    add_cut(0, std::move(capture));
-    state->channel = m_record_channel;
+    add_cut(0, capture);
+    state->channel = m_cuts.front()->record_channel;
 
     const auto added = static_cast<std::ptrdiff_t>(leading.size());
     state->pipeline = m_pipeline.get();
     operations.insert(operations.begin(),
         std::make_move_iterator(leading.begin()), std::make_move_iterator(leading.end()));
 
-    if (m_channel) {
-        m_buffer_manager->register_input_listener(m_source, *m_channel);
+    for (size_t i = 0; i < m_channels.size(); ++i) {
+        m_buffer_manager->register_input_listener(m_sources[i], m_channels[i]);
     }
 
     for (const auto& cut : m_cuts) {
-        if (cut->voice) {
-            cut->voice->bind(0);
+        for (const auto& voice : cut->voices) {
+            voice.processor->bind(0);
         }
     }
 
@@ -311,8 +506,8 @@ void Earshot::start()
         m_pipeline->execute_capture_to_frame();
     } catch (...) {
         operations.erase(operations.begin(), operations.begin() + added);
-        if (m_channel) {
-            m_buffer_manager->unregister_input_listener(m_source, *m_channel);
+        for (size_t i = 0; i < m_channels.size(); ++i) {
+            m_buffer_manager->unregister_input_listener(m_sources[i], m_channels[i]);
         }
         throw;
     }
@@ -333,12 +528,12 @@ void Earshot::stop()
     m_pipeline->end();
     m_scheduler->cancel_task(m_routine);
     for (const auto& cut : m_cuts) {
-        if (cut->voice) {
-            cut->voice->unbind(0);
+        for (const auto& voice : cut->voices) {
+            voice.processor->unbind(0);
         }
     }
-    if (m_channel) {
-        m_buffer_manager->unregister_input_listener(m_source, *m_channel);
+    for (size_t i = 0; i < m_channels.size(); ++i) {
+        m_buffer_manager->unregister_input_listener(m_sources[i], m_channels[i]);
     }
 }
 
@@ -377,27 +572,50 @@ Vruta::GraphicsRoutine Earshot::attend(std::shared_ptr<State> state)
             while (state->closed.pop()) {
                 ++state->dropped;
             }
-            state->heard.clear();
+            for (auto& channel : state->heard) {
+                channel.clear();
+            }
+            for (const auto& joined : state->joined) {
+                if (joined) {
+                    for (auto& queued : joined->blocks) {
+                        queued.clear();
+                    }
+                    joined->stretches.clear();
+                }
+            }
         }
 
         while (!state->stopped) {
             if (!state->due) {
                 state->due = state->closed.pop();
             }
-            if (!state->due || state->heard.size() < state->due->length) {
+            if (!state->due || state->heard.empty() || state->heard.front().size() < state->due->length) {
                 break;
             }
             const auto span = *state->due;
             state->due.reset();
-            const auto end = state->heard.begin() + static_cast<std::ptrdiff_t>(span.length);
-            const auto whole = std::make_shared<const std::vector<double>>(state->heard.begin(), end);
-            state->heard.erase(state->heard.begin(), end);
+
+            auto whole = std::make_shared<std::vector<std::vector<double>>>();
+            for (auto& channel : state->heard) {
+                const auto end = channel.begin() + static_cast<std::ptrdiff_t>(std::min<size_t>(span.length, channel.size()));
+                whole->emplace_back(channel.begin(), end);
+                channel.erase(channel.begin(), end);
+            }
 
             for (const auto& handler : state->span_handlers) {
-                handler(*whole, span.first);
+                handler(whole->front(), span.first);
             }
             const std::pair<uint64_t, uint64_t> stretch { span.first, span.first + span.length };
-            deliver(*state, { .samples = whole, .where = regions_of({ &stretch, 1 }, state->channel) }, true, 0);
+            const Delivery heard {
+                .channels = whole,
+                .where = regions_of({ &stretch, 1 }, state->channel, whole->size()),
+                .stream = stream_of(*whole, state->rate),
+                .from = state->record,
+            };
+            for (const auto& handler : state->span_streams) {
+                handler(heard.stream, *heard.where);
+            }
+            deliver(*state, heard, true, 0);
         }
 
         for (auto& consumer : state->consumers) {

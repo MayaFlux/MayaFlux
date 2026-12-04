@@ -9,6 +9,10 @@
  * @brief What Earshot can hand what it hears to, and how it says where it was heard.
  */
 
+namespace MayaFlux::Kakshya {
+class DynamicSoundStream;
+}
+
 namespace MayaFlux::Kriya {
 
 /** @brief What a consumer without an input_type of its own is handed. */
@@ -24,6 +28,28 @@ using HeardDatum = Yantra::Datum<std::vector<Kakshya::DataVariant>>;
  * facets on carry it to their results.
  */
 inline const Facet<Kakshya::RegionGroup> heard_regions {};
+
+/**
+ * @brief The stream the heard_regions of a delivery index: the stream a slice cut
+ *        reads, or else the cut's record, when it keeps one.
+ *
+ * A record is written on the capture side while you hold it.
+ */
+inline const Facet<std::shared_ptr<Kakshya::DynamicSoundStream>> heard_from {};
+
+/**
+ * @brief The forms a delivery can be given in.
+ *
+ * Each is over a stream holding exactly what was heard, which is also the datum's
+ * container: the stream itself (ContainerIO), the whole of it as regions
+ * (RegionGroupIO, RegionIO), or its samples in anything built from DataVariants.
+ * The stream is shared by every consumer of the delivery, so write elsewhere.
+ */
+template <typename Input>
+concept HeardAs = std::constructible_from<Input, std::vector<Kakshya::DataVariant>>
+    || std::same_as<Input, Yantra::ContainerIO>
+    || std::same_as<Input, Yantra::RegionGroupIO>
+    || std::same_as<Input, Yantra::RegionIO>;
 
 namespace detail {
 
@@ -76,7 +102,7 @@ concept BlockingConsumer = !SubmittableConsumer<C> && !DispatchableConsumer<C>
 /** @brief Something Earshot can hand what it hears to. Its input is built from one channel of samples. */
 template <typename C>
 concept EarshotConsumer = (SubmittableConsumer<C> || DispatchableConsumer<C> || BlockingConsumer<C>)
-    && std::constructible_from<heard_input_t<C>, std::vector<Kakshya::DataVariant>>;
+    && HeardAs<heard_input_t<C>>;
 
 /** @brief A chain over a compute matrix's fluent executor, written as for ComputeMatrix::with_async. */
 template <typename M, typename Chain>

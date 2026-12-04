@@ -183,6 +183,16 @@ std::shared_ptr<Kriya::Earshot> create_earshot(const std::shared_ptr<Buffers::Au
     return std::make_shared<Kriya::Earshot>(get_buffer_manager(), get_scheduler(), source);
 }
 
+std::shared_ptr<Kriya::Earshot> create_earshot(const std::vector<uint32_t>& input_channels)
+{
+    return std::make_shared<Kriya::Earshot>(get_buffer_manager(), get_scheduler(), input_channels);
+}
+
+std::shared_ptr<Kriya::Earshot> create_earshot(const std::vector<std::shared_ptr<Buffers::AudioBuffer>>& sources)
+{
+    return std::make_shared<Kriya::Earshot>(get_buffer_manager(), get_scheduler(), sources);
+}
+
 Kriya::ChimeraBuilder create_chimera(std::shared_ptr<Buffers::TextureArrayBuffer> buffer)
 {
     return Kriya::ChimeraBuilder(std::move(buffer), create_buffer_pipeline(get_io_manager()));

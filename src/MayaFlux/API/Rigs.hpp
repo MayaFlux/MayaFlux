@@ -219,6 +219,12 @@ MAYAFLUX_API std::shared_ptr<Kriya::Earshot> create_earshot(uint32_t input_chann
 /** @brief As create_earshot for a channel, following any audio buffer. See Kriya::Earshot for how it is read. */
 MAYAFLUX_API std::shared_ptr<Kriya::Earshot> create_earshot(const std::shared_ptr<Buffers::AudioBuffer>& source);
 
+/** @brief As create_earshot for several input channels heard together. */
+MAYAFLUX_API std::shared_ptr<Kriya::Earshot> create_earshot(const std::vector<uint32_t>& input_channels);
+
+/** @brief As create_earshot for several buffers heard together, a channel each. */
+MAYAFLUX_API std::shared_ptr<Kriya::Earshot> create_earshot(const std::vector<std::shared_ptr<Buffers::AudioBuffer>>& sources);
+
 /**
  * @brief Begin assembling the layers of a TextureArrayBuffer from what feeds each.
  *
