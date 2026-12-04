@@ -1,5 +1,7 @@
 #pragma once
 
+#include <bit>
+
 #if __has_include("magic_enum/magic_enum.hpp")
 #include "magic_enum/magic_enum.hpp"
 #elif __has_include("magic_enum.hpp")

@@ -177,16 +177,9 @@ MAYAFLUX_API void phase_vocoder_rephase(
  * @return             Pitch-shifted output, same length as src; a copy for a
  *                     ratio of 1 and empty when the ratio is not positive
  */
-[[nodiscard]] MAYAFLUX_API std::vector<double> pitch_shift_by_ratio(
+[[nodiscard]] MAYAFLUX_API std::vector<double> pitch_shift(
     std::span<const double> src,
     double pitch_ratio,
-    uint32_t window_size = 2048,
-    uint32_t analysis_hop = 512);
-
-/** @brief pitch_shift_by_ratio() with the ratio given in semitones. */
-[[deprecated("use pitch_shift_by_ratio")]] [[nodiscard]] MAYAFLUX_API std::vector<double> pitch_shift(
-    std::span<const double> src,
-    double semitones,
     uint32_t window_size = 2048,
     uint32_t analysis_hop = 512);
 

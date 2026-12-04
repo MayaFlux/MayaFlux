@@ -106,7 +106,7 @@ protected:
             const double ratio = cfg.pitch_ratio;
             return apply_per_channel(input,
                 [ratio, window, hop](std::span<double> ch) {
-                    return D::pitch_shift_by_ratio(ch, ratio, window, hop);
+                    return D::pitch_shift(ch, ratio, window, hop);
                 });
         }
         case SpectralOperation::SPECTRAL_FILTER: {

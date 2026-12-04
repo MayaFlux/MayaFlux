@@ -328,7 +328,7 @@ void phase_vocoder_rephase(
     }
 }
 
-std::vector<double> pitch_shift_by_ratio(
+std::vector<double> pitch_shift(
     std::span<const double> src,
     double pitch_ratio,
     uint32_t window_size,
@@ -356,15 +356,6 @@ std::vector<double> pitch_shift_by_ratio(
     }
 
     return out;
-}
-
-std::vector<double> pitch_shift(
-    std::span<const double> src,
-    double semitones,
-    uint32_t window_size,
-    uint32_t analysis_hop)
-{
-    return pitch_shift_by_ratio(src, std::pow(2.0, semitones / 12.0), window_size, analysis_hop);
 }
 
 std::vector<double> frequency_shift_gains(
