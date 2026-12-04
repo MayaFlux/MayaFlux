@@ -1,0 +1,325 @@
+#pragma once
+
+#include "MayaFlux/Kakshya/Region/RegionGroup.hpp"
+#include "MayaFlux/Kakshya/Source/DynamicSoundStream.hpp"
+#include "MayaFlux/Kinesis/Spatial/Bounds.hpp"
+#include "MayaFlux/Portal/Forma/Primitives/Mapped.hpp"
+#include "MayaFlux/Portal/Forma/Primitives/Navigator.hpp"
+#include "MayaFlux/Portal/Forma/Surface.hpp"
+
+namespace MayaFlux::Kriya {
+class SamplingPipeline;
+}
+
+/**
+ * @file AudioPlayer.hpp
+ * @brief A stream on a surface as something to play: waveform, regions and transport.
+ */
+
+namespace MayaFlux::Yantra::Common {
+
+/** @brief Frames [first, end). */
+using Stretch = std::pair<uint64_t, uint64_t>;
+
+/** @brief Transform length of the spectrum a source is measured with. */
+inline constexpr uint32_t k_audio_window = 1024;
+
+/** @brief Bands of that spectrum. */
+inline constexpr uint32_t k_audio_bands = 64;
+
+inline constexpr glm::vec4 k_ground { 0.11F, 0.12F, 0.15F, 1.0F };
+inline constexpr glm::vec4 k_panel { 0.065F, 0.072F, 0.095F, 1.0F };
+inline constexpr glm::vec4 k_lane { 0.035F, 0.04F, 0.055F, 1.0F };
+inline constexpr glm::vec4 k_button { 0.17F, 0.19F, 0.25F, 1.0F };
+inline constexpr glm::vec4 k_on { 0.2F, 0.55F, 0.4F, 1.0F };
+inline constexpr glm::vec4 k_fill { 0.27F, 0.4F, 0.6F, 1.0F };
+inline constexpr glm::vec4 k_edge { 0.95F, 0.7F, 0.25F, 1.0F };
+
+/** @brief Icon shapes for glyph(), in a square from -1 to 1. */
+inline constexpr std::array<glm::vec2, 3> k_play_shape { { { -0.6F, -0.85F }, { 0.8F, 0.0F }, { -0.6F, 0.85F } } };
+inline constexpr std::array<glm::vec2, 4> k_stop_shape { { { -0.65F, -0.65F }, { 0.65F, -0.65F }, { 0.65F, 0.65F }, { -0.65F, 0.65F } } };
+inline constexpr std::array<glm::vec2, 3> k_up_shape { { { -0.8F, -0.5F }, { 0.8F, -0.5F }, { 0.0F, 0.7F } } };
+inline constexpr std::array<glm::vec2, 3> k_down_shape { { { -0.8F, 0.5F }, { 0.0F, -0.7F }, { 0.8F, 0.5F } } };
+
+/**
+ * @brief The first FFT bin of each band, and the last bin after them. Bands widen as
+ *        the square of their number and each holds at least one bin.
+ */
+[[nodiscard]] MAYAFLUX_API const std::array<size_t, k_audio_bands + 1>& band_bins();
+
+/** @brief Values drawn over a stream, one every hop frames, NaN where nothing was drawn. */
+struct MAYAFLUX_API Curve {
+    static constexpr uint32_t hop = 256;
+
+    std::vector<float> values;
+    bool drawn { false };
+
+    void clear();
+    void stroke(uint64_t from, double from_value, uint64_t to, double to_value);
+    [[nodiscard]] std::optional<float> at(uint64_t frame) const;
+};
+
+/**
+ * @struct AudioSource
+ * @brief A stream, what was measured of it and what was done over it.
+ *
+ * A player and an editor read and write it, so one can be put away and the other
+ * made over it with the selection, zoom, marks, curves and playback carried over.
+ */
+struct AudioSource {
+    std::string name;
+    std::shared_ptr<Kakshya::DynamicSoundStream> stream;
+    uint64_t length { 0 };
+    double rate { 48000.0 };
+    float peak { 1.0F };
+
+    std::vector<float> spectrum; ///< k_audio_bands values a window
+    std::vector<uint64_t> windows;
+    float spectrum_peak { 0.0F };
+
+    std::vector<uint64_t> pitch_at;
+    std::vector<float> pitch_hz;
+    std::vector<float> pitch_sure;
+
+    Curve level; ///< Gain, 0 to 2
+    Curve target; ///< Pitch wanted, in octaves above 1 Hz
+    Kakshya::RegionGroup marks { "marks" };
+    std::optional<size_t> taken;
+    std::optional<Stretch> selected;
+    Stretch view { 0, 0 };
+
+    bool loop { false };
+    double volume { 1.0 };
+    double speed { 1.0 };
+    std::shared_ptr<Kriya::SamplingPipeline> voice;
+
+    bool editing { false }; ///< Shown by an editor
+    std::array<bool, 3> hidden {}; ///< The editor's waveform, spectrogram and pitch
+
+    [[nodiscard]] MAYAFLUX_API bool sounding() const;
+};
+
+/** @brief The lanes a view can lay out, top to bottom. */
+enum class AudioLane : uint8_t {
+    Waveform,
+    Spectrogram,
+    Pitch,
+    Marks
+};
+
+inline constexpr size_t k_audio_lanes = 4;
+
+/**
+ * @class AudioPlayer
+ * @brief The waveform of a source with its regions, time axis, playhead and play controls.
+ *
+ * The view of one AudioSource in a stretch of a surface. It plays nothing itself:
+ * its controls write the source and call Events, and it follows the source's voice.
+ * Right drag selects, scroll zooms, middle drag pans, a left press on a region
+ * takes it and selects its frames, so that playing plays it. Regions that overlap are stacked in rows, each a line of text high,
+ * and the waveform takes the rest. "-", the slider and "+" zoom about the middle of what
+ * is shown. Use it from the graphics thread. Hold it by shared_ptr, build() it,
+ * and clear() it before letting go.
+ */
+class MAYAFLUX_API AudioPlayer : public std::enable_shared_from_this<AudioPlayer> {
+public:
+    /** @brief Sizes on a surface, from its extent and the default font. */
+    struct MAYAFLUX_API Metrics {
+        glm::vec2 pixel { 0.0F };
+        glm::vec2 margin { 0.0F };
+        glm::vec2 pad { 0.0F };
+        glm::vec2 gap { 0.0F };
+        float row { 0.06F };
+        float line { 0.05F };
+
+        [[nodiscard]] static Metrics of(const Portal::Forma::Surface& surface);
+
+        /** @brief The width a button holding this text takes. */
+        [[nodiscard]] float width_of(const std::string& content) const;
+    };
+
+    /** @brief A line of text on a surface. */
+    struct Label {
+        Portal::Forma::Element element;
+        uint32_t id {};
+    };
+
+    /** @brief What the view asks of whoever holds it. */
+    struct Events {
+        std::function<void()> pressed; ///< The view was pressed in
+        std::function<void()> play; ///< Start or stop playing the source
+        std::function<void()> switched; ///< Turn into the other view
+        std::function<void()> selected; ///< The selection changed
+    };
+
+    /** @brief A filled rounded box that takes no input. @return Its id, also added to @p owned. */
+    static uint32_t dress(Portal::Forma::Surface& surface, std::vector<uint32_t>& owned,
+        const Kinesis::AABB2D& box, const glm::vec4& color, float radius);
+
+    /** @brief One line of text centred up and down within a box and set in from its left. */
+    static Label label(Portal::Forma::Surface& surface, const Metrics& metrics, std::vector<uint32_t>& owned,
+        const Kinesis::AABB2D& box, const std::string& content);
+
+    static void relabel(Portal::Forma::Surface& surface, const Metrics& metrics, Label& text,
+        const Kinesis::AABB2D& box, const std::string& content);
+
+    /** @brief A box with text that calls @p act on a left press. */
+    static Label button(Portal::Forma::Surface& surface, const Metrics& metrics, std::vector<uint32_t>& owned,
+        const Kinesis::AABB2D& box, const std::string& content, std::function<void()> act,
+        const glm::vec4& color = k_button);
+
+    /**
+     * @brief A filled icon centred in a box, as tall as most of it. It takes no input.
+     * @return Its id, also added to @p owned.
+     */
+    static uint32_t glyph(Portal::Forma::Surface& surface, std::vector<uint32_t>& owned,
+        const Kinesis::AABB2D& box, std::span<const glm::vec2> shape);
+
+    AudioPlayer(Portal::Forma::Surface surface, std::shared_ptr<AudioSource> source, Events events);
+    virtual ~AudioPlayer() = default;
+
+    AudioPlayer(const AudioPlayer&) = delete;
+    AudioPlayer& operator=(const AudioPlayer&) = delete;
+    AudioPlayer(AudioPlayer&&) = delete;
+    AudioPlayer& operator=(AudioPlayer&&) = delete;
+
+    /** @brief The least height its lanes, controls and time labels need. */
+    [[nodiscard]] float least_height() const;
+
+    /** @brief Share of spare height it takes beside other views. */
+    [[nodiscard]] virtual float weight() const { return 3.0F; }
+
+    /** @brief Place it between two heights, with its panel ending at @p edge, and draw it. */
+    void build(float top, float bottom, float edge);
+
+    /** @brief Take it off the surface. */
+    void clear();
+
+    /**
+     * @brief Take what its controls and the source's voice now say. Call once a frame.
+     * @return True when its layout has to be made again.
+     */
+    bool follow();
+
+    /** @brief Draw what the source now holds. */
+    void draw();
+
+    void set_active(bool active);
+
+    /**
+     * @brief Where a part of it is: "time", "play", "switch", "zoom out", "zoom",
+     *        "zoom in", or a lane by its name, "waveform", "spectrogram", "pitch" or
+     *        "marks". Nothing for a lane not shown.
+     */
+    [[nodiscard]] std::optional<Kinesis::AABB2D> area(std::string_view part) const;
+
+    /** @brief The element over its lanes, which takes keyboard focus. */
+    [[nodiscard]] uint32_t backdrop() const { return m_backdrop; }
+
+    /** @brief Whether an element is one of its own. */
+    [[nodiscard]] bool owns(uint32_t element) const;
+
+    [[nodiscard]] const std::shared_ptr<AudioSource>& source() const { return m_source; }
+
+    void zoom(const Stretch& stretch);
+    void show_all();
+
+    /** @brief Mark out the source's selection, or none. */
+    void show_selection();
+
+    void toggle_loop();
+
+    /** @brief Analyze what is shown more finely. False where there is nothing to. */
+    virtual bool focus() { return false; }
+
+protected:
+    struct LaneSpec {
+        AudioLane lane;
+        bool laid; ///< Takes room
+        bool open; ///< Is drawn
+        bool eye; ///< Its name hides and shows it
+    };
+
+    [[nodiscard]] virtual std::vector<LaneSpec> lanes() const;
+    [[nodiscard]] virtual std::string switch_name() const { return "edit"; }
+
+    virtual void build_lanes() { }
+    virtual void clear_lanes() { }
+    virtual void draw_lanes() { }
+    virtual void attached() { }
+    virtual void pressed(glm::vec2 at);
+    virtual void dragged(glm::vec2 /*at*/) { }
+
+    [[nodiscard]] bool open(AudioLane lane) const { return m_open[static_cast<size_t>(lane)]; }
+    [[nodiscard]] const Kinesis::AABB2D& lane_box(AudioLane lane) const { return m_boxes[static_cast<size_t>(lane)]; }
+    [[nodiscard]] bool within(AudioLane lane, glm::vec2 at) const;
+
+    [[nodiscard]] Kinesis::AABB2D time_area() const;
+    [[nodiscard]] uint64_t frame_at(float x) const;
+    [[nodiscard]] float x_of(uint64_t frame) const;
+    [[nodiscard]] size_t columns_of(size_t most) const;
+    [[nodiscard]] static uint64_t column_start(const Stretch& view, size_t column, size_t columns);
+
+    Portal::Forma::Mapped<std::vector<float>> shape(
+        Portal::Forma::GeometryFn<std::vector<float>> geometry, Portal::Graphics::PrimitiveTopology topology);
+    void put(Portal::Forma::Mapped<std::vector<float>>& into, std::vector<float> state);
+
+    Portal::Forma::Surface m_surface;
+    std::shared_ptr<AudioSource> m_source;
+    Events m_events;
+    Metrics m_metrics;
+    float m_left { 0.0F };
+    float m_right { 0.0F };
+    Portal::Forma::Navigator m_navigator;
+    Portal::Forma::Mapped<float> m_playhead;
+    std::vector<uint32_t> m_elements;
+
+private:
+    [[nodiscard]] Kinesis::AABB2D side_box(int index, int column = 0, int columns = 3) const;
+    [[nodiscard]] Kinesis::AABB2D tick_box(size_t index) const;
+    void build_controls();
+    void listen();
+    void attach();
+    void draw_wave();
+    void draw_marks();
+    void draw_ticks();
+
+    /** The row of each region, so that those which overlap lie in different ones. */
+    [[nodiscard]] std::vector<size_t> stack(size_t& rows) const;
+    [[nodiscard]] float rows_of(AudioLane lane) const;
+
+    /** Zoom about the middle of what is shown, keeping @p span frames. */
+    void show_span(double span);
+    void reflect_zoom();
+
+    std::array<Kinesis::AABB2D, k_audio_lanes> m_boxes {};
+    std::array<bool, k_audio_lanes> m_open {};
+    float m_top { 0.0F };
+    float m_bottom { 0.0F };
+    float m_side_start { 0.0F };
+    float m_side_end { 0.0F };
+    uint32_t m_backdrop { 0 };
+    uint32_t m_highlight { 0 };
+
+    Portal::Forma::Mapped<std::vector<float>> m_wave;
+    Portal::Forma::Mapped<std::vector<float>> m_regions;
+    std::vector<Label> m_names;
+    std::vector<Label> m_ticks;
+    uint32_t m_play_icon { 0 };
+    uint32_t m_stop_icon { 0 };
+    Label m_speed_text;
+    Portal::Forma::Mapped<bool> m_loop;
+    Portal::Forma::Mapped<float> m_volume;
+    Portal::Forma::Mapped<float> m_speed;
+    std::array<uint64_t, 3> m_seen {};
+    std::array<Portal::Forma::Mapped<bool>, 3> m_eyes;
+    std::array<uint64_t, 3> m_eyes_seen {};
+    std::array<bool, 3> m_has_eye {};
+    bool m_sounding { false };
+    Portal::Forma::Mapped<float> m_zoom;
+    uint64_t m_zoom_seen { 0 };
+    bool m_zooming { false }; ///< The slider is moving the view, so it is not moved back
+    size_t m_mark_rows { 1 }; ///< Rows the marks lane was laid out for
+};
+
+} // namespace MayaFlux::Yantra::Common
