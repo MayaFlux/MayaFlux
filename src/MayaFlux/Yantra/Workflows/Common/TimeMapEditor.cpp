@@ -2,6 +2,7 @@
 
 #include "AudioPlayer.hpp"
 
+#include "MayaFlux/Kinesis/Discrete/Transform.hpp"
 #include "MayaFlux/Kinesis/MotionCurves.hpp"
 #include "MayaFlux/Kinesis/Tendency/TendencyFactories.hpp"
 #include "MayaFlux/Portal/Forma/Forma.hpp"
@@ -48,37 +49,6 @@ namespace {
         }
     }
 
-    /** Points joined straight or by a spline, evenly sampled across the unit of time. */
-    std::vector<double> sampled(const std::vector<glm::vec2>& points, bool smooth)
-    {
-        std::vector<double> out(TimeCurve::k_samples, 0.0);
-        if (points.empty()) {
-            return out;
-        }
-        size_t at = 0;
-        const auto y = [&points](size_t i) { return static_cast<double>(points[i].y); };
-        for (size_t i = 0; i < out.size(); ++i) {
-            const auto x = static_cast<float>(i) / static_cast<float>(out.size() - 1);
-            while (at + 1 < points.size() && points[at + 1].x <= x) {
-                ++at;
-            }
-            if (x <= points.front().x || at + 1 >= points.size()) {
-                out[i] = x <= points.front().x ? y(0) : y(points.size() - 1);
-                continue;
-            }
-            const double t = static_cast<double>(x - points[at].x)
-                / std::max(static_cast<double>(points[at + 1].x - points[at].x), 1.0e-9);
-            if (!smooth) {
-                out[i] = std::lerp(y(at), y(at + 1), t);
-                continue;
-            }
-            Eigen::MatrixXd four(1, 4);
-            four << y(at > 0 ? at - 1 : at), y(at), y(at + 1), y(std::min(at + 2, points.size() - 1));
-            out[i] = Kinesis::interpolate(four, t, Kinesis::InterpolationMode::CATMULL_ROM)(0);
-        }
-        return out;
-    }
-
     Kinesis::TimeMap shaped(const TimeCurve& curve)
     {
         namespace Maps = Kinesis::TimeMaps;
@@ -88,7 +58,7 @@ namespace {
             return Maps::piecewise_linear(std::vector<double>(curve.drawn.begin(), curve.drawn.end()), seconds);
         }
         if (curve.shape == TimeShape::Points) {
-            return Maps::piecewise_linear(sampled(curve.points, curve.smooth), seconds);
+            return Maps::piecewise_linear(Kinesis::tabulate_points(curve.points, TimeCurve::k_samples, curve.smooth), seconds);
         }
 
         const auto usual = usual_points(curve.shape);
@@ -411,10 +381,9 @@ void TimeMapEditor::move(glm::vec2 at)
         const auto index = [](float x) { return static_cast<size_t>(std::lround(x * static_cast<float>(TimeCurve::k_samples - 1))); };
         const size_t first = index(from.x);
         const size_t last = index(to.x);
-        for (size_t i = first; i <= last; ++i) {
-            const float along = last > first ? static_cast<float>(i - first) / static_cast<float>(last - first) : 1.0F;
-            m_curve->drawn[i] = std::lerp(from.y, to.y, along);
-        }
+        const auto line = Kinesis::Discrete::ramp_linear(last - first + 1, last > first ? from.y : to.y, to.y);
+        std::ranges::transform(line, m_curve->drawn.begin() + static_cast<std::ptrdiff_t>(first),
+            [](double value) { return static_cast<float>(value); });
         m_stroke = point;
         m_dirty = true;
         draw_curve();
@@ -598,15 +567,10 @@ struct TimeMapWindow::State {
     glm::uvec2 built {};
     uint32_t anchor {};
 
-    [[nodiscard]] bool open() const
-    {
-        return surface.window() && !surface.window()->should_close();
-    }
-
     void tick()
     {
         const auto extent = surface.extent();
-        if (!open() || extent.x == 0 || extent.y == 0) {
+        if (!surface.is_open() || extent.x == 0 || extent.y == 0) {
             return;
         }
         if (extent != built) {
@@ -637,14 +601,14 @@ TimeMapWindow::TimeMapWindow(TimeMapSubject subject, const std::string& title)
 
 TimeMapWindow::~TimeMapWindow()
 {
-    if (Forma::is_initialized() && m_state->open()) {
-        m_state->surface.window()->request_close();
+    if (Forma::is_initialized()) {
+        m_state->surface.request_close();
     }
 }
 
 bool TimeMapWindow::open() const
 {
-    return m_state->open();
+    return m_state->surface.is_open();
 }
 
 } // namespace MayaFlux::Yantra::Common

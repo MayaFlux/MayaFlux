@@ -50,6 +50,12 @@ namespace MayaFlux::Portal::Forma {
                                               });
 
 /**
+ * @brief What a value is shown as: a floating number to six significant digits,
+ *        anything else its text(). Entering and parsing keep the full text.
+ */
+[[nodiscard]] MAYAFLUX_API std::string shown_text(const Accessor& accessor);
+
+/**
  * @brief The number a hand scrubbing from @p from by @p pixels means, in the accessor's type.
  *
  * A pixel moves it by a share of what it started at, so large and small values

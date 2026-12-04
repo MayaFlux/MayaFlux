@@ -14,8 +14,7 @@ namespace {
 
     constexpr float k_list_share = 0.55F;
     constexpr float k_grip_rows = 3.0F;
-    constexpr size_t k_row_text = 22;
-    constexpr size_t k_stage_text = 40;
+    constexpr size_t k_long_text = 40;
 
     const ControlType* names_of(const Accessor& value)
     {
@@ -28,18 +27,15 @@ namespace {
         return value.writable() && !value.as<bool>() && !names_of(value) && value.number().has_value();
     }
 
-    /** What a value holds, in at most @p most characters. A long list says how long. */
-    std::string brief(const Accessor& value, size_t most)
+    /** What a value holds, saying how many for a long list. The label cuts it to its box. */
+    std::string brief(const Accessor& value)
     {
-        const std::string text = value.text();
-        if (text.size() <= most) {
-            return text;
+        const std::string text = Forma::shown_text(value);
+        const auto gaps = static_cast<size_t>(std::ranges::count(text, ' '));
+        if (text.size() > k_long_text && gaps > 0) {
+            return std::format("[{} values]", gaps + 1);
         }
-        const auto commas = static_cast<size_t>(std::ranges::count(text, ','));
-        if (commas > 0) {
-            return std::format("[{} values]", commas + 1);
-        }
-        return text.substr(0, most - 2) + "..";
+        return text;
     }
 
 } // namespace
@@ -209,7 +205,7 @@ void ConfigView::build_list()
         AudioPlayer::label(m_surface, metrics, m_list_elements, named,
             line.value ? line.name : std::format("{} {}", line.open ? "-" : "+", line.name));
         if (line.value) {
-            row.shown = brief(*line.value, k_row_text);
+            row.shown = brief(*line.value);
             const auto made = AudioPlayer::label(m_surface, metrics, m_list_elements,
                 { .min = { values, place.min.y }, .max = { place.max.x, place.max.y } }, row.shown);
             row.element = made.element;
@@ -285,7 +281,7 @@ void ConfigView::build_stage()
 
     m_staged_text = value->text();
     m_big_box = line(metrics.row);
-    m_big = AudioPlayer::label(m_surface, metrics, m_stage_elements, m_big_box, brief(*value, k_stage_text)).element;
+    m_big = AudioPlayer::label(m_surface, metrics, m_stage_elements, m_big_box, brief(*value)).element;
 
     const std::weak_ptr<ConfigView> weak = weak_from_this();
     const std::string path = m_selected;
@@ -387,6 +383,11 @@ void ConfigView::build_stage()
             return { Forma::scrub_grip(k_grip_rows) };
         };
         m_grip = Forma::present(std::move(one), m_surface, std::move(shown));
+        if (m_grip) {
+            if (const auto label = m_grip->row(m_grip->tree().values.front())) {
+                m_surface.layer().set_visible(*label, false);
+            }
+        }
         const float header = row_pixels * metrics.pixel.y;
         m_stage_parts.emplace_back("stage grip",
             Kinesis::AABB2D { .min = { room.min.x, room.max.y - header * (k_grip_rows + 1.0F) }, .max = { room.max.x, room.max.y - header } });
@@ -565,7 +566,7 @@ void ConfigView::follow()
         if (!value || row.text == 0) {
             continue;
         }
-        const std::string now = brief(*value, k_row_text);
+        const std::string now = brief(*value);
         if (now != row.shown) {
             row.shown = now;
             AudioPlayer::Label label { .element = row.element, .id = row.text };
@@ -584,7 +585,7 @@ void ConfigView::follow()
         } else {
             m_staged_text = chosen->text();
             AudioPlayer::Label label { .element = m_big, .id = 0 };
-            AudioPlayer::relabel(m_surface, metrics, label, m_big_box, brief(*chosen, k_stage_text));
+            AudioPlayer::relabel(m_surface, metrics, label, m_big_box, brief(*chosen));
             m_big = label.element;
         }
     }
@@ -636,15 +637,10 @@ struct ConfigWindow::State {
     glm::uvec2 built {};
     uint32_t anchor {};
 
-    [[nodiscard]] bool open() const
-    {
-        return surface.window() && !surface.window()->should_close();
-    }
-
     void tick()
     {
         const auto extent = surface.extent();
-        if (!open() || extent.x == 0 || extent.y == 0) {
+        if (!surface.is_open() || extent.x == 0 || extent.y == 0) {
             return;
         }
         if (extent != built) {
@@ -675,14 +671,14 @@ ConfigWindow::ConfigWindow(AccessorTree tree, std::vector<ConfigAction> actions,
 
 ConfigWindow::~ConfigWindow()
 {
-    if (Forma::is_initialized() && m_state->open()) {
-        m_state->surface.window()->request_close();
+    if (Forma::is_initialized()) {
+        m_state->surface.request_close();
     }
 }
 
 bool ConfigWindow::open() const
 {
-    return m_state->open();
+    return m_state->surface.is_open();
 }
 
 } // namespace MayaFlux::Yantra::Common

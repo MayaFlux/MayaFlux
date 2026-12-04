@@ -198,6 +198,12 @@ public:
         return m_window_ownership->window;
     }
 
+    /** @brief Whether it has a window which has not been asked to close. */
+    [[nodiscard]] bool is_open() const;
+
+    /** @brief Ask its window to close. Nothing happens when it has none that is open. */
+    void request_close();
+
     /**
      * @brief The image this Surface is drawn into, or null when it has a window.
      */

@@ -138,4 +138,16 @@ private:
     void update_total() noexcept;
 };
 
+/**
+ * @brief The row of each closed interval, such that those sharing a position lie in different rows.
+ *
+ * Taken by start, each goes in the first row whose last interval has ended before
+ * it begins, which uses as few rows as can be. Intervals of equal start keep
+ * their order.
+ *
+ * @param intervals First and last position of each, both inside it
+ * @return One row for each interval, in the order given, counted from 0
+ */
+[[nodiscard]] MAYAFLUX_API std::vector<size_t> stack_intervals(std::span<const std::pair<uint64_t, uint64_t>> intervals);
+
 } // namespace MayaFlux::Kinesis::Discrete

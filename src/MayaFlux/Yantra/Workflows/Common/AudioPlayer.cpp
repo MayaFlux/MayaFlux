@@ -1,6 +1,8 @@
 #include "AudioPlayer.hpp"
 
 #include "MayaFlux/Kakshya/NDData/VertexFormats.hpp"
+#include "MayaFlux/Kinesis/Discrete/IntervalScan.hpp"
+#include "MayaFlux/Kinesis/Discrete/Transform.hpp"
 #include "MayaFlux/Kinesis/Geometry2D.hpp"
 #include "MayaFlux/Kriya/SamplingPipeline.hpp"
 #include "MayaFlux/Portal/Forma/Forma.hpp"
@@ -79,6 +81,15 @@ namespace {
         params.background = glm::vec4(0.0F);
         params.render_bounds = { pixels(area.width(), extent.x), pixels(area.height(), extent.y) };
         return params;
+    }
+
+    /** What of a text one line of a box holds, so that nothing spills past it. */
+    std::string fitted(const AudioPlayer::Metrics& metrics, const Kinesis::AABB2D& box, const std::string& content)
+    {
+        auto* atlas = Portal::Text::TypeFaceFoundry::instance().get_default_glyph_atlas();
+        const float room = box.width() / metrics.pixel.x - k_lead_pixels + 1.0F;
+        const std::string out = atlas ? Portal::Text::fit_line(content, *atlas, std::max(room, 0.0F)) : content;
+        return out.empty() ? " " : out;
     }
 
     Kinesis::AABB2D text_box(const AudioPlayer::Metrics& metrics, const Kinesis::AABB2D& box, const std::string& content)
@@ -251,10 +262,9 @@ void Curve::stroke(uint64_t from, double from_value, uint64_t to, double to_valu
     }
     const size_t first = std::min<size_t>(from / hop, values.size() - 1);
     const size_t last = std::min<size_t>(to / hop, values.size() - 1);
-    for (size_t i = first; i <= last; ++i) {
-        const double along = last > first ? static_cast<double>(i - first) / static_cast<double>(last - first) : 1.0;
-        values[i] = static_cast<float>(from_value + (to_value - from_value) * along);
-    }
+    const auto line = Kinesis::Discrete::ramp_linear(last - first + 1, last > first ? from_value : to_value, to_value);
+    std::ranges::transform(line, values.begin() + static_cast<std::ptrdiff_t>(first),
+        [](double value) { return static_cast<float>(value); });
     drawn = true;
 }
 
@@ -586,11 +596,12 @@ uint32_t AudioPlayer::dress(Forma::Surface& surface, std::vector<uint32_t>& owne
 AudioPlayer::Label AudioPlayer::label(Forma::Surface& surface, const Metrics& metrics, std::vector<uint32_t>& owned,
     const Kinesis::AABB2D& box, const std::string& content)
 {
-    const auto area = text_box(metrics, box, content);
+    const std::string shown = fitted(metrics, box, content);
+    const auto area = text_box(metrics, box, shown);
     auto element = Forma::Element {}
                        .with_bounds(area)
                        .with_buffer(Forma::slice(surface))
-                       .with_text(content.empty() ? " " : content, type(surface, area), area);
+                       .with_text(shown, type(surface, area), area);
     element.non_interactive();
     const uint32_t id = surface.layer().add(element).id();
     owned.push_back(id);
@@ -600,8 +611,9 @@ AudioPlayer::Label AudioPlayer::label(Forma::Surface& surface, const Metrics& me
 void AudioPlayer::relabel(Forma::Surface& surface, const Metrics& metrics, Label& text,
     const Kinesis::AABB2D& box, const std::string& content)
 {
-    const auto area = text_box(metrics, box, content);
-    text.element.set_text(content.empty() ? " " : content, type(surface, area));
+    const std::string shown = fitted(metrics, box, content);
+    const auto area = text_box(metrics, box, shown);
+    text.element.set_text(shown, type(surface, area));
     text.element.retarget(area);
 }
 
@@ -679,29 +691,14 @@ float AudioPlayer::map_height() const
 
 std::vector<size_t> AudioPlayer::stack(size_t& rows) const
 {
-    const auto& regions = m_source->marks.regions;
-    std::vector<size_t> order(regions.size());
-    for (size_t i = 0; i < order.size(); ++i) {
-        order[i] = i;
+    std::vector<std::pair<uint64_t, uint64_t>> spans;
+    spans.reserve(m_source->marks.regions.size());
+    for (const auto& region : m_source->marks.regions) {
+        spans.emplace_back(region.start_coordinates[0], region.end_coordinates[0]);
     }
-    std::ranges::stable_sort(order, {}, [&regions](size_t i) { return regions[i].start_coordinates[0]; });
-
-    std::vector<size_t> out(regions.size(), 0);
-    std::vector<uint64_t> ends;
-    for (const size_t i : order) {
-        const uint64_t first = regions[i].start_coordinates[0];
-        size_t row = 0;
-        while (row < ends.size() && ends[row] >= first) {
-            ++row;
-        }
-        if (row == ends.size()) {
-            ends.push_back(0);
-        }
-        ends[row] = regions[i].end_coordinates[0];
-        out[i] = row;
-    }
-    rows = std::max<size_t>(ends.size(), 1);
-    return out;
+    auto placed = Kinesis::Discrete::stack_intervals(spans);
+    rows = placed.empty() ? 1 : std::ranges::max(placed) + 1;
+    return placed;
 }
 
 float AudioPlayer::rows_of(AudioLane lane) const

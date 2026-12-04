@@ -97,6 +97,16 @@ namespace {
 
 } // namespace
 
+std::string shown_text(const Accessor& accessor)
+{
+    if (one_of<float, double, long double>(accessor.type)) {
+        if (const auto number = accessor.number()) {
+            return std::format("{:.6g}", *number);
+        }
+    }
+    return accessor.text();
+}
+
 std::any whole_aware_number(const Accessor& accessor, double number)
 {
     if (whole(accessor))
@@ -135,7 +145,7 @@ Grip scrub_grip(float rows, glm::vec3 background)
                                .with_bounds(box)
                                .with_buffer(internal::atelier().batch_slice(
                                    view.surface(), Graphics::PrimitiveTopology::TRIANGLE_LIST))
-                               .with_text(accessor.text(), params(), box);
+                               .with_text(shown_text(accessor), params(), box);
             const uint32_t id = view.surface().layer().add(element).id();
             view.adopt(id);
 
@@ -160,14 +170,14 @@ Grip scrub_grip(float rows, glm::vec3 background)
                 });
 
             view.watch(id,
-                [shown = view.weak_from_this(), target = &accessor, id, params, seen = accessor.text()]() mutable {
+                [shown = view.weak_from_this(), target = &accessor, id, seen = shown_text(accessor)]() mutable {
                     const auto presented = shown.lock();
-                    std::string next = target->text();
+                    std::string next = shown_text(*target);
                     if (!presented || next == seen)
                         return;
                     seen = std::move(next);
                     if (auto* drawn = presented->surface().layer().get(id))
-                        drawn->set_text(seen, params());
+                        drawn->rewrite(seen);
                 });
 
             return Arranged::element(view.surface().layer_ptr(), id,

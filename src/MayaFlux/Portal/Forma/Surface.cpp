@@ -90,6 +90,18 @@ glm::uvec2 Surface::extent_of(
     return { 0U, 0U };
 }
 
+bool Surface::is_open() const
+{
+    return window() && !window()->should_close();
+}
+
+void Surface::request_close()
+{
+    if (is_open()) {
+        window()->request_close();
+    }
+}
+
 void Surface::destroy(uint32_t id)
 {
     auto& atelier = internal::atelier();

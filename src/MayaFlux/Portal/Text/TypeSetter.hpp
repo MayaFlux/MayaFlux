@@ -275,4 +275,18 @@ struct PenPosition {
     uint32_t wrap_w = 0,
     uint32_t tab_width = 4);
 
+/**
+ * @brief As much of a text as one line of a width holds.
+ *
+ * Layout wraps and never clips, so a value that must stay in its box is cut
+ * first. Cut text ends in "..", on a codepoint boundary. Only what precedes the
+ * first newline is kept.
+ *
+ * @param text Source UTF-8 string.
+ * @param atlas GlyphAtlas it will be laid out with.
+ * @param width Room in pixels.
+ * @return The text itself when it fits, empty when not even ".." does.
+ */
+[[nodiscard]] MAYAFLUX_API std::string fit_line(std::string_view text, GlyphAtlas& atlas, float width);
+
 } // namespace MayaFlux::Portal::Text

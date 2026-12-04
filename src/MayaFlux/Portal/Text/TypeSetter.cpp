@@ -356,4 +356,37 @@ PenPosition x_at(
     return { .x = prefix.final_pen_x, .y = prefix.final_pen_y };
 }
 
+std::string fit_line(std::string_view text, GlyphAtlas& atlas, float width)
+{
+    const std::string_view line = text.substr(0, text.find('\n'));
+    const auto fits = [&atlas, width](std::string_view s) { return x_at(s, atlas, s.size()).x <= width; };
+
+    const auto most = static_cast<size_t>(std::max(width, 0.F)) * 4;
+    if (line.size() == text.size() && line.size() <= most && fits(line)) {
+        return std::string(line);
+    }
+
+    const auto cut = [line](size_t bytes) {
+        size_t at = std::min(bytes, line.size());
+        if (at < line.size()) {
+            at = previous_codepoint_offset(line, next_codepoint_offset(line, at));
+        }
+        return std::string(line.substr(0, at)) + "..";
+    };
+    if (!fits("..")) {
+        return {};
+    }
+    size_t low = 0;
+    size_t high = std::min(line.size(), most);
+    while (low < high) {
+        const size_t middle = low + (high - low + 1) / 2;
+        if (fits(cut(middle))) {
+            low = middle;
+        } else {
+            high = middle - 1;
+        }
+    }
+    return cut(low);
+}
+
 } // namespace MayaFlux::Portal::Text
