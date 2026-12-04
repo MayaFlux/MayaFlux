@@ -18,6 +18,12 @@ struct Description<::MayaFlux::Yantra::PhonemeExtraction> {
             Member<&::MayaFlux::Yantra::PhonemeExtraction::events> { "events" },
             Member<&::MayaFlux::Yantra::PhonemeExtraction::segments> { "segments" },
             Member<&::MayaFlux::Yantra::PhonemeExtraction::voiced> { "voiced" },
+            Member<&::MayaFlux::Yantra::PhonemeExtraction::probabilities> { "probabilities" },
+            Member<&::MayaFlux::Yantra::PhonemeExtraction::confidence> { "confidence" },
+            Member<&::MayaFlux::Yantra::PhonemeExtraction::event_confidence> { "event_confidence" },
+            Member<&::MayaFlux::Yantra::PhonemeExtraction::speech_embeddings> { "speech_embeddings" },
+            Member<&::MayaFlux::Yantra::PhonemeExtraction::posteriors> { "posteriors" },
+            Member<&::MayaFlux::Yantra::PhonemeExtraction::embeddings> { "embeddings" },
         };
     }
 };
@@ -31,10 +37,15 @@ struct Description<::MayaFlux::Yantra::PhonemeExtractorConfig> {
         return std::tuple {
             Member<&::MayaFlux::Yantra::PhonemeExtractorConfig::scope> { "scope" },
             Member<&::MayaFlux::Yantra::PhonemeExtractorConfig::method> { "method" },
+            Member<&::MayaFlux::Yantra::PhonemeExtractorConfig::vad_weights_path> { "vad_weights_path" },
+            Member<&::MayaFlux::Yantra::PhonemeExtractorConfig::weights_path> { "weights_path" },
             Member<&::MayaFlux::Yantra::PhonemeExtractorConfig::sample_rate> { "sample_rate" },
             Member<&::MayaFlux::Yantra::PhonemeExtractorConfig::merge_adjacent> { "merge_adjacent" },
             Member<&::MayaFlux::Yantra::PhonemeExtractorConfig::speech> { "speech" },
             Member<&::MayaFlux::Yantra::PhonemeExtractorConfig::gate> { "gate" },
+            Member<&::MayaFlux::Yantra::PhonemeExtractorConfig::phonemes> { "phonemes" },
+            Member<&::MayaFlux::Yantra::PhonemeExtractorConfig::families> { "families" },
+            Member<&::MayaFlux::Yantra::PhonemeExtractorConfig::keep_embeddings> { "keep_embeddings" },
         };
     }
 };

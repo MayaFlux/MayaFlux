@@ -329,7 +329,7 @@ public:
      * With a shared recording the extractor's scans go to the device in the same
      * submission as the work that produced their scores. Call it before anything
      * creates the extractor's context, that is before the first extraction or
-     * bind. The recording must be compute isolated.
+     * bind. The scans follow the recording's compute isolation, so it must agree with the recording that produced their scores.
      *
      * @throws std::logic_error when the extractor has already started.
      */
@@ -351,19 +351,24 @@ public:
      * scores are the gate. Run it with submit_resident or extract_resident.
      *
      * @param channel Channel whose scores the buffer holds.
-     * @param source Context that owns the buffer.
-     * @param set Set of the buffer.
-     * @param binding Binding of the buffer.
-     * @throws std::invalid_argument when the buffer is missing, not float32 sized, or on another recording.
+     * @param scores The buffer.
+     * @throws std::invalid_argument when the slot is empty, not float32 sized, or on another recording.
      */
-    void bind_scores(size_t channel, const GpuDispatchCore& source, uint32_t set, size_t binding)
+    void bind_scores(size_t channel, const SharedSlot& scores)
     {
         ensure_context();
-        m_context->import_shared(0, binding_of(channel, Scores), source, set, binding, GpuBufferBinding::ElementType::FLOAT32);
+        m_context->import_shared(0, binding_of(channel, Scores), scores, GpuBufferBinding::ElementType::FLOAT32);
         if (m_resident.size() <= channel) {
             m_resident.resize(channel + 1, false);
         }
         m_resident[channel] = true;
+    }
+
+    /** @brief bind_scores with the buffer named by its context, set and binding. */
+    [[deprecated("use bind_scores(channel, source.shared_slot(set, binding))")]]
+    void bind_scores(size_t channel, const GpuDispatchCore& source, uint32_t set, size_t binding)
+    {
+        bind_scores(channel, source.shared_slot(set, binding));
     }
 
     /**
@@ -697,7 +702,8 @@ private:
             m_recording = std::make_shared<GpuDispatchRecorder>(true);
         }
         m_context = std::make_unique<ShaderExecutionContext<>>(
-            GpuComputeConfig { .shader_path = interval_scan_shader, .workgroup_size = { 1, 1, 1 }, .push_constant_size = sizeof(IntervalScanPC) });
+            GpuComputeConfig { .shader_path = interval_scan_shader, .workgroup_size = { 1, 1, 1 }, .push_constant_size = sizeof(IntervalScanPC) },
+            std::vector<GpuBufferBinding> {}, "IntervalScan", m_recording->compute_isolated());
         m_context->set_recording(m_recording);
         if (!m_context->ensure_gpu_ready()) {
             error<std::runtime_error>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,

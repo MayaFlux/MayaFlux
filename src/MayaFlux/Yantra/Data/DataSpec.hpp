@@ -232,7 +232,7 @@ struct extraction_traits_d<T> {
     using variant_result_type = void;
 };
 
-/** @brief Tensor data has no implicit double or DataVariant extraction. */
+/** @brief Tensor data has no DataVariant extraction; its numeric channels come from OperationHelper::extract_tensor_channels. */
 template <TensorContainerData T>
 struct extraction_traits_d<T> {
     static constexpr bool is_multi_variant = false;

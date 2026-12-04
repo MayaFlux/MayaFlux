@@ -1,6 +1,7 @@
 #include "OperationHelper.hpp"
 
 #include "MayaFlux/Kakshya/NDData/EigenInsertion.hpp"
+#include "MayaFlux/Kakshya/NDData/TensorConvert.hpp"
 #include "MayaFlux/Kinesis/Discrete/OrderKey.hpp"
 #include "MayaFlux/Transitive/Protocol/BinaryBuffer.hpp"
 
@@ -303,5 +304,202 @@ Kakshya::DataVariant OperationHelper::reconstruct_data_variant_from_double(const
 
     return Kakshya::from_eigen_matrix(mapped, interp);
 }
+
+NumericChannels OperationHelper::extract_tensor_channels(const Kakshya::TensorData& tensor)
+{
+    using Role = Kakshya::DataDimension::Role;
+
+    const auto& spec = tensor.spec();
+    const auto count = spec.element_count();
+    if (!count || !spec.is_valid()) {
+        error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::Runtime,
+            std::source_location::current(), "Cannot extract channels from an invalid tensor: {}", spec.diagnose());
+    }
+    if (*count == 0) {
+        return NumericChannels {};
+    }
+
+    const auto access = tensor.access();
+    if (!access) {
+        error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::Runtime,
+            std::source_location::current(), "The tensor holds no readable storage");
+    }
+
+    std::vector<double> values;
+    values.reserve(*count);
+
+    if (spec.dtype.is<std::complex<double>>() || spec.dtype.is<std::complex<float>>()) {
+        const auto dense = Kakshya::TensorData::copy_of(*access);
+        const auto view = dense ? dense->access() : std::nullopt;
+        if (!view) {
+            error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::Runtime,
+                std::source_location::current(), "The complex tensor could not be read");
+        }
+        const auto fold = [&values](const auto elements) {
+            for (const auto& z : elements) {
+                switch (s_complex_strategy) {
+                case Kakshya::ComplexConversionStrategy::REAL_PART:
+                    values.push_back(z.real());
+                    break;
+                case Kakshya::ComplexConversionStrategy::IMAG_PART:
+                    values.push_back(z.imag());
+                    break;
+                case Kakshya::ComplexConversionStrategy::SQUARED_MAGNITUDE:
+                    values.push_back(std::norm(z));
+                    break;
+                case Kakshya::ComplexConversionStrategy::MAGNITUDE:
+                default:
+                    values.push_back(std::abs(z));
+                    break;
+                }
+            }
+        };
+        if (spec.dtype.is<std::complex<double>>()) {
+            fold(view->as<std::complex<double>>());
+        } else {
+            fold(view->as<std::complex<float>>());
+        }
+    } else {
+        const auto converted = Kakshya::convert_tensor(*access, Kakshya::TensorDType::of<double>());
+        if (!converted) {
+            error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::Runtime,
+                std::source_location::current(), "The tensor cannot be read as double: {}", converted.error());
+        }
+        const auto view = converted->access();
+        const auto elements = view ? view->as<double>() : std::span<const double> {};
+        if (elements.size() != *count) {
+            error<std::runtime_error>(Journal::Component::Yantra, Journal::Context::Runtime,
+                std::source_location::current(), "The converted tensor holds {} values for {} elements", elements.size(), *count);
+        }
+        values.assign(elements.begin(), elements.end());
+    }
+
+    const auto dimensions = spec.dimensions();
+    int channel_axis = -1;
+    for (size_t i = 0; i < dimensions.size(); ++i) {
+        if (dimensions[i].role != Role::CHANNEL) {
+            continue;
+        }
+        if (channel_axis >= 0) {
+            error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::Runtime,
+                std::source_location::current(), "The tensor has more than one CHANNEL axis, so its channels are ambiguous");
+        }
+        channel_axis = static_cast<int>(i);
+    }
+
+    auto owner = std::make_shared<std::vector<std::vector<double>>>();
+    if (channel_axis < 0) {
+        owner->push_back(std::move(values));
+    } else {
+        uint64_t outer = 1;
+        uint64_t inner = 1;
+        for (size_t i = 0; i < spec.shape.size(); ++i) {
+            if (static_cast<int>(i) < channel_axis) {
+                outer *= spec.shape[i];
+            } else if (static_cast<int>(i) > channel_axis) {
+                inner *= spec.shape[i];
+            }
+        }
+        const uint64_t channels = spec.shape[static_cast<size_t>(channel_axis)];
+        owner->assign(channels, std::vector<double>(outer * inner));
+        for (uint64_t o = 0; o < outer; ++o) {
+            for (uint64_t c = 0; c < channels; ++c) {
+                std::copy_n(values.begin() + static_cast<std::ptrdiff_t>((o * channels + c) * inner), inner,
+                    (*owner)[c].begin() + static_cast<std::ptrdiff_t>(o * inner));
+            }
+        }
+    }
+
+    NumericChannels::Spans spans;
+    spans.reserve(owner->size());
+    for (auto& channel : *owner) {
+        spans.emplace_back(channel.data(), channel.size());
+    }
+    return NumericChannels { std::move(spans), std::move(owner) };
+}
+
+std::shared_ptr<Kakshya::TensorContainer> OperationHelper::tensor_from_channels(
+    const std::vector<std::vector<double>>& channels, const DataStructureInfo& structure_info)
+{
+    using Dimension = Kakshya::DataDimension;
+    using Role = Dimension::Role;
+
+    const uint64_t count = channels.size();
+    const uint64_t length = channels.empty() ? 0 : channels.front().size();
+    for (const auto& channel : channels) {
+        if (channel.size() != length) {
+            error<std::runtime_error>(Journal::Component::Yantra, Journal::Context::Runtime,
+                std::source_location::current(), "A tensor needs channels of one length, got {} and {}", length, channel.size());
+        }
+    }
+    if (count == 0 || length == 0) {
+        error<std::runtime_error>(Journal::Component::Yantra, Journal::Context::Runtime,
+            std::source_location::current(), "A tensor cannot hold {} channels of {} values", count, length);
+    }
+
+    const auto dimensions = reconcile_structure(channels, structure_info).dimensions;
+    const int channel_axis = Kakshya::find_dimension_by_role(dimensions, Role::CHANNEL);
+    const auto extent_without = [&dimensions](int skipped) {
+        uint64_t extent = 1;
+        for (size_t i = 0; i < dimensions.size(); ++i) {
+            if (static_cast<int>(i) != skipped) {
+                extent *= dimensions[i].size;
+            }
+        }
+        return extent;
+    };
+
+    std::vector<Dimension> axes;
+    int scatter_axis = -1;
+    if (channel_axis >= 0 && dimensions[static_cast<size_t>(channel_axis)].size == count
+        && extent_without(channel_axis) == length) {
+        axes = dimensions;
+        scatter_axis = channel_axis;
+    } else if (channel_axis < 0 && count == 1 && !dimensions.empty() && extent_without(-1) == length) {
+        axes = dimensions;
+    } else if (count == 1) {
+        axes = { Dimension::time(length) };
+    } else {
+        axes = { Dimension::channel(count), Dimension::time(length) };
+        scatter_axis = 0;
+    }
+
+    std::vector<uint64_t> shape;
+    shape.reserve(axes.size());
+    for (const auto& axis : axes) {
+        shape.push_back(axis.size);
+    }
+
+    std::vector<double> values(count * length);
+    if (scatter_axis < 0) {
+        std::ranges::copy(channels.front(), values.begin());
+    } else {
+        uint64_t outer = 1;
+        uint64_t inner = 1;
+        for (size_t i = 0; i < shape.size(); ++i) {
+            if (static_cast<int>(i) < scatter_axis) {
+                outer *= shape[i];
+            } else if (static_cast<int>(i) > scatter_axis) {
+                inner *= shape[i];
+            }
+        }
+        for (uint64_t c = 0; c < count; ++c) {
+            for (uint64_t o = 0; o < outer; ++o) {
+                std::copy_n(channels[c].begin() + static_cast<std::ptrdiff_t>(o * inner), inner,
+                    values.begin() + static_cast<std::ptrdiff_t>((o * count + c) * inner));
+            }
+        }
+    }
+
+    auto spec = Kakshya::TensorSpec::contiguous(Kakshya::TensorDType::of<double>(), std::move(shape));
+    spec.axes = std::move(axes);
+    auto data = Kakshya::TensorData::from_bytes(std::move(spec), std::as_bytes(std::span<const double>(values)));
+    if (!data) {
+        error<std::runtime_error>(Journal::Component::Yantra, Journal::Context::Runtime,
+            std::source_location::current(), "A tensor could not be built from {} channels of {} values", count, length);
+    }
+    return std::make_shared<Kakshya::TensorContainer>(std::move(*data));
+}
+
 
 } // namespace MayaFlux::Yantra

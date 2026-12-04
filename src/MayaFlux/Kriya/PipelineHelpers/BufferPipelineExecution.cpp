@@ -361,6 +361,7 @@ Vruta::GraphicsRoutine BufferPipeline::execute_frame_streaming(uint64_t max_cycl
         bool waited = false;
 
         start_cycle();
+        std::ranges::fill(m_data_states, DataState::EMPTY);
 
         for (size_t i = 0; i < m_operations.size(); ++i) {
             auto& op = m_operations[i];
@@ -369,7 +370,7 @@ Vruta::GraphicsRoutine BufferPipeline::execute_frame_streaming(uint64_t max_cycl
                 continue;
             }
 
-            if (m_data_states[i] == DataState::CONSUMED) {
+            if (m_data_states[i] == DataState::CONSUMED || m_data_states[i] == DataState::READY) {
                 continue;
             }
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "MayaFlux/Transitive/Reflect/Describe.hpp"
 #include "MayaFlux/Yantra/Data/DataIO.hpp"
 
 #include "MayaFlux/Yantra/OperationSpec/OperationHelper.hpp"
@@ -28,6 +29,8 @@ struct MAYAFLUX_API SortKey {
     double weight { 1.0 };
     bool normalize { false };
 };
+
+MF_DESCRIBE(SortKey)
 
 /**
  * @brief Sort function - handles extraction/conversion internally
@@ -204,3 +207,5 @@ double get_temporal_position(const T& item)
 }
 
 } // namespace MayaFlux::Yantra
+
+#include "SortingHelper.describe.hpp"

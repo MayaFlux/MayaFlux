@@ -90,6 +90,7 @@ jobs:
             json-devel \
             pugixml-devel \
             libzstd-devel \
+            miniz-devel \
             ninja-build \
             mold \
             wayland-devel \

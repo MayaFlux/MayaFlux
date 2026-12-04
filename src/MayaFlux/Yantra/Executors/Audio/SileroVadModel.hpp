@@ -1,6 +1,7 @@
 #pragma once
 
 #include "MayaFlux/Kakshya/NDData/Tensor.hpp"
+#include "MayaFlux/Yantra/Executors/GpuResourceManager.hpp"
 
 /**
  * @file SileroVadModel.hpp
@@ -9,7 +10,6 @@
 
 namespace MayaFlux::Yantra {
 
-class GpuDispatchCore;
 class GpuDispatchRecorder;
 
 /**
@@ -78,8 +78,9 @@ public:
      * @brief As above, appending to a recording the caller shares with other work.
      *
      * With a shared recording the network and a consumer such as the interval
-     * extractor go to the device in one submission. The recording must be
-     * compute isolated.
+     * extractor go to the device in one submission. The model follows the
+     * recording's compute isolation, so a recording on the graphics queue
+     * (compute_isolated false) orders the probabilities before a draw that reads them.
      *
      * @param weights A set that diagnose accepts.
      * @param recording Recording the model records into. A null recording gives the model its own.
@@ -100,20 +101,13 @@ public:
     [[nodiscard]] std::vector<float> process(std::span<const float> samples);
 
     /**
-     * @brief Where the probabilities of the latest run are on the device.
+     * @brief The device buffer of the probabilities. It exists from this call on.
      *
-     * The buffer holds float32 probabilities, one per chunk, and is overwritten
-     * by the next run. A consumer on the same recording imports it with
-     * import_shared. It follows the model when the buffer grows.
+     * It holds float32 probabilities, one per chunk, and is overwritten by the
+     * next run. A consumer on the same recording imports it with import_shared.
+     * It follows the model when the buffer grows.
      */
-    struct ProbabilityBuffer {
-        const GpuDispatchCore* context { nullptr };
-        uint32_t set { 0 };
-        size_t binding { 0 };
-    };
-
-    /** @brief The device buffer of the probabilities. It exists from this call on. */
-    [[nodiscard]] ProbabilityBuffer probability_buffer();
+    [[nodiscard]] SharedSlot probability_buffer();
 
     /**
      * @brief Run every chunk the samples complete, without waiting for the result.
@@ -130,6 +124,35 @@ public:
      */
     [[nodiscard]] size_t record(std::span<const float> samples);
 
+    /**
+     * @brief Run every chunk the samples complete and submit, without waiting.
+     *
+     * For a live caller that must not block. Poll ready, then collect. One
+     * submission is outstanding at a time, and process, record and flush are
+     * refused while one is. With a shared recording everything recorded on it so
+     * far goes in the same submission. At most 4096 chunks run per call and the
+     * rest stay pending for the next.
+     *
+     * @param samples Mono samples at 16 kHz, continuing the previous call.
+     * @param flush_tail Also run the partial chunk left at the end, padded with zeros.
+     * @return False when an earlier submission has not been collected; the samples are then not taken.
+     */
+    [[nodiscard]] bool submit(std::span<const float> samples, bool flush_tail = false);
+
+    /** @brief True when nothing is outstanding or the submission has completed. Never waits. */
+    [[nodiscard]] bool ready() const;
+
+    /**
+     * @brief The probabilities of the outstanding submission, once it has completed.
+     *
+     * With keep_hidden on, the recurrent output of those chunks is then there for take_hidden.
+     * Work recorded on a shared recording since submit is submitted and waited for by the readback.
+     *
+     * @return One probability per chunk it ran, which may be none. Nothing when
+     *         nothing is outstanding or it has not completed. Never waits.
+     */
+    [[nodiscard]] std::optional<std::vector<float>> collect();
+
     /** @brief Probabilities the latest run left in probability_buffer. */
     [[nodiscard]] size_t resident_count() const noexcept;
 
@@ -142,7 +165,7 @@ public:
      * tell speech from other sound, so nothing else is claimed of it. It is
      * overwritten by the next run and follows the model when it grows.
      */
-    [[nodiscard]] ProbabilityBuffer hidden_buffer();
+    [[nodiscard]] SharedSlot hidden_buffer();
 
     /**
      * @brief Keep the recurrent output of every chunk process and flush run, for take_hidden.
@@ -152,7 +175,7 @@ public:
 
     /**
      * @brief The recurrent output kept since the last call, hidden_width values per chunk, chunk after chunk.
-     * @return Empty unless keep_hidden is on. Chunks run by record are not kept.
+     * @return Empty unless keep_hidden is on. Chunks run by record are not kept; those of submit are kept by collect.
      */
     [[nodiscard]] std::vector<float> take_hidden();
 
@@ -164,6 +187,8 @@ public:
 
     /**
      * @brief Forget the recurrent state, the context and any pending samples.
+     *
+     * Waits for an outstanding submission and discards its result.
      */
     void reset();
 

@@ -306,6 +306,12 @@ public:
         return m_resources.shared_buffer_info(set, binding_index);
     }
 
+    /** @brief A hold that keeps the shared buffer alive for a reader outside this context. See GpuResourceManager::shared_hold. */
+    [[nodiscard]] std::shared_ptr<const void> shared_hold(uint32_t set, size_t binding_index) const
+    {
+        return m_resources.shared_hold(set, binding_index);
+    }
+
     /**
      * @brief Resolve a binding of this context to a shared buffer owned by another context.
      *
@@ -328,6 +334,18 @@ public:
         uint32_t source_set, size_t source_binding_index, GpuBufferBinding::ElementType element_type)
     {
         m_resources.import_shared(set, binding_index, source.m_resources, source_set, source_binding_index, element_type);
+    }
+
+    /** @brief As above, from a slot. See GpuResourceManager::import_shared. */
+    void import_shared(uint32_t set, size_t binding_index, const SharedSlot& source, GpuBufferBinding::ElementType element_type)
+    {
+        m_resources.import_shared(set, binding_index, source, element_type);
+    }
+
+    /** @brief The shared buffer at (set, binding_index) as a slot another context can import, empty when absent. */
+    [[nodiscard]] SharedSlot shared_slot(uint32_t set, size_t binding_index) const
+    {
+        return m_resources.shared_slot(set, binding_index);
     }
 
     /**

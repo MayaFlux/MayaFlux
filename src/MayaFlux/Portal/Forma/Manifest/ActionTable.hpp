@@ -117,32 +117,28 @@ public:
     /** @brief Add every action of another table under a name prefix. */
     bool merge(const ActionTable& other, std::string_view prefix, std::string& error, bool replace = false)
     {
-        return m_makers.merge_prefixed(other.m_makers, prefix, error, replace);
+        return m_makers.merge(other.m_makers, prefix, error, replace);
     }
 
     [[nodiscard]] bool contains(std::string_view name) const
     {
-        return m_makers.find(name) != m_makers.end();
+        return m_makers.contains(name);
     }
 
     /** @brief Registered names in sorted order. */
     [[nodiscard]] std::vector<std::string> names() const
     {
-        std::vector<std::string> result;
-        for (const auto& entry : m_makers)
-            result.push_back(entry.first);
-        return result;
+        return m_makers.names();
     }
 
     /** @brief The maker of this name, or nullptr. */
     [[nodiscard]] const Maker* find(std::string_view name) const
     {
-        const auto found = m_makers.find(name);
-        return found == m_makers.end() ? nullptr : &found->second;
+        return m_makers.find(name);
     }
 
 private:
-    Memory::FlatMap<std::string, Maker, std::less<>> m_makers;
+    Memory::NameTable<Maker> m_makers;
 };
 
 }

@@ -10,6 +10,10 @@ namespace Buffers {
     class VKBuffer;
 }
 
+namespace Kakshya {
+    class DynamicSoundStream;
+}
+
 namespace Kriya {
 
     class BufferOperation;
@@ -28,7 +32,7 @@ namespace Kriya {
      *
      * **Capture Modes:**
      * - **TRANSIENT**: Single-cycle capture with automatic expiration (default)
-     * - **ACCUMULATE**: Multi-cycle accumulation in persistent container
+     * - **ACCUMULATE**: The blocks of for_cycles joined, within one pipeline cycle
      * - **TRIGGERED**: Conditional capture based on predicates
      * - **WINDOWED**: Rolling window capture with configurable overlap
      * - **CIRCULAR**: Fixed-size circular buffer with overwrite behavior
@@ -60,8 +64,8 @@ namespace Kriya {
          */
         enum class CaptureMode : uint8_t {
             TRANSIENT, ///< Single cycle capture (default) - data expires after 1 cycle
-            ACCUMULATE, ///< Accumulate over multiple cycles in container
-            TRIGGERED, ///< Capture only when condition met
+            ACCUMULATE, ///< The blocks of for_cycles joined, starting over each pipeline cycle
+            TRIGGERED, ///< Capture only while the condition holds
             WINDOWED, ///< Rolling window capture with overlap
             CIRCULAR ///< Circular buffer with overwrite
         };
@@ -119,8 +123,11 @@ namespace Kriya {
         BufferCapture& for_cycles(uint32_t count);
 
         /**
-         * @brief Set a condition that stops capture when met.
-         * @param predicate Function returning true when capture should stop
+         * @brief Capture only while a condition holds (TRIGGERED mode).
+         *
+         * A block is handed on when the predicate returns true and nothing is when it
+         * returns false, which includes a route placed right after the capture.
+         * @param predicate Asked once for every capture
          * @return Reference to this BufferCapture for chaining
          */
         BufferCapture& until_condition(std::function<bool()> predicate);
@@ -202,6 +209,9 @@ namespace Kriya {
         float m_overlap_ratio {};
 
         std::function<bool()> m_stop_condition;
+        std::function<std::span<const std::pair<uint64_t, uint64_t>>()> m_origin;
+        std::shared_ptr<Kakshya::DynamicSoundStream> m_keep;
+        uint32_t m_keep_channel {};
         OperationFunction m_data_ready_callback;
         std::function<void(uint32_t)> m_cycle_callback;
         std::function<void(const Kakshya::DataVariant&, uint32_t)> m_data_expired_callback;
@@ -211,6 +221,7 @@ namespace Kriya {
 
         friend class BufferOperation;
         friend class BufferPipeline;
+        friend class Earshot;
     };
 
     /**
@@ -282,8 +293,8 @@ namespace Kriya {
         CaptureBuilder& auto_processing();
 
         /**
-         * @brief Set stop condition (enables TRIGGERED mode).
-         * @param predicate Function returning true when capture should stop
+         * @brief Capture only while a condition holds (TRIGGERED mode).
+         * @param predicate Function returning true when the block is to be captured
          * @return Reference to this builder for chaining
          */
         CaptureBuilder& until_condition(std::function<bool()> predicate);

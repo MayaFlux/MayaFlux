@@ -4,6 +4,7 @@ assimp
 alembic
 pugixml
 zstd
+miniz
 shaderc
 googletest
 pkg-config

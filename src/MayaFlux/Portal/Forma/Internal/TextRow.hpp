@@ -52,16 +52,17 @@ namespace MayaFlux::Portal::Forma::internal {
     const std::shared_ptr<Buffers::FormaBuffer>& batch = {});
 
 /**
+ * @brief Set a row's text over a background, at the size it is laid out at.
+ */
+void paint_text_row(Element& row, std::string_view text, glm::vec4 background);
+
+/**
  * @brief Highlight a row's background while the cursor is over it.
- *
- * @param dims Pixel size read on every enter and leave, so a resize that
- *             updates it is picked up.
  */
 void hover_text_row(
     Surface& surface,
     uint32_t id,
     const std::shared_ptr<Element>& row,
-    std::string_view label,
-    const std::shared_ptr<glm::uvec2>& dims);
+    std::string_view label);
 
 } // namespace MayaFlux::Portal::Forma::internal

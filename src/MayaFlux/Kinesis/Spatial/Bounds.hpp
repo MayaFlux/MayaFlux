@@ -44,6 +44,17 @@ struct AABB1D {
     {
         return { .min = min - margin, .max = max + margin };
     }
+
+    /** @brief What both intervals cover, which is a single point where they only touch, or nothing. */
+    [[nodiscard]] std::optional<AABB1D> intersection(const AABB1D& other) const noexcept
+    {
+        if (!overlaps(other)) {
+            return std::nullopt;
+        }
+        return AABB1D { .min = std::max<double>(min, other.min), .max = std::min<double>(max, other.max) };
+    }
+
+    [[nodiscard]] bool operator==(const AABB1D&) const noexcept = default;
 };
 
 // =============================================================================
@@ -581,8 +592,8 @@ subtract_bounds(
  *
  * Consecutive groups of three positions are one triangle each; a trailing
  * partial group is ignored. Triangles with zero area are dropped, so a
- * degenerate triangle never makes the whole plane hit. Strips and fans are
- * expanded to a list by the caller.
+ * degenerate triangle never makes the whole plane hit. For strips and fans see
+ * triangle_strip_bounds and triangle_fan_bounds.
  *
  * @param positions Triangle corners in NDC. Copied into the closure.
  */
@@ -601,6 +612,38 @@ triangle_list_bounds(std::span<const glm::vec2> positions)
             return triangle_contains(p, t[0], t[1], t[2]);
         });
     };
+}
+
+/**
+ * @brief Containment test for a triangle strip: inside any of its triangles.
+ *
+ * Degenerate triangles, such as those joining separate runs of a strip, are dropped.
+ *
+ * @param positions Strip vertices in NDC.
+ */
+[[nodiscard]] inline std::function<bool(glm::vec2)>
+triangle_strip_bounds(std::span<const glm::vec2> positions)
+{
+    std::vector<glm::vec2> list;
+    for (size_t i = 0; i + 2 < positions.size(); ++i) {
+        list.insert(list.end(), { positions[i], positions[i + 1], positions[i + 2] });
+    }
+    return triangle_list_bounds(list);
+}
+
+/**
+ * @brief Containment test for a triangle fan around its first vertex.
+ *
+ * @param positions Fan vertices in NDC, the shared one first.
+ */
+[[nodiscard]] inline std::function<bool(glm::vec2)>
+triangle_fan_bounds(std::span<const glm::vec2> positions)
+{
+    std::vector<glm::vec2> list;
+    for (size_t i = 1; i + 1 < positions.size(); ++i) {
+        list.insert(list.end(), { positions[0], positions[i], positions[i + 1] });
+    }
+    return triangle_list_bounds(list);
 }
 
 /**

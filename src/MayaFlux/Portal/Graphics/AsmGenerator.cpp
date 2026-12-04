@@ -43,6 +43,16 @@
  * one soft-double operation (add, mul, div or sqrt) to word-pair doubles, one
  * thread per element.
  *
+ * KernelTemplate::OverlapAdd: emit_overlap_add (AsmSoftDouble.cpp) adds the tapered
+ * real parts of overlapping complex frames and divides by the summed squared taper,
+ * one thread per output sample.
+ *
+ * KernelTemplate::ComplexMultiplyAccumulate: emit_complex_multiply_accumulate (AsmSoftDouble.cpp)
+ * sums products of complex word-pair doubles over a number of terms, one thread per output element.
+ *
+ * KernelTemplate::StockhamPass: emit_stockham_pass (AsmSoftDouble.cpp) runs one pass of an
+ * FFT of any power of two points, one invocation per butterfly.
+ *
  * KernelTemplate::SegmentedArgMax: emit_segmented_argmax (AsmSoftDouble.cpp) finds
  * the first maximum of each segment of word-pair doubles and its index, one
  * workgroup per segment, comparing by the library order key with NaN smallest.
@@ -166,7 +176,8 @@ namespace {
                 iface += " %tex_" + b.name;
                 continue;
             }
-            iface += " %buf_" + b.name;
+            if (!spec.addressed)
+                iface += " %buf_" + b.name;
         }
         if (has_storage_image) {
             for (const auto& b : spec.bindings) {
@@ -190,7 +201,8 @@ namespace {
             iface += " %lid_var %wgid_var %fft_re %fft_im";
         } else if (spec.tmpl == KernelTemplate::LaggedPair) {
             iface += " %lid_var %wgid_var %lp_shared";
-        } else if (spec.tmpl == KernelTemplate::WordPairMap) {
+        } else if (spec.tmpl == KernelTemplate::WordPairMap || spec.tmpl == KernelTemplate::OverlapAdd
+            || spec.tmpl == KernelTemplate::ComplexMultiplyAccumulate || spec.tmpl == KernelTemplate::StockhamPass) {
             iface += " %lid_var %wgid_var";
         } else if (spec.tmpl == KernelTemplate::SegmentedArgMax) {
             iface += " %lid_var %wgid_var %am_shared_v %am_shared_i";
@@ -198,6 +210,8 @@ namespace {
 
         std::string o;
         o += "OpCapability Shader\n";
+        if (spec.addressed)
+            o += "OpCapability PhysicalStorageBufferAddresses\n";
 
         if (has_storage_image)
             o += "OpCapability StorageImageWriteWithoutFormat\n";
@@ -205,7 +219,7 @@ namespace {
             o += "OpCapability StorageImageReadWithoutFormat\n";
 
         o += "%glsl = OpExtInstImport \"GLSL.std.450\"\n";
-        o += "OpMemoryModel Logical GLSL450\n";
+        o += spec.addressed ? "OpMemoryModel PhysicalStorageBuffer64 GLSL450\n" : "OpMemoryModel Logical GLSL450\n";
         o += "OpEntryPoint GLCompute %main \"main\" " + iface + "\n";
         o += "OpExecutionMode %main LocalSize "
             + std::to_string(ws[0]) + " "
@@ -223,7 +237,8 @@ namespace {
         o += "OpDecorate %gid_var BuiltIn GlobalInvocationId\n";
 
         for (const auto& b : spec.bindings) {
-            if (b.modality == Kakshya::DataModality::TEXTURE_2D
+            if (spec.addressed
+                || b.modality == Kakshya::DataModality::TEXTURE_2D
                 || b.modality == Kakshya::DataModality::IMAGE_2D)
                 continue;
 
@@ -265,15 +280,17 @@ namespace {
             o += "OpDecorate %lid_var BuiltIn LocalInvocationId\n";
         } else if (spec.tmpl == KernelTemplate::SegmentedReduction || spec.tmpl == KernelTemplate::FFT
             || spec.tmpl == KernelTemplate::LaggedPair || spec.tmpl == KernelTemplate::WordPairMap
-            || spec.tmpl == KernelTemplate::SegmentedArgMax) {
+            || spec.tmpl == KernelTemplate::SegmentedArgMax || spec.tmpl == KernelTemplate::OverlapAdd
+            || spec.tmpl == KernelTemplate::ComplexMultiplyAccumulate || spec.tmpl == KernelTemplate::StockhamPass) {
             o += "OpDecorate %lid_var BuiltIn LocalInvocationId\n";
             o += "OpDecorate %wgid_var BuiltIn WorkgroupId\n";
         }
 
         if (!spec.pc_fields.empty()) {
             o += "OpDecorate %pc_blk Block\n";
-            const auto layout = push_constant_layout(spec.pc_fields);
-            for (size_t i = 0; i < spec.pc_fields.size(); ++i) {
+            const auto block = push_block_fields(spec.bindings, spec.pc_fields, spec.addressed);
+            const auto layout = push_constant_layout(block);
+            for (size_t i = 0; i < block.size(); ++i) {
                 o += "OpMemberDecorate %pc_blk " + std::to_string(i)
                     + " Offset " + std::to_string(layout.offsets[i]) + "\n";
             }
@@ -356,7 +373,8 @@ namespace {
             o += "%i32 = OpTypeInt 32 1\n";
 
         for (const auto& b : spec.bindings) {
-            if (b.modality == Kakshya::DataModality::TEXTURE_2D
+            if (spec.addressed
+                || b.modality == Kakshya::DataModality::TEXTURE_2D
                 || b.modality == Kakshya::DataModality::IMAGE_2D)
                 continue;
 
@@ -454,7 +472,7 @@ namespace {
             bool pc_has_uint = false;
             bool pc_has_int = false;
             o += "%pc_blk = OpTypeStruct";
-            for (const auto& f : spec.pc_fields) {
+            for (const auto& f : push_block_fields(spec.bindings, spec.pc_fields, spec.addressed)) {
                 o += " " + std::string(ssbo_elem_spirv_type(f.format));
                 if (f.format == Kakshya::GpuDataFormat::UINT32) {
                     pc_has_uint = true;
@@ -470,6 +488,11 @@ namespace {
                 o += "%ppc_u32 = OpTypePointer PushConstant %u32\n";
             if (pc_has_int)
                 o += "%ppc_i32 = OpTypePointer PushConstant %i32\n";
+            if (spec.addressed) {
+                o += "%ppc_v2u32 = OpTypePointer PushConstant %v2u32\n";
+                o += "%pa_v2u32 = OpTypePointer PhysicalStorageBuffer %v2u32\n";
+                o += "%pa_f32 = OpTypePointer PhysicalStorageBuffer %f32\n";
+            }
             o += "\n";
         }
 
@@ -1732,9 +1755,40 @@ namespace {
             identity_hi = 0x7FF80000U;
         }
 
+        const auto push_member = [&](uint32_t member) {
+            return "%sr_m" + std::to_string(spec.addressed ? member + 2U : member);
+        };
+        const auto element = [&](const BindingSlot& binding, uint32_t slot, const std::string& index, const std::string& tag) {
+            const std::string pointer = "%sr_" + tag;
+            if (!spec.addressed) {
+                return pointer + " = OpAccessChain %pelem_" + binding.name + " %buf_" + binding.name + " %c0u " + index + "\n";
+            }
+            std::string text;
+            text += pointer + "_from = OpAccessChain %ppc_v2u32 %pc %sr_m" + std::to_string(slot) + "\n";
+            text += pointer + "_base = OpLoad %v2u32 " + pointer + "_from\n";
+            text += pointer + "_blo = OpCompositeExtract %u32 " + pointer + "_base 0\n";
+            text += pointer + "_bhi = OpCompositeExtract %u32 " + pointer + "_base 1\n";
+            text += pointer + "_olo = OpShiftLeftLogical %u32 " + index + " %sr_three\n";
+            text += pointer + "_ohi = OpShiftRightLogical %u32 " + index + " %sr_high\n";
+            text += pointer + "_lo = OpIAdd %u32 " + pointer + "_blo " + pointer + "_olo\n";
+            text += pointer + "_over = OpULessThan %bool " + pointer + "_lo " + pointer + "_blo\n";
+            text += pointer + "_carry = OpSelect %u32 " + pointer + "_over %c1u %c0u\n";
+            text += pointer + "_sum = OpIAdd %u32 " + pointer + "_bhi " + pointer + "_ohi\n";
+            text += pointer + "_hi = OpIAdd %u32 " + pointer + "_sum " + pointer + "_carry\n";
+            text += pointer + "_pair = OpCompositeConstruct %v2u32 " + pointer + "_lo " + pointer + "_hi\n";
+            text += pointer + " = OpBitcast %pa_v2u32 " + pointer + "_pair\n";
+            return text;
+        };
+        const std::string aligned = spec.addressed ? " Aligned 8" : "";
+
         std::string o;
         o += "%lid_var = OpVariable %ptr_in_v3u32 Input\n";
         o += "%wgid_var = OpVariable %ptr_in_v3u32 Input\n";
+        for (uint32_t member = 0; member < 5; ++member) {
+            o += "%sr_m" + std::to_string(member) + " = OpConstant %u32 " + std::to_string(member) + "\n";
+        }
+        o += "%sr_three = OpConstant %u32 3\n";
+        o += "%sr_high = OpConstant %u32 29\n";
         o += "%sr_local = OpConstant %u32 " + ls + "\n";
         o += "%sr_two = OpConstant %u32 2\n";
         o += "%sr_sem = OpConstant %u32 264\n";
@@ -1760,11 +1814,11 @@ namespace {
         o += "%sr_lid = OpCompositeExtract %u32 %sr_lid3 0\n";
         o += "%sr_wg3 = OpLoad %v3u32 %wgid_var\n";
         o += "%sr_seg = OpCompositeExtract %u32 %sr_wg3 0\n";
-        o += "%sr_len_p = OpAccessChain %ppc_u32 %pc %c0u\n";
+        o += "%sr_len_p = OpAccessChain %ppc_u32 %pc " + push_member(0) + "\n";
         o += "%sr_len = OpLoad %u32 %sr_len_p\n";
-        o += "%sr_stride_p = OpAccessChain %ppc_u32 %pc %c1u\n";
+        o += "%sr_stride_p = OpAccessChain %ppc_u32 %pc " + push_member(1) + "\n";
         o += "%sr_stride_pc = OpLoad %u32 %sr_stride_p\n";
-        o += "%sr_off_p = OpAccessChain %ppc_u32 %pc %sr_two\n";
+        o += "%sr_off_p = OpAccessChain %ppc_u32 %pc " + push_member(2) + "\n";
         o += "%sr_off = OpLoad %u32 %sr_off_p\n";
         o += "%sr_seg_off = OpIMul %u32 %sr_seg %sr_stride_pc\n";
         o += "%sr_base = OpIAdd %u32 %sr_seg_off %sr_off\n";
@@ -1783,8 +1837,8 @@ namespace {
 
         o += "%sr_body = OpLabel\n";
         o += "%sr_idx = OpIAdd %u32 %sr_base %sr_kv\n";
-        o += "%sr_gep = OpAccessChain %pelem_" + in.name + " %buf_" + in.name + " %c0u %sr_idx\n";
-        o += "%sr_x0 = OpLoad %v2u32 %sr_gep\n";
+        o += element(in, 0, "%sr_idx", "gep");
+        o += "%sr_x0 = OpLoad %v2u32 %sr_gep" + aligned + "\n";
         switch (spec.map) {
         case ReductionMap::Abs:
             o += "%sr_x0lo = OpCompositeExtract %u32 %sr_x0 0\n";
@@ -1856,8 +1910,8 @@ namespace {
         o += "%sr_w_do = OpLabel\n";
         o += "%sr_rp = OpAccessChain %sr_p_sh %sr_shared %c0u\n";
         o += "%sr_result = OpLoad %v2u32 %sr_rp\n";
-        o += "%sr_op = OpAccessChain %pelem_" + out.name + " %buf_" + out.name + " %c0u %sr_seg\n";
-        o += "OpStore %sr_op %sr_result\n";
+        o += element(out, 1, "%sr_seg", "op");
+        o += "OpStore %sr_op %sr_result" + aligned + "\n";
         o += "OpBranch %sr_w_merge\n\n";
 
         o += "%sr_w_merge = OpLabel\n";
@@ -1900,6 +1954,14 @@ std::string double_field_reason(const ShaderSpec& spec)
 
 std::string emit_spirv_asm(const ShaderSpec& spec)
 {
+    if (spec.addressed && spec.tmpl != KernelTemplate::WordPairMap
+        && spec.tmpl != KernelTemplate::FFT && spec.tmpl != KernelTemplate::OverlapAdd
+        && spec.tmpl != KernelTemplate::SegmentedReduction && spec.tmpl != KernelTemplate::LaggedPair
+        && spec.tmpl != KernelTemplate::SegmentedArgMax && spec.tmpl != KernelTemplate::ComplexMultiplyAccumulate
+        && spec.tmpl != KernelTemplate::StockhamPass) {
+        return {};
+    }
+
     std::string src;
     src += emit_header(spec);
     src += emit_decorations(spec);
@@ -1941,6 +2003,15 @@ std::string emit_spirv_asm(const ShaderSpec& spec)
         break;
     case KernelTemplate::WordPairMap:
         src += emit_word_pair_map(spec);
+        break;
+    case KernelTemplate::OverlapAdd:
+        src += emit_overlap_add(spec);
+        break;
+    case KernelTemplate::StockhamPass:
+        src += emit_stockham_pass(spec);
+        break;
+    case KernelTemplate::ComplexMultiplyAccumulate:
+        src += emit_complex_multiply_accumulate(spec);
         break;
     case KernelTemplate::SegmentedArgMax:
         src += emit_segmented_argmax(spec);

@@ -132,6 +132,19 @@ public:
 
         std::vector<std::string> tags; ///< Arbitrary tags for categorization and search
 
+        /** @brief The shared_ptr to the persistent operation this rule runs, empty for a callable. Read with operation(). */
+        std::any instance;
+
+        /**
+         * @brief The operation this rule runs, when it was given as Op.
+         * @return Null for a callable rule or another type.
+         */
+        template <typename Op>
+        [[nodiscard]] std::shared_ptr<Op> operation() const
+        {
+            return safe_any_cast_or_default<std::shared_ptr<Op>>(instance, nullptr);
+        }
+
         /** @brief Match the declared work, the permitted targets and any additional input conditions. */
         [[nodiscard]] bool accepts(const std::any& input, const ExecutionContext& context) const
         {
@@ -419,6 +432,7 @@ public:
             m_rule.sticky = stateful_v<Op>;
             using Input = std::remove_cvref_t<decltype(std::declval<typename Op::input_type>().data)>;
             using Output = std::remove_cvref_t<decltype(std::declval<typename Op::output_type>().data)>;
+            m_rule.instance = operation;
             std::shared_ptr<ComputeOperation<Input, Output>> base = std::move(operation);
             m_operation_matcher = [base](const std::any& input, const ExecutionContext&) {
                 const auto* typed = std::any_cast<typename Op::input_type>(&input);
@@ -499,6 +513,7 @@ public:
         template <typename Func>
         RuleBuilder& executes(Func&& executor)
         {
+            m_rule.instance.reset();
             m_rule.executor = [func = std::forward<Func>(executor)](
                                   const std::any& input, const ExecutionContext& ctx) -> std::any {
                 return func(input, ctx);
@@ -612,6 +627,62 @@ public:
     {
         return std::ranges::any_of(m_rules,
             [&rule_name](const Rule& rule) { return rule.name == rule_name; });
+    }
+
+    /** @brief Every rule, highest priority first. Invalid after an add, a removal or a priority change. */
+    [[nodiscard]] const std::vector<Rule>& rules() const { return m_rules; }
+
+    /** @brief The first rule running an operation given as Op, or null. Invalid as rules(). */
+    template <typename Op>
+    [[nodiscard]] const Rule* find_rule() const
+    {
+        const auto it = std::ranges::find_if(m_rules,
+            [](const Rule& rule) { return rule.template operation<Op>() != nullptr; });
+        return it != m_rules.end() ? &*it : nullptr;
+    }
+
+    /** @brief The first rule of this name, or null. Invalid as rules(). */
+    [[nodiscard]] const Rule* find_rule(const std::string& rule_name) const
+    {
+        const auto it = std::ranges::find_if(m_rules,
+            [&rule_name](const Rule& rule) { return rule.name == rule_name; });
+        return it != m_rules.end() ? &*it : nullptr;
+    }
+
+    /**
+     * @brief Move a rule to another priority, after those already holding it.
+     * @param rule One of rules(), as find_rule() gives it.
+     * @return False when it is not a rule of this grammar.
+     */
+    bool set_priority(const Rule& rule, int priority)
+    {
+        const auto it = std::ranges::find_if(m_rules,
+            [&rule](const Rule& held) { return &held == &rule; });
+        if (it == m_rules.end()) {
+            return false;
+        }
+        if (it->priority != priority) {
+            Rule moved = std::move(*it);
+            m_rules.erase(it);
+            moved.priority = priority;
+            add_rule(std::move(moved));
+        }
+        return true;
+    }
+
+    /**
+     * @brief Remove one of rules().
+     * @return False when it is not a rule of this grammar.
+     */
+    bool remove_rule(const Rule& rule)
+    {
+        const auto it = std::ranges::find_if(m_rules,
+            [&rule](const Rule& held) { return &held == &rule; });
+        if (it == m_rules.end()) {
+            return false;
+        }
+        m_rules.erase(it);
+        return true;
     }
 
     /**
@@ -835,6 +906,7 @@ private:
                 rule.m_rule.target = bindings[i].target;
                 rule.m_rule.fitness = std::move(bindings[i].fitness);
                 rule.m_rule.sticky = bindings[i].sticky;
+                rule.m_rule.instance = std::move(bindings[i].instance);
                 rule.with_priority(bindings[i].priority);
             }
         }

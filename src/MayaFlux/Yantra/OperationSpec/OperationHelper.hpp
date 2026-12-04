@@ -89,13 +89,14 @@ namespace detail {
     template <typename T>
     inline constexpr bool is_composite_operation_data_v = is_composite_operation_data<T>::value;
 
+    /** @brief True for data with no implicit numeric channel extraction, which is Composite data. */
     template <typename T>
-    struct is_structured_operation_data : std::bool_constant<CompositeData<T> || TensorContainerData<T>> { };
+    struct is_structured_operation_data : std::bool_constant<CompositeData<T>> { };
 
     template <ComputeData T>
-    struct is_structured_operation_data<Datum<T>> : std::bool_constant<CompositeData<T> || TensorContainerData<T>> { };
+    struct is_structured_operation_data<Datum<T>> : std::bool_constant<CompositeData<T>> { };
 
-    /** @brief Composite or tensor data, which has no implicit numeric channel extraction. */
+    /** @brief Composite data, which has no implicit numeric channel extraction. */
     template <typename T>
     inline constexpr bool is_structured_operation_data_v = is_structured_operation_data<T>::value;
 
@@ -264,6 +265,86 @@ public:
         }
 
         return std::optional<Kakshya::CompositeArray>(std::move(result));
+    }
+
+    // =========================================================================
+    // Tensor data
+    // =========================================================================
+
+    /**
+     * @brief Borrow the tensor a TensorContainer holds.
+     * @throws std::invalid_argument If the container is null.
+     */
+    static const Kakshya::TensorData& extract_tensor_data(
+        const std::shared_ptr<Kakshya::TensorContainer>& container)
+    {
+        if (!container) {
+            error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::Runtime,
+                std::source_location::current(), "Cannot extract data from null TensorContainer");
+        }
+        return container->get_data();
+    }
+
+    /** @brief Borrow the tensor of a Datum that carries a TensorContainer. */
+    template <TensorContainerData T>
+    static const Kakshya::TensorData& extract_tensor_data(const Datum<T>& datum)
+    {
+        return extract_tensor_data(datum.data);
+    }
+
+    /**
+     * @brief The values of a tensor as double channels.
+     *
+     * The channels run along the one axis whose role is CHANNEL, and each channel
+     * holds the remaining axes in C order. A tensor with no CHANNEL axis is one
+     * channel of all its elements in C order. Real element types convert through
+     * Kakshya::convert_tensor, so half, bfloat16, float and every integer width
+     * work and strided layouts are read through their strides. A complex tensor
+     * follows the complex conversion strategy. The values are copied: the tensor
+     * is never viewed in place, and the result owns its storage.
+     *
+     * @param tensor Tensor to read.
+     * @return One span per channel, or no channels for a tensor of no elements.
+     * @throws std::invalid_argument If the tensor is invalid, its element type does not convert
+     *         to double, or more than one axis has the role CHANNEL.
+     */
+    static NumericChannels extract_tensor_channels(const Kakshya::TensorData& tensor);
+
+    /**
+     * @brief Numeric channels of a TensorContainer, as extract_tensor_channels.
+     */
+    template <typename T>
+        requires TensorContainerData<T>
+    static NumericChannels extract_numeric_data(const T& container)
+    {
+        return extract_tensor_channels(extract_tensor_data(container));
+    }
+
+    /**
+     * @brief Build a float64 tensor container from double channels and the structure of its source.
+     *
+     * When the structure holds a CHANNEL axis whose size is the number of channels and the other
+     * axes multiply to the channel length, the tensor takes that shape and axes and each channel is
+     * written back along the channel axis, which inverts extract_tensor_channels. A single channel
+     * with no CHANNEL axis takes the source shape when its element count matches. Anything else
+     * becomes [channels, length] with a CHANNEL and a TIME axis, or [length] for one channel.
+     *
+     * @param channels One vector per channel, all of one length and not empty.
+     * @param structure_info Structure of the source, reconciled with the result.
+     * @throws std::runtime_error If the channels differ in length, or there is nothing to hold.
+     */
+    static std::shared_ptr<Kakshya::TensorContainer> tensor_from_channels(
+        const std::vector<std::vector<double>>& channels, const DataStructureInfo& structure_info);
+
+    /**
+     * @brief Build a TensorContainer result from double channels, as tensor_from_channels.
+     */
+    template <typename T>
+        requires TensorContainerData<T>
+    static T reconstruct_from_double(const std::vector<std::vector<double>>& double_data,
+        const DataStructureInfo& structure_info)
+    {
+        return tensor_from_channels(double_data, structure_info);
     }
 
     /**

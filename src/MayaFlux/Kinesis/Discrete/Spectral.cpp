@@ -52,6 +52,32 @@ namespace {
         return full;
     }
 
+    /**
+     * @brief The synthesis value of one bin: its magnitude at the accumulated phase.
+     *
+     * accumulated and previous are the bin's state, taken from the bin itself
+     * on the first frame.
+     */
+    [[nodiscard]] std::complex<double> advance_bin(
+        std::complex<double> bin, bool first, double omega,
+        uint32_t analysis_hop, uint32_t synthesis_hop,
+        double& accumulated, double& previous)
+    {
+        const double mag = std::abs(bin);
+        const double phase = std::arg(bin);
+
+        if (first) {
+            accumulated = phase;
+        } else {
+            const double true_f = omega + wrap_phase(phase - previous - omega);
+            accumulated += static_cast<double>(synthesis_hop) * true_f
+                / static_cast<double>(analysis_hop);
+        }
+        previous = phase;
+
+        return std::polar(mag, accumulated);
+    }
+
 } // namespace
 
 // ============================================================================
@@ -241,24 +267,8 @@ std::vector<double> phase_vocoder_stretch(
 
         std::vector<std::complex<double>> synth(bins);
         for (uint32_t b = 0; b < bins; ++b) {
-            const std::complex<double> bin = spectrum(static_cast<Eigen::Index>(b));
-            const double mag = std::abs(bin);
-            const double phase = std::arg(bin);
-
-            if (f == 0) {
-                phase_accum[b] = phase;
-            } else {
-                const double delta = phase - prev_phase[b]
-                    - omega_factor * static_cast<double>(b);
-                const double true_f = omega_factor * static_cast<double>(b)
-                    + wrap_phase(delta);
-
-                phase_accum[b] += static_cast<double>(Hs) * true_f
-                    / static_cast<double>(Ha);
-            }
-            prev_phase[b] = phase;
-
-            synth[b] = std::polar(mag, phase_accum[b]);
+            synth[b] = advance_bin(spectrum(static_cast<Eigen::Index>(b)), f == 0,
+                omega_factor * static_cast<double>(b), Ha, Hs, phase_accum[b], prev_phase[b]);
         }
 
         Eigen::VectorXcd full = to_full_spectrum(synth, N);
@@ -283,16 +293,50 @@ std::vector<double> phase_vocoder_stretch(
     return output;
 }
 
+void phase_vocoder_rephase(
+    std::span<double> frames,
+    uint32_t window_size,
+    uint32_t analysis_hop,
+    uint32_t synthesis_hop)
+{
+    if (window_size < 2 || analysis_hop == 0)
+        return;
+
+    const uint32_t N = window_size;
+    const uint32_t bins = N / 2 + 1;
+    const size_t width = static_cast<size_t>(N) * 2;
+    const double omega_factor = k_tau * static_cast<double>(analysis_hop) / static_cast<double>(N);
+
+    std::vector<double> phase_accum(bins, 0.0);
+    std::vector<double> prev_phase(bins, 0.0);
+
+    for (size_t f = 0; f < frames.size() / width; ++f) {
+        const std::span<double> frame = frames.subspan(f * width, width);
+        for (uint32_t b = 0; b < bins; ++b) {
+            const bool real_bin = b == 0 || 2 * b == N;
+            const std::complex<double> bin { frame[2 * b], real_bin ? 0.0 : frame[2 * b + 1] };
+            const auto synth = advance_bin(bin, f == 0, omega_factor * static_cast<double>(b),
+                analysis_hop, synthesis_hop, phase_accum[b], prev_phase[b]);
+
+            frame[2 * b] = synth.real();
+            frame[2 * b + 1] = synth.imag();
+            if (!real_bin) {
+                frame[2 * (N - b)] = synth.real();
+                frame[2 * (N - b) + 1] = -synth.imag();
+            }
+        }
+    }
+}
+
 std::vector<double> pitch_shift(
     std::span<const double> src,
-    double semitones,
+    double pitch_ratio,
     uint32_t window_size,
     uint32_t analysis_hop)
 {
-    if (src.empty() || semitones == 0.0)
+    if (src.empty() || pitch_ratio == 1.0)
         return { src.begin(), src.end() };
 
-    const double pitch_ratio = std::pow(2.0, semitones / 12.0);
     std::vector<double> stretched = phase_vocoder_stretch(src, pitch_ratio, window_size, analysis_hop);
 
     if (stretched.empty())
@@ -312,6 +356,64 @@ std::vector<double> pitch_shift(
     }
 
     return out;
+}
+
+std::vector<double> frequency_shift_gains(
+    double shift_hz,
+    double sample_rate,
+    uint32_t window_size)
+{
+    const double bin_hz = sample_rate / static_cast<double>(window_size);
+    std::vector<double> gains(window_size, 0.0);
+    for (uint32_t k = 0; k < window_size; ++k) {
+        const double moved = static_cast<double>(std::min(k, window_size - k)) * bin_hz + shift_hz;
+        if (moved >= 0.0 && moved <= sample_rate / 2.0)
+            gains[k] = 1.0;
+    }
+    return gains;
+}
+
+std::vector<double> rotate_analytic(
+    std::span<const double> real,
+    std::span<const double> hilbert,
+    double shift_hz,
+    double sample_rate)
+{
+    const size_t count = std::min(real.size(), hilbert.size());
+    const double step = shift_hz / sample_rate;
+    std::vector<double> out(count);
+    for (size_t n = 0; n < count; ++n) {
+        const double turns = step * static_cast<double>(n);
+        const double angle = k_tau * (turns - std::floor(turns));
+        out[n] = real[n] * std::cos(angle) - hilbert[n] * std::sin(angle);
+    }
+    return out;
+}
+
+std::vector<double> frequency_shift(
+    std::span<const double> src,
+    double shift_hz,
+    double sample_rate,
+    uint32_t window_size,
+    uint32_t hop_size)
+{
+    const auto gains = frequency_shift_gains(shift_hz, sample_rate, window_size);
+
+    const auto real = apply_spectral(src, window_size, hop_size,
+        [&gains](std::vector<std::complex<double>>& spec, size_t) {
+            for (size_t b = 0; b < spec.size(); ++b)
+                spec[b] *= gains[b];
+        });
+
+    const auto hilbert = apply_spectral(src, window_size, hop_size,
+        [&gains](std::vector<std::complex<double>>& spec, size_t) {
+            for (size_t b = 1; b + 1 < spec.size(); ++b)
+                spec[b] = std::complex<double> { spec[b].imag(), -spec[b].real() } * gains[b];
+            spec.front() = {};
+            spec.back() = {};
+        });
+
+    return rotate_analytic(real, hilbert, shift_hz, sample_rate);
 }
 
 std::vector<double> spectral_projection(

@@ -48,6 +48,9 @@ struct LabelSpec {
      */
     bool interactive { false };
 
+    /** @brief Centre the line of text across the bounds instead of starting it at their left edge. */
+    bool centered { false };
+
     /**
      * @brief Optional text pixel/render size override.
      *

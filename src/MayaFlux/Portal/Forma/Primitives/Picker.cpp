@@ -108,7 +108,7 @@ void pick(
         wheel = panel->wheel_handler(surface);
     }
 
-    const auto row_dims = std::make_shared<glm::uvec2>(width_px, row_px);
+    const glm::uvec2 row_dims(width_px, row_px);
 
     const float row_h = 2.F * static_cast<float>(row_px) / static_cast<float>(window_h);
     const float gap = 2.F / static_cast<float>(window_h);
@@ -120,11 +120,11 @@ void pick(
             .max = { 1.F, top - gap },
         };
 
-        auto made = internal::add_text_row(surface, labels.at(i), bounds, *row_dims, scroll_batch);
+        auto made = internal::add_text_row(surface, labels.at(i), bounds, row_dims, scroll_batch);
         const uint32_t id = made.first;
         const auto& row = made.second;
 
-        internal::hover_text_row(surface, id, row, labels.at(i), row_dims);
+        internal::hover_text_row(surface, id, row, labels.at(i));
         surface.ctx().on_press(id, IO::MouseButtons::Left, [state, i](uint32_t, glm::vec2) {
             state->finish(i);
         });

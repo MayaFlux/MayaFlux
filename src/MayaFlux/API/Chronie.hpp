@@ -379,20 +379,32 @@ MAYAFLUX_API void on_mouse_move(
  * @param window Window to listen to
  * @param button Mouse button that must be held for dragging
  * @param callback Function to call on mouse drag (x, y)
+ * @param on_start Called when the button goes down, may be null. See Kriya::mouse_dragged.
+ * @param on_end Called when the button comes up, may be null
  * @param name Optional name for the event handler
  *
  * Example:
  * @code
  * MayaFlux::on_mouse_drag(window, MayaFlux::IO::MouseButtons::Left, [](double x, double y) {
  *     // Handle mouse drag with left button at (x, y)
- * }, "mouse_left_drag_handler");
+ * }, nullptr, nullptr, "mouse_left_drag_handler");
  * @endcode
  */
 MAYAFLUX_API void on_mouse_drag(
     const std::shared_ptr<Core::Window>& window,
     IO::MouseButtons button,
     std::function<void(double, double)> callback,
+    std::function<void(double, double)> on_start = nullptr,
+    std::function<void(double, double)> on_end = nullptr,
     std::string name = "");
+
+/** @deprecated The name comes last: pass the start and end functions, or null, before it. */
+[[deprecated("pass on_start and on_end before the name")]]
+MAYAFLUX_API void on_mouse_drag(
+    const std::shared_ptr<Core::Window>& window,
+    IO::MouseButtons button,
+    std::function<void(double, double)> callback,
+    std::string name);
 
 /**
  * @brief Schedule a mouse scroll handler

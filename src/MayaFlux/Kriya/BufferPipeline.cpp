@@ -21,6 +21,8 @@ BufferPipeline::BufferPipeline(
 
 BufferPipeline::~BufferPipeline()
 {
+    stop_capture();
+
     for (auto& [key, entry] : m_readers) {
         entry.buffer->get_processing_chain()->remove_processor(entry.processor, entry.buffer);
     }
@@ -212,6 +214,7 @@ void BufferPipeline::execute_scheduled_at_rate(
 void BufferPipeline::end()
 {
     m_continuous_execution = false;
+    stop_capture();
 
     const auto routine = std::move(m_routine);
     const auto self = std::move(m_active_self);

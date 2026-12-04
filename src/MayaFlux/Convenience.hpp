@@ -148,6 +148,7 @@
 #include "Portal/Text/Text.hpp"
 
 #include "Portal/Forma/Forma.hpp"
+#include "Portal/Forma/Primitives/Contoured.hpp"
 #include "Portal/Forma/Primitives/FormFactory.hpp"
 
 #include "Portal/System/System.hpp"

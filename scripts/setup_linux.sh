@@ -61,6 +61,7 @@ install_arch() {
         "nlohmann-json"
         "pugixml"
         "zstd"
+        "miniz"
         "libpipewire"
     )
     if pacman -Qs jack >/dev/null 2>&1; then
@@ -121,6 +122,7 @@ install_fedora() {
         "json-devel"
         "pugixml-devel"
         "libzstd-devel"
+        "miniz-devel"
         "pipewire-devel"
         "alsa-lib-devel"
         "dbus-devel"
@@ -133,6 +135,17 @@ install_fedora() {
 
 install_ubuntu() {
     echo -e "${BLUE}Installing dependencies for Ubuntu/Debian...${NC}"
+
+    if [ -r /etc/os-release ]; then
+        . /etc/os-release
+        if [ "${ID:-}" = "ubuntu" ]; then
+            if ! command -v add-apt-repository >/dev/null 2>&1; then
+                sudo apt-get update
+                sudo apt-get install -y software-properties-common
+            fi
+            sudo add-apt-repository -y ppa:mayaflux/mayaflux-dev
+        fi
+    fi
 
     # Update package lists
     sudo apt-get update
@@ -180,6 +193,7 @@ install_ubuntu() {
         "nlohmann-json3-dev"
         "libpugixml-dev"
         "libzstd-dev"
+        "libminiz-dev"
     )
 
     echo -e "${YELLOW}Installing: ${PACKAGES[*]}${NC}"
@@ -200,6 +214,7 @@ install_opensuse() {
         "alembic-devel"
         "doxygen"
         "git"
+        "miniz-devel"
     )
 
     echo -e "${YELLOW}Installing: ${PACKAGES[*]}${NC}"

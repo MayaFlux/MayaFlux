@@ -6,6 +6,7 @@
 
 namespace MayaFlux::Reflect {
 
+/** @brief Why text did not decode: malformed, the wrong number of values, or no such value. */
 enum class TextError { Invalid, Cardinality, Unsupported };
 
 /**
@@ -127,7 +128,7 @@ struct TextCodec<std::string> {
 };
 
 template <typename T>
-    requires std::is_enum_v<T>
+    requires(std::is_enum_v<T> && !FlagSet<T>)
 struct TextCodec<T> {
     static constexpr size_t extent = 0;
 
@@ -139,6 +140,77 @@ struct TextCodec<T> {
             return false;
         }
         value = *decoded;
+        return true;
+    }
+};
+
+namespace detail {
+
+    /** @brief Call @p take on each whitespace separated token until it answers false. */
+    template <typename Take>
+    [[nodiscard]] bool each_token(std::string_view source, Take&& take)
+    {
+        constexpr std::string_view space = " \t\r\n";
+        for (size_t at = source.find_first_not_of(space); at != std::string_view::npos;
+            at = source.find_first_not_of(space, at)) {
+            const size_t end = std::min<size_t>(source.find_first_of(space, at), source.size());
+            if (!take(source.substr(at, end - at)))
+                return false;
+            at = end;
+        }
+        return true;
+    }
+
+}
+
+/**
+ * @brief Flags: whitespace separated enumerator names, combined. An empty source is no flags.
+ */
+template <FlagSet T>
+struct TextCodec<T> {
+    static constexpr size_t extent = 0;
+
+    static bool decode(std::string_view source, T& value, TextError& error)
+    {
+        T bits {};
+        const bool read = detail::each_token(source, [&bits](std::string_view token) {
+            const auto flag = string_to_enum<T>(token);
+            if (flag)
+                bits |= *flag;
+            return flag.has_value();
+        });
+        if (!read) {
+            error = TextError::Unsupported;
+            return false;
+        }
+        value = bits;
+        return true;
+    }
+};
+
+/**
+ * @brief A sequence of enumerators: every whitespace separated name is one element.
+ */
+template <typename E>
+    requires(std::is_enum_v<E> && is_enum_listable<E>)
+struct TextCodec<std::vector<E>> {
+    static constexpr size_t extent = 0;
+    static constexpr bool sequence = true;
+
+    static bool decode(std::string_view source, std::vector<E>& value, TextError& error)
+    {
+        std::vector<E> decoded;
+        const bool read = detail::each_token(source, [&decoded](std::string_view token) {
+            const auto element = string_to_enum<E>(token);
+            if (element)
+                decoded.push_back(*element);
+            return element.has_value();
+        });
+        if (!read) {
+            error = TextError::Unsupported;
+            return false;
+        }
+        value = std::move(decoded);
         return true;
     }
 };

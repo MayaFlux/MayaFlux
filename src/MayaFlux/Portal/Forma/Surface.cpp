@@ -90,6 +90,38 @@ glm::uvec2 Surface::extent_of(
     return { 0U, 0U };
 }
 
+void Surface::destroy(uint32_t id)
+{
+    auto& atelier = internal::atelier();
+    for (const uint32_t member : m_layer->lifetime(id)) {
+        m_ctx->unbind(member);
+        if (atelier.is_initialized())
+            atelier.bridge().unbind({ m_layer, member });
+    }
+    m_layer->remove(id);
+}
+
+void Surface::reposition(uint32_t id, const Kinesis::AABB2D& box)
+{
+    auto* element = m_layer->get(id);
+    if (!element)
+        return;
+
+    element->retarget(box);
+    m_layer->set_bounds(id, box);
+    refit_text(*m_layer, id, extent());
+}
+
+void refit_text(Layer& layer, uint32_t id, glm::uvec2 extent)
+{
+    auto* element = layer.get(id);
+    if (!element || !element->text_slice || !element->bounds_hint || extent.x == 0 || extent.y == 0)
+        return;
+
+    const Kinesis::AABB2D& box = *element->bounds_hint;
+    element->refit(row_pixel_dims(extent, box.min.x, box.max.x, box.height()));
+}
+
 void Surface::set_view(const std::optional<Kinesis::ViewTransform>& view)
 {
     m_layer->set_view(view);

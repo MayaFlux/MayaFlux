@@ -5,6 +5,7 @@
 #include "MayaFlux/Buffers/Textures/TextureBuffer.hpp"
 #include "MayaFlux/Kinesis/GeometryPrimitives.hpp"
 #include "MayaFlux/Portal/Text/InkPress.hpp"
+#include "MayaFlux/Portal/Text/TextRun.hpp"
 
 namespace MayaFlux::Portal::Forma {
 
@@ -57,6 +58,31 @@ void Element::set_text(std::string_view text, std::optional<Portal::Text::PressP
         return;
 
     text_slice->assign(text, params.value_or(Portal::Text::PressParams {}));
+}
+
+Element& Element::rewrite(std::string_view text)
+{
+    if (text_slice && text_slice->run().text() != text)
+        text_slice->set(text);
+    return *this;
+}
+
+Element& Element::refit(glm::uvec2 pixels)
+{
+    if (!text_slice)
+        return *this;
+
+    Portal::Text::PressParams params = text_slice->run().params();
+    if (params.render_bounds == pixels)
+        return *this;
+
+    params.render_bounds = pixels;
+    if (params.budget_h != 0)
+        params.budget_h = pixels.y;
+
+    const std::string text = text_slice->run().text();
+    text_slice->assign(text, std::move(params));
+    return *this;
 }
 
 Element& Element::retarget(Kinesis::AABB2D region)

@@ -317,6 +317,16 @@ struct MAYAFLUX_API Element {
      */
     Element& retarget(Kinesis::AABB2D region);
 
+    /** @brief Replace the text drawn by with_text(), keeping its parameters. No-op without text. */
+    Element& rewrite(std::string_view text);
+
+    /**
+     * @brief Lay the text out again at a pixel size, keeping the rest of its parameters.
+     *
+     * For text whose box changed size. No-op without text or at the same size.
+     */
+    Element& refit(glm::uvec2 pixels);
+
     // =========================================================================
     // Flags
     // =========================================================================

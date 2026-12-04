@@ -87,13 +87,14 @@ Surface create_surface(SurfaceConfig config)
     return internal::atelier().create_surface(std::move(config));
 }
 
+Surface create_surface(const Core::WindowCreateInfo& window, std::string name)
+{
+    return internal::atelier().create_surface(window, std::move(name));
+}
+
 void destroy(Surface& surface, uint32_t id)
 {
-    for (uint32_t cid : surface.layer().closure(id)) {
-        surface.ctx().unbind(cid);
-        bridge().unbind({ surface.layer_ptr(), cid });
-    }
-    surface.layer().remove(id);
+    surface.destroy(id);
 }
 
 uint32_t readout(
@@ -174,26 +175,34 @@ plot(
 
     const auto batch = atelier.surface_batch(surface);
 
-    std::optional<uint32_t> background_id;
-    if (spec.background_fn) {
-        auto bg = atelier.create_element<float>(
-            surface,
-            FormaTarget::slice_of(batch, Graphics::PrimitiveTopology::TRIANGLE_STRIP),
-            *spec.background_fn, 0.F);
-        background_id = bg.element.id;
-    }
-
     auto mapped = Plot::place(
         surface, FormaTarget::slice_of(batch, spec.topology), spec, std::move(container));
 
-    if (background_id) {
-        surface.layer().relate(mapped.element.id, *background_id);
-        surface.layer().send_to_back(*background_id);
-    }
-
-    internal::atelier().place_adornments(surface, spec, mapped.element.id, batch);
+    atelier.place_frame(surface, spec, mapped.element.id, batch);
 
     return { std::move(mapped), std::move(surface) };
+}
+
+std::pair<Plot::DevicePlot, Surface>
+plot(
+    std::string title,
+    uint32_t width,
+    uint32_t height,
+    const Plot::DevicePlotDesign& design)
+{
+    auto& atelier = internal::atelier();
+
+    auto window = atelier.create_window(
+        Core::WindowCreateInfo { .title = std::move(title), .width = width, .height = height });
+
+    auto surface = atelier.create_surface(SurfaceConfig {
+        .window = window,
+        .name = window->get_create_info().title,
+    });
+
+    auto placed = Plot::place(surface, design);
+
+    return { std::move(placed), std::move(surface) };
 }
 
 // =============================================================================
@@ -388,6 +397,21 @@ void inspect(const std::shared_ptr<Nodes::Network::NodeNetwork>& net)
     auto result = std::make_shared<InspectResult>(atelier.inspector().node_network(net, surface, cursor));
     atelier.bridge().spawn_sync(surface.layer(),
         result->group.header.header_id, [result] { result->tap_all(); });
+}
+
+std::shared_ptr<Presented> inspect(AccessorTree tree, std::string_view title, PresentOptions options)
+{
+    if (!internal::atelier().is_initialized()) {
+        MF_WARN(Journal::Component::Portal, Journal::Context::API,
+            "Forma::inspect: Portal::Forma is not running");
+        return nullptr;
+    }
+
+    const std::string name = !title.empty() ? std::string(title) : (tree.name.empty() ? "Inspect" : tree.name);
+    auto surface = internal::atelier().create_surface(
+        Core::WindowCreateInfo { .title = name, .width = k_inspect_w, .height = k_inspect_h }, name);
+    g_inspect_surfaces.push_back(std::make_unique<Surface>(std::move(surface)));
+    return present(std::move(tree), *g_inspect_surfaces.back(), std::move(options));
 }
 
 void inspect(const std::shared_ptr<Vruta::Event>& ev, std::string_view name)

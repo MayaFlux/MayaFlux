@@ -1,4 +1,6 @@
 #include "Collapsible.hpp"
+
+#include "MayaFlux/Portal/Forma/Internal/TextRow.hpp"
 #include "Entry.hpp"
 
 #include "MayaFlux/Portal/Forma/Surface.hpp"
@@ -12,25 +14,21 @@ namespace MayaFlux::Portal::Forma {
 namespace {
 
     [[nodiscard]] GeometryFn<bool> collapsible_header_geom(
-        float y_top,
-        float x_min,
-        float x_max,
-        float row_h,
+        std::shared_ptr<const Kinesis::AABB2D> at,
         glm::vec3 color_closed,
         glm::vec3 color_open)
     {
-        return [y_top, x_min, x_max, row_h, color_closed, color_open](
+        return [at = std::move(at), color_closed, color_open](
                    bool open, std::vector<uint8_t>& out, Element& el) {
-            const float bot = y_top - row_h;
             const glm::vec3 col = open ? color_open : color_closed;
 
             const size_t stride = Kakshya::VertexLayout::for_meshes().stride_bytes;
             out.assign(static_cast<size_t>(6) * stride, 0);
 
-            const glm::vec3 bl { x_min, bot, 0.F };
-            const glm::vec3 br { x_max, bot, 0.F };
-            const glm::vec3 tl { x_min, y_top, 0.F };
-            const glm::vec3 tr { x_max, y_top, 0.F };
+            const glm::vec3 bl { at->min.x, at->min.y, 0.F };
+            const glm::vec3 br { at->max.x, at->min.y, 0.F };
+            const glm::vec3 tl { at->min.x, at->max.y, 0.F };
+            const glm::vec3 tr { at->max.x, at->max.y, 0.F };
 
             auto write = [&](size_t idx, glm::vec3 pos) {
                 auto* v = out.data() + idx * stride;
@@ -46,10 +44,7 @@ namespace {
             write(4, tr);
             write(5, tl);
 
-            el.bounds_hint = Kinesis::AABB2D {
-                .min = { x_min, bot },
-                .max = { x_max, y_top },
-            };
+            el.bounds_hint = *at;
         };
     }
 
@@ -75,11 +70,12 @@ Collapsible& Collapsible::place(
     open_state->write(m_initially_open);
 
     uint32_t hid = 0;
+    const auto at = std::make_shared<Kinesis::AABB2D>(row_rect);
 
     if (m_label_text.empty()) {
         Mapped<bool> mapped;
         mapped.state = open_state;
-        mapped.geometry_fn = collapsible_header_geom(y_top, x_min, x_max, row_h, m_color_closed, m_color_open);
+        mapped.geometry_fn = collapsible_header_geom(at, m_color_closed, m_color_open);
         mapped.element.buffer = buf;
         mapped.element.bounds_hint = row_rect;
 
@@ -87,6 +83,17 @@ Collapsible& Collapsible::place(
         mapped.element.id = hid;
         open_state->id = hid;
         mapped.sync();
+
+        m_reposition = [at, geometry = mapped.geometry_fn, target = buf, state = open_state,
+                           layer = std::weak_ptr<Layer>(surface.layer_ptr()), hid](Kinesis::AABB2D to) {
+            *at = to;
+            std::vector<uint8_t> bytes;
+            Element element;
+            geometry(state->value, bytes, element);
+            target.submit(bytes);
+            if (const auto held = layer.lock())
+                held->set_bounds(hid, to);
+        };
 
         surface.ctx().on_press(hid, IO::MouseButtons::Left,
             [m = std::move(mapped), open = open_state, surface, hid](uint32_t, glm::vec2) mutable {
@@ -97,28 +104,23 @@ Collapsible& Collapsible::place(
                 m.sync();
             });
     } else {
-        const glm::uvec2 dims = row_pixel_dims(surface.extent(), x_min, x_max, row_h);
-
-        auto params = std::make_shared<Portal::Text::PressParams>(Portal::Text::PressParams {
+        const Portal::Text::PressParams params {
             .color = m_label_color,
             .background = { m_initially_open ? m_color_open : m_color_closed, 1.F },
-            .render_bounds = dims,
-        });
+            .render_bounds = row_pixel_dims(surface.extent(), x_min, x_max, row_h),
+        };
 
         Element el;
         el.buffer = buf;
         el.bounds_hint = row_rect;
-        el.with_text(m_label_text, *params, row_rect);
+        el.with_text(m_label_text, params, row_rect);
 
         hid = surface.layer().add(el);
         open_state->id = hid;
 
-        auto repress = [el, surface, params, label_text = m_label_text,
-                           open = open_state, color_closed = m_color_closed,
-                           color_open = m_color_open, x_min, x_max, row_h]() mutable {
-            params->render_bounds = row_pixel_dims(surface.extent(), x_min, x_max, row_h);
-            params->background = { open->value ? color_open : color_closed, 1.F };
-            el.set_text(label_text, *params);
+        auto repress = [el, label_text = m_label_text, open = open_state,
+                           color_closed = m_color_closed, color_open = m_color_open]() mutable {
+            internal::paint_text_row(el, label_text, { open->value ? color_open : color_closed, 1.F });
         };
 
         surface.ctx().on_press(hid, IO::MouseButtons::Left,
@@ -131,7 +133,18 @@ Collapsible& Collapsible::place(
             });
 
         surface.ctx().on_resize(hid,
-            [repress](uint32_t, uint32_t) mutable { repress(); });
+            [surface, hid](uint32_t, uint32_t) mutable { refit_text(surface.layer(), hid, surface.extent()); });
+
+        m_reposition = [window = surface.window(), image = surface.image(), area = surface.area(),
+                           layer = std::weak_ptr<Layer>(surface.layer_ptr()), hid](Kinesis::AABB2D to) {
+            const auto held = layer.lock();
+            auto* element = held ? held->get(hid) : nullptr;
+            if (!element)
+                return;
+            element->retarget(to);
+            held->set_bounds(hid, to);
+            refit_text(*held, hid, Surface::extent_of(window, image, area));
+        };
     }
 
     header_bounds = row_rect;
@@ -149,6 +162,16 @@ Collapsible& Collapsible::place(
 {
     return place(std::move(in_buf), surface, cursor,
         cursor.x_min(), cursor.x_max(), row_h);
+}
+
+Collapsible& Collapsible::reposition(Kinesis::AABB2D bounds)
+{
+    if (!m_reposition)
+        return *this;
+
+    m_reposition(bounds);
+    header_bounds = bounds;
+    return *this;
 }
 
 void Collapsible::attach(Layer& layer, uint32_t body_id) const

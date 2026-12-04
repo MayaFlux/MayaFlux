@@ -7,16 +7,6 @@
 namespace MayaFlux::Yantra {
 
 namespace detail {
-    template <typename T>
-    struct UnwrapEnum {
-        using type = T;
-    };
-
-    template <typename E>
-    struct UnwrapEnum<Reflect::EnumByte<E>> {
-        using type = E;
-    };
-
     template <typename Config>
     constexpr auto selector_field()
     {
@@ -34,8 +24,7 @@ namespace detail {
 
 /** @brief The enum a config selects its method from, or void when it has no selector. */
 template <typename Config>
-using selection_t = typename detail::UnwrapEnum<
-    typename decltype(detail::selector_field<Config>())::type>::type;
+using selection_t = Reflect::enum_value_t<typename decltype(detail::selector_field<Config>())::type>;
 
 /** @brief Explicitly owned registrations connecting enum vocabularies, configs, and implementations. */
 class OperationRegistry {
@@ -49,6 +38,8 @@ public:
         Target target { targets::cpu };
         Fitness fitness;
         bool sticky { false };
+        /** @brief The shared_ptr to the constructed implementation, as the type it was cataloged with. */
+        std::any instance;
     };
 
     /** @brief Catalog an implementation for an enum vocabulary. A factory may supply its dependencies. */
@@ -153,6 +144,7 @@ private:
                 }
                 using Input = std::remove_cvref_t<decltype(std::declval<typename Op::input_type>().data)>;
                 using Output = std::remove_cvref_t<decltype(std::declval<typename Op::output_type>().data)>;
+                std::any instance = operation;
                 std::shared_ptr<ComputeOperation<Input, Output>> base = std::move(operation);
                 return Binding {
                     .type = std::type_index(typeid(Op)),
@@ -169,6 +161,7 @@ private:
                     .target = target_of_v<Op>,
                     .fitness = fitness_of<Op>(),
                     .sticky = stateful_v<Op>,
+                    .instance = std::move(instance),
                 };
             });
         return *this;

@@ -302,6 +302,23 @@ public:
      */
     void remove(uint32_t id) { m_layer->remove(id); }
 
+    /**
+     * @brief Remove an element and all that goes with it, with its callbacks
+     *        and, when Forma runs, its bindings.
+     *
+     * What goes with it is Layer::lifetime(). remove() leaves callbacks and
+     * bindings behind.
+     */
+    void destroy(uint32_t id);
+
+    /**
+     * @brief Move or resize an element: its hit bounds, and its text laid out
+     *        for the new size or its texture drawn there.
+     *
+     * Geometry of the element's own is not redrawn. A missing id is ignored.
+     */
+    void reposition(uint32_t id, const Kinesis::AABB2D& box);
+
     // =========================================================================
     // Rendering
     // =========================================================================
@@ -436,6 +453,13 @@ private:
     std::shared_ptr<Layer> m_layer;
     std::shared_ptr<Context> m_ctx;
 };
+
+/**
+ * @brief Lay an element's text out for the size its bounds have on a target of @p extent pixels.
+ *
+ * No-op without the element, its text, bounds or an extent.
+ */
+MAYAFLUX_API void refit_text(Layer& layer, uint32_t id, glm::uvec2 extent);
 
 /**
  * @brief Convert an NDC row rect into integer pixel dimensions.

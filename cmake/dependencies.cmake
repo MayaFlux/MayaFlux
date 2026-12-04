@@ -19,6 +19,7 @@ if(WIN32)
     find_package(nlohmann_json CONFIG REQUIRED)
     find_package(pugixml CONFIG REQUIRED)
     find_package(zstd CONFIG REQUIRED)
+    find_package(miniz CONFIG REQUIRED)
 
     cmake_path(CONVERT "$ENV{LLVM_DEV_DIR}" TO_CMAKE_PATH_LIST _llvm_hint NORMALIZE)
     cmake_path(CONVERT "$ENV{Clang_DEV_DIR}" TO_CMAKE_PATH_LIST _clang_hint NORMALIZE)
@@ -88,27 +89,17 @@ else()
     pkg_check_modules(nlohmann_json REQUIRED IMPORTED_TARGET nlohmann_json)
     pkg_check_modules(PUGIXML REQUIRED IMPORTED_TARGET pugixml)
     pkg_check_modules(ZSTD REQUIRED IMPORTED_TARGET libzstd)
+    pkg_check_modules(MINIZ REQUIRED IMPORTED_TARGET miniz)
 
     set(MAYAFLUX_EIGEN_INCLUDE ${Eigen_INCLUDE_DIRS})
     list(GET FREETYPE_INCLUDE_DIRS 0 MAYAFLUX_FREETYPE_INCLUDE)
 endif()
-
-add_library(miniz STATIC ${CMAKE_SOURCE_DIR}/third_party/tinyexr/miniz.c)
-set_target_properties(miniz PROPERTIES
-    LINKER_LANGUAGE C
-    POSITION_INDEPENDENT_CODE ON
-)
-target_include_directories(miniz PUBLIC
-    $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}/third_party/tinyexr>
-    $<INSTALL_INTERFACE:include/MayaFlux/thirdparty/tinyexr>
-)
 
 add_library(tinyexr INTERFACE)
 target_include_directories(tinyexr INTERFACE
     $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}/third_party/tinyexr>
     $<INSTALL_INTERFACE:include/MayaFlux/thirdparty/tinyexr>
 )
-target_link_libraries(tinyexr INTERFACE miniz)
 
 file(GLOB TINYVDB_SOURCES CONFIGURE_DEPENDS
     ${CMAKE_SOURCE_DIR}/third_party/tinyvdb/*.c
@@ -134,7 +125,13 @@ target_include_directories(tinyvdb PUBLIC
     $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}/third_party/tinyvdb>
     $<INSTALL_INTERFACE:include/MayaFlux/thirdparty/tinyvdb>
 )
-target_link_libraries(tinyvdb PUBLIC miniz)
+if(WIN32)
+    target_link_libraries(tinyexr INTERFACE miniz::miniz)
+    target_link_libraries(tinyvdb PUBLIC miniz::miniz)
+else()
+    target_link_libraries(tinyexr INTERFACE PkgConfig::MINIZ)
+    target_link_libraries(tinyvdb PUBLIC PkgConfig::MINIZ)
+endif()
 
 add_library(basisu_transcoder STATIC
     ${CMAKE_SOURCE_DIR}/third_party/basisu/transcoder/basisu_transcoder.cpp

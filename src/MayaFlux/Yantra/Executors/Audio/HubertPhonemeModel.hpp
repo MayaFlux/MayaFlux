@@ -1,6 +1,9 @@
 #pragma once
 
 #include "MayaFlux/Kakshya/NDData/Tensor.hpp"
+#include "MayaFlux/Yantra/Executors/GpuResourceManager.hpp"
+
+#include "Phonemes.hpp"
 
 /**
  * @file HubertPhonemeModel.hpp
@@ -9,12 +12,11 @@
 
 namespace MayaFlux::Yantra {
 
-class GpuDispatchCore;
 class GpuDispatchRecorder;
 
 /**
  * @struct PhonemeVocabulary
- * @brief The classes of a phoneme network: their names, how many are phonemes, the blank class, and the vowels.
+ * @brief The classes of a phoneme network: their names, how many are phonemes, the blank class, the vowels and the families.
  *
  * The views refer to static tables and stay valid for the program's lifetime.
  */
@@ -27,6 +29,8 @@ struct PhonemeVocabulary {
     uint32_t blank;
     /** Classes that are vowel phonemes, as HubertPhonemeModel::is_vowel gives them. */
     std::span<const uint32_t> vowels;
+    /** Family of each class, in class order. */
+    std::span<const PhonemeFamily> families;
 };
 
 /**
@@ -87,7 +91,13 @@ public:
     /** @brief Whether a class is a vowel phoneme. Diphthongs and the r coloured vowel count. */
     [[nodiscard]] static bool is_vowel(uint32_t index) noexcept;
 
-    /** @brief The vocabulary of this network: the names, the phoneme count, the blank class and the vowels. */
+    /** @brief The symbol of a phoneme, as label gives it for its class. */
+    [[nodiscard]] static std::string_view label(Phoneme phoneme) noexcept { return label(static_cast<uint32_t>(phoneme)); }
+
+    /** @brief Whether a phoneme is a vowel. */
+    [[nodiscard]] static bool is_vowel(Phoneme phoneme) noexcept { return family_of(phoneme) == PhonemeFamily::VOWEL; }
+
+    /** @brief The vocabulary of this network: the names, the phoneme count, the blank class, the vowels and the families. */
     [[nodiscard]] static PhonemeVocabulary vocabulary() noexcept;
 
     /** @brief Frames an utterance of this many samples gives, 0 below frame_span samples. */
@@ -104,7 +114,7 @@ public:
     /**
      * @brief As above, appending to a recording the caller shares with other work.
      * @param weights A set that diagnose accepts.
-     * @param recording Recording the model records into, compute isolated. A null recording gives the model its own.
+     * @param recording Recording the model records into. The model follows its compute isolation, so one on the graphics queue orders the posteriors before a draw that reads them. A null recording gives the model its own, compute isolated.
      */
     HubertPhonemeModel(const Kakshya::TensorSet& weights, std::shared_ptr<GpuDispatchRecorder> recording);
     ~HubertPhonemeModel();
@@ -123,6 +133,33 @@ public:
     [[nodiscard]] std::vector<float> process(std::span<const float> samples);
 
     /**
+     * @brief Run one utterance and submit, without waiting.
+     *
+     * Poll ready, then collect. One submission is outstanding at a time, and
+     * process is refused while one is. With a shared recording everything
+     * recorded on it so far goes in the same submission.
+     *
+     * @param samples Mono samples at 16 kHz.
+     * @return False when an earlier submission has not been collected; nothing is then run.
+     * @throws std::invalid_argument When the utterance is longer than max_samples.
+     */
+    [[nodiscard]] bool submit(std::span<const float> samples);
+
+    /** @brief True when nothing is outstanding or the submission has completed. Never waits. */
+    [[nodiscard]] bool ready() const;
+
+    /**
+     * @brief The distributions of the outstanding utterance, once it has completed.
+     *
+     * hidden_states then gives its states. Work recorded on a shared recording
+     * since submit is submitted and waited for by the readback.
+     *
+     * @return As process returns them, empty for an utterance below frame_span
+     *         samples. Nothing when nothing is outstanding or it has not completed. Never waits.
+     */
+    [[nodiscard]] std::optional<std::vector<float>> collect();
+
+    /**
      * @brief The state before the final layer for every frame of the latest utterance.
      * @return resident_frames() * hidden_width values, frame after frame.
      */
@@ -132,24 +169,16 @@ public:
     [[nodiscard]] size_t resident_frames() const noexcept;
 
     /**
-     * @brief Where a result of the latest utterance is on the device.
+     * @brief The device buffer of the distributions, classes rows of resident_frames() float32 values.
      *
-     * The buffer holds float32 values, one row of resident_frames() values
-     * per class or per state channel, and is overwritten by the next call. A
+     * It exists from this call on and is overwritten by the next call. A
      * consumer on the same recording imports it with import_shared. It follows
      * the model when the buffer grows.
      */
-    struct DeviceBuffer {
-        const GpuDispatchCore* context { nullptr };
-        uint32_t set { 0 };
-        size_t binding { 0 };
-    };
+    [[nodiscard]] SharedSlot posterior_buffer();
 
-    /** @brief The device buffer of the distributions, classes rows of frames. It exists from this call on. */
-    [[nodiscard]] DeviceBuffer posterior_buffer();
-
-    /** @brief The device buffer of the states, hidden_width rows of frames. It exists from this call on. */
-    [[nodiscard]] DeviceBuffer hidden_buffer();
+    /** @brief As posterior_buffer, for the states: hidden_width rows of frames. */
+    [[nodiscard]] SharedSlot hidden_buffer();
 
 private:
     struct Impl;

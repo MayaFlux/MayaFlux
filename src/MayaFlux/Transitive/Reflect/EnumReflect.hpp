@@ -1,5 +1,7 @@
 #pragma once
 
+#include <bit>
+
 #if __has_include("magic_enum/magic_enum.hpp")
 #include "magic_enum/magic_enum.hpp"
 #elif __has_include("magic_enum.hpp")
@@ -103,6 +105,15 @@ std::vector<std::string> get_enum_names_lowercase() noexcept
 }
 
 /**
+ * @brief Whether the enumerators of E can be listed.
+ *
+ * False for an enum whose values all lie outside magic_enum's range. The
+ * functions below do not compile for such an enum.
+ */
+template <typename EnumType>
+inline constexpr bool is_enum_listable = magic_enum::detail::is_reflected_v<EnumType, magic_enum::detail::subtype_v<EnumType>>;
+
+/**
  * @brief Get all enum values as strings (original case)
  * @tparam EnumType Any enum type
  * @return Vector of all enum value names
@@ -179,6 +190,49 @@ EnumType string_to_enum_or_throw_case_insensitive(std::string_view str,
     return *result;
 }
 
+/** @brief An enum whose values are bits that combine, as one declared with MF_BITMASK_OPERATORS. */
+template <typename E>
+concept FlagSet = std::is_enum_v<E> && requires(E flags) { any_flag(flags); };
+
+/** @brief The enum a vector holds, as `type`. Empty for anything else. */
+template <typename T>
+struct SequencedEnum { };
+
+template <typename E, typename A>
+    requires std::is_enum_v<E>
+struct SequencedEnum<std::vector<E, A>> {
+    using type = E;
+};
+
+/** @brief A vector of an enum whose enumerators can be listed. */
+template <typename T>
+concept EnumSequence = requires { typename SequencedEnum<T>::type; }
+    && is_enum_listable<typename SequencedEnum<T>::type>;
+
+/**
+ * @brief The enumerators of E that can each be chosen, and how many there are.
+ *
+ * Every one of a plain enum. For a FlagSet only those of a single bit, so
+ * neither the empty set nor a named combination is among them.
+ */
+template <typename E>
+    requires std::is_enum_v<E>
+[[nodiscard]] constexpr auto enum_choices() noexcept
+{
+    constexpr auto all = get_enum_values<E>();
+    std::array<E, all.size()> choices {};
+    size_t count = 0;
+    for (const E value : all) {
+        if constexpr (FlagSet<E>) {
+            using U = std::make_unsigned_t<std::underlying_type_t<E>>;
+            if (!std::has_single_bit(static_cast<U>(value)))
+                continue;
+        }
+        choices[count++] = value;
+    }
+    return std::pair { choices, count };
+}
+
 /**
  * @struct EnumByte
  * @brief Stores a scoped enum in its underlying integer type.
@@ -198,6 +252,7 @@ EnumType string_to_enum_or_throw_case_insensitive(std::string_view str,
 template <typename E>
     requires std::is_enum_v<E>
 struct EnumByte {
+    using enum_type = E;
     using underlying_type = std::underlying_type_t<E>;
 
     /** @brief Holds the zero value. */
@@ -222,5 +277,28 @@ struct EnumByte {
     /** Underlying integer storage. */
     underlying_type raw {};
 };
+
+namespace detail {
+
+    /** @brief The enum behind a type that stores one. */
+    template <typename T>
+    struct EnumValue {
+        using type = T;
+    };
+
+    template <typename E>
+    struct EnumValue<EnumByte<E>> {
+        using type = E;
+    };
+
+} // namespace detail
+
+/** @brief The enum an EnumByte stores, and any other type unchanged. */
+template <typename T>
+using enum_value_t = typename detail::EnumValue<T>::type;
+
+/** @brief A type that stores an enum as something else, as EnumByte does. */
+template <typename T>
+concept EnumStorage = !std::same_as<enum_value_t<T>, T>;
 
 }

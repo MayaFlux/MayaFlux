@@ -63,30 +63,6 @@ namespace Detail {
         return false;
     }
 
-    template <typename Source, typename Access, typename T>
-    bool read_hit_attribute(const Source& node, std::string_view name, T& value, std::string& error)
-    {
-        const auto text = Access::attribute(node, name);
-        if (!text)
-            return hit_fail<Source, Access>(node, "needs a " + std::string(name) + " attribute", error);
-        Reflect::TextError reason = Reflect::TextError::Invalid;
-        if (!Reflect::TextCodec<T>::decode(*text, value, reason)) {
-            return hit_fail<Source, Access>(node,
-                "has an invalid " + std::string(name) + " of " + std::string(*text), error);
-        }
-        return true;
-    }
-
-    template <typename Source, typename Access>
-    bool only_hit_attributes(const Source& node, std::initializer_list<std::string_view> allowed, std::string& error)
-    {
-        return Access::for_each_attribute(node, [&](std::string_view name, std::string_view) {
-            if (std::ranges::find(allowed, name) != allowed.end())
-                return true;
-            return hit_fail<Source, Access>(node, "has an unsupported attribute " + std::string(name), error);
-        });
-    }
-
     template <typename Source, typename Access>
     std::optional<std::function<bool(glm::vec2)>> read_region(const Source& node, std::string& error)
     {
@@ -96,9 +72,9 @@ namespace Detail {
         if (kind == "circle") {
             glm::vec2 center {};
             float radius {};
-            if (!only_hit_attributes<Source, Access>(node, { "center", "radius" }, error)
-                || !read_hit_attribute<Source, Access>(node, "center", center, error)
-                || !read_hit_attribute<Source, Access>(node, "radius", radius, error)) {
+            if (!Reflect::only_attributes<Source, Access>(node, { "center", "radius" }, error)
+                || !Reflect::decode_attribute<Source, Access>(node, "center", center, error)
+                || !Reflect::decode_attribute<Source, Access>(node, "radius", radius, error)) {
                 return std::nullopt;
             }
             if (!(radius > 0.F)) {
@@ -113,10 +89,10 @@ namespace Detail {
             std::vector<glm::vec2> points;
             float half_thickness {};
             const bool read = stroke
-                ? only_hit_attributes<Source, Access>(node, { "points", "half_thickness" }, error)
-                    && read_hit_attribute<Source, Access>(node, "half_thickness", half_thickness, error)
-                : only_hit_attributes<Source, Access>(node, { "points" }, error);
-            if (!read || !read_hit_attribute<Source, Access>(node, "points", points, error))
+                ? Reflect::only_attributes<Source, Access>(node, { "points", "half_thickness" }, error)
+                    && Reflect::decode_attribute<Source, Access>(node, "half_thickness", half_thickness, error)
+                : Reflect::only_attributes<Source, Access>(node, { "points" }, error);
+            if (!read || !Reflect::decode_attribute<Source, Access>(node, "points", points, error))
                 return std::nullopt;
             if (points.size() < (stroke ? 2U : 3U)) {
                 hit_fail<Source, Access>(node,
@@ -130,7 +106,7 @@ namespace Detail {
             return stroke ? Kinesis::stroke_bounds(points, half_thickness) : Kinesis::polygon_bounds(points);
         }
 
-        if (!only_hit_attributes<Source, Access>(node, {}, error))
+        if (!Reflect::only_attributes<Source, Access>(node, {}, error))
             return std::nullopt;
         std::vector<Region> operands;
         const bool traversed = Access::for_each_child(node, [&](const Source& child) {
@@ -176,9 +152,9 @@ template <typename Source, typename Access = Reflect::RecordAccess<Source>>
         if (hit.bounds)
             return Detail::hit_fail<Source, Access>(child, "may appear only once in an <element>", error);
         Kinesis::AABB2D box {};
-        if (!Detail::only_hit_attributes<Source, Access>(child, { "min", "max" }, error)
-            || !Detail::read_hit_attribute<Source, Access>(child, "min", box.min, error)
-            || !Detail::read_hit_attribute<Source, Access>(child, "max", box.max, error)) {
+        if (!Reflect::only_attributes<Source, Access>(child, { "min", "max" }, error)
+            || !Reflect::decode_attribute<Source, Access>(child, "min", box.min, error)
+            || !Reflect::decode_attribute<Source, Access>(child, "max", box.max, error)) {
             return false;
         }
         if (!(box.max.x > box.min.x) || !(box.max.y > box.min.y))

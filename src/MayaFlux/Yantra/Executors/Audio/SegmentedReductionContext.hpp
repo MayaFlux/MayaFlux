@@ -29,12 +29,14 @@ public:
      * @param combine Sum, Max or Min.
      * @param map Pointwise map applied before the combine.
      * @param workgroup Invocations per segment. A power of two, at least 2.
+     * @param compute_isolated False to record on the graphics queue, as a recording shared with a draw needs.
      */
     SegmentedReductionContext(
         Portal::Graphics::KernelOp combine,
         Portal::Graphics::ReductionMap map = Portal::Graphics::ReductionMap::Identity,
-        uint32_t workgroup = 256)
-        : SegmentedReductionContext(reduction_spec(combine, map, workgroup))
+        uint32_t workgroup = 256,
+        bool compute_isolated = true)
+        : SegmentedReductionContext(reduction_spec(combine, map, workgroup), compute_isolated)
     {
     }
 
@@ -87,11 +89,13 @@ public:
      * @brief The spec of the template instance this context drives.
      */
     [[nodiscard]] static Portal::Graphics::ShaderSpec reduction_spec(
-        Portal::Graphics::KernelOp combine, Portal::Graphics::ReductionMap map, uint32_t workgroup)
+        Portal::Graphics::KernelOp combine, Portal::Graphics::ReductionMap map, uint32_t workgroup,
+        bool addressed = false)
     {
         using Portal::Graphics::BindingDirection;
         return Portal::Graphics::ShaderSpec::Assemble {}
             .tmpl(Portal::Graphics::KernelTemplate::SegmentedReduction)
+            .addressed(addressed)
             .op(combine)
             .map(map)
             .ssbo("values", BindingDirection::Input, Kakshya::GpuDataFormat::VEC2_U32)
@@ -120,12 +124,35 @@ private:
         uint32_t offset;
     };
 
-    explicit SegmentedReductionContext(const Portal::Graphics::ShaderSpec& spec)
-        : WordPairExecutionContext(config_from_spec(spec), bindings_from_spec(spec), false, "SegmentedReductionContext")
+    SegmentedReductionContext(const Portal::Graphics::ShaderSpec& spec, bool compute_isolated)
+        : WordPairExecutionContext(config_from_spec(spec), bindings_from_spec(spec), false, "SegmentedReductionContext", compute_isolated)
     {
     }
 
     uint32_t m_segments { 1 };
 };
+
+/**
+ * @brief The stage of an addressed reduction: one value per segment, from and to device addresses.
+ *
+ * @param config Config of SegmentedReductionContext::reduction_spec(combine, map, workgroup, true).
+ * @param geometry Segment length, stride, first offset and count, in doubles.
+ * @param values Device address of the doubles.
+ * @param result Device address of geometry.count doubles.
+ */
+[[nodiscard]] inline DependencyStage segmented_reduction_stage(
+    const GpuComputeConfig& config, const SegmentGeometry& geometry, uint64_t values, uint64_t result)
+{
+    const std::array<uint64_t, 2> addresses { values, result };
+    const std::array<uint32_t, 3> fields { geometry.length, geometry.stride, geometry.offset };
+
+    return DependencyStage {
+        .config = config,
+        .stage_fn = [push = addressed_push(addresses, fields)](GpuDispatchCore& core) {
+            core.set_push_constants(push.data(), push.size());
+        },
+        .explicit_groups = std::array<uint32_t, 3> { geometry.count, 1U, 1U },
+    };
+}
 
 } // namespace MayaFlux::Yantra

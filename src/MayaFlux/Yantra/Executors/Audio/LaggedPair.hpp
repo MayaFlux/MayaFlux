@@ -30,13 +30,15 @@ namespace MayaFlux::Yantra {
  * @param map Pairwise map summed over the window.
  * @param centred True to remove each window's mean before the map.
  * @param workgroup Invocations per sum. A power of two from 2 to 1024.
+ * @param addressed Reach the buffers through device addresses, for the stage that takes them.
  */
 [[nodiscard]] inline Portal::Graphics::ShaderSpec lagged_pair_spec(
-    Portal::Graphics::PairMap map, bool centred, uint32_t workgroup = 256)
+    Portal::Graphics::PairMap map, bool centred, uint32_t workgroup = 256, bool addressed = false)
 {
     using Portal::Graphics::BindingDirection;
     return Portal::Graphics::ShaderSpec::Assemble {}
         .tmpl(Portal::Graphics::KernelTemplate::LaggedPair)
+        .addressed(addressed)
         .pair_map(map)
         .centred(centred)
         .ssbo("values", BindingDirection::Input, Kakshya::GpuDataFormat::VEC2_U32)
@@ -120,6 +122,35 @@ namespace MayaFlux::Yantra {
         resident(core);
     };
     return stage;
+}
+
+/**
+ * @brief The stage of an addressed spec, whose values and result are device addresses.
+ *
+ * As the other lagged_pair_stage. With PairMap::RectifiedDifference, a window
+ * of 2 * bins, a stride of bins and the one lag bins over consecutive spectra
+ * give the spectral flux of each pair.
+ *
+ * @param config Config of lagged_pair_spec(map, centred, workgroup, true).
+ */
+[[nodiscard]] inline DependencyStage lagged_pair_stage(
+    const GpuComputeConfig& config, const SegmentGeometry& geometry, uint32_t first_lag, uint32_t lag_count,
+    uint64_t values, uint64_t result)
+{
+    const auto length_bits = std::bit_cast<uint64_t>(static_cast<double>(geometry.length));
+    const std::array<uint64_t, 2> addresses { values, result };
+    const std::array<uint32_t, 7> fields {
+        geometry.length, geometry.stride, geometry.offset, first_lag, lag_count,
+        static_cast<uint32_t>(length_bits & 0xFFFFFFFFU), static_cast<uint32_t>(length_bits >> 32U)
+    };
+
+    return DependencyStage {
+        .config = config,
+        .stage_fn = [push = addressed_push(addresses, fields)](GpuDispatchCore& core) {
+            core.set_push_constants(push.data(), push.size());
+        },
+        .explicit_groups = std::array<uint32_t, 3> { lag_count, geometry.count, 1U },
+    };
 }
 
 } // namespace MayaFlux::Yantra

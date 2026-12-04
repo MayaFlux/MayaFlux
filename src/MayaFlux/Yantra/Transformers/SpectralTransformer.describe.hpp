@@ -20,6 +20,7 @@ struct Description<::MayaFlux::Yantra::SpectralTransformerConfig> {
             Member<&::MayaFlux::Yantra::SpectralTransformerConfig::operation> { "operation" },
             Member<&::MayaFlux::Yantra::SpectralTransformerConfig::shift_hz> { "shift_hz" },
             Member<&::MayaFlux::Yantra::SpectralTransformerConfig::pitch_ratio> { "pitch_ratio" },
+            Member<&::MayaFlux::Yantra::SpectralTransformerConfig::stretch_factor> { "stretch_factor" },
             Member<&::MayaFlux::Yantra::SpectralTransformerConfig::low_freq> { "low_freq" },
             Member<&::MayaFlux::Yantra::SpectralTransformerConfig::high_freq> { "high_freq" },
             Member<&::MayaFlux::Yantra::SpectralTransformerConfig::enhancement_factor> { "enhancement_factor" },

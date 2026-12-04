@@ -21,11 +21,6 @@ Files: third_party/tinyexr/tinyexr.h
 Copyright: 2014-2024 Syoyo Fujita and contributors
 License: BSD-3-Clause
 
-Files: third_party/tinyexr/miniz.*
-Copyright: 2013-2014 RAD Game Tools and Valve Software
-           2010-2014 Rich Geldreich and Tenacious Software LLC
-License: MIT
-
 Files: third_party/basisu/*
 Copyright: 2017-2026 Binomial LLC
 License: Apache-2.0

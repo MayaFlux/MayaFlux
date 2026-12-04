@@ -55,6 +55,7 @@
         "nlohmann-json" = @{}
         pugixml    = @{}
         zstd       = @{}
+        miniz      = @{}
     }
 
     SpecialPackages    = @{

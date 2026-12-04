@@ -282,6 +282,7 @@ std::vector<LabelSpec> plot_tick_labels(const TickLabelsSpec& spec)
             .color = spec.color,
             .name = spec.name_prefix + "_" + std::to_string(i),
             .interactive = false,
+            .centered = horizontal,
         });
     }
 

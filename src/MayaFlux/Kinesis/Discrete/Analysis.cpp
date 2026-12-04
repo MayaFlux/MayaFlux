@@ -687,6 +687,81 @@ double estimate_frequency(
     return sample_rate / (2.0 * mean_half_period);
 }
 
+double refine_fundamental(
+    std::span<const double> data,
+    size_t centre,
+    double estimate,
+    double sample_rate,
+    uint32_t harmonics,
+    double reach_cents,
+    double periods)
+{
+    if (!(estimate > 0.0) || !(sample_rate > 0.0) || data.empty())
+        return estimate;
+
+    constexpr double shortest_seconds = 0.032;
+    constexpr double longest_seconds = 0.128;
+    constexpr double step_seconds = 0.002;
+    constexpr int iterations = 3;
+    constexpr double two_pi = 2.0 * std::numbers::pi;
+
+    const auto length = static_cast<size_t>(std::clamp(periods * sample_rate / estimate,
+        std::max(2.0, std::round(shortest_seconds * sample_rate)),
+        std::max(2.0, std::round(longest_seconds * sample_rate))));
+    const auto step = static_cast<size_t>(std::max(1.0, std::round(step_seconds * sample_rate)));
+
+    const auto windowed = [&](int64_t middle) {
+        std::vector<double> out(length, 0.0);
+        const int64_t first = middle - static_cast<int64_t>(length / 2);
+        for (size_t i = 0; i < length; ++i) {
+            const int64_t at = first + static_cast<int64_t>(i);
+            if (at >= 0 && at < static_cast<int64_t>(data.size()))
+                out[i] = data[static_cast<size_t>(at)] * (0.5 - 0.5 * std::cos(two_pi * static_cast<double>(i) / static_cast<double>(length - 1)));
+        }
+        return out;
+    };
+    const auto earlier = windowed(static_cast<int64_t>(centre) - static_cast<int64_t>(step / 2));
+    const auto later = windowed(static_cast<int64_t>(centre) + static_cast<int64_t>(step / 2));
+
+    const auto within = [&](double frequency) {
+        return frequency > 0.0 && std::abs(1200.0 * std::log2(frequency / estimate)) <= reach_cents;
+    };
+
+    double refined = estimate;
+    for (int iteration = 0; iteration < iterations; ++iteration) {
+        double weighted = 0.0;
+        double total = 0.0;
+        for (uint32_t k = 1; k <= harmonics; ++k) {
+            const double partial = k * refined;
+            if (partial > 0.475 * sample_rate)
+                break;
+
+            const std::complex<double> turn = std::polar(1.0, -two_pi * partial / sample_rate);
+            std::complex<double> phasor { 1.0, 0.0 };
+            std::complex<double> first {};
+            std::complex<double> second {};
+            for (size_t i = 0; i < length; ++i) {
+                first += earlier[i] * phasor;
+                second += later[i] * phasor;
+                phasor *= turn;
+            }
+
+            const double expected = two_pi * partial * static_cast<double>(step) / sample_rate;
+            const double excess = std::arg(second * std::conj(first) * std::polar(1.0, -expected));
+            const double fundamental = (partial + excess * sample_rate / (two_pi * static_cast<double>(step))) / k;
+            if (!within(fundamental))
+                continue;
+            const double energy = std::norm(first);
+            weighted += energy * fundamental;
+            total += energy;
+        }
+        if (total <= 0.0)
+            break;
+        refined = weighted / total;
+    }
+    return within(refined) ? refined : estimate;
+}
+
 std::vector<size_t> peak_positions(std::span<const double> data, double threshold, size_t min_distance)
 {
     if (data.size() < 3)
@@ -708,6 +783,28 @@ std::vector<size_t> peak_positions(std::span<const double> data, double threshol
     }
 
     pos.shrink_to_fit();
+    return pos;
+}
+
+std::vector<size_t> onset_peaks(std::span<const double> flux, uint32_t hop_size, double threshold)
+{
+    if (flux.empty())
+        return {};
+
+    std::vector<double> curve(flux.begin(), flux.end());
+    const double mx = *std::ranges::max_element(curve);
+    if (mx > 0.0) {
+        for (double& f : curve) {
+            f /= mx;
+        }
+    }
+
+    std::vector<size_t> pos;
+    for (size_t i = 1; i + 1 < curve.size(); ++i) {
+        if (curve[i] > threshold && curve[i] > curve[i - 1] && curve[i] >= curve[i + 1])
+            pos.push_back((i + 1) * hop_size);
+    }
+
     return pos;
 }
 
@@ -745,20 +842,7 @@ std::vector<size_t> onset_positions(std::span<const double> data, uint32_t windo
         prev_spec = spec;
     }
 
-    const double mx = *std::ranges::max_element(flux);
-    if (mx > 0.0) {
-        for (double& f : flux) {
-            f /= mx;
-        }
-    }
-
-    std::vector<size_t> pos;
-    for (size_t i = 1; i + 1 < flux.size(); ++i) {
-        if (flux[i] > threshold && flux[i] > flux[i - 1] && flux[i] >= flux[i + 1])
-            pos.push_back((i + 1) * hop_size);
-    }
-
-    return pos;
+    return onset_peaks(flux, hop_size, threshold);
 }
 
 } // namespace MayaFlux::Kinesis::Discrete

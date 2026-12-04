@@ -17,9 +17,6 @@ if(WIN32)
         endif()
     endforeach()
 
-    if(TARGET miniz)
-        set_target_properties(miniz PROPERTIES FOLDER "DEPS")
-    endif()
 
     if(TARGET tinyvdb)
         set_target_properties(tinyvdb PROPERTIES FOLDER "DEPS")

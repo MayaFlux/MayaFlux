@@ -106,6 +106,21 @@ namespace MayaFlux::Kinesis {
     glm::vec4 color = glm::vec4(1.F));
 
 /**
+ * @brief Filled triangles over a point list with a color at each point, TRIANGLE_LIST.
+ *
+ * For a triangulation already made, such as by triangulate_polygon, so it can be
+ * kept while colors or a positive scale along an axis change.
+ *
+ * @param pts       Points the triangles index.
+ * @param triangles Index triples. One that reaches past @p pts or @p colors is left out.
+ * @param colors    One for each point.
+ */
+[[nodiscard]] MAYAFLUX_API std::vector<Kakshya::Vertex> fill_polygon(
+    std::span<const glm::vec2> pts,
+    std::span<const std::array<uint32_t, 3>> triangles,
+    std::span<const glm::vec4> colors);
+
+/**
  * @brief Filled rect with per-corner colors, TRIANGLE_STRIP (4 vertices).
  *
  * Vertex order matches filled_rect: BL, BL-top, BR, BR-top (TRIANGLE_STRIP).
@@ -279,6 +294,22 @@ namespace MayaFlux::Kinesis {
     float thickness = 1.F);
 
 /**
+ * @brief Closed outlines of one or more rings as a LINE_LIST, such as a polygon and its holes.
+ *
+ * Rings are laid out as for triangulate_polygon.
+ *
+ * @param pts         Ring points: the first ring, then each further one.
+ * @param ring_starts Index of the first point of each ring after the first, increasing.
+ * @param colors      One for each point. A mismatch yields an empty vector.
+ * @param thickness   Line thickness.
+ */
+[[nodiscard]] MAYAFLUX_API std::vector<Kakshya::LineVertex> ring_outlines(
+    std::span<const glm::vec2> pts,
+    std::span<const uint32_t> ring_starts,
+    std::span<const glm::vec4> colors,
+    float thickness = 1.F);
+
+/**
  * @brief Regular n-gon outline as a LINE_LIST (closed loop, 2 * sides vertices).
  *
  * @param center       Polygon center in NDC.
@@ -295,5 +326,68 @@ namespace MayaFlux::Kinesis {
     float rotation_rad = 0.F,
     glm::vec4 color = glm::vec4(1.F),
     float thickness = 1.F);
+
+/**
+ * @brief Boundary of a rectangle with elliptic corners, in order, counter clockwise.
+ *
+ * A radius of zero on either axis gives the four corners.
+ *
+ * @param region          Axis aligned bounds.
+ * @param radius          Corner radius on each axis, clamped to half the side.
+ * @param corner_segments Segments of each quarter arc, at least 1.
+ */
+[[nodiscard]] MAYAFLUX_API std::vector<glm::vec2> rounded_rect_ring(
+    AABB2D region,
+    glm::vec2 radius,
+    uint32_t corner_segments);
+
+/**
+ * @brief Outward unit normal at each point of a closed ring, whichever way it winds.
+ *
+ * @param ring Points in order around a simple polygon. Repeated points are allowed.
+ * @param unit Length on each axis that counts as 1, to measure where the axes differ.
+ * @return One normal for each point, in that measure. Empty for fewer than 3 points.
+ */
+[[nodiscard]] MAYAFLUX_API std::vector<glm::vec2> ring_normals(
+    std::span<const glm::vec2> ring,
+    glm::vec2 unit = glm::vec2(1.F));
+
+/**
+ * @brief A closed ring moved a distance along its normals, with mitred corners.
+ *
+ * Point i of the result belongs to point i of the ring, so the two bound a band.
+ * Moving inward past a corner's radius, or into a narrow part, crosses itself.
+ *
+ * @param ring     Points in order around a simple polygon.
+ * @param distance Positive outward, negative inward, in multiples of @p unit.
+ *                 A mitre is no longer than four times it.
+ * @param unit     Length on each axis that counts as 1.
+ */
+[[nodiscard]] MAYAFLUX_API std::vector<glm::vec2> offset_ring(
+    std::span<const glm::vec2> ring,
+    float distance,
+    glm::vec2 unit = glm::vec2(1.F));
+
+/**
+ * @brief Whether a point is inside a closed ring, by the even odd rule.
+ *
+ * Decided from the edges alone, so no interior point falls between pieces.
+ */
+[[nodiscard]] MAYAFLUX_API bool ring_contains(std::span<const glm::vec2> ring, glm::vec2 point);
+
+/**
+ * @brief The surface between two closed rings of equal size, TRIANGLE_LIST.
+ *
+ * @param first         One ring.
+ * @param second        The other, point for point.
+ * @param first_colors  One color, or one for each point of @p first.
+ * @param second_colors One color, or one for each point of @p second.
+ * @return Six vertices for each point, empty when the sizes do not agree.
+ */
+[[nodiscard]] MAYAFLUX_API std::vector<Kakshya::Vertex> ring_band(
+    std::span<const glm::vec2> first,
+    std::span<const glm::vec2> second,
+    std::span<const glm::vec4> first_colors,
+    std::span<const glm::vec4> second_colors);
 
 } // namespace MayaFlux::Kinesis

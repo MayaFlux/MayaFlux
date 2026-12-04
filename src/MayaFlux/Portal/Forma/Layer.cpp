@@ -25,7 +25,7 @@ bool Layer::remove(uint32_t id)
     if (!get(id))
         return false;
 
-    const std::vector<uint32_t> ids = closure(id);
+    const std::vector<uint32_t> ids = lifetime(id);
 
     for (uint32_t cid : ids) {
         if (auto* el = get(cid); el && el->buffer)
@@ -34,14 +34,16 @@ bool Layer::remove(uint32_t id)
         m_index_stale = true;
     }
 
-    for (uint32_t cid : ids)
-        m_relations.erase(cid);
-
-    for (auto& [primary_id, related] : m_relations) {
+    for (auto* edges : { &m_relations, &m_owned }) {
         for (uint32_t cid : ids)
-            std::erase(related, cid);
+            edges->erase(cid);
+
+        for (auto& [primary_id, related] : *edges) {
+            for (uint32_t cid : ids)
+                std::erase(related, cid);
+        }
+        std::erase_if(*edges, [](const auto& kv) { return kv.second.empty(); });
     }
-    std::erase_if(m_relations, [](const auto& kv) { return kv.second.empty(); });
 
     return true;
 }
@@ -59,6 +61,7 @@ void Layer::clear()
     m_index.clear();
     m_index_stale = false;
     m_relations.clear();
+    m_owned.clear();
 }
 
 // =============================================================================
@@ -466,6 +469,47 @@ std::vector<uint32_t> Layer::related_ids(uint32_t primary_id) const
 {
     auto it = m_relations.find(primary_id);
     return it != m_relations.end() ? it->second : std::vector<uint32_t> {};
+}
+
+bool Layer::own(uint32_t owner_id, uint32_t owned_id)
+{
+    if (!get(owner_id) || !get(owned_id) || owner_id == owned_id)
+        return false;
+
+    auto& owned = m_owned[owner_id];
+    if (std::ranges::find(owned, owned_id) == owned.end())
+        owned.push_back(owned_id);
+    return true;
+}
+
+bool Layer::disown(uint32_t owner_id, uint32_t owned_id)
+{
+    const auto found = m_owned.find(owner_id);
+    if (found == m_owned.end() || std::erase(found->second, owned_id) == 0)
+        return false;
+
+    if (found->second.empty())
+        m_owned.erase(found);
+    return true;
+}
+
+std::vector<uint32_t> Layer::lifetime(uint32_t id) const
+{
+    std::vector<uint32_t> result { id };
+
+    for (size_t i = 0; i < result.size(); ++i) {
+        for (const auto* edges : { &m_relations, &m_owned }) {
+            const auto it = edges->find(result[i]);
+            if (it == edges->end())
+                continue;
+            for (uint32_t next : it->second) {
+                if (std::ranges::find(result, next) == result.end())
+                    result.push_back(next);
+            }
+        }
+    }
+
+    return result;
 }
 
 std::vector<uint32_t> Layer::closure(uint32_t id) const

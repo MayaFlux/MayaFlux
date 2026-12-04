@@ -397,6 +397,25 @@ public:
      */
     [[nodiscard]] std::vector<uint32_t> closure(uint32_t id) const;
 
+    /**
+     * @brief Make an element be removed with another, and nothing else.
+     *
+     * Unlike relate(), showing, hiding and raising the owner leave it alone. Use
+     * it for what belongs to something whose visibility is decided separately.
+     *
+     * @return False when either id is missing or they are the same.
+     */
+    bool own(uint32_t owner_id, uint32_t owned_id);
+
+    /** @brief Undo own(). The element stays. False when there was no such ownership. */
+    bool disown(uint32_t owner_id, uint32_t owned_id);
+
+    /**
+     * @brief What removing an element removes: itself, then everything reached
+     *        through relations and ownership.
+     */
+    [[nodiscard]] std::vector<uint32_t> lifetime(uint32_t id) const;
+
     // =========================================================================
     // Introspection
     // =========================================================================
@@ -456,6 +475,7 @@ private:
     [[nodiscard]] int64_t claim_front_priority() noexcept { return ++m_next_front_priority; }
 
     std::unordered_map<uint32_t, std::vector<uint32_t>> m_relations;
+    std::unordered_map<uint32_t, std::vector<uint32_t>> m_owned;
 
     void reindex() const;
 

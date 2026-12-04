@@ -14,7 +14,8 @@
     "freetype",
     "nlohmann-json",
     "pugixml",
-    "zstd"
+    "zstd",
+    "miniz"
   ],
   "features": {
     "tests": {

@@ -12,6 +12,7 @@ class FormaBuffer;
 namespace MayaFlux::Portal::Forma {
 
 class Context;
+class Layer;
 class Surface;
 
 /**
@@ -303,6 +304,13 @@ struct TextField {
      */
     MAYAFLUX_API void reposition(Kinesis::AABB2D new_bounds);
 
+    /**
+     * @brief Replace the text, with the cursor at its end and nothing selected.
+     *
+     * Neither on_change nor on_commit is called. Valid after place().
+     */
+    MAYAFLUX_API void set_text(std::string text);
+
 private:
     Element m_element;
 
@@ -311,6 +319,8 @@ private:
     ///        happens after they were registered - the same reason params
     ///        is a shared_ptr instead of a captured-by-value copy.
     std::shared_ptr<Kinesis::AABB2D> m_live_bounds;
+
+    std::weak_ptr<Layer> m_layer;
 
     void wire(Context& ctx);
 };

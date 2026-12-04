@@ -34,6 +34,26 @@ namespace {
         append_quad(out, region, color, color, color, color);
     }
 
+    /** The saturation and value square, hue strip and swatch of a picker filling a box. */
+    struct Parts {
+        Kinesis::AABB2D square;
+        Kinesis::AABB2D hue;
+        Kinesis::AABB2D swatch;
+    };
+
+    Parts parts_of(const Kinesis::AABB2D& whole)
+    {
+        const float x = whole.min.x;
+        const float width = whole.width();
+        const float low = whole.min.y;
+        const float high = whole.max.y;
+        return {
+            .square = { .min = { x, low }, .max = { x + width * 0.62F, high } },
+            .hue = { .min = { x + width * 0.66F, low }, .max = { x + width * 0.78F, high } },
+            .swatch = { .min = { x + width * 0.82F, low }, .max = { whole.max.x, high } },
+        };
+    }
+
     void append_marker(std::vector<Kakshya::MeshVertex>& out, glm::vec2 centre, glm::vec2 half)
     {
         append_quad(out, { .min = centre - half, .max = centre + half }, glm::vec3(0.F));
@@ -51,23 +71,16 @@ ColorPicker& ColorPicker::place(
     const auto layer_ptr = surface.layer_ptr();
 
     const Kinesis::AABB2D advanced = cursor.advance(height);
-    const float width = x_max - x_min;
-    const float y_min = advanced.min.y;
-    const float y_max = advanced.max.y;
+    const Kinesis::AABB2D whole { .min = { x_min, advanced.min.y }, .max = { x_max, advanced.max.y } };
+    const Parts initial_parts = parts_of(whole);
+    const auto at = std::make_shared<Kinesis::AABB2D>(whole);
 
-    const Kinesis::AABB2D whole { .min = { x_min, y_min }, .max = { x_max, y_max } };
-    const Kinesis::AABB2D square_rect { .min = { x_min, y_min }, .max = { x_min + width * 0.62F, y_max } };
-    const Kinesis::AABB2D hue_rect { .min = { x_min + width * 0.66F, y_min }, .max = { x_min + width * 0.78F, y_max } };
-    const Kinesis::AABB2D swatch_rect { .min = { x_min + width * 0.82F, y_min }, .max = { x_max, y_max } };
-
-    const auto shift = std::make_shared<glm::vec2>(0.F);
-
-    GeometryFn<glm::vec3> geometry = [shift, square_base = square_rect, hue_base = hue_rect, swatch_base = swatch_rect,
-                                         window = std::weak_ptr<Core::Window>(surface.window()), image = surface.image(), area = surface.area()](
+    GeometryFn<glm::vec3> geometry = [at, window = std::weak_ptr<Core::Window>(surface.window()), image = surface.image(), area = surface.area()](
                                          glm::vec3 value, std::vector<uint8_t>& out, Element&) {
-        const Kinesis::AABB2D square_rect = square_base.translated(*shift);
-        const Kinesis::AABB2D hue_rect = hue_base.translated(*shift);
-        const Kinesis::AABB2D swatch_rect = swatch_base.translated(*shift);
+        const Parts parts = parts_of(*at);
+        const Kinesis::AABB2D& square_rect = parts.square;
+        const Kinesis::AABB2D& hue_rect = parts.hue;
+        const Kinesis::AABB2D& swatch_rect = parts.swatch;
 
         float aspect = 1.F;
         const auto size = Surface::extent_of(window.lock(), image, area);
@@ -132,8 +145,8 @@ ColorPicker& ColorPicker::place(
     auto color_state = std::make_shared<MappedState<glm::vec3>>();
     color_state->write(m_initial);
 
-    const uint32_t square_id = surface.add(Element {}.with_name("color_square").with_bounds(square_rect));
-    const uint32_t hue_id = surface.add(Element {}.with_name("color_hue").with_bounds(hue_rect));
+    const uint32_t square_id = surface.add(Element {}.with_name("color_square").with_bounds(initial_parts.square));
+    const uint32_t hue_id = surface.add(Element {}.with_name("color_hue").with_bounds(initial_parts.hue));
     layer_ptr->relate(drawn.element.id, square_id);
     layer_ptr->relate(drawn.element.id, hue_id);
 
@@ -148,15 +161,15 @@ ColorPicker& ColorPicker::place(
             callback(rgb);
     };
 
-    const auto square_fraction = Kinesis::unit_square(square_rect);
-    auto pick_square = [commit, shift, hsv_state = drawn.state, square_fraction](glm::vec2 ndc) {
-        const glm::vec2 fraction = square_fraction(ndc - *shift);
+    auto pick_square = [commit, at, hsv_state = drawn.state](glm::vec2 ndc) {
+        const glm::vec2 fraction = Kinesis::unit_square(parts_of(*at).square)(ndc);
         commit({ hsv_state->value.x, fraction.x, fraction.y });
     };
-    auto pick_hue = [commit, shift, hsv_state = drawn.state, hue_rect](glm::vec2 ndc) {
-        if (hue_rect.height() <= 0.F)
+    auto pick_hue = [commit, at, hsv_state = drawn.state](glm::vec2 ndc) {
+        const Kinesis::AABB2D strip = parts_of(*at).hue;
+        if (strip.height() <= 0.F)
             return;
-        const float hue = std::clamp((ndc.y - shift->y - hue_rect.min.y) / hue_rect.height(), 0.F, 1.F);
+        const float hue = std::clamp((ndc.y - strip.min.y) / strip.height(), 0.F, 1.F);
         commit({ hue, hsv_state->value.y, hsv_state->value.z });
     };
 
@@ -178,20 +191,29 @@ ColorPicker& ColorPicker::place(
             hsv_state->write(Kinesis::rgb_to_hsv(color_state->value));
         });
 
-    m_track = [surface, shift, drawn, whole, square_rect, hue_rect, square_id, hue_id](Scrollable& panel, Layer& layer) mutable {
+    const auto redraw = [at, buffer = drawn.element.buffer, geometry_fn = drawn.geometry_fn, state = drawn.state](Kinesis::AABB2D to) {
+        *at = to;
+        std::vector<uint8_t> bytes;
+        Element element;
+        geometry_fn(state->value, bytes, element);
+        buffer.submit(bytes);
+    };
+
+    m_reposition = [redraw, layer = std::weak_ptr<Layer>(layer_ptr), square_id, hue_id](Kinesis::AABB2D to) {
+        redraw(to);
+        if (const auto held = layer.lock()) {
+            const Parts parts = parts_of(to);
+            held->set_bounds(square_id, parts.square);
+            held->set_bounds(hue_id, parts.hue);
+        }
+    };
+
+    m_track = [surface, redraw, drawn, at, square_id, hue_id](Scrollable& panel, Layer& layer) mutable {
         layer.set_interactive(drawn.element.id, false);
-        panel.track(
-            layer, drawn.element.id, whole,
-            [shift, whole, buffer = drawn.element.buffer, geometry_fn = drawn.geometry_fn, state = drawn.state](Kinesis::AABB2D moved) {
-                *shift = moved.min - whole.min;
-                std::vector<uint8_t> bytes;
-                Element element;
-                geometry_fn(state->value, bytes, element);
-                buffer.submit(bytes);
-            },
-            drawn.element.buffer);
-        panel.track(layer, square_id, square_rect, [](Kinesis::AABB2D) { }, {});
-        panel.track(layer, hue_id, hue_rect, [](Kinesis::AABB2D) { }, {});
+        const Parts parts = parts_of(*at);
+        panel.track(layer, drawn.element.id, *at, redraw, drawn.element.buffer);
+        panel.track(layer, square_id, parts.square, [](Kinesis::AABB2D) { }, {});
+        panel.track(layer, hue_id, parts.hue, [](Kinesis::AABB2D) { }, {});
 
         const auto wheel = panel.wheel_handler(surface);
         surface.ctx().on_scroll(square_id, wheel);
@@ -203,6 +225,16 @@ ColorPicker& ColorPicker::place(
     hsv = drawn.state;
     picker_bounds = whole;
     cursor_out = cursor;
+    return *this;
+}
+
+ColorPicker& ColorPicker::reposition(Kinesis::AABB2D bounds)
+{
+    if (!m_reposition)
+        return *this;
+
+    m_reposition(bounds);
+    picker_bounds = bounds;
     return *this;
 }
 

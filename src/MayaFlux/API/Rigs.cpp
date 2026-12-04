@@ -173,6 +173,26 @@ Kriya::TapSetBuilder create_tap_set_from_stream(
         std::move(stream), *get_buffer_manager(), get_scheduler(), Config::get_buffer_size());
 }
 
+std::shared_ptr<Kriya::Earshot> create_earshot(uint32_t input_channel)
+{
+    return std::make_shared<Kriya::Earshot>(get_buffer_manager(), get_scheduler(), input_channel);
+}
+
+std::shared_ptr<Kriya::Earshot> create_earshot(const std::shared_ptr<Buffers::AudioBuffer>& source)
+{
+    return std::make_shared<Kriya::Earshot>(get_buffer_manager(), get_scheduler(), source);
+}
+
+std::shared_ptr<Kriya::Earshot> create_earshot(const std::vector<uint32_t>& input_channels)
+{
+    return std::make_shared<Kriya::Earshot>(get_buffer_manager(), get_scheduler(), input_channels);
+}
+
+std::shared_ptr<Kriya::Earshot> create_earshot(const std::vector<std::shared_ptr<Buffers::AudioBuffer>>& sources)
+{
+    return std::make_shared<Kriya::Earshot>(get_buffer_manager(), get_scheduler(), sources);
+}
+
 Kriya::ChimeraBuilder create_chimera(std::shared_ptr<Buffers::TextureArrayBuffer> buffer)
 {
     return Kriya::ChimeraBuilder(std::move(buffer), create_buffer_pipeline(get_io_manager()));

@@ -30,6 +30,8 @@ inline constexpr const char* add_shader = "nn_add.comp.spv";
 inline constexpr const char* attention_scores_shader = "nn_attention_scores.comp.spv";
 inline constexpr const char* softmax_shader = "nn_softmax.comp.spv";
 inline constexpr const char* attention_mix_shader = "nn_attention_mix.comp.spv";
+inline constexpr const char* map_shader = "nn_map.comp.spv";
+inline constexpr const char* reduce_shader = "nn_reduce.comp.spv";
 
 /** @brief nn_conv1d flag bit: add the bias. */
 inline constexpr uint32_t conv1d_flag_bias = 1;
@@ -171,6 +173,34 @@ struct AttentionMixPC {
     uint32_t reserved;
 };
 
+/** @brief Push constants of nn_map. */
+struct MapPC {
+    uint64_t src;
+    uint64_t dst;
+    uint32_t rows;
+    uint32_t inner;
+    uint32_t src_stride;
+    uint32_t dst_stride;
+    uint32_t function;
+    float scale;
+    float shift;
+    uint32_t reserved;
+};
+
+/** @brief Push constants of nn_reduce. */
+struct ReducePC {
+    uint64_t src;
+    uint64_t dst;
+    uint32_t outer;
+    uint32_t extent;
+    uint32_t inner;
+    uint32_t op;
+    float scale;
+    uint32_t reserved;
+};
+
+static_assert(sizeof(MapPC) == 48);
+static_assert(sizeof(ReducePC) == 40);
 static_assert(sizeof(Conv1dPC) == 72);
 static_assert(sizeof(GroupedConv1dPC) == 72);
 static_assert(sizeof(NormalizePC) == 64);

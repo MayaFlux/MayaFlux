@@ -188,6 +188,16 @@ struct Collapsible {
      * @param body_id Element id returned from layer.add(...).
      */
     MAYAFLUX_API void attach(Layer& layer, uint32_t body_id) const;
+
+    /**
+     * @brief Move or resize the header. Attached bodies are not moved.
+     *
+     * Valid after place(). A header tracked by a Scrollable is moved with Scrollable::rebase instead.
+     */
+    MAYAFLUX_API Collapsible& reposition(Kinesis::AABB2D bounds);
+
+    /// @brief Set by place().
+    std::function<void(Kinesis::AABB2D)> m_reposition;
 };
 
 // =============================================================================

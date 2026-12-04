@@ -164,9 +164,18 @@ namespace Kriya {
 
     /**
      * @brief Creates an Event coroutine that triggers on mouse drag with specific button
+     *
+     * @p callback is called on motion while the button is held. A drag starts
+     * when the button goes down and ends when it comes up, and each start this
+     * event saw gets one end, so a click is a start and an end with no motion
+     * between. A release whose press it did not see ends nothing. Should a
+     * press arrive while a drag is open, that drag is ended first.
+     *
      * @param window Window to listen to
      * @param button Mouse button that must be held for drag
-     * @param callback Function to call on mouse drag with current position
+     * @param callback Function to call on mouse drag with current position, may be null
+     * @param on_start Called with the position of the press, may be null
+     * @param on_end Called with the position of the release, may be null
      * @return Event coroutine that can be added to EventManager
      *
      * Example:
@@ -180,7 +189,9 @@ namespace Kriya {
     MAYAFLUX_API Vruta::Event mouse_dragged(
         std::shared_ptr<Core::Window> window,
         IO::MouseButtons button,
-        std::function<void(double, double)> callback);
+        std::function<void(double, double)> callback,
+        std::function<void(double, double)> on_start = nullptr,
+        std::function<void(double, double)> on_end = nullptr);
 
     /**
      * @brief Creates an Event coroutine that triggers on mouse scroll

@@ -277,4 +277,116 @@ std::vector<double> ramp_exponential(size_t n, double start, double end)
     return out;
 }
 
+std::vector<double> pitch_synchronous_overlap_add(
+    std::span<const double> data,
+    std::span<const size_t> positions,
+    std::span<const double> frequencies,
+    double sample_rate,
+    double pitch_ratio,
+    double stretch_factor)
+{
+    if (data.empty() || !(sample_rate > 0.0) || !(pitch_ratio > 0.0) || !(stretch_factor > 0.0))
+        return {};
+
+    const size_t points = std::min(positions.size(), frequencies.size());
+    const double unpitched = std::max(2.0, std::round(0.01 * sample_rate));
+
+    const auto pitch_at = [&](size_t sample) {
+        if (points == 0)
+            return 0.0;
+        const auto upper = std::upper_bound(positions.begin(), positions.begin() + static_cast<std::ptrdiff_t>(points), sample);
+        const auto after = static_cast<size_t>(upper - positions.begin());
+        if (after == 0)
+            return frequencies[0];
+        if (after == points)
+            return frequencies[points - 1];
+        const double before_value = frequencies[after - 1];
+        const double after_value = frequencies[after];
+        const double along = static_cast<double>(sample - positions[after - 1])
+            / static_cast<double>(positions[after] - positions[after - 1]);
+        if (before_value > 0.0 && after_value > 0.0)
+            return before_value * std::pow(after_value / before_value, along);
+        return along < 0.5 ? before_value : after_value;
+    };
+
+    const auto size = static_cast<int64_t>(data.size());
+    const auto read = [&](int64_t at) {
+        return at >= 0 && at < size ? data[static_cast<size_t>(at)] : 0.0;
+    };
+
+    std::vector<int64_t> marks { 0 };
+    std::vector<bool> pitched;
+    while (marks.back() < size) {
+        const int64_t mark = marks.back();
+        const double frequency = pitch_at(static_cast<size_t>(mark));
+        const bool voiced = frequency > 0.0 && frequency < sample_rate / 2.0;
+        const auto period = static_cast<int64_t>(std::llround(voiced ? sample_rate / frequency : unpitched));
+        int64_t next = mark + std::max<int64_t>(period, 2);
+
+        if (voiced && mark >= period) {
+            const int64_t reach = period / 8;
+            const int64_t half = period / 2;
+            double best = -std::numeric_limits<double>::infinity();
+            int64_t chosen = next;
+            for (int64_t shift = -reach; shift <= reach; ++shift) {
+                double product = 0.0;
+                double energy = 0.0;
+                for (int64_t i = -half; i <= half; ++i) {
+                    const double candidate = read(next + shift + i);
+                    product += candidate * read(mark + i);
+                    energy += candidate * candidate;
+                }
+                const double score = energy > 0.0 ? product / std::sqrt(energy) : 0.0;
+                if (score > best || (score == best && std::abs(shift) < std::abs(chosen - next))) {
+                    best = score;
+                    chosen = next + shift;
+                }
+            }
+            next = chosen;
+        }
+
+        pitched.push_back(voiced);
+        marks.push_back(next);
+    }
+    pitched.push_back(pitched.back());
+
+    const auto length = static_cast<size_t>(static_cast<double>(data.size()) * stretch_factor);
+    std::vector<double> out(length, 0.0);
+    std::vector<double> weight(length, 0.0);
+
+    size_t nearest = 0;
+    for (double place = 0.0;;) {
+        const double source = place / stretch_factor;
+        while (nearest + 1 < marks.size()
+            && std::abs(static_cast<double>(marks[nearest + 1]) - source) <= std::abs(static_cast<double>(marks[nearest]) - source))
+            ++nearest;
+
+        const int64_t mark = marks[nearest];
+        const int64_t right = nearest + 1 < marks.size() ? marks[nearest + 1] - mark : mark - marks[nearest - 1];
+        const int64_t left = nearest > 0 ? mark - marks[nearest - 1] : right;
+        const auto centre = static_cast<int64_t>(std::llround(place));
+        if (centre - left >= static_cast<int64_t>(length))
+            break;
+
+        for (int64_t i = -left + 1; i < right; ++i) {
+            const int64_t at = centre + i;
+            if (at < 0 || at >= static_cast<int64_t>(length))
+                continue;
+            const double span = static_cast<double>(i < 0 ? left : right);
+            const double window = 0.5 + 0.5 * std::cos(std::numbers::pi * static_cast<double>(i) / span);
+            out[static_cast<size_t>(at)] += window * read(mark + i);
+            weight[static_cast<size_t>(at)] += window;
+        }
+
+        const double step = static_cast<double>(right) / (pitched[nearest] ? pitch_ratio : 1.0);
+        place += std::max(step, 1.0);
+    }
+
+    for (size_t i = 0; i < length; ++i) {
+        if (weight[i] > 1.0)
+            out[i] /= weight[i];
+    }
+    return out;
+}
+
 } // namespace MayaFlux::Kinesis::Discrete

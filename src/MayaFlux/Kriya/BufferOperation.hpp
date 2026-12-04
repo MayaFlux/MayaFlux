@@ -738,6 +738,7 @@ namespace Kriya {
         std::string m_tag;
 
         friend class BufferPipeline;
+        friend class Earshot;
     };
 
 } // namespace Kriya

@@ -70,6 +70,10 @@ class ComputationPipeline {
 public:
     using input_type = Datum<InputType>;
     using output_type = Datum<OutputType>;
+    using Operation = ComputeOperation<InputType, OutputType>;
+
+    /** @brief An operation and the name it was added with, which may be empty or repeated. */
+    using Stage = std::pair<std::shared_ptr<Operation>, std::string>;
 
     /**
      * @brief Constructor with optional grammar
@@ -301,6 +305,50 @@ public:
         return false;
     }
 
+    /** @brief Every stage in execution order. Invalid after an add or a removal. */
+    [[nodiscard]] const std::vector<Stage>& operations() const { return m_operations; }
+
+    /** @brief The first operation of this type, in execution order, or null. */
+    template <typename ConcreteOpType>
+    [[nodiscard]] std::shared_ptr<ConcreteOpType> get_operation() const
+    {
+        for (const auto& [operation, name] : m_operations) {
+            if (auto concrete = std::dynamic_pointer_cast<ConcreteOpType>(operation)) {
+                return concrete;
+            }
+        }
+        return nullptr;
+    }
+
+    /**
+     * @brief Configure the first operation of this type.
+     * @return False when there is none.
+     */
+    template <typename ConcreteOpType>
+    bool configure_operation(const std::function<void(std::shared_ptr<ConcreteOpType>)>& configurator)
+    {
+        auto concrete = get_operation<ConcreteOpType>();
+        if (!concrete) {
+            return false;
+        }
+        configurator(std::move(concrete));
+        return true;
+    }
+
+    /**
+     * @brief Remove the first stage running this operation.
+     * @return False when it is not in the pipeline.
+     */
+    bool remove_operation(const std::shared_ptr<Operation>& operation)
+    {
+        const auto it = std::ranges::find(m_operations, operation, &Stage::first);
+        if (it == m_operations.end()) {
+            return false;
+        }
+        m_operations.erase(it);
+        return true;
+    }
+
     /**
      * @brief Get number of operations in pipeline
      * @return Number of operations currently in the pipeline
@@ -359,7 +407,7 @@ public:
 
 private:
     std::shared_ptr<ComputationGrammar> m_grammar; ///< Grammar instance for rule-based operation selection
-    std::vector<std::pair<std::shared_ptr<ComputeOperation<InputType, OutputType>>, std::string>> m_operations; ///< Operations and their names in execution order
+    std::vector<Stage> m_operations; ///< Operations and their names in execution order
 };
 
 /**

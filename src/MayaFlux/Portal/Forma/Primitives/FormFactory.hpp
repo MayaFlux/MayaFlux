@@ -128,11 +128,11 @@ template <typename T>
 // Track: full extent of bounds.
 // Handle: small square at x = bounds.min.x + value * bounds.width().
 //
-// Hit region follows the handle, updated on every sync().
 // =============================================================================
 
 /**
  * @brief Geometry function for a horizontal fader in NDC space.
+ * The whole bounds receive a press, which moves the value there; a drag continues it.
  * @param bounds       Full extent of the fader in NDC.
  * @param handle_w     Handle width in NDC units.
  * @param track_color  Track quad color.
@@ -157,12 +157,12 @@ template <typename T>
 // Track: thin vertical band through the center of bounds.
 // Handle: small square at y = bounds.min.y + value * (bounds.height() - handle_h).
 //
-// Hit region follows the handle, updated on every sync().
 // Topology: TRIANGLE_STRIP (two quad pairs via to_mesh_vertices).
 // =============================================================================
 
 /**
  * @brief Geometry function for a vertical fader in NDC space.
+ * The whole bounds receive a press, which moves the value there; a drag continues it.
  * @param bounds       Full extent of the fader in NDC.
  * @param handle_h     Handle height in NDC units.
  * @param track_color  Track quad color.

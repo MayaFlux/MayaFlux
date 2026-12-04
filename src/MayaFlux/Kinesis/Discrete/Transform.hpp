@@ -225,4 +225,34 @@ MAYAFLUX_API void interpolate_cubic(std::span<const double> src,
  */
 [[nodiscard]] MAYAFLUX_API std::vector<double> ramp_exponential(size_t n, double start = 0.001, double end = 1.0);
 
+/**
+ * @brief Shift pitch and stretch time by overlapping grains one period long, keeping formants.
+ *
+ * Pitch synchronous overlap add. Grains are cut at the pitch of the source,
+ * each aligned to the one before, and placed again at the new period. They are
+ * not resampled, so the resonances that shape a vowel stay where they are.
+ * Stretches with no pitch are cut every 10 ms and keep their own spacing, so
+ * a stretch factor repeats or drops them and the ratio does not move them. A
+ * ratio and factor of 1 give the source back.
+ *
+ * It needs a sound with one pitch at a time and a contour that follows it; an
+ * octave error in the contour is heard.
+ *
+ * @param data           Input span
+ * @param positions      Sample indices of the contour points, ascending, in data's own sample rate
+ * @param frequencies    Pitch in Hz at each point, 0 where there is none; one per position
+ * @param sample_rate    Sample rate of data, in Hz
+ * @param pitch_ratio    Output pitch over input pitch
+ * @param stretch_factor Output length over input length
+ * @return data.size() * stretch_factor samples, empty when the ratio, factor or
+ *         sample rate is not positive
+ */
+[[nodiscard]] MAYAFLUX_API std::vector<double> pitch_synchronous_overlap_add(
+    std::span<const double> data,
+    std::span<const size_t> positions,
+    std::span<const double> frequencies,
+    double sample_rate,
+    double pitch_ratio,
+    double stretch_factor = 1.0);
+
 } // namespace MayaFlux::Kinesis::Discrete

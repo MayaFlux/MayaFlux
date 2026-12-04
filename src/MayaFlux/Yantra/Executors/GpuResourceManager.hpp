@@ -11,6 +11,8 @@ using GpuBufferBinding = Portal::Graphics::GpuBufferBinding;
 struct GpuResourceManagerImpl;
 struct SharedAllocation;
 struct SharedOwnerToken;
+struct SharedCell;
+
 /**
  * @struct SharedBufferInfo
  * @brief What a shared buffer slot declares about itself.
@@ -24,6 +26,38 @@ struct SharedBufferInfo {
     size_t element_count { 0 };
     size_t byte_size { 0 };
     uint64_t generation { 0 };
+};
+
+/**
+ * @class SharedSlot
+ * @brief A shared buffer of a context, held so that another can read it.
+ *
+ * Taken with shared_slot and handed to import_shared. It follows the owner when
+ * the owner replaces the buffer, and keeps the memory alive when the owner is
+ * destroyed. Nothing about the owner has to stay valid for it.
+ */
+class MAYAFLUX_API SharedSlot {
+public:
+    SharedSlot() = default;
+
+    /** @brief True when there is a buffer to read. */
+    [[nodiscard]] explicit operator bool() const noexcept;
+
+    /** @brief What the buffer declares now, or nothing when there is none. */
+    [[nodiscard]] std::optional<SharedBufferInfo> info() const;
+
+    /** @brief Device address of the buffer now, or zero. It changes when the owner replaces the buffer. */
+    [[nodiscard]] uint64_t address() const;
+
+    /** @brief A hold on the current memory, for a reader of the address. See GpuResourceManager::shared_hold. */
+    [[nodiscard]] std::shared_ptr<const void> hold() const;
+
+private:
+    friend class GpuResourceManager;
+
+    explicit SharedSlot(std::shared_ptr<SharedCell> cell);
+
+    std::shared_ptr<SharedCell> m_cell;
 };
 
 /**
@@ -204,6 +238,17 @@ public:
     [[nodiscard]] std::optional<SharedBufferInfo> shared_buffer_info(uint32_t set, size_t binding_index) const;
 
     /**
+     * @brief A hold on the shared buffer at (set, binding_index), or null when absent.
+     *
+     * While the hold lives the memory is not freed, whether the owner replaces
+     * the buffer or is destroyed. After the last hold goes, it is freed once
+     * the work recorded with it has completed. A reader that uses the device
+     * address outside this manager, such as a draw, keeps the hold for as long
+     * as it reads.
+     */
+    [[nodiscard]] std::shared_ptr<const void> shared_hold(uint32_t set, size_t binding_index) const;
+
+    /**
      * @brief Make the shared buffer of another manager readable at a binding of this one.
      *
      * The binding then resolves to the source buffer for every unit of this
@@ -227,6 +272,17 @@ public:
      */
     void import_shared(uint32_t set, size_t binding_index, const GpuResourceManager& source,
         uint32_t source_set, size_t source_binding_index, GpuBufferBinding::ElementType element_type);
+
+    /**
+     * @brief As above, from a slot. The manager the buffer came from need not exist any more.
+     * @throws std::invalid_argument when the slot is empty, the recordings differ, the widths differ,
+     *         or the binding already holds a different buffer.
+     */
+    void import_shared(uint32_t set, size_t binding_index, const SharedSlot& source,
+        GpuBufferBinding::ElementType element_type);
+
+    /** @brief The shared buffer at (set, binding_index) as a slot, empty when absent. */
+    [[nodiscard]] SharedSlot shared_slot(uint32_t set, size_t binding_index) const;
 
     void download_shared(uint32_t set, size_t binding_index, void* dest, size_t byte_size);
     void upload_shared_raw(uint32_t set, size_t binding_index, const uint8_t* data, size_t byte_size);

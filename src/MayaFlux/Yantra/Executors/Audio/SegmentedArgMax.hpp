@@ -41,12 +41,14 @@ struct ArgMaxResult {
  * index wins. Bindings: values 0, result 1.
  *
  * @param workgroup Invocations per segment. A power of two from 2 to 1024.
+ * @param addressed Reach the buffers through device addresses, for the stage that takes them.
  */
-[[nodiscard]] inline Portal::Graphics::ShaderSpec segmented_argmax_spec(uint32_t workgroup = 256)
+[[nodiscard]] inline Portal::Graphics::ShaderSpec segmented_argmax_spec(uint32_t workgroup = 256, bool addressed = false)
 {
     using Portal::Graphics::BindingDirection;
     return Portal::Graphics::ShaderSpec::Assemble {}
         .tmpl(Portal::Graphics::KernelTemplate::SegmentedArgMax)
+        .addressed(addressed)
         .ssbo("values", BindingDirection::Input, Kakshya::GpuDataFormat::VEC2_U32)
         .ssbo("result", BindingDirection::Output, Kakshya::GpuDataFormat::VEC2_U32)
         .pc("length", Kakshya::GpuDataFormat::UINT32)
@@ -114,6 +116,28 @@ struct ArgMaxResult {
         resident(core);
     };
     return stage;
+}
+
+/**
+ * @brief The stage of an addressed spec, whose values and result are device addresses.
+ *
+ * The result holds two doubles of space per segment, as read_argmax decodes them.
+ *
+ * @param config Config of segmented_argmax_spec(workgroup, true).
+ */
+[[nodiscard]] inline DependencyStage segmented_argmax_stage(
+    const GpuComputeConfig& config, const SegmentGeometry& geometry, uint64_t values, uint64_t result)
+{
+    const std::array<uint64_t, 2> addresses { values, result };
+    const std::array<uint32_t, 3> fields { geometry.length, geometry.stride, geometry.offset };
+
+    return DependencyStage {
+        .config = config,
+        .stage_fn = [push = addressed_push(addresses, fields)](GpuDispatchCore& core) {
+            core.set_push_constants(push.data(), push.size());
+        },
+        .explicit_groups = std::array<uint32_t, 3> { geometry.count, 1U, 1U },
+    };
 }
 
 /**

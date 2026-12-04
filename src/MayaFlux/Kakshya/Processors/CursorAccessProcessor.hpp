@@ -163,6 +163,14 @@ public:
 
     [[nodiscard]] bool is_active() const { return m_active; }
     [[nodiscard]] uint64_t cursor() const { return m_cursor[0]; }
+
+    /**
+     * @brief The stretches of source frames the last process() read, as [first, end) pairs.
+     *
+     * One stretch for an ordinary block and more when it wrapped round a region.
+     * Empty when nothing was read. Read it where process() is called.
+     */
+    [[nodiscard]] std::span<const std::pair<uint64_t, uint64_t>> visited() const { return m_visited; }
     [[nodiscard]] uint64_t loop_start() const { return m_loop_start; }
     [[nodiscard]] uint64_t loop_end() const { return m_loop_end; }
     [[nodiscard]] size_t loop_count() const { return m_loop_count; }
@@ -188,6 +196,7 @@ private:
     std::vector<uint64_t> m_gather_frames;
     std::vector<double> m_gather_weights;
     std::vector<double> m_gather_taps;
+    std::vector<std::pair<uint64_t, uint64_t>> m_visited;
 
     void process_mapped(DynamicSoundStream& stream, std::vector<DataVariant>& pd);
 

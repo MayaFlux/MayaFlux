@@ -128,6 +128,28 @@ std::vector<double> interval_median(
     return out;
 }
 
+std::vector<double> interval_weighted_mean(
+    std::span<const double> values,
+    size_t value_span,
+    const std::vector<std::pair<size_t, size_t>>& intervals)
+{
+    std::vector<double> out;
+    out.reserve(intervals.size());
+    for (const auto& [start, end] : intervals) {
+        double sum = 0.0;
+        size_t weight = 0;
+        if (value_span > 0 && end > start) {
+            for (size_t i = start / value_span; i < values.size() && i * value_span < end; ++i) {
+                const size_t overlap = std::min<size_t>(end, (i + 1) * value_span) - std::max<size_t>(start, i * value_span);
+                sum += values[i] * static_cast<double>(overlap);
+                weight += overlap;
+            }
+        }
+        out.push_back(weight > 0 ? sum / static_cast<double>(weight) : 0.0);
+    }
+    return out;
+}
+
 std::vector<std::pair<size_t, size_t>> regions_around_positions(
     const std::vector<size_t>& positions,
     size_t half_region,

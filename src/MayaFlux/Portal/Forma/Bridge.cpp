@@ -32,6 +32,7 @@ Bridge::~Bridge()
         for (auto& [id, rec] : records) {
             cancel_inbound(rec);
             cancel_outbound(rec);
+            cancel_chain(rec);
         }
     }
 
@@ -296,6 +297,13 @@ void Bridge::unbind(const ElementRef& ref)
 
     cancel_inbound(*rec);
     cancel_outbound(*rec);
+    cancel_chain(*rec);
+}
+
+void Bridge::release(const BindingHandle& handle)
+{
+    if (auto* rec = find_record(handle.ref); rec && rec->chain)
+        rec->chain->release(handle.id);
 }
 
 void Bridge::stop_sync(Layer& layer)
@@ -347,6 +355,15 @@ void Bridge::cancel_inbound(ElementRecord& rec)
         m_scheduler->cancel_task(rec.inbound_task);
         rec.inbound_task.clear();
     }
+}
+
+void Bridge::cancel_chain(ElementRecord& rec)
+{
+    if (!rec.chain_task.empty()) {
+        m_scheduler->cancel_task(rec.chain_task);
+        rec.chain_task.clear();
+    }
+    rec.chain.reset();
 }
 
 void Bridge::cancel_outbound(ElementRecord& rec)

@@ -1,0 +1,79 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer SourceRef {
+    float v[];
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer ResultRef {
+    float v[];
+};
+
+layout(push_constant) uniform PC {
+    SourceRef src;
+    ResultRef dst;
+    uint rows;
+    uint inner;
+    uint src_stride;
+    uint dst_stride;
+    uint function;
+    float scale;
+    float shift;
+    uint reserved;
+} pc;
+
+const uint FN_RELU = 1u;
+const uint FN_SIGMOID = 2u;
+const uint FN_GELU = 3u;
+const uint FN_LOG = 4u;
+const uint FN_EXP = 5u;
+
+const float INV_SQRT2 = 0.70710678118654752;
+
+float gelu(float x)
+{
+    const float z = abs(x) * INV_SQRT2;
+    const float t = 1.0 / (1.0 + 0.3275911 * z);
+    const float poly = t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
+    const float tail = 0.5 * poly * exp(-z * z);
+    return x * (x >= 0.0 ? 1.0 - tail : tail);
+}
+
+uint invocation_index()
+{
+    return gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+}
+
+/**
+ * @brief function(scale * x + shift) of rows runs of inner elements.
+ *
+ * Run r is read from src at r * src_stride and written to dst at
+ * r * dst_stride, so a map can also crop, gather or interleave. function is 0
+ * none, 1 ReLU, 2 sigmoid, 3 GELU, 4 natural log, 5 exp. dst may be src when
+ * the strides are equal.
+ */
+void main()
+{
+    const uint idx = invocation_index();
+    if (idx >= pc.rows * pc.inner)
+        return;
+
+    const uint row = idx / pc.inner;
+    const uint i = idx % pc.inner;
+    float x = pc.src.v[row * pc.src_stride + i] * pc.scale + pc.shift;
+
+    if (pc.function == FN_RELU)
+        x = max(x, 0.0);
+    else if (pc.function == FN_SIGMOID)
+        x = 1.0 / (1.0 + exp(-x));
+    else if (pc.function == FN_GELU)
+        x = gelu(x);
+    else if (pc.function == FN_LOG)
+        x = log(x);
+    else if (pc.function == FN_EXP)
+        x = exp(x);
+
+    pc.dst.v[row * pc.dst_stride + i] = x;
+}

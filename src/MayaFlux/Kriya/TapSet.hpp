@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Chain.hpp"
+#include "PipelineHelpers/TapSetting.hpp"
 #include "SamplingPipeline.hpp"
 
 namespace MayaFlux::Kriya {
@@ -52,6 +53,13 @@ public:
      * @param output Which of the tap's outputs, in the order its channels were given.
      */
     [[nodiscard]] Kakshya::StreamSlice& slice(size_t tap, size_t output = 0);
+
+    /**
+     * @brief Where a tap is in its stream, in frames. See SamplingPipeline::position.
+     * @param tap    Tap number, in declaration order.
+     * @param output Which of the tap's outputs, in the order its channels were given.
+     */
+    [[nodiscard]] std::optional<uint64_t> position(size_t tap, size_t output = 0) const;
 
     /**
      * @brief The sampling pipeline that plays one output of a tap.
@@ -241,14 +249,8 @@ public:
 
 private:
     struct Spec {
-        double delay { 0.0 };
-        double ratio { 1.0 };
-        bool backward { false };
-        double level { 1.0 };
+        TapSetting tap;
         std::vector<uint32_t> channels { 0 };
-        std::optional<uint32_t> source;
-        std::shared_ptr<const Kinesis::TimeMap> repeat;
-        std::shared_ptr<const Kinesis::TimeMap> lag;
     };
 
     Spec& current();

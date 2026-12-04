@@ -46,6 +46,8 @@ struct SpectralAnalyzerConfig : AnalyzerConfig {
     std::vector<double> band_edges { 0.0, 0.25, 0.5, 1.0 };
     /** Multiply each window by a Hann taper before the transform. */
     bool taper { true };
+    /** Also keep the whole power spectrum of every window, which takes a second transform. */
+    bool keep_spectrum { false };
 };
 
 MF_DESCRIBE(SpectralAnalyzerConfig)
@@ -61,6 +63,11 @@ struct MAYAFLUX_API ChannelSpectrum {
     std::vector<std::vector<double>> band_energies;
     /** First and one past the last sample of each window. */
     std::vector<std::pair<size_t, size_t>> window_positions;
+    /**
+     * The power spectrum of every window, window major, window_size / 2 + 1
+     * bins each from 0 Hz to Nyquist. Empty unless keep_spectrum is set.
+     */
+    std::vector<double> power;
 };
 
 /**
@@ -123,9 +130,7 @@ public:
      * total power, the first moment, then the power of each band.
      */
     struct SpectralBuffer {
-        const GpuDispatchCore* context { nullptr };
-        uint32_t set { 0 };
-        size_t binding { 0 };
+        SharedSlot slot;
         size_t windows { 0 };
         size_t values_per_window { 0 };
     };
@@ -135,7 +140,7 @@ public:
      *
      * With a shared recording the transform goes to the device in the same
      * submission as the work recorded around it. Call it before the first
-     * analysis or record. The recording must be compute isolated.
+     * analysis or record. The transform follows the recording's compute isolation, so a recording on the graphics queue (compute_isolated false) orders the spectra before a draw that reads them.
      *
      * @throws std::logic_error when the analyzer has already started.
      */
@@ -174,8 +179,16 @@ public:
         }
         const std::vector<double> taper = cfg.taper ? Kinesis::Discrete::hann(cfg.window_size) : std::vector<double> {};
         context.ensure_shared_buffer(0, FftContext::result_binding, windows * context.descriptors(), GpuBufferBinding::ElementType::VEC2_U32);
-        context.record_real(channel,
-            { .length = cfg.window_size, .stride = cfg.hop_size, .offset = 0, .count = static_cast<uint32_t>(windows) }, taper);
+        const SegmentGeometry geometry {
+            .length = cfg.window_size, .stride = cfg.hop_size, .offset = 0, .count = static_cast<uint32_t>(windows)
+        };
+        context.record_real(channel, geometry, taper);
+        if (cfg.keep_spectrum) {
+            auto& spectra = this->spectrum_context(cfg);
+            spectra.ensure_shared_buffer(0, FftContext::result_binding, windows * spectra.values_per_window(),
+                GpuBufferBinding::ElementType::VEC2_U32);
+            spectra.record_real(channel, geometry, taper);
+        }
         return windows;
     }
 
@@ -187,8 +200,23 @@ public:
         const auto& cfg = this->template config<SpectralAnalyzerConfig>();
         auto& context = this->context(cfg);
         context.ensure_shared_buffer(0, FftContext::result_binding, 1, GpuBufferBinding::ElementType::VEC2_U32);
-        return { .context = &context, .set = 0, .binding = FftContext::result_binding,
+        return { .slot = context.shared_slot(0, FftContext::result_binding),
             .windows = m_resident_windows, .values_per_window = context.descriptors() };
+    }
+
+    /**
+     * @brief The device buffer of the power spectra of the latest record. It exists from this call on.
+     *
+     * Word pair doubles, window major, window_size / 2 + 1 per window.
+     * keep_spectrum must be set before record writes it.
+     */
+    [[nodiscard]] SpectralBuffer spectrum_buffer()
+    {
+        const auto& cfg = this->template config<SpectralAnalyzerConfig>();
+        auto& context = this->spectrum_context(cfg);
+        context.ensure_shared_buffer(0, FftContext::result_binding, 1, GpuBufferBinding::ElementType::VEC2_U32);
+        return { .slot = context.shared_slot(0, FftContext::result_binding),
+            .windows = m_resident_windows, .values_per_window = context.values_per_window() };
     }
 
     /**
@@ -257,10 +285,14 @@ protected:
 
                 auto& result = analysis.channels[channel];
                 if (windows > 0) {
-                    const auto projected = context.transform(samples,
-                        { .length = cfg.window_size, .stride = cfg.hop_size, .offset = 0, .count = static_cast<uint32_t>(windows) },
-                        taper);
+                    const SegmentGeometry geometry {
+                        .length = cfg.window_size, .stride = cfg.hop_size, .offset = 0, .count = static_cast<uint32_t>(windows)
+                    };
+                    const auto projected = context.transform(samples, geometry, taper);
                     fill_channel(result, projected, windows, rows, bands, cfg);
+                    if (cfg.keep_spectrum) {
+                        result.power = this->spectrum_context(cfg).transform(samples, geometry, taper);
+                    }
                 }
                 channel_values.push_back(result.values);
             }
@@ -289,6 +321,7 @@ private:
     };
 
     mutable std::unique_ptr<FftContext> m_context;
+    std::unique_ptr<FftContext> m_spectrum;
     mutable ContextKey m_key;
     std::shared_ptr<GpuDispatchRecorder> m_recording;
     size_t m_resident_windows { 0 };
@@ -343,13 +376,27 @@ private:
         const ContextKey key { cfg.window_size, cfg.band_edges };
         if (!m_context || !(m_key == key)) {
             const auto weights = weights_for(cfg);
-            m_context = std::make_unique<FftContext>(cfg.window_size, weights);
+            m_context = std::make_unique<FftContext>(
+                cfg.window_size, weights, m_recording ? m_recording->compute_isolated() : true);
             if (m_recording) {
                 m_context->set_recording(m_recording);
             }
             m_key = key;
         }
         return *m_context;
+    }
+
+    /** The second context, which only keep_spectrum needs. */
+    FftContext& spectrum_context(const SpectralAnalyzerConfig& cfg)
+    {
+        if (!m_spectrum || m_spectrum->points() != cfg.window_size) {
+            m_spectrum = std::make_unique<FftContext>(cfg.window_size, Portal::Graphics::SpectrumOutput::Power, false,
+                m_recording ? m_recording->compute_isolated() : true);
+            if (m_recording) {
+                m_spectrum->set_recording(m_recording);
+            }
+        }
+        return *m_spectrum;
     }
 
     static void fill_channel(ChannelSpectrum& out, const std::vector<double>& projected,

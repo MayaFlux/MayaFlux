@@ -3,7 +3,7 @@
 #include "MayaFlux/Transitive/Reflect/Describe.hpp"
 #include "MayaFlux/Yantra/OperationSpec/OperationHelper.hpp"
 
-#include "Analyzer.hpp"
+#include "InferenceAnalyzer.hpp"
 #include <Eigen/Dense>
 
 #include "MayaFlux/Yantra/Executors/Audio/SileroVadModel.hpp"
@@ -35,6 +35,9 @@ struct VadAnalyzerConfig : AnalyzerConfig {
         window_size = framing.chunk_samples;
         hop_size = framing.chunk_samples;
     }
+
+    /** Weights file, read when the analyzer is built from its config. Ignored when it was built from tensors. */
+    std::string weights_path { "data/tensors/silero/silero_vad_16k.safetensors" };
 
     /** Also run the partial chunk left at the end of each call, padded with zeros. Off for a stream, on for a whole clip. */
     bool flush_tail { false };
@@ -79,26 +82,43 @@ MF_DESCRIBE(VadAnalysis)
  * 16 kHz, recognised by its tensors; weights for any other network are
  * rejected with the reason.
  *
+ * submit, ready and collect run the same analysis without waiting, which is
+ * what lets Kriya::Earshot hook the analyzer and poll it each frame. The
+ * samples handed over must already be 16 kHz: sample_rate states the rate and
+ * cannot detect it.
+ *
  * The analyzer is a stream. The recurrent state, the 64 samples of context
  * before the next chunk and any partial chunk persist between calls, so
  * successive calls continue one signal. Call reset for a new one. For a whole
  * clip, set flush_tail so the final partial chunk is run too. One channel only.
  *
- * The weights are an explicit dependency: the caller loads the network's
- * tensors and passes them. The network runs in native float on the vulkan
- * target and has no CPU twin. It is not registered with the default registry,
- * because it has no selection to resolve by, and its result arrives a chunk
- * late, so it must not run on the audio thread.
+ * Built from a config it reads the weights at weights_path; it can also be
+ * given tensors the caller holds. The network runs in native float on the vulkan
+ * target and has no CPU twin. It is not in the default registry, since its
+ * weights may not have been fetched; see InferenceAnalyzer for using it in a
+ * grammar. Its result arrives a chunk late, so it must not run on the audio
+ * thread.
  */
 template <ComputeData InputType = std::vector<Kakshya::DataVariant>, ComputeData OutputType = Eigen::MatrixXd>
-class VadAnalyzer : public Analyzer<InputType, OutputType> {
+class VadAnalyzer : public InferenceAnalyzer<SileroVadModel, InputType, OutputType> {
 public:
     using input_type = Datum<InputType>;
     using output_type = Datum<OutputType>;
-    using base_type = Analyzer<InputType, OutputType>;
+    using base_type = InferenceAnalyzer<SileroVadModel, InputType, OutputType>;
     using supports = Supports<VadAnalyzerConfig>;
 
-    static constexpr Target target = targets::vulkan;
+    /**
+     * @brief Construct from the weights file the config names.
+     * @param config Analysis settings.
+     * @throws std::runtime_error When there are no weights at config.weights_path.
+     * @throws std::invalid_argument When diagnose refuses the config, or the network refuses the weights.
+     */
+    explicit VadAnalyzer(VadAnalyzerConfig config = {})
+    {
+        this->require(diagnose(config), "VadAnalyzer");
+        this->load(config.weights_path, "VadAnalyzer");
+        this->set_config(std::move(config));
+    }
 
     /**
      * @brief Construct from the network weights.
@@ -108,15 +128,8 @@ public:
      */
     explicit VadAnalyzer(const Kakshya::TensorSet& weights, VadAnalyzerConfig config = {})
     {
-        if (const std::string reason = diagnose(config); !reason.empty()) {
-            error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
-                std::source_location::current(), "VadAnalyzer: {}", reason);
-        }
-        if (const std::string reason = SileroVadModel::diagnose(weights); !reason.empty()) {
-            error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
-                std::source_location::current(), "VadAnalyzer: {}", reason);
-        }
-        m_weights = std::make_shared<const Kakshya::TensorSet>(weights);
+        this->require(diagnose(config), "VadAnalyzer");
+        this->adopt(weights, "VadAnalyzer");
         this->set_config(std::move(config));
     }
 
@@ -159,25 +172,6 @@ public:
     }
 
     /**
-     * @brief Append to a recording the caller shares with other work.
-     *
-     * With a shared recording the network goes to the device in the same
-     * submission as the work recorded around it, and analyze_speech submits
-     * and waits for all of it. Call it before the first analysis or record. The
-     * recording must be compute isolated.
-     *
-     * @throws std::logic_error when the network has already been created.
-     */
-    void share_recording(std::shared_ptr<GpuDispatchRecorder> recording)
-    {
-        if (m_model) {
-            error<std::logic_error>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
-                std::source_location::current(), "The recording can only be shared before the network starts");
-        }
-        m_recording = std::move(recording);
-    }
-
-    /**
      * @brief Run every chunk the samples complete without waiting for the result.
      *
      * The probabilities stay on the device, in probability_buffer, and are
@@ -194,35 +188,103 @@ public:
     [[nodiscard]] size_t record(std::span<const float> samples)
     {
         const auto& cfg = this->template config<VadAnalyzerConfig>();
-        if (const std::string reason = diagnose(cfg); !reason.empty()) {
-            error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
-                std::source_location::current(), "VadAnalyzer: {}", reason);
+        this->require(diagnose(cfg), "VadAnalyzer");
+        if (this->follow(cfg.weights_path, "VadAnalyzer")) {
+            reset();
         }
-        const size_t chunks = network().record(samples);
+        const size_t chunks = this->network().record(samples);
         m_chunks_done += chunks;
         return chunks;
     }
 
     /**
+     * @brief Start the analysis of the samples without waiting for it.
+     *
+     * Continues the same stream as analyze_speech, flush_tail and
+     * keep_embeddings included. Poll ready, then collect. One submission is
+     * outstanding at a time.
+     *
+     * @return False when an earlier submission has not been collected, or the input could not be submitted.
+     */
+    bool submit(const input_type& data)
+    {
+        if (m_outstanding) {
+            return false;
+        }
+        try {
+            const auto& cfg = this->template config<VadAnalyzerConfig>();
+            this->require(diagnose(cfg), "VadAnalyzer");
+            DataStructureInfo structure_info;
+            const auto samples = this->samples_of(data, structure_info);
+            if (this->follow(cfg.weights_path, "VadAnalyzer")) {
+                reset();
+            }
+            this->network().keep_hidden(cfg.keep_embeddings);
+            if (!this->network().submit(samples, cfg.flush_tail)) {
+                return false;
+            }
+            m_outstanding = cfg;
+            return true;
+        } catch (const std::exception& e) {
+            MF_ERROR(Journal::Component::Yantra, Journal::Context::ComputeMatrix, "Voice activity submit failed: {}", e.what());
+            return false;
+        }
+    }
+
+    bool submit(const InputType& data)
+    {
+        return this->submit(input_type { data });
+    }
+
+    /** @brief True when nothing is outstanding or the submission has completed. Never waits. */
+    [[nodiscard]] bool ready() const
+    {
+        return !m_outstanding || this->m_model->ready();
+    }
+
+    /**
+     * @brief The analysis of the outstanding submission, once it has completed.
+     * @return Nothing when none is outstanding or it has not completed. Never waits.
+     */
+    [[nodiscard]] std::optional<VadAnalysis> collect()
+    {
+        if (!m_outstanding) {
+            return std::nullopt;
+        }
+        auto probabilities = this->m_model->collect();
+        if (!probabilities) {
+            return std::nullopt;
+        }
+        VadAnalysis analysis;
+        analysis.config = *m_outstanding;
+        analysis.probabilities = std::move(*probabilities);
+        analysis.embeddings = this->m_model->take_hidden();
+        place_chunks(analysis);
+        m_outstanding.reset();
+        this->store_current_analysis(analysis);
+        return analysis;
+    }
+
+    /**
      * @brief Where the probabilities of the latest run are on the device, for a consumer on the same recording.
      */
-    [[nodiscard]] SileroVadModel::ProbabilityBuffer probability_buffer()
+    [[nodiscard]] SharedSlot probability_buffer()
     {
-        return network().probability_buffer();
+        return this->network().probability_buffer();
     }
 
     /**
      * @brief Where the network's recurrent output of the latest run is on the device, SileroVadModel::hidden_width values per chunk.
      */
-    [[nodiscard]] SileroVadModel::ProbabilityBuffer hidden_buffer()
+    [[nodiscard]] SharedSlot hidden_buffer()
     {
-        return network().hidden_buffer();
+        return this->network().hidden_buffer();
     }
 
     /** @brief Probabilities the latest run left in probability_buffer. */
     [[nodiscard]] size_t resident_count() const noexcept
     {
-        return m_model ? m_model->resident_count() : 0;
+        return this->m_model ? this->m_model->resident_count() : 0;
     }
 
     /**
@@ -230,9 +292,10 @@ public:
      */
     void reset()
     {
-        if (m_model) {
-            m_model->reset();
+        if (this->m_model) {
+            this->m_model->reset();
         }
+        m_outstanding.reset();
         m_chunks_done = 0;
     }
 
@@ -246,50 +309,30 @@ public:
         return "VadAnalyzer";
     }
 
-    /**
-     * @brief One while a device is up, zero otherwise.
-     */
-    static float fitness(const input_type& /*input*/)
-    {
-        return Portal::Graphics::get_shader_foundry().is_initialized() ? 1.0F : 0.0F;
-    }
-
 protected:
     output_type analyze_implementation(const input_type& input) override
     {
         try {
             const auto& cfg = this->template config<VadAnalyzerConfig>();
-            if (const std::string reason = diagnose(cfg); !reason.empty()) {
-                error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
-                    std::source_location::current(), "VadAnalyzer: {}", reason);
-            }
+            this->require(diagnose(cfg), "VadAnalyzer");
 
-            auto [data_span, structure_info] = OperationHelper::extract_structured_double(
-                const_cast<input_type&>(input));
-
-            if (data_span.size() != 1) {
-                error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
-                    std::source_location::current(), "VadAnalyzer analyses one channel and was given {}", data_span.size());
-            }
-
-            const std::vector<float> samples(data_span[0].begin(), data_span[0].end());
+            DataStructureInfo structure_info;
+            const auto samples = this->samples_of(input, structure_info);
 
             VadAnalysis analysis;
             analysis.config = cfg;
-            network().keep_hidden(cfg.keep_embeddings);
-            analysis.probabilities = network().process(samples);
+            if (this->follow(cfg.weights_path, "VadAnalyzer")) {
+                reset();
+            }
+            this->network().keep_hidden(cfg.keep_embeddings);
+            analysis.probabilities = this->network().process(samples);
             if (cfg.flush_tail) {
-                const auto tail = network().flush();
+                const auto tail = this->network().flush();
                 analysis.probabilities.insert(analysis.probabilities.end(), tail.begin(), tail.end());
             }
-            analysis.embeddings = network().take_hidden();
+            analysis.embeddings = this->network().take_hidden();
 
-            analysis.chunk_positions.reserve(analysis.probabilities.size());
-            for (size_t i = 0; i < analysis.probabilities.size(); ++i) {
-                const size_t start = (m_chunks_done + i) * SileroVadModel::chunk_samples;
-                analysis.chunk_positions.emplace_back(start, start + SileroVadModel::chunk_samples);
-            }
-            m_chunks_done += analysis.probabilities.size();
+            place_chunks(analysis);
 
             this->store_current_analysis(analysis);
 
@@ -311,17 +354,17 @@ protected:
     }
 
 private:
-    SileroVadModel& network() const
+    void place_chunks(VadAnalysis& analysis)
     {
-        if (!m_model) {
-            m_model = std::make_unique<SileroVadModel>(*m_weights, m_recording);
+        analysis.chunk_positions.reserve(analysis.probabilities.size());
+        for (size_t i = 0; i < analysis.probabilities.size(); ++i) {
+            const size_t start = (m_chunks_done + i) * SileroVadModel::chunk_samples;
+            analysis.chunk_positions.emplace_back(start, start + SileroVadModel::chunk_samples);
         }
-        return *m_model;
+        m_chunks_done += analysis.probabilities.size();
     }
 
-    std::shared_ptr<const Kakshya::TensorSet> m_weights;
-    std::shared_ptr<GpuDispatchRecorder> m_recording;
-    mutable std::unique_ptr<SileroVadModel> m_model;
+    std::optional<VadAnalyzerConfig> m_outstanding;
     size_t m_chunks_done { 0 };
 };
 

@@ -209,7 +209,7 @@ void Context::feed_cancel(IO::MouseButtons btn)
     if (index < m_fed_pressed.size())
         m_fed_pressed[index] = false;
     if (index < std::size(m_dragging))
-        m_dragging[index].reset();
+        end_drag(static_cast<int>(index), std::nullopt);
 }
 
 void Context::feed_text(uint32_t codepoint)
@@ -281,6 +281,25 @@ void Context::on_move(uint32_t id, MoveFn fn)
 void Context::on_drag(uint32_t id, IO::MouseButtons btn, MoveFn fn)
 {
     m_callbacks[id].drag[static_cast<int>(btn)] = std::move(fn);
+}
+
+void Context::on_drag_begin(uint32_t id, IO::MouseButtons btn, MoveFn fn)
+{
+    m_callbacks[id].drag_begin[static_cast<int>(btn)] = std::move(fn);
+}
+
+void Context::on_drag_end(uint32_t id, IO::MouseButtons btn, MoveFn fn)
+{
+    m_callbacks[id].drag_end[static_cast<int>(btn)] = std::move(fn);
+}
+
+bool Context::subscribe_drag(uint32_t id, IO::MouseButtons btn, MoveFn move, MoveFn begin, MoveFn end)
+{
+    if (!move && !begin && !end)
+        return false;
+    m_callbacks[id].drag_subscribers.push_back(
+        { .button = static_cast<int>(btn), .move = std::move(move), .begin = std::move(begin), .end = std::move(end) });
+    return true;
 }
 
 void Context::on_enter(uint32_t id, EnterFn fn)
@@ -490,6 +509,18 @@ void Context::move_focus(std::optional<uint32_t> target, glm::vec2 ndc)
                 notify(it->second.focus_gained, gained);
         }
     }
+}
+
+void Context::unwire(uint32_t id)
+{
+    const auto found = m_callbacks.find(id);
+    if (found == m_callbacks.end())
+        return;
+
+    ElementCallbacks kept;
+    kept.subscribers = std::move(found->second.subscribers);
+    kept.drag_subscribers = std::move(found->second.drag_subscribers);
+    found->second = std::move(kept);
 }
 
 void Context::unbind(uint32_t id)
@@ -815,21 +846,9 @@ void Context::handle_press(double px, double py, IO::MouseButtons btn)
 
     const int btn_idx = static_cast<int>(btn);
 
-    move_focus(hit, hit ? m_layer->local_point(*hit, screen).value_or(screen) : screen);
+    end_drag(btn_idx, std::nullopt);
 
-    if (hit) {
-        const auto found = m_callbacks.find(*hit);
-        if (found != m_callbacks.end()) {
-            const auto drags = [&](const Vruta::WindowEventFilter& filter) {
-                return filter.event_type == Core::WindowEventType::MOUSE_MOTION && filter.button == btn;
-            };
-            const bool dragged = found->second.drag.contains(btn_idx)
-                || std::ranges::any_of(found->second.subscribers,
-                    [&](const auto& subscription) { return drags(subscription.filter); });
-            if (dragged)
-                m_dragging[btn_idx] = hit;
-        }
-    }
+    move_focus(hit, hit ? m_layer->local_point(*hit, screen).value_or(screen) : screen);
 
     if (hit) {
         const uint32_t pressed = *hit;
@@ -841,13 +860,29 @@ void Context::handle_press(double px, double py, IO::MouseButtons btn)
             notify(callback_for(it->second.press, btn_idx), pressed, *ndc);
         dispatch(pressed, Core::WindowEventType::MOUSE_BUTTON_PRESSED, *ndc,
             Core::WindowEvent::MouseButtonData { static_cast<int8_t>(btn), modifiers() }, btn);
+
+        const auto found = m_callbacks.find(pressed);
+        if (found == m_callbacks.end())
+            return;
+        const auto& callbacks = found->second;
+        const bool dragged = callbacks.drag.contains(btn_idx)
+            || callbacks.drag_begin.contains(btn_idx)
+            || callbacks.drag_end.contains(btn_idx)
+            || std::ranges::any_of(callbacks.drag_subscribers,
+                [&](const auto& subscription) { return subscription.button == btn_idx; })
+            || std::ranges::any_of(callbacks.subscribers, [&](const auto& subscription) {
+                   return subscription.filter.event_type == Core::WindowEventType::MOUSE_MOTION
+                       && subscription.filter.button == btn;
+               });
+        if (dragged)
+            begin_drag(btn_idx, pressed, *ndc);
     }
 }
 
 void Context::handle_release(double px, double py, IO::MouseButtons btn)
 {
     const int btn_idx = static_cast<int>(btn);
-    m_dragging[btn_idx] = std::nullopt;
+    end_drag(btn_idx, to_screen(px, py));
     if (!owns_pointer())
         return;
 
@@ -885,9 +920,10 @@ void Context::handle_drag(double px, double py, IO::MouseButtons btn)
 
     if (!m_dragging[btn_idx]) {
         const auto hit = m_layer->hit_test(screen);
-        if (hit)
-            m_dragging[btn_idx] = hit;
-        else
+        if (!hit)
+            return;
+        begin_drag(btn_idx, *hit, m_layer->local_point(*hit, screen).value_or(screen));
+        if (!m_dragging[btn_idx])
             return;
     }
 
@@ -900,9 +936,54 @@ void Context::handle_drag(double px, double py, IO::MouseButtons btn)
     if (!ndc)
         return;
 
+    m_drag_at[btn_idx] = *ndc;
     notify(callback_for(it->second.drag, btn_idx), target, *ndc);
     dispatch(target, Core::WindowEventType::MOUSE_MOTION, *ndc,
         Core::WindowEvent::MousePosData { px, py }, btn);
+    tell_drag(target, btn_idx, &ElementCallbacks::DragSubscription::move, *ndc);
+}
+
+void Context::begin_drag(int button, uint32_t id, glm::vec2 ndc)
+{
+    m_dragging[button] = id;
+    m_drag_at[button] = ndc;
+
+    const auto found = m_callbacks.find(id);
+    if (found == m_callbacks.end())
+        return;
+    notify(callback_for(found->second.drag_begin, button), id, ndc);
+    tell_drag(id, button, &ElementCallbacks::DragSubscription::begin, ndc);
+}
+
+void Context::end_drag(int button, std::optional<glm::vec2> screen)
+{
+    if (!m_dragging[button])
+        return;
+
+    const uint32_t id = *std::exchange(m_dragging[button], std::nullopt);
+    const glm::vec2 ndc = screen
+        ? m_layer->local_point(id, *screen).value_or(m_drag_at[button])
+        : m_drag_at[button];
+
+    const auto found = m_callbacks.find(id);
+    if (found == m_callbacks.end())
+        return;
+    notify(callback_for(found->second.drag_end, button), id, ndc);
+    tell_drag(id, button, &ElementCallbacks::DragSubscription::end, ndc);
+}
+
+/** The subscribers are copied first, so one may unbind the element while it is told. */
+void Context::tell_drag(uint32_t id, int button, MoveFn ElementCallbacks::DragSubscription::* which, glm::vec2 ndc)
+{
+    const auto found = m_callbacks.find(id);
+    if (found == m_callbacks.end())
+        return;
+
+    const auto subscribers = found->second.drag_subscribers;
+    for (const auto& subscription : subscribers) {
+        if (subscription.button == button)
+            notify(subscription.*which, id, ndc);
+    }
 }
 
 void Context::handle_scroll(double dx, double dy)
@@ -941,7 +1022,7 @@ void Context::handle_key_press(int key_code)
 
     auto key_it = it->second.key_press.find(key_code);
     if (key_it != it->second.key_press.end())
-        key_it->second(*m_focused);
+        notify(key_it->second, *m_focused);
 }
 
 void Context::handle_key_release(IO::Keys key)
@@ -956,7 +1037,7 @@ void Context::handle_key_release(IO::Keys key)
     const int key_code = static_cast<int>(key);
     auto key_it = it->second.key_release.find(key_code);
     if (key_it != it->second.key_release.end())
-        key_it->second(*m_focused);
+        notify(key_it->second, *m_focused);
 }
 
 void Context::handle_key_held(int key_code)
@@ -970,7 +1051,7 @@ void Context::handle_key_held(int key_code)
 
     auto key_it = it->second.key_held.find(key_code);
     if (key_it != it->second.key_held.end())
-        key_it->second(*m_focused);
+        notify(key_it->second, *m_focused);
 }
 
 void Context::handle_text(uint32_t codepoint)

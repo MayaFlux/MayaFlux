@@ -18,7 +18,7 @@ Version: @PROJECT_VERSION@
 URL: https://github.com/MayaFlux/MayaFlux
 
 # Core public dependencies (all platforms)
-Requires: libavcodec libavformat libavutil libswresample libswscale libavdevice
+Requires: libavcodec libavformat libavutil libswresample libswscale libavdevice miniz
 
 # Vulkan (platform-specific: Windows via Vulkan::Vulkan, Unix via PkgConfig)
 # vulkan package name is portable across systems

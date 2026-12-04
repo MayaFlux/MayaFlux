@@ -1,5 +1,7 @@
 #pragma once
 
+#include "MayaFlux/Transitive/Reflect/EnumReflect.hpp"
+
 /**
  * @file ExecutionTarget.hpp
  * @brief Where and on what an operation can run, as sets of pairs that compose.
@@ -35,20 +37,25 @@ enum class Runtime : uint8_t {
     CUSTOM_1 = 1U << 7,
 };
 
+} // namespace MayaFlux::Yantra
+
+template <>
+struct magic_enum::customize::enum_range<MayaFlux::Yantra::Device> {
+    static constexpr bool is_flags = true;
+};
+
+template <>
+struct magic_enum::customize::enum_range<MayaFlux::Yantra::Runtime> {
+    static constexpr bool is_flags = true;
+};
+
+namespace MayaFlux::Yantra {
+
 template <typename E>
 concept FlagEnum = std::same_as<E, Device> || std::same_as<E, Runtime>;
 
-template <FlagEnum E>
-[[nodiscard]] constexpr E operator|(E a, E b) noexcept
-{
-    return static_cast<E>(static_cast<uint8_t>(a) | static_cast<uint8_t>(b));
-}
-
-template <FlagEnum E>
-[[nodiscard]] constexpr E operator&(E a, E b) noexcept
-{
-    return static_cast<E>(static_cast<uint8_t>(a) & static_cast<uint8_t>(b));
-}
+MF_BITMASK_OPERATORS(Device)
+MF_BITMASK_OPERATORS(Runtime)
 
 /** @brief True when `set` holds every member of `members`. */
 template <FlagEnum E>

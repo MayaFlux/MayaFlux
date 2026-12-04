@@ -3,7 +3,7 @@
 #include "MayaFlux/IO/Composite/DescribedRecords.hpp"
 #include "MayaFlux/Portal/Forma/Primitives/Geometry.hpp"
 #include "MayaFlux/Portal/Forma/Tend.hpp"
-#include "MayaFlux/Transitive/Memory/FlatMap.hpp"
+#include "MayaFlux/Transitive/Memory/NameTable.hpp"
 #include "MayaFlux/Transitive/Reflect/AttributeChecks.hpp"
 
 namespace MayaFlux::Portal::Forma {
@@ -25,6 +25,32 @@ inline constexpr std::string_view reserved_prefix { "mf:" };
  * A table skips it when it decodes a placement. The driver reads it.
  */
 inline constexpr std::string_view reserved_action_element { "on" };
+
+namespace Detail {
+
+    /** A Placer that places a form with an initial state on a Surface and returns its element id. */
+    template <typename T>
+    std::function<std::optional<uint32_t>(Surface&, std::string&)> place_form(
+        Geometry::Form<T> form, T initial, std::function<void(Tend<T>&)> after = {})
+    {
+        return [form = std::move(form), initial = std::move(initial), after = std::move(after)](
+                   Surface& surface, std::string& error) -> std::optional<uint32_t> {
+            Tend<T> tend {
+                .form = form,
+                .initial = initial,
+            };
+            tend.place(surface);
+            if (!tend.result) {
+                error = "could not place the element";
+                return std::nullopt;
+            }
+            if (after)
+                after(tend);
+            return tend.result->element.id;
+        };
+    }
+
+}
 
 /**
  * @class FactoryTable
@@ -154,7 +180,7 @@ public:
                     placed(decoded_input, decoded_placement, tend);
                 };
             }
-            return make_placer<T>(std::move(*geometry), std::move(*value), std::move(after));
+            return Detail::place_form<T>(std::move(*geometry), std::move(*value), std::move(after));
         };
 
         Instantiator single = [input, placement, maker](
@@ -219,13 +245,12 @@ public:
     bool merge(const FactoryTable& other, std::string_view prefix,
         std::string& error, bool replace = false)
     {
-        if (!m_factories.merge_prefixed(other.m_factories, prefix, error, replace))
+        if (!m_factories.merge(other.m_factories, prefix, error, replace))
             return false;
         for (const auto& entry : other.m_factories) {
             const std::string target = std::string(prefix) + entry.first;
-            const auto bulk = other.m_bulk.find(entry.first);
-            if (bulk != other.m_bulk.end()) {
-                m_bulk.insert_or_assign(target, bulk->second);
+            if (const auto* bulk = other.m_bulk.find(entry.first)) {
+                m_bulk.insert_or_assign(target, *bulk);
             } else {
                 m_bulk.erase(target);
             }
@@ -236,30 +261,25 @@ public:
     /** @brief Whether a factory of this name is registered. */
     [[nodiscard]] bool contains(std::string_view name) const
     {
-        return m_factories.find(name) != m_factories.end();
+        return m_factories.contains(name);
     }
 
     /** @brief Registered names in sorted order. */
     [[nodiscard]] std::vector<std::string> names() const
     {
-        std::vector<std::string> result;
-        for (const auto& entry : m_factories)
-            result.push_back(entry.first);
-        return result;
+        return m_factories.names();
     }
 
     /** @brief The factory of this name, or nullptr. */
     [[nodiscard]] const Instantiator* find(std::string_view name) const
     {
-        const auto found = m_factories.find(name);
-        return found == m_factories.end() ? nullptr : &found->second;
+        return m_factories.find(name);
     }
 
     /** @brief The bulk path of this name, or nullptr when it was not registered with expose_typed. */
     [[nodiscard]] const BulkInstantiator* find_bulk(std::string_view name) const
     {
-        const auto found = m_bulk.find(name);
-        return found == m_bulk.end() ? nullptr : &found->second;
+        return m_bulk.find(name);
     }
 
     /** @brief The message prefixed with the row it concerns. */
@@ -269,29 +289,8 @@ public:
     }
 
 private:
-    template <typename T>
-    static Placer make_placer(Geometry::Form<T> form, T initial,
-        std::function<void(Tend<T>&)> after)
-    {
-        return [form = std::move(form), initial = std::move(initial),
-                   after = std::move(after)](Surface& surface, std::string& error) -> std::optional<uint32_t> {
-            Tend<T> tend {
-                .form = form,
-                .initial = initial,
-            };
-            tend.place(surface);
-            if (!tend.result) {
-                error = "could not place the element";
-                return std::nullopt;
-            }
-            if (after)
-                after(tend);
-            return tend.result->element.id;
-        };
-    }
-
-    Memory::FlatMap<std::string, Instantiator, std::less<>> m_factories;
-    Memory::FlatMap<std::string, BulkInstantiator, std::less<>> m_bulk;
+    Memory::NameTable<Instantiator> m_factories;
+    Memory::NameTable<BulkInstantiator> m_bulk;
 };
 
 }

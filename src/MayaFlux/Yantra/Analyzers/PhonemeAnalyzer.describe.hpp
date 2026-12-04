@@ -36,6 +36,7 @@ struct Description<::MayaFlux::Yantra::PhonemeAnalyzerConfig> {
             Member<&::MayaFlux::Yantra::PhonemeAnalyzerConfig::granularity> { "granularity" },
             Member<&::MayaFlux::Yantra::PhonemeAnalyzerConfig::classification_enabled> { "classification_enabled" },
             Member<&::MayaFlux::Yantra::PhonemeAnalyzerConfig::method> { "method" },
+            Member<&::MayaFlux::Yantra::PhonemeAnalyzerConfig::weights_path> { "weights_path" },
             Member<&::MayaFlux::Yantra::PhonemeAnalyzerConfig::sample_rate> { "sample_rate" },
             Member<&::MayaFlux::Yantra::PhonemeAnalyzerConfig::keep_embeddings> { "keep_embeddings" },
         };

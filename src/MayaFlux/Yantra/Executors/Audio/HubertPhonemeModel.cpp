@@ -1,8 +1,7 @@
 #include "HubertPhonemeModel.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
-#include "MayaFlux/Yantra/Executors/GpuDispatchCore.hpp"
-#include "MayaFlux/Yantra/Executors/ShaderExecutionContext.hpp"
+#include "MayaFlux/Yantra/Executors/InferenceRuntime.hpp"
 #include "MayaFlux/Yantra/Executors/TensorKernels/Stages.hpp"
 #include "MayaFlux/Yantra/Executors/TensorKernels/Weights.hpp"
 
@@ -30,13 +29,29 @@ namespace {
     constexpr std::array<uint32_t, k_feature_layers> k_feature_kernels { 10, 3, 3, 3, 3, 2, 2 };
     constexpr std::array<uint32_t, k_feature_layers> k_feature_strides { 5, 2, 2, 2, 2, 2, 2 };
 
-    constexpr std::array<std::string_view, k_classes> k_labels {
-        "AA", "AE", "AH", "AO", "AW", "AY", "B", "CH", "D", "DH", "EH", "ER", "EY", "F", "G", "HH", "IH", "IY", "JH", "K",
-        "L", "M", "N", "NG", "OW", "OY", "P", "R", "S", "SH", "T", "TH", "UH", "UW", "V", "W", "Y", "Z", "ZH",
-        "[UNK]", "[PAD]", "<s>", "</s>"
-    };
+    static_assert(Reflect::enum_count<Phoneme>() == HubertPhonemeModel::phonemes);
+
+    constexpr std::array<std::string_view, k_classes> k_labels = [] {
+        std::array<std::string_view, k_classes> out {};
+        for (const auto phoneme : Reflect::get_enum_values<Phoneme>()) {
+            out[static_cast<size_t>(phoneme)] = Reflect::enum_to_string(phoneme);
+        }
+        out[HubertPhonemeModel::phonemes] = "[UNK]";
+        out[HubertPhonemeModel::blank_class] = "[PAD]";
+        out[HubertPhonemeModel::blank_class + 1] = "<s>";
+        out[HubertPhonemeModel::blank_class + 2] = "</s>";
+        return out;
+    }();
 
     constexpr std::array<uint32_t, 15> k_vowels { 0, 1, 2, 3, 4, 5, 10, 11, 12, 16, 17, 24, 25, 32, 33 };
+
+    constexpr std::array<PhonemeFamily, k_classes> k_families = [] {
+        std::array<PhonemeFamily, k_classes> out {};
+        for (const auto phoneme : Reflect::get_enum_values<Phoneme>()) {
+            out[static_cast<size_t>(phoneme)] = family_of(phoneme);
+        }
+        return out;
+    }();
 
     enum Front : size_t {
         FeatureWeight0,
@@ -229,23 +244,18 @@ namespace {
 }
 
 struct HubertPhonemeModel::Impl {
-    std::shared_ptr<GpuDispatchRecorder> recording;
-    std::unique_ptr<ShaderExecutionContext<>> context;
+    InferenceRuntime runtime;
+    ShaderExecutionContext<>* context;
     TensorKernels::PackedWeights front;
     std::array<TensorKernels::PackedWeights, k_blocks> blocks;
     size_t resident { 0 };
 
     Impl(const Kakshya::TensorSet& weights, std::shared_ptr<GpuDispatchRecorder> shared)
-        : recording(shared ? std::move(shared) : std::make_shared<GpuDispatchRecorder>(true))
-        , context(std::make_unique<ShaderExecutionContext<>>(
-              GpuComputeConfig { .shader_path = TensorKernels::conv1d_shader, .workgroup_size = { TensorKernels::element_workgroup, 1, 1 }, .push_constant_size = sizeof(TensorKernels::Conv1dPC) }))
+        : runtime("HubertPhonemeModel",
+              GpuComputeConfig { .shader_path = TensorKernels::conv1d_shader, .workgroup_size = { TensorKernels::element_workgroup, 1, 1 }, .push_constant_size = sizeof(TensorKernels::Conv1dPC) },
+              std::move(shared))
+        , context(&runtime.context())
     {
-        context->set_recording(recording);
-        if (!context->ensure_gpu_ready()) {
-            error<std::runtime_error>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
-                std::source_location::current(), "HubertPhonemeModel needs a graphics device and none is available");
-        }
-
         front = pack(weights, front_specs());
         TensorKernels::upload_packed_weights(*context, 0, WeightsFront, front);
         front.values = std::vector<float> {};
@@ -281,7 +291,7 @@ struct HubertPhonemeModel::Impl {
 
     [[nodiscard]] uint64_t address(uint32_t buffer) const
     {
-        return context->shared_buffer_address(0, buffer);
+        return runtime.address(buffer);
     }
 
     void upload_normalised(std::span<const float> samples)
@@ -304,7 +314,14 @@ struct HubertPhonemeModel::Impl {
         context->upload_shared_raw(0, Audio, reinterpret_cast<const uint8_t*>(normalised.data()), normalised.size() * sizeof(float));
     }
 
-    [[nodiscard]] std::vector<float> run(std::span<const float> samples)
+    [[nodiscard]] std::vector<float> read_posteriors(uint32_t frames)
+    {
+        std::vector<float> rows(static_cast<size_t>(k_classes) * frames);
+        context->download_shared(0, Posterior, rows.data(), rows.size() * sizeof(float));
+        return frame_major(rows, k_classes, frames);
+    }
+
+    [[nodiscard]] uint32_t record(std::span<const float> samples)
     {
         const auto lengths = feature_lengths(samples.size());
         const uint32_t frames = lengths.back();
@@ -370,10 +387,7 @@ struct HubertPhonemeModel::Impl {
 
         context->record_stages(stages);
         resident = frames;
-
-        std::vector<float> rows(static_cast<size_t>(k_classes) * frames);
-        context->download_shared(0, Posterior, rows.data(), rows.size() * sizeof(float));
-        return frame_major(rows, k_classes, frames);
+        return frames;
     }
 };
 
@@ -405,7 +419,7 @@ bool HubertPhonemeModel::is_vowel(uint32_t index) noexcept
 
 PhonemeVocabulary HubertPhonemeModel::vocabulary() noexcept
 {
-    return { k_labels, phonemes, blank_class, k_vowels };
+    return { k_labels, phonemes, blank_class, k_vowels, k_families };
 }
 
 uint32_t HubertPhonemeModel::frame_count(size_t samples) noexcept
@@ -432,19 +446,59 @@ HubertPhonemeModel::HubertPhonemeModel(const Kakshya::TensorSet& weights, std::s
 
 HubertPhonemeModel::~HubertPhonemeModel() = default;
 
+namespace {
+
+    void check_length(size_t samples)
+    {
+        if (samples > HubertPhonemeModel::max_samples) {
+            error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
+                std::source_location::current(),
+                "HubertPhonemeModel: an utterance of {} samples is longer than the {} one call accepts; run it in pieces, for instance the intervals a voice activity analysis gives",
+                samples, HubertPhonemeModel::max_samples);
+        }
+    }
+
+}
+
 std::vector<float> HubertPhonemeModel::process(std::span<const float> samples)
 {
-    if (samples.size() > max_samples) {
-        error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
-            std::source_location::current(),
-            "HubertPhonemeModel: an utterance of {} samples is longer than the {} one call accepts; run it in pieces, for instance the intervals a voice activity analysis gives",
-            samples.size(), max_samples);
-    }
+    m_impl->runtime.refuse_outstanding();
+    check_length(samples.size());
     if (samples.size() < frame_span) {
         m_impl->resident = 0;
         return {};
     }
-    return m_impl->run(samples);
+    return m_impl->read_posteriors(m_impl->record(samples));
+}
+
+bool HubertPhonemeModel::submit(std::span<const float> samples)
+{
+    if (m_impl->runtime.busy()) {
+        return false;
+    }
+    check_length(samples.size());
+    uint32_t frames = 0;
+    if (samples.size() < frame_span) {
+        m_impl->resident = 0;
+    } else {
+        frames = m_impl->record(samples);
+    }
+    m_impl->runtime.submit(frames);
+    return true;
+}
+
+bool HubertPhonemeModel::ready() const
+{
+    return m_impl->runtime.ready();
+}
+
+std::optional<std::vector<float>> HubertPhonemeModel::collect()
+{
+    const auto frames = m_impl->runtime.take();
+    if (!frames) {
+        return std::nullopt;
+    }
+    return *frames > 0 ? m_impl->read_posteriors(static_cast<uint32_t>(*frames)) : std::vector<float> {};
 }
 
 std::vector<float> HubertPhonemeModel::hidden_states()
@@ -463,17 +517,17 @@ size_t HubertPhonemeModel::resident_frames() const noexcept
     return m_impl->resident;
 }
 
-HubertPhonemeModel::DeviceBuffer HubertPhonemeModel::posterior_buffer()
+SharedSlot HubertPhonemeModel::posterior_buffer()
 {
     m_impl->context->ensure_shared_buffer(0, Posterior, k_classes, GpuBufferBinding::ElementType::FLOAT32);
-    return { .context = m_impl->context.get(), .set = 0, .binding = Posterior };
+    return m_impl->context->shared_slot(0, Posterior);
 }
 
-HubertPhonemeModel::DeviceBuffer HubertPhonemeModel::hidden_buffer()
+SharedSlot HubertPhonemeModel::hidden_buffer()
 {
     m_impl->context->ensure_shared_buffer(0, Hidden, k_width, GpuBufferBinding::ElementType::FLOAT32,
         Portal::Graphics::BufferUsageHint::COMPUTE);
-    return { .context = m_impl->context.get(), .set = 0, .binding = Hidden };
+    return m_impl->context->shared_slot(0, Hidden);
 }
 
 } // namespace MayaFlux::Yantra

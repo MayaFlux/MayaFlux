@@ -1,12 +1,87 @@
 #pragma once
 
 #include "MayaFlux/Transitive/Memory/SeqLock.hpp"
+#include "MayaFlux/Transitive/Reflect/EnumReflect.hpp"
 
 #include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
 #include <glm/vec4.hpp>
 
+#include <typeindex>
+
 namespace MayaFlux {
+
+/**
+ * @struct ControlType
+ * @brief What a ControlValue was last given, for a reader that cannot name the type.
+ *
+ * Compare by id and not by address: each module may hold its own instance.
+ */
+struct ControlType {
+    std::type_index id;
+
+    /** @brief Arithmetic and not bool. Such a value does not retype a bool or an enum. */
+    bool number {};
+
+    bool enumeration {};
+
+    /** @brief Any set of the names may be chosen: a flag enum, or a vector of an enum. */
+    bool combines {};
+
+    /** @brief Enumerator names of an enum, in order. For a flag enum, those of a single bit. */
+    std::span<const std::string_view> names;
+
+    /** @brief The number each enumerator is held as, in the order of names. */
+    std::span<const double> values;
+};
+
+/** @brief The ControlType of T. */
+template <typename T>
+[[nodiscard]] const ControlType& control_type_of() noexcept
+{
+    if constexpr (std::is_enum_v<T>) {
+        if constexpr (Reflect::is_enum_listable<T>) {
+            static constexpr auto choices = Reflect::enum_choices<T>();
+            static constexpr auto names = [] {
+                std::array<std::string_view, choices.first.size()> result {};
+                for (size_t i = 0; i < choices.second; ++i) {
+                    result[i] = Reflect::enum_to_string(choices.first[i]);
+                }
+                return result;
+            }();
+            static constexpr auto values = [] {
+                std::array<double, choices.first.size()> result {};
+                for (size_t i = 0; i < choices.second; ++i) {
+                    result[i] = static_cast<double>(static_cast<std::underlying_type_t<T>>(choices.first[i]));
+                }
+                return result;
+            }();
+            static const ControlType type {
+                .id = typeid(T),
+                .enumeration = true,
+                .combines = Reflect::FlagSet<T>,
+                .names = std::span<const std::string_view>(names).first(choices.second),
+                .values = std::span<const double>(values).first(choices.second),
+            };
+            return type;
+        } else {
+            static const ControlType type { .id = typeid(T), .enumeration = true };
+            return type;
+        }
+    } else if constexpr (Reflect::EnumSequence<T>) {
+        using E = typename Reflect::SequencedEnum<T>::type;
+        static const ControlType type {
+            .id = typeid(T),
+            .combines = true,
+            .names = control_type_of<E>().names,
+            .values = control_type_of<E>().values,
+        };
+        return type;
+    } else {
+        static const ControlType type { .id = typeid(T), .number = std::is_arithmetic_v<T> && !std::same_as<T, bool> };
+        return type;
+    }
+}
 
 /**
  * @class ControlValue
@@ -21,6 +96,10 @@ namespace MayaFlux {
  * are carried exactly up to 2^53. A read of another type than was set finds nothing.
  * A quaternion is carried in x, y, z, w order and read back as it was set, so it
  * has the same width as a vec4.
+ *
+ * The slot remembers the type it was given, so type() tells a bool and an enum
+ * from a number. Once it holds a bool or an enum, a plain number of the same
+ * width, such as one set by name or parsed from text, leaves that type in place.
  *
  * A slot can also be empty on request: a derived slot that offers an unset value
  * makes a member of a merged struct clear the live slot instead of leaving it alone.
@@ -53,7 +132,7 @@ public:
         requires is_value<T>
     explicit ControlValue(T value) noexcept
     {
-        store(to_lanes(value), width_of<T>(), true);
+        store(to_lanes(value), width_of<T>(), true, &control_type_of<T>());
         m_dirty.store(true, std::memory_order_release);
     }
 
@@ -84,6 +163,9 @@ public:
 
     /** @brief Components held: 0 when empty, 1 for a number, flag or enum, 2 to 4 for a vector, 4 for a quaternion, 6 for a box. */
     [[nodiscard]] size_t width() const noexcept { return m_width.load(std::memory_order_acquire); }
+
+    /** @brief The type held, or null when empty. */
+    [[nodiscard]] const ControlType* type() const noexcept { return m_type.load(std::memory_order_acquire); }
 
     /** @brief The value as a double. */
     [[nodiscard]] double value() const noexcept { return m_lane[0].load(std::memory_order_relaxed); }
@@ -142,7 +224,7 @@ public:
             return;
         }
         const State state = incoming.read_state();
-        store(state.lanes, state.width, true);
+        store(state.lanes, state.width, true, retyped(state.type, state.width));
         m_dirty.store(true, std::memory_order_release);
     }
 
@@ -151,7 +233,7 @@ public:
         requires is_value<T>
     void observe(T actual) noexcept
     {
-        store(to_lanes(actual), width_of<T>(), true);
+        store(to_lanes(actual), width_of<T>(), true, retyped(&control_type_of<T>(), width_of<T>()));
     }
 
 protected:
@@ -174,7 +256,7 @@ protected:
     [[nodiscard]] bool changed() const noexcept { return m_dirty.load(std::memory_order_acquire); }
 
     /** @brief Marks the slot set with one zero lane and leaves it clean. */
-    void set_blank() noexcept { store({}, 1, true); }
+    void set_blank() noexcept { store({}, 1, true, retyped(&control_type_of<double>(), 1)); }
 
     /**
      * @brief Empties the slot and records that it asks to empty whatever it is merged into.
@@ -183,7 +265,7 @@ protected:
      */
     void mark_cleared() noexcept
     {
-        store({}, 0, false);
+        store({}, 0, false, nullptr);
         m_dirty.store(false, std::memory_order_release);
         m_clear.store(true, std::memory_order_release);
     }
@@ -195,7 +277,16 @@ private:
         std::array<double, k_lanes> lanes {};
         uint8_t width {};
         bool set {};
+        const ControlType* type {};
     };
+
+    [[nodiscard]] const ControlType* retyped(const ControlType* incoming, uint8_t width) const noexcept
+    {
+        const ControlType* held = type();
+        const bool keep = held && incoming && incoming->number && !held->number
+            && width == 1 && m_width.load(std::memory_order_acquire) == 1;
+        return keep ? held : incoming;
+    }
 
     template <typename T>
     static std::array<double, k_lanes> to_lanes(T value) noexcept
@@ -262,11 +353,12 @@ private:
             }
             state.width = m_width.load(std::memory_order_relaxed);
             state.set = m_set.load(std::memory_order_relaxed);
+            state.type = m_type.load(std::memory_order_relaxed);
             return state;
         }).value();
     }
 
-    void store(const std::array<double, k_lanes>& lanes, uint8_t width, bool set) noexcept
+    void store(const std::array<double, k_lanes>& lanes, uint8_t width, bool set, const ControlType* type) noexcept
     {
         Memory::SerializedSeqlockWriteGuard guard(m_lock);
         for (size_t index = 0; index < k_lanes; ++index) {
@@ -274,13 +366,14 @@ private:
         }
         m_width.store(width, std::memory_order_release);
         m_set.store(set, std::memory_order_release);
+        m_type.store(type, std::memory_order_release);
         m_clear.store(false, std::memory_order_release);
     }
 
     void copy_state(const ControlValue& other) noexcept
     {
         const State state = other.read_state();
-        store(state.lanes, state.width, state.set);
+        store(state.lanes, state.width, state.set, state.type);
         m_dirty.store(other.m_dirty.load(std::memory_order_acquire), std::memory_order_release);
         m_clear.store(other.m_clear.load(std::memory_order_acquire), std::memory_order_release);
     }
@@ -288,6 +381,7 @@ private:
     mutable Memory::Seqlock m_lock;
     std::array<std::atomic<double>, k_lanes> m_lane {};
     std::atomic<uint8_t> m_width { 0 };
+    std::atomic<const ControlType*> m_type { nullptr };
     std::atomic<bool> m_set { false };
     std::atomic<bool> m_dirty { false };
     std::atomic<bool> m_clear { false };

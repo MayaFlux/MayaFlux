@@ -16,6 +16,7 @@ struct Description<::MayaFlux::Yantra::ChannelSpectrum> {
             Member<&::MayaFlux::Yantra::ChannelSpectrum::values> { "values" },
             Member<&::MayaFlux::Yantra::ChannelSpectrum::band_energies> { "band_energies" },
             Member<&::MayaFlux::Yantra::ChannelSpectrum::window_positions> { "window_positions" },
+            Member<&::MayaFlux::Yantra::ChannelSpectrum::power> { "power" },
         };
     }
 };
@@ -47,6 +48,7 @@ struct Description<::MayaFlux::Yantra::SpectralAnalyzerConfig> {
             Member<&::MayaFlux::Yantra::SpectralAnalyzerConfig::method> { "method" },
             Member<&::MayaFlux::Yantra::SpectralAnalyzerConfig::band_edges> { "band_edges" },
             Member<&::MayaFlux::Yantra::SpectralAnalyzerConfig::taper> { "taper" },
+            Member<&::MayaFlux::Yantra::SpectralAnalyzerConfig::keep_spectrum> { "keep_spectrum" },
         };
     }
 };

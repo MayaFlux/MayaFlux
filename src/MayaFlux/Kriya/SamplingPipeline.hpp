@@ -217,6 +217,16 @@ public:
     void stop(size_t index = 0);
 
     /**
+     * @brief Where a voice is in its stream, as StreamSliceProcessor::position gives it.
+     * @param index Voice index.
+     * @return Nothing for a voice with no slice loaded.
+     */
+    [[nodiscard]] std::optional<uint64_t> position(size_t index = 0) const
+    {
+        return m_processor->position(index);
+    }
+
+    /**
      * @brief Construct a slice spanning the full stream.
      * @param index Slot identity.
      */

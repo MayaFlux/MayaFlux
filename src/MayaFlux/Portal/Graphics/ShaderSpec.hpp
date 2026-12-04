@@ -99,6 +99,27 @@ enum class KernelTemplate : uint8_t {
                       ///< heights (FLOAT32) and vertices (FLOAT32, whose positions are written).
                       ///< Five UINT32 push constants: first_vertex, vertex_count, stride_words,
                       ///< source_first and source_stride_words.
+    OverlapAdd, ///< Weighted overlap add of the real parts of word-pair complex frames, one thread
+                ///< per output sample. Bindings in order: frames (interleaved re, im), taper (one
+                ///< real per frame sample) and result (VEC2_U32). Six UINT32 push constants:
+                ///< length (samples of a frame), stride and offset (frame f starts at complex
+                ///< element offset + f * stride), frames, hop (output samples between frame
+                ///< starts, at least 1) and samples (output length). Result i is the sum over the
+                ///< frames covering i of re * taper, divided by the sum of the squared tapers
+                ///< where that exceeds 1e-10 and left undivided elsewhere.
+    ComplexMultiplyAccumulate, ///< Sums products of complex word-pair doubles, one thread per output
+                               ///< element. Bindings in order: a, b (interleaved re, im) and result
+                               ///< (VEC2_U32). Ten UINT32 push constants: width, rows, terms, then
+                               ///< offset, row step and term step of a and the same of b, in complex
+                               ///< elements with steps in two's complement, and a flag that conjugates
+                               ///< b. Result element r * width + k is the sum over p below terms of
+                               ///< a[oa + r * ra + p * ta + k] * b[ob + r * rb + p * tb + k], added
+                               ///< in the order of p.
+    StockhamPass, ///< One radix 2 Stockham pass of a complex word-pair FFT of any power of two points, one
+                  ///< thread per butterfly. Bindings in order: source (interleaved re, im), twiddle (cos,
+                  ///< sin per k below points / 2) and result (VEC2_U32). Two UINT32 push constants: half
+                  ///< (points / 2) and span (1, 2, 4 and so on up to half). Passes of every span in that
+                  ///< order, source and result exchanged after each, leave the transform in natural order.
 };
 
 /**
@@ -115,6 +136,10 @@ enum class WordPairOp : uint8_t {
     Sqrt, ///< sqrt(a). Unary: no b binding.
     ToFloat32, ///< float32(a) rounded to nearest even, with IEEE results for zeros, infinities, NaN, overflow and
                ///< float subnormals. Unary: no b binding, and the result binding is FLOAT32.
+    PairPower, ///< For interleaved re, im: a[i] * a[i] + a[i ^ 1] * a[i ^ 1], so both words of a pair receive
+               ///< its squared magnitude. Unary: no b binding. The count must be even.
+    AtLeast, ///< 0.0 when a orders before b, else 1.0, by the library order key: -0.0 equals +0.0 and
+             ///< every NaN is the largest.
 };
 
 /**
@@ -125,6 +150,7 @@ enum class PairMap : uint8_t {
     Product, ///< a * b
     SignChange, ///< 1 when exactly one of a, b is non-negative, else 0; NaN counts as negative
     AbsDifference, ///< |a - b|
+    RectifiedDifference, ///< b - a where that is positive, else 0; a NaN difference is 0
 };
 
 /**
@@ -452,6 +478,25 @@ struct PushConstantField {
 }
 
 /**
+ * @brief The fields of a spec's push constant block, in order.
+ *
+ * An addressed spec leads with one device address per declared binding, in
+ * declaration order, followed by the declared fields.
+ */
+[[nodiscard]] inline std::vector<PushConstantField> push_block_fields(
+    const std::vector<BindingSlot>& bindings, const std::vector<PushConstantField>& fields, bool addressed)
+{
+    std::vector<PushConstantField> block;
+    if (addressed) {
+        block.reserve(bindings.size() + fields.size());
+        for (const auto& binding : bindings)
+            block.push_back({ .name = "addr_" + binding.name, .format = Kakshya::GpuDataFormat::VEC2_U32 });
+    }
+    block.insert(block.end(), fields.begin(), fields.end());
+    return block;
+}
+
+/**
  * @struct FunctionDef
  * @brief A standalone function emitted before main() in the generated GLSL.
  *
@@ -498,6 +543,15 @@ struct ShaderSpec {
     PairMap pair_map { PairMap::Product }; ///< LaggedPair only.
     bool centred { false }; ///< LaggedPair only. Subtract each window's mean from both operands first.
     WordPairOp word_op { WordPairOp::Add }; ///< WordPairMap only.
+    /**
+     * The word pair templates only: SegmentedReduction, FFT, LaggedPair,
+     * WordPairMap, SegmentedArgMax, OverlapAdd, ComplexMultiplyAccumulate and StockhamPass.
+     * The buffers are reached through
+     * device addresses in the push constants instead of descriptor bindings, so
+     * the shaders of one context can each read different buffers. The declared
+     * ssbos name the operands, and the push block is push_block_fields().
+     */
+    bool addressed { false };
     std::vector<BindingSlot> bindings;
     std::vector<PushConstantField> pc_fields;
     std::array<uint32_t, 3> workgroup_size { 256, 1, 1 };
@@ -579,6 +633,13 @@ struct ShaderSpec {
         Assemble& word_op(WordPairOp o)
         {
             m_word_op = o;
+            return *this;
+        }
+
+        /** @brief Reach the buffers through device addresses. See ShaderSpec::addressed. */
+        Assemble& addressed(bool value = true)
+        {
+            m_addressed = value;
             return *this;
         }
 
@@ -716,7 +777,7 @@ struct ShaderSpec {
         /** @brief Finalise and return the ShaderSpec. */
         [[nodiscard]] ShaderSpec build()
         {
-            const uint32_t pc_bytes = push_constant_layout(m_pc_fields).size;
+            const uint32_t pc_bytes = push_constant_layout(push_block_fields(m_bindings, m_pc_fields, m_addressed)).size;
 
             if (m_kernel.has_value() && m_kernel->param_names.empty()) {
                 auto& names = m_kernel->param_names;
@@ -738,6 +799,7 @@ struct ShaderSpec {
                 .pair_map = m_pair_map,
                 .centred = m_centred,
                 .word_op = m_word_op,
+                .addressed = m_addressed,
                 .bindings = std::move(m_bindings),
                 .pc_fields = std::move(m_pc_fields),
                 .workgroup_size = m_workgroup,
@@ -758,6 +820,7 @@ struct ShaderSpec {
         PairMap m_pair_map { PairMap::Product };
         bool m_centred { false };
         WordPairOp m_word_op { WordPairOp::Add };
+        bool m_addressed { false };
         std::vector<BindingSlot> m_bindings;
         std::vector<PushConstantField> m_pc_fields;
         std::array<uint32_t, 3> m_workgroup { 256, 1, 1 };
@@ -881,11 +944,39 @@ namespace detail {
      * @brief Emit the globals, soft-double function and entry point of the WordPairMap template.
      *
      * Returns an empty string when the spec does not have the template's shape:
-     * VEC2_U32 bindings (a, b and result, or a and result for Sqrt and ToFloat32),
-     * a FLOAT32 result for ToFloat32, one UINT32 push constant and a workgroup
+     * VEC2_U32 bindings (a, b and result, or a and result for a unary operation),
+     * a FLOAT32 result for ToFloat32, UINT32 push constants (one for a unary
+     * operation; count, repeat and period for a binary one) and a workgroup
      * size from 1 to 1024.
      */
     [[nodiscard]] std::string emit_word_pair_map(const ShaderSpec& spec);
+
+    /**
+     * @brief Emit the globals, soft-double functions and entry point of the OverlapAdd template.
+     *
+     * Returns an empty string when the spec does not have the template's shape:
+     * three VEC2_U32 bindings, six UINT32 push constants and a workgroup size
+     * from 1 to 1024.
+     */
+    [[nodiscard]] std::string emit_overlap_add(const ShaderSpec& spec);
+
+    /**
+     * @brief Emit the globals, soft-double functions and entry point of the ComplexMultiplyAccumulate template.
+     *
+     * Returns an empty string when the spec does not have the template's shape:
+     * three VEC2_U32 bindings, ten UINT32 push constants and a workgroup size
+     * from 1 to 1024.
+     */
+    [[nodiscard]] std::string emit_complex_multiply_accumulate(const ShaderSpec& spec);
+
+    /**
+     * @brief Emit the globals, soft-double functions and entry point of the StockhamPass template.
+     *
+     * Returns an empty string when the spec does not have the template's shape:
+     * three VEC2_U32 bindings, two UINT32 push constants and a workgroup size
+     * from 1 to 1024.
+     */
+    [[nodiscard]] std::string emit_stockham_pass(const ShaderSpec& spec);
 
     /**
      * @brief Emit the globals and entry point of the SegmentedArgMax template.

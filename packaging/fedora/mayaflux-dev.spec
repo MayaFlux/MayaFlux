@@ -52,6 +52,7 @@ BuildRequires:  fontconfig-devel
 BuildRequires:  json-devel
 BuildRequires:  pugixml-devel
 BuildRequires:  libzstd-devel
+BuildRequires:  miniz-devel
 BuildRequires:  pipewire-devel
 BuildRequires:  alsa-lib-devel
 BuildRequires:  dbus-devel
@@ -97,11 +98,11 @@ Requires:       alsa-lib-devel
 Requires:       json-devel
 Requires:       pugixml-devel
 Requires:       libzstd-devel
+Requires:       miniz-devel
 
 Provides:       mayaflux = %{version}-%{release}
 Provides:       bundled(tinyvdb)
 Provides:       bundled(tinyexr)
-Provides:       bundled(miniz)
 Provides:       bundled(magic_enum)
 Provides:       bundled(basis_universal) = 2.50
 Provides:       bundled(dlpack) = 1.4

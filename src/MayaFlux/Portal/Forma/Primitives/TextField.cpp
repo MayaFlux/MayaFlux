@@ -308,6 +308,7 @@ TextField& TextField::place(
 
     render_tail(*slice, state->value, *params);
 
+    m_layer = surface.layer_ptr();
     wire(surface.ctx());
 
     return *this;
@@ -538,14 +539,31 @@ TextField& TextField::scrollable(
         surface, scroller, std::move(in_params), std::move(initial_text), content_multiplier);
 }
 
+void TextField::set_text(std::string text)
+{
+    if (!slice || !state || !params)
+        return;
+
+    Portal::Text::EditableText edit;
+    edit.cursor = text.size();
+    edit.text = std::move(text);
+    state->write(edit);
+    render_text(*slice, edit, *params);
+    render_tail(*slice, edit, *params);
+}
+
 void TextField::reposition(Kinesis::AABB2D new_bounds)
 {
+    if (const auto layer = m_layer.lock())
+        layer->set_bounds(element_id, new_bounds);
+
     field_bounds = new_bounds;
     if (m_live_bounds)
         *m_live_bounds = new_bounds;
 
     if (slice && state && params) {
         slice->set_bounds(new_bounds);
+        render_text(*slice, state->value, *params);
         render_tail(*slice, state->value, *params);
     }
 }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Kakshya/NDData/Tensor.hpp"
 #include "MayaFlux/Kakshya/NDData/TensorConvert.hpp"
 #include "MayaFlux/Yantra/Executors/GpuDispatchCore.hpp"
@@ -123,6 +124,42 @@ struct PackedWeights {
         packed.values.insert(packed.values.end(), values->begin(), values->end());
     }
     return packed;
+}
+
+/**
+ * @brief Fold a batch normalisation that follows a layer into the layer's weights and bias.
+ *
+ * With the running statistics an inference graph uses, normalising the output
+ * of a layer is the same as scaling its weights and shifting its bias, so no
+ * kernel is needed for it.
+ *
+ * @param weights Weights of the layer, output channel major: equal runs, one per output channel.
+ * @param bias Bias of the layer, one per output channel, zeros where it had none. Empty to scale weights only.
+ * @param gamma Learned scale of the normalisation, one per output channel.
+ * @param beta Learned shift.
+ * @param mean Running mean.
+ * @param variance Running variance.
+ * @throws std::invalid_argument When the sizes do not agree.
+ */
+inline void fold_batch_norm(std::span<float> weights, std::span<float> bias, std::span<const float> gamma,
+    std::span<const float> beta, std::span<const float> mean, std::span<const float> variance, float epsilon = 1.0e-5F)
+{
+    const size_t channels = gamma.size();
+    if (channels == 0 || weights.size() % channels != 0 || beta.size() != channels || mean.size() != channels
+        || variance.size() != channels || (!bias.empty() && bias.size() != channels)) {
+        error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
+            std::source_location::current(), "fold_batch_norm: the sizes do not agree");
+    }
+    const size_t row = weights.size() / channels;
+    for (size_t c = 0; c < channels; ++c) {
+        const auto scale = static_cast<float>(gamma[c] / std::sqrt(static_cast<double>(variance[c]) + epsilon));
+        for (size_t i = 0; i < row; ++i) {
+            weights[c * row + i] *= scale;
+        }
+        if (!bias.empty()) {
+            bias[c] = (bias[c] - mean[c]) * scale + beta[c];
+        }
+    }
 }
 
 /**

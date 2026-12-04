@@ -52,6 +52,7 @@ void CursorAccessProcessor::on_detach(const std::shared_ptr<SignalSourceContaine
 void CursorAccessProcessor::process(const std::shared_ptr<SignalSourceContainer>& container)
 {
     m_is_processing.store(true, std::memory_order_relaxed);
+    m_visited.clear();
 
     auto stream = std::dynamic_pointer_cast<DynamicSoundStream>(container);
     if (!stream) {
@@ -112,6 +113,7 @@ void CursorAccessProcessor::process(const std::shared_ptr<SignalSourceContainer>
     };
 
     auto region_data = container->get_region_data(region);
+    m_visited.emplace_back(frame, read_end + 1);
 
     if (m_structure.organization == OrganizationStrategy::INTERLEAVED) {
         pd.resize(1);
@@ -231,6 +233,30 @@ void CursorAccessProcessor::process_mapped(DynamicSoundStream& stream, std::vect
             m_gather_frames[2 * valid + 1] = next;
             m_gather_weights[valid] = s - whole;
         }
+    }
+
+    if (valid > 0) {
+        const uint64_t half = (loop_end - m_loop_start) / 2;
+        const auto reach = [this](uint64_t n) {
+            const uint64_t i = m_gather_frames[2 * n];
+            return m_gather_frames[2 * n + 1] == i + 1 && m_gather_weights[n] > 0.0 ? i + 1 : i;
+        };
+        uint64_t low = m_gather_frames[0];
+        uint64_t high = reach(0);
+        uint64_t previous = low;
+        for (uint64_t n = 1; n < valid; ++n) {
+            const uint64_t i = m_gather_frames[2 * n];
+            if ((i > previous ? i - previous : previous - i) > half) {
+                m_visited.emplace_back(low, high + 1);
+                low = i;
+                high = reach(n);
+            } else {
+                low = std::min(low, i);
+                high = std::max(high, reach(n));
+            }
+            previous = i;
+        }
+        m_visited.emplace_back(low, high + 1);
     }
 
     m_gather_taps.resize(2 * block * channels);

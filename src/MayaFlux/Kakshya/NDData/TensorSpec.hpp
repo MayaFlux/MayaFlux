@@ -1,5 +1,6 @@
 #pragma once
 
+#include "MayaFlux/Transitive/Reflect/Describe.hpp"
 #include "NDData.hpp"
 #include "TensorDType.hpp"
 
@@ -72,6 +73,8 @@ struct MAYAFLUX_API TensorQuantization {
     std::vector<int64_t> zero_point;
     std::optional<size_t> axis;
 };
+
+MF_DESCRIBE(TensorQuantization)
 
 /**
  * @struct TensorSpec
@@ -155,3 +158,5 @@ struct MAYAFLUX_API TensorSpec {
 };
 
 }
+
+#include "TensorSpec.describe.hpp"

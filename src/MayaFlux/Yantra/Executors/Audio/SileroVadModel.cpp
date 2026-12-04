@@ -1,10 +1,9 @@
 #include "SileroVadModel.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
-#include "MayaFlux/Yantra/Executors/GpuDispatchCore.hpp"
+#include "MayaFlux/Yantra/Executors/InferenceRuntime.hpp"
 #include "MayaFlux/Yantra/Executors/TensorKernels/Stages.hpp"
 #include "MayaFlux/Yantra/Executors/TensorKernels/Weights.hpp"
-#include "MayaFlux/Yantra/Executors/ShaderExecutionContext.hpp"
 
 namespace MayaFlux::Yantra {
 
@@ -76,8 +75,8 @@ namespace {
 }
 
 struct SileroVadModel::Impl {
-    std::shared_ptr<GpuDispatchRecorder> recording;
-    std::unique_ptr<ShaderExecutionContext<>> context;
+    InferenceRuntime runtime;
+    ShaderExecutionContext<>* context;
     TensorKernels::PackedWeights layout;
     size_t capacity {};
     std::vector<float> pending;
@@ -87,16 +86,12 @@ struct SileroVadModel::Impl {
     std::vector<float> kept_hidden;
 
     Impl(TensorKernels::PackedWeights packed, std::shared_ptr<GpuDispatchRecorder> shared)
-        : recording(shared ? std::move(shared) : std::make_shared<GpuDispatchRecorder>(true))
-        , context(std::make_unique<ShaderExecutionContext<>>(
-              GpuComputeConfig { .shader_path = TensorKernels::frame_audio_shader, .workgroup_size = { TensorKernels::element_workgroup, 1, 1 }, .push_constant_size = sizeof(TensorKernels::FrameAudioPC) }))
+        : runtime("SileroVadModel",
+              GpuComputeConfig { .shader_path = TensorKernels::frame_audio_shader, .workgroup_size = { TensorKernels::element_workgroup, 1, 1 }, .push_constant_size = sizeof(TensorKernels::FrameAudioPC) },
+              std::move(shared))
+        , context(&runtime.context())
         , tail(context_samples, 0.0F)
     {
-        context->set_recording(recording);
-        if (!context->ensure_gpu_ready()) {
-            error<std::runtime_error>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
-                std::source_location::current(), "SileroVadModel needs a graphics device and none is available");
-        }
         TensorKernels::upload_packed_weights(*context, 0, Weights, packed);
         packed.values = std::vector<float> {};
         layout = std::move(packed);
@@ -131,9 +126,21 @@ struct SileroVadModel::Impl {
         capacity = chunks;
     }
 
+    [[nodiscard]] std::vector<float> read_back(size_t chunks)
+    {
+        std::vector<float> probabilities(chunks);
+        context->download_shared(0, Probability, probabilities.data(), probabilities.size() * sizeof(float));
+        if (keep_hidden) {
+            const size_t held = kept_hidden.size();
+            kept_hidden.resize(held + chunks * k_hidden);
+            context->download_shared(0, Hidden, kept_hidden.data() + held, chunks * k_hidden * sizeof(float));
+        }
+        return probabilities;
+    }
+
     [[nodiscard]] uint64_t address(uint32_t buffer) const
     {
-        return context->shared_buffer_address(0, buffer);
+        return runtime.address(buffer);
     }
 
     [[nodiscard]] uint64_t weight_address(size_t slot) const
@@ -174,18 +181,7 @@ struct SileroVadModel::Impl {
 
         context->record_stages(stages);
         resident = chunks;
-        if (!read) {
-            return {};
-        }
-
-        std::vector<float> probabilities(chunks);
-        context->download_shared(0, Probability, probabilities.data(), probabilities.size() * sizeof(float));
-        if (keep_hidden) {
-            const size_t held = kept_hidden.size();
-            kept_hidden.resize(held + chunks * k_hidden);
-            context->download_shared(0, Hidden, kept_hidden.data() + held, chunks * k_hidden * sizeof(float));
-        }
-        return probabilities;
+        return read ? read_back(chunks) : std::vector<float> {};
     }
 
     [[nodiscard]] std::vector<float> consume(size_t chunks, bool read = true)
@@ -232,6 +228,7 @@ SileroVadModel::~SileroVadModel() = default;
 
 std::vector<float> SileroVadModel::process(std::span<const float> samples)
 {
+    m_impl->runtime.refuse_outstanding();
     m_impl->pending.insert(m_impl->pending.end(), samples.begin(), samples.end());
 
     std::vector<float> probabilities;
@@ -242,16 +239,16 @@ std::vector<float> SileroVadModel::process(std::span<const float> samples)
     return probabilities;
 }
 
-SileroVadModel::ProbabilityBuffer SileroVadModel::probability_buffer()
+SharedSlot SileroVadModel::probability_buffer()
 {
     m_impl->ensure_capacity(std::max<size_t>(m_impl->capacity, 1));
-    return { .context = m_impl->context.get(), .set = 0, .binding = Probability };
+    return m_impl->context->shared_slot(0, Probability);
 }
 
-SileroVadModel::ProbabilityBuffer SileroVadModel::hidden_buffer()
+SharedSlot SileroVadModel::hidden_buffer()
 {
     m_impl->ensure_capacity(std::max<size_t>(m_impl->capacity, 1));
-    return { .context = m_impl->context.get(), .set = 0, .binding = Hidden };
+    return m_impl->context->shared_slot(0, Hidden);
 }
 
 void SileroVadModel::keep_hidden(bool keep)
@@ -267,8 +264,42 @@ std::vector<float> SileroVadModel::take_hidden()
     return std::exchange(m_impl->kept_hidden, {});
 }
 
+bool SileroVadModel::submit(std::span<const float> samples, bool flush_tail)
+{
+    if (m_impl->runtime.busy()) {
+        return false;
+    }
+    auto& pending = m_impl->pending;
+    pending.insert(pending.end(), samples.begin(), samples.end());
+    if (flush_tail && pending.size() % chunk_samples != 0) {
+        pending.resize((pending.size() / chunk_samples + 1) * chunk_samples, 0.0F);
+    }
+
+    const size_t chunks = std::min<size_t>(pending.size() / chunk_samples, k_max_chunks);
+    if (chunks > 0) {
+        static_cast<void>(m_impl->consume(chunks, false));
+    }
+    m_impl->runtime.submit(chunks);
+    return true;
+}
+
+bool SileroVadModel::ready() const
+{
+    return m_impl->runtime.ready();
+}
+
+std::optional<std::vector<float>> SileroVadModel::collect()
+{
+    const auto chunks = m_impl->runtime.take();
+    if (!chunks) {
+        return std::nullopt;
+    }
+    return *chunks > 0 ? m_impl->read_back(*chunks) : std::vector<float> {};
+}
+
 size_t SileroVadModel::record(std::span<const float> samples)
 {
+    m_impl->runtime.refuse_outstanding();
     m_impl->pending.insert(m_impl->pending.end(), samples.begin(), samples.end());
 
     const size_t chunks = std::min(m_impl->pending.size() / chunk_samples, k_max_chunks);
@@ -286,6 +317,7 @@ size_t SileroVadModel::resident_count() const noexcept
 
 std::vector<float> SileroVadModel::flush()
 {
+    m_impl->runtime.refuse_outstanding();
     if (m_impl->pending.empty()) {
         return {};
     }
@@ -295,6 +327,7 @@ std::vector<float> SileroVadModel::flush()
 
 void SileroVadModel::reset()
 {
+    m_impl->runtime.discard();
     m_impl->pending.clear();
     m_impl->tail.assign(context_samples, 0.0F);
     m_impl->clear_state();
