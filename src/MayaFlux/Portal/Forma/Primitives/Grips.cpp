@@ -1,8 +1,10 @@
-#include "Editors.hpp"
+#include "Grips.hpp"
 
 #include "Dropdown.hpp"
 #include "FormFactory.hpp"
 #include "TextField.hpp"
+
+#include "MayaFlux/Transitive/Facet/ControlValue.hpp"
 
 #include "MayaFlux/Portal/Forma/Context.hpp"
 #include "MayaFlux/Portal/Forma/Forma.hpp"
@@ -25,11 +27,172 @@ namespace {
         return { .pixels = { 0.F, view.row_pixels() }, .share = { 1.F, 0.F } };
     }
 
+    constexpr double k_scrub_share = 0.004;
+    constexpr double k_whole_floor = 25.0;
+    constexpr float k_pi = 3.14159265F;
+
+    template <typename... T>
+    bool one_of(std::type_index type)
+    {
+        return ((type == std::type_index(typeid(T))) || ...);
+    }
+
+    bool whole(const Accessor& value)
+    {
+        return one_of<int, unsigned, long, unsigned long, long long, unsigned long long,
+            short, unsigned short, signed char, unsigned char>(value.type);
+    }
+
+    bool unsigned_whole(const Accessor& value)
+    {
+        return one_of<unsigned, unsigned long, unsigned long long, unsigned short, unsigned char>(value.type);
+    }
+
+    /**
+     * A form over a ranged number: its state is where the value lies in the
+     * range, written back when the hand moves it and followed when it changes.
+     */
+    Grip ranged_grip(float rows, std::function<Geometry::Form<float>(const Kinesis::AABB2D&)> form)
+    {
+        return {
+            .rows = rows,
+            .place = [rows, form = std::move(form)](Presented& view, const Accessor& accessor) -> std::shared_ptr<Arranged> {
+                const ControlRange* range = accessor.facets.get<ControlRange>();
+                const auto now = accessor.number();
+                if (!range || !now || !accessor.writable() || !(range->high > range->low))
+                    return nullptr;
+
+                const ControlRange span = *range;
+                const auto along = [span](double value) {
+                    return static_cast<float>(std::clamp((value - span.low) / (span.high - span.low), 0.0, 1.0));
+                };
+                auto formed = arranged_form<float>(view.surface(), form, along(*now),
+                    { .pixels = { 0.F, rows * view.row_pixels() }, .share = { 1.F, 0.F } });
+                const uint32_t id = formed.mapped.element.id;
+                view.adopt(id);
+
+                const auto control = formed.mapped.state;
+                view.watch(id,
+                    [shown = view.weak_from_this(), target = &accessor, control, span, along,
+                        seen = control->version, held = *now]() mutable {
+                        const auto presented = shown.lock();
+                        if (!presented)
+                            return;
+                        if (control->version != seen) {
+                            seen = control->version;
+                            const double next = span.low + static_cast<double>(control->value) * (span.high - span.low);
+                            presented->enter(*target, whole_aware_number(*target, next));
+                            return;
+                        }
+                        if (const auto next = target->number(); next && *next != held) {
+                            held = *next;
+                            control->write(along(held));
+                            seen = control->version;
+                        }
+                    });
+                return formed.node;
+            },
+        };
+    }
+
+} // namespace
+
+std::any whole_aware_number(const Accessor& accessor, double number)
+{
+    if (whole(accessor))
+        number = std::round(number);
+    if (unsigned_whole(accessor))
+        number = std::max(number, 0.0);
+    return accessor.from_number(number);
 }
 
-Editor toggle_editor(glm::vec3 off, glm::vec3 on)
+std::any scrub_value(const Accessor& accessor, double from, double pixels)
 {
-    return edit_with<bool, bool>(
+    const double step = std::max(std::abs(from), whole(accessor) ? k_whole_floor : 1.0) * k_scrub_share;
+    return whole_aware_number(accessor, from + pixels * step);
+}
+
+Grip scrub_grip(float rows, glm::vec3 background)
+{
+    return {
+        .rows = rows,
+        .place = [rows, background](Presented& view, const Accessor& accessor) -> std::shared_ptr<Arranged> {
+            const ControlType* type = accessor.facets.get<ControlType>();
+            if (!accessor.writable() || !accessor.number() || accessor.as<bool>() || (type && !type->names.empty()))
+                return nullptr;
+
+            const auto params = [background, height = static_cast<uint32_t>(view.row_pixels())] {
+                return Portal::Text::PressParams {
+                    .color = { 0.92F, 0.92F, 0.94F, 1.F },
+                    .background = glm::vec4(background, 1.F),
+                    .render_bounds = { 160, height },
+                    .budget_h = height,
+                };
+            };
+            const auto box = first_box(view);
+            auto element = Element {}
+                               .with_name(accessor.name)
+                               .with_bounds(box)
+                               .with_buffer(internal::atelier().batch_slice(
+                                   view.surface(), Graphics::PrimitiveTopology::TRIANGLE_LIST))
+                               .with_text(accessor.text(), params(), box);
+            const uint32_t id = view.surface().layer().add(element).id();
+            view.adopt(id);
+
+            struct Held {
+                double from {};
+                float x {};
+            };
+            const auto held = std::make_shared<std::optional<Held>>();
+            view.surface().ctx().on_press(id, IO::MouseButtons::Left,
+                [held, target = &accessor, shown = view.weak_from_this()](uint32_t, glm::vec2 at) {
+                    if (const auto presented = shown.lock(); presented && !presented->closed())
+                        *held = Held { .from = target->number().value_or(0.0), .x = at.x };
+                });
+            view.surface().ctx().on_drag(id, IO::MouseButtons::Left,
+                [held, target = &accessor, shown = view.weak_from_this()](uint32_t, glm::vec2 at) {
+                    const auto presented = shown.lock();
+                    if (!presented || presented->closed() || !*held)
+                        return;
+                    const double pixels = static_cast<double>(at.x - (*held)->x) * 0.5
+                        * static_cast<double>(presented->surface().extent().x);
+                    presented->enter(*target, scrub_value(*target, (*held)->from, pixels));
+                });
+
+            view.watch(id,
+                [shown = view.weak_from_this(), target = &accessor, id, params, seen = accessor.text()]() mutable {
+                    const auto presented = shown.lock();
+                    std::string next = target->text();
+                    if (!presented || next == seen)
+                        return;
+                    seen = std::move(next);
+                    if (auto* drawn = presented->surface().layer().get(id))
+                        drawn->set_text(seen, params());
+                });
+
+            return Arranged::element(view.surface().layer_ptr(), id,
+                { .pixels = { 0.F, rows * view.row_pixels() }, .share = { 1.F, 0.F } });
+        },
+    };
+}
+
+Grip fader_grip(float rows)
+{
+    return ranged_grip(rows, [](const Kinesis::AABB2D& box) {
+        return Geometry::horizontal_fader(box, box.width() * 0.03F);
+    });
+}
+
+Grip radial_grip(float rows)
+{
+    return ranged_grip(rows, [](const Kinesis::AABB2D& box) {
+        return Geometry::radial(box, k_pi * 1.25F, -k_pi * 0.25F, glm::vec3(0.95F, 0.75F, 0.35F));
+    });
+}
+
+Grip toggle_grip(glm::vec3 off, glm::vec3 on)
+{
+    return grip_with<bool, bool>(
         [off, on](const Kinesis::AABB2D& box) {
             const float side = std::min(box.width(), box.height() * 2.F);
             return Geometry::toggle({ .min = box.min, .max = { box.min.x + side, box.max.y } }, off, on);
@@ -38,7 +201,7 @@ Editor toggle_editor(glm::vec3 off, glm::vec3 on)
         [](const bool& value) -> std::optional<bool> { return value; });
 }
 
-Editor dropdown_editor()
+Grip dropdown_grip()
 {
     return {
         .rows = 1.F,
@@ -85,7 +248,7 @@ Editor dropdown_editor()
     };
 }
 
-Editor choice_editor(uint32_t per_row, glm::vec3 off, glm::vec3 on)
+Grip choice_grip(uint32_t per_row, glm::vec3 off, glm::vec3 on)
 {
     return {
         .rows = 1.F,
@@ -161,7 +324,7 @@ Editor choice_editor(uint32_t per_row, glm::vec3 off, glm::vec3 on)
     };
 }
 
-Editor text_editor(Portal::Text::PressParams params)
+Grip text_grip(Portal::Text::PressParams params)
 {
     return {
         .rows = 1.F,

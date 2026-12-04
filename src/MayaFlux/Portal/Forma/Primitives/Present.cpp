@@ -186,20 +186,20 @@ std::shared_ptr<Arranged> Presented::build_row(Accessor& accessor)
     m_rows.push_back({ .accessor = &accessor, .id = id });
     adopt(id);
 
-    std::vector<Editor> editors;
-    if (m_options.editors && accessor.writable())
-        editors = m_options.editors(accessor);
+    std::vector<Grip> grips;
+    if (m_options.grips && accessor.writable())
+        grips = m_options.grips(accessor);
 
     auto line = Arranged::group(Forma::row(),
         { Arranged::element(m_surface.layer_ptr(), id,
-            { .pixels = { 0.F, m_row_pixels }, .share = { editors.empty() ? 1.F : m_options.label_share, 0.F } }) });
+            { .pixels = { 0.F, m_row_pixels }, .share = { grips.empty() ? 1.F : m_options.label_share, 0.F } }) });
 
-    if (!editors.empty()) {
-        const float each = (1.F - m_options.label_share) / static_cast<float>(editors.size());
-        for (const auto& editor : editors) {
-            if (!editor.place)
+    if (!grips.empty()) {
+        const float each = (1.F - m_options.label_share) / static_cast<float>(grips.size());
+        for (const auto& grip : grips) {
+            if (!grip.place)
                 continue;
-            if (auto node = editor.place(*this, accessor)) {
+            if (auto node = grip.place(*this, accessor)) {
                 node->claim.share = { each, 0.F };
                 line->add(std::move(node));
             }

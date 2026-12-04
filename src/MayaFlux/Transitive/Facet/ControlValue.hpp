@@ -12,6 +12,17 @@
 namespace MayaFlux {
 
 /**
+ * @struct ControlRange
+ * @brief The span a number is meant to move in, carried in an accessor's facets.
+ *
+ * It describes the value to whatever shows it. Nothing clamps a write to it.
+ */
+struct ControlRange {
+    double low {};
+    double high { 1.0 };
+};
+
+/**
  * @struct ControlType
  * @brief What a ControlValue was last given, for a reader that cannot name the type.
  *

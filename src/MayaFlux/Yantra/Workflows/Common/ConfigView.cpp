@@ -3,6 +3,7 @@
 #include "AudioPlayer.hpp"
 
 #include "MayaFlux/Portal/Forma/Forma.hpp"
+#include "MayaFlux/Portal/Forma/Primitives/Grips.hpp"
 #include "MayaFlux/Portal/Forma/Primitives/Prompt.hpp"
 
 namespace MayaFlux::Yantra::Common {
@@ -12,24 +13,9 @@ namespace Forma = Portal::Forma;
 namespace {
 
     constexpr float k_list_share = 0.55F;
-    constexpr double k_step_share = 0.004;
+    constexpr float k_grip_rows = 3.0F;
     constexpr size_t k_row_text = 22;
     constexpr size_t k_stage_text = 40;
-
-    bool whole(const Accessor& value)
-    {
-        const auto is = [&value](auto sample) { return value.type == std::type_index(typeid(decltype(sample))); };
-        return is(int {}) || is(unsigned {}) || is(long {}) || is(static_cast<unsigned long>(0))
-            || is(static_cast<long long>(0)) || is(static_cast<unsigned long long>(0))
-            || is(uint8_t {}) || is(uint16_t {}) || is(int8_t {}) || is(int16_t {});
-    }
-
-    bool unsigned_whole(const Accessor& value)
-    {
-        const auto is = [&value](auto sample) { return value.type == std::type_index(typeid(decltype(sample))); };
-        return is(unsigned {}) || is(static_cast<unsigned long>(0)) || is(static_cast<unsigned long long>(0))
-            || is(uint8_t {}) || is(uint16_t {});
-    }
 
     const ControlType* names_of(const Accessor& value)
     {
@@ -101,6 +87,38 @@ const Accessor* ConfigView::find(std::string_view path) const
     }
     const auto found = std::ranges::find(at->values, path, &Accessor::name);
     return found == at->values.end() ? nullptr : &*found;
+}
+
+const AccessorTree* ConfigView::tree_of(std::string_view path) const
+{
+    const AccessorTree* at = &m_values->tree();
+    for (auto slash = path.find('/'); slash != std::string_view::npos; slash = path.find('/')) {
+        const auto found = std::ranges::find(at->trees, path.substr(0, slash), &AccessorTree::name);
+        if (found == at->trees.end()) {
+            return nullptr;
+        }
+        at = &*found;
+        path.remove_prefix(slash + 1);
+    }
+    return at;
+}
+
+std::optional<ControlRange> ConfigView::range_of(const std::string& path) const
+{
+    const Accessor* value = find(path);
+    const ControlRange* declared = value ? value->facets.get<ControlRange>() : nullptr;
+    std::optional<double> low = declared ? std::optional<double> { declared->low } : std::nullopt;
+    std::optional<double> high = declared ? std::optional<double> { declared->high } : std::nullopt;
+    for (const auto& [name, ends] : m_ends) {
+        if (name == path) {
+            low = ends.low ? ends.low : low;
+            high = ends.high ? ends.high : high;
+        }
+    }
+    if (!low || !high || !(*high > *low)) {
+        return std::nullopt;
+    }
+    return ControlRange { .low = *low, .high = *high };
 }
 
 void ConfigView::drop(std::vector<uint32_t>& owned)
@@ -240,6 +258,10 @@ void ConfigView::build_list()
 
 void ConfigView::build_stage()
 {
+    if (m_grip) {
+        m_grip->close();
+        m_grip.reset();
+    }
     drop(m_stage_elements);
     m_stage_parts.clear();
     m_restage = false;
@@ -313,43 +335,105 @@ void ConfigView::build_stage()
     }
 
     if (scrubbed(*value)) {
-        const Kinesis::AABB2D pad = line(4.0F * metrics.row);
-        const uint32_t face = AudioPlayer::dress(m_surface, m_stage_elements, pad, k_button, 6.0F);
-        m_surface.layer().set_interactive(face, true);
-        AudioPlayer::label(m_surface, metrics, m_stage_elements, pad, "<  drag  >");
-        m_surface.ctx().on_press(face, IO::MouseButtons::Left, [weak, path](uint32_t, glm::vec2 at) {
-            if (const auto self = weak.lock()) {
-                self->begin_scrub(path, at);
-            }
-        });
-        m_surface.ctx().on_drag(face, IO::MouseButtons::Left, [weak](uint32_t, glm::vec2 at) {
-            if (const auto self = weak.lock()) {
-                self->scrub(at);
-            }
-        });
-        m_stage_parts.emplace_back("stage scrub", pad);
-
-        const Kinesis::AABB2D steps = line(metrics.row);
-        const float third = (steps.width() - 2.0F * metrics.gap.x) / 3.0F;
-        const auto cell = [&steps, &metrics, third](int i) {
-            const float from = steps.min.x + (third + metrics.gap.x) * static_cast<float>(i);
-            return Kinesis::AABB2D { .min = { from, steps.min.y }, .max = { from + third, steps.max.y } };
+        const auto cells = [&](size_t count) {
+            const Kinesis::AABB2D whole_line = line(metrics.row);
+            const float wide = (whole_line.width() - metrics.gap.x * static_cast<float>(count - 1)) / static_cast<float>(count);
+            return [whole_line, wide, gap = metrics.gap.x](size_t i) {
+                const float from = whole_line.min.x + (wide + gap) * static_cast<float>(i);
+                return Kinesis::AABB2D { .min = { from, whole_line.min.y }, .max = { from + wide, whole_line.max.y } };
+            };
         };
+
+        const auto range = range_of(path);
+        const Held held = range ? m_held : Held::Scrub;
+        const auto kinds = cells(3);
+        const std::array<std::pair<std::string_view, Held>, 3> offered {
+            { { "scrub", Held::Scrub }, { "fader", Held::Fader }, { "radial", Held::Radial } }
+        };
+        for (size_t i = 0; i < offered.size(); ++i) {
+            const auto [name, kind] = offered[i];
+            if (kind != Held::Scrub && !range) {
+                continue;
+            }
+            button(std::string(name), std::string(name), kinds(i), held == kind, [kind](ConfigView& self) {
+                self.m_held = kind;
+                self.m_restage = true;
+            });
+        }
+
+        const float row_pixels = std::round(metrics.row / metrics.pixel.y);
+        const float tall = metrics.row * (k_grip_rows + 1.0F);
+        const Kinesis::AABB2D room = line(tall);
+        AccessorTree one { .name = held == Held::Scrub ? "drag" : std::format("{:.4g} to {:.4g}", range->low, range->high) };
+        one.values.push_back(*value);
+        if (range) {
+            one.values.back().facets.set(*range);
+        }
+        if (const AccessorTree* from = tree_of(path)) {
+            one.sources = from->sources;
+        }
+        Forma::PresentOptions shown;
+        shown.area = room;
+        shown.row_pixels = row_pixels;
+        shown.indent_pixels = 0.0F;
+        shown.label_share = 0.001F;
+        shown.grips = [held](const Accessor&) -> std::vector<Forma::Grip> {
+            if (held == Held::Fader) {
+                return { Forma::fader_grip(k_grip_rows) };
+            }
+            if (held == Held::Radial) {
+                return { Forma::radial_grip(k_grip_rows) };
+            }
+            return { Forma::scrub_grip(k_grip_rows) };
+        };
+        m_grip = Forma::present(std::move(one), m_surface, std::move(shown));
+        const float header = row_pixels * metrics.pixel.y;
+        m_stage_parts.emplace_back("stage grip",
+            Kinesis::AABB2D { .min = { room.min.x, room.max.y - header * (k_grip_rows + 1.0F) }, .max = { room.max.x, room.max.y - header } });
+
+        const auto ends = cells(3);
+        const auto end_at = [path](bool high) {
+            return [path, high](ConfigView& self) {
+                const Accessor* target = self.find(path);
+                const auto now = target ? target->number() : std::nullopt;
+                if (!now) {
+                    return;
+                }
+                auto found = std::ranges::find(self.m_ends, path, &std::pair<std::string, Ends>::first);
+                if (found == self.m_ends.end()) {
+                    found = self.m_ends.insert(self.m_ends.end(), { path, Ends {} });
+                }
+                (high ? found->second.high : found->second.low) = *now;
+                self.m_restage = true;
+            };
+        };
+        button("min", "min = this", ends(0), false, end_at(false));
+        button("max", "max = this", ends(1), false, end_at(true));
+        button("clear", "no range", ends(2), false, [path](ConfigView& self) {
+            std::erase_if(self.m_ends, [&path](const auto& one) { return one.first == path; });
+            self.m_restage = true;
+        });
+
+        const auto steps = cells(value->parsable() ? 4 : 3);
         const auto scaled = [path](double factor) {
             return [path, factor](ConfigView& self) {
-                const Accessor* held = self.find(path);
-                if (const auto now = held ? held->number() : std::nullopt) {
+                const Accessor* target = self.find(path);
+                if (const auto now = target ? target->number() : std::nullopt) {
                     self.enter_number(path, *now * factor);
                 }
             };
         };
-        button("half", "/ 2", cell(0), false, scaled(0.5));
-        button("double", "x 2", cell(1), false, scaled(2.0));
-        button("reset", "reset", cell(2), false, [path, first = m_first_text](ConfigView& self) {
-            if (const Accessor* held = self.find(path)) {
-                self.m_values->enter(*held, held->decode(first));
+        button("half", "/ 2", steps(0), false, scaled(0.5));
+        button("double", "x 2", steps(1), false, scaled(2.0));
+        button("reset", "reset", steps(2), false, [path, first = m_first_text](ConfigView& self) {
+            if (const Accessor* target = self.find(path)) {
+                self.m_values->enter(*target, target->decode(first));
             }
         });
+        if (value->parsable()) {
+            button("type", "type", steps(3), false, [path](ConfigView& self) { self.ask_text(path); });
+        }
+        return;
     }
 
     if (value->parsable()) {
@@ -439,8 +523,7 @@ void ConfigView::scrub(glm::vec2 at)
         return;
     }
     const double pixels = (at.x - m_scrub->x) * 0.5 * static_cast<double>(m_surface.extent().x);
-    const double step = std::max(std::abs(m_scrub->from), whole(*value) ? 25.0 : 1.0) * k_step_share;
-    enter_number(m_scrub->path, m_scrub->from + pixels * step);
+    m_values->enter(*value, Forma::scrub_value(*value, m_scrub->from, pixels));
 }
 
 void ConfigView::enter_number(const std::string& path, double number)
@@ -449,13 +532,7 @@ void ConfigView::enter_number(const std::string& path, double number)
     if (!value) {
         return;
     }
-    if (whole(*value)) {
-        number = std::round(number);
-    }
-    if (unsigned_whole(*value)) {
-        number = std::max(number, 0.0);
-    }
-    m_values->enter(*value, value->from_number(number));
+    m_values->enter(*value, Forma::whole_aware_number(*value, number));
 }
 
 void ConfigView::scroll(int by)
@@ -537,6 +614,10 @@ std::optional<Kinesis::AABB2D> ConfigView::area(std::string_view part) const
 
 void ConfigView::clear()
 {
+    if (m_grip) {
+        m_grip->close();
+        m_grip.reset();
+    }
     drop(m_stage_elements);
     drop(m_list_elements);
     drop(m_frame);

@@ -356,7 +356,7 @@ MAYAFLUX_API void inspect(const std::shared_ptr<Vruta::Event>& ev, std::string_v
  * @brief Open a window presenting a tree.
  * @param tree What to show.
  * @param title Window title, the tree's name when empty.
- * @param options As present() takes them, such as the editors to offer.
+ * @param options As present() takes them, such as the grips to offer.
  * @return The view, or null when Forma is not running.
  */
 MAYAFLUX_API std::shared_ptr<Presented> inspect(AccessorTree tree, std::string_view title = {}, PresentOptions options = {});

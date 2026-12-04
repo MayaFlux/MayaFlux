@@ -2,6 +2,8 @@
 
 #include "MayaFlux/Kinesis/Spatial/Bounds.hpp"
 #include "MayaFlux/Portal/Forma/Mirrored.hpp"
+#include "MayaFlux/Portal/Forma/Primitives/Present.hpp"
+#include "MayaFlux/Transitive/Facet/ControlValue.hpp"
 #include "MayaFlux/Portal/Forma/Surface.hpp"
 
 /**
@@ -25,10 +27,13 @@ struct ConfigAction {
  * subtree that folds it. Only the rows that fit are made; the wheel and the
  * arrows move through the rest. The first subtree of the root starts open.
  *
- * On the right the stage shows the selected value large. A number is scrubbed by
- * a left drag, on its row or on the stage, in steps that follow its size, so it
- * needs no range. An enum shows every name, a bool both states, and anything
- * else its text. "type" asks for the text in a window of its own.
+ * On the right the stage shows the selected value large. A number is held by a
+ * Portal::Forma::Grip: scrubbed in steps that follow its size, which needs no
+ * range, or by a fader or a radial once it has one. "min" and "max" take what the
+ * number holds now as that end of its range, kept by this view; a ControlRange
+ * facet the value already carries is used until then. A number is also scrubbed
+ * on its row. An enum shows every name, a bool both states, and anything else its
+ * text. "type" asks for the text in a window of its own.
  *
  * Values go in through Portal::Forma::Mirrored, so Bridge::feed and deliver apply
  * to them. Use it from the graphics thread, hold it by shared_ptr, build() it,
@@ -57,15 +62,30 @@ public:
 
     /**
      * @brief Where a part is: "row " and a value's or subtree's name, "up",
-     *        "down", "action " and its name, or on the stage "stage scrub",
-     *        "stage half", "stage double", "stage reset", "stage type" and
-     *        "stage " with an enumerator, "on" or "off". Nothing for what is not shown.
+     *        "down", "action " and its name, or on the stage "stage grip",
+     *        "stage scrub", "stage fader", "stage radial", "stage min", "stage max",
+     *        "stage clear", "stage half", "stage double", "stage reset",
+     *        "stage type" and "stage " with an enumerator, "on" or "off". Nothing
+     *        for what is not shown.
      */
     [[nodiscard]] std::optional<Kinesis::AABB2D> area(std::string_view part) const;
 
     [[nodiscard]] AccessorTree& tree() { return m_values->tree(); }
 
 private:
+    /** Which grip holds a number on the stage. */
+    enum class Held : uint8_t {
+        Scrub,
+        Fader,
+        Radial
+    };
+
+    /** The ends a hand has given a number, either of which may be missing. */
+    struct Ends {
+        std::optional<double> low;
+        std::optional<double> high;
+    };
+
     /** One line of the list: a value, or the header of a subtree. */
     struct Line {
         std::string path;
@@ -92,6 +112,8 @@ private:
 
     [[nodiscard]] std::vector<Line> lines() const;
     [[nodiscard]] const Accessor* find(std::string_view path) const;
+    [[nodiscard]] const AccessorTree* tree_of(std::string_view path) const;
+    [[nodiscard]] std::optional<ControlRange> range_of(const std::string& path) const;
     void build_list();
     void build_stage();
     void drop(std::vector<uint32_t>& owned);
@@ -126,6 +148,9 @@ private:
     Portal::Forma::Element m_big;
     Kinesis::AABB2D m_big_box {};
     std::optional<Scrub> m_scrub;
+    Held m_held { Held::Scrub };
+    std::vector<std::pair<std::string, Ends>> m_ends;
+    std::shared_ptr<Portal::Forma::Presented> m_grip;
     size_t m_first { 0 };
     size_t m_fit { 0 };
     bool m_relist { false };

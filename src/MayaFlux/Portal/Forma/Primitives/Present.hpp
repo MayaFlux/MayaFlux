@@ -15,15 +15,15 @@ class Presented;
 struct Collapsible;
 
 /**
- * @struct Editor
+ * @struct Grip
  * @brief A way to change one value on screen.
  *
  * place is given the view and the accessor, draws what it likes in the node it
  * returns, hands its elements to Presented::adopt() so the view removes them,
- * and moves the value through Presented::value() and the Bridge chain on it. edit_with()
+ * and moves the value through Presented::value() and the Bridge chain on it. grip_with()
  * makes one from any Form. A null node places nothing.
  */
-struct Editor {
+struct Grip {
     /** @brief Height asked for, in rows. */
     float rows { 1.F };
 
@@ -44,16 +44,16 @@ struct PresentOptions {
     /** @brief How far a subtree sits in from its parent. */
     float indent_pixels { 16.F };
 
-    /** @brief Part of a row the name and value take when there are editors. */
+    /** @brief Part of a row the name and value take when there are grips. */
     float label_share { 0.4F };
 
     /**
-     * @brief The editors of an accessor, side by side after its label. None leaves it to be read.
+     * @brief The grips of an accessor, side by side after its label. None leaves it to be read.
      *
      * Asked only for writable accessors. Choose by key, type, name, facets or
      * anything else the accessor carries.
      */
-    std::function<std::vector<Editor>(const Accessor&)> editors;
+    std::function<std::vector<Grip>(const Accessor&)> grips;
 
     /** @brief Whether a tree starts open, given its depth. Only the root does when empty. */
     std::function<bool(const AccessorTree&, uint32_t depth)> open;
@@ -64,7 +64,7 @@ struct PresentOptions {
  * @brief A tree on a surface, made by present().
  *
  * Each tree is a header that opens and closes it, each accessor a row showing
- * its name and current text, followed by its editors, and each action a row
+ * its name and current text, followed by its grips, and each action a row
  * that runs it when pressed, dimmed while it is not ready. The view refreshes
  * itself each frame. Drive or receive a value with Bridge::feed and
  * Bridge::deliver on value():
@@ -78,7 +78,7 @@ struct PresentOptions {
  * A value reached by value() takes what read() newly answers, runs the stages
  * fed to it, and writes the result back when it did not come from read(). A host
  * that applies at its next block is therefore not undone while it has not.
- * Editors feed their stage when the view is built, so a stage fed afterwards
+ * Grips feed their stage when the view is built, so a stage fed afterwards
  * sees what a hand did and may clamp or reshape it.
  *
  * Its values are those of a Mirrored, so a host is read once a frame, and a
@@ -169,7 +169,7 @@ private:
         bool ready { true };
     };
 
-    /** One tree on screen: its header owns its rows, editors and child headers. */
+    /** One tree on screen: its header owns its rows, grips and child headers. */
     struct Branch {
         const AccessorTree* tree {};
         uint32_t header {};
@@ -215,7 +215,7 @@ private:
     AccessorTree tree, Surface& surface, PresentOptions options = {});
 
 /**
- * @brief An editor from any Form.
+ * @brief A grip from any Form.
  *
  * The form is made for the box the layout gives it, and made again when that
  * changes. When the hand moves the form's state, advance turns that and the
@@ -231,7 +231,7 @@ private:
  * @param rows Height asked for, in rows.
  */
 template <typename T, typename S>
-[[nodiscard]] Editor edit_with(
+[[nodiscard]] Grip grip_with(
     std::function<Geometry::Form<S>(const Kinesis::AABB2D&)> form,
     std::function<std::optional<T>(const S& state, const T& current)> advance,
     std::function<std::optional<S>(const T& value)> reflect = {},
