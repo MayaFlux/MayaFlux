@@ -355,7 +355,8 @@ template <NumericControlSlot Slot>
 /**
  * @brief The configs an operation supports, a tree for each described one.
  *
- * Reads config<C>() and writes a copy with one member changed through
+ * Opens as members() does, nested structs and containers included. Reads
+ * config<C>(), and a change writes a copy with one thing different through
  * set_config.
  *
  * @tparam Op A class with `using supports = Supports<...>`.
@@ -371,36 +372,20 @@ template <typename Op>
     const std::weak_ptr<Op> weak = operation;
     Op::supports::each([&]<typename C>() {
         if constexpr (Reflect::Described<C>) {
-            AccessorTree settings { .name = std::string(Reflect::short_type_name<C>()) };
-            std::apply(
-                [&](const auto&... entry) {
-                    (
-                        [&](const auto& described) {
-                            constexpr auto pointer = std::remove_cvref_t<decltype(described)>::pointer;
-                            using Held = std::remove_cvref_t<decltype(std::declval<C&>().*pointer)>;
-                            if constexpr (std::copy_constructible<Held> && std::is_copy_assignable_v<Held>) {
-                                settings.add(detail::held_accessor<Held>(
-                                                [weak]() -> std::optional<Held> {
-                                                    const auto held = weak.lock();
-                                                    return held ? std::optional<Held>(held->template config<C>().*pointer)
-                                                                : std::nullopt;
-                                                },
-                                                [weak](const Held& value) {
-                                                    if (const auto held = weak.lock()) {
-                                                        C changed = held->template config<C>();
-                                                        changed.*pointer = value;
-                                                        held->set_config(std::move(changed));
-                                                    }
-                                                },
-                                                std::string(described.name)))
-                                    .key
-                                    = FacetMember<pointer>::id();
-                            }
-                        }(entry),
-                        ...);
+            const Reach<C> reach {
+                .see = [weak](const std::function<void(const C&)>& fn) {
+                    if (const auto held = weak.lock())
+                        fn(held->template config<C>());
                 },
-                Reflect::Generated::Description<C>::members());
-            tree.trees.push_back(std::move(settings));
+                .change = [weak](const std::function<void(C&)>& fn) {
+                    if (const auto held = weak.lock()) {
+                        C changed = held->template config<C>();
+                        fn(changed);
+                        held->set_config(std::move(changed));
+                    }
+                },
+            };
+            tree.trees.push_back(detail::tree_of<C>(reach, std::string(Reflect::short_type_name<C>()), {}));
         }
     });
     return tree;

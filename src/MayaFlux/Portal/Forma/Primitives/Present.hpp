@@ -63,8 +63,9 @@ struct PresentOptions {
  * @class Presented
  * @brief A tree on a surface, made by present().
  *
- * Each tree is a header that opens and closes it, and each accessor a row
- * showing its name and current text, followed by its editors. The view refreshes
+ * Each tree is a header that opens and closes it, each accessor a row showing
+ * its name and current text, followed by its editors, and each action a row
+ * that runs it when pressed, dimmed while it is not ready. The view refreshes
  * itself each frame. Drive or receive a value with Bridge::feed and
  * Bridge::deliver on value():
  *
@@ -146,6 +147,9 @@ public:
     /** @brief Element id of the label row of an accessor in tree(). */
     [[nodiscard]] std::optional<uint32_t> row(const Accessor& accessor) const;
 
+    /** @brief Element id of the row of an action in tree(). */
+    [[nodiscard]] std::optional<uint32_t> row(const AccessorAction& action) const;
+
     /** @brief Remove every element and binding. Safe to call again. */
     void close();
 
@@ -157,6 +161,12 @@ private:
     struct Row {
         const Accessor* accessor {};
         uint32_t id {};
+    };
+
+    struct ActionRow {
+        const AccessorAction* action {};
+        uint32_t id {};
+        bool ready { true };
     };
 
     /** One tree on screen: its header owns its rows, editors and child headers. */
@@ -176,6 +186,7 @@ private:
     std::shared_ptr<Arranged> build_tree(AccessorTree& tree, uint32_t depth,
         const std::shared_ptr<Arranged>& parent, uint32_t owner, std::optional<bool> open = std::nullopt);
     std::shared_ptr<Arranged> build_row(Accessor& accessor);
+    std::shared_ptr<Arranged> build_action(AccessorAction& action);
     void rebuild(AccessorTree& tree);
     void tick();
 
@@ -188,6 +199,7 @@ private:
 
     std::shared_ptr<Arranged> m_root;
     std::vector<Row> m_rows;
+    std::vector<ActionRow> m_actions;
     std::vector<std::pair<uint32_t, std::function<void()>>> m_watched;
     std::vector<Branch> m_branches;
     uint32_t m_owner {};

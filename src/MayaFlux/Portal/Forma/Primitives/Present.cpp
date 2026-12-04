@@ -4,6 +4,8 @@
 
 #include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Portal/Forma/Context.hpp"
+#include "MayaFlux/Portal/Forma/Internal/TextSlice.hpp"
+#include "MayaFlux/Portal/Text/TextRun.hpp"
 #include "MayaFlux/Portal/Forma/Layer.hpp"
 #include "MayaFlux/Portal/Text/InkPress.hpp"
 #include "MayaFlux/Portal/Text/TypeFaceFoundry.hpp"
@@ -14,6 +16,9 @@ namespace {
 
     constexpr float k_row_padding = 8.F;
     constexpr float k_row_fallback = 24.F;
+    constexpr glm::vec4 k_action_fill { 0.2F, 0.23F, 0.31F, 1.F };
+    constexpr glm::vec4 k_ready_text { 0.9F, 0.9F, 0.92F, 1.F };
+    constexpr glm::vec4 k_idle_text { 0.5F, 0.5F, 0.55F, 1.F };
 
     Portal::Text::PressParams row_params(glm::uvec2 dims)
     {
@@ -112,6 +117,10 @@ std::shared_ptr<Arranged> Presented::build_tree(AccessorTree& tree, uint32_t dep
         m_owner = id;
         body->add(build_row(accessor));
     }
+    for (auto& action : tree.actions) {
+        m_owner = id;
+        body->add(build_action(action));
+    }
     for (auto& subtree : tree.trees)
         body->add(build_tree(subtree, depth + 1, body, id));
     m_owner = 0;
@@ -149,6 +158,7 @@ void Presented::rebuild(AccessorTree& tree)
 
     m_surface.destroy(old.header);
     std::erase_if(m_rows, [&](const Row& row) { return !m_surface.layer().get(row.id); });
+    std::erase_if(m_actions, [&](const ActionRow& row) { return !m_surface.layer().get(row.id); });
     std::erase_if(m_branches, [&](const Branch& branch) { return !m_surface.layer().get(branch.header); });
 
     auto node = build_tree(tree, old.depth, old.parent, old.owner, open);
@@ -198,6 +208,30 @@ std::shared_ptr<Arranged> Presented::build_row(Accessor& accessor)
     return line;
 }
 
+std::shared_ptr<Arranged> Presented::build_action(AccessorAction& action)
+{
+    const Kinesis::AABB2D first { .min = { m_options.area.min.x, m_options.area.max.y - 0.1F }, .max = m_options.area.max };
+
+    auto params = row_params({ 64, static_cast<uint32_t>(m_row_pixels) });
+    params.background = k_action_fill;
+    auto element = Element {}
+                       .with_name(action.name)
+                       .with_bounds(first)
+                       .with_buffer(internal::atelier().batch_slice(m_surface, Graphics::PrimitiveTopology::TRIANGLE_LIST))
+                       .with_text(action.name, params, first);
+    const uint32_t id = m_surface.layer().add(element).id();
+    m_actions.push_back({ .action = &action, .id = id });
+    adopt(id);
+
+    surface().ctx().on_press(id, IO::MouseButtons::Left,
+        [weak = weak_from_this(), target = &action](uint32_t, glm::vec2) {
+            if (const auto view = weak.lock(); view && !view->m_closed)
+                static_cast<void>(target->run());
+        });
+
+    return Arranged::element(m_surface.layer_ptr(), id, { .pixels = { 0.F, m_row_pixels }, .share = { 1.F, 0.F } });
+}
+
 void Presented::tick()
 {
     if (m_closed)
@@ -206,6 +240,17 @@ void Presented::tick()
     std::erase_if(m_watched, [this](const auto& watched) { return !m_surface.layer().get(watched.first); });
     for (size_t i = 0; i < m_watched.size(); ++i)
         m_watched[i].second();
+
+    for (auto& row : m_actions) {
+        auto* element = m_surface.layer().get(row.id);
+        if (!element || !element->visible || !element->text_slice || row.ready == row.action->ready())
+            continue;
+
+        row.ready = !row.ready;
+        auto params = element->text_slice->run().params();
+        params.color = row.ready ? k_ready_text : k_idle_text;
+        element->set_text(row.action->name, params);
+    }
 
     for (const auto& row : m_rows) {
         auto* element = m_surface.layer().get(row.id);
@@ -256,6 +301,15 @@ std::optional<uint32_t> Presented::row(const Accessor& accessor) const
     return found ? std::optional(found->id) : std::nullopt;
 }
 
+std::optional<uint32_t> Presented::row(const AccessorAction& action) const
+{
+    if (m_closed)
+        return std::nullopt;
+
+    const auto found = std::ranges::find(m_actions, &action, &ActionRow::action);
+    return found == m_actions.end() ? std::nullopt : std::optional(found->id);
+}
+
 void Presented::close()
 {
     if (m_closed)
@@ -266,6 +320,7 @@ void Presented::close()
     m_surface.destroy(m_anchor);
     m_branches.clear();
     m_rows.clear();
+    m_actions.clear();
     m_watched.clear();
 }
 

@@ -264,6 +264,59 @@ template <typename T>
 }
 
 /**
+ * @struct AccessorAction
+ * @brief Something to do, beside the values of a tree: a name, a key and a call.
+ */
+struct AccessorAction {
+    std::string name;
+
+    /** @brief FacetMember<&S::method>::id() for a method, otherwise whatever the maker chose. */
+    const void* key {};
+
+    std::function<void()> invoke;
+
+    /** @brief Whether it can be done now. Always, when empty. */
+    std::function<bool()> enabled;
+
+    Facets facets;
+
+    [[nodiscard]] bool ready() const { return invoke && (!enabled || enabled()); }
+
+    /** @return False, doing nothing, when not ready. */
+    bool run() const
+    {
+        if (!ready())
+            return false;
+        invoke();
+        return true;
+    }
+};
+
+/**
+ * @brief A method of an object that takes nothing, held weakly.
+ *
+ * Default arguments are not part of a member pointer: for a method that has
+ * them, or takes any, fill an AccessorAction with a lambda.
+ *
+ * @tparam Method Such as `&Earshot::start`.
+ */
+template <auto Method, typename S>
+    requires std::is_member_function_pointer_v<decltype(Method)> && std::invocable<decltype(Method), S&>
+[[nodiscard]] AccessorAction action(const std::shared_ptr<S>& object, std::string name)
+{
+    const std::weak_ptr<S> weak = object;
+    return {
+        .name = std::move(name),
+        .key = FacetMember<Method>::id(),
+        .invoke = [weak] {
+            if (const auto held = weak.lock())
+                std::invoke(Method, *held);
+        },
+        .enabled = [weak] { return !weak.expired(); },
+    };
+}
+
+/**
  * @struct AccessorSource
  * @brief A snapshot several accessors read from, so one read of their owner serves them all.
  */
@@ -291,6 +344,8 @@ struct AccessorTree {
 
     std::vector<Accessor> values;
     std::vector<AccessorTree> trees;
+
+    std::vector<AccessorAction> actions;
 
     /** @brief Snapshots the accessors here read from. */
     std::vector<AccessorSource> sources;
@@ -327,6 +382,23 @@ struct AccessorTree {
 
     /** @return The accessor added. Invalid after the next add. */
     Accessor& add(Accessor value) { return values.emplace_back(std::move(value)); }
+
+    /** @return The action added. Invalid after the next add. */
+    AccessorAction& add(AccessorAction value) { return actions.emplace_back(std::move(value)); }
+
+    /** @brief The first action with this key here or below, or null. */
+    [[nodiscard]] AccessorAction* find_action(const void* of) noexcept
+    {
+        for (auto& action : actions) {
+            if (action.key == of)
+                return &action;
+        }
+        for (auto& tree : trees) {
+            if (auto* found = tree.find_action(of))
+                return found;
+        }
+        return nullptr;
+    }
 
     /**
      * @brief The first tree with this key here or below, or null.
@@ -368,7 +440,62 @@ struct AccessorTree {
 template <typename S>
 using Locate = std::function<std::shared_ptr<S>()>;
 
+/**
+ * @struct Reach
+ * @brief How a value is looked at and changed, wherever it is held.
+ *
+ * Each calls the function given with the value, or not at all once it is not
+ * there. A change may be made on the value itself or on a copy written back.
+ */
+template <typename S>
+struct Reach {
+    std::function<void(const std::function<void(const S&)>&)> see;
+
+    /** @brief Empty when the value cannot be changed. */
+    std::function<void(const std::function<void(S&)>&)> change;
+};
+
 namespace detail {
+
+    template <typename S>
+    [[nodiscard]] Reach<S> reach_of(Locate<S> locate)
+    {
+        return {
+            .see = [locate](const std::function<void(const S&)>& fn) {
+                if (const auto held = locate())
+                    fn(*held);
+            },
+            .change = [locate](const std::function<void(S&)>& fn) {
+                if (const auto held = locate())
+                    fn(*held);
+            },
+        };
+    }
+
+    /** Part of a value, found by @p get, which gives a pointer into it or null. */
+    template <typename Inner, bool Writable, typename S, typename Get>
+    [[nodiscard]] Reach<Inner> within(const Reach<S>& outer, Get get)
+    {
+        Reach<Inner> out {
+            .see = [outer, get](const std::function<void(const Inner&)>& fn) {
+                outer.see([&](const S& value) {
+                    if (const Inner* inner = get(value))
+                        fn(*inner);
+                });
+            },
+        };
+        if constexpr (Writable) {
+            if (outer.change) {
+                out.change = [outer, get](const std::function<void(Inner&)>& fn) {
+                    outer.change([&](S& value) {
+                        if (Inner* inner = get(value))
+                            fn(*inner);
+                    });
+                };
+            }
+        }
+        return out;
+    }
 
     /** @brief Whether T is a shared_ptr to a described struct. */
     template <typename T>
@@ -407,110 +534,118 @@ namespace detail {
     template <typename T>
     using element_object_t = typename ElementObject<std::remove_cv_t<T>>::type;
 
-    /** The object an element of a container is, or points to. */
-    template <typename Owner, typename Element>
-    [[nodiscard]] auto element_object(const std::shared_ptr<Owner>& owner, Element& element)
+    /** The object behind a shared_ptr found through a reach, as a reach of its own. */
+    template <typename Pointer>
+    [[nodiscard]] auto pointee_of(const Reach<Pointer>& holder)
     {
-        if constexpr (DescribedPointee<std::remove_cv_t<Element>>::value) {
-            return element;
+        using Object = typename Pointer::element_type;
+        return Locate<Object>([holder]() -> std::shared_ptr<Object> {
+            std::shared_ptr<Object> out;
+            holder.see([&](const Pointer& held) { out = held; });
+            return out;
+        });
+    }
+
+    /** An element of a container: itself, or what it points to. */
+    template <typename Element>
+    [[nodiscard]] Reach<element_object_t<Element>> opened(Reach<Element> element)
+    {
+        if constexpr (DescribedPointee<Element>::value) {
+            return reach_of<element_object_t<Element>>(pointee_of(element));
         } else {
-            return std::shared_ptr<Element>(owner, &element);
+            return element;
         }
     }
 
     using Visited = std::vector<const void*>;
 
     template <typename S>
-    [[nodiscard]] AccessorTree tree_of(const Locate<S>& locate, std::string name, Visited visited);
+    [[nodiscard]] AccessorTree tree_of(const Reach<S>& reach, std::string name, Visited visited);
 
     /** The subtree a member makes: a struct, a pointer to one, or a container or optional of them. */
     template <typename Held>
-    [[nodiscard]] AccessorTree branch_of(const Locate<Held>& locate, std::string name, const Visited& visited)
+    [[nodiscard]] AccessorTree branch_of(const Reach<Held>& reach, std::string name, const Visited& visited)
     {
         if constexpr (Reflect::Described<Held>) {
-            return tree_of<Held>(locate, std::move(name), visited);
+            return tree_of<Held>(reach, std::move(name), visited);
 
         } else if constexpr (DescribedPointee<Held>::value) {
             using Object = typename Held::element_type;
-            const auto pointed = [locate]() -> std::shared_ptr<Object> {
-                const auto holder = locate();
-                return holder ? *holder : nullptr;
-            };
+            const Locate<Object> pointed = pointee_of(reach);
             AccessorTree tree;
             const auto now = pointed();
             const bool seen = now && std::ranges::find(visited, static_cast<const void*>(now.get())) != visited.end();
             if (now && !seen)
-                tree = tree_of<Object>(pointed, name, visited);
+                tree = tree_of<Object>(reach_of<Object>(pointed), name, visited);
             tree.name = name;
             tree.stale = [pointed, was = static_cast<const void*>(now.get())] { return pointed().get() != was; };
-            tree.remake = [locate, name, visited] { return branch_of<Held>(locate, name, visited); };
+            tree.remake = [reach, name, visited] { return branch_of<Held>(reach, name, visited); };
             return tree;
 
         } else if constexpr (DescribedSequence<Held>) {
-            using Element = std::remove_reference_t<std::ranges::range_reference_t<Held>>;
-            using Object = element_object_t<Element>;
+            using Reference = std::remove_reference_t<std::ranges::range_reference_t<Held>>;
+            using Element = std::remove_const_t<Reference>;
             AccessorTree tree { .name = name };
-            const auto holder = locate();
-            const size_t count = holder ? std::ranges::size(*holder) : 0;
-            for (size_t i = 0; i < count; ++i) {
-                const Locate<Object> element = [locate, i]() -> std::shared_ptr<Object> {
-                    const auto held = locate();
-                    if (!held || i >= std::ranges::size(*held))
-                        return nullptr;
-                    return element_object(held, (*held)[i]);
-                };
-                tree.trees.push_back(tree_of<Object>(element, std::format("[{}]", i), visited));
-            }
-            tree.stale = [locate, count] {
-                const auto held = locate();
-                return (held ? std::ranges::size(*held) : 0) != count;
+            const auto count_of = [reach] {
+                size_t count = 0;
+                reach.see([&](const Held& held) { count = std::ranges::size(held); });
+                return count;
             };
-            tree.remake = [locate, name, visited] { return branch_of<Held>(locate, name, visited); };
+            const size_t count = count_of();
+            for (size_t i = 0; i < count; ++i) {
+                auto element = within<Element, !std::is_const_v<Reference>>(reach, [i](auto& held) {
+                    return i < std::ranges::size(held) ? &held[i] : nullptr;
+                });
+                tree.trees.push_back(tree_of(opened(std::move(element)), std::format("[{}]", i), visited));
+            }
+            tree.stale = [count_of, count] { return count_of() != count; };
+            tree.remake = [reach, name, visited] { return branch_of<Held>(reach, name, visited); };
             return tree;
 
         } else if constexpr (DescribedMap<Held>) {
             using Key = typename Held::key_type;
             using Mapped = typename Held::mapped_type;
-            using Object = element_object_t<Mapped>;
             AccessorTree tree { .name = name };
             std::vector<Key> keys;
-            if (const auto held = locate()) {
-                for (const auto& [key, mapped] : *held)
+            reach.see([&](const Held& held) {
+                for (const auto& [key, mapped] : held)
                     keys.push_back(key);
-            }
+            });
             for (const auto& key : keys) {
-                const Locate<Object> element = [locate, key]() -> std::shared_ptr<Object> {
-                    const auto held = locate();
-                    if (!held)
-                        return nullptr;
-                    const auto found = held->find(key);
-                    return found == held->end() ? nullptr : element_object(held, found->second);
-                };
-                tree.trees.push_back(tree_of<Object>(element, value_text(key), visited));
+                auto element = within<Mapped, true>(reach, [key](auto& held) {
+                    const auto found = held.find(key);
+                    return found == held.end() ? nullptr : &found->second;
+                });
+                tree.trees.push_back(tree_of(opened(std::move(element)), value_text(key), visited));
             }
-            tree.stale = [locate, keys] {
-                const auto held = locate();
-                if (!held)
-                    return !keys.empty();
-                return held->size() != keys.size()
-                    || std::ranges::any_of(keys, [&](const Key& key) { return held->find(key) == held->end(); });
+            tree.stale = [reach, keys] {
+                bool changed = !keys.empty();
+                reach.see([&](const Held& held) {
+                    changed = held.size() != keys.size()
+                        || std::ranges::any_of(keys, [&](const Key& key) { return held.find(key) == held.end(); });
+                });
+                return changed;
             };
-            tree.remake = [locate, name, visited] { return branch_of<Held>(locate, name, visited); };
+            tree.remake = [reach, name, visited] { return branch_of<Held>(reach, name, visited); };
             return tree;
 
         } else {
             using Object = typename Held::value_type;
-            const Locate<Object> inside = [locate]() -> std::shared_ptr<Object> {
-                const auto held = locate();
-                return held && *held ? std::shared_ptr<Object>(held, &**held) : nullptr;
+            const Reach<Object> inside = within<Object, true>(reach, [](auto& held) {
+                return held ? &*held : nullptr;
+            });
+            const auto engaged_now = [inside] {
+                bool engaged = false;
+                inside.see([&](const Object&) { engaged = true; });
+                return engaged;
             };
-            const bool engaged = inside() != nullptr;
+            const bool engaged = engaged_now();
             AccessorTree tree;
             if (engaged)
                 tree = tree_of<Object>(inside, name, visited);
             tree.name = name;
-            tree.stale = [inside, engaged] { return (inside() != nullptr) != engaged; };
-            tree.remake = [locate, name, visited] { return branch_of<Held>(locate, name, visited); };
+            tree.stale = [engaged_now, engaged] { return engaged_now() != engaged; };
+            tree.remake = [reach, name, visited] { return branch_of<Held>(reach, name, visited); };
             return tree;
         }
     }
@@ -543,6 +678,42 @@ namespace detail {
 
 } // namespace detail
 
+namespace detail {
+
+    template <auto Member, Reflect::Described S>
+    [[nodiscard]] Accessor member_in(const Reach<S>& reach)
+    {
+        using Declared = std::remove_reference_t<decltype(std::declval<S&>().*Member)>;
+        using Held = std::remove_const_t<Declared>;
+        std::string name(Reflect::member_name<Member, S>());
+
+        Accessor out;
+        if constexpr (std::copy_constructible<Held>) {
+            std::function<void(const Held&)> write;
+            if constexpr (!std::is_const_v<Declared> && std::is_copy_assignable_v<Held>) {
+                if (reach.change) {
+                    write = [change = reach.change](const Held& value) {
+                        change([&](S& held) { held.*Member = value; });
+                    };
+                }
+            }
+            out = held_accessor<Held>(
+                [see = reach.see]() -> std::optional<Held> {
+                    std::optional<Held> result;
+                    see([&](const S& held) { result.emplace(held.*Member); });
+                    return result;
+                },
+                std::move(write), std::move(name));
+        } else {
+            out.name = std::move(name);
+            out.type = typeid(Held);
+        }
+        out.key = FacetMember<Member>::id();
+        return out;
+    }
+
+} // namespace detail
+
 /**
  * @brief A data member of a described struct found through @p locate.
  *
@@ -555,31 +726,7 @@ namespace detail {
 template <auto Member, Reflect::Described S>
 [[nodiscard]] Accessor member_at(const Locate<S>& locate)
 {
-    using Declared = std::remove_reference_t<decltype(std::declval<S&>().*Member)>;
-    using Held = std::remove_const_t<Declared>;
-    std::string name(Reflect::member_name<Member, S>());
-
-    Accessor out;
-    if constexpr (std::copy_constructible<Held>) {
-        std::function<void(const Held&)> write;
-        if constexpr (!std::is_const_v<Declared> && std::is_copy_assignable_v<Held>) {
-            write = [locate](const Held& value) {
-                if (const auto held = locate())
-                    (*held).*Member = value;
-            };
-        }
-        out = detail::held_accessor<Held>(
-            [locate]() -> std::optional<Held> {
-                const auto held = locate();
-                return held ? std::optional<Held>((*held).*Member) : std::nullopt;
-            },
-            std::move(write), std::move(name));
-    } else {
-        out.name = std::move(name);
-        out.type = typeid(Held);
-    }
-    out.key = FacetMember<Member>::id();
-    return out;
+    return detail::member_in<Member, S>(detail::reach_of<S>(locate));
 }
 
 /** @brief A data member of a described struct, held weakly: once it is gone nothing is read or written. */
@@ -592,33 +739,30 @@ template <auto Member, Reflect::Described S>
 namespace detail {
 
     template <typename S>
-    [[nodiscard]] AccessorTree tree_of(const Locate<S>& locate, std::string name, Visited visited)
+    [[nodiscard]] AccessorTree tree_of(const Reach<S>& reach, std::string name, Visited visited)
     {
         AccessorTree tree { .name = std::move(name) };
-        const auto now = locate();
-        if (!now)
+        const void* at = nullptr;
+        reach.see([&](const S& value) { at = &value; });
+        if (!at)
             return tree;
-        visited.push_back(now.get());
+        visited.push_back(at);
 
         std::apply(
             [&](const auto&... entry) {
                 (
                     [&](const auto& described) {
                         constexpr auto pointer = std::remove_cvref_t<decltype(described)>::pointer;
-                        using Held = std::remove_cvref_t<decltype(std::declval<S&>().*pointer)>;
+                        using Declared = std::remove_reference_t<decltype(std::declval<S&>().*pointer)>;
+                        using Held = std::remove_cv_t<Declared>;
                         if constexpr (Branching<Held>) {
-                            const Locate<Held> inner = [locate]() -> std::shared_ptr<Held> {
-                                const auto held = locate();
-                                if (!held)
-                                    return nullptr;
-                                auto* member_of = &((*held).*pointer);
-                                return std::shared_ptr<Held>(held, const_cast<Held*>(member_of));
-                            };
+                            const Reach<Held> inner = within<Held, !std::is_const_v<Declared>>(
+                                reach, [](auto& value) { return &(value.*pointer); });
                             auto branch = branch_of<Held>(inner, std::string(described.name), visited);
                             branch.key = FacetMember<pointer>::id();
                             tree.trees.push_back(std::move(branch));
                         } else {
-                            tree.add(member_at<pointer, S>(locate));
+                            tree.add(member_in<pointer, S>(reach));
                         }
                     }(entry),
                     ...);
@@ -640,8 +784,38 @@ namespace detail {
 template <Reflect::Described S>
 [[nodiscard]] AccessorTree members(const std::shared_ptr<S>& object)
 {
-    return detail::tree_of<S>([weak = std::weak_ptr<S>(object)] { return weak.lock(); },
+    const std::weak_ptr<S> weak = object;
+    return detail::tree_of<S>(detail::reach_of<S>([weak] { return weak.lock(); }),
         std::string(Reflect::short_type_name<S>()), {});
+}
+
+/**
+ * @brief Every member of a described value reached by a read and a write.
+ *
+ * For a value that has no address of its own to hold: each read takes a copy,
+ * and each change writes a whole copy back with one thing different.
+ */
+template <Reflect::Described S>
+    requires std::copy_constructible<S>
+[[nodiscard]] AccessorTree members(Access<S> access, std::string name)
+{
+    Reach<S> reach {
+        .see = [read = access.read](const std::function<void(const S&)>& fn) {
+            if (!read)
+                return;
+            if (const auto value = read())
+                fn(*value);
+        },
+    };
+    if (access.read && access.write) {
+        reach.change = [read = access.read, write = access.write](const std::function<void(S&)>& fn) {
+            if (auto value = read()) {
+                fn(*value);
+                write(*value);
+            }
+        };
+    }
+    return detail::tree_of<S>(reach, std::move(name), {});
 }
 
 /**
