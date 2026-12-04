@@ -41,14 +41,14 @@ std::shared_ptr<Presented> present(AccessorTree tree, Surface& surface, PresentO
         return nullptr;
     }
 
-    std::shared_ptr<Presented> view(new Presented(std::move(tree), surface, std::move(options)));
+    std::shared_ptr<Presented> view(new Presented(surface, std::move(options)));
+    view->m_values = internal::atelier().bridge().mirror(std::move(tree));
     view->build();
     return view;
 }
 
-Presented::Presented(AccessorTree tree, Surface surface, PresentOptions options)
-    : m_tree(std::move(tree))
-    , m_surface(std::move(surface))
+Presented::Presented(Surface surface, PresentOptions options)
+    : m_surface(std::move(surface))
     , m_options(std::move(options))
     , m_row_pixels(m_options.row_pixels > 0.F ? m_options.row_pixels : font_row_pixels())
 {
@@ -62,16 +62,26 @@ Bridge& Presented::bridge()
 void Presented::build()
 {
     m_anchor = m_surface.layer().add(Element {}.with_name("presented").non_interactive()).id();
-    m_root = build_tree(m_tree, 0);
-    adopt(m_root->follow(m_surface));
+    m_values->tree().refresh();
+    m_root = build_tree(m_values->tree(), 0, nullptr, m_anchor);
+
+    m_surface.ctx().on_resize(m_anchor, [weak = weak_from_this()](uint32_t width, uint32_t height) {
+        if (const auto view = weak.lock(); view && !view->m_closed)
+            view->m_root->arrange(view->m_options.area, { width, height });
+    });
     arrange(m_options.area);
 
+    m_values->on_reshape([weak = weak_from_this()](AccessorTree& changed) {
+        if (const auto view = weak.lock())
+            view->rebuild(changed);
+    });
     bridge().spawn_sync(m_surface.layer(), m_anchor, [self = shared_from_this()] { self->tick(); });
 }
 
-std::shared_ptr<Arranged> Presented::build_tree(AccessorTree& tree, uint32_t depth)
+std::shared_ptr<Arranged> Presented::build_tree(AccessorTree& tree, uint32_t depth,
+    const std::shared_ptr<Arranged>& parent, uint32_t owner, std::optional<bool> was_open)
 {
-    const bool open = m_options.open ? m_options.open(tree, depth) : depth == 0;
+    const bool open = was_open.value_or(m_options.open ? m_options.open(tree, depth) : depth == 0);
     const auto extent = m_surface.extent();
     const float height = m_row_pixels * 2.F / static_cast<float>(std::max(extent.y, 1U));
 
@@ -83,22 +93,28 @@ std::shared_ptr<Arranged> Presented::build_tree(AccessorTree& tree, uint32_t dep
             m_surface, cursor, height);
 
     const uint32_t id = header->header_id;
-    adopt(id);
-    m_headers.emplace_back(tree.key, id);
+    m_surface.layer().own(owner, id);
 
     auto body = Arranged::group(column());
     body->claim.share = { 1.F, 0.F };
-    for (auto& accessor : tree.values) {
-        if (!accessor.key)
-            accessor.key = &accessor;
-        body->add(build_row(accessor));
-    }
-    for (auto& subtree : tree.trees)
-        body->add(build_tree(subtree, depth + 1));
-
     auto indent = Arranged::leaf({ .pixels = { m_options.indent_pixels, 0.F } }, {});
     auto folding = Arranged::group(Forma::row(), { indent, body });
     folding->hidden = !open;
+
+    auto title = Arranged::element(m_surface.layer_ptr(), id, { .pixels = { 0.F, m_row_pixels } },
+        [header](const Kinesis::AABB2D& box) { header->reposition(box); });
+    auto node = Arranged::group(column(), { title, folding });
+
+    m_branches.push_back(
+        { .tree = &tree, .header = id, .owner = owner, .depth = depth, .node = node, .parent = parent, .title = header });
+
+    for (auto& accessor : tree.values) {
+        m_owner = id;
+        body->add(build_row(accessor));
+    }
+    for (auto& subtree : tree.trees)
+        body->add(build_tree(subtree, depth + 1, body, id));
+    m_owner = 0;
 
     surface().ctx().subscribe(id,
         [] {
@@ -116,10 +132,34 @@ std::shared_ptr<Arranged> Presented::build_tree(AccessorTree& tree, uint32_t dep
             view->m_root->rearrange();
         });
 
-    auto title = Arranged::element(m_surface.layer_ptr(), id, { .pixels = { 0.F, m_row_pixels } },
-        [header](const Kinesis::AABB2D& box) { header->reposition(box); });
+    return node;
+}
 
-    return Arranged::group(column(), { title, folding });
+void Presented::rebuild(AccessorTree& tree)
+{
+    if (m_closed)
+        return;
+
+    const auto found = std::ranges::find(m_branches, &tree, &Branch::tree);
+    if (found == m_branches.end())
+        return;
+
+    const Branch old = *found;
+    const bool open = old.title->open->value;
+
+    m_surface.destroy(old.header);
+    std::erase_if(m_rows, [&](const Row& row) { return !m_surface.layer().get(row.id); });
+    std::erase_if(m_branches, [&](const Branch& branch) { return !m_surface.layer().get(branch.header); });
+
+    auto node = build_tree(tree, old.depth, old.parent, old.owner, open);
+    if (old.parent)
+        std::ranges::replace(old.parent->children, old.node, node);
+    else
+        m_root = node;
+
+    m_values->tree().refresh();
+    arrange(m_options.area);
+    tick();
 }
 
 std::shared_ptr<Arranged> Presented::build_row(Accessor& accessor)
@@ -196,14 +236,12 @@ const Presented::Row* Presented::row_of(const Accessor& accessor) const
 
 std::optional<uint32_t> Presented::header(const void* key) const
 {
-    if (m_closed || m_headers.empty())
+    if (m_closed || m_branches.empty())
         return std::nullopt;
-    if (!key)
-        return m_headers.front().second;
 
-    for (const auto& [held, id] : m_headers) {
-        if (held == key)
-            return id;
+    for (const auto& branch : m_branches) {
+        if (key ? branch.tree->key == key : branch.depth == 0)
+            return branch.header;
     }
     return std::nullopt;
 }
@@ -220,14 +258,10 @@ void Presented::close()
         return;
     m_closed = true;
 
-    if (internal::atelier().is_initialized()) {
-        for (const auto& [accessor, value] : m_values)
-            bridge().unbind(value.ref);
-    }
+    m_values->close();
     m_surface.destroy(m_anchor);
-
-    m_headers.clear();
-    m_values.clear();
+    m_branches.clear();
+    m_rows.clear();
 }
 
 } // namespace MayaFlux::Portal::Forma

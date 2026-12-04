@@ -4,8 +4,11 @@
 #include "PickImage.hpp"
 #include "Plot/DeviceBuilder.hpp"
 #include "Primitives/Picker.hpp"
+#include "Primitives/Present.hpp"
 #include "Primitives/Prompt.hpp"
 #include "Tend.hpp"
+
+#include "MayaFlux/Transitive/Facet/AccessorSources.hpp"
 
 namespace MayaFlux::Core {
 struct WindowCreateInfo;
@@ -348,5 +351,33 @@ MAYAFLUX_API void inspect(const std::shared_ptr<Nodes::Network::NodeNetwork>& ne
  * @brief Open a dedicated window inspecting a single Event.
  */
 MAYAFLUX_API void inspect(const std::shared_ptr<Vruta::Event>& ev, std::string_view name = {});
+
+/**
+ * @brief Open a window presenting a tree.
+ * @param tree What to show.
+ * @param title Window title, the tree's name when empty.
+ * @return The view, or null when Forma is not running.
+ */
+MAYAFLUX_API std::shared_ptr<Presented> inspect(AccessorTree tree, std::string_view title = {});
+
+/**
+ * @brief Open a window on any struct with MF_DESCRIBE, or any host of controls, with nothing registered.
+ *
+ * A host shows its controls, other types their members. Nodes, networks, buffers
+ * and events keep their own inspections above; pass controls(object) to see one's
+ * controls.
+ */
+template <typename T>
+    requires(Reflect::Described<T> || ControlHost<T>)
+    && (!std::derived_from<T, Nodes::Node>) && (!std::derived_from<T, Nodes::Network::NodeNetwork>)
+    && (!std::derived_from<T, Buffers::Buffer>) && (!std::derived_from<T, Vruta::Event>)
+std::shared_ptr<Presented> inspect(const std::shared_ptr<T>& object, std::string_view title = {})
+{
+    if constexpr (ControlHost<T>) {
+        return inspect(controls(object), title);
+    } else {
+        return inspect(members(object), title);
+    }
+}
 
 } // namespace MayaFlux::Portal::Forma

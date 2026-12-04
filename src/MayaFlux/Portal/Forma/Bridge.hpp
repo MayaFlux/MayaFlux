@@ -5,6 +5,10 @@
 #include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Transitive/Facet/Access.hpp"
 
+namespace MayaFlux {
+struct AccessorTree;
+}
+
 namespace MayaFlux::Core {
 class Window;
 }
@@ -27,6 +31,8 @@ class Constant;
 }
 
 namespace MayaFlux::Portal::Forma {
+
+class Mirrored;
 
 /**
  * @brief Layer-scoped element identity. Element ids are unique only within
@@ -500,6 +506,22 @@ public:
         return handles;
     }
 
+    /** @brief attach() on a layer the Bridge keeps for states that belong to nothing drawn. */
+    template <typename T>
+    void attach(const std::shared_ptr<MappedState<T>>& state)
+    {
+        attach(*loose_layer(), state);
+    }
+
+    /**
+     * @brief Keep a whole tree live: a state for each value asked of the result,
+     *        its owner read once a frame, containers followed as they change.
+     */
+    [[nodiscard]] std::shared_ptr<Mirrored> mirror(AccessorTree tree);
+
+    /** @brief Expires with the Bridge, for what holds a pointer to it. */
+    [[nodiscard]] std::weak_ptr<void> alive() const noexcept { return m_alive; }
+
     /** @brief Remove one stage or sink. Safe from inside one, and for a handle already released. */
     void release(const BindingHandle& handle);
 
@@ -966,6 +988,11 @@ private:
 
     /** Ids for attached states, above any a Layer hands out. */
     uint32_t m_next_loose { 0x80000000U };
+
+    std::shared_ptr<Layer> m_loose;
+    std::shared_ptr<void> m_alive { std::make_shared<char>() };
+
+    const std::shared_ptr<Layer>& loose_layer();
 
     std::map<std::weak_ptr<Layer>, std::unordered_map<uint32_t, ElementRecord>, std::owner_less<>> m_records;
     std::map<std::weak_ptr<Layer>, std::vector<std::string>, std::owner_less<>> m_layer_tasks;

@@ -48,8 +48,8 @@ namespace detail {
 
 /**
  * @brief A value as text: a number, `true` or `false`, a string, an enumerator
- *        name, or space separated components. Any other type gives its short
- *        type name.
+ *        name, or space separated components or elements of a sequence of
+ *        numbers. Any other type gives its short type name.
  */
 template <typename T>
 [[nodiscard]] std::string value_text(const T& value)
@@ -79,6 +79,18 @@ template <typename T>
             out += std::format("{}", value[i]);
         }
         return out;
+    } else if constexpr (std::ranges::input_range<const T>) {
+        if constexpr (std::is_arithmetic_v<std::ranges::range_value_t<const T>>) {
+            std::string out;
+            for (const auto element : value) {
+                if (!out.empty())
+                    out += ' ';
+                out += value_text(element);
+            }
+            return out;
+        } else {
+            return std::string(Reflect::short_type_name<T>());
+        }
     } else {
         return std::string(Reflect::short_type_name<T>());
     }
@@ -196,8 +208,24 @@ template <typename T>
 }
 
 /**
+ * @struct AccessorSource
+ * @brief A snapshot several accessors read from, so one read of their owner serves them all.
+ */
+struct AccessorSource {
+    /** @brief Take a snapshot now. Reads answer from it until the next one. */
+    std::function<void()> refresh;
+
+    /** @brief Drop the snapshot, so reads go to the owner again. */
+    std::function<void()> release;
+};
+
+/**
  * @struct AccessorTree
  * @brief Accessors under a name, and further trees of them.
+ *
+ * A tree of a container or of an optional object has the shape its source had
+ * when made. stale() says that shape has changed and remake() makes the tree
+ * again; both are empty for a tree whose shape cannot change.
  */
 struct AccessorTree {
     std::string name;
@@ -207,6 +235,39 @@ struct AccessorTree {
 
     std::vector<Accessor> values;
     std::vector<AccessorTree> trees;
+
+    /** @brief Snapshots the accessors here read from. */
+    std::vector<AccessorSource> sources;
+
+    std::function<bool()> stale;
+    std::function<AccessorTree()> remake;
+
+    /**
+     * @brief Take every snapshot here and below.
+     *
+     * Once called, reads answer from the snapshot until it is called again or
+     * release() drops it, so call it where reading starts, such as once a frame.
+     */
+    void refresh() const
+    {
+        for (const auto& source : sources) {
+            if (source.refresh)
+                source.refresh();
+        }
+        for (const auto& tree : trees)
+            tree.refresh();
+    }
+
+    /** @brief Drop every snapshot here and below. */
+    void release() const
+    {
+        for (const auto& source : sources) {
+            if (source.release)
+                source.release();
+        }
+        for (const auto& tree : trees)
+            tree.release();
+    }
 
     /** @return The accessor added. Invalid after the next add. */
     Accessor& add(Accessor value) { return values.emplace_back(std::move(value)); }
@@ -245,7 +306,163 @@ struct AccessorTree {
     }
 };
 
+/**
+ * @brief Finds an object again each time it is wanted, or returns null once it is not there.
+ */
+template <typename S>
+using Locate = std::function<std::shared_ptr<S>()>;
+
 namespace detail {
+
+    /** @brief Whether T is a shared_ptr to a described struct. */
+    template <typename T>
+    struct DescribedPointee : std::false_type { };
+
+    template <typename T>
+        requires Reflect::Described<T>
+    struct DescribedPointee<std::shared_ptr<T>> : std::true_type { };
+
+    /** @brief Whether a container of T opens into a tree for each element. */
+    template <typename T>
+    struct DescribedElement
+        : std::bool_constant<Reflect::Described<T> || DescribedPointee<T>::value> { };
+
+    template <typename T>
+    concept DescribedSequence = std::ranges::random_access_range<T>
+        && DescribedElement<std::ranges::range_value_t<T>>::value;
+
+    template <typename T>
+    concept DescribedMap = requires {
+        typename T::key_type;
+        typename T::mapped_type;
+    } && DescribedElement<typename T::mapped_type>::value;
+
+    /** The described type an element of a container is, or points to. */
+    template <typename T>
+    struct ElementObject {
+        using type = T;
+    };
+
+    template <typename T>
+    struct ElementObject<std::shared_ptr<T>> {
+        using type = T;
+    };
+
+    template <typename T>
+    using element_object_t = typename ElementObject<std::remove_cv_t<T>>::type;
+
+    /** The object an element of a container is, or points to. */
+    template <typename Owner, typename Element>
+    [[nodiscard]] auto element_object(const std::shared_ptr<Owner>& owner, Element& element)
+    {
+        if constexpr (DescribedPointee<std::remove_cv_t<Element>>::value) {
+            return element;
+        } else {
+            return std::shared_ptr<Element>(owner, &element);
+        }
+    }
+
+    using Visited = std::vector<const void*>;
+
+    template <typename S>
+    [[nodiscard]] AccessorTree tree_of(const Locate<S>& locate, std::string name, Visited visited);
+
+    /** The subtree a member makes: a struct, a pointer to one, or a container or optional of them. */
+    template <typename Held>
+    [[nodiscard]] AccessorTree branch_of(const Locate<Held>& locate, std::string name, const Visited& visited)
+    {
+        if constexpr (Reflect::Described<Held>) {
+            return tree_of<Held>(locate, std::move(name), visited);
+
+        } else if constexpr (DescribedPointee<Held>::value) {
+            using Object = typename Held::element_type;
+            const auto pointed = [locate]() -> std::shared_ptr<Object> {
+                const auto holder = locate();
+                return holder ? *holder : nullptr;
+            };
+            AccessorTree tree;
+            const auto now = pointed();
+            const bool seen = now && std::ranges::find(visited, static_cast<const void*>(now.get())) != visited.end();
+            if (now && !seen)
+                tree = tree_of<Object>(pointed, name, visited);
+            tree.name = name;
+            tree.stale = [pointed, was = static_cast<const void*>(now.get())] { return pointed().get() != was; };
+            tree.remake = [locate, name, visited] { return branch_of<Held>(locate, name, visited); };
+            return tree;
+
+        } else if constexpr (DescribedSequence<Held>) {
+            using Element = std::remove_reference_t<std::ranges::range_reference_t<Held>>;
+            using Object = element_object_t<Element>;
+            AccessorTree tree { .name = name };
+            const auto holder = locate();
+            const size_t count = holder ? std::ranges::size(*holder) : 0;
+            for (size_t i = 0; i < count; ++i) {
+                const Locate<Object> element = [locate, i]() -> std::shared_ptr<Object> {
+                    const auto held = locate();
+                    if (!held || i >= std::ranges::size(*held))
+                        return nullptr;
+                    return element_object(held, (*held)[i]);
+                };
+                tree.trees.push_back(tree_of<Object>(element, std::format("[{}]", i), visited));
+            }
+            tree.stale = [locate, count] {
+                const auto held = locate();
+                return (held ? std::ranges::size(*held) : 0) != count;
+            };
+            tree.remake = [locate, name, visited] { return branch_of<Held>(locate, name, visited); };
+            return tree;
+
+        } else if constexpr (DescribedMap<Held>) {
+            using Key = typename Held::key_type;
+            using Mapped = typename Held::mapped_type;
+            using Object = element_object_t<Mapped>;
+            AccessorTree tree { .name = name };
+            std::vector<Key> keys;
+            if (const auto held = locate()) {
+                for (const auto& [key, mapped] : *held)
+                    keys.push_back(key);
+            }
+            for (const auto& key : keys) {
+                const Locate<Object> element = [locate, key]() -> std::shared_ptr<Object> {
+                    const auto held = locate();
+                    if (!held)
+                        return nullptr;
+                    const auto found = held->find(key);
+                    return found == held->end() ? nullptr : element_object(held, found->second);
+                };
+                tree.trees.push_back(tree_of<Object>(element, value_text(key), visited));
+            }
+            tree.stale = [locate, keys] {
+                const auto held = locate();
+                if (!held)
+                    return !keys.empty();
+                return held->size() != keys.size()
+                    || std::ranges::any_of(keys, [&](const Key& key) { return held->find(key) == held->end(); });
+            };
+            tree.remake = [locate, name, visited] { return branch_of<Held>(locate, name, visited); };
+            return tree;
+
+        } else {
+            using Object = typename Held::value_type;
+            const Locate<Object> inside = [locate]() -> std::shared_ptr<Object> {
+                const auto held = locate();
+                return held && *held ? std::shared_ptr<Object>(held, &**held) : nullptr;
+            };
+            const bool engaged = inside() != nullptr;
+            AccessorTree tree;
+            if (engaged)
+                tree = tree_of<Object>(inside, name, visited);
+            tree.name = name;
+            tree.stale = [inside, engaged] { return (inside() != nullptr) != engaged; };
+            tree.remake = [locate, name, visited] { return branch_of<Held>(locate, name, visited); };
+            return tree;
+        }
+    }
+
+    /** Whether a member opens into a subtree and is not read as one value. */
+    template <typename Held>
+    concept Branching = Reflect::Described<Held> || DescribedPointee<Held>::value || DescribedSequence<Held>
+        || DescribedMap<Held> || (IsOptional<Held>::value && requires { requires Reflect::Described<typename Held::value_type>; });
 
     /** An accessor of what a member of type Held reads as: an EnumByte as its enum. */
     template <typename Held>
@@ -271,17 +488,16 @@ namespace detail {
 } // namespace detail
 
 /**
- * @brief A data member of a described struct.
+ * @brief A data member of a described struct found through @p locate.
  *
- * The object is held weakly: once it is gone nothing is read or written. A
- * std::optional member reads as an optional of an optional, an EnumByte as its
+ * A std::optional member reads as an optional of an optional, an EnumByte as its
  * enum. A const member, or one that cannot be assigned, is read only, and one
  * that cannot be copied has a name and no value.
  *
  * @tparam Member Pointer to the member, such as `&PitchAnalyzerConfig::refine`.
  */
 template <auto Member, Reflect::Described S>
-[[nodiscard]] Accessor member(const std::shared_ptr<S>& object)
+[[nodiscard]] Accessor member_at(const Locate<S>& locate)
 {
     using Declared = std::remove_reference_t<decltype(std::declval<S&>().*Member)>;
     using Held = std::remove_const_t<Declared>;
@@ -289,17 +505,16 @@ template <auto Member, Reflect::Described S>
 
     Accessor out;
     if constexpr (std::copy_constructible<Held>) {
-        const std::weak_ptr<S> weak = object;
         std::function<void(const Held&)> write;
         if constexpr (!std::is_const_v<Declared> && std::is_copy_assignable_v<Held>) {
-            write = [weak](const Held& value) {
-                if (const auto held = weak.lock())
+            write = [locate](const Held& value) {
+                if (const auto held = locate())
                     (*held).*Member = value;
             };
         }
         out = detail::held_accessor<Held>(
-            [weak]() -> std::optional<Held> {
-                const auto held = weak.lock();
+            [locate]() -> std::optional<Held> {
+                const auto held = locate();
                 return held ? std::optional<Held>((*held).*Member) : std::nullopt;
             },
             std::move(write), std::move(name));
@@ -311,37 +526,66 @@ template <auto Member, Reflect::Described S>
     return out;
 }
 
+/** @brief A data member of a described struct, held weakly: once it is gone nothing is read or written. */
+template <auto Member, Reflect::Described S>
+[[nodiscard]] Accessor member(const std::shared_ptr<S>& object)
+{
+    return member_at<Member, S>([weak = std::weak_ptr<S>(object)] { return weak.lock(); });
+}
+
+namespace detail {
+
+    template <typename S>
+    [[nodiscard]] AccessorTree tree_of(const Locate<S>& locate, std::string name, Visited visited)
+    {
+        AccessorTree tree { .name = std::move(name) };
+        const auto now = locate();
+        if (!now)
+            return tree;
+        visited.push_back(now.get());
+
+        std::apply(
+            [&](const auto&... entry) {
+                (
+                    [&](const auto& described) {
+                        constexpr auto pointer = std::remove_cvref_t<decltype(described)>::pointer;
+                        using Held = std::remove_cvref_t<decltype(std::declval<S&>().*pointer)>;
+                        if constexpr (Branching<Held>) {
+                            const Locate<Held> inner = [locate]() -> std::shared_ptr<Held> {
+                                const auto held = locate();
+                                if (!held)
+                                    return nullptr;
+                                auto* member_of = &((*held).*pointer);
+                                return std::shared_ptr<Held>(held, const_cast<Held*>(member_of));
+                            };
+                            auto branch = branch_of<Held>(inner, std::string(described.name), visited);
+                            branch.key = FacetMember<pointer>::id();
+                            tree.trees.push_back(std::move(branch));
+                        } else {
+                            tree.add(member_at<pointer, S>(locate));
+                        }
+                    }(entry),
+                    ...);
+            },
+            Reflect::Generated::Description<S>::members());
+        return tree;
+    }
+
+} // namespace detail
+
 /**
- * @brief Every member of a described struct, a described member struct as a tree of its own.
+ * @brief Every member of a described struct.
  *
- * No member is left out. The object is held weakly, as by member().
+ * A member that is a described struct, a pointer to one, or a sequence, map or
+ * optional of them becomes a tree of its own, elements named by index or key.
+ * No member is left out. The object is held weakly, and everything below it is
+ * found again through it, so a container that grows or reallocates stays safe.
  */
 template <Reflect::Described S>
 [[nodiscard]] AccessorTree members(const std::shared_ptr<S>& object)
 {
-    AccessorTree tree { .name = std::string(Reflect::short_type_name<S>()) };
-    if (!object)
-        return tree;
-
-    std::apply(
-        [&](const auto&... entry) {
-            (
-                [&](const auto& described) {
-                    constexpr auto pointer = std::remove_cvref_t<decltype(described)>::pointer;
-                    using Held = std::remove_cvref_t<decltype((*object).*pointer)>;
-                    if constexpr (Reflect::Described<Held>) {
-                        auto nested = members(std::shared_ptr<Held>(object, &((*object).*pointer)));
-                        nested.name = std::string(described.name);
-                        nested.key = FacetMember<pointer>::id();
-                        tree.trees.push_back(std::move(nested));
-                    } else {
-                        tree.add(member<pointer>(object));
-                    }
-                }(entry),
-                ...);
-        },
-        Reflect::Generated::Description<S>::members());
-    return tree;
+    return detail::tree_of<S>([weak = std::weak_ptr<S>(object)] { return weak.lock(); },
+        std::string(Reflect::short_type_name<S>()), {});
 }
 
 /**

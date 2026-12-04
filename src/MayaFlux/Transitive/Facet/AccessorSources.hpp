@@ -2,6 +2,7 @@
 
 #include "Accessor.hpp"
 #include "ControlSnapshot.hpp"
+#include "ControlValue.hpp"
 #include "ControlValueStore.hpp"
 #include "ControlValueText.hpp"
 
@@ -71,24 +72,62 @@ namespace detail {
         }
     }
 
+    /** The controls of one host, copied once and read by every accessor of it. */
+    template <typename Host>
+    struct HostSnapshot {
+        std::weak_ptr<Host> host;
+        std::optional<typename Host::Controls> held;
+
+        /** Call visit with the snapshot, or with a fresh copy while none is held. False once the host is gone. */
+        template <typename Visit>
+        bool with(Visit&& visit)
+        {
+            if (held) {
+                if (host.expired())
+                    return false;
+                visit(*held);
+                return true;
+            }
+            const auto locked = host.lock();
+            if (!locked)
+                return false;
+            auto now = locked->get();
+            visit(now);
+            return true;
+        }
+
+        void take()
+        {
+            if (const auto locked = host.lock())
+                held = locked->get();
+            else
+                held.reset();
+        }
+    };
+
+    template <typename Host>
+    [[nodiscard]] std::shared_ptr<HostSnapshot<Host>> snapshot_of(const std::shared_ptr<Host>& host)
+    {
+        auto made = std::make_shared<HostSnapshot<Host>>();
+        made->host = host;
+        return made;
+    }
+
     /** An accessor of one slot of a host, reached by a projection of its Controls. */
     template <typename V, typename Host, typename Project>
-    [[nodiscard]] Accessor host_slot(const std::shared_ptr<Host>& host, Project project, std::string name)
+    [[nodiscard]] Accessor host_slot(const std::shared_ptr<HostSnapshot<Host>>& snapshot, Project project, std::string name)
     {
         using Controls = typename Host::Controls;
         using Slot = std::remove_cvref_t<decltype(project(std::declval<Controls&>()))>;
-        const std::weak_ptr<Host> weak = host;
 
         return Accessor::make<V>(
-            [weak, project]() -> std::optional<V> {
-                const auto held = weak.lock();
-                if (!held)
-                    return std::nullopt;
-                auto controls = held->get();
-                return slot_value<V>(project(controls));
+            [snapshot, project]() -> std::optional<V> {
+                std::optional<V> out;
+                snapshot->with([&](Controls& controls) { out = slot_value<V>(project(controls)); });
+                return out;
             },
-            [weak, project](const V& value) {
-                const auto held = weak.lock();
+            [snapshot, project](const V& value) {
+                const auto held = snapshot->host.lock();
                 if (!held)
                     return;
 
@@ -96,8 +135,9 @@ namespace detail {
                 if constexpr (std::same_as<V, Slot>) {
                     project(incoming) = value;
                 } else {
-                    auto current = held->get();
-                    if (bound_to_source(project(current)))
+                    bool bound = false;
+                    snapshot->with([&](Controls& controls) { bound = bound_to_source(project(controls)); });
+                    if (bound)
                         return;
                     project(incoming) = Slot(value);
                 }
@@ -189,7 +229,7 @@ namespace detail {
     }
 
     template <typename Struct, typename Host, typename Project>
-    void add_slots(AccessorTree& tree, const std::shared_ptr<Host>& host, const Project& project)
+    void add_slots(AccessorTree& tree, const std::shared_ptr<HostSnapshot<Host>>& snapshot, const Project& project)
     {
         std::apply(
             [&](const auto&... entry) {
@@ -202,21 +242,18 @@ namespace detail {
                         std::string name(described.name);
 
                         if constexpr (IsControlSnapshot<Value>::value) {
-                            tree.add(host_slot<typename IsControlSnapshot<Value>::value_type>(host, deeper, std::move(name)))
+                            tree.add(host_slot<typename IsControlSnapshot<Value>::value_type>(snapshot, deeper, std::move(name)))
                                 .key
                                 = FacetMember<pointer>::id();
                         } else if constexpr (NumericControlSlot<Value>) {
-                            const std::weak_ptr<Host> weak = host;
                             tree.add(untyped_slot<Value>(
-                                        [weak, deeper]() -> std::optional<Value> {
-                                            const auto held = weak.lock();
-                                            if (!held)
-                                                return std::nullopt;
-                                            auto controls = held->get();
-                                            return deeper(controls);
+                                        [snapshot, deeper]() -> std::optional<Value> {
+                                            std::optional<Value> out;
+                                            snapshot->with([&](Controls& controls) { out = deeper(controls); });
+                                            return out;
                                         },
-                                        [weak, deeper](const Value& slot) {
-                                            if (const auto held = weak.lock()) {
+                                        [snapshot, deeper](const Value& slot) {
+                                            if (const auto held = snapshot->host.lock()) {
                                                 Controls incoming;
                                                 deeper(incoming) = slot;
                                                 held->set(incoming);
@@ -227,10 +264,10 @@ namespace detail {
                                 = FacetMember<pointer>::id();
                         } else if constexpr (Reflect::Described<Value>) {
                             AccessorTree nested { .name = std::move(name), .key = FacetMember<pointer>::id() };
-                            add_slots<Value>(nested, host, deeper);
+                            add_slots<Value>(nested, snapshot, deeper);
                             tree.trees.push_back(std::move(nested));
                         } else {
-                            tree.add(host_slot<Value>(host, deeper, std::move(name))).key = FacetMember<pointer>::id();
+                            tree.add(host_slot<Value>(snapshot, deeper, std::move(name))).key = FacetMember<pointer>::id();
                         }
                     }(entry),
                     ...);
@@ -261,7 +298,7 @@ template <auto Member, typename T = void, ControlHost Host>
     using V = typename detail::SlotValueType<Slot, T>::type;
 
     Accessor out = detail::host_slot<V>(
-        host, [](Controls& controls) -> Slot& { return controls.*Member; },
+        detail::snapshot_of(host), [](Controls& controls) -> Slot& { return controls.*Member; },
         std::string(Reflect::member_name<Member, Controls>()));
     out.key = FacetMember<Member>::id();
     return out;
@@ -270,6 +307,8 @@ template <auto Member, typename T = void, ControlHost Host>
 /**
  * @brief Every member of a host's controls, a described member struct as a tree of its own.
  *
+ * The accessors share one snapshot of the host, so after AccessorTree::refresh()
+ * all of them read from a single get().
  * A numeric slot is typed by what it holds now: bool, number, enum (a double
  * with a ControlType in its facets, written as text by enumerator name) or a
  * vector. An empty slot, or one holding a box, is read only text.
@@ -279,8 +318,13 @@ template <ControlHost Host>
 {
     using Controls = typename Host::Controls;
     AccessorTree tree { .name = std::string(Reflect::short_type_name<Controls>()) };
-    if (host)
-        detail::add_slots<Controls>(tree, host, [](Controls& all) -> Controls& { return all; });
+    if (!host)
+        return tree;
+
+    const auto snapshot = detail::snapshot_of(host);
+    detail::add_slots<Controls>(tree, snapshot, [](Controls& all) -> Controls& { return all; });
+    tree.sources.push_back({ .refresh = [snapshot] { snapshot->take(); },
+        .release = [snapshot] { snapshot->held.reset(); } });
     return tree;
 }
 

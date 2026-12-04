@@ -2,8 +2,7 @@
 
 #include "Arranged.hpp"
 
-#include "MayaFlux/Portal/Forma/Bridge.hpp"
-#include "MayaFlux/Transitive/Facet/Accessor.hpp"
+#include "MayaFlux/Portal/Forma/Mirrored.hpp"
 
 /**
  * @file Present.hpp
@@ -13,6 +12,7 @@
 namespace MayaFlux::Portal::Forma {
 
 class Presented;
+struct Collapsible;
 
 /**
  * @struct Editor
@@ -80,7 +80,10 @@ struct PresentOptions {
  * Editors feed their stage when the view is built, so a stage fed afterwards
  * sees what a hand did and may clamp or reshape it.
  *
- * The view stays until close(), or until its surface goes. Needs Forma running.
+ * Its values are those of a Mirrored, so a host is read once a frame, and a
+ * subtree whose container changed is rebuilt where it stands, staying open or
+ * closed. The view stays until close(), or until its surface goes. Needs Forma
+ * running.
  */
 class MAYAFLUX_API Presented : public std::enable_shared_from_this<Presented> {
 public:
@@ -91,7 +94,7 @@ public:
     ~Presented() = default;
 
     /** @brief The view's copy of the tree. An accessor with no key was given its address here as one. */
-    [[nodiscard]] AccessorTree& tree() noexcept { return m_tree; }
+    [[nodiscard]] AccessorTree& tree() noexcept { return m_values->tree(); }
 
     [[nodiscard]] Surface& surface() noexcept { return m_surface; }
 
@@ -101,38 +104,23 @@ public:
     [[nodiscard]] float row_pixels() const noexcept { return m_row_pixels; }
 
     /**
-     * @brief The live value of an accessor in tree(), made when first asked for.
-     * @return Null when @p accessor is not in this view, is not of T, or the view is closed.
+     * @brief The live value of an accessor in tree(), as Mirrored::value().
      */
     template <typename T>
     [[nodiscard]] std::shared_ptr<MappedState<T>> value(const Accessor& accessor)
     {
-        const Access<T>* access = accessor.as<T>();
-        if (!row_of(accessor) || !access)
-            return nullptr;
-
-        if (const auto found = m_values.find(&accessor); found != m_values.end())
-            return std::static_pointer_cast<MappedState<T>>(found->second.state);
-
-        auto state = std::make_shared<MappedState<T>>();
-        state->write(T {});
-        bridge().attach(m_surface.layer(), state);
-        bridge().mirror(state, *access);
-
-        m_values.emplace(&accessor, Value { .state = state, .ref = { state->layer, state->id } });
-        return state;
+        return m_closed ? nullptr : m_values->value<T>(accessor);
     }
 
     /** @brief value() of the first accessor in tree() with this key. */
     template <typename T>
     [[nodiscard]] std::shared_ptr<MappedState<T>> value(const void* key)
     {
-        const Accessor* found = m_tree.find(key);
-        return found ? value<T>(*found) : nullptr;
+        return m_closed ? nullptr : m_values->value<T>(key);
     }
 
     /** @brief Make an element on the surface part of this view, removed by close(). */
-    void adopt(uint32_t id) { m_surface.layer().own(m_anchor, id); }
+    void adopt(uint32_t id) { m_surface.layer().own(m_owner ? m_owner : m_anchor, id); }
 
     /** @brief The Bridge the values are registered with. */
     [[nodiscard]] Bridge& bridge();
@@ -162,29 +150,37 @@ private:
         uint32_t id {};
     };
 
-    struct Value {
-        std::shared_ptr<void> state;
-        ElementRef ref;
+    /** One tree on screen: its header owns its rows, editors and child headers. */
+    struct Branch {
+        const AccessorTree* tree {};
+        uint32_t header {};
+        uint32_t owner {};
+        uint32_t depth {};
+        std::shared_ptr<Arranged> node;
+        std::shared_ptr<Arranged> parent;
+        std::shared_ptr<Collapsible> title;
     };
 
-    Presented(AccessorTree tree, Surface surface, PresentOptions options);
+    Presented(Surface surface, PresentOptions options);
 
     void build();
-    std::shared_ptr<Arranged> build_tree(AccessorTree& tree, uint32_t depth);
+    std::shared_ptr<Arranged> build_tree(AccessorTree& tree, uint32_t depth,
+        const std::shared_ptr<Arranged>& parent, uint32_t owner, std::optional<bool> open = std::nullopt);
     std::shared_ptr<Arranged> build_row(Accessor& accessor);
+    void rebuild(AccessorTree& tree);
     void tick();
 
     [[nodiscard]] const Row* row_of(const Accessor& accessor) const;
 
-    AccessorTree m_tree;
+    std::shared_ptr<Mirrored> m_values;
     Surface m_surface;
     PresentOptions m_options;
     float m_row_pixels {};
 
     std::shared_ptr<Arranged> m_root;
     std::vector<Row> m_rows;
-    std::vector<std::pair<const void*, uint32_t>> m_headers;
-    std::unordered_map<const Accessor*, Value> m_values;
+    std::vector<Branch> m_branches;
+    uint32_t m_owner {};
     uint32_t m_anchor {};
     bool m_closed {};
 };

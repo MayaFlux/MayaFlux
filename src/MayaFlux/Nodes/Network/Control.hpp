@@ -58,6 +58,26 @@ public:
         set_blank();
     }
 
+    /**
+     * @brief A Control read from any function, once per block.
+     *
+     * The function is called where a node source would be read, so it must be
+     * safe to call there.
+     *
+     * @tparam T The type the owner reads the control as.
+     */
+    template <typename T>
+        requires is_value<T>
+    [[nodiscard]] static Control reading(std::function<T()> read)
+    {
+        Control control(read ? read() : T {});
+        control.m_read = [read = std::move(read)](Control& self) {
+            if (read)
+                self.ControlValue::observe(read());
+        };
+        return control;
+    }
+
     Control(const Control&) = default;
     Control(Control&&) noexcept = default;
     Control& operator=(const Control&) = default;
@@ -65,7 +85,7 @@ public:
     ~Control() = default;
 
     /** @brief True when a node or a network feeds this control. */
-    [[nodiscard]] bool sourced() const noexcept { return m_node || m_network; }
+    [[nodiscard]] bool sourced() const noexcept { return m_node || m_network || m_read; }
 
     /** @brief True when a network feeds one value per element. */
     [[nodiscard]] bool per_element() const noexcept { return static_cast<bool>(m_network); }
@@ -96,7 +116,7 @@ public:
         if (m_network) {
             return std::nullopt;
         }
-        if (m_node) {
+        if (m_node || m_read) {
             if (!has_value() || width() != width_of<T>()) {
                 return std::nullopt;
             }
@@ -110,6 +130,8 @@ public:
     {
         if (m_node) {
             set_scalar(m_node->get_last_output());
+        } else if (m_read) {
+            m_read(*this);
         }
     }
 
@@ -124,6 +146,7 @@ public:
         if (sourced() || incoming.sourced()) {
             m_node = incoming.m_node;
             m_network = incoming.m_network;
+            m_read = incoming.m_read;
         }
         ControlValue::assign(incoming);
     }
@@ -141,6 +164,7 @@ public:
 private:
     std::shared_ptr<Node> m_node;
     std::shared_ptr<NodeNetwork> m_network;
+    std::function<void(Control&)> m_read;
 };
 
 /**
