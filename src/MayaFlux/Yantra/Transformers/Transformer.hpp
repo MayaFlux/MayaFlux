@@ -150,7 +150,27 @@ protected:
             return create_safe_output(input);
         }
         auto raw_result = transform_implementation(const_cast<input_type&>(input));
-        return apply_scope_and_quality_processing(raw_result);
+        auto result = apply_scope_and_quality_processing(raw_result);
+        carry(input, result);
+        return result;
+    }
+
+    /**
+     * @brief Keep what travels with the data: every facet and metadata entry of
+     *        @p from that @p to does not set itself, the container among them.
+     *
+     * A transformation changes the data, not where it came from. Positions held
+     * in facets still index the source, whatever length the result has. Called
+     * for every result of operation_function(); an override that bypasses it
+     * calls this.
+     */
+    static void carry(const input_type& from, output_type& to)
+    {
+        Facets facets = from.facets;
+        facets.merge(to.facets);
+        to.facets = std::move(facets);
+        for (const auto& [key, value] : from.metadata)
+            to.metadata.try_emplace(key, value);
     }
 
     virtual output_type transform_implementation(input_type& input) = 0;

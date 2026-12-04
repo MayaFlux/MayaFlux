@@ -64,7 +64,9 @@ protected:
     output_type apply_operation_internal(const input_type& input, const ExecutionContext& context) override
     {
         if (m_executor->ensure_gpu_ready()) {
-            return m_executor->execute(input, context);
+            auto result = m_executor->execute(input, context);
+            this->carry(input, result);
+            return result;
         }
         return Transformer<InputType, OutputType>::apply_operation_internal(input, context);
     }
