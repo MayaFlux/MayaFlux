@@ -13,6 +13,20 @@ namespace {
         strip.push_back(quad.front());
         strip.insert(strip.end(), quad.begin(), quad.end());
     }
+
+    Form<float>::Wire seek_with(std::function<float(glm::vec2)> project)
+    {
+        return [project = std::move(project)](
+                   Context& ctx, uint32_t id, std::shared_ptr<MappedState<float>> state) {
+            if (!state || !project)
+                return;
+            ctx.on_press(id, IO::MouseButtons::Left,
+                [state, project](uint32_t, glm::vec2 ndc) {
+                    state->write(project(ndc));
+                });
+            wire_drag<float>(ctx, id, std::move(state), project);
+        };
+    }
 }
 
 Form<float> horizontal_fader(
@@ -42,14 +56,14 @@ Form<float> horizontal_fader(
 
         write_verts(out, verts);
 
-        el.bounds_hint = handle;
+        el.bounds_hint = live;
         el.contains = {};
     };
 
     return { std::move(fn),
         Graphics::PrimitiveTopology::TRIANGLE_STRIP,
         static_cast<size_t>(16) * sizeof(Kakshya::MeshVertex),
-        drag_with<float>(Kinesis::axis_fraction(bounds, handle_w, true, live_offset)) };
+        seek_with(Kinesis::axis_fraction(bounds, handle_w, true, live_offset)) };
 }
 
 Form<float> vertical_fader(
@@ -79,14 +93,14 @@ Form<float> vertical_fader(
 
         write_verts(out, verts);
 
-        el.bounds_hint = handle;
+        el.bounds_hint = live;
         el.contains = {};
     };
 
     return { std::move(fn),
         Graphics::PrimitiveTopology::TRIANGLE_STRIP,
         static_cast<size_t>(16) * sizeof(Kakshya::MeshVertex),
-        drag_with<float>(Kinesis::axis_fraction(bounds, handle_h, false, live_offset)) };
+        seek_with(Kinesis::axis_fraction(bounds, handle_h, false, live_offset)) };
 }
 
 Form<float> radial(
