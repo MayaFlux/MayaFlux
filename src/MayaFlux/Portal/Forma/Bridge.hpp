@@ -34,6 +34,21 @@ namespace MayaFlux::Portal::Forma {
 using ElementRef = std::pair<std::weak_ptr<Layer>, uint32_t>;
 
 /**
+ * @brief One stage of a state's writer chain: the next value, or nothing to leave it.
+ * @tparam T The state's value type.
+ */
+template <typename T>
+using Writer = std::function<std::optional<T>(const T& current)>;
+
+/** @brief What Bridge::feed and Bridge::deliver return, for Bridge::release. */
+struct BindingHandle {
+    ElementRef ref;
+    uint64_t id {};
+
+    [[nodiscard]] explicit operator bool() const noexcept { return id != 0; }
+};
+
+/**
  * @class Bridge
  * @brief Two-way binding orchestrator for Forma elements.
  *
@@ -52,6 +67,10 @@ using ElementRef = std::pair<std::weak_ptr<Layer>, uint32_t>;
  *   - write(ref, AudioWriteProcessor)     — audio buffer
  *   - write(ref, DataWriteProcessor)      — vertex buffer
  *   - write(ref, Constant)                — node graph value carrier
+ *
+ * Typed, in either direction, with any number on one state:
+ *   - feed(state, writer)  — a stage computing the next value from the current one
+ *   - deliver(state, sink) — a function of the value, called when it changes
  *
  * Element ids are unique only within their Layer, so every element is
  * addressed by an ElementRef. All overloads also accept
@@ -358,6 +377,56 @@ public:
     {
         write(ref_of(state), std::move(node));
     }
+
+    // =========================================================================
+    // Typed chain
+    // =========================================================================
+
+    /**
+     * @brief Append a stage that computes the state's next value each frame.
+     *
+     * Stages run in the order added, each given what the one before produced,
+     * and the state is written once with the result. A stage that returns
+     * nothing leaves the value as it is, and a result equal to the held value is
+     * not written again. A node, another thread's ControlValue or ControlSnapshot,
+     * or any computation is a stage.
+     *
+     * Independent of bind(), which keeps its own single float binding.
+     *
+     * @code
+     * bridge.feed(cutoff, [lfo](const double& now) { return now * lfo->get_last_output(); });
+     * bridge.feed(cutoff, [](const double& v) { return std::clamp(v, 20.0, 8000.0); });
+     * @endcode
+     *
+     * @param state A registered state.
+     * @param writer The stage.
+     * @return Empty, with a logged error, when the state is not registered.
+     */
+    template <typename T>
+    BindingHandle feed(const std::shared_ptr<MappedState<T>>& state, std::type_identity_t<Writer<T>> writer)
+    {
+        return add_stage<T>(state, std::move(writer), {});
+    }
+
+    /**
+     * @brief Call a function with the state's value when it changes, and once to begin with.
+     *
+     * Takes what call_writer and control_writer make, so any member function of
+     * a node, network, processor or host is a destination. Runs after the
+     * writer chain in the same frame.
+     *
+     * @param state A registered state.
+     * @param sink Receives the value.
+     * @return Empty, with a logged error, when the state is not registered.
+     */
+    template <typename T>
+    BindingHandle deliver(const std::shared_ptr<MappedState<T>>& state, std::type_identity_t<std::function<void(const T&)>> sink)
+    {
+        return add_stage<T>(state, {}, std::move(sink));
+    }
+
+    /** @brief Remove one stage or sink. Safe from inside one, and for a handle already released. */
+    void release(const BindingHandle& handle);
 
     // =========================================================================
     // Registration — called by Forma::create_element to make state findable
@@ -683,6 +752,76 @@ public:
     void spawn_sync(Layer& layer, uint32_t id, std::function<void()> sync_fn);
 
 private:
+    struct ChainBase {
+        ChainBase() = default;
+        ChainBase(const ChainBase&) = delete;
+        ChainBase& operator=(const ChainBase&) = delete;
+        ChainBase(ChainBase&&) = delete;
+        ChainBase& operator=(ChainBase&&) = delete;
+        virtual ~ChainBase() = default;
+        virtual void release(uint64_t id) = 0;
+    };
+
+    template <typename T>
+    struct Chain final : ChainBase {
+        struct Stage {
+            uint64_t id {};
+            Writer<T> write;
+            std::function<void(const T&)> sink;
+            bool live { true };
+            bool fresh { true };
+        };
+
+        std::shared_ptr<MappedState<T>> state;
+        std::vector<std::shared_ptr<Stage>> stages;
+        std::vector<std::shared_ptr<Stage>> running;
+        std::optional<Version> seen;
+
+        void release(uint64_t id) override
+        {
+            std::erase_if(stages, [id](const std::shared_ptr<Stage>& stage) {
+                if (stage->id != id)
+                    return false;
+                stage->live = false;
+                return true;
+            });
+        }
+
+        void run()
+        {
+            running = stages;
+
+            std::optional<T> value;
+            for (const auto& stage : running) {
+                if (!stage->live || !stage->write)
+                    continue;
+                if (auto next = stage->write(value ? std::as_const(*value) : std::as_const(state->value)))
+                    value = std::move(next);
+            }
+            if (value && differs(*value, state->value))
+                state->write(std::move(*value));
+
+            const bool moved = seen != state->version;
+            seen = state->version;
+            for (const auto& stage : running) {
+                if (!stage->live || !stage->sink || !(moved || stage->fresh))
+                    continue;
+                stage->fresh = false;
+                const T current = state->value;
+                stage->sink(current);
+            }
+            running.clear();
+        }
+
+        static bool differs(const T& a, const T& b)
+        {
+            if constexpr (std::equality_comparable<T>)
+                return !(a == b);
+            else
+                return true;
+        }
+    };
+
     struct ElementRecord {
         std::shared_ptr<Buffers::FormaBuffer> buffer;
         std::shared_ptr<Buffers::FormaBindingsProcessor> bindings;
@@ -694,7 +833,44 @@ private:
         std::vector<std::string> binding_names;
         std::function<Kakshya::GpuValue()> typed_reader; ///< populated when T is a GpuFormatElement
         std::optional<Kakshya::GpuDataFormat> typed_format; ///< format of T when typed_reader is populated
+        std::shared_ptr<ChainBase> chain;
+        std::string chain_task;
     };
+
+    template <typename T>
+    BindingHandle add_stage(const std::shared_ptr<MappedState<T>>& state,
+        Writer<T> write, std::function<void(const T&)> sink)
+    {
+        if (!state || (!write && !sink))
+            return {};
+
+        const ElementRef ref = ref_of(state);
+        auto* rec = find_record(ref);
+        if (!rec) {
+            MF_ERROR(Journal::Component::Portal, Journal::Context::Init,
+                "Bridge: element {} is not registered, nothing was bound", ref.second);
+            return {};
+        }
+
+        auto chain = std::dynamic_pointer_cast<Chain<T>>(rec->chain);
+        if (rec->chain && (!chain || chain->state != state)) {
+            MF_ERROR(Journal::Component::Portal, Journal::Context::Init,
+                "Bridge: element {} already chains another state", ref.second);
+            return {};
+        }
+        if (!chain) {
+            chain = std::make_shared<Chain<T>>();
+            chain->state = state;
+            rec->chain = chain;
+            rec->chain_task = make_task_name(ref.second, "chain");
+            spawn_each(rec->chain_task, [chain] { chain->run(); });
+        }
+
+        const uint64_t id = ++m_next_stage;
+        chain->stages.push_back(std::make_shared<typename Chain<T>::Stage>(
+            typename Chain<T>::Stage { .id = id, .write = std::move(write), .sink = std::move(sink) }));
+        return { .ref = ref, .id = id };
+    }
 
     struct SyncEntry {
         uint32_t id {};
@@ -711,6 +887,7 @@ private:
     std::shared_ptr<Buffers::BufferManager> m_buffer_manager;
 
     mutable uint32_t m_next_id { 0 };
+    uint64_t m_next_stage { 0 };
 
     std::map<std::weak_ptr<Layer>, std::unordered_map<uint32_t, ElementRecord>, std::owner_less<>> m_records;
     std::map<std::weak_ptr<Layer>, std::vector<std::string>, std::owner_less<>> m_layer_tasks;
@@ -726,6 +903,7 @@ private:
     std::string make_task_name(uint32_t id, const char* suffix) const;
     std::string make_layer_task_name(const char* suffix) const;
     void cancel_inbound(ElementRecord& rec);
+    void cancel_chain(ElementRecord& rec);
     void cancel_sync(LayerSync& sync);
     void cancel_outbound(ElementRecord& rec);
     void spawn_inbound(const ElementRef& ref, std::function<float()> source);
