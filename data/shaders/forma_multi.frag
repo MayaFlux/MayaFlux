@@ -8,6 +8,7 @@ layout(location = 0) in vec3 in_color;
 layout(location = 1) in vec2 in_uv;
 layout(location = 2) in vec3 in_placed_pos;
 layout(location = 3) in float in_weight;
+layout(location = 4) in float in_opacity;
 
 layout(set = 0, binding = 1) uniform sampler2D textures[8];
 
@@ -38,9 +39,9 @@ void main()
 
     int idx = int(in_weight + 0.5);
     if (idx <= 0) {
-        out_color = vec4(surface_shown_color(in_color), coverage);
+        out_color = vec4(surface_shown_color(in_color), coverage * in_opacity);
     } else {
         vec4 tex = texture(textures[idx - 1], sample_uv);
-        out_color = vec4(surface_shown_color(in_color * tex.rgb), tex.a * coverage);
+        out_color = vec4(surface_shown_color(in_color * tex.rgb), tex.a * coverage * in_opacity);
     }
 }

@@ -698,4 +698,135 @@ std::vector<Kakshya::Vertex> fill_polygon(std::span<const glm::vec2> pts, glm::v
     return out;
 }
 
+std::vector<glm::vec2> rounded_rect_ring(AABB2D region, glm::vec2 radius, uint32_t corner_segments)
+{
+    const glm::vec2 half = (region.max - region.min) * 0.5F;
+    const glm::vec2 r = glm::clamp(radius, glm::vec2(0.F), glm::max(half, glm::vec2(0.F)));
+    if (r.x <= 0.F || r.y <= 0.F)
+        return { region.min, { region.max.x, region.min.y }, region.max, { region.min.x, region.max.y } };
+
+    const uint32_t segments = std::max(corner_segments, 1U);
+    const std::array<glm::vec2, 4> centres {
+        glm::vec2 { region.max.x - r.x, region.max.y - r.y },
+        glm::vec2 { region.min.x + r.x, region.max.y - r.y },
+        glm::vec2 { region.min.x + r.x, region.min.y + r.y },
+        glm::vec2 { region.max.x - r.x, region.min.y + r.y },
+    };
+
+    std::vector<glm::vec2> ring;
+    ring.reserve(static_cast<size_t>(segments + 1) * 4);
+    for (size_t corner = 0; corner < centres.size(); ++corner) {
+        for (uint32_t i = 0; i <= segments; ++i) {
+            const float angle = (static_cast<float>(corner) + static_cast<float>(i) / static_cast<float>(segments))
+                * glm::half_pi<float>();
+            ring.push_back(centres[corner] + r * glm::vec2 { std::cos(angle), std::sin(angle) });
+        }
+    }
+    return ring;
+}
+
+namespace {
+
+    /** For each point, the mitre direction scaled so moving by it keeps both edges at distance 1. */
+    std::vector<glm::vec2> ring_mitres(std::span<const glm::vec2> ring, glm::vec2 unit)
+    {
+        const size_t count = ring.size();
+        if (count < 3 || unit.x == 0.F || unit.y == 0.F)
+            return {};
+
+        std::vector<glm::vec2> points(count);
+        std::ranges::transform(ring, points.begin(), [unit](glm::vec2 p) { return p / unit; });
+
+        float area = 0.F;
+        for (size_t i = 0; i < count; ++i) {
+            const glm::vec2 a = points[i];
+            const glm::vec2 b = points[(i + 1) % count];
+            area += a.x * b.y - b.x * a.y;
+        }
+        const float side = area < 0.F ? -1.F : 1.F;
+
+        const auto distinct = [&](size_t from, size_t step) {
+            for (size_t k = 1; k < count; ++k) {
+                const glm::vec2 other = points[(from + k * step) % count];
+                if (glm::distance(other, points[from]) > 1e-6F)
+                    return other;
+            }
+            return points[from];
+        };
+        const auto outward = [side](glm::vec2 edge) {
+            const float length = glm::length(edge);
+            return length > 0.F ? glm::vec2 { edge.y, -edge.x } * (side / length) : glm::vec2(0.F);
+        };
+
+        std::vector<glm::vec2> mitres(count);
+        for (size_t i = 0; i < count; ++i) {
+            const glm::vec2 before = outward(points[i] - distinct(i, count - 1));
+            const glm::vec2 after = outward(distinct(i, 1) - points[i]);
+            glm::vec2 mitre = (before + after) / std::max(1.F + glm::dot(before, after), 1e-4F);
+            if (const float length = glm::length(mitre); length > 4.F)
+                mitre *= 4.F / length;
+            mitres[i] = mitre;
+        }
+        return mitres;
+    }
+
+}
+
+std::vector<glm::vec2> ring_normals(std::span<const glm::vec2> ring, glm::vec2 unit)
+{
+    std::vector<glm::vec2> normals = ring_mitres(ring, unit);
+    for (auto& normal : normals) {
+        if (const float length = glm::length(normal); length > 0.F)
+            normal /= length;
+    }
+    return normals;
+}
+
+std::vector<glm::vec2> offset_ring(std::span<const glm::vec2> ring, float distance, glm::vec2 unit)
+{
+    const std::vector<glm::vec2> mitres = ring_mitres(ring, unit);
+    std::vector<glm::vec2> out(ring.begin(), ring.end());
+    for (size_t i = 0; i < mitres.size(); ++i)
+        out[i] += mitres[i] * distance * unit;
+    return out;
+}
+
+bool ring_contains(std::span<const glm::vec2> ring, glm::vec2 point)
+{
+    bool inside = false;
+    for (size_t i = 0, j = ring.size() - 1; i < ring.size(); j = i++) {
+        const glm::vec2 a = ring[i];
+        const glm::vec2 b = ring[j];
+        if ((a.y > point.y) != (b.y > point.y) && point.x < a.x + (point.y - a.y) * (b.x - a.x) / (b.y - a.y))
+            inside = !inside;
+    }
+    return inside;
+}
+
+std::vector<Kakshya::Vertex> ring_band(
+    std::span<const glm::vec2> first,
+    std::span<const glm::vec2> second,
+    std::span<const glm::vec4> first_colors,
+    std::span<const glm::vec4> second_colors)
+{
+    const size_t count = first.size();
+    const auto fits = [count](std::span<const glm::vec4> colors) { return colors.size() == 1 || colors.size() == count; };
+    if (count < 3 || second.size() != count || !fits(first_colors) || !fits(second_colors))
+        return {};
+
+    const auto color = [](std::span<const glm::vec4> colors, size_t i) { return colors[colors.size() == 1 ? 0 : i]; };
+
+    std::vector<Kakshya::Vertex> out;
+    out.reserve(count * 6);
+    for (size_t i = 0; i < count; ++i) {
+        const size_t j = (i + 1) % count;
+        const auto a = vert2(first[i], color(first_colors, i));
+        const auto b = vert2(first[j], color(first_colors, j));
+        const auto c = vert2(second[j], color(second_colors, j));
+        const auto d = vert2(second[i], color(second_colors, i));
+        out.insert(out.end(), { a, b, c, a, c, d });
+    }
+    return out;
+}
+
 } // namespace MayaFlux::Kinesis

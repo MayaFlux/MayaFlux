@@ -9,6 +9,7 @@ layout(location = 0) in vec3 in_color;
 layout(location = 1) in vec2 in_uv;
 layout(location = 2) in vec3 in_placed_pos;
 layout(location = 3) in float in_weight;
+layout(location = 4) in float in_opacity;
 layout(location = 6) flat in vec4 in_series;
 
 layout(set = 0, binding = 1) uniform sampler2D textures[8];
@@ -44,6 +45,7 @@ void main()
         && (in_placed_pos.x < CLIP_MIN_X || in_placed_pos.x > CLIP_MAX_X
             || in_placed_pos.y < CLIP_MIN_Y || in_placed_pos.y > CLIP_MAX_Y);
 
+    // Glyph weights carry their own opacity, so the vertex colour's counts only elsewhere.
     float coverage = mill_coverage(in_uv);
     if (clipped || coverage <= 0.0) {
         discard;
@@ -63,6 +65,7 @@ void main()
         return;
     }
 
+    coverage *= in_opacity;
     if (coverage < ALPHA_CUTOFF) {
         discard;
     }
