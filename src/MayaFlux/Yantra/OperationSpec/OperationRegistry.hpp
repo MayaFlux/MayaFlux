@@ -7,16 +7,6 @@
 namespace MayaFlux::Yantra {
 
 namespace detail {
-    template <typename T>
-    struct UnwrapEnum {
-        using type = T;
-    };
-
-    template <typename E>
-    struct UnwrapEnum<Reflect::EnumByte<E>> {
-        using type = E;
-    };
-
     template <typename Config>
     constexpr auto selector_field()
     {
@@ -34,8 +24,7 @@ namespace detail {
 
 /** @brief The enum a config selects its method from, or void when it has no selector. */
 template <typename Config>
-using selection_t = typename detail::UnwrapEnum<
-    typename decltype(detail::selector_field<Config>())::type>::type;
+using selection_t = Reflect::enum_value_t<typename decltype(detail::selector_field<Config>())::type>;
 
 /** @brief Explicitly owned registrations connecting enum vocabularies, configs, and implementations. */
 class OperationRegistry {

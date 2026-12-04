@@ -4,6 +4,32 @@
 
 namespace MayaFlux::Reflect {
 
+/**
+ * @brief The name a description gives a member, found by its pointer.
+ *
+ * Does not compile for a member S does not describe.
+ *
+ * @tparam Member Pointer to a data member of S or of a base of S.
+ * @tparam S A described struct.
+ */
+template <auto Member, Described S>
+[[nodiscard]] consteval std::string_view member_name()
+{
+    std::string_view name;
+    std::apply([&](const auto&... members) {
+        (
+            [&](const auto& member) {
+                if constexpr (std::is_same_v<std::remove_cvref_t<decltype(member)>, Generated::Member<Member>>)
+                    name = member.name;
+            }(members),
+            ...);
+    }, Generated::Description<S>::members());
+
+    if (name.empty())
+        throw "member_name: the member is not described by this struct";
+    return name;
+}
+
 /** @brief Visit a generated member by its authored name. */
 template <Described T, typename Visitor>
 bool visit_described_member(std::string_view name, Visitor&& visitor)

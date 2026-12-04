@@ -207,6 +207,7 @@ EnumType string_to_enum_or_throw_case_insensitive(std::string_view str,
 template <typename E>
     requires std::is_enum_v<E>
 struct EnumByte {
+    using enum_type = E;
     using underlying_type = std::underlying_type_t<E>;
 
     /** @brief Holds the zero value. */
@@ -231,5 +232,28 @@ struct EnumByte {
     /** Underlying integer storage. */
     underlying_type raw {};
 };
+
+namespace detail {
+
+    /** @brief The enum behind a type that stores one. */
+    template <typename T>
+    struct EnumValue {
+        using type = T;
+    };
+
+    template <typename E>
+    struct EnumValue<EnumByte<E>> {
+        using type = E;
+    };
+
+} // namespace detail
+
+/** @brief The enum an EnumByte stores, and any other type unchanged. */
+template <typename T>
+using enum_value_t = typename detail::EnumValue<T>::type;
+
+/** @brief A type that stores an enum as something else, as EnumByte does. */
+template <typename T>
+concept EnumStorage = !std::same_as<enum_value_t<T>, T>;
 
 }
