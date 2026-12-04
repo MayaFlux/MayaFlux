@@ -227,6 +227,16 @@ public:
     }
 
     /**
+     * @brief How far into its time map a voice has got, as StreamSliceProcessor::map_elapsed gives it.
+     * @param index Voice index.
+     * @return Nothing for a voice with no slice loaded.
+     */
+    [[nodiscard]] std::optional<uint64_t> map_elapsed(size_t index = 0) const
+    {
+        return m_processor->map_elapsed(index);
+    }
+
+    /**
      * @brief Construct a slice spanning the full stream.
      * @param index Slot identity.
      */

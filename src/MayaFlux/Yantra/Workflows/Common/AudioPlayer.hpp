@@ -7,6 +7,7 @@
 #include "MayaFlux/Portal/Forma/Primitives/Mapped.hpp"
 #include "MayaFlux/Portal/Forma/Primitives/Navigator.hpp"
 #include "MayaFlux/Portal/Forma/Surface.hpp"
+#include "MayaFlux/Yantra/Workflows/Common/TimeMapEditor.hpp"
 
 namespace MayaFlux::Kriya {
 class SamplingPipeline;
@@ -44,6 +45,15 @@ inline constexpr std::array<glm::vec2, 3> k_down_shape { { { -0.8F, 0.5F }, { 0.
 /** @brief The two parts of the restart icon, a bar and a triangle against it. */
 inline constexpr std::array<glm::vec2, 4> k_bar_shape { { { -0.75F, -0.75F }, { -0.45F, -0.75F }, { -0.45F, 0.75F }, { -0.75F, 0.75F } } };
 inline constexpr std::array<glm::vec2, 3> k_back_shape { { { 0.75F, -0.75F }, { 0.75F, 0.75F }, { -0.45F, 0.0F } } };
+/** @brief The two triangles of the reverse icon. */
+inline constexpr std::array<glm::vec2, 3> k_rewind_left_shape { { { 0.0F, -0.7F }, { 0.0F, 0.7F }, { -0.9F, 0.0F } } };
+inline constexpr std::array<glm::vec2, 3> k_rewind_right_shape { { { 0.9F, -0.7F }, { 0.9F, 0.7F }, { 0.0F, 0.0F } } };
+
+/** @brief Lines of their own colours, seven floats each: two ends, then the colour. */
+[[nodiscard]] MAYAFLUX_API Portal::Forma::GeometryFn<std::vector<float>> tinted_lines(float thickness);
+
+/** @brief Rounded boxes of their own colours, seven floats each: left, right, bottom, top, then the colour. */
+[[nodiscard]] MAYAFLUX_API Portal::Forma::GeometryFn<std::vector<float>> tinted_boxes(glm::vec2 pixel);
 
 /**
  * @brief The first FFT bin of each band, and the last bin after them. Bands widen as
@@ -74,9 +84,12 @@ struct AudioVoice {
         uint8_t slot {};
     };
 
+    uint32_t id {}; ///< Stays with it as others come and go
     Kriya::TapSetting setting;
     std::shared_ptr<double> velocity; ///< Frames a second, negative backwards
     std::vector<Seat> seats;
+    std::optional<TimeCurve> curve; ///< Read along this in place of the velocity
+    std::shared_ptr<glm::dvec2> range; ///< First and last frame the curve covers
 };
 
 /**
@@ -98,7 +111,7 @@ struct AudioVoice {
  * source->play_voice(*voice);
  * @endcode
  */
-struct AudioSource {
+struct AudioSource : std::enable_shared_from_this<AudioSource> {
     std::string name;
     std::shared_ptr<Kakshya::DynamicSoundStream> stream;
     uint64_t length { 0 };
@@ -130,6 +143,9 @@ struct AudioSource {
     std::function<std::shared_ptr<Kriya::SamplingPipeline>(uint32_t output)> open_output;
     uint32_t outputs { 1 }; ///< Outputs a voice can be sent to
     std::vector<std::shared_ptr<Kriya::SamplingPipeline>> samplers; ///< By output, made when first used
+    uint32_t next_voice { 1 }; ///< The id the next voice takes
+    std::optional<uint32_t> mapped; ///< The voice whose time map a view shows in place
+    std::vector<std::pair<uint32_t, std::shared_ptr<TimeMapWindow>>> map_windows; ///< Time maps in windows of their own
 
     bool editing { false }; ///< Shown by an editor
     std::array<bool, 3> hidden {}; ///< The editor's waveform, spectrogram and pitch
@@ -152,6 +168,27 @@ struct AudioSource {
     /** @brief Give a voice another stretch, heard from the next block. */
     MAYAFLUX_API void place_voice(size_t index, const Stretch& stretch);
     MAYAFLUX_API void loop_voice(size_t index, bool loop);
+
+    /** @brief Turn a voice around from where it is. A voice with a curve is not affected. */
+    MAYAFLUX_API void reverse_voice(size_t index, bool backward);
+
+    /**
+     * @brief Read a voice along a curve over its stretch, or at its velocity again
+     *        when there is none. A sounding voice starts from the beginning.
+     */
+    MAYAFLUX_API void set_voice_curve(size_t index, std::optional<TimeCurve> curve);
+
+    /** @brief The index of the voice with an id. */
+    [[nodiscard]] MAYAFLUX_API std::optional<size_t> voice_of(uint32_t id) const;
+
+    /** @brief Seconds a sounding voice's curve has reached. */
+    [[nodiscard]] MAYAFLUX_API std::optional<double> voice_elapsed(size_t index) const;
+
+    /** @brief A voice's time map as an editor takes it. It holds this source weakly. */
+    [[nodiscard]] MAYAFLUX_API TimeMapSubject voice_map(uint32_t id);
+
+    /** @brief Show a voice's time map in a window of its own. One is kept for each voice. */
+    MAYAFLUX_API void open_map_window(uint32_t id);
 
     /** @brief Add or drop an output of a voice. A sounding voice restarts so its outputs stay in step. */
     MAYAFLUX_API void route_voice(size_t index, uint32_t output, bool on);
@@ -190,9 +227,11 @@ inline constexpr size_t k_audio_lanes = 5;
  * is shown.
  *
  * The voices lane sits above the marks. "+" makes a voice over the selection, or
- * over all of the source. Each voice has a row: play or stop, restart, loop, a
- * button for each output and remove, and a bar over its stretch which a left drag
- * moves, or reshapes from an end. A sounding voice shows where it is on its row
+ * over all of the source. Each voice has a row: play or stop, restart, reverse,
+ * loop, a button for each output, "map" and remove, and a bar over its stretch
+ * which a left drag moves, or reshapes from an end. "map" opens a TimeMapEditor
+ * for the voice below the time axis, one at a time, from which it can be moved
+ * into a window of its own. A sounding voice shows where it is on its row
  * and on the waveform, in its colour. The header plays or stops them all.
  *
  * Use it from the graphics thread. Hold it by shared_ptr, build() it,
@@ -288,8 +327,9 @@ public:
      *        "zoom in", or a lane by its name, "waveform", "spectrogram", "pitch",
      *        "marks" or "voices". Of the voices, "add voice", "play voices", and
      *        for voice N from 1, "voice N bar", "voice N play", "voice N restart",
-     *        "voice N loop", "voice N remove" and "voice N out K" for output K from
-     *        1. Nothing for what is not shown.
+     *        "voice N reverse", "voice N loop", "voice N map", "voice N remove" and
+     *        "voice N out K" for output K from 1. Of an open time map, "map " and a
+     *        part of TimeMapEditor::area(). Nothing for what is not shown.
      */
     [[nodiscard]] std::optional<Kinesis::AABB2D> area(std::string_view part) const;
 
@@ -389,6 +429,8 @@ private:
     void build_voices();
     void draw_voices();
     void follow_voices();
+    [[nodiscard]] float map_height() const;
+    void build_map(float bottom);
 
     std::array<Kinesis::AABB2D, k_audio_lanes> m_boxes {};
     std::array<bool, k_audio_lanes> m_open {};
@@ -425,6 +467,7 @@ private:
     std::vector<uint32_t> m_voice_laid; ///< What the rows were laid out for
     std::vector<uint64_t> m_voice_drawn; ///< The stretches the bars show
     std::optional<Grab> m_grab;
+    std::shared_ptr<TimeMapEditor> m_map;
     bool m_heads_shown { false };
 };
 

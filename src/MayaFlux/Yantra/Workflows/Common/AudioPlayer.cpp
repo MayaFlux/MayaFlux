@@ -45,6 +45,9 @@ namespace {
     constexpr uint64_t k_shortest_voice = 64;
     constexpr size_t k_seats = 256;
     constexpr float k_loop_cells = 1.8F;
+    constexpr float k_map_cells = 1.7F;
+    constexpr float k_outputs_from = 3.0F + k_loop_cells;
+    constexpr float k_map_rows = 10.0F;
     constexpr std::array<glm::vec3, 6> k_voice_colors { {
         { 0.95F, 0.62F, 0.25F },
         { 0.35F, 0.78F, 0.72F },
@@ -106,24 +109,6 @@ namespace {
         };
     }
 
-    /** Segments of their own colours, seven floats each: two ends, then the colour. */
-    Forma::GeometryFn<std::vector<float>> tinted(float thickness)
-    {
-        return [thickness](const std::vector<float>& state, std::vector<uint8_t>& out, Forma::Element&) {
-            std::vector<Kakshya::LineVertex> verts;
-            verts.reserve(state.size() / 7 * 2);
-            for (size_t i = 0; i + 6 < state.size(); i += 7) {
-                const glm::vec4 color { state[i + 4], state[i + 5], state[i + 6], 1.0F };
-                verts.push_back({ .position = { state[i], state[i + 1], 0.0F }, .color = color, .thickness = thickness });
-                verts.push_back({ .position = { state[i + 2], state[i + 3], 0.0F }, .color = color, .thickness = thickness });
-            }
-            if (verts.empty()) {
-                verts.assign(2, { .position = { -2.0F, -2.0F, 0.0F }, .color = glm::vec4(0.0F), .thickness = 0.0F });
-            }
-            Geo::write_verts(out, verts);
-        };
-    }
-
     /** Boxes of marks: left, right, bottom, top and whether taken. */
     Forma::GeometryFn<std::vector<float>> mark_boxes(glm::vec2 pixel)
     {
@@ -169,22 +154,6 @@ namespace {
         return form;
     }
 
-    /** Boxes of their own colours, seven floats each: left, right, bottom, top, then the colour. */
-    Forma::GeometryFn<std::vector<float>> tinted_boxes(glm::vec2 pixel)
-    {
-        return [pixel](const std::vector<float>& state, std::vector<uint8_t>& out, Forma::Element&) {
-            std::vector<Kakshya::Vertex> verts;
-            for (size_t i = 0; i + 6 < state.size(); i += 7) {
-                const Kinesis::AABB2D box { .min = { state[i], state[i + 2] }, .max = { state[i + 1], state[i + 3] } };
-                Geo::filled({ state[i + 4], state[i + 5], state[i + 6], 1.0F })(rounded(box, 3.0F, pixel), pixel, verts);
-            }
-            if (verts.empty()) {
-                verts.assign(3, Kakshya::Vertex { .position = { -2.0F, -2.0F, 0.0F }, .color = glm::vec4(0.0F) });
-            }
-            Geo::write_verts(out, Kakshya::to_mesh_vertices(verts, { 0.0F, 0.0F }));
-        };
-    }
-
     float speed_to_fader(double speed)
     {
         return static_cast<float>(std::clamp(std::log2(std::max(speed, 0.25)) / 4.0 + 0.5, 0.0, 1.0));
@@ -219,6 +188,38 @@ namespace {
     }
 
 } // namespace
+
+Forma::GeometryFn<std::vector<float>> tinted_lines(float thickness)
+{
+    return [thickness](const std::vector<float>& state, std::vector<uint8_t>& out, Forma::Element&) {
+        std::vector<Kakshya::LineVertex> verts;
+        verts.reserve(state.size() / 7 * 2);
+        for (size_t i = 0; i + 6 < state.size(); i += 7) {
+            const glm::vec4 color { state[i + 4], state[i + 5], state[i + 6], 1.0F };
+            verts.push_back({ .position = { state[i], state[i + 1], 0.0F }, .color = color, .thickness = thickness });
+            verts.push_back({ .position = { state[i + 2], state[i + 3], 0.0F }, .color = color, .thickness = thickness });
+        }
+        if (verts.empty()) {
+            verts.assign(2, { .position = { -2.0F, -2.0F, 0.0F }, .color = glm::vec4(0.0F), .thickness = 0.0F });
+        }
+        Geo::write_verts(out, verts);
+    };
+}
+
+Forma::GeometryFn<std::vector<float>> tinted_boxes(glm::vec2 pixel)
+{
+    return [pixel](const std::vector<float>& state, std::vector<uint8_t>& out, Forma::Element&) {
+        std::vector<Kakshya::Vertex> verts;
+        for (size_t i = 0; i + 6 < state.size(); i += 7) {
+            const Kinesis::AABB2D box { .min = { state[i], state[i + 2] }, .max = { state[i + 1], state[i + 3] } };
+            Geo::filled({ state[i + 4], state[i + 5], state[i + 6], 1.0F })(rounded(box, 3.0F, pixel), pixel, verts);
+        }
+        if (verts.empty()) {
+            verts.assign(3, Kakshya::Vertex { .position = { -2.0F, -2.0F, 0.0F }, .color = glm::vec4(0.0F) });
+        }
+        Geo::write_verts(out, Kakshya::to_mesh_vertices(verts, { 0.0F, 0.0F }));
+    };
+}
 
 const std::array<size_t, k_audio_bands + 1>& band_bins()
 {
@@ -278,6 +279,12 @@ std::optional<Kakshya::StreamSlice> AudioSource::slice_of(const AudioVoice& voic
     auto slice = Kriya::tap_slice(stream, setting, 0, voice.velocity);
     if (slice) {
         slice->index = seat.slot;
+        if (voice.curve) {
+            slice->with_time_map(voice.curve->over(voice.range));
+            if (voice.curve->cycle) {
+                slice->with_repeat(Kinesis::constant<double, double>(voice.curve->seconds));
+            }
+        }
     }
     return slice;
 }
@@ -331,9 +338,12 @@ std::optional<size_t> AudioSource::add_voice(const Stretch& stretch)
     voice.setting.level = volume;
     voice.setting.speed = speed;
     voice.velocity = std::make_shared<double>(speed * rate);
+    voice.range = std::make_shared<glm::dvec2>(static_cast<double>(stretch.first), static_cast<double>(end - 1));
+    voice.id = next_voice;
     if (!seat_voice(voice, 0)) {
         return std::nullopt;
     }
+    ++next_voice;
     voices.push_back(std::move(voice));
     return voices.size() - 1;
 }
@@ -373,6 +383,11 @@ void AudioSource::remove_voice(size_t index)
         return;
     }
     stop_voice(index);
+    const uint32_t id = voices[index].id;
+    std::erase_if(map_windows, [id](const auto& one) { return one.first == id; });
+    if (mapped == id) {
+        mapped.reset();
+    }
     voices.erase(voices.begin() + static_cast<std::ptrdiff_t>(index));
 }
 
@@ -385,6 +400,7 @@ void AudioSource::place_voice(size_t index, const Stretch& stretch)
     auto& voice = voices[index];
     voice.setting.start_frame = stretch.first;
     voice.setting.end_frame = end;
+    *voice.range = { static_cast<double>(stretch.first), static_cast<double>(end - 1) };
     for (const auto& seat : voice.seats) {
         auto& region = samplers[seat.output]->slice(seat.slot).region;
         region.start_coordinates[0] = stretch.first;
@@ -401,6 +417,97 @@ void AudioSource::loop_voice(size_t index, bool looping)
     for (const auto& seat : voices[index].seats) {
         samplers[seat.output]->slice(seat.slot).looping = looping;
     }
+}
+
+void AudioSource::reverse_voice(size_t index, bool backward)
+{
+    if (index >= voices.size()) {
+        return;
+    }
+    auto& voice = voices[index];
+    voice.setting.backward = backward;
+    *voice.velocity = (backward ? -voice.setting.speed : voice.setting.speed) * rate;
+}
+
+void AudioSource::set_voice_curve(size_t index, std::optional<TimeCurve> curve)
+{
+    if (index >= voices.size()) {
+        return;
+    }
+    const bool playing = voice_sounding(index);
+    voices[index].curve = std::move(curve);
+    if (playing) {
+        play_voice(index);
+    }
+}
+
+std::optional<size_t> AudioSource::voice_of(uint32_t id) const
+{
+    const auto found = std::ranges::find(voices, id, &AudioVoice::id);
+    return found == voices.end() ? std::nullopt : std::optional<size_t> { static_cast<size_t>(found - voices.begin()) };
+}
+
+std::optional<double> AudioSource::voice_elapsed(size_t index) const
+{
+    if (!voice_sounding(index) || !voices[index].curve) {
+        return std::nullopt;
+    }
+    const auto& seat = voices[index].seats.front();
+    const auto frames = samplers[seat.output]->map_elapsed(seat.slot);
+    return frames ? std::optional<double> { static_cast<double>(*frames) / rate } : std::nullopt;
+}
+
+TimeMapSubject AudioSource::voice_map(uint32_t id)
+{
+    const std::weak_ptr<AudioSource> weak = weak_from_this();
+    const auto with = [weak, id](auto act) {
+        const auto source = weak.lock();
+        const auto index = source ? source->voice_of(id) : std::nullopt;
+        using Result = decltype(act(*source, size_t {}));
+        return index ? act(*source, *index) : Result {};
+    };
+
+    TimeMapSubject out;
+    out.read = [with] {
+        return with([](AudioSource& source, size_t i) { return source.voices[i].curve; });
+    };
+    out.write = [weak, id](std::optional<TimeCurve> curve) {
+        const auto source = weak.lock();
+        if (const auto index = source ? source->voice_of(id) : std::nullopt) {
+            source->set_voice_curve(*index, std::move(curve));
+        }
+    };
+    out.range = [with] {
+        return with([](AudioSource& source, size_t i) {
+            const auto& setting = source.voices[i].setting;
+            return std::optional<std::pair<uint64_t, uint64_t>> { { setting.start_frame, setting.end_frame } };
+        });
+    };
+    out.elapsed = [with] {
+        return with([](AudioSource& source, size_t i) { return source.voice_elapsed(i); });
+    };
+    out.side = [weak](uint64_t first, uint64_t end) -> std::pair<float, float> {
+        const auto source = weak.lock();
+        if (!source || end <= first) {
+            return {};
+        }
+        std::vector<double> samples(end - first, 0.0);
+        source->stream->get_channel_frames(std::span<double>(samples), 0, first);
+        const auto [low, high] = std::ranges::minmax(samples);
+        return { static_cast<float>(low) / source->peak, static_cast<float>(high) / source->peak };
+    };
+    out.per_second = rate;
+    out.color = k_voice_colors[id % k_voice_colors.size()];
+    return out;
+}
+
+void AudioSource::open_map_window(uint32_t id)
+{
+    std::erase_if(map_windows, [](const auto& one) { return !one.second->open(); });
+    if (!voice_of(id) || std::ranges::any_of(map_windows, [id](const auto& one) { return one.first == id; })) {
+        return;
+    }
+    map_windows.emplace_back(id, std::make_shared<TimeMapWindow>(voice_map(id), std::format("{} voice {} map", name, id)));
 }
 
 void AudioSource::route_voice(size_t index, uint32_t output, bool on)
@@ -537,8 +644,8 @@ AudioPlayer::AudioPlayer(Forma::Surface surface, std::shared_ptr<AudioSource> so
 {
     m_side_start = -1.0F + m_metrics.margin.x + m_metrics.pad.x;
     m_side_end = m_side_start + 3.0F * m_metrics.width_of("0.00x") + 2.0F * m_metrics.gap.x;
-    const float controls = cell_width() * (3.0F + k_loop_cells + static_cast<float>(m_source->outputs))
-        + 2.0F * m_metrics.pixel.x * static_cast<float>(3 + m_source->outputs);
+    const float controls = (cell_width() + 2.0F * m_metrics.pixel.x)
+        * (k_outputs_from + static_cast<float>(m_source->outputs) + k_map_cells + 1.0F);
     m_left = std::min(m_side_end + 2.0F * m_metrics.gap.x + std::max(m_metrics.width_of("spectrogram"), controls), 0.0F);
 }
 
@@ -562,7 +669,14 @@ float AudioPlayer::least_height() const
         }
     }
     return std::max(rows * m_metrics.row + gaps * m_metrics.gap.y,
-        static_cast<float>(k_side_rows) * (m_metrics.row + m_metrics.gap.y));
+               static_cast<float>(k_side_rows) * (m_metrics.row + m_metrics.gap.y))
+        + map_height();
+}
+
+float AudioPlayer::map_height() const
+{
+    const auto& source = *m_source;
+    return source.mapped && source.voice_of(*source.mapped) ? k_map_rows * m_metrics.row + m_metrics.gap.y : 0.0F;
 }
 
 std::vector<size_t> AudioPlayer::stack(size_t& rows) const
@@ -678,6 +792,8 @@ void AudioPlayer::put(Forma::Mapped<std::vector<float>>& into, std::vector<float
 
 void AudioPlayer::build(float top, float bottom, float edge)
 {
+    const float floor = bottom;
+    bottom += map_height();
     m_top = top;
     m_bottom = bottom;
     m_right = edge - m_metrics.pad.x;
@@ -686,7 +802,7 @@ void AudioPlayer::build(float top, float bottom, float edge)
     const glm::vec2 gap = m_metrics.gap;
 
     const Kinesis::AABB2D whole {
-        .min = { -1.0F + m_metrics.margin.x, bottom - m_metrics.pad.y },
+        .min = { -1.0F + m_metrics.margin.x, floor - m_metrics.pad.y },
         .max = { edge, top + m_metrics.pad.y }
     };
     m_highlight = dress(m_surface, m_elements,
@@ -759,7 +875,7 @@ void AudioPlayer::build(float top, float bottom, float edge)
         const auto& lane = lane_box(AudioLane::Waveform);
         put(guide, { m_left, lane.center().y, m_right, lane.center().y });
     }
-    m_wave = shape(tinted(1.0F), Topology::LINE_LIST);
+    m_wave = shape(tinted_lines(1.0F), Topology::LINE_LIST);
     build_lanes();
     m_regions = shape(mark_boxes(m_metrics.pixel), Topology::TRIANGLE_LIST);
     build_voices();
@@ -779,14 +895,39 @@ void AudioPlayer::build(float top, float bottom, float edge)
     m_surface.layer().set_interactive(m_playhead.element.id, false);
     m_surface.layer().set_visible(m_playhead.element.id, false);
 
-    m_heads = shape(tinted(2.0F), Topology::LINE_LIST);
+    m_heads = shape(tinted_lines(2.0F), Topology::LINE_LIST);
     m_heads_shown = false;
 
     build_controls();
     listen();
     attach();
     attached();
+    build_map(floor);
     draw();
+}
+
+void AudioPlayer::build_map(float bottom)
+{
+    if (map_height() <= 0.0F) {
+        return;
+    }
+    const uint32_t id = *m_source->mapped;
+    const std::weak_ptr<AudioSource> weak = m_source;
+    TimeMapEditor::Events events {
+        .window = [weak, id] {
+            if (const auto source = weak.lock()) {
+                source->open_map_window(id);
+                source->mapped.reset();
+            }
+        },
+        .close = [weak] {
+            if (const auto source = weak.lock()) {
+                source->mapped.reset();
+            }
+        },
+    };
+    m_map = std::make_shared<TimeMapEditor>(m_surface, m_source->voice_map(id), std::move(events));
+    m_map->build({ .min = { m_side_start, bottom }, .max = { m_right, m_bottom - m_metrics.gap.y } });
 }
 
 void AudioPlayer::build_controls()
@@ -1003,15 +1144,18 @@ Kinesis::AABB2D AudioPlayer::header_cell(int from_right) const
 std::vector<uint32_t> AudioPlayer::voice_state() const
 {
     std::vector<uint32_t> out;
-    out.reserve(m_source->voices.size() * 2);
+    out.reserve(m_source->voices.size() * 3 + 1);
     for (size_t i = 0; i < m_source->voices.size(); ++i) {
         uint32_t routed = 0;
         for (const auto& seat : m_source->voices[i].seats) {
             routed |= 1U << (seat.output % 31U);
         }
+        const auto& voice = m_source->voices[i];
+        out.push_back(voice.id);
         out.push_back(routed);
-        out.push_back(m_source->voices[i].setting.loop ? 1U : 0U);
+        out.push_back((voice.setting.loop ? 1U : 0U) | (voice.setting.backward ? 2U : 0U) | (voice.curve ? 4U : 0U));
     }
+    out.push_back(m_source->mapped.value_or(0));
     return out;
 }
 
@@ -1055,7 +1199,7 @@ void AudioPlayer::build_voices()
     }));
 
     for (size_t i = 0; i < m_source->voices.size(); ++i) {
-        const glm::vec3 color = k_voice_colors[i % k_voice_colors.size()];
+        const glm::vec3 color = k_voice_colors[m_source->voices[i].id % k_voice_colors.size()];
         const auto play = voice_cell(i, 0.0F, 1.0F);
         button(m_surface, m_metrics, m_elements, play, "", acts([i](AudioSource& source) {
             source.voice_sounding(i) ? source.stop_voice(i) : source.play_voice(i);
@@ -1069,11 +1213,20 @@ void AudioPlayer::build_voices()
         icon(restart, k_bar_shape);
         icon(restart, k_back_shape);
 
+        const bool backward = m_source->voices[i].setting.backward;
+        const bool curved = m_source->voices[i].curve.has_value();
+        const auto reverse = voice_cell(i, 2.0F, 1.0F);
+        button(m_surface, m_metrics, m_elements, reverse, "",
+            acts([i, backward](AudioSource& source) { source.reverse_voice(i, !backward); }),
+            curved ? k_ground : (backward ? k_on : k_button));
+        icon(reverse, k_rewind_left_shape);
+        icon(reverse, k_rewind_right_shape);
+
         const bool loop = m_source->voices[i].setting.loop;
-        button(m_surface, m_metrics, m_elements, voice_cell(i, 2.0F, k_loop_cells), "loop",
+        button(m_surface, m_metrics, m_elements, voice_cell(i, 3.0F, k_loop_cells), "loop",
             acts([i, loop](AudioSource& source) { source.loop_voice(i, !loop); }), loop ? k_on : k_button);
 
-        float at = 2.0F + k_loop_cells;
+        float at = k_outputs_from;
         for (uint32_t output = 0; output < m_source->outputs; ++output) {
             const bool routed = m_source->voice_routed(i, output);
             button(m_surface, m_metrics, m_elements, voice_cell(i, at, 1.0F), std::format("{}", output + 1),
@@ -1081,7 +1234,14 @@ void AudioPlayer::build_voices()
                 routed ? k_fill : k_button);
             at += 1.0F;
         }
-        button(m_surface, m_metrics, m_elements, voice_cell(i, at, 1.0F), "x",
+        const uint32_t id = m_source->voices[i].id;
+        const bool shown = m_source->mapped == id;
+        button(m_surface, m_metrics, m_elements, voice_cell(i, at, k_map_cells), "map",
+            acts([id](AudioSource& source) {
+                source.mapped = source.mapped == id ? std::nullopt : std::optional<uint32_t> { id };
+            }),
+            shown ? k_on : (curved ? k_fill : k_button));
+        button(m_surface, m_metrics, m_elements, voice_cell(i, at + k_map_cells, 1.0F), "x",
             acts([i](AudioSource& source) { source.remove_voice(i); }));
     }
     m_bars = shape(tinted_boxes(m_metrics.pixel), Topology::TRIANGLE_LIST);
@@ -1108,7 +1268,7 @@ void AudioPlayer::draw_voices()
         const auto row = voice_row(i);
         const float from = x_of(setting.start_frame);
         const float to = std::max(x_of(setting.end_frame), from + 2.0F * edge);
-        const glm::vec3 color = k_voice_colors[i % k_voice_colors.size()];
+        const glm::vec3 color = k_voice_colors[m_source->voices[i].id % k_voice_colors.size()];
         const auto box = [&boxes, &row](float left, float right, const glm::vec3& tint) {
             boxes.insert(boxes.end(), { left, right, row.min.y, row.max.y, tint.r, tint.g, tint.b });
         };
@@ -1140,7 +1300,7 @@ void AudioPlayer::follow_voices()
         }
         const float x = x_of(*at);
         const auto row = voice_row(i);
-        const glm::vec3 color = k_voice_colors[i % k_voice_colors.size()];
+        const glm::vec3 color = k_voice_colors[source.voices[i].id % k_voice_colors.size()];
         heads.insert(heads.end(), { x, row.min.y, x, row.max.y, 1.0F, 1.0F, 1.0F });
         if (open(AudioLane::Waveform)) {
             heads.insert(heads.end(), { x, wave.min.y, x, wave.max.y, color.r, color.g, color.b });
@@ -1181,12 +1341,19 @@ std::optional<Kinesis::AABB2D> AudioPlayer::voice_area(std::string_view part) co
         if (what == "restart") {
             return voice_cell(i, 1.0F, 1.0F);
         }
-        if (what == "loop") {
-            return voice_cell(i, 2.0F, k_loop_cells);
+        if (what == "reverse") {
+            return voice_cell(i, 2.0F, 1.0F);
         }
-        const float outputs = 2.0F + k_loop_cells;
+        if (what == "loop") {
+            return voice_cell(i, 3.0F, k_loop_cells);
+        }
+        const float outputs = k_outputs_from;
+        const float after = outputs + static_cast<float>(m_source->outputs);
+        if (what == "map") {
+            return voice_cell(i, after, k_map_cells);
+        }
         if (what == "remove") {
-            return voice_cell(i, outputs + static_cast<float>(m_source->outputs), 1.0F);
+            return voice_cell(i, after + k_map_cells, 1.0F);
         }
         for (uint32_t output = 0; output < m_source->outputs; ++output) {
             if (what == std::format("out {}", output + 1)) {
@@ -1256,6 +1423,10 @@ void AudioPlayer::attach()
 
 void AudioPlayer::clear()
 {
+    if (m_map) {
+        m_map->clear();
+        m_map.reset();
+    }
     clear_lanes();
     if (m_navigator) {
         m_navigator.detach();
@@ -1391,6 +1562,9 @@ bool AudioPlayer::follow()
             draw_voices();
         }
         follow_voices();
+        if (m_map) {
+            m_map->follow();
+        }
     }
 
     if (m_zoom.state->version != m_zoom_seen) {
@@ -1461,6 +1635,9 @@ std::optional<Kinesis::AABB2D> AudioPlayer::area(std::string_view part) const
     }
     if (const auto found = voice_area(part)) {
         return found;
+    }
+    if (m_map && part.starts_with("map ")) {
+        return m_map->area(part.substr(4));
     }
     if (part == "play") {
         return side_box(1);
