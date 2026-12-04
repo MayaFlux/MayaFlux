@@ -399,7 +399,7 @@ void inspect(const std::shared_ptr<Nodes::Network::NodeNetwork>& net)
         result->group.header.header_id, [result] { result->tap_all(); });
 }
 
-std::shared_ptr<Presented> inspect(AccessorTree tree, std::string_view title)
+std::shared_ptr<Presented> inspect(AccessorTree tree, std::string_view title, PresentOptions options)
 {
     if (!internal::atelier().is_initialized()) {
         MF_WARN(Journal::Component::Portal, Journal::Context::API,
@@ -411,7 +411,7 @@ std::shared_ptr<Presented> inspect(AccessorTree tree, std::string_view title)
     auto surface = internal::atelier().create_surface(
         Core::WindowCreateInfo { .title = name, .width = k_inspect_w, .height = k_inspect_h }, name);
     g_inspect_surfaces.push_back(std::make_unique<Surface>(std::move(surface)));
-    return present(std::move(tree), *g_inspect_surfaces.back());
+    return present(std::move(tree), *g_inspect_surfaces.back(), std::move(options));
 }
 
 void inspect(const std::shared_ptr<Vruta::Event>& ev, std::string_view name)

@@ -199,7 +199,6 @@ namespace detail {
 
         const ControlType facts = *type;
         out.facets.set(facts);
-        const auto write_number = out.as<double>()->write;
         out.set_codec(
             [read_number = out.as<double>()->read, facts] {
                 const auto value = read_number();
@@ -211,19 +210,16 @@ namespace detail {
                 }
                 return value_text(*value);
             },
-            [write_number, facts](std::string_view source) {
+            [facts](std::string_view source) -> std::any {
                 for (size_t i = 0; i < facts.names.size(); ++i) {
-                    if (facts.names[i] == source) {
-                        write_number(facts.values[i]);
-                        return true;
-                    }
+                    if (facts.names[i] == source)
+                        return facts.values[i];
                 }
                 double number {};
                 Reflect::TextError reason = Reflect::TextError::Invalid;
                 if (!Reflect::TextCodec<double>::decode(source, number, reason))
-                    return false;
-                write_number(number);
-                return true;
+                    return {};
+                return number;
             });
         return out;
     }

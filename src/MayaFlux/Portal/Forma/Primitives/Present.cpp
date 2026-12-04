@@ -203,6 +203,10 @@ void Presented::tick()
     if (m_closed)
         return;
 
+    std::erase_if(m_watched, [this](const auto& watched) { return !m_surface.layer().get(watched.first); });
+    for (size_t i = 0; i < m_watched.size(); ++i)
+        m_watched[i].second();
+
     for (const auto& row : m_rows) {
         auto* element = m_surface.layer().get(row.id);
         if (!element || !element->visible)
@@ -262,6 +266,7 @@ void Presented::close()
     m_surface.destroy(m_anchor);
     m_branches.clear();
     m_rows.clear();
+    m_watched.clear();
 }
 
 } // namespace MayaFlux::Portal::Forma

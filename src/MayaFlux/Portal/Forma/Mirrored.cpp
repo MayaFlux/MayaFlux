@@ -97,6 +97,17 @@ void Mirrored::follow(AccessorTree& tree)
         follow(tree.trees[i]);
 }
 
+bool Mirrored::enter(const Accessor& accessor, const std::any& value)
+{
+    if (!value.has_value() || !accessor.writable() || !holds(accessor))
+        return false;
+
+    if (const auto found = m_values.find(&accessor); found != m_values.end())
+        return found->second.offer(value);
+
+    return accessor.assign(value);
+}
+
 bool Mirrored::holds(const Accessor& accessor) const
 {
     if (m_closed)

@@ -1,6 +1,9 @@
 #pragma once
 
+#include <any>
+#include <cmath>
 #include "Access.hpp"
+#include "ControlValue.hpp"
 #include "Facets.hpp"
 
 #include "MayaFlux/Transitive/Reflect/DescribedBinding.hpp"
@@ -102,7 +105,8 @@ template <typename T>
  *
  * The type is fixed when made; as() returns the functions only for that type.
  * The key identifies what is reached, FacetMember<&S::m>::id() for a member,
- * and facets carry whatever a consumer of one kind wants to attach.
+ * and facets carry whatever a consumer of one kind wants to attach. An accessor
+ * of an enum whose enumerators can be listed carries its ControlType there.
  */
 class Accessor {
 public:
@@ -129,7 +133,31 @@ public:
      * @brief Decode text and write it.
      * @return False, writing nothing, when read only, when the type cannot be decoded or the text is not it.
      */
-    bool parse(std::string_view source) const { return m_writable && m_parse && m_parse(source); }
+    bool parse(std::string_view source) const { return assign(decode(source)); }
+
+    /** @brief Whether text can be decoded into this value and written. */
+    [[nodiscard]] bool parsable() const noexcept { return m_writable && static_cast<bool>(m_decode); }
+
+    /** @brief The value the text means, in this accessor's type. Empty when parse() would refuse it. */
+    [[nodiscard]] std::any decode(std::string_view source) const
+    {
+        return parsable() ? m_decode(source) : std::any {};
+    }
+
+    /** @brief The current value of a number or an enum as a number, matching ControlType::values. */
+    [[nodiscard]] std::optional<double> number() const { return m_number ? m_number() : std::nullopt; }
+
+    /** @brief A number in this accessor's type. Empty when that type is neither a number nor an enum. */
+    [[nodiscard]] std::any from_number(double value) const
+    {
+        return m_writable && m_from_number ? m_from_number(value) : std::any {};
+    }
+
+    /**
+     * @brief Write a value held in this accessor's type, as decode() and from_number() give it.
+     * @return False, writing nothing, when read only, empty or of another type.
+     */
+    bool assign(const std::any& value) const { return m_writable && m_assign && m_assign(value); }
 
     /** @brief Remove the write. */
     Accessor& read_only()
@@ -166,36 +194,64 @@ public:
             };
         }
 
+        if constexpr ((std::is_arithmetic_v<T> && !std::same_as<T, bool>) || std::is_enum_v<T>) {
+            if (access->read) {
+                out.m_number = [read = access->read]() -> std::optional<double> {
+                    const auto value = read();
+                    return value ? std::optional(static_cast<double>(*value)) : std::nullopt;
+                };
+            }
+            out.m_from_number = [](double value) -> std::any {
+                if (!std::isfinite(value) && !std::is_floating_point_v<T>)
+                    return {};
+                return static_cast<T>(value);
+            };
+        }
+
         if (access->write) {
-            if constexpr (detail::decodable<T>() && std::default_initializable<T>) {
-                out.m_parse = [write = access->write](std::string_view source) {
+            if constexpr (std::copy_constructible<T>) {
+                out.m_assign = [write = access->write](const std::any& value) {
+                    const T* typed = std::any_cast<T>(&value);
+                    if (typed)
+                        write(*typed);
+                    return typed != nullptr;
+                };
+            }
+            if constexpr (detail::decodable<T>() && std::default_initializable<T> && std::copy_constructible<T>) {
+                out.m_decode = [](std::string_view source) -> std::any {
                     T value {};
                     Reflect::TextError reason = Reflect::TextError::Invalid;
                     if (!Reflect::TextCodec<T>::decode(source, value, reason))
-                        return false;
-                    write(value);
-                    return true;
+                        return {};
+                    return value;
                 };
             }
             out.m_strip = [read = access->read]() -> std::shared_ptr<const void> {
                 return std::make_shared<Access<T>>(Access<T> { .read = read, .write = {} });
             };
         }
+        if constexpr (std::is_enum_v<T>) {
+            if constexpr (Reflect::is_enum_listable<T>)
+                out.facets.set(control_type_of<T>());
+        }
         return out;
     }
 
-    /** @brief Replace how text() and parse() read this value, such as for numbers that name something. */
-    void set_codec(std::function<std::string()> text, std::function<bool(std::string_view)> parse)
+    /** @brief Replace how text() and decode() read this value, such as for numbers that name something. */
+    void set_codec(std::function<std::string()> text, std::function<std::any(std::string_view)> decode)
     {
         m_text = std::move(text);
-        m_parse = std::move(parse);
+        m_decode = std::move(decode);
     }
 
 private:
     std::shared_ptr<const void> m_access;
     std::function<std::shared_ptr<const void>()> m_strip;
     std::function<std::string()> m_text;
-    std::function<bool(std::string_view)> m_parse;
+    std::function<std::any(std::string_view)> m_decode;
+    std::function<std::optional<double>()> m_number;
+    std::function<std::any(double)> m_from_number;
+    std::function<bool(const std::any&)> m_assign;
     bool m_writable {};
 };
 

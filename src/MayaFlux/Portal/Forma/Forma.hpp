@@ -356,9 +356,10 @@ MAYAFLUX_API void inspect(const std::shared_ptr<Vruta::Event>& ev, std::string_v
  * @brief Open a window presenting a tree.
  * @param tree What to show.
  * @param title Window title, the tree's name when empty.
+ * @param options As present() takes them, such as the editors to offer.
  * @return The view, or null when Forma is not running.
  */
-MAYAFLUX_API std::shared_ptr<Presented> inspect(AccessorTree tree, std::string_view title = {});
+MAYAFLUX_API std::shared_ptr<Presented> inspect(AccessorTree tree, std::string_view title = {}, PresentOptions options = {});
 
 /**
  * @brief Open a window on any struct with MF_DESCRIBE, or any host of controls, with nothing registered.
@@ -371,12 +372,12 @@ template <typename T>
     requires(Reflect::Described<T> || ControlHost<T>)
     && (!std::derived_from<T, Nodes::Node>) && (!std::derived_from<T, Nodes::Network::NodeNetwork>)
     && (!std::derived_from<T, Buffers::Buffer>) && (!std::derived_from<T, Vruta::Event>)
-std::shared_ptr<Presented> inspect(const std::shared_ptr<T>& object, std::string_view title = {})
+std::shared_ptr<Presented> inspect(const std::shared_ptr<T>& object, std::string_view title = {}, PresentOptions options = {})
 {
     if constexpr (ControlHost<T>) {
-        return inspect(controls(object), title);
+        return inspect(controls(object), title, std::move(options));
     } else {
-        return inspect(members(object), title);
+        return inspect(members(object), title, std::move(options));
     }
 }
 

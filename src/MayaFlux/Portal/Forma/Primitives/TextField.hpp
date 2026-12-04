@@ -304,6 +304,13 @@ struct TextField {
      */
     MAYAFLUX_API void reposition(Kinesis::AABB2D new_bounds);
 
+    /**
+     * @brief Replace the text, with the cursor at its end and nothing selected.
+     *
+     * Neither on_change nor on_commit is called. Valid after place().
+     */
+    MAYAFLUX_API void set_text(std::string text);
+
 private:
     Element m_element;
 

@@ -68,6 +68,13 @@ Dropdown& Dropdown::place(
         refresh_header();
     };
 
+    m_select = [selected_state, refresh_header, count = labels->size()](size_t index) {
+        if (index >= count || index == selected_state->value)
+            return;
+        selected_state->write(index);
+        refresh_header();
+    };
+
     auto choose = [selected_state, set_open, callback = m_on_select](size_t index) {
         selected_state->write(index);
         set_open(false);

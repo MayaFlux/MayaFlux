@@ -60,9 +60,35 @@ public:
         state->write(T {});
         m_bridge->attach(state);
         m_bridge->mirror(state, *access);
-        m_values.emplace(&accessor, Value { .state = state, .ref = { state->layer, state->id } });
+
+        auto pending = std::make_shared<std::optional<T>>();
+        m_bridge->feed(state, [pending](const T&) { return std::exchange(*pending, std::nullopt); });
+
+        m_values.emplace(&accessor,
+            Value {
+                .state = state,
+                .ref = { state->layer, state->id },
+                .offer = [pending](const std::any& entered) {
+                    const T* typed = std::any_cast<T>(&entered);
+                    if (typed)
+                        *pending = *typed;
+                    return typed != nullptr;
+                },
+            });
         return state;
     }
+
+    /**
+     * @brief Take a value given by hand, in the accessor's own type.
+     *
+     * With a live value() it goes in ahead of every stage fed to that value, so
+     * they see it and may reshape it. Without one it is written directly.
+     * Accessor::decode() and Accessor::from_number() give such a value.
+     *
+     * @return False when it is empty or of another type, or the accessor is read
+     *         only or not in the tree.
+     */
+    bool enter(const Accessor& accessor, const std::any& value);
 
     /** @brief value() of the first accessor in tree() with this key. */
     template <typename T>
@@ -89,6 +115,7 @@ private:
     struct Value {
         std::shared_ptr<void> state;
         ElementRef ref;
+        std::function<bool(const std::any&)> offer;
     };
 
     Mirrored(Bridge& bridge, AccessorTree tree);

@@ -112,6 +112,15 @@ public:
         return m_closed ? nullptr : m_values->value<T>(accessor);
     }
 
+    /** @brief Take a value given by hand, as Mirrored::enter(). */
+    bool enter(const Accessor& accessor, const std::any& value)
+    {
+        return !m_closed && m_values->enter(accessor, value);
+    }
+
+    /** @brief Call @p fn each frame while the element with this id exists, such as to show a value. */
+    void watch(uint32_t id, std::function<void()> fn) { m_watched.emplace_back(id, std::move(fn)); }
+
     /** @brief value() of the first accessor in tree() with this key. */
     template <typename T>
     [[nodiscard]] std::shared_ptr<MappedState<T>> value(const void* key)
@@ -179,6 +188,7 @@ private:
 
     std::shared_ptr<Arranged> m_root;
     std::vector<Row> m_rows;
+    std::vector<std::pair<uint32_t, std::function<void()>>> m_watched;
     std::vector<Branch> m_branches;
     uint32_t m_owner {};
     uint32_t m_anchor {};
