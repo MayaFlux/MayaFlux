@@ -41,6 +41,11 @@ public:
         bool sticky { false };
         /** @brief The shared_ptr to the constructed implementation, as the type it was cataloged with. */
         std::any instance;
+        /**
+         * @brief The same implementation as std::shared_ptr<ComputeOperation<In, Out>> of its
+         *        data types, as a ComputeMatrix or ComputationPipeline takes it.
+         */
+        std::any operation;
     };
 
     /** @brief One registered implementation class, whatever selections it was registered for. */
@@ -184,15 +189,16 @@ private:
         using Input = std::remove_cvref_t<decltype(std::declval<typename Op::input_type>().data)>;
         using Output = std::remove_cvref_t<decltype(std::declval<typename Op::output_type>().data)>;
         std::any instance = operation;
-        std::shared_ptr<ComputeOperation<Input, Output>> base = std::move(operation);
+        std::shared_ptr<ComputeOperation<Input, Output>> base = operation;
+        std::any held = base;
         return Binding {
             .type = std::type_index(typeid(Op)),
             .matcher = [base](const std::any& input, const ExecutionContext&) {
                 const auto* typed = std::any_cast<typename Op::input_type>(&input);
                 return typed && base->validate_input(*typed);
             },
-            .executor = [base](const std::any& input, const ExecutionContext& ctx) -> std::any {
-                apply_context_parameters(base, ctx);
+            .executor = [base, concrete = std::move(operation)](const std::any& input, const ExecutionContext& ctx) -> std::any {
+                apply_context_parameters(concrete, ctx);
                 base->set_last_execution_context(ctx);
                 return base->apply_operation(safe_any_cast_or_throw<typename Op::input_type>(input));
             },
@@ -201,6 +207,7 @@ private:
             .fitness = fitness_of<Op>(),
             .sticky = stateful_v<Op>,
             .instance = std::move(instance),
+            .operation = std::move(held),
         };
     }
 
