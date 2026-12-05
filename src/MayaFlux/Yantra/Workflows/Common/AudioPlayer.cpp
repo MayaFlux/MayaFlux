@@ -38,8 +38,8 @@ namespace {
     constexpr double k_high_hz = 4000.0;
     constexpr glm::vec3 k_guide { 0.25F, 0.28F, 0.35F };
 
-    constexpr std::array<std::string_view, k_audio_lanes> k_lane_names { "waveform", "spectrogram", "pitch", "regions", "voices" };
-    constexpr std::array<float, k_audio_lanes> k_lane_rows { 2.0F, 2.0F, 2.0F, 1.0F, 1.0F };
+    constexpr std::array<std::string_view, k_audio_lanes> k_lane_names { "waveform", "spectrogram", "pitch", "regions", "voices", "curves" };
+    constexpr std::array<float, k_audio_lanes> k_lane_rows { 2.0F, 2.0F, 2.0F, 1.0F, 1.0F, 2.0F };
     constexpr float k_voice_gap_pixels = 3.0F;
     constexpr float k_grab_pixels = 8.0F;
     constexpr uint64_t k_shortest_voice = 64;
@@ -277,6 +277,7 @@ void AudioSource::release()
     map_windows.clear();
     mapped.reset();
 
+    curves.clear();
     taken.reset();
     marked.reset();
     groups.clear();
@@ -720,6 +721,9 @@ float AudioPlayer::rows_of(AudioLane lane) const
     if (lane == AudioLane::Voices) {
         return static_cast<float>(1 + m_source->voices.size()) * voice_pitch() / m_metrics.row;
     }
+    if (lane == AudioLane::Curves) {
+        return k_lane_rows[static_cast<size_t>(lane)] * static_cast<float>(std::max<size_t>(m_source->curves.size(), 1));
+    }
     if (lane != AudioLane::Regions) {
         return k_lane_rows[static_cast<size_t>(lane)];
     }
@@ -837,6 +841,8 @@ void AudioPlayer::build(float top, float bottom, float edge)
     }
 
     m_laid_groups = grouping();
+    m_laid_curves = source.curves;
+    m_laid_guides = guides_now();
     float room = (top - bottom) - row - closed_rows * row - gaps * gap.y;
     const float regions = std::min(row * rows_of(AudioLane::Regions), room);
     room -= regions;
@@ -874,8 +880,15 @@ void AudioPlayer::build(float top, float bottom, float edge)
             m_has_eye[index] = true;
             m_elements.push_back(m_eyes[index].element.id);
         }
-        if (spec.lane != AudioLane::Regions || source.groups.empty()) {
+        if (spec.lane != AudioLane::Curves && (spec.lane != AudioLane::Regions || source.groups.empty())) {
             label(m_surface, m_metrics, m_elements, named, std::string(k_lane_names[index]));
+        }
+        if (spec.open && index < source.guides.size() && height >= 2.0F * row) {
+            guide_switches({ .min = { named.min.x, named.min.y - row }, .max = { named.max.x, named.min.y } },
+                [weak = std::weak_ptr<AudioSource>(m_source), index]() -> PlotGuides* {
+                    const auto held = weak.lock();
+                    return held ? &held->guides[index] : nullptr;
+                });
         }
         at -= height + gap.y;
     }
@@ -890,6 +903,11 @@ void AudioPlayer::build(float top, float bottom, float edge)
     }
     m_wave = shape(tinted_lines(1.0F), Topology::LINE_LIST);
     build_lanes();
+    for (const AudioLane lane : { AudioLane::Waveform, AudioLane::Spectrogram, AudioLane::Pitch }) {
+        if (open(lane)) {
+            draw_guides(lane_box(lane), source.guides[static_cast<size_t>(lane)], ticks_of(lane), legend_of(lane));
+        }
+    }
     size_t all_rows = 0;
     for (const auto& [group, needed] : m_laid_groups) {
         all_rows += needed;
@@ -1121,9 +1139,95 @@ void AudioPlayer::pressed(glm::vec2 at)
     }
 }
 
+std::vector<PlotGuides> AudioPlayer::guides_now() const
+{
+    std::vector<PlotGuides> out(m_source->guides.begin(), m_source->guides.end());
+    for (const auto& curves : m_source->curves) {
+        out.push_back(curves->guides);
+    }
+    return out;
+}
+
+AudioPlayer::Ticks AudioPlayer::ticks_of(AudioLane lane) const
+{
+    if (lane != AudioLane::Waveform) {
+        return {};
+    }
+    const float peak = m_source->peak;
+    return { { 0.0F, std::format("{:.2g}", -peak) }, { 0.5F, "0" }, { 1.0F, std::format("{:.2g}", peak) } };
+}
+
+std::string AudioPlayer::legend_of(AudioLane lane) const
+{
+    return lane == AudioLane::Waveform ? "red under 250 Hz, green to 4 kHz, blue above" : "";
+}
+
+void AudioPlayer::draw_guides(const Kinesis::AABB2D& box, const PlotGuides& shows, const Ticks& ticks, const std::string& legend)
+{
+    const auto raise = [this](size_t from) {
+        for (size_t i = from; i < m_elements.size(); ++i) {
+            m_surface.layer().bring_to_front(m_elements[i]);
+        }
+    };
+    const size_t first = m_elements.size();
+    const float row = std::min(m_metrics.row, box.height());
+
+    if (shows[static_cast<size_t>(PlotGuide::Grid)]) {
+        const glm::vec4 color = palette().edge;
+        std::vector<float> lines;
+        const auto line = [&lines, &color](float from_x, float from_y, float to_x, float to_y) {
+            lines.insert(lines.end(), { from_x, from_y, to_x, to_y, color.r, color.g, color.b });
+        };
+        for (size_t i = 1; i < k_ticks; ++i) {
+            const float x = box.min.x + box.width() * static_cast<float>(i) / static_cast<float>(k_ticks);
+            line(x, box.min.y, x, box.max.y);
+        }
+        for (const auto& [height, reads] : ticks) {
+            const float y = box.min.y + box.height() * height;
+            line(box.min.x, y, box.max.x, y);
+        }
+        auto grid = shape(tinted_lines(1.0F), Topology::LINE_LIST);
+        put(grid, std::move(lines));
+    }
+    if (shows[static_cast<size_t>(PlotGuide::Axis)]) {
+        for (const auto& [height, reads] : ticks) {
+            const float middle = box.min.y + box.height() * height;
+            const float low = std::clamp(middle - 0.5F * row, box.min.y, box.max.y - row);
+            label(m_surface, m_metrics, m_elements,
+                { .min = { box.min.x, low }, .max = { box.min.x + m_metrics.width_of(reads), low + row } }, reads, palette().faded);
+        }
+    }
+    if (shows[static_cast<size_t>(PlotGuide::Legend)] && !legend.empty()) {
+        const float wide = std::min(m_metrics.width_of(legend), box.width());
+        label(m_surface, m_metrics, m_elements,
+            { .min = { box.max.x - wide, box.max.y - row }, .max = box.max }, legend);
+    }
+    raise(first);
+}
+
+void AudioPlayer::guide_switches(const Kinesis::AABB2D& row, const std::function<PlotGuides*()>& of)
+{
+    constexpr std::array<std::string_view, 3> names { "grid", "axis", "key" };
+    const PlotGuides* now = of();
+    if (!now) {
+        return;
+    }
+    float at = row.min.x;
+    for (size_t i = 0; i < names.size(); ++i) {
+        const std::string name(names[i]);
+        const float wide = m_metrics.width_of(name);
+        button(m_surface, m_metrics, m_elements, { .min = { at, row.min.y }, .max = { at + wide, row.max.y } }, name, [of, i] {
+                if (PlotGuides* guides = of()) {
+                    (*guides)[i] = !(*guides)[i];
+                } }, (*now)[i] ? palette().chosen_edge : palette().control);
+        at += wide + m_metrics.pixel.x * 2.0F;
+    }
+}
+
 bool AudioPlayer::on_plot(glm::vec2 at) const
 {
-    return within(AudioLane::Waveform, at) || within(AudioLane::Spectrogram, at) || within(AudioLane::Pitch, at);
+    return within(AudioLane::Waveform, at) || within(AudioLane::Spectrogram, at) || within(AudioLane::Pitch, at)
+        || within(AudioLane::Curves, at);
 }
 
 void AudioPlayer::seek(float x)
@@ -1567,7 +1671,7 @@ void AudioPlayer::set_active(bool active)
 bool AudioPlayer::follow()
 {
     auto& source = *m_source;
-    bool relay = grouping() != m_laid_groups || voice_state() != m_voice_laid;
+    bool relay = grouping() != m_laid_groups || source.curves != m_laid_curves || guides_now() != m_laid_guides || voice_state() != m_voice_laid;
     if (!relay) {
         std::vector<uint64_t> stretches;
         for (const auto& voice : source.voices) {

@@ -74,6 +74,31 @@ struct MAYAFLUX_API Curve {
     [[nodiscard]] std::optional<float> at(uint64_t frame) const;
 };
 
+/** @brief What can be drawn over a plot to read it by. */
+enum class PlotGuide : uint8_t {
+    Grid, ///< Lines at the times below and the values of the axis
+    Axis, ///< Those values, written
+    Legend ///< What the colours or the line stand for
+};
+
+/** @brief Which guides a plot shows, by PlotGuide. */
+using PlotGuides = std::array<bool, 3>;
+
+/**
+ * @struct AudioCurves
+ * @brief Lines over the frames of a stream they were measured at, shown by an editor as a lane.
+ *
+ * @code
+ * source->curves.push_back(std::make_shared<AudioCurves>(AudioCurves { "mine", { 0, 512 }, { { 0.1, 0.4 } } }));
+ * @endcode
+ */
+struct AudioCurves {
+    std::string name; ///< Shown, never looked up
+    std::vector<uint64_t> positions; ///< Frames, ascending
+    std::vector<std::vector<double>> lines; ///< Each as long as positions
+    PlotGuides guides {};
+};
+
 /**
  * @struct AudioVoice
  * @brief One reader of a source, as a tap reads: its settings and where it sounds.
@@ -133,6 +158,8 @@ struct AudioSource : std::enable_shared_from_this<AudioSource> {
     std::vector<std::shared_ptr<Kakshya::RegionGroup>> groups; ///< Shown a lane each, in this order
     std::shared_ptr<Kakshya::RegionGroup> marked; ///< The one of groups that marking adds to, made when first used
     std::optional<std::pair<std::shared_ptr<Kakshya::RegionGroup>, size_t>> taken; ///< A group and a region of it
+    std::vector<std::shared_ptr<AudioCurves>> curves; ///< Shown a lane each by an editor, in this order
+    std::array<PlotGuides, 3> guides {}; ///< Of the waveform, spectrogram and pitch
     std::optional<Stretch> selected;
     std::optional<uint64_t> position; ///< Where playing starts, set by a press on a plot, dropped by a new selection
     Stretch view { 0, 0 };
@@ -221,10 +248,11 @@ enum class AudioLane : uint8_t {
     Spectrogram,
     Pitch,
     Regions,
-    Voices
+    Voices,
+    Curves ///< An editor's measured curves, a part for each
 };
 
-inline constexpr size_t k_audio_lanes = 5;
+inline constexpr size_t k_audio_lanes = 6;
 
 /** @brief A part of an AudioPlayer beside its lanes. */
 enum class AudioPart : uint8_t {
@@ -262,7 +290,8 @@ enum class VoicePart : uint8_t {
  * where playing starts and a drag moves it along, which the playhead shows. With
  * Shift held it is left to an editor. A left press on a region
  * takes it and selects its frames, so that playing plays it. Regions that overlap are stacked in rows, each a line of text high,
- * and the waveform takes the rest. "-", the slider and "+" zoom about the middle of what
+ * and the waveform takes the rest. "grid", "axis" and "key" under a plot's name
+ * switch its guides. "-", the slider and "+" zoom about the middle of what
  * is shown.
  *
  * The voices lane sits above the regions, which take a lane for each group. "+" makes a voice over the selection, or
@@ -420,8 +449,20 @@ protected:
     virtual void pressed(glm::vec2 at);
     virtual void dragged(glm::vec2 at);
 
-    /** @brief Whether a point is on the waveform, spectrogram or pitch. */
+    /** @brief Whether a point is on the waveform, spectrogram, pitch or a measured curve. */
     [[nodiscard]] bool on_plot(glm::vec2 at) const;
+
+    /** @brief Values of a plot's axis, as heights from 0 to 1 and what each reads. */
+    using Ticks = std::vector<std::pair<float, std::string>>;
+
+    [[nodiscard]] virtual Ticks ticks_of(AudioLane lane) const;
+    [[nodiscard]] virtual std::string legend_of(AudioLane lane) const;
+
+    /** @brief Draw over a plot what is switched on. */
+    void draw_guides(const Kinesis::AABB2D& box, const PlotGuides& shows, const Ticks& ticks, const std::string& legend);
+
+    /** @brief A switch for each guide, in a row. @p of gives what they switch, or null once it is gone. */
+    void guide_switches(const Kinesis::AABB2D& row, const std::function<PlotGuides*()>& of);
 
     [[nodiscard]] bool open(AudioLane lane) const { return m_open[static_cast<size_t>(lane)]; }
     [[nodiscard]] const Kinesis::AABB2D& lane_box(AudioLane lane) const { return m_boxes[static_cast<size_t>(lane)]; }
@@ -453,6 +494,9 @@ private:
     void build_controls();
     void listen();
     void seek(float x);
+
+    /** What every plot and curve of the source is set to show. */
+    [[nodiscard]] std::vector<PlotGuides> guides_now() const;
     void attach();
     void draw_wave();
     void draw_regions();
@@ -512,6 +556,8 @@ private:
     uint64_t m_zoom_seen { 0 };
     bool m_zooming { false }; ///< The slider is moving the view, so it is not moved back
     std::vector<std::pair<const Kakshya::RegionGroup*, size_t>> m_laid_groups; ///< What the regions lane was laid out for
+    std::vector<std::shared_ptr<AudioCurves>> m_laid_curves; ///< What the layout was made for
+    std::vector<PlotGuides> m_laid_guides;
     Portal::Forma::Mapped<std::vector<float>> m_bars;
     Portal::Forma::Mapped<std::vector<float>> m_heads;
     std::vector<std::array<uint32_t, 2>> m_voice_icons; ///< Play and stop of each row

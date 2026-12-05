@@ -9,9 +9,12 @@
 #include "MayaFlux/Portal/Forma/Tend.hpp"
 #include "MayaFlux/Transitive/Memory/PendingQueue.hpp"
 #include "MayaFlux/Vruta/Scheduler.hpp"
+#include "MayaFlux/Yantra/Analyzers/EnergyAnalyzer.hpp"
 #include "MayaFlux/Yantra/Analyzers/PhonemeAnalyzer.hpp"
 #include "MayaFlux/Yantra/Analyzers/PitchAnalyzer.hpp"
 #include "MayaFlux/Yantra/Analyzers/SpectralAnalyzer.hpp"
+#include "MayaFlux/Yantra/Analyzers/StatisticalAnalyzer.hpp"
+#include "MayaFlux/Yantra/Analyzers/WaveformAnalyzer.hpp"
 #include "MayaFlux/Yantra/Extractors/SpeechSegmenter.hpp"
 #include "MayaFlux/Yantra/Transformers/TemporalTransformer.hpp"
 #include "MayaFlux/Yantra/Workflows/Common/AudioEditor.hpp"
@@ -57,6 +60,73 @@ namespace {
         } };
     }
 
+    /** A rising line, for the button that adds a plot. */
+    constexpr std::array<glm::vec2, 8> k_plot_shape { {
+        { -0.9F, -0.8F },
+        { -0.35F, 0.2F },
+        { 0.1F, -0.2F },
+        { 0.9F, 0.85F },
+        { 0.9F, 0.3F },
+        { 0.12F, -0.72F },
+        { -0.33F, -0.32F },
+        { -0.6F, -0.8F },
+    } };
+
+    /** One method of one audio analyzer, giving its values at the first frame of each of its windows. */
+    struct Measure {
+        size_t column {}; ///< Which analyzer's, counting from 0
+        std::string_view analyzer;
+        std::string_view method;
+        std::function<std::pair<std::vector<uint64_t>, std::vector<double>>(const DataIO&)> run;
+    };
+
+    /** A Measure for each enumerator an analyzer's config takes as its method. */
+    template <typename Analyzer, typename Config, typename Method, typename Record, typename Channel>
+    void offer_methods(std::vector<Measure>& out, size_t column, std::string_view analyzer,
+        std::vector<Channel> Record::*channels, std::vector<double> Channel::*values)
+    {
+        for (const Method method : Reflect::get_enum_values<Method>()) {
+            out.push_back({ .column = column,
+                .analyzer = analyzer,
+                .method = Reflect::enum_to_string(method),
+                .run = [method, channels, values](const DataIO& input) {
+                    Config config;
+                    config.method = method;
+                    Analyzer made(config);
+                    const auto answer = made.apply_operation(input);
+
+                    std::pair<std::vector<uint64_t>, std::vector<double>> found;
+                    const Record* record = answer.facets.template get<Record>();
+                    if (record && !(record->*channels).empty()) {
+                        const Channel& first = (record->*channels).front();
+                        for (const auto& window : first.window_positions) {
+                            found.first.push_back(window.first);
+                        }
+                        found.second = first.*values;
+                    }
+                    return found;
+                } });
+        }
+    }
+
+    /** What "+ plot" lists. */
+    const std::vector<Measure>& audio_measures()
+    {
+        static const std::vector<Measure> made = [] {
+            std::vector<Measure> out;
+            offer_methods<StandardEnergyAnalyzer, EnergyAnalyzerConfig, EnergyMethod>(
+                out, 0, "energy", &EnergyAnalysis::channels, &ChannelEnergy::energy_values);
+            offer_methods<StandardStatisticalAnalyzer, StatisticalAnalyzerConfig, StatisticalMethod>(
+                out, 1, "statistics", &StatisticalAnalysis::channel_statistics, &ChannelStatistics::statistical_values);
+            offer_methods<StandardSpectralAnalyzer, SpectralAnalyzerConfig, SpectralMethod>(
+                out, 2, "spectral", &SpectralAnalysis::channels, &ChannelSpectrum::values);
+            offer_methods<StandardWaveformAnalyzer, WaveformAnalyzerConfig, WaveformMethod>(
+                out, 3, "waveform", &WaveformAnalysis::channels, &ChannelWaveform::values);
+            return out;
+        }();
+        return made;
+    }
+
 } // namespace
 
 struct VoicedWorkflow::State {
@@ -100,6 +170,10 @@ struct VoicedWorkflow::State {
     std::shared_ptr<double> scrub_target; ///< The frame a scrub heads for, while a plot is held
     std::weak_ptr<AudioSource> scrubbed;
     bool resume_after_scrub { false };
+
+    std::vector<uint32_t> picker; ///< The list of what can be plotted, while it is open
+    bool picking { false };
+    float picker_left { 0.0F };
 
     State(const std::shared_ptr<Vruta::TaskScheduler>& on_scheduler,
         const std::shared_ptr<Buffers::BufferManager>& manager, VoicedOptions given)
@@ -159,6 +233,106 @@ struct VoicedWorkflow::State {
             rechrome = true;
         }
         operations_window.reset();
+    }
+
+    // ---- curves ----
+
+    /**
+     * Run a measure on channel 0 of a source and give the source what it answers.
+     * Null when it fails or the answer does not fit its windows.
+     */
+    std::shared_ptr<Common::AudioCurves> add_measure(const std::shared_ptr<AudioSource>& source, size_t index)
+    {
+        if (!holds(source) || index >= audio_measures().size()) {
+            return nullptr;
+        }
+        const Measure& measure = audio_measures()[index];
+        const auto samples = samples_of(*source, 0);
+        auto curves = std::make_shared<Common::AudioCurves>();
+        curves->name = std::format("{} {}", measure.analyzer, measure.method);
+        try {
+            auto [positions, values] = measure.run(DataIO {
+                std::vector<Kakshya::DataVariant> { Kakshya::DataVariant { samples } }, source->stream });
+            if (values.empty() || values.size() != positions.size()) {
+                MF_ERROR(Journal::Component::Yantra, Journal::Context::Runtime,
+                    "VoicedWorkflow: {} of '{}' gave {} values for {} windows",
+                    curves->name, source->name, values.size(), positions.size());
+                return nullptr;
+            }
+            curves->positions = std::move(positions);
+            curves->lines.push_back(std::move(values));
+        } catch (const std::exception& e) {
+            MF_ERROR(Journal::Component::Yantra, Journal::Context::Runtime,
+                "VoicedWorkflow: {} of '{}' failed: {}", curves->name, source->name, e.what());
+            return nullptr;
+        }
+        source->curves.push_back(curves);
+        return curves;
+    }
+
+    void drop_picker()
+    {
+        for (const uint32_t id : picker) {
+            Forma::destroy(*surface, id);
+        }
+        picker.clear();
+    }
+
+    /** A column for each analyzer, its methods under its name, over the views. */
+    void build_picker()
+    {
+        drop_picker();
+        const auto& offered = audio_measures();
+        std::vector<std::pair<size_t, size_t>> columns;
+        std::vector<float> wide;
+        for (size_t i = 0; i < offered.size(); ++i) {
+            if (offered[i].column >= columns.size()) {
+                columns.emplace_back(i, i);
+                wide.push_back(metrics.width_of(std::string(offered[i].analyzer)));
+            }
+            columns.back().second = i + 1;
+            wide.back() = std::max(wide.back(), metrics.width_of(std::string(offered[i].method)));
+        }
+        if (columns.empty()) {
+            return;
+        }
+        size_t rows = 0;
+        float across = 0.0F;
+        for (size_t c = 0; c < columns.size(); ++c) {
+            rows = std::max(rows, columns[c].second - columns[c].first);
+            across += wide[c] + metrics.gap.x;
+        }
+
+        const float top = toolbar_box(0.0F, 0.0F).min.y - metrics.gap.y;
+        float left = std::max(std::min(picker_left, 1.0F - metrics.margin.x - across), -1.0F + metrics.margin.x);
+        const float tall = static_cast<float>(rows + 1) * metrics.row;
+        const uint32_t ground = AudioPlayer::dress(*surface, picker,
+            { .min = { left - metrics.gap.x, top - tall - metrics.gap.y }, .max = { left + across, top } },
+            Common::palette().mottle, 8.0F);
+        surface->layer().set_interactive(ground, true);
+
+        for (size_t c = 0; c < columns.size(); ++c) {
+            float at = top;
+            const auto row = [&] {
+                const Kinesis::AABB2D box { .min = { left, at - metrics.row }, .max = { left + wide[c], at } };
+                at -= metrics.row;
+                return box;
+            };
+            AudioPlayer::label(*surface, metrics, picker, row(), std::string(offered[columns[c].first].analyzer),
+                Common::palette().heading);
+            for (size_t i = columns[c].first; i < columns[c].second; ++i) {
+                AudioPlayer::button(*surface, metrics, picker, row(), std::string(offered[i].method), [weak = self, i] {
+                    if (const auto state = weak.lock(); state && !state->closed) {
+                        state->picking = false;
+                        static_cast<void>(state->add_measure(state->active, i));
+                    }
+                });
+            }
+            left += wide[c] + metrics.gap.x;
+        }
+        for (const uint32_t id : picker) {
+            surface->layer().bring_to_front(id);
+        }
     }
 
     // ---- regions ----
@@ -664,7 +838,15 @@ struct VoicedWorkflow::State {
                 } else {
                     static_cast<void>(state.open_operations());
                 } }, column_shown ? Common::palette().chosen_edge : Common::palette().control);
-            at = operations_box.max.x;
+            at = operations_box.max.x + metrics.gap.x;
+
+            picker_left = at;
+            const float square = metrics.row * metrics.pixel.x / metrics.pixel.y;
+            const auto plot_box = toolbar_box(at, at + square + metrics.width_of("plot"));
+            button(plot_box, "", [](State& state) { state.picking = !state.picking; });
+            AudioPlayer::glyph(*surface, fixed, toolbar_box(at, at + square), k_plot_shape);
+            AudioPlayer::label(*surface, metrics, fixed, toolbar_box(at + square, plot_box.max.x), "plot");
+            at = plot_box.max.x;
         }
 
         status_left = at + metrics.gap.x;
@@ -861,10 +1043,17 @@ struct VoicedWorkflow::State {
             chrome();
             rearrange = true;
         }
-        if (std::exchange(rearrange, false) || added) {
+        const bool arranged = std::exchange(rearrange, false) || added;
+        if (arranged) {
             arrange();
         }
         release_removed();
+        picking = picking && editor_tools;
+        if (!picking) {
+            drop_picker();
+        } else if (picker.empty() || arranged) {
+            build_picker();
+        }
         if (column) {
             column->follow();
         }
@@ -1387,6 +1576,7 @@ struct VoicedWorkflow::State {
         }
         views.clear();
         release_removed();
+        drop_picker();
         operations_window.reset();
         if (column) {
             column->clear();
@@ -1615,6 +1805,20 @@ void VoicedWorkflow::draw_pitch(uint64_t from, double from_hz, uint64_t to, doub
 void VoicedWorkflow::revert() { m_state->revert(); }
 
 std::shared_ptr<Common::AudioSource> VoicedWorkflow::apply() { return m_state->apply(); }
+
+std::vector<std::pair<std::string, std::string>> VoicedWorkflow::measures() const
+{
+    std::vector<std::pair<std::string, std::string>> out;
+    for (const auto& measure : audio_measures()) {
+        out.emplace_back(measure.analyzer, measure.method);
+    }
+    return out;
+}
+
+std::shared_ptr<Common::AudioCurves> VoicedWorkflow::add_measure(const std::shared_ptr<Common::AudioSource>& source, size_t index)
+{
+    return m_state->add_measure(source, index);
+}
 
 std::shared_ptr<Common::OperationsView> VoicedWorkflow::operations() { return m_state->open_operations(); }
 

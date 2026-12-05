@@ -18,6 +18,7 @@ namespace {
     constexpr size_t k_spectrum_columns = 512;
     constexpr size_t k_bins = k_audio_window / 2;
     constexpr glm::vec3 k_drawn { 1.0F, 1.0F, 1.0F };
+    constexpr glm::vec3 k_measured { 0.45F, 0.75F, 0.9F };
 
     /** Segments, four floats each, drawn as lines of one colour. */
     Forma::GeometryFn<std::vector<float>> segments(glm::vec3 color, float thickness)
@@ -190,6 +191,7 @@ std::vector<AudioPlayer::LaneSpec> AudioEditor::lanes() const
         plot(AudioLane::Waveform),
         plot(AudioLane::Spectrogram),
         plot(AudioLane::Pitch),
+        { .lane = AudioLane::Curves, .laid = !m_source->curves.empty(), .open = !m_source->curves.empty(), .eye = false },
         { .lane = AudioLane::Voices, .laid = true, .open = true, .eye = false },
         { .lane = AudioLane::Regions, .laid = true, .open = true, .eye = false },
     };
@@ -200,6 +202,7 @@ void AudioEditor::build_lanes()
     m_level = shape(segments(k_drawn, 2.0F), Topology::LINE_LIST);
     m_heard = shape(tinted(2.0F), Topology::LINE_LIST);
     m_target = shape(segments(k_drawn, 2.0F), Topology::LINE_LIST);
+    build_measured();
     if (!open(AudioLane::Spectrogram)) {
         return;
     }
@@ -291,8 +294,138 @@ void AudioEditor::stroke(glm::vec2 from, glm::vec2 to)
     draw_curves();
 }
 
+AudioPlayer::Ticks AudioEditor::ticks_of(AudioLane lane) const
+{
+    Ticks out;
+    if (lane == AudioLane::Spectrogram) {
+        for (uint32_t band = 0; band <= k_audio_bands; band += k_audio_bands / 4) {
+            const double hz = static_cast<double>(band_bins()[band]) * m_source->rate / k_audio_window;
+            out.emplace_back(static_cast<float>(band) / k_audio_bands, std::format("{:.0f} Hz", hz));
+        }
+        return out;
+    }
+    if (lane == AudioLane::Pitch) {
+        for (double octave = std::ceil(k_pitch_low); octave <= k_pitch_high; octave += 1.0) {
+            out.emplace_back(static_cast<float>((octave - k_pitch_low) / (k_pitch_high - k_pitch_low)),
+                std::format("{:.0f} Hz", std::exp2(octave)));
+        }
+        return out;
+    }
+    return AudioPlayer::ticks_of(lane);
+}
+
+std::string AudioEditor::legend_of(AudioLane lane) const
+{
+    if (lane == AudioLane::Spectrogram) {
+        return "brighter is louder";
+    }
+    if (lane == AudioLane::Pitch) {
+        return "heard: coloured by place in the octave, drawn: white";
+    }
+    return AudioPlayer::legend_of(lane);
+}
+
+void AudioEditor::build_measured()
+{
+    m_measured.clear();
+    if (!open(AudioLane::Curves)) {
+        return;
+    }
+    const auto& lane = lane_box(AudioLane::Curves);
+    const auto& held = m_source->curves;
+    const float tall = lane.height() / static_cast<float>(std::max<size_t>(held.size(), 1));
+    const float row = std::min(tall, m_metrics.row);
+    const float left = area(AudioPart::Switch)->max.x + m_metrics.gap.x;
+    const float right = lane.min.x - m_metrics.gap.x;
+    const float cross = m_metrics.width_of("x");
+
+    float top = lane.max.y;
+    for (const auto& curves : held) {
+        Measured one { .curves = curves, .box = { .min = { lane.min.x, top - tall + m_metrics.pixel.y }, .max = { lane.max.x, top } } };
+        one.low = std::numeric_limits<double>::max();
+        one.high = std::numeric_limits<double>::lowest();
+        for (const auto& line : curves->lines) {
+            for (const double value : line) {
+                if (std::isfinite(value)) {
+                    one.low = std::min(one.low, value);
+                    one.high = std::max(one.high, value);
+                }
+            }
+        }
+        if (one.high < one.low) {
+            one.low = one.high = 0.0;
+        }
+
+        label(m_surface, m_metrics, m_elements, { .min = { left, top - row }, .max = { right - cross, top } }, curves->name);
+        if (tall >= 2.0F * row) {
+            guide_switches({ .min = { left, top - 2.0F * row }, .max = { right, top - row } },
+                [weak = std::weak_ptr<AudioCurves>(curves)]() -> PlotGuides* {
+                    const auto held = weak.lock();
+                    return held ? &held->guides : nullptr;
+                });
+        }
+        button(m_surface, m_metrics, m_elements, { .min = { right - cross, top - row }, .max = { right, top } }, "x",
+            [source = std::weak_ptr<AudioSource>(m_source), gone = std::weak_ptr<AudioCurves>(curves)] {
+                if (const auto from = source.lock()) {
+                    std::erase(from->curves, gone.lock());
+                }
+            });
+
+        one.line = shape(segments(k_measured, 1.0F), Topology::LINE_LIST);
+        draw_guides(one.box, curves->guides,
+            { { 0.0F, std::format("{:.3g}", one.low) },
+                { 0.5F, std::format("{:.3g}", std::midpoint(one.low, one.high)) },
+                { 1.0F, std::format("{:.3g}", one.high) } },
+            curves->name);
+        m_measured.push_back(std::move(one));
+        top -= tall;
+    }
+}
+
+/** Where more points than columns are in view, each column keeps its furthest from zero. */
+void AudioEditor::draw_measured()
+{
+    const auto& view = m_source->view;
+    const size_t columns = columns_of(k_columns);
+    for (auto& one : m_measured) {
+        const auto& positions = one.curves->positions;
+        auto first = static_cast<size_t>(std::ranges::lower_bound(positions, view.first) - positions.begin());
+        auto end = static_cast<size_t>(std::ranges::lower_bound(positions, view.second) - positions.begin());
+        first -= first > 0 ? 1 : 0;
+        end = std::min(end + 1, positions.size());
+
+        const double range = one.high - one.low;
+        const size_t stride = std::max<size_t>((end - std::min(first, end)) / columns, 1);
+        std::vector<float> drawn;
+        for (const auto& line : one.curves->lines) {
+            std::optional<glm::vec2> last;
+            const size_t count = std::min(end, line.size());
+            for (size_t from = first; from < count; from += stride) {
+                double kept = line[from];
+                for (size_t i = from; i < std::min(from + stride, count); ++i) {
+                    if (std::isfinite(line[i]) && !(std::abs(line[i]) <= std::abs(kept))) {
+                        kept = line[i];
+                    }
+                }
+                if (!std::isfinite(kept)) {
+                    last.reset();
+                    continue;
+                }
+                const double height = range > 0.0 ? (kept - one.low) / range : 0.5;
+                const glm::vec2 point { x_of(positions[from]), one.box.min.y + one.box.height() * static_cast<float>(height) };
+                if (last) {
+                    drawn.insert(drawn.end(), { last->x, last->y, point.x, point.y });
+                }
+                last = point;
+            }
+        }
+        put(one.line, std::move(drawn));
+    }
+}
+
 void AudioEditor::draw_lanes()
 {
+    draw_measured();
     draw_spectrum();
     draw_heard();
     draw_curves();

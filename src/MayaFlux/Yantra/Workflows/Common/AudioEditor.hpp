@@ -25,6 +25,9 @@ inline constexpr float k_pitch_sure = 0.5F;
  *
  * With Shift held, a left drag on the waveform draws the source's level curve and on the pitch
  * plot its pitch curve. Applying them is up to whoever holds the editor.
+ *
+ * Each of the source's curves has a part of a lane below the pitch, scaled to its
+ * own least and greatest value, with its name, its guide switches and "x" to remove it.
  */
 class MAYAFLUX_API AudioEditor : public AudioPlayer {
 public:
@@ -47,14 +50,28 @@ protected:
     void attached() override;
     void pressed(glm::vec2 at) override;
     void dragged(glm::vec2 at) override;
+    [[nodiscard]] Ticks ticks_of(AudioLane lane) const override;
+    [[nodiscard]] std::string legend_of(AudioLane lane) const override;
 
 private:
     void stroke(glm::vec2 from, glm::vec2 to);
     void draw_spectrum();
     void draw_heard();
     void draw_curves();
+    void build_measured();
+    void draw_measured();
+
+    /** A curve's part of the lane, its line and the range it is scaled to. */
+    struct Measured {
+        std::shared_ptr<AudioCurves> curves;
+        Kinesis::AABB2D box {};
+        Portal::Forma::Mapped<std::vector<float>> line;
+        double low {};
+        double high {};
+    };
 
     std::array<bool, 3> m_plots;
+    std::vector<Measured> m_measured;
     Portal::Forma::Mapped<std::vector<float>> m_level;
     Portal::Forma::Mapped<std::vector<float>> m_heard;
     Portal::Forma::Mapped<std::vector<float>> m_target;

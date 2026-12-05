@@ -102,6 +102,9 @@ struct VoicedOptions {
  * here. Its name is only what is shown, and two may read alike. A call given a
  * source that is not held does nothing.
  *
+ * While the active stream is an editor, the plot button in the toolbar lists each of
+ * measures() under its analyzer, and picking one adds its curve below the pitch.
+ *
  * "-" beside "+" in the toolbar removes the active source.
  * "+" in the toolbar opens a Common::CaptureWindow. "recapture" beside a stream's
  * play button opens one set as that stream was captured. For a stream that was
@@ -292,6 +295,19 @@ public:
      * @return The new source, or null when nothing was drawn.
      */
     std::shared_ptr<Common::AudioSource> apply();
+
+    /**
+     * @brief What can be plotted, as an analyzer and one of its methods: every
+     *        method of the energy, statistical, spectral and waveform analyzers.
+     */
+    [[nodiscard]] std::vector<std::pair<std::string, std::string>> measures() const;
+
+    /**
+     * @brief Run one of measures() on channel 0 of a source and add what it
+     *        answers to the source's curves, at the analyzer's windows.
+     * @return The curves, or null for a source not held, or when it fails.
+     */
+    std::shared_ptr<Common::AudioCurves> add_measure(const std::shared_ptr<Common::AudioSource>& source, size_t index);
 
     /**
      * @brief The view the operations are picked in, opened if it is not. What was
