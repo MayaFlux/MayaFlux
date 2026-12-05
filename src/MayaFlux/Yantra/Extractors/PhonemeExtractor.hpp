@@ -186,7 +186,7 @@ MF_DESCRIBE(PhonemeExtraction)
  *
  * OutputType selects the output: Kakshya::CompositeArray (records, the
  * default), Kakshya::RegionGroup (regions, each carrying its PhonemeEvent,
- * whose start and end are the network's, and speech_probability) or std::vector<Kakshya::DataVariant>
+ * whose start and end are the network's, and SpeechPresence) or std::vector<Kakshya::DataVariant>
  * (audio of the selected phonemes). Blocking, one channel, not in the default
  * registry. It must not run on the audio thread.
  */
@@ -508,7 +508,7 @@ private:
                 auto region = Kakshya::Region::audio_span(piece.start, piece.end - 1, 0, 0,
                     std::string(HubertPhonemeModel::label(event.phoneme)));
                 region.set(event);
-                region.set(speech_probability, record.event_confidence[piece.row]);
+                region.set(SpeechPresence { record.event_confidence[piece.row] });
                 group.add_region(region);
             }
             output_type output;

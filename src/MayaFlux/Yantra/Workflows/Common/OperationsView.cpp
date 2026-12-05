@@ -1,5 +1,7 @@
 #include "OperationsView.hpp"
 
+#include "TreeWindow.hpp"
+
 #include "MayaFlux/Portal/Forma/Forma.hpp"
 #include "MayaFlux/Portal/Forma/Pastelle/Paper.hpp"
 #include "MayaFlux/Portal/Forma/Pastelle/Shapes.hpp"
@@ -222,52 +224,6 @@ namespace {
 } // namespace
 
 /** One step's tree in a window, presented once the window has a size. */
-struct OperationsView::ResultWindow : std::enable_shared_from_this<ResultWindow> {
-    Forma::Surface surface;
-    AccessorTree tree;
-    std::shared_ptr<Forma::Presented> shown;
-    uint32_t anchor {};
-
-    ResultWindow(Forma::Surface on, AccessorTree what)
-        : surface(std::move(on))
-        , tree(std::move(what))
-    {
-    }
-
-    ~ResultWindow()
-    {
-        if (Forma::is_initialized()) {
-            surface.request_close();
-        }
-    }
-
-    ResultWindow(const ResultWindow&) = delete;
-    ResultWindow& operator=(const ResultWindow&) = delete;
-    ResultWindow(ResultWindow&&) = delete;
-    ResultWindow& operator=(ResultWindow&&) = delete;
-
-    void tick()
-    {
-        const auto extent = surface.extent();
-        if (shown || !surface.is_open() || extent.x == 0 || extent.y == 0) {
-            return;
-        }
-        const auto look = Pastelle::make_palette();
-        static_cast<void>(Pastelle::ground(surface, Pastelle::Paper { .base = look.ground, .shade = look.mottle, .thread = look.control }));
-
-        Forma::PresentOptions options;
-        options.area = { .min = { -0.98F, -1.0F }, .max = { 0.98F, 0.98F } };
-        options.look = look;
-        options.scrolls = true;
-        options.open = [](const AccessorTree&, uint32_t depth) { return depth < 2; };
-        options.drawings = [shape = Forma::shape_grip()](const Accessor&) { return std::vector { shape }; };
-        options.table = [](const AccessorTree& of) {
-            return of.trees.size() > 4
-                && std::ranges::all_of(of.trees, [](const AccessorTree& record) { return record.trees.empty(); });
-        };
-        shown = Forma::present(tree, surface, std::move(options));
-    }
-};
 
 OperationsView::OperationsView(Forma::Surface surface, std::shared_ptr<const OperationRegistry> registry,
     std::vector<ConfigAction> actions)
@@ -711,22 +667,8 @@ bool OperationsView::show_results(size_t picked)
         return false;
     }
 
-    static uint64_t next {};
-    const uint64_t number = next++;
     m_result_window.reset();
-    auto window = std::make_shared<ResultWindow>(
-        Forma::create_surface(
-            Core::WindowCreateInfo { .title = std::format("{} results ({})", tree.name, number + 1), .width = 1100, .height = 900 },
-            std::format("operation_results_{}", number)),
-        tree);
-    window->anchor = window->surface.layer().add(Forma::Element {}.with_name("operation_results").non_interactive()).id();
-    Forma::bridge().spawn_sync(window->surface.layer(), window->anchor,
-        [weak = std::weak_ptr<ResultWindow>(window)] {
-            if (const auto held = weak.lock()) {
-                held->tick();
-            }
-        });
-    m_result_window = std::move(window);
+    m_result_window = std::make_shared<TreeWindow>(tree, std::format("{} results", tree.name));
     return true;
 }
 

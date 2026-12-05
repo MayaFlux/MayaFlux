@@ -16,6 +16,8 @@
 
 namespace MayaFlux::Yantra::Common {
 
+class TreeWindow;
+
 /** @brief What the picked operations are meant as. They run the same way whichever it is. */
 enum class OperationsAs : uint8_t {
     Pipeline,
@@ -196,7 +198,6 @@ private:
         float high {};
     };
 
-    struct ResultWindow;
 
     void gather();
     void keep_results(const std::string& name, const std::any& answer);
@@ -225,7 +226,7 @@ private:
     std::vector<Series> m_results;
     std::vector<AccessorTree> m_trees; ///< What each step gave, in order
     AccessorTree m_records; ///< Of the step run last
-    std::shared_ptr<ResultWindow> m_result_window;
+    std::shared_ptr<TreeWindow> m_result_window;
     std::vector<Portal::Forma::Mapped<std::vector<float>>> m_curves;
     size_t m_chosen { 0 };
     OperationsAs m_as { OperationsAs::Pipeline };

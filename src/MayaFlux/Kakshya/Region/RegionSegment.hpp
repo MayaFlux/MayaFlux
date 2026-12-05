@@ -89,6 +89,20 @@ struct MAYAFLUX_API RegionSegment {
         m_facets.set(key, std::move(value));
     }
 
+    /** @brief Stores a struct under its type identity. */
+    template <typename T>
+    void set(T value)
+    {
+        m_facets.set(std::move(value));
+    }
+
+    /** @brief Returns the struct stored under its type, or nullptr. */
+    template <typename T>
+    [[nodiscard]] const T* get() const
+    {
+        return m_facets.get<T>();
+    }
+
     RegionSegment() = default;
 
     /**

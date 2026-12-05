@@ -1,5 +1,7 @@
 #include "AudioPlayer.hpp"
 
+#include "RegionView.hpp"
+
 #include "MayaFlux/Kakshya/NDData/VertexFormats.hpp"
 #include "MayaFlux/Kinesis/Discrete/IntervalScan.hpp"
 #include "MayaFlux/Kinesis/Discrete/Transform.hpp"
@@ -24,7 +26,6 @@ using Topology = Portal::Graphics::PrimitiveTopology;
 namespace {
 
     constexpr size_t k_columns = 1024;
-    constexpr size_t k_names = 32;
     constexpr size_t k_ticks = 6;
     constexpr double k_smallest_view = 16.0;
     constexpr int k_side_rows = 6;
@@ -40,7 +41,7 @@ namespace {
     constexpr glm::vec4 k_speed_fill { 0.72F, 0.33F, 0.2F, 1.0F };
     constexpr glm::vec4 k_zoom_fill { 0.45F, 0.28F, 0.68F, 1.0F };
 
-    constexpr std::array<std::string_view, k_audio_lanes> k_lane_names { "waveform", "spectrogram", "pitch", "marks", "voices" };
+    constexpr std::array<std::string_view, k_audio_lanes> k_lane_names { "waveform", "spectrogram", "pitch", "regions", "voices" };
     constexpr std::array<float, k_audio_lanes> k_lane_rows { 2.0F, 2.0F, 2.0F, 1.0F, 1.0F };
     constexpr float k_voice_gap_pixels = 3.0F;
     constexpr float k_grab_pixels = 8.0F;
@@ -117,22 +118,6 @@ namespace {
                 verts.assign(2, { .position = { -2.0F, -2.0F, 0.0F }, .color = glm::vec4(0.0F), .thickness = 0.0F });
             }
             Geo::write_verts(out, verts);
-        };
-    }
-
-    /** Boxes of marks: left, right, bottom, top and whether taken. */
-    Forma::GeometryFn<std::vector<float>> mark_boxes(glm::vec2 pixel)
-    {
-        return [pixel](const std::vector<float>& state, std::vector<uint8_t>& out, Forma::Element&) {
-            std::vector<Kakshya::Vertex> verts;
-            for (size_t i = 0; i + 4 < state.size(); i += 5) {
-                const Kinesis::AABB2D box { .min = { state[i], state[i + 2] }, .max = { state[i + 1], state[i + 3] } };
-                Geo::filled(state[i + 4] > 0.5F ? k_edge : k_fill)(rounded(box, 3.0F, pixel), pixel, verts);
-            }
-            if (verts.empty()) {
-                verts.assign(3, Kakshya::Vertex { .position = { -2.0F, -2.0F, 0.0F }, .color = glm::vec4(0.0F) });
-            }
-            Geo::write_verts(out, Kakshya::to_mesh_vertices(verts, { 0.0F, 0.0F }));
         };
     }
 
@@ -666,7 +651,7 @@ std::vector<AudioPlayer::LaneSpec> AudioPlayer::lanes() const
     return {
         { .lane = AudioLane::Waveform, .laid = true, .open = true, .eye = false },
         { .lane = AudioLane::Voices, .laid = true, .open = true, .eye = false },
-        { .lane = AudioLane::Marks, .laid = true, .open = true, .eye = false },
+        { .lane = AudioLane::Regions, .laid = true, .open = true, .eye = false },
     };
 }
 
@@ -691,16 +676,14 @@ float AudioPlayer::map_height() const
     return source.mapped && source.voice_of(*source.mapped) ? k_map_rows * m_metrics.row + m_metrics.gap.y : 0.0F;
 }
 
-std::vector<size_t> AudioPlayer::stack(size_t& rows) const
+std::vector<std::pair<const Kakshya::RegionGroup*, size_t>> AudioPlayer::grouping() const
 {
-    std::vector<std::pair<uint64_t, uint64_t>> spans;
-    spans.reserve(m_source->marks.regions.size());
-    for (const auto& region : m_source->marks.regions) {
-        spans.emplace_back(region.start_coordinates[0], region.end_coordinates[0]);
+    std::vector<std::pair<const Kakshya::RegionGroup*, size_t>> out;
+    out.reserve(m_source->groups.size());
+    for (const auto& group : m_source->groups) {
+        out.emplace_back(group.get(), RegionView::rows(*group));
     }
-    auto placed = Kinesis::Discrete::stack_intervals(spans);
-    rows = placed.empty() ? 1 : std::ranges::max(placed) + 1;
-    return placed;
+    return out;
 }
 
 float AudioPlayer::rows_of(AudioLane lane) const
@@ -708,12 +691,14 @@ float AudioPlayer::rows_of(AudioLane lane) const
     if (lane == AudioLane::Voices) {
         return static_cast<float>(1 + m_source->voices.size()) * voice_pitch() / m_metrics.row;
     }
-    if (lane != AudioLane::Marks) {
+    if (lane != AudioLane::Regions) {
         return k_lane_rows[static_cast<size_t>(lane)];
     }
-    size_t rows = 1;
-    static_cast<void>(stack(rows));
-    return k_lane_rows[static_cast<size_t>(lane)] * static_cast<float>(rows);
+    size_t rows = 0;
+    for (const auto& [group, needed] : grouping()) {
+        rows += needed;
+    }
+    return k_lane_rows[static_cast<size_t>(lane)] * static_cast<float>(std::max<size_t>(rows, 1));
 }
 
 Kinesis::AABB2D AudioPlayer::side_box(int index, int column, int columns) const
@@ -733,7 +718,7 @@ Kinesis::AABB2D AudioPlayer::tick_box(size_t index) const
 
 Kinesis::AABB2D AudioPlayer::time_area() const
 {
-    return { .min = { m_left, lane_box(AudioLane::Marks).min.y }, .max = { m_right, m_top } };
+    return { .min = { m_left, lane_box(AudioLane::Regions).min.y }, .max = { m_right, m_top } };
 }
 
 uint64_t AudioPlayer::frame_at(float x) const
@@ -817,15 +802,15 @@ void AudioPlayer::build(float top, float bottom, float edge)
         gaps += 1.0F;
         if (!spec.open) {
             closed_rows += 1.0F;
-        } else if (spec.lane != AudioLane::Marks && spec.lane != AudioLane::Voices) {
+        } else if (spec.lane != AudioLane::Regions && spec.lane != AudioLane::Voices) {
             total += rows_of(spec.lane);
         }
     }
 
-    static_cast<void>(stack(m_mark_rows));
+    m_laid_groups = grouping();
     float room = (top - bottom) - row - closed_rows * row - gaps * gap.y;
-    const float marks = std::min(row * static_cast<float>(m_mark_rows), room);
-    room -= marks;
+    const float regions = std::min(row * rows_of(AudioLane::Regions), room);
+    room -= regions;
     const float voices = std::min(row * rows_of(AudioLane::Voices), room);
     room -= voices;
     float at = top;
@@ -839,8 +824,8 @@ void AudioPlayer::build(float top, float bottom, float edge)
         }
         m_open[index] = spec.open;
         float height = row;
-        if (spec.lane == AudioLane::Marks) {
-            height = marks;
+        if (spec.lane == AudioLane::Regions) {
+            height = regions;
         } else if (spec.lane == AudioLane::Voices) {
             height = voices;
         } else if (spec.open) {
@@ -860,7 +845,9 @@ void AudioPlayer::build(float top, float bottom, float edge)
             m_has_eye[index] = true;
             m_elements.push_back(m_eyes[index].element.id);
         }
-        label(m_surface, m_metrics, m_elements, named, std::string(k_lane_names[index]));
+        if (spec.lane != AudioLane::Regions || source.groups.empty()) {
+            label(m_surface, m_metrics, m_elements, named, std::string(k_lane_names[index]));
+        }
         at -= height + gap.y;
     }
 
@@ -874,13 +861,26 @@ void AudioPlayer::build(float top, float bottom, float edge)
     }
     m_wave = shape(tinted_lines(1.0F), Topology::LINE_LIST);
     build_lanes();
-    m_regions = shape(mark_boxes(m_metrics.pixel), Topology::TRIANGLE_LIST);
+    size_t all_rows = 0;
+    for (const auto& [group, needed] : m_laid_groups) {
+        all_rows += needed;
+    }
+    const auto& lane = lane_box(AudioLane::Regions);
+    float group_top = lane.max.y;
+    m_region_views.clear();
+    for (size_t i = 0; i < source.groups.size(); ++i) {
+        const float tall = lane.height() * static_cast<float>(m_laid_groups[i].second) / static_cast<float>(all_rows);
+        auto view = std::make_shared<RegionView>(m_surface, source.groups[i]);
+        view->build(m_metrics, { .min = { lane.min.x, group_top - tall }, .max = { lane.max.x, group_top } });
+        label(m_surface, m_metrics, m_elements,
+            { .min = { m_side_end + m_metrics.gap.x, group_top - std::min(tall, m_metrics.row) },
+                .max = { m_left - m_metrics.gap.x, group_top } },
+            source.groups[i]->name);
+        m_region_views.push_back(std::move(view));
+        group_top -= tall;
+    }
     build_voices();
 
-    m_names.clear();
-    for (size_t i = 0; i < k_names; ++i) {
-        m_names.push_back(label(m_surface, m_metrics, m_elements, lane_box(AudioLane::Marks), " "));
-    }
     m_ticks.clear();
     for (size_t i = 0; i < k_ticks; ++i) {
         m_ticks.push_back(label(m_surface, m_metrics, m_elements, tick_box(i), " "));
@@ -1056,30 +1056,25 @@ void AudioPlayer::pressed(glm::vec2 at)
         }
         return;
     }
-    if (!within(AudioLane::Marks, at)) {
+    if (!within(AudioLane::Regions, at)) {
         return;
     }
-    const uint64_t frame = frame_at(at.x);
     auto& source = *m_source;
-    size_t rows = 1;
-    const auto placed = stack(rows);
-    const auto& lane = lane_box(AudioLane::Marks);
-    const auto down = std::clamp((lane.max.y - at.y) / std::max(lane.height(), 1.0e-6F), 0.0F, 1.0F);
-    const size_t row = std::min(static_cast<size_t>(down * static_cast<float>(rows)), rows - 1);
-
     source.taken.reset();
-    for (size_t i = 0; i < source.marks.regions.size(); ++i) {
-        const auto& region = source.marks.regions[i];
-        if (placed[i] == row && frame >= region.start_coordinates[0] && frame <= region.end_coordinates[0]) {
-            source.taken = i;
+    for (const auto& view : m_region_views) {
+        if (const auto index = view->at(at, source.view)) {
+            source.taken.emplace(view->group(), *index);
         }
     }
-    draw_marks();
+    draw_regions();
 
     if (source.taken) {
-        const auto& region = source.marks.regions[*source.taken];
+        const auto& region = source.taken->first->regions[source.taken->second];
         source.selected = Stretch { region.start_coordinates[0], region.end_coordinates[0] + 1 };
         show_selection();
+        if (m_events.taken) {
+            m_events.taken();
+        }
     }
 }
 
@@ -1411,6 +1406,10 @@ void AudioPlayer::clear()
         m_map.reset();
     }
     clear_lanes();
+    for (const auto& view : m_region_views) {
+        view->clear();
+    }
+    m_region_views.clear();
     if (m_navigator) {
         m_navigator.detach();
     }
@@ -1466,39 +1465,14 @@ void AudioPlayer::draw_wave()
     put(m_wave, std::move(peaks));
 }
 
-void AudioPlayer::draw_marks()
+void AudioPlayer::draw_regions()
 {
     const auto& source = *m_source;
-    const auto& lane = lane_box(AudioLane::Marks);
-    size_t rows = 1;
-    const auto placed = stack(rows);
-    const float tall = lane.height() / static_cast<float>(rows);
-    const float between = rows > 1 ? m_metrics.pixel.y : 0.0F;
-    std::vector<float> boxes;
-    size_t named = 0;
-    for (size_t i = 0; i < source.marks.regions.size(); ++i) {
-        const auto& region = source.marks.regions[i];
-        const uint64_t first = region.start_coordinates[0];
-        const uint64_t end = region.end_coordinates[0] + 1;
-        if (end <= source.view.first || first >= source.view.second) {
-            continue;
-        }
-        const float from = x_of(first);
-        const float to = std::max(x_of(end), from + m_metrics.pixel.x);
-        const float top = lane.max.y - tall * static_cast<float>(placed[i]);
-        const float bottom = top - tall + between;
-        boxes.insert(boxes.end(), { from, to, bottom, top, source.taken == i ? 1.0F : 0.0F });
-        const std::string text = region.label.value_or("");
-        if (!text.empty() && named < m_names.size() && (text_pixels(text) + 12.0F) * m_metrics.pixel.x < to - from) {
-            relabel(m_surface, m_metrics, m_names[named], { .min = { from, bottom }, .max = { to, top } }, text);
-            m_surface.layer().set_visible(m_names[named].id, true);
-            ++named;
-        }
+    for (const auto& view : m_region_views) {
+        view->draw(source.view, source.taken && source.taken->first == view->group()
+                ? std::optional(source.taken->second)
+                : std::nullopt);
     }
-    for (; named < m_names.size(); ++named) {
-        m_surface.layer().set_visible(m_names[named].id, false);
-    }
-    put(m_regions, std::move(boxes));
 }
 
 void AudioPlayer::draw_ticks()
@@ -1517,7 +1491,7 @@ void AudioPlayer::draw()
     }
     draw_wave();
     draw_lanes();
-    draw_marks();
+    draw_regions();
     draw_voices();
     draw_ticks();
 }
@@ -1532,9 +1506,7 @@ void AudioPlayer::set_active(bool active)
 bool AudioPlayer::follow()
 {
     auto& source = *m_source;
-    size_t rows = 1;
-    static_cast<void>(stack(rows));
-    bool relay = rows != m_mark_rows || voice_state() != m_voice_laid;
+    bool relay = grouping() != m_laid_groups || voice_state() != m_voice_laid;
     if (!relay) {
         std::vector<uint64_t> stretches;
         for (const auto& voice : source.voices) {

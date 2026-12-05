@@ -1,0 +1,66 @@
+#include "TreeWindow.hpp"
+
+#include "MayaFlux/Portal/Forma/Forma.hpp"
+#include "MayaFlux/Portal/Forma/Pastelle/Paper.hpp"
+#include "MayaFlux/Portal/Forma/Pastelle/Shapes.hpp"
+#include "MayaFlux/Portal/Forma/Primitives/Grips.hpp"
+
+namespace MayaFlux::Yantra::Common {
+
+namespace Forma = Portal::Forma;
+namespace Pastelle = Portal::Forma::Pastelle;
+
+struct TreeWindow::State {
+    Forma::Surface surface;
+    AccessorTree tree;
+    std::shared_ptr<Forma::Presented> shown;
+    uint32_t anchor {};
+
+    void tick()
+    {
+        const auto extent = surface.extent();
+        if (shown || !surface.is_open() || extent.x == 0 || extent.y == 0) {
+            return;
+        }
+        const auto look = Pastelle::make_palette();
+        static_cast<void>(Pastelle::ground(surface, Pastelle::Paper { .base = look.ground, .shade = look.mottle, .thread = look.control }));
+
+        Forma::PresentOptions options;
+        options.area = { .min = { -0.98F, -1.0F }, .max = { 0.98F, 0.98F } };
+        options.look = look;
+        options.scrolls = true;
+        options.open = [](const AccessorTree&, uint32_t depth) { return depth < 2; };
+        options.drawings = [shape = Forma::shape_grip()](const Accessor&) { return std::vector { shape }; };
+        options.table = [](const AccessorTree& of) {
+            return of.trees.size() > 4
+                && std::ranges::all_of(of.trees, [](const AccessorTree& record) { return record.trees.empty(); });
+        };
+        shown = Forma::present(tree, surface, std::move(options));
+    }
+};
+
+TreeWindow::TreeWindow(AccessorTree tree, const std::string& title)
+{
+    static uint64_t next {};
+    const uint64_t number = next++;
+    auto surface = Forma::create_surface(
+        Core::WindowCreateInfo { .title = std::format("{} ({})", title, number + 1), .width = 1100, .height = 900 },
+        std::format("tree_window_{}", number));
+    m_state = std::make_shared<State>(State { .surface = std::move(surface), .tree = std::move(tree), .shown = {} });
+    m_state->anchor = m_state->surface.layer().add(Forma::Element {}.with_name("tree_window").non_interactive()).id();
+    Forma::bridge().spawn_sync(m_state->surface.layer(), m_state->anchor,
+        [weak = std::weak_ptr<State>(m_state)] {
+            if (const auto held = weak.lock()) {
+                held->tick();
+            }
+        });
+}
+
+TreeWindow::~TreeWindow()
+{
+    if (Forma::is_initialized()) {
+        m_state->surface.request_close();
+    }
+}
+
+} // namespace MayaFlux::Yantra::Common

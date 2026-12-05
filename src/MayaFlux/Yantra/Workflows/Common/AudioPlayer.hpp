@@ -22,6 +22,8 @@ class SamplingPipeline;
 
 namespace MayaFlux::Yantra::Common {
 
+class RegionView;
+
 /** @brief Frames [first, end). */
 using Stretch = std::pair<uint64_t, uint64_t>;
 
@@ -97,7 +99,7 @@ struct AudioVoice {
  * @brief A stream, what was measured of it and what was done over it.
  *
  * A player and an editor read and write it, so one can be put away and the other
- * made over it with the selection, zoom, marks, curves, voices and playback
+ * made over it with the selection, zoom, regions, curves, voices and playback
  * carried over.
  *
  * A voice is a Kriya::TapSetting read through Kriya::tap_slice by a
@@ -129,8 +131,9 @@ struct AudioSource : std::enable_shared_from_this<AudioSource> {
 
     Curve level; ///< Gain, 0 to 2
     Curve target; ///< Pitch wanted, in octaves above 1 Hz
-    Kakshya::RegionGroup marks { "marks" };
-    std::optional<size_t> taken;
+    std::vector<std::shared_ptr<Kakshya::RegionGroup>> groups; ///< Shown a lane each, in this order
+    std::shared_ptr<Kakshya::RegionGroup> marked; ///< The one of groups that marking adds to, made when first used
+    std::optional<std::pair<std::shared_ptr<Kakshya::RegionGroup>, size_t>> taken; ///< A group and a region of it
     std::optional<Stretch> selected;
     Stretch view { 0, 0 };
 
@@ -210,7 +213,7 @@ enum class AudioLane : uint8_t {
     Waveform,
     Spectrogram,
     Pitch,
-    Marks,
+    Regions,
     Voices
 };
 
@@ -253,7 +256,7 @@ enum class VoicePart : uint8_t {
  * and the waveform takes the rest. "-", the slider and "+" zoom about the middle of what
  * is shown.
  *
- * The voices lane sits above the marks. "+" makes a voice over the selection, or
+ * The voices lane sits above the regions, which take a lane for each group. "+" makes a voice over the selection, or
  * over all of the source. Each voice has a row: play or stop, restart, reverse,
  * loop, a button for each output, "map" and remove, and a bar over its stretch
  * which a left drag moves, or reshapes from an end. "map" opens a TimeMapEditor
@@ -294,6 +297,7 @@ public:
         std::function<void()> switched; ///< Turn into the other view
         std::function<void()> selected; ///< The selection changed
         std::function<void()> recapture; ///< Capture it again. Without one there is no button
+        std::function<void()> taken; ///< A press took a region
     };
 
     /** @brief A filled rounded box that takes no input. @return Its id, also added to @p owned. */
@@ -436,11 +440,11 @@ private:
     void listen();
     void attach();
     void draw_wave();
-    void draw_marks();
+    void draw_regions();
     void draw_ticks();
 
-    /** The row of each region, so that those which overlap lie in different ones. */
-    [[nodiscard]] std::vector<size_t> stack(size_t& rows) const;
+    /** Each group and the rows it needs. */
+    [[nodiscard]] std::vector<std::pair<const Kakshya::RegionGroup*, size_t>> grouping() const;
     [[nodiscard]] float rows_of(AudioLane lane) const;
 
     /** Zoom about the middle of what is shown, keeping @p span frames. */
@@ -476,8 +480,7 @@ private:
     uint32_t m_highlight { 0 };
 
     Portal::Forma::Mapped<std::vector<float>> m_wave;
-    Portal::Forma::Mapped<std::vector<float>> m_regions;
-    std::vector<Label> m_names;
+    std::vector<std::shared_ptr<RegionView>> m_region_views; ///< One for each group, top down
     std::vector<Label> m_ticks;
     uint32_t m_play_icon { 0 };
     uint32_t m_stop_icon { 0 };
@@ -493,7 +496,7 @@ private:
     Portal::Forma::Mapped<float> m_zoom;
     uint64_t m_zoom_seen { 0 };
     bool m_zooming { false }; ///< The slider is moving the view, so it is not moved back
-    size_t m_mark_rows { 1 }; ///< Rows the marks lane was laid out for
+    std::vector<std::pair<const Kakshya::RegionGroup*, size_t>> m_laid_groups; ///< What the regions lane was laid out for
     Portal::Forma::Mapped<std::vector<float>> m_bars;
     Portal::Forma::Mapped<std::vector<float>> m_heads;
     std::vector<std::array<uint32_t, 2>> m_voice_icons; ///< Play and stop of each row
