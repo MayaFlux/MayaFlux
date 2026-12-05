@@ -1,0 +1,340 @@
+#pragma once
+
+#include "MayaFlux/Kakshya/Region/RegionGroup.hpp"
+#include "MayaFlux/Kakshya/Source/DynamicSoundStream.hpp"
+#include "MayaFlux/Kinesis/Spatial/Bounds.hpp"
+#include "MayaFlux/Portal/Forma/Surface.hpp"
+#include "MayaFlux/Yantra/Data/DataIO.hpp"
+#include "MayaFlux/Yantra/OperationSpec/OperationRegistry.hpp"
+#include "MayaFlux/Yantra/Workflows/Common/AudioPlayer.hpp"
+
+namespace MayaFlux::Vruta {
+class TaskScheduler;
+}
+
+namespace MayaFlux::Yantra::Common {
+class OperationsView;
+}
+
+namespace MayaFlux::Buffers {
+class BufferManager;
+}
+
+namespace MayaFlux::IO {
+class IOManager;
+}
+
+/**
+ * @file VoicedWorkflow.hpp
+ * @brief Audio containers held as material: measured, marked, played, operated on and
+ *        made into further containers, from code, with a view when one is wanted.
+ */
+
+namespace MayaFlux::Yantra::Voiced {
+
+/** @brief A plot of a stream that can be shown or hidden. */
+enum class VoicedPlot : uint8_t {
+    Waveform,
+    Spectrogram,
+    Pitch
+};
+
+/**
+ * @struct VoicedOptions
+ * @brief The window show() opens, and where the pitch network is.
+ */
+struct VoicedOptions {
+    std::string title { "Voiced" };
+    uint32_t width { 1600 };
+    uint32_t height { 900 };
+    /** @brief SwiftF0 weights. Without the file the pitch plot stays empty. */
+    std::string pitch_weights { "data/tensors/swiftf0/weights.pt" };
+    /** @brief Where the operations offered come from, make_default_registry() when null. */
+    std::shared_ptr<const OperationRegistry> operations;
+    /** @brief Opens audio files to capture from. Without it "open file" does nothing there. */
+    std::shared_ptr<IO::IOManager> io;
+};
+
+/**
+ * @class VoicedWorkflow
+ * @brief Holds audio streams as material, and shows them when asked.
+ *
+ * It needs no view. add() holds a stream, and everything made from one is held as
+ * another. samples() gives a source's channels as a datum for any operation,
+ * pipeline, matrix or grammar, and splice() or add() takes what comes back.
+ * Regions are Kakshya::RegionGroups on the source, so one with the source's stream
+ * is a RegionGroupIO. Voices, play(), curves, mark() and apply() work the same with
+ * a view or without. Without one every call belongs to one thread.
+ *
+ * @code
+ * auto voiced = std::make_shared<Voiced::VoicedWorkflow>(get_scheduler(), get_buffer_manager());
+ * const auto audio = voiced->add(get_io_manager()->load_audio_bounded("res/audio.wav", 48000 * 30, true), "audio");
+ * const auto fifth = voiced->splice(audio, grammar->process(voiced->samples(audio)), "fifth");
+ * audio->groups.push_back(std::make_shared<Kakshya::RegionGroup>(phrases));
+ * voiced->show(); // when it is to be seen
+ * store(voiced);
+ * @endcode
+ *
+ * show() needs Portal::Forma running. In the view each stream opens as a Common::AudioPlayer: its
+ * waveform, regions and play controls. The "edit" button, key E or set_editing()
+ * turns it into a Common::AudioEditor, which adds the spectrogram and pitch, and
+ * "player" turns it back; selection, zoom, regions, curves and playback carry over.
+ * While the active stream is an editor the toolbar also holds its tools. Plots
+ * show channel 0. The buttons "waveform", "spectrogram" and "pitch", or keys 1, 2
+ * and 3, lay each out or leave it out for every editor. The name beside a plot
+ * hides or shows that stream's own, which keeps one row for its name. The other
+ * plots take the room either way, and nothing is measured again.
+ *
+ * Each stream's voices lane reads it as taps do, each voice with its own stretch,
+ * direction, loop, outputs and time map. A time map opens below the time axis or
+ * in a window of its own. The toolbar's stop silences them with everything else.
+ *
+ * "Focus", or key F, analyzes the shown stretch of the active spectrogram again,
+ * as finely as it has pixels, and keeps that picture over its part as you move.
+ *
+ * The waveform is coloured by where its energy lies, red below 250 Hz, green to
+ * 4 kHz and blue above, with its RMS brighter inside its peaks.
+ *
+ * The pitch heard is coloured by where it lies in its octave, continuously, and
+ * the pitch drawn over it is white.
+ *
+ * A stream is held as a Common::AudioSource, which is how it is named to every call
+ * here. Its name is only what is shown, and two may read alike. A call given a
+ * source that is not held does nothing.
+ *
+ * "+" in the toolbar opens a Common::CaptureWindow. "recapture" beside a stream's
+ * play button opens one set as that stream was captured. For a stream that was
+ * not captured it is set to the first input channel, with the stream itself
+ * listed too. A stopped take is sent by "add here", by "new Voiced", or after
+ * recapture by "replace", which keeps the source, its name and its voices, fitted to the new
+ * length, and drops regions and drawn curves. Further pieces of a take are added.
+ *
+ * The "operations" button opens a Common::OperationsView over the registry, in a
+ * window of its own, or on a surface with no window in a column on the right.
+ * Its "apply" runs what is picked on the selection, or on all of the active
+ * stream when nothing is selected. A result that is channels or rows becomes a
+ * new stream, regions become a group with its own lane, and a matrix is plotted in the operations
+ * view.
+ * Operations backed by a model are given channel 0 of a stream with more.
+ *
+ * - Right drag selects. A right press clears. Scroll zooms, middle drag pans.
+ * - Left drag on the waveform draws a level curve, 0 at the bottom, unchanged in
+ *   the middle, twice at the top. Left drag on the pitch plot draws the pitch
+ *   wanted, 47 to 2094 Hz by octaves. apply() renders both into a new stream.
+ * - Left press on a region takes it, and opens what it carries of a PhonemeEvent
+ *   and SpeechPresence in a window of its own.
+ * - Keys: Space play or stop, L loop, Z zoom to selection, 0 show all, M mark,
+ *   Delete remove the taken region, Enter apply, Backspace drop the curves, Page Up
+ *   and Page Down move through streams that do not all fit.
+ *
+ * Once a view is shown add() may be called from any thread, and everything else
+ * belongs to the frame, where the view's own callbacks run.
+ */
+class MAYAFLUX_API VoicedWorkflow {
+public:
+    using Stretch = std::pair<uint64_t, uint64_t>;
+
+    /** @brief Hold material, with no view until show(). */
+    VoicedWorkflow(const std::shared_ptr<Vruta::TaskScheduler>& scheduler,
+        const std::shared_ptr<Buffers::BufferManager>& buffer_manager,
+        VoicedOptions options = {});
+
+    /**
+     * @brief As above, then show() on a surface of yours, in a window or an image.
+     * @throws std::runtime_error When Forma is not running.
+     */
+    VoicedWorkflow(const std::shared_ptr<Vruta::TaskScheduler>& scheduler,
+        const std::shared_ptr<Buffers::BufferManager>& buffer_manager,
+        Portal::Forma::Surface surface,
+        VoicedOptions options = {});
+
+    /** @brief Stops what is playing and takes the view off the surface. */
+    ~VoicedWorkflow();
+
+    VoicedWorkflow(const VoicedWorkflow&) = delete;
+    VoicedWorkflow& operator=(const VoicedWorkflow&) = delete;
+    VoicedWorkflow(VoicedWorkflow&&) = delete;
+    VoicedWorkflow& operator=(VoicedWorkflow&&) = delete;
+
+    /**
+     * @brief Open a window with the view in it. Does nothing when there is a view.
+     * @throws std::runtime_error When Forma is not running.
+     */
+    void show();
+
+    /** @brief As above, on a surface of yours. */
+    void show(Portal::Forma::Surface surface);
+
+    [[nodiscard]] bool has_view() const;
+
+    /**
+     * @brief Measure a stream and hold it. In a view it appears on the next frame.
+     *
+     * The spectrum and pitch are measured here, on the calling thread, over what
+     * the stream holds now. What is returned is the frame's to use.
+     *
+     * @param name What is shown beside it.
+     * @return The source, or null when a view had too many added within one frame.
+     * @throws std::invalid_argument When there is no stream or it holds nothing.
+     */
+    std::shared_ptr<Common::AudioSource> add(std::shared_ptr<Kakshya::DynamicSoundStream> stream, std::string name);
+
+    /**
+     * @brief Hold the stream an operation or matrix answered with.
+     * @throws std::invalid_argument When it is not a DynamicSoundStream holding something.
+     */
+    std::shared_ptr<Common::AudioSource> add(const ContainerIO& answer, std::string name);
+
+    /**
+     * @brief Every channel of a source, or of frames [first, end) of it, with a
+     *        container of the same frames. Empty for a source not held or no frames.
+     */
+    [[nodiscard]] DataIO samples(const std::shared_ptr<Common::AudioSource>& source, std::optional<Stretch> over = {}) const;
+
+    /**
+     * @brief Hold what was answered for a source, or for frames [first, end) of it,
+     *        as a new source.
+     *
+     * With as many channels as the source, the new one is the whole of it with that
+     * stretch replaced, whatever its length, and keeps the region groups, less those
+     * regions that reach a change of length. With any other number it is the answer
+     * alone. Shorter channels are filled with silence.
+     *
+     * @param name What is shown after the source's own.
+     * @return The new source, made active, or null for a source not held or when
+     *         nothing would be left.
+     */
+    std::shared_ptr<Common::AudioSource> splice(const std::shared_ptr<Common::AudioSource>& from,
+        const DataIO& answer, const std::string& name, std::optional<Stretch> over = {});
+
+    /**
+     * @brief Open a capture window whose take can be added here or to a new
+     *        workflow, and replace a source when one is given. Belongs to the frame.
+     *        Code with no use for a window captures with CaptureSubject.
+     * @return The capture it shows, or null for a source that is not held or
+     *         when Forma is not running.
+     */
+    std::shared_ptr<Common::CaptureSubject> capture(const std::shared_ptr<Common::AudioSource>& replacing = {});
+
+    /** @brief The sources on screen or paged off it, in the order added. */
+    [[nodiscard]] std::vector<std::shared_ptr<Common::AudioSource>> sources() const;
+
+    /** @brief Work on this one, bringing it on screen. */
+    void activate(const std::shared_ptr<Common::AudioSource>& source);
+
+    /** @brief The one worked on, null for none. */
+    [[nodiscard]] std::shared_ptr<Common::AudioSource> active() const;
+
+    /** @brief Show a source as an editor, or as a player, from the next frame. */
+    void set_editing(const std::shared_ptr<Common::AudioSource>& source, bool editing);
+
+    /** @brief Frames [first, end) of the active stream that are selected. */
+    [[nodiscard]] std::optional<Stretch> selection() const;
+
+    /** @brief Select frames of the active stream, or nothing when end is not past first. */
+    void select(uint64_t first, uint64_t end);
+
+    /** @brief Frames of the active stream that are shown. */
+    [[nodiscard]] Stretch shown() const;
+
+    void zoom_to_selection();
+    void show_all();
+
+    /** @brief Show or hide a plot, of every stream. */
+    void show_plot(VoicedPlot plot, bool shown);
+
+    [[nodiscard]] bool plot_shown(VoicedPlot plot) const;
+
+    /** @brief Show or hide one source's plot. Its other plots take the room from the next frame. */
+    void set_visible(const std::shared_ptr<Common::AudioSource>& source, VoicedPlot plot, bool visible);
+
+    /** @brief Whether a source's plot is laid out and not hidden. */
+    [[nodiscard]] bool visible(const std::shared_ptr<Common::AudioSource>& source, VoicedPlot plot) const;
+
+    /**
+     * @brief Analyze again what the active spectrogram shows.
+     * @return False when there is no spectrogram of it on screen to focus.
+     */
+    bool focus();
+
+    /** @brief Draw gain over the active stream, straight from one point to the other, 0 to 2. */
+    void draw_level(uint64_t from, double from_gain, uint64_t to, double to_gain);
+
+    /** @brief Draw the pitch wanted in Hz over the active stream. */
+    void draw_pitch(uint64_t from, double from_hz, uint64_t to, double to_hz);
+
+    /** @brief Drop the curves drawn over the active stream. */
+    void revert();
+
+    /**
+     * @brief Render the active stream through its curves into a new one, kept beside it.
+     *
+     * Pitch moves with TemporalOperation::PITCH_SYNCHRONOUS where a pitch was heard
+     * and one was drawn, then the level multiplies every channel. The new stream is
+     * measured afresh, drawn to the scales of the one it came from so the change
+     * shows, and made active. Takes as long as both and add().
+     *
+     * @return The new source, or null when nothing was drawn.
+     */
+    std::shared_ptr<Common::AudioSource> apply();
+
+    /**
+     * @brief The view the operations are picked in, opened if it is not. What was
+     *        picked is still there after its window is closed. Null with no view.
+     */
+    std::shared_ptr<Common::OperationsView> operations();
+
+    /** @brief Put the operations away, dropping what was picked in a window. */
+    void close_operations();
+
+    /**
+     * @brief Run the picked operations on every channel of the active stream's
+     *        selection, or of all of it, keeping each result as a new stream.
+     *
+     * With as many channels as were given, the new stream is the whole of the
+     * old one with that stretch replaced by the result, whatever its length.
+     * Marks follow when the length is unchanged, otherwise those before the
+     * stretch. With any other number it is the result alone. Shorter channels
+     * are filled with silence.
+     *
+     * @return The new source, or null when nothing is picked or no channels came of it.
+     */
+    std::shared_ptr<Common::AudioSource> apply_operation();
+
+    /**
+     * @brief What the taken region of the active source carries of a PhonemeEvent
+     *        and SpeechPresence, a tree for each. Empty with none of them.
+     */
+    [[nodiscard]] AccessorTree records() const;
+
+    /** @brief Add the selection to the active source's marked group. */
+    void mark();
+
+    /** @brief Remove the taken region. A group left empty goes, unless it is the marked one. */
+    void erase();
+
+    /** @brief The pitch heard in a source, in Hz by frame, 0 where none was. */
+    [[nodiscard]] std::vector<std::pair<uint64_t, double>> pitch(const std::shared_ptr<Common::AudioSource>& source) const;
+
+    /** @brief Play the active stream's selection, or what is shown of it. */
+    void play();
+
+    void stop();
+    void stop_all();
+    [[nodiscard]] bool playing() const;
+
+    /**
+     * @brief The view of a source, to ask where its parts are, or null when it is
+     *        not on screen. It is made again when the layout is, so do not keep it.
+     */
+    [[nodiscard]] std::shared_ptr<Common::AudioPlayer> view(const std::shared_ptr<Common::AudioSource>& source) const;
+
+    /** @throws std::runtime_error With no view. */
+    [[nodiscard]] Portal::Forma::Surface& surface();
+
+private:
+    struct State;
+    std::shared_ptr<State> m_state;
+};
+
+} // namespace MayaFlux::Yantra::Voiced
