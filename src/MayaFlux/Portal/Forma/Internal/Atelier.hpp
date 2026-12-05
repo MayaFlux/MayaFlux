@@ -122,6 +122,9 @@ namespace internal {
          *
          * Present so that callers needing a window do not reach the manager
          * directly.
+         *
+         * @throws std::runtime_error When Forma is not initialized, or the manager
+         *         makes no window, as for a title already in use.
          */
         [[nodiscard]] std::shared_ptr<Core::Window> create_window(
             const Core::WindowCreateInfo& info);

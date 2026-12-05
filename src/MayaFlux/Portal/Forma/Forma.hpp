@@ -216,8 +216,9 @@ MAYAFLUX_API uint32_t readout(
 
 /**
  * @brief Open and show a window, and make a Surface on it.
- * @param window The window to make.
+ * @param window The window to make. Its title must not be one in use.
  * @param name Unique name scoping the Surface's event coroutines.
+ * @throws std::runtime_error When no window could be made.
  */
 [[nodiscard]] MAYAFLUX_API Surface create_surface(const Core::WindowCreateInfo& window, std::string name);
 
