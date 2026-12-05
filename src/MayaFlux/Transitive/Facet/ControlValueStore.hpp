@@ -2,8 +2,6 @@
 
 #include "MayaFlux/Transitive/Reflect/Describe.hpp"
 
-#include <typeindex>
-
 namespace MayaFlux {
 
 /**

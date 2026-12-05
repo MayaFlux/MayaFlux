@@ -3,7 +3,6 @@
 #include "CompositeInsertion.hpp"
 
 #include "MayaFlux/Transitive/Reflect/DescribedBinding.hpp"
-#include "MayaFlux/Transitive/Reflect/Mirror.hpp"
 
 namespace MayaFlux::Kakshya {
 

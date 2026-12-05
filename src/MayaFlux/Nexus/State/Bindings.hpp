@@ -5,8 +5,6 @@
 #include "MayaFlux/Nexus/Fabric.hpp"
 #include "MayaFlux/Transitive/Reflect/FunctionTable.hpp"
 
-#include <typeindex>
-
 namespace MayaFlux::Buffers {
 class VKBuffer;
 }

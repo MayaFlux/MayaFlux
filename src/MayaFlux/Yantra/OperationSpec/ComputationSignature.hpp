@@ -1,7 +1,5 @@
 #pragma once
 
-#include <typeindex>
-
 namespace MayaFlux::Yantra {
 
 template <typename E>

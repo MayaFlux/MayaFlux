@@ -11,8 +11,6 @@
 #include "MayaFlux/Transitive/Reflect/TextCodec.hpp"
 #include "MayaFlux/Transitive/Reflect/TypeInfo.hpp"
 
-#include <typeindex>
-
 /**
  * @file Accessor.hpp
  * @brief A named, typed read and write of a value, from any source.
@@ -27,20 +25,13 @@ namespace MayaFlux {
 
 namespace detail {
 
-    /** @brief Whether T is a std::optional. */
-    template <typename T>
-    struct IsOptional : std::false_type { };
-
-    template <typename T>
-    struct IsOptional<std::optional<T>> : std::true_type { };
-
     /** TextCodec reaches every enum, but only compiles for one whose enumerators can be listed. */
     template <typename T>
     [[nodiscard]] consteval bool decodable() noexcept
     {
         if constexpr (std::is_enum_v<T>) {
             return Reflect::is_enum_listable<T>;
-        } else if constexpr (IsOptional<T>::value) {
+        } else if constexpr (Reflect::is_optional_v<T>) {
             return decodable<typename T::value_type>();
         } else {
             return Reflect::TextDecodable<T>;
@@ -85,7 +76,7 @@ template <typename T>
         return std::format("{}", static_cast<long long>(value));
     } else if constexpr (Reflect::EnumStorage<T>) {
         return value_text(static_cast<Reflect::enum_value_t<T>>(value));
-    } else if constexpr (detail::IsOptional<T>::value) {
+    } else if constexpr (Reflect::is_optional_v<T>) {
         return value ? value_text(*value) : std::string {};
     } else if constexpr (GlmVectorType<T>) {
         std::string out;
@@ -759,7 +750,7 @@ namespace detail {
     /** Whether a member opens into a subtree and is not read as one value. */
     template <typename Held>
     concept Branching = Reflect::Described<Held> || DescribedPointee<Held>::value || DescribedSequence<Held>
-        || DescribedMap<Held> || (IsOptional<Held>::value && requires { requires Reflect::Described<typename Held::value_type>; });
+        || DescribedMap<Held> || (Reflect::is_optional_v<Held> && requires { requires Reflect::Described<typename Held::value_type>; });
 
     /** An accessor of what a member of type Held reads as: an EnumByte as its enum. */
     template <typename Held>

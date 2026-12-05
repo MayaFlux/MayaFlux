@@ -3,8 +3,6 @@
 #include "MayaFlux/Transitive/Memory/FlatMap.hpp"
 #include "MayaFlux/Transitive/Reflect/Describe.hpp"
 
-#include <typeindex>
-
 namespace MayaFlux {
 
 namespace detail {

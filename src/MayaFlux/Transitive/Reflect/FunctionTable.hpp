@@ -5,8 +5,6 @@
 
 #include "MayaFlux/Transitive/Memory/FlatMap.hpp"
 
-#include <typeindex>
-
 namespace MayaFlux::Reflect {
 
 template <>

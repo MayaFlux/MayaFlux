@@ -108,6 +108,11 @@ concept SpanLike = requires(T t) {
 template <typename T>
 concept RandomAccessRange = std::ranges::random_access_range<T>;
 
+/** @brief A range of numbers. A string is text and not one, though its characters are arithmetic. */
+template <typename T>
+concept ArithmeticRange = std::ranges::input_range<const T> && !std::convertible_to<const T&, std::string_view>
+    && requires { requires ArithmeticData<std::ranges::range_value_t<const T>>; };
+
 template <typename T>
 concept SortableContainer = RandomAccessRange<T> && requires(T& container) {
     std::ranges::sort(container);

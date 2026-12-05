@@ -2,7 +2,6 @@
 
 #include "XmlReader.hpp"
 
-#include "MayaFlux/Transitive/Reflect/Mirror.hpp"
 #include "MayaFlux/Transitive/Reflect/TextBinding.hpp"
 
 namespace MayaFlux::IO {
