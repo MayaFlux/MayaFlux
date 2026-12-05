@@ -52,6 +52,8 @@ protected:
     void dragged(glm::vec2 at) override;
     [[nodiscard]] Ticks ticks_of(AudioLane lane) const override;
     [[nodiscard]] std::string legend_of(AudioLane lane) const override;
+    [[nodiscard]] std::vector<std::pair<Kinesis::AABB2D, Kinesis::AABB1D*>> plot_boxes() override;
+    void draw_lane_guides() override;
 
 private:
     void stroke(glm::vec2 from, glm::vec2 to);

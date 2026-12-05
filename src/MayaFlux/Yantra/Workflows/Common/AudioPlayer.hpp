@@ -97,6 +97,7 @@ struct AudioCurves {
     std::vector<uint64_t> positions; ///< Frames, ascending
     std::vector<std::vector<double>> lines; ///< Each as long as positions
     PlotGuides guides {};
+    Kinesis::AABB1D shown { .min = 0.0, .max = 1.0 }; ///< The part of its range drawn, as fractions
 };
 
 /**
@@ -160,6 +161,8 @@ struct AudioSource : std::enable_shared_from_this<AudioSource> {
     std::optional<std::pair<std::shared_ptr<Kakshya::RegionGroup>, size_t>> taken; ///< A group and a region of it
     std::vector<std::shared_ptr<AudioCurves>> curves; ///< Shown a lane each by an editor, in this order
     std::array<PlotGuides, 3> guides {}; ///< Of the waveform, spectrogram and pitch
+    /** The part of each of those drawn up and down, as fractions of its whole range. */
+    std::array<Kinesis::AABB1D, 3> shown { { { .min = 0.0, .max = 1.0 }, { .min = 0.0, .max = 1.0 }, { .min = 0.0, .max = 1.0 } } };
     std::optional<Stretch> selected;
     std::optional<uint64_t> position; ///< Where playing starts, set by a press on a plot, dropped by a new selection
     Stretch view { 0, 0 };
@@ -260,11 +263,10 @@ enum class AudioPart : uint8_t {
     Play,
     Recapture,
     Switch,
-    ZoomOut,
     Zoom,
-    ZoomIn,
     AddVoice,
-    PlayVoices
+    PlayVoices,
+    Height ///< The upright slider zooming every plot up and down
 };
 
 /** @brief A part of one voice's row. Its outputs are AudioPlayer::output_area(). */
@@ -286,12 +288,14 @@ enum class VoicePart : uint8_t {
  *
  * The view of one AudioSource in a stretch of a surface. It plays nothing itself:
  * its controls write the source and call Events, and it follows the source's voice.
- * Right drag selects, scroll zooms, middle drag pans. A left press on a plot sets
+ * Right drag selects. Scroll zooms time, and with Shift held the plot under the
+ * pointer up and down. Middle drag moves in time, and with Shift held that plot
+ * up and down. The upright slider beside the time one zooms every plot up and down. A left press on a plot sets
  * where playing starts and a drag moves it along, which the playhead shows. With
  * Shift held it is left to an editor. A left press on a region
  * takes it and selects its frames, so that playing plays it. Regions that overlap are stacked in rows, each a line of text high,
  * and the waveform takes the rest. "grid", "axis" and "key" under a plot's name
- * switch its guides. "-", the slider and "+" zoom about the middle of what
+ * switch its guides. The slider across zooms time about the middle of what
  * is shown.
  *
  * The voices lane sits above the regions, which take a lane for each group. "+" makes a voice over the selection, or
@@ -467,10 +471,25 @@ protected:
     using Ticks = std::vector<std::pair<float, std::string>>;
 
     [[nodiscard]] virtual Ticks ticks_of(AudioLane lane) const;
+
+    /** @brief Evenly spaced ticks over the part of a range that is shown, read by @p value of a fraction of it. */
+    [[nodiscard]] static Ticks spread(const Kinesis::AABB1D& shown, size_t count, const std::function<std::string(double)>& value);
+
+    /** @brief Where a fraction of a plot's range lies in its box, as the shown part puts it. */
+    [[nodiscard]] static float lift(const Kinesis::AABB1D& shown, double fraction);
+
+    /** @brief Each plot on screen with the part of its range it shows. */
+    [[nodiscard]] virtual std::vector<std::pair<Kinesis::AABB2D, Kinesis::AABB1D*>> plot_boxes();
+
+    /** @brief Draw the guides of plots beyond the waveform, spectrogram and pitch. */
+    virtual void draw_lane_guides() { }
     [[nodiscard]] virtual std::string legend_of(AudioLane lane) const;
 
     /** @brief Draw over a plot what is switched on. */
     void draw_guides(const Kinesis::AABB2D& box, const PlotGuides& shows, const Ticks& ticks, const std::string& legend);
+
+    /** @brief Draw every plot's guides again. */
+    void redraw_guides();
 
     /** @brief A switch for each guide, in a row. @p of gives what they switch, or null once it is gone. */
     void guide_switches(const Kinesis::AABB2D& row, const std::function<PlotGuides*()>& of);
@@ -506,6 +525,13 @@ private:
     void build_controls();
     void listen();
     void seek(float x);
+    void zoom_up(glm::vec2 at, double steps);
+    void pan_up(glm::vec2 to);
+    /** Zoom every plot to the extent the height slider asks, each about its middle. */
+    void show_height(float along);
+    void reflect_height();
+    /** Draw again after a plot shows another part of its range. */
+    void reshown();
 
     /** What every plot and curve of the source is set to show. */
     [[nodiscard]] std::vector<PlotGuides> guides_now() const;
@@ -570,6 +596,11 @@ private:
     std::vector<std::pair<const Kakshya::RegionGroup*, size_t>> m_laid_groups; ///< What the regions lane was laid out for
     std::vector<std::shared_ptr<AudioCurves>> m_laid_curves; ///< What the layout was made for
     std::vector<PlotGuides> m_laid_guides;
+    std::vector<uint32_t> m_guide_ids;
+    Portal::Forma::Mapped<float> m_height;
+    uint64_t m_height_seen { 0 };
+    std::optional<std::pair<Kinesis::AABB1D*, glm::vec2>> m_lifting; ///< The plot moved up or down, and from where
+    Kinesis::AABB2D m_lifting_box {};
     Portal::Forma::Mapped<std::vector<float>> m_bars;
     Portal::Forma::Mapped<std::vector<float>> m_heads;
     std::vector<std::array<uint32_t, 2>> m_voice_icons; ///< Play and stop of each row

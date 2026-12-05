@@ -49,7 +49,7 @@ struct NavigatorOptions {
  * Works over any element of a surface and knows nothing about what it draws.
  * A drag of NavigatorOptions::select_button, Left unless said otherwise, selects
  * and its press clears. Scrolling zooms across about the pointer, and up with
- * Shift held. Middle drag pans. Whoever draws the content
+ * Shift held. Middle drag pans across, and up with Shift held. Whoever draws the content
  * follows on_view and shows the axes' visible parts.
  *
  * The selection is held in content, so it stays on the same content through

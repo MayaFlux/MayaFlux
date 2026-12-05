@@ -6,6 +6,7 @@
 #include "MayaFlux/Kinesis/Discrete/IntervalScan.hpp"
 #include "MayaFlux/Kinesis/Discrete/Transform.hpp"
 #include "MayaFlux/Kinesis/Geometry2D.hpp"
+#include "MayaFlux/Kinesis/Viewport/ViewAxis.hpp"
 #include "MayaFlux/Kriya/SamplingPipeline.hpp"
 #include "MayaFlux/Portal/Forma/Forma.hpp"
 #include "MayaFlux/Portal/Forma/Pastelle/Shapes.hpp"
@@ -29,7 +30,9 @@ namespace {
     constexpr size_t k_columns = 1024;
     constexpr size_t k_ticks = 6;
     constexpr double k_smallest_view = 16.0;
-    constexpr int k_side_rows = 6;
+    constexpr double k_smallest_shown = 0.02; ///< Of a plot's range
+    constexpr double k_zoom_step = 1.25;
+    constexpr int k_side_rows = 8;
     constexpr size_t k_bins = k_audio_window / 2;
     constexpr float k_margin_pixels = 12.0F;
     constexpr float k_pad_pixels = 8.0F;
@@ -137,6 +140,26 @@ namespace {
         form.geometry = [area, pixel, color](const float& value, std::vector<uint8_t>& out, Forma::Element& element) {
             const float width = std::max(area.width() * std::clamp(value, 0.0F, 1.0F), 12.0F * pixel.x);
             const Kinesis::AABB2D part { .min = area.min, .max = { area.min.x + width, area.max.y } };
+            const std::vector<Geo::RingDraw> draws {
+                Geo::filled(palette().well),
+                [part, color](std::span<const glm::vec2>, glm::vec2 unit, std::vector<Kakshya::Vertex>& into) {
+                    Geo::filled(color)(rounded(part, 4.0F, unit), unit, into);
+                },
+            };
+            Geo::draw_contour(rounded(area, 4.0F, pixel), draws, pixel, out, element);
+        };
+        return form;
+    }
+
+    /** As filled_fader, standing up and filling from the bottom. */
+    Geo::Form<float> filled_riser(const Kinesis::AABB2D& area, glm::vec2 pixel, const glm::vec4& color)
+    {
+        auto form = Geo::vertical_fader(area, 0.012F);
+        form.topology = Topology::TRIANGLE_LIST;
+        form.capacity = 65536;
+        form.geometry = [area, pixel, color](const float& value, std::vector<uint8_t>& out, Forma::Element& element) {
+            const float tall = std::max(area.height() * std::clamp(value, 0.0F, 1.0F), 12.0F * pixel.y);
+            const Kinesis::AABB2D part { .min = area.min, .max = { area.max.x, area.min.y + tall } };
             const std::vector<Geo::RingDraw> draws {
                 Geo::filled(palette().well),
                 [part, color](std::span<const glm::vec2>, glm::vec2 unit, std::vector<Kakshya::Vertex>& into) {
@@ -923,11 +946,7 @@ void AudioPlayer::build(float top, float bottom, float edge)
     }
     m_wave = shape(tinted_lines(1.0F), Topology::LINE_LIST);
     build_lanes();
-    for (const AudioLane lane : { AudioLane::Waveform, AudioLane::Spectrogram, AudioLane::Pitch }) {
-        if (open(lane)) {
-            draw_guides(lane_box(lane), source.guides[static_cast<size_t>(lane)], ticks_of(lane), legend_of(lane));
-        }
-    }
+    redraw_guides();
     size_t all_rows = 0;
     for (const auto& [group, needed] : m_laid_groups) {
         all_rows += needed;
@@ -1030,19 +1049,13 @@ void AudioPlayer::build_controls()
     m_elements.push_back(m_speed.element.id);
     m_speed_text = label(m_surface, m_metrics, m_elements, side_box(4, 0, 1), std::format("{:.2f}x", source.speed));
 
-    const auto zooms = [weak](double factor) {
-        return [weak, factor] {
-            if (const auto self = weak.lock()) {
-                const auto& view = self->m_source->view;
-                self->show_span(static_cast<double>(view.second - view.first) * factor);
-            }
-        };
-    };
-    button(m_surface, m_metrics, m_elements, side_box(5, 0, 1), "-", zooms(2.0));
-    m_zoom = Forma::create<float>(m_surface, filled_fader(side_box(5, 1, 1), m_metrics.pixel, palette().chosen_edge), 0.0F);
+    m_zoom = Forma::create<float>(m_surface, filled_fader(side_box(5, 1, 2), m_metrics.pixel, palette().chosen_edge), 0.0F);
     m_elements.push_back(m_zoom.element.id);
     m_zoom_seen = m_zoom.state->version;
-    button(m_surface, m_metrics, m_elements, side_box(5, 2, 1), "+", zooms(0.5));
+
+    m_height = Forma::create<float>(m_surface, filled_riser(*area(AudioPart::Height), m_metrics.pixel, palette().chosen_edge), 0.0F);
+    m_elements.push_back(m_height.element.id);
+    reflect_height();
 
     m_seen = { m_loop.state->version, m_volume.state->version, m_speed.state->version };
     m_sounding = false;
@@ -1093,6 +1106,37 @@ void AudioPlayer::listen()
     ctx.on_drag_end(m_backdrop, IO::MouseButtons::Left, [weak](uint32_t, glm::vec2) {
         if (const auto self = weak.lock(); self && std::exchange(self->m_seeking, false) && self->m_events.released) {
             self->m_events.released();
+        }
+    });
+    ctx.on_scroll(m_backdrop, [weak](uint32_t, glm::vec2 at, double dx, double dy) {
+        const auto self = weak.lock();
+        const double steps = dy != 0.0 ? dy : dx;
+        if (self && steps != 0.0 && has_flag(self->m_surface.ctx().modifiers(), IO::Modifiers::Shift)) {
+            self->zoom_up(at, steps);
+        }
+    });
+    ctx.on_drag_begin(m_backdrop, IO::MouseButtons::Middle, [weak](uint32_t, glm::vec2 at) {
+        const auto self = weak.lock();
+        if (!self) {
+            return;
+        }
+        self->m_lifting.reset();
+        for (const auto& [box, shown] : self->plot_boxes()) {
+            if (at.y >= box.min.y && at.y <= box.max.y) {
+                self->m_lifting = { shown, at };
+                self->m_lifting_box = box;
+            }
+        }
+    });
+    ctx.on_drag(m_backdrop, IO::MouseButtons::Middle, [weak](uint32_t, glm::vec2 at) {
+        const auto self = weak.lock();
+        if (!self || !self->m_lifting) {
+            return;
+        }
+        if (has_flag(self->m_surface.ctx().modifiers(), IO::Modifiers::Shift)) {
+            self->pan_up(at);
+        } else {
+            self->m_lifting->second = at;
         }
     });
     ctx.on_press(m_backdrop, IO::MouseButtons::Right, [weak](uint32_t, glm::vec2) {
@@ -1173,8 +1217,35 @@ AudioPlayer::Ticks AudioPlayer::ticks_of(AudioLane lane) const
     if (lane != AudioLane::Waveform) {
         return {};
     }
-    const float peak = m_source->peak;
-    return { { 0.0F, std::format("{:.2g}", -peak) }, { 0.5F, "0" }, { 1.0F, std::format("{:.2g}", peak) } };
+    const double peak = m_source->peak;
+    return spread(m_source->shown[static_cast<size_t>(lane)], 3,
+        [peak](double at) { return std::format("{:.2g}", (2.0 * at - 1.0) * peak); });
+}
+
+AudioPlayer::Ticks AudioPlayer::spread(const Kinesis::AABB1D& shown, size_t count, const std::function<std::string(double)>& value)
+{
+    Ticks out;
+    for (size_t i = 0; i < count; ++i) {
+        const double along = count > 1 ? static_cast<double>(i) / static_cast<double>(count - 1) : 0.5;
+        out.emplace_back(static_cast<float>(along), value(shown.min + along * shown.width()));
+    }
+    return out;
+}
+
+float AudioPlayer::lift(const Kinesis::AABB1D& shown, double fraction)
+{
+    return static_cast<float>((fraction - shown.min) / std::max(shown.width(), 1.0e-9));
+}
+
+std::vector<std::pair<Kinesis::AABB2D, Kinesis::AABB1D*>> AudioPlayer::plot_boxes()
+{
+    std::vector<std::pair<Kinesis::AABB2D, Kinesis::AABB1D*>> out;
+    for (const AudioLane lane : { AudioLane::Waveform, AudioLane::Spectrogram, AudioLane::Pitch }) {
+        if (open(lane)) {
+            out.emplace_back(lane_box(lane), &m_source->shown[static_cast<size_t>(lane)]);
+        }
+    }
+    return out;
 }
 
 std::string AudioPlayer::legend_of(AudioLane lane) const
@@ -1184,12 +1255,7 @@ std::string AudioPlayer::legend_of(AudioLane lane) const
 
 void AudioPlayer::draw_guides(const Kinesis::AABB2D& box, const PlotGuides& shows, const Ticks& ticks, const std::string& legend)
 {
-    const auto raise = [this](size_t from) {
-        for (size_t i = from; i < m_elements.size(); ++i) {
-            m_surface.layer().bring_to_front(m_elements[i]);
-        }
-    };
-    const size_t first = m_elements.size();
+    const size_t first = m_guide_ids.size();
     const float row = std::min(m_metrics.row, box.height());
 
     if (shows[static_cast<size_t>(PlotGuide::Grid)]) {
@@ -1207,22 +1273,98 @@ void AudioPlayer::draw_guides(const Kinesis::AABB2D& box, const PlotGuides& show
             line(box.min.x, y, box.max.x, y);
         }
         auto grid = shape(tinted_lines(1.0F), Topology::LINE_LIST);
+        m_guide_ids.push_back(m_elements.back());
+        m_elements.pop_back();
         put(grid, std::move(lines));
     }
     if (shows[static_cast<size_t>(PlotGuide::Axis)]) {
         for (const auto& [height, reads] : ticks) {
             const float middle = box.min.y + box.height() * height;
             const float low = std::clamp(middle - 0.5F * row, box.min.y, box.max.y - row);
-            label(m_surface, m_metrics, m_elements,
+            label(m_surface, m_metrics, m_guide_ids,
                 { .min = { box.min.x, low }, .max = { box.min.x + m_metrics.width_of(reads), low + row } }, reads, palette().faded);
         }
     }
     if (shows[static_cast<size_t>(PlotGuide::Legend)] && !legend.empty()) {
         const float wide = std::min(m_metrics.width_of(legend), box.width());
-        label(m_surface, m_metrics, m_elements,
+        label(m_surface, m_metrics, m_guide_ids,
             { .min = { box.max.x - wide, box.max.y - row }, .max = box.max }, legend);
     }
-    raise(first);
+    for (size_t i = first; i < m_guide_ids.size(); ++i) {
+        m_surface.layer().bring_to_front(m_guide_ids[i]);
+    }
+}
+
+void AudioPlayer::redraw_guides()
+{
+    for (const uint32_t id : m_guide_ids) {
+        Forma::destroy(m_surface, id);
+    }
+    m_guide_ids.clear();
+    for (const AudioLane lane : { AudioLane::Waveform, AudioLane::Spectrogram, AudioLane::Pitch }) {
+        if (open(lane)) {
+            draw_guides(lane_box(lane), m_source->guides[static_cast<size_t>(lane)], ticks_of(lane), legend_of(lane));
+        }
+    }
+    draw_lane_guides();
+}
+
+void AudioPlayer::show_height(float along)
+{
+    const double extent = std::pow(k_smallest_shown, std::clamp(static_cast<double>(along), 0.0, 1.0));
+    for (const auto& [box, shown] : plot_boxes()) {
+        const double first = std::clamp(0.5 * (shown->min + shown->max) - 0.5 * extent, 0.0, 1.0 - extent);
+        *shown = { .min = first, .max = first + extent };
+    }
+}
+
+/** The slider reads the plot zoomed furthest. */
+void AudioPlayer::reflect_height()
+{
+    double narrowest = 1.0;
+    for (const auto& [box, shown] : plot_boxes()) {
+        narrowest = std::min(narrowest, shown->width());
+    }
+    const double along = std::log(std::max(narrowest, k_smallest_shown)) / std::log(k_smallest_shown);
+    m_height.state->write(static_cast<float>(std::clamp(along, 0.0, 1.0)));
+    m_height.sync(&m_surface.layer());
+    m_height_seen = m_height.state->version;
+}
+
+void AudioPlayer::reshown()
+{
+    draw();
+    redraw_guides();
+    reflect_height();
+    m_surface.layer().bring_to_front(m_playhead.element.id);
+}
+
+void AudioPlayer::zoom_up(glm::vec2 at, double steps)
+{
+    for (const auto& [box, shown] : plot_boxes()) {
+        if (at.y >= box.min.y && at.y <= box.max.y && at.x >= box.min.x && at.x <= box.max.x) {
+            auto axis = Kinesis::ViewAxis::over({ .min = box.min.y, .max = box.max.y }, { .min = 0.0, .max = 1.0 });
+            axis.visible = *shown;
+            axis.zoom(at.y, std::pow(k_zoom_step, steps), k_smallest_shown);
+            *shown = axis.visible;
+            reshown();
+            return;
+        }
+    }
+}
+
+void AudioPlayer::pan_up(glm::vec2 to)
+{
+    if (!m_lifting) {
+        return;
+    }
+    auto axis = Kinesis::ViewAxis::over(
+        { .min = m_lifting_box.min.y, .max = m_lifting_box.max.y }, { .min = 0.0, .max = 1.0 });
+    axis.visible = *m_lifting->first;
+    axis.pan(m_lifting->second.y, to.y);
+    m_lifting->second = to;
+    *m_lifting->first = axis.visible;
+    reshown();
 }
 
 void AudioPlayer::guide_switches(const Kinesis::AABB2D& row, const std::function<PlotGuides*()>& of)
@@ -1604,10 +1746,13 @@ void AudioPlayer::clear()
     if (m_navigator) {
         m_navigator.detach();
     }
-    for (const uint32_t id : m_elements) {
-        Forma::destroy(m_surface, id);
+    for (auto* owned : { &m_guide_ids, &m_elements }) {
+        for (const uint32_t id : *owned) {
+            Forma::destroy(m_surface, id);
+        }
+        owned->clear();
     }
-    m_elements.clear();
+    m_lifting.reset();
 }
 
 void AudioPlayer::draw_wave()
@@ -1619,7 +1764,10 @@ void AudioPlayer::draw_wave()
     }
     const auto& lane = lane_box(AudioLane::Waveform);
     const size_t columns = columns_of(k_columns);
-    const float half = lane.height() * 0.5F;
+    const auto& shown = source.shown[static_cast<size_t>(AudioLane::Waveform)];
+    const auto at_level = [&](float level) {
+        return lane.min.y + lane.height() * std::clamp(lift(shown, 0.5 + 0.5 * level), 0.0F, 1.0F);
+    };
     std::vector<float> peaks;
     std::vector<float> body;
     peaks.reserve(columns * 7);
@@ -1642,15 +1790,14 @@ void AudioPlayer::draw_wave()
         const auto rms = static_cast<float>(std::sqrt(squares / static_cast<double>(samples.size())));
 
         const float x = lane.min.x + lane.width() * (static_cast<float>(column) + 0.5F) / static_cast<float>(columns);
-        const float middle = lane.center().y;
-        const float bottom = middle + half * std::clamp(static_cast<float>(low) / source.peak, -1.0F, 1.0F);
-        const float top = middle + half * std::clamp(static_cast<float>(high) / source.peak, -1.0F, 1.0F);
-        const float inner = half * std::min(rms / source.peak, 1.0F);
+        const float bottom = at_level(std::clamp(static_cast<float>(low) / source.peak, -1.0F, 1.0F));
+        const float top = at_level(std::clamp(static_cast<float>(high) / source.peak, -1.0F, 1.0F));
+        const float inner = std::min(rms / source.peak, 1.0F);
         const glm::vec3 tint = tint_of(source, from, to);
         const glm::vec3 faint = tint * 0.5F;
 
         peaks.insert(peaks.end(), { x, bottom, x, std::max(top, bottom + m_metrics.pixel.y), faint.r, faint.g, faint.b });
-        body.insert(body.end(), { x, middle - inner, x, middle + inner, tint.r, tint.g, tint.b });
+        body.insert(body.end(), { x, at_level(-inner), x, at_level(inner), tint.r, tint.g, tint.b });
     }
     peaks.insert(peaks.end(), body.begin(), body.end());
     put(m_wave, std::move(peaks));
@@ -1724,6 +1871,15 @@ bool AudioPlayer::follow()
         }
     }
 
+    if (m_height.state->version != m_height_seen) {
+        m_height_seen = m_height.state->version;
+        m_height.sync(&m_surface.layer());
+        show_height(m_height.state->value);
+        draw();
+        redraw_guides();
+        m_surface.layer().bring_to_front(m_playhead.element.id);
+    }
+
     for (size_t i = 0; i < m_eyes.size(); ++i) {
         if (m_has_eye[i] && m_eyes[i].state->version != m_eyes_seen[i]) {
             m_eyes_seen[i] = m_eyes[i].state->version;
@@ -1784,12 +1940,17 @@ std::optional<Kinesis::AABB2D> AudioPlayer::area(AudioPart part) const
         return m_events.recapture ? std::optional(side_box(1, 1, 2)) : std::nullopt;
     case AudioPart::Switch:
         return side_box(2, 1, 2);
-    case AudioPart::ZoomOut:
-        return side_box(5, 0, 1);
     case AudioPart::Zoom:
-        return side_box(5, 1, 1);
-    case AudioPart::ZoomIn:
-        return side_box(5, 2, 1);
+        return side_box(5, 1, 2);
+    case AudioPart::Height: {
+        const auto cell = side_box(5, 0, 1);
+        const float wide = m_metrics.row * m_metrics.pixel.x / m_metrics.pixel.y;
+        const float left = cell.center().x - 0.5F * wide;
+        return Kinesis::AABB2D {
+            .min = { left, cell.max.y - 3.0F * m_metrics.row - 2.0F * m_metrics.gap.y },
+            .max = { left + wide, cell.max.y }
+        };
+    }
     case AudioPart::AddVoice:
         return open(AudioLane::Voices) ? std::optional(header_cell(0)) : std::nullopt;
     case AudioPart::PlayVoices:

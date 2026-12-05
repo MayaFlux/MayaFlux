@@ -121,7 +121,8 @@ struct VoicedOptions {
  * view.
  * Operations backed by a model are given channel 0 of a stream with more.
  *
- * - Right drag selects. A right press clears. Scroll zooms, middle drag pans.
+ * - Right drag selects. A right press clears. Scroll zooms time and middle drag moves in it;
+ *   with Shift held both act on the plot under the pointer, up and down.
  * - Left press on a plot sets where playing starts, and a drag scrubs, heard as it
  *   moves. A new selection drops it. Playing goes from there to the end of the
  *   selection it lies in, which a loop goes round, else to the end of the source.
