@@ -83,6 +83,19 @@ struct TimeMapSubject {
     glm::vec3 color { 1.0F, 0.8F, 0.4F };
 };
 
+/** @brief A part of a TimeMapEditor other than the buttons that pick a TimeShape. */
+enum class TimeMapPart : uint8_t {
+    Graph,
+    Off,
+    Window,
+    Close,
+    Shorter,
+    Longer,
+    Natural,
+    After,
+    Smooth
+};
+
 /**
  * @class TimeMapEditor
  * @brief A TimeMapSubject drawn in a box: shapes to choose, and the curve to shape.
@@ -110,12 +123,11 @@ public:
     /** @brief Take what the subject now holds and move the dot. Call once a frame. */
     void follow();
 
-    /**
-     * @brief Where a part is: "graph", "off", "window", "close", "shorter",
-     *        "longer", "natural", "after", "smooth", or a shape: "freeze",
-     *        "linear", "exp", "accel", "pingpong", "points" or "draw".
-     */
-    [[nodiscard]] std::optional<Kinesis::AABB2D> area(std::string_view part) const;
+    /** @brief Where a part is. Nothing for what is not shown. */
+    [[nodiscard]] std::optional<Kinesis::AABB2D> area(TimeMapPart part) const;
+
+    /** @brief Where the button that picks a shape is. */
+    [[nodiscard]] std::optional<Kinesis::AABB2D> area(TimeShape shape) const;
 
 private:
     void listen();
@@ -146,7 +158,8 @@ private:
     std::optional<glm::vec2> m_stroke;
     bool m_dirty { false };
 
-    std::vector<std::pair<std::string, Kinesis::AABB2D>> m_parts;
+    std::vector<std::pair<TimeMapPart, Kinesis::AABB2D>> m_parts;
+    std::vector<std::pair<TimeShape, Kinesis::AABB2D>> m_shapes;
     std::vector<uint32_t> m_elements;
     uint32_t m_surface_graph { 0 };
     Portal::Forma::Mapped<std::vector<float>> m_wave;

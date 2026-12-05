@@ -216,6 +216,30 @@ enum class AudioLane : uint8_t {
 
 inline constexpr size_t k_audio_lanes = 5;
 
+/** @brief A part of an AudioPlayer beside its lanes. */
+enum class AudioPart : uint8_t {
+    Time,
+    Play,
+    Recapture,
+    Switch,
+    ZoomOut,
+    Zoom,
+    ZoomIn,
+    AddVoice,
+    PlayVoices
+};
+
+/** @brief A part of one voice's row. Its outputs are AudioPlayer::output_area(). */
+enum class VoicePart : uint8_t {
+    Bar,
+    Play,
+    Restart,
+    Reverse,
+    Loop,
+    Map,
+    Remove
+};
+
 /**
  * @class AudioPlayer
  * @brief The waveform of a source with its regions, time axis, playhead and play controls.
@@ -326,16 +350,23 @@ public:
 
     void set_active(bool active);
 
-    /**
-     * @brief Where a part of it is: "time", "play", "recapture", "switch", "zoom out", "zoom",
-     *        "zoom in", or a lane by its name, "waveform", "spectrogram", "pitch",
-     *        "marks" or "voices". Of the voices, "add voice", "play voices", and
-     *        for voice N from 1, "voice N bar", "voice N play", "voice N restart",
-     *        "voice N reverse", "voice N loop", "voice N map", "voice N remove" and
-     *        "voice N out K" for output K from 1. Of an open time map, "map " and a
-     *        part of TimeMapEditor::area(). Nothing for what is not shown.
-     */
-    [[nodiscard]] std::optional<Kinesis::AABB2D> area(std::string_view part) const;
+    /** @brief Where a part is. Nothing for what is not shown. */
+    [[nodiscard]] std::optional<Kinesis::AABB2D> area(AudioPart part) const;
+
+    /** @brief Where a lane is, or nothing when it is not drawn. */
+    [[nodiscard]] std::optional<Kinesis::AABB2D> area(AudioLane lane) const;
+
+    /** @brief Where a part of the row of the voice at an index is. */
+    [[nodiscard]] std::optional<Kinesis::AABB2D> area(VoicePart part, size_t voice) const;
+
+    /** @brief Where the button that sends a voice to an output is. */
+    [[nodiscard]] std::optional<Kinesis::AABB2D> output_area(size_t voice, uint32_t output) const;
+
+    /** @brief Where a part of the open time map is. */
+    [[nodiscard]] std::optional<Kinesis::AABB2D> area(TimeMapPart part) const;
+
+    /** @brief Where the open time map's button for a shape is. */
+    [[nodiscard]] std::optional<Kinesis::AABB2D> area(TimeShape shape) const;
 
     /** @brief The element over its lanes, which takes keyboard focus. */
     [[nodiscard]] uint32_t backdrop() const { return m_backdrop; }
@@ -428,7 +459,6 @@ private:
     [[nodiscard]] Kinesis::AABB2D voice_cell(size_t index, float from, float cells) const;
     [[nodiscard]] float cell_width() const;
     [[nodiscard]] Kinesis::AABB2D header_cell(int from_right) const;
-    [[nodiscard]] std::optional<Kinesis::AABB2D> voice_area(std::string_view part) const;
     [[nodiscard]] std::vector<uint32_t> voice_state() const;
     void build_voices();
     void draw_voices();

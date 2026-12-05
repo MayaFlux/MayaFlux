@@ -66,6 +66,8 @@ struct SpeechSettings {
     bool keep_embeddings { false };
 };
 
+MF_DESCRIBE(SpeechSettings)
+
 /**
  * @struct SpeechSegmenterConfig
  * @brief Settings of a SpeechSegmenter.
@@ -81,6 +83,8 @@ struct SpeechSegmenterConfig : ExtractorConfig {
     /** How speech is found and measured. */
     SpeechSettings speech {};
 };
+
+MF_DESCRIBE(SpeechSegmenterConfig)
 
 /**
  * @struct SpeechSegmentation

@@ -36,11 +36,11 @@ namespace detail {
         }
     }
 
-    /** Whether lines_of() reads T: numbers, pairs of numbers or ranges of numbers. */
+    /** Whether lines_of() reads T: numbers or enumerators, pairs of numbers or ranges of numbers. */
     template <typename T>
     [[nodiscard]] consteval bool listable() noexcept
     {
-        if constexpr (ArithmeticRange<T>) {
+        if constexpr (ArithmeticRange<T> || Reflect::EnumSequence<T>) {
             return true;
         } else if constexpr (std::ranges::input_range<const T>) {
             using Element = std::ranges::range_value_t<const T>;
@@ -61,7 +61,7 @@ namespace detail {
             for (const auto element : from)
                 line.push_back(static_cast<double>(element));
         };
-        if constexpr (ArithmeticRange<T>) {
+        if constexpr (ArithmeticRange<T> || Reflect::EnumSequence<T>) {
             append(out.emplace_back(), value);
         } else if constexpr (ArithmeticRange<std::ranges::range_value_t<const T>>) {
             for (const auto& inner : value)
@@ -199,13 +199,13 @@ public:
     /** @brief The current value of a number or an enum as a number, matching ControlType::values. */
     [[nodiscard]] std::optional<double> number() const { return m_number ? m_number() : std::nullopt; }
 
-    /** @brief Whether numbers() reads this value: a sequence of numbers, of pairs of them or of sequences of them. */
+    /** @brief Whether numbers() reads this value: a sequence of numbers, of pairs of them or of sequences of them, or a vector of an enum. */
     [[nodiscard]] bool listed() const noexcept { return static_cast<bool>(m_numbers); }
 
     /**
      * @brief The current value of a list as lines of numbers.
      *
-     * A sequence of numbers is one line, a sequence of pairs is a line of firsts
+     * A sequence of numbers, or a vector of an enum, is one line, a sequence of pairs is a line of firsts
      * and a line of seconds, and a sequence of sequences is a line for each.
      * Nothing when listed() is false or there is nothing to read.
      */

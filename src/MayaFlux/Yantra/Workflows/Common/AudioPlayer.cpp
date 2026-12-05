@@ -1314,53 +1314,37 @@ void AudioPlayer::follow_voices()
     }
 }
 
-std::optional<Kinesis::AABB2D> AudioPlayer::voice_area(std::string_view part) const
+std::optional<Kinesis::AABB2D> AudioPlayer::area(VoicePart part, size_t voice) const
 {
-    if (!open(AudioLane::Voices)) {
+    if (!open(AudioLane::Voices) || voice >= m_source->voices.size()) {
         return std::nullopt;
     }
-    if (part == "add voice") {
-        return header_cell(0);
-    }
-    if (part == "play voices") {
-        return header_cell(1);
-    }
-    for (size_t i = 0; i < m_source->voices.size(); ++i) {
-        const std::string name = std::format("voice {} ", i + 1);
-        if (!part.starts_with(name)) {
-            continue;
-        }
-        const auto what = part.substr(name.size());
-        if (what == "bar") {
-            return voice_row(i);
-        }
-        if (what == "play") {
-            return voice_cell(i, 0.0F, 1.0F);
-        }
-        if (what == "restart") {
-            return voice_cell(i, 1.0F, 1.0F);
-        }
-        if (what == "reverse") {
-            return voice_cell(i, 2.0F, 1.0F);
-        }
-        if (what == "loop") {
-            return voice_cell(i, 3.0F, k_loop_cells);
-        }
-        const float outputs = k_outputs_from;
-        const float after = outputs + static_cast<float>(m_source->outputs);
-        if (what == "map") {
-            return voice_cell(i, after, k_map_cells);
-        }
-        if (what == "remove") {
-            return voice_cell(i, after + k_map_cells, 1.0F);
-        }
-        for (uint32_t output = 0; output < m_source->outputs; ++output) {
-            if (what == std::format("out {}", output + 1)) {
-                return voice_cell(i, outputs + static_cast<float>(output), 1.0F);
-            }
-        }
+    const float after = k_outputs_from + static_cast<float>(m_source->outputs);
+    switch (part) {
+    case VoicePart::Bar:
+        return voice_row(voice);
+    case VoicePart::Play:
+        return voice_cell(voice, 0.0F, 1.0F);
+    case VoicePart::Restart:
+        return voice_cell(voice, 1.0F, 1.0F);
+    case VoicePart::Reverse:
+        return voice_cell(voice, 2.0F, 1.0F);
+    case VoicePart::Loop:
+        return voice_cell(voice, 3.0F, k_loop_cells);
+    case VoicePart::Map:
+        return voice_cell(voice, after, k_map_cells);
+    case VoicePart::Remove:
+        return voice_cell(voice, after + k_map_cells, 1.0F);
     }
     return std::nullopt;
+}
+
+std::optional<Kinesis::AABB2D> AudioPlayer::output_area(size_t voice, uint32_t output) const
+{
+    if (!open(AudioLane::Voices) || voice >= m_source->voices.size() || output >= m_source->outputs) {
+        return std::nullopt;
+    }
+    return voice_cell(voice, k_outputs_from + static_cast<float>(output), 1.0F);
 }
 
 void AudioPlayer::attach()
@@ -1627,41 +1611,44 @@ bool AudioPlayer::follow()
     return relay;
 }
 
-std::optional<Kinesis::AABB2D> AudioPlayer::area(std::string_view part) const
+std::optional<Kinesis::AABB2D> AudioPlayer::area(AudioPart part) const
 {
-    if (part == "time") {
+    switch (part) {
+    case AudioPart::Time:
         return time_area();
-    }
-    if (const auto found = voice_area(part)) {
-        return found;
-    }
-    if (m_map && part.starts_with("map ")) {
-        return m_map->area(part.substr(4));
-    }
-    if (part == "play") {
+    case AudioPart::Play:
         return m_events.recapture ? side_box(1, 0, 1) : side_box(1);
-    }
-    if (part == "recapture" && m_events.recapture) {
-        return side_box(1, 1, 2);
-    }
-    if (part == "switch") {
+    case AudioPart::Recapture:
+        return m_events.recapture ? std::optional(side_box(1, 1, 2)) : std::nullopt;
+    case AudioPart::Switch:
         return side_box(2, 1, 2);
-    }
-    if (part == "zoom out") {
+    case AudioPart::ZoomOut:
         return side_box(5, 0, 1);
-    }
-    if (part == "zoom") {
+    case AudioPart::Zoom:
         return side_box(5, 1, 1);
-    }
-    if (part == "zoom in") {
+    case AudioPart::ZoomIn:
         return side_box(5, 2, 1);
+    case AudioPart::AddVoice:
+        return open(AudioLane::Voices) ? std::optional(header_cell(0)) : std::nullopt;
+    case AudioPart::PlayVoices:
+        return open(AudioLane::Voices) ? std::optional(header_cell(1)) : std::nullopt;
     }
-    const auto found = std::ranges::find(k_lane_names, part);
-    if (found == k_lane_names.end()) {
-        return std::nullopt;
-    }
-    const auto index = static_cast<size_t>(found - k_lane_names.begin());
-    return m_open[index] ? std::optional<Kinesis::AABB2D> { m_boxes[index] } : std::nullopt;
+    return std::nullopt;
+}
+
+std::optional<Kinesis::AABB2D> AudioPlayer::area(AudioLane lane) const
+{
+    return open(lane) ? std::optional(lane_box(lane)) : std::nullopt;
+}
+
+std::optional<Kinesis::AABB2D> AudioPlayer::area(TimeMapPart part) const
+{
+    return m_map ? m_map->area(part) : std::nullopt;
+}
+
+std::optional<Kinesis::AABB2D> AudioPlayer::area(TimeShape shape) const
+{
+    return m_map ? m_map->area(shape) : std::nullopt;
 }
 
 void AudioPlayer::zoom(const Stretch& stretch)

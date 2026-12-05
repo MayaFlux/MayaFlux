@@ -192,6 +192,7 @@ void TimeMapEditor::build(const Kinesis::AABB2D& box)
     m_dirty = false;
     m_dotted = false;
     m_parts.clear();
+    m_shapes.clear();
 
     const auto metrics = AudioPlayer::Metrics::of(m_surface);
     m_pixel = metrics.pixel;
@@ -202,30 +203,30 @@ void TimeMapEditor::build(const Kinesis::AABB2D& box)
     const std::weak_ptr<TimeMapEditor> weak = weak_from_this();
     float at = box.min.x + gap;
     float top = box.max.y - metrics.gap.y;
-    const auto button = [&](const std::string& part, const std::string& text, bool lit, std::function<void(TimeMapEditor&)> act) {
+    const auto button = [&](const std::string& text, bool lit, std::function<void(TimeMapEditor&)> act) {
         const float wide = metrics.width_of(text);
         const Kinesis::AABB2D place { .min = { at, top - row }, .max = { at + wide, top } };
         AudioPlayer::button(m_surface, metrics, m_elements, place, text, [weak, act = std::move(act)] {
                 if (const auto self = weak.lock()) {
                     act(*self);
                 } }, lit ? k_on : k_button);
-        m_parts.emplace_back(part, place);
         at += wide + gap;
+        return place;
     };
 
     for (const auto& [name, shape] : k_shapes) {
-        button(std::string(name), std::string(name), m_curve && m_curve->shape == shape, [shape](TimeMapEditor& self) {
+        m_shapes.emplace_back(shape, button(std::string(name), m_curve && m_curve->shape == shape, [shape](TimeMapEditor& self) {
             auto next = self.m_curve ? *self.m_curve : TimeCurve::of(shape, self.natural());
             next.become(shape);
             self.write(std::move(next));
-        });
+        }));
     }
-    button("off", "off", !m_curve, [](TimeMapEditor& self) { self.write(std::nullopt); });
+    m_parts.emplace_back(TimeMapPart::Off, button("off", !m_curve, [](TimeMapEditor& self) { self.write(std::nullopt); }));
     if (m_events.window) {
-        button("window", "window", false, [](TimeMapEditor& self) { self.m_events.window(); });
+        m_parts.emplace_back(TimeMapPart::Window, button("window", false, [](TimeMapEditor& self) { self.m_events.window(); }));
     }
     if (m_events.close) {
-        button("close", "close", false, [](TimeMapEditor& self) { self.m_events.close(); });
+        m_parts.emplace_back(TimeMapPart::Close, button("close", false, [](TimeMapEditor& self) { self.m_events.close(); }));
     }
 
     at = box.min.x + gap;
@@ -237,21 +238,21 @@ void TimeMapEditor::build(const Kinesis::AABB2D& box)
             self.write(std::move(next));
         };
     };
-    button("shorter", "-", false, stretch(0.8));
-    button("longer", "+", false, stretch(1.25));
-    button("natural", "natural", false, stretch(0.0));
+    m_parts.emplace_back(TimeMapPart::Shorter, button("-", false, stretch(0.8)));
+    m_parts.emplace_back(TimeMapPart::Longer, button("+", false, stretch(1.25)));
+    m_parts.emplace_back(TimeMapPart::Natural, button("natural", false, stretch(0.0)));
     const auto shown = current();
-    button("after", shown.cycle ? "cycle" : "hold", false, [](TimeMapEditor& self) {
+    m_parts.emplace_back(TimeMapPart::After, button(shown.cycle ? "cycle" : "hold", false, [](TimeMapEditor& self) {
         auto next = self.current();
         next.cycle = !next.cycle;
         self.write(std::move(next));
-    });
+    }));
     if (m_curve && m_curve->shape == TimeShape::Points) {
-        button("smooth", "smooth", m_curve->smooth, [](TimeMapEditor& self) {
+        m_parts.emplace_back(TimeMapPart::Smooth, button("smooth", m_curve->smooth, [](TimeMapEditor& self) {
             auto next = self.current();
             next.smooth = !next.smooth;
             self.write(std::move(next));
-        });
+        }));
     }
     AudioPlayer::label(m_surface, metrics, m_elements,
         { .min = { at, top - row }, .max = { box.max.x - gap, top } },
@@ -271,7 +272,7 @@ void TimeMapEditor::build(const Kinesis::AABB2D& box)
     m_graph = { .min = panel.min + inset, .max = panel.max - inset };
     m_side.min.y = m_graph.min.y;
     m_side.max.y = m_graph.max.y;
-    m_parts.emplace_back("graph", m_graph);
+    m_parts.emplace_back(TimeMapPart::Graph, m_graph);
 
     const auto shape = [this](Forma::GeometryFn<std::vector<float>> geometry, Topology topology) {
         auto made = Forma::create_element<std::vector<float>>(m_surface, std::move(geometry), std::vector<float> {}, topology);
@@ -535,14 +536,16 @@ void TimeMapEditor::follow()
     }
 }
 
-std::optional<Kinesis::AABB2D> TimeMapEditor::area(std::string_view part) const
+std::optional<Kinesis::AABB2D> TimeMapEditor::area(TimeMapPart part) const
 {
-    for (const auto& [name, box] : m_parts) {
-        if (name == part) {
-            return box;
-        }
-    }
-    return std::nullopt;
+    const auto found = std::ranges::find(m_parts, part, &std::pair<TimeMapPart, Kinesis::AABB2D>::first);
+    return found == m_parts.end() ? std::nullopt : std::optional(found->second);
+}
+
+std::optional<Kinesis::AABB2D> TimeMapEditor::area(TimeShape shape) const
+{
+    const auto found = std::ranges::find(m_shapes, shape, &std::pair<TimeShape, Kinesis::AABB2D>::first);
+    return found == m_shapes.end() ? std::nullopt : std::optional(found->second);
 }
 
 void TimeMapEditor::clear()
@@ -552,6 +555,7 @@ void TimeMapEditor::clear()
     }
     m_elements.clear();
     m_parts.clear();
+    m_shapes.clear();
 }
 
 // =============================================================================

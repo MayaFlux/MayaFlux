@@ -1,7 +1,7 @@
 #pragma once
 
-#include "MayaFlux/Transitive/Reflect/Describe.hpp"
 #include "Extractor.hpp"
+#include "MayaFlux/Transitive/Reflect/Describe.hpp"
 
 #include "MayaFlux/Kinesis/Discrete/Extract.hpp"
 #include "MayaFlux/Transitive/Reflect/EnumReflect.hpp"
@@ -185,8 +185,8 @@ MF_DESCRIBE(PhonemeExtraction)
  * min_silence stay inside a range.
  *
  * OutputType selects the output: Kakshya::CompositeArray (records, the
- * default), Kakshya::RegionGroup (regions, each carrying phoneme_probability,
- * phoneme_class and speech_probability) or std::vector<Kakshya::DataVariant>
+ * default), Kakshya::RegionGroup (regions, each carrying its PhonemeEvent,
+ * whose start and end are the network's, and speech_probability) or std::vector<Kakshya::DataVariant>
  * (audio of the selected phonemes). Blocking, one channel, not in the default
  * registry. It must not run on the audio thread.
  */
@@ -507,8 +507,7 @@ private:
                 const auto& event = record.events[piece.row];
                 auto region = Kakshya::Region::audio_span(piece.start, piece.end - 1, 0, 0,
                     std::string(HubertPhonemeModel::label(event.phoneme)));
-                region.set(phoneme_probability, static_cast<double>(event.probability));
-                region.set(phoneme_class, static_cast<uint32_t>(event.phoneme));
+                region.set(event);
                 region.set(speech_probability, record.event_confidence[piece.row]);
                 group.add_region(region);
             }
