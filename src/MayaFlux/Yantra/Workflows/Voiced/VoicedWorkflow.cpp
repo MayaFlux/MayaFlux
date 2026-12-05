@@ -1092,7 +1092,8 @@ struct VoicedWorkflow::State {
                 result = rows->data;
             } else {
                 const bool numbers = std::any_cast<Datum<Eigen::MatrixXd>>(&answer) != nullptr;
-                told.push_back(numbers ? what + " is plotted in operations" : what + " gave something with no way to show it yet");
+                const bool records = std::any_cast<Datum<Kakshya::CompositeArray>>(&answer) != nullptr;
+                told.push_back(what + (numbers ? " is plotted in operations" : records ? " gave records, see results" : " gave something with no way to show it yet"));
                 continue;
             }
             if (std::ranges::all_of(result, [](const auto& channel) { return channel.empty(); })) {

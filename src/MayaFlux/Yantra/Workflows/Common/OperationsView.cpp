@@ -8,6 +8,7 @@
 #include "MayaFlux/Portal/Forma/Primitives/Grips.hpp"
 
 #include "MayaFlux/Kakshya/Source/DynamicSoundStream.hpp"
+#include "MayaFlux/Kakshya/NDData/CompositeAccess.hpp"
 #include "MayaFlux/Kakshya/Utils/RegionUtils.hpp"
 #include "MayaFlux/Yantra/Sorters/RegionKeySorter.hpp"
 #include "MayaFlux/Yantra/Transformers/TensorConverter.hpp"
@@ -651,6 +652,9 @@ void OperationsView::keep_results(const std::string& name, const std::any& answe
     }
 
     tree.trees = std::exchange(m_records, {}).trees;
+    if (const auto* records = std::any_cast<Datum<Kakshya::CompositeArray>>(&answer)) {
+        tree.trees.push_back(members(records->data));
+    }
     m_trees.push_back(std::move(tree));
 }
 

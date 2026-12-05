@@ -3,7 +3,6 @@
 #include "MayaFlux/IO/FileWriter.hpp"
 
 #include <cctype>
-#include <charconv>
 #include <limits>
 
 namespace MayaFlux::IO {
@@ -40,94 +39,6 @@ namespace {
         }
 
         return true;
-    }
-
-    template <typename T>
-    std::optional<std::string> format_number(
-        const Kakshya::Composite& element,
-        std::string_view name)
-    {
-        const auto value = element.get<T>(name);
-        if (!value)
-            return std::nullopt;
-
-        if constexpr (std::same_as<T, bool>) {
-            return *value ? "true" : "false";
-        } else {
-            std::array<char, 128> buffer {};
-
-            if constexpr (std::integral<T>) {
-                using Formatted = std::conditional_t<
-                    std::is_signed_v<T>, long long, unsigned long long>;
-
-                const auto [end, error] = std::to_chars(
-                    buffer.data(), buffer.data() + buffer.size(),
-                    static_cast<Formatted>(*value));
-
-                if (error != std::errc {})
-                    return std::nullopt;
-
-                return std::string(buffer.data(), end);
-            } else {
-                if (!std::isfinite(*value))
-                    return std::nullopt;
-
-                const auto [end, error] = std::to_chars(
-                    buffer.data(), buffer.data() + buffer.size(), *value);
-
-                if (error != std::errc {})
-                    return std::nullopt;
-
-                return std::string(buffer.data(), end);
-            }
-        }
-    }
-
-    std::optional<std::string> format_field(
-        const Kakshya::Composite& element,
-        const Kakshya::CompositeField& field)
-    {
-        const auto name = std::string_view(field.name);
-        const auto type = field.type;
-
-        if (type == typeid(bool))
-            return format_number<bool>(element, name);
-
-        if (type == typeid(char))
-            return format_number<char>(element, name);
-        if (type == typeid(signed char))
-            return format_number<signed char>(element, name);
-        if (type == typeid(unsigned char))
-            return format_number<unsigned char>(element, name);
-
-        if (type == typeid(short))
-            return format_number<short>(element, name);
-        if (type == typeid(unsigned short))
-            return format_number<unsigned short>(element, name);
-
-        if (type == typeid(int))
-            return format_number<int>(element, name);
-        if (type == typeid(unsigned int))
-            return format_number<unsigned int>(element, name);
-
-        if (type == typeid(long))
-            return format_number<long>(element, name);
-        if (type == typeid(unsigned long))
-            return format_number<unsigned long>(element, name);
-
-        if (type == typeid(long long))
-            return format_number<long long>(element, name);
-        if (type == typeid(unsigned long long))
-            return format_number<unsigned long long>(element, name);
-
-        if (type == typeid(float))
-            return format_number<float>(element, name);
-        if (type == typeid(double))
-            return format_number<double>(element, name);
-        if (type == typeid(long double))
-            return format_number<long double>(element, name);
-
-        return std::nullopt;
     }
 
     bool supported_type(std::type_index type)
@@ -379,7 +290,7 @@ bool DelimitedTextWriter::write_element(
                 return false;
             }
         } else {
-            const auto text = format_field(element, field);
+            const auto text = Kakshya::field_text(element, field);
 
             if (!text || !write_cell(*text, false)) {
                 if (m_last_error.empty())

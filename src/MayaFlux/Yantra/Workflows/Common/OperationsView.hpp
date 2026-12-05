@@ -59,7 +59,8 @@ enum class OperationsAs : uint8_t {
  * each class's first form.
  *
  * "results" opens a window on what the chosen one gave in the last run: its
- * numbers or regions, and each record it attached, as a tree. The wheel moves through
+ * numbers or regions, each record it attached, and the records of a composite
+ * answer as a table with its numeric fields plotted, as a tree. The wheel moves through
  * what does not fit. A list is drawn in
  * its row and opens larger when pressed, as Portal::Forma::shape_grip() says.
  *
@@ -131,7 +132,7 @@ public:
 
     /**
      * @brief What a picked operation gave in the last run: "output" or "regions",
-     *        then a tree for each record. Empty before a run and once the picks change.
+     *        then a tree for each record, then "records" for a composite answer. Empty before a run and once the picks change.
      */
     [[nodiscard]] AccessorTree results(size_t picked) const;
 
