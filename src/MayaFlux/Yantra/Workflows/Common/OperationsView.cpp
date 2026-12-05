@@ -102,31 +102,58 @@ namespace {
         return out;
     }
 
-    /** The datum in the form wanted, made from its container. Empty when it cannot be. */
+    /** Whether a datum holds what a later step works on, as against measurements of it. */
+    bool is_material(const std::any& datum)
+    {
+        const std::type_index holds = datum.type();
+        return holds == typeid(Datum<Container>) || holds == typeid(Datum<Data>) || holds == typeid(Datum<Rows>)
+            || holds == typeid(Datum<Kakshya::RegionGroup>) || holds == typeid(Datum<Kakshya::Region>);
+    }
+
+    /** The samples regions cover in a container, joined in order, a vector for each channel. */
+    Data region_samples(const std::vector<Kakshya::Region>& regions, const Container& container)
+    {
+        const auto channels = static_cast<uint32_t>(container->get_structure().get_channel_count());
+        std::vector<std::vector<double>> joined(channels);
+        Kakshya::iterate_region_channels(regions, container, channels, {},
+            [&joined](size_t, uint32_t channel, std::span<double> samples) {
+                joined[channel].insert(joined[channel].end(), samples.begin(), samples.end());
+            });
+        return Data(joined.begin(), joined.end());
+    }
+
+    /**
+     * A datum as a form takes it. What is already data is passed on as it is. A
+     * container is read for a class with no container form, and so are the
+     * regions of one. Empty when the datum is not taken that way.
+     */
     std::any as_input(std::type_index wanted, const std::any& datum)
     {
         if (wanted == datum.type()) {
             return datum;
         }
         const Carried held = carried(datum);
-        const auto* rows = std::any_cast<Datum<Rows>>(&datum);
-        if (rows && wanted == typeid(Datum<Data>)) {
-            Datum<Data> numbers { Data(rows->data.begin(), rows->data.end()) };
-            numbers.metadata = held.metadata;
-            numbers.facets = held.facets;
-            return numbers;
+        const auto with = [&held](auto made) {
+            made.metadata = held.metadata;
+            made.facets = held.facets;
+            return std::any(std::move(made));
+        };
+        if (const auto* rows = std::any_cast<Datum<Rows>>(&datum)) {
+            return wanted == typeid(Datum<Data>) ? with(Datum<Data> { Data(rows->data.begin(), rows->data.end()) }) : std::any {};
         }
         if (!held.container) {
             return {};
         }
-        const auto with = [&held](auto made) {
-            made.metadata = held.metadata;
-            made.facets = held.facets;
-            made.set_container(held.container);
-            return std::any(std::move(made));
-        };
-        if (wanted == typeid(Datum<Container>)) {
-            return with(Datum<Container> { Container(held.container), held.container });
+        if (const auto* group = std::any_cast<Datum<Kakshya::RegionGroup>>(&datum)) {
+            return wanted == typeid(Datum<Data>) && !group->data.regions.empty()
+                ? with(Datum<Data> { region_samples(group->data.regions, held.container) })
+                : std::any {};
+        }
+        if (const auto* region = std::any_cast<Datum<Kakshya::Region>>(&datum)) {
+            return wanted == typeid(Datum<Data>) ? with(Datum<Data> { region_samples({ region->data }, held.container) }) : std::any {};
+        }
+        if (datum.type() != typeid(Datum<Container>)) {
+            return {};
         }
 
         const auto sound = std::dynamic_pointer_cast<Kakshya::SoundStreamContainer>(held.container);
@@ -152,31 +179,10 @@ namespace {
         return {};
     }
 
-    /**
-     * What an operation gave, still a container: channels it made become a stream
-     * of their own, and anything else keeps the one it was given.
-     */
+    /** An answer that came without a container keeps the one that was given. */
     void carry(std::any& answer, const std::any& given)
     {
-        const auto before = carried(given).container;
-        if (auto* made = std::any_cast<Datum<Data>>(&answer)) {
-            std::vector<std::vector<double>> channels;
-            for (auto& variant : made->data) {
-                const auto values = Kakshya::convert_variant<double>(variant);
-                channels.emplace_back(values.begin(), values.end());
-            }
-            const auto sound = std::dynamic_pointer_cast<Kakshya::SoundStreamContainer>(before);
-            const bool even = !channels.empty() && channels.front().size() > 1
-                && std::ranges::all_of(channels, [&](const auto& one) { return one.size() == channels.front().size(); });
-            if (sound && even) {
-                auto stream = std::make_shared<Kakshya::DynamicSoundStream>(
-                    sound->get_sample_rate(), static_cast<uint32_t>(channels.size()));
-                stream->write_frames(std::vector<std::span<const double>>(channels.begin(), channels.end()), 0);
-                made->set_container(std::shared_ptr<Kakshya::SignalSourceContainer>(stream));
-                return;
-            }
-        }
-        if (before) {
+        if (const auto before = carried(given).container) {
             with_datum(answer, [&before](auto& held) {
                 if (!held.get_container()) {
                     held.set_container(before);
@@ -522,59 +528,51 @@ std::shared_ptr<ComputationGrammar> OperationsView::grammar() const
     return out;
 }
 
-std::any OperationsView::step(Picked& one, const std::any& datum)
+std::any OperationsView::step(Picked& one, const std::any& previous, const std::any& material)
 {
-    const std::type_index holds = datum.type();
-    std::vector<std::type_index> order;
-    if (holds != typeid(Datum<Container>) && holds != typeid(Datum<Data>)) {
-        order.push_back(holds);
-    }
-    if (holds == typeid(Datum<Rows>)
-        && std::ranges::none_of(one.forms, [](const Form& held) { return held.entry.input == typeid(Datum<Container>); })) {
-        order.push_back(typeid(Datum<Data>));
-    }
-    order.insert(order.end(), { typeid(Datum<Container>), typeid(Datum<Data>), typeid(Datum<Kakshya::RegionGroup>), typeid(Datum<Kakshya::Region>) });
+    const auto form_taking = [&one](std::type_index wanted) {
+        return std::ranges::find_if(one.forms, [wanted](const Form& held) { return held.entry.input == wanted; });
+    };
 
-    for (const auto wanted : order) {
-        const auto form = std::ranges::find_if(one.forms, [wanted](const Form& held) { return held.entry.input == wanted; });
-        if (form == one.forms.end()) {
-            continue;
-        }
-        const std::any given = as_input(wanted, datum);
-        if (!given.has_value()) {
-            continue;
-        }
-        if (!form->made) {
-            form->made = form->entry.make();
-        }
-        if (form != one.forms.begin()) {
-            const auto& shown = one.forms.front().made->second;
-            shown.refresh();
-            form->made->second.refresh();
-            copy_values(shown, form->made->second);
-        }
-        std::any answer = form->made->first.executor(given, ExecutionContext {});
-        if (const auto* made = std::any_cast<Datum<Data>>(&answer);
-            made && holds == typeid(Datum<Rows>) && wanted == typeid(Datum<Data>)) {
-            Datum<Rows> numbers { Rows {} };
-            for (auto variant : made->data) {
-                const auto values = Kakshya::convert_variant<double>(variant);
-                numbers.data.emplace_back(values.begin(), values.end());
+    std::any given;
+    auto form = form_taking(previous.type());
+    if (form != one.forms.end()) {
+        given = previous;
+    } else {
+        for (const std::type_index wanted : { std::type_index(material.type()), std::type_index(typeid(Datum<Container>)),
+                 std::type_index(typeid(Datum<Data>)), std::type_index(typeid(Datum<Kakshya::RegionGroup>)),
+                 std::type_index(typeid(Datum<Kakshya::Region>)) }) {
+            form = form_taking(wanted);
+            if (form != one.forms.end()) {
+                given = as_input(wanted, material);
             }
-            numbers.metadata = made->metadata;
-            numbers.facets = made->facets;
-            answer = std::move(numbers);
+            if (given.has_value()) {
+                break;
+            }
         }
-        carry(answer, given);
-        return answer;
     }
 
-    std::vector<OperationRegistry::Entry> forms;
-    for (const auto& form : one.forms) {
-        forms.push_back(form.entry);
+    if (!given.has_value()) {
+        std::vector<OperationRegistry::Entry> forms;
+        for (const auto& held : one.forms) {
+            forms.push_back(held.entry);
+        }
+        error<std::runtime_error>(Journal::Component::Yantra, Journal::Context::Runtime, std::source_location::current(),
+            "takes {}, and was given {}", taken_by(forms), data_name(previous.type()));
     }
-    error<std::runtime_error>(Journal::Component::Yantra, Journal::Context::Runtime, std::source_location::current(),
-        "takes {}, and was given {}", taken_by(forms), data_name(holds));
+
+    if (!form->made) {
+        form->made = form->entry.make();
+    }
+    if (form != one.forms.begin()) {
+        const auto& shown = one.forms.front().made->second;
+        shown.refresh();
+        form->made->second.refresh();
+        copy_values(shown, form->made->second);
+    }
+    std::any answer = form->made->first.executor(given, ExecutionContext {});
+    carry(answer, given);
+    return answer;
 }
 
 std::any OperationsView::run(const std::any& input)
@@ -587,12 +585,16 @@ std::any OperationsView::run(const std::any& input)
     m_dirty = true;
 
     std::any datum = input;
+    std::any material = input;
     for (auto& one : m_picked) {
         try {
-            datum = step(one, datum);
+            datum = step(one, datum, material);
         } catch (const std::exception& e) {
             error<std::runtime_error>(Journal::Component::Yantra, Journal::Context::Runtime,
                 std::source_location::current(), "{}: {}", one.name, e.what());
+        }
+        if (one.forms.front().entry.kind != OperationType::ANALYZER && is_material(datum)) {
+            material = datum;
         }
         keep_numbers(one.name, datum);
     }

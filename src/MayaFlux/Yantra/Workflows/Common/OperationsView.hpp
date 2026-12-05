@@ -41,13 +41,13 @@ enum class OperationsAs : uint8_t {
  * they run. "up", "down" and "remove" act on the chosen one, whose configs are
  * beside it in a ConfigView. A narrow box stacks the two.
  *
- * run() gives each the datum the one before gave: data, container and what has
- * been attached. The datum is a container wherever it can be, so a class takes
- * its container form when it has one, and channels an operation makes become a
- * stream the next one reads. A datum that is not audio goes to the form that
- * takes it as it is, such as a matrix to IntervalExtractor or a sorter; rows go
- * to a class taking channels as numbers and come back as rows; otherwise a form
- * wanting audio reads the datum's container. Nothing is checked beforehand: an
+ * run() gives each the datum the one before gave, whole: data, container and what
+ * has been attached. The container travels with the data and is never replaced.
+ * A class with a form that takes that datum gets it as it is. Otherwise it gets
+ * the material: the input, or what the last extractor, sorter or transformer
+ * made of samples or regions. Analyzers and measurements leave the material as
+ * it was. A class with no container form reads the container, or the regions
+ * of it; rows are taken as channels. Nothing is checked beforehand: an
  * operation that cannot take what it is given fails run(). The configs shown are
  * given to whichever form runs.
  *
@@ -194,7 +194,7 @@ private:
         bool lit, std::function<void(OperationsView&)> act);
     void pick_offer(size_t offer);
 
-    [[nodiscard]] std::any step(Picked& one, const std::any& datum);
+    [[nodiscard]] std::any step(Picked& one, const std::any& previous, const std::any& material);
 
     Portal::Forma::Surface m_surface;
     std::shared_ptr<const OperationRegistry> m_registry;
