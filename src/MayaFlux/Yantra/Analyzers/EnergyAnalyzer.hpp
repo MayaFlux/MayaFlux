@@ -131,6 +131,7 @@ public:
     using output_type = Datum<OutputType>;
     using base_type = Analyzer<InputType, OutputType>;
     using supports = Supports<EnergyAnalyzerConfig>;
+    using records = Supports<EnergyAnalysis>;
 
     /**
      * @brief Construct an energy analyzer from its settings.

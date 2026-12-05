@@ -37,6 +37,7 @@ public:
     using input_type = typename base_type::input_type;
     using output_type = typename base_type::output_type;
     using supports = Supports<StandardSorterConfig>;
+    using records = Supports<SortRecord>;
 
     static constexpr Target target = targets::vulkan;
 

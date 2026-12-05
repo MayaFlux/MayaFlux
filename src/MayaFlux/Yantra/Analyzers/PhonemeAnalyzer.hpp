@@ -245,6 +245,7 @@ public:
     using output_type = Datum<OutputType>;
     using base_type = InferenceAnalyzer<HubertPhonemeModel, InputType, OutputType>;
     using supports = Supports<PhonemeAnalyzerConfig>;
+    using records = Supports<PhonemeAnalysis>;
 
     /**
      * @brief Construct from the weights file the config names.

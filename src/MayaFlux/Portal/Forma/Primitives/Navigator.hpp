@@ -121,6 +121,15 @@ public:
     /** @brief Set or clear the selection. */
     void select(const std::optional<NavigatorSelection>& chosen);
 
+    /**
+     * @brief Take new axes, as after the element moved or its content grew.
+     *
+     * The selection is kept in content and outlined where it now lies. Nothing
+     * attached is told. Cheaper than detach() and attach(), which leaves the
+     * element holding the listeners of both.
+     */
+    void place(const Kinesis::ViewAxis& across, const Kinesis::ViewAxis& up);
+
     /** @brief Show the given stretches of content, kept inside the whole. */
     void show(const Kinesis::AABB1D& across, const Kinesis::AABB1D& up);
 

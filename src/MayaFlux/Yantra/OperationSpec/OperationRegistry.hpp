@@ -46,6 +46,11 @@ public:
          *        data types, as a ComputeMatrix or ComputationPipeline takes it.
          */
         std::any operation;
+        /**
+         * @brief A tree for each record the class declares that an answer of it carries.
+         *        Each holds its own copy of the record.
+         */
+        std::function<AccessorTree(const std::any&)> records;
     };
 
     /** @brief One registered implementation class, whatever selections it was registered for. */
@@ -194,6 +199,23 @@ private:
         return *this;
     }
 
+    template <typename Op>
+    static AccessorTree records_of(const std::any& answer)
+    {
+        AccessorTree out { .name = "records" };
+        if constexpr (requires { typename Op::records; }) {
+            if (const auto* held = std::any_cast<typename Op::output_type>(&answer)) {
+                Op::records::each([&]<typename Record>() {
+                    if (const Record* record = held->facets.template get<Record>()) {
+                        auto kept = std::make_shared<Record>(*record);
+                        out.trees.push_back(members_at<Record>([kept] { return kept; }));
+                    }
+                });
+            }
+        }
+        return out;
+    }
+
     template <typename Op, typename Config>
     static std::shared_ptr<Op> construct(
         const std::function<std::shared_ptr<Op>(Config)>& factory, Config config)
@@ -244,6 +266,7 @@ private:
             .sticky = stateful_v<Op>,
             .instance = std::move(instance),
             .operation = std::move(held),
+            .records = &records_of<Op>,
         };
     }
 

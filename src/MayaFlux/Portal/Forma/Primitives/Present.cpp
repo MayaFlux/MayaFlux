@@ -1,6 +1,11 @@
 #include "Present.hpp"
 
 #include "Collapsible.hpp"
+#include "Geometry.hpp"
+
+#include "MayaFlux/Kakshya/NDData/VertexFormats.hpp"
+#include "MayaFlux/Portal/Forma/Pastelle/Palette.hpp"
+#include "MayaFlux/Portal/Forma/Pastelle/Shapes.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Portal/Forma/Context.hpp"
@@ -16,18 +21,34 @@ namespace {
 
     constexpr float k_row_padding = 8.F;
     constexpr float k_row_fallback = 24.F;
-    constexpr glm::vec4 k_action_fill { 0.2F, 0.23F, 0.31F, 1.F };
-    constexpr glm::vec4 k_ready_text { 0.9F, 0.9F, 0.92F, 1.F };
-    constexpr glm::vec4 k_idle_text { 0.5F, 0.5F, 0.55F, 1.F };
+    constexpr float k_wheel_rows = 3.F;
 
-    Portal::Text::PressParams row_params(glm::uvec2 dims)
+    Portal::Text::PressParams row_params(glm::uvec2 dims, const Pastelle::Palette& look)
     {
         return {
-            .color = { 0.9F, 0.9F, 0.92F, 1.F },
-            .background = { 0.15F, 0.15F, 0.16F, 1.F },
+            .color = look.text,
+            .background = glm::vec4(0.F),
             .render_bounds = dims,
             .budget_h = dims.y,
         };
+    }
+
+    constexpr float k_trunk_thickness = 2.F;
+    constexpr float k_dot_pixels = 3.F;
+
+    /** Segments, seven floats each: two ends, then the colour. */
+    void branch_lines(const std::vector<float>& state, std::vector<uint8_t>& out, Element&)
+    {
+        std::vector<Kakshya::LineVertex> verts;
+        verts.reserve(state.size() / 7 * 2);
+        for (size_t i = 0; i + 6 < state.size(); i += 7) {
+            const glm::vec4 color { state[i + 4], state[i + 5], state[i + 6], 1.F };
+            verts.push_back({ .position = { state[i], state[i + 1], 0.F }, .color = color, .thickness = k_trunk_thickness });
+            verts.push_back({ .position = { state[i + 2], state[i + 3], 0.F }, .color = color, .thickness = k_trunk_thickness });
+        }
+        if (verts.empty())
+            verts.assign(2, { .position = { -2.F, -2.F, 0.F }, .color = glm::vec4(0.F), .thickness = 0.F });
+        Geometry::write_verts(out, verts);
     }
 
     float font_row_pixels()
@@ -68,11 +89,19 @@ void Presented::build()
 {
     m_anchor = m_surface.layer().add(Element {}.with_name("presented").non_interactive()).id();
     m_values->tree().refresh();
+    if (m_options.scrolls) {
+        const uint32_t backdrop = m_surface.layer().add(Element {}.with_name("presented_scroll").with_bounds(m_options.area)).id();
+        adopt(backdrop);
+    }
     m_root = build_tree(m_values->tree(), 0, nullptr, m_anchor);
+    m_lines = internal::atelier().create_element<std::vector<float>>(
+        m_surface, branch_lines, std::vector<float> {}, Graphics::PrimitiveTopology::LINE_LIST);
+    m_surface.layer().set_interactive(m_lines.element.id, false);
+    adopt(m_lines.element.id);
 
     m_surface.ctx().on_resize(m_anchor, [weak = weak_from_this()](uint32_t width, uint32_t height) {
         if (const auto view = weak.lock(); view && !view->m_closed)
-            view->m_root->arrange(view->m_options.area, { width, height });
+            view->lay({ width, height });
     });
     arrange(m_options.area);
 
@@ -92,13 +121,19 @@ std::shared_ptr<Arranged> Presented::build_tree(AccessorTree& tree, uint32_t dep
 
     auto header = std::make_shared<Collapsible>();
     LayoutCursor cursor(m_options.area.max.y, m_options.area.min.x, m_options.area.max.x);
+    const glm::vec3 face { m_options.look.control };
     header->initially_open(open)
+        .closed_color(face)
+        .open_color(face)
+        .label_color(m_options.look.heading)
         .label(tree.name.empty() ? "values" : tree.name)
         .place(internal::atelier().batch_slice(m_surface, Graphics::PrimitiveTopology::TRIANGLE_LIST),
             m_surface, cursor, height);
 
     const uint32_t id = header->header_id;
     m_surface.layer().own(owner, id);
+    if (m_options.scrolls)
+        wheel(id);
 
     auto body = Arranged::group(column());
     body->claim.share = { 1.F, 0.F };
@@ -121,8 +156,13 @@ std::shared_ptr<Arranged> Presented::build_tree(AccessorTree& tree, uint32_t dep
         m_owner = id;
         body->add(build_action(action));
     }
-    for (auto& subtree : tree.trees)
-        body->add(build_tree(subtree, depth + 1, body, id));
+    if (m_options.table && !tree.trees.empty() && m_options.table(tree)) {
+        m_owner = id;
+        body->add(build_table(tree));
+    } else {
+        for (auto& subtree : tree.trees)
+            body->add(build_tree(subtree, depth + 1, body, id));
+    }
     m_owner = 0;
 
     surface().ctx().subscribe(id,
@@ -138,7 +178,7 @@ std::shared_ptr<Arranged> Presented::build_tree(AccessorTree& tree, uint32_t dep
             if (!view || !section || view->m_closed)
                 return;
             section->hidden = !state->value;
-            view->m_root->rearrange();
+            view->lay(view->m_surface.extent());
         });
 
     return node;
@@ -180,7 +220,7 @@ std::shared_ptr<Arranged> Presented::build_row(Accessor& accessor)
                        .with_name(accessor.name)
                        .with_bounds(first)
                        .with_buffer(internal::atelier().batch_slice(m_surface, Graphics::PrimitiveTopology::TRIANGLE_LIST))
-                       .with_text(accessor.name, row_params({ 64, static_cast<uint32_t>(m_row_pixels) }), first);
+                       .with_text(accessor.name, row_params({ 64, static_cast<uint32_t>(m_row_pixels) }, m_options.look), first);
     element.interactive = false;
     const uint32_t id = m_surface.layer().add(element).id();
     m_rows.push_back({ .accessor = &accessor, .id = id });
@@ -189,31 +229,165 @@ std::shared_ptr<Arranged> Presented::build_row(Accessor& accessor)
     std::vector<Grip> grips;
     if (m_options.grips && accessor.writable())
         grips = m_options.grips(accessor);
+    if (m_options.drawings) {
+        auto drawings = m_options.drawings(accessor);
+        m_rows.back().drawn = accessor.listed() && !drawings.empty();
+        std::ranges::move(drawings, std::back_inserter(grips));
+    }
+
+    std::vector<std::shared_ptr<Arranged>> placed;
+    for (const auto& grip : grips) {
+        if (!grip.place)
+            continue;
+        if (auto node = grip.place(*this, accessor))
+            placed.push_back(std::move(node));
+    }
 
     auto line = Arranged::group(Forma::row(),
         { Arranged::element(m_surface.layer_ptr(), id,
-            { .pixels = { 0.F, m_row_pixels }, .share = { grips.empty() ? 1.F : m_options.label_share, 0.F } }) });
+            { .pixels = { 0.F, m_row_pixels }, .share = { placed.empty() ? 1.F : m_options.label_share, 0.F } }) });
 
-    if (!grips.empty()) {
-        const float each = (1.F - m_options.label_share) / static_cast<float>(grips.size());
-        for (const auto& grip : grips) {
-            if (!grip.place)
-                continue;
-            if (auto node = grip.place(*this, accessor)) {
-                node->claim.share = { each, 0.F };
-                line->add(std::move(node));
-            }
-        }
+    const float each = (1.F - m_options.label_share) / static_cast<float>(std::max<size_t>(placed.size(), 1));
+    for (auto& node : placed) {
+        node->claim.share = { each, 0.F };
+        line->add(std::move(node));
     }
     return line;
+}
+
+uint32_t Presented::build_cell(const std::string& name, const std::string& content)
+{
+    const Kinesis::AABB2D first { .min = { m_options.area.min.x, m_options.area.max.y - 0.1F }, .max = m_options.area.max };
+    auto element = Element {}
+                       .with_name(name)
+                       .with_bounds(first)
+                       .with_buffer(internal::atelier().batch_slice(m_surface, Graphics::PrimitiveTopology::TRIANGLE_LIST))
+                       .with_text(content.empty() ? " " : content, row_params({ 64, static_cast<uint32_t>(m_row_pixels) }, m_options.look), first);
+    element.interactive = true;
+    const uint32_t id = m_surface.layer().add(element).id();
+    adopt(id);
+    return id;
+}
+
+std::shared_ptr<Arranged> Presented::build_table(AccessorTree& tree)
+{
+    std::vector<std::string> columns;
+    for (const auto& value : tree.trees.front().values)
+        columns.push_back(value.name);
+
+    const size_t shown = std::min<size_t>(std::max(m_options.table_rows, 1U), tree.trees.size());
+    const auto first = std::make_shared<size_t>(0);
+    const float share = 1.F / static_cast<float>(columns.size() + 1);
+
+    auto out = Arranged::group(column());
+    out->claim.share = { 1.F, 0.F };
+
+    const auto cell_text = [&tree](size_t record, const std::string& column) -> std::string {
+        if (record >= tree.trees.size())
+            return " ";
+        const auto& values = tree.trees[record].values;
+        const auto found = std::ranges::find(values, column, &Accessor::name);
+        if (found == values.end())
+            return " ";
+        if (found->listed()) {
+            const auto lines = found->numbers();
+            if (!lines)
+                return " ";
+            return lines->size() == 1 ? std::format("[{}]", lines->front().size()) : std::format("[{} lines]", lines->size());
+        }
+        const std::string text = found->text();
+        return text.empty() ? " " : text;
+    };
+
+    for (size_t line = 0; line <= shown; ++line) {
+        auto across = Arranged::group(Forma::row());
+        across->claim.share = { 1.F, 0.F };
+        for (size_t index = 0; index <= columns.size(); ++index) {
+            const bool heading = line == 0;
+            const std::string name = index == 0 ? std::string {} : columns[index - 1];
+            const auto content = [&tree, cell_text, first, line, index, name, heading]() -> std::string {
+                if (heading)
+                    return index == 0 ? std::string(" ") : name;
+                const size_t record = *first + line - 1;
+                if (index == 0)
+                    return record < tree.trees.size() ? tree.trees[record].name : std::string(" ");
+                return cell_text(record, name);
+            };
+
+            const uint32_t id = build_cell(
+                heading ? std::format("column {}", name) : std::format("cell {} {}", line - 1, name), content());
+            across->add(Arranged::element(m_surface.layer_ptr(), id, { .pixels = { 0.F, m_row_pixels }, .share = { share, 0.F } }));
+
+            surface().ctx().on_scroll(id,
+                [first, shown, target = &tree, weak = weak_from_this()](uint32_t, glm::vec2, double, double dy) {
+                    const size_t most = target->trees.size() - std::min(shown, target->trees.size());
+                    const size_t before = *first;
+                    if (dy < 0.0)
+                        *first = std::min(*first + 1, most);
+                    else if (*first > 0)
+                        --*first;
+                    if (const auto view = weak.lock(); view && view->m_options.scrolls && *first == before)
+                        view->scroll(dy > 0.0 ? -k_wheel_rows : k_wheel_rows);
+                });
+            if (!heading) {
+                watch(id, [weak = weak_from_this(), id, content, seen = content()]() mutable {
+                    const auto view = weak.lock();
+                    std::string next = content();
+                    if (!view || next == seen)
+                        return;
+                    seen = std::move(next);
+                    if (auto* drawn = view->surface().layer().get(id))
+                        drawn->rewrite(seen);
+                });
+            }
+        }
+        out->add(std::move(across));
+    }
+    return out;
+}
+
+void Presented::draw_branches()
+{
+    const auto& look = m_options.look;
+    const glm::vec2 pixel = 2.F / glm::max(glm::vec2(m_surface.extent()), glm::vec2(1.F));
+    const float half = 0.5F * m_options.indent_pixels * pixel.x;
+
+    std::vector<float> lines;
+    const auto segment = [&lines](glm::vec2 from, glm::vec2 to, const glm::vec4& color) {
+        lines.insert(lines.end(), { from.x, from.y, to.x, to.y, color.r, color.g, color.b });
+    };
+    for (const auto& branch : m_branches) {
+        const auto* child = m_surface.layer().get(branch.header);
+        const auto* parent = branch.depth > 0 ? m_surface.layer().get(branch.owner) : nullptr;
+        if (!child || !parent || !child->visible || !child->bounds_hint || !parent->bounds_hint)
+            continue;
+
+        const glm::vec2 from { parent->bounds_hint->min.x + half, parent->bounds_hint->min.y };
+        const glm::vec2 to { child->bounds_hint->min.x, child->bounds_hint->center().y };
+        const auto path = Pastelle::branch_path(from, to);
+        for (size_t i = 1; i < path.size(); ++i)
+            segment(path[i - 1], path[i], look.heading);
+
+        const glm::vec2 reach = k_dot_pixels * pixel;
+        segment({ to.x - reach.x, to.y }, { to.x, to.y + reach.y }, look.chosen);
+        segment({ to.x, to.y + reach.y }, { to.x + reach.x, to.y }, look.chosen);
+        segment({ to.x + reach.x, to.y }, { to.x, to.y - reach.y }, look.chosen);
+        segment({ to.x, to.y - reach.y }, { to.x - reach.x, to.y }, look.chosen);
+    }
+
+    if (lines == m_drawn_lines)
+        return;
+    m_drawn_lines = lines;
+    m_lines.state->write(std::move(lines));
+    m_lines.sync(&m_surface.layer());
 }
 
 std::shared_ptr<Arranged> Presented::build_action(AccessorAction& action)
 {
     const Kinesis::AABB2D first { .min = { m_options.area.min.x, m_options.area.max.y - 0.1F }, .max = m_options.area.max };
 
-    auto params = row_params({ 64, static_cast<uint32_t>(m_row_pixels) });
-    params.background = k_action_fill;
+    auto params = row_params({ 64, static_cast<uint32_t>(m_row_pixels) }, m_options.look);
+    params.background = m_options.look.control;
     auto element = Element {}
                        .with_name(action.name)
                        .with_bounds(first)
@@ -248,13 +422,15 @@ void Presented::tick()
 
         row.ready = !row.ready;
         auto params = element->text_slice->run().params();
-        params.color = row.ready ? k_ready_text : k_idle_text;
+        params.color = row.ready ? m_options.look.text : m_options.look.faded;
         element->set_text(row.action->name, params);
     }
 
+    draw_branches();
+
     for (const auto& row : m_rows) {
         auto* element = m_surface.layer().get(row.id);
-        if (!element || !element->visible)
+        if (!element || !element->visible || row.drawn)
             continue;
 
         const std::string value = row.accessor->text();
@@ -268,7 +444,45 @@ void Presented::arrange(const Kinesis::AABB2D& area)
         return;
 
     m_options.area = area;
-    m_root->arrange(area, m_surface.extent());
+    lay(m_surface.extent());
+}
+
+void Presented::lay(glm::uvec2 extent)
+{
+    Kinesis::AABB2D area = m_options.area;
+    if (m_options.scrolls && extent.y > 0) {
+        const float over = std::max(0.F, m_root->measure(extent).length.y - area.height());
+        m_scroll = std::clamp(m_scroll, 0.F, over);
+        area.min.y += m_scroll;
+        area.max.y += m_scroll;
+    }
+    m_root->arrange(area, extent);
+}
+
+void Presented::scroll(float rows)
+{
+    if (m_closed || !m_options.scrolls)
+        return;
+
+    const auto extent = m_surface.extent();
+    m_scroll += rows * m_row_pixels * 2.F / static_cast<float>(std::max(extent.y, 1U));
+    lay(extent);
+}
+
+void Presented::hold_wheel(uint32_t id, bool held)
+{
+    std::erase(m_holding, id);
+    if (held)
+        m_holding.push_back(id);
+}
+
+void Presented::wheel(uint32_t id)
+{
+    m_surface.ctx().on_scroll(id, [weak = weak_from_this()](uint32_t element, glm::vec2, double, double dy) {
+        const auto view = weak.lock();
+        if (view && std::ranges::find(view->m_holding, element) == view->m_holding.end())
+            view->scroll(dy > 0.0 ? -k_wheel_rows : k_wheel_rows);
+    });
 }
 
 const Presented::Row* Presented::row_of(const Accessor& accessor) const

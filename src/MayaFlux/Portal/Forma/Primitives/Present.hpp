@@ -3,6 +3,7 @@
 #include "Arranged.hpp"
 
 #include "MayaFlux/Portal/Forma/Mirrored.hpp"
+#include "MayaFlux/Portal/Forma/Pastelle/Palette.hpp"
 
 /**
  * @file Present.hpp
@@ -54,6 +55,40 @@ struct PresentOptions {
      * anything else the accessor carries.
      */
     std::function<std::vector<Grip>(const Accessor&)> grips;
+
+    /**
+     * @brief Drawings of an accessor, placed after its grips.
+     *
+     * Asked for every accessor, read only ones included. A drawing is a Grip
+     * that need not write, such as shape_grip(). For a listed() accessor given
+     * any, the row shows no text of its own and the drawing writes it.
+     */
+    std::function<std::vector<Grip>(const Accessor&)> drawings;
+
+    /**
+     * @brief Whether a tree's subtrees are laid out as a table. None are when empty.
+     *
+     * The subtrees are the records, a row each, and the values of the first are
+     * the columns, matched by name. Trees within a record are not shown. Only
+     * table_rows records are made at once and the wheel moves through them. The
+     * tree's own values keep their rows above.
+     */
+    std::function<bool(const AccessorTree&)> table;
+
+    /** @brief Colours of the headers, rows and branches. */
+    Pastelle::Palette look { Pastelle::make_palette() };
+
+    /**
+     * @brief Move through what does not fit the area with the wheel.
+     *
+     * Rows past the area are cut by the surface alone, so give an area that
+     * reaches its edges. A table moves through its records first, and an open
+     * shape_grip() keeps the wheel for its zoom.
+     */
+    bool scrolls {};
+
+    /** @brief Records a table shows at once. */
+    uint32_t table_rows { 12 };
 
     /** @brief Whether a tree starts open, given its depth. Only the root does when empty. */
     std::function<bool(const AccessorTree&, uint32_t depth)> open;
@@ -130,7 +165,18 @@ public:
     }
 
     /** @brief Make an element on the surface part of this view, removed by close(). */
-    void adopt(uint32_t id) { m_surface.layer().own(m_owner ? m_owner : m_anchor, id); }
+    void adopt(uint32_t id)
+    {
+        m_surface.layer().own(m_owner ? m_owner : m_anchor, id);
+        if (m_options.scrolls)
+            wheel(id);
+    }
+
+    /** @brief Move what is shown down by a number of rows, up when negative, as far as it goes. */
+    void scroll(float rows);
+
+    /** @brief Whether the wheel over one of its elements is that element's own and does not scroll. */
+    void hold_wheel(uint32_t id, bool held);
 
     /** @brief The Bridge the values are registered with. */
     [[nodiscard]] Bridge& bridge();
@@ -161,6 +207,7 @@ private:
     struct Row {
         const Accessor* accessor {};
         uint32_t id {};
+        bool drawn {}; ///< Its text is a drawing's to write
     };
 
     struct ActionRow {
@@ -187,6 +234,11 @@ private:
         const std::shared_ptr<Arranged>& parent, uint32_t owner, std::optional<bool> open = std::nullopt);
     std::shared_ptr<Arranged> build_row(Accessor& accessor);
     std::shared_ptr<Arranged> build_action(AccessorAction& action);
+    std::shared_ptr<Arranged> build_table(AccessorTree& tree);
+    uint32_t build_cell(const std::string& name, const std::string& content);
+    void draw_branches();
+    void wheel(uint32_t id);
+    void lay(glm::uvec2 extent);
     void rebuild(AccessorTree& tree);
     void tick();
 
@@ -202,6 +254,10 @@ private:
     std::vector<ActionRow> m_actions;
     std::vector<std::pair<uint32_t, std::function<void()>>> m_watched;
     std::vector<Branch> m_branches;
+    Mapped<std::vector<float>> m_lines;
+    std::vector<float> m_drawn_lines;
+    std::vector<uint32_t> m_holding; ///< Elements the wheel does not scroll over
+    float m_scroll {}; ///< How far down, in surface units
     uint32_t m_owner {};
     uint32_t m_anchor {};
     bool m_closed {};

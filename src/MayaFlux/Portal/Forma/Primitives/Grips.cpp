@@ -2,7 +2,12 @@
 
 #include "Dropdown.hpp"
 #include "FormFactory.hpp"
+#include "Geometry.hpp"
+#include "Navigator.hpp"
 #include "TextField.hpp"
+
+#include "MayaFlux/Kakshya/NDData/VertexFormats.hpp"
+#include "MayaFlux/Portal/Forma/Pastelle/Palette.hpp"
 
 #include "MayaFlux/Transitive/Facet/ControlValue.hpp"
 
@@ -30,6 +35,280 @@ namespace {
     constexpr double k_scrub_share = 0.004;
     constexpr double k_whole_floor = 25.0;
     constexpr float k_pi = 3.14159265F;
+
+    constexpr size_t k_lines = 8;
+    constexpr size_t k_cell_rows = 64;
+    constexpr float k_column_pixels = 2.F;
+    constexpr uint32_t k_read_every = 30;
+
+    using Lines = std::vector<std::vector<double>>;
+
+    /** What a drawing holds: its lines, where each lies along x, and what is shown of it. */
+    struct Shape {
+        Lines values;
+        Lines along; ///< One for each line, empty to place it by index
+        Kinesis::AABB2D box {};
+        Kinesis::AABB1D shown {};
+        glm::vec2 pixel {};
+        size_t own {}; ///< Lines of its own, before those laid over it
+    };
+
+    double position_of(const Shape& shape, size_t line, size_t index)
+    {
+        const bool placed = line < shape.along.size() && index < shape.along[line].size();
+        return placed ? shape.along[line][index] : static_cast<double>(index);
+    }
+
+    /** The whole stretch along x the lines of a shape cover. */
+    Kinesis::AABB1D extent_of(const Shape& shape)
+    {
+        double low = 0.0;
+        double high = 1.0;
+        bool any = false;
+        for (size_t line = 0; line < shape.values.size(); ++line) {
+            if (shape.values[line].empty())
+                continue;
+            const double first = position_of(shape, line, 0);
+            const double last = position_of(shape, line, shape.values[line].size() - 1);
+            low = any ? std::min({ low, first, last }) : std::min(first, last);
+            high = any ? std::max({ high, first, last }) : std::max(first, last);
+            any = true;
+        }
+        return { .min = low, .max = high > low ? high : low + 1.0 };
+    }
+
+    void quad(std::vector<Kakshya::Vertex>& out, glm::vec2 low, glm::vec2 high, const glm::vec3& color)
+    {
+        for (const glm::vec2 at : { low, glm::vec2 { high.x, low.y }, high, low, high, glm::vec2 { low.x, high.y } })
+            out.push_back({ .position = { at.x, at.y, 0.F }, .color = glm::vec4(color, 1.F) });
+    }
+
+    /** The smallest and largest of each line in each column of pixels, or the largest alone as cells. */
+    void draw_shape(const Shape& shape, std::vector<uint8_t>& out, Element& element)
+    {
+        const auto look = Pastelle::make_palette();
+        const std::array<glm::vec4, 4> colors { look.chosen, look.branch, look.heading, look.text };
+        std::vector<Kakshya::Vertex> verts;
+        element.bounds_hint = shape.box;
+        quad(verts, shape.box.min, shape.box.max, glm::vec3(look.well));
+
+        const auto columns = static_cast<size_t>(std::max(shape.box.width() / (k_column_pixels * std::max(shape.pixel.x, 1.0e-6F)), 1.F));
+        const double from = shape.shown.min;
+        const double span = std::max(shape.shown.max - shape.shown.min, 1.0e-12);
+        const float wide = shape.box.width() / static_cast<float>(columns);
+
+        const bool cells = shape.own > k_lines;
+        const size_t rows = std::min(shape.values.size(), cells ? k_cell_rows : shape.values.size());
+
+        double floor = std::numeric_limits<double>::max();
+        double ceiling = std::numeric_limits<double>::lowest();
+        if (cells) {
+            for (const auto& line : shape.values) {
+                for (const double value : line) {
+                    if (std::isfinite(value)) {
+                        floor = std::min(floor, value);
+                        ceiling = std::max(ceiling, value);
+                    }
+                }
+            }
+        }
+
+        for (size_t line = 0; line < rows; ++line) {
+            const auto& values = shape.values[line];
+            std::vector<std::pair<double, double>> found(columns,
+                { std::numeric_limits<double>::max(), std::numeric_limits<double>::lowest() });
+            double low = std::numeric_limits<double>::max();
+            double high = std::numeric_limits<double>::lowest();
+            for (size_t i = 0; i < values.size(); ++i) {
+                const double value = values[i];
+                if (!std::isfinite(value))
+                    continue;
+                low = std::min(low, value);
+                high = std::max(high, value);
+                const double share = (position_of(shape, line, i) - from) / span;
+                if (share < 0.0 || share > 1.0)
+                    continue;
+                auto& column = found[std::min(static_cast<size_t>(share * static_cast<double>(columns)), columns - 1)];
+                column.first = std::min(column.first, value);
+                column.second = std::max(column.second, value);
+            }
+            if (low > high)
+                continue;
+
+            const double range = high > low ? high - low : 1.0;
+            const float tall = shape.box.height() / static_cast<float>(rows);
+            for (size_t i = 0; i < columns; ++i) {
+                const auto [least, most] = found[i];
+                if (least > most)
+                    continue;
+                const float x = shape.box.min.x + wide * static_cast<float>(i);
+                if (cells) {
+                    const auto share = static_cast<float>((most - floor) / (ceiling > floor ? ceiling - floor : 1.0));
+                    const float y = shape.box.min.y + tall * static_cast<float>(line);
+                    quad(verts, { x, y }, { x + wide, y + tall }, glm::mix(glm::vec3(look.well), glm::vec3(look.chosen), share));
+                    continue;
+                }
+                const auto height = [&](double value) {
+                    return shape.box.min.y + static_cast<float>((value - low) / range) * (shape.box.height() - shape.pixel.y);
+                };
+                const float bottom = height(least);
+                quad(verts, { x, bottom }, { x + wide, std::max(height(most), bottom + shape.pixel.y) },
+                    glm::vec3(colors[line % colors.size()]));
+            }
+        }
+
+        Geometry::write_verts(out, Kakshya::to_mesh_vertices(verts, { 0.F, 0.F }));
+    }
+
+    /** The tree whose own values hold this accessor, or null. */
+    const AccessorTree* holding(const AccessorTree& tree, const Accessor* accessor)
+    {
+        for (const auto& value : tree.values) {
+            if (&value == accessor)
+                return &tree;
+        }
+        for (const auto& subtree : tree.trees) {
+            if (const auto* found = holding(subtree, accessor))
+                return found;
+        }
+        return nullptr;
+    }
+
+    /** The positions an accessor names for itself with ControlAlong, empty for none. */
+    std::vector<double> positions_of(Presented& view, const Accessor& accessor)
+    {
+        const void* const* along = accessor.facets.get(positions_along);
+        const AccessorTree* tree = along ? holding(view.tree(), &accessor) : nullptr;
+        if (!tree)
+            return {};
+        const auto found = std::ranges::find(tree->values, *along, &Accessor::key);
+        const auto lines = found == tree->values.end() ? std::nullopt : found->numbers();
+        return lines && !lines->empty() ? lines->front() : std::vector<double> {};
+    }
+
+    /** One drawing on screen. */
+    struct Drawing {
+        std::weak_ptr<Presented> view;
+        const Accessor* accessor {};
+        uint32_t id {};
+        Mapped<Shape> mapped;
+        std::weak_ptr<Arranged> node;
+        Navigator navigator;
+        std::vector<std::pair<uint32_t, const Accessor*>> laid; ///< The element and accessor of each laid over
+        Lines seen;
+        float rows {};
+        float open_rows {};
+        uint32_t frames {};
+        bool open {};
+
+        /** Read again what it draws and draw it. */
+        void read()
+        {
+            const auto shown = view.lock();
+            if (!shown || shown->closed())
+                return;
+
+            Shape shape = mapped.state->value;
+            const auto before = extent_of(shape);
+            const bool whole = shape.values.empty() || (shape.shown.min == before.min && shape.shown.max == before.max);
+
+            seen = accessor->numbers().value_or(Lines {});
+            shape.values = seen;
+            shape.own = seen.size();
+            shape.along.assign(seen.size(), positions_of(*shown, *accessor));
+
+            std::erase_if(laid, [&shown](const auto& one) { return !shown->surface().layer().get(one.first); });
+            if (open) {
+                for (const auto& [element, other] : laid) {
+                    const auto lines = other->numbers();
+                    if (!lines || lines->empty())
+                        continue;
+                    shape.values.push_back(lines->front());
+                    shape.along.resize(shape.values.size() - 1);
+                    shape.along.push_back(positions_of(*shown, *other));
+                }
+            }
+            if (whole)
+                shape.shown = extent_of(shape);
+
+            const size_t count = seen.empty() ? 0 : seen.front().size();
+            if (const auto row = shown->row(*accessor)) {
+                if (auto* label = shown->surface().layer().get(*row)) {
+                    std::string text = seen.size() > 1 ? std::format("{}: {} lines of {}", accessor->name, seen.size(), count)
+                                                       : std::format("{}: {}", accessor->name, count);
+                    if (open && !laid.empty())
+                        text += std::format(", {} laid over", laid.size());
+                    label->rewrite(text);
+                }
+            }
+            draw(std::move(shape));
+        }
+
+        void draw(Shape shape)
+        {
+            const auto shown = view.lock();
+            if (!shown || shown->closed())
+                return;
+            mapped.state->write(std::move(shape));
+            mapped.force_redraw_on_sync = true;
+            mapped.sync(&shown->surface().layer());
+        }
+
+        /** Zoom, pan and selection over the large drawing, for the box and content it has now. */
+        void navigate(const std::shared_ptr<Drawing>& self)
+        {
+            const auto shown = view.lock();
+            const Shape& shape = mapped.state->value;
+            if (!open || !shown || shown->closed() || shape.values.empty())
+                return;
+
+            const auto whole = extent_of(shape);
+            const auto visible = shape.shown;
+            const auto across = Kinesis::ViewAxis::over(
+                { .min = shape.box.min.x, .max = shape.box.max.x }, { .min = whole.min, .max = whole.max });
+            const auto up = Kinesis::ViewAxis::over({ .min = shape.box.min.y, .max = shape.box.max.y }, { .min = 0.0, .max = 1.0 });
+
+            if (navigator) {
+                navigator.place(across, up);
+            } else {
+                NavigatorOptions options;
+                options.select_button = IO::MouseButtons::Right;
+                options.smallest_across = std::max((whole.max - whole.min) * 1.0e-4, 1.0e-6);
+                options.smallest_up = 1.0;
+                navigator = Navigator::attach(shown->surface(), id, across, up, options);
+                shown->surface().layer().own(id, navigator.overlay_id());
+                navigator.on_view([weak = std::weak_ptr<Drawing>(self)](const Kinesis::ViewAxis& now, const Kinesis::ViewAxis&) {
+                    if (const auto drawing = weak.lock()) {
+                        Shape next = drawing->mapped.state->value;
+                        next.shown = now.visible;
+                        drawing->draw(std::move(next));
+                    }
+                });
+            }
+            navigator.show({ .min = visible.min, .max = visible.max }, { .min = 0.0, .max = 1.0 });
+        }
+
+        void set_open(bool wanted)
+        {
+            const auto shown = view.lock();
+            const auto held = node.lock();
+            if (!shown || shown->closed() || !held)
+                return;
+            open = wanted;
+            if (!open) {
+                if (navigator)
+                    navigator.detach();
+                laid.clear();
+                Shape next = mapped.state->value;
+                next.values.clear();
+                mapped.state->write(std::move(next));
+            }
+            held->claim.pixels.y = (open ? open_rows : rows) * shown->row_pixels();
+            shown->hold_wheel(id, open);
+            read();
+            shown->arrange(shown->options().area);
+        }
+    };
 
     template <typename... T>
     bool one_of(std::type_index type)
@@ -386,6 +665,89 @@ Grip text_grip(Portal::Text::PressParams params)
                         Surface::extent_of(window, image, area), to.min.x, to.max.x, to.height());
                     field->reposition(to);
                 });
+        },
+    };
+}
+
+Grip shape_grip(float rows, float open_rows)
+{
+    const auto opened = std::make_shared<std::weak_ptr<Drawing>>();
+    return {
+        .rows = rows,
+        .place = [rows, open_rows, opened](Presented& view, const Accessor& accessor) -> std::shared_ptr<Arranged> {
+            if (!accessor.listed())
+                return nullptr;
+
+            const auto drawing = std::make_shared<Drawing>();
+            drawing->view = view.weak_from_this();
+            drawing->accessor = &accessor;
+            drawing->rows = rows;
+            drawing->open_rows = open_rows;
+
+            Shape initial;
+            initial.box = first_box(view);
+            initial.pixel = 2.F / glm::max(glm::vec2(view.surface().extent()), glm::vec2(1.F));
+            drawing->mapped = internal::atelier().create_element<Shape>(view.surface(),
+                [](const Shape& shape, std::vector<uint8_t>& out, Element& element) { draw_shape(shape, out, element); },
+                std::move(initial), Graphics::PrimitiveTopology::TRIANGLE_LIST);
+            const uint32_t id = drawing->mapped.element.id;
+            drawing->id = id;
+            view.surface().layer().set_interactive(id, true);
+            view.adopt(id);
+
+            view.surface().ctx().on_press(id, IO::MouseButtons::Left,
+                [drawing, opened](uint32_t, glm::vec2) {
+                    const auto before = opened->lock();
+                    if (before && before != drawing && before->open)
+                        before->set_open(false);
+                    *opened = drawing;
+                    drawing->set_open(!drawing->open);
+                    drawing->navigate(drawing);
+                });
+            view.surface().ctx().on_press(id, IO::MouseButtons::Right,
+                [drawing, opened](uint32_t, glm::vec2) {
+                    const auto target = opened->lock();
+                    if (!target || target == drawing || !target->open || target->view.lock() != drawing->view.lock())
+                        return;
+                    const auto found = std::ranges::find(target->laid, drawing->id, &std::pair<uint32_t, const Accessor*>::first);
+                    if (found == target->laid.end())
+                        target->laid.emplace_back(drawing->id, drawing->accessor);
+                    else
+                        target->laid.erase(found);
+                    target->read();
+                    target->navigate(target);
+                });
+
+            view.watch(id, [weak = std::weak_ptr<Drawing>(drawing)] {
+                const auto held = weak.lock();
+                if (!held || ++held->frames % k_read_every != 0)
+                    return;
+                if (held->accessor->numbers().value_or(Lines {}) != held->seen) {
+                    held->read();
+                    held->navigate(held);
+                }
+            });
+
+            auto node = Arranged::element(view.surface().layer_ptr(), id,
+                { .pixels = { 0.F, rows * view.row_pixels() }, .share = { 1.F, 0.F } },
+                [weak = std::weak_ptr<Drawing>(drawing)](const Kinesis::AABB2D& box) {
+                    const auto held = weak.lock();
+                    const auto shown = held ? held->view.lock() : nullptr;
+                    if (!shown)
+                        return;
+                    Shape next = held->mapped.state->value;
+                    next.box = box;
+                    next.pixel = 2.F / glm::max(glm::vec2(shown->surface().extent()), glm::vec2(1.F));
+                    const bool empty = next.values.empty();
+                    held->mapped.state->write(std::move(next));
+                    if (empty)
+                        held->read();
+                    else
+                        held->draw(held->mapped.state->value);
+                    held->navigate(held);
+                });
+            drawing->node = node;
+            return node;
         },
     };
 }

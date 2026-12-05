@@ -275,6 +275,7 @@ public:
     using output_type = Datum<OutputType>;
     using base_type = Extractor<InputType, OutputType>;
     using supports = Supports<SpeechSegmenterConfig>;
+    using records = Supports<SpeechSegmentation>;
 
     static constexpr Target target = targets::vulkan;
 

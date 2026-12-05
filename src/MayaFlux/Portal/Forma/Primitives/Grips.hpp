@@ -88,4 +88,31 @@ namespace MayaFlux::Portal::Forma {
  */
 [[nodiscard]] MAYAFLUX_API Grip radial_grip(float rows = 3.F);
 
+/**
+ * @brief The numbers of a listed accessor drawn, small in its row and large when pressed.
+ *
+ * Read only values are drawn too, so give it through PresentOptions::drawings.
+ * Places nothing for an accessor that is not listed(). It writes the row's text:
+ * the name and how many numbers there are.
+ *
+ * A left press opens or closes the large drawing. There the wheel zooms, a
+ * middle drag pans and a right drag selects. Up to eight lines are drawn as
+ * lines, more as cells coloured by value. A right press on another drawing made
+ * by the same call lays its first line over the open one, each scaled to its own
+ * range, and pressed again takes it away.
+ *
+ * An accessor carrying the positions_along facet is placed along x by the numbers of the one
+ * it names, and by index otherwise.
+ *
+ * @code
+ * Forma::PresentOptions options;
+ * options.drawings = [shape = Forma::shape_grip()](const Accessor&) { return std::vector { shape }; };
+ * auto view = Forma::present(members(record), surface, options);
+ * @endcode
+ *
+ * @param rows Height of the small drawing, in rows.
+ * @param open_rows Height of the large one.
+ */
+[[nodiscard]] MAYAFLUX_API Grip shape_grip(float rows = 1.F, float open_rows = 8.F);
+
 } // namespace MayaFlux::Portal::Forma

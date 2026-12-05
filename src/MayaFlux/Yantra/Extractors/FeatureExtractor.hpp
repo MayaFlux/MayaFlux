@@ -132,6 +132,7 @@ public:
     using output_type = Datum<OutputType>;
     using base_type = Extractor<InputType, OutputType>;
     using supports = Supports<FeatureExtractorConfig>;
+    using records = Supports<FeatureExtraction>;
 
     /**
      * @brief Construct a feature extractor from its settings.

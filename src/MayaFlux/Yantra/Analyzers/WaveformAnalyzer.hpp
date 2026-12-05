@@ -268,6 +268,7 @@ public:
     using output_type = Datum<OutputType>;
     using base_type = Analyzer<InputType, OutputType>;
     using supports = Supports<WaveformAnalyzerConfig>;
+    using records = Supports<WaveformAnalysis>;
 
     static constexpr Target target = targets::vulkan;
 

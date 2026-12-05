@@ -104,6 +104,7 @@ public:
     using output_type = Datum<OutputType>;
     using base_type = Analyzer<InputType, OutputType>;
     using supports = Supports<SpectralAnalyzerConfig>;
+    using records = Supports<SpectralAnalysis>;
 
     static constexpr Target target = targets::vulkan;
 

@@ -265,6 +265,16 @@ Navigator Navigator::attach(
     return out;
 }
 
+void Navigator::place(const Kinesis::ViewAxis& across, const Kinesis::ViewAxis& up)
+{
+    if (!*this) {
+        return;
+    }
+    m_state->across = across;
+    m_state->up = up;
+    m_state->mark();
+}
+
 void Navigator::on_view(ViewFn fn)
 {
     if (m_state && fn) {

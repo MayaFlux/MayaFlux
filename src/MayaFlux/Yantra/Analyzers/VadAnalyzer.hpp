@@ -106,6 +106,7 @@ public:
     using output_type = Datum<OutputType>;
     using base_type = InferenceAnalyzer<SileroVadModel, InputType, OutputType>;
     using supports = Supports<VadAnalyzerConfig>;
+    using records = Supports<VadAnalysis>;
 
     /**
      * @brief Construct from the weights file the config names.
