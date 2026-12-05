@@ -57,6 +57,18 @@ public:
         std::type_index input { typeid(void) };
         std::type_index output { typeid(void) };
         OperationType kind { OperationType::CUSTOM };
+        /** @brief Files its default settings read, such as network weights. Empty for most. */
+        std::vector<std::string> assets;
+
+        /** @brief Those of assets that are not there now. */
+        [[nodiscard]] std::vector<std::string> missing_assets() const
+        {
+            std::vector<std::string> missing;
+            std::ranges::copy_if(assets, std::back_inserter(missing),
+                [](const std::string& path) { return !std::filesystem::exists(path); });
+            return missing;
+        }
+
         /**
          * @brief A new instance with its default settings, bound for execution,
          *        and the tree of its configs.
@@ -91,18 +103,32 @@ public:
     /**
      * @brief Catalog an implementation for every config it supports.
      *
-     * Each config of Op::supports is registered under the enum its selector field takes.
-     * Implementations built from their config are constructed by it.
+     * Each config of Op::supports with a method, operation or algorithm selector is
+     * registered under the enum that selector takes. A config without one leaves the
+     * implementation listed in entries(), where it can be made, but resolve() and so a
+     * grammar signature do not find it. Implementations built from their config are
+     * constructed by it.
+     *
+     * @param assets Files the default settings read, kept on the entry.
      */
     template <typename Op>
         requires requires { typename Op::supports; }
-    OperationRegistry& add(int priority = 50)
+    OperationRegistry& add(int priority = 50, std::vector<std::string> assets = {})
     {
+        const std::type_index type { typeid(Op) };
+        const bool listed = std::ranges::any_of(m_entries, [type](const Entry& entry) { return entry.type == type; });
         Op::supports::each([&]<typename Config>() {
             using Selection = selection_t<Config>;
-            static_assert(!std::is_void_v<Selection>, "The config has no method, operation or algorithm selector");
-            catalog_impl<Selection, Op, Config>(std::nullopt, {}, priority);
+            if constexpr (std::is_void_v<Selection>) {
+                record<Op, Config>({}, {}, priority);
+            } else {
+                catalog_impl<Selection, Op, Config>(std::nullopt, {}, priority);
+            }
         });
+        if (!listed) {
+            const auto added = std::ranges::find(m_entries, type, &Entry::type);
+            added->assets = std::move(assets);
+        }
         return *this;
     }
 
@@ -124,7 +150,17 @@ private:
     OperationRegistry& catalog_impl(std::optional<E> only,
         std::function<std::shared_ptr<Op>(Config)> factory, int priority)
     {
-        record<Op, E, Config>(only, factory, priority);
+        std::function<void(Config&)> prepare;
+        if constexpr (requires(Config settings, E selection) { settings.method = selection; }
+            || requires(Config settings, E selection) { settings.operation = selection; }
+            || requires(Config settings, E selection) { settings.algorithm = selection; }) {
+            if (only) {
+                prepare = [selection = *only](Config& settings) {
+                    settings = select_operation(selection, std::move(settings));
+                };
+            }
+        }
+        record<Op, Config>(std::move(prepare), factory, priority);
         m_registrations.push_back(
             [only, factory = std::move(factory), priority](
                 const ComputationSignature& signature, const OperationConfig* supplied) -> std::optional<Binding> {
@@ -227,28 +263,23 @@ private:
         }
     }
 
-    template <typename Op, typename E, typename Config>
-    void record(std::optional<E> only, std::function<std::shared_ptr<Op>(Config)> factory, int priority)
+    template <typename Op, typename Config>
+    void record(std::function<void(Config&)> prepare, std::function<std::shared_ptr<Op>(Config)> factory, int priority)
     {
         const std::type_index type { typeid(Op) };
         if (std::ranges::any_of(m_entries, [type](const Entry& entry) { return entry.type == type; })) {
             return;
         }
-        const auto full = Reflect::short_type_name<Op>();
         m_entries.push_back(Entry {
-            .name = std::string(full.substr(0, full.find('<'))),
+            .name = std::string(Reflect::short_type_name<Op>('<')),
             .type = type,
             .input = std::type_index(typeid(typename Op::input_type)),
             .output = std::type_index(typeid(typename Op::output_type)),
             .kind = kind_of<Op>(),
-            .make = [only, factory = std::move(factory), priority]() -> std::pair<Binding, AccessorTree> {
+            .make = [prepare = std::move(prepare), factory = std::move(factory), priority]() -> std::pair<Binding, AccessorTree> {
                 Config settings {};
-                if constexpr (requires { settings.method = *only; }
-                    || requires { settings.operation = *only; }
-                    || requires { settings.algorithm = *only; }) {
-                    if (only) {
-                        settings = select_operation(*only, std::move(settings));
-                    }
+                if (prepare) {
+                    prepare(settings);
                 }
                 auto operation = construct<Op, Config>(factory, std::move(settings));
                 AccessorTree controls;
@@ -268,9 +299,25 @@ private:
 /**
  * @brief A registry holding the library's own operations, each in its standard instantiations.
  *
- * RegionKeySorter shares its selector with StandardSorter and the granular operations have
- * none, so they are not listed. Add your own operations to the returned registry with add().
+ * Operations backed by a model are left out, since their weights may not be there:
+ * add_model_operations() brings them in. Add your own operations to the returned
+ * registry with add().
  */
 [[nodiscard]] MAYAFLUX_API OperationRegistry make_default_registry();
+
+/**
+ * @brief Add the operations backed by a model, each naming the weights it reads.
+ *
+ * Making one throws while a file is missing, which Entry::missing_assets() tells
+ * beforehand. The phoneme analyzers and extractors also resolve by their method
+ * selection once added, which constructs them, so add these only where their
+ * weights are wanted.
+ *
+ * @code
+ * auto registry = make_default_registry();
+ * add_model_operations(registry);
+ * @endcode
+ */
+MAYAFLUX_API void add_model_operations(OperationRegistry& registry);
 
 }

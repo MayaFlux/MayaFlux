@@ -122,14 +122,6 @@ Config select_operation(E selection, Config config)
 }
 
 /**
- * @brief Applies context settings to an operation
- * @tparam OperationType Type of operation to configure
- * @param operation Operation instance to configure
- * @param ctx Execution context carrying the settings
- *
- * The config structs in ctx.facets are merged into the operation.
- */
-/**
  * @brief Give an operation the configs in a context's facets, keeping the method it is set to.
  *
  * Each config replaces the stored one whole, except its method, operation or
