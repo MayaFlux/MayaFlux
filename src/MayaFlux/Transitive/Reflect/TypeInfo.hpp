@@ -62,6 +62,22 @@ template <typename T>
 }
 
 /**
+ * @brief The unqualified name of what precedes the first @p end in T's name.
+ *
+ * With '<' this is a template's own name without its arguments. short_type_name()
+ * cuts at the last colon anywhere, which inside a qualified argument leaves the
+ * tail of that argument.
+ *
+ * @return e.g. "vector" for std::vector<std::string>.
+ */
+template <typename T>
+[[nodiscard]] constexpr std::string_view short_type_name(char end) noexcept
+{
+    constexpr std::string_view full = type_name<T>();
+    return detail::strip_namespaces(full.substr(0, full.find(end)));
+}
+
+/**
  * @brief Returns the demangled fully qualified dynamic type name of @p obj.
  *
  * Allocates once per call via abi::__cxa_demangle on GCC/Clang. On MSVC
