@@ -2,6 +2,8 @@
 
 #include "MayaFlux/Kinesis/Spatial/Bounds.hpp"
 #include "MayaFlux/Portal/Forma/Mirrored.hpp"
+#include "MayaFlux/Portal/Forma/Pastelle/Palette.hpp"
+#include "MayaFlux/Portal/Forma/Primitives/Mapped.hpp"
 #include "MayaFlux/Portal/Forma/Primitives/Present.hpp"
 #include "MayaFlux/Transitive/Facet/ControlValue.hpp"
 #include "MayaFlux/Portal/Forma/Surface.hpp"
@@ -32,8 +34,8 @@ struct ConfigAction {
  * range, or by a fader or a radial once it has one. "min" and "max" take what the
  * number holds now as that end of its range, kept by this view; a ControlRange
  * facet the value already carries is used until then. A number is also scrubbed
- * on its row. An enum shows every name, a bool both states, and anything else its
- * text. "type" asks for the text in a window of its own.
+ * on its row. An enum shows every name, a bool a tick box here and on its row,
+ * and anything else its text. "type" asks for the text in a window of its own.
  *
  * Values go in through Portal::Forma::Mirrored, so Bridge::feed and deliver apply
  * to them. Use it from the graphics thread, hold it by shared_ptr, build() it,
@@ -65,7 +67,7 @@ public:
      *        "down", "action " and its name, or on the stage "stage grip",
      *        "stage scrub", "stage fader", "stage radial", "stage min", "stage max",
      *        "stage clear", "stage half", "stage double", "stage reset",
-     *        "stage type" and "stage " with an enumerator, "on" or "off". Nothing
+     *        "stage type", "stage tick" and "stage " with an enumerator. Nothing
      *        for what is not shown.
      */
     [[nodiscard]] std::optional<Kinesis::AABB2D> area(std::string_view part) const;
@@ -100,6 +102,7 @@ private:
         uint32_t highlight {};
         uint32_t text {};
         Portal::Forma::Element element;
+        std::optional<Portal::Forma::Mapped<bool>> tick;
         Kinesis::AABB2D box {};
         std::string shown;
     };
@@ -125,6 +128,7 @@ private:
     void scroll(int by);
 
     Portal::Forma::Surface m_surface;
+    Portal::Forma::Pastelle::Palette m_look { Portal::Forma::Pastelle::make_palette() };
     std::shared_ptr<Portal::Forma::Mirrored> m_values;
     std::vector<ConfigAction> m_actions;
 

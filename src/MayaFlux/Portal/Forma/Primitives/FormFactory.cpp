@@ -426,6 +426,50 @@ Form<bool> toggle(
         press_flip() };
 }
 
+Form<bool> tick_box(
+    Kinesis::AABB2D region,
+    glm::vec3 box_color,
+    glm::vec3 edge_color,
+    glm::vec3 tick_color,
+    const std::function<glm::vec2()>& live_offset)
+{
+    GeometryFn<bool> fn = [region, box_color, edge_color, tick_color, live_offset](
+                              bool v, std::vector<uint8_t>& out, Element& el) {
+        const glm::vec2 shift = live_offset ? live_offset() : glm::vec2(0.F);
+        const Kinesis::AABB2D live = region.translated(shift);
+        const glm::vec2 size = live.max - live.min;
+        const glm::vec2 rim = size * 0.08F;
+
+        auto verts = Kakshya::to_mesh_vertices(Kinesis::filled_rect(live, glm::vec4(edge_color, 1.F)));
+        join_strip(verts, Kakshya::to_mesh_vertices(Kinesis::filled_rect(
+                              { .min = live.min + rim, .max = live.max - rim }, glm::vec4(box_color, 1.F))));
+
+        if (v) {
+            const auto stroke = [&](glm::vec2 from, glm::vec2 to) {
+                const glm::vec2 along = glm::normalize(to - from);
+                const glm::vec2 across = glm::vec2(-along.y, along.x) * 0.07F;
+                auto quad = Kakshya::to_mesh_vertices(Kinesis::filled_rect(live, glm::vec4(tick_color, 1.F)));
+                const std::array<glm::vec2, 4> corners { from - across, from + across, to - across, to + across };
+                for (size_t i = 0; i < corners.size(); ++i) {
+                    quad[i].position = glm::vec3(live.min + corners[i] * size, 0.F);
+                }
+                join_strip(verts, quad);
+            };
+            stroke({ 0.20F, 0.52F }, { 0.43F, 0.29F });
+            stroke({ 0.39F, 0.29F }, { 0.81F, 0.75F });
+        }
+
+        write_verts(out, verts);
+        el.bounds_hint = live;
+        el.contains = {};
+    };
+
+    return { std::move(fn),
+        Graphics::PrimitiveTopology::TRIANGLE_STRIP,
+        static_cast<size_t>(22) * sizeof(Kakshya::MeshVertex),
+        press_flip() };
+}
+
 Form<float> level_meter(
     Kinesis::AABB2D bounds,
     bool horizontal,

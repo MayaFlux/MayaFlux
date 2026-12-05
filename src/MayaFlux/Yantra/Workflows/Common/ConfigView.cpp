@@ -3,6 +3,9 @@
 #include "AudioPlayer.hpp"
 
 #include "MayaFlux/Portal/Forma/Forma.hpp"
+#include "MayaFlux/Portal/Forma/Pastelle/Paper.hpp"
+#include "MayaFlux/Portal/Forma/Pastelle/Shapes.hpp"
+#include "MayaFlux/Portal/Forma/Primitives/FormFactory.hpp"
 #include "MayaFlux/Portal/Forma/Primitives/Grips.hpp"
 #include "MayaFlux/Portal/Forma/Primitives/Prompt.hpp"
 
@@ -25,6 +28,27 @@ namespace {
     bool scrubbed(const Accessor& value)
     {
         return value.writable() && !value.as<bool>() && !names_of(value) && value.number().has_value();
+    }
+
+    bool is_on(const Accessor& value)
+    {
+        return value.number().value_or(value.text() == "true" ? 1.0 : 0.0) != 0.0;
+    }
+
+    /** A tick box at the left of a line, square on screen. */
+    Forma::Mapped<bool> tick_at(Forma::Surface& surface, std::vector<uint32_t>& owned,
+        const Kinesis::AABB2D& line, const AudioPlayer::Metrics& metrics,
+        const Portal::Forma::Pastelle::Palette& look, bool on)
+    {
+        const float tall = line.height() * 0.8F;
+        const float wide = tall * metrics.pixel.x / metrics.pixel.y;
+        const float low = line.min.y + 0.5F * (line.height() - tall);
+        const Kinesis::AABB2D box { .min = { line.min.x, low }, .max = { line.min.x + wide, low + tall } };
+        auto form = Forma::Geometry::tick_box(box, glm::vec3(look.well), glm::vec3(look.faded), glm::vec3(look.chosen));
+        auto made = Forma::create_element<bool>(surface, std::move(form.geometry), on, form.topology);
+        surface.layer().set_interactive(made.element.id, false);
+        owned.push_back(made.element.id);
+        return made;
     }
 
     /** What a value holds, saying how many for a long list. The label cuts it to its box. */
@@ -136,9 +160,9 @@ void ConfigView::build(const Kinesis::AABB2D& box)
     m_stage = { .min = { split + metrics.gap.x, box.min.y + metrics.gap.y + action },
         .max = { box.max.x - metrics.gap.x, box.max.y - metrics.gap.y } };
 
-    AudioPlayer::dress(m_surface, m_frame, box, k_ground, 6.0F);
-    AudioPlayer::dress(m_surface, m_frame, m_list, k_panel, 4.0F);
-    AudioPlayer::dress(m_surface, m_frame, m_stage, k_lane, 4.0F);
+    const glm::vec4 clear { 0.0F };
+    m_frame.push_back(Portal::Forma::Pastelle::framed(m_surface, m_list, clear, m_look.edge, 5.0F));
+    m_frame.push_back(Portal::Forma::Pastelle::framed(m_surface, m_stage, clear, m_look.edge, 5.0F));
 
     const std::weak_ptr<ConfigView> weak = weak_from_this();
     const uint32_t wheel = m_surface.layer().add(Forma::Element {}.with_name("config_list").with_bounds(m_list)).id();
@@ -157,7 +181,7 @@ void ConfigView::build(const Kinesis::AABB2D& box)
             .min = { at, box.min.y + metrics.gap.y },
             .max = { at + wide, box.min.y + metrics.gap.y + metrics.row }
         };
-        AudioPlayer::button(m_surface, metrics, m_frame, place, one.name, one.run, k_fill);
+        AudioPlayer::button(m_surface, metrics, m_frame, place, one.name, one.run, m_look.control);
         m_frame_parts.emplace_back("action " + one.name, place);
         at += wide + metrics.gap.x;
     }
@@ -196,15 +220,20 @@ void ConfigView::build_list()
         Row row;
         row.path = line.path;
         row.box = place;
-        const uint32_t face = AudioPlayer::dress(m_surface, m_list_elements, place, line.value ? k_panel : k_button, 3.0F);
-        row.highlight = AudioPlayer::dress(m_surface, m_list_elements, place, k_fill, 3.0F);
+        const uint32_t face = AudioPlayer::dress(m_surface, m_list_elements, place,
+            line.value ? glm::vec4(0.0F) : m_look.control, 3.0F);
+        row.highlight = AudioPlayer::dress(m_surface, m_list_elements, place, m_look.chosen_wash, 3.0F);
         m_surface.layer().set_visible(row.highlight, line.value && line.path == m_selected);
         m_surface.layer().set_interactive(face, true);
 
         const Kinesis::AABB2D named { .min = { place.min.x + indent * static_cast<float>(line.depth), place.min.y }, .max = { values, place.max.y } };
         AudioPlayer::label(m_surface, metrics, m_list_elements, named,
             line.value ? line.name : std::format("{} {}", line.open ? "-" : "+", line.name));
-        if (line.value) {
+        if (line.value && line.value->as<bool>()) {
+            row.shown = brief(*line.value);
+            row.tick = tick_at(m_surface, m_list_elements,
+                { .min = { values, place.min.y }, .max = { place.max.x, place.max.y } }, metrics, m_look, is_on(*line.value));
+        } else if (line.value) {
             row.shown = brief(*line.value);
             const auto made = AudioPlayer::label(m_surface, metrics, m_list_elements,
                 { .min = { values, place.min.y }, .max = { place.max.x, place.max.y } }, row.shown);
@@ -241,7 +270,7 @@ void ConfigView::build_list()
             if (const auto self = weak.lock()) {
                 self->scroll(by);
             }
-        });
+        }, m_look.control);
         AudioPlayer::glyph(m_surface, m_list_elements, place, shape);
         m_frame_parts.emplace_back(part, place);
     };
@@ -280,8 +309,10 @@ void ConfigView::build_stage()
     AudioPlayer::label(m_surface, metrics, m_stage_elements, line(metrics.row), value->name);
 
     m_staged_text = value->text();
-    m_big_box = line(metrics.row);
-    m_big = AudioPlayer::label(m_surface, metrics, m_stage_elements, m_big_box, brief(*value)).element;
+    if (!value->as<bool>()) {
+        m_big_box = line(metrics.row);
+        m_big = AudioPlayer::label(m_surface, metrics, m_stage_elements, m_big_box, brief(*value)).element;
+    }
 
     const std::weak_ptr<ConfigView> weak = weak_from_this();
     const std::string path = m_selected;
@@ -290,7 +321,7 @@ void ConfigView::build_stage()
         AudioPlayer::button(m_surface, metrics, m_stage_elements, place, text, [weak, act = std::move(act)] {
                 if (const auto self = weak.lock()) {
                     act(*self);
-                } }, lit ? k_on : k_button);
+                } }, lit ? m_look.chosen_wash : m_look.control);
         m_stage_parts.emplace_back("stage " + part, place);
     };
     const auto assign = [path](std::function<std::any(const Accessor&)> make) {
@@ -307,11 +338,19 @@ void ConfigView::build_stage()
     }
 
     if (value->as<bool>()) {
-        const bool on = value->number().value_or(value->text() == "true" ? 1.0 : 0.0) != 0.0;
-        for (const bool state : { true, false }) {
-            const std::string name = state ? "on" : "off";
-            button(name, name, line(1.5F * metrics.row), on == state,
-                assign([name = std::string(state ? "true" : "false")](const Accessor& held) { return held.decode(name); }));
+        const auto tick = tick_at(m_surface, m_stage_elements, line(2.0F * metrics.row), metrics, m_look, is_on(*value));
+        const uint32_t id = tick.element.id;
+        m_surface.layer().set_interactive(id, true);
+        m_surface.ctx().on_press(id, IO::MouseButtons::Left, [weak, path](uint32_t, glm::vec2) {
+            const auto self = weak.lock();
+            if (const Accessor* held = self ? self->find(path) : nullptr) {
+                self->m_values->enter(*held, held->decode(is_on(*held) ? "false" : "true"));
+            }
+        });
+        if (tick.element.bounds_hint) {
+            m_stage_parts.emplace_back("stage tick", *tick.element.bounds_hint);
+        } else if (const auto* element = m_surface.layer().get(id); element && element->bounds_hint) {
+            m_stage_parts.emplace_back("stage tick", *element->bounds_hint);
         }
         return;
     }
@@ -560,6 +599,9 @@ void ConfigView::follow()
     const auto metrics = AudioPlayer::Metrics::of(m_surface);
     for (auto& row : m_rows) {
         const Accessor* value = find(row.path);
+        if (value && row.tick && row.tick->state->value != is_on(*value)) {
+            row.tick->state->write(is_on(*value));
+        }
         if (!value || row.text == 0) {
             continue;
         }
@@ -659,6 +701,9 @@ ConfigWindow::ConfigWindow(AccessorTree tree, std::vector<ConfigAction> actions,
         std::format("config_view_{}", number));
     m_state = std::make_shared<State>(State { .surface = surface,
         .view = std::make_shared<ConfigView>(surface, std::move(tree), std::move(actions)) });
+    const auto look = Portal::Forma::Pastelle::make_palette();
+    static_cast<void>(Portal::Forma::Pastelle::ground(m_state->surface,
+        Portal::Forma::Pastelle::Paper { .base = look.ground, .shade = look.mottle, .thread = look.control }));
     m_state->anchor = m_state->surface.layer().add(Forma::Element {}.with_name("config_window").non_interactive()).id();
     Forma::bridge().spawn_sync(m_state->surface.layer(), m_state->anchor,
         [weak = std::weak_ptr<State>(m_state)] {
