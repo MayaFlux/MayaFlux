@@ -8,6 +8,7 @@
 #include "MayaFlux/Kinesis/Geometry2D.hpp"
 #include "MayaFlux/Kriya/SamplingPipeline.hpp"
 #include "MayaFlux/Portal/Forma/Forma.hpp"
+#include "MayaFlux/Portal/Forma/Pastelle/Shapes.hpp"
 #include "MayaFlux/Portal/Forma/Plot/PlotSpec.hpp"
 #include "MayaFlux/Portal/Forma/Primitives/Contoured.hpp"
 #include "MayaFlux/Portal/Forma/Primitives/FormFactory.hpp"
@@ -645,6 +646,19 @@ AudioPlayer::Label AudioPlayer::button(Forma::Surface& surface, const Metrics& m
     return made;
 }
 
+void AudioPlayer::divider(Forma::Surface& surface, std::optional<uint32_t>& strip,
+    const Kinesis::AABB2D& box, std::function<void(glm::vec2)> dragged)
+{
+    if (!strip) {
+        strip = surface.layer().add(Forma::Element {}.with_name("divider").with_bounds(box)).id();
+        surface.ctx().on_drag(*strip, IO::MouseButtons::Left,
+            [dragged = std::move(dragged)](uint32_t, glm::vec2 at) { dragged(at); });
+    }
+    surface.layer().set_bounds(*strip, box);
+    surface.layer().set_visible(*strip, true);
+    surface.layer().bring_to_front(*strip);
+}
+
 uint32_t AudioPlayer::glyph(Forma::Surface& surface, std::vector<uint32_t>& owned,
     const Kinesis::AABB2D& box, std::span<const glm::vec2> shape)
 {
@@ -671,9 +685,12 @@ AudioPlayer::AudioPlayer(Forma::Surface surface, std::shared_ptr<AudioSource> so
 {
     m_side_start = -1.0F + m_metrics.margin.x + m_metrics.pad.x;
     m_side_end = m_side_start + 3.0F * m_metrics.width_of("0.00x") + 2.0F * m_metrics.gap.x;
+    const float names = std::max(m_metrics.width_of("spectrogram"),
+        m_metrics.width_of("grid") + m_metrics.width_of("axis") + m_metrics.width_of("key") + 4.0F * m_metrics.pixel.x);
     const float controls = (cell_width() + 2.0F * m_metrics.pixel.x)
-        * (k_outputs_from + static_cast<float>(m_source->outputs) + k_map_cells + 1.0F);
-    m_left = std::min(m_side_end + 2.0F * m_metrics.gap.x + std::max(m_metrics.width_of("spectrogram"), controls), 0.0F);
+        * std::max(k_outputs_from, static_cast<float>(m_source->outputs) + k_map_cells + 1.0F);
+    m_left = std::min(m_side_end + 2.0F * m_metrics.gap.x + std::max(names, controls), 0.0F);
+    m_names_left = m_side_end + m_metrics.gap.x;
 }
 
 std::vector<AudioPlayer::LaneSpec> AudioPlayer::lanes() const
@@ -719,7 +736,8 @@ std::vector<std::pair<const Kakshya::RegionGroup*, size_t>> AudioPlayer::groupin
 float AudioPlayer::rows_of(AudioLane lane) const
 {
     if (lane == AudioLane::Voices) {
-        return static_cast<float>(1 + m_source->voices.size()) * voice_pitch() / m_metrics.row;
+        const float header = m_metrics.row + k_voice_gap_pixels * m_metrics.pixel.y;
+        return (header + static_cast<float>(m_source->voices.size()) * voice_pitch()) / m_metrics.row;
     }
     if (lane == AudioLane::Curves) {
         return k_lane_rows[static_cast<size_t>(lane)] * static_cast<float>(std::max<size_t>(m_source->curves.size(), 1));
@@ -820,9 +838,11 @@ void AudioPlayer::build(float top, float bottom, float edge)
         .min = { -1.0F + m_metrics.margin.x, floor - m_metrics.pad.y },
         .max = { edge, top + m_metrics.pad.y }
     };
-    m_highlight = dress(m_surface, m_elements,
-        { .min = whole.min - 2.0F * m_metrics.pixel, .max = whole.max + 2.0F * m_metrics.pixel }, palette().branch, 9.0F);
-    dress(m_surface, m_elements, whole, palette().mottle, 8.0F);
+    const glm::vec4 clear { 0.0F };
+    m_elements.push_back(Forma::Pastelle::framed(m_surface, whole, clear, palette().edge, 8.0F));
+    m_highlight = Forma::Pastelle::framed(m_surface,
+        { .min = whole.min - m_metrics.pixel, .max = whole.max + m_metrics.pixel }, clear, palette().branch, 9.0F);
+    m_elements.push_back(m_highlight);
 
     const auto specs = lanes();
     float total = 0.0F;
@@ -867,7 +887,7 @@ void AudioPlayer::build(float top, float bottom, float edge)
             height = room * rows_of(spec.lane) / total;
         }
         const Kinesis::AABB2D named {
-            .min = { m_side_end + gap.x, at - std::min(height, row) },
+            .min = { m_names_left, at - std::min(height, row) },
             .max = { m_left - gap.x, at }
         };
         if (spec.open) {
@@ -920,7 +940,7 @@ void AudioPlayer::build(float top, float bottom, float edge)
         auto view = std::make_shared<RegionView>(m_surface, source.groups[i]);
         view->build(m_metrics, { .min = { lane.min.x, group_top - tall }, .max = { lane.max.x, group_top } });
         label(m_surface, m_metrics, m_elements,
-            { .min = { m_side_end + m_metrics.gap.x, group_top - std::min(tall, m_metrics.row) },
+            { .min = { m_names_left, group_top - std::min(tall, m_metrics.row) },
                 .max = { m_left - m_metrics.gap.x, group_top } },
             source.groups[i]->name);
         m_region_views.push_back(std::move(view));
@@ -1267,7 +1287,7 @@ void AudioPlayer::dragged(glm::vec2 at)
 
 float AudioPlayer::voice_pitch() const
 {
-    return m_metrics.row + k_voice_gap_pixels * m_metrics.pixel.y;
+    return 2.0F * (m_metrics.row + k_voice_gap_pixels * m_metrics.pixel.y);
 }
 
 float AudioPlayer::cell_width() const
@@ -1275,21 +1295,27 @@ float AudioPlayer::cell_width() const
     return m_metrics.row * m_metrics.pixel.x / m_metrics.pixel.y;
 }
 
-/** The first row of the lane is its header. */
+/** The first row of the lane is its header. Each voice then takes two. */
 Kinesis::AABB2D AudioPlayer::voice_row(size_t index) const
 {
     const auto& lane = lane_box(AudioLane::Voices);
-    const float top = lane.max.y - voice_pitch() * static_cast<float>(index + 1);
-    return { .min = { m_left, top - m_metrics.row }, .max = { m_right, top } };
+    const float header = m_metrics.row + k_voice_gap_pixels * m_metrics.pixel.y;
+    const float top = lane.max.y - header - voice_pitch() * static_cast<float>(index);
+    return { .min = { m_left, top - voice_pitch() + k_voice_gap_pixels * m_metrics.pixel.y }, .max = { m_right, top } };
 }
 
-/** A control of a voice's row, from and cells counted in squares of the row's height. */
+/**
+ * A control of a voice's row, from and cells counted in squares of a line's height.
+ * Those from the outputs on lie on its second line.
+ */
 Kinesis::AABB2D AudioPlayer::voice_cell(size_t index, float from, float cells) const
 {
     const auto row = voice_row(index);
     const float step = cell_width() + 2.0F * m_metrics.pixel.x;
-    const float left = m_side_end + m_metrics.gap.x + step * from;
-    return { .min = { left, row.min.y }, .max = { left + step * cells - 2.0F * m_metrics.pixel.x, row.max.y } };
+    const bool second = from >= k_outputs_from;
+    const float left = m_side_end + m_metrics.gap.x + step * (second ? from - k_outputs_from : from);
+    const float top = second ? row.max.y - m_metrics.row - k_voice_gap_pixels * m_metrics.pixel.y : row.max.y;
+    return { .min = { left, top - m_metrics.row }, .max = { left + step * cells - 2.0F * m_metrics.pixel.x, top } };
 }
 
 Kinesis::AABB2D AudioPlayer::header_cell(int from_right) const

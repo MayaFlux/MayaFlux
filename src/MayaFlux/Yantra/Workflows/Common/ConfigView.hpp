@@ -117,6 +117,8 @@ private:
     [[nodiscard]] const Accessor* find(std::string_view path) const;
     [[nodiscard]] const AccessorTree* tree_of(std::string_view path) const;
     [[nodiscard]] std::optional<ControlRange> range_of(const std::string& path) const;
+    /** Take off everything but the dividers. */
+    void wipe();
     void build_list();
     void build_stage();
     void drop(std::vector<uint32_t>& owned);
@@ -130,6 +132,11 @@ private:
     Portal::Forma::Surface m_surface;
     Portal::Forma::Pastelle::Palette m_look { Portal::Forma::Pastelle::make_palette() };
     std::shared_ptr<Portal::Forma::Mirrored> m_values;
+    std::optional<uint32_t> m_strip_list; ///< Dividers, kept while the layout is made again
+    std::optional<uint32_t> m_strip_names;
+    float m_list_share { 0.55F }; ///< Of the width, the list against the stage
+    float m_names_share { 0.56F }; ///< Of the list's width, names against values
+    bool m_reflow { false }; ///< Lay everything out again
     std::vector<ConfigAction> m_actions;
 
     Kinesis::AABB2D m_box {};

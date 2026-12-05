@@ -6,6 +6,7 @@
 #include "MayaFlux/Kinesis/Discrete/Resample.hpp"
 #include "MayaFlux/Kriya/SamplingPipeline.hpp"
 #include "MayaFlux/Portal/Forma/Forma.hpp"
+#include "MayaFlux/Portal/Forma/Pastelle/Paper.hpp"
 #include "MayaFlux/Portal/Forma/Tend.hpp"
 #include "MayaFlux/Transitive/Memory/PendingQueue.hpp"
 #include "MayaFlux/Vruta/Scheduler.hpp"
@@ -785,7 +786,9 @@ struct VoicedWorkflow::State {
             : 0.0F;
         edge = 1.0F - metrics.margin.x - beside;
 
-        AudioPlayer::dress(*surface, fixed, { .min = { -1.0F, -1.0F }, .max = { 1.0F, 1.0F } }, Common::palette().ground, 0.0F);
+        const auto& look = Common::palette();
+        fixed.push_back(Forma::Pastelle::ground(*surface,
+            Forma::Pastelle::Paper { .base = look.ground, .shade = look.mottle, .thread = look.control }));
 
         float at = -1.0F + metrics.margin.x;
         const auto icon = [this, &at](std::span<const glm::vec2> shape, void (*act)(State&)) {

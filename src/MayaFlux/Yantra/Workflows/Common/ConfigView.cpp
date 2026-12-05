@@ -15,7 +15,6 @@ namespace Forma = Portal::Forma;
 
 namespace {
 
-    constexpr float k_list_share = 0.55F;
     constexpr float k_grip_rows = 3.0F;
     constexpr size_t k_long_text = 40;
 
@@ -153,7 +152,7 @@ void ConfigView::build(const Kinesis::AABB2D& box)
 {
     m_box = box;
     const auto metrics = AudioPlayer::Metrics::of(m_surface);
-    const float split = box.min.x + box.width() * k_list_share;
+    const float split = box.min.x + box.width() * m_list_share;
     const float action = m_actions.empty() ? 0.0F : metrics.row + metrics.gap.y;
     m_list = { .min = { box.min.x + metrics.gap.x, box.min.y + metrics.gap.y },
         .max = { split - metrics.gap.x, box.max.y - metrics.gap.y } };
@@ -165,6 +164,19 @@ void ConfigView::build(const Kinesis::AABB2D& box)
     m_frame.push_back(Portal::Forma::Pastelle::framed(m_surface, m_stage, clear, m_look.edge, 5.0F));
 
     const std::weak_ptr<ConfigView> weak = weak_from_this();
+    const float wide = std::max(metrics.gap.x, 4.0F * metrics.pixel.x);
+    AudioPlayer::divider(m_surface, m_strip_list,
+        { .min = { split - wide, box.min.y }, .max = { split + wide, box.max.y } },
+        [weak](glm::vec2 at) {
+            if (const auto self = weak.lock()) {
+                const auto& held = self->m_box;
+                const float now = std::clamp((at.x - held.min.x) / std::max(held.width(), 1.0e-6F), 0.2F, 0.8F);
+                if (now != self->m_list_share) {
+                    self->m_list_share = now;
+                    self->m_reflow = true;
+                }
+            }
+        });
     const uint32_t wheel = m_surface.layer().add(Forma::Element {}.with_name("config_list").with_bounds(m_list)).id();
     m_frame.push_back(wheel);
     m_surface.ctx().on_scroll(wheel, [weak](uint32_t, glm::vec2, double, double dy) {
@@ -211,7 +223,7 @@ void ConfigView::build_list()
 
     const std::weak_ptr<ConfigView> weak = weak_from_this();
     const float indent = 14.0F * metrics.pixel.x;
-    const float values = m_list.min.x + m_list.width() * 0.56F;
+    const float values = m_list.min.x + m_list.width() * m_names_share;
     for (size_t i = m_first; i < std::min(m_first + m_fit, all.size()); ++i) {
         const auto& line = all[i];
         const float top = m_list.max.y - pitch * static_cast<float>(i - m_first);
@@ -284,6 +296,21 @@ void ConfigView::build_list()
     AudioPlayer::label(m_surface, metrics, m_list_elements,
         { .min = { m_list.min.x + 2.0F * (wide + metrics.gap.x), m_list.min.y }, .max = { m_list.max.x, m_list.min.y + metrics.row } },
         std::format("{}-{} of {}", m_first + 1, std::min(m_first + m_fit, all.size()), all.size()));
+
+    const float edge = m_list.min.x + m_list.width() * m_names_share;
+    const float grab = 4.0F * metrics.pixel.x;
+    AudioPlayer::divider(m_surface, m_strip_names,
+        { .min = { edge - grab, m_list.min.y }, .max = { edge + grab, m_list.max.y } },
+        [weak](glm::vec2 at) {
+            if (const auto self = weak.lock()) {
+                const auto& list = self->m_list;
+                const float now = std::clamp((at.x - list.min.x) / std::max(list.width(), 1.0e-6F), 0.2F, 0.85F);
+                if (now != self->m_names_share) {
+                    self->m_names_share = now;
+                    self->m_relist = true;
+                }
+            }
+        });
 }
 
 void ConfigView::build_stage()
@@ -593,6 +620,11 @@ void ConfigView::follow()
     if (m_frame.empty()) {
         return;
     }
+    if (std::exchange(m_reflow, false)) {
+        wipe();
+        build(m_box);
+        return;
+    }
     m_values->update();
 
     const auto all = lines();
@@ -615,7 +647,7 @@ void ConfigView::follow()
             row.shown = now;
             AudioPlayer::Label label { .element = row.element, .id = row.text };
             AudioPlayer::relabel(m_surface, metrics, label,
-                { .min = { m_list.min.x + m_list.width() * 0.56F, row.box.min.y }, .max = row.box.max }, now);
+                { .min = { m_list.min.x + m_list.width() * m_names_share, row.box.min.y }, .max = row.box.max }, now);
             row.element = label.element;
         }
     }
@@ -658,6 +690,16 @@ std::optional<Kinesis::AABB2D> ConfigView::area(std::string_view part) const
 }
 
 void ConfigView::clear()
+{
+    wipe();
+    for (auto* strip : { &m_strip_list, &m_strip_names }) {
+        if (const auto id = std::exchange(*strip, std::nullopt)) {
+            Forma::destroy(m_surface, *id);
+        }
+    }
+}
+
+void ConfigView::wipe()
 {
     if (m_grip) {
         m_grip->close();

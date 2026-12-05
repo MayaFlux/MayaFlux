@@ -357,6 +357,17 @@ public:
         const glm::vec4& color = palette().control);
 
     /**
+     * @brief An unseen strip where a layout divides, dragged to move the division.
+     *
+     * Made on the first call and moved by later ones, so it stays held while the
+     * layout around it is made again. @p dragged is given the pointer as it
+     * moves; lay out from your next frame, not from within the call. Take it off
+     * with Surface::destroy().
+     */
+    static void divider(Portal::Forma::Surface& surface, std::optional<uint32_t>& strip,
+        const Kinesis::AABB2D& box, std::function<void(glm::vec2)> dragged);
+
+    /**
      * @brief A filled icon centred in a box, as tall as most of it. It takes no input.
      * @return Its id, also added to @p owned.
      */
@@ -484,6 +495,7 @@ protected:
     Metrics m_metrics;
     float m_left { 0.0F };
     float m_right { 0.0F };
+    float m_names_left { 0.0F }; ///< Where lane names and their switches start
     Portal::Forma::Navigator m_navigator;
     Portal::Forma::Mapped<float> m_playhead;
     std::vector<uint32_t> m_elements;

@@ -39,6 +39,8 @@ enum class OperationsAs : uint8_t {
  * except that one whose weights are missing is only warned of until "add anyway"
  * is pressed. "close" goes back without one.
  *
+ * Where two parts meet, a drag moves the division.
+ *
  * The left side otherwise holds the picked operations on one line, in the order
  * they run. "up", "down" and "remove" act on the chosen one, whose configs are
  * beside it in a ConfigView. A narrow box stacks the two.
@@ -250,6 +252,12 @@ private:
     size_t m_fit { 0 };
     size_t m_rows { 0 };
     bool m_dirty { false };
+    std::optional<uint32_t> m_strip_across; ///< Dividers, kept while the layout is made again
+    std::optional<uint32_t> m_strip_down;
+    std::optional<uint32_t> m_strip_stacked;
+    float m_across { 0.55F }; ///< Share of the width left of the configs
+    float m_down { 0.5F }; ///< Share of the left side under the picked, below them their numbers
+    float m_stacked { 0.5F }; ///< Share of the height the configs take when stacked
     bool m_built { false };
 };
 

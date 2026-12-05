@@ -7,8 +7,8 @@
 #include "MayaFlux/Portal/Forma/Pastelle/Shapes.hpp"
 #include "MayaFlux/Portal/Forma/Primitives/Grips.hpp"
 
-#include "MayaFlux/Kakshya/Source/DynamicSoundStream.hpp"
 #include "MayaFlux/Kakshya/NDData/CompositeAccess.hpp"
+#include "MayaFlux/Kakshya/Source/DynamicSoundStream.hpp"
 #include "MayaFlux/Kakshya/Utils/RegionUtils.hpp"
 #include "MayaFlux/Yantra/Sorters/RegionKeySorter.hpp"
 #include "MayaFlux/Yantra/Transformers/TensorConverter.hpp"
@@ -706,26 +706,54 @@ void OperationsView::build(const Kinesis::AABB2D& box)
     const glm::vec2 gutter = k_gutter * metrics.pixel;
     const float bar = box.min.y + 2.0F * (metrics.row + 8.0F * metrics.pixel.y) + metrics.gap.y + 1.2F * gutter.y;
     const float bottom = bar + gutter.y;
-    const auto draw_left = [this](const Kinesis::AABB2D& side) {
+    const float grab = std::max(gutter.y, 8.0F * metrics.pixel.y);
+    const auto dividing = [weak = weak_from_this()](float OperationsView::* share, bool across, float from, float length) {
+        return [weak, share, across, from, length](glm::vec2 at) {
+            if (const auto self = weak.lock()) {
+                const float now = std::clamp(((across ? at.x : at.y) - from) / std::max(length, 1.0e-6F), 0.2F, 0.8F);
+                if (now != (*self).*share) {
+                    (*self).*share = now;
+                    self->m_dirty = true;
+                }
+            }
+        };
+    };
+    for (const auto& strip : { m_strip_across, m_strip_down, m_strip_stacked }) {
+        if (strip) {
+            m_surface.layer().set_visible(*strip, false);
+        }
+    }
+    const auto draw_left = [this, &dividing, grab](const Kinesis::AABB2D& side) {
         if (m_adding) {
             draw_offers(side);
         } else if (m_results.empty()) {
             draw_picked(side);
         } else {
-            const float split = side.min.y + 0.5F * side.height();
+            const float split = side.min.y + m_down * side.height();
             draw_picked({ .min = { side.min.x, split }, .max = side.max });
             draw_results({ .min = side.min, .max = { side.max.x, split - 0.01F } });
+            AudioPlayer::divider(m_surface, m_strip_down,
+                { .min = { side.min.x, split - 0.5F * grab }, .max = { side.max.x, split + 0.5F * grab } },
+                dividing(&OperationsView::m_down, false, side.min.y, side.height()));
         }
     };
 
     if (box.width() / metrics.pixel.x < k_stacked_below) {
-        const float half = 0.5F * (box.max.y - bottom - gutter.y);
-        draw_left({ .min = { box.min.x, box.max.y - half }, .max = box.max });
-        draw_config({ .min = { box.min.x, bottom }, .max = { box.max.x, bottom + half } });
+        const float tall = box.max.y - bottom;
+        const float under = m_stacked * (tall - gutter.y);
+        draw_left({ .min = { box.min.x, bottom + under + gutter.y }, .max = box.max });
+        draw_config({ .min = { box.min.x, bottom }, .max = { box.max.x, bottom + under } });
+        AudioPlayer::divider(m_surface, m_strip_stacked,
+            { .min = { box.min.x, bottom + under }, .max = { box.max.x, bottom + under + grab } },
+            dividing(&OperationsView::m_stacked, false, bottom, tall));
     } else {
-        const float split = box.min.x + box.width() * 0.55F;
+        const float split = box.min.x + box.width() * m_across;
         draw_left({ .min = { box.min.x, bottom }, .max = { split - 0.5F * gutter.x, box.max.y } });
         draw_config({ .min = { split + 0.5F * gutter.x, bottom }, .max = box.max });
+        const float wide = std::max(gutter.x, 8.0F * metrics.pixel.x);
+        AudioPlayer::divider(m_surface, m_strip_across,
+            { .min = { split - 0.5F * wide, bottom }, .max = { split + 0.5F * wide, box.max.y } },
+            dividing(&OperationsView::m_across, true, box.min.x, box.width()));
     }
     draw_bar({ .min = box.min, .max = { box.max.x, bar } });
 }
@@ -869,7 +897,7 @@ void OperationsView::draw_offers(const Kinesis::AABB2D& box)
             { .min = { split + 0.5F * gutter.x, place.min.y }, .max = place.max },
             std::format("{} to {}{}", taken_by(m_offers[*offer]), data_name(entry.output),
                 entry.assets.empty() ? "" : entry.missing_assets().empty() ? ", ready"
-                                                                          : ", no weights"),
+                                                                           : ", no weights"),
             m_look.faded);
         m_parts.emplace_back(std::format("offer {}", *offer), place);
     }
@@ -1082,6 +1110,7 @@ void OperationsView::draw_config(const Kinesis::AABB2D& box)
     if (wanted != m_config_of) {
         drop_config();
     }
+    const bool resized = box.min != m_config_box.min || box.max != m_config_box.max;
     m_config_box = box;
     if (wanted.empty()) {
         const auto metrics = AudioPlayer::Metrics::of(m_surface);
@@ -1096,6 +1125,9 @@ void OperationsView::draw_config(const Kinesis::AABB2D& box)
         m_config = std::make_shared<ConfigView>(m_surface, m_picked[m_chosen].forms.front().made->second);
         m_config->build(box);
         m_config_of = wanted;
+    } else if (resized) {
+        m_config->clear();
+        m_config->build(box);
     }
 }
 
@@ -1131,6 +1163,11 @@ void OperationsView::clear()
 {
     drop_config();
     wipe();
+    for (auto* strip : { &m_strip_across, &m_strip_down, &m_strip_stacked }) {
+        if (const auto id = std::exchange(*strip, std::nullopt)) {
+            Forma::destroy(m_surface, *id);
+        }
+    }
     if (const auto ground = std::exchange(m_ground, std::nullopt)) {
         Forma::destroy(m_surface, *ground);
     }

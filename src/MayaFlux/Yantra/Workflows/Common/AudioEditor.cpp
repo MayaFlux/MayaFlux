@@ -335,7 +335,7 @@ void AudioEditor::build_measured()
     const auto& held = m_source->curves;
     const float tall = lane.height() / static_cast<float>(std::max<size_t>(held.size(), 1));
     const float row = std::min(tall, m_metrics.row);
-    const float left = area(AudioPart::Switch)->max.x + m_metrics.gap.x;
+    const float left = m_names_left;
     const float right = lane.min.x - m_metrics.gap.x;
     const float cross = m_metrics.width_of("x");
 
