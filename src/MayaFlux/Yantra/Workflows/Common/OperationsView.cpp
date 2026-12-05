@@ -3,6 +3,7 @@
 #include "MayaFlux/Portal/Forma/Forma.hpp"
 #include "MayaFlux/Portal/Forma/Pastelle/Paper.hpp"
 #include "MayaFlux/Portal/Forma/Pastelle/Shapes.hpp"
+#include "MayaFlux/Portal/Forma/Primitives/Grips.hpp"
 
 #include "MayaFlux/Kakshya/Source/DynamicSoundStream.hpp"
 #include "MayaFlux/Kakshya/Utils/RegionUtils.hpp"
@@ -220,6 +221,54 @@ namespace {
 
 } // namespace
 
+/** One step's tree in a window, presented once the window has a size. */
+struct OperationsView::ResultWindow : std::enable_shared_from_this<ResultWindow> {
+    Forma::Surface surface;
+    AccessorTree tree;
+    std::shared_ptr<Forma::Presented> shown;
+    uint32_t anchor {};
+
+    ResultWindow(Forma::Surface on, AccessorTree what)
+        : surface(std::move(on))
+        , tree(std::move(what))
+    {
+    }
+
+    ~ResultWindow()
+    {
+        if (Forma::is_initialized()) {
+            surface.request_close();
+        }
+    }
+
+    ResultWindow(const ResultWindow&) = delete;
+    ResultWindow& operator=(const ResultWindow&) = delete;
+    ResultWindow(ResultWindow&&) = delete;
+    ResultWindow& operator=(ResultWindow&&) = delete;
+
+    void tick()
+    {
+        const auto extent = surface.extent();
+        if (shown || !surface.is_open() || extent.x == 0 || extent.y == 0) {
+            return;
+        }
+        const auto look = Pastelle::make_palette();
+        static_cast<void>(Pastelle::ground(surface, Pastelle::Paper { .base = look.ground, .shade = look.mottle, .thread = look.control }));
+
+        Forma::PresentOptions options;
+        options.area = { .min = { -0.98F, -1.0F }, .max = { 0.98F, 0.98F } };
+        options.look = look;
+        options.scrolls = true;
+        options.open = [](const AccessorTree&, uint32_t depth) { return depth < 2; };
+        options.drawings = [shape = Forma::shape_grip()](const Accessor&) { return std::vector { shape }; };
+        options.table = [](const AccessorTree& of) {
+            return of.trees.size() > 4
+                && std::ranges::all_of(of.trees, [](const AccessorTree& record) { return record.trees.empty(); });
+        };
+        shown = Forma::present(tree, surface, std::move(options));
+    }
+};
+
 OperationsView::OperationsView(Forma::Surface surface, std::shared_ptr<const OperationRegistry> registry,
     std::vector<ConfigAction> actions)
     : m_surface(std::move(surface))
@@ -380,6 +429,7 @@ void OperationsView::take_picks(OperationsView& from)
     from.drop_config();
     m_picked = std::exchange(from.m_picked, {});
     m_results = std::exchange(from.m_results, {});
+    m_trees = std::exchange(from.m_trees, {});
     m_chosen = std::exchange(from.m_chosen, 0);
     m_as = from.m_as;
     from.m_dirty = true;
@@ -410,6 +460,7 @@ void OperationsView::run_as(OperationsAs as)
 void OperationsView::changed()
 {
     m_results.clear();
+    m_trees.clear();
     m_said.clear();
     m_dirty = true;
 }
@@ -571,6 +622,7 @@ std::any OperationsView::step(Picked& one, const std::any& previous, const std::
         copy_values(shown, form->made->second);
     }
     std::any answer = form->made->first.executor(given, ExecutionContext {});
+    m_records = form->made->first.records(answer);
     carry(answer, given);
     return answer;
 }
@@ -582,6 +634,7 @@ std::any OperationsView::run(const std::any& input)
             std::source_location::current(), "OperationsView: nothing is picked");
     }
     m_results.clear();
+    m_trees.clear();
     m_dirty = true;
 
     std::any datum = input;
@@ -597,8 +650,84 @@ std::any OperationsView::run(const std::any& input)
             material = datum;
         }
         keep_numbers(one.name, datum);
+        keep_results(one.name, datum);
     }
     return datum;
+}
+
+void OperationsView::keep_results(const std::string& name, const std::any& answer)
+{
+    AccessorTree tree { .name = name };
+
+    using Lines = std::vector<std::vector<float>>;
+    auto lines = std::make_shared<Lines>();
+    if (const auto* data = std::any_cast<Datum<Data>>(&answer)) {
+        for (const auto& variant : data->data) {
+            auto copy = variant;
+            const auto values = Kakshya::convert_variant<double>(copy);
+            lines->emplace_back(values.begin(), values.end());
+        }
+    } else if (const auto* rows = std::any_cast<Datum<Rows>>(&answer)) {
+        for (const auto& row : rows->data) {
+            lines->emplace_back(row.begin(), row.end());
+        }
+    } else if (const auto* matrix = std::any_cast<Datum<Eigen::MatrixXd>>(&answer)) {
+        for (Eigen::Index column = 0; column < matrix->data.cols(); ++column) {
+            auto& line = lines->emplace_back();
+            for (Eigen::Index row = 0; row < matrix->data.rows(); ++row) {
+                line.push_back(static_cast<float>(matrix->data(row, column)));
+            }
+        }
+    }
+    if (!lines->empty()) {
+        tree.add(accessor<Lines>([lines]() -> std::optional<Lines> { return *lines; }, {}, "output"));
+    }
+
+    if (const auto* group = std::any_cast<Datum<Kakshya::RegionGroup>>(&answer)) {
+        using Spans = std::vector<std::pair<uint64_t, uint64_t>>;
+        auto spans = std::make_shared<Spans>();
+        for (const auto& region : group->data.regions) {
+            if (!region.start_coordinates.empty() && !region.end_coordinates.empty()) {
+                spans->emplace_back(region.start_coordinates[0], region.end_coordinates[0]);
+            }
+        }
+        tree.add(accessor<Spans>([spans]() -> std::optional<Spans> { return *spans; }, {}, "regions"));
+    }
+
+    tree.trees = std::exchange(m_records, {}).trees;
+    m_trees.push_back(std::move(tree));
+}
+
+AccessorTree OperationsView::results(size_t picked) const
+{
+    return picked < m_trees.size() ? m_trees[picked] : AccessorTree {};
+}
+
+bool OperationsView::show_results(size_t picked)
+{
+    const AccessorTree tree = results(picked);
+    if (tree.values.empty() && tree.trees.empty()) {
+        say("nothing to show yet, apply first");
+        return false;
+    }
+
+    static uint64_t next {};
+    const uint64_t number = next++;
+    m_result_window.reset();
+    auto window = std::make_shared<ResultWindow>(
+        Forma::create_surface(
+            Core::WindowCreateInfo { .title = std::format("{} results ({})", tree.name, number + 1), .width = 1100, .height = 900 },
+            std::format("operation_results_{}", number)),
+        tree);
+    window->anchor = window->surface.layer().add(Forma::Element {}.with_name("operation_results").non_interactive()).id();
+    Forma::bridge().spawn_sync(window->surface.layer(), window->anchor,
+        [weak = std::weak_ptr<ResultWindow>(window)] {
+            if (const auto held = weak.lock()) {
+                held->tick();
+            }
+        });
+    m_result_window = std::move(window);
+    return true;
 }
 
 void OperationsView::say(std::string message)
@@ -973,6 +1102,10 @@ void OperationsView::draw_bar(const Kinesis::AABB2D& box)
     }
 
     at += gutter.x;
+    if (!m_picked.empty()) {
+        press(next("results"), "results", "results", false,
+            [](OperationsView& self) { static_cast<void>(self.show_results(self.m_chosen)); });
+    }
     if (m_warned) {
         press(next("add anyway"), "add anyway", "add anyway", true, [](OperationsView& self) {
             if (self.m_warned) {

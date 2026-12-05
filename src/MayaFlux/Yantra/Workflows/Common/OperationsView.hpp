@@ -56,6 +56,11 @@ enum class OperationsAs : uint8_t {
  * picked changes. pipeline(), matrix() and grammar() hand code the instances of
  * each class's first form.
  *
+ * "results" opens a window on what the chosen one gave in the last run: its
+ * numbers or regions, and each record it attached, as a tree. The wheel moves through
+ * what does not fit. A list is drawn in
+ * its row and opens larger when pressed, as Portal::Forma::shape_grip() says.
+ *
  * Use it from the graphics thread, hold it by shared_ptr, build() it, call
  * follow() once a frame and clear() it before letting go.
  *
@@ -122,6 +127,18 @@ public:
     /** @brief Whether a picked operation analyses one channel only, as those backed by a model do. */
     [[nodiscard]] bool takes_one_channel() const;
 
+    /**
+     * @brief What a picked operation gave in the last run: "output" or "regions",
+     *        then a tree for each record. Empty before a run and once the picks change.
+     */
+    [[nodiscard]] AccessorTree results(size_t picked) const;
+
+    /**
+     * @brief Show results() of a picked operation in a window, in place of the one before.
+     * @return False, with problem() saying why, when there is nothing to show.
+     */
+    bool show_results(size_t picked);
+
     /** @brief How many results are drawn. */
     [[nodiscard]] size_t drawn() const { return m_results.size(); }
 
@@ -149,7 +166,7 @@ public:
     [[nodiscard]] const std::string& problem() const { return m_said; }
 
     /**
-     * @brief Where a part is: "add", "close", "category " and its name such as
+     * @brief Where a part is: "results", "add", "close", "category " and its name such as
      *        "category Analyzer", "offer N", "add anyway", "picked N", "up",
      *        "down", "remove", "pipeline", "matrix", "grammar" or an action by
      *        its name. Nothing for what is not shown.
@@ -179,7 +196,10 @@ private:
         float high {};
     };
 
+    struct ResultWindow;
+
     void gather();
+    void keep_results(const std::string& name, const std::any& answer);
     void wipe();
     void drop_config();
     void draw_offers(const Kinesis::AABB2D& box);
@@ -203,6 +223,9 @@ private:
     std::vector<std::vector<OperationRegistry::Entry>> m_offers; ///< The forms of each
     std::vector<Picked> m_picked;
     std::vector<Series> m_results;
+    std::vector<AccessorTree> m_trees; ///< What each step gave, in order
+    AccessorTree m_records; ///< Of the step run last
+    std::shared_ptr<ResultWindow> m_result_window;
     std::vector<Portal::Forma::Mapped<std::vector<float>>> m_curves;
     size_t m_chosen { 0 };
     OperationsAs m_as { OperationsAs::Pipeline };
