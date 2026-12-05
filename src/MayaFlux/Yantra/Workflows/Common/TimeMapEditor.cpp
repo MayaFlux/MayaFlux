@@ -205,13 +205,10 @@ void TimeMapEditor::build(const Kinesis::AABB2D& box)
     const auto button = [&](const std::string& part, const std::string& text, bool lit, std::function<void(TimeMapEditor&)> act) {
         const float wide = metrics.width_of(text);
         const Kinesis::AABB2D place { .min = { at, top - row }, .max = { at + wide, top } };
-        AudioPlayer::button(m_surface, metrics, m_elements, place, text,
-            [weak, act = std::move(act)] {
+        AudioPlayer::button(m_surface, metrics, m_elements, place, text, [weak, act = std::move(act)] {
                 if (const auto self = weak.lock()) {
                     act(*self);
-                }
-            },
-            lit ? k_on : k_button);
+                } }, lit ? k_on : k_button);
         m_parts.emplace_back(part, place);
         at += wide + gap;
     };
@@ -586,8 +583,10 @@ struct TimeMapWindow::State {
 TimeMapWindow::TimeMapWindow(TimeMapSubject subject, const std::string& title)
 {
     static uint64_t next {};
-    auto surface = Forma::create_surface(Core::WindowCreateInfo { .title = title, .width = 900, .height = 600 },
-        std::format("time_map_{}", next++));
+    const uint64_t number = next++;
+    auto surface = Forma::create_surface(
+        Core::WindowCreateInfo { .title = number ? std::format("{} ({})", title, number + 1) : title, .width = 900, .height = 600 },
+        std::format("time_map_{}", number));
     m_state = std::make_shared<State>(State { .surface = surface,
         .editor = std::make_shared<TimeMapEditor>(surface, std::move(subject), TimeMapEditor::Events {}) });
     m_state->anchor = m_state->surface.layer().add(Forma::Element {}.with_name("time_map_window").non_interactive()).id();

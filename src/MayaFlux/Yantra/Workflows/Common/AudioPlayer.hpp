@@ -8,6 +8,7 @@
 #include "MayaFlux/Portal/Forma/Primitives/Navigator.hpp"
 #include "MayaFlux/Portal/Forma/Surface.hpp"
 #include "MayaFlux/Portal/Text/GlyphShapes.hpp"
+#include "MayaFlux/Yantra/Workflows/Common/CaptureSubject.hpp"
 #include "MayaFlux/Yantra/Workflows/Common/TimeMapEditor.hpp"
 
 namespace MayaFlux::Kriya {
@@ -113,6 +114,7 @@ struct AudioVoice {
 struct AudioSource : std::enable_shared_from_this<AudioSource> {
     std::string name;
     std::shared_ptr<Kakshya::DynamicSoundStream> stream;
+    std::optional<CaptureRecipe> made_from; ///< How it was captured, when it was
     uint64_t length { 0 };
     double rate { 48000.0 };
     float peak { 1.0F };
@@ -218,6 +220,8 @@ inline constexpr size_t k_audio_lanes = 5;
  * @class AudioPlayer
  * @brief The waveform of a source with its regions, time axis, playhead and play controls.
  *
+ * With Events::recapture set, "recapture" stands beside play.
+ *
  * The view of one AudioSource in a stretch of a surface. It plays nothing itself:
  * its controls write the source and call Events, and it follows the source's voice.
  * Right drag selects, scroll zooms, middle drag pans, a left press on a region
@@ -265,6 +269,7 @@ public:
         std::function<void()> play; ///< Start or stop playing the source
         std::function<void()> switched; ///< Turn into the other view
         std::function<void()> selected; ///< The selection changed
+        std::function<void()> recapture; ///< Capture it again. Without one there is no button
     };
 
     /** @brief A filled rounded box that takes no input. @return Its id, also added to @p owned. */
@@ -322,7 +327,7 @@ public:
     void set_active(bool active);
 
     /**
-     * @brief Where a part of it is: "time", "play", "switch", "zoom out", "zoom",
+     * @brief Where a part of it is: "time", "play", "recapture", "switch", "zoom out", "zoom",
      *        "zoom in", or a lane by its name, "waveform", "spectrogram", "pitch",
      *        "marks" or "voices". Of the voices, "add voice", "play voices", and
      *        for voice N from 1, "voice N bar", "voice N play", "voice N restart",

@@ -938,9 +938,13 @@ void AudioPlayer::build_controls()
     };
 
     button(m_surface, m_metrics, m_elements, side_box(0), source.name, asks(&Events::pressed));
-    button(m_surface, m_metrics, m_elements, side_box(1), "", asks(&Events::play));
-    m_play_icon = glyph(m_surface, m_elements, side_box(1), k_play_shape);
-    m_stop_icon = glyph(m_surface, m_elements, side_box(1), k_stop_shape);
+    const auto play_box = m_events.recapture ? side_box(1, 0, 1) : side_box(1);
+    button(m_surface, m_metrics, m_elements, play_box, "", asks(&Events::play));
+    m_play_icon = glyph(m_surface, m_elements, play_box, k_play_shape);
+    m_stop_icon = glyph(m_surface, m_elements, play_box, k_stop_shape);
+    if (m_events.recapture) {
+        button(m_surface, m_metrics, m_elements, side_box(1, 1, 2), "recapture", asks(&Events::recapture));
+    }
     m_surface.layer().set_visible(m_stop_icon, false);
 
     const auto loop_box = side_box(2, 0, 1);
@@ -1635,7 +1639,10 @@ std::optional<Kinesis::AABB2D> AudioPlayer::area(std::string_view part) const
         return m_map->area(part.substr(4));
     }
     if (part == "play") {
-        return side_box(1);
+        return m_events.recapture ? side_box(1, 0, 1) : side_box(1);
+    }
+    if (part == "recapture" && m_events.recapture) {
+        return side_box(1, 1, 2);
     }
     if (part == "switch") {
         return side_box(2, 1, 2);

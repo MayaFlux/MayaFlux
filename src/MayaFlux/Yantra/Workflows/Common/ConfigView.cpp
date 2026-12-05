@@ -287,13 +287,10 @@ void ConfigView::build_stage()
     const std::string path = m_selected;
     const auto button = [&](const std::string& part, const std::string& text, const Kinesis::AABB2D& place, bool lit,
                             std::function<void(ConfigView&)> act) {
-        AudioPlayer::button(m_surface, metrics, m_stage_elements, place, text,
-            [weak, act = std::move(act)] {
+        AudioPlayer::button(m_surface, metrics, m_stage_elements, place, text, [weak, act = std::move(act)] {
                 if (const auto self = weak.lock()) {
                     act(*self);
-                }
-            },
-            lit ? k_on : k_button);
+                } }, lit ? k_on : k_button);
         m_stage_parts.emplace_back("stage " + part, place);
     };
     const auto assign = [path](std::function<std::any(const Accessor&)> make) {
@@ -656,8 +653,10 @@ struct ConfigWindow::State {
 ConfigWindow::ConfigWindow(AccessorTree tree, std::vector<ConfigAction> actions, const std::string& title)
 {
     static uint64_t next {};
-    auto surface = Forma::create_surface(Core::WindowCreateInfo { .title = title, .width = 900, .height = 560 },
-        std::format("config_view_{}", next++));
+    const uint64_t number = next++;
+    auto surface = Forma::create_surface(
+        Core::WindowCreateInfo { .title = number ? std::format("{} ({})", title, number + 1) : title, .width = 900, .height = 560 },
+        std::format("config_view_{}", number));
     m_state = std::make_shared<State>(State { .surface = surface,
         .view = std::make_shared<ConfigView>(surface, std::move(tree), std::move(actions)) });
     m_state->anchor = m_state->surface.layer().add(Forma::Element {}.with_name("config_window").non_interactive()).id();
