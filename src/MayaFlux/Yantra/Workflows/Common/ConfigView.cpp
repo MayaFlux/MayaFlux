@@ -226,9 +226,14 @@ void ConfigView::build_list()
         m_surface.layer().set_visible(row.highlight, line.value && line.path == m_selected);
         m_surface.layer().set_interactive(face, true);
 
-        const Kinesis::AABB2D named { .min = { place.min.x + indent * static_cast<float>(line.depth), place.min.y }, .max = { values, place.max.y } };
-        AudioPlayer::label(m_surface, metrics, m_list_elements, named,
-            line.value ? line.name : std::format("{} {}", line.open ? "-" : "+", line.name));
+        Kinesis::AABB2D named { .min = { place.min.x + indent * static_cast<float>(line.depth), place.min.y }, .max = { values, place.max.y } };
+        if (!line.value) {
+            const float wide = metrics.row * metrics.pixel.x / metrics.pixel.y;
+            AudioPlayer::glyph(m_surface, m_list_elements, { .min = named.min, .max = { named.min.x + wide, named.max.y } },
+                line.open ? std::span<const glm::vec2>(k_down_shape) : std::span<const glm::vec2>(k_play_shape));
+            named.min.x += wide;
+        }
+        AudioPlayer::label(m_surface, metrics, m_list_elements, named, line.name);
         if (line.value && line.value->as<bool>()) {
             row.shown = brief(*line.value);
             row.tick = tick_at(m_surface, m_list_elements,

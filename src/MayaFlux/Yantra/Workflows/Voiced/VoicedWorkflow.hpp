@@ -102,6 +102,7 @@ struct VoicedOptions {
  * here. Its name is only what is shown, and two may read alike. A call given a
  * source that is not held does nothing.
  *
+ * "-" beside "+" in the toolbar removes the active source.
  * "+" in the toolbar opens a Common::CaptureWindow. "recapture" beside a stream's
  * play button opens one set as that stream was captured. For a stream that was
  * not captured it is set to the first input channel, with the stream itself
@@ -118,8 +119,11 @@ struct VoicedOptions {
  * Operations backed by a model are given channel 0 of a stream with more.
  *
  * - Right drag selects. A right press clears. Scroll zooms, middle drag pans.
- * - Left drag on the waveform draws a level curve, 0 at the bottom, unchanged in
- *   the middle, twice at the top. Left drag on the pitch plot draws the pitch
+ * - Left press on a plot sets where playing starts, and a drag scrubs, heard as it
+ *   moves. A new selection drops it. Playing goes from there to the end of the
+ *   selection it lies in, which a loop goes round, else to the end of the source.
+ * - Shift and left drag on the waveform draws a level curve, 0 at the bottom, unchanged in
+ *   the middle, twice at the top. Shift and left drag on the pitch plot draws the pitch
  *   wanted, 47 to 2094 Hz by octaves. apply() renders both into a new stream.
  * - Left press on a region takes it, and opens what it carries of a PhonemeEvent
  *   and SpeechPresence in a window of its own.
@@ -178,6 +182,17 @@ public:
      * @throws std::invalid_argument When there is no stream or it holds nothing.
      */
     std::shared_ptr<Common::AudioSource> add(std::shared_ptr<Kakshya::DynamicSoundStream> stream, std::string name);
+
+    /**
+     * @brief Stop a source and drop it, as Common::AudioSource::release() does.
+     *
+     * The one after it, or else before, becomes active. A capture window opened to
+     * capture it again is closed. With a view, the release follows on the next
+     * frame. The stream itself is freed once nothing else holds it.
+     *
+     * @return False for a source that is not held.
+     */
+    bool remove(const std::shared_ptr<Common::AudioSource>& source);
 
     /**
      * @brief Hold the stream an operation or matrix answered with.
@@ -316,7 +331,7 @@ public:
     /** @brief The pitch heard in a source, in Hz by frame, 0 where none was. */
     [[nodiscard]] std::vector<std::pair<uint64_t, double>> pitch(const std::shared_ptr<Common::AudioSource>& source) const;
 
-    /** @brief Play the active stream's selection, or what is shown of it. */
+    /** @brief Play the active stream from its position, else its selection, else what is shown of it. */
     void play();
 
     void stop();

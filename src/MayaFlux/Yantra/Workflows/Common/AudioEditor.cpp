@@ -252,6 +252,9 @@ void AudioEditor::pressed(glm::vec2 at)
 {
     AudioPlayer::pressed(at);
     m_stroking.reset();
+    if ((m_surface.ctx().modifiers() & IO::Modifiers::Shift) == IO::Modifiers {}) {
+        return;
+    }
     for (const AudioLane lane : { AudioLane::Waveform, AudioLane::Pitch }) {
         if (within(lane, at)) {
             m_stroking = { lane, at };

@@ -4,6 +4,7 @@
 #include "MayaFlux/Kakshya/Source/DynamicSoundStream.hpp"
 #include "MayaFlux/Kinesis/Spatial/Bounds.hpp"
 #include "MayaFlux/Kriya/PipelineHelpers/TapSetting.hpp"
+#include "MayaFlux/Portal/Forma/Pastelle/Palette.hpp"
 #include "MayaFlux/Portal/Forma/Primitives/Mapped.hpp"
 #include "MayaFlux/Portal/Forma/Primitives/Navigator.hpp"
 #include "MayaFlux/Portal/Forma/Surface.hpp"
@@ -33,14 +34,12 @@ inline constexpr uint32_t k_audio_window = 1024;
 /** @brief Bands of that spectrum. */
 inline constexpr uint32_t k_audio_bands = 64;
 
-inline constexpr glm::vec4 k_ground { 0.11F, 0.12F, 0.15F, 1.0F };
-inline constexpr glm::vec4 k_panel { 0.065F, 0.072F, 0.095F, 1.0F };
-inline constexpr glm::vec4 k_lane { 0.035F, 0.04F, 0.055F, 1.0F };
-inline constexpr glm::vec4 k_button { 0.17F, 0.19F, 0.25F, 1.0F };
-inline constexpr glm::vec4 k_on { 0.2F, 0.55F, 0.4F, 1.0F };
-inline constexpr glm::vec4 k_fill { 0.27F, 0.4F, 0.6F, 1.0F };
-inline constexpr glm::vec4 k_edge { 0.95F, 0.7F, 0.25F, 1.0F };
-inline constexpr glm::vec4 k_text { 0.88F, 0.88F, 0.9F, 1.0F };
+/** @brief The colours of the audio views. What is plotted keeps colours of its own. */
+[[nodiscard]] inline const Portal::Forma::Pastelle::Palette& palette()
+{
+    static const Portal::Forma::Pastelle::Palette made = Portal::Forma::Pastelle::make_palette();
+    return made;
+}
 
 using Portal::Text::k_back_shape;
 using Portal::Text::k_bar_shape;
@@ -135,6 +134,7 @@ struct AudioSource : std::enable_shared_from_this<AudioSource> {
     std::shared_ptr<Kakshya::RegionGroup> marked; ///< The one of groups that marking adds to, made when first used
     std::optional<std::pair<std::shared_ptr<Kakshya::RegionGroup>, size_t>> taken; ///< A group and a region of it
     std::optional<Stretch> selected;
+    std::optional<uint64_t> position; ///< Where playing starts, set by a press on a plot, dropped by a new selection
     Stretch view { 0, 0 };
 
     bool loop { false };
@@ -155,6 +155,13 @@ struct AudioSource : std::enable_shared_from_this<AudioSource> {
     std::array<bool, 3> hidden {}; ///< The editor's waveform, spectrogram and pitch
 
     [[nodiscard]] MAYAFLUX_API bool sounding() const;
+
+    /**
+     * @brief Stop it and let go of its stream, its pipelines and their buffers,
+     *        its voices, regions, curves and what was measured. No view of it
+     *        may be drawn afterwards, and it takes no new voice.
+     */
+    MAYAFLUX_API void release();
 
     /**
      * @brief A looping voice over a stretch, on the first output, at the source's
@@ -251,7 +258,9 @@ enum class VoicePart : uint8_t {
  *
  * The view of one AudioSource in a stretch of a surface. It plays nothing itself:
  * its controls write the source and call Events, and it follows the source's voice.
- * Right drag selects, scroll zooms, middle drag pans, a left press on a region
+ * Right drag selects, scroll zooms, middle drag pans. A left press on a plot sets
+ * where playing starts and a drag moves it along, which the playhead shows. With
+ * Shift held it is left to an editor. A left press on a region
  * takes it and selects its frames, so that playing plays it. Regions that overlap are stacked in rows, each a line of text high,
  * and the waveform takes the rest. "-", the slider and "+" zoom about the middle of what
  * is shown.
@@ -298,6 +307,8 @@ public:
         std::function<void()> selected; ///< The selection changed
         std::function<void()> recapture; ///< Capture it again. Without one there is no button
         std::function<void()> taken; ///< A press took a region
+        std::function<void()> sought; ///< A press or drag on a plot set the source's position
+        std::function<void()> released; ///< That press or drag ended
     };
 
     /** @brief A filled rounded box that takes no input. @return Its id, also added to @p owned. */
@@ -306,7 +317,7 @@ public:
 
     /** @brief One line of text centred up and down within a box and set in from its left. */
     static Label label(Portal::Forma::Surface& surface, const Metrics& metrics, std::vector<uint32_t>& owned,
-        const Kinesis::AABB2D& box, const std::string& content, const glm::vec4& color = k_text);
+        const Kinesis::AABB2D& box, const std::string& content, const glm::vec4& color = palette().text);
 
     static void relabel(Portal::Forma::Surface& surface, const Metrics& metrics, Label& text,
         const Kinesis::AABB2D& box, const std::string& content);
@@ -314,7 +325,7 @@ public:
     /** @brief A box with text that calls @p act on a left press. */
     static Label button(Portal::Forma::Surface& surface, const Metrics& metrics, std::vector<uint32_t>& owned,
         const Kinesis::AABB2D& box, const std::string& content, std::function<void()> act,
-        const glm::vec4& color = k_button);
+        const glm::vec4& color = palette().control);
 
     /**
      * @brief A filled icon centred in a box, as tall as most of it. It takes no input.
@@ -409,6 +420,9 @@ protected:
     virtual void pressed(glm::vec2 at);
     virtual void dragged(glm::vec2 at);
 
+    /** @brief Whether a point is on the waveform, spectrogram or pitch. */
+    [[nodiscard]] bool on_plot(glm::vec2 at) const;
+
     [[nodiscard]] bool open(AudioLane lane) const { return m_open[static_cast<size_t>(lane)]; }
     [[nodiscard]] const Kinesis::AABB2D& lane_box(AudioLane lane) const { return m_boxes[static_cast<size_t>(lane)]; }
     [[nodiscard]] bool within(AudioLane lane, glm::vec2 at) const;
@@ -438,6 +452,7 @@ private:
     [[nodiscard]] Kinesis::AABB2D tick_box(size_t index) const;
     void build_controls();
     void listen();
+    void seek(float x);
     void attach();
     void draw_wave();
     void draw_regions();
@@ -504,6 +519,7 @@ private:
     std::vector<uint32_t> m_voice_laid; ///< What the rows were laid out for
     std::vector<uint64_t> m_voice_drawn; ///< The stretches the bars show
     std::optional<Grab> m_grab;
+    bool m_seeking { false }; ///< A plot is held, so the playhead follows the pointer
     std::shared_ptr<TimeMapEditor> m_map;
     bool m_heads_shown { false };
 };

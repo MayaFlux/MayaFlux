@@ -840,9 +840,12 @@ void OperationsView::draw_offers(const Kinesis::AABB2D& box)
                     self->m_dirty = true;
                 }
             });
+            const float at = place.min.x + 0.5F * gutter.x;
+            const float wide = metrics.row * metrics.pixel.x / metrics.pixel.y;
+            AudioPlayer::glyph(m_surface, m_elements, { .min = { at, place.min.y }, .max = { at + wide, place.max.y } },
+                open ? std::span<const glm::vec2>(k_down_shape) : std::span<const glm::vec2>(k_play_shape));
             AudioPlayer::label(m_surface, metrics, m_elements,
-                { .min = { place.min.x + 0.5F * gutter.x, place.min.y }, .max = place.max },
-                std::format("{} {}", open ? "-" : "+", title), m_look.heading);
+                { .min = { at + wide, place.min.y }, .max = place.max }, std::string(title), m_look.heading);
             m_parts.emplace_back(std::format("category {}", title), place);
             continue;
         }

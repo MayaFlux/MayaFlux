@@ -41,6 +41,22 @@ namespace {
 
     constexpr std::array<std::string_view, k_plots> k_plot_names { "waveform", "spectrogram", "pitch" };
 
+    /** Share of the way to the pointer a scrub moves at each reading of its map. */
+    constexpr double k_scrub_follow = 0.5;
+
+    /** From where the target was towards where it is, so sound is heard while it moves. */
+    Kinesis::TimeMap scrub_map(std::shared_ptr<const double> target)
+    {
+        const double start = *target;
+        return { .fn = [target = std::move(target), at = start, last = 0.0](const double& seconds) mutable {
+            if (seconds > last) {
+                last = seconds;
+                at += k_scrub_follow * (*target - at);
+            }
+            return at;
+        } };
+    }
+
 } // namespace
 
 struct VoicedWorkflow::State {
@@ -76,9 +92,14 @@ struct VoicedWorkflow::State {
     std::shared_ptr<Common::OperationsView> column; ///< The operations on a surface with no window
     bool column_shown { false };
 
-    std::vector<std::unique_ptr<Common::CaptureWindow>> captures;
+    /** Each with the source it was opened to capture again, if any. */
+    std::vector<std::pair<std::weak_ptr<AudioSource>, std::unique_ptr<Common::CaptureWindow>>> captures;
+    std::vector<std::shared_ptr<AudioSource>> removed; ///< Released once no view draws them
     std::vector<std::unique_ptr<VoicedWorkflow>> spawned; ///< Made by "new Voiced"
     std::unique_ptr<Common::TreeWindow> records_window; ///< Of the region pressed last
+    std::shared_ptr<double> scrub_target; ///< The frame a scrub heads for, while a plot is held
+    std::weak_ptr<AudioSource> scrubbed;
+    bool resume_after_scrub { false };
 
     State(const std::shared_ptr<Vruta::TaskScheduler>& on_scheduler,
         const std::shared_ptr<Buffers::BufferManager>& manager, VoicedOptions given)
@@ -183,7 +204,7 @@ struct VoicedWorkflow::State {
         if ((old && !holds(old)) || !on_scheduler || !manager || !Forma::is_initialized()) {
             return nullptr;
         }
-        std::erase_if(captures, [](const auto& window) { return !window->open(); });
+        std::erase_if(captures, [](const auto& one) { return !one.second->open(); });
 
         auto held = std::make_shared<std::weak_ptr<Common::CaptureSubject>>();
         const auto send = [weak = self, held](auto act) {
@@ -226,7 +247,7 @@ struct VoicedWorkflow::State {
                 }
             }
         }
-        captures.push_back(std::move(window));
+        captures.emplace_back(old, std::move(window));
         return subject;
     }
 
@@ -486,6 +507,54 @@ struct VoicedWorkflow::State {
         return source;
     }
 
+    /**
+     * Stop a source and drop it. Its resources are let go of at once with no view,
+     * otherwise after the views have been made again without it.
+     */
+    bool remove(const std::shared_ptr<AudioSource>& source)
+    {
+        static_cast<void>(adopt());
+        const auto found = std::ranges::find(sources, source);
+        if (found == sources.end()) {
+            return false;
+        }
+        const std::shared_ptr<AudioSource> gone = *found;
+        const auto at = static_cast<size_t>(found - sources.begin());
+
+        if (scrubbed.lock() == gone) {
+            end_scrub();
+        }
+        if (gone->audition) {
+            gone->audition->stop(0);
+        }
+        gone->stop_voices();
+        gone->map_windows.clear();
+        std::erase_if(captures, [&gone](const auto& one) { return one.first.lock() == gone; });
+
+        sources.erase(found);
+        if (active == gone) {
+            records_window.reset();
+            active = sources.empty() ? nullptr : sources[std::min(at, sources.size() - 1)];
+        }
+        first_shown = std::min(first_shown, sources.empty() ? 0 : sources.size() - 1);
+
+        if (surface) {
+            removed.push_back(gone);
+            rearrange = true;
+        } else {
+            gone->release();
+        }
+        return true;
+    }
+
+    void release_removed()
+    {
+        for (const auto& source : removed) {
+            source->release();
+        }
+        removed.clear();
+    }
+
     /** Take in what add() queued. */
     bool adopt()
     {
@@ -509,7 +578,7 @@ struct VoicedWorkflow::State {
     }
 
     void button(const Kinesis::AABB2D& box, const std::string& name, std::function<void(State&)> act,
-        const glm::vec4& color = Common::k_button)
+        const glm::vec4& color = Common::palette().control)
     {
         AudioPlayer::button(*surface, metrics, fixed, box, name, [weak = self, act = std::move(act)] {
             if (const auto state = weak.lock(); state && !state->closed) {
@@ -542,7 +611,7 @@ struct VoicedWorkflow::State {
             : 0.0F;
         edge = 1.0F - metrics.margin.x - beside;
 
-        AudioPlayer::dress(*surface, fixed, { .min = { -1.0F, -1.0F }, .max = { 1.0F, 1.0F } }, Common::k_ground, 0.0F);
+        AudioPlayer::dress(*surface, fixed, { .min = { -1.0F, -1.0F }, .max = { 1.0F, 1.0F } }, Common::palette().ground, 0.0F);
 
         float at = -1.0F + metrics.margin.x;
         const auto icon = [this, &at](std::span<const glm::vec2> shape, void (*act)(State&)) {
@@ -560,6 +629,7 @@ struct VoicedWorkflow::State {
         using Act = void (*)(State&);
         std::vector<std::pair<std::string_view, Act>> buttons {
             { "+", [](State& state) { static_cast<void>(state.capture({})); } },
+            { "-", [](State& state) { static_cast<void>(state.remove(state.active)); } },
             { "Mark", [](State& state) { state.mark(); } },
             { "Delete Mark", [](State& state) { state.erase(); } },
         };
@@ -582,7 +652,7 @@ struct VoicedWorkflow::State {
             for (size_t plot = 0; plot < plots.size(); ++plot) {
                 const std::string name(k_plot_names[plot]);
                 const auto box = toolbar_box(at, at + metrics.width_of(name));
-                button(box, name, [plot](State& state) { state.show_plot(plot, !state.plots[plot]); }, plots[plot] ? Common::k_on : Common::k_button);
+                button(box, name, [plot](State& state) { state.show_plot(plot, !state.plots[plot]); }, plots[plot] ? Common::palette().chosen_edge : Common::palette().control);
                 at = box.max.x + metrics.gap.x;
             }
 
@@ -593,8 +663,7 @@ struct VoicedWorkflow::State {
                     state.close_operations();
                 } else {
                     static_cast<void>(state.open_operations());
-                }
-            }, column_shown ? Common::k_on : Common::k_button);
+                } }, column_shown ? Common::palette().chosen_edge : Common::palette().control);
             at = operations_box.max.x;
         }
 
@@ -639,6 +708,8 @@ struct VoicedWorkflow::State {
                 static_cast<void>(state.capture(source));
             }),
             .taken = with([](State& state) { state.open_records(); }),
+            .sought = on([](State& state, const std::shared_ptr<AudioSource>& source) { state.scrub(source); }),
+            .released = with([](State& state) { state.release_scrub(); }),
         };
         if (source->editing) {
             return std::make_shared<AudioEditor>(*surface, source, std::move(events), plots);
@@ -716,7 +787,7 @@ struct VoicedWorkflow::State {
             });
         };
         key(IO::Keys::Space, [](State& state) {
-            state.active && state.active->sounding() ? state.stop() : state.play();
+            state.active&& state.active->sounding() ? state.stop() : state.play();
         });
         key(IO::Keys::L, [](State& state) {
             if (const auto here = state.view_of(state.active)) {
@@ -790,9 +861,10 @@ struct VoicedWorkflow::State {
             chrome();
             rearrange = true;
         }
-        if (added || std::exchange(rearrange, false)) {
+        if (std::exchange(rearrange, false) || added) {
             arrange();
         }
+        release_removed();
         if (column) {
             column->follow();
         }
@@ -1178,32 +1250,105 @@ struct VoicedWorkflow::State {
         redraw_active();
     }
 
+    /** A pipeline of its own on the first output, in place of what the source was auditioning. */
+    [[nodiscard]] bool open_audition(AudioSource& source)
+    {
+        const auto on_scheduler = scheduler.lock();
+        const auto manager = buffers.lock();
+        if (!on_scheduler || !manager) {
+            return false;
+        }
+        source.audition = std::make_shared<Kriya::SamplingPipeline>(source.stream, *manager, on_scheduler, 0,
+            manager->get_buffer_size(Buffers::ProcessingToken::AUDIO_BACKEND));
+        source.audition->build();
+        return true;
+    }
+
+    /**
+     * From the position when there is one: to the end of the selection it lies in,
+     * which a loop goes round, else to the end of the source. Otherwise the
+     * selection, or what is shown.
+     */
     void play()
     {
         const auto here = active;
-        const auto on_scheduler = scheduler.lock();
-        const auto manager = buffers.lock();
-        if (!here || !on_scheduler || !manager) {
+        if (!here) {
             return;
         }
-        const Stretch stretch = here->selected.value_or(here->view);
-        if (stretch.second <= stretch.first + 1) {
+        Stretch stretch = here->selected.value_or(here->view);
+        uint64_t from = stretch.first;
+        if (const auto at = here->position) {
+            if (!here->selected || *at < stretch.first || *at >= stretch.second) {
+                stretch = { *at, here->length };
+            }
+            from = *at;
+        }
+        if (stretch.second <= from + 1) {
             return;
         }
         stop();
-        here->audition = std::make_shared<Kriya::SamplingPipeline>(here->stream, *manager, on_scheduler, 0,
-            manager->get_buffer_size(Buffers::ProcessingToken::AUDIO_BACKEND));
-        here->audition->build();
-        auto slice = Kakshya::StreamSlice::from_frame_range(here->stream, stretch.first, stretch.second - 1);
+        if (!open_audition(*here)) {
+            return;
+        }
+        auto slice = Kakshya::StreamSlice::from_frame_range(here->stream, from, stretch.second - 1);
         slice.source_channel = 0;
         slice.speed = here->speed;
         slice.scale = here->volume;
         here->audition->load(0, std::move(slice));
         here->loop ? here->audition->play_continuous(0) : here->audition->play(0);
+        here->audition->slice(0).region.start_coordinates[0] = stretch.first;
+    }
+
+    /** Head for the source's position, heard on the way. What was playing plays again on release. */
+    void scrub(const std::shared_ptr<AudioSource>& source)
+    {
+        if (!source->position) {
+            return;
+        }
+        if (scrub_target && scrubbed.lock() == source) {
+            *scrub_target = static_cast<double>(*source->position);
+            return;
+        }
+        const bool resume = source->sounding();
+        stop();
+        if (!open_audition(*source)) {
+            return;
+        }
+        resume_after_scrub = resume;
+        scrubbed = source;
+        scrub_target = std::make_shared<double>(static_cast<double>(*source->position));
+        auto slice = Kakshya::StreamSlice::from_frame_range(source->stream, 0, source->length - 1);
+        slice.source_channel = 0;
+        slice.scale = source->volume;
+        slice.with_time_map(scrub_map(scrub_target));
+        source->audition->load(0, std::move(slice));
+        source->audition->play(0);
+    }
+
+    void release_scrub()
+    {
+        if (!scrub_target) {
+            return;
+        }
+        const bool resume = resume_after_scrub;
+        stop();
+        if (resume) {
+            play();
+        }
+    }
+
+    void end_scrub()
+    {
+        if (const auto source = scrubbed.lock(); scrub_target && source && source->audition) {
+            source->audition->stop(0);
+        }
+        scrub_target.reset();
+        resume_after_scrub = false;
     }
 
     void stop()
     {
+        end_scrub();
         if (const auto here = active; here && here->audition) {
             here->audition->stop(0);
         }
@@ -1211,6 +1356,7 @@ struct VoicedWorkflow::State {
 
     void stop_all()
     {
+        end_scrub();
         for (const auto& source : sources) {
             if (source->audition) {
                 source->audition->stop(0);
@@ -1239,6 +1385,7 @@ struct VoicedWorkflow::State {
             one->clear();
         }
         views.clear();
+        release_removed();
         operations_window.reset();
         if (column) {
             column->clear();
@@ -1338,6 +1485,8 @@ std::shared_ptr<Common::AudioSource> VoicedWorkflow::add(std::shared_ptr<Kakshya
     return source;
 }
 
+bool VoicedWorkflow::remove(const std::shared_ptr<Common::AudioSource>& source) { return m_state->remove(source); }
+
 std::shared_ptr<Common::AudioSource> VoicedWorkflow::add(const ContainerIO& answer, std::string name)
 {
     return add(std::dynamic_pointer_cast<Kakshya::DynamicSoundStream>(answer.data), std::move(name));
@@ -1410,6 +1559,9 @@ void VoicedWorkflow::select(uint64_t first, uint64_t end)
     }
     end = std::min(end, here->length);
     here->selected = end > first ? std::optional<Stretch> { { first, end } } : std::nullopt;
+    if (here->selected) {
+        here->position.reset();
+    }
     if (const auto view = m_state->view_of(here)) {
         view->show_selection();
     }

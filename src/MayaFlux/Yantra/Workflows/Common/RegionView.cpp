@@ -92,7 +92,7 @@ void RegionView::draw(const Stretch& shown, std::optional<size_t> taken)
         const float to = std::max(x_of(region.end_coordinates[0] + 1, shown), from + m_metrics.pixel.x);
         const float top = m_box.max.y - tall * static_cast<float>(row_of[i]);
         const float bottom = top - tall + between;
-        const glm::vec4 color = taken == i ? k_edge : k_fill;
+        const glm::vec4 color = taken == i ? palette().chosen_edge : palette().chosen_wash;
         boxes.insert(boxes.end(), { from, to, bottom, top, color.r, color.g, color.b });
 
         const std::string text = region.label.value_or("");

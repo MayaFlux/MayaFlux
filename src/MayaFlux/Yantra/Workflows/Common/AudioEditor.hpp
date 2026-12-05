@@ -23,7 +23,7 @@ inline constexpr float k_pitch_sure = 0.5F;
  * @class AudioEditor
  * @brief The player of a source, with its spectrogram and pitch, and curves drawn over it.
  *
- * A left drag on the waveform draws the source's level curve and on the pitch
+ * With Shift held, a left drag on the waveform draws the source's level curve and on the pitch
  * plot its pitch curve. Applying them is up to whoever holds the editor.
  */
 class MAYAFLUX_API AudioEditor : public AudioPlayer {

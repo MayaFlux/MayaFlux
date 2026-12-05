@@ -198,7 +198,7 @@ void TimeMapEditor::build(const Kinesis::AABB2D& box)
     m_pixel = metrics.pixel;
     const float row = metrics.row;
     const float gap = metrics.gap.x;
-    AudioPlayer::dress(m_surface, m_elements, box, k_ground, 6.0F);
+    AudioPlayer::dress(m_surface, m_elements, box, palette().ground, 6.0F);
 
     const std::weak_ptr<TimeMapEditor> weak = weak_from_this();
     float at = box.min.x + gap;
@@ -209,7 +209,7 @@ void TimeMapEditor::build(const Kinesis::AABB2D& box)
         AudioPlayer::button(m_surface, metrics, m_elements, place, text, [weak, act = std::move(act)] {
                 if (const auto self = weak.lock()) {
                     act(*self);
-                } }, lit ? k_on : k_button);
+                } }, lit ? palette().chosen_edge : palette().control);
         at += wide + gap;
         return place;
     };
@@ -265,9 +265,9 @@ void TimeMapEditor::build(const Kinesis::AABB2D& box)
     m_graph = { .min = { m_side.max.x + (side > 0.0F ? gap : 0.0F), floor }, .max = { box.max.x - gap, top } };
     const Kinesis::AABB2D panel = m_graph;
     if (side > 0.0F) {
-        AudioPlayer::dress(m_surface, m_elements, m_side, k_lane, 0.0F);
+        AudioPlayer::dress(m_surface, m_elements, m_side, palette().well, 0.0F);
     }
-    AudioPlayer::dress(m_surface, m_elements, panel, k_lane, 0.0F);
+    AudioPlayer::dress(m_surface, m_elements, panel, palette().well, 0.0F);
     const glm::vec2 inset = k_inset_pixels * m_pixel;
     m_graph = { .min = panel.min + inset, .max = panel.max - inset };
     m_side.min.y = m_graph.min.y;
