@@ -1,5 +1,7 @@
 #pragma once
 
+#include "MayaFlux/Portal/Text/GlyphBitmap.hpp"
+#include "MayaFlux/Portal/Text/GlyphShapes.hpp"
 #include "MayaFlux/Portal/Text/TextEdit.hpp"
 #include "MayaFlux/Portal/Text/TypeSetter.hpp"
 

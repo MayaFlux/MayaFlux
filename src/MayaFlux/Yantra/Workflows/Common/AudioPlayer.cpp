@@ -594,14 +594,16 @@ uint32_t AudioPlayer::dress(Forma::Surface& surface, std::vector<uint32_t>& owne
 }
 
 AudioPlayer::Label AudioPlayer::label(Forma::Surface& surface, const Metrics& metrics, std::vector<uint32_t>& owned,
-    const Kinesis::AABB2D& box, const std::string& content)
+    const Kinesis::AABB2D& box, const std::string& content, const glm::vec4& color)
 {
     const std::string shown = fitted(metrics, box, content);
     const auto area = text_box(metrics, box, shown);
+    auto params = type(surface, area);
+    params.color = color;
     auto element = Forma::Element {}
                        .with_bounds(area)
                        .with_buffer(Forma::slice(surface))
-                       .with_text(shown, type(surface, area), area);
+                       .with_text(shown, params, area);
     element.non_interactive();
     const uint32_t id = surface.layer().add(element).id();
     owned.push_back(id);

@@ -8,7 +8,6 @@
  * by defining its macro before this include:
  * - MAYAFLUX_WORKFLOW_NO_GRANULAR: the granular workflow
  * - MAYAFLUX_WORKFLOW_NO_VISION: the vision workflow
- * - MAYAFLUX_WORKFLOW_NO_VOICED: the voiced workflow
  * - MAYAFLUX_COMPUTE_NO_MATRIX: compute matrix, grammar, pipeline and the CPU
  *   analyzers, extractors, sorters and transformers
  * - MAYAFLUX_COMPUTE_NO_GPU: shader execution and the GPU analyzer,
@@ -27,11 +26,6 @@ using namespace MayaFlux::Yantra;
 
 #ifndef MAYAFLUX_WORKFLOW_NO_VISION
 #include "MayaFlux/Yantra/Workflows/Vision/VisionWorkflow.hpp"
-using namespace MayaFlux::Yantra;
-#endif
-
-#ifndef MAYAFLUX_WORKFLOW_NO_VOICED
-#include "MayaFlux/Yantra/Workflows/Voiced/VoicedWorkflow.hpp"
 using namespace MayaFlux::Yantra;
 #endif
 

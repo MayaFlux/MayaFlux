@@ -52,7 +52,8 @@ LayoutResult lay_out(
             }
             prewarm_offset += n;
 
-            if (prewarm_codepoint >= 0 && !is_control(static_cast<uint32_t>(prewarm_codepoint))) {
+            if (prewarm_codepoint >= 0
+                && (!is_control(static_cast<uint32_t>(prewarm_codepoint)) || atlas.has_glyph(static_cast<uint32_t>(prewarm_codepoint)))) {
                 atlas.get_or_rasterize(static_cast<FT_ULong>(prewarm_codepoint));
             }
         }
@@ -101,7 +102,7 @@ LayoutResult lay_out(
             continue;
         }
 
-        if (is_control(static_cast<uint32_t>(codepoint))) {
+        if (is_control(static_cast<uint32_t>(codepoint)) && !atlas.has_glyph(static_cast<uint32_t>(codepoint))) {
             if (codepoint == '\t' && tab_width > 0) {
                 const GlyphMetrics* space = atlas.get_or_rasterize(static_cast<FT_ULong>(' '));
                 const float stop_width = space && space->advance_x > 0

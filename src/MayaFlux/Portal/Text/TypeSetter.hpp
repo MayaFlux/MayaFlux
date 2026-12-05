@@ -108,7 +108,8 @@ struct LayoutResult {
  * Co (private use) via utf8proc_category(). This is the one fact every
  * Portal::Text consumer (layout, raw-string editing) shares about a
  * codepoint; what each does in response - skip, reposition a pen, refuse an
- * insertion - is theirs to decide.
+ * insertion - is theirs to decide. lay_out() still shows a private use
+ * codepoint that holds a glyph added with GlyphAtlas::add_glyph().
  *
  * @param codepoint  Unicode codepoint to classify.
  * @return           true if the codepoint must never produce a glyph.

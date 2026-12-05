@@ -7,6 +7,7 @@
 #include "MayaFlux/Portal/Forma/Primitives/Mapped.hpp"
 #include "MayaFlux/Portal/Forma/Primitives/Navigator.hpp"
 #include "MayaFlux/Portal/Forma/Surface.hpp"
+#include "MayaFlux/Portal/Text/GlyphShapes.hpp"
 #include "MayaFlux/Yantra/Workflows/Common/TimeMapEditor.hpp"
 
 namespace MayaFlux::Kriya {
@@ -36,18 +37,16 @@ inline constexpr glm::vec4 k_button { 0.17F, 0.19F, 0.25F, 1.0F };
 inline constexpr glm::vec4 k_on { 0.2F, 0.55F, 0.4F, 1.0F };
 inline constexpr glm::vec4 k_fill { 0.27F, 0.4F, 0.6F, 1.0F };
 inline constexpr glm::vec4 k_edge { 0.95F, 0.7F, 0.25F, 1.0F };
+inline constexpr glm::vec4 k_text { 0.88F, 0.88F, 0.9F, 1.0F };
 
-/** @brief Icon shapes for glyph(), in a square from -1 to 1. */
-inline constexpr std::array<glm::vec2, 3> k_play_shape { { { -0.6F, -0.85F }, { 0.8F, 0.0F }, { -0.6F, 0.85F } } };
-inline constexpr std::array<glm::vec2, 4> k_stop_shape { { { -0.65F, -0.65F }, { 0.65F, -0.65F }, { 0.65F, 0.65F }, { -0.65F, 0.65F } } };
-inline constexpr std::array<glm::vec2, 3> k_up_shape { { { -0.8F, -0.5F }, { 0.8F, -0.5F }, { 0.0F, 0.7F } } };
-inline constexpr std::array<glm::vec2, 3> k_down_shape { { { -0.8F, 0.5F }, { 0.0F, -0.7F }, { 0.8F, 0.5F } } };
-/** @brief The two parts of the restart icon, a bar and a triangle against it. */
-inline constexpr std::array<glm::vec2, 4> k_bar_shape { { { -0.75F, -0.75F }, { -0.45F, -0.75F }, { -0.45F, 0.75F }, { -0.75F, 0.75F } } };
-inline constexpr std::array<glm::vec2, 3> k_back_shape { { { 0.75F, -0.75F }, { 0.75F, 0.75F }, { -0.45F, 0.0F } } };
-/** @brief The two triangles of the reverse icon. */
-inline constexpr std::array<glm::vec2, 3> k_rewind_left_shape { { { 0.0F, -0.7F }, { 0.0F, 0.7F }, { -0.9F, 0.0F } } };
-inline constexpr std::array<glm::vec2, 3> k_rewind_right_shape { { { 0.9F, -0.7F }, { 0.9F, 0.7F }, { 0.0F, 0.0F } } };
+using Portal::Text::k_back_shape;
+using Portal::Text::k_bar_shape;
+using Portal::Text::k_down_shape;
+using Portal::Text::k_play_shape;
+using Portal::Text::k_rewind_left_shape;
+using Portal::Text::k_rewind_right_shape;
+using Portal::Text::k_stop_shape;
+using Portal::Text::k_up_shape;
 
 /** @brief Lines of their own colours, seven floats each: two ends, then the colour. */
 [[nodiscard]] MAYAFLUX_API Portal::Forma::GeometryFn<std::vector<float>> tinted_lines(float thickness);
@@ -274,7 +273,7 @@ public:
 
     /** @brief One line of text centred up and down within a box and set in from its left. */
     static Label label(Portal::Forma::Surface& surface, const Metrics& metrics, std::vector<uint32_t>& owned,
-        const Kinesis::AABB2D& box, const std::string& content);
+        const Kinesis::AABB2D& box, const std::string& content, const glm::vec4& color = k_text);
 
     static void relabel(Portal::Forma::Surface& surface, const Metrics& metrics, Label& text,
         const Kinesis::AABB2D& box, const std::string& content);
