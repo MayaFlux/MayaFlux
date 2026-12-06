@@ -322,7 +322,7 @@ public:
      * @brief Where a toolbar part is, by the name it has there, or nothing when it is not shown.
      *
      * The buttons are "+", "-", "Mark" (which reads "Unmark" while a mark is taken, and is found by
-     * whichever it reads), "Focus", "Edit", "Plots", "Actions" and "operations". While a menu is open its rows are
+     * whichever it reads), "Focus", "Edit" (only while a time and a band are selected), "Plots", "Actions" and "operations". While a menu is open its rows are
      * found by their captions: "waveform", "spectrogram", "pitch", "analysis", "Stack", "Apply" and "Revert".
      */
     [[nodiscard]] std::optional<Kinesis::AABB2D> toolbar_area(std::string_view part) const;

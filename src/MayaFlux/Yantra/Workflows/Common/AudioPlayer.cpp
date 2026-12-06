@@ -1767,7 +1767,7 @@ void AudioPlayer::attach()
     });
     m_navigator.on_select([weak](const std::optional<Forma::NavigatorSelection>& chosen) {
         const auto self = weak.lock();
-        if (!self) {
+        if (!self || self->m_showing) {
             return;
         }
         auto& held = *self->m_source;
@@ -2051,12 +2051,16 @@ void AudioPlayer::show_selection()
     }
     const auto selected = m_source->selected;
     if (!selected) {
+        m_showing = true;
         m_navigator.select(std::nullopt);
+        m_showing = false;
         return;
     }
+    m_showing = true;
     m_navigator.select(Forma::NavigatorSelection {
         .across = { .min = static_cast<double>(selected->first), .max = static_cast<double>(selected->second) },
         .up = { .min = 0.0, .max = 1.0 } });
+    m_showing = false;
 }
 
 void AudioPlayer::toggle_loop()

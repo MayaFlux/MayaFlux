@@ -641,6 +641,7 @@ private:
     bool m_seeking { false }; ///< A plot is held, so the playhead follows the pointer
     std::shared_ptr<TimeMapEditor> m_map;
     bool m_heads_shown { false };
+    bool m_showing { false }; ///< The navigator is being told the source's selection, not choosing one
 };
 
 } // namespace MayaFlux::Yantra::Common

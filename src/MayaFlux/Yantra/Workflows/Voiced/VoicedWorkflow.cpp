@@ -184,6 +184,7 @@ struct VoicedWorkflow::State {
     std::vector<uint32_t> menu_ids; ///< The open menu's elements
     std::array<float, 2> menu_left {}; ///< Where the Plots and Actions buttons start
     bool unmarking { false }; ///< The mark button reads "Unmark", a mark being taken
+    bool editable { false }; ///< The edit button is shown, a time and a band being selected
     std::vector<std::pair<std::string, Kinesis::AABB2D>> toolbar_parts;
     std::vector<std::pair<std::string, Kinesis::AABB2D>> menu_parts;
     std::shared_ptr<Common::AnalysisView> analysis_view; ///< The methods that can be drawn, in the column
@@ -759,6 +760,7 @@ struct VoicedWorkflow::State {
 
         toolbar_parts.clear();
         unmarking = marked_now();
+        editable = selection_editable();
         using Act = void (*)(State&);
         const auto tool = [this, &at](const std::string& name, const std::string& caption, Act act, const glm::vec4& color) {
             const auto box = toolbar_box(at, at + metrics.width_of(caption));
@@ -781,7 +783,9 @@ struct VoicedWorkflow::State {
 
         if (editor_tools) {
             tool("Focus", "Focus", [](State& state) { static_cast<void>(state.focus()); }, plain);
-            tool("Edit", "Edit", [](State& state) { static_cast<void>(state.edit(0.0, 1.0)); }, plain);
+            if (editable) {
+                tool("Edit", "Edit", [](State& state) { static_cast<void>(state.edit(0.0, 1.0)); }, plain);
+            }
 
             at += metrics.gap.x;
             menu_left[0] = at;
@@ -865,6 +869,12 @@ struct VoicedWorkflow::State {
         if (std::exchange(menu_open, Menu::None) != Menu::None) {
             rechrome = true;
         }
+    }
+
+    /** Whether the active source has both a time and a band of the spectrum selected, which is what an edit is made of. */
+    [[nodiscard]] bool selection_editable() const
+    {
+        return active && active->selected && active->band;
     }
 
     /** Whether the selection is exactly the region taken, which is what "Unmark" would remove. */
@@ -1210,7 +1220,7 @@ struct VoicedWorkflow::State {
         const bool added = adopt();
         const auto extent = surface->extent();
         const bool resized = extent != built_extent && extent.x > 0 && extent.y > 0;
-        if (unmarking != marked_now()) {
+        if (unmarking != marked_now() || editable != selection_editable()) {
             rechrome = true;
         }
         const bool redone = std::exchange(rechrome, false) || resized || editor_tools != editing_active();
