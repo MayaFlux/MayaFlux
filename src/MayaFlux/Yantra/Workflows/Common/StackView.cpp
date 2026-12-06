@@ -129,10 +129,7 @@ void StackView::clear()
         m_config.reset();
     }
     m_held.reset();
-    for (const uint32_t id : m_elements) {
-        Forma::destroy(m_surface, id);
-    }
-    m_elements.clear();
+    m_surface.destroy(m_elements);
     m_parts.clear();
     m_laid.clear();
     m_built = false;
@@ -164,10 +161,7 @@ void StackView::layout()
         m_config.reset();
     }
     m_held.reset();
-    for (const uint32_t id : m_elements) {
-        Forma::destroy(m_surface, id);
-    }
-    m_elements.clear();
+    m_surface.destroy(m_elements);
     m_parts.clear();
 
     const auto source = m_source();
@@ -211,7 +205,7 @@ void StackView::layout()
                 self->m_events.edit();
             }
         });
-        m_parts.emplace_back("edit", edit_box);
+        m_parts.add("edit", edit_box);
         names_end = edit_box.min.x - metrics.gap.x;
     }
     AudioPlayer::label(m_surface, metrics, m_elements, cell(left, names_end, top), "stack", look.heading);
@@ -221,7 +215,7 @@ void StackView::layout()
             self->m_events.close();
         }
     });
-    m_parts.emplace_back("close", close_box);
+    m_parts.add("close", close_box);
     top -= step;
 
     const size_t fit = static_cast<size_t>(std::max(0.0F, (top - m_box.min.y - 2.0F * step) / step));
@@ -242,7 +236,7 @@ void StackView::layout()
                 }
             },
             on ? look.chosen_edge : look.control);
-        m_parts.emplace_back(std::format("enable {}", row), enable_box);
+        m_parts.add(std::format("enable {}", row), enable_box);
 
         const auto name_box = cell(name_left, name_right, top);
         AudioPlayer::button(m_surface, metrics, m_elements, name_box, name_of(*source, row),
@@ -252,7 +246,7 @@ void StackView::layout()
                 }
             },
             on ? look.control : look.faded);
-        m_parts.emplace_back(std::format("row {}", row), name_box);
+        m_parts.add(std::format("row {}", row), name_box);
 
         const auto here_box = cell(name_right + metrics.gap.x, name_right + metrics.gap.x + here_wide, top);
         AudioPlayer::button(m_surface, metrics, m_elements, here_box, "to here", [weak = weak_from_this(), row] {
@@ -260,7 +254,7 @@ void StackView::layout()
                 self->m_events.to_here(row);
             }
         });
-        m_parts.emplace_back(std::format("to here {}", row), here_box);
+        m_parts.add(std::format("to here {}", row), here_box);
 
         const auto remove_box = cell(right - remove_wide, right, top);
         AudioPlayer::button(m_surface, metrics, m_elements, remove_box, cross, [weak = weak_from_this(), row] {
@@ -268,7 +262,7 @@ void StackView::layout()
                 self->m_events.remove(row);
             }
         });
-        m_parts.emplace_back(std::format("remove {}", row), remove_box);
+        m_parts.add(std::format("remove {}", row), remove_box);
         top -= step;
     }
     if (shown < source->stack.size()) {
@@ -284,14 +278,14 @@ void StackView::layout()
             self->m_events.apply_all();
         }
     });
-    m_parts.emplace_back("apply all", apply_box);
+    m_parts.add("apply all", apply_box);
     const auto clear_box = cell(apply_box.max.x + metrics.gap.x, apply_box.max.x + metrics.gap.x + metrics.width_of("clear"), top);
     AudioPlayer::button(m_surface, metrics, m_elements, clear_box, "clear", [weak = weak_from_this()] {
         if (const auto self = weak.lock(); self && self->m_events.clear) {
             self->m_events.clear();
         }
     });
-    m_parts.emplace_back("clear", clear_box);
+    m_parts.add("clear", clear_box);
     top -= step + metrics.gap.y;
 
     if (m_selected) {
@@ -306,12 +300,7 @@ void StackView::layout()
 
 std::optional<Kinesis::AABB2D> StackView::area(std::string_view part) const
 {
-    for (const auto& [name, box] : m_parts) {
-        if (name == part) {
-            return box;
-        }
-    }
-    return std::nullopt;
+    return m_parts.at(part);
 }
 
 } // namespace MayaFlux::Yantra::Common

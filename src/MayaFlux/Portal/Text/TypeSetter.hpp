@@ -290,4 +290,13 @@ struct PenPosition {
  */
 [[nodiscard]] MAYAFLUX_API std::string fit_line(std::string_view text, GlyphAtlas& atlas, float width);
 
+/** @brief As fit_line() in the default atlas, the text itself when there is none. */
+[[nodiscard]] MAYAFLUX_API std::string fit_line(std::string_view text, float width);
+
+/** @brief Width in pixels of one line of text in the default atlas, eight pixels a byte when there is none. */
+[[nodiscard]] MAYAFLUX_API float line_width(std::string_view text);
+
+/** @brief Height in pixels of a line in the default atlas, @p fallback when there is none. */
+[[nodiscard]] MAYAFLUX_API float line_height(float fallback);
+
 } // namespace MayaFlux::Portal::Text

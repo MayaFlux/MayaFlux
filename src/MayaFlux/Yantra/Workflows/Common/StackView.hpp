@@ -3,6 +3,8 @@
 #include "AudioPlayer.hpp"
 #include "ConfigView.hpp"
 
+#include "MayaFlux/Portal/Forma/Primitives/Located.hpp"
+
 #include "MayaFlux/Yantra/Transformers/ConvolutionTransformer.hpp"
 #include "MayaFlux/Yantra/Transformers/MathematicalTransformer.hpp"
 #include "MayaFlux/Yantra/Transformers/SpectralTransformer.hpp"
@@ -86,7 +88,7 @@ private:
     std::string m_laid;
     std::optional<size_t> m_selected;
     std::vector<uint32_t> m_elements;
-    std::vector<std::pair<std::string, Kinesis::AABB2D>> m_parts;
+    Portal::Forma::Located<std::string> m_parts;
     std::shared_ptr<ConfigView> m_config;
     std::shared_ptr<void> m_held; ///< What the config's tree reads, kept alive with it
 };

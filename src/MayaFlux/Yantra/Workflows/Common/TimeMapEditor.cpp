@@ -6,6 +6,7 @@
 #include "MayaFlux/Kinesis/MotionCurves.hpp"
 #include "MayaFlux/Kinesis/Tendency/TendencyFactories.hpp"
 #include "MayaFlux/Portal/Forma/Forma.hpp"
+#include "MayaFlux/Portal/Forma/Primitives/FormFactory.hpp"
 
 namespace MayaFlux::Yantra::Common {
 
@@ -215,18 +216,18 @@ void TimeMapEditor::build(const Kinesis::AABB2D& box)
     };
 
     for (const auto& [name, shape] : k_shapes) {
-        m_shapes.emplace_back(shape, button(std::string(name), m_curve && m_curve->shape == shape, [shape](TimeMapEditor& self) {
+        m_shapes.add(shape, button(std::string(name), m_curve && m_curve->shape == shape, [shape](TimeMapEditor& self) {
             auto next = self.m_curve ? *self.m_curve : TimeCurve::of(shape, self.natural());
             next.become(shape);
             self.write(std::move(next));
         }));
     }
-    m_parts.emplace_back(TimeMapPart::Off, button("off", !m_curve, [](TimeMapEditor& self) { self.write(std::nullopt); }));
+    m_parts.add(TimeMapPart::Off, button("off", !m_curve, [](TimeMapEditor& self) { self.write(std::nullopt); }));
     if (m_events.window) {
-        m_parts.emplace_back(TimeMapPart::Window, button("window", false, [](TimeMapEditor& self) { self.m_events.window(); }));
+        m_parts.add(TimeMapPart::Window, button("window", false, [](TimeMapEditor& self) { self.m_events.window(); }));
     }
     if (m_events.close) {
-        m_parts.emplace_back(TimeMapPart::Close, button("close", false, [](TimeMapEditor& self) { self.m_events.close(); }));
+        m_parts.add(TimeMapPart::Close, button("close", false, [](TimeMapEditor& self) { self.m_events.close(); }));
     }
 
     at = box.min.x + gap;
@@ -238,17 +239,17 @@ void TimeMapEditor::build(const Kinesis::AABB2D& box)
             self.write(std::move(next));
         };
     };
-    m_parts.emplace_back(TimeMapPart::Shorter, button("-", false, stretch(0.8)));
-    m_parts.emplace_back(TimeMapPart::Longer, button("+", false, stretch(1.25)));
-    m_parts.emplace_back(TimeMapPart::Natural, button("natural", false, stretch(0.0)));
+    m_parts.add(TimeMapPart::Shorter, button("-", false, stretch(0.8)));
+    m_parts.add(TimeMapPart::Longer, button("+", false, stretch(1.25)));
+    m_parts.add(TimeMapPart::Natural, button("natural", false, stretch(0.0)));
     const auto shown = current();
-    m_parts.emplace_back(TimeMapPart::After, button(shown.cycle ? "cycle" : "hold", false, [](TimeMapEditor& self) {
+    m_parts.add(TimeMapPart::After, button(shown.cycle ? "cycle" : "hold", false, [](TimeMapEditor& self) {
         auto next = self.current();
         next.cycle = !next.cycle;
         self.write(std::move(next));
     }));
     if (m_curve && m_curve->shape == TimeShape::Points) {
-        m_parts.emplace_back(TimeMapPart::Smooth, button("smooth", m_curve->smooth, [](TimeMapEditor& self) {
+        m_parts.add(TimeMapPart::Smooth, button("smooth", m_curve->smooth, [](TimeMapEditor& self) {
             auto next = self.current();
             next.smooth = !next.smooth;
             self.write(std::move(next));
@@ -272,7 +273,7 @@ void TimeMapEditor::build(const Kinesis::AABB2D& box)
     m_graph = { .min = panel.min + inset, .max = panel.max - inset };
     m_side.min.y = m_graph.min.y;
     m_side.max.y = m_graph.max.y;
-    m_parts.emplace_back(TimeMapPart::Graph, m_graph);
+    m_parts.add(TimeMapPart::Graph, m_graph);
 
     const auto shape = [this](Forma::GeometryFn<std::vector<float>> geometry, Topology topology) {
         auto made = Forma::create_element<std::vector<float>>(m_surface, std::move(geometry), std::vector<float> {}, topology);
@@ -280,10 +281,10 @@ void TimeMapEditor::build(const Kinesis::AABB2D& box)
         m_elements.push_back(made.element.id);
         return made;
     };
-    m_wave = shape(tinted_lines(1.0F), Topology::LINE_LIST);
-    m_lines = shape(tinted_lines(2.0F), Topology::LINE_LIST);
-    m_marks = shape(tinted_boxes(m_pixel), Topology::TRIANGLE_LIST);
-    m_dot = shape(tinted_boxes(m_pixel), Topology::TRIANGLE_LIST);
+    m_wave = shape(Forma::Geometry::tinted_lines(1.0F), Topology::LINE_LIST);
+    m_lines = shape(Forma::Geometry::tinted_lines(2.0F), Topology::LINE_LIST);
+    m_marks = shape(Forma::Geometry::tinted_boxes(m_pixel, 3.0F), Topology::TRIANGLE_LIST);
+    m_dot = shape(Forma::Geometry::tinted_boxes(m_pixel, 3.0F), Topology::TRIANGLE_LIST);
 
     m_surface_graph = m_surface.layer().add(Forma::Element {}.with_name("time_map_graph").with_bounds(panel)).id();
     m_elements.push_back(m_surface_graph);
@@ -538,22 +539,17 @@ void TimeMapEditor::follow()
 
 std::optional<Kinesis::AABB2D> TimeMapEditor::area(TimeMapPart part) const
 {
-    const auto found = std::ranges::find(m_parts, part, &std::pair<TimeMapPart, Kinesis::AABB2D>::first);
-    return found == m_parts.end() ? std::nullopt : std::optional(found->second);
+    return m_parts.at(part);
 }
 
 std::optional<Kinesis::AABB2D> TimeMapEditor::area(TimeShape shape) const
 {
-    const auto found = std::ranges::find(m_shapes, shape, &std::pair<TimeShape, Kinesis::AABB2D>::first);
-    return found == m_shapes.end() ? std::nullopt : std::optional(found->second);
+    return m_shapes.at(shape);
 }
 
 void TimeMapEditor::clear()
 {
-    for (const uint32_t id : m_elements) {
-        Forma::destroy(m_surface, id);
-    }
-    m_elements.clear();
+    m_surface.destroy(m_elements);
     m_parts.clear();
     m_shapes.clear();
 }
@@ -593,13 +589,11 @@ TimeMapWindow::TimeMapWindow(TimeMapSubject subject, const std::string& title)
         std::format("time_map_{}", number));
     m_state = std::make_shared<State>(State { .surface = surface,
         .editor = std::make_shared<TimeMapEditor>(surface, std::move(subject), TimeMapEditor::Events {}) });
-    m_state->anchor = m_state->surface.layer().add(Forma::Element {}.with_name("time_map_window").non_interactive()).id();
-    Forma::bridge().spawn_sync(m_state->surface.layer(), m_state->anchor,
-        [weak = std::weak_ptr<State>(m_state)] {
-            if (const auto state = weak.lock()) {
-                state->tick();
-            }
-        });
+    m_state->anchor = m_state->surface.each_frame("time_map_window", [weak = std::weak_ptr<State>(m_state)] {
+        if (const auto state = weak.lock()) {
+            state->tick();
+        }
+    });
 }
 
 TimeMapWindow::~TimeMapWindow()

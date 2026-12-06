@@ -2,6 +2,7 @@
 
 #include "MayaFlux/Kinesis/Spatial/Bounds.hpp"
 #include "MayaFlux/Kinesis/Tendency/TimeMap.hpp"
+#include "MayaFlux/Portal/Forma/Primitives/Located.hpp"
 #include "MayaFlux/Portal/Forma/Primitives/Mapped.hpp"
 #include "MayaFlux/Portal/Forma/Surface.hpp"
 
@@ -158,8 +159,8 @@ private:
     std::optional<glm::vec2> m_stroke;
     bool m_dirty { false };
 
-    std::vector<std::pair<TimeMapPart, Kinesis::AABB2D>> m_parts;
-    std::vector<std::pair<TimeShape, Kinesis::AABB2D>> m_shapes;
+    Portal::Forma::Located<TimeMapPart> m_parts;
+    Portal::Forma::Located<TimeShape> m_shapes;
     std::vector<uint32_t> m_elements;
     uint32_t m_surface_graph { 0 };
     Portal::Forma::Mapped<std::vector<float>> m_wave;

@@ -47,13 +47,11 @@ TreeWindow::TreeWindow(AccessorTree tree, const std::string& title)
         Core::WindowCreateInfo { .title = std::format("{} ({})", title, number + 1), .width = 1100, .height = 900 },
         std::format("tree_window_{}", number));
     m_state = std::make_shared<State>(State { .surface = std::move(surface), .tree = std::move(tree), .shown = {} });
-    m_state->anchor = m_state->surface.layer().add(Forma::Element {}.with_name("tree_window").non_interactive()).id();
-    Forma::bridge().spawn_sync(m_state->surface.layer(), m_state->anchor,
-        [weak = std::weak_ptr<State>(m_state)] {
-            if (const auto held = weak.lock()) {
-                held->tick();
-            }
-        });
+    m_state->anchor = m_state->surface.each_frame("tree_window", [weak = std::weak_ptr<State>(m_state)] {
+        if (const auto held = weak.lock()) {
+            held->tick();
+        }
+    });
 }
 
 TreeWindow::~TreeWindow()

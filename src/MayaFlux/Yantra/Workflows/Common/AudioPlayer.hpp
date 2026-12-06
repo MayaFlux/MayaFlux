@@ -51,12 +51,6 @@ using Portal::Text::k_rewind_right_shape;
 using Portal::Text::k_stop_shape;
 using Portal::Text::k_up_shape;
 
-/** @brief Lines of their own colours, seven floats each: two ends, then the colour. */
-[[nodiscard]] MAYAFLUX_API Portal::Forma::GeometryFn<std::vector<float>> tinted_lines(float thickness);
-
-/** @brief Rounded boxes of their own colours, seven floats each: left, right, bottom, top, then the colour. */
-[[nodiscard]] MAYAFLUX_API Portal::Forma::GeometryFn<std::vector<float>> tinted_boxes(glm::vec2 pixel);
-
 /**
  * @brief The first FFT bin of each band, and the last bin after them. Bands widen as
  *        the square of their number and each holds at least one bin.
@@ -420,17 +414,6 @@ public:
     static Label button(Portal::Forma::Surface& surface, const Metrics& metrics, std::vector<uint32_t>& owned,
         const Kinesis::AABB2D& box, const std::string& content, std::function<void()> act,
         const glm::vec4& color = palette().control);
-
-    /**
-     * @brief An unseen strip where a layout divides, dragged to move the division.
-     *
-     * Made on the first call and moved by later ones, so it stays held while the
-     * layout around it is made again. @p dragged is given the pointer as it
-     * moves; lay out from your next frame, not from within the call. Take it off
-     * with Surface::destroy().
-     */
-    static void divider(Portal::Forma::Surface& surface, std::optional<uint32_t>& strip,
-        const Kinesis::AABB2D& box, std::function<void(glm::vec2)> dragged);
 
     /**
      * @brief A filled icon centred in a box, as tall as most of it. It takes no input.

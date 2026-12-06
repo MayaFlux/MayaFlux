@@ -3,6 +3,7 @@
 #include "MayaFlux/Kinesis/Spatial/Bounds.hpp"
 #include "MayaFlux/Portal/Forma/Mirrored.hpp"
 #include "MayaFlux/Portal/Forma/Pastelle/Palette.hpp"
+#include "MayaFlux/Portal/Forma/Primitives/Located.hpp"
 #include "MayaFlux/Portal/Forma/Primitives/Mapped.hpp"
 #include "MayaFlux/Portal/Forma/Primitives/Present.hpp"
 #include "MayaFlux/Transitive/Facet/ControlValue.hpp"
@@ -121,7 +122,6 @@ private:
     void wipe();
     void build_list();
     void build_stage();
-    void drop(std::vector<uint32_t>& owned);
     void press_row(const std::string& path, bool header, glm::vec2 at);
     void begin_scrub(const std::string& path, glm::vec2 at);
     void scrub(glm::vec2 at);
@@ -147,8 +147,8 @@ private:
     std::vector<uint32_t> m_list_elements;
     std::vector<uint32_t> m_stage_elements;
     std::vector<Row> m_rows;
-    std::vector<std::pair<std::string, Kinesis::AABB2D>> m_stage_parts;
-    std::vector<std::pair<std::string, Kinesis::AABB2D>> m_frame_parts;
+    Portal::Forma::Located<std::string> m_stage_parts;
+    Portal::Forma::Located<std::string> m_frame_parts;
 
     std::vector<std::string> m_folded;
     std::vector<std::string> m_unfolded;

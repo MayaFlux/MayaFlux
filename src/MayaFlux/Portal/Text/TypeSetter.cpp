@@ -1,5 +1,7 @@
 #include "TypeSetter.hpp"
 
+#include "TypeFaceFoundry.hpp"
+
 #include "MayaFlux/Journal/Archivist.hpp"
 
 #include <utf8proc.h>
@@ -390,6 +392,24 @@ std::string fit_line(std::string_view text, GlyphAtlas& atlas, float width)
         }
     }
     return cut(low);
+}
+
+std::string fit_line(std::string_view text, float width)
+{
+    auto* atlas = TypeFaceFoundry::instance().get_default_glyph_atlas();
+    return atlas ? fit_line(text, *atlas, width) : std::string(text);
+}
+
+float line_width(std::string_view text)
+{
+    auto* atlas = TypeFaceFoundry::instance().get_default_glyph_atlas();
+    return atlas ? x_at(text, *atlas, text.size()).x : 8.0F * static_cast<float>(text.size());
+}
+
+float line_height(float fallback)
+{
+    auto* atlas = TypeFaceFoundry::instance().get_default_glyph_atlas();
+    return atlas ? static_cast<float>(atlas->line_height()) : fallback;
 }
 
 } // namespace MayaFlux::Portal::Text

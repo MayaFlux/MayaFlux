@@ -5,11 +5,13 @@
 #include "MayaFlux/Portal/Forma/Forma.hpp"
 #include "MayaFlux/Portal/Forma/Pastelle/Paper.hpp"
 #include "MayaFlux/Portal/Forma/Pastelle/Shapes.hpp"
+#include "MayaFlux/Portal/Forma/Primitives/FormFactory.hpp"
 #include "MayaFlux/Portal/Forma/Primitives/Grips.hpp"
 
 #include "MayaFlux/Kakshya/NDData/CompositeAccess.hpp"
 #include "MayaFlux/Kakshya/Source/DynamicSoundStream.hpp"
 #include "MayaFlux/Kakshya/Utils/RegionUtils.hpp"
+#include "MayaFlux/Kinesis/Viewport/ScrollState.hpp"
 #include "MayaFlux/Yantra/Sorters/RegionKeySorter.hpp"
 #include "MayaFlux/Yantra/Transformers/TensorConverter.hpp"
 
@@ -758,7 +760,7 @@ void OperationsView::build(const Kinesis::AABB2D& box)
             const float split = side.min.y + m_down * side.height();
             draw_picked({ .min = { side.min.x, split }, .max = side.max });
             draw_results({ .min = side.min, .max = { side.max.x, split - 0.01F } });
-            AudioPlayer::divider(m_surface, m_strip_down,
+            m_surface.drag_strip(m_strip_down,
                 { .min = { side.min.x, split - 0.5F * grab }, .max = { side.max.x, split + 0.5F * grab } },
                 dividing(&OperationsView::m_down, false, side.min.y, side.height()));
         }
@@ -769,7 +771,7 @@ void OperationsView::build(const Kinesis::AABB2D& box)
         const float under = m_stacked * (tall - gutter.y);
         draw_left({ .min = { box.min.x, bottom + under + gutter.y }, .max = box.max });
         draw_config({ .min = { box.min.x, bottom }, .max = { box.max.x, bottom + under } });
-        AudioPlayer::divider(m_surface, m_strip_stacked,
+        m_surface.drag_strip(m_strip_stacked,
             { .min = { box.min.x, bottom + under }, .max = { box.max.x, bottom + under + grab } },
             dividing(&OperationsView::m_stacked, false, bottom, tall));
     } else {
@@ -777,7 +779,7 @@ void OperationsView::build(const Kinesis::AABB2D& box)
         draw_left({ .min = { box.min.x, bottom }, .max = { split - 0.5F * gutter.x, box.max.y } });
         draw_config({ .min = { split + 0.5F * gutter.x, bottom }, .max = box.max });
         const float wide = std::max(gutter.x, 8.0F * metrics.pixel.x);
-        AudioPlayer::divider(m_surface, m_strip_across,
+        m_surface.drag_strip(m_strip_across,
             { .min = { split - 0.5F * wide, bottom }, .max = { split + 0.5F * wide, box.max.y } },
             dividing(&OperationsView::m_across, true, box.min.x, box.width()));
     }
@@ -804,7 +806,7 @@ void OperationsView::press(const Kinesis::AABB2D& box, const std::string& conten
             }
         });
     if (!part.empty()) {
-        m_parts.emplace_back(part, box);
+        m_parts.add(part, box);
     }
 }
 
@@ -904,7 +906,7 @@ void OperationsView::draw_offers(const Kinesis::AABB2D& box)
                 open ? std::span<const glm::vec2>(k_down_shape) : std::span<const glm::vec2>(k_play_shape));
             AudioPlayer::label(m_surface, metrics, m_elements,
                 { .min = { at + wide, place.min.y }, .max = place.max }, std::string(title), m_look.heading);
-            m_parts.emplace_back(std::format("category {}", title), place);
+            m_parts.add(std::format("category {}", title), place);
             continue;
         }
 
@@ -925,14 +927,13 @@ void OperationsView::draw_offers(const Kinesis::AABB2D& box)
                 entry.assets.empty() ? "" : entry.missing_assets().empty() ? ", ready"
                                                                            : ", no weights"),
             m_look.faded);
-        m_parts.emplace_back(std::format("offer {}", *offer), place);
+        m_parts.add(std::format("offer {}", *offer), place);
     }
 }
 
 void OperationsView::scroll(int by)
 {
-    const auto most = std::max<int64_t>(static_cast<int64_t>(m_rows) - static_cast<int64_t>(m_fit), 0);
-    const auto next = static_cast<size_t>(std::clamp<int64_t>(static_cast<int64_t>(m_first) + by, 0, most));
+    const size_t next = Kinesis::scroll_first(m_first, by, m_rows, m_fit);
     if (next != m_first) {
         m_first = next;
         m_dirty = true;
@@ -1005,7 +1006,7 @@ void OperationsView::draw_picked(const Kinesis::AABB2D& box)
                 self->choose(i);
             }
         });
-        m_parts.emplace_back(std::format("picked {}", i), place);
+        m_parts.add(std::format("picked {}", i), place);
 
         if (i > from) {
             segment({ line_x, middle(i - 1) }, { line_x, y }, m_look.heading);
@@ -1022,7 +1023,7 @@ void OperationsView::draw_picked(const Kinesis::AABB2D& box)
 
     if (!segments.empty()) {
         m_lines = Forma::create_element<std::vector<float>>(
-            m_surface, tinted_lines(k_line_thickness), std::move(segments), Topology::LINE_LIST);
+            m_surface, Forma::Geometry::tinted_lines(k_line_thickness), std::move(segments), Topology::LINE_LIST);
         m_surface.layer().set_interactive(m_lines.element.id, false);
         m_elements.push_back(m_lines.element.id);
     }
@@ -1069,7 +1070,7 @@ void OperationsView::draw_results(const Kinesis::AABB2D& box)
         }
         if (!segments.empty()) {
             auto curve = Forma::create_element<std::vector<float>>(
-                m_surface, tinted_lines(1.5F), std::move(segments), Topology::LINE_LIST);
+                m_surface, Forma::Geometry::tinted_lines(1.5F), std::move(segments), Topology::LINE_LIST);
             m_surface.layer().set_interactive(curve.element.id, false);
             m_elements.push_back(curve.element.id);
             m_curves.push_back(std::move(curve));
@@ -1181,8 +1182,7 @@ void OperationsView::follow()
 
 std::optional<Kinesis::AABB2D> OperationsView::area(std::string_view part) const
 {
-    const auto found = std::ranges::find(m_parts, part, &std::pair<std::string, Kinesis::AABB2D>::first);
-    return found == m_parts.end() ? std::nullopt : std::optional(found->second);
+    return m_parts.at(part);
 }
 
 void OperationsView::clear()
@@ -1201,10 +1201,7 @@ void OperationsView::clear()
 
 void OperationsView::wipe()
 {
-    for (const uint32_t id : m_elements) {
-        Forma::destroy(m_surface, id);
-    }
-    m_elements.clear();
+    m_surface.destroy(m_elements);
     m_parts.clear();
     m_built = false;
 }
@@ -1244,13 +1241,11 @@ OperationsWindow::OperationsWindow(std::shared_ptr<const OperationRegistry> regi
         std::format("operations_view_{}", number));
     m_state = std::make_shared<State>(State { .surface = surface,
         .view = std::make_shared<OperationsView>(surface, std::move(registry), std::move(actions)) });
-    m_state->anchor = m_state->surface.layer().add(Forma::Element {}.with_name("operations_window").non_interactive()).id();
-    Forma::bridge().spawn_sync(m_state->surface.layer(), m_state->anchor,
-        [weak = std::weak_ptr<State>(m_state)] {
-            if (const auto state = weak.lock()) {
-                state->tick();
-            }
-        });
+    m_state->anchor = m_state->surface.each_frame("operations_window", [weak = std::weak_ptr<State>(m_state)] {
+        if (const auto state = weak.lock()) {
+            state->tick();
+        }
+    });
 }
 
 OperationsWindow::~OperationsWindow()

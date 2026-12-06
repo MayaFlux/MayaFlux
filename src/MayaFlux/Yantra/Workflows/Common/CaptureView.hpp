@@ -6,6 +6,7 @@
 
 #include "MayaFlux/Kinesis/Spatial/Bounds.hpp"
 #include "MayaFlux/Portal/Forma/Pastelle/Palette.hpp"
+#include "MayaFlux/Portal/Forma/Primitives/Located.hpp"
 #include "MayaFlux/Portal/Forma/Primitives/Mapped.hpp"
 #include "MayaFlux/Portal/Forma/Surface.hpp"
 
@@ -105,7 +106,7 @@ private:
     std::vector<CaptureSource> m_sources;
     std::vector<Line> m_lines;
     std::vector<uint32_t> m_elements;
-    std::vector<std::pair<std::string, Kinesis::AABB2D>> m_parts;
+    Portal::Forma::Located<std::string> m_parts;
     Portal::Forma::Mapped<std::vector<float>> m_trunk;
     Portal::Forma::Mapped<std::vector<float>> m_branches;
     size_t m_first { 0 };

@@ -2,6 +2,8 @@
 
 #include "AudioPlayer.hpp"
 
+#include "MayaFlux/Portal/Forma/Primitives/Located.hpp"
+
 /**
  * @file AnalysisView.hpp
  * @brief A list of items under group names, each of which can be lit, such as the analyzers and their methods.
@@ -81,8 +83,8 @@ private:
     bool m_built { false };
     std::string m_laid;
     std::vector<uint32_t> m_elements;
-    std::vector<std::pair<size_t, Kinesis::AABB2D>> m_methods;
-    std::vector<std::pair<std::string, Kinesis::AABB2D>> m_analyzers;
+    Portal::Forma::Located<size_t> m_methods;
+    Portal::Forma::Located<std::string> m_analyzers;
     std::optional<Kinesis::AABB2D> m_close;
     std::optional<Kinesis::AABB2D> m_add;
     std::optional<Kinesis::AABB2D> m_clear;

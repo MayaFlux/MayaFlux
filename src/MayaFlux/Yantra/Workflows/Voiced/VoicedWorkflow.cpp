@@ -6,9 +6,11 @@
 #include "MayaFlux/Kakshya/Source/StreamSlice.hpp"
 #include "MayaFlux/Kinesis/Discrete/Resample.hpp"
 #include "MayaFlux/Kinesis/Discrete/Taper.hpp"
+#include "MayaFlux/Kinesis/Viewport/ScrollState.hpp"
 #include "MayaFlux/Kriya/SamplingPipeline.hpp"
 #include "MayaFlux/Portal/Forma/Forma.hpp"
 #include "MayaFlux/Portal/Forma/Pastelle/Paper.hpp"
+#include "MayaFlux/Portal/Forma/Primitives/Located.hpp"
 #include "MayaFlux/Portal/Forma/Tend.hpp"
 #include "MayaFlux/Transitive/Memory/PendingQueue.hpp"
 #include "MayaFlux/Transitive/Reflect/EnumReflect.hpp"
@@ -242,8 +244,8 @@ struct VoicedWorkflow::State {
     std::array<float, 2> menu_left {}; ///< Where the Plots and Actions buttons start
     bool unmarking { false }; ///< The mark button reads "Unmark", a mark being taken
     bool editable { false }; ///< The edit button is shown, a time and a band being selected
-    std::vector<std::pair<std::string, Kinesis::AABB2D>> toolbar_parts;
-    std::vector<std::pair<std::string, Kinesis::AABB2D>> menu_parts;
+    Forma::Located<std::string> toolbar_parts;
+    Forma::Located<std::string> menu_parts;
     std::shared_ptr<Common::AnalysisView> analysis_view; ///< The methods that can be drawn, in the column
     bool analysis_shown { false };
     std::shared_ptr<Common::AnalysisView> edit_view; ///< The operations an edit can be made of
@@ -820,10 +822,7 @@ struct VoicedWorkflow::State {
         if (regions_operations) {
             regions_operations->clear();
         }
-        for (const uint32_t id : fixed) {
-            Forma::destroy(*surface, id);
-        }
-        fixed.clear();
+        surface->destroy(fixed);
         built_extent = surface->extent();
         editor_tools = editing_active();
         metrics = AudioPlayer::Metrics::of(*surface);
@@ -862,7 +861,7 @@ struct VoicedWorkflow::State {
         const auto tool = [this, &at](const std::string& name, const std::string& caption, Act act, const glm::vec4& color) {
             const auto box = toolbar_box(at, at + metrics.width_of(caption));
             button(box, caption, act, color);
-            toolbar_parts.emplace_back(name, box);
+            toolbar_parts.add(name, box);
             at = box.max.x + metrics.gap.x;
         };
         const glm::vec4 plain = Common::palette().control;
@@ -996,7 +995,7 @@ struct VoicedWorkflow::State {
         }
         if (editor_tools && (column_shown || stack_shown || analysis_shown || regions_shown || edit_shown || render_shown)) {
             const float grab = 4.0F * metrics.pixel.x;
-            AudioPlayer::divider(*surface, panel_divider,
+            surface->drag_strip(panel_divider,
                 { .min = { edge - grab, -1.0F + metrics.margin.y },
                     .max = { edge + grab, toolbar_box(0.0F, 0.0F).min.y - metrics.margin.y } },
                 [weak = self](glm::vec2 at) {
@@ -1043,10 +1042,7 @@ struct VoicedWorkflow::State {
 
     void drop_menu()
     {
-        for (const uint32_t id : menu_ids) {
-            Forma::destroy(*surface, id);
-        }
-        menu_ids.clear();
+        surface->destroy(menu_ids);
         menu_parts.clear();
     }
 
@@ -1110,7 +1106,7 @@ struct VoicedWorkflow::State {
                     }
                 },
                 row.checked.value_or(false) ? Common::palette().chosen_edge : Common::palette().control);
-            menu_parts.emplace_back(row.label, box);
+            menu_parts.add(row.label, box);
             at -= step;
         }
     }
@@ -2272,8 +2268,7 @@ struct VoicedWorkflow::State {
 
     void scroll(int by)
     {
-        const auto next = static_cast<size_t>(std::clamp<int64_t>(
-            static_cast<int64_t>(first_shown) + by, 0, static_cast<int64_t>(last_start)));
+        const size_t next = Kinesis::scroll_first(first_shown, by, last_start);
         if (next != first_shown) {
             first_shown = next;
             rearrange = true;
@@ -3588,10 +3583,7 @@ struct VoicedWorkflow::State {
             regions_operations->clear();
             regions_operations.reset();
         }
-        for (const uint32_t id : fixed) {
-            Forma::destroy(*surface, id);
-        }
-        fixed.clear();
+        surface->destroy(fixed);
         Forma::destroy(*surface, anchor);
     }
 };
@@ -3936,14 +3928,10 @@ std::shared_ptr<Common::ConfigView> VoicedWorkflow::render_panel() const
 
 std::optional<Kinesis::AABB2D> VoicedWorkflow::toolbar_area(std::string_view part) const
 {
-    for (const auto* parts : { &m_state->toolbar_parts, &m_state->menu_parts }) {
-        for (const auto& [name, box] : *parts) {
-            if (name == part) {
-                return box;
-            }
-        }
+    if (const auto found = m_state->toolbar_parts.at(part)) {
+        return found;
     }
-    return std::nullopt;
+    return m_state->menu_parts.at(part);
 }
 
 void VoicedWorkflow::show_stack(bool shown) { m_state->show_stack(shown); }

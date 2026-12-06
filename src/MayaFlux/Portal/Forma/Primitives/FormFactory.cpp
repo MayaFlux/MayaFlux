@@ -1,5 +1,7 @@
 #include "FormFactory.hpp"
 
+#include "Contoured.hpp"
+
 #include "MayaFlux/Kinesis/Geometry2D.hpp"
 #include "MayaFlux/Kinesis/GeometryPrimitives.hpp"
 #include "MayaFlux/Kinesis/Spatial/Stroke.hpp"
@@ -721,6 +723,39 @@ Form<glm::vec2> scroll_indicator(
     return { std::move(fn),
         Graphics::PrimitiveTopology::TRIANGLE_STRIP,
         static_cast<size_t>(4) * sizeof(Kakshya::MeshVertex) };
+}
+
+GeometryFn<std::vector<float>> tinted_lines(float thickness)
+{
+    return [thickness](const std::vector<float>& state, std::vector<uint8_t>& out, Element&) {
+        std::vector<Kakshya::LineVertex> verts;
+        verts.reserve(state.size() / 7 * 2);
+        for (size_t i = 0; i + 6 < state.size(); i += 7) {
+            const glm::vec4 color { state[i + 4], state[i + 5], state[i + 6], 1.0F };
+            verts.push_back({ .position = { state[i], state[i + 1], 0.0F }, .color = color, .thickness = thickness });
+            verts.push_back({ .position = { state[i + 2], state[i + 3], 0.0F }, .color = color, .thickness = thickness });
+        }
+        if (verts.empty()) {
+            verts.assign(2, { .position = { -2.0F, -2.0F, 0.0F }, .color = glm::vec4(0.0F), .thickness = 0.0F });
+        }
+        write_verts(out, verts);
+    };
+}
+
+GeometryFn<std::vector<float>> tinted_boxes(glm::vec2 pixel, float radius)
+{
+    return [pixel, radius](const std::vector<float>& state, std::vector<uint8_t>& out, Element&) {
+        std::vector<Kakshya::Vertex> verts;
+        for (size_t i = 0; i + 6 < state.size(); i += 7) {
+            const Kinesis::AABB2D box { .min = { state[i], state[i + 2] }, .max = { state[i + 1], state[i + 3] } };
+            filled({ state[i + 4], state[i + 5], state[i + 6], 1.0F })(
+                Kinesis::rounded_rect_ring(box, radius * pixel, 6), pixel, verts);
+        }
+        if (verts.empty()) {
+            verts.assign(3, Kakshya::Vertex { .position = { -2.0F, -2.0F, 0.0F }, .color = glm::vec4(0.0F) });
+        }
+        write_verts(out, Kakshya::to_mesh_vertices(verts, { 0.0F, 0.0F }));
+    };
 }
 
 } // namespace MayaFlux::Portal::Forma::Geometry

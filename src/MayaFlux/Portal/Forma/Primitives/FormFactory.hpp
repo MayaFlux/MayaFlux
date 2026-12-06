@@ -554,4 +554,23 @@ template <typename T>
     Kinesis::AABB2D track,
     glm::vec3 color = glm::vec3(0.5F, 0.5F, 0.55F));
 
+/**
+ * @brief Segments of one thickness, each its own colour. LINE_LIST.
+ *
+ * The state is seven floats a segment: the two ends as x, y, x, y, then red,
+ * green and blue. An empty state draws nothing.
+ */
+[[nodiscard]] MAYAFLUX_API GeometryFn<std::vector<float>> tinted_lines(float thickness);
+
+/**
+ * @brief Rounded boxes, each its own colour. TRIANGLE_LIST.
+ *
+ * The state is seven floats a box: left, right, bottom, top, then red, green and
+ * blue. An empty state draws nothing.
+ *
+ * @param pixel Size of a pixel in the surface's units.
+ * @param radius Corner radius in pixels.
+ */
+[[nodiscard]] MAYAFLUX_API GeometryFn<std::vector<float>> tinted_boxes(glm::vec2 pixel, float radius);
+
 } // namespace MayaFlux::Portal::Forma::Geometry

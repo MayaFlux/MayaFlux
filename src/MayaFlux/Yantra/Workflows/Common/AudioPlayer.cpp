@@ -19,7 +19,6 @@
 #include "MayaFlux/Portal/Forma/Primitives/FormFactory.hpp"
 #include "MayaFlux/Portal/Forma/Tend.hpp"
 #include "MayaFlux/Portal/Text/InkPress.hpp"
-#include "MayaFlux/Portal/Text/TypeFaceFoundry.hpp"
 #include "MayaFlux/Portal/Text/TypeSetter.hpp"
 
 namespace MayaFlux::Yantra::Common {
@@ -65,12 +64,6 @@ namespace {
         { 0.45F, 0.65F, 0.98F },
     } };
 
-    float text_pixels(const std::string& content)
-    {
-        auto* atlas = Portal::Text::TypeFaceFoundry::instance().get_default_glyph_atlas();
-        return atlas ? Portal::Text::x_at(content, *atlas, content.size()).x : 8.0F * static_cast<float>(content.size());
-    }
-
     std::vector<glm::vec2> rounded(const Kinesis::AABB2D& box, float radius, glm::vec2 pixel)
     {
         return Kinesis::rounded_rect_ring(box, radius * pixel, 6);
@@ -92,16 +85,15 @@ namespace {
     /** What of a text one line of a box holds, so that nothing spills past it. */
     std::string fitted(const AudioPlayer::Metrics& metrics, const Kinesis::AABB2D& box, const std::string& content)
     {
-        auto* atlas = Portal::Text::TypeFaceFoundry::instance().get_default_glyph_atlas();
         const float room = box.width() / metrics.pixel.x - k_lead_pixels + 1.0F;
-        const std::string out = atlas ? Portal::Text::fit_line(content, *atlas, std::max(room, 0.0F)) : content;
+        const std::string out = Portal::Text::fit_line(content, std::max(room, 0.0F));
         return out.empty() ? " " : out;
     }
 
     Kinesis::AABB2D text_box(const AudioPlayer::Metrics& metrics, const Kinesis::AABB2D& box, const std::string& content)
     {
         const glm::vec2 unit = metrics.pixel;
-        const float wide = (std::ceil(text_pixels(content)) + 12.0F) * unit.x;
+        const float wide = (std::ceil(Portal::Text::line_width(content)) + 12.0F) * unit.x;
         const glm::vec2 corner = glm::round(
                                      (glm::vec2(box.min.x + k_lead_pixels * unit.x, box.center().y + metrics.line * 0.5F) + 1.0F) / unit)
                 * unit
@@ -209,38 +201,6 @@ namespace {
     }
 
 } // namespace
-
-Forma::GeometryFn<std::vector<float>> tinted_lines(float thickness)
-{
-    return [thickness](const std::vector<float>& state, std::vector<uint8_t>& out, Forma::Element&) {
-        std::vector<Kakshya::LineVertex> verts;
-        verts.reserve(state.size() / 7 * 2);
-        for (size_t i = 0; i + 6 < state.size(); i += 7) {
-            const glm::vec4 color { state[i + 4], state[i + 5], state[i + 6], 1.0F };
-            verts.push_back({ .position = { state[i], state[i + 1], 0.0F }, .color = color, .thickness = thickness });
-            verts.push_back({ .position = { state[i + 2], state[i + 3], 0.0F }, .color = color, .thickness = thickness });
-        }
-        if (verts.empty()) {
-            verts.assign(2, { .position = { -2.0F, -2.0F, 0.0F }, .color = glm::vec4(0.0F), .thickness = 0.0F });
-        }
-        Geo::write_verts(out, verts);
-    };
-}
-
-Forma::GeometryFn<std::vector<float>> tinted_boxes(glm::vec2 pixel)
-{
-    return [pixel](const std::vector<float>& state, std::vector<uint8_t>& out, Forma::Element&) {
-        std::vector<Kakshya::Vertex> verts;
-        for (size_t i = 0; i + 6 < state.size(); i += 7) {
-            const Kinesis::AABB2D box { .min = { state[i], state[i + 2] }, .max = { state[i + 1], state[i + 3] } };
-            Geo::filled({ state[i + 4], state[i + 5], state[i + 6], 1.0F })(rounded(box, 3.0F, pixel), pixel, verts);
-        }
-        if (verts.empty()) {
-            verts.assign(3, Kakshya::Vertex { .position = { -2.0F, -2.0F, 0.0F }, .color = glm::vec4(0.0F) });
-        }
-        Geo::write_verts(out, Kakshya::to_mesh_vertices(verts, { 0.0F, 0.0F }));
-    };
-}
 
 const std::array<size_t, k_audio_bands + 1>& band_bins()
 {
@@ -724,8 +684,7 @@ std::optional<uint64_t> AudioSource::tap_position(size_t index) const
 
 AudioPlayer::Metrics AudioPlayer::Metrics::of(const Forma::Surface& surface)
 {
-    auto* atlas = Portal::Text::TypeFaceFoundry::instance().get_default_glyph_atlas();
-    const float height = atlas ? static_cast<float>(atlas->line_height()) : 20.0F;
+    const float height = Portal::Text::line_height(20.0F);
 
     Metrics out;
     out.pixel = 2.0F / glm::max(glm::vec2(surface.extent()), glm::vec2(1.0F));
@@ -739,7 +698,7 @@ AudioPlayer::Metrics AudioPlayer::Metrics::of(const Forma::Surface& surface)
 
 float AudioPlayer::Metrics::width_of(const std::string& content) const
 {
-    return (text_pixels(content) + 2.0F * k_lead_pixels + 4.0F) * pixel.x;
+    return (Portal::Text::line_width(content) + 2.0F * k_lead_pixels + 4.0F) * pixel.x;
 }
 
 uint32_t AudioPlayer::dress(Forma::Surface& surface, std::vector<uint32_t>& owned,
@@ -789,19 +748,6 @@ AudioPlayer::Label AudioPlayer::button(Forma::Surface& surface, const Metrics& m
     surface.ctx().on_press(face, IO::MouseButtons::Left,
         [act = std::move(act)](uint32_t, glm::vec2) { act(); });
     return made;
-}
-
-void AudioPlayer::divider(Forma::Surface& surface, std::optional<uint32_t>& strip,
-    const Kinesis::AABB2D& box, std::function<void(glm::vec2)> dragged)
-{
-    if (!strip) {
-        strip = surface.layer().add(Forma::Element {}.with_name("divider").with_bounds(box)).id();
-        surface.ctx().on_drag(*strip, IO::MouseButtons::Left,
-            [dragged = std::move(dragged)](uint32_t, glm::vec2 at) { dragged(at); });
-    }
-    surface.layer().set_bounds(*strip, box);
-    surface.layer().set_visible(*strip, true);
-    surface.layer().bring_to_front(*strip);
 }
 
 uint32_t AudioPlayer::glyph(Forma::Surface& surface, std::vector<uint32_t>& owned,
@@ -1066,7 +1012,7 @@ void AudioPlayer::build(float top, float bottom, float edge)
         const auto& lane = lane_box(AudioLane::Waveform);
         put(guide, { m_left, lane.center().y, m_right, lane.center().y });
     }
-    m_wave = shape(tinted_lines(1.0F), Topology::LINE_LIST);
+    m_wave = shape(Geo::tinted_lines(1.0F), Topology::LINE_LIST);
     build_lanes();
     redraw_guides();
     size_t all_rows = 0;
@@ -1100,7 +1046,7 @@ void AudioPlayer::build(float top, float bottom, float edge)
     m_surface.layer().set_interactive(m_playhead.element.id, false);
     m_surface.layer().set_visible(m_playhead.element.id, false);
 
-    m_heads = shape(tinted_lines(2.0F), Topology::LINE_LIST);
+    m_heads = shape(Geo::tinted_lines(2.0F), Topology::LINE_LIST);
     m_heads_shown = false;
 
     build_controls();
@@ -1424,34 +1370,23 @@ void AudioPlayer::draw_guides(const Kinesis::AABB2D& box, const PlotGuides& show
     if (shows[static_cast<size_t>(PlotGuide::Grid)]) {
         const glm::vec4 color = palette().edge;
         std::vector<float> lines;
-        const auto line = [&lines, &color](float from_x, float from_y, float to_x, float to_y) {
-            lines.insert(lines.end(), { from_x, from_y, to_x, to_y, color.r, color.g, color.b });
-        };
-        for (size_t i = 1; i < k_ticks; ++i) {
-            const float x = box.min.x + box.width() * static_cast<float>(i) / static_cast<float>(k_ticks);
-            line(x, box.min.y, x, box.max.y);
+        for (const auto& [from, to] : Plot::plot_guide_lines(box, static_cast<uint32_t>(k_ticks), ticks)) {
+            lines.insert(lines.end(), { from.x, from.y, to.x, to.y, color.r, color.g, color.b });
         }
-        for (const auto& [height, reads] : ticks) {
-            const float y = box.min.y + box.height() * height;
-            line(box.min.x, y, box.max.x, y);
-        }
-        auto grid = shape(tinted_lines(1.0F), Topology::LINE_LIST);
+        auto grid = shape(Geo::tinted_lines(1.0F), Topology::LINE_LIST);
         m_guide_ids.push_back(m_elements.back());
         m_elements.pop_back();
         put(grid, std::move(lines));
     }
+    const auto width_of = [this](const std::string& text) { return m_metrics.width_of(text); };
     if (shows[static_cast<size_t>(PlotGuide::Axis)]) {
-        for (const auto& [height, reads] : ticks) {
-            const float middle = box.min.y + box.height() * height;
-            const float low = std::clamp(middle - 0.5F * row, box.min.y, box.max.y - row);
-            label(m_surface, m_metrics, m_guide_ids,
-                { .min = { box.min.x, low }, .max = { box.min.x + m_metrics.width_of(reads), low + row } }, reads, palette().faded);
+        for (const auto& named : Plot::plot_guide_labels(box, row, ticks, width_of, palette().faded)) {
+            label(m_surface, m_metrics, m_guide_ids, named.bounds, named.text, named.color);
         }
     }
     if (shows[static_cast<size_t>(PlotGuide::Legend)] && !legend.empty()) {
-        const float wide = std::min(m_metrics.width_of(legend), box.width());
-        label(m_surface, m_metrics, m_guide_ids,
-            { .min = { box.max.x - wide, box.max.y - row }, .max = box.max }, legend);
+        const auto named = Plot::plot_guide_legend(box, legend, row, width_of, palette().text);
+        label(m_surface, m_metrics, m_guide_ids, named.bounds, named.text, named.color);
     }
     for (size_t i = first; i < m_guide_ids.size(); ++i) {
         m_surface.layer().bring_to_front(m_guide_ids[i]);
@@ -1460,10 +1395,7 @@ void AudioPlayer::draw_guides(const Kinesis::AABB2D& box, const PlotGuides& show
 
 void AudioPlayer::redraw_guides()
 {
-    for (const uint32_t id : m_guide_ids) {
-        Forma::destroy(m_surface, id);
-    }
-    m_guide_ids.clear();
+    m_surface.destroy(m_guide_ids);
     for (const AudioLane lane : { AudioLane::Waveform, AudioLane::Spectrogram, AudioLane::Pitch }) {
         if (open(lane)) {
             draw_guides(lane_box(lane), m_source->guides[static_cast<size_t>(lane)], ticks_of(lane), legend_of(lane));
@@ -1733,7 +1665,7 @@ void AudioPlayer::build_taps()
         button(m_surface, m_metrics, m_elements, tap_cell(i, at + k_map_cells, 1.0F), "x",
             acts([i](AudioSource& source) { source.remove_tap(i); }));
     }
-    m_bars = shape(tinted_boxes(m_metrics.pixel), Topology::TRIANGLE_LIST);
+    m_bars = shape(Geo::tinted_boxes(m_metrics.pixel, 3.0F), Topology::TRIANGLE_LIST);
 }
 
 void AudioPlayer::draw_taps()
@@ -1923,12 +1855,8 @@ void AudioPlayer::clear()
     if (m_navigator) {
         m_navigator.detach();
     }
-    for (auto* owned : { &m_guide_ids, &m_elements }) {
-        for (const uint32_t id : *owned) {
-            Forma::destroy(m_surface, id);
-        }
-        owned->clear();
-    }
+    m_surface.destroy(m_guide_ids);
+    m_surface.destroy(m_elements);
     m_lifting.reset();
     m_hover.reset();
     m_during.reset();

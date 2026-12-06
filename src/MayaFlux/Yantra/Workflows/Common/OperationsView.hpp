@@ -5,6 +5,7 @@
 
 #include "MayaFlux/Kinesis/Spatial/Bounds.hpp"
 #include "MayaFlux/Portal/Forma/Pastelle/Palette.hpp"
+#include "MayaFlux/Portal/Forma/Primitives/Located.hpp"
 #include "MayaFlux/Portal/Forma/Primitives/Mapped.hpp"
 #include "MayaFlux/Portal/Forma/Surface.hpp"
 #include "MayaFlux/Yantra/ComputePipeline.hpp"
@@ -244,7 +245,7 @@ private:
     Portal::Forma::Pastelle::Palette m_look { Portal::Forma::Pastelle::make_palette() };
     std::optional<uint32_t> m_ground;
     std::vector<uint32_t> m_elements;
-    std::vector<std::pair<std::string, Kinesis::AABB2D>> m_parts;
+    Portal::Forma::Located<std::string> m_parts;
     Portal::Forma::Mapped<std::vector<float>> m_lines;
     std::vector<OperationType> m_opened; ///< Headings that are open while adding
     bool m_adding { false };

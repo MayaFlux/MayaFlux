@@ -2,6 +2,7 @@
 
 #include "MayaFlux/Kinesis/Discrete/IntervalScan.hpp"
 #include "MayaFlux/Portal/Forma/Forma.hpp"
+#include "MayaFlux/Portal/Forma/Primitives/FormFactory.hpp"
 
 namespace MayaFlux::Yantra::Common {
 
@@ -55,7 +56,7 @@ void RegionView::build(const AudioPlayer::Metrics& metrics, const Kinesis::AABB2
     clear();
     m_metrics = metrics;
     m_box = box;
-    m_boxes = Forma::create_element<std::vector<float>>(m_surface, tinted_boxes(m_metrics.pixel),
+    m_boxes = Forma::create_element<std::vector<float>>(m_surface, Forma::Geometry::tinted_boxes(m_metrics.pixel, 3.0F),
         std::vector<float> {}, Portal::Graphics::PrimitiveTopology::TRIANGLE_LIST);
     m_surface.layer().set_interactive(m_boxes.element.id, false);
     m_elements.push_back(m_boxes.element.id);
@@ -140,10 +141,7 @@ std::optional<size_t> RegionView::at(glm::vec2 point, const Stretch& shown) cons
 
 void RegionView::clear()
 {
-    for (const uint32_t id : m_elements) {
-        Forma::destroy(m_surface, id);
-    }
-    m_elements.clear();
+    m_surface.destroy(m_elements);
     m_names.clear();
 }
 

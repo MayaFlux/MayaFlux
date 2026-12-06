@@ -5,10 +5,12 @@
 #include "MayaFlux/Buffers/AudioBuffer.hpp"
 #include "MayaFlux/Buffers/BufferProcessingChain.hpp"
 #include "MayaFlux/Kakshya/Source/DynamicSoundStream.hpp"
+#include "MayaFlux/Kinesis/Viewport/ScrollState.hpp"
 #include "MayaFlux/Portal/Forma/Forma.hpp"
 #include "MayaFlux/Portal/Forma/Pastelle/Paper.hpp"
 #include "MayaFlux/Portal/Forma/Pastelle/Shapes.hpp"
 #include "MayaFlux/Portal/Forma/Primitives/TextField.hpp"
+#include "MayaFlux/Portal/Forma/Primitives/FormFactory.hpp"
 #include "MayaFlux/Portal/Text/GlyphShapes.hpp"
 #include "MayaFlux/Portal/Text/TypeFaceFoundry.hpp"
 #include "MayaFlux/Transitive/Reflect/TypeInfo.hpp"
@@ -225,7 +227,7 @@ void CaptureView::press(const Kinesis::AABB2D& box, const std::string& content, 
             }
         });
     if (!part.empty()) {
-        m_parts.emplace_back(part, box);
+        m_parts.add(part, box);
     }
 }
 
@@ -319,7 +321,7 @@ void CaptureView::draw_sources(const Kinesis::AABB2D& box)
             }
         });
         m_surface.ctx().on_scroll(face, wheel);
-        m_parts.emplace_back(std::format("source {}", source), group);
+        m_parts.add(std::format("source {}", source), group);
         i = last;
     }
 
@@ -385,7 +387,7 @@ void CaptureView::draw_sources(const Kinesis::AABB2D& box)
 
     const auto draw = [&](Forma::Mapped<std::vector<float>>& into, std::vector<float> segments) {
         into = Forma::create_element<std::vector<float>>(
-            m_surface, tinted_lines(k_line_thickness), std::move(segments), Topology::LINE_LIST);
+            m_surface, Forma::Geometry::tinted_lines(k_line_thickness), std::move(segments), Topology::LINE_LIST);
         m_surface.layer().set_interactive(into.element.id, false);
         m_elements.push_back(into.element.id);
     };
@@ -581,7 +583,7 @@ void CaptureView::draw_settings(const Kinesis::AABB2D& box)
             self->m_dirty = true;
         }
     }));
-    m_parts.emplace_back("tag", field);
+    m_parts.add("tag", field);
 }
 
 std::string CaptureView::source_name(const CaptureSource& source) const
@@ -749,8 +751,7 @@ uint32_t CaptureView::enter(const Kinesis::AABB2D& well, const std::string& text
 
 void CaptureView::scroll(int by)
 {
-    const auto most = std::max<int64_t>(static_cast<int64_t>(m_lines.size()) - static_cast<int64_t>(m_fit), 0);
-    const auto next = static_cast<size_t>(std::clamp<int64_t>(static_cast<int64_t>(m_first) + by, 0, most));
+    const size_t next = Kinesis::scroll_first(m_first, by, m_lines.size(), m_fit);
     if (next != m_first) {
         m_first = next;
         m_dirty = true;
@@ -777,8 +778,7 @@ void CaptureView::follow()
 
 std::optional<Kinesis::AABB2D> CaptureView::area(std::string_view part) const
 {
-    const auto found = std::ranges::find(m_parts, part, &std::pair<std::string, Kinesis::AABB2D>::first);
-    return found == m_parts.end() ? std::nullopt : std::optional(found->second);
+    return m_parts.at(part);
 }
 
 void CaptureView::clear()
@@ -791,10 +791,7 @@ void CaptureView::clear()
 
 void CaptureView::wipe()
 {
-    for (const uint32_t id : m_elements) {
-        Forma::destroy(m_surface, id);
-    }
-    m_elements.clear();
+    m_surface.destroy(m_elements);
     m_parts.clear();
     m_built = false;
 }
@@ -839,13 +836,11 @@ CaptureWindow::CaptureWindow(const std::shared_ptr<Vruta::TaskScheduler>& schedu
     auto subject = std::make_shared<CaptureSubject>(scheduler, buffer_manager, io_manager);
     m_state = std::make_shared<State>(State {
         .surface = surface, .subject = subject, .view = std::make_shared<CaptureView>(surface, subject, std::move(destinations)) });
-    m_state->anchor = m_state->surface.layer().add(Forma::Element {}.with_name("capture_window").non_interactive()).id();
-    Forma::bridge().spawn_sync(m_state->surface.layer(), m_state->anchor,
-        [weak = std::weak_ptr<State>(m_state)] {
-            if (const auto state = weak.lock()) {
-                state->tick();
-            }
-        });
+    m_state->anchor = m_state->surface.each_frame("capture_window", [weak = std::weak_ptr<State>(m_state)] {
+        if (const auto state = weak.lock()) {
+            state->tick();
+        }
+    });
 }
 
 CaptureWindow::~CaptureWindow()

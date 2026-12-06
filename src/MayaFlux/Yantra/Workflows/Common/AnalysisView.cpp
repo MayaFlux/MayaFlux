@@ -46,10 +46,7 @@ void AnalysisView::build(const Kinesis::AABB2D& box)
 
 void AnalysisView::clear()
 {
-    for (const uint32_t id : m_elements) {
-        Forma::destroy(m_surface, id);
-    }
-    m_elements.clear();
+    m_surface.destroy(m_elements);
     m_methods.clear();
     m_analyzers.clear();
     m_close.reset();
@@ -74,10 +71,7 @@ bool AnalysisView::opened(std::string_view analyzer) const
 void AnalysisView::layout()
 {
     m_dirty = false;
-    for (const uint32_t id : m_elements) {
-        Forma::destroy(m_surface, id);
-    }
-    m_elements.clear();
+    m_surface.destroy(m_elements);
     m_methods.clear();
     m_analyzers.clear();
     m_close.reset();
@@ -181,7 +175,7 @@ void AnalysisView::layout()
                     }
                 },
                 open ? glm::mix(look.control, look.branch, 0.3F) : (any ? look.chosen_edge : look.edge));
-            m_analyzers.emplace_back(analyzer, box);
+            m_analyzers.add(analyzer, box);
         }
         if (!open) {
             continue;
@@ -194,29 +188,19 @@ void AnalysisView::layout()
                 }
             },
             drawn_at(i) ? look.chosen_edge : look.control);
-        m_methods.emplace_back(i, box);
+        m_methods.add(i, box);
     }
     m_laid = signature();
 }
 
 std::optional<Kinesis::AABB2D> AnalysisView::area(size_t method) const
 {
-    for (const auto& [index, box] : m_methods) {
-        if (index == method) {
-            return box;
-        }
-    }
-    return std::nullopt;
+    return m_methods.at(method);
 }
 
 std::optional<Kinesis::AABB2D> AnalysisView::area(std::string_view analyzer) const
 {
-    for (const auto& [name, box] : m_analyzers) {
-        if (name == analyzer) {
-            return box;
-        }
-    }
-    return std::nullopt;
+    return m_analyzers.at(analyzer);
 }
 
 } // namespace MayaFlux::Yantra::Common
