@@ -1,14 +1,11 @@
 #pragma once
 
-#include "AudioPlayer.hpp"
-#include "ConfigView.hpp"
+#include "AudioSource.hpp"
+#include "AudioSourceUtils.hpp"
+#include "MayaFlux/Yantra/Workflows/Common/View/ConfigView.hpp"
 
 #include "MayaFlux/Portal/Forma/Primitives/Located.hpp"
 
-#include "MayaFlux/Yantra/Transformers/ConvolutionTransformer.hpp"
-#include "MayaFlux/Yantra/Transformers/MathematicalTransformer.hpp"
-#include "MayaFlux/Yantra/Transformers/SpectralTransformer.hpp"
-#include "MayaFlux/Yantra/Transformers/TemporalTransformer.hpp"
 
 /**
  * @file StackView.hpp
@@ -16,15 +13,6 @@
  */
 
 namespace MayaFlux::Yantra::Common {
-
-/**
- * @brief The settings of one operation of an edit row, held as the transformer that runs them takes them.
- *
- * A row carries a list of these, run in order, so one row is one operation or a combination of several.
- * The row's region holds them as std::vector<EditConfig>.
- */
-using EditConfig = std::variant<std::shared_ptr<SpectralTransformerConfig>, std::shared_ptr<TemporalTransformerConfig>,
-    std::shared_ptr<MathematicalTransformerConfig>, std::shared_ptr<ConvolutionTransformerConfig>>;
 
 /**
  * @class StackView

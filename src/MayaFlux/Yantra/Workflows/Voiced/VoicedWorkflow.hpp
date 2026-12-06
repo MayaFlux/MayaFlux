@@ -6,9 +6,10 @@
 #include "MayaFlux/Portal/Forma/Surface.hpp"
 #include "MayaFlux/Yantra/Data/DataIO.hpp"
 #include "MayaFlux/Yantra/OperationSpec/OperationRegistry.hpp"
-#include "MayaFlux/Yantra/Workflows/Common/AudioPlayer.hpp"
-#include "MayaFlux/Yantra/Workflows/Common/SoundRender.hpp"
-#include "MayaFlux/Yantra/Workflows/Common/StackView.hpp"
+#include "MayaFlux/Yantra/Workflows/Common/Audio/AudioPlayer.hpp"
+#include "MayaFlux/Yantra/Workflows/Common/Audio/AudioSourceUtils.hpp"
+#include "MayaFlux/Yantra/Workflows/Common/Audio/SoundRender.hpp"
+#include "MayaFlux/Yantra/Workflows/Common/Audio/StackView.hpp"
 
 namespace MayaFlux::Vruta {
 class TaskScheduler;
@@ -44,11 +45,7 @@ enum class VoicedPlot : uint8_t {
     Pitch
 };
 
-/**
- * @brief On a region of an answer: the frames [first, end) of the source it was made from, which placing
- *        in place writes it over. A region without it can only be placed as a new lane.
- */
-inline const Facet<std::pair<uint64_t, uint64_t>> replaces {};
+using Common::replaces;
 
 /**
  * @struct VoicedOptions

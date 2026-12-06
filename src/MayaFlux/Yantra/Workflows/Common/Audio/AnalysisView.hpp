@@ -1,6 +1,7 @@
 #pragma once
 
-#include "AudioPlayer.hpp"
+#include "AudioSource.hpp"
+#include "MayaFlux/Yantra/Workflows/Common/View/View.hpp"
 
 #include "MayaFlux/Portal/Forma/Primitives/Located.hpp"
 

@@ -1,8 +1,8 @@
 #pragma once
 
-#include "View.hpp"
+#include "MayaFlux/Yantra/Workflows/Common/View/View.hpp"
 #include "CaptureSubject.hpp"
-#include "ConfigView.hpp"
+#include "MayaFlux/Yantra/Workflows/Common/View/ConfigView.hpp"
 
 #include "MayaFlux/Kinesis/Spatial/Bounds.hpp"
 #include "MayaFlux/Portal/Forma/Pastelle/Palette.hpp"

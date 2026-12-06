@@ -1,6 +1,6 @@
 #include "CaptureView.hpp"
 
-#include "View.hpp"
+#include "MayaFlux/Yantra/Workflows/Common/View/View.hpp"
 
 #include "MayaFlux/Buffers/AudioBuffer.hpp"
 #include "MayaFlux/Buffers/BufferProcessingChain.hpp"
