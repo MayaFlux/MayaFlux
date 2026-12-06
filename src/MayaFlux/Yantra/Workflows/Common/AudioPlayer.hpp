@@ -9,6 +9,7 @@
 #include "MayaFlux/Portal/Forma/Primitives/Navigator.hpp"
 #include "MayaFlux/Portal/Forma/Surface.hpp"
 #include "MayaFlux/Portal/Text/GlyphShapes.hpp"
+#include "MayaFlux/Portal/Text/Icons.hpp"
 #include "MayaFlux/Yantra/Workflows/Common/CaptureSubject.hpp"
 #include "MayaFlux/Yantra/Workflows/Common/TimeMapEditor.hpp"
 

@@ -88,6 +88,56 @@
         "spdx": "MIT",
         "notice": "tensors/swiftf0/LICENSE"
       }
+    },
+    {
+      "id": "material_design_icons",
+      "description": "Material Design Icons as a font, the icons of the Voiced editor's buttons, found by Portal::Text::load_icon_font. Optional: a button shows its word where there is no icon font.",
+      "source": {
+        "kind": "url"
+      },
+      "files": [
+        {
+          "url": "https://raw.githubusercontent.com/Templarian/MaterialDesign-Webfont/57b567a448bd579892174cd47c47f9e187ea56c6/fonts/materialdesignicons-webfont.ttf",
+          "to": "fonts/material_design_icons/materialdesignicons-webfont.ttf",
+          "sha256": "61e8aba5a4e981fe22cf7c8e8bcdbea00476e75c62c37f01bf7ee33361d68428",
+          "size_bytes": 1307660
+        },
+        {
+          "url": "https://raw.githubusercontent.com/Templarian/MaterialDesign-Webfont/57b567a448bd579892174cd47c47f9e187ea56c6/LICENSE",
+          "to": "fonts/material_design_icons/LICENSE",
+          "sha256": "3bae6305bcaa6d10219b999f65c342034c2d40b1c0e8567fa08605e73ccba829",
+          "size_bytes": 992
+        }
+      ],
+      "license": {
+        "spdx": "Apache-2.0",
+        "notice": "fonts/material_design_icons/LICENSE"
+      }
+    },
+    {
+      "id": "material_symbols",
+      "description": "Material Symbols (outlined, variable) as a font, taken by Portal::Text::load_icon_font when Material Design Icons is not there. Optional.",
+      "source": {
+        "kind": "url"
+      },
+      "files": [
+        {
+          "url": "https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/variablefont/MaterialSymbolsOutlined%5BFILL,GRAD,opsz,wght%5D.ttf",
+          "to": "fonts/material_symbols/MaterialSymbolsOutlined.ttf",
+          "sha256": "f7837ba8573d9a7a74931618ced8307bc81f96d49af296bf6c8052c772ed5282",
+          "size_bytes": 10744832
+        },
+        {
+          "url": "https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/LICENSE",
+          "to": "fonts/material_symbols/LICENSE",
+          "sha256": "58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd",
+          "size_bytes": 11357
+        }
+      ],
+      "license": {
+        "spdx": "Apache-2.0",
+        "notice": "fonts/material_symbols/LICENSE"
+      }
     }
   ]
 }

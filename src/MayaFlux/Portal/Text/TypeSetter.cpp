@@ -102,7 +102,9 @@ LayoutResult lay_out(
             continue;
         }
 
-        if (is_control(static_cast<uint32_t>(codepoint)) && !atlas.has_glyph(static_cast<uint32_t>(codepoint))) {
+        const bool private_use = utf8proc_category(codepoint) == UTF8PROC_CATEGORY_CO;
+        if (is_control(static_cast<uint32_t>(codepoint)) && !atlas.has_glyph(static_cast<uint32_t>(codepoint))
+            && !(private_use && atlas.get_or_rasterize(static_cast<FT_ULong>(codepoint)))) {
             if (codepoint == '\t' && tab_width > 0) {
                 const GlyphMetrics* space = atlas.get_or_rasterize(static_cast<FT_ULong>(' '));
                 const float stop_width = space && space->advance_x > 0

@@ -1,6 +1,7 @@
 #include "AnalysisView.hpp"
 
 #include "MayaFlux/Portal/Forma/Forma.hpp"
+#include "MayaFlux/Portal/Text/Icons.hpp"
 
 namespace MayaFlux::Yantra::Common {
 
@@ -72,11 +73,12 @@ void AnalysisView::layout()
     const auto& look = palette();
     const float step = metrics.row + metrics.gap.y;
 
-    const float square = metrics.width_of("x");
+    const std::string cross = Portal::Text::icon_or(Portal::Text::Icon::Close, "x");
+    const float square = metrics.width_of(cross);
     AudioPlayer::label(m_surface, metrics, m_elements,
         { .min = { m_box.min.x, m_box.max.y - metrics.row }, .max = { m_box.max.x - square - metrics.gap.x, m_box.max.y } }, "analysis", look.heading);
     m_close = Kinesis::AABB2D { .min = { m_box.max.x - square, m_box.max.y - metrics.row }, .max = m_box.max };
-    AudioPlayer::button(m_surface, metrics, m_elements, *m_close, "x", [weak = weak_from_this()] {
+    AudioPlayer::button(m_surface, metrics, m_elements, *m_close, cross, [weak = weak_from_this()] {
         if (const auto self = weak.lock(); self && self->m_events.close) {
             self->m_events.close();
         }

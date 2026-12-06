@@ -1,6 +1,7 @@
 #include "StackView.hpp"
 
 #include "MayaFlux/Portal/Forma/Forma.hpp"
+#include "MayaFlux/Portal/Text/Icons.hpp"
 #include "MayaFlux/Yantra/Transformers/SpectralTransformer.hpp"
 
 namespace MayaFlux::Yantra::Common {
@@ -153,14 +154,15 @@ void StackView::layout()
 
     const float enable_wide = metrics.width_of("off");
     const float here_wide = metrics.width_of("to here");
-    const float remove_wide = metrics.width_of("x");
+    const std::string cross = Portal::Text::icon_or(Portal::Text::Icon::Close, "x");
+    const float remove_wide = metrics.width_of(cross);
     const float name_left = left + enable_wide + metrics.gap.x;
     const float name_right = right - here_wide - remove_wide - 2.0F * metrics.gap.x;
 
-    const float close_wide = metrics.width_of("x");
+    const float close_wide = remove_wide;
     AudioPlayer::label(m_surface, metrics, m_elements, cell(left, right - close_wide - metrics.gap.x, top), "stack", look.heading);
     const auto close_box = cell(right - close_wide, right, top);
-    AudioPlayer::button(m_surface, metrics, m_elements, close_box, "x", [weak = weak_from_this()] {
+    AudioPlayer::button(m_surface, metrics, m_elements, close_box, cross, [weak = weak_from_this()] {
         if (const auto self = weak.lock(); self && self->m_events.close) {
             self->m_events.close();
         }
@@ -207,7 +209,7 @@ void StackView::layout()
         m_parts.emplace_back(std::format("to here {}", row), here_box);
 
         const auto remove_box = cell(right - remove_wide, right, top);
-        AudioPlayer::button(m_surface, metrics, m_elements, remove_box, "x", [weak = weak_from_this(), row] {
+        AudioPlayer::button(m_surface, metrics, m_elements, remove_box, cross, [weak = weak_from_this(), row] {
             if (const auto self = weak.lock(); self && self->m_events.remove) {
                 self->m_events.remove(row);
             }

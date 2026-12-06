@@ -746,17 +746,23 @@ struct VoicedWorkflow::State {
             Forma::Pastelle::Paper { .base = look.ground, .shade = look.mottle, .thread = look.control }));
 
         float at = -1.0F + metrics.margin.x;
-        const auto icon = [this, &at](std::span<const glm::vec2> shape, void (*act)(State&)) {
-            const float wide = 1.6F * metrics.row * metrics.pixel.x / metrics.pixel.y;
+        Portal::Text::load_icon_font();
+        const auto icon = [this, &at](Portal::Text::Icon which, std::span<const glm::vec2> shape, void (*act)(State&)) {
+            const auto text = Portal::Text::icon(which);
+            const float wide = text ? metrics.width_of(*text) : 1.6F * metrics.row * metrics.pixel.x / metrics.pixel.y;
             const auto box = toolbar_box(at, at + wide);
-            button(box, "", act);
-            AudioPlayer::glyph(*surface, fixed, box, shape);
+            if (text) {
+                button(box, *text, act);
+            } else {
+                button(box, "", act);
+                AudioPlayer::glyph(*surface, fixed, box, shape);
+            }
             at += wide + metrics.gap.x;
         };
-        icon(Common::k_play_shape, [](State& state) { state.play(); });
-        icon(Common::k_stop_shape, [](State& state) { state.stop_all(); });
-        icon(Common::k_up_shape, [](State& state) { state.scroll(-1); });
-        icon(Common::k_down_shape, [](State& state) { state.scroll(1); });
+        icon(Portal::Text::Icon::Play, Common::k_play_shape, [](State& state) { state.play(); });
+        icon(Portal::Text::Icon::Stop, Common::k_stop_shape, [](State& state) { state.stop_all(); });
+        icon(Portal::Text::Icon::ChevronUp, Common::k_up_shape, [](State& state) { state.scroll(-1); });
+        icon(Portal::Text::Icon::ChevronDown, Common::k_down_shape, [](State& state) { state.scroll(1); });
 
         toolbar_parts.clear();
         unmarking = marked_now();
@@ -789,11 +795,11 @@ struct VoicedWorkflow::State {
 
             at += metrics.gap.x;
             menu_left[0] = at;
-            tool("Plots", menu_open == Menu::Plots ? "Plots ^" : "Plots v", [](State& state) {
+            tool("Plots", "Plots " + Portal::Text::icon_or(menu_open == Menu::Plots ? Portal::Text::Icon::ChevronUp : Portal::Text::Icon::ChevronDown, menu_open == Menu::Plots ? "^" : "v"), [](State& state) {
                 state.menu_open = state.menu_open == Menu::Plots ? Menu::None : Menu::Plots;
                 state.rechrome = true; }, menu_open == Menu::Plots ? lit : plain);
             menu_left[1] = at;
-            tool("Actions", menu_open == Menu::Actions ? "Actions ^" : "Actions v", [](State& state) {
+            tool("Actions", "Actions " + Portal::Text::icon_or(menu_open == Menu::Actions ? Portal::Text::Icon::ChevronUp : Portal::Text::Icon::ChevronDown, menu_open == Menu::Actions ? "^" : "v"), [](State& state) {
                 state.menu_open = state.menu_open == Menu::Actions ? Menu::None : Menu::Actions;
                 state.rechrome = true; }, menu_open == Menu::Actions ? lit : plain);
 
