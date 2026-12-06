@@ -38,11 +38,12 @@
 namespace MayaFlux::Yantra::Voiced {
 
 namespace Forma = Portal::Forma;
+namespace View = Common::View;
 using Common::AudioEditor;
 using Common::AudioPlayer;
 using Common::AudioSource;
 using Stretch = VoicedWorkflow::Stretch;
-using Label = AudioPlayer::Label;
+using Label = View::Label;
 
 namespace {
 
@@ -203,7 +204,7 @@ struct VoicedWorkflow::State {
     bool closed { false };
     bool editor_tools { false }; ///< The toolbar was made for an active editor
 
-    AudioPlayer::Metrics metrics;
+    View::Metrics metrics;
     float status_left { 0.0F };
     float edge { 0.97F }; ///< Where the views end, short of the operation's controls
     float panel_pixels { k_column_pixels }; ///< Width of the column beside the views, set by dragging its edge
@@ -783,7 +784,7 @@ struct VoicedWorkflow::State {
     void button(const Kinesis::AABB2D& box, const std::string& name, std::function<void(State&)> act,
         const glm::vec4& color = Common::palette().control)
     {
-        AudioPlayer::button(*surface, metrics, fixed, box, name, [weak = self, act = std::move(act)] {
+        View::button(*surface, metrics, fixed, box, name, [weak = self, act = std::move(act)] {
             if (const auto state = weak.lock(); state && !state->closed) {
                 act(*state);
             } }, color);
@@ -825,7 +826,7 @@ struct VoicedWorkflow::State {
         surface->destroy(fixed);
         built_extent = surface->extent();
         editor_tools = editing_active();
-        metrics = AudioPlayer::Metrics::of(*surface);
+        metrics = View::Metrics::of(*surface);
         const float beside = editor_tools && (column_shown || stack_shown || analysis_shown || regions_shown || edit_shown || render_shown)
             ? std::min(panel_pixels * metrics.pixel.x, 0.95F) + metrics.gap.x
             : 0.0F;
@@ -845,7 +846,7 @@ struct VoicedWorkflow::State {
                 button(box, *text, act);
             } else {
                 button(box, "", act);
-                AudioPlayer::glyph(*surface, fixed, box, shape);
+                View::glyph(*surface, fixed, box, shape);
             }
             at += wide + metrics.gap.x;
         };
@@ -906,7 +907,7 @@ struct VoicedWorkflow::State {
         }
 
         status_left = at + metrics.gap.x;
-        status = AudioPlayer::label(*surface, metrics, fixed, toolbar_box(status_left, 1.0F - metrics.margin.x), " ");
+        status = View::label(*surface, metrics, fixed, toolbar_box(status_left, 1.0F - metrics.margin.x), " ");
         if (editor_tools && analysis_shown && !stack_shown && !column_shown) {
             if (!analysis_view) {
                 analysis_view = make_analysis_view();
@@ -953,7 +954,7 @@ struct VoicedWorkflow::State {
             const Kinesis::AABB2D box { .min = { edge + metrics.gap.x, -1.0F + metrics.margin.y },
                 .max = { 1.0F - metrics.margin.x, highest } };
             const float step = metrics.row + metrics.gap.y;
-            AudioPlayer::dress(*surface, fixed,
+            View::dress(*surface, fixed,
                 { .min = { box.min.x - metrics.pad.x, box.min.y - metrics.pad.y }, .max = { box.max.x + metrics.pad.x, box.max.y + metrics.pad.y } },
                 look.ground, 6.0F);
             const std::string cross = Portal::Text::icon_or(Portal::Text::Icon::Close, "x");
@@ -965,21 +966,21 @@ struct VoicedWorkflow::State {
             const float renderer = metrics.width_of("render");
             const Kinesis::AABB2D render_box { .min = { picker_box.min.x - metrics.gap.x - renderer, box.max.y - metrics.row },
                 .max = { picker_box.min.x - metrics.gap.x, box.max.y } };
-            AudioPlayer::label(*surface, metrics, fixed,
+            View::label(*surface, metrics, fixed,
                 { .min = { box.min.x, box.max.y - metrics.row }, .max = { render_box.min.x - metrics.gap.x, box.max.y } }, "regions", look.heading);
-            AudioPlayer::button(*surface, metrics, fixed, render_box, "render", [weak = self] {
+            View::button(*surface, metrics, fixed, render_box, "render", [weak = self] {
                 if (const auto state = weak.lock(); state && !state->closed) {
                     state->show_render(true);
                 }
             });
             const bool picking = regions_operations_shown || (regions_operations_window && regions_operations_window->open());
-            AudioPlayer::button(*surface, metrics, fixed, picker_box, "operations", [weak = self] {
+            View::button(*surface, metrics, fixed, picker_box, "operations", [weak = self] {
                 if (const auto state = weak.lock(); state && !state->closed) {
                     static_cast<void>(state->open_regions_operations());
                 }
             },
                 picking ? look.chosen_edge : look.control);
-            AudioPlayer::button(*surface, metrics, fixed, close_box, cross, [weak = self] {
+            View::button(*surface, metrics, fixed, close_box, cross, [weak = self] {
                 if (const auto state = weak.lock(); state && !state->closed) {
                     state->show_regions(false);
                 }
@@ -1088,14 +1089,14 @@ struct VoicedWorkflow::State {
         const float step = metrics.row + metrics.gap.y;
         const float top = toolbar_box(0.0F, 0.0F).min.y - metrics.gap.y;
 
-        AudioPlayer::dress(*surface, menu_ids,
+        View::dress(*surface, menu_ids,
             { .min = { left - metrics.pad.x, top - step * static_cast<float>(rows.size()) - metrics.pad.y + metrics.gap.y },
                 .max = { left + wide + metrics.pad.x, top + metrics.pad.y } },
             Common::palette().ground, 6.0F);
         float at = top;
         for (const auto& row : rows) {
             const Kinesis::AABB2D box { .min = { left, at - metrics.row }, .max = { left + wide, at } };
-            AudioPlayer::button(*surface, metrics, menu_ids, box, row.label,
+            View::button(*surface, metrics, menu_ids, box, row.label,
                 [weak = self, act = row.act, closes = row.closes] {
                     if (const auto state = weak.lock(); state && !state->closed) {
                         act(*state);
@@ -1693,7 +1694,7 @@ struct VoicedWorkflow::State {
         const std::vector<std::pair<std::string, void (*)(State&)>>& buttons, void (*close)(State&))
     {
         const auto& look = Common::palette();
-        AudioPlayer::dress(*surface, fixed,
+        View::dress(*surface, fixed,
             { .min = { box.min.x - metrics.pad.x, box.min.y - metrics.pad.y }, .max = { box.max.x + metrics.pad.x, box.max.y + metrics.pad.y } },
             look.ground, 6.0F);
         const std::string cross = Portal::Text::icon_or(Portal::Text::Icon::Close, "x");
@@ -1703,16 +1704,16 @@ struct VoicedWorkflow::State {
         for (const auto& [caption, act] : buttons) {
             const float wide = metrics.width_of(caption);
             const Kinesis::AABB2D at { .min = { names_end - wide, box.max.y - metrics.row }, .max = { names_end, box.max.y } };
-            AudioPlayer::button(*surface, metrics, fixed, at, caption, [weak = self, act] {
+            View::button(*surface, metrics, fixed, at, caption, [weak = self, act] {
                 if (const auto state = weak.lock(); state && !state->closed) {
                     act(*state);
                 }
             });
             names_end = at.min.x - metrics.gap.x;
         }
-        AudioPlayer::label(*surface, metrics, fixed,
+        View::label(*surface, metrics, fixed,
             { .min = { box.min.x, box.max.y - metrics.row }, .max = { names_end, box.max.y } }, title, look.heading);
-        AudioPlayer::button(*surface, metrics, fixed, close_box, cross, [weak = self, close] {
+        View::button(*surface, metrics, fixed, close_box, cross, [weak = self, close] {
             if (const auto state = weak.lock(); state && !state->closed) {
                 close(*state);
             }
@@ -2180,7 +2181,7 @@ struct VoicedWorkflow::State {
         if (!note.empty()) {
             text += (text.empty() ? "" : "  ") + note;
         }
-        AudioPlayer::relabel(*surface, metrics, status, toolbar_box(status_left, 1.0F - metrics.margin.x), text);
+        View::relabel(*surface, metrics, status, toolbar_box(status_left, 1.0F - metrics.margin.x), text);
     }
 
     void start()

@@ -1,6 +1,6 @@
 #include "CaptureView.hpp"
 
-#include "AudioPlayer.hpp"
+#include "View.hpp"
 
 #include "MayaFlux/Buffers/AudioBuffer.hpp"
 #include "MayaFlux/Buffers/BufferProcessingChain.hpp"
@@ -197,7 +197,7 @@ void CaptureView::build(const Kinesis::AABB2D& box)
     m_built = true;
     list_sources();
 
-    const auto metrics = AudioPlayer::Metrics::of(m_surface);
+    const auto metrics = View::Metrics::of(m_surface);
     const glm::vec2 gutter = k_gutter * metrics.pixel;
 
     const float split = box.min.x + box.width() * k_sources_share;
@@ -210,13 +210,13 @@ void CaptureView::build(const Kinesis::AABB2D& box)
 void CaptureView::press(const Kinesis::AABB2D& box, const std::string& content, const std::string& part,
     bool lit, std::function<void(CaptureView&)> act)
 {
-    const auto metrics = AudioPlayer::Metrics::of(m_surface);
+    const auto metrics = View::Metrics::of(m_surface);
     const uint32_t face = Pastelle::framed(m_surface, box, lit ? m_look.chosen : m_look.control, lit ? m_look.chosen : m_look.edge, k_radius);
     m_elements.push_back(face);
     m_surface.layer().set_interactive(face, true);
 
     const float inset = std::max(0.5F * (box.width() - metrics.width_of(content)), 0.0F);
-    AudioPlayer::label(m_surface, metrics, m_elements,
+    View::label(m_surface, metrics, m_elements,
         { .min = { box.min.x + inset, box.min.y }, .max = box.max }, content, lit ? m_look.on_chosen : m_look.text);
 
     m_surface.ctx().on_press(face, IO::MouseButtons::Left,
@@ -233,7 +233,7 @@ void CaptureView::press(const Kinesis::AABB2D& box, const std::string& content, 
 
 void CaptureView::draw_sources(const Kinesis::AABB2D& box)
 {
-    const auto metrics = AudioPlayer::Metrics::of(m_surface);
+    const auto metrics = View::Metrics::of(m_surface);
     const glm::vec2 pixel = metrics.pixel;
     const glm::vec2 gutter = k_gutter * pixel;
     const float row = metrics.row + 8.0F * pixel.y;
@@ -248,7 +248,7 @@ void CaptureView::draw_sources(const Kinesis::AABB2D& box)
     const Kinesis::AABB2D again_box { .min = { open_box.min.x - 0.6F * gutter.x - again_wide, top - row },
         .max = { open_box.min.x - 0.6F * gutter.x, top } };
 
-    AudioPlayer::label(m_surface, metrics, m_elements,
+    View::label(m_surface, metrics, m_elements,
         { .min = { box.min.x + gutter.x, top - row }, .max = { again_box.min.x, top } }, "Source", m_look.heading);
     press(again_box, "", "refresh", false, [](CaptureView&) { });
     press(open_box, "", "open file", false, [](CaptureView& self) { self.m_subject->choose_file(); });
@@ -271,7 +271,7 @@ void CaptureView::draw_sources(const Kinesis::AABB2D& box)
         }
     }
 
-    const Kinesis::AABB2D list { .min = { box.min.x + 0.6F * gutter.x, box.min.y + 0.6F * gutter.y },
+    Kinesis::AABB2D list { .min = { box.min.x + 0.6F * gutter.x, box.min.y + 0.6F * gutter.y },
         .max = { box.max.x - 0.6F * gutter.x, top - row - gutter.y } };
 
     const std::weak_ptr<CaptureView> weak = weak_from_this();
@@ -285,7 +285,8 @@ void CaptureView::draw_sources(const Kinesis::AABB2D& box)
     m_surface.ctx().on_scroll(catcher, wheel);
 
     if (m_lines.empty()) {
-        AudioPlayer::label(m_surface, metrics, m_elements,
+        m_scrollbar.hide(m_surface);
+        View::label(m_surface, metrics, m_elements,
             { .min = { list.min.x + gutter.x, list.max.y - row }, .max = list.max },
             "Nothing to capture. Add a buffer, then refresh.", m_look.faded);
         return;
@@ -294,6 +295,13 @@ void CaptureView::draw_sources(const Kinesis::AABB2D& box)
     m_fit = static_cast<size_t>(std::max(std::floor(list.height() / row), 1.0F));
     m_first = std::min(m_first, m_lines.size() > m_fit ? m_lines.size() - m_fit : size_t { 0 });
     const size_t end = std::min(m_first + m_fit, m_lines.size());
+    const bool over = m_lines.size() > m_fit;
+    const float bar = 8.0F * metrics.pixel.x;
+    const Kinesis::AABB2D track { .min = { list.max.x - bar, list.max.y - row * static_cast<float>(m_fit) },
+        .max = { list.max.x, list.max.y } };
+    if (over) {
+        list.max.x -= bar + 2.0F * metrics.pixel.x;
+    }
 
     const auto line_top = [&](size_t i) { return list.max.y - row * static_cast<float>(i - m_first); };
     const auto& chosen = m_subject->source();
@@ -338,7 +346,7 @@ void CaptureView::draw_sources(const Kinesis::AABB2D& box)
         const float y = middle(i);
 
         if (!line.source) {
-            AudioPlayer::label(m_surface, metrics, m_elements,
+            View::label(m_surface, metrics, m_elements,
                 { .min = { list.min.x + 0.4F * gutter.x, line_top(i) - row }, .max = { list.max.x, line_top(i) } },
                 line.name, m_look.faded);
             continue;
@@ -364,22 +372,22 @@ void CaptureView::draw_sources(const Kinesis::AABB2D& box)
         const float role_x = branch_x + 12.0F * pixel.x;
         float name_x = trunk_x + 12.0F * pixel.x;
         if (!line.head) {
-            AudioPlayer::label(m_surface, metrics, m_elements,
+            View::label(m_surface, metrics, m_elements,
                 { .min = { role_x, line_top(i) - row }, .max = { list.max.x, line_top(i) } }, line.role, m_look.faded);
             name_x = role_x + metrics.width_of("default") + 4.0F * pixel.x;
         }
         const float role_wide = line.head && !line.role.empty() ? metrics.width_of(line.role) + gutter.x : 0.0F;
         const float set_wide = line.set.empty() ? 0.0F : metrics.width_of(line.set) + gutter.x;
-        AudioPlayer::label(m_surface, metrics, m_elements,
+        View::label(m_surface, metrics, m_elements,
             { .min = { name_x, line_top(i) - row }, .max = { list.max.x - role_wide - set_wide, line_top(i) } },
             line.name, m_look.text);
         if (set_wide > 0.0F) {
-            AudioPlayer::label(m_surface, metrics, m_elements,
+            View::label(m_surface, metrics, m_elements,
                 { .min = { list.max.x - role_wide - set_wide, line_top(i) - row }, .max = { list.max.x - role_wide, line_top(i) } },
                 line.set, m_look.chosen);
         }
         if (role_wide > 0.0F) {
-            AudioPlayer::label(m_surface, metrics, m_elements,
+            View::label(m_surface, metrics, m_elements,
                 { .min = { list.max.x - role_wide, line_top(i) - row }, .max = { list.max.x, line_top(i) } },
                 line.role, m_look.faded);
         }
@@ -397,16 +405,28 @@ void CaptureView::draw_sources(const Kinesis::AABB2D& box)
     for (const auto& [at, color] : nodes) {
         m_elements.push_back(Pastelle::disc(m_surface, at, k_node, color));
     }
+
+    if (over) {
+        m_scrollbar.place(m_surface, track, m_first, m_lines.size(), m_fit, [weak](size_t first) {
+            if (const auto self = weak.lock(); self && self->m_first != first) {
+                self->m_first = first;
+                self->m_dirty = true;
+            }
+        });
+        m_parts.add("scrollbar", track);
+    } else {
+        m_scrollbar.hide(m_surface);
+    }
 }
 
 void CaptureView::number(Kinesis::AABB2D box, const std::string& name, double value, double step, bool scales,
     std::function<void(CaptureSubject&, double)> set)
 {
-    const auto metrics = AudioPlayer::Metrics::of(m_surface);
+    const auto metrics = View::Metrics::of(m_surface);
     const glm::vec2 gap = metrics.gap;
     const float row = metrics.row + 8.0F * metrics.pixel.y;
 
-    AudioPlayer::label(m_surface, metrics, m_elements,
+    View::label(m_surface, metrics, m_elements,
         { .min = { box.min.x, box.max.y - row }, .max = box.max }, name, m_look.faded);
 
     const float top = box.max.y - row;
@@ -454,7 +474,7 @@ void CaptureView::number(Kinesis::AABB2D box, const std::string& name, double va
 
 void CaptureView::draw_settings(const Kinesis::AABB2D& box)
 {
-    const auto metrics = AudioPlayer::Metrics::of(m_surface);
+    const auto metrics = View::Metrics::of(m_surface);
     const glm::vec2 gutter = k_gutter * metrics.pixel;
     const glm::vec2 gap = metrics.gap;
     const float row = metrics.row + 8.0F * metrics.pixel.y;
@@ -475,7 +495,7 @@ void CaptureView::draw_settings(const Kinesis::AABB2D& box)
         return Kinesis::AABB2D { .min = { from, line.min.y }, .max = { from + wide, line.max.y } };
     };
 
-    AudioPlayer::label(m_surface, metrics, m_elements, take(row, gap.y), "Open file", m_look.heading);
+    View::label(m_surface, metrics, m_elements, take(row, gap.y), "Open file", m_look.heading);
     {
         const auto line = take(row, gap.y);
         const bool times = m_subject->of_file;
@@ -489,7 +509,7 @@ void CaptureView::draw_settings(const Kinesis::AABB2D& box)
         press(cell(cuts, 0, 2), "cut", "file cut", cut, [](CaptureView& self) { self.m_subject->truncate = true; });
         press(cell(cuts, 1, 2), "refuse", "file refuse", !cut, [](CaptureView& self) { self.m_subject->truncate = false; });
         const std::string unit = times ? "x its length" : "s";
-        AudioPlayer::label(m_surface, metrics, m_elements, take(row, gap.y),
+        View::label(m_surface, metrics, m_elements, take(row, gap.y),
             m_subject->extent <= 0.0 ? "all of a file is loaded"
                                      : std::format("{:g} {} at most, {}", m_subject->extent, unit,
                                            cut ? "a longer file is cut" : "a longer file is refused"),
@@ -498,8 +518,8 @@ void CaptureView::draw_settings(const Kinesis::AABB2D& box)
     }
 
     if (!m_subject->source()) {
-        AudioPlayer::label(m_surface, metrics, m_elements, take(row, gap.y), "Choose a source to set", m_look.faded);
-        AudioPlayer::label(m_surface, metrics, m_elements, take(row, gap.y), "how it is captured.", m_look.faded);
+        View::label(m_surface, metrics, m_elements, take(row, gap.y), "Choose a source to set", m_look.faded);
+        View::label(m_surface, metrics, m_elements, take(row, gap.y), "how it is captured.", m_look.faded);
         return;
     }
     const CaptureSource chosen = *m_subject->source();
@@ -507,7 +527,7 @@ void CaptureView::draw_settings(const Kinesis::AABB2D& box)
         return line.head && line.source && m_sources[*line.source] == chosen;
     });
     if (head != m_lines.end()) {
-        AudioPlayer::label(m_surface, metrics, m_elements, take(row, gap.y),
+        View::label(m_surface, metrics, m_elements, take(row, gap.y),
             head->role.empty() ? head->name : std::format("{}, {}", head->name, head->role), m_look.text);
         top -= 0.5F * gutter.y;
     }
@@ -515,7 +535,7 @@ void CaptureView::draw_settings(const Kinesis::AABB2D& box)
     auto& settings = m_subject->recipe(chosen).settings;
     const Mode mode = settings.get_mode();
 
-    AudioPlayer::label(m_surface, metrics, m_elements, take(row, gap.y), "Mode", m_look.heading);
+    View::label(m_surface, metrics, m_elements, take(row, gap.y), "Mode", m_look.heading);
     size_t current = 0;
     for (size_t i = 0; i < k_modes.size(); i += 2) {
         const auto line = take(row, gap.y);
@@ -528,7 +548,7 @@ void CaptureView::draw_settings(const Kinesis::AABB2D& box)
                 [offered, chosen](CaptureView& self) { self.m_subject->set_mode(chosen, offered); });
         }
     }
-    AudioPlayer::label(m_surface, metrics, m_elements, take(row, gap.y), std::string(k_mode_says[current]), m_look.faded);
+    View::label(m_surface, metrics, m_elements, take(row, gap.y), std::string(k_mode_says[current]), m_look.faded);
 
     switch (mode) {
     case Mode::ACCUMULATE:
@@ -560,7 +580,7 @@ void CaptureView::draw_settings(const Kinesis::AABB2D& box)
     }
 
     top -= 0.5F * gutter.y;
-    AudioPlayer::label(m_surface, metrics, m_elements, take(row, gap.y), "Processing", m_look.heading);
+    View::label(m_surface, metrics, m_elements, take(row, gap.y), "Processing", m_look.heading);
     const auto line = take(row, gap.y);
     const Processing processing = settings.get_processing_control();
     size_t doing = 0;
@@ -572,10 +592,10 @@ void CaptureView::draw_settings(const Kinesis::AABB2D& box)
         press(cell(line, i, k_processing.size()), std::string(name), std::format("processing {}", i), offered == processing,
             [offered, chosen](CaptureView& self) { self.m_subject->recipe(chosen).settings.set_processing_control(offered); });
     }
-    AudioPlayer::label(m_surface, metrics, m_elements, take(row, gap.y), std::string(k_processing_says[doing]), m_look.faded);
+    View::label(m_surface, metrics, m_elements, take(row, gap.y), std::string(k_processing_says[doing]), m_look.faded);
 
     top -= 0.5F * gutter.y;
-    AudioPlayer::label(m_surface, metrics, m_elements, take(row, gap.y), "Tag", m_look.heading);
+    View::label(m_surface, metrics, m_elements, take(row, gap.y), "Tag", m_look.heading);
     const auto field = take(row, gap.y);
     static_cast<void>(enter(field, settings.get_tag(), [weak = weak_from_this(), chosen](const std::string& text) {
         if (const auto self = weak.lock()) {
@@ -628,7 +648,7 @@ std::string CaptureView::take_status() const
 
 void CaptureView::draw_take(const Kinesis::AABB2D& box)
 {
-    const auto metrics = AudioPlayer::Metrics::of(m_surface);
+    const auto metrics = View::Metrics::of(m_surface);
     const glm::vec2 gutter = k_gutter * metrics.pixel;
     const glm::vec2 gap = metrics.gap;
     const float row = metrics.row + 8.0F * metrics.pixel.y;
@@ -669,7 +689,7 @@ void CaptureView::draw_take(const Kinesis::AABB2D& box)
             held = std::max(held / 2.0, 0.5);
         });
         const std::string length = std::format("stop at {:g} s", seconds);
-        AudioPlayer::label(m_surface, metrics, m_elements, next(wide_of(length)), length, m_look.faded);
+        View::label(m_surface, metrics, m_elements, next(wide_of(length)), length, m_look.faded);
         press(next(wide_of("x 2")), "x 2", {}, false, [source](CaptureView& self) {
             auto& held = self.m_subject->recipe(source).seconds;
             held = std::min(held * 2.0, 3600.0);
@@ -707,14 +727,14 @@ void CaptureView::draw_take(const Kinesis::AABB2D& box)
 
     m_status_box = { .min = { box.min.x + gutter.x, lower - row }, .max = { from, lower } };
     m_said = take_status();
-    m_status = AudioPlayer::label(m_surface, metrics, m_elements, m_status_box, m_said,
+    m_status = View::label(m_surface, metrics, m_elements, m_status_box, m_said,
         running ? m_look.chosen : m_look.faded);
 }
 
 uint32_t CaptureView::enter(const Kinesis::AABB2D& well, const std::string& text,
     std::function<void(const std::string&)> done)
 {
-    const auto metrics = AudioPlayer::Metrics::of(m_surface);
+    const auto metrics = View::Metrics::of(m_surface);
     framed(m_surface, m_elements, well, m_look.well, m_look.edge);
 
     const float inset = 8.0F * metrics.pixel.x;
@@ -771,7 +791,7 @@ void CaptureView::follow()
     if (m_subject->recording()) {
         if (const std::string now = take_status(); now != m_said) {
             m_said = now;
-            AudioPlayer::relabel(m_surface, AudioPlayer::Metrics::of(m_surface), m_status, m_status_box, now);
+            View::relabel(m_surface, View::Metrics::of(m_surface), m_status, m_status_box, now);
         }
     }
 }
@@ -784,6 +804,7 @@ std::optional<Kinesis::AABB2D> CaptureView::area(std::string_view part) const
 void CaptureView::clear()
 {
     wipe();
+    m_scrollbar.remove(m_surface);
     if (const auto ground = std::exchange(m_ground, std::nullopt)) {
         Forma::destroy(m_surface, *ground);
     }

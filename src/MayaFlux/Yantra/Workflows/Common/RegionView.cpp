@@ -51,7 +51,7 @@ size_t RegionView::rows(const Kakshya::RegionGroup& group)
     return row_of.empty() ? 1 : std::ranges::max(row_of) + 1;
 }
 
-void RegionView::build(const AudioPlayer::Metrics& metrics, const Kinesis::AABB2D& box)
+void RegionView::build(const View::Metrics& metrics, const Kinesis::AABB2D& box)
 {
     clear();
     m_metrics = metrics;
@@ -61,7 +61,7 @@ void RegionView::build(const AudioPlayer::Metrics& metrics, const Kinesis::AABB2
     m_surface.layer().set_interactive(m_boxes.element.id, false);
     m_elements.push_back(m_boxes.element.id);
     for (size_t i = 0; i < std::min(k_names, m_group->regions.size()); ++i) {
-        m_names.push_back(AudioPlayer::label(m_surface, m_metrics, m_elements, m_box, " "));
+        m_names.push_back(View::label(m_surface, m_metrics, m_elements, m_box, " "));
     }
 }
 
@@ -105,7 +105,7 @@ void RegionView::draw(const Stretch& shown, std::optional<size_t> taken)
             text = last == std::string::npos ? std::string {} : text.substr(last + 1);
         }
         if (!text.empty() && named < m_names.size() && fits(text)) {
-            AudioPlayer::relabel(m_surface, m_metrics, m_names[named], { .min = { from, bottom }, .max = { to, top } }, text);
+            View::relabel(m_surface, m_metrics, m_names[named], { .min = { from, bottom }, .max = { to, top } }, text);
             m_surface.layer().set_visible(m_names[named].id, true);
             ++named;
         }

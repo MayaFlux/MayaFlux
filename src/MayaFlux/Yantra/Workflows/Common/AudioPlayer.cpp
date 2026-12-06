@@ -37,10 +37,6 @@ namespace {
     constexpr double k_zoom_step = 1.25;
     constexpr int k_side_rows = 8;
     constexpr size_t k_bins = k_audio_window / 2;
-    constexpr float k_margin_pixels = 12.0F;
-    constexpr float k_pad_pixels = 8.0F;
-    constexpr float k_gap_pixels = 6.0F;
-    constexpr float k_lead_pixels = 8.0F;
     constexpr double k_low_hz = 250.0;
     constexpr double k_high_hz = 4000.0;
     constexpr glm::vec3 k_guide { 0.25F, 0.28F, 0.35F };
@@ -67,38 +63,6 @@ namespace {
     std::vector<glm::vec2> rounded(const Kinesis::AABB2D& box, float radius, glm::vec2 pixel)
     {
         return Kinesis::rounded_rect_ring(box, radius * pixel, 6);
-    }
-
-    Portal::Text::PressParams type(const Forma::Surface& surface, const Kinesis::AABB2D& area)
-    {
-        const auto extent = surface.extent();
-        const auto pixels = [](float ndc, uint32_t size) {
-            return static_cast<uint32_t>(std::lround(std::max(ndc * 0.5F * static_cast<float>(size), 8.0F)));
-        };
-        Portal::Text::PressParams params;
-        params.color = { 0.88F, 0.88F, 0.9F, 1.0F };
-        params.background = glm::vec4(0.0F);
-        params.render_bounds = { pixels(area.width(), extent.x), pixels(area.height(), extent.y) };
-        return params;
-    }
-
-    /** What of a text one line of a box holds, so that nothing spills past it. */
-    std::string fitted(const AudioPlayer::Metrics& metrics, const Kinesis::AABB2D& box, const std::string& content)
-    {
-        const float room = box.width() / metrics.pixel.x - k_lead_pixels + 1.0F;
-        const std::string out = Portal::Text::fit_line(content, std::max(room, 0.0F));
-        return out.empty() ? " " : out;
-    }
-
-    Kinesis::AABB2D text_box(const AudioPlayer::Metrics& metrics, const Kinesis::AABB2D& box, const std::string& content)
-    {
-        const glm::vec2 unit = metrics.pixel;
-        const float wide = (std::ceil(Portal::Text::line_width(content)) + 12.0F) * unit.x;
-        const glm::vec2 corner = glm::round(
-                                     (glm::vec2(box.min.x + k_lead_pixels * unit.x, box.center().y + metrics.line * 0.5F) + 1.0F) / unit)
-                * unit
-            - 1.0F;
-        return { .min = { corner.x, corner.y - metrics.line }, .max = { corner.x + wide, corner.y } };
     }
 
     /** Segments, four floats each, drawn as lines of one colour. */
@@ -682,97 +646,11 @@ std::optional<uint64_t> AudioSource::tap_position(size_t index) const
     return samplers[seat.output]->position(seat.slot);
 }
 
-AudioPlayer::Metrics AudioPlayer::Metrics::of(const Forma::Surface& surface)
-{
-    const float height = Portal::Text::line_height(20.0F);
-
-    Metrics out;
-    out.pixel = 2.0F / glm::max(glm::vec2(surface.extent()), glm::vec2(1.0F));
-    out.line = height * out.pixel.y;
-    out.row = (height + 4.0F) * out.pixel.y;
-    out.margin = k_margin_pixels * out.pixel;
-    out.pad = k_pad_pixels * out.pixel;
-    out.gap = k_gap_pixels * out.pixel;
-    return out;
-}
-
-float AudioPlayer::Metrics::width_of(const std::string& content) const
-{
-    return (Portal::Text::line_width(content) + 2.0F * k_lead_pixels + 4.0F) * pixel.x;
-}
-
-uint32_t AudioPlayer::dress(Forma::Surface& surface, std::vector<uint32_t>& owned,
-    const Kinesis::AABB2D& box, const glm::vec4& color, float radius)
-{
-    const glm::vec2 pixel = 2.0F / glm::max(glm::vec2(surface.extent()), glm::vec2(1.0F));
-    const auto form = Geo::contoured<bool>(
-        [ring = rounded(box, radius, pixel)](const bool&) { return ring; }, { Geo::filled(color) }, pixel);
-    const uint32_t id = Forma::create_element<bool>(surface, form.geometry, false, form.topology).element.id;
-    surface.layer().set_interactive(id, false);
-    owned.push_back(id);
-    return id;
-}
-
-AudioPlayer::Label AudioPlayer::label(Forma::Surface& surface, const Metrics& metrics, std::vector<uint32_t>& owned,
-    const Kinesis::AABB2D& box, const std::string& content, const glm::vec4& color)
-{
-    const std::string shown = fitted(metrics, box, content);
-    const auto area = text_box(metrics, box, shown);
-    auto params = type(surface, area);
-    params.color = color;
-    auto element = Forma::Element {}
-                       .with_bounds(area)
-                       .with_buffer(Forma::slice(surface))
-                       .with_text(shown, params, area);
-    element.non_interactive();
-    const uint32_t id = surface.layer().add(element).id();
-    owned.push_back(id);
-    return { .element = element, .id = id };
-}
-
-void AudioPlayer::relabel(Forma::Surface& surface, const Metrics& metrics, Label& text,
-    const Kinesis::AABB2D& box, const std::string& content)
-{
-    const std::string shown = fitted(metrics, box, content);
-    const auto area = text_box(metrics, box, shown);
-    text.element.set_text(shown, type(surface, area));
-    text.element.retarget(area);
-}
-
-AudioPlayer::Label AudioPlayer::button(Forma::Surface& surface, const Metrics& metrics, std::vector<uint32_t>& owned,
-    const Kinesis::AABB2D& box, const std::string& content, std::function<void()> act, const glm::vec4& color)
-{
-    const uint32_t face = dress(surface, owned, box, color, 4.0F);
-    surface.layer().set_interactive(face, true);
-    const Label made = label(surface, metrics, owned, box, content);
-    surface.ctx().on_press(face, IO::MouseButtons::Left,
-        [act = std::move(act)](uint32_t, glm::vec2) { act(); });
-    return made;
-}
-
-uint32_t AudioPlayer::glyph(Forma::Surface& surface, std::vector<uint32_t>& owned,
-    const Kinesis::AABB2D& box, std::span<const glm::vec2> shape)
-{
-    const glm::vec2 pixel = 2.0F / glm::max(glm::vec2(surface.extent()), glm::vec2(1.0F));
-    const float half = 0.34F * box.height() / pixel.y;
-    std::vector<glm::vec2> ring;
-    ring.reserve(shape.size());
-    for (const auto& point : shape) {
-        ring.push_back(box.center() + point * half * pixel);
-    }
-    const auto form = Geo::contoured<bool>(
-        [ring = std::move(ring)](const bool&) { return ring; }, { Geo::filled(palette().text) }, pixel);
-    const uint32_t id = Forma::create_element<bool>(surface, form.geometry, false, form.topology).element.id;
-    surface.layer().set_interactive(id, false);
-    owned.push_back(id);
-    return id;
-}
-
 AudioPlayer::AudioPlayer(Forma::Surface surface, std::shared_ptr<AudioSource> source, Events events)
     : m_surface(std::move(surface))
     , m_source(std::move(source))
     , m_events(std::move(events))
-    , m_metrics(Metrics::of(m_surface))
+    , m_metrics(View::Metrics::of(m_surface))
 {
     m_side_start = -1.0F + m_metrics.margin.x + m_metrics.pad.x;
     m_side_end = m_side_start + 3.0F * m_metrics.width_of("0.00x") + 2.0F * m_metrics.gap.x;
@@ -983,7 +861,7 @@ void AudioPlayer::build(float top, float bottom, float edge)
         };
         if (spec.open) {
             m_boxes[index].min.y = at - height;
-            dress(m_surface, m_elements, m_boxes[index], palette().well, 0.0F);
+            View::dress(m_surface, m_elements, m_boxes[index], palette().well, 0.0F);
         }
         if (spec.eye && index < m_eyes.size()) {
             m_eyes[index] = Forma::create<bool>(m_surface, lit_toggle(named, m_metrics.pixel), !source.hidden[index]);
@@ -992,7 +870,7 @@ void AudioPlayer::build(float top, float bottom, float edge)
             m_elements.push_back(m_eyes[index].element.id);
         }
         if (spec.lane != AudioLane::Curves && (spec.lane != AudioLane::Regions || source.groups.empty())) {
-            label(m_surface, m_metrics, m_elements, named, std::string(k_lane_names[index]));
+            View::label(m_surface, m_metrics, m_elements, named, std::string(k_lane_names[index]));
         }
         if (spec.open && index < source.guides.size() && height >= 2.0F * row) {
             guide_switches({ .min = { named.min.x, named.min.y - row }, .max = { named.max.x, named.min.y } },
@@ -1026,7 +904,7 @@ void AudioPlayer::build(float top, float bottom, float edge)
         const float tall = lane.height() * static_cast<float>(m_laid_groups[i].second) / static_cast<float>(all_rows);
         auto view = std::make_shared<RegionView>(m_surface, source.groups[i]);
         view->build(m_metrics, { .min = { lane.min.x, group_top - tall }, .max = { lane.max.x, group_top } });
-        label(m_surface, m_metrics, m_elements,
+        View::label(m_surface, m_metrics, m_elements,
             { .min = { m_names_left, group_top - std::min(tall, m_metrics.row) },
                 .max = { m_left - m_metrics.gap.x, group_top } },
             source.groups[i]->name);
@@ -1037,7 +915,7 @@ void AudioPlayer::build(float top, float bottom, float edge)
 
     m_ticks.clear();
     for (size_t i = 0; i < k_ticks; ++i) {
-        m_ticks.push_back(label(m_surface, m_metrics, m_elements, tick_box(i), " "));
+        m_ticks.push_back(View::label(m_surface, m_metrics, m_elements, tick_box(i), " "));
     }
 
     m_playhead = Forma::create_element<float>(m_surface,
@@ -1091,31 +969,31 @@ void AudioPlayer::build_controls()
         };
     };
 
-    button(m_surface, m_metrics, m_elements, side_box(0), source.name, asks(&Events::pressed));
+    View::button(m_surface, m_metrics, m_elements, side_box(0), source.name, asks(&Events::pressed));
     const auto play_box = m_events.recapture ? side_box(1, 0, 1) : side_box(1);
-    button(m_surface, m_metrics, m_elements, play_box, "", asks(&Events::play));
-    m_play_icon = glyph(m_surface, m_elements, play_box, k_play_shape);
-    m_stop_icon = glyph(m_surface, m_elements, play_box, k_stop_shape);
+    View::button(m_surface, m_metrics, m_elements, play_box, "", asks(&Events::play));
+    m_play_icon = View::glyph(m_surface, m_elements, play_box, k_play_shape);
+    m_stop_icon = View::glyph(m_surface, m_elements, play_box, k_stop_shape);
     if (m_events.recapture) {
-        button(m_surface, m_metrics, m_elements, side_box(1, 1, 2), "recapture", asks(&Events::recapture));
+        View::button(m_surface, m_metrics, m_elements, side_box(1, 1, 2), "recapture", asks(&Events::recapture));
     }
     m_surface.layer().set_visible(m_stop_icon, false);
 
     const auto loop_box = side_box(2, 0, 1);
     m_loop = Forma::create<bool>(m_surface, lit_toggle(loop_box, m_metrics.pixel), source.loop);
     m_elements.push_back(m_loop.element.id);
-    label(m_surface, m_metrics, m_elements, loop_box, "loop");
-    button(m_surface, m_metrics, m_elements, side_box(2, 1, 2), switch_name(), asks(&Events::switched));
+    View::label(m_surface, m_metrics, m_elements, loop_box, "loop");
+    View::button(m_surface, m_metrics, m_elements, side_box(2, 1, 2), switch_name(), asks(&Events::switched));
 
     m_volume = Forma::create<float>(m_surface, filled_fader(side_box(3, 1, 2), m_metrics.pixel, palette().chosen_edge),
         static_cast<float>(std::clamp(source.volume, 0.0, 1.0)));
     m_elements.push_back(m_volume.element.id);
-    label(m_surface, m_metrics, m_elements, side_box(3, 0, 1), "vol");
+    View::label(m_surface, m_metrics, m_elements, side_box(3, 0, 1), "vol");
 
     m_speed = Forma::create<float>(m_surface, filled_fader(side_box(4, 1, 2), m_metrics.pixel, palette().chosen_edge),
         speed_to_fader(source.speed));
     m_elements.push_back(m_speed.element.id);
-    m_speed_text = label(m_surface, m_metrics, m_elements, side_box(4, 0, 1), std::format("{:.2f}x", source.speed));
+    m_speed_text = View::label(m_surface, m_metrics, m_elements, side_box(4, 0, 1), std::format("{:.2f}x", source.speed));
 
     m_zoom = Forma::create<float>(m_surface, filled_fader(side_box(5, 1, 2), m_metrics.pixel, palette().chosen_edge), 0.0F);
     m_elements.push_back(m_zoom.element.id);
@@ -1381,12 +1259,12 @@ void AudioPlayer::draw_guides(const Kinesis::AABB2D& box, const PlotGuides& show
     const auto width_of = [this](const std::string& text) { return m_metrics.width_of(text); };
     if (shows[static_cast<size_t>(PlotGuide::Axis)]) {
         for (const auto& named : Plot::plot_guide_labels(box, row, ticks, width_of, palette().faded)) {
-            label(m_surface, m_metrics, m_guide_ids, named.bounds, named.text, named.color);
+            View::label(m_surface, m_metrics, m_guide_ids, named.bounds, named.text, named.color);
         }
     }
     if (shows[static_cast<size_t>(PlotGuide::Legend)] && !legend.empty()) {
         const auto named = Plot::plot_guide_legend(box, legend, row, width_of, palette().text);
-        label(m_surface, m_metrics, m_guide_ids, named.bounds, named.text, named.color);
+        View::label(m_surface, m_metrics, m_guide_ids, named.bounds, named.text, named.color);
     }
     for (size_t i = first; i < m_guide_ids.size(); ++i) {
         m_surface.layer().bring_to_front(m_guide_ids[i]);
@@ -1473,7 +1351,7 @@ void AudioPlayer::guide_switches(const Kinesis::AABB2D& row, const std::function
     for (size_t i = 0; i < names.size(); ++i) {
         const std::string name(names[i]);
         const float wide = m_metrics.width_of(name);
-        button(m_surface, m_metrics, m_elements, { .min = { at, row.min.y }, .max = { at + wide, row.max.y } }, name, [of, i] {
+        View::button(m_surface, m_metrics, m_elements, { .min = { at, row.min.y }, .max = { at + wide, row.max.y } }, name, [of, i] {
                 if (PlotGuides* guides = of()) {
                     (*guides)[i] = !(*guides)[i];
                 } }, (*now)[i] ? palette().chosen_edge : palette().control);
@@ -1599,11 +1477,11 @@ void AudioPlayer::build_taps()
         };
     };
     const auto icon = [this](const Kinesis::AABB2D& box, std::span<const glm::vec2> shape) {
-        return glyph(m_surface, m_elements, box, shape);
+        return View::glyph(m_surface, m_elements, box, shape);
     };
 
     const auto all = header_cell(1);
-    button(m_surface, m_metrics, m_elements, all, "", acts([](AudioSource& source) {
+    View::button(m_surface, m_metrics, m_elements, all, "", acts([](AudioSource& source) {
         bool any = false;
         for (size_t i = 0; i < source.taps.size(); ++i) {
             any = any || source.tap_sounding(i);
@@ -1615,14 +1493,14 @@ void AudioPlayer::build_taps()
     m_all_icons = { icon(all, k_play_shape), icon(all, k_stop_shape) };
     m_surface.layer().set_visible(m_all_icons[1], false);
 
-    button(m_surface, m_metrics, m_elements, header_cell(0), "+", acts([](AudioSource& source) {
+    View::button(m_surface, m_metrics, m_elements, header_cell(0), "+", acts([](AudioSource& source) {
         static_cast<void>(source.add_tap(source.selected.value_or(Stretch { 0, source.length })));
     }));
 
     for (size_t i = 0; i < m_source->taps.size(); ++i) {
         const glm::vec3 color = k_tap_colors[m_source->taps[i].id % k_tap_colors.size()];
         const auto play = tap_cell(i, 0.0F, 1.0F);
-        button(m_surface, m_metrics, m_elements, play, "", acts([i](AudioSource& source) {
+        View::button(m_surface, m_metrics, m_elements, play, "", acts([i](AudioSource& source) {
             source.tap_sounding(i) ? source.stop_tap(i) : source.play_tap(i);
         }),
             glm::vec4(color * 0.45F, 1.0F));
@@ -1630,39 +1508,39 @@ void AudioPlayer::build_taps()
         m_surface.layer().set_visible(m_tap_icons.back()[1], false);
 
         const auto restart = tap_cell(i, 1.0F, 1.0F);
-        button(m_surface, m_metrics, m_elements, restart, "", acts([i](AudioSource& source) { source.play_tap(i); }));
+        View::button(m_surface, m_metrics, m_elements, restart, "", acts([i](AudioSource& source) { source.play_tap(i); }));
         icon(restart, k_bar_shape);
         icon(restart, k_back_shape);
 
         const bool backward = m_source->taps[i].setting.backward;
         const bool curved = m_source->taps[i].curve.has_value();
         const auto reverse = tap_cell(i, 2.0F, 1.0F);
-        button(m_surface, m_metrics, m_elements, reverse, "",
+        View::button(m_surface, m_metrics, m_elements, reverse, "",
             acts([i, backward](AudioSource& source) { source.reverse_tap(i, !backward); }),
             curved ? palette().ground : (backward ? palette().chosen_edge : palette().control));
         icon(reverse, k_rewind_left_shape);
         icon(reverse, k_rewind_right_shape);
 
         const bool loop = m_source->taps[i].setting.loop;
-        button(m_surface, m_metrics, m_elements, tap_cell(i, 3.0F, k_loop_cells), "loop",
+        View::button(m_surface, m_metrics, m_elements, tap_cell(i, 3.0F, k_loop_cells), "loop",
             acts([i, loop](AudioSource& source) { source.loop_tap(i, !loop); }), loop ? palette().chosen_edge : palette().control);
 
         float at = k_outputs_from;
         for (uint32_t output = 0; output < m_source->outputs; ++output) {
             const bool routed = m_source->tap_routed(i, output);
-            button(m_surface, m_metrics, m_elements, tap_cell(i, at, 1.0F), std::format("{}", output + 1),
+            View::button(m_surface, m_metrics, m_elements, tap_cell(i, at, 1.0F), std::format("{}", output + 1),
                 acts([i, output, routed](AudioSource& source) { source.route_tap(i, output, !routed); }),
                 routed ? palette().chosen_wash : palette().control);
             at += 1.0F;
         }
         const uint32_t id = m_source->taps[i].id;
         const bool shown = m_source->mapped == id;
-        button(m_surface, m_metrics, m_elements, tap_cell(i, at, k_map_cells), "map",
+        View::button(m_surface, m_metrics, m_elements, tap_cell(i, at, k_map_cells), "map",
             acts([id](AudioSource& source) {
                 source.mapped = source.mapped == id ? std::nullopt : std::optional<uint32_t> { id };
             }),
             shown ? palette().chosen_edge : (curved ? palette().chosen_wash : palette().control));
-        button(m_surface, m_metrics, m_elements, tap_cell(i, at + k_map_cells, 1.0F), "x",
+        View::button(m_surface, m_metrics, m_elements, tap_cell(i, at + k_map_cells, 1.0F), "x",
             acts([i](AudioSource& source) { source.remove_tap(i); }));
     }
     m_bars = shape(Geo::tinted_boxes(m_metrics.pixel, 3.0F), Topology::TRIANGLE_LIST);
@@ -2004,7 +1882,7 @@ void AudioPlayer::draw_ticks()
     const auto& source = *m_source;
     for (size_t i = 0; i < m_ticks.size(); ++i) {
         const auto at = static_cast<double>(column_start(source.view, i, k_ticks));
-        relabel(m_surface, m_metrics, m_ticks[i], tick_box(i), std::format("{:.3f} s", at / source.rate));
+        View::relabel(m_surface, m_metrics, m_ticks[i], tick_box(i), std::format("{:.3f} s", at / source.rate));
     }
 }
 
@@ -2091,7 +1969,7 @@ bool AudioPlayer::follow()
         if (now[2] != before[2]) {
             source.speed = std::exp2((static_cast<double>(m_speed.state->value) - 0.5) * 4.0);
             m_speed.sync(&m_surface.layer());
-            relabel(m_surface, m_metrics, m_speed_text, side_box(4, 0, 1), std::format("{:.2f}x", source.speed));
+            View::relabel(m_surface, m_metrics, m_speed_text, side_box(4, 0, 1), std::format("{:.2f}x", source.speed));
             for (const auto& one : source.audition) {
                 one->slice(0).speed = source.speed;
             }

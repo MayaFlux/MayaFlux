@@ -1,5 +1,7 @@
 #pragma once
 
+#include "View.hpp"
+
 #include "MayaFlux/Kinesis/Spatial/Bounds.hpp"
 #include "MayaFlux/Portal/Forma/Mirrored.hpp"
 #include "MayaFlux/Portal/Forma/Pastelle/Palette.hpp"
@@ -145,6 +147,7 @@ private:
 
     std::vector<uint32_t> m_frame;
     std::vector<uint32_t> m_list_elements;
+    View::Scrollbar m_scrollbar;
     std::vector<uint32_t> m_stage_elements;
     std::vector<Row> m_rows;
     Portal::Forma::Located<std::string> m_stage_parts;

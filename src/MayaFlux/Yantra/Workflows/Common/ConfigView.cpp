@@ -1,6 +1,6 @@
 #include "ConfigView.hpp"
 
-#include "AudioPlayer.hpp"
+#include "View.hpp"
 
 #include "MayaFlux/Kinesis/Viewport/ScrollState.hpp"
 #include "MayaFlux/Portal/Forma/Forma.hpp"
@@ -48,7 +48,7 @@ namespace {
 
     /** A tick box at the left of a line, square on screen. */
     Forma::Mapped<bool> tick_at(Forma::Surface& surface, std::vector<uint32_t>& owned,
-        const Kinesis::AABB2D& line, const AudioPlayer::Metrics& metrics,
+        const Kinesis::AABB2D& line, const View::Metrics& metrics,
         const Portal::Forma::Pastelle::Palette& look, bool on)
     {
         const float tall = line.height() * 0.8F;
@@ -155,7 +155,7 @@ std::optional<ControlRange> ConfigView::range_of(const std::string& path) const
 void ConfigView::build(const Kinesis::AABB2D& box)
 {
     m_box = box;
-    const auto metrics = AudioPlayer::Metrics::of(m_surface);
+    const auto metrics = View::Metrics::of(m_surface);
     const float split = box.min.x + box.width() * m_list_share;
     const float action = m_actions.empty() ? 0.0F : metrics.row + metrics.gap.y;
     m_list = { .min = { box.min.x + metrics.gap.x, box.min.y + metrics.gap.y },
@@ -197,7 +197,7 @@ void ConfigView::build(const Kinesis::AABB2D& box)
             .min = { at, box.max.y - metrics.gap.y - metrics.row },
             .max = { at + wide, box.max.y - metrics.gap.y }
         };
-        AudioPlayer::button(m_surface, metrics, m_frame, place, one.name, one.run, m_look.control);
+        View::button(m_surface, metrics, m_frame, place, one.name, one.run, m_look.control);
         m_frame_parts.add("action " + one.name, place);
         at += wide + metrics.gap.x;
     }
@@ -210,9 +210,9 @@ void ConfigView::build_list()
 {
     m_surface.destroy(m_list_elements);
     m_rows.clear();
-    m_frame_parts.erase_if([](const std::string& key) { return key == "up" || key == "down"; });
+    m_frame_parts.erase_if([](const std::string& key) { return key == "up" || key == "down" || key == "scrollbar"; });
 
-    const auto metrics = AudioPlayer::Metrics::of(m_surface);
+    const auto metrics = View::Metrics::of(m_surface);
     const float pitch = metrics.row + 3.0F * metrics.pixel.y;
     const auto all = lines();
     m_laid.clear();
@@ -228,35 +228,37 @@ void ConfigView::build_list()
     const std::weak_ptr<ConfigView> weak = weak_from_this();
     const float indent = 14.0F * metrics.pixel.x;
     const float values = m_list.min.x + m_list.width() * m_names_share;
+    const float bar = 8.0F * metrics.pixel.x;
+    const float right = over ? m_list.max.x - bar - 2.0F * metrics.pixel.x : m_list.max.x;
     for (size_t i = m_first; i < std::min(m_first + m_fit, all.size()); ++i) {
         const auto& line = all[i];
         const float top = m_list.max.y - pitch * static_cast<float>(i - m_first);
-        const Kinesis::AABB2D place { .min = { m_list.min.x, top - metrics.row }, .max = { m_list.max.x, top } };
+        const Kinesis::AABB2D place { .min = { m_list.min.x, top - metrics.row }, .max = { right, top } };
 
         Row row;
         row.path = line.path;
         row.box = place;
-        const uint32_t face = AudioPlayer::dress(m_surface, m_list_elements, place,
+        const uint32_t face = View::dress(m_surface, m_list_elements, place,
             line.value ? glm::vec4(0.0F) : m_look.control, 3.0F);
-        row.highlight = AudioPlayer::dress(m_surface, m_list_elements, place, m_look.chosen_wash, 3.0F);
+        row.highlight = View::dress(m_surface, m_list_elements, place, m_look.chosen_wash, 3.0F);
         m_surface.layer().set_visible(row.highlight, line.value && line.path == m_selected);
         m_surface.layer().set_interactive(face, true);
 
         Kinesis::AABB2D named { .min = { place.min.x + indent * static_cast<float>(line.depth), place.min.y }, .max = { values, place.max.y } };
         if (!line.value) {
             const float wide = metrics.row * metrics.pixel.x / metrics.pixel.y;
-            AudioPlayer::glyph(m_surface, m_list_elements, { .min = named.min, .max = { named.min.x + wide, named.max.y } },
+            View::glyph(m_surface, m_list_elements, { .min = named.min, .max = { named.min.x + wide, named.max.y } },
                 line.open ? std::span<const glm::vec2>(k_down_shape) : std::span<const glm::vec2>(k_play_shape));
             named.min.x += wide;
         }
-        AudioPlayer::label(m_surface, metrics, m_list_elements, named, line.name);
+        View::label(m_surface, metrics, m_list_elements, named, line.name);
         if (line.value && line.value->as<bool>()) {
             row.shown = brief(*line.value);
             row.tick = tick_at(m_surface, m_list_elements,
                 { .min = { values, place.min.y }, .max = { place.max.x, place.max.y } }, metrics, m_look, is_on(*line.value));
         } else if (line.value) {
             row.shown = brief(*line.value);
-            const auto made = AudioPlayer::label(m_surface, metrics, m_list_elements,
+            const auto made = View::label(m_surface, metrics, m_list_elements,
                 { .min = { values, place.min.y }, .max = { place.max.x, place.max.y } }, row.shown);
             row.element = made.element;
             row.text = made.id;
@@ -282,22 +284,32 @@ void ConfigView::build_list()
     }
 
     if (!over) {
+        m_scrollbar.hide(m_surface);
         return;
     }
+    const Kinesis::AABB2D track { .min = { m_list.max.x - bar, m_list.max.y - pitch * static_cast<float>(m_fit) },
+        .max = { m_list.max.x, m_list.max.y } };
+    m_scrollbar.place(m_surface, track, m_first, all.size(), m_fit, [weak](size_t first) {
+        if (const auto self = weak.lock(); self && self->m_first != first) {
+            self->m_first = first;
+            self->m_relist = true;
+        }
+    });
+    m_frame_parts.add("scrollbar", track);
     const float wide = 2.0F * metrics.row * metrics.pixel.x / metrics.pixel.y;
     const auto arrow = [this, &metrics, &weak, wide](float from, const std::string& part, std::span<const glm::vec2> shape, int by) {
         const Kinesis::AABB2D place { .min = { from, m_list.min.y }, .max = { from + wide, m_list.min.y + metrics.row } };
-        AudioPlayer::button(m_surface, metrics, m_list_elements, place, "", [weak, by] {
+        View::button(m_surface, metrics, m_list_elements, place, "", [weak, by] {
             if (const auto self = weak.lock()) {
                 self->scroll(by);
             }
         }, m_look.control);
-        AudioPlayer::glyph(m_surface, m_list_elements, place, shape);
+        View::glyph(m_surface, m_list_elements, place, shape);
         m_frame_parts.add(part, place);
     };
     arrow(m_list.min.x, "up", k_up_shape, -static_cast<int>(m_fit));
     arrow(m_list.min.x + wide + metrics.gap.x, "down", k_down_shape, static_cast<int>(m_fit));
-    AudioPlayer::label(m_surface, metrics, m_list_elements,
+    View::label(m_surface, metrics, m_list_elements,
         { .min = { m_list.min.x + 2.0F * (wide + metrics.gap.x), m_list.min.y }, .max = { m_list.max.x, m_list.min.y + metrics.row } },
         std::format("{}-{} of {}", m_first + 1, std::min(m_first + m_fit, all.size()), all.size()));
 
@@ -327,7 +339,7 @@ void ConfigView::build_stage()
     m_stage_parts.clear();
     m_restage = false;
 
-    const auto metrics = AudioPlayer::Metrics::of(m_surface);
+    const auto metrics = View::Metrics::of(m_surface);
     const Accessor* value = find(m_selected);
     const float left = m_stage.min.x + metrics.gap.x;
     const float right = m_stage.max.x - metrics.gap.x;
@@ -339,22 +351,22 @@ void ConfigView::build_stage()
     };
 
     if (!value) {
-        AudioPlayer::label(m_surface, metrics, m_stage_elements, line(metrics.row), "select a value");
+        View::label(m_surface, metrics, m_stage_elements, line(metrics.row), "select a value");
         return;
     }
-    AudioPlayer::label(m_surface, metrics, m_stage_elements, line(metrics.row), value->name);
+    View::label(m_surface, metrics, m_stage_elements, line(metrics.row), value->name);
 
     m_staged_text = value->text();
     if (!value->as<bool>()) {
         m_big_box = line(metrics.row);
-        m_big = AudioPlayer::label(m_surface, metrics, m_stage_elements, m_big_box, brief(*value)).element;
+        m_big = View::label(m_surface, metrics, m_stage_elements, m_big_box, brief(*value)).element;
     }
 
     const std::weak_ptr<ConfigView> weak = weak_from_this();
     const std::string path = m_selected;
     const auto button = [&](const std::string& part, const std::string& text, const Kinesis::AABB2D& place, bool lit,
                             std::function<void(ConfigView&)> act) {
-        AudioPlayer::button(m_surface, metrics, m_stage_elements, place, text, [weak, act = std::move(act)] {
+        View::button(m_surface, metrics, m_stage_elements, place, text, [weak, act = std::move(act)] {
                 if (const auto self = weak.lock()) {
                     act(*self);
                 } }, lit ? m_look.chosen_wash : m_look.control);
@@ -369,7 +381,7 @@ void ConfigView::build_stage()
     };
 
     if (!value->writable()) {
-        AudioPlayer::label(m_surface, metrics, m_stage_elements, line(metrics.row), "read only");
+        View::label(m_surface, metrics, m_stage_elements, line(metrics.row), "read only");
         return;
     }
 
@@ -645,7 +657,7 @@ void ConfigView::follow()
         build_list();
     }
 
-    const auto metrics = AudioPlayer::Metrics::of(m_surface);
+    const auto metrics = View::Metrics::of(m_surface);
     for (auto& row : m_rows) {
         const Accessor* value = find(row.path);
         if (value && row.tick && row.tick->state->value != is_on(*value)) {
@@ -657,8 +669,8 @@ void ConfigView::follow()
         const std::string now = brief(*value);
         if (now != row.shown) {
             row.shown = now;
-            AudioPlayer::Label label { .element = row.element, .id = row.text };
-            AudioPlayer::relabel(m_surface, metrics, label,
+            View::Label label { .element = row.element, .id = row.text };
+            View::relabel(m_surface, metrics, label,
                 { .min = { m_list.min.x + m_list.width() * m_names_share, row.box.min.y }, .max = row.box.max }, now);
             row.element = label.element;
         }
@@ -672,8 +684,8 @@ void ConfigView::follow()
             build_stage();
         } else {
             m_staged_text = chosen->text();
-            AudioPlayer::Label label { .element = m_big, .id = 0 };
-            AudioPlayer::relabel(m_surface, metrics, label, m_big_box, brief(*chosen));
+            View::Label label { .element = m_big, .id = 0 };
+            View::relabel(m_surface, metrics, label, m_big_box, brief(*chosen));
             m_big = label.element;
         }
     }
@@ -700,6 +712,7 @@ std::optional<Kinesis::AABB2D> ConfigView::area(std::string_view part) const
 void ConfigView::clear()
 {
     wipe();
+    m_scrollbar.remove(m_surface);
     for (auto* strip : { &m_strip_list, &m_strip_names }) {
         if (const auto id = std::exchange(*strip, std::nullopt)) {
             Forma::destroy(m_surface, *id);

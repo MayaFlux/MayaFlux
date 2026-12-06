@@ -174,8 +174,8 @@ void StackView::layout()
         m_selected.reset();
     }
 
-    const auto metrics = AudioPlayer::Metrics::of(m_surface);
-    AudioPlayer::dress(m_surface, m_elements,
+    const auto metrics = View::Metrics::of(m_surface);
+    View::dress(m_surface, m_elements,
         { .min = { m_box.min.x - metrics.pad.x, m_box.min.y - metrics.pad.y }, .max = { m_box.max.x + metrics.pad.x, m_box.max.y + metrics.pad.y } },
         palette().ground, 6.0F);
     const auto& look = palette();
@@ -200,7 +200,7 @@ void StackView::layout()
     if (m_events.edit) {
         const float edit_wide = metrics.width_of("edit");
         const auto edit_box = cell(names_end - edit_wide, names_end, top);
-        AudioPlayer::button(m_surface, metrics, m_elements, edit_box, "edit", [weak = weak_from_this()] {
+        View::button(m_surface, metrics, m_elements, edit_box, "edit", [weak = weak_from_this()] {
             if (const auto self = weak.lock(); self && self->m_events.edit) {
                 self->m_events.edit();
             }
@@ -208,9 +208,9 @@ void StackView::layout()
         m_parts.add("edit", edit_box);
         names_end = edit_box.min.x - metrics.gap.x;
     }
-    AudioPlayer::label(m_surface, metrics, m_elements, cell(left, names_end, top), "stack", look.heading);
+    View::label(m_surface, metrics, m_elements, cell(left, names_end, top), "stack", look.heading);
     const auto close_box = cell(right - close_wide, right, top);
-    AudioPlayer::button(m_surface, metrics, m_elements, close_box, cross, [weak = weak_from_this()] {
+    View::button(m_surface, metrics, m_elements, close_box, cross, [weak = weak_from_this()] {
         if (const auto self = weak.lock(); self && self->m_events.close) {
             self->m_events.close();
         }
@@ -225,11 +225,11 @@ void StackView::layout()
         const bool chosen = m_selected == row;
         const bool on = source->stack[row].second;
         if (chosen) {
-            AudioPlayer::dress(m_surface, m_elements, cell(left, right, top), look.chosen_wash, 4.0F);
+            View::dress(m_surface, m_elements, cell(left, right, top), look.chosen_wash, 4.0F);
         }
 
         const auto enable_box = cell(left, left + enable_wide, top);
-        AudioPlayer::button(m_surface, metrics, m_elements, enable_box, on ? "on" : "off",
+        View::button(m_surface, metrics, m_elements, enable_box, on ? "on" : "off",
             [weak = weak_from_this(), row, on] {
                 if (const auto self = weak.lock(); self && self->m_events.enable) {
                     self->m_events.enable(row, !on);
@@ -239,7 +239,7 @@ void StackView::layout()
         m_parts.add(std::format("enable {}", row), enable_box);
 
         const auto name_box = cell(name_left, name_right, top);
-        AudioPlayer::button(m_surface, metrics, m_elements, name_box, name_of(*source, row),
+        View::button(m_surface, metrics, m_elements, name_box, name_of(*source, row),
             [weak = weak_from_this(), row] {
                 if (const auto self = weak.lock()) {
                     self->select(row);
@@ -249,7 +249,7 @@ void StackView::layout()
         m_parts.add(std::format("row {}", row), name_box);
 
         const auto here_box = cell(name_right + metrics.gap.x, name_right + metrics.gap.x + here_wide, top);
-        AudioPlayer::button(m_surface, metrics, m_elements, here_box, "to here", [weak = weak_from_this(), row] {
+        View::button(m_surface, metrics, m_elements, here_box, "to here", [weak = weak_from_this(), row] {
             if (const auto self = weak.lock(); self && self->m_events.to_here) {
                 self->m_events.to_here(row);
             }
@@ -257,7 +257,7 @@ void StackView::layout()
         m_parts.add(std::format("to here {}", row), here_box);
 
         const auto remove_box = cell(right - remove_wide, right, top);
-        AudioPlayer::button(m_surface, metrics, m_elements, remove_box, cross, [weak = weak_from_this(), row] {
+        View::button(m_surface, metrics, m_elements, remove_box, cross, [weak = weak_from_this(), row] {
             if (const auto self = weak.lock(); self && self->m_events.remove) {
                 self->m_events.remove(row);
             }
@@ -266,21 +266,21 @@ void StackView::layout()
         top -= step;
     }
     if (shown < source->stack.size()) {
-        AudioPlayer::label(m_surface, metrics, m_elements, cell(left, right, top),
+        View::label(m_surface, metrics, m_elements, cell(left, right, top),
             std::format("{} more rows", source->stack.size() - shown), look.faded);
         top -= step;
     }
 
     const float apply_wide = metrics.width_of("apply all");
     const auto apply_box = cell(left, left + apply_wide, top);
-    AudioPlayer::button(m_surface, metrics, m_elements, apply_box, "apply all", [weak = weak_from_this()] {
+    View::button(m_surface, metrics, m_elements, apply_box, "apply all", [weak = weak_from_this()] {
         if (const auto self = weak.lock(); self && self->m_events.apply_all) {
             self->m_events.apply_all();
         }
     });
     m_parts.add("apply all", apply_box);
     const auto clear_box = cell(apply_box.max.x + metrics.gap.x, apply_box.max.x + metrics.gap.x + metrics.width_of("clear"), top);
-    AudioPlayer::button(m_surface, metrics, m_elements, clear_box, "clear", [weak = weak_from_this()] {
+    View::button(m_surface, metrics, m_elements, clear_box, "clear", [weak = weak_from_this()] {
         if (const auto self = weak.lock(); self && self->m_events.clear) {
             self->m_events.clear();
         }

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "View.hpp"
+
 #include "MayaFlux/Kakshya/Region/RegionGroup.hpp"
 #include "MayaFlux/Kakshya/Source/DynamicSoundStream.hpp"
 #include "MayaFlux/Kinesis/Spatial/Bounds.hpp"
@@ -26,30 +28,11 @@ namespace MayaFlux::Yantra::Common {
 
 class RegionView;
 
-/** @brief Frames [first, end). */
-using Stretch = std::pair<uint64_t, uint64_t>;
-
 /** @brief Transform length of the spectrum a source is measured with. */
 inline constexpr uint32_t k_audio_window = 1024;
 
 /** @brief Bands of that spectrum. */
 inline constexpr uint32_t k_audio_bands = 64;
-
-/** @brief The colours of the audio views. What is plotted keeps colours of its own. */
-[[nodiscard]] inline const Portal::Forma::Pastelle::Palette& palette()
-{
-    static const Portal::Forma::Pastelle::Palette made = Portal::Forma::Pastelle::make_palette();
-    return made;
-}
-
-using Portal::Text::k_back_shape;
-using Portal::Text::k_bar_shape;
-using Portal::Text::k_down_shape;
-using Portal::Text::k_play_shape;
-using Portal::Text::k_rewind_left_shape;
-using Portal::Text::k_rewind_right_shape;
-using Portal::Text::k_stop_shape;
-using Portal::Text::k_up_shape;
 
 /**
  * @brief The first FFT bin of each band, and the last bin after them. Bands widen as
@@ -366,27 +349,6 @@ enum class TapPart : uint8_t {
  */
 class MAYAFLUX_API AudioPlayer : public std::enable_shared_from_this<AudioPlayer> {
 public:
-    /** @brief Sizes on a surface, from its extent and the default font. */
-    struct MAYAFLUX_API Metrics {
-        glm::vec2 pixel { 0.0F };
-        glm::vec2 margin { 0.0F };
-        glm::vec2 pad { 0.0F };
-        glm::vec2 gap { 0.0F };
-        float row { 0.06F };
-        float line { 0.05F };
-
-        [[nodiscard]] static Metrics of(const Portal::Forma::Surface& surface);
-
-        /** @brief The width a button holding this text takes. */
-        [[nodiscard]] float width_of(const std::string& content) const;
-    };
-
-    /** @brief A line of text on a surface. */
-    struct Label {
-        Portal::Forma::Element element;
-        uint32_t id {};
-    };
-
     /** @brief What the view asks of whoever holds it. */
     struct Events {
         std::function<void()> pressed; ///< The view was pressed in
@@ -398,29 +360,6 @@ public:
         std::function<void()> sought; ///< A press or drag on a plot set the source's position
         std::function<void()> released; ///< That press or drag ended
     };
-
-    /** @brief A filled rounded box that takes no input. @return Its id, also added to @p owned. */
-    static uint32_t dress(Portal::Forma::Surface& surface, std::vector<uint32_t>& owned,
-        const Kinesis::AABB2D& box, const glm::vec4& color, float radius);
-
-    /** @brief One line of text centred up and down within a box and set in from its left. */
-    static Label label(Portal::Forma::Surface& surface, const Metrics& metrics, std::vector<uint32_t>& owned,
-        const Kinesis::AABB2D& box, const std::string& content, const glm::vec4& color = palette().text);
-
-    static void relabel(Portal::Forma::Surface& surface, const Metrics& metrics, Label& text,
-        const Kinesis::AABB2D& box, const std::string& content);
-
-    /** @brief A box with text that calls @p act on a left press. */
-    static Label button(Portal::Forma::Surface& surface, const Metrics& metrics, std::vector<uint32_t>& owned,
-        const Kinesis::AABB2D& box, const std::string& content, std::function<void()> act,
-        const glm::vec4& color = palette().control);
-
-    /**
-     * @brief A filled icon centred in a box, as tall as most of it. It takes no input.
-     * @return Its id, also added to @p owned.
-     */
-    static uint32_t glyph(Portal::Forma::Surface& surface, std::vector<uint32_t>& owned,
-        const Kinesis::AABB2D& box, std::span<const glm::vec2> shape);
 
     AudioPlayer(Portal::Forma::Surface surface, std::shared_ptr<AudioSource> source, Events events);
     virtual ~AudioPlayer() = default;
@@ -585,7 +524,7 @@ protected:
     Portal::Forma::Surface m_surface;
     std::shared_ptr<AudioSource> m_source;
     Events m_events;
-    Metrics m_metrics;
+    View::Metrics m_metrics;
     float m_left { 0.0F };
     float m_right { 0.0F };
     float m_names_left { 0.0F }; ///< Where lane names and their switches start
@@ -652,10 +591,10 @@ private:
 
     Portal::Forma::Mapped<std::vector<float>> m_wave;
     std::vector<std::shared_ptr<RegionView>> m_region_views; ///< One for each group, top down
-    std::vector<Label> m_ticks;
+    std::vector<View::Label> m_ticks;
     uint32_t m_play_icon { 0 };
     uint32_t m_stop_icon { 0 };
-    Label m_speed_text;
+    View::Label m_speed_text;
     Portal::Forma::Mapped<bool> m_loop;
     Portal::Forma::Mapped<float> m_volume;
     Portal::Forma::Mapped<float> m_speed;

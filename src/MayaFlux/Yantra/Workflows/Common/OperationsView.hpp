@@ -1,6 +1,6 @@
 #pragma once
 
-#include "AudioPlayer.hpp"
+#include "View.hpp"
 #include "ConfigView.hpp"
 
 #include "MayaFlux/Kinesis/Spatial/Bounds.hpp"
@@ -245,6 +245,7 @@ private:
     Portal::Forma::Pastelle::Palette m_look { Portal::Forma::Pastelle::make_palette() };
     std::optional<uint32_t> m_ground;
     std::vector<uint32_t> m_elements;
+    View::Scrollbar m_scrollbar;
     Portal::Forma::Located<std::string> m_parts;
     Portal::Forma::Mapped<std::vector<float>> m_lines;
     std::vector<OperationType> m_opened; ///< Headings that are open while adding

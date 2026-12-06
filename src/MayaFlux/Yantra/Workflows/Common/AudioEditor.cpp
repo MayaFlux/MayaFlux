@@ -454,7 +454,7 @@ void AudioEditor::build_measured()
             one.low = one.high = 0.0;
         }
 
-        label(m_surface, m_metrics, m_elements, { .min = { left, top - row }, .max = { right - cross, top } }, curves->name);
+        View::label(m_surface, m_metrics, m_elements, { .min = { left, top - row }, .max = { right - cross, top } }, curves->name);
         if (tall >= 2.0F * row) {
             guide_switches({ .min = { left, top - 2.0F * row }, .max = { right, top - row } },
                 [weak = std::weak_ptr<AudioCurves>(curves)]() -> PlotGuides* {
@@ -462,7 +462,7 @@ void AudioEditor::build_measured()
                     return held ? &held->guides : nullptr;
                 });
         }
-        button(m_surface, m_metrics, m_elements, { .min = { right - cross, top - row }, .max = { right, top } }, "x",
+        View::button(m_surface, m_metrics, m_elements, { .min = { right - cross, top - row }, .max = { right, top } }, "x",
             [source = std::weak_ptr<AudioSource>(m_source), gone = std::weak_ptr<AudioCurves>(curves)] {
                 if (const auto from = source.lock()) {
                     std::erase(from->curves, gone.lock());

@@ -175,6 +175,15 @@ public:
     /** @brief Move what is shown down by a number of rows, up when negative, as far as it goes. */
     void scroll(float rows);
 
+    /**
+     * @brief How far down what is shown is scrolled and how much of the whole shows, each from 0 to 1.
+     * @return Nothing when it does not scroll, or when all of it shows.
+     */
+    [[nodiscard]] std::optional<glm::vec2> scrolled() const;
+
+    /** @brief Scroll to a fraction of the way down, 0 at the top, as far as it goes. */
+    void scroll_to(float fraction);
+
     /** @brief Whether the wheel over one of its elements is that element's own and does not scroll. */
     void hold_wheel(uint32_t id, bool held);
 

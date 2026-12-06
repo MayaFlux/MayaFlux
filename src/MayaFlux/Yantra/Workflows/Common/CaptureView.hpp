@@ -1,6 +1,6 @@
 #pragma once
 
-#include "AudioPlayer.hpp"
+#include "View.hpp"
 #include "CaptureSubject.hpp"
 #include "ConfigView.hpp"
 
@@ -96,7 +96,7 @@ private:
     Portal::Forma::Surface m_surface;
     std::shared_ptr<CaptureSubject> m_subject;
     std::vector<ConfigAction> m_destinations;
-    AudioPlayer::Label m_status;
+    View::Label m_status;
     Kinesis::AABB2D m_status_box {};
     std::string m_said;
     Kinesis::AABB2D m_box {};
@@ -106,6 +106,7 @@ private:
     std::vector<CaptureSource> m_sources;
     std::vector<Line> m_lines;
     std::vector<uint32_t> m_elements;
+    View::Scrollbar m_scrollbar;
     Portal::Forma::Located<std::string> m_parts;
     Portal::Forma::Mapped<std::vector<float>> m_trunk;
     Portal::Forma::Mapped<std::vector<float>> m_branches;

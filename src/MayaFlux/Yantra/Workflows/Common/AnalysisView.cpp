@@ -79,8 +79,8 @@ void AnalysisView::layout()
     m_clear.reset();
 
     const auto source = m_source();
-    const auto metrics = AudioPlayer::Metrics::of(m_surface);
-    AudioPlayer::dress(m_surface, m_elements,
+    const auto metrics = View::Metrics::of(m_surface);
+    View::dress(m_surface, m_elements,
         { .min = { m_box.min.x - metrics.pad.x, m_box.min.y - metrics.pad.y }, .max = { m_box.max.x + metrics.pad.x, m_box.max.y + metrics.pad.y } },
         palette().ground, 6.0F);
     const auto& look = palette();
@@ -92,7 +92,7 @@ void AnalysisView::layout()
     if (m_events.add) {
         const float wide = metrics.width_of("add");
         m_add = Kinesis::AABB2D { .min = { names_end - wide, m_box.max.y - metrics.row }, .max = { names_end, m_box.max.y } };
-        AudioPlayer::button(m_surface, metrics, m_elements, *m_add, "add", [weak = weak_from_this()] {
+        View::button(m_surface, metrics, m_elements, *m_add, "add", [weak = weak_from_this()] {
             if (const auto self = weak.lock(); self && self->m_events.add) {
                 self->m_events.add();
             }
@@ -102,17 +102,17 @@ void AnalysisView::layout()
     if (m_events.clear) {
         const float wide = metrics.width_of("clear");
         m_clear = Kinesis::AABB2D { .min = { names_end - wide, m_box.max.y - metrics.row }, .max = { names_end, m_box.max.y } };
-        AudioPlayer::button(m_surface, metrics, m_elements, *m_clear, "clear", [weak = weak_from_this()] {
+        View::button(m_surface, metrics, m_elements, *m_clear, "clear", [weak = weak_from_this()] {
             if (const auto self = weak.lock(); self && self->m_events.clear) {
                 self->m_events.clear();
             }
         });
         names_end = m_clear->min.x - metrics.gap.x;
     }
-    AudioPlayer::label(m_surface, metrics, m_elements,
+    View::label(m_surface, metrics, m_elements,
         { .min = { m_box.min.x, m_box.max.y - metrics.row }, .max = { names_end, m_box.max.y } }, m_heading, look.heading);
     m_close = Kinesis::AABB2D { .min = { m_box.max.x - square, m_box.max.y - metrics.row }, .max = m_box.max };
-    AudioPlayer::button(m_surface, metrics, m_elements, *m_close, cross, [weak = weak_from_this()] {
+    View::button(m_surface, metrics, m_elements, *m_close, cross, [weak = weak_from_this()] {
         if (const auto self = weak.lock(); self && self->m_events.close) {
             self->m_events.close();
         }
@@ -162,7 +162,7 @@ void AnalysisView::layout()
             const auto box = next(true);
             const std::string caption = analyzer + " "
                 + Portal::Text::icon_or(open ? Portal::Text::Icon::ChevronUp : Portal::Text::Icon::ChevronDown, open ? "^" : "v");
-            AudioPlayer::button(m_surface, metrics, m_elements, box, caption,
+            View::button(m_surface, metrics, m_elements, box, caption,
                 [weak = weak_from_this(), analyzer] {
                     if (const auto self = weak.lock()) {
                         const auto found = std::ranges::find(self->m_open, analyzer);
@@ -181,7 +181,7 @@ void AnalysisView::layout()
             continue;
         }
         const auto box = next(false);
-        AudioPlayer::button(m_surface, metrics, m_elements, box, m_offered[i].second,
+        View::button(m_surface, metrics, m_elements, box, m_offered[i].second,
             [weak = weak_from_this(), i] {
                 if (const auto self = weak.lock(); self && self->m_events.toggle) {
                     self->m_events.toggle(i);

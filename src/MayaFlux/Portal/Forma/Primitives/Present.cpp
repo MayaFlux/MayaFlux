@@ -469,6 +469,30 @@ void Presented::scroll(float rows)
     lay(extent);
 }
 
+std::optional<glm::vec2> Presented::scrolled() const
+{
+    if (m_closed || !m_options.scrolls || !m_root)
+        return std::nullopt;
+
+    const float whole = m_root->measure(m_surface.extent()).length.y;
+    const float shown = m_options.area.height();
+    if (!(whole - shown > 0.F))
+        return std::nullopt;
+
+    return glm::vec2 { std::clamp(m_scroll / (whole - shown), 0.F, 1.F), shown / whole };
+}
+
+void Presented::scroll_to(float fraction)
+{
+    if (m_closed || !m_options.scrolls || !m_root)
+        return;
+
+    const auto extent = m_surface.extent();
+    const float over = std::max(0.F, m_root->measure(extent).length.y - m_options.area.height());
+    m_scroll = std::clamp(fraction, 0.F, 1.F) * over;
+    lay(extent);
+}
+
 void Presented::hold_wheel(uint32_t id, bool held)
 {
     std::erase(m_holding, id);

@@ -1,6 +1,6 @@
 #include "TimeMapEditor.hpp"
 
-#include "AudioPlayer.hpp"
+#include "View.hpp"
 
 #include "MayaFlux/Kinesis/Discrete/Transform.hpp"
 #include "MayaFlux/Kinesis/MotionCurves.hpp"
@@ -195,11 +195,11 @@ void TimeMapEditor::build(const Kinesis::AABB2D& box)
     m_parts.clear();
     m_shapes.clear();
 
-    const auto metrics = AudioPlayer::Metrics::of(m_surface);
+    const auto metrics = View::Metrics::of(m_surface);
     m_pixel = metrics.pixel;
     const float row = metrics.row;
     const float gap = metrics.gap.x;
-    AudioPlayer::dress(m_surface, m_elements, box, palette().ground, 6.0F);
+    View::dress(m_surface, m_elements, box, palette().ground, 6.0F);
 
     const std::weak_ptr<TimeMapEditor> weak = weak_from_this();
     float at = box.min.x + gap;
@@ -207,7 +207,7 @@ void TimeMapEditor::build(const Kinesis::AABB2D& box)
     const auto button = [&](const std::string& text, bool lit, std::function<void(TimeMapEditor&)> act) {
         const float wide = metrics.width_of(text);
         const Kinesis::AABB2D place { .min = { at, top - row }, .max = { at + wide, top } };
-        AudioPlayer::button(m_surface, metrics, m_elements, place, text, [weak, act = std::move(act)] {
+        View::button(m_surface, metrics, m_elements, place, text, [weak, act = std::move(act)] {
                 if (const auto self = weak.lock()) {
                     act(*self);
                 } }, lit ? palette().chosen_edge : palette().control);
@@ -255,7 +255,7 @@ void TimeMapEditor::build(const Kinesis::AABB2D& box)
             self.write(std::move(next));
         }));
     }
-    AudioPlayer::label(m_surface, metrics, m_elements,
+    View::label(m_surface, metrics, m_elements,
         { .min = { at, top - row }, .max = { box.max.x - gap, top } },
         std::format("{:.2f} s  (normal speed {:.2f} s)", shown.seconds, natural()));
 
@@ -266,9 +266,9 @@ void TimeMapEditor::build(const Kinesis::AABB2D& box)
     m_graph = { .min = { m_side.max.x + (side > 0.0F ? gap : 0.0F), floor }, .max = { box.max.x - gap, top } };
     const Kinesis::AABB2D panel = m_graph;
     if (side > 0.0F) {
-        AudioPlayer::dress(m_surface, m_elements, m_side, palette().well, 0.0F);
+        View::dress(m_surface, m_elements, m_side, palette().well, 0.0F);
     }
-    AudioPlayer::dress(m_surface, m_elements, panel, palette().well, 0.0F);
+    View::dress(m_surface, m_elements, panel, palette().well, 0.0F);
     const glm::vec2 inset = k_inset_pixels * m_pixel;
     m_graph = { .min = panel.min + inset, .max = panel.max - inset };
     m_side.min.y = m_graph.min.y;

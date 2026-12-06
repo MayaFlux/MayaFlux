@@ -717,6 +717,7 @@ void OperationsView::build(const Kinesis::AABB2D& box)
         drop_config();
     }
     wipe();
+    m_scrollbar.hide(m_surface);
     if (moved || !m_ground) {
         if (const auto ground = std::exchange(m_ground, std::nullopt)) {
             Forma::destroy(m_surface, *ground);
@@ -730,7 +731,7 @@ void OperationsView::build(const Kinesis::AABB2D& box)
     m_box = box;
     m_built = true;
 
-    const auto metrics = AudioPlayer::Metrics::of(m_surface);
+    const auto metrics = View::Metrics::of(m_surface);
     const glm::vec2 gutter = k_gutter * metrics.pixel;
     const float bar = box.min.y + 2.0F * (metrics.row + 8.0F * metrics.pixel.y) + metrics.gap.y + 1.2F * gutter.y;
     const float bottom = bar + gutter.y;
@@ -789,13 +790,13 @@ void OperationsView::build(const Kinesis::AABB2D& box)
 void OperationsView::press(const Kinesis::AABB2D& box, const std::string& content, const std::string& part,
     bool lit, std::function<void(OperationsView&)> act)
 {
-    const auto metrics = AudioPlayer::Metrics::of(m_surface);
+    const auto metrics = View::Metrics::of(m_surface);
     const uint32_t face = m_elements.emplace_back(Pastelle::framed(
         m_surface, box, lit ? m_look.chosen : m_look.control, lit ? m_look.chosen : m_look.edge, k_radius));
     m_surface.layer().set_interactive(face, true);
 
     const float inset = std::max(0.5F * (box.width() - metrics.width_of(content)), 0.0F);
-    AudioPlayer::label(m_surface, metrics, m_elements,
+    View::label(m_surface, metrics, m_elements,
         { .min = { box.min.x + inset, box.min.y }, .max = box.max }, content, lit ? m_look.on_chosen : m_look.text);
 
     m_surface.ctx().on_press(face, IO::MouseButtons::Left,
@@ -812,7 +813,7 @@ void OperationsView::press(const Kinesis::AABB2D& box, const std::string& conten
 
 void OperationsView::draw_offers(const Kinesis::AABB2D& box)
 {
-    const auto metrics = AudioPlayer::Metrics::of(m_surface);
+    const auto metrics = View::Metrics::of(m_surface);
     const glm::vec2 gutter = k_gutter * metrics.pixel;
     const float row = metrics.row + 8.0F * metrics.pixel.y;
 
@@ -825,7 +826,7 @@ void OperationsView::draw_offers(const Kinesis::AABB2D& box)
             self.m_warned.reset();
             self.m_said.clear();
         });
-    AudioPlayer::label(m_surface, metrics, m_elements,
+    View::label(m_surface, metrics, m_elements,
         { .min = { box.min.x + gutter.x, top - row }, .max = { box.max.x - 2.0F * gutter.x - close_wide, top } },
         "Add operation", m_look.heading);
 
@@ -863,10 +864,13 @@ void OperationsView::draw_offers(const Kinesis::AABB2D& box)
     m_rows = lines.size();
     m_fit = static_cast<size_t>(std::max(std::floor(list.height() / row), 1.0F));
     m_first = std::min(m_first, m_rows > m_fit ? m_rows - m_fit : size_t { 0 });
-    if (m_rows > m_fit) {
+    const bool over = m_rows > m_fit;
+    const float bar = 8.0F * metrics.pixel.x;
+    const float right = over ? list.max.x - bar - 2.0F * metrics.pixel.x : list.max.x;
+    if (over) {
         const std::string span = std::format("{}-{} of {}, wheel for more", m_first + 1, m_first + m_fit, m_rows);
         const float from = box.max.x - 2.0F * gutter.x - close_wide - metrics.width_of(span);
-        AudioPlayer::label(m_surface, metrics, m_elements,
+        View::label(m_surface, metrics, m_elements,
             { .min = { from, top - row }, .max = { box.max.x - 2.0F * gutter.x - close_wide, top } }, span, m_look.faded);
     }
 
@@ -879,7 +883,7 @@ void OperationsView::draw_offers(const Kinesis::AABB2D& box)
         const auto [category, offer] = lines[i];
         const auto [kind, title] = k_categories[category];
         const float line_top = list.max.y - row * static_cast<float>(i - m_first);
-        const Kinesis::AABB2D place { .min = { list.min.x, line_top - row + 2.0F * metrics.pixel.y }, .max = { list.max.x, line_top } };
+        const Kinesis::AABB2D place { .min = { list.min.x, line_top - row + 2.0F * metrics.pixel.y }, .max = { right, line_top } };
 
         const bool warned = offer && m_warned == offer;
         const uint32_t face = m_elements.emplace_back(Pastelle::framed(m_surface, place,
@@ -902,9 +906,9 @@ void OperationsView::draw_offers(const Kinesis::AABB2D& box)
             });
             const float at = place.min.x + 0.5F * gutter.x;
             const float wide = metrics.row * metrics.pixel.x / metrics.pixel.y;
-            AudioPlayer::glyph(m_surface, m_elements, { .min = { at, place.min.y }, .max = { at + wide, place.max.y } },
+            View::glyph(m_surface, m_elements, { .min = { at, place.min.y }, .max = { at + wide, place.max.y } },
                 open ? std::span<const glm::vec2>(k_down_shape) : std::span<const glm::vec2>(k_play_shape));
-            AudioPlayer::label(m_surface, metrics, m_elements,
+            View::label(m_surface, metrics, m_elements,
                 { .min = { at + wide, place.min.y }, .max = place.max }, std::string(title), m_look.heading);
             m_parts.add(std::format("category {}", title), place);
             continue;
@@ -918,10 +922,10 @@ void OperationsView::draw_offers(const Kinesis::AABB2D& box)
             }
         });
         const float split = std::min(place.min.x + 2.0F * gutter.x + widest, place.min.x + place.width() * 0.6F);
-        AudioPlayer::label(m_surface, metrics, m_elements,
+        View::label(m_surface, metrics, m_elements,
             { .min = { place.min.x + 2.0F * gutter.x, place.min.y }, .max = { split, place.max.y } },
             entry.name, needs_assets(*offer) ? m_look.branch : m_look.text);
-        AudioPlayer::label(m_surface, metrics, m_elements,
+        View::label(m_surface, metrics, m_elements,
             { .min = { split + 0.5F * gutter.x, place.min.y }, .max = place.max },
             std::format("{} to {}{}", taken_by(m_offers[*offer]), data_name(entry.output),
                 entry.assets.empty() ? "" : entry.missing_assets().empty() ? ", ready"
@@ -929,6 +933,19 @@ void OperationsView::draw_offers(const Kinesis::AABB2D& box)
             m_look.faded);
         m_parts.add(std::format("offer {}", *offer), place);
     }
+
+    if (!over) {
+        return;
+    }
+    const Kinesis::AABB2D track { .min = { list.max.x - bar, list.max.y - row * static_cast<float>(m_fit) },
+        .max = { list.max.x, list.max.y } };
+    m_scrollbar.place(m_surface, track, m_first, m_rows, m_fit, [weak](size_t first) {
+        if (const auto self = weak.lock(); self && self->m_first != first) {
+            self->m_first = first;
+            self->m_dirty = true;
+        }
+    });
+    m_parts.add("scrollbar", track);
 }
 
 void OperationsView::scroll(int by)
@@ -942,7 +959,7 @@ void OperationsView::scroll(int by)
 
 void OperationsView::draw_picked(const Kinesis::AABB2D& box)
 {
-    const auto metrics = AudioPlayer::Metrics::of(m_surface);
+    const auto metrics = View::Metrics::of(m_surface);
     const glm::vec2 pixel = metrics.pixel;
     const glm::vec2 gutter = k_gutter * pixel;
     const float row = metrics.row + 8.0F * pixel.y;
@@ -957,7 +974,7 @@ void OperationsView::draw_picked(const Kinesis::AABB2D& box)
         });
 
     if (m_picked.empty()) {
-        AudioPlayer::label(m_surface, metrics, m_elements,
+        View::label(m_surface, metrics, m_elements,
             { .min = { box.min.x + gutter.x, top - 2.0F * row - gutter.y }, .max = { box.max.x - gutter.x, top - row - gutter.y } },
             "Nothing added yet.", m_look.faded);
         return;
@@ -1014,9 +1031,9 @@ void OperationsView::draw_picked(const Kinesis::AABB2D& box)
         dots.emplace_back(glm::vec2 { line_x, y }, i == m_chosen ? m_look.chosen : m_look.faded);
 
         const float name_x = line_x + 14.0F * pixel.x;
-        AudioPlayer::label(m_surface, metrics, m_elements,
+        View::label(m_surface, metrics, m_elements,
             { .min = { name_x, line_top - row }, .max = { place.max.x, line_top } }, one.name, m_look.text);
-        AudioPlayer::label(m_surface, metrics, m_elements,
+        View::label(m_surface, metrics, m_elements,
             { .min = { name_x, line_top - tall }, .max = { place.max.x, line_top - row } },
             std::format("gives {}", data_name(one.forms.front().entry.output)), m_look.faded);
     }
@@ -1034,7 +1051,7 @@ void OperationsView::draw_picked(const Kinesis::AABB2D& box)
 
 void OperationsView::draw_results(const Kinesis::AABB2D& box)
 {
-    const auto metrics = AudioPlayer::Metrics::of(m_surface);
+    const auto metrics = View::Metrics::of(m_surface);
     const glm::vec2 gutter = k_gutter * metrics.pixel;
     m_elements.push_back(Pastelle::framed(m_surface, box, k_clear, m_look.edge, k_radius));
 
@@ -1046,7 +1063,7 @@ void OperationsView::draw_results(const Kinesis::AABB2D& box)
     for (size_t i = 0; i < shown; ++i) {
         const Series& series = m_results[i];
         const float top = box.max.y - tall * static_cast<float>(i);
-        AudioPlayer::label(m_surface, metrics, m_elements,
+        View::label(m_surface, metrics, m_elements,
             { .min = { box.min.x + gutter.x, top - metrics.row - gutter.y }, .max = { box.max.x - gutter.x, top - 0.5F * gutter.y } },
             series.says, m_look.faded);
 
@@ -1080,7 +1097,7 @@ void OperationsView::draw_results(const Kinesis::AABB2D& box)
 
 void OperationsView::draw_bar(const Kinesis::AABB2D& box)
 {
-    const auto metrics = AudioPlayer::Metrics::of(m_surface);
+    const auto metrics = View::Metrics::of(m_surface);
     const glm::vec2 gutter = k_gutter * metrics.pixel;
     const float row = metrics.row + 8.0F * metrics.pixel.y;
 
@@ -1126,7 +1143,7 @@ void OperationsView::draw_bar(const Kinesis::AABB2D& box)
     }
 
     const float lower = top - row - metrics.gap.y;
-    AudioPlayer::label(m_surface, metrics, m_elements,
+    View::label(m_surface, metrics, m_elements,
         { .min = { box.min.x + gutter.x, lower - row }, .max = { box.max.x - gutter.x, lower } },
         m_said.empty() ? std::string(" ") : m_said, m_look.branch);
 }
@@ -1140,10 +1157,10 @@ void OperationsView::draw_config(const Kinesis::AABB2D& box)
     const bool resized = box.min != m_config_box.min || box.max != m_config_box.max;
     m_config_box = box;
     if (wanted.empty()) {
-        const auto metrics = AudioPlayer::Metrics::of(m_surface);
+        const auto metrics = View::Metrics::of(m_surface);
         m_elements.push_back(Pastelle::framed(m_surface, box, k_clear, m_look.edge, k_radius));
         const glm::vec2 gutter = k_gutter * metrics.pixel;
-        AudioPlayer::label(m_surface, metrics, m_elements,
+        View::label(m_surface, metrics, m_elements,
             { .min = { box.min.x + gutter.x, box.max.y - gutter.y - metrics.row }, .max = box.max - gutter },
             "Its configs show here.", m_look.faded);
         return;
@@ -1189,6 +1206,7 @@ void OperationsView::clear()
 {
     drop_config();
     wipe();
+    m_scrollbar.remove(m_surface);
     for (auto* strip : { &m_strip_across, &m_strip_down, &m_strip_stacked }) {
         if (const auto id = std::exchange(*strip, std::nullopt)) {
             Forma::destroy(m_surface, *id);

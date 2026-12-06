@@ -1,6 +1,8 @@
 #pragma once
 
-#include "AudioPlayer.hpp"
+#include "View.hpp"
+#include "MayaFlux/Kakshya/Region/RegionGroup.hpp"
+#include "MayaFlux/Portal/Forma/Primitives/Mapped.hpp"
 
 /**
  * @file RegionView.hpp
@@ -20,7 +22,7 @@ namespace MayaFlux::Yantra::Common {
  *
  * @code
  * RegionView lane(surface, group);
- * lane.build(AudioPlayer::Metrics::of(surface), box);
+ * lane.build(View::Metrics::of(surface), box);
  * lane.draw({ 0, frames }, std::nullopt);
  * @endcode
  */
@@ -33,7 +35,7 @@ public:
     /** @brief The rows the regions of a group need, at least one. */
     [[nodiscard]] static size_t rows(const Kakshya::RegionGroup& group);
 
-    void build(const AudioPlayer::Metrics& metrics, const Kinesis::AABB2D& box);
+    void build(const View::Metrics& metrics, const Kinesis::AABB2D& box);
 
     /** @brief Draw what lies in a stretch, with the region at an index lit. */
     void draw(const Stretch& shown, std::optional<size_t> taken);
@@ -48,10 +50,10 @@ private:
 
     Portal::Forma::Surface m_surface;
     std::shared_ptr<Kakshya::RegionGroup> m_group;
-    AudioPlayer::Metrics m_metrics;
+    View::Metrics m_metrics;
     Kinesis::AABB2D m_box {};
     Portal::Forma::Mapped<std::vector<float>> m_boxes;
-    std::vector<AudioPlayer::Label> m_names;
+    std::vector<View::Label> m_names;
     std::vector<uint32_t> m_elements;
 };
 
