@@ -454,13 +454,41 @@ struct WindowState {
  * an absolute position.
  *
  * Set it through InputConfig::cursor_mode with Window::set_input_config(), which
- * every backend honours; there is no separate cursor call.
+ * every backend honours; there is no separate cursor call. The picture of a
+ * visible cursor is InputConfig::cursor_image.
  */
 enum class CursorMode : uint8_t {
     NORMAL, ///< Visible and movable
     HIDDEN, ///< Invisible but movable
     DISABLED, ///< Invisible and locked (FPS camera)
     CAPTURED, ///< Invisible, locked, raw motion
+};
+
+/**
+ * @struct CursorImage
+ * @brief A picture to show as the cursor, with the pixel that points.
+ *
+ * Straight, non premultiplied RGBA, 8 bits a channel, rows from the top, so
+ * rgba holds width * height * 4 values. What the picture looks like is not the
+ * backend's business: it only shows it. @p scale is how many of its pixels make
+ * one logical pixel, 2 for a picture drawn for a doubled display. Wayland and
+ * Cocoa show it that many times smaller; Win32 has cursors of a fixed pixel size
+ * and shows the pixels as they are.
+ */
+struct CursorImage {
+    uint32_t width { 0 };
+    uint32_t height { 0 };
+    uint32_t hotspot_x { 0 }; ///< Pixel of the picture that is where the pointer is, from its left
+    uint32_t hotspot_y { 0 }; ///< and from its top
+    uint32_t scale { 1 };
+    std::vector<uint8_t> rgba;
+
+    /** @brief Whether it has pixels for its size, a scale, and a hotspot inside it. */
+    [[nodiscard]] bool valid() const noexcept
+    {
+        return width > 0 && height > 0 && scale > 0 && hotspot_x < width && hotspot_y < height
+            && rgba.size() == static_cast<size_t>(width) * height * 4;
+    }
 };
 
 /**
@@ -473,6 +501,12 @@ struct InputConfig {
     bool keyboard_enabled = true;
     bool mouse_enabled = true;
     CursorMode cursor_mode = CursorMode::NORMAL;
+    /**
+     * The picture the cursor shows while it is visible, in place of the system's arrow. Null for the arrow,
+     * and so is a picture that is not valid(). It is kept while another mode hides the cursor. Backends hold
+     * it by pointer, so a changed picture is a new object, not an edited one.
+     */
+    std::shared_ptr<const CursorImage> cursor_image;
 
     bool sticky_keys = false;
     bool sticky_mouse_buttons = false;

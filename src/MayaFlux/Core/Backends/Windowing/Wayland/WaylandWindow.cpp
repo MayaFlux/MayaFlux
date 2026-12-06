@@ -161,6 +161,16 @@ void WaylandWindow::destroy()
         wl_pointer_destroy(m_pointer);
         m_pointer = nullptr;
     }
+    release_cursor_buffer();
+    if (m_cursor_surface) {
+        wl_surface_destroy(m_cursor_surface);
+        m_cursor_surface = nullptr;
+    }
+    if (m_shm) {
+        wl_shm_destroy(m_shm);
+        m_shm = nullptr;
+    }
+    m_cursor_image_set = nullptr;
 
     if (m_xkb_state) {
         xkb_state_unref(m_xkb_state);
@@ -544,6 +554,8 @@ void WaylandWindow::on_registry_global(void* data, wl_registry* reg,
     } else if (std::string_view(iface) == zwp_relative_pointer_manager_v1_interface.name) {
         self->m_relative_pointer_manager = static_cast<zwp_relative_pointer_manager_v1*>(
             wl_registry_bind(reg, name, &zwp_relative_pointer_manager_v1_interface, 1U));
+    } else if (std::string_view(iface) == wl_shm_interface.name) {
+        self->m_shm = static_cast<wl_shm*>(wl_registry_bind(reg, name, &wl_shm_interface, 1U));
     } else if (std::string_view(iface) == wp_cursor_shape_manager_v1_interface.name) {
         self->m_cursor_shape_manager = static_cast<wp_cursor_shape_manager_v1*>(
             wl_registry_bind(reg, name, &wp_cursor_shape_manager_v1_interface, 1U));
@@ -1185,16 +1197,29 @@ void WaylandWindow::update_cursor_visibility()
     if (!m_pointer || !m_pointer_inside)
         return;
 
-    const bool hide = cursor_should_hide();
-
-    if (hide && !m_cursor_hidden) {
-        wl_pointer_set_cursor(m_pointer, m_pointer_enter_serial, nullptr, 0, 0);
-        m_cursor_hidden = true;
+    if (cursor_should_hide()) {
+        if (!m_cursor_hidden) {
+            wl_pointer_set_cursor(m_pointer, m_pointer_enter_serial, nullptr, 0, 0);
+            m_cursor_hidden = true;
+        }
         return;
     }
 
-    if (hide || !m_cursor_hidden)
+    const auto& given = m_input_config.cursor_image;
+    if (given && !given->valid()) {
+        MF_WARN_ONCE(Journal::Component::Core, Journal::Context::WindowingSubsystem,
+            "cursor_image has no pixels for its size or a hotspot outside it; the system cursor is used");
+    }
+    const std::shared_ptr<const CursorImage> wanted = given && given->valid() ? given : nullptr;
+    const bool restoring = m_cursor_hidden;
+    if (!restoring && wanted == m_cursor_image_set)
         return;
+
+    if (wanted && set_cursor_image(wanted)) {
+        m_cursor_hidden = false;
+        m_cursor_image_set = wanted;
+        return;
+    }
 
     if (!m_cursor_shape_device && m_cursor_shape_manager) {
         m_cursor_shape_device = wp_cursor_shape_manager_v1_get_pointer(
@@ -1202,14 +1227,84 @@ void WaylandWindow::update_cursor_visibility()
     }
 
     if (!m_cursor_shape_device) {
-        MF_WARN_ONCE(Journal::Component::Core, Journal::Context::WindowingSubsystem,
-            "Compositor offers no cursor shape protocol; a hidden cursor returns when the pointer next enters the window");
+        if (restoring) {
+            MF_WARN_ONCE(Journal::Component::Core, Journal::Context::WindowingSubsystem,
+                "Compositor offers no cursor shape protocol; a hidden cursor returns when the pointer next enters the window");
+        }
         return;
     }
 
     wp_cursor_shape_device_v1_set_shape(m_cursor_shape_device, m_pointer_enter_serial,
         WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT);
     m_cursor_hidden = false;
+    m_cursor_image_set = nullptr;
+}
+
+bool WaylandWindow::set_cursor_image(const std::shared_ptr<const CursorImage>& image)
+{
+    if (!m_shm || !m_compositor) {
+        MF_WARN_ONCE(Journal::Component::Core, Journal::Context::WindowingSubsystem,
+            "Compositor offers no wl_shm; cursor_image is ignored");
+        return false;
+    }
+
+    if (m_cursor_buffer_of != image) {
+        release_cursor_buffer();
+
+        const size_t bytes = static_cast<size_t>(image->width) * image->height * 4;
+        const int fd = memfd_create("mayaflux-cursor", MFD_CLOEXEC);
+        if (fd < 0 || ftruncate(fd, static_cast<off_t>(bytes)) != 0) {
+            MF_WARN_ONCE(Journal::Component::Core, Journal::Context::WindowingSubsystem,
+                "Could not make shared memory for cursor_image; the system cursor is used");
+            if (fd >= 0)
+                close(fd);
+            return false;
+        }
+        void* map = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        if (map == MAP_FAILED) {
+            close(fd);
+            return false;
+        }
+
+        auto* out = static_cast<uint8_t*>(map);
+        const uint8_t* in = image->rgba.data();
+        for (size_t i = 0; i < bytes; i += 4) {
+            const uint32_t alpha = in[i + 3];
+            out[i + 0] = static_cast<uint8_t>((in[i + 2] * alpha + 127) / 255);
+            out[i + 1] = static_cast<uint8_t>((in[i + 1] * alpha + 127) / 255);
+            out[i + 2] = static_cast<uint8_t>((in[i + 0] * alpha + 127) / 255);
+            out[i + 3] = static_cast<uint8_t>(alpha);
+        }
+        munmap(map, bytes);
+
+        wl_shm_pool* pool = wl_shm_create_pool(m_shm, fd, static_cast<int32_t>(bytes));
+        m_cursor_buffer = wl_shm_pool_create_buffer(pool, 0, static_cast<int32_t>(image->width),
+            static_cast<int32_t>(image->height), static_cast<int32_t>(image->width * 4), WL_SHM_FORMAT_ARGB8888);
+        wl_shm_pool_destroy(pool);
+        close(fd);
+        m_cursor_buffer_of = image;
+    }
+
+    if (!m_cursor_surface)
+        m_cursor_surface = wl_compositor_create_surface(m_compositor);
+
+    const auto scale = static_cast<int32_t>(image->scale);
+    wl_surface_attach(m_cursor_surface, m_cursor_buffer, 0, 0);
+    wl_surface_set_buffer_scale(m_cursor_surface, scale);
+    wl_surface_damage(m_cursor_surface, 0, 0, INT32_MAX, INT32_MAX);
+    wl_surface_commit(m_cursor_surface);
+    wl_pointer_set_cursor(m_pointer, m_pointer_enter_serial, m_cursor_surface,
+        static_cast<int32_t>(image->hotspot_x) / scale, static_cast<int32_t>(image->hotspot_y) / scale);
+    return true;
+}
+
+void WaylandWindow::release_cursor_buffer()
+{
+    if (m_cursor_buffer) {
+        wl_buffer_destroy(m_cursor_buffer);
+        m_cursor_buffer = nullptr;
+    }
+    m_cursor_buffer_of = nullptr;
 }
 
 void WaylandWindow::on_pointer_locked(void* data, zwp_locked_pointer_v1*)
@@ -1258,6 +1353,7 @@ void WaylandWindow::on_pointer_enter(void* data, wl_pointer*,
     self->m_pointer_enter_serial = serial;
     self->m_pointer_inside = true;
     self->m_cursor_hidden = false;
+    self->m_cursor_image_set = nullptr;
     self->update_cursor_visibility();
     self->m_pointer_x = wl_fixed_to_double(sx);
     self->m_pointer_y = wl_fixed_to_double(sy);
@@ -1271,6 +1367,7 @@ void WaylandWindow::on_pointer_leave(void* data, wl_pointer*, uint32_t, wl_surfa
     auto* self = static_cast<WaylandWindow*>(data);
     self->m_pointer_inside = false;
     self->m_cursor_hidden = false;
+    self->m_cursor_image_set = nullptr;
     WindowEvent ev;
     ev.type = WindowEventType::MOUSE_EXITED;
     self->emit(ev);

@@ -115,6 +115,32 @@ void pump_app_events()
     }
 }
 
+NSCursor* image_cursor(const MFC::CursorImage& image)
+{
+    NSBitmapImageRep* rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:nullptr
+                                                                    pixelsWide:image.width
+                                                                    pixelsHigh:image.height
+                                                                 bitsPerSample:8
+                                                               samplesPerPixel:4
+                                                                      hasAlpha:YES
+                                                                      isPlanar:NO
+                                                                colorSpaceName:NSDeviceRGBColorSpace
+                                                                   bytesPerRow:image.width * 4
+                                                                  bitsPerPixel:32];
+    if (!rep) {
+        return nil;
+    }
+    std::memcpy(rep.bitmapData, image.rgba.data(), image.rgba.size());
+
+    const double scale = image.scale;
+    const NSSize size = NSMakeSize(image.width / scale, image.height / scale);
+    rep.size = size;
+    NSImage* picture = [[NSImage alloc] initWithSize:size];
+    [picture addRepresentation:rep];
+    return [[NSCursor alloc] initWithImage:picture
+                                   hotSpot:NSMakePoint(image.hotspot_x / scale, image.hotspot_y / scale)];
+}
+
 NSCursor* blank_cursor()
 {
     static NSCursor* cursor = [[NSCursor alloc] initWithImage:[[NSImage alloc] initWithSize:NSMakeSize(16, 16)]
@@ -158,7 +184,7 @@ void activate_application()
 - (void)beginLiveResize;
 - (void)endLiveResize;
 - (void)releaseHeldKeys;
-- (void)setCursorMode:(MFC::CursorMode)mode;
+- (void)setCursorMode:(MFC::CursorMode)mode image:(const std::shared_ptr<const MFC::CursorImage>&)image;
 - (void)applyCursorLock;
 - (void)releaseCursorLock;
 @end
@@ -169,6 +195,7 @@ void activate_application()
     NSTrackingArea* _tracking;
     NSMutableAttributedString* _marked_text;
     MFC::CursorMode _cursor_mode;
+    NSCursor* _cursor_picture;
     bool _cursor_locked;
     bool _in_live_resize;
     double _virtual_x;
@@ -185,6 +212,7 @@ void activate_application()
     if (self) {
         _marked_text = [[NSMutableAttributedString alloc] init];
         _cursor_mode = MFC::CursorMode::NORMAL;
+        _cursor_picture = nil;
         _cursor_locked = false;
         _in_live_resize = false;
         _virtual_x = 0.0;
@@ -332,15 +360,20 @@ void activate_application()
 - (void)resetCursorRects
 {
     if (_cursor_mode == MFC::CursorMode::NORMAL) {
-        [super resetCursorRects];
+        if (_cursor_picture) {
+            [self addCursorRect:self.bounds cursor:_cursor_picture];
+        } else {
+            [super resetCursorRects];
+        }
         return;
     }
     [self addCursorRect:self.bounds cursor:blank_cursor()];
 }
 
-- (void)setCursorMode:(MFC::CursorMode)mode
+- (void)setCursorMode:(MFC::CursorMode)mode image:(const std::shared_ptr<const MFC::CursorImage>&)image
 {
     _cursor_mode = mode;
+    _cursor_picture = image && image->valid() ? image_cursor(*image) : nil;
     [self.window invalidateCursorRectsForView:self];
     [self applyCursorLock];
 }
@@ -1049,9 +1082,10 @@ void CocoaWindow::set_input_config(const InputConfig& config)
 
     auto native = m_native;
     const CursorMode mode = config.cursor_mode;
+    const std::shared_ptr<const CursorImage> image = config.cursor_image;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (native->view)
-            [native->view setCursorMode:mode];
+            [native->view setCursorMode:mode image:image];
     });
 }
 
