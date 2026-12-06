@@ -16,6 +16,7 @@ namespace MayaFlux::Yantra::Common {
 class OperationsView;
 class StackView;
 class AnalysisView;
+class ConfigView;
 }
 
 namespace MayaFlux::Buffers {
@@ -40,6 +41,12 @@ enum class VoicedPlot : uint8_t {
     Spectrogram,
     Pitch
 };
+
+/**
+ * @brief On a region of an answer: the frames [first, end) of the source it was made from, which placing
+ *        in place writes it over. A region without it can only be placed as a new lane.
+ */
+inline const Facet<std::pair<uint64_t, uint64_t>> replaces {};
 
 /**
  * @struct VoicedOptions
@@ -233,6 +240,59 @@ public:
         const DataIO& answer, const std::string& name, std::optional<Stretch> over = {});
 
     /**
+     * @brief The regions of a group of a source, as data for any operation.
+     *
+     * The group is any group: marks, the answer of an operation, regions drawn or found. Only the
+     * time of a region is read, so a region of a spectrum is its stretch of samples. A region past
+     * the end of the source is clipped, and one with nothing left is left out.
+     *
+     * @param each One datum for each region, in the group's order. Otherwise one datum of the
+     *             samples of all of them joined in order.
+     * @return Empty for a source not held, no group, or no region that lies in the source.
+     */
+    [[nodiscard]] std::vector<DataIO> samples(const std::shared_ptr<Common::AudioSource>& source,
+        const std::shared_ptr<Kakshya::RegionGroup>& group, bool each) const;
+
+    /**
+     * @brief What operations answered for the regions of a group, as regions.
+     *
+     * The answer is a RegionGroupIO like any other: its container holds the pieces joined, its group
+     * names where each piece lies, and each region carries replaces when it is known which stretch
+     * it came from. It can be placed, or given to anything that takes regions.
+     *
+     * @param answers One for each region of samples(source, group, true), in order, when each is
+     *                true. Otherwise one answer to the joined datum. If that answer is as long as
+     *                the regions together and has the source's channels it is cut back into a piece
+     *                for each region, and otherwise it is a single piece that replaces nothing.
+     * @param name    The name of the group made.
+     * @throws std::invalid_argument When the number of answers does not fit, or one holds nothing.
+     */
+    [[nodiscard]] RegionGroupIO answered(const std::shared_ptr<Common::AudioSource>& source,
+        const std::shared_ptr<Kakshya::RegionGroup>& group, const std::vector<DataIO>& answers,
+        bool each, const std::string& name) const;
+
+    /**
+     * @brief Hold what was answered for regions, as the caller chooses. The new source is made active, and its
+     *        length is what the work gave: nothing is added or taken away to make it fit anything.
+     *
+     * - Neither flag: the pieces one after the other, with the answer's group on them. The source it came from is
+     *   left as it was.
+     * - @p overlap_add: the pieces summed where their regions lie, the earliest region's start being frame 0, so
+     *   regions that overlap are overlap added. Each piece is tapered by @p crossfade frames at both ends, none
+     *   for 0. Every region of the answer needs replaces.
+     * - @p in_place: the whole of the old source with every piece written over its stretch. Each region of the
+     *   answer needs replaces, the stretches must not overlap, and the pieces need the source's channels. Where a
+     *   piece is as long as its stretch, @p crossfade frames at each end of the stretch blend from the old samples
+     *   into the piece and out again, and any other length is joined hard, as there is nothing to blend with. The
+     *   other groups of the source follow: a region after a piece that changed length moves by the difference, a
+     *   region of exactly a stretch takes the piece's length, and any other region that overlaps a stretch is dropped.
+     *
+     * @return The new source, or null for a source not held, or an answer that cannot be placed so.
+     */
+    std::shared_ptr<Common::AudioSource> place(const std::shared_ptr<Common::AudioSource>& source,
+        const RegionGroupIO& answer, bool in_place, uint32_t crossfade, const std::string& name, bool overlap_add = false);
+
+    /**
      * @brief Open a capture window whose take can be added here or to a new
      *        workflow, and replace a source when one is given. Belongs to the frame.
      *        Code with no use for a window captures with CaptureSubject.
@@ -323,7 +383,7 @@ public:
      *
      * The buttons are "+", "-", "Mark" (which reads "Unmark" while a mark is taken, and is found by
      * whichever it reads), "Focus", "Edit" (only while a time and a band are selected), "Plots", "Actions" and "operations". While a menu is open its rows are
-     * found by their captions: "waveform", "spectrogram", "pitch", "analysis", "Stack", "Apply" and "Revert".
+     * found by their captions: "waveform", "spectrogram", "pitch", "analysis", "Stack", "Regions", "Apply" and "Revert".
      */
     [[nodiscard]] std::optional<Kinesis::AABB2D> toolbar_area(std::string_view part) const;
 
@@ -349,6 +409,29 @@ public:
 
     /** @brief The stack's panel from the next frame it is shown, or null while it is not. */
     [[nodiscard]] std::shared_ptr<Common::StackView> stack_panel() const;
+
+    /**
+     * @brief Show or hide the panel that says which regions the regions operations run on, and how the answer
+     *        is placed.
+     *
+     *        Its values are "on" (none, or one of the active source's groups, the marks once any are made),
+     *        "each" (one run for each region, else one on all joined), "in_place" (written over the regions),
+     *        "overlap_add" (when not in place, the pieces summed where their regions lie, else joined one after
+     *        the other) and "crossfade" (frames blended or tapered at each end of a piece). Its "operations"
+     *        button opens an operations view of its own, a window or on a surface with none a picker folded in
+     *        under the values, whose apply runs on the regions of the group chosen. The toolbar's "operations"
+     *        is left to the selection or the whole stream. The toolbar's Actions menu does the same as this. It
+     *        shares its place with the stack and the analysis sidebar, and showing one hides the others.
+     */
+    void show_regions(bool shown);
+
+    [[nodiscard]] bool regions_shown() const;
+
+    /** @brief The regions panel from the next frame it is shown, or null while it is not. */
+    [[nodiscard]] std::shared_ptr<Common::ConfigView> regions_panel() const;
+
+    /** @brief The operations view of the regions pane, made when its "operations" is first pressed. Null before. */
+    [[nodiscard]] std::shared_ptr<Common::OperationsView> regions_operations() const;
 
     /** @brief Remove a row of the active source's stack and what it stands for. Nothing for an index past the end. */
     void remove_row(size_t row);
@@ -408,6 +491,25 @@ public:
      * @return The new source, or null when nothing is picked or no channels came of it.
      */
     std::shared_ptr<Common::AudioSource> apply_operation();
+
+    /**
+     * @brief Run what is picked in the regions pane's own picker on the regions of a group of the active stream.
+     *        The picker of the toolbar's "operations", and its apply, are not used.
+     *
+     * The operations are given a RegionGroupIO over the stream, as any chain is, so a class with a form for
+     * regions receives them as they are and any other the samples of the regions joined. Each region is run on
+     * its own, or all of them in one run. What comes back is held by what it is: channels are placed as place()
+     * does, regions become a lane of the active source, and numbers or records are shown where the operations
+     * are. Nothing is placed unless every run answered.
+     *
+     * @param each Run on each region, else once on all of them.
+     * @param in_place Write channels over their regions.
+     * @param crossfade Frames of blend at each end of a stretch written in place, or of taper on a piece overlap added.
+     * @param overlap_add When not in place, sum the pieces where their regions lie. Otherwise they are joined.
+     * @return The new source, or null when nothing is picked, a run failed or nothing was placed as a source.
+     */
+    std::shared_ptr<Common::AudioSource> apply_operation(const std::shared_ptr<Kakshya::RegionGroup>& over,
+        bool each = true, bool in_place = false, uint32_t crossfade = 0, bool overlap_add = false);
 
     /**
      * @brief What the taken region of the active source carries of a PhonemeEvent

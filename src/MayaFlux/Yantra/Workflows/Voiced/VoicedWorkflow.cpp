@@ -4,6 +4,7 @@
 #include "MayaFlux/Core/GlobalGraphicsInfo.hpp"
 #include "MayaFlux/Kakshya/Source/StreamSlice.hpp"
 #include "MayaFlux/Kinesis/Discrete/Resample.hpp"
+#include "MayaFlux/Kinesis/Discrete/Taper.hpp"
 #include "MayaFlux/Kriya/SamplingPipeline.hpp"
 #include "MayaFlux/Portal/Forma/Forma.hpp"
 #include "MayaFlux/Portal/Forma/Pastelle/Paper.hpp"
@@ -45,6 +46,9 @@ namespace {
     constexpr size_t k_bins = Common::k_audio_window / 2;
     constexpr float k_column_pixels = 560.0F;
     constexpr size_t k_plots = 3;
+
+    /** Samples by channel. */
+    using Planar = std::vector<std::vector<double>>;
 
     constexpr std::array<std::string_view, k_plots> k_plot_names { "waveform", "spectrogram", "pitch" };
 
@@ -189,6 +193,16 @@ struct VoicedWorkflow::State {
     std::vector<std::pair<std::string, Kinesis::AABB2D>> menu_parts;
     std::shared_ptr<Common::AnalysisView> analysis_view; ///< The methods that can be drawn, in the column
     bool analysis_shown { false };
+    std::shared_ptr<Common::ConfigView> regions_view; ///< Which regions the picked operations run on and how the answer is placed
+    bool regions_shown { false };
+    std::string regions_laid; ///< What regions_view was made for
+    std::unique_ptr<Common::OperationsWindow> regions_operations_window; ///< The picker of the regions pane, in a window of its own
+    std::shared_ptr<Common::OperationsView> regions_operations; ///< Its picker on a surface with no window, in the pane
+    bool regions_operations_shown { false };
+    bool run_each { true }; ///< Run on each region, else on all joined
+    bool run_in_place { false }; ///< Write the answers over their regions
+    bool run_overlap_add { false }; ///< Sum the answers where their regions lie, when not in place. Otherwise they are joined
+    uint32_t run_crossfade { 0 }; ///< Frames of blend at each end of a stretch written in place
 
     State(const std::shared_ptr<Vruta::TaskScheduler>& on_scheduler,
         const std::shared_ptr<Buffers::BufferManager>& manager, VoicedOptions given)
@@ -448,9 +462,7 @@ struct VoicedWorkflow::State {
         source->hidden = old->hidden;
         source->loop = old->loop;
 
-        if (old->audition) {
-            old->audition->stop(0);
-        }
+        old->stop_audition();
         old->stop_voices();
         old->map_windows.clear();
 
@@ -648,9 +660,7 @@ struct VoicedWorkflow::State {
         if (scrubbed.lock() == gone) {
             end_scrub();
         }
-        if (gone->audition) {
-            gone->audition->stop(0);
-        }
+        gone->stop_audition();
         gone->stop_voices();
         gone->map_windows.clear();
         std::erase_if(captures, [&gone](const auto& one) { return one.first.lock() == gone; });
@@ -729,6 +739,13 @@ struct VoicedWorkflow::State {
         if (analysis_view) {
             analysis_view->clear();
         }
+        if (regions_view) {
+            regions_view->clear();
+            regions_view.reset();
+        }
+        if (regions_operations) {
+            regions_operations->clear();
+        }
         for (const uint32_t id : fixed) {
             Forma::destroy(*surface, id);
         }
@@ -736,7 +753,7 @@ struct VoicedWorkflow::State {
         built_extent = surface->extent();
         editor_tools = editing_active();
         metrics = AudioPlayer::Metrics::of(*surface);
-        const float beside = editor_tools && (column_shown || stack_shown || analysis_shown)
+        const float beside = editor_tools && (column_shown || stack_shown || analysis_shown || regions_shown)
             ? std::min(k_column_pixels * metrics.pixel.x, 0.95F) + metrics.gap.x
             : 0.0F;
         edge = 1.0F - metrics.margin.x - beside;
@@ -831,6 +848,45 @@ struct VoicedWorkflow::State {
             stack_view->build({ .min = { edge + metrics.gap.x, -1.0F + metrics.margin.y },
                 .max = { 1.0F - metrics.margin.x, highest } });
         }
+        if (editor_tools && regions_shown && !column_shown) {
+            regions_view = make_regions_view();
+            regions_laid = regions_signature();
+            const float highest = toolbar_box(0.0F, 0.0F).min.y - metrics.margin.y;
+            const Kinesis::AABB2D box { .min = { edge + metrics.gap.x, -1.0F + metrics.margin.y },
+                .max = { 1.0F - metrics.margin.x, highest } };
+            const float step = metrics.row + metrics.gap.y;
+            AudioPlayer::dress(*surface, fixed,
+                { .min = { box.min.x - metrics.pad.x, box.min.y - metrics.pad.y }, .max = { box.max.x + metrics.pad.x, box.max.y + metrics.pad.y } },
+                look.ground, 6.0F);
+            const std::string cross = Portal::Text::icon_or(Portal::Text::Icon::Close, "x");
+            const float square = metrics.width_of(cross);
+            const float picker = metrics.width_of("operations");
+            const Kinesis::AABB2D close_box { .min = { box.max.x - square, box.max.y - metrics.row }, .max = box.max };
+            const Kinesis::AABB2D picker_box { .min = { close_box.min.x - metrics.gap.x - picker, box.max.y - metrics.row },
+                .max = { close_box.min.x - metrics.gap.x, box.max.y } };
+            AudioPlayer::label(*surface, metrics, fixed,
+                { .min = { box.min.x, box.max.y - metrics.row }, .max = { picker_box.min.x - metrics.gap.x, box.max.y } }, "regions", look.heading);
+            const bool picking = regions_operations_shown || (regions_operations_window && regions_operations_window->open());
+            AudioPlayer::button(*surface, metrics, fixed, picker_box, "operations", [weak = self] {
+                if (const auto state = weak.lock(); state && !state->closed) {
+                    static_cast<void>(state->open_regions_operations());
+                }
+            },
+                picking ? look.chosen_edge : look.control);
+            AudioPlayer::button(*surface, metrics, fixed, close_box, cross, [weak = self] {
+                if (const auto state = weak.lock(); state && !state->closed) {
+                    state->show_regions(false);
+                }
+            });
+            const float below = box.max.y - step;
+            if (regions_operations_shown && regions_operations) {
+                const float split = std::max(box.min.y, below - 6.0F * step);
+                regions_view->build({ .min = { box.min.x, split }, .max = { box.max.x, below } });
+                regions_operations->build({ .min = box.min, .max = { box.max.x, std::max(box.min.y, split - step) } });
+            } else {
+                regions_view->build({ .min = box.min, .max = { box.max.x, below } });
+            }
+        }
         if (editor_tools && column_shown && column) {
             const float highest = toolbar_box(0.0F, 0.0F).min.y - metrics.margin.y;
             column->build({ .min = { edge + metrics.gap.x, -1.0F + metrics.margin.y },
@@ -853,6 +909,8 @@ struct VoicedWorkflow::State {
         } else if (which == Menu::Actions) {
             rows.push_back({ .label = "Stack", .checked = stack_shown,
                 .act = [](State& state) { state.show_stack(!state.stack_shown); }, .closes = true });
+            rows.push_back({ .label = "Regions", .checked = regions_shown,
+                .act = [](State& state) { state.show_regions(!state.regions_shown); }, .closes = true });
             rows.push_back({ .label = "Apply", .checked = std::nullopt,
                 .act = [](State& state) { static_cast<void>(state.apply()); }, .closes = true });
             rows.push_back({ .label = "Revert", .checked = std::nullopt,
@@ -987,6 +1045,7 @@ struct VoicedWorkflow::State {
         if (std::exchange(stack_shown, shown) != shown) {
             if (shown) {
                 analysis_shown = false;
+                regions_shown = false;
             }
             rechrome = true;
         }
@@ -997,9 +1056,170 @@ struct VoicedWorkflow::State {
         if (std::exchange(analysis_shown, shown) != shown) {
             if (shown) {
                 stack_shown = false;
+                regions_shown = false;
             }
             rechrome = true;
         }
+    }
+
+    void show_regions(bool shown)
+    {
+        if (std::exchange(regions_shown, shown) != shown) {
+            if (shown) {
+                stack_shown = false;
+                analysis_shown = false;
+            }
+            rechrome = true;
+        }
+    }
+
+    /** The groups the picked operations can run on: those of the active source, but for the queued edits. */
+    [[nodiscard]] std::vector<std::shared_ptr<Kakshya::RegionGroup>> runnable() const
+    {
+        std::vector<std::shared_ptr<Kakshya::RegionGroup>> out;
+        if (active) {
+            std::ranges::copy_if(active->groups, std::back_inserter(out),
+                [this](const auto& group) { return group != active->queued; });
+        }
+        return out;
+    }
+
+    [[nodiscard]] std::string regions_signature() const
+    {
+        std::string out = std::format("{}", static_cast<const void*>(active.get()));
+        for (const auto& group : runnable()) {
+            out += std::format("|{}", group->name);
+        }
+        return out;
+    }
+
+    /** What the choice of a group is made of: the names are held for as long as the accessor is. */
+    struct Choices {
+        std::vector<std::shared_ptr<Kakshya::RegionGroup>> groups;
+        std::vector<std::string> names;
+        std::vector<std::string_view> views;
+        std::vector<double> values;
+    };
+
+    [[nodiscard]] std::shared_ptr<Common::ConfigView> make_regions_view()
+    {
+        auto choices = std::make_shared<Choices>();
+        choices->groups = runnable();
+        choices->names.emplace_back("none");
+        for (const auto& group : choices->groups) {
+            choices->names.push_back(group->name.empty() ? std::string("group") : group->name);
+        }
+        for (size_t i = 0; i < choices->names.size(); ++i) {
+            choices->views.emplace_back(choices->names[i]);
+            choices->values.push_back(static_cast<double>(i));
+        }
+
+        AccessorTree tree;
+        tree.name = "run";
+        auto on = Accessor::make<uint32_t>(
+            [weak = self, choices]() -> std::optional<uint32_t> {
+                const auto state = weak.lock();
+                if (!state) {
+                    return std::nullopt;
+                }
+                const auto target = state->active ? state->active->chosen : nullptr;
+                const auto found = std::ranges::find(choices->groups, target);
+                return target && found != choices->groups.end() ? static_cast<uint32_t>(found - choices->groups.begin()) + 1U : 0U;
+            },
+            [weak = self, choices](const uint32_t& index) {
+                if (const auto state = weak.lock(); state && state->active) {
+                    state->active->chosen = index >= 1 && index <= choices->groups.size()
+                        ? choices->groups[index - 1]
+                        : std::shared_ptr<Kakshya::RegionGroup> {};
+                }
+            },
+            "on");
+        on.facets.set(ControlType { .id = typeid(uint32_t), .number = false, .enumeration = true, .combines = false,
+            .names = choices->views, .values = choices->values });
+        tree.add(std::move(on));
+
+        const auto field = [weak = self]<typename T>(std::string name, T State::* member) {
+            return Accessor::make<T>(
+                [weak, member]() -> std::optional<T> {
+                    const auto state = weak.lock();
+                    return state ? std::optional<T>(state.get()->*member) : std::nullopt;
+                },
+                [weak, member](const T& value) {
+                    if (const auto state = weak.lock()) {
+                        state.get()->*member = value;
+                    }
+                },
+                std::move(name));
+        };
+        tree.add(field("each", &State::run_each));
+        tree.add(field("in_place", &State::run_in_place));
+        tree.add(field("overlap_add", &State::run_overlap_add));
+        tree.add(field("crossfade", &State::run_crossfade));
+
+        return std::make_shared<Common::ConfigView>(*surface, std::move(tree));
+    }
+
+    [[nodiscard]] std::vector<Common::ConfigAction> region_actions()
+    {
+        return { { .name = "apply", .run = [weak = self] {
+                      if (const auto state = weak.lock(); state && !state->closed) {
+                          static_cast<void>(state->apply_regions());
+                      }
+                  } } };
+    }
+
+    /** The operations view that runs on regions: its own window, else the one in the pane. Null before it was opened. */
+    [[nodiscard]] std::shared_ptr<Common::OperationsView> regions_picks() const
+    {
+        return regions_operations_window ? regions_operations_window->view() : regions_operations;
+    }
+
+    /**
+     * The operations view for the regions of the chosen group, apart from the one for the lane: a window of its own,
+     * or on a surface with no window a picker folded in under the pane's values. A closed window hands over its picks.
+     */
+    std::shared_ptr<Common::OperationsView> open_regions_operations()
+    {
+        if (!surface) {
+            return nullptr;
+        }
+        if (!surface->window()) {
+            if (!regions_operations) {
+                regions_operations = std::make_shared<Common::OperationsView>(*surface, options.operations, region_actions());
+            }
+            show_regions_operations(!regions_operations_shown);
+            return regions_operations;
+        }
+        if (!regions_operations_window || !regions_operations_window->open()) {
+            auto made = std::make_unique<Common::OperationsWindow>(options.operations, region_actions(), "Operations on regions");
+            if (regions_operations_window) {
+                made->view()->take_picks(*regions_operations_window->view());
+            }
+            regions_operations_window = std::move(made);
+        }
+        return regions_operations_window->view();
+    }
+
+    void show_regions_operations(bool shown)
+    {
+        if (std::exchange(regions_operations_shown, shown) != shown) {
+            rechrome = true;
+        }
+    }
+
+    /** What the regions pane's apply does: its picked operations on the regions of the chosen group of the active source. */
+    std::shared_ptr<AudioSource> apply_regions()
+    {
+        const auto view = regions_picks();
+        const auto group = active ? active->chosen : nullptr;
+        if (!view || view->picked().empty()) {
+            return nullptr;
+        }
+        if (!group || group->regions.empty()) {
+            view->say("choose a group under on");
+            return nullptr;
+        }
+        return apply_operation(group, view, run_each, run_in_place, run_overlap_add, run_crossfade);
     }
 
     [[nodiscard]] std::shared_ptr<Common::StackView> make_stack_view()
@@ -1141,6 +1361,8 @@ struct VoicedWorkflow::State {
         key(IO::Keys::Escape, [](State& state) {
             if (state.menu_open != Menu::None) {
                 state.close_menu();
+            } else if (state.regions_shown) {
+                state.show_regions(false);
             } else if (state.analysis_shown) {
                 state.show_analysis(false);
             } else if (state.stack_shown) {
@@ -1256,6 +1478,16 @@ struct VoicedWorkflow::State {
         }
         if (analysis_view && analysis_shown && !column_shown && !stack_shown) {
             analysis_view->follow();
+        }
+        if (regions_view && regions_shown && !column_shown) {
+            if (regions_signature() != regions_laid) {
+                rechrome = true;
+            } else {
+                regions_view->follow();
+                if (regions_operations && regions_operations_shown) {
+                    regions_operations->follow();
+                }
+            }
         }
         for (const auto& one : views) {
             if (one->follow()) {
@@ -1747,6 +1979,9 @@ struct VoicedWorkflow::State {
                     return region.end_coordinates[0] >= *cut;
                 });
             }
+            if (group == from.chosen) {
+                to.chosen = copy;
+            }
             if (group == from.marked) {
                 to.marked = copy;
             } else if (copy->regions.empty()) {
@@ -1780,6 +2015,487 @@ struct VoicedWorkflow::State {
         return source;
     }
 
+    /** The frames [first, end) a region covers in time, or nothing when it has none or lies past the end. */
+    [[nodiscard]] static std::optional<Stretch> stretch_of(const Kakshya::Region& region, uint64_t length)
+    {
+        if (region.start_coordinates.empty() || region.end_coordinates.empty()) {
+            return std::nullopt;
+        }
+        const uint64_t first = region.start_coordinates[0];
+        const uint64_t end = std::min(region.end_coordinates[0] + 1, length);
+        return first < end ? std::optional<Stretch> { Stretch { first, end } } : std::nullopt;
+    }
+
+    /** Frames a stream holds. */
+    [[nodiscard]] static uint64_t frames_in(const Kakshya::DynamicSoundStream& stream)
+    {
+        const uint64_t written = stream.is_circular() ? 0 : stream.get_write_head(0);
+        return written > 0 ? written : stream.get_num_frames();
+    }
+
+    /** Frames [first, end) of every channel of a stream. */
+    [[nodiscard]] static Planar read_frames(const Kakshya::DynamicSoundStream& stream, const Stretch& stretch)
+    {
+        Planar out(std::max(stream.get_num_channels(), 1U), std::vector<double>(stretch.second - stretch.first, 0.0));
+        for (uint32_t channel = 0; channel < out.size(); ++channel) {
+            stream.get_channel_frames(std::span<double>(out[channel]), channel, stretch.first);
+        }
+        return out;
+    }
+
+    /** Every region of a group that lies in the source, each with the channels it covers, in the group's order. */
+    [[nodiscard]] static std::vector<std::pair<Stretch, Planar>> given_of(const AudioSource& source, const Kakshya::RegionGroup& group)
+    {
+        std::vector<std::pair<Stretch, Planar>> out;
+        for (const auto& region : group.regions) {
+            if (const auto stretch = stretch_of(region, source.length)) {
+                out.emplace_back(*stretch, read_frames(*source.stream, *stretch));
+            }
+        }
+        return out;
+    }
+
+    /** The pieces one after the other. */
+    [[nodiscard]] static Planar joined(const std::vector<std::pair<Stretch, Planar>>& pieces)
+    {
+        Planar out(pieces.empty() ? 0 : pieces.front().second.size());
+        for (const auto& [stretch, piece] : pieces) {
+            for (size_t channel = 0; channel < out.size() && channel < piece.size(); ++channel) {
+                out[channel].insert(out[channel].end(), piece[channel].begin(), piece[channel].end());
+            }
+        }
+        return out;
+    }
+
+    [[nodiscard]] static std::shared_ptr<Kakshya::DynamicSoundStream> stream_of(const Planar& channels, double rate)
+    {
+        auto made = std::make_shared<Kakshya::DynamicSoundStream>(
+            static_cast<uint32_t>(rate), static_cast<uint32_t>(channels.size()));
+        made->write_frames(std::vector<std::span<const double>>(channels.begin(), channels.end()), 0);
+        return made;
+    }
+
+    [[nodiscard]] static Planar planar_of(const DataIO& answer)
+    {
+        Planar out;
+        for (const auto& variant : answer.data) {
+            const auto values = Kakshya::convert_variant<double>(variant);
+            out.emplace_back(values.begin(), values.end());
+        }
+        return out;
+    }
+
+    /** What was answered for regions, as regions of a stream of the pieces joined. */
+    [[nodiscard]] static RegionGroupIO answered(const AudioSource& from, const std::vector<Stretch>& over,
+        const std::vector<Planar>& answers, bool each, const std::string& name)
+    {
+        std::vector<std::pair<std::optional<Stretch>, Planar>> parts;
+        if (each) {
+            if (answers.size() != over.size()) {
+                error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::Configuration,
+                    std::source_location::current(), "VoicedWorkflow: {} answers for {} regions", answers.size(), over.size());
+            }
+            for (size_t i = 0; i < over.size(); ++i) {
+                parts.emplace_back(over[i], answers[i]);
+            }
+        } else {
+            if (answers.size() != 1) {
+                error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::Configuration,
+                    std::source_location::current(), "VoicedWorkflow: {} answers for regions that were joined", answers.size());
+            }
+            const Planar& all = answers.front();
+            uint64_t wanted = 0;
+            for (const auto& stretch : over) {
+                wanted += stretch.second - stretch.first;
+            }
+            if (!all.empty() && all.size() == std::max(from.stream->get_num_channels(), 1U) && all.front().size() == wanted) {
+                uint64_t at = 0;
+                for (const auto& stretch : over) {
+                    const uint64_t length = stretch.second - stretch.first;
+                    Planar part(all.size());
+                    for (size_t channel = 0; channel < all.size(); ++channel) {
+                        part[channel].assign(all[channel].begin() + static_cast<std::ptrdiff_t>(at),
+                            all[channel].begin() + static_cast<std::ptrdiff_t>(at + length));
+                    }
+                    parts.emplace_back(stretch, std::move(part));
+                    at += length;
+                }
+            } else {
+                parts.emplace_back(std::nullopt, all);
+            }
+        }
+
+        size_t channels = 0;
+        for (const auto& [stretch, piece] : parts) {
+            const bool empty = std::ranges::all_of(piece, [](const auto& channel) { return channel.empty(); });
+            if (empty) {
+                error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::Configuration,
+                    std::source_location::current(), "VoicedWorkflow: an answer for a region holds nothing");
+            }
+            channels = std::max(channels, piece.size());
+        }
+
+        Planar whole(channels);
+        Kakshya::RegionGroup group(name);
+        uint64_t at = 0;
+        for (const auto& [stretch, piece] : parts) {
+            size_t length = 0;
+            for (const auto& channel : piece) {
+                length = std::max(length, channel.size());
+            }
+            for (size_t channel = 0; channel < channels; ++channel) {
+                if (channel < piece.size()) {
+                    whole[channel].insert(whole[channel].end(), piece[channel].begin(), piece[channel].end());
+                }
+                whole[channel].resize(at + length, 0.0);
+            }
+            auto region = Kakshya::Region::audio_span(at, at + length - 1, 0, static_cast<uint32_t>(channels - 1));
+            if (stretch) {
+                region.set(replaces, *stretch);
+            }
+            group.add_region(std::move(region));
+            at += length;
+        }
+        const std::shared_ptr<Kakshya::SignalSourceContainer> held = stream_of(whole, from.rate);
+        return RegionGroupIO { std::move(group), held };
+    }
+
+    /**
+     * Copy the groups of a source to one made from it by writing pieces over stretches, edits being those
+     * stretches in order and the length each piece has. A region after one moves by the difference, a region
+     * of exactly a stretch takes the piece's length, and any other region that overlaps one is dropped.
+     */
+    static void carry_groups(const AudioSource& from, AudioSource& to, const std::vector<std::pair<Stretch, uint64_t>>& edits)
+    {
+        for (const auto& group : from.groups) {
+            if (group == from.queued) {
+                continue;
+            }
+            auto copy = std::make_shared<Kakshya::RegionGroup>(*group);
+            std::vector<Kakshya::Region> kept;
+            for (auto region : copy->regions) {
+                if (!region.start_coordinates.empty() && !region.end_coordinates.empty()) {
+                    const uint64_t first = region.start_coordinates[0];
+                    const uint64_t end = region.end_coordinates[0] + 1;
+                    int64_t shift = 0;
+                    bool dropped = false;
+                    bool resized = false;
+                    for (const auto& [over, length] : edits) {
+                        if (over.second <= first) {
+                            shift += static_cast<int64_t>(length) - static_cast<int64_t>(over.second - over.first);
+                            continue;
+                        }
+                        if (over.first >= end) {
+                            break;
+                        }
+                        if (over.first == first && over.second == end) {
+                            resized = true;
+                            region.end_coordinates[0] = static_cast<uint64_t>(static_cast<int64_t>(first) + shift) + length - 1;
+                        } else {
+                            dropped = true;
+                        }
+                        break;
+                    }
+                    if (dropped) {
+                        continue;
+                    }
+                    region.start_coordinates[0] = static_cast<uint64_t>(static_cast<int64_t>(first) + shift);
+                    if (!resized) {
+                        region.end_coordinates[0] = static_cast<uint64_t>(static_cast<int64_t>(end - 1) + shift);
+                    }
+                }
+                kept.push_back(std::move(region));
+            }
+            copy->regions = std::move(kept);
+            if (group == from.chosen) {
+                to.chosen = copy;
+            }
+            if (group == from.marked) {
+                to.marked = copy;
+            } else if (copy->regions.empty()) {
+                continue;
+            }
+            to.groups.push_back(std::move(copy));
+        }
+    }
+
+    /**
+     * Hold what was answered for regions, as the caller chose: written over the stretches they replace, the pieces
+     * summed where their regions lie, or the pieces joined one after the other. The length of what is made is what
+     * the work gave. Null, with the reason logged, when the choice cannot be carried out.
+     */
+    [[nodiscard]] std::shared_ptr<AudioSource> place(const std::shared_ptr<AudioSource>& from, const RegionGroupIO& answer,
+        bool in_place, uint32_t crossfade, const std::string& what, bool overlap_add = false)
+    {
+        const auto fail = [&](const std::string& why) -> std::shared_ptr<AudioSource> {
+            MF_ERROR(Journal::Component::Yantra, Journal::Context::Runtime,
+                "VoicedWorkflow: '{}': {}", from->name, why);
+            return nullptr;
+        };
+        const auto pieces = std::dynamic_pointer_cast<Kakshya::DynamicSoundStream>(answer.get_container());
+        const uint64_t held = pieces ? frames_in(*pieces) : 0;
+        if (held < 2) {
+            return fail("the answer holds no stream of pieces");
+        }
+
+        if (!in_place && !overlap_add) {
+            const auto made = keep(from, read_frames(*pieces, { 0, held }), what, false, std::nullopt);
+            made->groups.push_back(std::make_shared<Kakshya::RegionGroup>(answer.data));
+            redraw_active();
+            return made;
+        }
+
+        const uint32_t heard = std::max(pieces->get_num_channels(), 1U);
+        std::vector<std::tuple<Stretch, Planar, Kakshya::Region>> parts;
+        for (const auto& region : answer.data.regions) {
+            const auto inside = stretch_of(region, held);
+            if (!inside) {
+                continue;
+            }
+            const auto* over = region.get(replaces);
+            if (!over) {
+                return fail("a region of the answer does not say where it came from, so it can only be placed as pieces one after the other");
+            }
+            if (over->first >= over->second) {
+                return fail("a region of the answer names no frames of the source");
+            }
+            parts.emplace_back(*over, read_frames(*pieces, *inside), region);
+        }
+        if (parts.empty()) {
+            return fail("the answer has no regions in its stream");
+        }
+
+        if (!in_place) {
+            uint64_t origin = std::get<0>(parts.front()).first;
+            uint64_t end = 0;
+            for (const auto& [over, piece, region] : parts) {
+                origin = std::min(origin, over.first);
+            }
+            for (const auto& [over, piece, region] : parts) {
+                end = std::max(end, over.first - origin + piece.front().size());
+            }
+            Planar mixed(heard, std::vector<double>(end, 0.0));
+            auto laid = std::make_shared<Kakshya::RegionGroup>(answer.data);
+            laid->regions.clear();
+            for (auto& [over, piece, region] : parts) {
+                const uint64_t length = piece.front().size();
+                const uint64_t at = over.first - origin;
+                const auto weight = crossfade > 0 ? Kinesis::Discrete::trapezoid(length, crossfade) : std::vector<double> {};
+                for (uint32_t channel = 0; channel < heard; ++channel) {
+                    for (uint64_t k = 0; k < length; ++k) {
+                        mixed[channel][at + k] += piece[channel][k] * (weight.empty() ? 1.0 : weight[k]);
+                    }
+                }
+                region.start_coordinates = { at, 0 };
+                region.end_coordinates = { at + length - 1, heard - 1 };
+                laid->add_region(std::move(region));
+            }
+            if (end < 2) {
+                return fail("nothing would be left");
+            }
+            const auto made = keep(from, mixed, what, false, std::nullopt);
+            made->groups.push_back(std::move(laid));
+            redraw_active();
+            return made;
+        }
+
+        const uint32_t wanted = std::max(from->stream->get_num_channels(), 1U);
+        if (heard != wanted) {
+            return fail(std::format("pieces of {} channels cannot be written over a source of {}", heard, wanted));
+        }
+        for (const auto& [over, piece, region] : parts) {
+            if (over.second > from->length) {
+                return fail("a region of the answer replaces frames that are not in the source");
+            }
+        }
+        std::ranges::sort(parts, {}, [](const auto& part) { return std::get<0>(part).first; });
+        for (size_t i = 1; i < parts.size(); ++i) {
+            if (std::get<0>(parts[i]).first < std::get<0>(parts[i - 1]).second) {
+                return fail("the regions overlap, so they cannot all be written in place");
+            }
+        }
+
+        Planar out;
+        for (uint32_t channel = 0; channel < wanted; ++channel) {
+            out.push_back(samples_of(*from, channel));
+        }
+        std::vector<std::pair<Stretch, uint64_t>> edits;
+        for (size_t i = parts.size(); i-- > 0;) {
+            const auto& [over, piece, region] = parts[i];
+            const uint64_t old_length = over.second - over.first;
+            const uint64_t new_length = piece.front().size();
+            const auto weight = new_length == old_length && crossfade > 0
+                ? Kinesis::Discrete::trapezoid(old_length, crossfade)
+                : std::vector<double> {};
+            for (uint32_t channel = 0; channel < wanted; ++channel) {
+                auto& one = out[channel];
+                const auto at = static_cast<std::ptrdiff_t>(over.first);
+                if (!weight.empty()) {
+                    for (uint64_t k = 0; k < old_length; ++k) {
+                        one[over.first + k] = one[over.first + k] * (1.0 - weight[k]) + piece[channel][k] * weight[k];
+                    }
+                } else {
+                    one.erase(one.begin() + at, one.begin() + static_cast<std::ptrdiff_t>(over.second));
+                    one.insert(one.begin() + at, piece[channel].begin(), piece[channel].end());
+                }
+            }
+            edits.emplace_back(over, new_length);
+        }
+        std::ranges::reverse(edits);
+        if (out.front().size() < 2) {
+            return fail("nothing would be left");
+        }
+
+        const auto made = keep(from, out, what, false, std::nullopt);
+        carry_groups(*from, *made, edits);
+        redraw_active();
+        return made;
+    }
+
+    /**
+     * The regions of a group that lie in the source, as the operations are given them: over the channels
+     * asked for, with the facets they carry and the source's own frames whatever coordinates they came with.
+     */
+    [[nodiscard]] static std::vector<Kakshya::Region> readable(const AudioSource& source, const Kakshya::RegionGroup& group, uint32_t channels)
+    {
+        std::vector<Kakshya::Region> out;
+        for (auto region : group.regions) {
+            if (const auto stretch = stretch_of(region, source.length)) {
+                region.start_coordinates = { stretch->first, 0 };
+                region.end_coordinates = { stretch->second - 1, channels - 1 };
+                region.modality = Kakshya::DataModality::AUDIO_MULTICHANNEL;
+                out.push_back(std::move(region));
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Run the picked operations on the regions of a group of the active source. They are given a RegionGroupIO
+     * over the source's own stream, so a class with a form for regions gets them as they are and any other the
+     * samples of the regions joined, as in any chain. Channels answered are placed, regions answered become a
+     * lane of the source, and anything else is shown where the operations are.
+     */
+    [[nodiscard]] std::shared_ptr<AudioSource> apply_operation(const std::shared_ptr<Kakshya::RegionGroup>& over,
+        const std::shared_ptr<Common::OperationsView>& view, bool each, bool in_place, bool overlap_add, uint32_t crossfade)
+    {
+        const auto here = active;
+        if (!here || !view || view->picked().empty() || !over) {
+            return nullptr;
+        }
+        const std::string what = view->picked().back();
+        const uint32_t channels = std::max(here->stream->get_num_channels(), 1U);
+        const bool first_only = view->takes_one_channel() && channels > 1;
+        const auto fail = [&](const std::string& why) -> std::shared_ptr<AudioSource> {
+            MF_ERROR(Journal::Component::Yantra, Journal::Context::Runtime,
+                "VoicedWorkflow: '{}': {}", here->name, why);
+            view->say(why);
+            return nullptr;
+        };
+
+        const auto regions = readable(*here, *over, first_only ? 1U : channels);
+        if (regions.empty()) {
+            return fail("the group has no regions in this stream");
+        }
+        std::vector<Stretch> stretches;
+        for (const auto& region : regions) {
+            stretches.emplace_back(region.start_coordinates[0], region.end_coordinates[0] + 1);
+        }
+
+        std::vector<Kakshya::RegionGroup> runs;
+        for (size_t i = 0; i < (each ? regions.size() : 1); ++i) {
+            auto run = *over;
+            run.regions = each ? std::vector<Kakshya::Region> { regions[i] } : regions;
+            run.current_region_index = 0;
+            run.active_indices.clear();
+            runs.push_back(std::move(run));
+        }
+
+        const std::shared_ptr<Kakshya::SignalSourceContainer> container = here->stream;
+        std::vector<std::any> answers;
+        for (const auto& run : runs) {
+            try {
+                answers.push_back(view->run(std::any(RegionGroupIO { run, container })));
+            } catch (const std::exception& e) {
+                return fail(e.what());
+            }
+        }
+
+        const auto audio = [](const std::any& answer) -> std::optional<Planar> {
+            if (const auto* data = std::any_cast<DataIO>(&answer)) {
+                return planar_of(*data);
+            }
+            if (const auto* rows = std::any_cast<Datum<Planar>>(&answer)) {
+                return rows->data;
+            }
+            return std::nullopt;
+        };
+
+        std::shared_ptr<AudioSource> made;
+        if (audio(answers.front())) {
+            std::vector<Planar> heard;
+            for (const auto& answer : answers) {
+                auto channels_given = audio(answer);
+                if (!channels_given) {
+                    return fail(what + " answered channels for one region and something else for another");
+                }
+                heard.push_back(std::move(*channels_given));
+            }
+            if (std::ranges::any_of(heard, [](const Planar& one) {
+                    return std::ranges::all_of(one, [](const auto& channel) { return channel.empty(); });
+                })) {
+                return fail(what + " left nothing for a region");
+            }
+            try {
+                made = place(here, answered(*here, stretches, heard, each, what), in_place, crossfade, what, overlap_add);
+            } catch (const std::exception& e) {
+                return fail(e.what());
+            }
+            uint64_t given = 0;
+            for (const auto& stretch : stretches) {
+                given += stretch.second - stretch.first;
+            }
+            uint64_t answered_frames = 0;
+            for (const auto& one : heard) {
+                answered_frames += one.empty() ? 0 : one.front().size();
+            }
+            view->say(made
+                    ? std::format("added {}: {} frames of {} channels, from {} regions of {} frames, {} answered",
+                          made->name, made->length, made->stream->get_num_channels(), stretches.size(), given, answered_frames)
+                    : what + " was not placed, see the log");
+            return made;
+        }
+
+        if (std::any_cast<RegionGroupIO>(&answers.front())) {
+            auto found = std::make_shared<Kakshya::RegionGroup>(what);
+            for (const auto& answer : answers) {
+                const auto* group = std::any_cast<RegionGroupIO>(&answer);
+                if (!group) {
+                    return fail(what + " answered regions for one region and something else for another");
+                }
+                std::ranges::copy_if(group->data.regions, std::back_inserter(found->regions), [](const Kakshya::Region& region) {
+                    return !region.start_coordinates.empty() && !region.end_coordinates.empty();
+                });
+            }
+            view->say(std::format("{} found {} regions", what, found->regions.size()));
+            if (!found->regions.empty()) {
+                here->groups.push_back(std::move(found));
+                redraw_active();
+            }
+            return nullptr;
+        }
+
+        const auto& last = answers.back();
+        const bool numbers = std::any_cast<Datum<Eigen::MatrixXd>>(&last) != nullptr;
+        const bool records = std::any_cast<Datum<Kakshya::CompositeArray>>(&last) != nullptr;
+        std::string said = what + (numbers ? " is plotted in operations" : records ? " gave records, see results" : " gave something with no way to show it yet");
+        if (answers.size() > 1) {
+            said += std::format(", for the last of {} regions", answers.size());
+        }
+        view->say(said);
+        return nullptr;
+    }
+
     void mark()
     {
         const auto here = active;
@@ -1788,12 +2504,15 @@ struct VoicedWorkflow::State {
         }
         const uint32_t channels = std::max(here->stream->get_num_channels(), 1U);
         if (!here->marked) {
-            here->marked = std::make_shared<Kakshya::RegionGroup>("marks");
+            here->marked = std::make_shared<Kakshya::RegionGroup>("regions");
             here->groups.push_back(here->marked);
+        }
+        if (!here->chosen) {
+            here->chosen = here->marked;
         }
         auto& regions = here->marked->regions;
         here->marked->add_region(Kakshya::Region::audio_span(here->selected->first, here->selected->second - 1, 0, channels - 1,
-            std::format("mark {}", regions.size() + 1)));
+            std::format("region {}", regions.size() + 1)));
         here->taken.emplace(here->marked, regions.size() - 1);
         redraw_active();
     }
@@ -1811,11 +2530,14 @@ struct VoicedWorkflow::State {
         }
         if (group->regions.empty() && group != here->marked) {
             std::erase(here->groups, group);
+            if (here->chosen == group) {
+                here->chosen.reset();
+            }
         }
         redraw_active();
     }
 
-    /** A pipeline of its own on the first output, in place of what the source was auditioning. */
+    /** A pipeline for each channel that has an output, channel n on output n, in place of what the source was auditioning. */
     [[nodiscard]] bool open_audition(AudioSource& source)
     {
         const auto on_scheduler = scheduler.lock();
@@ -1823,9 +2545,15 @@ struct VoicedWorkflow::State {
         if (!on_scheduler || !manager) {
             return false;
         }
-        source.audition = std::make_shared<Kriya::SamplingPipeline>(source.stream, *manager, on_scheduler, 0,
-            manager->get_buffer_size(Buffers::ProcessingToken::AUDIO_BACKEND));
-        source.audition->build();
+        source.stop_audition();
+        source.audition.clear();
+        const uint32_t heard = std::min(std::max(source.stream->get_num_channels(), 1U), std::max(source.outputs, 1U));
+        for (uint32_t channel = 0; channel < heard; ++channel) {
+            auto made = std::make_shared<Kriya::SamplingPipeline>(source.stream, *manager, on_scheduler, channel,
+                manager->get_buffer_size(Buffers::ProcessingToken::AUDIO_BACKEND));
+            made->build();
+            source.audition.push_back(std::move(made));
+        }
         return true;
     }
 
@@ -1855,13 +2583,16 @@ struct VoicedWorkflow::State {
         if (!open_audition(*here)) {
             return;
         }
-        auto slice = Kakshya::StreamSlice::from_frame_range(here->stream, from, stretch.second - 1);
-        slice.source_channel = 0;
-        slice.speed = here->speed;
-        slice.scale = here->volume;
-        here->audition->load(0, std::move(slice));
-        here->loop ? here->audition->play_continuous(0) : here->audition->play(0);
-        here->audition->slice(0).region.start_coordinates[0] = stretch.first;
+        for (size_t channel = 0; channel < here->audition.size(); ++channel) {
+            auto slice = Kakshya::StreamSlice::from_frame_range(here->stream, from, stretch.second - 1);
+            slice.source_channel = static_cast<uint32_t>(channel);
+            slice.speed = here->speed;
+            slice.scale = here->volume;
+            const auto& pipeline = here->audition[channel];
+            pipeline->load(0, std::move(slice));
+            here->loop ? pipeline->play_continuous(0) : pipeline->play(0);
+            pipeline->slice(0).region.start_coordinates[0] = stretch.first;
+        }
     }
 
     /** Head for the source's position, heard on the way. What was playing plays again on release. */
@@ -1882,12 +2613,14 @@ struct VoicedWorkflow::State {
         resume_after_scrub = resume;
         scrubbed = source;
         scrub_target = std::make_shared<double>(static_cast<double>(*source->position));
-        auto slice = Kakshya::StreamSlice::from_frame_range(source->stream, 0, source->length - 1);
-        slice.source_channel = 0;
-        slice.scale = source->volume;
-        slice.with_time_map(scrub_map(scrub_target));
-        source->audition->load(0, std::move(slice));
-        source->audition->play(0);
+        for (size_t channel = 0; channel < source->audition.size(); ++channel) {
+            auto slice = Kakshya::StreamSlice::from_frame_range(source->stream, 0, source->length - 1);
+            slice.source_channel = static_cast<uint32_t>(channel);
+            slice.scale = source->volume;
+            slice.with_time_map(scrub_map(scrub_target));
+            source->audition[channel]->load(0, std::move(slice));
+            source->audition[channel]->play(0);
+        }
     }
 
     void release_scrub()
@@ -1904,8 +2637,8 @@ struct VoicedWorkflow::State {
 
     void end_scrub()
     {
-        if (const auto source = scrubbed.lock(); scrub_target && source && source->audition) {
-            source->audition->stop(0);
+        if (const auto source = scrubbed.lock(); scrub_target && source) {
+            source->stop_audition();
         }
         scrub_target.reset();
         resume_after_scrub = false;
@@ -1914,8 +2647,8 @@ struct VoicedWorkflow::State {
     void stop()
     {
         end_scrub();
-        if (const auto here = active; here && here->audition) {
-            here->audition->stop(0);
+        if (const auto here = active) {
+            here->stop_audition();
         }
     }
 
@@ -1923,9 +2656,7 @@ struct VoicedWorkflow::State {
     {
         end_scrub();
         for (const auto& source : sources) {
-            if (source->audition) {
-                source->audition->stop(0);
-            }
+            source->stop_audition();
             source->stop_voices();
         }
     }
@@ -1964,6 +2695,15 @@ struct VoicedWorkflow::State {
         if (analysis_view) {
             analysis_view->clear();
             analysis_view.reset();
+        }
+        if (regions_view) {
+            regions_view->clear();
+            regions_view.reset();
+        }
+        regions_operations_window.reset();
+        if (regions_operations) {
+            regions_operations->clear();
+            regions_operations.reset();
         }
         for (const uint32_t id : fixed) {
             Forma::destroy(*surface, id);
@@ -2106,6 +2846,57 @@ std::shared_ptr<Common::AudioSource> VoicedWorkflow::splice(const std::shared_pt
     return m_state->splice(from, { stretch.first, end }, result, std::max(from->stream->get_num_channels(), 1U), name);
 }
 
+std::vector<DataIO> VoicedWorkflow::samples(const std::shared_ptr<Common::AudioSource>& source,
+    const std::shared_ptr<Kakshya::RegionGroup>& group, bool each) const
+{
+    if (!m_state->holds(source) || !group) {
+        return {};
+    }
+    const auto given = State::given_of(*source, *group);
+    if (given.empty()) {
+        return {};
+    }
+    const auto datum = [&source](const Planar& channels) {
+        return DataIO { std::vector<Kakshya::DataVariant>(channels.begin(), channels.end()),
+            std::shared_ptr<Kakshya::SignalSourceContainer>(State::stream_of(channels, source->rate)) };
+    };
+    std::vector<DataIO> out;
+    if (each) {
+        for (const auto& [stretch, piece] : given) {
+            out.push_back(datum(piece));
+        }
+    } else {
+        out.push_back(datum(State::joined(given)));
+    }
+    return out;
+}
+
+RegionGroupIO VoicedWorkflow::answered(const std::shared_ptr<Common::AudioSource>& source,
+    const std::shared_ptr<Kakshya::RegionGroup>& group, const std::vector<DataIO>& answers,
+    bool each, const std::string& name) const
+{
+    if (!m_state->holds(source) || !group) {
+        return {};
+    }
+    std::vector<Stretch> over;
+    for (const auto& region : group->regions) {
+        if (const auto stretch = State::stretch_of(region, source->length)) {
+            over.push_back(*stretch);
+        }
+    }
+    std::vector<Planar> heard;
+    for (const auto& answer : answers) {
+        heard.push_back(State::planar_of(answer));
+    }
+    return State::answered(*source, over, heard, each, name);
+}
+
+std::shared_ptr<Common::AudioSource> VoicedWorkflow::place(const std::shared_ptr<Common::AudioSource>& source,
+    const RegionGroupIO& answer, bool in_place, uint32_t crossfade, const std::string& name, bool overlap_add)
+{
+    return m_state->holds(source) ? m_state->place(source, answer, in_place, crossfade, name, overlap_add) : nullptr;
+}
+
 std::shared_ptr<Common::CaptureSubject> VoicedWorkflow::capture(const std::shared_ptr<Common::AudioSource>& replacing)
 {
     return m_state->capture(replacing);
@@ -2235,6 +3026,15 @@ std::shared_ptr<Common::AnalysisView> VoicedWorkflow::analysis_panel() const
     return m_state->analysis_shown && !m_state->stack_shown && !m_state->column_shown ? m_state->analysis_view : nullptr;
 }
 
+void VoicedWorkflow::show_regions(bool shown) { m_state->show_regions(shown); }
+
+bool VoicedWorkflow::regions_shown() const { return m_state->regions_shown; }
+
+std::shared_ptr<Common::ConfigView> VoicedWorkflow::regions_panel() const
+{
+    return m_state->regions_shown && !m_state->column_shown ? m_state->regions_view : nullptr;
+}
+
 bool VoicedWorkflow::stack_shown() const { return m_state->stack_shown; }
 
 std::shared_ptr<Common::StackView> VoicedWorkflow::stack_panel() const
@@ -2267,6 +3067,17 @@ std::shared_ptr<Common::OperationsView> VoicedWorkflow::operations() { return m_
 void VoicedWorkflow::close_operations() { m_state->close_operations(); }
 
 std::shared_ptr<Common::AudioSource> VoicedWorkflow::apply_operation() { return m_state->apply_operation(); }
+
+std::shared_ptr<Common::AudioSource> VoicedWorkflow::apply_operation(const std::shared_ptr<Kakshya::RegionGroup>& over,
+    bool each, bool in_place, uint32_t crossfade, bool overlap_add)
+{
+    return m_state->apply_operation(over, m_state->regions_picks(), each, in_place, overlap_add, crossfade);
+}
+
+std::shared_ptr<Common::OperationsView> VoicedWorkflow::regions_operations() const
+{
+    return m_state->regions_picks();
+}
 
 AccessorTree VoicedWorkflow::records() const { return m_state->records(); }
 

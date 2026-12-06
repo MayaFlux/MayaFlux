@@ -114,15 +114,41 @@ namespace {
             || holds == typeid(Datum<Kakshya::RegionGroup>) || holds == typeid(Datum<Kakshya::Region>);
     }
 
-    /** The samples regions cover in a container, joined in order, a vector for each channel. */
+    /**
+     * The samples regions cover in a container, joined in order, a vector for each channel.
+     *
+     * A container stored interleaved, as a file loaded by the IOManager is, answers a region with one variant of
+     * its channels' samples alternating, which is taken apart here by the channels the region covers.
+     */
     Data region_samples(const std::vector<Kakshya::Region>& regions, const Container& container)
     {
         const auto channels = static_cast<uint32_t>(container->get_structure().get_channel_count());
         std::vector<std::vector<double>> joined(channels);
-        Kakshya::iterate_region_channels(regions, container, channels, {},
-            [&joined](size_t, uint32_t channel, std::span<double> samples) {
-                joined[channel].insert(joined[channel].end(), samples.begin(), samples.end());
-            });
+
+        if (container->get_structure().organization != Kakshya::OrganizationStrategy::INTERLEAVED) {
+            Kakshya::iterate_region_channels(regions, container, channels, {},
+                [&joined](size_t, uint32_t channel, std::span<double> samples) {
+                    joined[channel].insert(joined[channel].end(), samples.begin(), samples.end());
+                });
+            return Data(joined.begin(), joined.end());
+        }
+
+        for (const auto& region : regions) {
+            const auto variants = container->get_region_data(region);
+            if (variants.empty()) {
+                continue;
+            }
+            std::vector<double> storage;
+            Kakshya::extract_from_variant<double>(variants.front(), storage);
+            const bool ranged = region.start_coordinates.size() > 1 && region.end_coordinates.size() > 1;
+            const size_t first = ranged ? std::min<size_t>(region.start_coordinates[1], channels - 1) : 0;
+            const size_t covered = ranged
+                ? std::clamp<size_t>(region.end_coordinates[1] - region.start_coordinates[1] + 1, 1, channels - first)
+                : channels;
+            for (size_t i = 0; i < storage.size(); ++i) {
+                joined[first + i % covered].push_back(storage[i]);
+            }
+        }
         return Data(joined.begin(), joined.end());
     }
 

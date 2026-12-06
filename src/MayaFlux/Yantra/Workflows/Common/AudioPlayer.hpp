@@ -166,6 +166,8 @@ struct AudioSource : std::enable_shared_from_this<AudioSource> {
     Curve target; ///< Pitch wanted, in octaves above 1 Hz
     std::vector<std::shared_ptr<Kakshya::RegionGroup>> groups; ///< Shown a lane each, in this order
     std::shared_ptr<Kakshya::RegionGroup> marked; ///< The one of groups that marking adds to, made when first used
+    /** The group the picked operations run on, the marks once any are made. None runs them on the selection, else all of the stream. */
+    std::shared_ptr<Kakshya::RegionGroup> chosen;
     std::optional<std::pair<std::shared_ptr<Kakshya::RegionGroup>, size_t>> taken; ///< A group and a region of it
     std::vector<std::shared_ptr<AudioCurves>> curves; ///< Shown a lane each by an editor, in this order
     std::array<PlotGuides, 3> guides {}; ///< Of the waveform, spectrogram and pitch
@@ -187,7 +189,8 @@ struct AudioSource : std::enable_shared_from_this<AudioSource> {
     bool loop { false };
     double volume { 1.0 };
     double speed { 1.0 };
-    std::shared_ptr<Kriya::SamplingPipeline> audition;
+    /** Playing the stream as it is: one pipeline for each channel that has an output, channel n on output n. */
+    std::vector<std::shared_ptr<Kriya::SamplingPipeline>> audition;
 
     std::vector<AudioVoice> voices;
     /** @brief A built pipeline playing this stream on an output, or null. */
@@ -202,6 +205,9 @@ struct AudioSource : std::enable_shared_from_this<AudioSource> {
     std::array<bool, 3> hidden {}; ///< The editor's waveform, spectrogram and pitch
 
     [[nodiscard]] MAYAFLUX_API bool sounding() const;
+
+    /** @brief Stop what audition plays. */
+    MAYAFLUX_API void stop_audition();
 
     /**
      * @brief Make stack agree with what is drawn and queued.

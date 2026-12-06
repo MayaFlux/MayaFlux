@@ -343,7 +343,14 @@ void AudioSource::drop_row(size_t row)
 
 bool AudioSource::sounding() const
 {
-    return audition && audition->slice(0).active;
+    return !audition.empty() && audition.front()->slice(0).active;
+}
+
+void AudioSource::stop_audition()
+{
+    for (const auto& one : audition) {
+        one->stop(0);
+    }
 }
 
 void AudioSource::release()
@@ -351,10 +358,8 @@ void AudioSource::release()
     stop_voices();
     voices.clear();
     samplers.clear();
-    if (audition) {
-        audition->stop(0);
-        audition.reset();
-    }
+    stop_audition();
+    audition.clear();
     open_output = {};
     map_windows.clear();
     mapped.reset();
@@ -362,6 +367,7 @@ void AudioSource::release()
     curves.clear();
     taken.reset();
     marked.reset();
+    chosen.reset();
     groups.clear();
     selected.reset();
     position.reset();
@@ -2092,23 +2098,23 @@ bool AudioPlayer::follow()
         if (now[1] != before[1]) {
             source.volume = m_volume.state->value;
             m_volume.sync(&m_surface.layer());
-            if (source.audition) {
-                source.audition->slice(0).scale = source.volume;
+            for (const auto& one : source.audition) {
+                one->slice(0).scale = source.volume;
             }
         }
         if (now[2] != before[2]) {
             source.speed = std::exp2((static_cast<double>(m_speed.state->value) - 0.5) * 4.0);
             m_speed.sync(&m_surface.layer());
             relabel(m_surface, m_metrics, m_speed_text, side_box(4, 0, 1), std::format("{:.2f}x", source.speed));
-            if (source.audition) {
-                source.audition->slice(0).speed = source.speed;
+            for (const auto& one : source.audition) {
+                one->slice(0).speed = source.speed;
             }
         }
     }
 
     const bool playing = source.sounding();
     bool head = false;
-    const auto at = playing && !m_seeking ? source.audition->position(0) : source.position;
+    const auto at = playing && !m_seeking ? source.audition.front()->position(0) : source.position;
     if (at && *at >= source.view.first && *at < source.view.second) {
         m_playhead.state->write((x_of(*at) - m_left) / (m_right - m_left));
         m_playhead.sync(&m_surface.layer());
