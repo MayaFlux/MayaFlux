@@ -87,6 +87,8 @@ struct MAYAFLUX_API PhonemeEvent {
     size_t end { 0 };
 };
 
+MF_DESCRIBE(PhonemeEvent)
+
 /**
  * @struct PhonemeAnalysis
  * @brief Analysis result of a PhonemeAnalyzer.
@@ -162,17 +164,11 @@ MF_DESCRIBE(PhonemeAnalysis)
     return layout;
 }
 
-/** @brief Region attribute: the probability the network gave the region's phoneme. */
-inline const Facet<double> phoneme_probability {};
-
-/** @brief Region attribute: the class of the region's phoneme. */
-inline const Facet<uint32_t> phoneme_class {};
-
 /**
  * @brief One region per recognised phoneme, labelled with its ARPABET symbol.
  *
  * A region covers the estimated sample range of its phoneme, see PhonemeEvent.
- * Each carries phoneme_probability and phoneme_class.
+ * Each carries its PhonemeEvent.
  *
  * @param analysis The analysis whose events become regions.
  * @param first_channel First channel the regions cover.
@@ -189,8 +185,7 @@ inline const Facet<uint32_t> phoneme_class {};
         }
         auto region = Kakshya::Region::audio_span(event.start, event.end - 1,
             first_channel, last_channel, std::string(HubertPhonemeModel::label(event.phoneme)));
-        region.set(phoneme_probability, static_cast<double>(event.probability));
-        region.set(phoneme_class, static_cast<uint32_t>(event.phoneme));
+        region.set(event);
         group.add_region(region);
     }
     return group;
@@ -245,6 +240,7 @@ public:
     using output_type = Datum<OutputType>;
     using base_type = InferenceAnalyzer<HubertPhonemeModel, InputType, OutputType>;
     using supports = Supports<PhonemeAnalyzerConfig>;
+    using records = Supports<PhonemeAnalysis>;
 
     /**
      * @brief Construct from the weights file the config names.

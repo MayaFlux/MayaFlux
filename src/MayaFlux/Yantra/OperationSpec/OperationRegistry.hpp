@@ -1,6 +1,7 @@
 #pragma once
 
 #include "GrammarHelper.hpp"
+#include "MayaFlux/Transitive/Facet/AccessorSources.hpp"
 #include "MayaFlux/Transitive/Reflect/EnumReflect.hpp"
 #include "MayaFlux/Yantra/ComputeOperation.hpp"
 
@@ -40,7 +41,51 @@ public:
         bool sticky { false };
         /** @brief The shared_ptr to the constructed implementation, as the type it was cataloged with. */
         std::any instance;
+        /**
+         * @brief The same implementation as std::shared_ptr<ComputeOperation<In, Out>> of its
+         *        data types, as a ComputeMatrix or ComputationPipeline takes it.
+         */
+        std::any operation;
+        /**
+         * @brief A tree for each record the class declares that an answer of it carries.
+         *        Each holds its own copy of the record.
+         */
+        std::function<AccessorTree(const std::any&)> records;
     };
+
+    /** @brief One registered implementation class, whatever selections it was registered for. */
+    struct Entry {
+        /** @brief The class's name without namespaces or template arguments. */
+        std::string name;
+        std::type_index type { typeid(void) };
+        /** @brief The Datum it takes and the Datum it gives. */
+        std::type_index input { typeid(void) };
+        std::type_index output { typeid(void) };
+        OperationType kind { OperationType::CUSTOM };
+        /** @brief Files its default settings read, such as network weights. Empty for most. */
+        std::vector<std::string> assets;
+
+        /** @brief Those of assets that are not there now. */
+        [[nodiscard]] std::vector<std::string> missing_assets() const
+        {
+            std::vector<std::string> missing;
+            std::ranges::copy_if(assets, std::back_inserter(missing),
+                [](const std::string& path) { return !std::filesystem::exists(path); });
+            return missing;
+        }
+
+        /**
+         * @brief A new instance with its default settings, bound for execution,
+         *        and the tree of its configs.
+         *
+         * The binding owns the instance and the tree reaches it weakly. Throws
+         * what construction throws.
+         */
+        std::function<std::pair<Binding, AccessorTree>()> make;
+    };
+
+    /** @brief Every implementation class registered, once each, in the order first registered. */
+    [[nodiscard]] const std::vector<Entry>& entries() const { return m_entries; }
 
     /** @brief Catalog an implementation for an enum vocabulary. A factory may supply its dependencies. */
     template <typename E, typename Op, typename Config = default_config_t<Op>>
@@ -63,18 +108,32 @@ public:
     /**
      * @brief Catalog an implementation for every config it supports.
      *
-     * Each config of Op::supports is registered under the enum its selector field takes.
-     * Implementations built from their config are constructed by it.
+     * Each config of Op::supports with a method, operation or algorithm selector is
+     * registered under the enum that selector takes. A config without one leaves the
+     * implementation listed in entries(), where it can be made, but resolve() and so a
+     * grammar signature do not find it. Implementations built from their config are
+     * constructed by it.
+     *
+     * @param assets Files the default settings read, kept on the entry.
      */
     template <typename Op>
         requires requires { typename Op::supports; }
-    OperationRegistry& add(int priority = 50)
+    OperationRegistry& add(int priority = 50, std::vector<std::string> assets = {})
     {
+        const std::type_index type { typeid(Op) };
+        const bool listed = std::ranges::any_of(m_entries, [type](const Entry& entry) { return entry.type == type; });
         Op::supports::each([&]<typename Config>() {
             using Selection = selection_t<Config>;
-            static_assert(!std::is_void_v<Selection>, "The config has no method, operation or algorithm selector");
-            catalog_impl<Selection, Op, Config>(std::nullopt, {}, priority);
+            if constexpr (std::is_void_v<Selection>) {
+                record<Op, Config>({}, {}, priority);
+            } else {
+                catalog_impl<Selection, Op, Config>(std::nullopt, {}, priority);
+            }
         });
+        if (!listed) {
+            const auto added = std::ranges::find(m_entries, type, &Entry::type);
+            added->assets = std::move(assets);
+        }
         return *this;
     }
 
@@ -96,6 +155,17 @@ private:
     OperationRegistry& catalog_impl(std::optional<E> only,
         std::function<std::shared_ptr<Op>(Config)> factory, int priority)
     {
+        std::function<void(Config&)> prepare;
+        if constexpr (requires(Config settings, E selection) { settings.method = selection; }
+            || requires(Config settings, E selection) { settings.operation = selection; }
+            || requires(Config settings, E selection) { settings.algorithm = selection; }) {
+            if (only) {
+                prepare = [selection = *only](Config& settings) {
+                    settings = select_operation(selection, std::move(settings));
+                };
+            }
+        }
+        record<Op, Config>(std::move(prepare), factory, priority);
         m_registrations.push_back(
             [only, factory = std::move(factory), priority](
                 const ComputationSignature& signature, const OperationConfig* supplied) -> std::optional<Binding> {
@@ -124,59 +194,153 @@ private:
                         std::source_location::current(),
                         "Catalog a single enum selection for an implementation without a method selector");
                 }
-                std::shared_ptr<Op> operation;
-                if (factory) {
-                    operation = factory(config);
-                } else if constexpr (std::constructible_from<Op, Config>) {
-                    operation = std::make_shared<Op>(config);
-                } else if constexpr (std::default_initializable<Op>) {
-                    operation = std::make_shared<Op>();
-                } else {
-                    error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::Runtime,
-                        std::source_location::current(), "Catalog a factory for this operation");
-                }
-                if (!operation) {
-                    error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::Runtime,
-                        std::source_location::current(), "Catalog factory returned no operation");
-                }
-                if constexpr (requires { operation->set_config(config); }) {
-                    operation->set_config(config);
-                }
-                using Input = std::remove_cvref_t<decltype(std::declval<typename Op::input_type>().data)>;
-                using Output = std::remove_cvref_t<decltype(std::declval<typename Op::output_type>().data)>;
-                std::any instance = operation;
-                std::shared_ptr<ComputeOperation<Input, Output>> base = std::move(operation);
-                return Binding {
-                    .type = std::type_index(typeid(Op)),
-                    .matcher = [base](const std::any& input, const ExecutionContext&) {
-                        const auto* typed = std::any_cast<typename Op::input_type>(&input);
-                        return typed && base->validate_input(*typed);
-                    },
-                    .executor = [base](const std::any& input, const ExecutionContext& ctx) -> std::any {
-                        apply_context_parameters(base, ctx);
-                        base->set_last_execution_context(ctx);
-                        return base->apply_operation(safe_any_cast_or_throw<typename Op::input_type>(input));
-                    },
-                    .priority = priority,
-                    .target = target_of_v<Op>,
-                    .fitness = fitness_of<Op>(),
-                    .sticky = stateful_v<Op>,
-                    .instance = std::move(instance),
-                };
+                return bind<Op>(construct<Op, Config>(factory, std::move(config)), priority);
             });
         return *this;
     }
 
+    template <typename Op>
+    static AccessorTree records_of(const std::any& answer)
+    {
+        AccessorTree out { .name = "records" };
+        if constexpr (requires { typename Op::records; }) {
+            if (const auto* held = std::any_cast<typename Op::output_type>(&answer)) {
+                Op::records::each([&]<typename Record>() {
+                    if (const Record* record = held->facets.template get<Record>()) {
+                        auto kept = std::make_shared<Record>(*record);
+                        out.trees.push_back(members_at<Record>([kept] { return kept; }));
+                    }
+                });
+            }
+        }
+        return out;
+    }
+
+    template <typename Op, typename Config>
+    static std::shared_ptr<Op> construct(
+        const std::function<std::shared_ptr<Op>(Config)>& factory, Config config)
+    {
+        std::shared_ptr<Op> operation;
+        if (factory) {
+            operation = factory(config);
+        } else if constexpr (std::constructible_from<Op, Config>) {
+            operation = std::make_shared<Op>(config);
+        } else if constexpr (std::default_initializable<Op>) {
+            operation = std::make_shared<Op>();
+        } else {
+            error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::Runtime,
+                std::source_location::current(), "Catalog a factory for this operation");
+        }
+        if (!operation) {
+            error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::Runtime,
+                std::source_location::current(), "Catalog factory returned no operation");
+        }
+        if constexpr (requires { operation->set_config(config); }) {
+            operation->set_config(config);
+        }
+        return operation;
+    }
+
+    template <typename Op>
+    static Binding bind(std::shared_ptr<Op> operation, int priority)
+    {
+        using Input = std::remove_cvref_t<decltype(std::declval<typename Op::input_type>().data)>;
+        using Output = std::remove_cvref_t<decltype(std::declval<typename Op::output_type>().data)>;
+        std::any instance = operation;
+        std::shared_ptr<ComputeOperation<Input, Output>> base = operation;
+        std::any held = base;
+        return Binding {
+            .type = std::type_index(typeid(Op)),
+            .matcher = [base](const std::any& input, const ExecutionContext&) {
+                const auto* typed = std::any_cast<typename Op::input_type>(&input);
+                return typed && base->validate_input(*typed);
+            },
+            .executor = [base, concrete = std::move(operation)](const std::any& input, const ExecutionContext& ctx) -> std::any {
+                apply_context_parameters(concrete, ctx);
+                base->set_last_execution_context(ctx);
+                return base->apply_operation(safe_any_cast_or_throw<typename Op::input_type>(input));
+            },
+            .priority = priority,
+            .target = target_of_v<Op>,
+            .fitness = fitness_of<Op>(),
+            .sticky = stateful_v<Op>,
+            .instance = std::move(instance),
+            .operation = std::move(held),
+            .records = &records_of<Op>,
+        };
+    }
+
+    template <typename Op>
+    static constexpr OperationType kind_of()
+    {
+        if constexpr (requires(Op& op) { op.get_transformation_type(); }) {
+            return OperationType::TRANSFORMER;
+        } else if constexpr (requires(Op& op) { op.get_analysis_type(); }) {
+            return OperationType::ANALYZER;
+        } else if constexpr (requires(Op& op) { op.get_extraction_type(); }) {
+            return OperationType::EXTRACTOR;
+        } else if constexpr (requires(Op& op) { op.get_sorting_type(); }) {
+            return OperationType::SORTER;
+        } else {
+            return OperationType::CUSTOM;
+        }
+    }
+
+    template <typename Op, typename Config>
+    void record(std::function<void(Config&)> prepare, std::function<std::shared_ptr<Op>(Config)> factory, int priority)
+    {
+        const std::type_index type { typeid(Op) };
+        if (std::ranges::any_of(m_entries, [type](const Entry& entry) { return entry.type == type; })) {
+            return;
+        }
+        m_entries.push_back(Entry {
+            .name = std::string(Reflect::short_type_name<Op>('<')),
+            .type = type,
+            .input = std::type_index(typeid(typename Op::input_type)),
+            .output = std::type_index(typeid(typename Op::output_type)),
+            .kind = kind_of<Op>(),
+            .make = [prepare = std::move(prepare), factory = std::move(factory), priority]() -> std::pair<Binding, AccessorTree> {
+                Config settings {};
+                if (prepare) {
+                    prepare(settings);
+                }
+                auto operation = construct<Op, Config>(factory, std::move(settings));
+                AccessorTree controls;
+                if constexpr (requires { typename Op::supports; }) {
+                    controls = MayaFlux::config(operation);
+                }
+                return { bind<Op>(std::move(operation), priority), std::move(controls) };
+            },
+        });
+    }
+
     using Registration = std::function<std::optional<Binding>(const ComputationSignature&, const OperationConfig*)>;
     std::vector<Registration> m_registrations;
+    std::vector<Entry> m_entries;
 };
 
 /**
  * @brief A registry holding the library's own operations, each in its standard instantiations.
  *
- * RegionKeySorter shares its selector with StandardSorter and the granular operations have
- * none, so they are not listed. Add your own operations to the returned registry with add().
+ * Operations backed by a model are left out, since their weights may not be there:
+ * add_model_operations() brings them in. Add your own operations to the returned
+ * registry with add().
  */
 [[nodiscard]] MAYAFLUX_API OperationRegistry make_default_registry();
+
+/**
+ * @brief Add the operations backed by a model, each naming the weights it reads.
+ *
+ * Making one throws while a file is missing, which Entry::missing_assets() tells
+ * beforehand. The phoneme analyzers and extractors also resolve by their method
+ * selection once added, which constructs them, so add these only where their
+ * weights are wanted.
+ *
+ * @code
+ * auto registry = make_default_registry();
+ * add_model_operations(registry);
+ * @endcode
+ */
+MAYAFLUX_API void add_model_operations(OperationRegistry& registry);
 
 }

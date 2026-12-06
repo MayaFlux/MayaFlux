@@ -118,6 +118,11 @@ std::shared_ptr<Core::Window> Atelier::create_window(const Core::WindowCreateInf
     }
 
     auto window = m_window_manager->create_window(info);
+    if (!window) {
+        error<std::runtime_error>(Journal::Component::Portal, Journal::Context::API,
+            std::source_location::current(),
+            "Portal::Forma: no window titled '{}' could be made. A title in use is refused", info.title);
+    }
     window->show();
     return window;
 }

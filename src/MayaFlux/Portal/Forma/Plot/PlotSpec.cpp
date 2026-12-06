@@ -339,6 +339,57 @@ LegendSpec plot_legend(
     return spec;
 }
 
+std::vector<std::pair<glm::vec2, glm::vec2>> plot_guide_lines(
+    Kinesis::AABB2D bounds,
+    uint32_t columns,
+    std::span<const std::pair<float, std::string>> ticks)
+{
+    std::vector<std::pair<glm::vec2, glm::vec2>> lines;
+    for (uint32_t i = 1; i < columns; ++i) {
+        const float x = bounds.min.x + bounds.width() * static_cast<float>(i) / static_cast<float>(columns);
+        lines.emplace_back(glm::vec2 { x, bounds.min.y }, glm::vec2 { x, bounds.max.y });
+    }
+    for (const auto& tick : ticks) {
+        const float y = bounds.min.y + bounds.height() * tick.first;
+        lines.emplace_back(glm::vec2 { bounds.min.x, y }, glm::vec2 { bounds.max.x, y });
+    }
+    return lines;
+}
+
+std::vector<LabelSpec> plot_guide_labels(
+    Kinesis::AABB2D bounds,
+    float row,
+    std::span<const std::pair<float, std::string>> ticks,
+    const std::function<float(const std::string&)>& width_of,
+    glm::vec4 color)
+{
+    std::vector<LabelSpec> labels;
+    labels.reserve(ticks.size());
+    for (const auto& [height, reads] : ticks) {
+        const float middle = bounds.min.y + bounds.height() * height;
+        const float low = std::clamp(middle - 0.5F * row, bounds.min.y, bounds.max.y - row);
+        labels.push_back(LabelSpec {
+            .text = reads,
+            .bounds = { .min = { bounds.min.x, low }, .max = { bounds.min.x + width_of(reads), low + row } },
+            .color = color });
+    }
+    return labels;
+}
+
+LabelSpec plot_guide_legend(
+    Kinesis::AABB2D bounds,
+    std::string text,
+    float row,
+    const std::function<float(const std::string&)>& width_of,
+    glm::vec4 color)
+{
+    const float wide = std::min(width_of(text), bounds.width());
+    return LabelSpec {
+        .text = std::move(text),
+        .bounds = { .min = { bounds.max.x - wide, bounds.max.y - row }, .max = bounds.max },
+        .color = color };
+}
+
 LegendLayout layout_legend(const LegendSpec& spec)
 {
     LegendLayout layout;

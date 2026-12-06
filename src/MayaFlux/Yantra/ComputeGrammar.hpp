@@ -433,14 +433,14 @@ public:
             using Input = std::remove_cvref_t<decltype(std::declval<typename Op::input_type>().data)>;
             using Output = std::remove_cvref_t<decltype(std::declval<typename Op::output_type>().data)>;
             m_rule.instance = operation;
-            std::shared_ptr<ComputeOperation<Input, Output>> base = std::move(operation);
+            std::shared_ptr<ComputeOperation<Input, Output>> base = operation;
             m_operation_matcher = [base](const std::any& input, const ExecutionContext&) {
                 const auto* typed = std::any_cast<typename Op::input_type>(&input);
                 return typed && base->validate_input(*typed);
             };
-            m_rule.executor = [operation = std::move(base)](
+            m_rule.executor = [concrete = std::move(operation), operation = std::move(base)](
                                   const std::any& input, const ExecutionContext& ctx) -> std::any {
-                apply_context_parameters(operation, ctx);
+                apply_context_parameters(concrete, ctx);
                 operation->set_last_execution_context(ctx);
                 return operation->apply_operation(safe_any_cast_or_throw<typename Op::input_type>(input));
             };

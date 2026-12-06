@@ -6,8 +6,12 @@
 #include "MayaFlux/Buffers/AudioBuffer.hpp"
 #include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Kakshya/Source/SoundStreamContainer.hpp"
+#include "MayaFlux/Kakshya/Utils/ContainerUtils.hpp"
+#include "MayaFlux/Kakshya/Utils/DataUtils.hpp"
 extern "C" {
 #include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libavutil/dict.h>
 }
 
 #include <chrono>
@@ -46,7 +50,8 @@ SoundFileWriter::~SoundFileWriter()
 bool SoundFileWriter::open(const std::string& filepath,
     uint32_t channels,
     uint32_t sample_rate,
-    AVCodecID explicit_codec)
+    AVCodecID explicit_codec,
+    const SoundWriteOptions& options)
 {
     if (m_open.load(std::memory_order_acquire)) {
         set_error("open() called while already open");
@@ -59,7 +64,7 @@ bool SoundFileWriter::open(const std::string& filepath,
     m_closing.store(false, std::memory_order_release);
 
     m_worker = std::thread(&SoundFileWriter::worker_loop, this,
-        filepath, channels, sample_rate, explicit_codec);
+        filepath, channels, sample_rate, explicit_codec, options);
 
     constexpr int k_spin_ms = 500;
     constexpr int k_sleep_us = 500;
@@ -141,6 +146,15 @@ void SoundFileWriter::write(const std::shared_ptr<Kakshya::SoundStreamContainer>
     if (data.empty())
         return;
 
+    if (container->get_structure().organization == Kakshya::OrganizationStrategy::INTERLEAVED
+        && container->get_num_channels() > 1) {
+        const auto interleaved = Kakshya::convert_variant<double>(data.front());
+        const auto planar = Kakshya::deinterleave_channels<double>(
+            std::span<const double>(interleaved.data(), interleaved.size()), container->get_num_channels());
+        write(std::vector<Kakshya::DataVariant>(planar.begin(), planar.end()));
+        return;
+    }
+
     write(data);
 }
 
@@ -176,7 +190,8 @@ bool SoundFileWriter::post(const WorkItem& item)
 void SoundFileWriter::worker_loop(const std::string& filepath,
     uint32_t channels,
     uint32_t sample_rate,
-    AVCodecID codec_id)
+    AVCodecID codec_id,
+    SoundWriteOptions options)
 {
     FFmpegMuxContext mux;
     AudioEncodeContext enc;
@@ -192,9 +207,13 @@ void SoundFileWriter::worker_loop(const std::string& filepath,
         return;
     }
 
-    if (!enc.open(mux, sample_rate, channels, codec_id)) {
+    if (!enc.open(mux, sample_rate, channels, codec_id, options)) {
         fail(enc.last_error());
         return;
+    }
+
+    for (const auto& [key, value] : options.tags.entries) {
+        av_dict_set(&mux.format_context->metadata, key.c_str(), value.c_str(), 0);
     }
 
     if (!mux.write_header()) {

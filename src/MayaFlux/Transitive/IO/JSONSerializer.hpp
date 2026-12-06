@@ -5,7 +5,6 @@
 #include "MayaFlux/IO/FileWriter.hpp"
 
 #include "MayaFlux/Transitive/Reflect/Describe.hpp"
-#include "MayaFlux/Transitive/Reflect/Mirror.hpp"
 
 #include <nlohmann/json.hpp>
 

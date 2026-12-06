@@ -7,8 +7,6 @@
 #include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Transitive/Facet/Facets.hpp"
 
-#include <typeindex>
-
 namespace MayaFlux::Yantra {
 
 struct DependencyStage;

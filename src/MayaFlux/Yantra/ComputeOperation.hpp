@@ -65,6 +65,9 @@ using ConfigRefs = std::vector<std::reference_wrapper<const OperationConfig>>;
  * @brief The config structs an operation class accepts, declared as `using supports`.
  *
  * Single-config is the convention for CPU classes. A class may list several.
+ *
+ * `using records` lists in the same way the described structs a class attaches
+ * to the facets of what it gives.
  */
 template <typename... Configs>
 struct Supports {

@@ -1,6 +1,8 @@
 #pragma once
 
 #include "MayaFlux/Transitive/Reflect/Describe.hpp"
+#include "MayaFlux/Journal/Archivist.hpp"
+#include "MayaFlux/Kakshya/Region/Region.hpp"
 #include "MayaFlux/Kinesis/Discrete/Spectral.hpp"
 #include "Transformer.hpp"
 
@@ -20,6 +22,7 @@ enum class SpectralOperation : uint8_t {
     SPECTRAL_GATE, ///< Hard magnitude gate
     INVERT, ///< Every bin conjugated
     TIME_STRETCH, ///< Phase-vocoder time stretch, pitch preserved
+    SELECTION_GAIN, ///< One gain inside a span of samples and a band, another outside
 };
 
 /**
@@ -35,14 +38,26 @@ struct SpectralTransformerConfig : TransformerConfig {
     double pitch_ratio { 1.0 };
     /** TIME_STRETCH: output length over input length, above 1 is slower. */
     double stretch_factor { 1.0 };
-    /** SPECTRAL_FILTER: lower edge of the passband, in Hz. */
+    /** SPECTRAL_FILTER: lower edge of the passband, in Hz. SELECTION_GAIN: lower edge of the selection. */
     double low_freq { 20.0 };
-    /** SPECTRAL_FILTER: upper edge of the passband, in Hz. */
+    /** SPECTRAL_FILTER: upper edge of the passband, in Hz. SELECTION_GAIN: upper edge of the selection. */
     double high_freq { 20000.0 };
     /** HARMONIC_ENHANCE: gain at Nyquist relative to DC. */
     double enhancement_factor { 2.0 };
     /** SPECTRAL_GATE: magnitude threshold in dB. */
     double threshold { -40.0 };
+    /** SELECTION_GAIN: first sample of the selection, from the one given by a region. */
+    double selection_first { 0.0 };
+    /** SELECTION_GAIN: last sample of the selection. */
+    double selection_end { 0.0 };
+    /** SELECTION_GAIN: gain inside the selection, between low_freq and high_freq. 0 is a hole. */
+    double inside_gain { 0.0 };
+    /** SELECTION_GAIN: gain outside it. 0 keeps only the selection. */
+    double outside_gain { 1.0 };
+    /** SELECTION_GAIN: width in samples of the fall outside the time edges. */
+    double feather_samples { 0.0 };
+    /** SELECTION_GAIN: width in Hz of the fall outside the frequency edges. */
+    double feather_hz { 0.0 };
     /** Sample rate of the input, in Hz, used to map bins to frequencies. */
     double sample_rate { 48000.0 };
     /** STFT window length in samples. */
@@ -52,6 +67,44 @@ struct SpectralTransformerConfig : TransformerConfig {
 };
 
 MF_DESCRIBE(SpectralTransformerConfig)
+
+/**
+ * @brief The settings with their selection set to a spectral Region.
+ *
+ * The region's samples become selection_first and selection_end, and its bins
+ * become low_freq and high_freq through the settings' window_size and
+ * sample_rate. The operation is set to SELECTION_GAIN; gains and feathers keep
+ * what they were.
+ *
+ * @param config Settings to start from.
+ * @param region A region of two coordinates, as Region::spectral_span makes.
+ * @throws std::invalid_argument When the region has fewer than two coordinates.
+ */
+[[nodiscard]] inline SpectralTransformerConfig with_selection(SpectralTransformerConfig config, const Kakshya::Region& region)
+{
+    if (region.start_coordinates.size() < 2 || region.end_coordinates.size() < 2) {
+        error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
+            std::source_location::current(), "with_selection: a region of {} coordinates has no bins", region.start_coordinates.size());
+    }
+    const double bin_hz = config.sample_rate / static_cast<double>(config.window_size);
+    config.operation = SpectralOperation::SELECTION_GAIN;
+    config.selection_first = static_cast<double>(region.start_coordinates[0]);
+    config.selection_end = static_cast<double>(region.end_coordinates[0]);
+    config.low_freq = static_cast<double>(region.start_coordinates[1]) * bin_hz;
+    config.high_freq = static_cast<double>(region.end_coordinates[1]) * bin_hz;
+    return config;
+}
+
+/** @brief The selection the settings hold, edges from low_freq to high_freq, first_sample to end_sample. */
+[[nodiscard]] inline Kinesis::Discrete::SpectralSelection selection_of(const SpectralTransformerConfig& config)
+{
+    return { .first = config.selection_first,
+        .end = config.selection_end,
+        .low_hz = config.low_freq,
+        .high_hz = config.high_freq,
+        .feather_samples = config.feather_samples,
+        .feather_hz = config.feather_hz };
+}
 
 /**
  * @class SpectralTransformer
@@ -141,6 +194,15 @@ protected:
             return apply_per_channel(input,
                 [factor, window, hop](std::span<double> ch) {
                     return D::phase_vocoder_stretch(ch, factor, window, hop);
+                });
+        }
+        case SpectralOperation::SELECTION_GAIN: {
+            const auto selection = selection_of(cfg);
+            const double inside = cfg.inside_gain;
+            const double outside = cfg.outside_gain;
+            return apply_per_channel(input,
+                [&](std::span<double> ch) {
+                    return D::select_gain(ch, selection, inside, outside, sample_rate, window, hop);
                 });
         }
         default:

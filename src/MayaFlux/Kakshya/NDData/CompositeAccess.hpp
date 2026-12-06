@@ -3,7 +3,22 @@
 #include "Composite.hpp"
 #include "MayaFlux/Kakshya/Region/Region.hpp"
 
+namespace MayaFlux {
+struct AccessorTree;
+}
+
 namespace MayaFlux::Kakshya {
+
+/**
+ * @brief A field of an element as text: its own text, "true" or "false", or a
+ *        number in the shortest form that reads back the same.
+ * @return Nothing when it is absent, is a number that is not finite, or is of a
+ *         kind with no text: binary, vector or nested.
+ */
+[[nodiscard]] MAYAFLUX_API std::optional<std::string> field_text(const Composite& element, const CompositeField& field);
+
+/** @brief A field of an element that holds a number or bool, as a double. */
+[[nodiscard]] MAYAFLUX_API std::optional<double> field_number(const Composite& element, const CompositeField& field);
 
 /**
  * @struct CompositeProjection
@@ -282,3 +297,21 @@ std::optional<CompositeProjection> CompositeArray::to_nddata(std::string_view fi
 }
 
 }
+
+namespace MayaFlux {
+
+/**
+ * @brief Composite records as an AccessorTree, read only and holding its own copy.
+ *
+ * A subtree for each record, named by its place, with an accessor of its text for
+ * each field, empty where field_text() gives none. Above them, each field that is
+ * a number in every record is one list of those numbers. Include Accessor.hpp
+ * to use it.
+ *
+ * @code
+ * auto view = Portal::Forma::present(members(records), surface);
+ * @endcode
+ */
+[[nodiscard]] MAYAFLUX_API AccessorTree members(const Kakshya::CompositeArray& records);
+
+} // namespace MayaFlux

@@ -334,6 +334,22 @@ template <typename T>
     const std::function<glm::vec2()>& live_offset = {});
 
 /**
+ * @brief A box with a tick in it when the value is true. A press flips it.
+ *
+ * @param region      NDC bounds of the box. Give it the same width and height in pixels.
+ * @param box_color   Inside of the box.
+ * @param edge_color  Its rim.
+ * @param tick_color  The tick.
+ * @param live_offset Optional. Current translation of the drawn box.
+ */
+[[nodiscard]] MAYAFLUX_API Form<bool> tick_box(
+    Kinesis::AABB2D region,
+    glm::vec3 box_color = glm::vec3(0.12F),
+    glm::vec3 edge_color = glm::vec3(0.55F),
+    glm::vec3 tick_color = glm::vec3(0.3F, 0.8F, 0.5F),
+    const std::function<glm::vec2()>& live_offset = {});
+
+/**
  * @brief A toggle that is true only while the left button holds it.
  *
  * True on press, false on release, and false when the pointer leaves, since a
@@ -537,5 +553,24 @@ template <typename T>
 [[nodiscard]] MAYAFLUX_API Form<glm::vec2> scroll_indicator(
     Kinesis::AABB2D track,
     glm::vec3 color = glm::vec3(0.5F, 0.5F, 0.55F));
+
+/**
+ * @brief Segments of one thickness, each its own colour. LINE_LIST.
+ *
+ * The state is seven floats a segment: the two ends as x, y, x, y, then red,
+ * green and blue. An empty state draws nothing.
+ */
+[[nodiscard]] MAYAFLUX_API GeometryFn<std::vector<float>> tinted_lines(float thickness);
+
+/**
+ * @brief Rounded boxes, each its own colour. TRIANGLE_LIST.
+ *
+ * The state is seven floats a box: left, right, bottom, top, then red, green and
+ * blue. An empty state draws nothing.
+ *
+ * @param pixel Size of a pixel in the surface's units.
+ * @param radius Corner radius in pixels.
+ */
+[[nodiscard]] MAYAFLUX_API GeometryFn<std::vector<float>> tinted_boxes(glm::vec2 pixel, float radius);
 
 } // namespace MayaFlux::Portal::Forma::Geometry

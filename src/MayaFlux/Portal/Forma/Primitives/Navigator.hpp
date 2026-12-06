@@ -2,6 +2,8 @@
 
 #include "Entry.hpp"
 
+#include "MayaFlux/IO/Keys.hpp"
+
 #include "MayaFlux/Kinesis/Viewport/ViewAxis.hpp"
 
 namespace MayaFlux::Portal::Forma {
@@ -36,6 +38,8 @@ struct NavigatorOptions {
     glm::vec4 color { 1.F };
     /** Width of the selection outline. */
     float thickness { 2.F };
+    /** Button that drags a selection and whose press clears it. Not Middle, which pans. */
+    IO::MouseButtons select_button { IO::MouseButtons::Left };
 };
 
 /**
@@ -43,8 +47,9 @@ struct NavigatorOptions {
  * @brief Selection, zoom and pan over the content an element shows.
  *
  * Works over any element of a surface and knows nothing about what it draws.
- * Left drag selects and a left press clears. Scrolling zooms across about the
- * pointer, and up with Shift held. Middle drag pans. Whoever draws the content
+ * A drag of NavigatorOptions::select_button, Left unless said otherwise, selects
+ * and its press clears. Scrolling zooms across about the pointer, and up with
+ * Shift held. Middle drag pans across, and up with Shift held. Whoever draws the content
  * follows on_view and shows the axes' visible parts.
  *
  * The selection is held in content, so it stays on the same content through
@@ -115,6 +120,15 @@ public:
 
     /** @brief Set or clear the selection. */
     void select(const std::optional<NavigatorSelection>& chosen);
+
+    /**
+     * @brief Take new axes, as after the element moved or its content grew.
+     *
+     * The selection is kept in content and outlined where it now lies. Nothing
+     * attached is told. Cheaper than detach() and attach(), which leaves the
+     * element holding the listeners of both.
+     */
+    void place(const Kinesis::ViewAxis& across, const Kinesis::ViewAxis& up);
 
     /** @brief Show the given stretches of content, kept inside the whole. */
     void show(const Kinesis::AABB1D& across, const Kinesis::AABB1D& up);

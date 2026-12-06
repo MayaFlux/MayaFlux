@@ -133,6 +133,11 @@ private:
     wp_cursor_shape_device_v1* m_cursor_shape_device {};
     bool m_cursor_locked {};
     bool m_cursor_hidden {};
+    std::shared_ptr<const CursorImage> m_cursor_image_set; ///< The picture the compositor holds for this entry of the pointer, null for the system cursor
+    std::shared_ptr<const CursorImage> m_cursor_buffer_of; ///< The picture m_cursor_buffer was made from
+    wl_shm* m_shm {};
+    wl_surface* m_cursor_surface {};
+    wl_buffer* m_cursor_buffer {};
     bool m_pointer_inside {};
     double m_virtual_x {};
     double m_virtual_y {};
@@ -239,6 +244,8 @@ private:
     void lock_cursor();
     void unlock_cursor();
     void update_cursor_visibility();
+    bool set_cursor_image(const std::shared_ptr<const CursorImage>& image);
+    void release_cursor_buffer();
     [[nodiscard]] bool cursor_should_hide() const;
 
     // -------------------------------------------------------------------------

@@ -1,7 +1,5 @@
 #pragma once
 
-#include <any>
-#include <cmath>
 #include "Access.hpp"
 #include "ControlValue.hpp"
 #include "Facets.hpp"
@@ -10,8 +8,6 @@
 #include "MayaFlux/Transitive/Reflect/EnumReflect.hpp"
 #include "MayaFlux/Transitive/Reflect/TextCodec.hpp"
 #include "MayaFlux/Transitive/Reflect/TypeInfo.hpp"
-
-#include <typeindex>
 
 /**
  * @file Accessor.hpp
@@ -27,27 +23,68 @@ namespace MayaFlux {
 
 namespace detail {
 
-    /** @brief Whether T is a std::optional. */
-    template <typename T>
-    struct IsOptional : std::false_type { };
-
-    template <typename T>
-    struct IsOptional<std::optional<T>> : std::true_type { };
-
     /** TextCodec reaches every enum, but only compiles for one whose enumerators can be listed. */
     template <typename T>
     [[nodiscard]] consteval bool decodable() noexcept
     {
         if constexpr (std::is_enum_v<T>) {
             return Reflect::is_enum_listable<T>;
-        } else if constexpr (IsOptional<T>::value) {
+        } else if constexpr (Reflect::is_optional_v<T>) {
             return decodable<typename T::value_type>();
         } else {
             return Reflect::TextDecodable<T>;
         }
     }
 
+    /** Whether lines_of() reads T: numbers or enumerators, pairs of numbers or ranges of numbers. */
+    template <typename T>
+    [[nodiscard]] consteval bool listable() noexcept
+    {
+        if constexpr (ArithmeticRange<T> || Reflect::EnumSequence<T>) {
+            return true;
+        } else if constexpr (std::ranges::input_range<const T>) {
+            using Element = std::ranges::range_value_t<const T>;
+            return ArithmeticRange<Element> || requires(const Element& element) {
+                requires ArithmeticData<std::remove_cvref_t<decltype(element.first)>>;
+                requires ArithmeticData<std::remove_cvref_t<decltype(element.second)>>;
+            };
+        } else {
+            return false;
+        }
+    }
+
+    template <typename T>
+    [[nodiscard]] std::vector<std::vector<double>> lines_of(const T& value)
+    {
+        std::vector<std::vector<double>> out;
+        const auto append = [](std::vector<double>& line, const auto& from) {
+            for (const auto element : from)
+                line.push_back(static_cast<double>(element));
+        };
+        if constexpr (ArithmeticRange<T> || Reflect::EnumSequence<T>) {
+            append(out.emplace_back(), value);
+        } else if constexpr (ArithmeticRange<std::ranges::range_value_t<const T>>) {
+            for (const auto& inner : value)
+                append(out.emplace_back(), inner);
+        } else {
+            out.resize(2);
+            for (const auto& element : value) {
+                out[0].push_back(static_cast<double>(element.first));
+                out[1].push_back(static_cast<double>(element.second));
+            }
+        }
+        return out;
+    }
+
 } // namespace detail
+
+/**
+ * @brief Facet of a listed accessor naming the one whose numbers give its positions.
+ *
+ * The value is that accessor's key, such as FacetMember<&S::positions>::id(),
+ * found beside it in the same tree. It describes the values to whatever shows them.
+ */
+inline const Facet<const void*> positions_along {};
 
 /**
  * @brief A value as text: a number, `true` or `false`, a string, an enumerator
@@ -85,7 +122,7 @@ template <typename T>
         return std::format("{}", static_cast<long long>(value));
     } else if constexpr (Reflect::EnumStorage<T>) {
         return value_text(static_cast<Reflect::enum_value_t<T>>(value));
-    } else if constexpr (detail::IsOptional<T>::value) {
+    } else if constexpr (Reflect::is_optional_v<T>) {
         return value ? value_text(*value) : std::string {};
     } else if constexpr (GlmVectorType<T>) {
         std::string out;
@@ -161,6 +198,21 @@ public:
 
     /** @brief The current value of a number or an enum as a number, matching ControlType::values. */
     [[nodiscard]] std::optional<double> number() const { return m_number ? m_number() : std::nullopt; }
+
+    /** @brief Whether numbers() reads this value: a sequence of numbers, of pairs of them or of sequences of them, or a vector of an enum. */
+    [[nodiscard]] bool listed() const noexcept { return static_cast<bool>(m_numbers); }
+
+    /**
+     * @brief The current value of a list as lines of numbers.
+     *
+     * A sequence of numbers, or a vector of an enum, is one line, a sequence of pairs is a line of firsts
+     * and a line of seconds, and a sequence of sequences is a line for each.
+     * Nothing when listed() is false or there is nothing to read.
+     */
+    [[nodiscard]] std::optional<std::vector<std::vector<double>>> numbers() const
+    {
+        return m_numbers ? m_numbers() : std::nullopt;
+    }
 
     /** @brief A number in this accessor's type. Empty when that type is neither a number nor an enum. */
     [[nodiscard]] std::any from_number(double value) const
@@ -241,6 +293,15 @@ public:
                     return {};
                 return static_cast<T>(value);
             };
+        }
+
+        if constexpr (detail::listable<T>()) {
+            if (access->read) {
+                out.m_numbers = [read = access->read]() -> std::optional<std::vector<std::vector<double>>> {
+                    const auto value = read();
+                    return value ? std::optional(detail::lines_of(*value)) : std::nullopt;
+                };
+            }
         }
 
         if (access->write) {
@@ -354,6 +415,7 @@ private:
     std::function<std::string()> m_text;
     std::function<std::any(std::string_view)> m_decode;
     std::function<std::optional<double>()> m_number;
+    std::function<std::optional<std::vector<std::vector<double>>>()> m_numbers;
     std::function<std::any(double)> m_from_number;
     std::function<bool(const std::any&)> m_assign;
     std::function<std::optional<std::vector<size_t>>()> m_chosen;
@@ -416,8 +478,7 @@ template <auto Method, typename S>
         .key = FacetMember<Method>::id(),
         .invoke = [weak] {
             if (const auto held = weak.lock())
-                std::invoke(Method, *held);
-        },
+                std::invoke(Method, *held); },
         .enabled = [weak] { return !weak.expired(); },
     };
 }
@@ -569,12 +630,10 @@ namespace detail {
         return {
             .see = [locate](const std::function<void(const S&)>& fn) {
                 if (const auto held = locate())
-                    fn(*held);
-            },
+                    fn(*held); },
             .change = [locate](const std::function<void(S&)>& fn) {
                 if (const auto held = locate())
-                    fn(*held);
-            },
+                    fn(*held); },
         };
     }
 
@@ -759,7 +818,7 @@ namespace detail {
     /** Whether a member opens into a subtree and is not read as one value. */
     template <typename Held>
     concept Branching = Reflect::Described<Held> || DescribedPointee<Held>::value || DescribedSequence<Held>
-        || DescribedMap<Held> || (IsOptional<Held>::value && requires { requires Reflect::Described<typename Held::value_type>; });
+        || DescribedMap<Held> || (Reflect::is_optional_v<Held> && requires { requires Reflect::Described<typename Held::value_type>; });
 
     /** An accessor of what a member of type Held reads as: an EnumByte as its enum. */
     template <typename Held>
@@ -893,6 +952,18 @@ template <Reflect::Described S>
     const std::weak_ptr<S> weak = object;
     return detail::tree_of<S>(detail::reach_of<S>([weak] { return weak.lock(); }),
         std::string(Reflect::short_type_name<S>()), {});
+}
+
+/**
+ * @brief Every member of a described struct found through @p locate each time.
+ *
+ * As members() of a shared_ptr, for whoever decides how long the object lives: a
+ * locator holding it keeps it for as long as the tree.
+ */
+template <Reflect::Described S>
+[[nodiscard]] AccessorTree members_at(const Locate<S>& locate)
+{
+    return detail::tree_of<S>(detail::reach_of<S>(locate), std::string(Reflect::short_type_name<S>()), {});
 }
 
 /**

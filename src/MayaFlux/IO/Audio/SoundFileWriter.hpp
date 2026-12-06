@@ -1,5 +1,7 @@
 #pragma once
 
+#include "SoundWriteOptions.hpp"
+
 #include "MayaFlux/Kakshya/NDData/NDData.hpp"
 #include "MayaFlux/Transitive/Memory/RingBuffer.hpp"
 
@@ -72,12 +74,14 @@ public:
      * @param channels       Number of interleaved channels in all submitted data.
      * @param sample_rate    PCM sample rate in Hz.
      * @param explicit_codec Encoder override; AV_CODEC_ID_NONE = container default.
+     * @param options        Bit depth, bit rate and the container's tags. Its codec_id is not read.
      * @return True if the worker started successfully.
      */
     bool open(const std::string& filepath,
         uint32_t channels,
         uint32_t sample_rate,
-        AVCodecID explicit_codec);
+        AVCodecID explicit_codec,
+        const SoundWriteOptions& options = {});
 
     /**
      * @brief Post a close command to the worker.
@@ -129,7 +133,8 @@ public:
     /**
      * @brief Post a SoundStreamContainer's planar channel data to the work queue.
      *
-     * Reads get_data() on the caller thread, copies, and posts as PlanarChunk.
+     * Reads get_data() on the caller thread, copies, and posts as PlanarChunk. A container
+     * stored interleaved, as a file loaded by the IOManager is, is deinterleaved first.
      */
     void write(const std::shared_ptr<Kakshya::SoundStreamContainer>& container);
 
@@ -181,7 +186,7 @@ private:
     uint32_t m_channels {};
 
     void worker_loop(const std::string& filepath, uint32_t channels, uint32_t sample_rate,
-        AVCodecID codec_id);
+        AVCodecID codec_id, SoundWriteOptions options);
 
     void set_error(std::string msg);
     bool post(const WorkItem& item);

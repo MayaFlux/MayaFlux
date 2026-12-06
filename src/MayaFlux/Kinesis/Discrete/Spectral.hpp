@@ -117,6 +117,104 @@ using SpectrumProcessor = std::function<void(std::vector<std::complex<double>>&,
     uint32_t hop_size = 256);
 
 // ============================================================================
+// Selections in time and frequency
+// ============================================================================
+
+/**
+ * @struct SpectralSelection
+ * @brief A span of samples and a band of frequencies, with soft edges.
+ *
+ * The weight is 1 inside, falls to 0 over a raised cosine of the given widths
+ * outside each edge, and is the product of the time and frequency weights. A
+ * width of 0 gives a hard edge. Both edges of each span are inside.
+ */
+struct SpectralSelection {
+    double first { 0.0 }; ///< First sample, may lie outside the signal
+    double end { 0.0 }; ///< Last sample
+    double low_hz { 0.0 };
+    double high_hz { 0.0 };
+    double feather_samples { 0.0 }; ///< Width of the fall outside the time edges
+    double feather_hz { 0.0 }; ///< Width of the fall outside the frequency edges
+};
+
+/**
+ * @brief The weight of a selection at one sample and one frequency
+ * @return 0 to 1
+ */
+[[nodiscard]] MAYAFLUX_API double selection_weight(
+    const SpectralSelection& selection, double sample, double hz) noexcept;
+
+/**
+ * @brief The gain of every bin of one window under a gain inside a selection and another outside it
+ *
+ * The gain of a bin is outside + (inside - outside) * weight, taken at the
+ * window's centre sample and the bin's frequency.
+ *
+ * @param selection   The selection, in samples of the signal
+ * @param inside      Gain where the weight is 1
+ * @param outside     Gain where the weight is 0
+ * @param centre      Sample at the middle of the window, in the selection's own samples
+ * @param sample_rate Sample rate in Hz
+ * @param window_size FFT frame size
+ * @return            window_size values, equal at k and window_size - k
+ */
+[[nodiscard]] MAYAFLUX_API std::vector<double> selection_gains(
+    const SpectralSelection& selection,
+    double inside,
+    double outside,
+    double centre,
+    double sample_rate,
+    uint32_t window_size);
+
+/**
+ * @brief A signal with @p pad samples added on each side, continued by linear prediction
+ *
+ * An autoregressive model is fitted by Burg's method to the last, and for the
+ * start the first, @p span samples, and run on to give the added samples. It is
+ * stable, so a continuation decays rather than grows. Sinusoids and sums of them
+ * continue as themselves, which a mirrored or zero padded end cannot do. A
+ * signal of fewer than 4 samples, or one that is silent, continues as its end
+ * sample held, and an empty signal gives an empty one.
+ *
+ * @param src   Input samples
+ * @param pad   Samples added at each end
+ * @param order Model order, lowered to a third of the samples it is fitted to
+ * @param span  Most samples at each end the model is fitted to
+ */
+[[nodiscard]] MAYAFLUX_API std::vector<double> autoregressive_extension(
+    std::span<const double> src, size_t pad, size_t order = 32, size_t span = 2048);
+
+/**
+ * @brief Multiply a selection of the spectrum by one gain and the rest by another
+ *
+ * The signal is continued by window_size on both sides before the transform and
+ * trimmed after, so the first and last samples are overlapped by whole windows,
+ * of what the signal would go on to be, and an edit there neither meets the near
+ * zero normalisation of apply_spectral nor reads a false edge.
+ * A window is placed by its centre sample, taken as the signal's first or last
+ * sample while it lies in the padding, so a selection that reaches an end of the
+ * signal reaches the padding too. Gain 0 inside is a hole, 0 outside keeps only
+ * the selection, and 1 and 1 give the signal back to rounding.
+ *
+ * @param src         Input samples
+ * @param selection   The selection, in samples of src
+ * @param inside      Gain inside the selection
+ * @param outside     Gain outside it
+ * @param sample_rate Sample rate in Hz
+ * @param window_size FFT frame size
+ * @param hop_size    Analysis hop, at most window_size
+ * @return            Output, same length as src
+ */
+[[nodiscard]] MAYAFLUX_API std::vector<double> select_gain(
+    std::span<const double> src,
+    const SpectralSelection& selection,
+    double inside,
+    double outside,
+    double sample_rate,
+    uint32_t window_size = 1024,
+    uint32_t hop_size = 256);
+
+// ============================================================================
 // Phase vocoder operations
 // ============================================================================
 

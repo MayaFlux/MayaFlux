@@ -327,6 +327,15 @@ MAYAFLUX_API Eigen::MatrixXd generate_interpolated_points(
     double tension = 0.5);
 
 /**
+ * @brief Values of points joined into one function of x, read evenly over x in [0, 1].
+ * @param points Ascending in x. The first and last values are held beyond them.
+ * @param count Entries of the table, spread from x 0 to x 1
+ * @param smooth Join by a Catmull-Rom spline through the points, else straight
+ * @return @p count values, all zero for no points
+ */
+MAYAFLUX_API std::vector<double> tabulate_points(std::span<const glm::vec2> points, size_t count, bool smooth = false);
+
+/**
  * @brief Compute arc length of curve using trapezoidal rule
  * @param points Columns are sequential points along curve
  * @return Estimated arc length

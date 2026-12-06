@@ -108,4 +108,23 @@ MAYAFLUX_API void apply_wheel_scroll(ScrollState& state, double dx, double dy, f
  */
 [[nodiscard]] MAYAFLUX_API ViewTransform scroll_view_transform(const ScrollState& state) noexcept;
 
+/**
+ * @brief Move the first row a list shows by some rows, as far as the last place it can stand.
+ * @param first Row shown first now.
+ * @param by Rows to move, negative towards the first.
+ * @param most Last place @p first may take.
+ */
+[[nodiscard]] constexpr size_t scroll_first(size_t first, int by, size_t most) noexcept
+{
+    return static_cast<size_t>(std::clamp<int64_t>(static_cast<int64_t>(first) + by, 0, static_cast<int64_t>(most)));
+}
+
+/**
+ * @brief As above, for a list of @p count rows of which @p fit show at once.
+ */
+[[nodiscard]] constexpr size_t scroll_first(size_t first, int by, size_t count, size_t fit) noexcept
+{
+    return scroll_first(first, by, count > fit ? count - fit : 0);
+}
+
 } // namespace MayaFlux::Kinesis

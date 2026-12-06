@@ -1,5 +1,7 @@
 #include "TypeFaceFoundry.hpp"
 
+#include "Icons.hpp"
+
 #include "MayaFlux/Portal/Text/FontFace.hpp"
 #include "MayaFlux/Portal/Text/GlyphAtlas.hpp"
 
@@ -83,6 +85,8 @@ void TypeFaceFoundry::shutdown()
     if (!m_library) {
         return;
     }
+
+    forget_icon_font();
 
     if (m_default_face) {
         m_default_face->unload();

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "FontFace.hpp"
+#include "GlyphBitmap.hpp"
 
 #include "MayaFlux/Kakshya/Source/TextureContainer.hpp"
 
@@ -66,6 +67,10 @@ struct GlyphMetrics {
  * keeps the path open for HarfBuzz, which outputs glyph indices directly
  * (against the primary face; HarfBuzz does not participate in fallback).
  *
+ * Glyphs of your own are added with add_glyph() and looked up by codepoint
+ * ahead of every face. They are kept through growth and go with the atlas, so
+ * add them again after another default font is set.
+ *
  * Thread safety: not thread-safe.  Rasterization must occur on the thread
  * that owns the FontFace.
  */
@@ -117,6 +122,27 @@ public:
      *         or fallback) has this codepoint.
      */
     const GlyphMetrics* get_or_rasterize(FT_ULong codepoint);
+
+    /**
+     * @brief Put a glyph of your own in the atlas under a codepoint.
+     *
+     * It is found by codepoint from then on, ahead of any face, and lays out,
+     * colours and draws as any character does.
+     *
+     * @param bitmap    Its coverage and, if set, where it sits.
+     * @param codepoint Where to put it. Unset takes the first private use
+     *                  codepoint from U+E000 that neither a face nor an added
+     *                  glyph holds.
+     * @return The codepoint. encode_utf8() makes the text that shows it.
+     * @throws std::invalid_argument When the coverage does not match its size, a
+     *         side is empty or over 2048, the codepoint is not a Unicode scalar
+     *         value, or it already holds an added glyph.
+     * @throws std::runtime_error When there is no codepoint or no room left.
+     */
+    uint32_t add_glyph(GlyphBitmap bitmap, std::optional<uint32_t> codepoint = std::nullopt);
+
+    /** @brief Whether a codepoint holds a glyph added with add_glyph(). */
+    [[nodiscard]] bool has_glyph(uint32_t codepoint) const { return m_added.contains(codepoint); }
 
     /**
      * @brief Register a fallback face, tried in order after the primary on a miss.
@@ -174,6 +200,17 @@ private:
     const GlyphMetrics* get_or_rasterize_from(FontFace& face, FT_UInt glyph_index);
     bool rasterize(FontFace& face, FT_UInt glyph_index);
 
+    /** @brief Claim a place on the shelves, or none when the texture is full. */
+    [[nodiscard]] std::optional<std::pair<uint32_t, uint32_t>> claim(uint32_t width, uint32_t height);
+
+    /** @brief Copy coverage to a claimed place and set the metrics' UVs. */
+    void blit(const uint8_t* source, size_t pitch, std::pair<uint32_t, uint32_t> at, GlyphMetrics& metrics);
+
+    struct Added {
+        std::vector<uint8_t> coverage;
+        GlyphMetrics metrics;
+    };
+
     /// @brief Double the atlas texture and re-rasterize every cached glyph into it.
     void grow();
 
@@ -187,6 +224,8 @@ private:
     /// @brief Per-face glyph cache. Outer key is the producing FontFace,
     ///        since glyph indices are only unique within one face.
     std::unordered_map<FontFace*, std::unordered_map<FT_UInt, GlyphMetrics>> m_cache;
+
+    std::unordered_map<uint32_t, Added> m_added;
 
     uint32_t m_cursor_x { 0 };
     uint32_t m_cursor_y { 0 };

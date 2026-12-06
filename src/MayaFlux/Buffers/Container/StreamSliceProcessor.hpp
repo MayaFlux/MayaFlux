@@ -92,6 +92,18 @@ public:
     }
 
     /**
+     * @brief How far into its time map a slot has got. See CursorAccessProcessor::map_elapsed.
+     * @return Nothing for a slot with no slice loaded.
+     */
+    [[nodiscard]] std::optional<uint64_t> map_elapsed(size_t index) const
+    {
+        if (index >= m_slots.size() || !m_slots[index].proc) {
+            return std::nullopt;
+        }
+        return m_slots[index].proc->map_elapsed();
+    }
+
+    /**
      * @brief The source frames a slot read in the last block, as CursorAccessProcessor::visited gives them.
      * @return Empty for a slot that did not sound in that block.
      */

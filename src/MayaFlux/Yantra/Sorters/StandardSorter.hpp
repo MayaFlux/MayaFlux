@@ -84,6 +84,7 @@ public:
     using input_type = typename base_type::input_type;
     using output_type = typename base_type::output_type;
     using supports = Supports<StandardSorterConfig>;
+    using records = Supports<SortRecord>;
 
     static_assert(!std::same_as<InputType, Kakshya::RegionGroup>,
         "StandardSorter does not sort region groups; use RegionKeySorter");

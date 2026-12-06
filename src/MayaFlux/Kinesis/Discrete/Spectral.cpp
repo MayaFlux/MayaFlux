@@ -213,6 +213,155 @@ std::vector<double> spectral_gate(
         });
 }
 
+namespace {
+
+    /** @brief 1 inside [low, high], falling to 0 over a raised cosine of width feather outside either end. */
+    [[nodiscard]] double span_weight(double x, double low, double high, double feather) noexcept
+    {
+        const double distance = std::max({ low - x, x - high, 0.0 });
+        if (distance <= 0.0) {
+            return 1.0;
+        }
+        if (feather <= 0.0 || distance >= feather) {
+            return 0.0;
+        }
+        return 0.5 * (1.0 + std::cos(k_pi * distance / feather));
+    }
+
+}
+
+double selection_weight(const SpectralSelection& selection, double sample, double hz) noexcept
+{
+    return span_weight(sample, selection.first, selection.end, selection.feather_samples)
+        * span_weight(hz, selection.low_hz, selection.high_hz, selection.feather_hz);
+}
+
+std::vector<double> selection_gains(
+    const SpectralSelection& selection,
+    double inside,
+    double outside,
+    double centre,
+    double sample_rate,
+    uint32_t window_size)
+{
+    const double bin_hz = sample_rate / static_cast<double>(window_size);
+    const double in_time = span_weight(centre, selection.first, selection.end, selection.feather_samples);
+
+    std::vector<double> gains(window_size);
+    for (uint32_t k = 0; k < window_size; ++k) {
+        const double hz = static_cast<double>(std::min(k, window_size - k)) * bin_hz;
+        const double weight = in_time * span_weight(hz, selection.low_hz, selection.high_hz, selection.feather_hz);
+        gains[k] = outside + (inside - outside) * weight;
+    }
+    return gains;
+}
+
+namespace {
+
+    /** @brief Burg's coefficients a[0..order], a[0] = 1, of the model x[n] = -sum a[k] x[n-k]. */
+    [[nodiscard]] std::vector<double> burg_coefficients(std::span<const double> x, size_t order)
+    {
+        std::vector<double> f(x.begin(), x.end());
+        std::vector<double> b(x.begin(), x.end());
+        std::vector<double> a(order + 1, 0.0);
+        std::vector<double> previous;
+        a[0] = 1.0;
+
+        for (size_t m = 0; m < order; ++m) {
+            double numerator = 0.0;
+            double denominator = 0.0;
+            for (size_t i = m + 1; i < x.size(); ++i) {
+                numerator += f[i] * b[i - 1];
+                denominator += f[i] * f[i] + b[i - 1] * b[i - 1];
+            }
+            const double k = denominator > 0.0 ? -2.0 * numerator / denominator : 0.0;
+
+            previous = a;
+            for (size_t j = 1; j <= m + 1; ++j) {
+                a[j] = previous[j] + k * previous[m + 1 - j];
+            }
+            for (size_t i = x.size() - 1; i > m; --i) {
+                const double forward = f[i];
+                f[i] = forward + k * b[i - 1];
+                b[i] = b[i - 1] + k * forward;
+            }
+        }
+        return a;
+    }
+
+    /** @brief @p count samples that continue the end of @p x. */
+    [[nodiscard]] std::vector<double> continue_forward(std::span<const double> x, size_t count, size_t order, size_t span)
+    {
+        const size_t fitted = std::min(x.size(), span);
+        const auto tail = x.last(fitted);
+        const size_t p = std::min(order, fitted / 3);
+
+        std::vector<double> out(count, x.back());
+        if (p == 0 || fitted < 4) {
+            return out;
+        }
+        const auto a = burg_coefficients(tail, p);
+
+        std::vector<double> history(tail.end() - static_cast<std::ptrdiff_t>(p), tail.end());
+        history.reserve(p + count);
+        for (size_t n = 0; n < count; ++n) {
+            double next = 0.0;
+            for (size_t k = 1; k <= p; ++k) {
+                next -= a[k] * history[history.size() - k];
+            }
+            history.push_back(next);
+            out[n] = next;
+        }
+        return out;
+    }
+
+}
+
+std::vector<double> autoregressive_extension(std::span<const double> src, size_t pad, size_t order, size_t span)
+{
+    if (src.empty()) {
+        return {};
+    }
+    const auto after = continue_forward(src, pad, order, span);
+    const std::vector<double> reversed(src.rbegin(), src.rend());
+    const auto before = continue_forward(reversed, pad, order, span);
+
+    std::vector<double> out;
+    out.reserve(src.size() + 2 * pad);
+    out.insert(out.end(), before.rbegin(), before.rend());
+    out.insert(out.end(), src.begin(), src.end());
+    out.insert(out.end(), after.begin(), after.end());
+    return out;
+}
+
+std::vector<double> select_gain(
+    std::span<const double> src,
+    const SpectralSelection& selection,
+    double inside,
+    double outside,
+    double sample_rate,
+    uint32_t window_size,
+    uint32_t hop_size)
+{
+    if (src.empty()) {
+        return {};
+    }
+    const auto padded = autoregressive_extension(src, window_size);
+    const double lead = static_cast<double>(window_size) / 2.0 - static_cast<double>(window_size);
+    const double last = static_cast<double>(src.size() - 1);
+
+    const auto edited = apply_spectral(padded, window_size, hop_size,
+        [&](std::vector<std::complex<double>>& spec, size_t frame) {
+            const double centre = std::clamp(static_cast<double>(frame * hop_size) + lead, 0.0, last);
+            const auto gains = selection_gains(selection, inside, outside, centre, sample_rate, window_size);
+            for (size_t b = 0; b < spec.size(); ++b) {
+                spec[b] *= gains[b];
+            }
+        });
+
+    return { edited.begin() + window_size, edited.begin() + window_size + static_cast<std::ptrdiff_t>(src.size()) };
+}
+
 // ============================================================================
 // Phase vocoder operations
 // ============================================================================

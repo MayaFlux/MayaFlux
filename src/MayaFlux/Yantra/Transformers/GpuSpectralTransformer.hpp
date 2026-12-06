@@ -179,6 +179,32 @@ protected:
             });
         }
 
+        case SpectralOperation::SELECTION_GAIN: {
+            const auto selection = selection_of(cfg);
+            const uint32_t window = cfg.window_size;
+            const double lead = static_cast<double>(window) / 2.0 - static_cast<double>(window);
+            return apply_per_channel(input, [&](std::span<const double> ch) {
+                if (ch.empty()) {
+                    return std::vector<double> {};
+                }
+                const auto padded = Kinesis::Discrete::autoregressive_extension(ch, window);
+                const double last = static_cast<double>(ch.size() - 1);
+                const auto edited = chain().apply_gain_rows(padded, hop, [&](size_t first, size_t count) {
+                    std::vector<double> rows;
+                    rows.reserve(count * window);
+                    for (size_t frame = first; frame < first + count; ++frame) {
+                        const double centre = std::clamp(static_cast<double>(frame * hop) + lead, 0.0, last);
+                        const auto row = Kinesis::Discrete::selection_gains(
+                            selection, cfg.inside_gain, cfg.outside_gain, centre, cfg.sample_rate, window);
+                        rows.insert(rows.end(), row.begin(), row.end());
+                    }
+                    return rows;
+                });
+                return std::vector<double>(edited.begin() + window,
+                    edited.begin() + window + static_cast<std::ptrdiff_t>(ch.size()));
+            });
+        }
+
         default:
             return create_output(input);
         }

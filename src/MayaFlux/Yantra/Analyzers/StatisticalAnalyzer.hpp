@@ -149,6 +149,7 @@ public:
     using output_type = Datum<OutputType>;
     using base_type = Analyzer<InputType, OutputType>;
     using supports = Supports<StatisticalAnalyzerConfig>;
+    using records = Supports<StatisticalAnalysis>;
 
     /**
      * @brief Construct a statistical analyzer from its settings.

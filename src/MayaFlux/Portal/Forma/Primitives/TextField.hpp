@@ -55,8 +55,9 @@ struct TextFieldBehavior {
  * Editing state lives in a Portal::Text::EditableText, mutated through
  * Portal::Text::move()/erase()/insert_codepoint()/insert_literal() - this
  * struct only wires Context callbacks to those operations and re-renders.
- * It does not manage focus visuals; wire on_focus_gained/on_focus_lost
- * separately, same as any other Forma element.
+ * The caret is drawn only while the field has focus; a press on it, or
+ * Context::set_focus(), gives it that. Other focus visuals are wired with
+ * on_focus_gained/on_focus_lost, same as any other Forma element.
  *
  * Up/Down preserve the caret's horizontal position across lines. Clicking
  * places the caret at the nearest text boundary. Both use the layout already
@@ -319,6 +320,9 @@ private:
     ///        happens after they were registered - the same reason params
     ///        is a shared_ptr instead of a captured-by-value copy.
     std::shared_ptr<Kinesis::AABB2D> m_live_bounds;
+
+    /// @brief Whether the field has focus, which is when the caret is drawn.
+    std::shared_ptr<bool> m_focused;
 
     std::weak_ptr<Layer> m_layer;
 

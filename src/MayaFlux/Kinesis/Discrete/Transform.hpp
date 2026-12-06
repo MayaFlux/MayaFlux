@@ -244,6 +244,8 @@ MAYAFLUX_API void interpolate_cubic(std::span<const double> src,
  * @param sample_rate    Sample rate of data, in Hz
  * @param pitch_ratio    Output pitch over input pitch
  * @param stretch_factor Output length over input length
+ * @param targets        Pitch in Hz wanted at each position, 0 to leave pitch_ratio to
+ *                       it there; empty for none. Only pitched stretches move.
  * @return data.size() * stretch_factor samples, empty when the ratio, factor or
  *         sample rate is not positive
  */
@@ -253,6 +255,7 @@ MAYAFLUX_API void interpolate_cubic(std::span<const double> src,
     std::span<const double> frequencies,
     double sample_rate,
     double pitch_ratio,
-    double stretch_factor = 1.0);
+    double stretch_factor = 1.0,
+    std::span<const double> targets = {});
 
 } // namespace MayaFlux::Kinesis::Discrete

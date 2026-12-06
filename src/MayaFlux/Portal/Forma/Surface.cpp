@@ -90,6 +90,33 @@ glm::uvec2 Surface::extent_of(
     return { 0U, 0U };
 }
 
+void Surface::set_cursor(const std::shared_ptr<const Core::CursorImage>& image)
+{
+    if (const auto& host = window()) {
+        auto config = host->get_input_config();
+        config.cursor_image = image;
+        host->set_input_config(config);
+    }
+}
+
+std::shared_ptr<const Core::CursorImage> Surface::cursor() const
+{
+    const auto& host = window();
+    return host ? host->get_input_config().cursor_image : nullptr;
+}
+
+bool Surface::is_open() const
+{
+    return window() && !window()->should_close();
+}
+
+void Surface::request_close()
+{
+    if (is_open()) {
+        window()->request_close();
+    }
+}
+
 void Surface::destroy(uint32_t id)
 {
     auto& atelier = internal::atelier();
@@ -99,6 +126,33 @@ void Surface::destroy(uint32_t id)
             atelier.bridge().unbind({ m_layer, member });
     }
     m_layer->remove(id);
+}
+
+void Surface::destroy(std::vector<uint32_t>& ids)
+{
+    for (const uint32_t id : ids) {
+        destroy(id);
+    }
+    ids.clear();
+}
+
+void Surface::drag_strip(std::optional<uint32_t>& strip, const Kinesis::AABB2D& box, std::function<void(glm::vec2)> dragged)
+{
+    if (!strip) {
+        strip = m_layer->add(Element {}.with_name("divider").with_bounds(box)).id();
+        m_ctx->on_drag(*strip, IO::MouseButtons::Left,
+            [dragged = std::move(dragged)](uint32_t, glm::vec2 at) { dragged(at); });
+    }
+    m_layer->set_bounds(*strip, box);
+    m_layer->set_visible(*strip, true);
+    m_layer->bring_to_front(*strip);
+}
+
+uint32_t Surface::each_frame(const std::string& name, std::function<void()> fn)
+{
+    const uint32_t id = m_layer->add(Element {}.with_name(name).non_interactive()).id();
+    internal::atelier().bridge().spawn_sync(*m_layer, id, std::move(fn));
+    return id;
 }
 
 void Surface::reposition(uint32_t id, const Kinesis::AABB2D& box)

@@ -404,6 +404,7 @@ public:
     using output_type = Datum<OutputType>;
     using base_type = Analyzer<InputType, OutputType>;
     using supports = Supports<WindowedKernelConfig>;
+    using records = Supports<WindowedKernelAnalysis>;
 
     static constexpr Target target = targets::vulkan;
 

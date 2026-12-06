@@ -165,6 +165,21 @@ public:
     [[nodiscard]] uint64_t cursor() const { return m_cursor[0]; }
 
     /**
+     * @brief How far into the time map the voice has got, in frames of the stream's rate.
+     *
+     * The map is next read at this many frames over the sample rate, in seconds.
+     * With a repeat it counts from the start of the repeat in progress. It moves a
+     * block at a time and is zero without a time map, and once the voice ends.
+     */
+    [[nodiscard]] uint64_t map_elapsed() const
+    {
+        if (!m_time_map) {
+            return 0;
+        }
+        return m_clock_frames - (m_repeat && m_repeat_length > 0 ? m_repeat_start : 0);
+    }
+
+    /**
      * @brief The stretches of source frames the last process() read, as [first, end) pairs.
      *
      * One stretch for an ordinary block and more when it wrapped round a region.

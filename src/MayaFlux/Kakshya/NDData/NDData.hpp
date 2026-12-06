@@ -4,8 +4,6 @@
 
 #include "GpuDataFormat.hpp"
 
-#include "typeindex"
-
 namespace MayaFlux::Kakshya {
 
 namespace detail {

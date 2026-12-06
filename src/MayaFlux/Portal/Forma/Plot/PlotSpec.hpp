@@ -322,6 +322,52 @@ MAYAFLUX_API void apply_auto_scale(AxisRange& range,
     float label_w = 0.12F);
 
 /**
+ * @brief The ends of the lines of a guide grid over a plot area.
+ *
+ * First a vertical line at each of @p columns - 1 equal steps across @p bounds,
+ * then a horizontal line at each tick. All run the full width or height.
+ *
+ * @param bounds Plot area in NDC.
+ * @param columns Equal parts the width is divided into.
+ * @param ticks Each a height as a fraction of the plot from its bottom, with what it reads.
+ */
+[[nodiscard]] MAYAFLUX_API std::vector<std::pair<glm::vec2, glm::vec2>> plot_guide_lines(
+    Kinesis::AABB2D bounds,
+    uint32_t columns,
+    std::span<const std::pair<float, std::string>> ticks);
+
+/**
+ * @brief What each tick reads, as a label inside the left edge of a plot area, centred on its height.
+ *
+ * A label stays inside the area however near its edge the tick is.
+ *
+ * @param bounds Plot area in NDC.
+ * @param row Height of a label in NDC, no more than the height of @p bounds.
+ * @param ticks Each a height as a fraction of the plot from its bottom, with what it reads.
+ * @param width_of Width in NDC of a text.
+ * @param color Colour of every label.
+ */
+[[nodiscard]] MAYAFLUX_API std::vector<LabelSpec> plot_guide_labels(
+    Kinesis::AABB2D bounds,
+    float row,
+    std::span<const std::pair<float, std::string>> ticks,
+    const std::function<float(const std::string&)>& width_of,
+    glm::vec4 color);
+
+/**
+ * @brief One line of text in the bottom right corner of a plot area, as wide as it needs or the area allows.
+ *
+ * @param row Height of the line in NDC.
+ * @param width_of Width in NDC of a text.
+ */
+[[nodiscard]] MAYAFLUX_API LabelSpec plot_guide_legend(
+    Kinesis::AABB2D bounds,
+    std::string text,
+    float row,
+    const std::function<float(const std::string&)>& width_of,
+    glm::vec4 color);
+
+/**
  * @brief Create a construction-free legend spec from labels and colors.
  */
 [[nodiscard]] MAYAFLUX_API LegendSpec plot_legend(

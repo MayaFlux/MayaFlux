@@ -199,6 +199,24 @@ public:
     }
 
     /**
+     * @brief The picture its window shows as the cursor while it is visible. Null is the system arrow.
+     *
+     * Takes effect at once and holds until set again, whatever the pointer is over.
+     * Pastelle::cursor_image() makes pictures. Nothing happens for a Surface with no window.
+     * Use it from the thread of Context's callbacks.
+     */
+    void set_cursor(const std::shared_ptr<const Core::CursorImage>& image);
+
+    /** @brief What set_cursor() last gave, or null. */
+    [[nodiscard]] std::shared_ptr<const Core::CursorImage> cursor() const;
+
+    /** @brief Whether it has a window which has not been asked to close. */
+    [[nodiscard]] bool is_open() const;
+
+    /** @brief Ask its window to close. Nothing happens when it has none that is open. */
+    void request_close();
+
+    /**
      * @brief The image this Surface is drawn into, or null when it has a window.
      */
     [[nodiscard]] const std::shared_ptr<Portal::Graphics::ImageTarget>& image() const noexcept { return m_image; }
@@ -310,6 +328,34 @@ public:
      * bindings behind.
      */
     void destroy(uint32_t id);
+
+    /**
+     * @brief destroy() every element of a list, then empty it.
+     */
+    void destroy(std::vector<uint32_t>& ids);
+
+    /**
+     * @brief An unseen strip where a layout divides, dragged to move the division.
+     *
+     * Made on the first call and moved by later ones, so it stays held while the
+     * layout around it is made again. A later call keeps the function the strip was
+     * made with. @p dragged is given the pointer as it moves, so lay out from your
+     * next frame and not from within the call. Take it off with destroy().
+     *
+     * @param strip Its element, empty until the first call.
+     * @param box Where it lies, in front of everything placed before.
+     * @param dragged Called with the pointer while the left button drags it.
+     */
+    void drag_strip(std::optional<uint32_t>& strip, const Kinesis::AABB2D& box, std::function<void(glm::vec2)> dragged);
+
+    /**
+     * @brief Call a function once a frame for as long as an element lives.
+     *
+     * @param name Names the element that carries the calls.
+     * @param fn Runs on the graphics tick. Needs Portal::Forma running.
+     * @return The element. destroy() it to stop the calls.
+     */
+    uint32_t each_frame(const std::string& name, std::function<void()> fn);
 
     /**
      * @brief Move or resize an element: its hit bounds, and its text laid out

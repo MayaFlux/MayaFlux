@@ -1024,6 +1024,36 @@ Eigen::MatrixXd generate_interpolated_points(
     return result;
 }
 
+std::vector<double> tabulate_points(std::span<const glm::vec2> points, size_t count, bool smooth)
+{
+    std::vector<double> out(count, 0.0);
+    if (points.empty()) {
+        return out;
+    }
+    size_t at = 0;
+    const auto y = [points](size_t i) { return static_cast<double>(points[i].y); };
+    for (size_t i = 0; i < count; ++i) {
+        const auto x = count > 1 ? static_cast<float>(i) / static_cast<float>(count - 1) : 0.0F;
+        while (at + 1 < points.size() && points[at + 1].x <= x) {
+            ++at;
+        }
+        if (x <= points.front().x || at + 1 >= points.size()) {
+            out[i] = x <= points.front().x ? y(0) : y(points.size() - 1);
+            continue;
+        }
+        const double t = static_cast<double>(x - points[at].x)
+            / std::max(static_cast<double>(points[at + 1].x - points[at].x), 1.0e-9);
+        if (!smooth) {
+            out[i] = std::lerp(y(at), y(at + 1), t);
+            continue;
+        }
+        Eigen::MatrixXd four(1, 4);
+        four << y(at > 0 ? at - 1 : at), y(at), y(at + 1), y(std::min(at + 2, points.size() - 1));
+        out[i] = interpolate(four, t, InterpolationMode::CATMULL_ROM)(0);
+    }
+    return out;
+}
+
 double compute_arc_length(const Eigen::MatrixXd& points)
 {
     if (points.cols() < 2) {

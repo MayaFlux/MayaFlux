@@ -247,6 +247,7 @@ public:
     using output_type = Datum<OutputType>;
     using base_type = Extractor<InputType, OutputType>;
     using supports = Supports<IntervalExtractorConfig>;
+    using records = Supports<IntervalExtraction>;
 
     static constexpr Target target = targets::vulkan;
     static constexpr bool stateful = true;

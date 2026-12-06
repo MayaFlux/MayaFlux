@@ -64,6 +64,55 @@ std::optional<std::pair<double, double>> raw_mouse_delta(
 
 namespace {
 
+    /** @brief A cursor of the picture's pixels, or null. Its alpha is straight, as a 32 bit DIB with alpha masks takes it. */
+    [[nodiscard]] HCURSOR make_cursor(const CursorImage& image)
+    {
+        BITMAPV5HEADER header {};
+        header.bV5Size = sizeof(header);
+        header.bV5Width = static_cast<LONG>(image.width);
+        header.bV5Height = -static_cast<LONG>(image.height);
+        header.bV5Planes = 1;
+        header.bV5BitCount = 32;
+        header.bV5Compression = BI_BITFIELDS;
+        header.bV5RedMask = 0x00FF0000;
+        header.bV5GreenMask = 0x0000FF00;
+        header.bV5BlueMask = 0x000000FF;
+        header.bV5AlphaMask = 0xFF000000;
+
+        void* bits = nullptr;
+        HDC context = GetDC(nullptr);
+        HBITMAP color = CreateDIBSection(context, reinterpret_cast<BITMAPINFO*>(&header), DIB_RGB_COLORS, &bits, nullptr, 0);
+        ReleaseDC(nullptr, context);
+        if (!color || !bits) {
+            return nullptr;
+        }
+        HBITMAP mask = CreateBitmap(static_cast<int>(image.width), static_cast<int>(image.height), 1, 1, nullptr);
+        if (!mask) {
+            DeleteObject(color);
+            return nullptr;
+        }
+
+        auto* out = static_cast<uint8_t*>(bits);
+        const size_t bytes = image.rgba.size();
+        for (size_t i = 0; i < bytes; i += 4) {
+            out[i + 0] = image.rgba[i + 2];
+            out[i + 1] = image.rgba[i + 1];
+            out[i + 2] = image.rgba[i + 0];
+            out[i + 3] = image.rgba[i + 3];
+        }
+
+        ICONINFO info {};
+        info.fIcon = FALSE;
+        info.xHotspot = image.hotspot_x;
+        info.yHotspot = image.hotspot_y;
+        info.hbmMask = mask;
+        info.hbmColor = color;
+        const HICON icon = CreateIconIndirect(&info);
+        DeleteObject(color);
+        DeleteObject(mask);
+        return icon;
+    }
+
     std::optional<std::wstring> utf8_to_clipboard_text(const std::string& utf8)
     {
         std::string normalised;
@@ -257,9 +306,15 @@ LRESULT CALLBACK Win32Window::wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         break;
 
     case WM_SETCURSOR:
-        if (LOWORD(lp) == HTCLIENT && self->m_ui_config.cursor_mode != CursorMode::NORMAL) {
-            SetCursor(nullptr);
-            return TRUE;
+        if (LOWORD(lp) == HTCLIENT) {
+            if (self->m_ui_config.cursor_mode != CursorMode::NORMAL) {
+                SetCursor(nullptr);
+                return TRUE;
+            }
+            if (self->m_cursor_ui) {
+                SetCursor(self->m_cursor_ui);
+                return TRUE;
+            }
         }
         break;
 
@@ -289,6 +344,11 @@ LRESULT CALLBACK Win32Window::wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         self->m_ui_alive.store(false);
         self->service_clipboard(true);
         self->release_cursor_state();
+        if (self->m_cursor_ui) {
+            DestroyIcon(self->m_cursor_ui);
+            self->m_cursor_ui = nullptr;
+        }
+        self->m_cursor_image_ui = nullptr;
         PostQuitMessage(0);
         return 0;
 
@@ -680,11 +740,21 @@ void Win32Window::unregister_raw_mouse()
 void Win32Window::update_cursor_visibility()
 {
     const bool hide = m_ui_config.cursor_mode != CursorMode::NORMAL;
-    if (hide == m_cursor_hidden_ui)
+    const auto& given = m_ui_config.cursor_image;
+    const std::shared_ptr<const CursorImage> wanted = given && given->valid() ? given : nullptr;
+    if (hide == m_cursor_hidden_ui && wanted == m_cursor_image_ui)
         return;
 
     m_cursor_hidden_ui = hide;
+    const HCURSOR previous = m_cursor_ui;
+    if (wanted != m_cursor_image_ui) {
+        m_cursor_ui = wanted ? make_cursor(*wanted) : nullptr;
+        m_cursor_image_ui = wanted;
+    }
     refresh_cursor();
+    if (previous && previous != m_cursor_ui) {
+        DestroyIcon(previous);
+    }
 }
 
 void Win32Window::refresh_cursor()

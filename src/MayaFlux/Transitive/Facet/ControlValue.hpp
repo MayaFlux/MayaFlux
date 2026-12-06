@@ -7,9 +7,18 @@
 #include <glm/vec3.hpp>
 #include <glm/vec4.hpp>
 
-#include <typeindex>
-
 namespace MayaFlux {
+
+/**
+ * @struct ControlRange
+ * @brief The span a number is meant to move in, carried in an accessor's facets.
+ *
+ * It describes the value to whatever shows it. Nothing clamps a write to it.
+ */
+struct ControlRange {
+    double low {};
+    double high { 1.0 };
+};
 
 /**
  * @struct ControlType

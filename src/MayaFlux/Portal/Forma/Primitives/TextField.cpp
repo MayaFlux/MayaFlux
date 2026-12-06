@@ -112,7 +112,7 @@ namespace {
     }
 
     /**
-     * @brief Redraw the selection and the caret, after the glyphs.
+     * @brief Redraw the selection and, when @p with_caret, the caret, after the glyphs.
      *
      * The slice's run already holds the field's text, so its own caret rect
      * and map put the caret exactly where the glyphs were laid out. The
@@ -125,7 +125,8 @@ namespace {
     void render_tail(
         internal::TextSlice& slice,
         const Portal::Text::EditableText& edit,
-        const Portal::Text::PressParams& params)
+        const Portal::Text::PressParams& params,
+        bool with_caret = true)
     {
         const auto map = slice.map();
         std::vector<Kakshya::MeshVertex> tail;
@@ -142,12 +143,14 @@ namespace {
             }
         }
 
-        const Kinesis::AABB2D caret = slice.run().caret(edit.cursor, k_caret_width_px);
-        const glm::vec2 a = map(caret.min);
-        const glm::vec2 b = map(caret.max);
-        const auto quad = Kinesis::textured_mesh_rect(
-            { .min = glm::min(a, b), .max = glm::max(a, b) }, 0.F, params.color);
-        tail.insert(tail.end(), quad.begin(), quad.end());
+        if (with_caret) {
+            const Kinesis::AABB2D caret = slice.run().caret(edit.cursor, k_caret_width_px);
+            const glm::vec2 a = map(caret.min);
+            const glm::vec2 b = map(caret.max);
+            const auto quad = Kinesis::textured_mesh_rect(
+                { .min = glm::min(a, b), .max = glm::max(a, b) }, 0.F, params.color);
+            tail.insert(tail.end(), quad.begin(), quad.end());
+        }
 
         slice.set_tail(std::move(tail));
     }
@@ -306,7 +309,8 @@ TextField& TextField::place(
     state->value.cursor = initial_text.size();
     state->value.text = std::move(initial_text);
 
-    render_tail(*slice, state->value, *params);
+    m_focused = std::make_shared<bool>(false);
+    render_tail(*slice, state->value, *params, false);
 
     m_layer = surface.layer_ptr();
     wire(surface.ctx());
@@ -316,6 +320,18 @@ TextField& TextField::place(
 
 void TextField::wire(Context& ctx)
 {
+    const auto focus = [&](Core::WindowEventType type, bool gained) {
+        Vruta::WindowEventFilter filter;
+        filter.event_type = type;
+        ctx.subscribe(element_id, filter,
+            [sl = slice, s = state, p = params, focused = m_focused, gained](uint32_t, const Core::WindowEvent&, glm::vec2) {
+                *focused = gained;
+                render_tail(*sl, s->value, *p, gained);
+            });
+    };
+    focus(Core::WindowEventType::WINDOW_FOCUS_GAINED, true);
+    focus(Core::WindowEventType::WINDOW_FOCUS_LOST, false);
+
     ctx.on_text(element_id, [sl = slice, s = state, p = params, b = behavior](uint32_t, uint32_t codepoint) mutable {
         Portal::Text::EditableText edit = s->value;
         Portal::Text::insert_codepoint(edit, codepoint);
@@ -476,8 +492,8 @@ void TextField::wire(Context& ctx)
         });
 
     ctx.on_press(element_id, IO::Keys::V | k_shortcut_modifier,
-        [cx, sl = slice, s = state, p = params, b = behavior](uint32_t) {
-            cx->request_clipboard_text([sl, s, p, b](std::optional<std::string> text) {
+        [cx, sl = slice, s = state, p = params, b = behavior, focused = m_focused](uint32_t) {
+            cx->request_clipboard_text([sl, s, p, b, focused](std::optional<std::string> text) {
                 if (!text)
                     return;
                 const std::string pasted = b->single_line ? without_line_breaks(*text) : *text;
@@ -488,7 +504,7 @@ void TextField::wire(Context& ctx)
                 s->write(edit);
                 edited(*b, edit);
                 render_text(*sl, edit, *p);
-                render_tail(*sl, edit, *p);
+                render_tail(*sl, edit, *p, *focused);
             });
         });
 }
@@ -549,7 +565,7 @@ void TextField::set_text(std::string text)
     edit.text = std::move(text);
     state->write(edit);
     render_text(*slice, edit, *params);
-    render_tail(*slice, edit, *params);
+    render_tail(*slice, edit, *params, *m_focused);
 }
 
 void TextField::reposition(Kinesis::AABB2D new_bounds)
@@ -564,7 +580,7 @@ void TextField::reposition(Kinesis::AABB2D new_bounds)
     if (slice && state && params) {
         slice->set_bounds(new_bounds);
         render_text(*slice, state->value, *params);
-        render_tail(*slice, state->value, *params);
+        render_tail(*slice, state->value, *params, *m_focused);
     }
 }
 

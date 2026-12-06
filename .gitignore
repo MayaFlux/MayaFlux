@@ -36,6 +36,7 @@ data/out/
 data/log/
 data/cache/
 data/tensors/
+data/fonts/
 
 # Media and 3D assets
 *.jpg

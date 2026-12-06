@@ -150,6 +150,7 @@ public:
     using output_type = Datum<OutputType>;
     using base_type = InferenceAnalyzer<SwiftF0Model, InputType, OutputType>;
     using supports = Supports<PitchAnalyzerConfig>;
+    using records = Supports<PitchAnalysis>;
 
     /**
      * @brief Construct from the weights file the config names.

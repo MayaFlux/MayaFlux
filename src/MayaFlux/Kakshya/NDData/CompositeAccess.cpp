@@ -1,8 +1,89 @@
 #include "CompositeAccess.hpp"
 
+#include "MayaFlux/Transitive/Facet/Accessor.hpp"
+
+#include <charconv>
+
 #include "MayaFlux/Journal/Archivist.hpp"
 
 namespace MayaFlux::Kakshya {
+
+namespace {
+
+    /** Call @p fn with the value of a fixed field of one of these types, when it is present. */
+    template <typename... T, typename Fn>
+    void read_fixed(const Composite& element, const CompositeField& field, Fn&& fn)
+    {
+        const auto one = [&]<typename U>() {
+            if (field.type != typeid(U)) {
+                return false;
+            }
+            if (const auto value = element.get<U>(field.name)) {
+                fn(*value);
+            }
+            return true;
+        };
+        static_cast<void>((one.template operator()<T>() || ...));
+    }
+
+    /** Call @p fn with the number or bool a field holds, fixed or dynamic. */
+    template <typename Fn>
+    void read_number(const Composite& element, const CompositeField& field, Fn&& fn)
+    {
+        if (field.type == typeid(detail::CompositeDynamic)) {
+            if (const auto value = element.value(field.name)) {
+                if (const auto* integer = std::get_if<int64_t>(&*value)) {
+                    fn(*integer);
+                } else if (const auto* real = std::get_if<double>(&*value)) {
+                    fn(*real);
+                }
+            }
+            return;
+        }
+        read_fixed<bool, char, signed char, unsigned char, short, unsigned short, int, unsigned int,
+            long, unsigned long, long long, unsigned long long, float, double, long double>(element, field, fn);
+    }
+
+} // namespace
+
+std::optional<std::string> field_text(const Composite& element, const CompositeField& field)
+{
+    if (field.type == typeid(std::string) || field.type == typeid(detail::CompositeDynamic)) {
+        if (const auto text = element.text(field.name)) {
+            return std::string(*text);
+        }
+    }
+
+    std::optional<std::string> out;
+    read_number(element, field, [&out]<typename T>(T value) {
+        if constexpr (std::same_as<T, bool>) {
+            out = value ? "true" : "false";
+        } else {
+            std::array<char, 128> buffer {};
+            std::to_chars_result end {};
+            if constexpr (std::integral<T>) {
+                using Formatted = std::conditional_t<std::is_signed_v<T>, long long, unsigned long long>;
+                end = std::to_chars(buffer.data(), buffer.data() + buffer.size(), static_cast<Formatted>(value));
+            } else {
+                if (!std::isfinite(value)) {
+                    return;
+                }
+                end = std::to_chars(buffer.data(), buffer.data() + buffer.size(), value);
+            }
+            if (end.ec == std::errc {}) {
+                out = std::string(buffer.data(), end.ptr);
+            }
+        }
+    });
+    return out;
+}
+
+std::optional<double> field_number(const Composite& element, const CompositeField& field)
+{
+    std::optional<double> out;
+    read_number(element, field, [&out](auto value) { out = static_cast<double>(value); });
+    return out;
+}
 
 std::optional<CompositeAccess> CompositeArray::access() const
 {
@@ -156,3 +237,40 @@ std::span<const uint8_t> CompositeSlice::element_bytes() const noexcept
 }
 
 }
+
+namespace MayaFlux {
+
+AccessorTree members(const Kakshya::CompositeArray& records)
+{
+    AccessorTree tree { .name = "records" };
+    const auto held = std::make_shared<const Kakshya::CompositeArray>(records);
+    const auto& fields = held->layout().fields();
+
+    for (const auto& field : fields) {
+        auto column = std::make_shared<std::vector<double>>();
+        for (size_t i = 0; i < held->size(); ++i) {
+            if (const auto number = Kakshya::field_number(*held->at(i), field)) {
+                column->push_back(*number);
+            }
+        }
+        if (!column->empty() && column->size() == held->size()) {
+            tree.add(accessor<std::vector<double>>(
+                [column]() -> std::optional<std::vector<double>> { return *column; }, {}, field.name));
+        }
+    }
+
+    for (size_t i = 0; i < held->size(); ++i) {
+        AccessorTree record { .name = std::to_string(i) };
+        for (size_t f = 0; f < fields.size(); ++f) {
+            record.add(accessor<std::string>(
+                [held, i, f]() -> std::optional<std::string> {
+                    return Kakshya::field_text(*held->at(i), held->layout().fields()[f]).value_or("");
+                },
+                {}, fields[f].name));
+        }
+        tree.trees.push_back(std::move(record));
+    }
+    return tree;
+}
+
+} // namespace MayaFlux

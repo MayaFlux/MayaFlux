@@ -158,6 +158,8 @@ private:
     bool m_cursor_locked_ui {};
     bool m_lock_uses_raw_ui {};
     bool m_cursor_hidden_ui {};
+    HCURSOR m_cursor_ui {}; ///< The cursor made of m_cursor_image_ui, on the UI thread
+    std::shared_ptr<const CursorImage> m_cursor_image_ui;
     bool m_raw_registered_ui {};
     double m_virtual_x {};
     double m_virtual_y {};

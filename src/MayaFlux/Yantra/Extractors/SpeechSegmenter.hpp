@@ -66,6 +66,8 @@ struct SpeechSettings {
     bool keep_embeddings { false };
 };
 
+MF_DESCRIBE(SpeechSettings)
+
 /**
  * @struct SpeechSegmenterConfig
  * @brief Settings of a SpeechSegmenter.
@@ -81,6 +83,8 @@ struct SpeechSegmenterConfig : ExtractorConfig {
     /** How speech is found and measured. */
     SpeechSettings speech {};
 };
+
+MF_DESCRIBE(SpeechSegmenterConfig)
 
 /**
  * @struct SpeechSegmentation
@@ -113,8 +117,16 @@ struct SpeechSegmentation {
 
 MF_DESCRIBE(SpeechSegmentation)
 
-/** @brief Region attribute: the mean speech probability over the region's range. */
-inline const Facet<double> speech_probability {};
+/**
+ * @struct SpeechPresence
+ * @brief How much of a region is speech, stored on the region.
+ */
+struct SpeechPresence {
+    /** Mean speech probability over the region's range. */
+    double probability { 0.0 };
+};
+
+MF_DESCRIBE(SpeechPresence)
 
 /**
  * @brief The interval scan settings of speech runs, for a recording of the given length.
@@ -264,7 +276,7 @@ struct SpeechVoicing {
  * also is; the speech intervals are what say the sound is speech.
  *
  * OutputType selects the output: Kakshya::RegionGroup (one region per speech
- * interval, the default, each carrying speech_probability) or
+ * interval, the default, each carrying SpeechPresence) or
  * std::vector<Kakshya::DataVariant> (the speech audio, concatenated). The facet SpeechSegmentation is always set. Blocking,
  * one channel, not in the default registry. It must not run on the audio thread.
  */
@@ -275,6 +287,7 @@ public:
     using output_type = Datum<OutputType>;
     using base_type = Extractor<InputType, OutputType>;
     using supports = Supports<SpeechSegmenterConfig>;
+    using records = Supports<SpeechSegmentation>;
 
     static constexpr Target target = targets::vulkan;
 
@@ -485,7 +498,7 @@ private:
             size_t region = 0;
             for (size_t k = 0; k < record.speech.size(); ++k) {
                 if (record.speech[k].second > record.speech[k].first) {
-                    output.data.regions[region++].set(speech_probability, record.confidence[k]);
+                    output.data.regions[region++].set(SpeechPresence { record.confidence[k] });
                 }
             }
             return output;

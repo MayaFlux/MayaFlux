@@ -122,17 +122,35 @@ Config select_operation(E selection, Config config)
 }
 
 /**
- * @brief Applies context settings to an operation
- * @tparam OperationType Type of operation to configure
- * @param operation Operation instance to configure
- * @param ctx Execution context carrying the settings
+ * @brief Give an operation the configs in a context's facets, keeping the method it is set to.
  *
- * The config structs in ctx.facets are merged into the operation.
+ * Each config replaces the stored one whole, except its method, operation or
+ * algorithm selector, for the configs OperationType lists in supports. The
+ * operation keeps what it was given.
  */
 template <typename OperationType>
 void apply_context_parameters(std::shared_ptr<OperationType> operation, const ExecutionContext& ctx)
 {
-    operation->merge_config(ctx.facets);
+    Facets incoming = ctx.facets;
+    if constexpr (requires { typename OperationType::supports; }) {
+        OperationType::supports::each([&]<typename Config>() {
+            const Config* given = ctx.facets.template get<Config>();
+            if (!given) {
+                return;
+            }
+            Config kept = *given;
+            const Config& held = operation->template config<Config>();
+            if constexpr (requires { kept.method = held.method; }) {
+                kept.method = held.method;
+            } else if constexpr (requires { kept.operation = held.operation; }) {
+                kept.operation = held.operation;
+            } else if constexpr (requires { kept.algorithm = held.algorithm; }) {
+                kept.algorithm = held.algorithm;
+            }
+            incoming.set(std::move(kept));
+        });
+    }
+    operation->merge_config(incoming);
 }
 
 } // namespace MayaFlux::Yantra

@@ -533,6 +533,13 @@ void IOManager::write(const std::shared_ptr<Kakshya::SoundStreamContainer>& cont
     const std::string& filepath,
     AVCodecID codec_id)
 {
+    write(container, filepath, SoundWriteOptions { .codec_id = codec_id });
+}
+
+void IOManager::write(const std::shared_ptr<Kakshya::SoundStreamContainer>& container,
+    const std::string& filepath,
+    const SoundWriteOptions& options)
+{
     if (!container) {
         MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
             "write: null container");
@@ -543,17 +550,22 @@ void IOManager::write(const std::shared_ptr<Kakshya::SoundStreamContainer>& cont
     if (!writer->open(filepath,
             container->get_num_channels(),
             container->get_sample_rate(),
-            codec_id)) {
+            options.codec_id, options)) {
         MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
             "write: open failed for '{}': {}", filepath, writer->last_error());
         return;
     }
 
-    writer->write(container->get_data());
+    writer->write(container);
     track_save_task(writer->close());
 }
 
 uint32_t IOManager::capture_output(const std::string& filepath, AVCodecID codec_id)
+{
+    return capture_output(filepath, SoundWriteOptions { .codec_id = codec_id });
+}
+
+uint32_t IOManager::capture_output(const std::string& filepath, const SoundWriteOptions& options)
 {
 
     if (!m_audio_backend_service) {
@@ -574,7 +586,7 @@ uint32_t IOManager::capture_output(const std::string& filepath, AVCodecID codec_
     if (!writer->open(filepath,
             m_stream_info.output.channels,
             m_stream_info.sample_rate,
-            codec_id)) {
+            options.codec_id, options)) {
         MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
             "capture_output: writer open failed for '{}': {}", filepath, writer->last_error());
         return 0;

@@ -7,6 +7,18 @@
 namespace MayaFlux::Reflect::Generated {
 
 template <>
+struct Description<::MayaFlux::Yantra::SpeechPresence> {
+    static constexpr std::string_view name = "MayaFlux::Yantra::SpeechPresence";
+
+    static constexpr auto members()
+    {
+        return std::tuple {
+            Member<&::MayaFlux::Yantra::SpeechPresence::probability> { "probability" },
+        };
+    }
+};
+
+template <>
 struct Description<::MayaFlux::Yantra::SpeechSegmentation> {
     static constexpr std::string_view name = "MayaFlux::Yantra::SpeechSegmentation";
 

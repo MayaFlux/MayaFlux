@@ -227,4 +227,25 @@ std::vector<IntervalScanner::Interval> IntervalScanner::flush()
     return out;
 }
 
+std::vector<size_t> stack_intervals(std::span<const std::pair<uint64_t, uint64_t>> intervals)
+{
+    std::vector<size_t> order(intervals.size());
+    for (size_t i = 0; i < order.size(); ++i)
+        order[i] = i;
+    std::ranges::stable_sort(order, {}, [intervals](size_t i) { return intervals[i].first; });
+
+    std::vector<size_t> out(intervals.size(), 0);
+    std::vector<uint64_t> ends;
+    for (const size_t i : order) {
+        size_t row = 0;
+        while (row < ends.size() && ends[row] >= intervals[i].first)
+            ++row;
+        if (row == ends.size())
+            ends.push_back(0);
+        ends[row] = intervals[i].second;
+        out[i] = row;
+    }
+    return out;
+}
+
 } // namespace MayaFlux::Kinesis::Discrete

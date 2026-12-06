@@ -150,7 +150,10 @@ struct Navigator::State {
         viewed(x, y);
     }
 
-    /** The grab point moves on only once the view does, so small drags add up on a grid. */
+    /**
+     * One axis at a time: across, or up with Shift held. The grab point on it moves
+     * on only once the view does, so small drags add up on a grid.
+     */
     void pan(glm::vec2 to)
     {
         const auto x = across.visible;
@@ -162,11 +165,15 @@ struct Navigator::State {
                 snap_start(axis, grid, extent);
             }
         };
-        drag(across, grabbed->x, to.x, options.grid_across);
-        drag(up, grabbed->y, to.y, options.grid_up);
+        const bool vertical = has_flag(surface.ctx().modifiers(), IO::Modifiers::Shift);
+        if (vertical) {
+            drag(up, grabbed->y, to.y, options.grid_up);
+        } else {
+            drag(across, grabbed->x, to.x, options.grid_across);
+        }
 
         const glm::vec2 from = *grabbed;
-        grabbed = glm::vec2(across.visible == x ? from.x : to.x, up.visible == y ? from.y : to.y);
+        grabbed = glm::vec2(!vertical && across.visible == x ? from.x : to.x, vertical && up.visible == y ? from.y : to.y);
         viewed(x, y);
     }
 };
@@ -220,7 +227,7 @@ Navigator Navigator::attach(
     };
 
     using Type = Core::WindowEventType;
-    listen(Type::MOUSE_BUTTON_PRESSED, IO::MouseButtons::Left, [](State& self, const Core::WindowEvent&, glm::vec2 at) {
+    listen(Type::MOUSE_BUTTON_PRESSED, options.select_button, [](State& self, const Core::WindowEvent&, glm::vec2 at) {
         self.pressed = at;
     });
     listen(Type::MOUSE_BUTTON_PRESSED, IO::MouseButtons::Middle, [](State& self, const Core::WindowEvent&, glm::vec2 at) {
@@ -234,7 +241,7 @@ Navigator Navigator::attach(
             }
         };
     };
-    ctx.subscribe_drag(element, IO::MouseButtons::Left,
+    ctx.subscribe_drag(element, options.select_button,
         dragging(&State::pressed, [](State& self, glm::vec2 at) { self.stretch_to(at); }),
         dragging(&State::pressed, [](State& self, glm::vec2) {
             self.choose(std::nullopt);
@@ -263,6 +270,16 @@ Navigator Navigator::attach(
     Navigator out;
     out.m_state = std::move(state);
     return out;
+}
+
+void Navigator::place(const Kinesis::ViewAxis& across, const Kinesis::ViewAxis& up)
+{
+    if (!*this) {
+        return;
+    }
+    m_state->across = across;
+    m_state->up = up;
+    m_state->mark();
 }
 
 void Navigator::on_view(ViewFn fn)

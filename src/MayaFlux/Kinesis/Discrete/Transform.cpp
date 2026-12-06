@@ -283,7 +283,8 @@ std::vector<double> pitch_synchronous_overlap_add(
     std::span<const double> frequencies,
     double sample_rate,
     double pitch_ratio,
-    double stretch_factor)
+    double stretch_factor,
+    std::span<const double> targets)
 {
     if (data.empty() || !(sample_rate > 0.0) || !(pitch_ratio > 0.0) || !(stretch_factor > 0.0))
         return {};
@@ -312,6 +313,19 @@ std::vector<double> pitch_synchronous_overlap_add(
     const auto size = static_cast<int64_t>(data.size());
     const auto read = [&](int64_t at) {
         return at >= 0 && at < size ? data[static_cast<size_t>(at)] : 0.0;
+    };
+
+    const auto ratio_at = [&](size_t sample) {
+        const size_t wanted = std::min(points, targets.size());
+        if (wanted == 0)
+            return pitch_ratio;
+        const auto upper = std::upper_bound(positions.begin(), positions.begin() + static_cast<std::ptrdiff_t>(wanted), sample);
+        const auto after = static_cast<size_t>(upper - positions.begin());
+        size_t nearest = after == 0 ? 0 : after - 1;
+        if (after > 0 && after < wanted && positions[after] - sample < sample - positions[after - 1])
+            nearest = after;
+        const double source = pitch_at(sample);
+        return targets[nearest] > 0.0 && source > 0.0 ? targets[nearest] / source : pitch_ratio;
     };
 
     std::vector<int64_t> marks { 0 };
@@ -378,7 +392,7 @@ std::vector<double> pitch_synchronous_overlap_add(
             weight[static_cast<size_t>(at)] += window;
         }
 
-        const double step = static_cast<double>(right) / (pitched[nearest] ? pitch_ratio : 1.0);
+        const double step = static_cast<double>(right) / (pitched[nearest] ? ratio_at(static_cast<size_t>(std::max<int64_t>(mark, 0))) : 1.0);
         place += std::max(step, 1.0);
     }
 

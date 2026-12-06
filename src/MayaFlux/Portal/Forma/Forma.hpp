@@ -216,8 +216,9 @@ MAYAFLUX_API uint32_t readout(
 
 /**
  * @brief Open and show a window, and make a Surface on it.
- * @param window The window to make.
+ * @param window The window to make. Its title must not be one in use.
  * @param name Unique name scoping the Surface's event coroutines.
+ * @throws std::runtime_error When no window could be made.
  */
 [[nodiscard]] MAYAFLUX_API Surface create_surface(const Core::WindowCreateInfo& window, std::string name);
 
@@ -356,7 +357,7 @@ MAYAFLUX_API void inspect(const std::shared_ptr<Vruta::Event>& ev, std::string_v
  * @brief Open a window presenting a tree.
  * @param tree What to show.
  * @param title Window title, the tree's name when empty.
- * @param options As present() takes them, such as the editors to offer.
+ * @param options As present() takes them, such as the grips to offer.
  * @return The view, or null when Forma is not running.
  */
 MAYAFLUX_API std::shared_ptr<Presented> inspect(AccessorTree tree, std::string_view title = {}, PresentOptions options = {});
