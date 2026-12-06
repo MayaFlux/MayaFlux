@@ -15,6 +15,17 @@ namespace Forma = Portal::Forma;
 
 namespace {
 
+    /**
+     * The names of the prompts that are open, for every ConfigView. A prompt is a window titled by the value's name
+     * and Forma refuses a title in use, so a value that is asked for twice is asked for once. The prompt calls back
+     * once, on the event thread, which is where it is opened from.
+     */
+    std::set<std::string>& asking()
+    {
+        static std::set<std::string> open;
+        return open;
+    }
+
     constexpr float k_grip_rows = 3.0F;
     constexpr size_t k_long_text = 40;
 
@@ -155,9 +166,9 @@ void ConfigView::build(const Kinesis::AABB2D& box)
     const float split = box.min.x + box.width() * m_list_share;
     const float action = m_actions.empty() ? 0.0F : metrics.row + metrics.gap.y;
     m_list = { .min = { box.min.x + metrics.gap.x, box.min.y + metrics.gap.y },
-        .max = { split - metrics.gap.x, box.max.y - metrics.gap.y } };
-    m_stage = { .min = { split + metrics.gap.x, box.min.y + metrics.gap.y + action },
-        .max = { box.max.x - metrics.gap.x, box.max.y - metrics.gap.y } };
+        .max = { split - metrics.gap.x, box.max.y - metrics.gap.y - action } };
+    m_stage = { .min = { split + metrics.gap.x, box.min.y + metrics.gap.y },
+        .max = { box.max.x - metrics.gap.x, box.max.y - metrics.gap.y - action } };
 
     const glm::vec4 clear { 0.0F };
     m_frame.push_back(Portal::Forma::Pastelle::framed(m_surface, m_list, clear, m_look.edge, 5.0F));
@@ -186,12 +197,12 @@ void ConfigView::build(const Kinesis::AABB2D& box)
     });
 
     m_frame_parts.clear();
-    float at = m_stage.min.x;
+    float at = box.min.x + metrics.gap.x;
     for (const auto& one : m_actions) {
         const float wide = metrics.width_of(one.name);
         const Kinesis::AABB2D place {
-            .min = { at, box.min.y + metrics.gap.y },
-            .max = { at + wide, box.min.y + metrics.gap.y + metrics.row }
+            .min = { at, box.max.y - metrics.gap.y - metrics.row },
+            .max = { at + wide, box.max.y - metrics.gap.y }
         };
         AudioPlayer::button(m_surface, metrics, m_frame, place, one.name, one.run, m_look.control);
         m_frame_parts.emplace_back("action " + one.name, place);
@@ -517,13 +528,23 @@ void ConfigView::ask_text(const std::string& path)
         return;
     }
     const std::weak_ptr<ConfigView> weak = weak_from_this();
-    Forma::ask(value->name, value->text(), [weak, path](const std::optional<std::string>& text) {
-        const auto self = weak.lock();
-        const Accessor* held = self && text ? self->find(path) : nullptr;
-        if (held) {
-            self->m_values->enter(*held, held->decode(*text));
-        }
-    });
+    const std::string name = value->name;
+    if (!asking().insert(name).second) {
+        return;
+    }
+    try {
+        Forma::ask(name, value->text(), [weak, path, name](const std::optional<std::string>& text) {
+            asking().erase(name);
+            const auto self = weak.lock();
+            const Accessor* held = self && text ? self->find(path) : nullptr;
+            if (held) {
+                self->m_values->enter(*held, held->decode(*text));
+            }
+        });
+    } catch (...) {
+        asking().erase(name);
+        throw;
+    }
 }
 
 void ConfigView::press_row(const std::string& path, bool header, glm::vec2 at)

@@ -51,7 +51,8 @@ void AudioEncodeContext::close()
 bool AudioEncodeContext::open(FFmpegMuxContext& mux,
     uint32_t sample_rate,
     uint32_t channels,
-    AVCodecID codec_id)
+    AVCodecID codec_id,
+    const SoundWriteOptions& options)
 {
     m_last_error.clear();
     close();
@@ -64,6 +65,12 @@ bool AudioEncodeContext::open(FFmpegMuxContext& mux,
 
     if (codec_id == AV_CODEC_ID_NONE)
         codec_id = mux.format_context->oformat->audio_codec;
+
+    if (options.bit_depth == 24 && codec_id == AV_CODEC_ID_PCM_S16LE) {
+        codec_id = AV_CODEC_ID_PCM_S24LE;
+    } else if (options.bit_depth == 32 && codec_id == AV_CODEC_ID_PCM_S16LE) {
+        codec_id = AV_CODEC_ID_PCM_F32LE;
+    }
 
     if (codec_id == AV_CODEC_ID_NONE) {
         m_last_error = "container has no default audio codec";
@@ -92,7 +99,20 @@ bool AudioEncodeContext::open(FFmpegMuxContext& mux,
                 >= 0
             && fmts && n_fmts > 0) {
             enc_fmt = fmts[0];
-            for (int i = 0; i < n_fmts; ++i) {
+            const auto wanted = [&](std::initializer_list<AVSampleFormat> order) {
+                for (const AVSampleFormat want : order) {
+                    if (std::find(fmts, fmts + n_fmts, want) != fmts + n_fmts) {
+                        enc_fmt = want;
+                        return true;
+                    }
+                }
+                return false;
+            };
+            const bool chosen = options.bit_depth == 16 ? wanted({ AV_SAMPLE_FMT_S16, AV_SAMPLE_FMT_S16P })
+                : options.bit_depth == 24               ? wanted({ AV_SAMPLE_FMT_S32, AV_SAMPLE_FMT_S32P })
+                : options.bit_depth == 32               ? wanted({ AV_SAMPLE_FMT_FLT, AV_SAMPLE_FMT_FLTP, AV_SAMPLE_FMT_S32, AV_SAMPLE_FMT_S32P })
+                                                        : false;
+            for (int i = 0; !chosen && i < n_fmts; ++i) {
                 if (fmts[i] == AV_SAMPLE_FMT_S16) {
                     enc_fmt = AV_SAMPLE_FMT_S16;
                     break;
@@ -129,6 +149,12 @@ bool AudioEncodeContext::open(FFmpegMuxContext& mux,
         static_cast<int>(channels));
     codec_context->sample_rate = static_cast<int>(enc_rate);
     codec_context->sample_fmt = enc_fmt;
+    if (options.bit_depth == 24 && (enc_fmt == AV_SAMPLE_FMT_S32 || enc_fmt == AV_SAMPLE_FMT_S32P)) {
+        codec_context->bits_per_raw_sample = 24;
+    }
+    if (options.bit_rate > 0) {
+        codec_context->bit_rate = options.bit_rate;
+    }
     codec_context->time_base = { .num = 1, .den = static_cast<int>(enc_rate) };
 
     if (mux.format_context->oformat->flags & AVFMT_GLOBALHEADER)
@@ -351,7 +377,8 @@ bool AudioEncodeContext::send_fifo_frame(FFmpegMuxContext& mux, bool pad_to_fram
         return false;
     }
 
-    if (pad_to_frame_size && read < frame_size) {
+    const bool short_last = (codec_context->codec->capabilities & AV_CODEC_CAP_SMALL_LAST_FRAME) != 0;
+    if (pad_to_frame_size && read < frame_size && !short_last) {
         int pad_samples = frame_size - read;
         int bytes_per_sample = av_get_bytes_per_sample(codec_context->sample_fmt);
         bool is_planar = av_sample_fmt_is_planar(codec_context->sample_fmt);

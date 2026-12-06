@@ -202,6 +202,7 @@ struct AudioSource : std::enable_shared_from_this<AudioSource> {
     std::vector<std::pair<uint32_t, std::shared_ptr<TimeMapWindow>>> map_windows; ///< Time maps in windows of their own
 
     bool editing { false }; ///< Shown by an editor
+    bool for_render { false }; ///< Written to a file by the render pane's lanes
     std::array<bool, 3> hidden {}; ///< The editor's waveform, spectrogram and pitch
 
     [[nodiscard]] MAYAFLUX_API bool sounding() const;
@@ -252,6 +253,21 @@ struct AudioSource : std::enable_shared_from_this<AudioSource> {
      *        when there is none. A sounding voice starts from the beginning.
      */
     MAYAFLUX_API void set_voice_curve(size_t index, std::optional<TimeCurve> curve);
+
+    /**
+     * @brief What a voice sounds, played through offline: a channel of samples for each output, up to the last it is routed to.
+     *        An output it is not routed to is silent, so a channel stays the output it sounds on.
+     *
+     * Its speed, direction, level, loop and time map apply as they do when it plays. A looping voice goes round
+     * @p passes times, and one with a time map lasts that many times the map's seconds, whether it repeats or not. A voice ends on a block of 64
+     * frames, so what it comes to can run up to that much past its end, in silence. Nothing is played and the
+     * voice is left as it was.
+     *
+     * @param index  The voice.
+     * @param passes Times a looping voice goes round, at least 1.
+     * @return Nothing for an index there is no voice at, or a voice with no output.
+     */
+    [[nodiscard]] MAYAFLUX_API std::optional<std::vector<std::vector<double>>> render_voice(size_t index, uint32_t passes = 1) const;
 
     /** @brief The index of the voice with an id. */
     [[nodiscard]] MAYAFLUX_API std::optional<size_t> voice_of(uint32_t id) const;

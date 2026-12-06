@@ -7,6 +7,7 @@
 #include "MayaFlux/Yantra/Data/DataIO.hpp"
 #include "MayaFlux/Yantra/OperationSpec/OperationRegistry.hpp"
 #include "MayaFlux/Yantra/Workflows/Common/AudioPlayer.hpp"
+#include "MayaFlux/Yantra/Workflows/Common/SoundRender.hpp"
 #include "MayaFlux/Yantra/Workflows/Common/StackView.hpp"
 
 namespace MayaFlux::Vruta {
@@ -400,6 +401,91 @@ public:
     [[nodiscard]] std::shared_ptr<Common::AnalysisView> edit_panel() const;
 
     /**
+     * @brief Write the regions of a group of the active source to files, in the background.
+     *
+     * Each region is read as it lies in the source, every channel of it. With config.separate there is a file for each,
+     * named by render_name() from config.path and the region's label. Otherwise there is one file at config.path:
+     * the regions one after the other, or with config.overlap_add those that overlap summed where they lie and
+     * the rest one after the other, each tapered by config.crossfade frames. The length of a file is what the
+     * regions come to. Writing needs VoicedOptions::io. The IOManager finishes the files, which its
+     * wait_for_pending_saves() waits for.
+     *
+     * @return The paths started, empty with no path, no group, no region in the source or no IOManager.
+     */
+    std::vector<std::string> render_regions(const std::shared_ptr<Kakshya::RegionGroup>& group,
+        const Common::SoundRenderConfig& config);
+
+    /**
+     * @brief Write what the voices of the active source sound, in the background, a file for each named by
+     *        render_name() as "voice 1", or with config.separate off one file at config.path, the voices one
+     *        after the other.
+     *
+     * A voice is rendered as it plays, by AudioSource::render_voice(): its speed, direction, level, loop and time map
+     * apply, which render_regions() leaves out because it reads the stream as it lies. A looping voice goes round
+     * config.loop_count times, and for voices that count is not applied again to the file, while the rest of the
+     * shaping is. A file has a channel for each output up to the last its voice is routed to, silent where it is not, so
+     * a channel is the output it sounds on. Joined voices are as wide as the widest, the narrower ones silent beyond
+     * their own outputs.
+     *
+     * @return The paths started, empty without a path, a voice or an IOManager.
+     */
+    std::vector<std::string> render_voices(const Common::SoundRenderConfig& config);
+
+    /**
+     * @brief Write lanes to files, in the background: with config.separate a file for each, named as render_regions()
+     *        names them, else one file at config.path with the lanes one after the other. Lanes of other channel
+     *        counts or rates are not joined, and a lane that is not held is left out.
+     *
+     * A lane is written as it is held: rows waiting in its stack are not applied.
+     *
+     * @return The paths started, empty for what render_regions() gives nothing for, or lanes that cannot be joined.
+     */
+    std::vector<std::string> render_lanes(const std::vector<std::shared_ptr<Common::AudioSource>>& lanes,
+        const Common::SoundRenderConfig& config);
+
+    /**
+     * @brief Record what the engine is playing to config.path until stop_recording(), or for config.seconds when
+     *        that is above 0. Everything sounding on the output is recorded, not only what Voiced plays.
+     * @return False with no path, no IOManager, a recording under way, or no audio backend to record from.
+     */
+    bool record(const Common::SoundRenderConfig& config);
+
+    /** @brief End the recording, which the IOManager then finishes. Nothing without one. */
+    void stop_recording();
+
+    [[nodiscard]] bool recording() const;
+
+    /** @brief The settings the render pane edits, and the toolbar's Record and the pane's buttons render by. */
+    [[nodiscard]] std::shared_ptr<Common::SoundRenderConfig> render_config() const;
+
+    /**
+     * @brief Show or hide the render view, the one view every render is made from, however it was started. It is a
+     *        window of its own, or on a surface with no window the pane that shares its place with the others.
+     *
+     *        A window is made once and holds the lanes there were when it was opened, so showing it again after a
+     *        lane is added or renamed makes it anew.
+     *
+     * It holds the file ("path") and "separate" (a file for each region or lane, else one file of them all). Under
+     * "file" it holds the "codec" by the name FFmpeg gives it (the path's extension names the container, and
+     * "from path" leaves the encoder to it), "bit_depth" and "bit_rate", under "tags" the container's tags, which
+     * are title, artist, album, genre, date, comment, copyright and encoded_by, under "shaping" "loop_count", "normalize" to "peak_db", "fade_in",
+     * "fade_out" and a "tail" of silence, applied to each file written and not to a recording. Under "regions" it holds
+     * "overlap_add" and "crossfade", for the group chosen in the regions pane, under "lanes" a tick for each lane held,
+     * and under "recording" the seconds a recording lasts. Its buttons "render regions",
+     * "render lanes", "render voices" and "record" render the chosen group, the ticked lanes and the voices, and start
+     * or stop a recording of the engine output.
+     * The regions pane's "render", the toolbar's "Record" (which records at once when the pane is already open) and the
+     * Actions menu's "Render" all open it. It shares its place with the stack, the analysis sidebar, the edit panel and
+     * the regions pane, and showing one hides the others.
+     */
+    void show_render(bool shown);
+
+    [[nodiscard]] bool render_shown() const;
+
+    /** @brief The render pane from the next frame it is shown, or null while it is not. */
+    [[nodiscard]] std::shared_ptr<Common::ConfigView> render_panel() const;
+
+    /**
      * @brief What the active source has waiting, in the order it was made, and whether each row is on.
      *
      * A curve drawn, by hand or by draw_level() and draw_pitch(), is a row of its own, and so is each
@@ -446,7 +532,8 @@ public:
      *        Its values are "on" (none, or one of the active source's groups, the marks once any are made),
      *        "each" (one run for each region, else one on all joined), "in_place" (written over the regions),
      *        "overlap_add" (when not in place, the pieces of regions that overlap summed where they lie, the rest joined
-     *        one after the other) and "crossfade" (frames blended or tapered at each end of a piece). Its "operations"
+     *        one after the other) and "crossfade" (frames blended or tapered at each end of a piece). Its "render"
+     *        opens the render pane, which renders the group chosen here. Its "operations"
      *        button opens an operations view of its own, a window or on a surface with none a picker folded in
      *        under the values, whose apply runs on the regions of the group chosen. The toolbar's "operations"
      *        is left to the selection or the whole stream. The toolbar's Actions menu does the same as this. It

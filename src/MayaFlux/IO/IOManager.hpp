@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Audio/SoundWriteOptions.hpp"
 #include "Image/ImageDecodeOptions.hpp"
 #include "Image/ImageWriter.hpp"
 
@@ -315,6 +316,13 @@ public:
         AVCodecID codec_id = AV_CODEC_ID_NONE);
 
     /**
+     * @brief write() with the codec, bit depth, bit rate and tags of @p options.
+     */
+    void write(const std::shared_ptr<Kakshya::SoundStreamContainer>& container,
+        const std::string& filepath,
+        const SoundWriteOptions& options);
+
+    /**
      * @brief Begin continuous capture of live audio output to a file.
      *
      * Registers an observer with AudioBackendService. Each output cycle the
@@ -330,6 +338,11 @@ public:
      */
     [[nodiscard]] uint32_t capture_output(const std::string& filepath,
         AVCodecID codec_id = AV_CODEC_ID_NONE);
+
+    /**
+     * @brief capture_output() with the codec, bit depth, bit rate and tags of @p options.
+     */
+    [[nodiscard]] uint32_t capture_output(const std::string& filepath, const SoundWriteOptions& options);
 
     /**
      * @brief Stop a running audio capture and finalise the file.

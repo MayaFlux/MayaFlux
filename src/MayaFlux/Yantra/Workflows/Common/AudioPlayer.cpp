@@ -3,6 +3,8 @@
 
 #include "RegionView.hpp"
 
+#include "MayaFlux/Buffers/AudioBuffer.hpp"
+#include "MayaFlux/Buffers/Container/StreamSliceProcessor.hpp"
 #include "MayaFlux/Kakshya/NDData/VertexFormats.hpp"
 #include "MayaFlux/Kinesis/Discrete/IntervalScan.hpp"
 #include "MayaFlux/Kinesis/Discrete/Transform.hpp"
@@ -400,6 +402,62 @@ std::optional<Kakshya::StreamSlice> AudioSource::slice_of(const AudioVoice& voic
         }
     }
     return slice;
+}
+
+std::optional<std::vector<std::vector<double>>> AudioSource::render_voice(size_t index, uint32_t passes) const
+{
+    if (index >= voices.size() || !stream || voices[index].seats.empty()) {
+        return std::nullopt;
+    }
+    constexpr uint32_t k_block = 64;
+    const AudioVoice& voice = voices[index];
+    const uint32_t laps = std::max(passes, 1U);
+
+    const uint64_t first = voice.setting.start_frame;
+    const uint64_t end = voice.setting.end_frame == 0 ? length : std::min(voice.setting.end_frame, length);
+    const double once = voice.curve ? voice.curve->seconds
+                                    : static_cast<double>(end > first ? end - first : 0) / std::max(std::abs(voice.velocity ? *voice.velocity : rate), 1.0e-9);
+    const auto room = static_cast<size_t>(std::ceil(once * static_cast<double>(laps) * rate)) + k_block;
+
+    uint32_t width = 0;
+    for (const auto& seat : voice.seats) {
+        width = std::max(width, seat.output + 1);
+    }
+    std::vector<std::vector<double>> out(width);
+    bool sounded = false;
+    for (const auto& seat : voice.seats) {
+        auto slice = slice_of(voice, seat);
+        if (!slice) {
+            continue;
+        }
+        if (slice->looping) {
+            slice->loop_count = laps;
+        }
+        const auto block = std::make_shared<Buffers::AudioBuffer>(seat.output, k_block);
+        block->resize(k_block);
+        const auto reader = std::make_shared<Buffers::StreamSliceProcessor>();
+        reader->on_attach(block);
+        reader->load(0, std::move(*slice));
+        reader->bind(0);
+
+        std::vector<double> heard;
+        while (reader->any_active() && heard.size() < room) {
+            reader->processing_function(block);
+            const auto& data = block->get_data();
+            heard.insert(heard.end(), data.begin(), data.end());
+        }
+        reader->on_detach(block);
+        out[seat.output] = std::move(heard);
+        sounded = true;
+    }
+    if (!sounded) {
+        return std::nullopt;
+    }
+    const size_t longest = std::ranges::max(out | std::views::transform([](const auto& one) { return one.size(); }));
+    for (auto& one : out) {
+        one.resize(longest, 0.0);
+    }
+    return out;
 }
 
 /** The slot taken is the lowest free on that output, so its slots stay without gaps. */

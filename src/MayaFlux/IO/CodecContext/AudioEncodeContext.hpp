@@ -2,6 +2,8 @@
 
 #include "FFmpegMuxContext.hpp"
 
+#include "MayaFlux/IO/Audio/SoundWriteOptions.hpp"
+
 extern "C" {
 #include <libavcodec/avcodec.h>
 struct AVAudioFifo;
@@ -68,12 +70,14 @@ public:
      * @param sample_rate PCM sample rate in Hz.
      * @param channels    Number of interleaved channels.
      * @param codec_id    Encoder override; AV_CODEC_ID_NONE = container default.
+     * @param options     Bit depth and bit rate, where the encoder has a choice; its codec_id is not read.
      * @return True on success; false sets the internal error string.
      */
     bool open(FFmpegMuxContext& mux,
         uint32_t sample_rate,
         uint32_t channels,
-        AVCodecID codec_id);
+        AVCodecID codec_id,
+        const SoundWriteOptions& options = {});
 
     /**
      * @brief Release all owned resources.
@@ -116,7 +120,8 @@ public:
     /**
      * @brief Flush the FIFO remainder and encoder internal delay to the mux.
      *
-     * Pads the final partial FIFO frame with silence if needed, sends it,
+     * Pads the final partial FIFO frame with silence if the encoder needs whole frames, and sends it as it is
+     * if it takes a short last one (FLAC does), so the file is as long as what was written. Sends it,
      * then sends a null frame to signal EOS to the encoder and drains all
      * buffered output packets. Call once before FFmpegMuxContext::close().
      *

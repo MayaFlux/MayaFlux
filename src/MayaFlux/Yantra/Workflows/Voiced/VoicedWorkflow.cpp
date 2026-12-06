@@ -2,6 +2,7 @@
 
 #include "MayaFlux/Buffers/BufferManager.hpp"
 #include "MayaFlux/Core/GlobalGraphicsInfo.hpp"
+#include "MayaFlux/IO/IOManager.hpp"
 #include "MayaFlux/Kakshya/Source/StreamSlice.hpp"
 #include "MayaFlux/Kinesis/Discrete/Resample.hpp"
 #include "MayaFlux/Kinesis/Discrete/Taper.hpp"
@@ -246,6 +247,16 @@ struct VoicedWorkflow::State {
     std::shared_ptr<Common::AnalysisView> analysis_view; ///< The methods that can be drawn, in the column
     bool analysis_shown { false };
     std::shared_ptr<Common::AnalysisView> edit_view; ///< The operations an edit can be made of
+    std::shared_ptr<Common::SoundRenderConfig> render_settings { std::make_shared<Common::SoundRenderConfig>() }; ///< What the render pane edits
+    std::shared_ptr<Common::ConfigView> render_view; ///< Those settings, with the buttons that render by them
+    bool render_shown { false };
+    std::unique_ptr<Common::ConfigWindow> render_window; ///< The render view, in a window of its own
+    std::optional<uint32_t> recording; ///< The IOManager's id of the capture of the engine output, while there is one
+    std::chrono::steady_clock::time_point recording_since;
+    double recording_seconds { 0.0 }; ///< How long that capture is to last, 0 until stopped
+    std::string recording_path;
+    std::string note; ///< What the last render or recording said, shown beside the toolbar
+    std::string render_laid; ///< What the render pane was made for
     bool edit_shown { false };
     std::vector<size_t> edit_picks; ///< Offers picked for the next edit row, in the order picked
     std::optional<size_t> new_row; ///< A row of the stack to select when it is next laid out
@@ -798,6 +809,10 @@ struct VoicedWorkflow::State {
         if (edit_view) {
             edit_view->clear();
         }
+        if (render_view) {
+            render_view->clear();
+            render_view.reset();
+        }
         if (regions_view) {
             regions_view->clear();
             regions_view.reset();
@@ -812,7 +827,7 @@ struct VoicedWorkflow::State {
         built_extent = surface->extent();
         editor_tools = editing_active();
         metrics = AudioPlayer::Metrics::of(*surface);
-        const float beside = editor_tools && (column_shown || stack_shown || analysis_shown || regions_shown || edit_shown)
+        const float beside = editor_tools && (column_shown || stack_shown || analysis_shown || regions_shown || edit_shown || render_shown)
             ? std::min(panel_pixels * metrics.pixel.x, 0.95F) + metrics.gap.x
             : 0.0F;
         edge = 1.0F - metrics.margin.x - beside;
@@ -863,6 +878,8 @@ struct VoicedWorkflow::State {
                 state.mark();
             } }, plain);
 
+        tool("Record", recording ? "Stop rec" : "Record", [](State& state) { state.record_pressed(); }, recording ? lit : plain);
+
         if (editor_tools) {
             tool("Focus", "Focus", [](State& state) { static_cast<void>(state.focus()); }, plain);
             if (editable) {
@@ -899,6 +916,18 @@ struct VoicedWorkflow::State {
             analysis_view->build({ .min = { edge + metrics.gap.x, -1.0F + metrics.margin.y },
                 .max = { 1.0F - metrics.margin.x, highest } });
         }
+        if (editor_tools && render_shown && !column_shown) {
+            render_view = make_render_view();
+            const float highest = toolbar_box(0.0F, 0.0F).min.y - metrics.margin.y;
+            const Kinesis::AABB2D box { .min = { edge + metrics.gap.x, -1.0F + metrics.margin.y },
+                .max = { 1.0F - metrics.margin.x, highest } };
+            const float below = pane_heading(box, "render",
+                { { recording ? "stop" : "record", [](State& state) { state.record_now(); } },
+                    { "lanes", [](State& state) { static_cast<void>(state.render_picked_lanes()); } },
+                    { "regions", [](State& state) { state.render_chosen(); } } },
+                [](State& state) { state.show_render(false); });
+            render_view->build({ .min = box.min, .max = { box.max.x, below } });
+        }
         if (editor_tools && edit_shown && !column_shown) {
             if (!edit_view) {
                 edit_view = make_edit_view();
@@ -934,8 +963,16 @@ struct VoicedWorkflow::State {
             const Kinesis::AABB2D close_box { .min = { box.max.x - square, box.max.y - metrics.row }, .max = box.max };
             const Kinesis::AABB2D picker_box { .min = { close_box.min.x - metrics.gap.x - picker, box.max.y - metrics.row },
                 .max = { close_box.min.x - metrics.gap.x, box.max.y } };
+            const float renderer = metrics.width_of("render");
+            const Kinesis::AABB2D render_box { .min = { picker_box.min.x - metrics.gap.x - renderer, box.max.y - metrics.row },
+                .max = { picker_box.min.x - metrics.gap.x, box.max.y } };
             AudioPlayer::label(*surface, metrics, fixed,
-                { .min = { box.min.x, box.max.y - metrics.row }, .max = { picker_box.min.x - metrics.gap.x, box.max.y } }, "regions", look.heading);
+                { .min = { box.min.x, box.max.y - metrics.row }, .max = { render_box.min.x - metrics.gap.x, box.max.y } }, "regions", look.heading);
+            AudioPlayer::button(*surface, metrics, fixed, render_box, "render", [weak = self] {
+                if (const auto state = weak.lock(); state && !state->closed) {
+                    state->show_render(true);
+                }
+            });
             const bool picking = regions_operations_shown || (regions_operations_window && regions_operations_window->open());
             AudioPlayer::button(*surface, metrics, fixed, picker_box, "operations", [weak = self] {
                 if (const auto state = weak.lock(); state && !state->closed) {
@@ -957,7 +994,7 @@ struct VoicedWorkflow::State {
                 regions_view->build({ .min = box.min, .max = { box.max.x, below } });
             }
         }
-        if (editor_tools && (column_shown || stack_shown || analysis_shown || regions_shown || edit_shown)) {
+        if (editor_tools && (column_shown || stack_shown || analysis_shown || regions_shown || edit_shown || render_shown)) {
             const float grab = 4.0F * metrics.pixel.x;
             AudioPlayer::divider(*surface, panel_divider,
                 { .min = { edge - grab, -1.0F + metrics.margin.y },
@@ -992,6 +1029,8 @@ struct VoicedWorkflow::State {
         } else if (which == Menu::Actions) {
             rows.push_back({ .label = "Stack", .checked = stack_shown,
                 .act = [](State& state) { state.show_stack(!state.stack_shown); }, .closes = true });
+            rows.push_back({ .label = "Render", .checked = render_open(),
+                .act = [](State& state) { state.show_render(!state.render_open()); }, .closes = true });
             rows.push_back({ .label = "Regions", .checked = regions_shown,
                 .act = [](State& state) { state.show_regions(!state.regions_shown); }, .closes = true });
             rows.push_back({ .label = "Apply", .checked = std::nullopt,
@@ -1136,6 +1175,7 @@ struct VoicedWorkflow::State {
                 analysis_shown = false;
                 regions_shown = false;
                 edit_shown = false;
+                render_shown = false;
             }
             rechrome = true;
         }
@@ -1148,9 +1188,540 @@ struct VoicedWorkflow::State {
                 stack_shown = false;
                 regions_shown = false;
                 edit_shown = false;
+                render_shown = false;
             }
             rechrome = true;
         }
+    }
+
+    // ---- render ----
+
+    using RenderFile = std::tuple<std::string, Planar, double>;
+
+    /**
+     * Pieces of regions laid in one signal: those whose regions overlap are summed where they lie, and the rest
+     * follow one another with no gap. The parts are in the order of their starts. Gives the signal and where each
+     * piece begins in it, each tapered by @p crossfade frames at both ends, none for 0.
+     */
+    [[nodiscard]] static std::pair<Planar, std::vector<uint64_t>> overlapped(
+        const std::vector<std::pair<Stretch, const Planar*>>& parts, size_t channels, uint32_t crossfade)
+    {
+        Planar mixed(channels);
+        std::vector<uint64_t> offsets;
+        bool open = false;
+        uint64_t base = 0;
+        uint64_t used = 0;
+        uint64_t cluster_first = 0;
+        uint64_t cluster_last = 0;
+        for (const auto& [over, piece] : parts) {
+            if (!open || over.first >= cluster_last) {
+                base += used;
+                used = 0;
+                cluster_first = over.first;
+                cluster_last = over.second;
+                open = true;
+            } else {
+                cluster_last = std::max(cluster_last, over.second);
+            }
+            const uint64_t length = piece->empty() ? 0 : piece->front().size();
+            const uint64_t at = base + (over.first - cluster_first);
+            used = std::max(used, at + length - base);
+            const auto weight = crossfade > 0 ? Kinesis::Discrete::trapezoid(length, crossfade) : std::vector<double> {};
+            for (size_t channel = 0; channel < channels && channel < piece->size(); ++channel) {
+                mixed[channel].resize(std::max<size_t>(mixed[channel].size(), at + length), 0.0);
+                for (uint64_t k = 0; k < length; ++k) {
+                    mixed[channel][at + k] += (*piece)[channel][k] * (weight.empty() ? 1.0 : weight[k]);
+                }
+            }
+            offsets.push_back(at);
+        }
+        return { std::move(mixed), std::move(offsets) };
+    }
+
+    /** What a render of the regions of a group makes, by the settings, each with the name it is to have. */
+    [[nodiscard]] static std::vector<RenderFile> region_files(const AudioSource& source, const Kakshya::RegionGroup& group,
+        const Common::SoundRenderConfig& config)
+    {
+        std::vector<std::pair<Stretch, Planar>> given;
+        std::vector<std::string> labels;
+        for (const auto& region : group.regions) {
+            if (const auto stretch = stretch_of(region, source.length)) {
+                given.emplace_back(*stretch, read_frames(*source.stream, *stretch));
+                labels.push_back(region.label.value_or(""));
+            }
+        }
+        std::vector<RenderFile> out;
+        if (given.empty()) {
+            return out;
+        }
+        if (config.separate) {
+            for (size_t i = 0; i < given.size(); ++i) {
+                out.emplace_back(Common::render_name(config.path, labels[i], i), std::move(given[i].second), source.rate);
+            }
+        } else if (config.overlap_add) {
+            std::vector<size_t> order(given.size());
+            std::iota(order.begin(), order.end(), size_t { 0 });
+            std::ranges::sort(order, {}, [&given](size_t i) { return given[i].first.first; });
+            std::vector<std::pair<Stretch, const Planar*>> parts;
+            for (const size_t i : order) {
+                parts.emplace_back(given[i].first, &given[i].second);
+            }
+            out.emplace_back(config.path, overlapped(parts, given.front().second.size(), config.crossfade).first, source.rate);
+        } else {
+            out.emplace_back(config.path, joined(given), source.rate);
+        }
+        return out;
+    }
+
+    /**
+     * What a render of lanes makes: each on its own, or all of them one after the other. Nothing, with the reason in
+     * @p why, for lanes that cannot be joined because their channels or rates differ.
+     */
+    [[nodiscard]] static std::optional<std::vector<RenderFile>> lane_files(
+        const std::vector<std::shared_ptr<AudioSource>>& lanes, const Common::SoundRenderConfig& config, std::string& why)
+    {
+        std::vector<RenderFile> out;
+        if (lanes.empty()) {
+            why = "there is no lane to render";
+            return std::nullopt;
+        }
+        if (config.separate || lanes.size() == 1) {
+            for (size_t i = 0; i < lanes.size(); ++i) {
+                out.emplace_back(lanes.size() == 1 ? config.path : Common::render_name(config.path, lanes[i]->name, i),
+                    read_frames(*lanes[i]->stream, { 0, lanes[i]->length }), lanes[i]->rate);
+            }
+            return out;
+        }
+        Planar whole;
+        for (const auto& lane : lanes) {
+            auto all = read_frames(*lane->stream, { 0, lane->length });
+            if (whole.empty()) {
+                whole = std::move(all);
+            } else if (all.size() != whole.size() || lane->rate != lanes.front()->rate) {
+                why = "lanes of other channel counts or rates cannot be joined into one file";
+                return std::nullopt;
+            } else {
+                for (size_t channel = 0; channel < whole.size(); ++channel) {
+                    whole[channel].insert(whole[channel].end(), all[channel].begin(), all[channel].end());
+                }
+            }
+        }
+        out.emplace_back(config.path, std::move(whole), lanes.front()->rate);
+        return out;
+    }
+
+    void say(std::string message)
+    {
+        note = std::move(message);
+        describe();
+    }
+
+    /** Start writing each file, in the background, and say which were started. */
+    std::vector<std::string> write_files(std::vector<RenderFile> files, const Common::SoundRenderConfig& config)
+    {
+        std::vector<std::string> paths;
+        if (!options.io) {
+            say("there is no IOManager to write with");
+            return paths;
+        }
+        for (auto& [path, channels, rate] : files) {
+            if (channels.empty() || channels.front().empty()) {
+                continue;
+            }
+            Common::shape(channels, rate, config);
+            options.io->write(std::shared_ptr<Kakshya::SoundStreamContainer>(stream_of(channels, rate)), path, Common::write_options(config));
+            paths.push_back(path);
+        }
+        say(paths.empty() ? std::string("nothing was written")
+                          : std::format("rendering {} file{}, the first {}", paths.size(), paths.size() == 1 ? "" : "s", paths.front()));
+        return paths;
+    }
+
+    std::vector<std::string> render_regions(const std::shared_ptr<Kakshya::RegionGroup>& group, const Common::SoundRenderConfig& config)
+    {
+        const auto here = active;
+        if (config.path.empty()) {
+            say("set a path to render to");
+            return {};
+        }
+        if (!here || !group) {
+            say("choose a group of regions to render");
+            return {};
+        }
+        auto files = region_files(*here, *group, config);
+        if (files.empty()) {
+            say("the group has no regions in this stream");
+            return {};
+        }
+        return write_files(std::move(files), config);
+    }
+
+    /**
+     * The render pane's "regions": the chosen group, by the render pane's own choices, a file for each region with
+     * "separate", else one file laid as a new lane is made from them, with "overlap_add" and "crossfade".
+     */
+    void render_chosen()
+    {
+        const auto group = active ? active->chosen : nullptr;
+        if (!group || group->regions.empty()) {
+            say("choose a group under on");
+            return;
+        }
+        static_cast<void>(render_regions(group, *render_settings));
+    }
+
+    std::vector<std::string> render_lanes(const std::vector<std::shared_ptr<AudioSource>>& asked, const Common::SoundRenderConfig& config)
+    {
+        if (config.path.empty()) {
+            say("set a path to render to");
+            return {};
+        }
+        std::vector<std::shared_ptr<AudioSource>> lanes;
+        std::ranges::copy_if(asked, std::back_inserter(lanes), [this](const auto& lane) { return holds(lane); });
+        std::string why;
+        auto files = lane_files(lanes, config, why);
+        if (!files) {
+            say(why);
+            return {};
+        }
+        return write_files(std::move(*files), config);
+    }
+
+    /** What every voice of the active source sounds, a file for each, or all of them one after the other. */
+    std::vector<std::string> render_voices(const Common::SoundRenderConfig& config)
+    {
+        if (config.path.empty()) {
+            say("set a path to render to");
+            return {};
+        }
+        if (!active || active->voices.empty()) {
+            say("there is no voice to render");
+            return {};
+        }
+        std::vector<RenderFile> files;
+        Planar whole;
+        const size_t count = active->voices.size();
+        for (size_t i = 0; i < count; ++i) {
+            auto heard = active->render_voice(i, std::max(config.loop_count, 1U));
+            if (!heard) {
+                continue;
+            }
+            if (config.separate || count == 1) {
+                files.emplace_back(count == 1 ? config.path : Common::render_name(config.path, std::format("voice {}", i + 1), i),
+                    std::move(*heard), active->rate);
+            } else if (whole.empty()) {
+                whole = std::move(*heard);
+            } else {
+                const size_t width = std::max(whole.size(), heard->size());
+                const size_t before = whole.front().size();
+                const size_t added = heard->front().size();
+                whole.resize(width, std::vector<double>(before, 0.0));
+                for (size_t channel = 0; channel < width; ++channel) {
+                    if (channel < heard->size()) {
+                        whole[channel].insert(whole[channel].end(), (*heard)[channel].begin(), (*heard)[channel].end());
+                    } else {
+                        whole[channel].resize(before + added, 0.0);
+                    }
+                }
+            }
+        }
+        if (!whole.empty()) {
+            files.emplace_back(config.path, std::move(whole), active->rate);
+        }
+        if (files.empty()) {
+            say("no voice has an output to render");
+            return {};
+        }
+        Common::SoundRenderConfig shaped = config;
+        shaped.loop_count = 1;
+        return write_files(std::move(files), shaped);
+    }
+
+    /** The render pane's lanes: those ticked there, in the order held. */
+    std::vector<std::string> render_picked_lanes()
+    {
+        std::vector<std::shared_ptr<AudioSource>> picked;
+        std::ranges::copy_if(sources, std::back_inserter(picked), [](const auto& lane) { return lane->for_render; });
+        if (picked.empty()) {
+            say("tick the lanes to render under lanes");
+            return {};
+        }
+        return render_lanes(picked, *render_settings);
+    }
+
+    /** The toolbar's Record: stops a recording, else opens the render pane, and once it is open records by its path. */
+    void record_pressed()
+    {
+        if (recording) {
+            stop_recording();
+        } else if (render_open()) {
+            record_now();
+        } else {
+            show_render(true);
+        }
+    }
+
+    /** The render pane's record: stops a recording, else starts one by the pane's path. */
+    void record_now()
+    {
+        if (recording) {
+            stop_recording();
+        } else if (render_settings->path.empty()) {
+            say("set a path under render, then press record");
+        } else {
+            static_cast<void>(start_recording(*render_settings));
+        }
+    }
+
+    /** Record what the engine is playing to the config's path, until stopped or its seconds have gone. */
+    bool start_recording(const Common::SoundRenderConfig& config)
+    {
+        if (recording) {
+            return false;
+        }
+        if (config.path.empty()) {
+            say("set a path to record to");
+            return false;
+        }
+        if (!options.io) {
+            say("there is no IOManager to record with");
+            return false;
+        }
+        const uint32_t id = options.io->capture_output(config.path, Common::write_options(config));
+        if (id == 0) {
+            say("the engine output could not be recorded");
+            return false;
+        }
+        recording = id;
+        recording_since = std::chrono::steady_clock::now();
+        recording_seconds = config.seconds;
+        recording_path = config.path;
+        rechrome = true;
+        say("recording to " + config.path);
+        return true;
+    }
+
+    void stop_recording()
+    {
+        if (!recording) {
+            return;
+        }
+        const uint32_t id = *std::exchange(recording, std::nullopt);
+        if (options.io) {
+            options.io->stop_audio_capture(id);
+        }
+        rechrome = true;
+        if (closed) {
+            note = "recorded " + recording_path;
+        } else {
+            say("recorded " + recording_path);
+        }
+    }
+
+    [[nodiscard]] std::string render_signature() const
+    {
+        std::string out;
+        for (const auto& lane : sources) {
+            out += "|" + lane->name;
+        }
+        return out;
+    }
+
+    /** The render pane: the file and whether it is one or several, then the lanes to render and a recording. */
+    [[nodiscard]] AccessorTree render_tree()
+    {
+        const auto field = [config = render_settings]<typename T>(std::string name, T Common::SoundRenderConfig::* member) {
+            return Accessor::make<T>(
+                [config, member]() -> std::optional<T> { return config.get()->*member; },
+                [config, member](const T& value) { config.get()->*member = value; },
+                std::move(name));
+        };
+
+        AccessorTree tree;
+        tree.name = "render";
+        tree.add(Accessor::make<std::string>(
+            [weak = self]() -> std::optional<std::string> {
+                const auto state = weak.lock();
+                return state ? state->note : std::string {};
+            },
+            nullptr, "status"));
+        tree.add(field("path", &Common::SoundRenderConfig::path));
+        tree.add(field("separate", &Common::SoundRenderConfig::separate));
+
+        auto codec = Accessor::make<std::string>(
+            [config = render_settings]() -> std::optional<std::string> {
+                return config->codec_id == AV_CODEC_ID_NONE ? std::string("from path") : std::string(avcodec_get_name(config->codec_id));
+            },
+            [config = render_settings](const std::string& name) {
+                const AVCodecDescriptor* found = avcodec_descriptor_get_by_name(name.c_str());
+                config->codec_id = found ? found->id : AV_CODEC_ID_NONE;
+            },
+            "codec");
+
+        AccessorTree file { .name = "file" };
+        file.add(std::move(codec));
+        file.add(field("bit_depth", &Common::SoundRenderConfig::bit_depth));
+        file.add(field("bit_rate", &Common::SoundRenderConfig::bit_rate));
+        tree.trees.push_back(std::move(file));
+
+        const auto tagged = [config = render_settings](std::string key) {
+            const auto find = [](IO::ContainerTags& tags, const std::string& of) {
+                return std::ranges::find(tags.entries, of, &std::pair<std::string, std::string>::first);
+            };
+            return Accessor::make<std::string>(
+                [config, key, find]() -> std::optional<std::string> {
+                    const auto at = find(config->tags, key);
+                    return at == config->tags.entries.end() ? std::string {} : at->second;
+                },
+                [config, key, find](const std::string& value) {
+                    const auto at = find(config->tags, key);
+                    if (at != config->tags.entries.end()) {
+                        value.empty() ? static_cast<void>(config->tags.entries.erase(at)) : static_cast<void>(at->second = value);
+                    } else if (!value.empty()) {
+                        config->tags.entries.emplace_back(key, value);
+                    }
+                },
+                key);
+        };
+        AccessorTree tags { .name = "tags" };
+        for (const char* key : { "title", "artist", "album", "genre", "date", "comment", "copyright", "encoded_by" }) {
+            tags.add(tagged(key));
+        }
+        tree.trees.push_back(std::move(tags));
+
+        AccessorTree shaping { .name = "shaping" };
+        shaping.add(field("loop_count", &Common::SoundRenderConfig::loop_count));
+        shaping.add(field("normalize", &Common::SoundRenderConfig::normalize));
+        shaping.add(field("peak_db", &Common::SoundRenderConfig::peak_db));
+        shaping.add(field("fade_in", &Common::SoundRenderConfig::fade_in));
+        shaping.add(field("fade_out", &Common::SoundRenderConfig::fade_out));
+        shaping.add(field("tail", &Common::SoundRenderConfig::tail));
+        tree.trees.push_back(std::move(shaping));
+
+        AccessorTree regions { .name = "regions" };
+        regions.add(Accessor::make<std::string>(
+            [weak = self]() -> std::optional<std::string> {
+                const auto state = weak.lock();
+                const auto group = state && state->active ? state->active->chosen : nullptr;
+                return group ? (group->name.empty() ? std::string("group") : group->name) : std::string("none chosen, see on in the regions pane");
+            },
+            nullptr, "group"));
+        regions.add(field("overlap_add", &Common::SoundRenderConfig::overlap_add));
+        regions.add(field("crossfade", &Common::SoundRenderConfig::crossfade));
+        tree.trees.push_back(std::move(regions));
+
+        AccessorTree lanes { .name = "lanes" };
+        std::vector<std::string> named;
+        for (const auto& lane : sources) {
+            std::string name = lane->name;
+            for (size_t again = 2; std::ranges::find(named, name) != named.end(); ++again) {
+                name = std::format("{} {}", lane->name, again);
+            }
+            named.push_back(name);
+            lanes.add(Accessor::make<bool>(
+                [weak = std::weak_ptr<AudioSource>(lane)]() -> std::optional<bool> {
+                    const auto held = weak.lock();
+                    return held ? std::optional<bool>(held->for_render) : std::nullopt;
+                },
+                [weak = std::weak_ptr<AudioSource>(lane)](const bool& on) {
+                    if (const auto held = weak.lock()) {
+                        held->for_render = on;
+                    }
+                },
+                name));
+        }
+        tree.trees.push_back(std::move(lanes));
+
+        AccessorTree record { .name = "recording" };
+        record.add(field("seconds", &Common::SoundRenderConfig::seconds));
+        tree.trees.push_back(std::move(record));
+
+        render_laid = render_signature();
+        return tree;
+    }
+
+    [[nodiscard]] std::shared_ptr<Common::ConfigView> make_render_view()
+    {
+        return std::make_shared<Common::ConfigView>(*surface, render_tree());
+    }
+
+    /** The render view's buttons, for the window it is shown in. */
+    [[nodiscard]] std::vector<Common::ConfigAction> render_actions()
+    {
+        const auto act = [weak = self](void (*run)(State&)) {
+            return [weak, run] {
+                if (const auto state = weak.lock(); state && !state->closed) {
+                    run(*state);
+                }
+            };
+        };
+        return {
+            { .name = "render regions", .run = act([](State& state) { state.render_chosen(); }) },
+            { .name = "render lanes", .run = act([](State& state) { static_cast<void>(state.render_picked_lanes()); }) },
+            { .name = "render voices", .run = act([](State& state) { static_cast<void>(state.render_voices(*state.render_settings)); }) },
+            { .name = recording ? "stop recording" : "record", .run = act([](State& state) { state.record_now(); }) },
+        };
+    }
+
+    [[nodiscard]] bool render_open() const
+    {
+        return render_shown || (render_window && render_window->open());
+    }
+
+    void show_render(bool shown)
+    {
+        if (surface && surface->window()) {
+            if (!shown) {
+                render_window.reset();
+            } else if (!render_window || !render_window->open() || render_signature() != render_laid) {
+                render_window = std::make_unique<Common::ConfigWindow>(render_tree(), render_actions(), "Render");
+            }
+            return;
+        }
+        if (std::exchange(render_shown, shown) != shown) {
+            if (shown) {
+                stack_shown = false;
+                analysis_shown = false;
+                regions_shown = false;
+                edit_shown = false;
+            }
+            rechrome = true;
+        }
+    }
+
+    /**
+     * Draw the ground of a pane in a box, its title, a button for each of @p buttons from the right, and a close
+     * icon. Gives where the pane's contents may begin, the height of the heading below the top.
+     */
+    float pane_heading(const Kinesis::AABB2D& box, const std::string& title,
+        const std::vector<std::pair<std::string, void (*)(State&)>>& buttons, void (*close)(State&))
+    {
+        const auto& look = Common::palette();
+        AudioPlayer::dress(*surface, fixed,
+            { .min = { box.min.x - metrics.pad.x, box.min.y - metrics.pad.y }, .max = { box.max.x + metrics.pad.x, box.max.y + metrics.pad.y } },
+            look.ground, 6.0F);
+        const std::string cross = Portal::Text::icon_or(Portal::Text::Icon::Close, "x");
+        const float square = metrics.width_of(cross);
+        const Kinesis::AABB2D close_box { .min = { box.max.x - square, box.max.y - metrics.row }, .max = box.max };
+        float names_end = close_box.min.x - metrics.gap.x;
+        for (const auto& [caption, act] : buttons) {
+            const float wide = metrics.width_of(caption);
+            const Kinesis::AABB2D at { .min = { names_end - wide, box.max.y - metrics.row }, .max = { names_end, box.max.y } };
+            AudioPlayer::button(*surface, metrics, fixed, at, caption, [weak = self, act] {
+                if (const auto state = weak.lock(); state && !state->closed) {
+                    act(*state);
+                }
+            });
+            names_end = at.min.x - metrics.gap.x;
+        }
+        AudioPlayer::label(*surface, metrics, fixed,
+            { .min = { box.min.x, box.max.y - metrics.row }, .max = { names_end, box.max.y } }, title, look.heading);
+        AudioPlayer::button(*surface, metrics, fixed, close_box, cross, [weak = self, close] {
+            if (const auto state = weak.lock(); state && !state->closed) {
+                close(*state);
+            }
+        });
+        return box.max.y - metrics.row - metrics.gap.y;
     }
 
     /** Move the edge between the views and the column to where the pointer is, within what the window can hold. */
@@ -1171,6 +1742,7 @@ struct VoicedWorkflow::State {
                 stack_shown = false;
                 analysis_shown = false;
                 regions_shown = false;
+                render_shown = false;
             }
             rechrome = true;
         }
@@ -1239,6 +1811,7 @@ struct VoicedWorkflow::State {
                 stack_shown = false;
                 analysis_shown = false;
                 edit_shown = false;
+                render_shown = false;
             }
             rechrome = true;
         }
@@ -1272,7 +1845,8 @@ struct VoicedWorkflow::State {
         std::vector<double> values;
     };
 
-    [[nodiscard]] std::shared_ptr<Common::ConfigView> make_regions_view()
+    /** A choice among "none" and the groups of the active source, which is the group its operations and renders run on. */
+    [[nodiscard]] Accessor choose_group(std::string name)
     {
         auto choices = std::make_shared<Choices>();
         choices->groups = runnable();
@@ -1285,8 +1859,6 @@ struct VoicedWorkflow::State {
             choices->values.push_back(static_cast<double>(i));
         }
 
-        AccessorTree tree;
-        tree.name = "run";
         auto on = Accessor::make<uint32_t>(
             [weak = self, choices]() -> std::optional<uint32_t> {
                 const auto state = weak.lock();
@@ -1304,10 +1876,17 @@ struct VoicedWorkflow::State {
                         : std::shared_ptr<Kakshya::RegionGroup> {};
                 }
             },
-            "on");
+            std::move(name));
         on.facets.set(ControlType { .id = typeid(uint32_t), .number = false, .enumeration = true, .combines = false,
             .names = choices->views, .values = choices->values });
-        tree.add(std::move(on));
+        return on;
+    }
+
+    [[nodiscard]] std::shared_ptr<Common::ConfigView> make_regions_view()
+    {
+        AccessorTree tree;
+        tree.name = "run";
+        tree.add(choose_group("on"));
 
         const auto field = [weak = self]<typename T>(std::string name, T State::* member) {
             return Accessor::make<T>(
@@ -1533,6 +2112,8 @@ struct VoicedWorkflow::State {
         key(IO::Keys::Escape, [](State& state) {
             if (state.menu_open != Menu::None) {
                 state.close_menu();
+            } else if (state.render_shown) {
+                state.show_render(false);
             } else if (state.edit_shown) {
                 state.show_edit(false);
             } else if (state.regions_shown) {
@@ -1600,6 +2181,9 @@ struct VoicedWorkflow::State {
                 text += std::format("  {} queued", here->queued->regions.size());
             }
         }
+        if (!note.empty()) {
+            text += (text.empty() ? "" : "  ") + note;
+        }
         AudioPlayer::relabel(*surface, metrics, status, toolbar_box(status_left, 1.0F - metrics.margin.x), text);
     }
 
@@ -1622,6 +2206,10 @@ struct VoicedWorkflow::State {
         if (!built) {
             start();
             return;
+        }
+        if (recording && recording_seconds > 0.0
+            && std::chrono::duration<double>(std::chrono::steady_clock::now() - recording_since).count() >= recording_seconds) {
+            stop_recording();
         }
         const bool added = adopt();
         const auto extent = surface->extent();
@@ -1655,6 +2243,13 @@ struct VoicedWorkflow::State {
         }
         if (edit_view && edit_shown && !column_shown) {
             edit_view->follow();
+        }
+        if (render_view && render_shown && !column_shown) {
+            if (render_signature() != render_laid) {
+                rechrome = true;
+            } else {
+                render_view->follow();
+            }
         }
         if (regions_view && regions_shown && !column_shown) {
             if (regions_signature() != regions_laid) {
@@ -2551,39 +3146,21 @@ struct VoicedWorkflow::State {
 
         if (!in_place) {
             std::ranges::sort(parts, {}, [](const auto& part) { return std::get<0>(part).first; });
-            Planar mixed(heard);
+            std::vector<std::pair<Stretch, const Planar*>> laid_out;
+            for (const auto& [over, piece, region] : parts) {
+                laid_out.emplace_back(over, &piece);
+            }
+            const auto [mixed, offsets] = overlapped(laid_out, heard, crossfade);
             auto laid = std::make_shared<Kakshya::RegionGroup>(answer.data);
             laid->regions.clear();
-            bool open = false;
-            uint64_t base = 0;
-            uint64_t used = 0;
-            uint64_t cluster_first = 0;
-            uint64_t cluster_last = 0;
-            for (auto& [over, piece, region] : parts) {
-                if (!open || over.first >= cluster_last) {
-                    base += used;
-                    used = 0;
-                    cluster_first = over.first;
-                    cluster_last = over.second;
-                    open = true;
-                } else {
-                    cluster_last = std::max(cluster_last, over.second);
-                }
-                const uint64_t length = piece.front().size();
-                const uint64_t at = base + (over.first - cluster_first);
-                used = std::max(used, at + length - base);
-                const auto weight = crossfade > 0 ? Kinesis::Discrete::trapezoid(length, crossfade) : std::vector<double> {};
-                for (uint32_t channel = 0; channel < heard; ++channel) {
-                    mixed[channel].resize(std::max<size_t>(mixed[channel].size(), at + length), 0.0);
-                    for (uint64_t k = 0; k < length; ++k) {
-                        mixed[channel][at + k] += piece[channel][k] * (weight.empty() ? 1.0 : weight[k]);
-                    }
-                }
-                region.start_coordinates = { at, 0 };
-                region.end_coordinates = { at + length - 1, heard - 1 };
+            for (size_t i = 0; i < parts.size(); ++i) {
+                auto& region = std::get<2>(parts[i]);
+                const uint64_t length = std::get<1>(parts[i]).front().size();
+                region.start_coordinates = { offsets[i], 0 };
+                region.end_coordinates = { offsets[i] + length - 1, heard - 1 };
                 laid->add_region(std::move(region));
             }
-            if (mixed.front().size() < 2) {
+            if (mixed.empty() || mixed.front().size() < 2) {
                 return fail("nothing would be left");
             }
             const auto made = keep(from, mixed, what, false, std::nullopt);
@@ -2960,6 +3537,7 @@ struct VoicedWorkflow::State {
             return;
         }
         stop_all();
+        stop_recording();
         closed = true;
         captures.clear();
         spawned.clear();
@@ -2989,6 +3567,10 @@ struct VoicedWorkflow::State {
             analysis_view->clear();
             analysis_view.reset();
         }
+        if (render_view) {
+            render_view->clear();
+            render_view.reset();
+        }
         if (edit_view) {
             edit_view->clear();
             edit_view.reset();
@@ -3001,6 +3583,7 @@ struct VoicedWorkflow::State {
             Forma::destroy(*surface, *std::exchange(panel_divider, std::nullopt));
         }
         regions_operations_window.reset();
+        render_window.reset();
         if (regions_operations) {
             regions_operations->clear();
             regions_operations.reset();
@@ -3315,6 +3898,40 @@ bool VoicedWorkflow::edit_shown() const { return m_state->edit_shown; }
 std::shared_ptr<Common::AnalysisView> VoicedWorkflow::edit_panel() const
 {
     return m_state->edit_shown && !m_state->column_shown ? m_state->edit_view : nullptr;
+}
+
+std::vector<std::string> VoicedWorkflow::render_regions(const std::shared_ptr<Kakshya::RegionGroup>& group,
+    const Common::SoundRenderConfig& config)
+{
+    return m_state->render_regions(group, config);
+}
+
+std::vector<std::string> VoicedWorkflow::render_voices(const Common::SoundRenderConfig& config)
+{
+    return m_state->render_voices(config);
+}
+
+std::vector<std::string> VoicedWorkflow::render_lanes(const std::vector<std::shared_ptr<Common::AudioSource>>& lanes,
+    const Common::SoundRenderConfig& config)
+{
+    return m_state->render_lanes(lanes, config);
+}
+
+bool VoicedWorkflow::record(const Common::SoundRenderConfig& config) { return m_state->start_recording(config); }
+
+void VoicedWorkflow::stop_recording() { m_state->stop_recording(); }
+
+bool VoicedWorkflow::recording() const { return m_state->recording.has_value(); }
+
+std::shared_ptr<Common::SoundRenderConfig> VoicedWorkflow::render_config() const { return m_state->render_settings; }
+
+void VoicedWorkflow::show_render(bool shown) { m_state->show_render(shown); }
+
+bool VoicedWorkflow::render_shown() const { return m_state->render_shown; }
+
+std::shared_ptr<Common::ConfigView> VoicedWorkflow::render_panel() const
+{
+    return m_state->render_shown && !m_state->column_shown ? m_state->render_view : nullptr;
 }
 
 std::optional<Kinesis::AABB2D> VoicedWorkflow::toolbar_area(std::string_view part) const
