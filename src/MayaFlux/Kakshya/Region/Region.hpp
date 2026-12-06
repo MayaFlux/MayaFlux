@@ -206,6 +206,32 @@ struct MAYAFLUX_API Region {
     }
 
     /**
+     * @brief Create a Region of a spectrum: a span of samples and a band of its transform bins.
+     *
+     * Time is in samples of the signal, not windows, so the region stays valid when
+     * the analysis around it changes. A bin is a bin of the transform it is read at,
+     * which is whatever window length that transform runs.
+     *
+     * @param start_sample First sample (inclusive).
+     * @param end_sample Last sample (inclusive).
+     * @param start_bin First bin (inclusive).
+     * @param end_bin Last bin (inclusive).
+     * @param label Optional label for this region.
+     * @return Region over the specified samples and bins.
+     */
+    static Region spectral_span(uint64_t start_sample,
+        uint64_t end_sample,
+        uint64_t start_bin,
+        uint64_t end_bin,
+        const std::string& label = "")
+    {
+        Region region = with_label(
+            Region({ start_sample, start_bin }, { end_sample, end_bin }), label);
+        region.modality = DataModality::SPECTRAL_2D;
+        return region;
+    }
+
+    /**
      * @brief Create a Region representing a rectangular region in an image.
      * @param x1 Top-left X coordinate.
      * @param y1 Top-left Y coordinate.

@@ -197,8 +197,9 @@ struct SpectralChain::Contexts {
     }
 
     /**
-     * One edit of every window. edit(words) gives the stages that take the transforms in Spectrum to the
-     * edited ones in Product, which is sized when it is called.
+     * One edit of every window. edit(words), or edit(words, first, count) for the windows [first, first + count)
+     * of the batch, gives the stages that take the transforms in Spectrum to the edited ones in Product, which
+     * is sized when it is called.
      */
     template <typename Edit>
     std::vector<double> run_edit(std::span<const double> signal, uint32_t hop, Edit edit)
@@ -208,7 +209,14 @@ struct SpectralChain::Contexts {
                 const size_t words = count * points * 2;
                 ensure(Product, words);
                 std::vector<DependencyStage> stages { forward(signal, hop, from, count) };
-                for (auto& stage : edit(words)) {
+                auto edited = [&] {
+                    if constexpr (std::is_invocable_v<Edit&, size_t, size_t, size_t>) {
+                        return edit(words, from, count);
+                    } else {
+                        return edit(words);
+                    }
+                }();
+                for (auto& stage : edited) {
                     stages.push_back(std::move(stage));
                 }
                 stages.push_back(inverse(count));
@@ -246,6 +254,29 @@ std::vector<double> SpectralChain::apply_gains(
         return std::vector<DependencyStage> { word_pair_map_stage(c.multiply, WordPairOp::Mul, words,
             c.address(Contexts::Spectrum), c.address(Contexts::Gains), c.address(Contexts::Product),
             2, m_points, k_workgroup) };
+    });
+}
+
+std::vector<double> SpectralChain::apply_gain_rows(
+    std::span<const double> signal, uint32_t hop,
+    const std::function<std::vector<double>(size_t first, size_t count)>& rows)
+{
+    require_hop(hop);
+    if (signal.empty()) {
+        return {};
+    }
+    auto& c = this->contexts();
+
+    return c.run_edit(signal, hop, [&](size_t words, size_t first, size_t count) {
+        const auto gains = rows(first, count);
+        if (gains.size() != count * m_points) {
+            error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
+                std::source_location::current(), "SpectralChain: {} gains were given for {} windows of {} bins",
+                gains.size(), count, m_points);
+        }
+        c.upload(Contexts::Gains, gains);
+        return std::vector<DependencyStage> { word_pair_map_stage(c.multiply, WordPairOp::Mul, words,
+            c.address(Contexts::Spectrum), c.address(Contexts::Gains), c.address(Contexts::Product), 2, 0, k_workgroup) };
     });
 }
 

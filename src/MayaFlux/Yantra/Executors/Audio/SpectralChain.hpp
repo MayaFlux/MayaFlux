@@ -49,6 +49,22 @@ public:
         std::span<const double> signal, uint32_t hop, std::span<const double> gains);
 
     /**
+     * @brief Multiply every bin of each window by a real gain of that window.
+     *
+     * @param signal Input samples.
+     * @param hop Samples between windows, at least 1.
+     * @param rows Called for windows [first, first + count) in the order of the signal's
+     *             analysis, as many times as the batches the device takes. It gives
+     *             count * points() gains, window by window, each window as apply_gains
+     *             takes its gains. Only the windows of one batch are held at a time.
+     * @return As many samples as signal.
+     * @throws std::invalid_argument when hop is 0 or rows gives another number of gains.
+     */
+    [[nodiscard]] std::vector<double> apply_gain_rows(
+        std::span<const double> signal, uint32_t hop,
+        const std::function<std::vector<double>(size_t first, size_t count)>& rows);
+
+    /**
      * @brief Multiply every bin of every window by a complex value.
      *
      * @param signal Input samples.
