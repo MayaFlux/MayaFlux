@@ -252,6 +252,33 @@ bool AudioEditor::focus()
     return true;
 }
 
+void AudioEditor::chosen(const std::optional<Forma::NavigatorSelection>& selection)
+{
+    if (!selection || !m_source->selected || !open(AudioLane::Spectrogram)) {
+        return;
+    }
+    const auto rows = m_navigator.up().area(selection->up);
+    const auto& box = lane_box(AudioLane::Spectrogram);
+    if (!rows) {
+        return;
+    }
+    const double low = std::max<double>(rows->min, box.min.y);
+    const double high = std::min<double>(rows->max, box.max.y);
+    if (high <= low) {
+        return;
+    }
+    const auto& shown = m_source->shown[static_cast<size_t>(AudioLane::Spectrogram)];
+    const auto bin = [&](double y) {
+        const double along = std::clamp((y - box.min.y) / std::max<double>(box.height(), 1.0e-6), 0.0, 1.0);
+        const double band = std::clamp(shown.min + along * shown.width(), 0.0, 1.0) * k_audio_bands;
+        const auto at = std::min<size_t>(static_cast<size_t>(band), k_audio_bands - 1);
+        return std::lerp(static_cast<double>(band_bins()[at]), static_cast<double>(band_bins()[at + 1]), band - static_cast<double>(at));
+    };
+    const auto first = static_cast<uint64_t>(std::floor(bin(low)));
+    const auto end = std::max<uint64_t>(static_cast<uint64_t>(std::ceil(bin(high))), first + 1);
+    m_source->band = Stretch { first, end };
+}
+
 void AudioEditor::pressed(glm::vec2 at)
 {
     AudioPlayer::pressed(at);
@@ -294,6 +321,7 @@ void AudioEditor::stroke(glm::vec2 from, glm::vec2 to)
         source.target.stroke(a, std::lerp(k_pitch_low, k_pitch_high, height(from.y)),
             b, std::lerp(k_pitch_low, k_pitch_high, height(to.y)));
     }
+    source.reconcile_stack();
     draw_curves();
 }
 

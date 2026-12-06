@@ -17,10 +17,13 @@
 #include "MayaFlux/Yantra/Analyzers/StatisticalAnalyzer.hpp"
 #include "MayaFlux/Yantra/Analyzers/WaveformAnalyzer.hpp"
 #include "MayaFlux/Yantra/Extractors/SpeechSegmenter.hpp"
+#include "MayaFlux/Yantra/Transformers/SpectralTransformer.hpp"
 #include "MayaFlux/Yantra/Transformers/TemporalTransformer.hpp"
+#include "MayaFlux/Yantra/Workflows/Common/AnalysisView.hpp"
 #include "MayaFlux/Yantra/Workflows/Common/AudioEditor.hpp"
 #include "MayaFlux/Yantra/Workflows/Common/CaptureView.hpp"
 #include "MayaFlux/Yantra/Workflows/Common/OperationsView.hpp"
+#include "MayaFlux/Yantra/Workflows/Common/StackView.hpp"
 #include "MayaFlux/Yantra/Workflows/Common/TreeWindow.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
@@ -60,18 +63,6 @@ namespace {
             return at;
         } };
     }
-
-    /** A rising line, for the button that adds a plot. */
-    constexpr std::array<glm::vec2, 8> k_plot_shape { {
-        { -0.9F, -0.8F },
-        { -0.35F, 0.2F },
-        { 0.1F, -0.2F },
-        { 0.9F, 0.85F },
-        { 0.9F, 0.3F },
-        { 0.12F, -0.72F },
-        { -0.33F, -0.32F },
-        { -0.6F, -0.8F },
-    } };
 
     /** One method of one audio analyzer, giving its values at the first frame of each of its windows. */
     struct Measure {
@@ -162,6 +153,8 @@ struct VoicedWorkflow::State {
     std::unique_ptr<Common::OperationsWindow> operations_window;
     std::shared_ptr<Common::OperationsView> column; ///< The operations on a surface with no window
     bool column_shown { false };
+    std::shared_ptr<Common::StackView> stack_view; ///< The rows of the active source's stack, in the column
+    bool stack_shown { false };
 
     /** Each with the source it was opened to capture again, if any. */
     std::vector<std::pair<std::weak_ptr<AudioSource>, std::unique_ptr<Common::CaptureWindow>>> captures;
@@ -172,9 +165,29 @@ struct VoicedWorkflow::State {
     std::weak_ptr<AudioSource> scrubbed;
     bool resume_after_scrub { false };
 
-    std::vector<uint32_t> picker; ///< The list of what can be plotted, while it is open
-    bool picking { false };
-    float picker_left { 0.0F };
+    /** The toolbar menus that open into rows below their button. */
+    enum class Menu : uint8_t {
+        None,
+        Plots,
+        Actions
+    };
+
+    /** One row of a menu: its caption, whether it shows a check, what it does and whether choosing it closes the menu. */
+    struct MenuRow {
+        std::string label;
+        std::optional<bool> checked;
+        std::function<void(State&)> act;
+        bool closes {};
+    };
+
+    Menu menu_open { Menu::None };
+    std::vector<uint32_t> menu_ids; ///< The open menu's elements
+    std::array<float, 2> menu_left {}; ///< Where the Plots and Actions buttons start
+    bool unmarking { false }; ///< The mark button reads "Unmark", a mark being taken
+    std::vector<std::pair<std::string, Kinesis::AABB2D>> toolbar_parts;
+    std::vector<std::pair<std::string, Kinesis::AABB2D>> menu_parts;
+    std::shared_ptr<Common::AnalysisView> analysis_view; ///< The methods that can be drawn, in the column
+    bool analysis_shown { false };
 
     State(const std::shared_ptr<Vruta::TaskScheduler>& on_scheduler,
         const std::shared_ptr<Buffers::BufferManager>& manager, VoicedOptions given)
@@ -269,71 +282,6 @@ struct VoicedWorkflow::State {
         }
         source->curves.push_back(curves);
         return curves;
-    }
-
-    void drop_picker()
-    {
-        for (const uint32_t id : picker) {
-            Forma::destroy(*surface, id);
-        }
-        picker.clear();
-    }
-
-    /** A column for each analyzer, its methods under its name, over the views. */
-    void build_picker()
-    {
-        drop_picker();
-        const auto& offered = audio_measures();
-        std::vector<std::pair<size_t, size_t>> columns;
-        std::vector<float> wide;
-        for (size_t i = 0; i < offered.size(); ++i) {
-            if (offered[i].column >= columns.size()) {
-                columns.emplace_back(i, i);
-                wide.push_back(metrics.width_of(std::string(offered[i].analyzer)));
-            }
-            columns.back().second = i + 1;
-            wide.back() = std::max(wide.back(), metrics.width_of(std::string(offered[i].method)));
-        }
-        if (columns.empty()) {
-            return;
-        }
-        size_t rows = 0;
-        float across = 0.0F;
-        for (size_t c = 0; c < columns.size(); ++c) {
-            rows = std::max(rows, columns[c].second - columns[c].first);
-            across += wide[c] + metrics.gap.x;
-        }
-
-        const float top = toolbar_box(0.0F, 0.0F).min.y - metrics.gap.y;
-        float left = std::max(std::min(picker_left, 1.0F - metrics.margin.x - across), -1.0F + metrics.margin.x);
-        const float tall = static_cast<float>(rows + 1) * metrics.row;
-        const uint32_t ground = AudioPlayer::dress(*surface, picker,
-            { .min = { left - metrics.gap.x, top - tall - metrics.gap.y }, .max = { left + across, top } },
-            Common::palette().mottle, 8.0F);
-        surface->layer().set_interactive(ground, true);
-
-        for (size_t c = 0; c < columns.size(); ++c) {
-            float at = top;
-            const auto row = [&] {
-                const Kinesis::AABB2D box { .min = { left, at - metrics.row }, .max = { left + wide[c], at } };
-                at -= metrics.row;
-                return box;
-            };
-            AudioPlayer::label(*surface, metrics, picker, row(), std::string(offered[columns[c].first].analyzer),
-                Common::palette().heading);
-            for (size_t i = columns[c].first; i < columns[c].second; ++i) {
-                AudioPlayer::button(*surface, metrics, picker, row(), std::string(offered[i].method), [weak = self, i] {
-                    if (const auto state = weak.lock(); state && !state->closed) {
-                        state->picking = false;
-                        static_cast<void>(state->add_measure(state->active, i));
-                    }
-                });
-            }
-            left += wide[c] + metrics.gap.x;
-        }
-        for (const uint32_t id : picker) {
-            surface->layer().bring_to_front(id);
-        }
     }
 
     // ---- regions ----
@@ -774,6 +722,12 @@ struct VoicedWorkflow::State {
         if (column) {
             column->clear();
         }
+        if (stack_view) {
+            stack_view->clear();
+        }
+        if (analysis_view) {
+            analysis_view->clear();
+        }
         for (const uint32_t id : fixed) {
             Forma::destroy(*surface, id);
         }
@@ -781,7 +735,7 @@ struct VoicedWorkflow::State {
         built_extent = surface->extent();
         editor_tools = editing_active();
         metrics = AudioPlayer::Metrics::of(*surface);
-        const float beside = editor_tools && column_shown
+        const float beside = editor_tools && (column_shown || stack_shown || analysis_shown)
             ? std::min(k_column_pixels * metrics.pixel.x, 0.95F) + metrics.gap.x
             : 0.0F;
         edge = 1.0F - metrics.margin.x - beside;
@@ -803,62 +757,257 @@ struct VoicedWorkflow::State {
         icon(Common::k_up_shape, [](State& state) { state.scroll(-1); });
         icon(Common::k_down_shape, [](State& state) { state.scroll(1); });
 
+        toolbar_parts.clear();
+        unmarking = marked_now();
         using Act = void (*)(State&);
-        std::vector<std::pair<std::string_view, Act>> buttons {
-            { "+", [](State& state) { static_cast<void>(state.capture({})); } },
-            { "-", [](State& state) { static_cast<void>(state.remove(state.active)); } },
-            { "Mark", [](State& state) { state.mark(); } },
-            { "Delete Mark", [](State& state) { state.erase(); } },
+        const auto tool = [this, &at](const std::string& name, const std::string& caption, Act act, const glm::vec4& color) {
+            const auto box = toolbar_box(at, at + metrics.width_of(caption));
+            button(box, caption, act, color);
+            toolbar_parts.emplace_back(name, box);
+            at = box.max.x + metrics.gap.x;
         };
-        if (editor_tools) {
-            buttons.insert(buttons.end(), {
-                                              { "Focus", [](State& state) { static_cast<void>(state.focus()); } },
-                                              { "Apply", [](State& state) { static_cast<void>(state.apply()); } },
-                                              { "Revert", [](State& state) { state.revert(); } },
-                                          });
-        }
+        const glm::vec4 plain = Common::palette().control;
+        const glm::vec4 lit = Common::palette().chosen_edge;
 
-        for (const auto& [name, act] : buttons) {
-            const float wide = metrics.width_of(std::string(name));
-            button(toolbar_box(at, at + wide), std::string(name), act);
-            at += wide + metrics.gap.x;
-        }
+        tool("+", "+", [](State& state) { static_cast<void>(state.capture({})); }, plain);
+        tool("-", "-", [](State& state) { static_cast<void>(state.remove(state.active)); }, plain);
+        const std::string mark_name = unmarking ? "Unmark" : "Mark";
+        tool(mark_name, mark_name, [](State& state) {
+            if (state.marked_now()) {
+                state.erase();
+            } else {
+                state.mark();
+            } }, plain);
 
         if (editor_tools) {
-            at += metrics.gap.x;
-            for (size_t plot = 0; plot < plots.size(); ++plot) {
-                const std::string name(k_plot_names[plot]);
-                const auto box = toolbar_box(at, at + metrics.width_of(name));
-                button(box, name, [plot](State& state) { state.show_plot(plot, !state.plots[plot]); }, plots[plot] ? Common::palette().chosen_edge : Common::palette().control);
-                at = box.max.x + metrics.gap.x;
-            }
+            tool("Focus", "Focus", [](State& state) { static_cast<void>(state.focus()); }, plain);
+            tool("Edit", "Edit", [](State& state) { static_cast<void>(state.edit(0.0, 1.0)); }, plain);
 
             at += metrics.gap.x;
-            const auto operations_box = toolbar_box(at, at + metrics.width_of("operations"));
-            button(operations_box, "operations", [](State& state) {
+            menu_left[0] = at;
+            tool("Plots", menu_open == Menu::Plots ? "Plots ^" : "Plots v", [](State& state) {
+                state.menu_open = state.menu_open == Menu::Plots ? Menu::None : Menu::Plots;
+                state.rechrome = true; }, menu_open == Menu::Plots ? lit : plain);
+            menu_left[1] = at;
+            tool("Actions", menu_open == Menu::Actions ? "Actions ^" : "Actions v", [](State& state) {
+                state.menu_open = state.menu_open == Menu::Actions ? Menu::None : Menu::Actions;
+                state.rechrome = true; }, menu_open == Menu::Actions ? lit : plain);
+
+            at += metrics.gap.x;
+            tool("operations", "operations", [](State& state) {
                 if (state.column_shown) {
                     state.close_operations();
                 } else {
                     static_cast<void>(state.open_operations());
-                } }, column_shown ? Common::palette().chosen_edge : Common::palette().control);
-            at = operations_box.max.x + metrics.gap.x;
-
-            picker_left = at;
-            const float square = metrics.row * metrics.pixel.x / metrics.pixel.y;
-            const auto plot_box = toolbar_box(at, at + square + metrics.width_of("plot"));
-            button(plot_box, "", [](State& state) { state.picking = !state.picking; });
-            AudioPlayer::glyph(*surface, fixed, toolbar_box(at, at + square), k_plot_shape);
-            AudioPlayer::label(*surface, metrics, fixed, toolbar_box(at + square, plot_box.max.x), "plot");
-            at = plot_box.max.x;
+                } }, column_shown ? lit : plain);
+            at -= metrics.gap.x;
         }
 
         status_left = at + metrics.gap.x;
         status = AudioPlayer::label(*surface, metrics, fixed, toolbar_box(status_left, 1.0F - metrics.margin.x), " ");
+        if (editor_tools && analysis_shown && !stack_shown && !column_shown) {
+            if (!analysis_view) {
+                analysis_view = make_analysis_view();
+            }
+            const float highest = toolbar_box(0.0F, 0.0F).min.y - metrics.margin.y;
+            analysis_view->build({ .min = { edge + metrics.gap.x, -1.0F + metrics.margin.y },
+                .max = { 1.0F - metrics.margin.x, highest } });
+        }
+        if (editor_tools && stack_shown && !column_shown) {
+            if (!stack_view) {
+                stack_view = make_stack_view();
+            }
+            const float highest = toolbar_box(0.0F, 0.0F).min.y - metrics.margin.y;
+            stack_view->build({ .min = { edge + metrics.gap.x, -1.0F + metrics.margin.y },
+                .max = { 1.0F - metrics.margin.x, highest } });
+        }
         if (editor_tools && column_shown && column) {
             const float highest = toolbar_box(0.0F, 0.0F).min.y - metrics.margin.y;
             column->build({ .min = { edge + metrics.gap.x, -1.0F + metrics.margin.y },
                 .max = { 1.0F - metrics.margin.x, highest } });
         }
+    }
+
+    [[nodiscard]] std::vector<MenuRow> menu_rows(Menu which) const
+    {
+        std::vector<MenuRow> rows;
+        if (which == Menu::Plots) {
+            for (size_t plot = 0; plot < plots.size(); ++plot) {
+                rows.push_back({ .label = std::string(k_plot_names[plot]),
+                    .checked = plots[plot],
+                    .act = [plot](State& state) { state.show_plot(plot, !state.plots[plot]); },
+                    .closes = false });
+            }
+            rows.push_back({ .label = "analysis", .checked = analysis_shown,
+                .act = [](State& state) { state.show_analysis(!state.analysis_shown); }, .closes = true });
+        } else if (which == Menu::Actions) {
+            rows.push_back({ .label = "Stack", .checked = stack_shown,
+                .act = [](State& state) { state.show_stack(!state.stack_shown); }, .closes = true });
+            rows.push_back({ .label = "Apply", .checked = std::nullopt,
+                .act = [](State& state) { static_cast<void>(state.apply()); }, .closes = true });
+            rows.push_back({ .label = "Revert", .checked = std::nullopt,
+                .act = [](State& state) { state.revert(); }, .closes = true });
+        }
+        return rows;
+    }
+
+    void drop_menu()
+    {
+        for (const uint32_t id : menu_ids) {
+            Forma::destroy(*surface, id);
+        }
+        menu_ids.clear();
+        menu_parts.clear();
+    }
+
+    void close_menu()
+    {
+        if (std::exchange(menu_open, Menu::None) != Menu::None) {
+            rechrome = true;
+        }
+    }
+
+    /** Whether the selection is exactly the region taken, which is what "Unmark" would remove. */
+    [[nodiscard]] bool marked_now() const
+    {
+        const auto here = active;
+        if (!here || !here->taken || !here->selected || here->taken->second >= here->taken->first->regions.size()) {
+            return false;
+        }
+        const auto& region = here->taken->first->regions[here->taken->second];
+        return !region.start_coordinates.empty() && region.start_coordinates[0] == here->selected->first
+            && region.end_coordinates[0] + 1 == here->selected->second;
+    }
+
+    /** The open menu, in rows under its button, over everything else. */
+    void build_menu()
+    {
+        drop_menu();
+        if (menu_open == Menu::None || !editor_tools) {
+            return;
+        }
+        const auto rows = menu_rows(menu_open);
+        float wide = 0.0F;
+        for (const auto& row : rows) {
+            wide = std::max(wide, metrics.width_of(row.label));
+        }
+        const float left = std::clamp(menu_left[menu_open == Menu::Plots ? 0 : 1], -1.0F + metrics.margin.x,
+            1.0F - metrics.margin.x - wide);
+        const float step = metrics.row + metrics.gap.y;
+        const float top = toolbar_box(0.0F, 0.0F).min.y - metrics.gap.y;
+
+        AudioPlayer::dress(*surface, menu_ids,
+            { .min = { left - metrics.pad.x, top - step * static_cast<float>(rows.size()) - metrics.pad.y + metrics.gap.y },
+                .max = { left + wide + metrics.pad.x, top + metrics.pad.y } },
+            Common::palette().ground, 6.0F);
+        float at = top;
+        for (const auto& row : rows) {
+            const Kinesis::AABB2D box { .min = { left, at - metrics.row }, .max = { left + wide, at } };
+            AudioPlayer::button(*surface, metrics, menu_ids, box, row.label,
+                [weak = self, act = row.act, closes = row.closes] {
+                    if (const auto state = weak.lock(); state && !state->closed) {
+                        act(*state);
+                        if (closes) {
+                            state->menu_open = Menu::None;
+                        }
+                        state->rechrome = true;
+                    }
+                },
+                row.checked.value_or(false) ? Common::palette().chosen_edge : Common::palette().control);
+            menu_parts.emplace_back(row.label, box);
+            at -= step;
+        }
+    }
+
+    [[nodiscard]] std::shared_ptr<Common::AnalysisView> make_analysis_view()
+    {
+        return std::make_shared<Common::AnalysisView>(*surface, offered_measures(),
+            [weak = self]() -> std::shared_ptr<AudioSource> {
+                const auto state = weak.lock();
+                return state ? state->active : nullptr;
+            },
+            Common::AnalysisView::Events {
+                .toggle = [weak = self](size_t index) {
+                    if (const auto state = weak.lock(); state && !state->closed) {
+                        state->toggle_measure(index);
+                    }
+                },
+                .close = [weak = self] {
+                    if (const auto state = weak.lock(); state && !state->closed) {
+                        state->show_analysis(false);
+                    }
+                } });
+    }
+
+    [[nodiscard]] static std::vector<std::pair<std::string, std::string>> offered_measures()
+    {
+        std::vector<std::pair<std::string, std::string>> out;
+        for (const auto& measure : audio_measures()) {
+            out.emplace_back(std::string(measure.analyzer), std::string(measure.method));
+        }
+        return out;
+    }
+
+    /** Draw the method at an index for the active source, or take it away when it is drawn. */
+    void toggle_measure(size_t index)
+    {
+        const auto here = active;
+        if (!here || index >= audio_measures().size()) {
+            return;
+        }
+        const Measure& measure = audio_measures()[index];
+        const std::string name = std::format("{} {}", measure.analyzer, measure.method);
+        if (const auto found = std::ranges::find_if(here->curves, [&](const auto& curves) { return curves->name == name; });
+            found != here->curves.end()) {
+            here->curves.erase(found);
+        } else {
+            static_cast<void>(add_measure(here, index));
+        }
+        redraw_active();
+    }
+
+    void show_stack(bool shown)
+    {
+        if (std::exchange(stack_shown, shown) != shown) {
+            if (shown) {
+                analysis_shown = false;
+            }
+            rechrome = true;
+        }
+    }
+
+    void show_analysis(bool shown)
+    {
+        if (std::exchange(analysis_shown, shown) != shown) {
+            if (shown) {
+                stack_shown = false;
+            }
+            rechrome = true;
+        }
+    }
+
+    [[nodiscard]] std::shared_ptr<Common::StackView> make_stack_view()
+    {
+        const auto with = [weak = self](auto act) {
+            return [weak, act](auto... given) {
+                if (const auto state = weak.lock(); state && !state->closed) {
+                    act(*state, given...);
+                }
+            };
+        };
+        return std::make_shared<Common::StackView>(*surface,
+            [weak = self]() -> std::shared_ptr<AudioSource> {
+                const auto state = weak.lock();
+                return state ? state->active : nullptr;
+            },
+            Common::StackView::Events {
+                .to_here = with([](State& state, size_t row) { static_cast<void>(state.apply(row + 1)); }),
+                .apply_all = with([](State& state) { static_cast<void>(state.apply()); }),
+                .clear = with([](State& state) { state.revert(); }),
+                .remove = with([](State& state, size_t row) { state.remove_row(row); }),
+                .enable = with([](State& state, size_t row, bool on) { state.enable_row(row, on); }),
+                .close = with([](State& state) { state.show_stack(false); }),
+            });
     }
 
     [[nodiscard]] std::shared_ptr<AudioPlayer> make_view(const std::shared_ptr<AudioSource>& source)
@@ -878,7 +1027,9 @@ struct VoicedWorkflow::State {
             });
         };
         AudioPlayer::Events events {
-            .pressed = on([](State& state, const std::shared_ptr<AudioSource>& source) { state.activate(source); }),
+            .pressed = on([](State& state, const std::shared_ptr<AudioSource>& source) {
+                state.close_menu();
+                state.activate(source); }),
             .play = on([](State& state, const std::shared_ptr<AudioSource>& source) {
                 state.activate(source);
                 source->sounding() ? state.stop() : state.play();
@@ -971,6 +1122,15 @@ struct VoicedWorkflow::State {
                 }
             });
         };
+        key(IO::Keys::Escape, [](State& state) {
+            if (state.menu_open != Menu::None) {
+                state.close_menu();
+            } else if (state.analysis_shown) {
+                state.show_analysis(false);
+            } else if (state.stack_shown) {
+                state.show_stack(false);
+            }
+        });
         key(IO::Keys::Space, [](State& state) {
             state.active&& state.active->sounding() ? state.stop() : state.play();
         });
@@ -1015,6 +1175,14 @@ struct VoicedWorkflow::State {
                 text += std::format("{:.2f}-{:.2f} s", static_cast<double>(here->selected->first) / here->rate,
                     static_cast<double>(here->selected->second) / here->rate);
             }
+            if (here->band) {
+                const double hz = here->rate / Common::k_audio_window;
+                text += std::format("  {:.0f}-{:.0f} Hz", static_cast<double>(here->band->first) * hz,
+                    static_cast<double>(here->band->second) * hz);
+            }
+            if (here->queued && !here->queued->regions.empty()) {
+                text += std::format("  {} queued", here->queued->regions.size());
+            }
         }
         AudioPlayer::relabel(*surface, metrics, status, toolbar_box(status_left, 1.0F - metrics.margin.x), text);
     }
@@ -1042,7 +1210,11 @@ struct VoicedWorkflow::State {
         const bool added = adopt();
         const auto extent = surface->extent();
         const bool resized = extent != built_extent && extent.x > 0 && extent.y > 0;
-        if (std::exchange(rechrome, false) || resized || editor_tools != editing_active()) {
+        if (unmarking != marked_now()) {
+            rechrome = true;
+        }
+        const bool redone = std::exchange(rechrome, false) || resized || editor_tools != editing_active();
+        if (redone) {
             chrome();
             rearrange = true;
         }
@@ -1051,14 +1223,19 @@ struct VoicedWorkflow::State {
             arrange();
         }
         release_removed();
-        picking = picking && editor_tools;
-        if (!picking) {
-            drop_picker();
-        } else if (picker.empty() || arranged) {
-            build_picker();
+        if (menu_open == Menu::None || !editor_tools) {
+            drop_menu();
+        } else if (menu_ids.empty() || arranged || redone) {
+            build_menu();
         }
         if (column) {
             column->follow();
+        }
+        if (stack_view && stack_shown && !column_shown) {
+            stack_view->follow();
+        }
+        if (analysis_view && analysis_shown && !column_shown && !stack_shown) {
+            analysis_view->follow();
         }
         for (const auto& one : views) {
             if (one->follow()) {
@@ -1167,16 +1344,66 @@ struct VoicedWorkflow::State {
         if (const auto here = active) {
             here->level.clear();
             here->target.clear();
+            if (here->queued) {
+                std::erase(here->groups, here->queued);
+                here->queued.reset();
+                here->taken.reset();
+            }
+            here->stack.clear();
             redraw_active();
         }
     }
 
-    [[nodiscard]] std::shared_ptr<AudioSource> apply()
+    /** The channels with the pitch heard moved to the pitch drawn. */
+    [[nodiscard]] static std::vector<std::vector<double>> pitch_moved(std::vector<std::vector<double>> out, const AudioSource& here)
+    {
+        if (!here.target.drawn || here.pitch_at.empty()) {
+            return out;
+        }
+        TemporalTransformerConfig config;
+        config.operation = TemporalOperation::PITCH_SYNCHRONOUS;
+        config.sample_rate = here.rate;
+        for (size_t i = 0; i < here.pitch_at.size(); ++i) {
+            config.contour_positions.push_back(here.pitch_at[i]);
+            config.contour_frequencies.push_back(here.pitch_hz[i]);
+            config.contour_confidence.push_back(here.pitch_sure[i]);
+            const auto wanted = here.target.at(here.pitch_at[i]);
+            config.contour_targets.push_back(wanted ? std::exp2(*wanted) : 0.0);
+        }
+        TemporalTransformer<> shift(config);
+        const auto moved = shift.apply_operation(DataIO {
+            std::vector<Kakshya::DataVariant>(out.begin(), out.end()), here.stream });
+        for (size_t channel = 0; channel < out.size() && channel < moved.data.size(); ++channel) {
+            out[channel] = std::get<std::vector<double>>(moved.data[channel]);
+        }
+        return out;
+    }
+
+    /** The channels multiplied by the level drawn. */
+    [[nodiscard]] static std::vector<std::vector<double>> level_applied(std::vector<std::vector<double>> out, const AudioSource& here)
+    {
+        for (auto& channel : out) {
+            for (size_t i = 0; i < channel.size(); ++i) {
+                if (const auto gain = here.level.at(i)) {
+                    channel[i] *= *gain;
+                }
+            }
+        }
+        return out;
+    }
+
+    /**
+     * The active source through the first @p rows of its stack that are on, in order, into a new one.
+     * Null when none of them is.
+     */
+    [[nodiscard]] std::shared_ptr<AudioSource> apply(size_t rows = std::numeric_limits<size_t>::max())
     {
         const auto here = active;
-        if (!here || (!here->level.drawn && !here->target.drawn)) {
+        if (!here) {
             return nullptr;
         }
+        here->reconcile_stack();
+        const size_t last = std::min(rows, here->stack.size());
 
         const uint32_t channels = std::max(here->stream->get_num_channels(), 1U);
         std::vector<std::vector<double>> out;
@@ -1184,36 +1411,145 @@ struct VoicedWorkflow::State {
             out.push_back(samples_of(*here, channel));
         }
 
-        if (here->target.drawn && !here->pitch_at.empty()) {
-            TemporalTransformerConfig config;
-            config.operation = TemporalOperation::PITCH_SYNCHRONOUS;
-            config.sample_rate = here->rate;
-            for (size_t i = 0; i < here->pitch_at.size(); ++i) {
-                config.contour_positions.push_back(here->pitch_at[i]);
-                config.contour_frequencies.push_back(here->pitch_hz[i]);
-                config.contour_confidence.push_back(here->pitch_sure[i]);
-                const auto wanted = here->target.at(here->pitch_at[i]);
-                config.contour_targets.push_back(wanted ? std::exp2(*wanted) : 0.0);
+        size_t edits = 0;
+        bool any = false;
+        for (size_t row = 0; row < here->stack.size() && row < last; ++row) {
+            const auto [kind, on] = here->stack[row];
+            const size_t edit = kind == Common::AudioAction::Edit ? edits++ : 0;
+            if (!on) {
+                continue;
             }
-            TemporalTransformer<> shift(config);
-            const auto moved = shift.apply_operation(DataIO {
-                std::vector<Kakshya::DataVariant>(out.begin(), out.end()), here->stream });
-            for (size_t channel = 0; channel < out.size() && channel < moved.data.size(); ++channel) {
-                out[channel] = std::get<std::vector<double>>(moved.data[channel]);
+            any = true;
+            switch (kind) {
+            case Common::AudioAction::Edit:
+                out = spectral_edited(std::move(out), *here, std::span<const Kakshya::Region>(here->queued->regions).subspan(edit, 1));
+                break;
+            case Common::AudioAction::Pitch:
+                out = pitch_moved(std::move(out), *here);
+                break;
+            case Common::AudioAction::Level:
+                out = level_applied(std::move(out), *here);
+                break;
             }
         }
+        if (!any) {
+            return nullptr;
+        }
+        return keep(here, out, "edit", true, std::nullopt);
+    }
 
-        if (here->level.drawn) {
-            for (auto& channel : out) {
-                for (size_t i = 0; i < channel.size(); ++i) {
-                    if (const auto gain = here->level.at(i)) {
-                        channel[i] *= *gain;
-                    }
+    /**
+     * Each channel through the spectral edit every region carries, in order. An edit whose operation is not
+     * SELECTION_GAIN has no band to keep to, so it runs on the stretch of samples alone and that stretch is replaced.
+     */
+    [[nodiscard]] static std::vector<std::vector<double>> spectral_edited(std::vector<std::vector<double>> out,
+        const AudioSource& here, std::span<const Kakshya::Region> edits)
+    {
+        for (const auto& region : edits) {
+            const auto* held = region.get<std::shared_ptr<SpectralTransformerConfig>>();
+            if (!held || !*held) {
+                continue;
+            }
+            const SpectralTransformerConfig& config = **held;
+            const bool band = static_cast<SpectralOperation>(config.operation) == SpectralOperation::SELECTION_GAIN;
+            const auto first = static_cast<size_t>(std::max(config.selection_first, 0.0));
+            const auto end = static_cast<size_t>(std::max(config.selection_end, 0.0)) + 1;
+
+            std::vector<std::vector<double>> given;
+            for (const auto& channel : out) {
+                if (band) {
+                    given.push_back(channel);
+                } else {
+                    const size_t from = std::min(first, channel.size());
+                    given.emplace_back(channel.begin() + static_cast<std::ptrdiff_t>(from),
+                        channel.begin() + static_cast<std::ptrdiff_t>(std::min(std::max(end, from), channel.size())));
+                }
+            }
+            SpectralTransformer<> transformer(config);
+            const auto done = transformer.apply_operation(DataIO {
+                std::vector<Kakshya::DataVariant>(given.begin(), given.end()), here.stream });
+            for (size_t channel = 0; channel < out.size() && channel < done.data.size(); ++channel) {
+                const auto& result = std::get<std::vector<double>>(done.data[channel]);
+                if (band) {
+                    out[channel] = result;
+                } else {
+                    const size_t from = std::min(first, out[channel].size());
+                    const size_t to = std::min(std::max(end, from), out[channel].size());
+                    out[channel].erase(out[channel].begin() + static_cast<std::ptrdiff_t>(from),
+                        out[channel].begin() + static_cast<std::ptrdiff_t>(to));
+                    out[channel].insert(out[channel].begin() + static_cast<std::ptrdiff_t>(from), result.begin(), result.end());
                 }
             }
         }
+        return out;
+    }
 
-        return keep(here, out, "edit", true, std::nullopt);
+    /**
+     * Add a row to the stack that gains the active source's selection and band by @p inside, and all the
+     * rest by @p outside. False without both.
+     */
+    bool edit(double inside, double outside)
+    {
+        const auto here = active;
+        if (!here || !here->selected || !here->band) {
+            return false;
+        }
+        const double bin_hz = here->rate / Common::k_audio_window;
+        auto region = Kakshya::Region::spectral_span(here->selected->first, here->selected->second - 1,
+            here->band->first, here->band->second - 1,
+            std::format("{:.0f}-{:.0f} Hz", static_cast<double>(here->band->first) * bin_hz,
+                static_cast<double>(here->band->second) * bin_hz));
+
+        auto config = std::make_shared<SpectralTransformerConfig>();
+        config->window_size = Common::k_audio_window;
+        config->hop_size = Common::k_audio_window / 4;
+        config->sample_rate = here->rate;
+        config->inside_gain = inside;
+        config->outside_gain = outside;
+        config->feather_samples = Common::k_audio_window / 2.0;
+        config->feather_hz = 4.0 * bin_hz;
+        *config = with_selection(*config, region);
+        region.set(config);
+
+        here->reconcile_stack();
+        if (!here->queued || std::ranges::find(here->groups, here->queued) == here->groups.end()) {
+            here->queued = std::make_shared<Kakshya::RegionGroup>("edits");
+            here->groups.push_back(here->queued);
+        }
+        here->queued->add_region(std::move(region));
+        here->stack.emplace_back(Common::AudioAction::Edit, true);
+        redraw_active();
+        return true;
+    }
+
+    void remove_row(size_t row)
+    {
+        if (const auto here = active) {
+            here->drop_row(row);
+            redraw_active();
+        }
+    }
+
+    void enable_row(size_t row, bool on)
+    {
+        if (const auto here = active) {
+            here->reconcile_stack();
+            if (row < here->stack.size()) {
+                here->stack[row].second = on;
+                redraw_active();
+            }
+        }
+    }
+
+    void select_band(uint64_t first, uint64_t end)
+    {
+        if (const auto here = active) {
+            here->band.reset();
+            if (end > first && end <= Common::k_audio_window / 2 + 1) {
+                here->band = Stretch { first, end };
+            }
+            describe();
+        }
     }
 
     [[nodiscard]] std::shared_ptr<AudioSource> apply_operation()
@@ -1369,6 +1705,9 @@ struct VoicedWorkflow::State {
     static void hand_over(const AudioSource& from, AudioSource& to, std::optional<uint64_t> cut)
     {
         for (const auto& group : from.groups) {
+            if (group == from.queued) {
+                continue;
+            }
             auto copy = std::make_shared<Kakshya::RegionGroup>(*group);
             if (cut) {
                 std::erase_if(copy->regions, [&](const Kakshya::Region& region) {
@@ -1579,11 +1918,19 @@ struct VoicedWorkflow::State {
         }
         views.clear();
         release_removed();
-        drop_picker();
+        drop_menu();
         operations_window.reset();
         if (column) {
             column->clear();
             column.reset();
+        }
+        if (stack_view) {
+            stack_view->clear();
+            stack_view.reset();
+        }
+        if (analysis_view) {
+            analysis_view->clear();
+            analysis_view.reset();
         }
         for (const uint32_t id : fixed) {
             Forma::destroy(*surface, id);
@@ -1793,6 +2140,7 @@ void VoicedWorkflow::draw_level(uint64_t from, double from_gain, uint64_t to, do
 {
     if (const auto here = m_state->active) {
         here->level.stroke(from, std::clamp(from_gain, 0.0, 2.0), to, std::clamp(to_gain, 0.0, 2.0));
+        here->reconcile_stack();
         m_state->redraw_active();
     }
 }
@@ -1801,13 +2149,71 @@ void VoicedWorkflow::draw_pitch(uint64_t from, double from_hz, uint64_t to, doub
 {
     if (const auto here = m_state->active; here && from_hz > 0.0 && to_hz > 0.0) {
         here->target.stroke(from, std::log2(from_hz), to, std::log2(to_hz));
+        here->reconcile_stack();
         m_state->redraw_active();
     }
 }
 
 void VoicedWorkflow::revert() { m_state->revert(); }
 
-std::shared_ptr<Common::AudioSource> VoicedWorkflow::apply() { return m_state->apply(); }
+std::optional<Stretch> VoicedWorkflow::band() const
+{
+    const auto here = m_state->active;
+    return here ? here->band : std::nullopt;
+}
+
+void VoicedWorkflow::select_band(uint64_t first, uint64_t end) { m_state->select_band(first, end); }
+
+std::vector<std::pair<Common::AudioAction, bool>> VoicedWorkflow::stack() const
+{
+    const auto here = m_state->active;
+    if (!here) {
+        return {};
+    }
+    here->reconcile_stack();
+    return here->stack;
+}
+
+bool VoicedWorkflow::edit(double inside_gain, double outside_gain)
+{
+    return m_state->edit(inside_gain, outside_gain);
+}
+
+std::optional<Kinesis::AABB2D> VoicedWorkflow::toolbar_area(std::string_view part) const
+{
+    for (const auto* parts : { &m_state->toolbar_parts, &m_state->menu_parts }) {
+        for (const auto& [name, box] : *parts) {
+            if (name == part) {
+                return box;
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+void VoicedWorkflow::show_stack(bool shown) { m_state->show_stack(shown); }
+
+void VoicedWorkflow::show_analysis(bool shown) { m_state->show_analysis(shown); }
+
+bool VoicedWorkflow::analysis_shown() const { return m_state->analysis_shown; }
+
+std::shared_ptr<Common::AnalysisView> VoicedWorkflow::analysis_panel() const
+{
+    return m_state->analysis_shown && !m_state->stack_shown && !m_state->column_shown ? m_state->analysis_view : nullptr;
+}
+
+bool VoicedWorkflow::stack_shown() const { return m_state->stack_shown; }
+
+std::shared_ptr<Common::StackView> VoicedWorkflow::stack_panel() const
+{
+    return m_state->stack_shown && !m_state->column_shown ? m_state->stack_view : nullptr;
+}
+
+void VoicedWorkflow::remove_row(size_t row) { m_state->remove_row(row); }
+
+void VoicedWorkflow::enable_row(size_t row, bool on) { m_state->enable_row(row, on); }
+
+std::shared_ptr<Common::AudioSource> VoicedWorkflow::apply(size_t rows) { return m_state->apply(rows); }
 
 std::vector<std::pair<std::string, std::string>> VoicedWorkflow::measures() const
 {

@@ -14,6 +14,8 @@ class TaskScheduler;
 
 namespace MayaFlux::Yantra::Common {
 class OperationsView;
+class StackView;
+class AnalysisView;
 }
 
 namespace MayaFlux::Buffers {
@@ -129,6 +131,10 @@ struct VoicedOptions {
  * - Shift and left drag on the waveform draws a level curve, 0 at the bottom, unchanged in
  *   the middle, twice at the top. Shift and left drag on the pitch plot draws the pitch
  *   wanted, 47 to 2094 Hz by octaves. apply() renders both into a new stream.
+ * - A right drag that reaches into the spectrogram selects a band of its bins as well as time. "Edit" adds a
+ *   row to the stack for that time and band. Curves drawn on the waveform and the pitch plot are rows of
+ *   it too. "Stack" shows the rows, in the order they were made, each with its own "to here" and the
+ *   config of an edit; "Apply" renders them all.
  * - Left press on a region takes it, and opens what it carries of a PhonemeEvent
  *   and SpeechPresence in a window of its own.
  * - Keys: Space play or stop, L loop, Z zoom to selection, 0 show all, M mark,
@@ -282,20 +288,90 @@ public:
     /** @brief Draw the pitch wanted in Hz over the active stream. */
     void draw_pitch(uint64_t from, double from_hz, uint64_t to, double to_hz);
 
-    /** @brief Drop the curves drawn over the active stream. */
+    /**
+     * @brief Bins [first, end) of the k_audio_window transform that the active source's selection
+     *        reaches up and down, set by a right drag on its spectrogram or by select_band().
+     */
+    [[nodiscard]] std::optional<Stretch> band() const;
+
+    /** @brief Select bins of the active source, or no band when end is not past first or is beyond Nyquist. */
+    void select_band(uint64_t first, uint64_t end);
+
+    /**
+     * @brief Add a row to the active source's stack that multiplies its selection and band by
+     *        @p inside_gain and all the rest by @p outside_gain.
+     *
+     * Gain 0 inside is a hole, 0 outside keeps only the selection. The edge is soft, a half window in time
+     * and four bins in frequency. The row is a region of the source's "edits" group, which carries a
+     * shared SpectralTransformerConfig that can be changed after, its operation included: any other
+     * operation than SELECTION_GAIN runs on the selected samples alone. Nothing is rendered until apply().
+     *
+     * @return False, adding nothing, without both a selection and a band.
+     */
+    bool edit(double inside_gain, double outside_gain);
+
+    /**
+     * @brief What the active source has waiting, in the order it was made, and whether each row is on.
+     *
+     * A curve drawn, by hand or by draw_level() and draw_pitch(), is a row of its own, and so is each
+     * edit(). Rows take part in apply() in this order.
+     */
+    [[nodiscard]] std::vector<std::pair<Common::AudioAction, bool>> stack() const;
+
+    /**
+     * @brief Where a toolbar part is, by the name it has there, or nothing when it is not shown.
+     *
+     * The buttons are "+", "-", "Mark" (which reads "Unmark" while a mark is taken, and is found by
+     * whichever it reads), "Focus", "Edit", "Plots", "Actions" and "operations". While a menu is open its rows are
+     * found by their captions: "waveform", "spectrogram", "pitch", "analysis", "Stack", "Apply" and "Revert".
+     */
+    [[nodiscard]] std::optional<Kinesis::AABB2D> toolbar_area(std::string_view part) const;
+
+    /**
+     * @brief Show or hide the stack in the column beside the views, or give it room there. The toolbar's
+     *        "Stack" does the same. It takes the place of the operations column on a surface with no window.
+     */
+    void show_stack(bool shown);
+
+    [[nodiscard]] bool stack_shown() const;
+
+    /**
+     * @brief Show or hide the sidebar of analyzers and their methods, each of which can be drawn under the
+     *        plots of the active source. The toolbar's Plots menu does the same. It shares its place with the
+     *        stack, and showing one hides the other.
+     */
+    void show_analysis(bool shown);
+
+    [[nodiscard]] bool analysis_shown() const;
+
+    /** @brief The analysis sidebar from the next frame it is shown, or null while it is not. */
+    [[nodiscard]] std::shared_ptr<Common::AnalysisView> analysis_panel() const;
+
+    /** @brief The stack's panel from the next frame it is shown, or null while it is not. */
+    [[nodiscard]] std::shared_ptr<Common::StackView> stack_panel() const;
+
+    /** @brief Remove a row of the active source's stack and what it stands for. Nothing for an index past the end. */
+    void remove_row(size_t row);
+
+    /** @brief Take a row of the active source's stack in or out of apply(). */
+    void enable_row(size_t row, bool on);
+
+    /** @brief Drop every row of the active stream's stack, the curves and edits drawn over it. */
     void revert();
 
     /**
-     * @brief Render the active stream through its curves into a new one, kept beside it.
+     * @brief Render the first @p rows rows of the active stream's stack that are on, in order, into a new
+     *        stream kept beside it, which becomes active.
      *
-     * Pitch moves with TemporalOperation::PITCH_SYNCHRONOUS where a pitch was heard
-     * and one was drawn, then the level multiplies every channel. The new stream is
-     * measured afresh, drawn to the scales of the one it came from so the change
-     * shows, and made active. Takes as long as both and add().
+     * Pitch moves with TemporalOperation::PITCH_SYNCHRONOUS where a pitch was heard and one was drawn.
+     * The new stream is measured afresh, drawn to the scales of the one it came from so the change
+     * shows, and takes as long as that and add(). The stack is left as it was, so a longer prefix can be
+     * applied next.
      *
-     * @return The new source, or null when nothing was drawn.
+     * @param rows How many rows from the start, all by default.
+     * @return The new source, or null when no row of those is on.
      */
-    std::shared_ptr<Common::AudioSource> apply();
+    std::shared_ptr<Common::AudioSource> apply(size_t rows = std::numeric_limits<size_t>::max());
 
     /**
      * @brief What can be plotted, as an analyzer and one of its methods: every

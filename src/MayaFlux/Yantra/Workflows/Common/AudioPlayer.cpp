@@ -1,5 +1,6 @@
 #include "AudioPlayer.hpp"
 
+
 #include "RegionView.hpp"
 
 #include "MayaFlux/Kakshya/NDData/VertexFormats.hpp"
@@ -281,6 +282,62 @@ std::optional<float> Curve::at(uint64_t frame) const
         return std::nullopt;
     }
     return values[i];
+}
+
+void AudioSource::reconcile_stack()
+{
+    const auto wanted = [this](AudioAction kind) {
+        return kind == AudioAction::Pitch ? target.drawn : level.drawn;
+    };
+    for (const AudioAction kind : { AudioAction::Pitch, AudioAction::Level }) {
+        const auto found = std::ranges::find(stack, kind, &std::pair<AudioAction, bool>::first);
+        if (wanted(kind) && found == stack.end()) {
+            stack.emplace_back(kind, true);
+        } else if (!wanted(kind) && found != stack.end()) {
+            stack.erase(found);
+        }
+    }
+
+    const size_t regions = queued ? queued->regions.size() : 0;
+    size_t edits = static_cast<size_t>(std::ranges::count(stack, AudioAction::Edit, &std::pair<AudioAction, bool>::first));
+    while (edits > regions) {
+        const auto last = std::ranges::find_last(stack, AudioAction::Edit, &std::pair<AudioAction, bool>::first);
+        stack.erase(last.begin());
+        --edits;
+    }
+    for (; edits < regions; ++edits) {
+        stack.emplace_back(AudioAction::Edit, true);
+    }
+}
+
+void AudioSource::drop_row(size_t row)
+{
+    reconcile_stack();
+    if (row >= stack.size()) {
+        return;
+    }
+    switch (stack[row].first) {
+    case AudioAction::Pitch:
+        target.clear();
+        break;
+    case AudioAction::Level:
+        level.clear();
+        break;
+    case AudioAction::Edit: {
+        const auto before = std::count_if(stack.begin(), stack.begin() + static_cast<std::ptrdiff_t>(row),
+            [](const auto& entry) { return entry.first == AudioAction::Edit; });
+        if (queued && static_cast<size_t>(before) < queued->regions.size()) {
+            queued->regions.erase(queued->regions.begin() + before);
+        }
+        break;
+    }
+    }
+    stack.erase(stack.begin() + static_cast<std::ptrdiff_t>(row));
+    if (queued && queued->regions.empty()) {
+        std::erase(groups, queued);
+        queued.reset();
+        taken.reset();
+    }
 }
 
 bool AudioSource::sounding() const
@@ -1715,6 +1772,7 @@ void AudioPlayer::attach()
         }
         auto& held = *self->m_source;
         held.selected.reset();
+        held.band.reset();
         if (chosen) {
             const auto first = static_cast<uint64_t>(std::llround(std::max(chosen->across.min, 0.0)));
             const auto end = std::min<uint64_t>(static_cast<uint64_t>(std::llround(std::max(chosen->across.max, 0.0))), held.length);
@@ -1723,6 +1781,7 @@ void AudioPlayer::attach()
                 held.position.reset();
             }
         }
+        self->chosen(chosen);
         if (self->m_events.selected) {
             self->m_events.selected();
         }

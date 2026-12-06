@@ -62,6 +62,13 @@ using Portal::Text::k_up_shape;
  */
 [[nodiscard]] MAYAFLUX_API const std::array<size_t, k_audio_bands + 1>& band_bins();
 
+/** @brief What a row of an AudioSource's stack does to its channels. */
+enum class AudioAction : uint8_t {
+    Edit, ///< A spectral selection edit, one region of AudioSource::queued, in order
+    Pitch, ///< Move the pitch heard to the pitch drawn
+    Level ///< Multiply by the level drawn
+};
+
 /** @brief Values drawn over a stream, one every hop frames, NaN where nothing was drawn. */
 struct MAYAFLUX_API Curve {
     static constexpr uint32_t hop = 256;
@@ -164,6 +171,15 @@ struct AudioSource : std::enable_shared_from_this<AudioSource> {
     /** The part of each of those drawn up and down, as fractions of its whole range. */
     std::array<Kinesis::AABB1D, 3> shown { { { .min = 0.0, .max = 1.0 }, { .min = 0.0, .max = 1.0 }, { .min = 0.0, .max = 1.0 } } };
     std::optional<Stretch> selected;
+    /** Bins [first, end) of the k_audio_window transform that the selection reaches up and down, set by a right drag on the spectrogram. */
+    std::optional<Stretch> band;
+    /** The spectral edits waiting to be applied, a region each carrying a shared_ptr to the SpectralTransformerConfig that edits it. Shown as a group. */
+    std::shared_ptr<Kakshya::RegionGroup> queued;
+    /**
+     * What is waiting to be applied, in the order it was made, and whether each takes part. An Edit stands for
+     * the next region of queued, a Pitch or Level for the curve drawn. reconcile_stack() keeps it true to them.
+     */
+    std::vector<std::pair<AudioAction, bool>> stack;
     std::optional<uint64_t> position; ///< Where playing starts, set by a press on a plot, dropped by a new selection
     Stretch view { 0, 0 };
 
@@ -185,6 +201,17 @@ struct AudioSource : std::enable_shared_from_this<AudioSource> {
     std::array<bool, 3> hidden {}; ///< The editor's waveform, spectrogram and pitch
 
     [[nodiscard]] MAYAFLUX_API bool sounding() const;
+
+    /**
+     * @brief Make stack agree with what is drawn and queued.
+     *
+     * A curve drawn with no row gets one at the end, a row of a curve that was cleared goes, and so do
+     * Edit rows beyond the regions of queued and regions beyond the Edit rows are given rows at the end.
+     */
+    MAYAFLUX_API void reconcile_stack();
+
+    /** @brief Drop the row at an index, and what it stands for: its region or its curve. */
+    MAYAFLUX_API void drop_row(size_t row);
 
     /**
      * @brief Stop it and let go of its stream, its pipelines and their buffers,
@@ -461,6 +488,9 @@ protected:
     virtual void clear_lanes() { }
     virtual void draw_lanes() { }
     virtual void attached() { }
+
+    /** @brief The selection changed. Called after the source's own is set, with nothing when it was cleared. */
+    virtual void chosen(const std::optional<Portal::Forma::NavigatorSelection>& selection) { static_cast<void>(selection); }
     virtual void pressed(glm::vec2 at);
     virtual void dragged(glm::vec2 at);
 
