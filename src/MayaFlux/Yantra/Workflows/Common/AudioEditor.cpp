@@ -192,7 +192,7 @@ std::vector<AudioPlayer::LaneSpec> AudioEditor::lanes() const
         plot(AudioLane::Spectrogram),
         plot(AudioLane::Pitch),
         { .lane = AudioLane::Curves, .laid = !m_source->curves.empty(), .open = !m_source->curves.empty(), .eye = false },
-        { .lane = AudioLane::Voices, .laid = true, .open = true, .eye = false },
+        { .lane = AudioLane::Taps, .laid = true, .open = true, .eye = false },
         { .lane = AudioLane::Regions, .laid = true, .open = true, .eye = false },
     };
 }

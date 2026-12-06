@@ -109,10 +109,10 @@ struct AudioCurves {
 };
 
 /**
- * @struct AudioVoice
- * @brief One reader of a source, as a tap reads: its settings and where it sounds.
+ * @struct AudioTap
+ * @brief One reader of a source: a Kriya::TapSetting and where it sounds.
  */
-struct AudioVoice {
+struct AudioTap {
     /** @brief Where it sounds: an output channel and the slot it holds there. */
     struct Seat {
         uint32_t output {};
@@ -132,18 +132,18 @@ struct AudioVoice {
  * @brief A stream, what was measured of it and what was done over it.
  *
  * A player and an editor read and write it, so one can be put away and the other
- * made over it with the selection, zoom, regions, curves, voices and playback
+ * made over it with the selection, zoom, regions, curves, taps and playback
  * carried over.
  *
- * A voice is a Kriya::TapSetting read through Kriya::tap_slice by a
+ * A tap is a Kriya::TapSetting read through Kriya::tap_slice by a
  * Kriya::SamplingPipeline, one pipeline for each output. open_output and outputs
- * are given by whoever holds the source. The voice calls belong to one thread and
- * ignore an index there is no voice at.
+ * are given by whoever holds the source. The tap calls belong to one thread and
+ * ignore an index there is no tap at.
  *
  * @code
- * const auto voice = source->add_voice({ 0, 48000 });
- * source->route_voice(*voice, 1, true);
- * source->play_voice(*voice);
+ * const auto tap = source->add_tap({ 0, 48000 });
+ * source->route_tap(*tap, 1, true);
+ * source->play_tap(*tap);
  * @endcode
  */
 struct AudioSource : std::enable_shared_from_this<AudioSource> {
@@ -192,13 +192,13 @@ struct AudioSource : std::enable_shared_from_this<AudioSource> {
     /** Playing the stream as it is: one pipeline for each channel that has an output, channel n on output n. */
     std::vector<std::shared_ptr<Kriya::SamplingPipeline>> audition;
 
-    std::vector<AudioVoice> voices;
+    std::vector<AudioTap> taps;
     /** @brief A built pipeline playing this stream on an output, or null. */
     std::function<std::shared_ptr<Kriya::SamplingPipeline>(uint32_t output)> open_output;
-    uint32_t outputs { 1 }; ///< Outputs a voice can be sent to
+    uint32_t outputs { 1 }; ///< Outputs a tap can be sent to
     std::vector<std::shared_ptr<Kriya::SamplingPipeline>> samplers; ///< By output, made when first used
-    uint32_t next_voice { 1 }; ///< The id the next voice takes
-    std::optional<uint32_t> mapped; ///< The voice whose time map a view shows in place
+    uint32_t next_tap { 1 }; ///< The id the next tap takes
+    std::optional<uint32_t> mapped; ///< The tap whose time map a view shows in place
     std::vector<std::pair<uint32_t, std::shared_ptr<TimeMapWindow>>> map_windows; ///< Time maps in windows of their own
 
     bool editing { false }; ///< Shown by an editor
@@ -223,76 +223,76 @@ struct AudioSource : std::enable_shared_from_this<AudioSource> {
 
     /**
      * @brief Stop it and let go of its stream, its pipelines and their buffers,
-     *        its voices, regions, curves and what was measured. No view of it
-     *        may be drawn afterwards, and it takes no new voice.
+     *        its taps, regions, curves and what was measured. No view of it
+     *        may be drawn afterwards, and it takes no new tap.
      */
     MAYAFLUX_API void release();
 
     /**
-     * @brief A looping voice over a stretch, on the first output, at the source's
+     * @brief A looping tap over a stretch, on the first output, at the source's
      *        volume and speed. It does not sound until played.
      * @return Its index, or nothing for a stretch under two frames or no output.
      */
-    MAYAFLUX_API std::optional<size_t> add_voice(const Stretch& stretch);
+    MAYAFLUX_API std::optional<size_t> add_tap(const Stretch& stretch);
 
-    /** @brief Start a voice from the beginning of its stretch, restarting one that sounds. */
-    MAYAFLUX_API void play_voice(size_t index);
-    MAYAFLUX_API void stop_voice(size_t index);
-    MAYAFLUX_API void stop_voices();
-    MAYAFLUX_API void remove_voice(size_t index);
+    /** @brief Start a tap from the beginning of its stretch, restarting one that sounds. */
+    MAYAFLUX_API void play_tap(size_t index);
+    MAYAFLUX_API void stop_tap(size_t index);
+    MAYAFLUX_API void stop_taps();
+    MAYAFLUX_API void remove_tap(size_t index);
 
-    /** @brief Give a voice another stretch, heard from the next block. */
-    MAYAFLUX_API void place_voice(size_t index, const Stretch& stretch);
-    MAYAFLUX_API void loop_voice(size_t index, bool loop);
+    /** @brief Give a tap another stretch, heard from the next block. */
+    MAYAFLUX_API void place_tap(size_t index, const Stretch& stretch);
+    MAYAFLUX_API void loop_tap(size_t index, bool loop);
 
-    /** @brief Turn a voice around from where it is. A voice with a curve is not affected. */
-    MAYAFLUX_API void reverse_voice(size_t index, bool backward);
+    /** @brief Turn a tap around from where it is. A tap with a curve is not affected. */
+    MAYAFLUX_API void reverse_tap(size_t index, bool backward);
 
     /**
-     * @brief Read a voice along a curve over its stretch, or at its velocity again
-     *        when there is none. A sounding voice starts from the beginning.
+     * @brief Read a tap along a curve over its stretch, or at its velocity again
+     *        when there is none. A sounding tap starts from the beginning.
      */
-    MAYAFLUX_API void set_voice_curve(size_t index, std::optional<TimeCurve> curve);
+    MAYAFLUX_API void set_tap_curve(size_t index, std::optional<TimeCurve> curve);
 
     /**
-     * @brief What a voice sounds, played through offline: a channel of samples for each output, up to the last it is routed to.
+     * @brief What a tap sounds, played through offline: a channel of samples for each output, up to the last it is routed to.
      *        An output it is not routed to is silent, so a channel stays the output it sounds on.
      *
-     * Its speed, direction, level, loop and time map apply as they do when it plays. A looping voice goes round
-     * @p passes times, and one with a time map lasts that many times the map's seconds, whether it repeats or not. A voice ends on a block of 64
+     * Its speed, direction, level, loop and time map apply as they do when it plays. A looping tap goes round
+     * @p passes times, and one with a time map lasts that many times the map's seconds, whether it repeats or not. A tap ends on a block of 64
      * frames, so what it comes to can run up to that much past its end, in silence. Nothing is played and the
-     * voice is left as it was.
+     * tap is left as it was.
      *
-     * @param index  The voice.
-     * @param passes Times a looping voice goes round, at least 1.
-     * @return Nothing for an index there is no voice at, or a voice with no output.
+     * @param index  The tap.
+     * @param passes Times a looping tap goes round, at least 1.
+     * @return Nothing for an index there is no tap at, or a tap with no output.
      */
-    [[nodiscard]] MAYAFLUX_API std::optional<std::vector<std::vector<double>>> render_voice(size_t index, uint32_t passes = 1) const;
+    [[nodiscard]] MAYAFLUX_API std::optional<std::vector<std::vector<double>>> render_tap(size_t index, uint32_t passes = 1) const;
 
-    /** @brief The index of the voice with an id. */
-    [[nodiscard]] MAYAFLUX_API std::optional<size_t> voice_of(uint32_t id) const;
+    /** @brief The index of the tap with an id. */
+    [[nodiscard]] MAYAFLUX_API std::optional<size_t> tap_of(uint32_t id) const;
 
-    /** @brief Seconds a sounding voice's curve has reached. */
-    [[nodiscard]] MAYAFLUX_API std::optional<double> voice_elapsed(size_t index) const;
+    /** @brief Seconds a sounding tap's curve has reached. */
+    [[nodiscard]] MAYAFLUX_API std::optional<double> tap_elapsed(size_t index) const;
 
-    /** @brief A voice's time map as an editor takes it. It holds this source weakly. */
-    [[nodiscard]] MAYAFLUX_API TimeMapSubject voice_map(uint32_t id);
+    /** @brief A tap's time map as an editor takes it. It holds this source weakly. */
+    [[nodiscard]] MAYAFLUX_API TimeMapSubject tap_map(uint32_t id);
 
-    /** @brief Show a voice's time map in a window of its own. One is kept for each voice. */
+    /** @brief Show a tap's time map in a window of its own. One is kept for each tap. */
     MAYAFLUX_API void open_map_window(uint32_t id);
 
-    /** @brief Add or drop an output of a voice. A sounding voice restarts so its outputs stay in step. */
-    MAYAFLUX_API void route_voice(size_t index, uint32_t output, bool on);
+    /** @brief Add or drop an output of a tap. A sounding tap restarts so its outputs stay in step. */
+    MAYAFLUX_API void route_tap(size_t index, uint32_t output, bool on);
 
-    [[nodiscard]] MAYAFLUX_API bool voice_routed(size_t index, uint32_t output) const;
-    [[nodiscard]] MAYAFLUX_API bool voice_sounding(size_t index) const;
+    [[nodiscard]] MAYAFLUX_API bool tap_routed(size_t index, uint32_t output) const;
+    [[nodiscard]] MAYAFLUX_API bool tap_sounding(size_t index) const;
 
-    /** @brief The frame a voice reads next, on its first output. */
-    [[nodiscard]] MAYAFLUX_API std::optional<uint64_t> voice_position(size_t index) const;
+    /** @brief The frame a tap reads next, on its first output. */
+    [[nodiscard]] MAYAFLUX_API std::optional<uint64_t> tap_position(size_t index) const;
 
 private:
-    [[nodiscard]] std::optional<Kakshya::StreamSlice> slice_of(const AudioVoice& voice, const AudioVoice::Seat& seat) const;
-    bool seat_voice(AudioVoice& voice, uint32_t output);
+    [[nodiscard]] std::optional<Kakshya::StreamSlice> slice_of(const AudioTap& tap, const AudioTap::Seat& seat) const;
+    bool seat_tap(AudioTap& tap, uint32_t output);
 };
 
 /** @brief What the window cursor shows over a view. */
@@ -300,7 +300,7 @@ enum class AudioPointer : uint8_t {
     Arrow, ///< The system's
     Select, ///< Over a plot, where a right drag selects
     Edit, ///< Over a plot that a held Shift lets be drawn on
-    Grab, ///< Over a voice, which can be taken and moved
+    Grab, ///< Over a tap, which can be taken and moved
     Move, ///< While a drag moves what it holds
     Seeking, ///< While a left press on a plot carries the playhead
     Selecting ///< While a right drag marks out a selection
@@ -312,7 +312,7 @@ enum class AudioLane : uint8_t {
     Spectrogram,
     Pitch,
     Regions,
-    Voices,
+    Taps,
     Curves ///< An editor's measured curves, a part for each
 };
 
@@ -325,13 +325,13 @@ enum class AudioPart : uint8_t {
     Recapture,
     Switch,
     Zoom,
-    AddVoice,
-    PlayVoices,
+    AddTap,
+    PlayTaps,
     Height ///< The upright slider zooming every plot up and down
 };
 
-/** @brief A part of one voice's row. Its outputs are AudioPlayer::output_area(). */
-enum class VoicePart : uint8_t {
+/** @brief A part of one tap's row. Its outputs are AudioPlayer::output_area(). */
+enum class TapPart : uint8_t {
     Bar,
     Play,
     Restart,
@@ -348,7 +348,7 @@ enum class VoicePart : uint8_t {
  * With Events::recapture set, "recapture" stands beside play.
  *
  * The view of one AudioSource in a stretch of a surface. It plays nothing itself:
- * its controls write the source and call Events, and it follows the source's voice.
+ * its controls write the source and call Events, and it follows the source's tap.
  * Right drag selects. Scroll zooms time, and with Shift held the plot under the
  * pointer up and down. Middle drag moves in time, and with Shift held that plot
  * up and down. The upright slider beside the time one zooms every plot up and down. A left press on a plot sets
@@ -359,12 +359,12 @@ enum class VoicePart : uint8_t {
  * switch its guides. The slider across zooms time about the middle of what
  * is shown.
  *
- * The voices lane sits above the regions, which take a lane for each group. "+" makes a voice over the selection, or
- * over all of the source. Each voice has a row: play or stop, restart, reverse,
+ * The taps lane sits above the regions, which take a lane for each group. "+" makes a tap over the selection, or
+ * over all of the source. Each tap has a row: play or stop, restart, reverse,
  * loop, a button for each output, "map" and remove, and a bar over its stretch
  * which a left drag moves, or reshapes from an end. "map" opens a TimeMapEditor
- * for the voice below the time axis, one at a time, from which it can be moved
- * into a window of its own. A sounding voice shows where it is on its row
+ * for the tap below the time axis, one at a time, from which it can be moved
+ * into a window of its own. A sounding tap shows where it is on its row
  * and on the waveform, in its colour. The header plays or stops them all.
  *
  * Use it from the graphics thread. Hold it by shared_ptr, build() it,
@@ -460,7 +460,7 @@ public:
     void clear();
 
     /**
-     * @brief Take what its controls and the source's voice now say. Call once a frame.
+     * @brief Take what its controls and the source's tap now say. Call once a frame.
      * @return True when its layout has to be made again.
      */
     bool follow();
@@ -476,11 +476,11 @@ public:
     /** @brief Where a lane is, or nothing when it is not drawn. */
     [[nodiscard]] std::optional<Kinesis::AABB2D> area(AudioLane lane) const;
 
-    /** @brief Where a part of the row of the voice at an index is. */
-    [[nodiscard]] std::optional<Kinesis::AABB2D> area(VoicePart part, size_t voice) const;
+    /** @brief Where a part of the row of the tap at an index is. */
+    [[nodiscard]] std::optional<Kinesis::AABB2D> area(TapPart part, size_t tap) const;
 
-    /** @brief Where the button that sends a voice to an output is. */
-    [[nodiscard]] std::optional<Kinesis::AABB2D> output_area(size_t voice, uint32_t output) const;
+    /** @brief Where the button that sends a tap to an output is. */
+    [[nodiscard]] std::optional<Kinesis::AABB2D> output_area(size_t tap, uint32_t output) const;
 
     /** @brief Where a part of the open time map is. */
     [[nodiscard]] std::optional<Kinesis::AABB2D> area(TimeMapPart part) const;
@@ -641,20 +641,20 @@ private:
 
     /** What is held of a bar being dragged. */
     struct Grab {
-        size_t voice {};
+        size_t tap {};
         int end {}; ///< -1 its start, 1 its end, 0 all of it
         int64_t offset {}; ///< Frames from its start to where it was taken
     };
 
-    [[nodiscard]] float voice_pitch() const;
-    [[nodiscard]] Kinesis::AABB2D voice_row(size_t index) const;
-    [[nodiscard]] Kinesis::AABB2D voice_cell(size_t index, float from, float cells) const;
+    [[nodiscard]] float tap_pitch() const;
+    [[nodiscard]] Kinesis::AABB2D tap_row(size_t index) const;
+    [[nodiscard]] Kinesis::AABB2D tap_cell(size_t index, float from, float cells) const;
     [[nodiscard]] float cell_width() const;
     [[nodiscard]] Kinesis::AABB2D header_cell(int from_right) const;
-    [[nodiscard]] std::vector<uint32_t> voice_state() const;
-    void build_voices();
-    void draw_voices();
-    void follow_voices();
+    [[nodiscard]] std::vector<uint32_t> tap_state() const;
+    void build_taps();
+    void draw_taps();
+    void follow_taps();
     [[nodiscard]] float map_height() const;
     void build_map(float bottom);
 
@@ -694,10 +694,10 @@ private:
     Kinesis::AABB2D m_lifting_box {};
     Portal::Forma::Mapped<std::vector<float>> m_bars;
     Portal::Forma::Mapped<std::vector<float>> m_heads;
-    std::vector<std::array<uint32_t, 2>> m_voice_icons; ///< Play and stop of each row
+    std::vector<std::array<uint32_t, 2>> m_tap_icons; ///< Play and stop of each row
     std::array<uint32_t, 2> m_all_icons {};
-    std::vector<uint32_t> m_voice_laid; ///< What the rows were laid out for
-    std::vector<uint64_t> m_voice_drawn; ///< The stretches the bars show
+    std::vector<uint32_t> m_tap_laid; ///< What the rows were laid out for
+    std::vector<uint64_t> m_tap_drawn; ///< The stretches the bars show
     std::optional<Grab> m_grab;
     bool m_seeking { false }; ///< A plot is held, so the playhead follows the pointer
     std::shared_ptr<TimeMapEditor> m_map;

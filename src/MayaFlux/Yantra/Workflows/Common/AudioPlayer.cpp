@@ -46,17 +46,17 @@ namespace {
     constexpr double k_high_hz = 4000.0;
     constexpr glm::vec3 k_guide { 0.25F, 0.28F, 0.35F };
 
-    constexpr std::array<std::string_view, k_audio_lanes> k_lane_names { "waveform", "spectrogram", "pitch", "regions", "voices", "curves" };
+    constexpr std::array<std::string_view, k_audio_lanes> k_lane_names { "waveform", "spectrogram", "pitch", "regions", "taps", "curves" };
     constexpr std::array<float, k_audio_lanes> k_lane_rows { 2.0F, 2.0F, 2.0F, 1.0F, 1.0F, 2.0F };
-    constexpr float k_voice_gap_pixels = 3.0F;
+    constexpr float k_tap_gap_pixels = 3.0F;
     constexpr float k_grab_pixels = 8.0F;
-    constexpr uint64_t k_shortest_voice = 64;
+    constexpr uint64_t k_shortest_tap = 64;
     constexpr size_t k_seats = 256;
     constexpr float k_loop_cells = 1.8F;
     constexpr float k_map_cells = 1.7F;
     constexpr float k_outputs_from = 3.0F + k_loop_cells;
     constexpr float k_map_rows = 10.0F;
-    constexpr std::array<glm::vec3, 6> k_voice_colors { {
+    constexpr std::array<glm::vec3, 6> k_tap_colors { {
         { 0.95F, 0.62F, 0.25F },
         { 0.35F, 0.78F, 0.72F },
         { 0.78F, 0.52F, 0.92F },
@@ -357,8 +357,8 @@ void AudioSource::stop_audition()
 
 void AudioSource::release()
 {
-    stop_voices();
-    voices.clear();
+    stop_taps();
+    taps.clear();
     samplers.clear();
     stop_audition();
     audition.clear();
@@ -387,46 +387,46 @@ void AudioSource::release()
     view = { 0, 0 };
 }
 
-std::optional<Kakshya::StreamSlice> AudioSource::slice_of(const AudioVoice& voice, const AudioVoice::Seat& seat) const
+std::optional<Kakshya::StreamSlice> AudioSource::slice_of(const AudioTap& tap, const AudioTap::Seat& seat) const
 {
-    auto setting = voice.setting;
+    auto setting = tap.setting;
     setting.source_channel = setting.source_channel.value_or(seat.output % std::max(stream->get_num_channels(), 1U));
-    auto slice = Kriya::tap_slice(stream, setting, 0, voice.velocity);
+    auto slice = Kriya::tap_slice(stream, setting, 0, tap.velocity);
     if (slice) {
         slice->index = seat.slot;
-        if (voice.curve) {
-            slice->with_time_map(voice.curve->over(voice.range));
-            if (voice.curve->cycle) {
-                slice->with_repeat(Kinesis::constant<double, double>(voice.curve->seconds));
+        if (tap.curve) {
+            slice->with_time_map(tap.curve->over(tap.range));
+            if (tap.curve->cycle) {
+                slice->with_repeat(Kinesis::constant<double, double>(tap.curve->seconds));
             }
         }
     }
     return slice;
 }
 
-std::optional<std::vector<std::vector<double>>> AudioSource::render_voice(size_t index, uint32_t passes) const
+std::optional<std::vector<std::vector<double>>> AudioSource::render_tap(size_t index, uint32_t passes) const
 {
-    if (index >= voices.size() || !stream || voices[index].seats.empty()) {
+    if (index >= taps.size() || !stream || taps[index].seats.empty()) {
         return std::nullopt;
     }
     constexpr uint32_t k_block = 64;
-    const AudioVoice& voice = voices[index];
+    const AudioTap& tap = taps[index];
     const uint32_t laps = std::max(passes, 1U);
 
-    const uint64_t first = voice.setting.start_frame;
-    const uint64_t end = voice.setting.end_frame == 0 ? length : std::min(voice.setting.end_frame, length);
-    const double once = voice.curve ? voice.curve->seconds
-                                    : static_cast<double>(end > first ? end - first : 0) / std::max(std::abs(voice.velocity ? *voice.velocity : rate), 1.0e-9);
+    const uint64_t first = tap.setting.start_frame;
+    const uint64_t end = tap.setting.end_frame == 0 ? length : std::min(tap.setting.end_frame, length);
+    const double once = tap.curve ? tap.curve->seconds
+                                    : static_cast<double>(end > first ? end - first : 0) / std::max(std::abs(tap.velocity ? *tap.velocity : rate), 1.0e-9);
     const auto room = static_cast<size_t>(std::ceil(once * static_cast<double>(laps) * rate)) + k_block;
 
     uint32_t width = 0;
-    for (const auto& seat : voice.seats) {
+    for (const auto& seat : tap.seats) {
         width = std::max(width, seat.output + 1);
     }
     std::vector<std::vector<double>> out(width);
     bool sounded = false;
-    for (const auto& seat : voice.seats) {
-        auto slice = slice_of(voice, seat);
+    for (const auto& seat : tap.seats) {
+        auto slice = slice_of(tap, seat);
         if (!slice) {
             continue;
         }
@@ -461,7 +461,7 @@ std::optional<std::vector<std::vector<double>>> AudioSource::render_voice(size_t
 }
 
 /** The slot taken is the lowest free on that output, so its slots stay without gaps. */
-bool AudioSource::seat_voice(AudioVoice& voice, uint32_t output)
+bool AudioSource::seat_tap(AudioTap& tap, uint32_t output)
 {
     if (output >= outputs || !open_output) {
         return false;
@@ -476,7 +476,7 @@ bool AudioSource::seat_voice(AudioVoice& voice, uint32_t output)
         return false;
     }
     std::array<bool, k_seats> held {};
-    for (const auto& other : voices) {
+    for (const auto& other : taps) {
         for (const auto& seat : other.seats) {
             if (seat.output == output) {
                 held[seat.slot] = true;
@@ -487,175 +487,175 @@ bool AudioSource::seat_voice(AudioVoice& voice, uint32_t output)
     if (free == held.end()) {
         return false;
     }
-    const AudioVoice::Seat seat { .output = output, .slot = static_cast<uint8_t>(free - held.begin()) };
-    auto slice = slice_of(voice, seat);
+    const AudioTap::Seat seat { .output = output, .slot = static_cast<uint8_t>(free - held.begin()) };
+    auto slice = slice_of(tap, seat);
     if (!slice) {
         return false;
     }
     samplers[output]->load(seat.slot, std::move(*slice));
-    voice.seats.push_back(seat);
+    tap.seats.push_back(seat);
     return true;
 }
 
-std::optional<size_t> AudioSource::add_voice(const Stretch& stretch)
+std::optional<size_t> AudioSource::add_tap(const Stretch& stretch)
 {
     const uint64_t end = std::min(stretch.second, length);
     if (stretch.first + 1 >= end) {
         return std::nullopt;
     }
-    AudioVoice voice;
-    voice.setting.start_frame = stretch.first;
-    voice.setting.end_frame = end;
-    voice.setting.level = volume;
-    voice.setting.speed = speed;
-    voice.velocity = std::make_shared<double>(speed * rate);
-    voice.range = std::make_shared<glm::dvec2>(static_cast<double>(stretch.first), static_cast<double>(end - 1));
-    voice.id = next_voice;
-    if (!seat_voice(voice, 0)) {
+    AudioTap tap;
+    tap.setting.start_frame = stretch.first;
+    tap.setting.end_frame = end;
+    tap.setting.level = volume;
+    tap.setting.speed = speed;
+    tap.velocity = std::make_shared<double>(speed * rate);
+    tap.range = std::make_shared<glm::dvec2>(static_cast<double>(stretch.first), static_cast<double>(end - 1));
+    tap.id = next_tap;
+    if (!seat_tap(tap, 0)) {
         return std::nullopt;
     }
-    ++next_voice;
-    voices.push_back(std::move(voice));
-    return voices.size() - 1;
+    ++next_tap;
+    taps.push_back(std::move(tap));
+    return taps.size() - 1;
 }
 
-void AudioSource::play_voice(size_t index)
+void AudioSource::play_tap(size_t index)
 {
-    if (index >= voices.size()) {
+    if (index >= taps.size()) {
         return;
     }
-    for (const auto& seat : voices[index].seats) {
-        if (auto slice = slice_of(voices[index], seat)) {
+    for (const auto& seat : taps[index].seats) {
+        if (auto slice = slice_of(taps[index], seat)) {
             samplers[seat.output]->play(seat.slot, std::move(*slice));
         }
     }
 }
 
-void AudioSource::stop_voice(size_t index)
+void AudioSource::stop_tap(size_t index)
 {
-    if (index >= voices.size()) {
+    if (index >= taps.size()) {
         return;
     }
-    for (const auto& seat : voices[index].seats) {
+    for (const auto& seat : taps[index].seats) {
         samplers[seat.output]->stop(seat.slot);
     }
 }
 
-void AudioSource::stop_voices()
+void AudioSource::stop_taps()
 {
-    for (size_t i = 0; i < voices.size(); ++i) {
-        stop_voice(i);
+    for (size_t i = 0; i < taps.size(); ++i) {
+        stop_tap(i);
     }
 }
 
-void AudioSource::remove_voice(size_t index)
+void AudioSource::remove_tap(size_t index)
 {
-    if (index >= voices.size()) {
+    if (index >= taps.size()) {
         return;
     }
-    stop_voice(index);
-    const uint32_t id = voices[index].id;
+    stop_tap(index);
+    const uint32_t id = taps[index].id;
     std::erase_if(map_windows, [id](const auto& one) { return one.first == id; });
     if (mapped == id) {
         mapped.reset();
     }
-    voices.erase(voices.begin() + static_cast<std::ptrdiff_t>(index));
+    taps.erase(taps.begin() + static_cast<std::ptrdiff_t>(index));
 }
 
-void AudioSource::place_voice(size_t index, const Stretch& stretch)
+void AudioSource::place_tap(size_t index, const Stretch& stretch)
 {
     const uint64_t end = std::min(stretch.second, length);
-    if (index >= voices.size() || stretch.first + 1 >= end) {
+    if (index >= taps.size() || stretch.first + 1 >= end) {
         return;
     }
-    auto& voice = voices[index];
-    voice.setting.start_frame = stretch.first;
-    voice.setting.end_frame = end;
-    *voice.range = { static_cast<double>(stretch.first), static_cast<double>(end - 1) };
-    for (const auto& seat : voice.seats) {
+    auto& tap = taps[index];
+    tap.setting.start_frame = stretch.first;
+    tap.setting.end_frame = end;
+    *tap.range = { static_cast<double>(stretch.first), static_cast<double>(end - 1) };
+    for (const auto& seat : tap.seats) {
         auto& region = samplers[seat.output]->slice(seat.slot).region;
         region.start_coordinates[0] = stretch.first;
         region.end_coordinates[0] = end - 1;
     }
 }
 
-void AudioSource::loop_voice(size_t index, bool looping)
+void AudioSource::loop_tap(size_t index, bool looping)
 {
-    if (index >= voices.size()) {
+    if (index >= taps.size()) {
         return;
     }
-    voices[index].setting.loop = looping;
-    for (const auto& seat : voices[index].seats) {
+    taps[index].setting.loop = looping;
+    for (const auto& seat : taps[index].seats) {
         samplers[seat.output]->slice(seat.slot).looping = looping;
     }
 }
 
-void AudioSource::reverse_voice(size_t index, bool backward)
+void AudioSource::reverse_tap(size_t index, bool backward)
 {
-    if (index >= voices.size()) {
+    if (index >= taps.size()) {
         return;
     }
-    auto& voice = voices[index];
-    voice.setting.backward = backward;
-    *voice.velocity = (backward ? -voice.setting.speed : voice.setting.speed) * rate;
+    auto& tap = taps[index];
+    tap.setting.backward = backward;
+    *tap.velocity = (backward ? -tap.setting.speed : tap.setting.speed) * rate;
 }
 
-void AudioSource::set_voice_curve(size_t index, std::optional<TimeCurve> curve)
+void AudioSource::set_tap_curve(size_t index, std::optional<TimeCurve> curve)
 {
-    if (index >= voices.size()) {
+    if (index >= taps.size()) {
         return;
     }
-    const bool playing = voice_sounding(index);
-    voices[index].curve = std::move(curve);
+    const bool playing = tap_sounding(index);
+    taps[index].curve = std::move(curve);
     if (playing) {
-        play_voice(index);
+        play_tap(index);
     }
 }
 
-std::optional<size_t> AudioSource::voice_of(uint32_t id) const
+std::optional<size_t> AudioSource::tap_of(uint32_t id) const
 {
-    const auto found = std::ranges::find(voices, id, &AudioVoice::id);
-    return found == voices.end() ? std::nullopt : std::optional<size_t> { static_cast<size_t>(found - voices.begin()) };
+    const auto found = std::ranges::find(taps, id, &AudioTap::id);
+    return found == taps.end() ? std::nullopt : std::optional<size_t> { static_cast<size_t>(found - taps.begin()) };
 }
 
-std::optional<double> AudioSource::voice_elapsed(size_t index) const
+std::optional<double> AudioSource::tap_elapsed(size_t index) const
 {
-    if (!voice_sounding(index) || !voices[index].curve) {
+    if (!tap_sounding(index) || !taps[index].curve) {
         return std::nullopt;
     }
-    const auto& seat = voices[index].seats.front();
+    const auto& seat = taps[index].seats.front();
     const auto frames = samplers[seat.output]->map_elapsed(seat.slot);
     return frames ? std::optional<double> { static_cast<double>(*frames) / rate } : std::nullopt;
 }
 
-TimeMapSubject AudioSource::voice_map(uint32_t id)
+TimeMapSubject AudioSource::tap_map(uint32_t id)
 {
     const std::weak_ptr<AudioSource> weak = weak_from_this();
     const auto with = [weak, id](auto act) {
         const auto source = weak.lock();
-        const auto index = source ? source->voice_of(id) : std::nullopt;
+        const auto index = source ? source->tap_of(id) : std::nullopt;
         using Result = decltype(act(*source, size_t {}));
         return index ? act(*source, *index) : Result {};
     };
 
     TimeMapSubject out;
     out.read = [with] {
-        return with([](AudioSource& source, size_t i) { return source.voices[i].curve; });
+        return with([](AudioSource& source, size_t i) { return source.taps[i].curve; });
     };
     out.write = [weak, id](std::optional<TimeCurve> curve) {
         const auto source = weak.lock();
-        if (const auto index = source ? source->voice_of(id) : std::nullopt) {
-            source->set_voice_curve(*index, std::move(curve));
+        if (const auto index = source ? source->tap_of(id) : std::nullopt) {
+            source->set_tap_curve(*index, std::move(curve));
         }
     };
     out.range = [with] {
         return with([](AudioSource& source, size_t i) {
-            const auto& setting = source.voices[i].setting;
+            const auto& setting = source.taps[i].setting;
             return std::optional<std::pair<uint64_t, uint64_t>> { { setting.start_frame, setting.end_frame } };
         });
     };
     out.elapsed = [with] {
-        return with([](AudioSource& source, size_t i) { return source.voice_elapsed(i); });
+        return with([](AudioSource& source, size_t i) { return source.tap_elapsed(i); });
     };
     out.side = [weak](uint64_t first, uint64_t end) -> std::pair<float, float> {
         const auto source = weak.lock();
@@ -668,57 +668,57 @@ TimeMapSubject AudioSource::voice_map(uint32_t id)
         return { static_cast<float>(low) / source->peak, static_cast<float>(high) / source->peak };
     };
     out.per_second = rate;
-    out.color = k_voice_colors[id % k_voice_colors.size()];
+    out.color = k_tap_colors[id % k_tap_colors.size()];
     return out;
 }
 
 void AudioSource::open_map_window(uint32_t id)
 {
     std::erase_if(map_windows, [](const auto& one) { return !one.second->open(); });
-    if (!voice_of(id) || std::ranges::any_of(map_windows, [id](const auto& one) { return one.first == id; })) {
+    if (!tap_of(id) || std::ranges::any_of(map_windows, [id](const auto& one) { return one.first == id; })) {
         return;
     }
-    map_windows.emplace_back(id, std::make_shared<TimeMapWindow>(voice_map(id), std::format("{} voice {} map", name, id)));
+    map_windows.emplace_back(id, std::make_shared<TimeMapWindow>(tap_map(id), std::format("{} tap {} map", name, id)));
 }
 
-void AudioSource::route_voice(size_t index, uint32_t output, bool on)
+void AudioSource::route_tap(size_t index, uint32_t output, bool on)
 {
-    if (index >= voices.size() || voice_routed(index, output) == on) {
+    if (index >= taps.size() || tap_routed(index, output) == on) {
         return;
     }
-    const bool playing = voice_sounding(index);
-    auto& voice = voices[index];
+    const bool playing = tap_sounding(index);
+    auto& tap = taps[index];
     if (on) {
-        if (!seat_voice(voice, output)) {
+        if (!seat_tap(tap, output)) {
             return;
         }
     } else {
-        const auto seat = std::ranges::find(voice.seats, output, &AudioVoice::Seat::output);
+        const auto seat = std::ranges::find(tap.seats, output, &AudioTap::Seat::output);
         samplers[output]->stop(seat->slot);
-        voice.seats.erase(seat);
+        tap.seats.erase(seat);
     }
     if (playing) {
-        play_voice(index);
+        play_tap(index);
     }
 }
 
-bool AudioSource::voice_routed(size_t index, uint32_t output) const
+bool AudioSource::tap_routed(size_t index, uint32_t output) const
 {
-    return index < voices.size()
-        && std::ranges::find(voices[index].seats, output, &AudioVoice::Seat::output) != voices[index].seats.end();
+    return index < taps.size()
+        && std::ranges::find(taps[index].seats, output, &AudioTap::Seat::output) != taps[index].seats.end();
 }
 
-bool AudioSource::voice_sounding(size_t index) const
+bool AudioSource::tap_sounding(size_t index) const
 {
-    return index < voices.size() && std::ranges::any_of(voices[index].seats, [this](const auto& seat) { return samplers[seat.output]->slice(seat.slot).active; });
+    return index < taps.size() && std::ranges::any_of(taps[index].seats, [this](const auto& seat) { return samplers[seat.output]->slice(seat.slot).active; });
 }
 
-std::optional<uint64_t> AudioSource::voice_position(size_t index) const
+std::optional<uint64_t> AudioSource::tap_position(size_t index) const
 {
-    if (index >= voices.size() || voices[index].seats.empty()) {
+    if (index >= taps.size() || taps[index].seats.empty()) {
         return std::nullopt;
     }
-    const auto& seat = voices[index].seats.front();
+    const auto& seat = taps[index].seats.front();
     return samplers[seat.output]->position(seat.slot);
 }
 
@@ -842,7 +842,7 @@ std::vector<AudioPlayer::LaneSpec> AudioPlayer::lanes() const
 {
     return {
         { .lane = AudioLane::Waveform, .laid = true, .open = true, .eye = false },
-        { .lane = AudioLane::Voices, .laid = true, .open = true, .eye = false },
+        { .lane = AudioLane::Taps, .laid = true, .open = true, .eye = false },
         { .lane = AudioLane::Regions, .laid = true, .open = true, .eye = false },
     };
 }
@@ -865,7 +865,7 @@ float AudioPlayer::least_height() const
 float AudioPlayer::map_height() const
 {
     const auto& source = *m_source;
-    return source.mapped && source.voice_of(*source.mapped) ? k_map_rows * m_metrics.row + m_metrics.gap.y : 0.0F;
+    return source.mapped && source.tap_of(*source.mapped) ? k_map_rows * m_metrics.row + m_metrics.gap.y : 0.0F;
 }
 
 std::vector<std::pair<const Kakshya::RegionGroup*, size_t>> AudioPlayer::grouping() const
@@ -880,9 +880,9 @@ std::vector<std::pair<const Kakshya::RegionGroup*, size_t>> AudioPlayer::groupin
 
 float AudioPlayer::rows_of(AudioLane lane) const
 {
-    if (lane == AudioLane::Voices) {
-        const float header = m_metrics.row + k_voice_gap_pixels * m_metrics.pixel.y;
-        return (header + static_cast<float>(m_source->voices.size()) * voice_pitch()) / m_metrics.row;
+    if (lane == AudioLane::Taps) {
+        const float header = m_metrics.row + k_tap_gap_pixels * m_metrics.pixel.y;
+        return (header + static_cast<float>(m_source->taps.size()) * tap_pitch()) / m_metrics.row;
     }
     if (lane == AudioLane::Curves) {
         return k_lane_rows[static_cast<size_t>(lane)] * static_cast<float>(std::max<size_t>(m_source->curves.size(), 1));
@@ -1000,7 +1000,7 @@ void AudioPlayer::build(float top, float bottom, float edge)
         gaps += 1.0F;
         if (!spec.open) {
             closed_rows += 1.0F;
-        } else if (spec.lane != AudioLane::Regions && spec.lane != AudioLane::Voices) {
+        } else if (spec.lane != AudioLane::Regions && spec.lane != AudioLane::Taps) {
             total += rows_of(spec.lane);
         }
     }
@@ -1011,8 +1011,8 @@ void AudioPlayer::build(float top, float bottom, float edge)
     float room = (top - bottom) - row - closed_rows * row - gaps * gap.y;
     const float regions = std::min(row * rows_of(AudioLane::Regions), room);
     room -= regions;
-    const float voices = std::min(row * rows_of(AudioLane::Voices), room);
-    room -= voices;
+    const float taps = std::min(row * rows_of(AudioLane::Taps), room);
+    room -= taps;
     float at = top;
     m_open = {};
     m_has_eye = {};
@@ -1026,8 +1026,8 @@ void AudioPlayer::build(float top, float bottom, float edge)
         float height = row;
         if (spec.lane == AudioLane::Regions) {
             height = regions;
-        } else if (spec.lane == AudioLane::Voices) {
-            height = voices;
+        } else if (spec.lane == AudioLane::Taps) {
+            height = taps;
         } else if (spec.open) {
             height = room * rows_of(spec.lane) / total;
         }
@@ -1087,7 +1087,7 @@ void AudioPlayer::build(float top, float bottom, float edge)
         m_region_views.push_back(std::move(view));
         group_top -= tall;
     }
-    build_voices();
+    build_taps();
 
     m_ticks.clear();
     for (size_t i = 0; i < k_ticks; ++i) {
@@ -1129,7 +1129,7 @@ void AudioPlayer::build_map(float bottom)
                 source->mapped.reset();
             } },
     };
-    m_map = std::make_shared<TimeMapEditor>(m_surface, m_source->voice_map(id), std::move(events));
+    m_map = std::make_shared<TimeMapEditor>(m_surface, m_source->tap_map(id), std::move(events));
     m_map->build({ .min = { m_side_start, bottom }, .max = { m_right, m_bottom - m_metrics.gap.y } });
 }
 
@@ -1316,12 +1316,12 @@ void AudioPlayer::pressed(glm::vec2 at)
         }
         return;
     }
-    if (within(AudioLane::Voices, at)) {
+    if (within(AudioLane::Taps, at)) {
         const float reach = k_grab_pixels * m_metrics.pixel.x;
         const auto& view = m_source->view;
-        for (size_t i = 0; i < m_source->voices.size(); ++i) {
-            const auto row = voice_row(i);
-            const auto& setting = m_source->voices[i].setting;
+        for (size_t i = 0; i < m_source->taps.size(); ++i) {
+            const auto row = tap_row(i);
+            const auto& setting = m_source->taps[i].setting;
             if (at.y < row.min.y || at.y > row.max.y
                 || setting.end_frame <= view.first || setting.start_frame >= view.second) {
                 continue;
@@ -1333,7 +1333,7 @@ void AudioPlayer::pressed(glm::vec2 at)
             }
             const float inner = std::min(reach, (to - from) / 3.0F);
             const int end = at.x <= from + inner ? -1 : (at.x >= to - inner ? 1 : 0);
-            m_grab = Grab { .voice = i,
+            m_grab = Grab { .tap = i,
                 .end = end,
                 .offset = static_cast<int64_t>(frame_at(at.x)) - static_cast<int64_t>(setting.start_frame) };
         }
@@ -1569,13 +1569,13 @@ void AudioPlayer::dragged(glm::vec2 at)
         seek(at.x);
         return;
     }
-    if (!m_grab || m_grab->voice >= m_source->voices.size()) {
+    if (!m_grab || m_grab->tap >= m_source->taps.size()) {
         return;
     }
-    const auto& setting = m_source->voices[m_grab->voice].setting;
+    const auto& setting = m_source->taps[m_grab->tap].setting;
     const uint64_t frame = frame_at(at.x);
     Stretch stretch { setting.start_frame, setting.end_frame };
-    const uint64_t shortest = std::min(k_shortest_voice, m_source->length);
+    const uint64_t shortest = std::min(k_shortest_tap, m_source->length);
     if (m_grab->end < 0) {
         stretch.first = std::min(frame, stretch.second - std::min(shortest, stretch.second));
     } else if (m_grab->end > 0) {
@@ -1586,13 +1586,13 @@ void AudioPlayer::dragged(glm::vec2 at)
             0, static_cast<int64_t>(m_source->length) - span);
         stretch = { static_cast<uint64_t>(first), static_cast<uint64_t>(first + span) };
     }
-    m_source->place_voice(m_grab->voice, stretch);
-    draw_voices();
+    m_source->place_tap(m_grab->tap, stretch);
+    draw_taps();
 }
 
-float AudioPlayer::voice_pitch() const
+float AudioPlayer::tap_pitch() const
 {
-    return 2.0F * (m_metrics.row + k_voice_gap_pixels * m_metrics.pixel.y);
+    return 2.0F * (m_metrics.row + k_tap_gap_pixels * m_metrics.pixel.y);
 }
 
 float AudioPlayer::cell_width() const
@@ -1600,59 +1600,59 @@ float AudioPlayer::cell_width() const
     return m_metrics.row * m_metrics.pixel.x / m_metrics.pixel.y;
 }
 
-/** The first row of the lane is its header. Each voice then takes two. */
-Kinesis::AABB2D AudioPlayer::voice_row(size_t index) const
+/** The first row of the lane is its header. Each tap then takes two. */
+Kinesis::AABB2D AudioPlayer::tap_row(size_t index) const
 {
-    const auto& lane = lane_box(AudioLane::Voices);
-    const float header = m_metrics.row + k_voice_gap_pixels * m_metrics.pixel.y;
-    const float top = lane.max.y - header - voice_pitch() * static_cast<float>(index);
-    return { .min = { m_left, top - voice_pitch() + k_voice_gap_pixels * m_metrics.pixel.y }, .max = { m_right, top } };
+    const auto& lane = lane_box(AudioLane::Taps);
+    const float header = m_metrics.row + k_tap_gap_pixels * m_metrics.pixel.y;
+    const float top = lane.max.y - header - tap_pitch() * static_cast<float>(index);
+    return { .min = { m_left, top - tap_pitch() + k_tap_gap_pixels * m_metrics.pixel.y }, .max = { m_right, top } };
 }
 
 /**
- * A control of a voice's row, from and cells counted in squares of a line's height.
+ * A control of a tap's row, from and cells counted in squares of a line's height.
  * Those from the outputs on lie on its second line.
  */
-Kinesis::AABB2D AudioPlayer::voice_cell(size_t index, float from, float cells) const
+Kinesis::AABB2D AudioPlayer::tap_cell(size_t index, float from, float cells) const
 {
-    const auto row = voice_row(index);
+    const auto row = tap_row(index);
     const float step = cell_width() + 2.0F * m_metrics.pixel.x;
     const bool second = from >= k_outputs_from;
     const float left = m_side_end + m_metrics.gap.x + step * (second ? from - k_outputs_from : from);
-    const float top = second ? row.max.y - m_metrics.row - k_voice_gap_pixels * m_metrics.pixel.y : row.max.y;
+    const float top = second ? row.max.y - m_metrics.row - k_tap_gap_pixels * m_metrics.pixel.y : row.max.y;
     return { .min = { left, top - m_metrics.row }, .max = { left + step * cells - 2.0F * m_metrics.pixel.x, top } };
 }
 
 Kinesis::AABB2D AudioPlayer::header_cell(int from_right) const
 {
     const float right = m_left - m_metrics.gap.x - (cell_width() + 2.0F * m_metrics.pixel.x) * static_cast<float>(from_right);
-    const float top = lane_box(AudioLane::Voices).max.y;
+    const float top = lane_box(AudioLane::Taps).max.y;
     return { .min = { right - cell_width(), top - m_metrics.row }, .max = { right, top } };
 }
 
-std::vector<uint32_t> AudioPlayer::voice_state() const
+std::vector<uint32_t> AudioPlayer::tap_state() const
 {
     std::vector<uint32_t> out;
-    out.reserve(m_source->voices.size() * 3 + 1);
-    for (size_t i = 0; i < m_source->voices.size(); ++i) {
+    out.reserve(m_source->taps.size() * 3 + 1);
+    for (size_t i = 0; i < m_source->taps.size(); ++i) {
         uint32_t routed = 0;
-        for (const auto& seat : m_source->voices[i].seats) {
+        for (const auto& seat : m_source->taps[i].seats) {
             routed |= 1U << (seat.output % 31U);
         }
-        const auto& voice = m_source->voices[i];
-        out.push_back(voice.id);
+        const auto& tap = m_source->taps[i];
+        out.push_back(tap.id);
         out.push_back(routed);
-        out.push_back((voice.setting.loop ? 1U : 0U) | (voice.setting.backward ? 2U : 0U) | (voice.curve ? 4U : 0U));
+        out.push_back((tap.setting.loop ? 1U : 0U) | (tap.setting.backward ? 2U : 0U) | (tap.curve ? 4U : 0U));
     }
     out.push_back(m_source->mapped.value_or(0));
     return out;
 }
 
-void AudioPlayer::build_voices()
+void AudioPlayer::build_taps()
 {
-    m_voice_icons.clear();
-    m_voice_laid = voice_state();
-    if (!open(AudioLane::Voices)) {
+    m_tap_icons.clear();
+    m_tap_laid = tap_state();
+    if (!open(AudioLane::Taps)) {
         return;
     }
     const std::weak_ptr<AudioPlayer> weak = weak_from_this();
@@ -1673,91 +1673,91 @@ void AudioPlayer::build_voices()
     const auto all = header_cell(1);
     button(m_surface, m_metrics, m_elements, all, "", acts([](AudioSource& source) {
         bool any = false;
-        for (size_t i = 0; i < source.voices.size(); ++i) {
-            any = any || source.voice_sounding(i);
+        for (size_t i = 0; i < source.taps.size(); ++i) {
+            any = any || source.tap_sounding(i);
         }
-        for (size_t i = 0; i < source.voices.size(); ++i) {
-            any ? source.stop_voice(i) : source.play_voice(i);
+        for (size_t i = 0; i < source.taps.size(); ++i) {
+            any ? source.stop_tap(i) : source.play_tap(i);
         }
     }));
     m_all_icons = { icon(all, k_play_shape), icon(all, k_stop_shape) };
     m_surface.layer().set_visible(m_all_icons[1], false);
 
     button(m_surface, m_metrics, m_elements, header_cell(0), "+", acts([](AudioSource& source) {
-        static_cast<void>(source.add_voice(source.selected.value_or(Stretch { 0, source.length })));
+        static_cast<void>(source.add_tap(source.selected.value_or(Stretch { 0, source.length })));
     }));
 
-    for (size_t i = 0; i < m_source->voices.size(); ++i) {
-        const glm::vec3 color = k_voice_colors[m_source->voices[i].id % k_voice_colors.size()];
-        const auto play = voice_cell(i, 0.0F, 1.0F);
+    for (size_t i = 0; i < m_source->taps.size(); ++i) {
+        const glm::vec3 color = k_tap_colors[m_source->taps[i].id % k_tap_colors.size()];
+        const auto play = tap_cell(i, 0.0F, 1.0F);
         button(m_surface, m_metrics, m_elements, play, "", acts([i](AudioSource& source) {
-            source.voice_sounding(i) ? source.stop_voice(i) : source.play_voice(i);
+            source.tap_sounding(i) ? source.stop_tap(i) : source.play_tap(i);
         }),
             glm::vec4(color * 0.45F, 1.0F));
-        m_voice_icons.push_back({ icon(play, k_play_shape), icon(play, k_stop_shape) });
-        m_surface.layer().set_visible(m_voice_icons.back()[1], false);
+        m_tap_icons.push_back({ icon(play, k_play_shape), icon(play, k_stop_shape) });
+        m_surface.layer().set_visible(m_tap_icons.back()[1], false);
 
-        const auto restart = voice_cell(i, 1.0F, 1.0F);
-        button(m_surface, m_metrics, m_elements, restart, "", acts([i](AudioSource& source) { source.play_voice(i); }));
+        const auto restart = tap_cell(i, 1.0F, 1.0F);
+        button(m_surface, m_metrics, m_elements, restart, "", acts([i](AudioSource& source) { source.play_tap(i); }));
         icon(restart, k_bar_shape);
         icon(restart, k_back_shape);
 
-        const bool backward = m_source->voices[i].setting.backward;
-        const bool curved = m_source->voices[i].curve.has_value();
-        const auto reverse = voice_cell(i, 2.0F, 1.0F);
+        const bool backward = m_source->taps[i].setting.backward;
+        const bool curved = m_source->taps[i].curve.has_value();
+        const auto reverse = tap_cell(i, 2.0F, 1.0F);
         button(m_surface, m_metrics, m_elements, reverse, "",
-            acts([i, backward](AudioSource& source) { source.reverse_voice(i, !backward); }),
+            acts([i, backward](AudioSource& source) { source.reverse_tap(i, !backward); }),
             curved ? palette().ground : (backward ? palette().chosen_edge : palette().control));
         icon(reverse, k_rewind_left_shape);
         icon(reverse, k_rewind_right_shape);
 
-        const bool loop = m_source->voices[i].setting.loop;
-        button(m_surface, m_metrics, m_elements, voice_cell(i, 3.0F, k_loop_cells), "loop",
-            acts([i, loop](AudioSource& source) { source.loop_voice(i, !loop); }), loop ? palette().chosen_edge : palette().control);
+        const bool loop = m_source->taps[i].setting.loop;
+        button(m_surface, m_metrics, m_elements, tap_cell(i, 3.0F, k_loop_cells), "loop",
+            acts([i, loop](AudioSource& source) { source.loop_tap(i, !loop); }), loop ? palette().chosen_edge : palette().control);
 
         float at = k_outputs_from;
         for (uint32_t output = 0; output < m_source->outputs; ++output) {
-            const bool routed = m_source->voice_routed(i, output);
-            button(m_surface, m_metrics, m_elements, voice_cell(i, at, 1.0F), std::format("{}", output + 1),
-                acts([i, output, routed](AudioSource& source) { source.route_voice(i, output, !routed); }),
+            const bool routed = m_source->tap_routed(i, output);
+            button(m_surface, m_metrics, m_elements, tap_cell(i, at, 1.0F), std::format("{}", output + 1),
+                acts([i, output, routed](AudioSource& source) { source.route_tap(i, output, !routed); }),
                 routed ? palette().chosen_wash : palette().control);
             at += 1.0F;
         }
-        const uint32_t id = m_source->voices[i].id;
+        const uint32_t id = m_source->taps[i].id;
         const bool shown = m_source->mapped == id;
-        button(m_surface, m_metrics, m_elements, voice_cell(i, at, k_map_cells), "map",
+        button(m_surface, m_metrics, m_elements, tap_cell(i, at, k_map_cells), "map",
             acts([id](AudioSource& source) {
                 source.mapped = source.mapped == id ? std::nullopt : std::optional<uint32_t> { id };
             }),
             shown ? palette().chosen_edge : (curved ? palette().chosen_wash : palette().control));
-        button(m_surface, m_metrics, m_elements, voice_cell(i, at + k_map_cells, 1.0F), "x",
-            acts([i](AudioSource& source) { source.remove_voice(i); }));
+        button(m_surface, m_metrics, m_elements, tap_cell(i, at + k_map_cells, 1.0F), "x",
+            acts([i](AudioSource& source) { source.remove_tap(i); }));
     }
     m_bars = shape(tinted_boxes(m_metrics.pixel), Topology::TRIANGLE_LIST);
 }
 
-void AudioPlayer::draw_voices()
+void AudioPlayer::draw_taps()
 {
-    m_voice_drawn.clear();
-    for (const auto& voice : m_source->voices) {
-        m_voice_drawn.push_back(voice.setting.start_frame);
-        m_voice_drawn.push_back(voice.setting.end_frame);
+    m_tap_drawn.clear();
+    for (const auto& tap : m_source->taps) {
+        m_tap_drawn.push_back(tap.setting.start_frame);
+        m_tap_drawn.push_back(tap.setting.end_frame);
     }
-    if (!open(AudioLane::Voices)) {
+    if (!open(AudioLane::Taps)) {
         return;
     }
     const auto& view = m_source->view;
     const float edge = 3.0F * m_metrics.pixel.x;
     std::vector<float> boxes;
-    for (size_t i = 0; i < m_source->voices.size() && i < m_voice_icons.size(); ++i) {
-        const auto& setting = m_source->voices[i].setting;
+    for (size_t i = 0; i < m_source->taps.size() && i < m_tap_icons.size(); ++i) {
+        const auto& setting = m_source->taps[i].setting;
         if (setting.end_frame <= view.first || setting.start_frame >= view.second) {
             continue;
         }
-        const auto row = voice_row(i);
+        const auto row = tap_row(i);
         const float from = x_of(setting.start_frame);
         const float to = std::max(x_of(setting.end_frame), from + 2.0F * edge);
-        const glm::vec3 color = k_voice_colors[m_source->voices[i].id % k_voice_colors.size()];
+        const glm::vec3 color = k_tap_colors[m_source->taps[i].id % k_tap_colors.size()];
         const auto box = [&boxes, &row](float left, float right, const glm::vec3& tint) {
             boxes.insert(boxes.end(), { left, right, row.min.y, row.max.y, tint.r, tint.g, tint.b });
         };
@@ -1768,9 +1768,9 @@ void AudioPlayer::draw_voices()
     put(m_bars, std::move(boxes));
 }
 
-void AudioPlayer::follow_voices()
+void AudioPlayer::follow_taps()
 {
-    if (!open(AudioLane::Voices)) {
+    if (!open(AudioLane::Taps)) {
         return;
     }
     const auto& source = *m_source;
@@ -1778,18 +1778,18 @@ void AudioPlayer::follow_voices()
     const auto& wave = lane_box(AudioLane::Waveform);
     std::vector<float> heads;
     bool any = false;
-    for (size_t i = 0; i < m_voice_icons.size() && i < source.voices.size(); ++i) {
-        const bool playing = source.voice_sounding(i);
+    for (size_t i = 0; i < m_tap_icons.size() && i < source.taps.size(); ++i) {
+        const bool playing = source.tap_sounding(i);
         any = any || playing;
-        m_surface.layer().set_visible(m_voice_icons[i][0], !playing);
-        m_surface.layer().set_visible(m_voice_icons[i][1], playing);
-        const auto at = playing ? source.voice_position(i) : std::nullopt;
+        m_surface.layer().set_visible(m_tap_icons[i][0], !playing);
+        m_surface.layer().set_visible(m_tap_icons[i][1], playing);
+        const auto at = playing ? source.tap_position(i) : std::nullopt;
         if (!at || *at < view.first || *at >= view.second) {
             continue;
         }
         const float x = x_of(*at);
-        const auto row = voice_row(i);
-        const glm::vec3 color = k_voice_colors[source.voices[i].id % k_voice_colors.size()];
+        const auto row = tap_row(i);
+        const glm::vec3 color = k_tap_colors[source.taps[i].id % k_tap_colors.size()];
         heads.insert(heads.end(), { x, row.min.y, x, row.max.y, 1.0F, 1.0F, 1.0F });
         if (open(AudioLane::Waveform)) {
             heads.insert(heads.end(), { x, wave.min.y, x, wave.max.y, color.r, color.g, color.b });
@@ -1804,37 +1804,37 @@ void AudioPlayer::follow_voices()
     }
 }
 
-std::optional<Kinesis::AABB2D> AudioPlayer::area(VoicePart part, size_t voice) const
+std::optional<Kinesis::AABB2D> AudioPlayer::area(TapPart part, size_t tap) const
 {
-    if (!open(AudioLane::Voices) || voice >= m_source->voices.size()) {
+    if (!open(AudioLane::Taps) || tap >= m_source->taps.size()) {
         return std::nullopt;
     }
     const float after = k_outputs_from + static_cast<float>(m_source->outputs);
     switch (part) {
-    case VoicePart::Bar:
-        return voice_row(voice);
-    case VoicePart::Play:
-        return voice_cell(voice, 0.0F, 1.0F);
-    case VoicePart::Restart:
-        return voice_cell(voice, 1.0F, 1.0F);
-    case VoicePart::Reverse:
-        return voice_cell(voice, 2.0F, 1.0F);
-    case VoicePart::Loop:
-        return voice_cell(voice, 3.0F, k_loop_cells);
-    case VoicePart::Map:
-        return voice_cell(voice, after, k_map_cells);
-    case VoicePart::Remove:
-        return voice_cell(voice, after + k_map_cells, 1.0F);
+    case TapPart::Bar:
+        return tap_row(tap);
+    case TapPart::Play:
+        return tap_cell(tap, 0.0F, 1.0F);
+    case TapPart::Restart:
+        return tap_cell(tap, 1.0F, 1.0F);
+    case TapPart::Reverse:
+        return tap_cell(tap, 2.0F, 1.0F);
+    case TapPart::Loop:
+        return tap_cell(tap, 3.0F, k_loop_cells);
+    case TapPart::Map:
+        return tap_cell(tap, after, k_map_cells);
+    case TapPart::Remove:
+        return tap_cell(tap, after + k_map_cells, 1.0F);
     }
     return std::nullopt;
 }
 
-std::optional<Kinesis::AABB2D> AudioPlayer::output_area(size_t voice, uint32_t output) const
+std::optional<Kinesis::AABB2D> AudioPlayer::output_area(size_t tap, uint32_t output) const
 {
-    if (!open(AudioLane::Voices) || voice >= m_source->voices.size() || output >= m_source->outputs) {
+    if (!open(AudioLane::Taps) || tap >= m_source->taps.size() || output >= m_source->outputs) {
         return std::nullopt;
     }
-    return voice_cell(voice, k_outputs_from + static_cast<float>(output), 1.0F);
+    return tap_cell(tap, k_outputs_from + static_cast<float>(output), 1.0F);
 }
 
 void AudioPlayer::attach()
@@ -1940,11 +1940,11 @@ AudioPointer AudioPlayer::pointer_at(glm::vec2 at) const
     if (on_plot(at)) {
         return AudioPointer::Select;
     }
-    if (within(AudioLane::Voices, at)) {
+    if (within(AudioLane::Taps, at)) {
         const auto& view = m_source->view;
-        for (size_t i = 0; i < m_source->voices.size(); ++i) {
-            const auto row = voice_row(i);
-            const auto& setting = m_source->voices[i].setting;
+        for (size_t i = 0; i < m_source->taps.size(); ++i) {
+            const auto row = tap_row(i);
+            const auto& setting = m_source->taps[i].setting;
             if (at.y >= row.min.y && at.y <= row.max.y && setting.end_frame > view.first && setting.start_frame < view.second
                 && at.x >= x_of(setting.start_frame) && at.x <= x_of(setting.end_frame)) {
                 return AudioPointer::Grab;
@@ -2088,7 +2088,7 @@ void AudioPlayer::draw()
     draw_wave();
     draw_lanes();
     draw_regions();
-    draw_voices();
+    draw_taps();
     draw_ticks();
 }
 
@@ -2102,17 +2102,17 @@ void AudioPlayer::set_active(bool active)
 bool AudioPlayer::follow()
 {
     auto& source = *m_source;
-    bool relay = grouping() != m_laid_groups || source.curves != m_laid_curves || guides_now() != m_laid_guides || voice_state() != m_voice_laid;
+    bool relay = grouping() != m_laid_groups || source.curves != m_laid_curves || guides_now() != m_laid_guides || tap_state() != m_tap_laid;
     if (!relay) {
         std::vector<uint64_t> stretches;
-        for (const auto& voice : source.voices) {
-            stretches.push_back(voice.setting.start_frame);
-            stretches.push_back(voice.setting.end_frame);
+        for (const auto& tap : source.taps) {
+            stretches.push_back(tap.setting.start_frame);
+            stretches.push_back(tap.setting.end_frame);
         }
-        if (stretches != m_voice_drawn) {
-            draw_voices();
+        if (stretches != m_tap_drawn) {
+            draw_taps();
         }
-        follow_voices();
+        follow_taps();
         if (m_map) {
             m_map->follow();
         }
@@ -2209,10 +2209,10 @@ std::optional<Kinesis::AABB2D> AudioPlayer::area(AudioPart part) const
             .max = { left + wide, cell.max.y }
         };
     }
-    case AudioPart::AddVoice:
-        return open(AudioLane::Voices) ? std::optional(header_cell(0)) : std::nullopt;
-    case AudioPart::PlayVoices:
-        return open(AudioLane::Voices) ? std::optional(header_cell(1)) : std::nullopt;
+    case AudioPart::AddTap:
+        return open(AudioLane::Taps) ? std::optional(header_cell(0)) : std::nullopt;
+    case AudioPart::PlayTaps:
+        return open(AudioLane::Taps) ? std::optional(header_cell(1)) : std::nullopt;
     }
     return std::nullopt;
 }

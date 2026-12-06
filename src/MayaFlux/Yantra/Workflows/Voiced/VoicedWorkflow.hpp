@@ -74,7 +74,7 @@ struct VoicedOptions {
  * another. samples() gives a source's channels as a datum for any operation,
  * pipeline, matrix or grammar, and splice() or add() takes what comes back.
  * Regions are Kakshya::RegionGroups on the source, so one with the source's stream
- * is a RegionGroupIO. Voices, play(), curves, mark() and apply() work the same with
+ * is a RegionGroupIO. Taps, play(), curves, mark() and apply() work the same with
  * a view or without. Without one every call belongs to one thread.
  *
  * @code
@@ -96,7 +96,7 @@ struct VoicedOptions {
  * hides or shows that stream's own, which keeps one row for its name. The other
  * plots take the room either way, and nothing is measured again.
  *
- * Each stream's voices lane reads it as taps do, each voice with its own stretch,
+ * Each stream's taps lane reads it as a TapSet does, each tap with its own stretch,
  * direction, loop, outputs and time map. A time map opens below the time axis or
  * in a window of its own. The toolbar's stop silences them with everything else.
  *
@@ -121,7 +121,7 @@ struct VoicedOptions {
  * play button opens one set as that stream was captured. For a stream that was
  * not captured it is set to the first input channel, with the stream itself
  * listed too. A stopped take is sent by "add here", by "new Voiced", or after
- * recapture by "replace", which keeps the source, its name and its voices, fitted to the new
+ * recapture by "replace", which keeps the source, its name and its taps, fitted to the new
  * length, and drops regions and drawn curves. Further pieces of a take are added.
  *
  * The "operations" button opens a Common::OperationsView over the registry, in a
@@ -416,20 +416,20 @@ public:
         const Common::SoundRenderConfig& config);
 
     /**
-     * @brief Write what the voices of the active source sound, in the background, a file for each named by
-     *        render_name() as "voice 1", or with config.separate off one file at config.path, the voices one
+     * @brief Write what the taps of the active source sound, in the background, a file for each named by
+     *        render_name() as "tap 1", or with config.separate off one file at config.path, the taps one
      *        after the other.
      *
-     * A voice is rendered as it plays, by AudioSource::render_voice(): its speed, direction, level, loop and time map
-     * apply, which render_regions() leaves out because it reads the stream as it lies. A looping voice goes round
-     * config.loop_count times, and for voices that count is not applied again to the file, while the rest of the
-     * shaping is. A file has a channel for each output up to the last its voice is routed to, silent where it is not, so
-     * a channel is the output it sounds on. Joined voices are as wide as the widest, the narrower ones silent beyond
+     * A tap is rendered as it plays, by AudioSource::render_tap(): its speed, direction, level, loop and time map
+     * apply, which render_regions() leaves out because it reads the stream as it lies. A looping tap goes round
+     * config.loop_count times, and for taps that count is not applied again to the file, while the rest of the
+     * shaping is. A file has a channel for each output up to the last its tap is routed to, silent where it is not, so
+     * a channel is the output it sounds on. Joined taps are as wide as the widest, the narrower ones silent beyond
      * their own outputs.
      *
-     * @return The paths started, empty without a path, a voice or an IOManager.
+     * @return The paths started, empty without a path, a tap or an IOManager.
      */
-    std::vector<std::string> render_voices(const Common::SoundRenderConfig& config);
+    std::vector<std::string> render_taps(const Common::SoundRenderConfig& config);
 
     /**
      * @brief Write lanes to files, in the background: with config.separate a file for each, named as render_regions()
@@ -472,7 +472,7 @@ public:
      * "fade_out" and a "tail" of silence, applied to each file written and not to a recording. Under "regions" it holds
      * "overlap_add" and "crossfade", for the group chosen in the regions pane, under "lanes" a tick for each lane held,
      * and under "recording" the seconds a recording lasts. Its buttons "render regions",
-     * "render lanes", "render voices" and "record" render the chosen group, the ticked lanes and the voices, and start
+     * "render lanes", "render taps" and "record" render the chosen group, the ticked lanes and the taps, and start
      * or stop a recording of the engine output.
      * The regions pane's "render", the toolbar's "Record" (which records at once when the pane is already open) and the
      * Actions menu's "Render" all open it. It shares its place with the stack, the analysis sidebar, the edit panel and

@@ -505,7 +505,7 @@ struct VoicedWorkflow::State {
         spawned.push_back(std::move(other));
     }
 
-    /** The first piece takes the place of a stream, with its voices, and the rest are added. */
+    /** The first piece takes the place of a stream, with its taps, and the rest are added. */
     void replace(const std::shared_ptr<AudioSource>& old, const Common::CaptureSubject::Streams& taken,
         const std::optional<Common::CaptureRecipe>& made)
     {
@@ -530,29 +530,29 @@ struct VoicedWorkflow::State {
         source->loop = old->loop;
 
         old->stop_audition();
-        old->stop_voices();
+        old->stop_taps();
         old->map_windows.clear();
 
-        for (const auto& voice : old->voices) {
-            source->volume = voice.setting.level;
-            source->speed = voice.setting.speed;
-            const uint64_t end = std::min(voice.setting.end_frame, source->length);
-            const uint64_t first = std::min(voice.setting.start_frame, end > 2 ? end - 2 : 0);
-            const auto made_voice = source->add_voice({ first, end });
-            if (!made_voice) {
+        for (const auto& tap : old->taps) {
+            source->volume = tap.setting.level;
+            source->speed = tap.setting.speed;
+            const uint64_t end = std::min(tap.setting.end_frame, source->length);
+            const uint64_t first = std::min(tap.setting.start_frame, end > 2 ? end - 2 : 0);
+            const auto made_tap = source->add_tap({ first, end });
+            if (!made_tap) {
                 continue;
             }
-            source->loop_voice(*made_voice, voice.setting.loop);
-            source->reverse_voice(*made_voice, voice.setting.backward);
-            for (const auto& seat : voice.seats) {
-                source->route_voice(*made_voice, seat.output, true);
+            source->loop_tap(*made_tap, tap.setting.loop);
+            source->reverse_tap(*made_tap, tap.setting.backward);
+            for (const auto& seat : tap.seats) {
+                source->route_tap(*made_tap, seat.output, true);
             }
-            const bool first_output = std::ranges::any_of(voice.seats, [](const auto& seat) { return seat.output == 0; });
+            const bool first_output = std::ranges::any_of(tap.seats, [](const auto& seat) { return seat.output == 0; });
             if (!first_output) {
-                source->route_voice(*made_voice, 0, false);
+                source->route_tap(*made_tap, 0, false);
             }
-            if (voice.curve) {
-                source->set_voice_curve(*made_voice, voice.curve);
+            if (tap.curve) {
+                source->set_tap_curve(*made_tap, tap.curve);
             }
         }
         source->volume = old->volume;
@@ -728,7 +728,7 @@ struct VoicedWorkflow::State {
             end_scrub();
         }
         gone->stop_audition();
-        gone->stop_voices();
+        gone->stop_taps();
         gone->map_windows.clear();
         std::erase_if(captures, [&gone](const auto& one) { return one.first.lock() == gone; });
 
@@ -1387,27 +1387,27 @@ struct VoicedWorkflow::State {
         return write_files(std::move(*files), config);
     }
 
-    /** What every voice of the active source sounds, a file for each, or all of them one after the other. */
-    std::vector<std::string> render_voices(const Common::SoundRenderConfig& config)
+    /** What every tap of the active source sounds, a file for each, or all of them one after the other. */
+    std::vector<std::string> render_taps(const Common::SoundRenderConfig& config)
     {
         if (config.path.empty()) {
             say("set a path to render to");
             return {};
         }
-        if (!active || active->voices.empty()) {
-            say("there is no voice to render");
+        if (!active || active->taps.empty()) {
+            say("there is no tap to render");
             return {};
         }
         std::vector<RenderFile> files;
         Planar whole;
-        const size_t count = active->voices.size();
+        const size_t count = active->taps.size();
         for (size_t i = 0; i < count; ++i) {
-            auto heard = active->render_voice(i, std::max(config.loop_count, 1U));
+            auto heard = active->render_tap(i, std::max(config.loop_count, 1U));
             if (!heard) {
                 continue;
             }
             if (config.separate || count == 1) {
-                files.emplace_back(count == 1 ? config.path : Common::render_name(config.path, std::format("voice {}", i + 1), i),
+                files.emplace_back(count == 1 ? config.path : Common::render_name(config.path, std::format("tap {}", i + 1), i),
                     std::move(*heard), active->rate);
             } else if (whole.empty()) {
                 whole = std::move(*heard);
@@ -1429,7 +1429,7 @@ struct VoicedWorkflow::State {
             files.emplace_back(config.path, std::move(whole), active->rate);
         }
         if (files.empty()) {
-            say("no voice has an output to render");
+            say("no tap has an output to render");
             return {};
         }
         Common::SoundRenderConfig shaped = config;
@@ -1658,7 +1658,7 @@ struct VoicedWorkflow::State {
         return {
             { .name = "render regions", .run = act([](State& state) { state.render_chosen(); }) },
             { .name = "render lanes", .run = act([](State& state) { static_cast<void>(state.render_picked_lanes()); }) },
-            { .name = "render voices", .run = act([](State& state) { static_cast<void>(state.render_voices(*state.render_settings)); }) },
+            { .name = "render taps", .run = act([](State& state) { static_cast<void>(state.render_taps(*state.render_settings)); }) },
             { .name = recording ? "stop recording" : "record", .run = act([](State& state) { state.record_now(); }) },
         };
     }
@@ -3527,7 +3527,7 @@ struct VoicedWorkflow::State {
         end_scrub();
         for (const auto& source : sources) {
             source->stop_audition();
-            source->stop_voices();
+            source->stop_taps();
         }
     }
 
@@ -3906,9 +3906,9 @@ std::vector<std::string> VoicedWorkflow::render_regions(const std::shared_ptr<Ka
     return m_state->render_regions(group, config);
 }
 
-std::vector<std::string> VoicedWorkflow::render_voices(const Common::SoundRenderConfig& config)
+std::vector<std::string> VoicedWorkflow::render_taps(const Common::SoundRenderConfig& config)
 {
-    return m_state->render_voices(config);
+    return m_state->render_taps(config);
 }
 
 std::vector<std::string> VoicedWorkflow::render_lanes(const std::vector<std::shared_ptr<Common::AudioSource>>& lanes,
