@@ -549,7 +549,7 @@ void IOManager::write(const std::shared_ptr<Kakshya::SoundStreamContainer>& cont
         return;
     }
 
-    writer->write(container->get_data());
+    writer->write(container);
     track_save_task(writer->close());
 }
 

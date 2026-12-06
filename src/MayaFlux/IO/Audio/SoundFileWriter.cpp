@@ -6,6 +6,8 @@
 #include "MayaFlux/Buffers/AudioBuffer.hpp"
 #include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Kakshya/Source/SoundStreamContainer.hpp"
+#include "MayaFlux/Kakshya/Utils/ContainerUtils.hpp"
+#include "MayaFlux/Kakshya/Utils/DataUtils.hpp"
 extern "C" {
 #include <libavcodec/avcodec.h>
 }
@@ -140,6 +142,15 @@ void SoundFileWriter::write(const std::shared_ptr<Kakshya::SoundStreamContainer>
     const auto& data = container->get_data();
     if (data.empty())
         return;
+
+    if (container->get_structure().organization == Kakshya::OrganizationStrategy::INTERLEAVED
+        && container->get_num_channels() > 1) {
+        const auto interleaved = Kakshya::convert_variant<double>(data.front());
+        const auto planar = Kakshya::deinterleave_channels<double>(
+            std::span<const double>(interleaved.data(), interleaved.size()), container->get_num_channels());
+        write(std::vector<Kakshya::DataVariant>(planar.begin(), planar.end()));
+        return;
+    }
 
     write(data);
 }

@@ -129,7 +129,8 @@ public:
     /**
      * @brief Post a SoundStreamContainer's planar channel data to the work queue.
      *
-     * Reads get_data() on the caller thread, copies, and posts as PlanarChunk.
+     * Reads get_data() on the caller thread, copies, and posts as PlanarChunk. A container
+     * stored interleaved, as a file loaded by the IOManager is, is deinterleaved first.
      */
     void write(const std::shared_ptr<Kakshya::SoundStreamContainer>& container);
 
