@@ -10,6 +10,7 @@
 #include "MayaFlux/Portal/Forma/Pastelle/Paper.hpp"
 #include "MayaFlux/Portal/Forma/Tend.hpp"
 #include "MayaFlux/Transitive/Memory/PendingQueue.hpp"
+#include "MayaFlux/Transitive/Reflect/EnumReflect.hpp"
 #include "MayaFlux/Vruta/Scheduler.hpp"
 #include "MayaFlux/Yantra/Analyzers/EnergyAnalyzer.hpp"
 #include "MayaFlux/Yantra/Analyzers/PhonemeAnalyzer.hpp"
@@ -45,10 +46,59 @@ namespace {
     constexpr uint32_t k_hop = 256;
     constexpr size_t k_bins = Common::k_audio_window / 2;
     constexpr float k_column_pixels = 560.0F;
+    constexpr float k_column_least = 240.0F;
     constexpr size_t k_plots = 3;
 
     /** Samples by channel. */
     using Planar = std::vector<std::vector<double>>;
+
+    using EditOffers = std::pair<std::vector<std::pair<std::string, std::string>>, std::vector<std::pair<uint8_t, uint8_t>>>;
+
+    template <typename E>
+    void offer(EditOffers& into, uint8_t kind, std::string_view of)
+    {
+        static constexpr auto choices = Reflect::enum_choices<E>();
+        for (size_t i = 0; i < choices.second; ++i) {
+            into.first.emplace_back(std::string(of), std::string(Reflect::enum_to_string(choices.first[i])));
+            into.second.emplace_back(kind, static_cast<uint8_t>(choices.first[i]));
+        }
+    }
+
+    /**
+     * Every operation of every transformer, from the enums that name them: each as its class and its name, and as
+     * the index of its class among the alternatives of EditConfig and its value.
+     */
+    const EditOffers& edit_offers()
+    {
+        static const EditOffers offers = [] {
+            EditOffers out;
+            offer<SpectralOperation>(out, 0, "SpectralTransformer");
+            offer<TemporalOperation>(out, 1, "TemporalTransformer");
+            offer<MathematicalOperation>(out, 2, "MathematicalTransformer");
+            offer<ConvolutionOperation>(out, 3, "ConvolutionTransformer");
+            return out;
+        }();
+        return offers;
+    }
+
+    template <typename Config>
+    struct TransformerOf;
+    template <>
+    struct TransformerOf<SpectralTransformerConfig> {
+        using type = SpectralTransformer<>;
+    };
+    template <>
+    struct TransformerOf<TemporalTransformerConfig> {
+        using type = TemporalTransformer<>;
+    };
+    template <>
+    struct TransformerOf<MathematicalTransformerConfig> {
+        using type = MathematicalTransformer<>;
+    };
+    template <>
+    struct TransformerOf<ConvolutionTransformerConfig> {
+        using type = ConvolutionTransformer<>;
+    };
 
     constexpr std::array<std::string_view, k_plots> k_plot_names { "waveform", "spectrogram", "pitch" };
 
@@ -153,6 +203,8 @@ struct VoicedWorkflow::State {
     AudioPlayer::Metrics metrics;
     float status_left { 0.0F };
     float edge { 0.97F }; ///< Where the views end, short of the operation's controls
+    float panel_pixels { k_column_pixels }; ///< Width of the column beside the views, set by dragging its edge
+    std::optional<uint32_t> panel_divider; ///< The strip between the views and that column, kept while the window is
 
     std::unique_ptr<Common::OperationsWindow> operations_window;
     std::shared_ptr<Common::OperationsView> column; ///< The operations on a surface with no window
@@ -193,6 +245,10 @@ struct VoicedWorkflow::State {
     std::vector<std::pair<std::string, Kinesis::AABB2D>> menu_parts;
     std::shared_ptr<Common::AnalysisView> analysis_view; ///< The methods that can be drawn, in the column
     bool analysis_shown { false };
+    std::shared_ptr<Common::AnalysisView> edit_view; ///< The operations an edit can be made of
+    bool edit_shown { false };
+    std::vector<size_t> edit_picks; ///< Offers picked for the next edit row, in the order picked
+    std::optional<size_t> new_row; ///< A row of the stack to select when it is next laid out
     std::shared_ptr<Common::ConfigView> regions_view; ///< Which regions the picked operations run on and how the answer is placed
     bool regions_shown { false };
     std::string regions_laid; ///< What regions_view was made for
@@ -739,6 +795,9 @@ struct VoicedWorkflow::State {
         if (analysis_view) {
             analysis_view->clear();
         }
+        if (edit_view) {
+            edit_view->clear();
+        }
         if (regions_view) {
             regions_view->clear();
             regions_view.reset();
@@ -753,8 +812,8 @@ struct VoicedWorkflow::State {
         built_extent = surface->extent();
         editor_tools = editing_active();
         metrics = AudioPlayer::Metrics::of(*surface);
-        const float beside = editor_tools && (column_shown || stack_shown || analysis_shown || regions_shown)
-            ? std::min(k_column_pixels * metrics.pixel.x, 0.95F) + metrics.gap.x
+        const float beside = editor_tools && (column_shown || stack_shown || analysis_shown || regions_shown || edit_shown)
+            ? std::min(panel_pixels * metrics.pixel.x, 0.95F) + metrics.gap.x
             : 0.0F;
         edge = 1.0F - metrics.margin.x - beside;
 
@@ -807,7 +866,7 @@ struct VoicedWorkflow::State {
         if (editor_tools) {
             tool("Focus", "Focus", [](State& state) { static_cast<void>(state.focus()); }, plain);
             if (editable) {
-                tool("Edit", "Edit", [](State& state) { static_cast<void>(state.edit(0.0, 1.0)); }, plain);
+                tool("Edit", "Edit", [](State& state) { state.show_edit(!state.edit_shown); }, edit_shown ? lit : plain);
             }
 
             at += metrics.gap.x;
@@ -840,11 +899,22 @@ struct VoicedWorkflow::State {
             analysis_view->build({ .min = { edge + metrics.gap.x, -1.0F + metrics.margin.y },
                 .max = { 1.0F - metrics.margin.x, highest } });
         }
+        if (editor_tools && edit_shown && !column_shown) {
+            if (!edit_view) {
+                edit_view = make_edit_view();
+            }
+            const float highest = toolbar_box(0.0F, 0.0F).min.y - metrics.margin.y;
+            edit_view->build({ .min = { edge + metrics.gap.x, -1.0F + metrics.margin.y },
+                .max = { 1.0F - metrics.margin.x, highest } });
+        }
         if (editor_tools && stack_shown && !column_shown) {
             if (!stack_view) {
                 stack_view = make_stack_view();
             }
             const float highest = toolbar_box(0.0F, 0.0F).min.y - metrics.margin.y;
+            if (new_row) {
+                stack_view->select(*std::exchange(new_row, std::nullopt));
+            }
             stack_view->build({ .min = { edge + metrics.gap.x, -1.0F + metrics.margin.y },
                 .max = { 1.0F - metrics.margin.x, highest } });
         }
@@ -886,6 +956,19 @@ struct VoicedWorkflow::State {
             } else {
                 regions_view->build({ .min = box.min, .max = { box.max.x, below } });
             }
+        }
+        if (editor_tools && (column_shown || stack_shown || analysis_shown || regions_shown || edit_shown)) {
+            const float grab = 4.0F * metrics.pixel.x;
+            AudioPlayer::divider(*surface, panel_divider,
+                { .min = { edge - grab, -1.0F + metrics.margin.y },
+                    .max = { edge + grab, toolbar_box(0.0F, 0.0F).min.y - metrics.margin.y } },
+                [weak = self](glm::vec2 at) {
+                    if (const auto state = weak.lock(); state && !state->closed) {
+                        state->resize_panel(at.x);
+                    }
+                });
+        } else if (panel_divider) {
+            surface->layer().set_visible(*panel_divider, false);
         }
         if (editor_tools && column_shown && column) {
             const float highest = toolbar_box(0.0F, 0.0F).min.y - metrics.margin.y;
@@ -1010,6 +1093,12 @@ struct VoicedWorkflow::State {
                     if (const auto state = weak.lock(); state && !state->closed) {
                         state->show_analysis(false);
                     }
+                },
+                .clear = [weak = self] {
+                    if (const auto state = weak.lock(); state && !state->closed && state->active) {
+                        state->active->curves.clear();
+                        state->redraw_active();
+                    }
                 } });
     }
 
@@ -1046,6 +1135,7 @@ struct VoicedWorkflow::State {
             if (shown) {
                 analysis_shown = false;
                 regions_shown = false;
+                edit_shown = false;
             }
             rechrome = true;
         }
@@ -1057,9 +1147,89 @@ struct VoicedWorkflow::State {
             if (shown) {
                 stack_shown = false;
                 regions_shown = false;
+                edit_shown = false;
             }
             rechrome = true;
         }
+    }
+
+    /** Move the edge between the views and the column to where the pointer is, within what the window can hold. */
+    void resize_panel(float x)
+    {
+        const float pixels = std::clamp((1.0F - metrics.margin.x - x - metrics.gap.x) / metrics.pixel.x,
+            k_column_least, 0.95F / metrics.pixel.x);
+        if (std::abs(pixels - panel_pixels) >= 1.0F) {
+            panel_pixels = pixels;
+            rechrome = true;
+        }
+    }
+
+    void show_edit(bool shown)
+    {
+        if (std::exchange(edit_shown, shown) != shown) {
+            if (shown) {
+                stack_shown = false;
+                analysis_shown = false;
+                regions_shown = false;
+            }
+            rechrome = true;
+        }
+    }
+
+    [[nodiscard]] std::shared_ptr<Common::AnalysisView> make_edit_view()
+    {
+        const auto with = [weak = self](auto act) {
+            return [weak, act](auto... given) {
+                if (const auto state = weak.lock(); state && !state->closed) {
+                    act(*state, given...);
+                }
+            };
+        };
+        return std::make_shared<Common::AnalysisView>(*surface, edit_offers().first,
+            [weak = self]() -> std::shared_ptr<AudioSource> {
+                const auto state = weak.lock();
+                return state ? state->active : nullptr;
+            },
+            Common::AnalysisView::Events {
+                .toggle = with([](State& state, size_t index) { state.toggle_pick(index); }),
+                .close = with([](State& state) { state.show_edit(false); }),
+                .add = with([](State& state) { static_cast<void>(state.add_picked()); }),
+                .clear = with([](State& state) { state.edit_picks.clear(); }) },
+            "edit",
+            [weak = self](size_t index) {
+                const auto state = weak.lock();
+                return state && std::ranges::find(state->edit_picks, index) != state->edit_picks.end();
+            });
+    }
+
+    void toggle_pick(size_t index)
+    {
+        if (const auto found = std::ranges::find(edit_picks, index); found != edit_picks.end()) {
+            edit_picks.erase(found);
+        } else if (index < edit_offers().second.size()) {
+            edit_picks.push_back(index);
+        }
+    }
+
+    /** The picked operations, in the order picked, as one row of the stack, which is then shown selected. */
+    bool add_picked()
+    {
+        const auto here = active;
+        const auto region = selection_region();
+        if (!here || !region || edit_picks.empty()) {
+            return false;
+        }
+        std::vector<Common::EditConfig> configs;
+        for (const size_t pick : edit_picks) {
+            configs.push_back(default_config(edit_offers().second[pick], *here, *region));
+        }
+        edit_picks.clear();
+        if (!add_edit(*region, std::move(configs))) {
+            return false;
+        }
+        new_row = here->stack.size() - 1;
+        show_stack(true);
+        return true;
     }
 
     void show_regions(bool shown)
@@ -1068,6 +1238,7 @@ struct VoicedWorkflow::State {
             if (shown) {
                 stack_shown = false;
                 analysis_shown = false;
+                edit_shown = false;
             }
             rechrome = true;
         }
@@ -1243,6 +1414,7 @@ struct VoicedWorkflow::State {
                 .remove = with([](State& state, size_t row) { state.remove_row(row); }),
                 .enable = with([](State& state, size_t row, bool on) { state.enable_row(row, on); }),
                 .close = with([](State& state) { state.show_stack(false); }),
+                .edit = with([](State& state) { state.show_edit(true); }),
             });
     }
 
@@ -1361,6 +1533,8 @@ struct VoicedWorkflow::State {
         key(IO::Keys::Escape, [](State& state) {
             if (state.menu_open != Menu::None) {
                 state.close_menu();
+            } else if (state.edit_shown) {
+                state.show_edit(false);
             } else if (state.regions_shown) {
                 state.show_regions(false);
             } else if (state.analysis_shown) {
@@ -1478,6 +1652,9 @@ struct VoicedWorkflow::State {
         }
         if (analysis_view && analysis_shown && !column_shown && !stack_shown) {
             analysis_view->follow();
+        }
+        if (edit_view && edit_shown && !column_shown) {
+            edit_view->follow();
         }
         if (regions_view && regions_shown && !column_shown) {
             if (regions_signature() != regions_laid) {
@@ -1687,7 +1864,7 @@ struct VoicedWorkflow::State {
             any = true;
             switch (kind) {
             case Common::AudioAction::Edit:
-                out = spectral_edited(std::move(out), *here, std::span<const Kakshya::Region>(here->queued->regions).subspan(edit, 1));
+                out = edited(std::move(out), *here, std::span<const Kakshya::Region>(here->queued->regions).subspan(edit, 1));
                 break;
             case Common::AudioAction::Pitch:
                 out = pitch_moved(std::move(out), *here);
@@ -1703,78 +1880,163 @@ struct VoicedWorkflow::State {
         return keep(here, out, "edit", true, std::nullopt);
     }
 
+    template <typename Transformer, typename Config>
+    [[nodiscard]] static Planar transformed(const Config& config, const Planar& given,
+        const std::shared_ptr<Kakshya::DynamicSoundStream>& stream)
+    {
+        Transformer transformer(config);
+        const auto done = transformer.apply_operation(DataIO {
+            std::vector<Kakshya::DataVariant>(given.begin(), given.end()), stream });
+        Planar result;
+        for (const auto& variant : done.data) {
+            result.push_back(std::get<std::vector<double>>(variant));
+        }
+        return result;
+    }
+
+    /** The pitch heard in frames [first, end) of a source, as the contour a pitch synchronous operation follows, from its start. */
+    static void follow_pitch(TemporalTransformerConfig& config, const AudioSource& here, size_t first, size_t end)
+    {
+        config.sample_rate = here.rate;
+        for (size_t i = 0; i < here.pitch_at.size(); ++i) {
+            if (here.pitch_at[i] >= first && here.pitch_at[i] < end) {
+                config.contour_positions.push_back(here.pitch_at[i] - first);
+                config.contour_frequencies.push_back(here.pitch_hz[i]);
+                config.contour_confidence.push_back(here.pitch_sure[i]);
+            }
+        }
+    }
+
     /**
-     * Each channel through the spectral edit every region carries, in order. An edit whose operation is not
-     * SELECTION_GAIN has no band to keep to, so it runs on the stretch of samples alone and that stretch is replaced.
+     * Each channel through every operation each region carries, in the order the row holds them. A selection gain
+     * runs on the whole channel with the selection in its config, which is how it reaches past the stretch. Any
+     * other operation runs on the stretch of samples alone and that stretch is replaced by what comes back, whatever
+     * its length. The stretch of a spectral config is the one in the config, and of the others the region's.
+     * A pitch synchronous operation with no contour follows the pitch heard in its stretch.
      */
-    [[nodiscard]] static std::vector<std::vector<double>> spectral_edited(std::vector<std::vector<double>> out,
-        const AudioSource& here, std::span<const Kakshya::Region> edits)
+    [[nodiscard]] static Planar edited(Planar out, const AudioSource& here, std::span<const Kakshya::Region> edits)
     {
         for (const auto& region : edits) {
-            const auto* held = region.get<std::shared_ptr<SpectralTransformerConfig>>();
-            if (!held || !*held) {
+            const auto* configs = region.get<std::vector<Common::EditConfig>>();
+            const auto stretch = stretch_of(region, out.empty() ? 0 : out.front().size());
+            if (!configs || !stretch) {
                 continue;
             }
-            const SpectralTransformerConfig& config = **held;
-            const bool band = static_cast<SpectralOperation>(config.operation) == SpectralOperation::SELECTION_GAIN;
-            const auto first = static_cast<size_t>(std::max(config.selection_first, 0.0));
-            const auto end = static_cast<size_t>(std::max(config.selection_end, 0.0)) + 1;
+            for (const auto& one : *configs) {
+                std::visit([&](const auto& pointer) {
+                    if (!pointer) {
+                        return;
+                    }
+                    using Config = std::decay_t<decltype(*pointer)>;
+                    Config config = *pointer;
+                    bool whole = false;
+                    size_t first = stretch->first;
+                    size_t end = stretch->second;
+                    if constexpr (std::is_same_v<Config, SpectralTransformerConfig>) {
+                        whole = static_cast<SpectralOperation>(config.operation) == SpectralOperation::SELECTION_GAIN;
+                        first = static_cast<size_t>(std::max(config.selection_first, 0.0));
+                        end = static_cast<size_t>(std::max(config.selection_end, 0.0)) + 1;
+                    }
+                    if constexpr (std::is_same_v<Config, TemporalTransformerConfig>) {
+                        if (static_cast<TemporalOperation>(config.operation) == TemporalOperation::PITCH_SYNCHRONOUS
+                            && config.contour_positions.empty()) {
+                            follow_pitch(config, here, first, end);
+                        }
+                    }
 
-            std::vector<std::vector<double>> given;
-            for (const auto& channel : out) {
-                if (band) {
-                    given.push_back(channel);
-                } else {
-                    const size_t from = std::min(first, channel.size());
-                    given.emplace_back(channel.begin() + static_cast<std::ptrdiff_t>(from),
-                        channel.begin() + static_cast<std::ptrdiff_t>(std::min(std::max(end, from), channel.size())));
-                }
-            }
-            SpectralTransformer<> transformer(config);
-            const auto done = transformer.apply_operation(DataIO {
-                std::vector<Kakshya::DataVariant>(given.begin(), given.end()), here.stream });
-            for (size_t channel = 0; channel < out.size() && channel < done.data.size(); ++channel) {
-                const auto& result = std::get<std::vector<double>>(done.data[channel]);
-                if (band) {
-                    out[channel] = result;
-                } else {
-                    const size_t from = std::min(first, out[channel].size());
-                    const size_t to = std::min(std::max(end, from), out[channel].size());
-                    out[channel].erase(out[channel].begin() + static_cast<std::ptrdiff_t>(from),
-                        out[channel].begin() + static_cast<std::ptrdiff_t>(to));
-                    out[channel].insert(out[channel].begin() + static_cast<std::ptrdiff_t>(from), result.begin(), result.end());
-                }
+                    Planar given;
+                    for (const auto& channel : out) {
+                        if (whole) {
+                            given.push_back(channel);
+                        } else {
+                            const size_t from = std::min(first, channel.size());
+                            given.emplace_back(channel.begin() + static_cast<std::ptrdiff_t>(from),
+                                channel.begin() + static_cast<std::ptrdiff_t>(std::min(std::max(end, from), channel.size())));
+                        }
+                    }
+                    const auto result = transformed<typename TransformerOf<Config>::type>(config, given, here.stream);
+                    for (size_t channel = 0; channel < out.size() && channel < result.size(); ++channel) {
+                        if (whole) {
+                            out[channel] = result[channel];
+                        } else {
+                            const size_t from = std::min(first, out[channel].size());
+                            const size_t to = std::min(std::max(end, from), out[channel].size());
+                            out[channel].erase(out[channel].begin() + static_cast<std::ptrdiff_t>(from),
+                                out[channel].begin() + static_cast<std::ptrdiff_t>(to));
+                            out[channel].insert(out[channel].begin() + static_cast<std::ptrdiff_t>(from),
+                                result[channel].begin(), result[channel].end());
+                        }
+                    }
+                },
+                    one);
             }
         }
         return out;
     }
 
     /**
-     * Add a row to the stack that gains the active source's selection and band by @p inside, and all the
-     * rest by @p outside. False without both.
+     * The region of the active source's time selection, the whole source when there is none, and of its band, every
+     * bin when there is none. Nothing with neither.
      */
-    bool edit(double inside, double outside)
+    [[nodiscard]] std::optional<Kakshya::Region> selection_region() const
     {
         const auto here = active;
-        if (!here || !here->selected || !here->band) {
+        if (!here || (!here->selected && !here->band)) {
+            return std::nullopt;
+        }
+        const Stretch time = here->selected.value_or(Stretch { 0, here->length });
+        const Stretch bins = here->band.value_or(Stretch { 0, Common::k_audio_window / 2 + 1 });
+        const double bin_hz = here->rate / Common::k_audio_window;
+        return Kakshya::Region::spectral_span(time.first, time.second - 1, bins.first, bins.second - 1,
+            here->band
+                ? std::format("{:.0f}-{:.0f} Hz", static_cast<double>(bins.first) * bin_hz, static_cast<double>(bins.second) * bin_hz)
+                : std::format("{:.2f}-{:.2f} s", static_cast<double>(time.first) / here->rate, static_cast<double>(time.second) / here->rate));
+    }
+
+    /** The settings of one operation of a transformer, by its class and value, ready for a region of the active source. */
+    [[nodiscard]] static Common::EditConfig default_config(const std::pair<uint8_t, uint8_t>& code, const AudioSource& here,
+        const Kakshya::Region& region)
+    {
+        switch (code.first) {
+        case 0: {
+            const double bin_hz = here.rate / Common::k_audio_window;
+            auto config = std::make_shared<SpectralTransformerConfig>();
+            config->window_size = Common::k_audio_window;
+            config->hop_size = Common::k_audio_window / 4;
+            config->sample_rate = here.rate;
+            config->feather_samples = Common::k_audio_window / 2.0;
+            config->feather_hz = 4.0 * bin_hz;
+            *config = with_selection(*config, region);
+            config->operation = static_cast<SpectralOperation>(code.second);
+            return config;
+        }
+        case 1: {
+            auto config = std::make_shared<TemporalTransformerConfig>();
+            config->operation = static_cast<TemporalOperation>(code.second);
+            config->sample_rate = here.rate;
+            return config;
+        }
+        case 2: {
+            auto config = std::make_shared<MathematicalTransformerConfig>();
+            config->operation = static_cast<MathematicalOperation>(code.second);
+            return config;
+        }
+        default: {
+            auto config = std::make_shared<ConvolutionTransformerConfig>();
+            config->operation = static_cast<ConvolutionOperation>(code.second);
+            return config;
+        }
+        }
+    }
+
+    /** Put a row of these operations, which run in the order given, at the end of the stack. */
+    bool add_edit(Kakshya::Region region, std::vector<Common::EditConfig> configs)
+    {
+        const auto here = active;
+        if (!here || configs.empty()) {
             return false;
         }
-        const double bin_hz = here->rate / Common::k_audio_window;
-        auto region = Kakshya::Region::spectral_span(here->selected->first, here->selected->second - 1,
-            here->band->first, here->band->second - 1,
-            std::format("{:.0f}-{:.0f} Hz", static_cast<double>(here->band->first) * bin_hz,
-                static_cast<double>(here->band->second) * bin_hz));
-
-        auto config = std::make_shared<SpectralTransformerConfig>();
-        config->window_size = Common::k_audio_window;
-        config->hop_size = Common::k_audio_window / 4;
-        config->sample_rate = here->rate;
-        config->inside_gain = inside;
-        config->outside_gain = outside;
-        config->feather_samples = Common::k_audio_window / 2.0;
-        config->feather_hz = 4.0 * bin_hz;
-        *config = with_selection(*config, region);
-        region.set(config);
+        region.set(std::move(configs));
 
         here->reconcile_stack();
         if (!here->queued || std::ranges::find(here->groups, here->queued) == here->groups.end()) {
@@ -1785,6 +2047,28 @@ struct VoicedWorkflow::State {
         here->stack.emplace_back(Common::AudioAction::Edit, true);
         redraw_active();
         return true;
+    }
+
+    /** A row of the active source's selection and band, gained by @p inside and all the rest by @p outside. False without both. */
+    bool edit(double inside, double outside)
+    {
+        const auto here = active;
+        if (!here || !here->selected || !here->band) {
+            return false;
+        }
+        auto region = *selection_region();
+        std::vector<Common::EditConfig> configs { default_config({ 0, static_cast<uint8_t>(SpectralOperation::SELECTION_GAIN) }, *here, region) };
+        const auto& gain = std::get<0>(configs.front());
+        gain->inside_gain = inside;
+        gain->outside_gain = outside;
+        return add_edit(std::move(region), std::move(configs));
+    }
+
+    /** A row of these operations, as given, over the active source's selection and band. False with neither or none. */
+    bool edit(std::vector<Common::EditConfig> configs)
+    {
+        auto region = selection_region();
+        return region && add_edit(std::move(*region), std::move(configs));
     }
 
     void remove_row(size_t row)
@@ -2266,22 +2550,31 @@ struct VoicedWorkflow::State {
         }
 
         if (!in_place) {
-            uint64_t origin = std::get<0>(parts.front()).first;
-            uint64_t end = 0;
-            for (const auto& [over, piece, region] : parts) {
-                origin = std::min(origin, over.first);
-            }
-            for (const auto& [over, piece, region] : parts) {
-                end = std::max(end, over.first - origin + piece.front().size());
-            }
-            Planar mixed(heard, std::vector<double>(end, 0.0));
+            std::ranges::sort(parts, {}, [](const auto& part) { return std::get<0>(part).first; });
+            Planar mixed(heard);
             auto laid = std::make_shared<Kakshya::RegionGroup>(answer.data);
             laid->regions.clear();
+            bool open = false;
+            uint64_t base = 0;
+            uint64_t used = 0;
+            uint64_t cluster_first = 0;
+            uint64_t cluster_last = 0;
             for (auto& [over, piece, region] : parts) {
+                if (!open || over.first >= cluster_last) {
+                    base += used;
+                    used = 0;
+                    cluster_first = over.first;
+                    cluster_last = over.second;
+                    open = true;
+                } else {
+                    cluster_last = std::max(cluster_last, over.second);
+                }
                 const uint64_t length = piece.front().size();
-                const uint64_t at = over.first - origin;
+                const uint64_t at = base + (over.first - cluster_first);
+                used = std::max(used, at + length - base);
                 const auto weight = crossfade > 0 ? Kinesis::Discrete::trapezoid(length, crossfade) : std::vector<double> {};
                 for (uint32_t channel = 0; channel < heard; ++channel) {
+                    mixed[channel].resize(std::max<size_t>(mixed[channel].size(), at + length), 0.0);
                     for (uint64_t k = 0; k < length; ++k) {
                         mixed[channel][at + k] += piece[channel][k] * (weight.empty() ? 1.0 : weight[k]);
                     }
@@ -2290,7 +2583,7 @@ struct VoicedWorkflow::State {
                 region.end_coordinates = { at + length - 1, heard - 1 };
                 laid->add_region(std::move(region));
             }
-            if (end < 2) {
+            if (mixed.front().size() < 2) {
                 return fail("nothing would be left");
             }
             const auto made = keep(from, mixed, what, false, std::nullopt);
@@ -2696,9 +2989,16 @@ struct VoicedWorkflow::State {
             analysis_view->clear();
             analysis_view.reset();
         }
+        if (edit_view) {
+            edit_view->clear();
+            edit_view.reset();
+        }
         if (regions_view) {
             regions_view->clear();
             regions_view.reset();
+        }
+        if (panel_divider) {
+            Forma::destroy(*surface, *std::exchange(panel_divider, std::nullopt));
         }
         regions_operations_window.reset();
         if (regions_operations) {
@@ -3001,6 +3301,20 @@ std::vector<std::pair<Common::AudioAction, bool>> VoicedWorkflow::stack() const
 bool VoicedWorkflow::edit(double inside_gain, double outside_gain)
 {
     return m_state->edit(inside_gain, outside_gain);
+}
+
+bool VoicedWorkflow::edit(std::vector<Common::EditConfig> configs)
+{
+    return m_state->edit(std::move(configs));
+}
+
+void VoicedWorkflow::show_edit(bool shown) { m_state->show_edit(shown); }
+
+bool VoicedWorkflow::edit_shown() const { return m_state->edit_shown; }
+
+std::shared_ptr<Common::AnalysisView> VoicedWorkflow::edit_panel() const
+{
+    return m_state->edit_shown && !m_state->column_shown ? m_state->edit_view : nullptr;
 }
 
 std::optional<Kinesis::AABB2D> VoicedWorkflow::toolbar_area(std::string_view part) const

@@ -7,6 +7,7 @@
 #include "MayaFlux/Yantra/Data/DataIO.hpp"
 #include "MayaFlux/Yantra/OperationSpec/OperationRegistry.hpp"
 #include "MayaFlux/Yantra/Workflows/Common/AudioPlayer.hpp"
+#include "MayaFlux/Yantra/Workflows/Common/StackView.hpp"
 
 namespace MayaFlux::Vruta {
 class TaskScheduler;
@@ -138,9 +139,10 @@ struct VoicedOptions {
  * - Shift and left drag on the waveform draws a level curve, 0 at the bottom, unchanged in
  *   the middle, twice at the top. Shift and left drag on the pitch plot draws the pitch
  *   wanted, 47 to 2094 Hz by octaves. apply() renders both into a new stream.
- * - A right drag that reaches into the spectrogram selects a band of its bins as well as time. "Edit" adds a
- *   row to the stack for that time and band. Curves drawn on the waveform and the pitch plot are rows of
- *   it too. "Stack" shows the rows, in the order they were made, each with its own "to here" and the
+ * - A right drag that reaches into the spectrogram selects a band of its bins as well as time. "Edit" opens
+ *   a panel of every operation of every transformer, and "add" in it makes the ones picked, in the order
+ *   picked, one row of the stack for that time and band. Curves drawn on the waveform and the pitch plot are
+ *   rows of it too. "Stack" shows the rows, in the order they were made, each with its own "to here" and the
  *   config of an edit; "Apply" renders them all.
  * - Left press on a region takes it, and opens what it carries of a PhonemeEvent
  *   and SpeechPresence in a window of its own.
@@ -277,9 +279,10 @@ public:
      *
      * - Neither flag: the pieces one after the other, with the answer's group on them. The source it came from is
      *   left as it was.
-     * - @p overlap_add: the pieces summed where their regions lie, the earliest region's start being frame 0, so
-     *   regions that overlap are overlap added. Each piece is tapered by @p crossfade frames at both ends, none
-     *   for 0. Every region of the answer needs replaces.
+     * - @p overlap_add: the pieces of regions that overlap are summed where they lie, so the overlap is overlap
+     *   added. Regions that do not overlap follow one another with no gap between, in the order of their starts.
+     *   Each piece is tapered by @p crossfade frames at both ends, none for 0. Every region of the answer needs
+     *   replaces.
      * - @p in_place: the whole of the old source with every piece written over its stretch. Each region of the
      *   answer needs replaces, the stretches must not overlap, and the pieces need the source's channels. Where a
      *   piece is as long as its stretch, @p crossfade frames at each end of the stretch blend from the old samples
@@ -362,13 +365,39 @@ public:
      *        @p inside_gain and all the rest by @p outside_gain.
      *
      * Gain 0 inside is a hole, 0 outside keeps only the selection. The edge is soft, a half window in time
-     * and four bins in frequency. The row is a region of the source's "edits" group, which carries a
-     * shared SpectralTransformerConfig that can be changed after, its operation included: any other
-     * operation than SELECTION_GAIN runs on the selected samples alone. Nothing is rendered until apply().
+     * and four bins in frequency. The row is a region of the source's "edits" group, which carries its
+     * configs, changeable after: any other operation than SELECTION_GAIN runs on the selected samples alone.
+     * Nothing is rendered until apply().
      *
      * @return False, adding nothing, without both a selection and a band.
      */
     bool edit(double inside_gain, double outside_gain);
+
+    /**
+     * @brief Add a row to the active source's stack of any operations of the transformers, run one after the
+     *        other in the order given, over its selection and band.
+     *
+     * The configs are used as given. A selection gain reads the selection and band from its config and runs on
+     * the whole signal. Any other operation runs on the samples of the selection alone, which it is replaced by
+     * whatever length comes back, and a pitch synchronous one with no contour follows the pitch heard there. The
+     * region is the whole source with no time selected and every bin with no band, so either alone will do.
+     *
+     * @return False, adding nothing, without a selection or a band, or with no configs.
+     */
+    bool edit(std::vector<Common::EditConfig> configs);
+
+    /**
+     * @brief Show or hide the panel to make an edit from: every operation of every transformer, by its class,
+     *        lit as it is picked, in the order picked, and its "add" turning those picked into one row of the
+     *        stack and showing the stack with it selected. The toolbar's "Edit" does the same. It shares its
+     *        place with the stack, the analysis sidebar and the regions pane, and showing one hides the others.
+     */
+    void show_edit(bool shown);
+
+    [[nodiscard]] bool edit_shown() const;
+
+    /** @brief The edit panel from the next frame it is shown, or null while it is not. */
+    [[nodiscard]] std::shared_ptr<Common::AnalysisView> edit_panel() const;
 
     /**
      * @brief What the active source has waiting, in the order it was made, and whether each row is on.
@@ -382,7 +411,7 @@ public:
      * @brief Where a toolbar part is, by the name it has there, or nothing when it is not shown.
      *
      * The buttons are "+", "-", "Mark" (which reads "Unmark" while a mark is taken, and is found by
-     * whichever it reads), "Focus", "Edit" (only while a time and a band are selected), "Plots", "Actions" and "operations". While a menu is open its rows are
+     * whichever it reads), "Focus", "Edit" (only while a time and a band are selected, and opening the panel to make an edit from), "Plots", "Actions" and "operations". While a menu is open its rows are
      * found by their captions: "waveform", "spectrogram", "pitch", "analysis", "Stack", "Regions", "Apply" and "Revert".
      */
     [[nodiscard]] std::optional<Kinesis::AABB2D> toolbar_area(std::string_view part) const;
@@ -416,8 +445,8 @@ public:
      *
      *        Its values are "on" (none, or one of the active source's groups, the marks once any are made),
      *        "each" (one run for each region, else one on all joined), "in_place" (written over the regions),
-     *        "overlap_add" (when not in place, the pieces summed where their regions lie, else joined one after
-     *        the other) and "crossfade" (frames blended or tapered at each end of a piece). Its "operations"
+     *        "overlap_add" (when not in place, the pieces of regions that overlap summed where they lie, the rest joined
+     *        one after the other) and "crossfade" (frames blended or tapered at each end of a piece). Its "operations"
      *        button opens an operations view of its own, a window or on a surface with none a picker folded in
      *        under the values, whose apply runs on the regions of the group chosen. The toolbar's "operations"
      *        is left to the selection or the whole stream. The toolbar's Actions menu does the same as this. It

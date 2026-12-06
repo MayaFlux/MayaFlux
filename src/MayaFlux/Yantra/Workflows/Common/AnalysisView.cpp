@@ -8,11 +8,14 @@ namespace MayaFlux::Yantra::Common {
 namespace Forma = Portal::Forma;
 
 AnalysisView::AnalysisView(Forma::Surface surface, std::vector<std::pair<std::string, std::string>> offered,
-    std::function<std::shared_ptr<AudioSource>()> source, Events events)
+    std::function<std::shared_ptr<AudioSource>()> source, Events events,
+    std::string heading, std::function<bool(size_t)> lit)
     : m_surface(std::move(surface))
     , m_offered(std::move(offered))
     , m_source(std::move(source))
     , m_events(std::move(events))
+    , m_heading(std::move(heading))
+    , m_lit(std::move(lit))
 {
 }
 
@@ -23,6 +26,12 @@ std::string AnalysisView::signature() const
     if (source) {
         for (const auto& curves : source->curves) {
             out += "|" + curves->name;
+        }
+    }
+    if (m_lit) {
+        out += "|";
+        for (size_t i = 0; i < m_offered.size(); ++i) {
+            out += m_lit(i) ? '1' : '0';
         }
     }
     return out;
@@ -44,19 +53,27 @@ void AnalysisView::clear()
     m_methods.clear();
     m_analyzers.clear();
     m_close.reset();
+    m_add.reset();
+    m_clear.reset();
     m_laid.clear();
     m_built = false;
 }
 
 void AnalysisView::follow()
 {
-    if (m_built && signature() != m_laid) {
+    if (m_built && (m_dirty || signature() != m_laid)) {
         layout();
     }
 }
 
+bool AnalysisView::opened(std::string_view analyzer) const
+{
+    return std::ranges::find(m_open, analyzer) != m_open.end();
+}
+
 void AnalysisView::layout()
 {
+    m_dirty = false;
     for (const uint32_t id : m_elements) {
         Forma::destroy(m_surface, id);
     }
@@ -64,6 +81,8 @@ void AnalysisView::layout()
     m_methods.clear();
     m_analyzers.clear();
     m_close.reset();
+    m_add.reset();
+    m_clear.reset();
 
     const auto source = m_source();
     const auto metrics = AudioPlayer::Metrics::of(m_surface);
@@ -75,8 +94,29 @@ void AnalysisView::layout()
 
     const std::string cross = Portal::Text::icon_or(Portal::Text::Icon::Close, "x");
     const float square = metrics.width_of(cross);
+    float names_end = m_box.max.x - square - metrics.gap.x;
+    if (m_events.add) {
+        const float wide = metrics.width_of("add");
+        m_add = Kinesis::AABB2D { .min = { names_end - wide, m_box.max.y - metrics.row }, .max = { names_end, m_box.max.y } };
+        AudioPlayer::button(m_surface, metrics, m_elements, *m_add, "add", [weak = weak_from_this()] {
+            if (const auto self = weak.lock(); self && self->m_events.add) {
+                self->m_events.add();
+            }
+        });
+        names_end = m_add->min.x - metrics.gap.x;
+    }
+    if (m_events.clear) {
+        const float wide = metrics.width_of("clear");
+        m_clear = Kinesis::AABB2D { .min = { names_end - wide, m_box.max.y - metrics.row }, .max = { names_end, m_box.max.y } };
+        AudioPlayer::button(m_surface, metrics, m_elements, *m_clear, "clear", [weak = weak_from_this()] {
+            if (const auto self = weak.lock(); self && self->m_events.clear) {
+                self->m_events.clear();
+            }
+        });
+        names_end = m_clear->min.x - metrics.gap.x;
+    }
     AudioPlayer::label(m_surface, metrics, m_elements,
-        { .min = { m_box.min.x, m_box.max.y - metrics.row }, .max = { m_box.max.x - square - metrics.gap.x, m_box.max.y } }, "analysis", look.heading);
+        { .min = { m_box.min.x, m_box.max.y - metrics.row }, .max = { names_end, m_box.max.y } }, m_heading, look.heading);
     m_close = Kinesis::AABB2D { .min = { m_box.max.x - square, m_box.max.y - metrics.row }, .max = m_box.max };
     AudioPlayer::button(m_surface, metrics, m_elements, *m_close, cross, [weak = weak_from_this()] {
         if (const auto self = weak.lock(); self && self->m_events.close) {
@@ -85,9 +125,19 @@ void AnalysisView::layout()
     });
     const float heading = step;
 
-    size_t lines = m_offered.size();
+    const auto drawn_at = [&](size_t index) {
+        return m_lit
+            ? m_lit(index)
+            : source && std::ranges::any_of(source->curves, [&](const auto& curves) {
+                  return curves->name == std::format("{} {}", m_offered[index].first, m_offered[index].second);
+              });
+    };
+
+    size_t lines = 0;
     for (size_t i = 0; i < m_offered.size(); ++i) {
-        lines += i == 0 || m_offered[i].first != m_offered[i - 1].first ? 1 : 0;
+        const bool first_of = i == 0 || m_offered[i].first != m_offered[i - 1].first;
+        lines += first_of ? 1 : 0;
+        lines += opened(m_offered[i].first) ? 1 : 0;
     }
     const size_t fit = std::max<size_t>(static_cast<size_t>((m_box.max.y - m_box.min.y - heading) / step), 1);
     const size_t room = std::max<size_t>(fit, 2) - 1;
@@ -108,21 +158,42 @@ void AnalysisView::layout()
     };
 
     for (size_t i = 0; i < m_offered.size(); ++i) {
-        if (i == 0 || m_offered[i].first != m_offered[i - 1].first) {
+        const std::string& analyzer = m_offered[i].first;
+        const bool open = opened(analyzer);
+        if (i == 0 || analyzer != m_offered[i - 1].first) {
+            bool any = false;
+            for (size_t j = i; j < m_offered.size() && m_offered[j].first == analyzer; ++j) {
+                any = any || drawn_at(j);
+            }
             const auto box = next(true);
-            AudioPlayer::label(m_surface, metrics, m_elements, box, m_offered[i].first, look.heading);
-            m_analyzers.emplace_back(m_offered[i].first, box);
+            const std::string caption = analyzer + " "
+                + Portal::Text::icon_or(open ? Portal::Text::Icon::ChevronUp : Portal::Text::Icon::ChevronDown, open ? "^" : "v");
+            AudioPlayer::button(m_surface, metrics, m_elements, box, caption,
+                [weak = weak_from_this(), analyzer] {
+                    if (const auto self = weak.lock()) {
+                        const auto found = std::ranges::find(self->m_open, analyzer);
+                        if (found == self->m_open.end()) {
+                            self->m_open.push_back(analyzer);
+                        } else {
+                            self->m_open.erase(found);
+                        }
+                        self->m_dirty = true;
+                    }
+                },
+                open ? glm::mix(look.control, look.branch, 0.3F) : (any ? look.chosen_edge : look.edge));
+            m_analyzers.emplace_back(analyzer, box);
+        }
+        if (!open) {
+            continue;
         }
         const auto box = next(false);
-        const std::string name = std::format("{} {}", m_offered[i].first, m_offered[i].second);
-        const bool drawn = source && std::ranges::any_of(source->curves, [&](const auto& curves) { return curves->name == name; });
         AudioPlayer::button(m_surface, metrics, m_elements, box, m_offered[i].second,
             [weak = weak_from_this(), i] {
                 if (const auto self = weak.lock(); self && self->m_events.toggle) {
                     self->m_events.toggle(i);
                 }
             },
-            drawn ? look.chosen_edge : look.control);
+            drawn_at(i) ? look.chosen_edge : look.control);
         m_methods.emplace_back(i, box);
     }
     m_laid = signature();

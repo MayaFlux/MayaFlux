@@ -95,8 +95,15 @@ void RegionView::draw(const Stretch& shown, std::optional<size_t> taken)
         const glm::vec4 color = taken == i ? palette().chosen_edge : palette().chosen_wash;
         boxes.insert(boxes.end(), { from, to, bottom, top, color.r, color.g, color.b });
 
-        const std::string text = region.label.value_or("");
-        if (!text.empty() && named < m_names.size() && m_metrics.width_of(text) - 8.0F * m_metrics.pixel.x < to - from) {
+        std::string text = region.label.value_or("");
+        const auto fits = [&](const std::string& shown_text) {
+            return m_metrics.width_of(shown_text) - 8.0F * m_metrics.pixel.x < to - from;
+        };
+        if (!text.empty() && !fits(text)) {
+            const auto last = text.find_last_of(' ');
+            text = last == std::string::npos ? std::string {} : text.substr(last + 1);
+        }
+        if (!text.empty() && named < m_names.size() && fits(text)) {
             AudioPlayer::relabel(m_surface, m_metrics, m_names[named], { .min = { from, bottom }, .max = { to, top } }, text);
             m_surface.layer().set_visible(m_names[named].id, true);
             ++named;

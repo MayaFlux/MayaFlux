@@ -2,7 +2,7 @@
 
 #include "MayaFlux/Portal/Forma/Forma.hpp"
 #include "MayaFlux/Portal/Text/Icons.hpp"
-#include "MayaFlux/Yantra/Transformers/SpectralTransformer.hpp"
+#include "MayaFlux/Transitive/Reflect/EnumReflect.hpp"
 
 namespace MayaFlux::Yantra::Common {
 
@@ -10,9 +10,9 @@ namespace Forma = Portal::Forma;
 
 namespace {
 
-    using Held = std::shared_ptr<SpectralTransformerConfig>;
+    using Held = std::shared_ptr<std::vector<EditConfig>>;
 
-    /** The config of the nth edit among the rows, or null. */
+    /** The configs of the nth edit among the rows, as a copy that shares them, or null. */
     Held config_of(const AudioSource& source, size_t row)
     {
         if (!source.queued || row >= source.stack.size() || source.stack[row].first != AudioAction::Edit) {
@@ -24,8 +24,50 @@ namespace {
         if (before >= source.queued->regions.size()) {
             return nullptr;
         }
-        const auto* held = source.queued->regions[before].get<Held>();
-        return held ? *held : nullptr;
+        const auto* held = source.queued->regions[before].get<std::vector<EditConfig>>();
+        return held ? std::make_shared<std::vector<EditConfig>>(*held) : nullptr;
+    }
+
+    template <typename E, typename Config>
+    std::string operation_name(const Config& config)
+    {
+        return std::string(Reflect::enum_to_string(static_cast<E>(config.operation)));
+    }
+
+    /** The operations of a row, in the order they run, a selection gain with its gain. */
+    std::string operations_of(const std::vector<EditConfig>& configs)
+    {
+        std::string out;
+        for (const auto& one : configs) {
+            const std::string name = std::visit([](const auto& pointer) -> std::string {
+                using Config = std::decay_t<decltype(*pointer)>;
+                if constexpr (std::is_same_v<Config, SpectralTransformerConfig>) {
+                    if (static_cast<SpectralOperation>(pointer->operation) == SpectralOperation::SELECTION_GAIN) {
+                        return std::format("gain x{:.2g}", pointer->inside_gain);
+                    }
+                    return operation_name<SpectralOperation>(*pointer);
+                } else if constexpr (std::is_same_v<Config, TemporalTransformerConfig>) {
+                    return operation_name<TemporalOperation>(*pointer);
+                } else if constexpr (std::is_same_v<Config, MathematicalTransformerConfig>) {
+                    return operation_name<MathematicalOperation>(*pointer);
+                } else {
+                    return operation_name<ConvolutionOperation>(*pointer);
+                }
+            },
+                one);
+            out += (out.empty() ? "" : " + ") + name;
+        }
+        return out;
+    }
+
+    /** One tree for a row's only operation, or a tree of them for a combination. */
+    AccessorTree members_of(const std::vector<EditConfig>& configs)
+    {
+        AccessorTree root { .name = "edit" };
+        for (const auto& one : configs) {
+            root.trees.push_back(std::visit([](const auto& pointer) { return members(pointer); }, one));
+        }
+        return root.trees.size() == 1 ? std::move(root.trees.front()) : std::move(root);
     }
 
 }
@@ -54,7 +96,7 @@ std::string StackView::name_of(const AudioSource& source, size_t row) const
     const std::string label = source.queued && before < source.queued->regions.size()
         ? source.queued->regions[before].label.value_or("edit")
         : "edit";
-    return held ? std::format("{} x{:.2g}", label, held->inside_gain) : label;
+    return held ? std::format("{} {}", label, operations_of(*held)) : label;
 }
 
 std::string StackView::signature() const
@@ -160,7 +202,19 @@ void StackView::layout()
     const float name_right = right - here_wide - remove_wide - 2.0F * metrics.gap.x;
 
     const float close_wide = remove_wide;
-    AudioPlayer::label(m_surface, metrics, m_elements, cell(left, right - close_wide - metrics.gap.x, top), "stack", look.heading);
+    float names_end = right - close_wide - metrics.gap.x;
+    if (m_events.edit) {
+        const float edit_wide = metrics.width_of("edit");
+        const auto edit_box = cell(names_end - edit_wide, names_end, top);
+        AudioPlayer::button(m_surface, metrics, m_elements, edit_box, "edit", [weak = weak_from_this()] {
+            if (const auto self = weak.lock(); self && self->m_events.edit) {
+                self->m_events.edit();
+            }
+        });
+        m_parts.emplace_back("edit", edit_box);
+        names_end = edit_box.min.x - metrics.gap.x;
+    }
+    AudioPlayer::label(m_surface, metrics, m_elements, cell(left, names_end, top), "stack", look.heading);
     const auto close_box = cell(right - close_wide, right, top);
     AudioPlayer::button(m_surface, metrics, m_elements, close_box, cross, [weak = weak_from_this()] {
         if (const auto self = weak.lock(); self && self->m_events.close) {
@@ -243,7 +297,7 @@ void StackView::layout()
     if (m_selected) {
         if (const auto held = config_of(*source, *m_selected); held && top - m_box.min.y > 2.0F * step) {
             m_held = held;
-            m_config = std::make_shared<ConfigView>(m_surface, members(held));
+            m_config = std::make_shared<ConfigView>(m_surface, members_of(*held));
             m_config->build({ .min = m_box.min, .max = { right, top } });
         }
     }
