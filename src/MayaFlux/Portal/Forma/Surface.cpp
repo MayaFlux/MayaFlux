@@ -90,6 +90,21 @@ glm::uvec2 Surface::extent_of(
     return { 0U, 0U };
 }
 
+void Surface::set_cursor(const std::shared_ptr<const Core::CursorImage>& image)
+{
+    if (const auto& host = window()) {
+        auto config = host->get_input_config();
+        config.cursor_image = image;
+        host->set_input_config(config);
+    }
+}
+
+std::shared_ptr<const Core::CursorImage> Surface::cursor() const
+{
+    const auto& host = window();
+    return host ? host->get_input_config().cursor_image : nullptr;
+}
+
 bool Surface::is_open() const
 {
     return window() && !window()->should_close();

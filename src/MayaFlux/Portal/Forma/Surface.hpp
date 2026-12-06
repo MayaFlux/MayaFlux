@@ -198,6 +198,18 @@ public:
         return m_window_ownership->window;
     }
 
+    /**
+     * @brief The picture its window shows as the cursor while it is visible. Null is the system arrow.
+     *
+     * Takes effect at once and holds until set again, whatever the pointer is over.
+     * Pastelle::cursor_image() makes pictures. Nothing happens for a Surface with no window.
+     * Use it from the thread of Context's callbacks.
+     */
+    void set_cursor(const std::shared_ptr<const Core::CursorImage>& image);
+
+    /** @brief What set_cursor() last gave, or null. */
+    [[nodiscard]] std::shared_ptr<const Core::CursorImage> cursor() const;
+
     /** @brief Whether it has a window which has not been asked to close. */
     [[nodiscard]] bool is_open() const;
 
