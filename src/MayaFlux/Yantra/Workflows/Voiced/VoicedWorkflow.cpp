@@ -1147,6 +1147,10 @@ struct VoicedWorkflow::State {
                 state.show_stack(false);
             }
         });
+        key(IO::Keys::LeftBracket, [](State& state) { static_cast<void>(state.select_edge(false, state.shifted())); });
+        key(IO::Keys::RightBracket, [](State& state) { static_cast<void>(state.select_edge(true, state.shifted())); });
+        key(static_cast<IO::Keys>('{'), [](State& state) { static_cast<void>(state.select_edge(false, true)); });
+        key(static_cast<IO::Keys>('}'), [](State& state) { static_cast<void>(state.select_edge(true, true)); });
         key(IO::Keys::Space, [](State& state) {
             state.active&& state.active->sounding() ? state.stop() : state.play();
         });
@@ -1336,6 +1340,19 @@ struct VoicedWorkflow::State {
         } else {
             here->view = { 0, here->length };
         }
+    }
+
+    /** Move an edge of the selection to the pointer, of its time or of its band. */
+    bool select_edge(bool end, bool band)
+    {
+        const auto view = view_of(active);
+        return view && view->set_edge(end, band);
+    }
+
+    /** Whether Shift is held, which turns the bracket keys to the band. */
+    [[nodiscard]] bool shifted() const
+    {
+        return has_flag(surface->ctx().modifiers(), IO::Modifiers::Shift);
     }
 
     [[nodiscard]] bool focus()

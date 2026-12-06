@@ -10,6 +10,7 @@
 #include "MayaFlux/Kinesis/Viewport/ViewAxis.hpp"
 #include "MayaFlux/Kriya/SamplingPipeline.hpp"
 #include "MayaFlux/Portal/Forma/Forma.hpp"
+#include "MayaFlux/Portal/Forma/Pastelle/Cursor.hpp"
 #include "MayaFlux/Portal/Forma/Pastelle/Shapes.hpp"
 #include "MayaFlux/Portal/Forma/Plot/PlotSpec.hpp"
 #include "MayaFlux/Portal/Forma/Primitives/Contoured.hpp"
@@ -1161,8 +1162,26 @@ void AudioPlayer::listen()
         }
     });
     ctx.on_drag_end(m_backdrop, IO::MouseButtons::Left, [weak](uint32_t, glm::vec2) {
-        if (const auto self = weak.lock(); self && std::exchange(self->m_seeking, false) && self->m_events.released) {
+        const auto self = weak.lock();
+        if (!self) {
+            return;
+        }
+        self->m_during.reset();
+        self->refresh_pointer();
+        if (std::exchange(self->m_seeking, false) && self->m_events.released) {
             self->m_events.released();
+        }
+    });
+    ctx.on_move(m_backdrop, [weak](uint32_t, glm::vec2 at) {
+        if (const auto self = weak.lock()) {
+            self->m_hover = at;
+            self->refresh_pointer();
+        }
+    });
+    ctx.on_leave(m_backdrop, [weak](uint32_t) {
+        if (const auto self = weak.lock()) {
+            self->m_hover.reset();
+            self->show_pointer(AudioPointer::Arrow);
         }
     });
     ctx.on_scroll(m_backdrop, [weak](uint32_t, glm::vec2 at, double dx, double dy) {
@@ -1178,6 +1197,8 @@ void AudioPlayer::listen()
             return;
         }
         self->m_lifting.reset();
+        self->m_during = AudioPointer::Move;
+        self->refresh_pointer();
         for (const auto& [box, shown] : self->plot_boxes()) {
             if (at.y >= box.min.y && at.y <= box.max.y) {
                 self->m_lifting = { shown, at };
@@ -1196,6 +1217,21 @@ void AudioPlayer::listen()
             self->m_lifting->second = at;
         }
     });
+    ctx.on_drag_end(m_backdrop, IO::MouseButtons::Middle, [weak](uint32_t, glm::vec2) {
+        if (const auto self = weak.lock()) {
+            self->m_during.reset();
+            self->refresh_pointer();
+        }
+    });
+    for (const IO::Keys shift : { IO::Keys::LShift, IO::Keys::RShift }) {
+        const auto changed = [weak](uint32_t) {
+            if (const auto self = weak.lock()) {
+                self->refresh_pointer();
+            }
+        };
+        ctx.on_press(m_backdrop, shift, changed);
+        ctx.on_release(m_backdrop, shift, changed);
+    }
     ctx.on_press(m_backdrop, IO::MouseButtons::Right, [weak](uint32_t, glm::vec2) {
         if (const auto self = weak.lock(); self && self->m_events.pressed) {
             self->m_events.pressed();
@@ -1210,6 +1246,8 @@ void AudioPlayer::pressed(glm::vec2 at)
     if (on_plot(at)) {
         if ((m_surface.ctx().modifiers() & IO::Modifiers::Shift) == IO::Modifiers {}) {
             m_seeking = true;
+            m_during = AudioPointer::Seeking;
+            refresh_pointer();
             seek(at.x);
         }
         return;
@@ -1234,6 +1272,10 @@ void AudioPlayer::pressed(glm::vec2 at)
             m_grab = Grab { .voice = i,
                 .end = end,
                 .offset = static_cast<int64_t>(frame_at(at.x)) - static_cast<int64_t>(setting.start_frame) };
+        }
+        if (m_grab) {
+            m_during = AudioPointer::Move;
+            refresh_pointer();
         }
         return;
     }
@@ -1785,7 +1827,19 @@ void AudioPlayer::attach()
         if (self->m_events.selected) {
             self->m_events.selected();
         }
-    });
+    },
+        [weak](const std::optional<Forma::NavigatorSelection>&) {
+            if (const auto self = weak.lock(); self && !self->m_showing) {
+                self->m_during = AudioPointer::Selecting;
+                self->refresh_pointer();
+            }
+        },
+        [weak](const std::optional<Forma::NavigatorSelection>&) {
+            if (const auto self = weak.lock()) {
+                self->m_during.reset();
+                self->refresh_pointer();
+            }
+        });
 
     m_surface.layer().bring_to_front(m_navigator.overlay_id());
     m_surface.layer().bring_to_front(m_playhead.element.id);
@@ -1812,6 +1866,87 @@ void AudioPlayer::clear()
         owned->clear();
     }
     m_lifting.reset();
+    m_hover.reset();
+    m_during.reset();
+    show_pointer(AudioPointer::Arrow);
+}
+
+AudioPointer AudioPlayer::pointer_at(glm::vec2 at) const
+{
+    if (on_plot(at)) {
+        return AudioPointer::Select;
+    }
+    if (within(AudioLane::Voices, at)) {
+        const auto& view = m_source->view;
+        for (size_t i = 0; i < m_source->voices.size(); ++i) {
+            const auto row = voice_row(i);
+            const auto& setting = m_source->voices[i].setting;
+            if (at.y >= row.min.y && at.y <= row.max.y && setting.end_frame > view.first && setting.start_frame < view.second
+                && at.x >= x_of(setting.start_frame) && at.x <= x_of(setting.end_frame)) {
+                return AudioPointer::Grab;
+            }
+        }
+    }
+    return AudioPointer::Arrow;
+}
+
+void AudioPlayer::refresh_pointer()
+{
+    show_pointer(m_during ? *m_during : (m_hover ? pointer_at(*m_hover) : AudioPointer::Arrow));
+}
+
+void AudioPlayer::show_pointer(AudioPointer which)
+{
+    if (which == m_pointer) {
+        return;
+    }
+    m_pointer = which;
+    std::shared_ptr<const Core::CursorImage> image;
+    if (which != AudioPointer::Arrow) {
+        static constexpr std::array<std::pair<Portal::Text::Icon, glm::vec2>, 7> k_pictures { {
+            { Portal::Text::Icon::Close, { 0.0F, 0.0F } },
+            { Portal::Text::Icon::Crosshair, { 0.0F, 0.0F } },
+            { Portal::Text::Icon::Pencil, { -0.85F, -0.85F } },
+            { Portal::Text::Icon::Hand, { 0.0F, 0.0F } },
+            { Portal::Text::Icon::Move, { 0.0F, 0.0F } },
+            { Portal::Text::Icon::Beam, { 0.0F, 0.0F } },
+            { Portal::Text::Icon::Marquee, { 0.0F, 0.0F } },
+        } };
+        const auto& [icon, hotspot] = k_pictures[static_cast<size_t>(which)];
+        auto& held = m_cursors[static_cast<size_t>(which)];
+        if (!held) {
+            try {
+                held = Forma::Pastelle::cursor_image(icon, hotspot);
+            } catch (const std::exception&) {
+                held = nullptr;
+            }
+        }
+        image = held;
+    }
+    m_surface.set_cursor(image);
+}
+
+bool AudioPlayer::set_edge(bool end, bool band)
+{
+    if (!m_navigator || !m_hover) {
+        return false;
+    }
+    if (band && !within(AudioLane::Spectrogram, *m_hover)) {
+        return false;
+    }
+    auto chosen = m_navigator.selection().value_or(Forma::NavigatorSelection {
+        .across = { .min = 0.0, .max = static_cast<double>(m_source->length) }, .up = { .min = 0.0, .max = 1.0 } });
+    auto& axis = band ? chosen.up : chosen.across;
+    const double at = band ? m_navigator.up().to_content(m_hover->y) : m_navigator.across().to_content(m_hover->x);
+    (end ? axis.max : axis.min) = at;
+    if (axis.min > axis.max) {
+        std::swap(axis.min, axis.max);
+    }
+    if (!(axis.max > axis.min)) {
+        return false;
+    }
+    m_navigator.select(chosen);
+    return true;
 }
 
 void AudioPlayer::draw_wave()
@@ -2056,10 +2191,11 @@ void AudioPlayer::show_selection()
         m_showing = false;
         return;
     }
+    const Kinesis::AABB1D up = selection_up().value_or(Kinesis::AABB1D { .min = 0.0, .max = 1.0 });
     m_showing = true;
     m_navigator.select(Forma::NavigatorSelection {
         .across = { .min = static_cast<double>(selected->first), .max = static_cast<double>(selected->second) },
-        .up = { .min = 0.0, .max = 1.0 } });
+        .up = up });
     m_showing = false;
 }
 

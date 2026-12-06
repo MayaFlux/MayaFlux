@@ -53,6 +53,8 @@ protected:
     void attached() override;
     void chosen(const std::optional<Portal::Forma::NavigatorSelection>& selection) override;
     void pressed(glm::vec2 at) override;
+    [[nodiscard]] AudioPointer pointer_at(glm::vec2 at) const override;
+    [[nodiscard]] std::optional<Kinesis::AABB1D> selection_up() const override;
     void dragged(glm::vec2 at) override;
     [[nodiscard]] Ticks ticks_of(AudioLane lane) const override;
     [[nodiscard]] std::string legend_of(AudioLane lane) const override;

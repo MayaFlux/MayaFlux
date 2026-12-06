@@ -264,7 +264,7 @@ void AudioEditor::chosen(const std::optional<Forma::NavigatorSelection>& selecti
     }
     const double low = std::max<double>(rows->min, box.min.y);
     const double high = std::min<double>(rows->max, box.max.y);
-    if (high <= low) {
+    if (high <= low || (low <= box.min.y && high >= box.max.y)) {
         return;
     }
     const auto& shown = m_source->shown[static_cast<size_t>(AudioLane::Spectrogram)];
@@ -274,9 +274,45 @@ void AudioEditor::chosen(const std::optional<Forma::NavigatorSelection>& selecti
         const auto at = std::min<size_t>(static_cast<size_t>(band), k_audio_bands - 1);
         return std::lerp(static_cast<double>(band_bins()[at]), static_cast<double>(band_bins()[at + 1]), band - static_cast<double>(at));
     };
-    const auto first = static_cast<uint64_t>(std::floor(bin(low)));
-    const auto end = std::max<uint64_t>(static_cast<uint64_t>(std::ceil(bin(high))), first + 1);
+    constexpr double k_exact = 1.0e-4;
+    const auto first = static_cast<uint64_t>(std::floor(bin(low) + k_exact));
+    const auto end = std::max<uint64_t>(static_cast<uint64_t>(std::ceil(bin(high) - k_exact)), first + 1);
     m_source->band = Stretch { first, end };
+}
+
+std::optional<Kinesis::AABB1D> AudioEditor::selection_up() const
+{
+    if (!m_source->band || !open(AudioLane::Spectrogram) || !m_navigator) {
+        return std::nullopt;
+    }
+    const auto& bins = band_bins();
+    const auto band_of = [&bins](double bin) {
+        const auto after = std::upper_bound(bins.begin(), bins.end(), static_cast<size_t>(std::max(bin, 0.0)));
+        const size_t low = std::min<size_t>(after == bins.begin() ? 0 : static_cast<size_t>(after - bins.begin()) - 1, k_audio_bands - 1);
+        const double span = std::max<double>(static_cast<double>(bins[low + 1]) - static_cast<double>(bins[low]), 1.0);
+        return std::clamp((static_cast<double>(low) + (bin - static_cast<double>(bins[low])) / span) / static_cast<double>(k_audio_bands), 0.0, 1.0);
+    };
+    const auto& box = lane_box(AudioLane::Spectrogram);
+    const auto& shown = m_source->shown[static_cast<size_t>(AudioLane::Spectrogram)];
+    const auto height = [&](double bin) {
+        const double along = (band_of(bin) - shown.min) / std::max(shown.width(), 1.0e-9);
+        return m_navigator.up().to_content(static_cast<double>(box.min.y) + along * static_cast<double>(box.height()));
+    };
+    const double low = height(static_cast<double>(m_source->band->first));
+    const double high = height(static_cast<double>(m_source->band->second));
+    return Kinesis::AABB1D { .min = std::min(low, high), .max = std::max(low, high) };
+}
+
+AudioPointer AudioEditor::pointer_at(glm::vec2 at) const
+{
+    if (has_flag(m_surface.ctx().modifiers(), IO::Modifiers::Shift)) {
+        for (const AudioLane lane : { AudioLane::Waveform, AudioLane::Pitch }) {
+            if (within(lane, at)) {
+                return AudioPointer::Edit;
+            }
+        }
+    }
+    return AudioPlayer::pointer_at(at);
 }
 
 void AudioEditor::pressed(glm::vec2 at)

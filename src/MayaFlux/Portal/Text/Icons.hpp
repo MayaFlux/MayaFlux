@@ -1,5 +1,7 @@
 #pragma once
 
+#include "GlyphBitmap.hpp"
+
 namespace MayaFlux::Portal::Text {
 
 /**
@@ -11,6 +13,12 @@ enum class Icon : uint8_t {
     ChevronUp,
     ChevronDown,
     Close,
+    Pencil,
+    Crosshair,
+    Hand,
+    Move,
+    Beam,
+    Marquee,
 };
 
 /**
@@ -28,9 +36,23 @@ enum class Icon : uint8_t {
 MAYAFLUX_API bool load_icon_font(const std::string& directory = "data/fonts");
 
 /**
+ * @brief Let go of the icon font before the FreeType that holds it is shut down. Called by TypeFaceFoundry.
+ */
+MAYAFLUX_API void forget_icon_font();
+
+/**
  * @brief The text that shows an icon, in UTF-8, once load_icon_font() has registered a font that has it.
  */
 MAYAFLUX_API std::optional<std::string> icon(Icon which);
+
+/**
+ * @brief An icon rendered alone as coverage, centred in a square, for pictures that are not text.
+ *
+ * Empty where there is no icon font, as icon() is.
+ *
+ * @param size Side of the square in pixels, 8 to 256.
+ */
+MAYAFLUX_API std::optional<GlyphBitmap> icon_bitmap(Icon which, uint32_t size);
 
 /**
  * @brief The text that shows an icon, or the word where there is no icon font.

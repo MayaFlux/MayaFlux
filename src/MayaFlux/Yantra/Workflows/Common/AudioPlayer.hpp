@@ -273,6 +273,17 @@ private:
     bool seat_voice(AudioVoice& voice, uint32_t output);
 };
 
+/** @brief What the window cursor shows over a view. */
+enum class AudioPointer : uint8_t {
+    Arrow, ///< The system's
+    Select, ///< Over a plot, where a right drag selects
+    Edit, ///< Over a plot that a held Shift lets be drawn on
+    Grab, ///< Over a voice, which can be taken and moved
+    Move, ///< While a drag moves what it holds
+    Seeking, ///< While a left press on a plot carries the playhead
+    Selecting ///< While a right drag marks out a selection
+};
+
 /** @brief The lanes a view can lay out, top to bottom. */
 enum class AudioLane : uint8_t {
     Waveform,
@@ -474,6 +485,21 @@ public:
     /** @brief Analyze what is shown more finely. False where there is nothing to. */
     virtual bool focus() { return false; }
 
+    /**
+     * @brief Move one edge of the selection to where the pointer last was, in place of dragging one out.
+     *
+     * The edge is the time under the pointer; with @p band it is the height under it, on a spectrogram.
+     * The other edge stays, or is the end of the view where nothing is selected. Edges that cross change
+     * places. False where the pointer has not been over the view, or the edge would leave nothing selected.
+     *
+     * @param end  The later edge, else the earlier.
+     * @param band The vertical extent, else the time.
+     */
+    bool set_edge(bool end, bool band);
+
+    /** @brief What the window cursor shows now. */
+    [[nodiscard]] AudioPointer pointer() const { return m_pointer; }
+
 protected:
     struct LaneSpec {
         AudioLane lane;
@@ -494,6 +520,18 @@ protected:
     virtual void chosen(const std::optional<Portal::Forma::NavigatorSelection>& selection) { static_cast<void>(selection); }
     virtual void pressed(glm::vec2 at);
     virtual void dragged(glm::vec2 at);
+
+    /** @brief The height the navigator marks for the selection, where it is not the whole. */
+    [[nodiscard]] virtual std::optional<Kinesis::AABB1D> selection_up() const { return std::nullopt; }
+
+    /** @brief What the cursor shows with the pointer at a point, a Shift held or not. */
+    [[nodiscard]] virtual AudioPointer pointer_at(glm::vec2 at) const;
+
+    /** @brief Show a pointer on the window, where it is not already, from the icon font if there is one. */
+    void show_pointer(AudioPointer which);
+
+    /** @brief Show what a drag going on, or else what is under the pointer, shows. */
+    void refresh_pointer();
 
     /** @brief Whether a point is on the waveform, spectrogram, pitch or a measured curve. */
     [[nodiscard]] bool on_plot(glm::vec2 at) const;
@@ -642,6 +680,10 @@ private:
     bool m_seeking { false }; ///< A plot is held, so the playhead follows the pointer
     std::shared_ptr<TimeMapEditor> m_map;
     bool m_heads_shown { false };
+    std::optional<glm::vec2> m_hover; ///< Where the pointer last was over the view
+    AudioPointer m_pointer { AudioPointer::Arrow };
+    std::array<std::shared_ptr<const Core::CursorImage>, 7> m_cursors; ///< Made when first shown
+    std::optional<AudioPointer> m_during; ///< What a drag that is going shows, whatever is under it
     bool m_showing { false }; ///< The navigator is being told the source's selection, not choosing one
 };
 

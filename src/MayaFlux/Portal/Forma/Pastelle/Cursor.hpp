@@ -1,5 +1,7 @@
 #pragma once
 
+#include "MayaFlux/Portal/Text/Icons.hpp"
+
 #include "MayaFlux/Core/GlobalGraphicsInfo.hpp"
 
 /**
@@ -36,6 +38,21 @@ namespace MayaFlux::Portal::Forma::Pastelle {
  */
 [[nodiscard]] MAYAFLUX_API std::shared_ptr<const Core::CursorImage> cursor_image(
     std::initializer_list<std::span<const glm::vec2>> outlines,
+    glm::vec2 hotspot,
+    uint32_t size = 32,
+    uint32_t scale = 1,
+    const glm::vec4& fill = { 1.0F, 1.0F, 1.0F, 1.0F },
+    const glm::vec4& edge = { 0.0F, 0.0F, 0.0F, 1.0F });
+
+/**
+ * @brief A cursor picture from an icon of the icon font, with an edge so it shows on any ground.
+ *
+ * Null, which is the system arrow when given to Surface::set_cursor(), where there is no icon font
+ * (Portal::Text::load_icon_font()). The icon is drawn the largest that the margin of the edge allows.
+ * Parameters are those of the outline overload.
+ */
+[[nodiscard]] MAYAFLUX_API std::shared_ptr<const Core::CursorImage> cursor_image(
+    Text::Icon which,
     glm::vec2 hotspot,
     uint32_t size = 32,
     uint32_t scale = 1,
