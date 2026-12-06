@@ -3,6 +3,8 @@
 #include "MayaFlux/Buffers/AudioBuffer.hpp"
 #include "MayaFlux/Buffers/BufferManager.hpp"
 #include "MayaFlux/Buffers/Container/StreamSliceProcessor.hpp"
+#include "MayaFlux/IO/Audio/SoundFileReader.hpp"
+#include "MayaFlux/IO/CodecContext/AudioStreamContext.hpp"
 #include "MayaFlux/IO/IOManager.hpp"
 #include "MayaFlux/Kakshya/Source/DynamicSoundStream.hpp"
 #include "MayaFlux/Kakshya/Source/StreamSlice.hpp"
@@ -112,18 +114,68 @@ std::string CaptureSubject::offered_name(const CaptureSource& source) const
     return found == m_offered.end() ? std::string {} : found->second;
 }
 
+uint64_t CaptureSubject::open_bound(double extent, bool of_file, uint64_t frames, double rate)
+{
+    if (!(extent > 0.0) || (!of_file && !(rate > 0.0))) {
+        return std::numeric_limits<uint64_t>::max();
+    }
+    const double wanted = std::ceil(extent * (of_file ? static_cast<double>(frames) : rate));
+    if (!(wanted < 1.8e19)) {
+        return std::numeric_limits<uint64_t>::max();
+    }
+    return std::max<uint64_t>(static_cast<uint64_t>(wanted), 1);
+}
+
+void CaptureSubject::load(const std::string& path, double extent, bool of_file, bool truncate)
+{
+    const auto io = m_io_manager.lock();
+    if (!io) {
+        return;
+    }
+    const std::string name = std::filesystem::path(path).filename().string();
+    const auto refuse = [this, &name](const std::string& why) {
+        static_cast<void>(m_opened.push({ nullptr, std::format("{}: {}", name, why) }));
+    };
+
+    uint64_t frames = 0;
+    double rate = 0.0;
+    {
+        IO::SoundFileReader probe;
+        if (!probe.can_read(path) || !probe.open(path, IO::FileReadOptions::EXTRACT_METADATA)) {
+            refuse("cannot be read as audio");
+            return;
+        }
+        frames = probe.get_dimension_sizes().front();
+        const auto metadata = probe.get_metadata();
+        const auto* info = metadata ? metadata->get<IO::AudioStreamInfo>() : nullptr;
+        rate = info ? static_cast<double>(info->sample_rate) : 0.0;
+    }
+
+    const uint64_t bound = open_bound(extent, of_file, frames, rate);
+    if (!truncate && bound < frames) {
+        refuse(std::format("{:.2f} s, longer than the {:.2f} s asked for, and cutting is off",
+            static_cast<double>(frames) / std::max(rate, 1.0), static_cast<double>(bound) / std::max(rate, 1.0)));
+        return;
+    }
+    auto stream = io->load_audio_bounded(path, bound, true);
+    if (!stream) {
+        refuse("could not be loaded");
+        return;
+    }
+    static_cast<void>(m_opened.push({ std::move(stream), name }));
+}
+
+void CaptureSubject::open(const std::string& path)
+{
+    load(path, extent, of_file, truncate);
+}
+
 void CaptureSubject::choose_file()
 {
     Portal::System::Dialog::open_file(
-        [weak = weak_from_this()](Portal::System::Dialog::ChooserResult result) {
-            const auto self = weak.lock();
-            const auto io = self ? self->m_io_manager.lock() : nullptr;
-            if (!io || !result) {
-                return;
-            }
-            auto stream = io->load_audio_bounded(result->string(), std::numeric_limits<uint64_t>::max(), true);
-            if (stream) {
-                static_cast<void>(self->m_opened.push({ std::move(stream), result->filename().string() }));
+        [weak = weak_from_this(), extent = extent, of_file = of_file, truncate = truncate](Portal::System::Dialog::ChooserResult result) {
+            if (const auto self = weak.lock(); self && result) {
+                self->load(result->string(), extent, of_file, truncate);
             }
         },
         { { .name = "Audio", .extensions = { "wav", "aiff", "aif", "flac", "ogg", "mp3", "m4a", "wma" } },
@@ -334,6 +386,11 @@ void CaptureSubject::discard()
 bool CaptureSubject::follow()
 {
     bool changed = m_opened.drain([this](std::pair<Stream, std::string>&& opened) {
+        if (!opened.first) {
+            m_problem = std::move(opened.second);
+            return;
+        }
+        m_problem.clear();
         offer(opened.first, opened.second);
         use(opened.first);
     }) > 0;

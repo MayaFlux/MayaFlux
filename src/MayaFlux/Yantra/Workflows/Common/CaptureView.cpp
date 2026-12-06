@@ -473,6 +473,28 @@ void CaptureView::draw_settings(const Kinesis::AABB2D& box)
         return Kinesis::AABB2D { .min = { from, line.min.y }, .max = { from + wide, line.max.y } };
     };
 
+    AudioPlayer::label(m_surface, metrics, m_elements, take(row, gap.y), "Open file", m_look.heading);
+    {
+        const auto line = take(row, gap.y);
+        const bool times = m_subject->of_file;
+        press(cell(line, 0, 2), "seconds", "file seconds", !times, [](CaptureView& self) { self.m_subject->of_file = false; });
+        press(cell(line, 1, 2), "x file length", "file length", times, [](CaptureView& self) { self.m_subject->of_file = true; });
+        number(take(2.0F * row, gap.y), times ? "extent, times its length, 0 for all" : "extent, in seconds, 0 for all",
+            m_subject->extent, times ? 0.25 : 1.0, true,
+            [](CaptureSubject& subject, double value) { subject.extent = std::clamp(value, 0.0, 1.0e6); });
+        const auto cuts = take(row, gap.y);
+        const bool cut = m_subject->truncate;
+        press(cell(cuts, 0, 2), "cut", "file cut", cut, [](CaptureView& self) { self.m_subject->truncate = true; });
+        press(cell(cuts, 1, 2), "refuse", "file refuse", !cut, [](CaptureView& self) { self.m_subject->truncate = false; });
+        const std::string unit = times ? "x its length" : "s";
+        AudioPlayer::label(m_surface, metrics, m_elements, take(row, gap.y),
+            m_subject->extent <= 0.0 ? "all of a file is loaded"
+                                     : std::format("{:g} {} at most, {}", m_subject->extent, unit,
+                                           cut ? "a longer file is cut" : "a longer file is refused"),
+            m_look.faded);
+        top -= 0.5F * gutter.y;
+    }
+
     if (!m_subject->source()) {
         AudioPlayer::label(m_surface, metrics, m_elements, take(row, gap.y), "Choose a source to set", m_look.faded);
         AudioPlayer::label(m_surface, metrics, m_elements, take(row, gap.y), "how it is captured.", m_look.faded);

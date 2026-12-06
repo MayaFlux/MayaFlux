@@ -30,7 +30,9 @@ namespace MayaFlux::Yantra::Common {
  * delivery, and its length. Once stopped the destinations given are offered
  * beside "discard"; each reads the take from the subject.
  *
- * On the right the settings of the chosen source, which every source keeps for
+ * On the right, first, how much of a file "open file" loads: seconds of it or times
+ * its length, and whether a longer one is cut or refused, the reason for a refusal
+ * being shown with the take. Then the settings of the chosen source, which every source keeps for
  * itself and shows beside its name once they differ from a fresh one. A number
  * halves, doubles or steps and the wheel steps it. It and the tag are typed in
  * place: Enter or leaving the field takes the text, Escape drops it.
@@ -55,9 +57,10 @@ public:
     void refresh() { m_dirty = true; }
 
     /**
-     * @brief Where a part is: "refresh", "open file", "source N" from 0, "mode N",
-     *        "processing N", "tag", "record", "take whole", "take each",
-     *        "discard" or a destination by its name. Nothing for what is not shown.
+     * @brief Where a part is: "refresh", "open file", "source N" from 0, "file seconds",
+     *        "file length", "file cut", "file refuse", "mode N", "processing N", "tag",
+     *        "record", "take whole", "take each", "discard" or a destination by its name.
+     *        Nothing for what is not shown.
      */
     [[nodiscard]] std::optional<Kinesis::AABB2D> area(std::string_view part) const;
 

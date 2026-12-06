@@ -108,8 +108,36 @@ public:
     /** @brief The name a source was offered or opened under, or nothing. */
     [[nodiscard]] std::string offered_name(const CaptureSource& source) const;
 
-    /** @brief Open an audio file to capture from. It arrives with follow(). */
+    /**
+     * @brief How much of a file that is opened is loaded: this many seconds of it, or with of_file this many times its
+     *        length, and 0 loads all of it. A file longer than that is cut to it, or with truncate off refused. A
+     *        value over the file's length loads it whole.
+     */
+    double extent { 0.0 };
+    bool of_file { false };
+    bool truncate { true };
+
+    /**
+     * @brief The most frames of a file to load for an extent, in the frames the file has.
+     *
+     * @param frames Length of the file, the unit of of_file.
+     * @param rate   Frames a second in the file, the unit of seconds.
+     * @return Every frame for an extent of 0 or less, one that is not a number, or seconds of a file whose rate is
+     *         not known, and otherwise at least one.
+     */
+    [[nodiscard]] static uint64_t open_bound(double extent, bool of_file, uint64_t frames, double rate);
+
+    /**
+     * @brief Ask for an audio file to capture from, then open it as open() does by what extent, of_file and truncate
+     *        are now. It arrives with follow().
+     */
     void choose_file();
+
+    /**
+     * @brief Open the audio file at a path by extent, of_file and truncate. It arrives with follow(), or follow()
+     *        sets problem() to why it did not.
+     */
+    void open(const std::string& path);
 
     /** @brief Capture from this. */
     void use(CaptureSource source);
@@ -165,7 +193,7 @@ public:
 
     void discard();
 
-    /** @brief Why the last record() did not start, empty when it did. */
+    /** @brief Why the last record() did not start or the last file did not open, empty when it did. */
     [[nodiscard]] const std::string& problem() const { return m_problem; }
 
     /**
@@ -178,6 +206,8 @@ private:
     std::weak_ptr<Vruta::TaskScheduler> m_scheduler;
     std::weak_ptr<Buffers::BufferManager> m_buffer_manager;
     std::weak_ptr<IO::IOManager> m_io_manager;
+
+    void load(const std::string& path, double extent, bool of_file, bool truncate);
 
     std::optional<CaptureSource> m_source;
     std::map<CaptureSource, CaptureRecipe> m_recipes;
