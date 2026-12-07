@@ -73,8 +73,7 @@ namespace {
     {
         std::string name = Reflect::dynamic_type_name(object);
         name.erase(std::min(name.find('<'), name.size()));
-        const auto colons = name.rfind("::");
-        return colons == std::string::npos ? name : name.substr(colons + 2);
+        return std::string(Reflect::unqualified(name));
     }
 
     void segment(std::vector<float>& into, glm::vec2 from, glm::vec2 to, const glm::vec4& color)

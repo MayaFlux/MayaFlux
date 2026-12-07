@@ -73,9 +73,7 @@ public:
         using Result = typename FunctionTraits<decltype(Function)>::Result;
 
         if (name.empty()) {
-            const std::string_view full = Generated::Signature<Function>::name;
-            const size_t scope = full.rfind("::");
-            name = std::string(scope == std::string_view::npos ? full : full.substr(scope + 2));
+            name = std::string(unqualified(Generated::Signature<Function>::name));
         }
 
         m_entries.insert_or_assign(std::move(name),

@@ -4,7 +4,7 @@
 #include "MayaFlux/Nexus/Controls.hpp"
 #include "MayaFlux/Nexus/Pheme/Influence.hpp"
 #include "MayaFlux/Nexus/Pheme/Perception.hpp"
-#include "MayaFlux/Transitive/Reflect/FunctionCall.hpp"
+#include "MayaFlux/Transitive/Reflect/CallTrail.hpp"
 
 namespace MayaFlux::Nexus {
 
@@ -289,12 +289,11 @@ public:
      */
     void configure(Reflect::FunctionCall call, const std::function<void(Expanse&)>& apply)
     {
-        apply(*this);
-        m_configurations.push_back(std::move(call));
+        m_trail.run(*this, std::move(call), apply);
     }
 
     /** @brief The calls configure() was given, in order. */
-    [[nodiscard]] const std::vector<Reflect::FunctionCall>& configurations() const { return m_configurations; }
+    [[nodiscard]] const std::vector<Reflect::FunctionCall>& configurations() const { return m_trail.calls(); }
 
     /** @brief Id assigned at construction. Unique across Expanses and stable for its lifetime. */
     [[nodiscard]] uint32_t id() const { return m_id; }
@@ -469,7 +468,7 @@ private:
     Reflect::FunctionCall m_fn_call;
     Reflect::FunctionCall m_on_enter_fn_call;
     Reflect::FunctionCall m_on_exit_fn_call;
-    std::vector<Reflect::FunctionCall> m_configurations;
+    Reflect::CallTrail<Expanse> m_trail;
     ContainsFn m_contains;
     CrossingFn m_on_enter;
     CrossingFn m_on_exit;

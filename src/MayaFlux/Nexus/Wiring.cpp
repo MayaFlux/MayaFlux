@@ -366,14 +366,13 @@ Wiring& Wiring::configure(Reflect::FunctionCall call, const std::function<void(W
 {
     const size_t triggers = m_triggers.size();
     const size_t steps = m_move_steps.size();
-    apply(*this);
+    m_trail.run(*this, std::move(call), apply);
     for (size_t i = triggers; i < m_triggers.size(); ++i) {
         m_configured_triggers.push_back(i);
     }
     for (size_t i = steps; i < m_move_steps.size(); ++i) {
         m_configured_steps.push_back(i);
     }
-    m_configurations.push_back(std::move(call));
     return *this;
 }
 

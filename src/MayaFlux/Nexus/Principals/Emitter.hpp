@@ -5,7 +5,7 @@
 #include "MayaFlux/Nexus/Pheme/Attachment.hpp"
 #include "MayaFlux/Nexus/Pheme/Influence.hpp"
 #include "MayaFlux/Nexus/Pheme/Sinks.hpp"
-#include "MayaFlux/Transitive/Reflect/FunctionCall.hpp"
+#include "MayaFlux/Transitive/Reflect/CallTrail.hpp"
 
 namespace MayaFlux::Buffers {
 class VKBuffer;
@@ -425,23 +425,16 @@ public:
      */
     void configure(Reflect::FunctionCall call, const std::function<void(Emitter&)>& apply)
     {
-        const auto before = sink_buffers();
-        apply(*this);
-        for (const void* sink : sink_buffers()) {
-            if (std::ranges::find(before, sink) == before.end()) {
-                m_configured_sinks.push_back(sink);
-            }
-        }
-        m_configurations.push_back(std::move(call));
+        m_trail.run(*this, std::move(call), apply, [this] { return sink_buffers(); });
     }
 
     /** @brief The calls configure() was given, in order. */
-    [[nodiscard]] const std::vector<Reflect::FunctionCall>& configurations() const { return m_configurations; }
+    [[nodiscard]] const std::vector<Reflect::FunctionCall>& configurations() const { return m_trail.calls(); }
 
     /** @brief True for a sink buffer that configure() made, which its call makes again. */
     [[nodiscard]] bool made_by_configure(const void* sink) const
     {
-        return std::ranges::find(m_configured_sinks, sink) != m_configured_sinks.end();
+        return m_trail.made(sink);
     }
 
     /**
@@ -510,8 +503,7 @@ private:
         return held;
     }
 
-    std::vector<const void*> m_configured_sinks;
-    std::vector<Reflect::FunctionCall> m_configurations;
+    Reflect::CallTrail<Emitter, const void*> m_trail;
     mutable std::optional<Attachment> m_attachment;
 
     void follow_attachment();

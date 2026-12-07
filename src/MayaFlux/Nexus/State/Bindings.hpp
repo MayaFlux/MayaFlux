@@ -158,10 +158,8 @@ struct Bindings {
     template <typename C>
     void register_controls()
     {
-        const std::string_view full = Reflect::Generated::Description<C>::name;
-        const size_t scope = full.rfind("::");
         controls.insert_or_assign(
-            std::string(scope == std::string_view::npos ? full : full.substr(scope + 2)),
+            std::string(Reflect::unqualified(Reflect::Generated::Description<C>::name)),
             [](const Extendable& target) {
                 std::visit([](auto* host) {
                     if constexpr (requires { host->template extend<C>(); }) {

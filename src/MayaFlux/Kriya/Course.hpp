@@ -7,7 +7,7 @@
 #include "MayaFlux/Transitive/Facet/ControlValueStore.hpp"
 #include "MayaFlux/Transitive/Memory/PendingQueue.hpp"
 #include "MayaFlux/Transitive/Memory/SnapshotCell.hpp"
-#include "MayaFlux/Transitive/Reflect/FunctionCall.hpp"
+#include "MayaFlux/Transitive/Reflect/CallTrail.hpp"
 #include "MayaFlux/Vruta/BroadcastSource.hpp"
 
 namespace MayaFlux::Kriya {
@@ -386,12 +386,11 @@ public:
      */
     void configure(Reflect::FunctionCall call, const std::function<void(Course&)>& apply)
     {
-        apply(*this);
-        m_configurations.push_back(std::move(call));
+        m_trail.run(*this, std::move(call), apply);
     }
 
     /** @brief The calls configure() was given, in order. */
-    [[nodiscard]] const std::vector<Reflect::FunctionCall>& configurations() const { return m_configurations; }
+    [[nodiscard]] const std::vector<Reflect::FunctionCall>& configurations() const { return m_trail.calls(); }
 
     // State
 
@@ -480,7 +479,7 @@ private:
     void scan_markers(double before, const CourseStep& step, const CourseSetting& setting) const;
     void refuse();
 
-    std::vector<Reflect::FunctionCall> m_configurations;
+    Reflect::CallTrail<Course> m_trail;
     CourseStore m_store;
     CourseControls& m_controls { open(m_store) };
     Memory::PendingQueue<Detail::CourseCommand, 64> m_commands;

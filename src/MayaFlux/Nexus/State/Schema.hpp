@@ -7,6 +7,7 @@
 #include "MayaFlux/Nexus/Pheme/Attachment.hpp"
 #include "MayaFlux/Portal/Graphics/GraphicsUtils.hpp"
 #include "MayaFlux/Transitive/Reflect/EnumReflect.hpp"
+#include "MayaFlux/Transitive/Reflect/FunctionCall.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -83,18 +84,8 @@ MF_DESCRIBE(ComponentRecord)
 // Wiring records
 // =============================================================================
 
-/**
- * @brief A function as it was named and, when a FunctionTable made it, the arguments.
- *        An empty name is an anonymous or absent function.
- */
-struct CallRecord {
-    std::string name;
-    std::map<std::string, std::string> arguments;
-
-    bool operator==(const CallRecord&) const = default;
-};
-
-MF_DESCRIBE(CallRecord)
+/** @brief A function as it was named and, when a FunctionTable made it, the arguments. */
+using CallRecord = Reflect::CallRecord;
 
 enum class TriggerKind : uint8_t {
     Key,

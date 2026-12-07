@@ -92,4 +92,19 @@ concept Described = requires { Generated::Description<std::remove_cv_t<T>>::memb
 template <auto Function>
 concept DescribedFunction = requires { Generated::Signature<Function>::parameters; };
 
+/**
+ * @brief A qualified name without its namespaces or enclosing classes.
+ *
+ * For the names a description or signature carries and the names of types.
+ * Cuts at the last colon, so a name with template arguments is cut first where
+ * those begin.
+ *
+ * @return e.g. "follow_buffer" for "MayaFlux::Nexus::follow_buffer".
+ */
+[[nodiscard]] constexpr std::string_view unqualified(std::string_view name) noexcept
+{
+    const size_t cut = name.rfind(':');
+    return cut == std::string_view::npos ? name : name.substr(cut + 1);
+}
+
 }

@@ -40,8 +40,11 @@ target_sources(Transitive_Free INTERFACE
         ${CMAKE_CURRENT_LIST_DIR}/Protocol/BitField.hpp
         ${CMAKE_CURRENT_LIST_DIR}/Protocol/Framing.hpp
         ${CMAKE_CURRENT_LIST_DIR}/Protocol/HostPort.hpp
+        ${CMAKE_CURRENT_LIST_DIR}/Reflect/CallTrail.hpp
         ${CMAKE_CURRENT_LIST_DIR}/Reflect/Describe.hpp
         ${CMAKE_CURRENT_LIST_DIR}/Reflect/DescribedBinding.hpp
+        ${CMAKE_CURRENT_LIST_DIR}/Reflect/FunctionCall.describe.hpp
+        ${CMAKE_CURRENT_LIST_DIR}/Reflect/FunctionCall.hpp
         ${CMAKE_CURRENT_LIST_DIR}/Reflect/TypeInfo.hpp
 )
 

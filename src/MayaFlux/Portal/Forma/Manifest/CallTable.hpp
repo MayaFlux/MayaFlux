@@ -79,8 +79,7 @@ public:
         using State = typename Detail::FormState<typename Traits::Result>::type;
 
         if (name.empty()) {
-            const std::string_view full = Reflect::Generated::Signature<Function>::name;
-            name = std::string(full.substr(full.rfind("::") == std::string_view::npos ? 0 : full.rfind("::") + 2));
+            name = std::string(Reflect::unqualified(Reflect::Generated::Signature<Function>::name));
         }
 
         m_makers.insert_or_assign(std::move(name),
