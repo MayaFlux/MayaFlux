@@ -7,7 +7,9 @@
 #include "FragmentRewrite.hpp"
 
 #include "MayaFlux/Core/Backends/Graphics/Vulkan/VKTimeline.hpp"
-#include "MayaFlux/Transitive/Memory/RingBuffer.hpp"
+#include "MayaFlux/Transitive/Memory/FlatMap.hpp"
+#include "MayaFlux/Transitive/Memory/SnapshotCell.hpp"
+#include "MayaFlux/Transitive/Memory/SweepList.hpp"
 
 namespace MayaFlux::Core {
 class VulkanBackend;
@@ -123,6 +125,13 @@ namespace detail {
  *   // Use in pipeline
  *   my_buffer_processor->set_shader(shader);
  *   my_compute_pipeline->set_shader(shader);
+ *
+ * Threads:
+ * Loading and destroying shaders, allocating and writing descriptor sets, and
+ * recording, submitting and releasing command buffers may happen on any number
+ * of threads at once, without locks. Each command buffer is recorded by one
+ * thread at a time. initialize(), stop(), shutdown() and the configuration
+ * setters need every other call to have finished.
  */
 class MAYAFLUX_API ShaderFoundry {
 public:
@@ -438,7 +447,7 @@ public:
     /**
      * @brief Get number of cached shaders
      */
-    [[nodiscard]] size_t get_cache_size() const { return m_shader_cache.size(); }
+    [[nodiscard]] size_t get_cache_size() const;
 
     //==========================================================================
     // Descriptor Set Management - ShaderFoundry allocates and tracks
@@ -857,21 +866,73 @@ private:
     void initialize_pipeline_cache();
     void save_pipeline_cache();
 
-    std::unordered_map<std::string, std::shared_ptr<Core::VKShaderModule>> m_shader_cache;
-    std::unordered_map<ShaderID, ShaderState> m_shaders;
-    std::unordered_map<std::string, ShaderID> m_shader_filepath_cache;
+    /**
+     * @struct ShaderRegistry
+     * @brief Compiled modules, loaded shaders and the keys they were loaded by.
+     *
+     * One snapshot, so a lookup by key and the holder count it changes are
+     * updated together.
+     */
+    struct ShaderRegistry {
+        /** @brief Compiled modules by file path or source cache key. */
+        Memory::FlatMap<std::string, std::shared_ptr<Core::VKShaderModule>, std::less<>> modules;
+        /** @brief Loaded shaders by ID. */
+        Memory::FlatMap<ShaderID, ShaderState> shaders;
+        /** @brief Shader IDs by the key they were loaded by. */
+        Memory::FlatMap<std::string, ShaderID, std::less<>> ids;
+    };
+
+    /**
+     * Every map below is read without blocking and replaced whole on change, so
+     * any thread may load shaders, allocate descriptor sets and record and
+     * submit its own command buffers alongside the others. A command buffer's
+     * state is shared, and only the thread recording it changes it.
+     */
+    Memory::SnapshotCell<ShaderRegistry> m_registry;
 
     std::shared_ptr<Core::VKDescriptorManager> m_global_descriptor_manager;
-    std::unordered_map<DescriptorSetID, DescriptorSetState> m_descriptor_sets;
+    Memory::SnapshotCell<Memory::FlatMap<DescriptorSetID, DescriptorSetState>> m_descriptor_sets;
 
-    std::unordered_map<CommandBufferID, CommandBufferState> m_command_buffers;
+    Memory::SnapshotCell<Memory::FlatMap<CommandBufferID, std::shared_ptr<CommandBufferState>>> m_command_buffers;
 
     struct RetiredCommand {
         CommandBufferID cmd_id { INVALID_COMMAND_BUFFER };
         Core::TimelineSnapshot completion;
     };
 
-    std::vector<RetiredCommand> m_retired_commands;
+    Memory::SweepList<RetiredCommand> m_retired_commands;
+
+    /** @brief The state of a recorded command buffer, or null when it is unknown. */
+    std::shared_ptr<CommandBufferState> find_command(CommandBufferID cmd_id) const;
+
+    /** @brief Adds a command buffer under a new ID. */
+    CommandBufferID add_command(std::shared_ptr<CommandBufferState> state);
+
+    /**
+     * @brief The ID of the shader loaded by @p key, with one more holder.
+     * @return The ID, or INVALID_SHADER when no shader was loaded by @p key.
+     */
+    ShaderID retain_loaded(const std::string& key);
+
+    /**
+     * @brief Adds a loaded shader under @p key, or joins the one loaded meanwhile.
+     *
+     * When another thread loaded a shader by the same key first, that shader
+     * gains a holder and its ID is returned, and @p state's module is dropped.
+     */
+    ShaderID add_loaded(const std::string& key, ShaderState state);
+
+    /** @brief A compiled module cached under @p key, or null. */
+    std::shared_ptr<Core::VKShaderModule> cached_module(const std::string& key) const;
+
+    /**
+     * @brief Caches @p module under @p key unless another was cached meanwhile.
+     * @return The module cached under @p key.
+     */
+    std::shared_ptr<Core::VKShaderModule> cache_module(const std::string& key, std::shared_ptr<Core::VKShaderModule> module);
+
+    /** @brief The state of a loaded shader, copied, or nothing when it is unknown. */
+    std::optional<ShaderState> find_shader(ShaderID shader_id) const;
 
     void collect_retired_commands();
     void release_command(CommandBufferID cmd_id);
@@ -883,10 +944,16 @@ private:
     };
 
     static constexpr size_t k_finished_timestamp_capacity = 1024;
-    Memory::HistoryBuffer<FinishedTimestamp> m_finished_timestamps { k_finished_timestamp_capacity };
 
-    std::unordered_map<FenceID, FenceState> m_fences;
-    std::unordered_map<SemaphoreID, SemaphoreState> m_semaphores;
+    /**
+     * Results of command buffers that held timestamps, oldest first, kept up to
+     * k_finished_timestamp_capacity. Only buffers that wrote timestamps add to
+     * it, so the copy each addition makes stays off unprofiled work.
+     */
+    Memory::SnapshotCell<std::vector<FinishedTimestamp>> m_finished_timestamps;
+
+    Memory::SnapshotCell<Memory::FlatMap<FenceID, FenceState>> m_fences;
+    Memory::SnapshotCell<Memory::FlatMap<SemaphoreID, SemaphoreState>> m_semaphores;
 
     vk::Queue m_graphics_queue;
     vk::Queue m_compute_queue;
@@ -902,6 +969,13 @@ private:
     std::optional<std::filesystem::path> resolve_shader_path(const std::string& filepath) const;
     std::string generate_source_cache_key(const std::string& source, ShaderStage stage) const;
 
+    /**
+     * @brief A new, empty module that cleans itself up when its last holder lets go.
+     *
+     * So a module a thread still holds, such as one being built into a
+     * pipeline, survives another thread destroying the shader it belonged to.
+     * shutdown() still cleans every registered module itself.
+     */
     std::shared_ptr<Core::VKShaderModule> create_shader_module();
 
     TimestampResult resolve_timestamp(const CommandBufferState& state, const std::string& label, bool wait);

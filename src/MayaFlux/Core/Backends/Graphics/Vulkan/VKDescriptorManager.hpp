@@ -128,10 +128,18 @@ private:
  * - One manager per logical context (e.g., per VulkanBackend)
  * - Pools grow automatically when exhausted
  * - Layouts are cached by configuration
+ *
+ * Threads: create_layout(), allocate_set() and allocate_sets() may be called
+ * from any number of threads at once without locks. Each allocation leases an
+ * idle pool for its own use, since Vulkan lets one thread at a time allocate
+ * from a pool, and a new pool is made when no idle one is at hand. Concurrent
+ * first requests for one layout configuration may each create a layout; one
+ * is kept and the others are destroyed. initialize(), cleanup() and
+ * reset_pools() need every other call on the manager to have finished.
  */
 class MAYAFLUX_API VKDescriptorManager {
 public:
-    VKDescriptorManager() = default;
+    VKDescriptorManager();
     ~VKDescriptorManager();
 
     VKDescriptorManager(const VKDescriptorManager&) = delete;
@@ -183,7 +191,7 @@ public:
      * @param layout Descriptor set layout
      * @return Allocated descriptor set, or null on failure
      *
-     * Allocates from current pool. If pool is exhausted, creates a new
+     * Allocates from an idle pool. If that pool is exhausted, creates a new
      * pool automatically and retries allocation.
      *
      * Sets are freed when their pool is destroyed (on cleanup()).
@@ -340,7 +348,7 @@ public:
      *
      * Frees all allocated descriptor sets. Useful for clearing temporary
      * descriptors between frames or processing cycles.
-     * Does NOT destroy pools or layouts.
+     * Does NOT destroy pools or layouts. No allocation may be in progress.
      */
     void reset_pools(vk::Device device);
 
@@ -348,23 +356,33 @@ public:
      * @brief Get current pool utilization
      * @return Pair of (allocated_sets, total_capacity)
      */
-    std::pair<uint32_t, uint32_t> get_pool_stats() const
-    {
-        return { m_allocated_count, m_pool_capacity };
-    }
+    std::pair<uint32_t, uint32_t> get_pool_stats() const;
 
 private:
+    /** @brief Pools, layouts and counts, shared by every thread that allocates. */
+    struct Store;
+
     vk::Device m_device = nullptr;
-
-    std::vector<vk::DescriptorPool> m_pools;
-    size_t m_current_pool_index = 0;
     uint32_t m_pool_size = 1024; ///< Sets per pool
-    uint32_t m_allocated_count = 0; ///< Total allocated sets
-    uint32_t m_pool_capacity = 0; ///< Total capacity across all pools
 
-    std::vector<vk::DescriptorSetLayout> m_layouts;
+    std::unique_ptr<Store> m_store;
 
-    std::unordered_map<size_t, size_t> m_layout_cache;
+    /** @brief True while any pool or layout has not been destroyed by cleanup(). */
+    bool holds_resources() const;
+
+    /**
+     * @brief Allocate one set per layout from a leased pool.
+     * @param device Logical device
+     * @param layouts Layouts of the sets
+     * @return The sets, or empty on failure
+     *
+     * The pool returns to the idle ones afterwards unless it ran out, in
+     * which case the next idle pool is tried, and a new pool only when none
+     * is left. An exhausted pool stays out of use until reset_pools().
+     */
+    std::vector<vk::DescriptorSet> allocate_leased(
+        vk::Device device,
+        std::span<const vk::DescriptorSetLayout> layouts);
 
     /**
      * @brief Create a new descriptor pool
@@ -383,9 +401,9 @@ private:
     /**
      * @brief Grow pool capacity by allocating new pool
      * @param device Logical device
-     * @return true if new pool created successfully
+     * @return The new pool, leased to the caller, or null on failure
      */
-    bool grow_pools(vk::Device device);
+    vk::DescriptorPool grow_pools(vk::Device device);
 
     /**
      * @brief Compute hash of descriptor set layout config

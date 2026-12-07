@@ -74,7 +74,7 @@ void ComputePress::shutdown()
         m_descriptor_manager.reset();
     }
 
-    m_pipelines.clear();
+    m_pipelines.reset();
     m_shader_foundry = nullptr;
 
     s_initialized = false;
@@ -125,17 +125,11 @@ ComputePipelineID ComputePress::create_pipeline(
         push_constant_size = std::max(push_constant_size, static_cast<size_t>(range.offset) + range.size);
     }
 
-    ComputePipelineID id = m_next_pipeline_id++;
-    PipelineState& state = m_pipelines[id];
-    state.shader_id = shader_id;
-    state.push_set = push_set;
+    auto state = std::make_shared<PipelineState>();
+    state->shader_id = shader_id;
+    state->push_set = push_set;
 
     auto device = m_shader_foundry->get_device();
-
-    if (!m_descriptor_manager) {
-        m_descriptor_manager = std::make_shared<Core::VKDescriptorManager>();
-        m_descriptor_manager->initialize(device, 1024);
-    }
 
     for (size_t set_index = 0; set_index < descriptor_sets.size(); ++set_index) {
         const auto& set_bindings = descriptor_sets[set_index];
@@ -150,12 +144,12 @@ ComputePipelineID ComputePress::create_pipeline(
                 1);
         }
 
-        state.layouts.push_back(m_descriptor_manager->create_layout(device, layout_config));
+        state->layouts.push_back(m_descriptor_manager->create_layout(device, layout_config));
     }
 
     Core::ComputePipelineConfig pipeline_config;
     pipeline_config.shader = shader_module;
-    pipeline_config.set_layouts = state.layouts;
+    pipeline_config.set_layouts = state->layouts;
     pipeline_config.cache = m_shader_foundry->get_pipeline_cache();
 
     if (push_constant_size > 0) {
@@ -164,20 +158,23 @@ ComputePipelineID ComputePress::create_pipeline(
             static_cast<uint32_t>(push_constant_size));
     }
 
-    state.pipeline = std::make_shared<Core::VKComputePipeline>();
-    if (!state.pipeline->create(device, pipeline_config)) {
+    state->pipeline = std::make_shared<Core::VKComputePipeline>();
+    if (!state->pipeline->create(device, pipeline_config)) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::GPUCompute,
             "Failed to create compute pipeline");
-        m_pipelines.erase(id);
         return INVALID_COMPUTE_PIPELINE;
     }
 
-    state.layout = state.pipeline->get_layout();
-    state.push_constant_size = push_constant_size;
+    state->layout = state->pipeline->get_layout();
+    state->push_constant_size = push_constant_size;
+
+    const ComputePipelineID id = m_next_pipeline_id++;
+    const size_t set_count = state->layouts.size();
+    Memory::put_in(m_pipelines, id, std::shared_ptr<const PipelineState>(std::move(state)));
 
     MF_INFO(Journal::Component::Portal, Journal::Context::GPUCompute,
         "Created compute pipeline (ID: {}, {} descriptor sets, {} bytes push constants)",
-        id, state.layouts.size(), push_constant_size);
+        id, set_count, push_constant_size);
 
     return id;
 }
@@ -224,31 +221,36 @@ ComputePipelineID ComputePress::create_pipeline_auto(
 
 void ComputePress::destroy_pipeline(ComputePipelineID pipeline_id)
 {
-    auto it = m_pipelines.find(pipeline_id);
-    if (it == m_pipelines.end()) {
+    const auto taken = Memory::take_from(m_pipelines, pipeline_id);
+    if (!taken) {
         return;
     }
 
-    if (auto pipeline = std::move(it->second.pipeline)) {
+    if (auto pipeline = (*taken)->pipeline) {
         /** Held by the release action, which cleans up whether it runs or is dropped at shutdown. */
         const std::shared_ptr<void> held(nullptr,
             [pipeline, device = m_shader_foundry->get_device()](void*) { pipeline->cleanup(device); });
         m_shader_foundry->release_after_submit([held] { });
     }
 
-    m_pipelines.erase(it);
-
     MF_DEBUG(Journal::Component::Portal, Journal::Context::GPUCompute,
         "Destroyed compute pipeline (ID: {})", pipeline_id);
+}
+
+std::shared_ptr<const ComputePress::PipelineState> ComputePress::find_pipeline(ComputePipelineID pipeline_id) const
+{
+    return Memory::find_in(m_pipelines, pipeline_id).value_or(nullptr);
 }
 
 void ComputePress::cleanup_pipelines()
 {
     auto device = m_shader_foundry->get_device();
 
-    for (auto& [id, state] : m_pipelines) {
-        if (state.pipeline) {
-            state.pipeline->cleanup(device);
+    if (const auto pipelines = m_pipelines.read()) {
+        for (const auto& [id, state] : *pipelines) {
+            if (state->pipeline) {
+                state->pipeline->cleanup(device);
+            }
         }
     }
 
@@ -262,8 +264,8 @@ void ComputePress::cleanup_pipelines()
 
 void ComputePress::bind_pipeline(CommandBufferID cmd_id, ComputePipelineID pipeline_id)
 {
-    auto pipeline_it = m_pipelines.find(pipeline_id);
-    if (pipeline_it == m_pipelines.end()) {
+    const auto pipeline = find_pipeline(pipeline_id);
+    if (!pipeline) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::GPUCompute,
             "Invalid pipeline ID: {}", pipeline_id);
         return;
@@ -276,7 +278,7 @@ void ComputePress::bind_pipeline(CommandBufferID cmd_id, ComputePipelineID pipel
         return;
     }
 
-    pipeline_it->second.pipeline->bind(cmd);
+    pipeline->pipeline->bind(cmd);
 }
 
 void ComputePress::bind_descriptor_sets(
@@ -284,8 +286,8 @@ void ComputePress::bind_descriptor_sets(
     ComputePipelineID pipeline_id,
     const std::vector<DescriptorSetID>& descriptor_set_ids)
 {
-    auto pipeline_it = m_pipelines.find(pipeline_id);
-    if (pipeline_it == m_pipelines.end()) {
+    const auto pipeline = find_pipeline(pipeline_id);
+    if (!pipeline) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::GPUCompute,
             "Invalid pipeline ID: {}", pipeline_id);
         return;
@@ -303,14 +305,14 @@ void ComputePress::bind_descriptor_sets(
         vk_sets.push_back(m_shader_foundry->get_descriptor_set(ds_id));
     }
 
-    const auto& layouts = pipeline_it->second.layouts;
-    const size_t bindable_layouts = layouts.size() - (pipeline_it->second.push_set.has_value() ? 1U : 0U);
-    if (vk_sets.empty() && (pipeline_it->second.push_set.has_value() || bindable_layouts == 0)) {
+    const auto& layouts = pipeline->layouts;
+    const size_t bindable_layouts = layouts.size() - (pipeline->push_set.has_value() ? 1U : 0U);
+    if (vk_sets.empty() && (pipeline->push_set.has_value() || bindable_layouts == 0)) {
         return;
     }
 
-    const uint32_t first_set = pipeline_it->second.push_set == 0U ? 1U : 0U;
-    pipeline_it->second.pipeline->bind_descriptor_sets(cmd, vk_sets, first_set);
+    const uint32_t first_set = pipeline->push_set == 0U ? 1U : 0U;
+    pipeline->pipeline->bind_descriptor_sets(cmd, vk_sets, first_set);
 }
 
 void ComputePress::push_descriptors(
@@ -319,14 +321,14 @@ void ComputePress::push_descriptors(
     const std::vector<PushDescriptorWrite>& writes,
     std::span<const SlotLease> leases)
 {
-    auto pipeline_it = m_pipelines.find(pipeline_id);
-    if (pipeline_it == m_pipelines.end()) {
+    const auto pipeline = find_pipeline(pipeline_id);
+    if (!pipeline) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::GPUCompute,
             "Invalid pipeline ID: {}", pipeline_id);
         return;
     }
 
-    if (!pipeline_it->second.push_set) {
+    if (!pipeline->push_set) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::GPUCompute,
             "Pipeline {} has no push descriptor set", pipeline_id);
         return;
@@ -363,8 +365,8 @@ void ComputePress::push_descriptors(
         vk_writes.push_back(vk_write);
     }
 
-    pipeline_it->second.pipeline->push_descriptors(
-        cmd, static_cast<uint32_t>(*pipeline_it->second.push_set), vk_writes);
+    pipeline->pipeline->push_descriptors(
+        cmd, static_cast<uint32_t>(*pipeline->push_set), vk_writes);
 
     for (const auto& lease : leases) {
         m_shader_foundry->hold_until_complete(cmd_id, lease);
@@ -377,8 +379,8 @@ void ComputePress::push_constants(
     const void* data,
     size_t size)
 {
-    auto pipeline_it = m_pipelines.find(pipeline_id);
-    if (pipeline_it == m_pipelines.end()) {
+    const auto pipeline = find_pipeline(pipeline_id);
+    if (!pipeline) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::GPUCompute,
             "Invalid pipeline ID: {}", pipeline_id);
         return;
@@ -391,7 +393,7 @@ void ComputePress::push_constants(
         return;
     }
 
-    pipeline_it->second.pipeline->push_constants(
+    pipeline->pipeline->push_constants(
         cmd,
         vk::ShaderStageFlagBits::eCompute,
         0,
@@ -406,18 +408,18 @@ void ComputePress::push_constants(
     size_t size,
     uint32_t offset)
 {
-    auto pipeline_it = m_pipelines.find(pipeline_id);
-    if (pipeline_it == m_pipelines.end()) {
+    const auto pipeline = find_pipeline(pipeline_id);
+    if (!pipeline) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::GPUCompute,
             "Invalid pipeline ID: {}", pipeline_id);
         return;
     }
 
-    if (static_cast<size_t>(offset) + size > pipeline_it->second.push_constant_size) {
+    if (static_cast<size_t>(offset) + size > pipeline->push_constant_size) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::GPUCompute,
             "Push constant range [{}, {}) exceeds the {} bytes declared for pipeline {}",
             offset, static_cast<size_t>(offset) + size,
-            pipeline_it->second.push_constant_size, pipeline_id);
+            pipeline->push_constant_size, pipeline_id);
         return;
     }
 
@@ -428,7 +430,7 @@ void ComputePress::push_constants(
         return;
     }
 
-    pipeline_it->second.pipeline->push_constants(
+    pipeline->pipeline->push_constants(
         cmd,
         vk::ShaderStageFlagBits::eCompute,
         offset,
@@ -487,20 +489,20 @@ void ComputePress::dispatch_indirect(
 
 std::vector<DescriptorSetID> ComputePress::allocate_pipeline_descriptors(ComputePipelineID pipeline_id)
 {
-    auto pipeline_it = m_pipelines.find(pipeline_id);
-    if (pipeline_it == m_pipelines.end()) {
+    const auto pipeline = find_pipeline(pipeline_id);
+    if (!pipeline) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::GPUCompute,
             "Invalid pipeline ID: {}", pipeline_id);
         return {};
     }
 
     std::vector<DescriptorSetID> descriptor_set_ids;
-    for (size_t layout_index = 0; layout_index < pipeline_it->second.layouts.size(); ++layout_index) {
-        if (pipeline_it->second.push_set == layout_index) {
+    for (size_t layout_index = 0; layout_index < pipeline->layouts.size(); ++layout_index) {
+        if (pipeline->push_set == layout_index) {
             continue;
         }
 
-        auto ds_id = m_shader_foundry->allocate_descriptor_set(pipeline_it->second.layouts[layout_index]);
+        auto ds_id = m_shader_foundry->allocate_descriptor_set(pipeline->layouts[layout_index]);
         if (ds_id == INVALID_DESCRIPTOR_SET) {
             MF_ERROR(Journal::Component::Portal, Journal::Context::GPUCompute,
                 "Failed to allocate descriptor set for pipeline {}", pipeline_id);

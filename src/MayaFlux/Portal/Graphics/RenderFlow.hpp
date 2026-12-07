@@ -491,9 +491,10 @@ private:
      */
     void release_draw_inputs(CommandBufferID cmd_id);
 
+    using ResolveKey = std::tuple<std::string, std::string, std::vector<vk::Format>>;
+
     /** @brief Resolve pipelines, by shaders and colour formats. */
-    std::vector<std::pair<std::tuple<std::string, std::string, std::vector<vk::Format>>, RenderPipelineID>>
-        m_resolve_pipelines;
+    Memory::SnapshotCell<std::vector<std::pair<ResolveKey, RenderPipelineID>>> m_resolve_pipelines;
 
     struct WindowRenderAssociation {
         std::weak_ptr<Core::Window> window;
@@ -524,9 +525,24 @@ private:
         std::vector<uint32_t> push_required;
     };
 
-    std::unordered_map<RenderPipelineID, std::shared_ptr<PipelineState>> m_pipelines;
+    /**
+     * The maps below are read without blocking and replaced whole on change, so
+     * any thread may create, use and destroy pipelines. A window's association
+     * is shared, and only the thread rendering that window changes it.
+     */
+    Memory::SnapshotCell<Memory::FlatMap<RenderPipelineID, std::shared_ptr<PipelineState>>> m_pipelines;
     std::unique_ptr<SharedPipelines> m_shared_pipelines;
-    std::unordered_map<std::shared_ptr<Core::Window>, WindowRenderAssociation> m_window_associations;
+    Memory::SnapshotCell<Memory::FlatMap<std::shared_ptr<Core::Window>, std::shared_ptr<WindowRenderAssociation>>>
+        m_window_associations;
+
+    /** @brief A pipeline's state, or null when @p pipeline_id is unknown. */
+    std::shared_ptr<PipelineState> find_pipeline(RenderPipelineID pipeline_id) const;
+
+    /** @brief A window's association, or null when it is not registered. */
+    std::shared_ptr<WindowRenderAssociation> find_window(const std::shared_ptr<Core::Window>& window) const;
+
+    /** @brief Registers @p window unless it already is. @return true if it was added. */
+    bool add_window(const std::shared_ptr<Core::Window>& window);
 
     std::atomic<uint64_t> m_next_pipeline_id { 1 };
 

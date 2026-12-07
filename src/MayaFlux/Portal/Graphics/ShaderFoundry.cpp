@@ -108,17 +108,30 @@ void ShaderFoundry::shutdown()
     MF_INFO(Journal::Component::Portal, Journal::Context::ShaderCompilation,
         "Shutting down ShaderFoundry...");
 
-    if (!m_command_buffers.empty()) {
-        const auto unreleased = std::ranges::count_if(m_command_buffers, [this](const auto& entry) {
-            return std::ranges::none_of(m_retired_commands, [&entry](const RetiredCommand& retired) {
-                return retired.cmd_id == entry.first;
-            });
-        });
+    bool any_commands = false;
+    {
+        std::vector<CommandBufferID> retired;
+        m_retired_commands.sweep(
+            [&retired](RetiredCommand& command) {
+                retired.push_back(command.cmd_id);
+                return false;
+            },
+            [](RetiredCommand&) { });
+
+        const auto commands = m_command_buffers.read();
+        any_commands = commands && !commands->empty();
+        const auto unreleased = any_commands
+            ? std::ranges::count_if(*commands, [&retired](const auto& entry) {
+                  return std::ranges::find(retired, entry.first) == retired.end();
+              })
+            : 0;
         if (unreleased > 0) {
             MF_WARN(Journal::Component::Portal, Journal::Context::ShaderCompilation,
                 "{} command buffers still exist during shutdown - freeing now",
                 unreleased);
         }
+    }
+    if (any_commands) {
         free_all_command_buffers();
     }
 
@@ -270,11 +283,10 @@ std::shared_ptr<Core::VKShaderModule> ShaderFoundry::compile_from_file(
         return nullptr;
     }
 
-    auto it = m_shader_cache.find(filepath);
-    if (it != m_shader_cache.end()) {
+    if (auto cached = cached_module(filepath)) {
         MF_DEBUG(Journal::Component::Portal, Journal::Context::ShaderCompilation,
             "Using cached shader: {}", filepath);
-        return it->second;
+        return cached;
     }
 
     std::optional<vk::ShaderStageFlagBits> vk_stage;
@@ -304,7 +316,7 @@ std::shared_ptr<Core::VKShaderModule> ShaderFoundry::compile_from_file(
         }
     }
 
-    m_shader_cache[filepath] = shader;
+    shader = cache_module(filepath, shader);
     MF_INFO(Journal::Component::Portal, Journal::Context::ShaderCompilation,
         "Compiled shader: {} ({})", filepath, vk::to_string(shader->get_stage()));
     return shader;
@@ -344,11 +356,10 @@ std::shared_ptr<Core::VKShaderModule> ShaderFoundry::compile_from_source_cached(
     const std::string& cache_key,
     const std::string& entry_point)
 {
-    auto it = m_shader_cache.find(cache_key);
-    if (it != m_shader_cache.end()) {
+    if (auto cached = cached_module(cache_key)) {
         MF_DEBUG(Journal::Component::Portal, Journal::Context::ShaderCompilation,
             "Using cached shader: {}", cache_key);
-        return it->second;
+        return cached;
     }
 
     auto shader = compile_from_source(source, stage, entry_point);
@@ -356,8 +367,7 @@ std::shared_ptr<Core::VKShaderModule> ShaderFoundry::compile_from_source_cached(
         return nullptr;
     }
 
-    m_shader_cache[cache_key] = shader;
-    return shader;
+    return cache_module(cache_key, shader);
 }
 
 std::shared_ptr<Core::VKShaderModule> ShaderFoundry::compile_from_spirv(
@@ -371,11 +381,10 @@ std::shared_ptr<Core::VKShaderModule> ShaderFoundry::compile_from_spirv(
         return nullptr;
     }
 
-    auto it = m_shader_cache.find(spirv_path);
-    if (it != m_shader_cache.end()) {
+    if (auto cached = cached_module(spirv_path)) {
         MF_DEBUG(Journal::Component::Portal, Journal::Context::ShaderCompilation,
             "Using cached SPIR-V shader: {}", spirv_path);
-        return it->second;
+        return cached;
     }
 
     auto shader = create_shader_module();
@@ -389,7 +398,7 @@ std::shared_ptr<Core::VKShaderModule> ShaderFoundry::compile_from_spirv(
         return nullptr;
     }
 
-    m_shader_cache[spirv_path] = shader;
+    shader = cache_module(spirv_path, shader);
     MF_INFO(Journal::Component::Portal, Journal::Context::ShaderCompilation,
         "Loaded SPIR-V shader: {}", spirv_path);
     return shader;
@@ -453,12 +462,10 @@ ShaderID ShaderFoundry::load_shader(
         cache_key = generate_source_cache_key(content, stage.value_or(ShaderStage::COMPUTE));
     }
 
-    auto id_it = m_shader_filepath_cache.find(cache_key);
-    if (id_it != m_shader_filepath_cache.end()) {
+    if (const ShaderID cached = retain_loaded(cache_key); cached != INVALID_SHADER) {
         MF_DEBUG(Journal::Component::Portal, Journal::Context::ShaderCompilation,
             "Using cached shader ID for: {}", cache_key);
-        retain_shader(id_it->second);
-        return id_it->second;
+        return cached;
     }
 
     if (!stage.has_value()) {
@@ -502,15 +509,8 @@ ShaderID ShaderFoundry::load_shader(
         return INVALID_SHADER;
     }
 
-    ShaderID id = m_next_shader_id++;
-
-    ShaderState& state = m_shaders[id];
-    state.module = shader_module;
-    state.filepath = cache_key;
-    state.stage = *stage;
-    state.entry_point = entry_point;
-
-    m_shader_filepath_cache[cache_key] = id;
+    const ShaderID id = add_loaded(cache_key,
+        ShaderState { .module = shader_module, .filepath = cache_key, .stage = *stage, .entry_point = entry_point });
 
     MF_INFO(Journal::Component::Portal, Journal::Context::ShaderCompilation,
         "Shader loaded: {} (ID: {}, stage: {})",
@@ -543,12 +543,10 @@ ShaderID ShaderFoundry::load_shader(const ShaderSpec& spec)
         const std::string glsl = detail::emit_glsl_kernel(spec);
         const std::string key = generate_source_cache_key(glsl, ShaderStage::COMPUTE);
 
-        auto kernel_id_it = m_shader_filepath_cache.find(key);
-        if (kernel_id_it != m_shader_filepath_cache.end()) {
+        if (const ShaderID cached = retain_loaded(key); cached != INVALID_SHADER) {
             MF_DEBUG(Journal::Component::Portal, Journal::Context::ShaderCompilation,
                 "Using cached kernel shader: {}", key);
-            retain_shader(kernel_id_it->second);
-            return kernel_id_it->second;
+            return cached;
         }
 
         auto module = compile_from_source_cached(glsl, ShaderStage::COMPUTE, key);
@@ -557,13 +555,8 @@ ShaderID ShaderFoundry::load_shader(const ShaderSpec& spec)
                 "Failed to compile kernel shader");
             return INVALID_SHADER;
         }
-        const ShaderID id = m_next_shader_id++;
-        auto& state = m_shaders[id];
-        state.module = module;
-        state.filepath = key;
-        state.stage = ShaderStage::COMPUTE;
-        state.entry_point = "main";
-        m_shader_filepath_cache[key] = id;
+        const ShaderID id = add_loaded(key,
+            ShaderState { .module = module, .filepath = key, .stage = ShaderStage::COMPUTE, .entry_point = "main" });
         MF_INFO(Journal::Component::Portal, Journal::Context::ShaderCompilation,
             "Compiled kernel shader (ID: {}, key: {})", id, key);
         return id;
@@ -578,12 +571,10 @@ ShaderID ShaderFoundry::load_shader(const ShaderSpec& spec)
     const std::string asm_text = detail::emit_spirv_asm(spec);
     const std::string key = generate_source_cache_key(asm_text, ShaderStage::COMPUTE);
 
-    auto id_it = m_shader_filepath_cache.find(key);
-    if (id_it != m_shader_filepath_cache.end()) {
+    if (const ShaderID cached = retain_loaded(key); cached != INVALID_SHADER) {
         MF_DEBUG(Journal::Component::Portal, Journal::Context::ShaderCompilation,
             "Using cached generated shader: {}", key);
-        retain_shader(id_it->second);
-        return id_it->second;
+        return cached;
     }
 
     auto module = compile_from_spirv_asm(asm_text, ShaderStage::COMPUTE);
@@ -593,14 +584,8 @@ ShaderID ShaderFoundry::load_shader(const ShaderSpec& spec)
         return INVALID_SHADER;
     }
 
-    const ShaderID id = m_next_shader_id++;
-    auto& state = m_shaders[id];
-    state.module = module;
-    state.filepath = key;
-    state.stage = ShaderStage::COMPUTE;
-    state.entry_point = "main";
-
-    m_shader_filepath_cache[key] = id;
+    const ShaderID id = add_loaded(key,
+        ShaderState { .module = module, .filepath = key, .stage = ShaderStage::COMPUTE, .entry_point = "main" });
 
     MF_INFO(Journal::Component::Portal, Journal::Context::ShaderCompilation,
         "Compiled generated shader (ID: {}, key: {})", id, key);
@@ -610,8 +595,8 @@ ShaderID ShaderFoundry::load_shader(const ShaderSpec& spec)
 
 ShaderID ShaderFoundry::load_fragment_pass(ShaderID source, FragmentPass pass, uint32_t depth_binding)
 {
-    const auto found = m_shaders.find(source);
-    if (found == m_shaders.end() || found->second.stage != ShaderStage::FRAGMENT) {
+    const auto found = find_shader(source);
+    if (!found || found->stage != ShaderStage::FRAGMENT) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::ShaderCompilation,
             "Shader {} is not a loaded fragment shader", source);
         return INVALID_SHADER;
@@ -619,16 +604,15 @@ ShaderID ShaderFoundry::load_fragment_pass(ShaderID source, FragmentPass pass, u
 
     const std::string key = "pass_" + std::to_string(source) + "_"
         + std::to_string(static_cast<int>(pass)) + "_" + std::to_string(depth_binding);
-    if (const auto cached = m_shader_filepath_cache.find(key); cached != m_shader_filepath_cache.end()) {
-        retain_shader(cached->second);
-        return cached->second;
+    if (const ShaderID cached = retain_loaded(key); cached != INVALID_SHADER) {
+        return cached;
     }
 
-    const std::string entry_point = found->second.entry_point;
-    const auto code = rewrite_fragment(found->second.module->get_spirv(), entry_point, pass, depth_binding);
+    const std::string entry_point = found->entry_point;
+    const auto code = rewrite_fragment(found->module->get_spirv(), entry_point, pass, depth_binding);
     if (!code) {
         MF_WARN(Journal::Component::Portal, Journal::Context::ShaderCompilation,
-            "Fragment shader '{}' cannot take pass {}", found->second.filepath, static_cast<int>(pass));
+            "Fragment shader '{}' cannot take pass {}", found->filepath, static_cast<int>(pass));
         return INVALID_SHADER;
     }
 
@@ -638,14 +622,8 @@ ShaderID ShaderFoundry::load_fragment_pass(ShaderID source, FragmentPass pass, u
         return INVALID_SHADER;
     }
 
-    const ShaderID id = m_next_shader_id++;
-    auto& state = m_shaders[id];
-    state.module = module;
-    state.filepath = key;
-    state.stage = ShaderStage::FRAGMENT;
-    state.entry_point = entry_point;
-    m_shader_filepath_cache[key] = id;
-    return id;
+    return add_loaded(key,
+        ShaderState { .module = module, .filepath = key, .stage = ShaderStage::FRAGMENT, .entry_point = entry_point });
 }
 
 std::optional<std::filesystem::path> ShaderFoundry::resolve_shader_path(const std::string& filepath) const
@@ -737,32 +715,136 @@ std::string ShaderFoundry::generate_source_cache_key(const std::string& source, 
 
 ShaderID ShaderFoundry::reload_shader(const std::string& filepath)
 {
-    invalidate_cache(filepath);
-    m_shader_filepath_cache.erase(filepath);
+    m_registry.update([&filepath](ShaderRegistry& registry) {
+        registry.modules.erase(filepath);
+        registry.ids.erase(filepath);
+    });
     return load_shader(filepath);
 }
 
 void ShaderFoundry::retain_shader(ShaderID shader_id)
 {
-    if (const auto it = m_shaders.find(shader_id); it != m_shaders.end())
-        ++it->second.holders;
+    m_registry.update([shader_id](ShaderRegistry& registry) {
+        const auto it = registry.shaders.find(shader_id);
+        if (it == registry.shaders.end()) {
+            return false;
+        }
+        ShaderState state = it->second;
+        ++state.holders;
+        registry.shaders.insert_or_assign(shader_id, std::move(state));
+        return true;
+    });
 }
 
 void ShaderFoundry::destroy_shader(ShaderID shader_id)
 {
-    const auto it = m_shaders.find(shader_id);
-    if (it == m_shaders.end() || --it->second.holders > 0)
-        return;
+    m_registry.update([shader_id](ShaderRegistry& registry) {
+        const auto it = registry.shaders.find(shader_id);
+        if (it == registry.shaders.end()) {
+            return false;
+        }
 
-    if (const auto cached = m_shader_filepath_cache.find(it->second.filepath);
-        cached != m_shader_filepath_cache.end() && cached->second == shader_id) {
-        m_shader_filepath_cache.erase(cached);
-        m_shader_cache.erase(it->second.filepath);
+        ShaderState state = it->second;
+        if (--state.holders > 0) {
+            registry.shaders.insert_or_assign(shader_id, std::move(state));
+            return true;
+        }
+
+        if (const auto cached = registry.ids.find(state.filepath);
+            cached != registry.ids.end() && cached->second == shader_id) {
+            registry.ids.erase(state.filepath);
+            registry.modules.erase(state.filepath);
+        }
+        registry.shaders.erase(shader_id);
+        return true;
+    });
+}
+
+std::optional<ShaderFoundry::ShaderState> ShaderFoundry::find_shader(ShaderID shader_id) const
+{
+    if (const auto registry = m_registry.read()) {
+        if (const auto it = registry->shaders.find(shader_id); it != registry->shaders.end()) {
+            return it->second;
+        }
     }
-    if (it->second.module) {
-        it->second.module->cleanup(get_device());
+    return std::nullopt;
+}
+
+ShaderID ShaderFoundry::retain_loaded(const std::string& key)
+{
+    if (const auto registry = m_registry.read(); !registry || registry->ids.find(key) == registry->ids.end()) {
+        return INVALID_SHADER;
     }
-    m_shaders.erase(it);
+
+    ShaderID found = INVALID_SHADER;
+    m_registry.update([&found, &key](ShaderRegistry& registry) {
+        found = INVALID_SHADER;
+        const auto id = registry.ids.find(key);
+        if (id == registry.ids.end()) {
+            return false;
+        }
+        const auto shader = registry.shaders.find(id->second);
+        if (shader == registry.shaders.end()) {
+            return false;
+        }
+        found = id->second;
+        ShaderState state = shader->second;
+        ++state.holders;
+        registry.shaders.insert_or_assign(found, std::move(state));
+        return true;
+    });
+    return found;
+}
+
+ShaderID ShaderFoundry::add_loaded(const std::string& key, ShaderState state)
+{
+    const ShaderID fresh = m_next_shader_id++;
+    ShaderID kept = INVALID_SHADER;
+
+    m_registry.update([&kept, &key, &state, fresh](ShaderRegistry& registry) {
+        if (const auto id = registry.ids.find(key); id != registry.ids.end()) {
+            if (const auto shader = registry.shaders.find(id->second); shader != registry.shaders.end()) {
+                kept = id->second;
+                ShaderState joined = shader->second;
+                ++joined.holders;
+                registry.shaders.insert_or_assign(kept, std::move(joined));
+                return;
+            }
+        }
+
+        kept = fresh;
+        registry.shaders.insert_or_assign(fresh, state);
+        registry.ids.insert_or_assign(key, fresh);
+    });
+
+    return kept;
+}
+
+std::shared_ptr<Core::VKShaderModule> ShaderFoundry::cached_module(const std::string& key) const
+{
+    if (const auto registry = m_registry.read()) {
+        if (const auto it = registry->modules.find(key); it != registry->modules.end()) {
+            return it->second;
+        }
+    }
+    return nullptr;
+}
+
+std::shared_ptr<Core::VKShaderModule> ShaderFoundry::cache_module(
+    const std::string& key, std::shared_ptr<Core::VKShaderModule> module)
+{
+    std::shared_ptr<Core::VKShaderModule> kept;
+    m_registry.update([&kept, &key, &module](ShaderRegistry& registry) {
+        if (const auto it = registry.modules.find(key); it != registry.modules.end()) {
+            kept = it->second;
+            return false;
+        }
+        kept = module;
+        registry.modules.insert_or_assign(key, module);
+        return true;
+    });
+
+    return kept;
 }
 
 //==============================================================================
@@ -771,16 +853,16 @@ void ShaderFoundry::destroy_shader(ShaderID shader_id)
 
 ShaderReflectionInfo ShaderFoundry::get_shader_reflection(ShaderID shader_id)
 {
-    auto it = m_shaders.find(shader_id);
-    if (it == m_shaders.end()) {
+    const auto shader = find_shader(shader_id);
+    if (!shader) {
         return {};
     }
 
-    const auto& reflection = it->second.module->get_reflection();
+    const auto& reflection = shader->module->get_reflection();
 
     ShaderReflectionInfo info;
-    info.stage = it->second.stage;
-    info.entry_point = it->second.entry_point;
+    info.stage = shader->stage;
+    info.entry_point = shader->entry_point;
     info.workgroup_size = reflection.workgroup_size;
 
     for (const auto& binding : reflection.bindings) {
@@ -804,12 +886,12 @@ std::vector<DescriptorBindingInfo> ShaderFoundry::get_active_descriptor_bindings
 {
     std::vector<DescriptorBindingInfo> bindings;
 
-    auto it = m_shaders.find(shader_id);
-    if (it == m_shaders.end()) {
+    const auto shader = find_shader(shader_id);
+    if (!shader) {
         return bindings;
     }
 
-    for (const auto& binding : it->second.module->get_active_bindings()) {
+    for (const auto& binding : shader->module->get_active_bindings()) {
         bindings.push_back({ .set = binding.set,
             .binding = binding.binding,
             .type = binding.type,
@@ -822,33 +904,35 @@ std::vector<DescriptorBindingInfo> ShaderFoundry::get_active_descriptor_bindings
 
 ShaderStage ShaderFoundry::get_shader_stage(ShaderID shader_id)
 {
-    auto it = m_shaders.find(shader_id);
-    if (it != m_shaders.end()) {
-        return it->second.stage;
-    }
-    return ShaderStage::COMPUTE;
+    const auto shader = find_shader(shader_id);
+    return shader ? shader->stage : ShaderStage::COMPUTE;
 }
 
 std::string ShaderFoundry::get_shader_entry_point(ShaderID shader_id)
 {
-    auto it = m_shaders.find(shader_id);
-    if (it != m_shaders.end()) {
-        return it->second.entry_point;
-    }
-    return "main";
+    const auto shader = find_shader(shader_id);
+    return shader ? shader->entry_point : "main";
 }
 
 bool ShaderFoundry::is_cached(const std::string& cache_key) const
 {
-    return m_shader_cache.find(cache_key) != m_shader_cache.end();
+    return cached_module(cache_key) != nullptr;
+}
+
+size_t ShaderFoundry::get_cache_size() const
+{
+    const auto registry = m_registry.read();
+    return registry ? registry->modules.size() : 0;
 }
 
 std::vector<std::string> ShaderFoundry::get_cached_keys() const
 {
     std::vector<std::string> keys;
-    keys.reserve(m_shader_cache.size());
-    for (const auto& [key, _] : m_shader_cache) {
-        keys.push_back(key);
+    if (const auto registry = m_registry.read()) {
+        keys.reserve(registry->modules.size());
+        for (const auto& [key, _] : registry->modules) {
+            keys.push_back(key);
+        }
     }
     return keys;
 }
@@ -857,21 +941,21 @@ void ShaderFoundry::cleanup_shader_modules()
 {
     auto device = get_device();
 
-    for (auto& [key, shader_module] : m_shader_cache) {
-        if (shader_module) {
-            shader_module->cleanup(device);
+    if (const auto registry = m_registry.read()) {
+        for (const auto& [key, shader_module] : registry->modules) {
+            if (shader_module) {
+                shader_module->cleanup(device);
+            }
+        }
+
+        for (const auto& [id, state] : registry->shaders) {
+            if (state.module) {
+                state.module->cleanup(device);
+            }
         }
     }
 
-    for (auto& [id, state] : m_shaders) {
-        if (state.module) {
-            state.module->cleanup(device);
-        }
-    }
-
-    m_shader_cache.clear();
-    m_shaders.clear();
-    m_shader_filepath_cache.clear();
+    m_registry.reset();
 
     MF_DEBUG(Journal::Component::Portal, Journal::Context::ShaderCompilation,
         "Cleaned up shader modules");
@@ -883,9 +967,7 @@ void ShaderFoundry::cleanup_shader_modules()
 
 void ShaderFoundry::invalidate_cache(const std::string& cache_key)
 {
-    auto it = m_shader_cache.find(cache_key);
-    if (it != m_shader_cache.end()) {
-        m_shader_cache.erase(it);
+    if (m_registry.update([&cache_key](ShaderRegistry& registry) { return registry.modules.erase(cache_key); })) {
         MF_DEBUG(Journal::Component::Portal, Journal::Context::ShaderCompilation,
             "Invalidated shader cache: {}", cache_key);
     }
@@ -893,7 +975,7 @@ void ShaderFoundry::invalidate_cache(const std::string& cache_key)
 
 void ShaderFoundry::clear_cache()
 {
-    m_shader_cache.clear();
+    m_registry.update([](ShaderRegistry& registry) { registry.modules.clear(); });
     MF_INFO(Journal::Component::Portal, Journal::Context::ShaderCompilation,
         "Cleared shader cache");
 }
@@ -932,11 +1014,9 @@ void ShaderFoundry::add_define(const std::string& name, const std::string& value
 
 DescriptorSetID ShaderFoundry::allocate_descriptor_set(vk::DescriptorSetLayout layout)
 {
-    DescriptorSetID id = m_next_descriptor_set_id++;
-
-    DescriptorSetState& state = m_descriptor_sets[id];
-    state.descriptor_set = m_global_descriptor_manager->allocate_set(get_device(), layout);
-
+    const DescriptorSetID id = m_next_descriptor_set_id++;
+    Memory::put_in(m_descriptor_sets, id,
+        DescriptorSetState { .descriptor_set = m_global_descriptor_manager->allocate_set(get_device(), layout) });
     return id;
 }
 
@@ -948,8 +1028,8 @@ void ShaderFoundry::update_descriptor_buffer(
     size_t offset,
     size_t size)
 {
-    auto it = m_descriptor_sets.find(descriptor_set_id);
-    if (it == m_descriptor_sets.end()) {
+    const auto state = Memory::find_in(m_descriptor_sets, descriptor_set_id);
+    if (!state) {
         return;
     }
 
@@ -959,7 +1039,7 @@ void ShaderFoundry::update_descriptor_buffer(
     buffer_info.range = size;
 
     vk::WriteDescriptorSet write;
-    write.dstSet = it->second.descriptor_set;
+    write.dstSet = state->descriptor_set;
     write.dstBinding = binding;
     write.dstArrayElement = 0;
     write.descriptorCount = 1;
@@ -981,15 +1061,15 @@ void ShaderFoundry::update_descriptor_buffers(std::span<const DescriptorBufferWr
     descriptor_writes.reserve(writes.size());
 
     for (const auto& w : writes) {
-        auto it = m_descriptor_sets.find(w.descriptor_set_id);
-        if (it == m_descriptor_sets.end()) {
+        const auto state = Memory::find_in(m_descriptor_sets, w.descriptor_set_id);
+        if (!state) {
             continue;
         }
 
         buffer_infos.emplace_back(w.buffer, w.offset, w.size);
 
         vk::WriteDescriptorSet write;
-        write.dstSet = it->second.descriptor_set;
+        write.dstSet = state->descriptor_set;
         write.dstBinding = w.binding;
         write.dstArrayElement = 0;
         write.descriptorCount = 1;
@@ -1012,8 +1092,8 @@ void ShaderFoundry::update_descriptor_image(
     vk::ImageLayout layout,
     uint32_t array_element)
 {
-    auto it = m_descriptor_sets.find(descriptor_set_id);
-    if (it == m_descriptor_sets.end()) {
+    const auto state = Memory::find_in(m_descriptor_sets, descriptor_set_id);
+    if (!state) {
         return;
     }
 
@@ -1023,7 +1103,7 @@ void ShaderFoundry::update_descriptor_image(
     image_info.imageLayout = layout;
 
     vk::WriteDescriptorSet write;
-    write.dstSet = it->second.descriptor_set;
+    write.dstSet = state->descriptor_set;
     write.dstBinding = binding;
     write.dstArrayElement = array_element;
     write.descriptorCount = 1;
@@ -1039,8 +1119,8 @@ void ShaderFoundry::update_descriptor_storage_image(
     vk::ImageView image_view,
     vk::ImageLayout layout)
 {
-    auto it = m_descriptor_sets.find(descriptor_set_id);
-    if (it == m_descriptor_sets.end()) {
+    const auto state = Memory::find_in(m_descriptor_sets, descriptor_set_id);
+    if (!state) {
         return;
     }
 
@@ -1049,7 +1129,7 @@ void ShaderFoundry::update_descriptor_storage_image(
     image_info.imageLayout = layout;
 
     vk::WriteDescriptorSet write;
-    write.dstSet = it->second.descriptor_set;
+    write.dstSet = state->descriptor_set;
     write.dstBinding = binding;
     write.dstArrayElement = 0;
     write.descriptorCount = 1;
@@ -1071,8 +1151,8 @@ void ShaderFoundry::update_descriptor_images(std::span<const DescriptorImageWrit
     descriptor_writes.reserve(writes.size());
 
     for (const auto& w : writes) {
-        auto it = m_descriptor_sets.find(w.descriptor_set_id);
-        if (it == m_descriptor_sets.end()) {
+        const auto state = Memory::find_in(m_descriptor_sets, w.descriptor_set_id);
+        if (!state) {
             continue;
         }
 
@@ -1083,7 +1163,7 @@ void ShaderFoundry::update_descriptor_images(std::span<const DescriptorImageWrit
         image_infos.push_back(info);
 
         vk::WriteDescriptorSet write;
-        write.dstSet = it->second.descriptor_set;
+        write.dstSet = state->descriptor_set;
         write.dstBinding = w.binding;
         write.dstArrayElement = 0;
         write.descriptorCount = 1;
@@ -1100,22 +1180,22 @@ void ShaderFoundry::update_descriptor_images(std::span<const DescriptorImageWrit
 
 vk::DescriptorSet ShaderFoundry::get_descriptor_set(DescriptorSetID descriptor_set_id)
 {
-    auto it = m_descriptor_sets.find(descriptor_set_id);
-    if (it == m_descriptor_sets.end()) {
+    const auto state = Memory::find_in(m_descriptor_sets, descriptor_set_id);
+    if (!state) {
         error<std::invalid_argument>(
             Journal::Component::Portal,
             Journal::Context::ShaderCompilation,
             std::source_location::current(),
             "Invalid DescriptorSetID: {}", descriptor_set_id);
     }
-    return it->second.descriptor_set;
+    return state->descriptor_set;
 }
 
 void ShaderFoundry::cleanup_descriptor_resources()
 {
     auto device = get_device();
 
-    m_descriptor_sets.clear();
+    m_descriptor_sets.reset();
 
     if (m_global_descriptor_manager) {
         m_global_descriptor_manager->cleanup(device);
@@ -1136,18 +1216,14 @@ CommandBufferID ShaderFoundry::begin_commands(CommandBufferType type)
 
     collect_retired_commands();
 
-    CommandBufferID id = m_next_command_id++;
-
-    CommandBufferState& state = m_command_buffers[id];
-
-    state.cmd = (type == CommandBufferType::COMPUTE)
+    auto state = std::make_shared<CommandBufferState>();
+    state->cmd = (type == CommandBufferType::COMPUTE)
         ? cmd_manager.begin_single_time_commands_compute()
         : cmd_manager.begin_single_time_commands();
+    state->type = type;
+    state->is_active = true;
 
-    state.type = type;
-    state.is_active = true;
-
-    return id;
+    return add_command(std::move(state));
 }
 
 CommandBufferID ShaderFoundry::begin_secondary_commands(
@@ -1164,8 +1240,6 @@ CommandBufferID ShaderFoundry::begin_secondary_commands(
     auto& cmd_manager = m_backend->get_command_manager();
 
     collect_retired_commands();
-
-    CommandBufferID id = m_next_command_id++;
 
     vk::CommandBuffer cmd = cmd_manager.allocate_command_buffer(vk::CommandBufferLevel::eSecondary);
 
@@ -1184,33 +1258,42 @@ CommandBufferID ShaderFoundry::begin_secondary_commands(
 
     cmd.begin(begin_info);
 
-    CommandBufferState& state = m_command_buffers[id];
-    state.cmd = cmd;
-    state.type = CommandBufferType::GRAPHICS;
-    state.level = CommandBufferLevel::SECONDARY;
-    state.is_active = true;
+    auto state = std::make_shared<CommandBufferState>();
+    state->cmd = cmd;
+    state->type = CommandBufferType::GRAPHICS;
+    state->level = CommandBufferLevel::SECONDARY;
+    state->is_active = true;
 
-    return id;
+    return add_command(std::move(state));
 }
 
 vk::CommandBuffer ShaderFoundry::get_command_buffer(CommandBufferID cmd_id)
 {
-    auto it = m_command_buffers.find(cmd_id);
-    if (it != m_command_buffers.end()) {
-        return it->second.cmd;
-    }
-    return nullptr;
+    const auto state = find_command(cmd_id);
+    return state ? state->cmd : vk::CommandBuffer {};
+}
+
+std::shared_ptr<ShaderFoundry::CommandBufferState> ShaderFoundry::find_command(CommandBufferID cmd_id) const
+{
+    return Memory::find_in(m_command_buffers, cmd_id).value_or(nullptr);
+}
+
+CommandBufferID ShaderFoundry::add_command(std::shared_ptr<CommandBufferState> state)
+{
+    const CommandBufferID id = m_next_command_id++;
+    Memory::put_in(m_command_buffers, id, state);
+    return id;
 }
 
 bool ShaderFoundry::end_commands(CommandBufferID cmd_id)
 {
-    auto it = m_command_buffers.find(cmd_id);
-    if (it == m_command_buffers.end() || !it->second.is_active) {
+    const auto state = find_command(cmd_id);
+    if (!state || !state->is_active) {
         return false;
     }
 
-    it->second.cmd.end();
-    it->second.is_active = false;
+    state->cmd.end();
+    state->is_active = false;
     return true;
 }
 
@@ -1224,16 +1307,19 @@ void ShaderFoundry::free_all_command_buffers()
     auto device = get_device();
     device.waitIdle();
 
-    for (auto& [id, state] : m_command_buffers) {
-        if (state.is_active) {
-            cmd_manager.free_command_buffer(state.cmd);
-        }
-        if (state.timestamp_pool) {
-            device.destroyQueryPool(state.timestamp_pool);
+    if (const auto commands = m_command_buffers.read()) {
+        for (const auto& [id, state] : *commands) {
+            if (state->is_active) {
+                cmd_manager.free_command_buffer(state->cmd);
+            }
+            if (state->timestamp_pool) {
+                device.destroyQueryPool(state->timestamp_pool);
+                state->timestamp_pool = nullptr;
+            }
         }
     }
-    m_command_buffers.clear();
-    m_retired_commands.clear();
+    m_command_buffers.reset();
+    m_retired_commands.drain([](RetiredCommand&) { });
 
     MF_INFO(Journal::Component::Portal, Journal::Context::ShaderCompilation,
         "Freed all command buffers");
@@ -1247,13 +1333,13 @@ void ShaderFoundry::retire_after_submit(std::span<const CommandBufferID> cmd_ids
 {
     std::optional<Core::TimelineSnapshot> completion;
     for (const CommandBufferID cmd_id : cmd_ids) {
-        if (!m_command_buffers.contains(cmd_id)) {
+        if (!find_command(cmd_id)) {
             continue;
         }
         if (!completion) {
             completion = m_backend->get_command_manager().submitted();
         }
-        m_retired_commands.push_back({ .cmd_id = cmd_id, .completion = *completion });
+        m_retired_commands.push({ .cmd_id = cmd_id, .completion = *completion });
     }
 }
 
@@ -1280,22 +1366,21 @@ void ShaderFoundry::hold_until_complete(CommandBufferID cmd_id, SlotLease hold)
         return;
     }
 
-    auto it = m_command_buffers.find(cmd_id);
-    if (it != m_command_buffers.end()) {
-        it->second.holds.push_back(std::move(hold));
+    if (const auto state = find_command(cmd_id)) {
+        state->holds.push_back(std::move(hold));
     }
 }
 
 void ShaderFoundry::hold_image(CommandBufferID cmd_id, const std::shared_ptr<Core::VKImage>& image)
 {
-    auto it = m_command_buffers.find(cmd_id);
-    if (it == m_command_buffers.end() || !it->second.is_active || !image) {
+    const auto state = find_command(cmd_id);
+    if (!state || !state->is_active || !image) {
         return;
     }
 
     auto allocation = m_backend->get_resource_manager().retain_image_allocation(image);
-    if (allocation && std::ranges::find(it->second.image_holds, allocation) == it->second.image_holds.end()) {
-        it->second.image_holds.push_back(std::move(allocation));
+    if (allocation && std::ranges::find(state->image_holds, allocation) == state->image_holds.end()) {
+        state->image_holds.push_back(std::move(allocation));
     }
 }
 
@@ -1335,42 +1420,41 @@ void ShaderFoundry::collect_retired_commands()
     }
 
     const auto& cmd_manager = m_backend->get_command_manager();
-    std::erase_if(m_retired_commands, [this, &cmd_manager](const RetiredCommand& retired) {
-        if (!cmd_manager.is_complete(retired.completion)) {
-            return false;
-        }
-        release_command(retired.cmd_id);
-        return true;
-    });
+    m_retired_commands.sweep(
+        [&cmd_manager](RetiredCommand& retired) { return cmd_manager.is_complete(retired.completion); },
+        [this](RetiredCommand& retired) { release_command(retired.cmd_id); });
 }
 
 void ShaderFoundry::release_command(CommandBufferID cmd_id)
 {
-    auto it = m_command_buffers.find(cmd_id);
-    if (it == m_command_buffers.end()) {
+    const auto taken = Memory::take_from(m_command_buffers, cmd_id);
+    if (!taken) {
         return;
     }
 
-    if (it->second.timestamp_pool) {
-        get_device().destroyQueryPool(it->second.timestamp_pool);
+    const auto& state = *taken;
+    if (state->timestamp_pool) {
+        get_device().destroyQueryPool(state->timestamp_pool);
+        state->timestamp_pool = nullptr;
     }
 
-    m_backend->get_command_manager().free_command_buffer(it->second.cmd);
-    m_command_buffers.erase(it);
+    m_backend->get_command_manager().free_command_buffer(state->cmd);
+    state->holds.clear();
+    state->image_holds.clear();
 }
 
 void ShaderFoundry::submit_and_wait(CommandBufferID cmd_id)
 {
-    auto it = m_command_buffers.find(cmd_id);
-    if (it == m_command_buffers.end() || !it->second.is_active) {
+    const auto state = find_command(cmd_id);
+    if (!state || !state->is_active) {
         return;
     }
 
     auto& cmd_manager = m_backend->get_command_manager();
 
-    it->second.cmd.end();
+    state->cmd.end();
 
-    const Core::TimelinePoint point = submit_state(it->second);
+    const Core::TimelinePoint point = submit_state(*state);
     if (!point) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::ShaderCompilation,
             "Failed to submit command buffer");
@@ -1378,99 +1462,108 @@ void ShaderFoundry::submit_and_wait(CommandBufferID cmd_id)
     }
     cmd_manager.wait(point);
 
-    if (it->second.timestamp_pool) {
-        for (const auto& query : it->second.timestamp_queries) {
-            m_finished_timestamps.push({ cmd_id, resolve_timestamp(it->second, query.first, false) });
+    if (state->timestamp_pool) {
+        std::vector<FinishedTimestamp> finished;
+        finished.reserve(state->timestamp_queries.size());
+        for (const auto& query : state->timestamp_queries) {
+            finished.push_back({ cmd_id, resolve_timestamp(*state, query.first, false) });
         }
+        m_finished_timestamps.update([&finished](std::vector<FinishedTimestamp>& kept) {
+            kept.insert(kept.end(), finished.begin(), finished.end());
+            if (kept.size() > k_finished_timestamp_capacity) {
+                kept.erase(kept.begin(), kept.end() - static_cast<std::ptrdiff_t>(k_finished_timestamp_capacity));
+            }
+        });
 
-        get_device().destroyQueryPool(it->second.timestamp_pool);
-        it->second.timestamp_pool = nullptr;
+        get_device().destroyQueryPool(state->timestamp_pool);
+        state->timestamp_pool = nullptr;
     }
 
-    cmd_manager.free_command_buffer(it->second.cmd);
+    cmd_manager.free_command_buffer(state->cmd);
 
-    it->second.is_active = false;
-    m_command_buffers.erase(it);
+    state->is_active = false;
+    Memory::take_from(m_command_buffers, cmd_id);
+    state->holds.clear();
+    state->image_holds.clear();
 }
 
 FenceID ShaderFoundry::submit_async(CommandBufferID cmd_id)
 {
-    auto cmd_it = m_command_buffers.find(cmd_id);
-    if (cmd_it == m_command_buffers.end() || !cmd_it->second.is_active) {
+    const auto state = find_command(cmd_id);
+    if (!state || !state->is_active) {
         return INVALID_FENCE;
     }
 
-    cmd_it->second.cmd.end();
+    state->cmd.end();
 
-    FenceID fence_id = m_next_fence_id++;
+    const FenceID fence_id = m_next_fence_id++;
 
-    const Core::TimelinePoint point = submit_state(cmd_it->second);
+    const Core::TimelinePoint point = submit_state(*state);
     if (!point) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::ShaderCompilation,
             "Failed to submit command buffer");
         return INVALID_FENCE;
     }
 
-    m_fences[fence_id] = { .point = point, .cmd_id = cmd_id };
-    cmd_it->second.is_active = false;
+    Memory::put_in(m_fences, fence_id, FenceState { .point = point, .cmd_id = cmd_id });
+    state->is_active = false;
 
     return fence_id;
 }
 
 SemaphoreID ShaderFoundry::submit_with_signal(CommandBufferID cmd_id)
 {
-    auto cmd_it = m_command_buffers.find(cmd_id);
-    if (cmd_it == m_command_buffers.end() || !cmd_it->second.is_active) {
+    const auto state = find_command(cmd_id);
+    if (!state || !state->is_active) {
         return INVALID_SEMAPHORE;
     }
 
-    cmd_it->second.cmd.end();
+    state->cmd.end();
 
-    SemaphoreID semaphore_id = m_next_semaphore_id++;
+    const SemaphoreID semaphore_id = m_next_semaphore_id++;
 
     vk::SemaphoreCreateInfo semaphore_info;
-    SemaphoreState& semaphore_state = m_semaphores[semaphore_id];
-    semaphore_state.semaphore = get_device().createSemaphore(semaphore_info);
+    const vk::Semaphore semaphore = get_device().createSemaphore(semaphore_info);
+    Memory::put_in(m_semaphores, semaphore_id, SemaphoreState { .semaphore = semaphore });
 
     const vk::SemaphoreSubmitInfo signal_info {
-        semaphore_state.semaphore, 0, vk::PipelineStageFlagBits2::eAllCommands
+        semaphore, 0, vk::PipelineStageFlagBits2::eAllCommands
     };
 
-    if (!submit_state(cmd_it->second, std::span { &signal_info, 1 })) {
+    if (!submit_state(*state, std::span { &signal_info, 1 })) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::ShaderCompilation,
             "Failed to submit command buffer");
         return INVALID_SEMAPHORE;
     }
 
-    cmd_it->second.is_active = false;
+    state->is_active = false;
 
     return semaphore_id;
 }
 
 void ShaderFoundry::wait_for_fence(FenceID fence_id)
 {
-    auto it = m_fences.find(fence_id);
-    if (it == m_fences.end()) {
-        return;
+    if (const auto fence = Memory::find_in(m_fences, fence_id)) {
+        m_backend->get_command_manager().wait(fence->point);
     }
-
-    m_backend->get_command_manager().wait(it->second.point);
 }
 
 Core::TimelinePoint ShaderFoundry::fence_point(FenceID fence_id) const
 {
-    const auto it = m_fences.find(fence_id);
-    return it != m_fences.end() ? it->second.point : Core::TimelinePoint {};
+    const auto fence = Memory::find_in(m_fences, fence_id);
+    return fence ? fence->point : Core::TimelinePoint {};
 }
 
 void ShaderFoundry::wait_for_fences(const std::vector<FenceID>& fence_ids)
 {
     Core::TimelineSnapshot latest;
-    for (auto fence_id : fence_ids) {
-        auto it = m_fences.find(fence_id);
-        if (it != m_fences.end() && it->second.point.timeline < Core::k_max_timelines) {
-            auto& value = latest.values[it->second.point.timeline];
-            value = std::max(value, it->second.point.value);
+    if (const auto fences = m_fences.read()) {
+        for (auto fence_id : fence_ids) {
+            const auto it = fences->find(fence_id);
+            if (it != fences->end() && it->second.point.timeline < Core::k_max_timelines) {
+                auto& value = latest.values[it->second.point.timeline];
+                value = std::max(value, it->second.point.value);
+            }
         }
     }
 
@@ -1482,45 +1575,40 @@ void ShaderFoundry::release_fence(FenceID fence_id)
     if (fence_id == INVALID_FENCE)
         return;
 
-    auto it = m_fences.find(fence_id);
-    if (it == m_fences.end())
+    const auto fence = Memory::take_from(m_fences, fence_id);
+    if (!fence || fence->cmd_id == INVALID_COMMAND_BUFFER) {
         return;
+    }
 
-    const FenceState state = it->second;
-    m_fences.erase(it);
+    const auto taken = Memory::take_from(m_command_buffers, fence->cmd_id);
+    if (!taken) {
+        return;
+    }
 
-    if (state.cmd_id != INVALID_COMMAND_BUFFER) {
-        auto cmd_it = m_command_buffers.find(state.cmd_id);
-        if (cmd_it != m_command_buffers.end()) {
-            auto& cmd_manager = m_backend->get_command_manager();
-            cmd_manager.retire(cmd_it->second.cmd, state.point);
-            if (cmd_it->second.timestamp_pool) {
-                cmd_manager.retire_resource(
-                    [device = get_device(), pool = cmd_it->second.timestamp_pool] { device.destroyQueryPool(pool); },
-                    state.point);
-            }
-            if (!cmd_it->second.holds.empty()) {
-                cmd_manager.retire_resource(
-                    [holds = std::make_shared<std::vector<SlotLease>>(std::move(cmd_it->second.holds))] { },
-                    state.point);
-            }
-            if (!cmd_it->second.image_holds.empty()) {
-                cmd_manager.retire_resource(
-                    [held = std::move(cmd_it->second.image_holds)] {}, state.point);
-            }
-            m_command_buffers.erase(cmd_it);
-        }
+    const auto& state = *taken;
+    auto& cmd_manager = m_backend->get_command_manager();
+    cmd_manager.retire(state->cmd, fence->point);
+    if (state->timestamp_pool) {
+        cmd_manager.retire_resource(
+            [device = get_device(), pool = state->timestamp_pool] { device.destroyQueryPool(pool); },
+            fence->point);
+        state->timestamp_pool = nullptr;
+    }
+    if (!state->holds.empty()) {
+        cmd_manager.retire_resource(
+            [holds = std::make_shared<std::vector<SlotLease>>(std::move(state->holds))] { },
+            fence->point);
+    }
+    if (!state->image_holds.empty()) {
+        cmd_manager.retire_resource(
+            [held = std::move(state->image_holds)] { }, fence->point);
     }
 }
 
 bool ShaderFoundry::is_fence_signaled(FenceID fence_id)
 {
-    auto it = m_fences.find(fence_id);
-    if (it == m_fences.end()) {
-        return false;
-    }
-
-    return m_backend->get_command_manager().is_complete(it->second.point);
+    const auto fence = Memory::find_in(m_fences, fence_id);
+    return fence && m_backend->get_command_manager().is_complete(fence->point);
 }
 
 CommandBufferID ShaderFoundry::begin_commands_with_wait(
@@ -1528,41 +1616,41 @@ CommandBufferID ShaderFoundry::begin_commands_with_wait(
     SemaphoreID wait_semaphore,
     vk::PipelineStageFlags2 wait_stage)
 {
-    auto sem_it = m_semaphores.find(wait_semaphore);
-    if (sem_it == m_semaphores.end()) {
+    const auto semaphore = Memory::find_in(m_semaphores, wait_semaphore);
+    if (!semaphore) {
         return INVALID_COMMAND_BUFFER;
     }
 
     const CommandBufferID id = begin_commands(type);
 
-    auto& state = m_command_buffers[id];
-    state.wait_semaphore = sem_it->second.semaphore;
-    state.wait_stage = wait_stage;
+    if (const auto state = find_command(id)) {
+        state->wait_semaphore = semaphore->semaphore;
+        state->wait_stage = wait_stage;
+    }
 
     return id;
 }
 
 vk::Semaphore ShaderFoundry::get_semaphore_handle(SemaphoreID semaphore_id)
 {
-    auto it = m_semaphores.find(semaphore_id);
-    if (it != m_semaphores.end()) {
-        return it->second.semaphore;
-    }
-    return nullptr;
+    const auto semaphore = Memory::find_in(m_semaphores, semaphore_id);
+    return semaphore ? semaphore->semaphore : vk::Semaphore {};
 }
 
 void ShaderFoundry::cleanup_sync_objects()
 {
     auto device = get_device();
 
-    m_fences.clear();
+    m_fences.reset();
 
-    for (auto& [id, state] : m_semaphores) {
-        if (state.semaphore) {
-            device.destroySemaphore(state.semaphore);
+    if (const auto semaphores = m_semaphores.read()) {
+        for (const auto& [id, state] : *semaphores) {
+            if (state.semaphore) {
+                device.destroySemaphore(state.semaphore);
+            }
         }
     }
-    m_semaphores.clear();
+    m_semaphores.reset();
 
     MF_DEBUG(Journal::Component::Portal, Journal::Context::ShaderCompilation,
         "Cleaned up sync objects");
@@ -1580,8 +1668,8 @@ void ShaderFoundry::buffer_barrier(
     vk::PipelineStageFlags2 src_stage,
     vk::PipelineStageFlags2 dst_stage)
 {
-    auto it = m_command_buffers.find(cmd_id);
-    if (it == m_command_buffers.end()) {
+    const auto state = find_command(cmd_id);
+    if (!state) {
         return;
     }
 
@@ -1600,7 +1688,7 @@ void ShaderFoundry::buffer_barrier(
     dependency.bufferMemoryBarrierCount = 1;
     dependency.pBufferMemoryBarriers = &barrier;
 
-    it->second.cmd.pipelineBarrier2(dependency);
+    state->cmd.pipelineBarrier2(dependency);
 }
 
 void ShaderFoundry::memory_barrier(
@@ -1610,8 +1698,8 @@ void ShaderFoundry::memory_barrier(
     vk::PipelineStageFlags2 src_stage,
     vk::PipelineStageFlags2 dst_stage)
 {
-    auto it = m_command_buffers.find(cmd_id);
-    if (it == m_command_buffers.end()) {
+    const auto state = find_command(cmd_id);
+    if (!state) {
         return;
     }
 
@@ -1625,7 +1713,7 @@ void ShaderFoundry::memory_barrier(
     dependency.memoryBarrierCount = 1;
     dependency.pMemoryBarriers = &barrier;
 
-    it->second.cmd.pipelineBarrier2(dependency);
+    state->cmd.pipelineBarrier2(dependency);
 }
 
 void ShaderFoundry::image_barrier(
@@ -1638,8 +1726,8 @@ void ShaderFoundry::image_barrier(
     vk::PipelineStageFlags2 src_stage,
     vk::PipelineStageFlags2 dst_stage)
 {
-    auto it = m_command_buffers.find(cmd_id);
-    if (it == m_command_buffers.end()) {
+    const auto state = find_command(cmd_id);
+    if (!state) {
         return;
     }
 
@@ -1663,7 +1751,7 @@ void ShaderFoundry::image_barrier(
     dependency.imageMemoryBarrierCount = 1;
     dependency.pImageMemoryBarriers = &barrier;
 
-    it->second.cmd.pipelineBarrier2(dependency);
+    state->cmd.pipelineBarrier2(dependency);
 }
 
 //==============================================================================
@@ -1680,52 +1768,52 @@ vk::Queue ShaderFoundry::get_transfer_queue() const { return m_transfer_queue; }
 
 void ShaderFoundry::begin_timestamp(CommandBufferID cmd_id, const std::string& label)
 {
-    auto it = m_command_buffers.find(cmd_id);
-    if (it == m_command_buffers.end()) {
+    const auto state = find_command(cmd_id);
+    if (!state) {
         return;
     }
 
-    if (!it->second.timestamp_pool) {
+    if (!state->timestamp_pool) {
         vk::QueryPoolCreateInfo pool_info;
         pool_info.queryType = vk::QueryType::eTimestamp;
         pool_info.queryCount = 128;
-        it->second.timestamp_pool = get_device().createQueryPool(pool_info);
+        state->timestamp_pool = get_device().createQueryPool(pool_info);
     }
 
-    auto query_index = static_cast<uint32_t>(it->second.timestamp_queries.size() * 2);
-    it->second.timestamp_queries[label] = query_index;
+    auto query_index = static_cast<uint32_t>(state->timestamp_queries.size() * 2);
+    state->timestamp_queries[label] = query_index;
 
-    it->second.cmd.resetQueryPool(it->second.timestamp_pool, query_index, 2);
-    it->second.cmd.writeTimestamp2(vk::PipelineStageFlagBits2::eNone, it->second.timestamp_pool, query_index);
+    state->cmd.resetQueryPool(state->timestamp_pool, query_index, 2);
+    state->cmd.writeTimestamp2(vk::PipelineStageFlagBits2::eNone, state->timestamp_pool, query_index);
 }
 
 void ShaderFoundry::end_timestamp(CommandBufferID cmd_id, const std::string& label)
 {
-    auto it = m_command_buffers.find(cmd_id);
-    if (it == m_command_buffers.end()) {
+    const auto state = find_command(cmd_id);
+    if (!state) {
         return;
     }
 
-    auto query_it = it->second.timestamp_queries.find(label);
-    if (query_it == it->second.timestamp_queries.end()) {
+    auto query_it = state->timestamp_queries.find(label);
+    if (query_it == state->timestamp_queries.end()) {
         return;
     }
 
     uint32_t query_index = query_it->second;
-    it->second.cmd.writeTimestamp2(vk::PipelineStageFlagBits2::eAllCommands, it->second.timestamp_pool, query_index + 1);
+    state->cmd.writeTimestamp2(vk::PipelineStageFlagBits2::eAllCommands, state->timestamp_pool, query_index + 1);
 }
 
 ShaderFoundry::TimestampResult ShaderFoundry::get_timestamp_result(CommandBufferID cmd_id, const std::string& label)
 {
-    auto it = m_command_buffers.find(cmd_id);
-    if (it != m_command_buffers.end()) {
-        return resolve_timestamp(it->second, label, true);
+    if (const auto state = find_command(cmd_id)) {
+        return resolve_timestamp(*state, label, true);
     }
 
-    for (size_t i = 0; i < m_finished_timestamps.capacity(); ++i) {
-        const auto& entry = m_finished_timestamps[i];
-        if (entry.cmd_id == cmd_id && entry.result.label == label) {
-            return entry.result;
+    if (const auto finished = m_finished_timestamps.read()) {
+        for (auto it = finished->rbegin(); it != finished->rend(); ++it) {
+            if (it->cmd_id == cmd_id && it->result.label == label) {
+                return it->result;
+            }
         }
     }
 
@@ -1774,12 +1862,8 @@ ShaderFoundry::TimestampResult ShaderFoundry::resolve_timestamp(const CommandBuf
 
 std::shared_ptr<Core::VKShaderModule> ShaderFoundry::get_vk_shader_module(ShaderID shader_id)
 {
-    auto& foundry = ShaderFoundry::instance();
-    auto it = foundry.m_shaders.find(shader_id);
-    if (it != foundry.m_shaders.end()) {
-        return it->second.module;
-    }
-    return nullptr;
+    const auto shader = ShaderFoundry::instance().find_shader(shader_id);
+    return shader ? shader->module : nullptr;
 }
 
 //==============================================================================
@@ -1845,7 +1929,13 @@ std::optional<ShaderStage> ShaderFoundry::detect_stage_from_extension(const std:
 
 std::shared_ptr<Core::VKShaderModule> ShaderFoundry::create_shader_module()
 {
-    auto module = std::make_shared<Core::VKShaderModule>();
+    /** Cleans the module up when its last holder lets go, whichever thread that is. */
+    auto module = std::shared_ptr<Core::VKShaderModule>(new Core::VKShaderModule(), [](Core::VKShaderModule* released) {
+        if (s_initialized) {
+            released->cleanup(ShaderFoundry::instance().get_device());
+        }
+        delete released;
+    });
     module->set_preserve_spirv(true);
     return module;
 }

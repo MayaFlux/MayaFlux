@@ -227,4 +227,59 @@ private:
     SweepList<std::unique_ptr<const T>> m_retired;
 };
 
+/**
+ * @brief The value a map snapshot holds for @p key, copied out.
+ *
+ * For a SnapshotCell over a map such as FlatMap. The copy outlives the Guard, so
+ * the value stays usable whatever writers do afterwards.
+ *
+ * @return The value, or an empty optional when the cell is empty or lacks @p key.
+ */
+template <typename Map, typename Key>
+[[nodiscard]] std::optional<typename Map::value_type::second_type> find_in(
+    const SnapshotCell<Map>& cell, const Key& key)
+{
+    if (const auto map = cell.read()) {
+        if (const auto it = map->find(key); it != map->end()) {
+            return it->second;
+        }
+    }
+    return std::nullopt;
+}
+
+/**
+ * @brief Removes @p key from a map snapshot and returns what it held.
+ *
+ * Of several threads taking one key at once, exactly one gets the value.
+ *
+ * @return The removed value, or an empty optional when @p key was absent.
+ */
+template <typename Map, typename Key>
+std::optional<typename Map::value_type::second_type> take_from(
+    SnapshotCell<Map>& cell, const Key& key)
+{
+    std::optional<typename Map::value_type::second_type> taken;
+    if (!find_in(cell, key)) {
+        return taken;
+    }
+    cell.update([&taken, &key](Map& map) {
+        taken.reset();
+        const auto it = map.find(key);
+        if (it == map.end()) {
+            return false;
+        }
+        taken = it->second;
+        map.erase(key);
+        return true;
+    });
+    return taken;
+}
+
+/** @brief Sets the value for @p key in a map snapshot, adding the entry if absent. */
+template <typename Map, typename Key, typename Value>
+void put_in(SnapshotCell<Map>& cell, const Key& key, const Value& value)
+{
+    cell.update([&key, &value](Map& map) { map.insert_or_assign(key, value); });
+}
+
 } // namespace MayaFlux::Memory

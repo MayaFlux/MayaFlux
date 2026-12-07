@@ -1,6 +1,9 @@
 #include "VKDescriptorManager.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
+#include "MayaFlux/Transitive/Memory/FlatMap.hpp"
+#include "MayaFlux/Transitive/Memory/SnapshotCell.hpp"
+#include "MayaFlux/Transitive/Memory/SweepList.hpp"
 
 namespace MayaFlux::Core {
 
@@ -8,51 +11,68 @@ namespace MayaFlux::Core {
 // Lifecycle
 // ============================================================================
 
+struct VKDescriptorManager::Store {
+    /** @brief Pools no allocation holds that still have room. */
+    Memory::SweepList<vk::DescriptorPool> idle;
+    /** @brief Every pool made, for reset and cleanup. */
+    Memory::SnapshotCell<std::vector<vk::DescriptorPool>> pools;
+    /** @brief Layouts by configuration hash. */
+    Memory::SnapshotCell<Memory::FlatMap<size_t, vk::DescriptorSetLayout>> layouts;
+    std::atomic<uint32_t> allocated { 0 };
+    std::atomic<uint32_t> capacity { 0 };
+};
+
+VKDescriptorManager::VKDescriptorManager()
+    : m_store(std::make_unique<Store>())
+{
+}
+
 VKDescriptorManager::~VKDescriptorManager()
 {
-    if (!m_pools.empty() || !m_layouts.empty()) {
+    if (holds_resources()) {
         MF_WARN(Journal::Component::Core, Journal::Context::GraphicsBackend,
             "VKDescriptorManager destroyed without cleanup() - potential leak");
     }
 }
 
 VKDescriptorManager::VKDescriptorManager(VKDescriptorManager&& other) noexcept
-    : m_device(other.m_device)
-    , m_pools(std::move(other.m_pools))
-    , m_current_pool_index(other.m_current_pool_index)
+    : m_device(std::exchange(other.m_device, nullptr))
     , m_pool_size(other.m_pool_size)
-    , m_allocated_count(other.m_allocated_count)
-    , m_pool_capacity(other.m_pool_capacity)
-    , m_layouts(std::move(other.m_layouts))
-    , m_layout_cache(std::move(other.m_layout_cache))
+    , m_store(std::move(other.m_store))
 {
-    other.m_device = nullptr;
-    other.m_pools.clear();
-    other.m_layouts.clear();
 }
 
 VKDescriptorManager& VKDescriptorManager::operator=(VKDescriptorManager&& other) noexcept
 {
     if (this != &other) {
-        if (!m_pools.empty() || !m_layouts.empty()) {
+        if (holds_resources()) {
             MF_WARN(Journal::Component::Core, Journal::Context::GraphicsBackend,
                 "VKDescriptorManager move-assigned without cleanup() - potential leak");
         }
 
-        m_device = other.m_device;
-        m_pools = std::move(other.m_pools);
-        m_current_pool_index = other.m_current_pool_index;
+        m_device = std::exchange(other.m_device, nullptr);
         m_pool_size = other.m_pool_size;
-        m_allocated_count = other.m_allocated_count;
-        m_pool_capacity = other.m_pool_capacity;
-        m_layouts = std::move(other.m_layouts);
-        m_layout_cache = std::move(other.m_layout_cache);
-
-        other.m_device = nullptr;
-        other.m_pools.clear();
-        other.m_layouts.clear();
+        m_store = std::move(other.m_store);
     }
     return *this;
+}
+
+bool VKDescriptorManager::holds_resources() const
+{
+    if (!m_store) {
+        return false;
+    }
+    const auto pools = m_store->pools.read();
+    const auto layouts = m_store->layouts.read();
+    return (pools && !pools->empty()) || (layouts && !layouts->empty());
+}
+
+std::pair<uint32_t, uint32_t> VKDescriptorManager::get_pool_stats() const
+{
+    if (!m_store) {
+        return { 0, 0 };
+    }
+    return { m_store->allocated.load(), m_store->capacity.load() };
 }
 
 bool VKDescriptorManager::initialize(vk::Device device, uint32_t initial_pool_size)
@@ -61,6 +81,10 @@ bool VKDescriptorManager::initialize(vk::Device device, uint32_t initial_pool_si
         MF_ERROR(Journal::Component::Core, Journal::Context::GraphicsBackend,
             "Cannot initialize descriptor manager with null device");
         return false;
+    }
+
+    if (!m_store) {
+        m_store = std::make_unique<Store>();
     }
 
     m_device = device;
@@ -73,10 +97,9 @@ bool VKDescriptorManager::initialize(vk::Device device, uint32_t initial_pool_si
         return false;
     }
 
-    m_pools.push_back(pool);
-    m_pool_capacity = m_pool_size;
-    m_current_pool_index = 0;
-    m_allocated_count = 0;
+    m_store->pools.update([pool](auto& pools) { pools.push_back(pool); });
+    m_store->idle.push(pool);
+    m_store->capacity.fetch_add(m_pool_size);
 
     MF_INFO(Journal::Component::Core, Journal::Context::GraphicsBackend,
         "Descriptor manager initialized (pool size: {} sets)", m_pool_size);
@@ -92,24 +115,31 @@ void VKDescriptorManager::cleanup(vk::Device device)
         return;
     }
 
-    for (auto layout : m_layouts) {
-        if (layout) {
-            device.destroyDescriptorSetLayout(layout);
+    if (!m_store) {
+        return;
+    }
+
+    if (const auto layouts = m_store->layouts.read()) {
+        for (const auto& [hash, layout] : *layouts) {
+            if (layout) {
+                device.destroyDescriptorSetLayout(layout);
+            }
         }
     }
-    m_layouts.clear();
-    m_layout_cache.clear();
+    m_store->layouts.reset();
 
-    for (auto pool : m_pools) {
-        if (pool) {
-            device.destroyDescriptorPool(pool);
+    m_store->idle.drain([](vk::DescriptorPool&) { });
+    if (const auto pools = m_store->pools.read()) {
+        for (auto pool : *pools) {
+            if (pool) {
+                device.destroyDescriptorPool(pool);
+            }
         }
     }
-    m_pools.clear();
+    m_store->pools.reset();
 
-    m_current_pool_index = 0;
-    m_allocated_count = 0;
-    m_pool_capacity = 0;
+    m_store->allocated.store(0);
+    m_store->capacity.store(0);
     m_device = nullptr;
 
     MF_DEBUG(Journal::Component::Core, Journal::Context::GraphicsBackend,
@@ -129,12 +159,19 @@ vk::DescriptorSetLayout VKDescriptorManager::create_layout(
             "Creating descriptor set layout with no bindings");
     }
 
-    size_t config_hash = hash_layout_config(config);
-    auto it = m_layout_cache.find(config_hash);
-    if (it != m_layout_cache.end()) {
-        MF_DEBUG(Journal::Component::Core, Journal::Context::GraphicsBackend,
-            "Reusing cached descriptor set layout (hash: 0x{:X})", config_hash);
-        return m_layouts[it->second];
+    if (!m_store) {
+        MF_ERROR(Journal::Component::Core, Journal::Context::GraphicsBackend,
+            "Cannot create a descriptor set layout on a moved-from manager");
+        return nullptr;
+    }
+
+    const size_t config_hash = hash_layout_config(config);
+    if (const auto layouts = m_store->layouts.read()) {
+        if (const auto it = layouts->find(config_hash); it != layouts->end()) {
+            MF_DEBUG(Journal::Component::Core, Journal::Context::GraphicsBackend,
+                "Reusing cached descriptor set layout (hash: 0x{:X})", config_hash);
+            return it->second;
+        }
     }
 
     std::vector<vk::DescriptorSetLayoutBinding> vk_bindings;
@@ -167,9 +204,23 @@ vk::DescriptorSetLayout VKDescriptorManager::create_layout(
         return nullptr;
     }
 
-    size_t layout_index = m_layouts.size();
-    m_layouts.push_back(layout);
-    m_layout_cache[config_hash] = layout_index;
+    vk::DescriptorSetLayout kept = layout;
+    m_store->layouts.update([&kept, layout, config_hash](auto& layouts) {
+        if (const auto it = layouts.find(config_hash); it != layouts.end()) {
+            kept = it->second;
+            return false;
+        }
+        kept = layout;
+        layouts.insert_or_assign(config_hash, layout);
+        return true;
+    });
+
+    if (kept != layout) {
+        device.destroyDescriptorSetLayout(layout);
+        MF_DEBUG(Journal::Component::Core, Journal::Context::GraphicsBackend,
+            "Reusing descriptor set layout made meanwhile (hash: 0x{:X})", config_hash);
+        return kept;
+    }
 
     MF_INFO(Journal::Component::Core, Journal::Context::GraphicsBackend,
         "Created descriptor set layout ({} bindings, hash: 0x{:X})",
@@ -239,23 +290,83 @@ vk::DescriptorPool VKDescriptorManager::create_pool(vk::Device device, uint32_t 
     return pool;
 }
 
-bool VKDescriptorManager::grow_pools(vk::Device device)
+vk::DescriptorPool VKDescriptorManager::grow_pools(vk::Device device)
 {
     auto new_pool = create_pool(device, m_pool_size);
     if (!new_pool) {
         MF_ERROR(Journal::Component::Core, Journal::Context::GraphicsBackend,
             "Failed to grow descriptor pool");
-        return false;
+        return nullptr;
     }
 
-    m_pools.push_back(new_pool);
-    m_pool_capacity += m_pool_size;
-    m_current_pool_index = m_pools.size() - 1;
+    m_store->pools.update([new_pool](auto& pools) { pools.push_back(new_pool); });
+    const uint32_t capacity = m_store->capacity.fetch_add(m_pool_size) + m_pool_size;
 
     MF_INFO(Journal::Component::Core, Journal::Context::GraphicsBackend,
-        "Grew descriptor pools (new capacity: {} sets)", m_pool_capacity);
+        "Grew descriptor pools (new capacity: {} sets)", capacity);
 
-    return true;
+    return new_pool;
+}
+
+std::vector<vk::DescriptorSet> VKDescriptorManager::allocate_leased(
+    vk::Device device,
+    std::span<const vk::DescriptorSetLayout> layouts)
+{
+    if (!m_store) {
+        MF_ERROR(Journal::Component::Core, Journal::Context::GraphicsBackend,
+            "No descriptor pools available - call initialize() first");
+        return {};
+    }
+
+    if (const auto pools = m_store->pools.read(); !pools || pools->empty()) {
+        MF_ERROR(Journal::Component::Core, Journal::Context::GraphicsBackend,
+            "No descriptor pools available - call initialize() first");
+        return {};
+    }
+
+    const auto count = static_cast<uint32_t>(layouts.size());
+    if (count > m_pool_size) {
+        MF_ERROR(Journal::Component::Core, Journal::Context::GraphicsBackend,
+            "Cannot allocate {} descriptor sets at once from pools of {}", count, m_pool_size);
+        return {};
+    }
+
+    vk::DescriptorSetAllocateInfo alloc_info;
+    alloc_info.descriptorSetCount = count;
+    alloc_info.pSetLayouts = layouts.data();
+
+    for (;;) {
+        vk::DescriptorPool pool = m_store->idle.try_take().value_or(vk::DescriptorPool {});
+        const bool fresh = !pool;
+        if (fresh) {
+            pool = grow_pools(device);
+            if (!pool) {
+                return {};
+            }
+        }
+        alloc_info.descriptorPool = pool;
+
+        try {
+            auto sets = device.allocateDescriptorSets(alloc_info);
+            m_store->idle.push(pool);
+            m_store->allocated.fetch_add(count);
+            return sets;
+        } catch (const vk::OutOfPoolMemoryError& e) {
+            if (fresh) {
+                m_store->idle.push(pool);
+                MF_ERROR(Journal::Component::Core, Journal::Context::GraphicsBackend,
+                    "Failed to allocate {} descriptor sets from a new pool: {}", count, e.what());
+                return {};
+            }
+            MF_DEBUG(Journal::Component::Core, Journal::Context::GraphicsBackend,
+                "Descriptor pool exhausted, trying another");
+        } catch (const vk::SystemError& e) {
+            m_store->idle.push(pool);
+            MF_ERROR(Journal::Component::Core, Journal::Context::GraphicsBackend,
+                "Failed to allocate {} descriptor sets: {}", count, e.what());
+            return {};
+        }
+    }
 }
 
 // ============================================================================
@@ -272,50 +383,16 @@ vk::DescriptorSet VKDescriptorManager::allocate_set(
         return nullptr;
     }
 
-    if (m_pools.empty()) {
-        MF_ERROR(Journal::Component::Core, Journal::Context::GraphicsBackend,
-            "No descriptor pools available - call initialize() first");
+    const auto sets = allocate_leased(device, std::span { &layout, 1 });
+    if (sets.empty()) {
         return nullptr;
     }
 
-    vk::DescriptorSetAllocateInfo alloc_info;
-    alloc_info.descriptorPool = m_pools[m_current_pool_index];
-    alloc_info.descriptorSetCount = 1;
-    alloc_info.pSetLayouts = &layout;
-
-    vk::DescriptorSet set;
-    try {
-        auto sets = device.allocateDescriptorSets(alloc_info);
-        set = sets[0];
-        m_allocated_count++;
-    } catch (const vk::OutOfPoolMemoryError&) {
-        MF_DEBUG(Journal::Component::Core, Journal::Context::GraphicsBackend,
-            "Descriptor pool {} exhausted, growing...", m_current_pool_index);
-
-        if (!grow_pools(device)) {
-            return nullptr;
-        }
-
-        alloc_info.descriptorPool = m_pools[m_current_pool_index];
-        try {
-            auto sets = device.allocateDescriptorSets(alloc_info);
-            set = sets[0];
-            m_allocated_count++;
-        } catch (const vk::SystemError& e) {
-            MF_ERROR(Journal::Component::Core, Journal::Context::GraphicsBackend,
-                "Failed to allocate descriptor set after pool growth: {}", e.what());
-            return nullptr;
-        }
-    } catch (const vk::SystemError& e) {
-        MF_ERROR(Journal::Component::Core, Journal::Context::GraphicsBackend,
-            "Failed to allocate descriptor set: {}", e.what());
-        return nullptr;
-    }
-
+    const auto [allocated, capacity] = get_pool_stats();
     MF_DEBUG(Journal::Component::Core, Journal::Context::GraphicsBackend,
-        "Allocated descriptor set (total: {}/{})", m_allocated_count, m_pool_capacity);
+        "Allocated descriptor set (total: {}/{})", allocated, capacity);
 
-    return set;
+    return sets.front();
 }
 
 // ============================================================================
@@ -555,47 +632,15 @@ std::vector<vk::DescriptorSet> VKDescriptorManager::allocate_sets(
         return {};
     }
 
-    if (m_pools.empty()) {
-        MF_ERROR(Journal::Component::Core, Journal::Context::GraphicsBackend,
-            "No descriptor pools available - call initialize() first");
+    auto sets = allocate_leased(device, layouts);
+    if (sets.empty()) {
         return {};
     }
 
-    vk::DescriptorSetAllocateInfo alloc_info;
-    alloc_info.descriptorPool = m_pools[m_current_pool_index];
-    alloc_info.descriptorSetCount = static_cast<uint32_t>(layouts.size());
-    alloc_info.pSetLayouts = layouts.data();
-
-    std::vector<vk::DescriptorSet> sets;
-    try {
-        sets = device.allocateDescriptorSets(alloc_info);
-        m_allocated_count += static_cast<uint32_t>(layouts.size());
-    } catch (const vk::OutOfPoolMemoryError&) {
-        MF_DEBUG(Journal::Component::Core, Journal::Context::GraphicsBackend,
-            "Descriptor pool {} exhausted, growing...", m_current_pool_index);
-
-        if (!grow_pools(device)) {
-            return {};
-        }
-
-        alloc_info.descriptorPool = m_pools[m_current_pool_index];
-        try {
-            sets = device.allocateDescriptorSets(alloc_info);
-            m_allocated_count += static_cast<uint32_t>(layouts.size());
-        } catch (const vk::SystemError& e) {
-            MF_ERROR(Journal::Component::Core, Journal::Context::GraphicsBackend,
-                "Failed to allocate descriptor sets after pool growth: {}", e.what());
-            return {};
-        }
-    } catch (const vk::SystemError& e) {
-        MF_ERROR(Journal::Component::Core, Journal::Context::GraphicsBackend,
-            "Failed to allocate descriptor sets: {}", e.what());
-        return {};
-    }
-
+    const auto [allocated, capacity] = get_pool_stats();
     MF_DEBUG(Journal::Component::Core, Journal::Context::GraphicsBackend,
         "Allocated {} descriptor sets (total: {}/{})",
-        layouts.size(), m_allocated_count, m_pool_capacity);
+        layouts.size(), allocated, capacity);
 
     return sets;
 }
@@ -621,11 +666,18 @@ void VKDescriptorManager::batch_update(
 
 void VKDescriptorManager::reset_pools(vk::Device device)
 {
-    if (m_pools.empty()) {
+    if (!m_store) {
         return;
     }
 
-    for (auto pool : m_pools) {
+    const auto pools = m_store->pools.read();
+    if (!pools || pools->empty()) {
+        return;
+    }
+
+    m_store->idle.drain([](vk::DescriptorPool&) { });
+
+    for (auto pool : *pools) {
         if (pool) {
             try {
                 device.resetDescriptorPool(pool);
@@ -633,11 +685,11 @@ void VKDescriptorManager::reset_pools(vk::Device device)
                 MF_ERROR(Journal::Component::Core, Journal::Context::GraphicsBackend,
                     "Failed to reset descriptor pool: {}", e.what());
             }
+            m_store->idle.push(pool);
         }
     }
 
-    m_allocated_count = 0;
-    m_current_pool_index = 0;
+    m_store->allocated.store(0);
 
     MF_DEBUG(Journal::Component::Core, Journal::Context::GraphicsBackend,
         "Reset all descriptor pools");

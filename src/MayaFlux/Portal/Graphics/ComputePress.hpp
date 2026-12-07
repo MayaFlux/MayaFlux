@@ -100,7 +100,7 @@ public:
      * @brief Check if a pipeline id names a live pipeline
      * @param pipeline_id Id returned by create_pipeline
      */
-    [[nodiscard]] bool has_pipeline(ComputePipelineID pipeline_id) const { return m_pipelines.contains(pipeline_id); }
+    [[nodiscard]] bool has_pipeline(ComputePipelineID pipeline_id) const { return find_pipeline(pipeline_id) != nullptr; }
 
     //==========================================================================
     // Pipeline Creation (COMPUTE-SPECIFIC)
@@ -255,7 +255,12 @@ private:
     };
 
     std::shared_ptr<Core::VKDescriptorManager> m_descriptor_manager;
-    std::unordered_map<ComputePipelineID, PipelineState> m_pipelines;
+
+    /** Read without blocking and replaced whole on change, so any thread may create, use and destroy pipelines. */
+    Memory::SnapshotCell<Memory::FlatMap<ComputePipelineID, std::shared_ptr<const PipelineState>>> m_pipelines;
+
+    /** @brief A pipeline's state, or null when @p pipeline_id is unknown. */
+    std::shared_ptr<const PipelineState> find_pipeline(ComputePipelineID pipeline_id) const;
     std::atomic<uint64_t> m_next_pipeline_id { 1 };
     ShaderFoundry* m_shader_foundry = nullptr;
 
