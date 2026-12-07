@@ -107,6 +107,24 @@ namespace MayaFlux::Kinesis::Discrete {
     const std::vector<std::pair<size_t, size_t>>& intervals);
 
 /**
+ * @brief The values of a positioned series over intervals, in the intervals' order, laid end to end
+ *
+ * Value i stands at positions[i]. Each interval takes the values whose position lies in it, in their
+ * order, and moves them so that the interval starts where the one before it ended. Every interval keeps
+ * its length, so the gathered series spans their summed length. Intervals may come in any order, repeat
+ * or overlap; an empty or reversed one takes nothing and adds no length.
+ *
+ * @param values One value per position; only as many as there are positions are read
+ * @param positions Where each value stands, ascending
+ * @param intervals [start, end) pairs, in the order wanted
+ * @return The gathered positions, ascending from 0, and their values
+ */
+[[nodiscard]] MAYAFLUX_API std::pair<std::vector<size_t>, std::vector<double>> gather_intervals(
+    std::span<const double> values,
+    std::span<const size_t> positions,
+    const std::vector<std::pair<size_t, size_t>>& intervals);
+
+/**
  * @brief Consecutive [start, end) intervals covering [0, length), cut at each position
  * @param positions Cut points, in any order; those at 0, at or past length, or repeated are ignored
  * @param length Total span length

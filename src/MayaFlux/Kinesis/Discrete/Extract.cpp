@@ -150,6 +150,29 @@ std::vector<double> interval_weighted_mean(
     return out;
 }
 
+std::pair<std::vector<size_t>, std::vector<double>> gather_intervals(
+    std::span<const double> values,
+    std::span<const size_t> positions,
+    const std::vector<std::pair<size_t, size_t>>& intervals)
+{
+    std::pair<std::vector<size_t>, std::vector<double>> out;
+    size_t offset = 0;
+    for (const auto& interval : intervals) {
+        const auto& [start, end] = interval;
+        if (end <= start) {
+            continue;
+        }
+        const auto inside = values_inside(values, positions, interval);
+        const auto first = inside.empty() ? size_t { 0 } : static_cast<size_t>(inside.data() - values.data());
+        for (size_t i = 0; i < inside.size(); ++i) {
+            out.first.push_back(offset + (positions[first + i] - start));
+            out.second.push_back(inside[i]);
+        }
+        offset += end - start;
+    }
+    return out;
+}
+
 std::vector<std::pair<size_t, size_t>> spans_between(std::span<const size_t> positions, size_t length)
 {
     if (length == 0)
