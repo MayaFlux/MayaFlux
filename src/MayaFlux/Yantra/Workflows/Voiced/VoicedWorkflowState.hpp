@@ -15,7 +15,6 @@
 #include "MayaFlux/Portal/Forma/Pastelle/Paper.hpp"
 #include "MayaFlux/Portal/Forma/Primitives/Located.hpp"
 #include "MayaFlux/Portal/Forma/Tend.hpp"
-#include "MayaFlux/Transitive/Memory/PendingQueue.hpp"
 #include "MayaFlux/Transitive/Reflect/EnumReflect.hpp"
 #include "MayaFlux/Vruta/Scheduler.hpp"
 #include "MayaFlux/Yantra/Analyzers/EnergyAnalyzer.hpp"
@@ -348,7 +347,7 @@ struct VoicedWorkflow::State {
     void show_regions_operations(bool shown);
 
     /** What the regions pane's apply does: its picked operations on the regions of the chosen group of the active source. */
-    std::shared_ptr<AudioSource> apply_regions();
+    std::shared_ptr<AudioSource> apply_regions(bool pressed = false);
 
     [[nodiscard]] std::shared_ptr<Common::StackView> make_stack_view();
 
@@ -388,18 +387,44 @@ struct VoicedWorkflow::State {
 
     void set_visible(const std::shared_ptr<AudioSource>& source, size_t plot, bool visible);
 
-    [[nodiscard]] std::shared_ptr<AudioSource> apply_operation();
+    /**
+     * Run the picked operations on the active source's selection. @p pressed runs them on another thread and
+     * takes the answer on a later frame, returning null; otherwise they run here and what is made is returned.
+     */
+    [[nodiscard]] std::shared_ptr<AudioSource> apply_operation(bool pressed = false);
+
+    /** What apply_operation() does with an answer, on the frame: regions as a lane, channels spliced in, the rest said. */
+    std::shared_ptr<AudioSource> take_answer(const std::shared_ptr<AudioSource>& here,
+        const std::shared_ptr<Common::OperationsView>& view, const std::any& answer, Stretch stretch, size_t as_given,
+        bool first_only, const std::string& what);
 
     /**
      * Run the picked operations on the regions of a group of the active source. They are given a RegionGroupIO
      * over the source's own stream, so a class with a form for regions gets them as they are and any other the
      * samples of the regions joined, as in any chain. Channels answered are placed, regions answered become a
-     * lane of the source, and anything else is shown where the operations are.
+     * lane of the source, and anything else is shown where the operations are. @p pressed is as for the other.
      */
     [[nodiscard]] std::shared_ptr<AudioSource> apply_operation(const std::shared_ptr<Kakshya::RegionGroup>& over,
-        const std::shared_ptr<Common::OperationsView>& view, bool each, bool in_place, bool overlap_add, uint32_t crossfade);
+        const std::shared_ptr<Common::OperationsView>& view, bool each, bool in_place, bool overlap_add, uint32_t crossfade,
+        bool pressed = false);
+
+    /** What the regions form does with the answers, one a run, on the frame. */
+    std::shared_ptr<AudioSource> take_answers(const std::shared_ptr<AudioSource>& here,
+        const std::shared_ptr<Common::OperationsView>& view, const std::vector<std::any>& answers,
+        const std::vector<Stretch>& stretches, bool each, bool in_place, bool overlap_add, uint32_t crossfade,
+        const std::string& what);
+
+    /** The source and view an answer from another thread is for, while both are there to take it; a gone source is logged. */
+    [[nodiscard]] std::optional<std::pair<std::shared_ptr<AudioSource>, std::shared_ptr<Common::OperationsView>>> still_there(
+        const std::weak_ptr<AudioSource>& source, const std::weak_ptr<Common::OperationsView>& view, const std::string& what) const;
 
     void close();
+
+    /**
+     * The view's window closed, so its frame no longer runs: wait for what is measured on other threads, hold it,
+     * and from then on work in line, as with no view.
+     */
+    void view_closed();
 
     State(const std::shared_ptr<Vruta::TaskScheduler>& on_scheduler,
         const std::shared_ptr<Buffers::BufferManager>& manager, VoicedOptions given)

@@ -53,7 +53,13 @@ void VoicedWorkflow::show(Portal::Forma::Surface surface)
         return;
     }
     m_state->surface.emplace(std::move(surface));
+    m_state->subject.adopting = true;
     m_state->anchor = m_state->surface->layer().add(Forma::Element {}.with_name("voiced_view").non_interactive()).id();
+    m_state->surface->ctx().on_close(m_state->anchor, [weak = std::weak_ptr<State>(m_state)] {
+        if (const auto state = weak.lock()) {
+            state->view_closed();
+        }
+    });
     Forma::bridge().spawn_sync(m_state->surface->layer(), m_state->anchor,
         [weak = std::weak_ptr<State>(m_state)] {
             if (const auto state = weak.lock()) {
@@ -72,18 +78,7 @@ VoicedWorkflow::~VoicedWorkflow()
 std::shared_ptr<Common::AudioSource> VoicedWorkflow::add(std::shared_ptr<Kakshya::DynamicSoundStream> stream, std::string name)
 {
     auto source = m_state->subject.make_source(std::move(stream), std::move(name));
-    if (!m_state->surface) {
-        if (!m_state->subject.active) {
-            m_state->subject.active = source;
-        }
-        m_state->subject.sources.push_back(source);
-        return source;
-    }
-    if (!m_state->subject.incoming.push(std::shared_ptr<AudioSource>(source))) {
-        MF_ERROR(Journal::Component::Yantra, Journal::Context::Runtime,
-            "VoicedWorkflow: too many streams added within one frame, '{}' is lost", source->name);
-        return nullptr;
-    }
+    m_state->subject.take_in(source);
     return source;
 }
 

@@ -259,8 +259,26 @@ OperationsView::OperationsView(Forma::Surface surface, std::shared_ptr<const Ope
     : m_surface(std::move(surface))
     , m_registry(registry ? std::move(registry) : std::make_shared<const OperationRegistry>(make_default_registry()))
     , m_actions(std::move(actions))
+    , m_running([](std::exception_ptr failed) {
+        try {
+            std::rethrow_exception(std::move(failed));
+        } catch (const std::exception& e) {
+            MF_ERROR(Journal::Component::Yantra, Journal::Context::AsyncIO, "OperationsView: what a run answered was not taken: {}", e.what());
+        } catch (...) {
+            MF_ERROR(Journal::Component::Yantra, Journal::Context::AsyncIO, "OperationsView: what a run answered was not taken");
+        }
+    })
 {
     gather();
+}
+
+OperationsView::~OperationsView()
+{
+    if (m_in_flight || !m_waiting.empty()) {
+        MF_WARN(Journal::Component::Yantra, Journal::Context::AsyncIO,
+            "OperationsView: closed with {} run{} unanswered, whose answers are dropped",
+            m_waiting.size() + (m_in_flight ? 1 : 0), m_waiting.size() + (m_in_flight ? 1 : 0) == 1 ? "" : "s");
+    }
 }
 
 void OperationsView::gather()
@@ -326,7 +344,7 @@ bool OperationsView::add(size_t offer)
     m_warned.reset();
     m_dirty = true;
 
-    Picked picked { .name = first.name, .assets = needs_assets(offer) };
+    Picked picked { .name = first.name, .running = { .entry = first }, .assets = needs_assets(offer) };
     for (const auto& entry : forms) {
         picked.forms.push_back({ .entry = entry });
     }
@@ -564,22 +582,23 @@ std::shared_ptr<ComputationGrammar> OperationsView::grammar() const
     return out;
 }
 
-std::any OperationsView::step(Picked& one, const std::any& previous, const std::any& material)
+std::any OperationsView::step(std::vector<Form>& forms, const std::any& previous, const std::any& material,
+    AccessorTree& records)
 {
-    const auto form_taking = [&one](std::type_index wanted) {
-        return std::ranges::find_if(one.forms, [wanted](const Form& held) { return held.entry.input == wanted; });
+    const auto form_taking = [&forms](std::type_index wanted) {
+        return std::ranges::find_if(forms, [wanted](const Form& held) { return held.entry.input == wanted; });
     };
 
     std::any given;
     auto form = form_taking(previous.type());
-    if (form != one.forms.end()) {
+    if (form != forms.end()) {
         given = previous;
     } else {
         for (const std::type_index wanted : { std::type_index(material.type()), std::type_index(typeid(Datum<Container>)),
                  std::type_index(typeid(Datum<Data>)), std::type_index(typeid(Datum<Kakshya::RegionGroup>)),
                  std::type_index(typeid(Datum<Kakshya::Region>)) }) {
             form = form_taking(wanted);
-            if (form != one.forms.end()) {
+            if (form != forms.end()) {
                 given = as_input(wanted, material);
             }
             if (given.has_value()) {
@@ -589,25 +608,25 @@ std::any OperationsView::step(Picked& one, const std::any& previous, const std::
     }
 
     if (!given.has_value()) {
-        std::vector<OperationRegistry::Entry> forms;
-        for (const auto& held : one.forms) {
-            forms.push_back(held.entry);
+        std::vector<OperationRegistry::Entry> entries;
+        for (const auto& held : forms) {
+            entries.push_back(held.entry);
         }
         error<std::runtime_error>(Journal::Component::Yantra, Journal::Context::Runtime, std::source_location::current(),
-            "takes {}, and was given {}", taken_by(forms), data_name(previous.type()));
+            "takes {}, and was given {}", taken_by(entries), data_name(previous.type()));
     }
 
     if (!form->made) {
         form->made = form->entry.make();
     }
-    if (form != one.forms.begin()) {
-        const auto& shown = one.forms.front().made->second;
+    if (form != forms.begin()) {
+        const auto& shown = forms.front().made->second;
         shown.refresh();
         form->made->second.refresh();
         copy_values(shown, form->made->second);
     }
     std::any answer = form->made->first.executor(given, ExecutionContext {});
-    m_records = form->made->first.records(answer);
+    records = form->made->first.records(answer);
     carry(answer, given);
     return answer;
 }
@@ -626,7 +645,7 @@ std::any OperationsView::run(const std::any& input)
     std::any material = input;
     for (auto& one : m_picked) {
         try {
-            datum = step(one, datum, material);
+            datum = step(one.forms, datum, material, m_records);
         } catch (const std::exception& e) {
             error<std::runtime_error>(Journal::Component::Yantra, Journal::Context::Runtime,
                 std::source_location::current(), "{}: {}", one.name, e.what());
@@ -638,6 +657,116 @@ std::any OperationsView::run(const std::any& input)
         keep_results(one.name, datum);
     }
     return datum;
+}
+
+OperationsView::Ran OperationsView::run_chain(std::vector<std::pair<std::string, std::vector<Form>>> chain,
+    std::vector<std::any> inputs)
+{
+    Ran ran;
+    for (size_t i = 0; i < inputs.size(); ++i) {
+        const bool last = i + 1 == inputs.size();
+        std::any datum = inputs[i];
+        std::any material = inputs[i];
+        for (auto& [name, forms] : chain) {
+            AccessorTree records;
+            try {
+                datum = step(forms, datum, material, records);
+            } catch (const std::exception& e) {
+                ran.failed = std::format("{}: {}", name, e.what());
+                return ran;
+            } catch (...) {
+                ran.failed = name + " failed";
+                return ran;
+            }
+            if (forms.front().entry.kind != OperationType::ANALYZER && is_material(datum)) {
+                material = datum;
+            }
+            if (last) {
+                ran.steps.emplace_back(name, datum, std::move(records));
+            }
+        }
+        ran.answers.push_back(std::move(datum));
+    }
+    return ran;
+}
+
+void OperationsView::run_async(std::vector<std::any> inputs, Answered then)
+{
+    if (m_in_flight) {
+        m_waiting.emplace_back(std::move(inputs), std::move(then));
+        say(std::format("running, {} waiting", m_waiting.size()));
+        return;
+    }
+    start(std::move(inputs), std::move(then));
+}
+
+void OperationsView::start(std::vector<std::any> inputs, Answered then)
+{
+    if (m_picked.empty()) {
+        say("nothing is picked");
+        return;
+    }
+    std::vector<std::pair<std::string, std::vector<Form>>> chain;
+    for (auto& one : m_picked) {
+        if (!one.running.made) {
+            try {
+                one.running.made = one.running.entry.make();
+            } catch (const std::exception& e) {
+                say(std::format("{} could not be made: {}", one.name, e.what()));
+                MF_ERROR(Journal::Component::Yantra, Journal::Context::Runtime, "OperationsView: {}", m_said);
+                return;
+            }
+        }
+        const auto& shown = one.forms.front().made->second;
+        shown.refresh();
+        one.running.made->second.refresh();
+        copy_values(shown, one.running.made->second);
+
+        std::vector<Form> forms { one.running };
+        for (size_t i = 1; i < one.forms.size(); ++i) {
+            forms.push_back({ .entry = one.forms[i].entry });
+        }
+        chain.emplace_back(one.name, std::move(forms));
+    }
+    m_in_flight = true;
+    say(std::format("running {}", m_picked.back().name));
+    m_running.submit(std::async(std::launch::async,
+                         [chain = std::move(chain), inputs = std::move(inputs)]() mutable {
+                             return run_chain(std::move(chain), std::move(inputs));
+                         }),
+        [this, then = std::move(then)](Ran&& done) { land(std::move(done), then); });
+}
+
+void OperationsView::land(Ran&& done, const Answered& then)
+{
+    m_in_flight = false;
+    m_results.clear();
+    m_trees.clear();
+    m_said.clear();
+    m_dirty = true;
+    for (auto& [name, datum, records] : done.steps) {
+        keep_numbers(name, datum);
+        m_records = std::move(records);
+        keep_results(name, datum);
+    }
+    if (!done.failed.empty()) {
+        MF_ERROR(Journal::Component::Yantra, Journal::Context::Runtime, "OperationsView: {}", done.failed);
+        say(std::move(done.failed));
+        return;
+    }
+    if (then) {
+        then(std::move(done.answers));
+    }
+}
+
+void OperationsView::hand_back()
+{
+    static_cast<void>(m_running.hand_back());
+    if (!m_in_flight && !m_waiting.empty()) {
+        auto [inputs, then] = std::move(m_waiting.front());
+        m_waiting.pop_front();
+        start(std::move(inputs), std::move(then));
+    }
 }
 
 void OperationsView::keep_results(const std::string& name, const std::any& answer)
@@ -1236,6 +1365,7 @@ struct OperationsWindow::State {
 
     void tick()
     {
+        view->hand_back();
         const auto extent = surface.extent();
         if (!surface.is_open() || extent.x == 0 || extent.y == 0) {
             return;

@@ -72,7 +72,13 @@ struct VoicedOptions {
  * pipeline, matrix or grammar, and splice() or add() takes what comes back.
  * Regions are Kakshya::RegionGroups on the source, so one with the source's stream
  * is a RegionGroupIO. Taps, play(), curves, mark() and apply() work the same with
- * a view or without. Without one every call belongs to one thread.
+ * a view or without. Without one every call belongs to one thread. With one, a
+ * source that add(), splice(), place() or apply() makes is measured on another
+ * thread and held on a later frame; until then it must not be read for its
+ * spectrum, pitch or peak, and what apply() returns is empty. A failure there
+ * is said in the view and logged, and that source never arrives. When the
+ * view's window closes, what is in flight is waited for and held, and every
+ * call after works as with no view.
  *
  * @code
  * auto voiced = std::make_shared<Voiced::VoicedWorkflow>(get_scheduler(), get_buffer_manager());
@@ -189,13 +195,14 @@ public:
     [[nodiscard]] bool has_view() const;
 
     /**
-     * @brief Measure a stream and hold it. In a view it appears on the next frame.
+     * @brief Measure a stream and hold it.
      *
-     * The spectrum and pitch are measured here, on the calling thread, over what
-     * the stream holds now. What is returned is the frame's to use.
+     * The spectrum and pitch are measured over what the stream holds now: here
+     * without a view, otherwise on another thread, and the source appears on the
+     * frame after. In a view it may be called from any thread.
      *
      * @param name What is shown beside it.
-     * @return The source, or null when a view had too many added within one frame.
+     * @return The source.
      * @throws std::invalid_argument When there is no stream or it holds nothing.
      */
     std::shared_ptr<Common::AudioSource> add(std::shared_ptr<Kakshya::DynamicSoundStream> stream, std::string name);
@@ -561,7 +568,8 @@ public:
      *
      * Pitch moves with TemporalOperation::PITCH_SYNCHRONOUS where a pitch was heard and one was drawn.
      * The new stream is measured afresh, drawn to the scales of the one it came from so the change
-     * shows, and takes as long as that and add(). The stack is left as it was, so a longer prefix can be
+     * shows. In a view the edits and the measuring run on another thread over the stack as it is now, and
+     * the source is filled and held on a later frame. The stack is left as it was, so a longer prefix can be
      * applied next.
      *
      * @param rows How many rows from the start, all by default.

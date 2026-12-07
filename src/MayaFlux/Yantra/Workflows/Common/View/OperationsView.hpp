@@ -8,6 +8,7 @@
 #include "MayaFlux/Portal/Forma/Primitives/Located.hpp"
 #include "MayaFlux/Portal/Forma/Primitives/Mapped.hpp"
 #include "MayaFlux/Portal/Forma/Surface.hpp"
+#include "MayaFlux/Transitive/Parallel/AsyncGroup.hpp"
 #include "MayaFlux/Yantra/ComputePipeline.hpp"
 
 /**
@@ -67,8 +68,13 @@ enum class OperationsAs : uint8_t {
  * what does not fit. A list is drawn in
  * its row and opens larger when pressed, as Portal::Forma::shape_grip() says.
  *
+ * run_async() runs the same chain on another thread with instances of its own, the
+ * configs shown copied to them as it starts, and gives the answers back in
+ * hand_back(). One runs at a time; one asked for meanwhile waits for it.
+ *
  * Use it from the graphics thread, hold it by shared_ptr, build() it, call
- * follow() once a frame and clear() it before letting go.
+ * follow() once a frame while it is shown and hand_back() once a frame whether it
+ * is or not, and clear() it before letting go.
  *
  * @code
  * auto view = std::make_shared<OperationsView>(surface, nullptr);
@@ -88,6 +94,17 @@ public:
      */
     OperationsView(Portal::Forma::Surface surface, std::shared_ptr<const OperationRegistry> registry,
         std::vector<ConfigAction> actions = {});
+
+    /** @brief Waits for a run in flight, whose answers are dropped, as are the runs waiting. */
+    ~OperationsView();
+
+    OperationsView(const OperationsView&) = delete;
+    OperationsView& operator=(const OperationsView&) = delete;
+    OperationsView(OperationsView&&) = delete;
+    OperationsView& operator=(OperationsView&&) = delete;
+
+    /** @brief What run_async() gives the answers to, one for each input, in order. */
+    using Answered = std::function<void(std::vector<std::any>)>;
 
     void build(const Kinesis::AABB2D& box);
     void clear();
@@ -156,6 +173,18 @@ public:
      */
     std::any run(const std::any& input);
 
+    /**
+     * @brief Run the picked operations on each input in turn on another thread, and give @p then the answers
+     *        in hand_back().
+     *
+     * The steps of the last input are drawn as run() draws them. Asked for while a run is in flight, it starts
+     * once that one lands, with the configs shown then. A failure is said and logged, and @p then does not run.
+     */
+    void run_async(std::vector<std::any> inputs, Answered then);
+
+    /** @brief Give a finished run_async() its answers and start one that waits. Call once a frame, shown or not. */
+    void hand_back();
+
     /** @brief The picked operations that take and give channels, in order. */
     [[nodiscard]] ComputationPipeline<Data> pipeline() const;
 
@@ -186,11 +215,22 @@ private:
         std::optional<std::pair<OperationRegistry::Binding, AccessorTree>> made;
     };
 
-    /** A picked class. The first form is made when picked and shows the configs. */
+    /**
+     * A picked class. The first form is made when picked and shows the configs. running is that form again,
+     * made at the first run_async(), which a worker runs while the shown one is edited.
+     */
     struct Picked {
         std::string name;
         std::vector<Form> forms;
+        Form running;
         bool assets {};
+    };
+
+    /** What a run on another thread gave: an answer for each input, the steps of the last, or why it stopped. */
+    struct Ran {
+        std::vector<std::any> answers;
+        std::vector<std::tuple<std::string, std::any, AccessorTree>> steps;
+        std::string failed;
     };
 
     /** Numbers a run gave, thinned to what can be seen. */
@@ -219,7 +259,15 @@ private:
         bool lit, std::function<void(OperationsView&)> act);
     void pick_offer(size_t offer);
 
-    [[nodiscard]] std::any step(Picked& one, const std::any& previous, const std::any& material);
+    [[nodiscard]] static std::any step(std::vector<Form>& forms, const std::any& previous, const std::any& material,
+        AccessorTree& records);
+
+    /** Every input through every step, on whichever thread calls it, touching nothing of a view. */
+    [[nodiscard]] static Ran run_chain(std::vector<std::pair<std::string, std::vector<Form>>> chain, std::vector<std::any> inputs);
+
+    void start(std::vector<std::any> inputs, Answered then);
+
+    void land(Ran&& done, const Answered& then);
 
     Portal::Forma::Surface m_surface;
     std::shared_ptr<const OperationRegistry> m_registry;
@@ -261,6 +309,9 @@ private:
     float m_down { 0.5F }; ///< Share of the left side under the picked, below them their numbers
     float m_stacked { 0.5F }; ///< Share of the height the configs take when stacked
     bool m_built { false };
+    bool m_in_flight { false };
+    std::deque<std::pair<std::vector<std::any>, Answered>> m_waiting;
+    Parallel::AsyncGroup<Ran> m_running; ///< Last, so it waits for a run in flight before the rest goes
 };
 
 /**

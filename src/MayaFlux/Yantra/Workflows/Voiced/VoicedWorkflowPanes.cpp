@@ -7,7 +7,7 @@ std::vector<Common::ConfigAction> VoicedWorkflow::State::operation_actions() con
     return {
         { .name = "apply", .run = [weak = self] {
              if (const auto state = weak.lock(); state && !state->closed) {
-                 static_cast<void>(state->apply_operation());
+                 static_cast<void>(state->apply_operation(true));
              }
          } },
     };
@@ -525,7 +525,7 @@ std::vector<Common::ConfigAction> VoicedWorkflow::State::region_actions()
 {
     return { { .name = "apply", .run = [weak = self] {
                   if (const auto state = weak.lock(); state && !state->closed) {
-                      static_cast<void>(state->apply_regions());
+                      static_cast<void>(state->apply_regions(true));
                   }
               } } };
 }
@@ -564,7 +564,7 @@ void VoicedWorkflow::State::show_regions_operations(bool shown)
     }
 }
 
-std::shared_ptr<AudioSource> VoicedWorkflow::State::apply_regions()
+std::shared_ptr<AudioSource> VoicedWorkflow::State::apply_regions(bool pressed)
 {
     const auto view = regions_picks();
     const auto group = subject.active ? subject.active->chosen : nullptr;
@@ -575,7 +575,7 @@ std::shared_ptr<AudioSource> VoicedWorkflow::State::apply_regions()
         view->say("choose a group under on");
         return nullptr;
     }
-    return apply_operation(group, view, run_each, run_in_place, run_overlap_add, run_crossfade);
+    return apply_operation(group, view, run_each, run_in_place, run_overlap_add, run_crossfade, pressed);
 }
 
 std::shared_ptr<Common::StackView> VoicedWorkflow::State::make_stack_view()

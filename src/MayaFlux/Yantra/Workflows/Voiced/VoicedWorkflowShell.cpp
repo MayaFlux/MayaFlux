@@ -654,6 +654,11 @@ void VoicedWorkflow::State::tick()
         stop_recording();
     }
     const bool added = subject.adopt();
+    for (const auto& one : { column, regions_operations }) {
+        if (one) {
+            one->hand_back();
+        }
+    }
     const auto extent = surface->extent();
     const bool resized = extent != built_extent && extent.x > 0 && extent.y > 0;
     if (unmarking != marked_now() || editable != selection_editable()) {
@@ -811,6 +816,12 @@ void VoicedWorkflow::State::set_visible(const std::shared_ptr<AudioSource>& sour
     if (source->editing && view_of(source) && plots[plot]) {
         rearrange = true;
     }
+}
+
+void VoicedWorkflow::State::view_closed()
+{
+    subject.adopting = false;
+    static_cast<void>(subject.adopt(true));
 }
 
 void VoicedWorkflow::State::close()

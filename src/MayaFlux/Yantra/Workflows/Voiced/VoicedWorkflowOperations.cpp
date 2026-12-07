@@ -2,14 +2,31 @@
 
 namespace MayaFlux::Yantra::Voiced {
 
-std::shared_ptr<AudioSource> VoicedWorkflow::State::apply_operation()
+std::optional<std::pair<std::shared_ptr<AudioSource>, std::shared_ptr<Common::OperationsView>>> VoicedWorkflow::State::still_there(
+    const std::weak_ptr<AudioSource>& source, const std::weak_ptr<Common::OperationsView>& view, const std::string& what) const
+{
+    auto here = source.lock();
+    auto shown = view.lock();
+    if (closed || !shown) {
+        return std::nullopt;
+    }
+    if (!here || !subject.holds(here)) {
+        MF_WARN(Journal::Component::Yantra, Journal::Context::Runtime,
+            "VoicedWorkflow: the source {} ran on went away before it answered, the answer is dropped", what);
+        shown->say(what + " answered for a source that went away");
+        return std::nullopt;
+    }
+    return std::pair { std::move(here), std::move(shown) };
+}
+
+std::shared_ptr<AudioSource> VoicedWorkflow::State::apply_operation(bool pressed)
 {
     const auto here = subject.active;
     const auto view = picks();
     if (!here || !view || view->picked().empty()) {
         return nullptr;
     }
-    const auto names = view->picked();
+    const std::string what = view->picked().back();
     const Stretch stretch = here->selected.value_or(Stretch { 0, here->length });
     const uint32_t channels = std::max(here->stream->get_num_channels(), 1U);
     const auto rate = static_cast<uint32_t>(here->rate);
@@ -21,25 +38,47 @@ std::shared_ptr<AudioSource> VoicedWorkflow::State::apply_operation()
     }
     auto piece = std::make_shared<Kakshya::DynamicSoundStream>(rate, static_cast<uint32_t>(given.size()));
     piece->write_frames(std::vector<std::span<const double>>(given.begin(), given.end()), 0);
+    const std::shared_ptr<Kakshya::SignalSourceContainer> container = piece;
+    std::any input(ContainerIO { std::shared_ptr<Kakshya::SignalSourceContainer>(piece), container });
 
+    if (pressed) {
+        view->run_async({ std::move(input) },
+            [weak = self, source = std::weak_ptr<AudioSource>(here), shown = std::weak_ptr<Common::OperationsView>(view),
+                stretch, as_given = given.size(), first_only, what](std::vector<std::any> answers) {
+                const auto state = weak.lock();
+                if (!state) {
+                    return;
+                }
+                if (const auto found = state->still_there(source, shown, what)) {
+                    static_cast<void>(state->take_answer(found->first, found->second, answers.front(), stretch, as_given, first_only, what));
+                }
+            });
+        return nullptr;
+    }
+
+    std::any answer;
+    try {
+        answer = view->run(input);
+    } catch (const std::exception& e) {
+        MF_ERROR(Journal::Component::Yantra, Journal::Context::Runtime, "VoicedWorkflow: '{}': {}", here->name, e.what());
+        view->say(e.what());
+        return nullptr;
+    }
+    return take_answer(here, view, answer, stretch, given.size(), first_only, what);
+}
+
+std::shared_ptr<AudioSource> VoicedWorkflow::State::take_answer(const std::shared_ptr<AudioSource>& here,
+    const std::shared_ptr<Common::OperationsView>& view, const std::any& answer, Stretch stretch, size_t as_given,
+    bool first_only, const std::string& what)
+{
     const auto fail = [&](const std::string& why) {
         MF_ERROR(Journal::Component::Yantra, Journal::Context::Runtime,
             "VoicedWorkflow: '{}': {}", here->name, why);
         view->say(why);
     };
 
-    std::any answer;
-    try {
-        const std::shared_ptr<Kakshya::SignalSourceContainer> container = piece;
-        answer = view->run(std::any(ContainerIO { std::shared_ptr<Kakshya::SignalSourceContainer>(piece), container }));
-    } catch (const std::exception& e) {
-        fail(e.what());
-        return nullptr;
-    }
-
     std::shared_ptr<AudioSource> made;
     std::vector<std::string> told;
-    const std::string& what = names.back();
     for (bool once = true; once; once = false) {
         if (const auto* found = std::any_cast<RegionGroupIO>(&answer)) {
             auto group = std::make_shared<Kakshya::RegionGroup>(found->data);
@@ -79,7 +118,7 @@ std::shared_ptr<AudioSource> VoicedWorkflow::State::apply_operation()
             continue;
         }
 
-        made = subject.splice(here, stretch, result, given.size(), what);
+        made = subject.splice(here, stretch, result, as_given, what);
         if (!made) {
             fail(what + " left nothing");
             continue;
@@ -97,7 +136,7 @@ std::shared_ptr<AudioSource> VoicedWorkflow::State::apply_operation()
 }
 
 std::shared_ptr<AudioSource> VoicedWorkflow::State::apply_operation(const std::shared_ptr<Kakshya::RegionGroup>& over,
-    const std::shared_ptr<Common::OperationsView>& view, bool each, bool in_place, bool overlap_add, uint32_t crossfade)
+    const std::shared_ptr<Common::OperationsView>& view, bool each, bool in_place, bool overlap_add, uint32_t crossfade, bool pressed)
 {
     const auto here = subject.active;
     if (!here || !view || view->picked().empty() || !over) {
@@ -122,24 +161,53 @@ std::shared_ptr<AudioSource> VoicedWorkflow::State::apply_operation(const std::s
         stretches.emplace_back(region.start_coordinates[0], region.end_coordinates[0] + 1);
     }
 
-    std::vector<Kakshya::RegionGroup> runs;
+    const std::shared_ptr<Kakshya::SignalSourceContainer> container = here->stream;
+    std::vector<std::any> inputs;
     for (size_t i = 0; i < (each ? regions.size() : 1); ++i) {
-        auto run = *over;
-        run.regions = each ? std::vector<Kakshya::Region> { regions[i] } : regions;
-        run.current_region_index = 0;
-        run.active_indices.clear();
-        runs.push_back(std::move(run));
+        auto one = *over;
+        one.regions = each ? std::vector<Kakshya::Region> { regions[i] } : regions;
+        one.current_region_index = 0;
+        one.active_indices.clear();
+        inputs.emplace_back(RegionGroupIO { std::move(one), container });
     }
 
-    const std::shared_ptr<Kakshya::SignalSourceContainer> container = here->stream;
+    if (pressed) {
+        view->run_async(std::move(inputs),
+            [weak = self, source = std::weak_ptr<AudioSource>(here), shown = std::weak_ptr<Common::OperationsView>(view),
+                stretches = std::move(stretches), each, in_place, overlap_add, crossfade, what](std::vector<std::any> answers) {
+                const auto state = weak.lock();
+                if (!state) {
+                    return;
+                }
+                if (const auto found = state->still_there(source, shown, what)) {
+                    static_cast<void>(state->take_answers(found->first, found->second, answers, stretches,
+                        each, in_place, overlap_add, crossfade, what));
+                }
+            });
+        return nullptr;
+    }
+
     std::vector<std::any> answers;
-    for (const auto& run : runs) {
+    for (const auto& input : inputs) {
         try {
-            answers.push_back(view->run(std::any(RegionGroupIO { run, container })));
+            answers.push_back(view->run(input));
         } catch (const std::exception& e) {
             return fail(e.what());
         }
     }
+    return take_answers(here, view, answers, stretches, each, in_place, overlap_add, crossfade, what);
+}
+
+std::shared_ptr<AudioSource> VoicedWorkflow::State::take_answers(const std::shared_ptr<AudioSource>& here,
+    const std::shared_ptr<Common::OperationsView>& view, const std::vector<std::any>& answers,
+    const std::vector<Stretch>& stretches, bool each, bool in_place, bool overlap_add, uint32_t crossfade, const std::string& what)
+{
+    const auto fail = [&](const std::string& why) -> std::shared_ptr<AudioSource> {
+        MF_ERROR(Journal::Component::Yantra, Journal::Context::Runtime,
+            "VoicedWorkflow: '{}': {}", here->name, why);
+        view->say(why);
+        return nullptr;
+    };
 
     const auto audio = [](const std::any& answer) -> std::optional<Planar> {
         if (const auto* data = std::any_cast<DataIO>(&answer)) {
@@ -167,7 +235,8 @@ std::shared_ptr<AudioSource> VoicedWorkflow::State::apply_operation(const std::s
             return fail(what + " left nothing for a region");
         }
         try {
-            made = subject.place(here, Common::answered(*here, stretches, heard, each, what), in_place, crossfade, what, overlap_add);
+            made = subject.place(here, Common::answered(*here, stretches, heard, each, what), in_place, crossfade,
+                what, overlap_add);
         } catch (const std::exception& e) {
             return fail(e.what());
         }
