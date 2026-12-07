@@ -75,7 +75,7 @@ struct MathematicalTransformerConfig : TransformerConfig {
     /** NORMALIZE: peak of the output range, which is [-target_peak, target_peak]. */
     double target_peak { 1.0 };
     /** POLYNOMIAL: coefficients, highest order first, as Polynomial::power_sum evaluates them. */
-    std::vector<double> coefficients { 0.0, 1.0 };
+    std::vector<double> coefficients { 1.0, 0.0 };
 };
 
 MF_DESCRIBE(MathematicalTransformerConfig)
