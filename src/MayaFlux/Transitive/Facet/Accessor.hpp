@@ -922,7 +922,7 @@ namespace detail {
                         using Held = std::remove_cv_t<Declared>;
                         if constexpr (Branching<Held>) {
                             const Reach<Held> inner = within<Held, !std::is_const_v<Declared>>(
-                                reach, [](auto& value) { return &(value.*pointer); });
+                                reach, [pointer](auto& value) { return &(value.*pointer); });
                             auto branch = branch_of<Held>(inner, std::string(described.name), visited);
                             branch.key = FacetMember<pointer>::id();
                             tree.trees.push_back(std::move(branch));

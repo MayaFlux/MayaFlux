@@ -234,7 +234,7 @@ namespace detail {
                         constexpr auto pointer = std::remove_cvref_t<decltype(described)>::pointer;
                         using Value = std::remove_cvref_t<decltype(std::declval<Struct&>().*pointer)>;
                         using Controls = typename Host::Controls;
-                        const auto deeper = [project](Controls& controls) -> Value& { return project(controls).*pointer; };
+                        const auto deeper = [project, pointer](Controls& controls) -> Value& { return project(controls).*pointer; };
                         std::string name(described.name);
 
                         if constexpr (IsControlSnapshot<Value>::value) {
