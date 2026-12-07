@@ -786,6 +786,31 @@ std::vector<size_t> peak_positions(std::span<const double> data, double threshol
     return pos;
 }
 
+std::vector<size_t> trough_positions(std::span<const double> data, size_t min_distance)
+{
+    if (data.size() < 3)
+        return {};
+
+    std::vector<size_t> candidates;
+    for (size_t i = 1; i + 1 < data.size(); ++i) {
+        if (data[i] <= data[i - 1] && data[i] <= data[i + 1])
+            candidates.push_back(i);
+    }
+    std::ranges::stable_sort(candidates, {}, [data](size_t i) { return data[i]; });
+
+    const size_t gap = std::max<size_t>(min_distance, 1);
+    std::set<size_t> kept;
+    for (const size_t i : candidates) {
+        const auto after = kept.lower_bound(i);
+        if (after != kept.end() && *after - i < gap)
+            continue;
+        if (after != kept.begin() && i - *std::prev(after) < gap)
+            continue;
+        kept.insert(i);
+    }
+    return { kept.begin(), kept.end() };
+}
+
 std::vector<size_t> onset_peaks(std::span<const double> flux, uint32_t hop_size, double threshold)
 {
     if (flux.empty())

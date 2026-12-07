@@ -1,5 +1,7 @@
 #include "VoicedWorkflowState.hpp"
 
+#include "MayaFlux/Kinesis/Discrete/Extract.hpp"
+
 namespace MayaFlux::Yantra::Voiced {
 
 std::optional<std::pair<std::shared_ptr<AudioSource>, std::shared_ptr<Common::OperationsView>>> VoicedWorkflow::State::still_there(
@@ -262,9 +264,25 @@ std::shared_ptr<AudioSource> VoicedWorkflow::State::take_answers(const std::shar
             if (!group) {
                 return fail(what + " answered regions for one region and something else for another");
             }
-            std::ranges::copy_if(group->data.regions, std::back_inserter(found->regions), [](const Kakshya::Region& region) {
-                return !region.start_coordinates.empty() && !region.end_coordinates.empty();
-            });
+            const auto* joined = group->facets.get(Common::joined_from());
+            for (const auto& region : group->data.regions) {
+                if (region.start_coordinates.empty() || region.end_coordinates.empty()) {
+                    continue;
+                }
+                if (!joined) {
+                    found->regions.push_back(region);
+                    continue;
+                }
+                const std::vector<std::pair<size_t, size_t>> inside {
+                    { region.start_coordinates[0], region.end_coordinates[0] + 1 }
+                };
+                for (const auto& [first, end] : Kinesis::Discrete::unjoin_intervals(inside, *joined)) {
+                    auto placed = region;
+                    placed.start_coordinates[0] = first;
+                    placed.end_coordinates[0] = end - 1;
+                    found->regions.push_back(std::move(placed));
+                }
+            }
         }
         view->say(std::format("{} found {} regions", what, found->regions.size()));
         if (!found->regions.empty()) {

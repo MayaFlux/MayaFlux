@@ -120,6 +120,7 @@ public:
         case ExtractionMethod::HIGH_SPECTRAL_DATA:
             return samples == 0 || transformable(std::min<size_t>(config.window_size, samples));
         case ExtractionMethod::ONSET_DATA:
+        case ExtractionMethod::ONSET_PIECES:
             return transformable(config.onset_fft_window_size);
         default:
             return true;
@@ -160,5 +161,11 @@ using StandardGpuFeatureExtractor = GpuFeatureExtractor<std::vector<Kakshya::Dat
 
 /// Container device feature extractor
 using ContainerGpuFeatureExtractor = GpuFeatureExtractor<std::shared_ptr<Kakshya::SignalSourceContainer>, std::vector<std::vector<double>>>;
+
+/// Regions out, measured on the device
+using GroupGpuFeatureExtractor = GpuFeatureExtractor<std::vector<Kakshya::DataVariant>, Kakshya::RegionGroup>;
+
+/// Regions out of a container, measured on the device
+using ContainerGroupGpuFeatureExtractor = GpuFeatureExtractor<std::shared_ptr<Kakshya::SignalSourceContainer>, Kakshya::RegionGroup>;
 
 } // namespace MayaFlux::Yantra

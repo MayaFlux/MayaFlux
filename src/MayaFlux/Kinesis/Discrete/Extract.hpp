@@ -55,8 +55,8 @@ namespace MayaFlux::Kinesis::Discrete {
 /**
  * @brief Copy data from a set of half-open intervals into a flat vector
  * @param data Source span
- * @param intervals Sorted, non-overlapping [start, end) pairs
- * @return Concatenated data from all intervals
+ * @param intervals [start, end) pairs, copied in the order given, each whole, overlapping or not
+ * @return Concatenated data from all intervals; those reaching past the data are skipped
  */
 [[nodiscard]] MAYAFLUX_API std::vector<double> slice_intervals(
     std::span<const double> data,
@@ -105,6 +105,30 @@ namespace MayaFlux::Kinesis::Discrete {
     std::span<const double> values,
     size_t value_span,
     const std::vector<std::pair<size_t, size_t>>& intervals);
+
+/**
+ * @brief Consecutive [start, end) intervals covering [0, length), cut at each position
+ * @param positions Cut points, in any order; those at 0, at or past length, or repeated are ignored
+ * @param length Total span length
+ * @return [0, p1), [p1, p2), ..., [pk, length); empty for a length of 0
+ */
+[[nodiscard]] MAYAFLUX_API std::vector<std::pair<size_t, size_t>> spans_between(
+    std::span<const size_t> positions,
+    size_t length);
+
+/**
+ * @brief Intervals of a signal made by joining spans of another, as intervals of that other
+ *
+ * Position 0 of the joined signal is spans[0].first, and each span follows the one
+ * before with no gap. An interval crossing a join is split there.
+ *
+ * @param intervals [start, end) pairs in the joined signal
+ * @param spans [start, end) pairs of the source, in the order joined
+ * @return The source's [start, end) pairs, in the order of the intervals, past the joined length dropped
+ */
+[[nodiscard]] MAYAFLUX_API std::vector<std::pair<size_t, size_t>> unjoin_intervals(
+    const std::vector<std::pair<size_t, size_t>>& intervals,
+    const std::vector<std::pair<size_t, size_t>>& spans);
 
 /**
  * @brief Build [start, end) intervals centred on a set of positions

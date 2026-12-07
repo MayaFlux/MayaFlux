@@ -20,6 +20,13 @@ namespace MayaFlux::Yantra::Common {
 
 class TreeWindow;
 
+/**
+ * @brief On regions answered by an operation that was given the samples of regions joined end to end: the
+ *        [start, end) frames of the source each joined stretch came from, in order. Those regions are in the
+ *        joined samples' frames; Kinesis::Discrete::unjoin_intervals maps them back. One key for every module.
+ */
+[[nodiscard]] MAYAFLUX_API const Facet<std::vector<std::pair<size_t, size_t>>>& joined_from();
+
 /** @brief What the picked operations are meant as. They run the same way whichever it is. */
 enum class OperationsAs : uint8_t {
     Pipeline,

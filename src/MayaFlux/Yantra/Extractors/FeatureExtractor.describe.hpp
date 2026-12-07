@@ -46,6 +46,7 @@ struct Description<::MayaFlux::Yantra::FeatureExtractorConfig> {
             Member<&::MayaFlux::Yantra::FeatureExtractorConfig::onset_threshold> { "onset_threshold" },
             Member<&::MayaFlux::Yantra::FeatureExtractorConfig::onset_region_size> { "onset_region_size" },
             Member<&::MayaFlux::Yantra::FeatureExtractorConfig::onset_fft_window_size> { "onset_fft_window_size" },
+            Member<&::MayaFlux::Yantra::FeatureExtractorConfig::quiet_min_distance> { "quiet_min_distance" },
         };
     }
 };

@@ -150,6 +150,49 @@ std::vector<double> interval_weighted_mean(
     return out;
 }
 
+std::vector<std::pair<size_t, size_t>> spans_between(std::span<const size_t> positions, size_t length)
+{
+    if (length == 0)
+        return {};
+
+    std::vector<size_t> cuts;
+    std::ranges::copy_if(positions, std::back_inserter(cuts), [length](size_t p) { return p > 0 && p < length; });
+    std::ranges::sort(cuts);
+    const auto repeated = std::ranges::unique(cuts);
+    cuts.erase(repeated.begin(), repeated.end());
+
+    std::vector<std::pair<size_t, size_t>> spans;
+    spans.reserve(cuts.size() + 1);
+    size_t start = 0;
+    for (const size_t cut : cuts) {
+        spans.emplace_back(start, cut);
+        start = cut;
+    }
+    spans.emplace_back(start, length);
+    return spans;
+}
+
+std::vector<std::pair<size_t, size_t>> unjoin_intervals(
+    const std::vector<std::pair<size_t, size_t>>& intervals,
+    const std::vector<std::pair<size_t, size_t>>& spans)
+{
+    std::vector<std::pair<size_t, size_t>> out;
+    for (const auto& [first, end] : intervals) {
+        size_t offset = 0;
+        for (const auto& [from, to] : spans) {
+            const size_t length = to > from ? to - from : 0;
+            const size_t lo = std::max(first, offset);
+            const size_t hi = std::min(end, offset + length);
+            if (lo < hi)
+                out.emplace_back(from + (lo - offset), from + (hi - offset));
+            offset += length;
+            if (offset >= end)
+                break;
+        }
+    }
+    return out;
+}
+
 std::vector<std::pair<size_t, size_t>> regions_around_positions(
     const std::vector<size_t>& positions,
     size_t half_region,

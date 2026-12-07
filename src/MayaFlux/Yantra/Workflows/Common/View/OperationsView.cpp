@@ -211,6 +211,23 @@ namespace {
         return {};
     }
 
+    /** The frames of the regions a datum holds, as region_samples joins them; nothing for any other datum. */
+    std::vector<std::pair<size_t, size_t>> joined_spans(const std::any& datum)
+    {
+        std::vector<std::pair<size_t, size_t>> spans;
+        const auto add = [&spans](const Kakshya::Region& region) {
+            if (!region.start_coordinates.empty() && !region.end_coordinates.empty()) {
+                spans.emplace_back(region.start_coordinates[0], region.end_coordinates[0] + 1);
+            }
+        };
+        if (const auto* group = std::any_cast<Datum<Kakshya::RegionGroup>>(&datum)) {
+            std::ranges::for_each(group->data.regions, add);
+        } else if (const auto* region = std::any_cast<Datum<Kakshya::Region>>(&datum)) {
+            add(region->data);
+        }
+        return spans;
+    }
+
     /** An answer that came without a container keeps the one that was given. */
     void carry(std::any& answer, const std::any& given)
     {
@@ -253,6 +270,12 @@ namespace {
 } // namespace
 
 /** One step's tree in a window, presented once the window has a size. */
+
+const Facet<std::vector<std::pair<size_t, size_t>>>& joined_from()
+{
+    static const Facet<std::vector<std::pair<size_t, size_t>>> key;
+    return key;
+}
 
 OperationsView::OperationsView(Forma::Surface surface, std::shared_ptr<const OperationRegistry> registry,
     std::vector<ConfigAction> actions)
@@ -590,6 +613,7 @@ std::any OperationsView::step(std::vector<Form>& forms, const std::any& previous
     };
 
     std::any given;
+    std::vector<std::pair<size_t, size_t>> joined;
     auto form = form_taking(previous.type());
     if (form != forms.end()) {
         given = previous;
@@ -600,6 +624,9 @@ std::any OperationsView::step(std::vector<Form>& forms, const std::any& previous
             form = form_taking(wanted);
             if (form != forms.end()) {
                 given = as_input(wanted, material);
+                if (given.has_value() && wanted == typeid(Datum<Data>)) {
+                    joined = joined_spans(material);
+                }
             }
             if (given.has_value()) {
                 break;
@@ -628,6 +655,9 @@ std::any OperationsView::step(std::vector<Form>& forms, const std::any& previous
     std::any answer = form->made->first.executor(given, ExecutionContext {});
     records = form->made->first.records(answer);
     carry(answer, given);
+    if (auto* group = std::any_cast<Datum<Kakshya::RegionGroup>>(&answer); group && !joined.empty()) {
+        group->facets.set(joined_from(), std::move(joined));
+    }
     return answer;
 }
 

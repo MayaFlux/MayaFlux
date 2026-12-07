@@ -473,6 +473,20 @@ namespace MayaFlux::Kinesis::Discrete {
     size_t min_distance = 1);
 
 /**
+ * @brief Indices of local minima at least min_distance apart
+ *
+ * A minimum at index i satisfies data[i] <= data[i-1] and data[i] <= data[i+1].
+ * Where two lie closer than min_distance the lower is kept, the earlier on a tie.
+ *
+ * @param data Input span
+ * @param min_distance Minimum gap between accepted minima, 1 or more
+ * @return Sorted indices of the minima kept
+ */
+[[nodiscard]] MAYAFLUX_API std::vector<size_t> trough_positions(
+    std::span<const double> data,
+    size_t min_distance = 1);
+
+/**
  * @brief Sample indices of the onsets of a spectral flux curve.
  *
  * The curve is divided by its largest value, and its local maxima above the
