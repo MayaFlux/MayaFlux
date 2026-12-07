@@ -230,6 +230,16 @@ struct AudioSource : std::enable_shared_from_this<AudioSource> {
     /** @brief Turn a tap around from where it is. A tap with a curve is not affected. */
     MAYAFLUX_API void reverse_tap(size_t index, bool backward);
 
+    /** @brief Set a tap's level, heard from the next block. */
+    MAYAFLUX_API void level_tap(size_t index, double level);
+
+    /**
+     * @brief Read a tap from one channel of the stream on every output it is routed to, heard from the
+     *        next block. With none, each output reads the channel of its own number, wrapping round the
+     *        stream's channels. A channel the stream does not have is ignored.
+     */
+    MAYAFLUX_API void channel_tap(size_t index, std::optional<uint32_t> channel);
+
     /**
      * @brief Read a tap along a curve over its stretch, or at its velocity again
      *        when there is none. A sounding tap starts from the beginning.
@@ -273,6 +283,7 @@ struct AudioSource : std::enable_shared_from_this<AudioSource> {
     [[nodiscard]] MAYAFLUX_API std::optional<uint64_t> tap_position(size_t index) const;
 
 private:
+    [[nodiscard]] uint32_t channel_of(const AudioTap& tap, const AudioTap::Seat& seat) const;
     [[nodiscard]] std::optional<Kakshya::StreamSlice> slice_of(const AudioTap& tap, const AudioTap::Seat& seat) const;
     bool seat_tap(AudioTap& tap, uint32_t output);
 };

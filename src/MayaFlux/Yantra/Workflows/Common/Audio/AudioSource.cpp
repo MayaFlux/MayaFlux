@@ -159,10 +159,15 @@ void AudioSource::release()
     view = { 0, 0 };
 }
 
+uint32_t AudioSource::channel_of(const AudioTap& tap, const AudioTap::Seat& seat) const
+{
+    return tap.setting.source_channel.value_or(seat.output % std::max(stream->get_num_channels(), 1U));
+}
+
 std::optional<Kakshya::StreamSlice> AudioSource::slice_of(const AudioTap& tap, const AudioTap::Seat& seat) const
 {
     auto setting = tap.setting;
-    setting.source_channel = setting.source_channel.value_or(seat.output % std::max(stream->get_num_channels(), 1U));
+    setting.source_channel = channel_of(tap, seat);
     auto slice = Kriya::tap_slice(stream, setting, 0, tap.velocity);
     if (slice) {
         slice->index = seat.slot;
@@ -370,6 +375,30 @@ void AudioSource::reverse_tap(size_t index, bool backward)
     auto& tap = taps[index];
     tap.setting.backward = backward;
     *tap.velocity = (backward ? -tap.setting.speed : tap.setting.speed) * rate;
+}
+
+void AudioSource::level_tap(size_t index, double level)
+{
+    if (index >= taps.size()) {
+        return;
+    }
+    auto& tap = taps[index];
+    tap.setting.level = level;
+    for (const auto& seat : tap.seats) {
+        samplers[seat.output]->slice(seat.slot).scale = level;
+    }
+}
+
+void AudioSource::channel_tap(size_t index, std::optional<uint32_t> channel)
+{
+    if (index >= taps.size() || !stream || (channel && *channel >= stream->get_num_channels())) {
+        return;
+    }
+    auto& tap = taps[index];
+    tap.setting.source_channel = channel;
+    for (const auto& seat : tap.seats) {
+        samplers[seat.output]->slice(seat.slot).source_channel = channel_of(tap, seat);
+    }
 }
 
 void AudioSource::set_tap_curve(size_t index, std::optional<TimeCurve> curve)

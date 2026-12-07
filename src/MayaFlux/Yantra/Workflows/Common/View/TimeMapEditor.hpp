@@ -2,6 +2,7 @@
 
 #include "MayaFlux/Kinesis/Spatial/Bounds.hpp"
 #include "MayaFlux/Kinesis/Tendency/TimeMap.hpp"
+#include "MayaFlux/Transitive/Reflect/FunctionCall.hpp"
 #include "MayaFlux/Portal/Forma/Primitives/Located.hpp"
 #include "MayaFlux/Portal/Forma/Primitives/Mapped.hpp"
 #include "MayaFlux/Portal/Forma/Surface.hpp"
@@ -21,7 +22,8 @@ enum class TimeShape : uint8_t {
     Quadratic, ///< TimeMaps::quadratic: start, middle and end
     PingPong, ///< TimeMaps::triangle: two turning points and the time between them
     Points, ///< Points joined straight or smoothly
-    Drawn ///< Drawn freehand
+    Drawn, ///< Drawn freehand
+    Function ///< A map from a function, read as it is
 };
 
 /**
@@ -47,9 +49,40 @@ struct MAYAFLUX_API TimeCurve {
     double seconds { 1.0 };
     bool cycle { true }; ///< Start again every seconds, else go on as the shape does
     bool smooth { false }; ///< Points joined by a Catmull-Rom spline
+    std::shared_ptr<const Kinesis::TimeMap> map; ///< For Function: seconds to [0, 1], clamped where it leaves them
+    Reflect::FunctionCall call; ///< For Function: the described function it was made by, no name for a lambda
 
     /** @brief A shape with its handles at their usual places. */
     [[nodiscard]] static TimeCurve of(TimeShape shape, double seconds);
+
+    /**
+     * @brief A map from a function of seconds to [0, 1] across the range it is read over.
+     *
+     * It has no handles. Taking another shape keeps its outline, as from any other,
+     * and lets the function go.
+     *
+     * @code
+     * source->set_tap_curve(0, TimeCurve::of(Kinesis::TimeMaps::triangle(0.2, 0.8, 0.5, 0.2), 4.0));
+     * source->set_tap_curve(0, TimeCurve::of([](double t) { return 0.5 + 0.4 * std::sin(t); }, 6.28));
+     * @endcode
+     *
+     * @param fn      Read from 0 seconds on.
+     * @param seconds How long one pass lasts, and when a cycling one starts again.
+     * @param cycle   Start again every @p seconds, else go on as the map does.
+     * @param call    The described function @p fn was made by, so a Reflect::FunctionTable can make it
+     *                again. Empty for a lambda.
+     */
+    [[nodiscard]] static TimeCurve of(Kinesis::TimeMap fn, double seconds, bool cycle = true,
+        Reflect::FunctionCall call = {});
+
+    /** @brief A map from any callable taking seconds, as of(Kinesis::TimeMap, ...). */
+    template <typename F>
+        requires(!std::same_as<std::remove_cvref_t<F>, Kinesis::TimeMap>
+            && std::is_invocable_r_v<double, F&, const double&>)
+    [[nodiscard]] static TimeCurve of(F&& fn, double seconds, bool cycle = true, Reflect::FunctionCall call = {})
+    {
+        return of(Kinesis::TimeMap { .fn = std::forward<F>(fn) }, seconds, cycle, std::move(call));
+    }
 
     /** @brief Take another shape. Points and Drawn keep the outline of the one before. */
     void become(TimeShape next);
