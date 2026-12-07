@@ -127,7 +127,7 @@ if(WIN32)
     install(PROGRAMS ${CMAKE_SOURCE_DIR}/scripts/lila.ps1 DESTINATION bin)
 endif()
 
-install(TARGETS mayaflux_reflect mayaflux_signatures RUNTIME DESTINATION bin)
+install(TARGETS mayaflux_reflect mayaflux_signatures mayaflux_precompile RUNTIME DESTINATION bin)
 
 install(TARGETS MayaFluxHost
     RUNTIME DESTINATION bin

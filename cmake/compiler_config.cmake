@@ -65,3 +65,40 @@ elseif(MSVC)
                 "AVX, AVX2 and FMA support enabled for x86_64 architecture")
     endif()
 endif()
+
+function(mayaflux_jit_flag_list name)
+    set(_items "")
+    foreach(_flag IN LISTS ARGN)
+        list(APPEND _items "\"${_flag}\"")
+    endforeach()
+    list(LENGTH _items _count)
+    list(JOIN _items ", " _joined)
+    set(MAYAFLUX_JIT_${name}_FLAGS "${_joined}" PARENT_SCOPE)
+    set(MAYAFLUX_JIT_${name}_COUNT "${_count}" PARENT_SCOPE)
+endfunction()
+
+set(_jit_base -std=c++23)
+if(MAYAFLUX_X86_AVX2_ENABLED)
+    list(APPEND _jit_base -mavx -mavx2 -mfma)
+endif()
+if(UNIX AND NOT APPLE)
+    list(APPEND _jit_base -mcmodel=large -fPIC -fPIE)
+endif()
+
+set(_jit_macos "")
+if(APPLE)
+    list(APPEND _jit_macos -fexperimental-library)
+endif()
+
+set(_jit_windows "")
+if(WIN32)
+    list(APPEND _jit_windows
+        -fno-function-sections
+        -fno-data-sections
+        -fno-unique-section-names
+        -D_CRT_SECURE_NO_WARNINGS)
+endif()
+
+mayaflux_jit_flag_list(BASE ${_jit_base})
+mayaflux_jit_flag_list(MACOS ${_jit_macos})
+mayaflux_jit_flag_list(WINDOWS ${_jit_windows})

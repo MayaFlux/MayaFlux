@@ -562,6 +562,55 @@ if(NOT TARGET MayaFlux::MayaFluxHost)
 endif()
 
 # ============================================================================
+# Lila precompiled headers
+# ============================================================================
+
+option(MAYAFLUX_LILA_PCH "Precompile the MayaFlux headers for Lila when a project that links MayaFluxHost is built" ON)
+
+set(_MAYAFLUX_PRECOMPILE_TOOL "${PACKAGE_PREFIX_DIR}/bin/mayaflux_precompile${CMAKE_EXECUTABLE_SUFFIX}" CACHE INTERNAL "")
+
+function(_mayaflux_precompile_hook)
+    get_property(_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+    if(NOT MAYAFLUX_LILA_PCH OR _multi_config OR NOT EXISTS "${_MAYAFLUX_PRECOMPILE_TOOL}" OR NOT CMAKE_GENERATOR MATCHES "Ninja|Makefiles")
+        return()
+    endif()
+
+    get_property(_targets DIRECTORY "${CMAKE_SOURCE_DIR}" PROPERTY BUILDSYSTEM_TARGETS)
+    foreach(_target IN LISTS _targets)
+        get_target_property(_type ${_target} TYPE)
+        if(NOT _type STREQUAL "EXECUTABLE")
+            continue()
+        endif()
+
+        get_target_property(_libraries ${_target} LINK_LIBRARIES)
+        if(NOT _libraries OR NOT "MayaFlux::MayaFluxHost" IN_LIST _libraries)
+            continue()
+        endif()
+
+        get_target_property(_directory ${_target} RUNTIME_OUTPUT_DIRECTORY)
+        if(NOT _directory)
+            get_target_property(_directory ${_target} BINARY_DIR)
+        endif()
+        set(_pch "${_directory}/lila.pch")
+        set(_depfile "${CMAKE_BINARY_DIR}/${_target}.lila.pch.d")
+        add_custom_command(
+            OUTPUT "${_pch}"
+            BYPRODUCTS "${_pch}.inputs"
+            COMMAND "${_MAYAFLUX_PRECOMPILE_TOOL}" --output "${_pch}"
+                --depfile "${_depfile}" --depfile-target "${_pch}"
+            DEPENDS "${_MAYAFLUX_PRECOMPILE_TOOL}"
+            DEPFILE "${_depfile}"
+            COMMENT "Precompiling the MayaFlux headers for Lila (${_target})"
+            VERBATIM
+        )
+        add_custom_target(${_target}_lila_pch DEPENDS "${_pch}")
+        add_dependencies(${_target} ${_target}_lila_pch)
+    endforeach()
+endfunction()
+
+cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL _mayaflux_precompile_hook)
+
+# ============================================================================
 # Package Variables
 # ============================================================================
 

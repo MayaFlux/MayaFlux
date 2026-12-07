@@ -17,6 +17,7 @@
 #include <llvm/TargetParser/Host.h>
 
 #include <clang/AST/Type.h>
+#include <clang/Basic/Version.h>
 #include <clang/Frontend/CompilerInstance.h>
 #include <clang/Interpreter/IncrementalExecutor.h>
 #include <clang/Interpreter/Interpreter.h>
@@ -32,6 +33,8 @@
 #endif
 
 #include "MayaFlux/Transitive/Parallel/Dispatch.hpp"
+
+#include <fstream>
 
 namespace Lila {
 
@@ -81,11 +84,53 @@ namespace {
 }
 #endif
 
+namespace {
+
+    /**
+     * @brief Whether precompiled headers were built by this compiler from the files as they are now.
+     *
+     * Clang does not fail cleanly on a precompiled header it rejects: it takes the process down. So
+     * the header is checked against the record its builder wrote beside it, the compiler version and
+     * the size and time of every file it covers, before it is ever handed to clang.
+     */
+    bool precompiled_headers_current(const std::filesystem::path& pch)
+    {
+        std::ifstream record(pch.string() + ".inputs", std::ios::binary);
+        std::string line;
+        if (!std::getline(record, line) || line != "clang " + clang::getClangFullRepositoryVersion()) {
+            return false;
+        }
+
+        std::size_t checked = 0;
+        while (std::getline(record, line)) {
+            char* end = nullptr;
+            const auto size = std::strtoull(line.c_str(), &end, 10);
+            const auto ticks = std::strtoll(end, &end, 10);
+            if (*end != ' ') {
+                return false;
+            }
+
+            const std::filesystem::path input(end + 1);
+            std::error_code code;
+            if (std::filesystem::file_size(input, code) != size || code) {
+                return false;
+            }
+            const auto modified = std::filesystem::last_write_time(input, code);
+            if (code || modified.time_since_epoch().count() != ticks) {
+                return false;
+            }
+            ++checked;
+        }
+        return checked > 0;
+    }
+}
+
 struct ClangInterpreter::Impl {
     std::unique_ptr<clang::Interpreter> interpreter;
 
     std::vector<std::string> include_paths;
     std::vector<std::string> compile_flags;
+    std::vector<std::string> staged_flags;
     std::string target_triple;
 
     std::unordered_map<std::string, void*> symbol_table;
@@ -120,112 +165,45 @@ bool ClangInterpreter::initialize(bool skip_host_library_load)
     llvm::InitializeNativeTargetAsmPrinter();
     llvm::InitializeNativeTargetAsmParser();
 
-    m_impl->compile_flags.clear();
-    m_impl->compile_flags.emplace_back("-std=c++23");
-
-#if defined(MAYAFLUX_ARCH_X64) && defined(__AVX2__)
-    m_impl->compile_flags.emplace_back("-mavx");
-    m_impl->compile_flags.emplace_back("-mavx2");
-    m_impl->compile_flags.emplace_back("-mfma");
-#endif
-
-#ifdef MAYAFLUX_PLATFORM_LINUX
-    m_impl->compile_flags.emplace_back("-mcmodel=large");
-    m_impl->compile_flags.emplace_back("-fPIC");
-    m_impl->compile_flags.emplace_back("-fPIE");
-#endif
-
-    std::string pch_dir;
-    if (std::filesystem::exists(MayaFlux::Config::PCH_RUNTIME_PATH)) {
-        pch_dir = MayaFlux::Config::RUNTIME_DATA_DIR;
-        LILA_DEBUG(Emitter::INTERPRETER,
-            std::string("Using installed PCH from: ") + std::string(MayaFlux::Config::PCH_RUNTIME_PATH));
-
-    } else if (std::filesystem::exists(MayaFlux::Config::PCH_SOURCE_PATH)) {
-        pch_dir = std::string(MayaFlux::Config::SOURCE_DIR) + "/cmake";
-        LILA_DEBUG(Emitter::INTERPRETER,
-            std::string("Using source PCH from: ") + std::string(MayaFlux::Config::PCH_SOURCE_PATH));
-
-    } else {
+    auto assembled = MayaFlux::Platform::SystemConfig::interpreter_flags(m_impl->include_paths);
+    if (!assembled) {
         m_last_error = "Cannot find pch.h in runtime or source locations";
+        std::string separator = " (tried: ";
+        for (const auto& path : assembled.error().tried) {
+            m_last_error += separator + path.string();
+            separator = ", ";
+        }
+        if (!assembled.error().tried.empty()) {
+            m_last_error += ")";
+        }
         LILA_ERROR(Emitter::INTERPRETER, m_last_error);
         return false;
     }
 
-    m_impl->compile_flags.push_back("-I" + pch_dir);
-
-    const std::string& resource_dir = MayaFlux::Platform::SystemConfig::get_clang_resource_dir();
-    if (!resource_dir.empty()) {
-        m_impl->compile_flags.push_back("-resource-dir=" + resource_dir);
-        LILA_DEBUG(Emitter::INTERPRETER,
-            std::string("Using clang resource dir: ") + resource_dir);
-    } else {
-        m_impl->compile_flags.emplace_back("-resource-dir=/usr/lib/clang/22");
-        LILA_WARN(Emitter::INTERPRETER,
-            "Using default clang resource dir: /usr/lib/clang/22");
+    for (const auto& note : assembled->notes) {
+        if (note.level == MayaFlux::Platform::InterpreterFlagNote::Level::Warn) {
+            LILA_WARN(Emitter::INTERPRETER, note.text);
+        } else {
+            LILA_DEBUG(Emitter::INTERPRETER, note.text);
+        }
     }
 
-    const auto& system_includes = MayaFlux::Platform::SystemConfig::get_system_includes();
-    for (const auto& include : system_includes) {
-        m_impl->compile_flags.push_back("-isystem" + include);
+    m_impl->compile_flags = std::move(assembled->flags);
+
+    if (const auto pch = MayaFlux::Platform::SystemConfig::find_interpreter_pch()) {
+        if (!m_impl->staged_flags.empty()) {
+            LILA_WARN(Emitter::INTERPRETER, "Compile flags were added, so the precompiled headers are not used");
+        } else if (!precompiled_headers_current(*pch)) {
+            LILA_WARN(Emitter::INTERPRETER, "Precompiled headers are out of date, parsing headers from source. Rebuild the project to refresh them: " + pch->string());
+        } else {
+            m_impl->compile_flags.emplace_back("-include-pch");
+            m_impl->compile_flags.push_back(pch->string());
+            LILA_DEBUG(Emitter::INTERPRETER, "Using precompiled headers: " + pch->string());
+        }
     }
 
-#ifndef MAYAFLUX_PLATFORM_WINDOWS
-    const auto& eigen_include = MayaFlux::Platform::SystemConfig::get_dep_includes("eigen");
-    if (!eigen_include.empty()) {
-        m_impl->compile_flags.push_back("-isystem" + eigen_include);
-        LILA_DEBUG(Emitter::INTERPRETER,
-            std::string("Added Eigen include path: ") + eigen_include);
-    } else {
-        LILA_WARN(Emitter::INTERPRETER,
-            "Could not find Eigen include path - some features may not work");
-    }
-
-    const auto& freetype_include = MayaFlux::Platform::SystemConfig::get_dep_includes("freetype2");
-    if (!freetype_include.empty()) {
-        m_impl->compile_flags.push_back("-isystem" + freetype_include);
-        LILA_DEBUG(Emitter::INTERPRETER,
-            std::string("Added FreeType include path: ") + freetype_include);
-    } else {
-        LILA_WARN(Emitter::INTERPRETER,
-            "Could not find FreeType include path - some features may not work");
-    }
-#endif
-
-    const auto& magic_enum_include = MayaFlux::Platform::SystemConfig::get_dep_includes("magic_enum");
-    if (!magic_enum_include.empty()) {
-        m_impl->compile_flags.push_back("-I" + magic_enum_include);
-        LILA_DEBUG(Emitter::INTERPRETER,
-            std::string("Added magic_enum include path: ") + magic_enum_include);
-    } else {
-        LILA_WARN(Emitter::INTERPRETER,
-            "Could not find magic_enum include path - some features may not work");
-    }
-
-#ifdef MAYAFLUX_PLATFORM_MACOS
-    // CRITICAL: JIT uses Homebrew LLVM but needs macOS SDK for system headers
-    // Homebrew LLVM's libc++ requires pthread.h, sched.h, time.h, etc. from SDK
-    std::string sdk_path = MayaFlux::Platform::SystemConfig::get_macos_sdk_path();
-    if (!sdk_path.empty()) {
-        m_impl->compile_flags.push_back("-isysroot" + sdk_path);
-        LILA_DEBUG(Emitter::INTERPRETER, "Using macOS SDK: " + sdk_path);
-    } else {
-        LILA_WARN(Emitter::INTERPRETER,
-            "Could not find macOS SDK - JIT may fail to find system headers");
-    }
-    m_impl->compile_flags.emplace_back("-fexperimental-library");
-#endif
-
-    for (const auto& path : m_impl->include_paths) {
-        m_impl->compile_flags.push_back("-I" + path);
-    }
-
-#ifdef MAYAFLUX_PLATFORM_WINDOWS
-    m_impl->compile_flags.emplace_back("-fno-function-sections");
-    m_impl->compile_flags.emplace_back("-fno-data-sections");
-    m_impl->compile_flags.emplace_back("-fno-unique-section-names");
-    m_impl->compile_flags.emplace_back("-D_CRT_SECURE_NO_WARNINGS");
-#endif
+    m_impl->compile_flags.insert(m_impl->compile_flags.end(),
+        m_impl->staged_flags.begin(), m_impl->staged_flags.end());
 
     std::vector<const char*> args;
     for (const auto& flag : m_impl->compile_flags) {
@@ -431,7 +409,7 @@ bool ClangInterpreter::load_library(const std::string& path)
 
 void ClangInterpreter::add_compile_flag(const std::string& flag)
 {
-    m_impl->compile_flags.push_back(flag);
+    m_impl->staged_flags.push_back(flag);
     LILA_DEBUG(Emitter::INTERPRETER, std::string("Added compile flag: ") + flag);
 }
 

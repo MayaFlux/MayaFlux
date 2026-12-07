@@ -124,3 +124,10 @@ add_executable(mayaflux_signatures
     SignatureOutput.cpp
 )
 mayaflux_clang_tool(mayaflux_signatures)
+
+add_executable(mayaflux_precompile MayaFluxPrecompile.cpp)
+mayaflux_clang_tool(mayaflux_precompile)
+target_link_libraries(mayaflux_precompile PRIVATE Transitive_Free)
+if(WIN32)
+    target_link_options(mayaflux_precompile PRIVATE /NODEFAULTLIB:msvcrt.lib /NODEFAULTLIB:vcruntime.lib)
+endif()

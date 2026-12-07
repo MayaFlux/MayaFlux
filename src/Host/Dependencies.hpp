@@ -64,7 +64,9 @@ MAYAFLUX_HOST_API Result<std::filesystem::path> load_library_from_prefix(
  * @brief Add a compile flag to the JIT.
  *
  * Flags cannot change a session that has started, so after start_session
- * this is refused.
+ * this is refused. Any flag added also stops the session from using the
+ * project's precompiled headers (lila.pch beside the executable), so the
+ * session then parses the MayaFlux headers from source at start.
  *
  * @param flag Compiler flag, e.g. "-DMY_DEFINE".
  * @return Success, or the reason it was refused.

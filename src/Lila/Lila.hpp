@@ -117,6 +117,9 @@ public:
 
     /**
      * @brief Adds a compile flag. Takes effect only before initialize().
+     *
+     * Any flag added also stops the interpreter from using precompiled headers
+     * (lila.pch beside the executable), so it parses the MayaFlux headers from source.
      */
     void add_compile_flag(const std::string& flag);
 

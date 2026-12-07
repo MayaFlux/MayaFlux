@@ -6,9 +6,18 @@
 #include "MayaFlux/Transitive/Memory/FlatMap.hpp"
 #include "MayaFlux/Transitive/Memory/SnapshotCell.hpp"
 
+#ifdef MAYAFLUX_PLATFORM_MACOS
+#include <mach-o/dyld.h>
+#endif
+
 namespace MayaFlux::Platform {
 
 namespace fs = std::filesystem;
+
+/**
+ * @brief File name of the precompiled MayaFlux headers a project's build places beside its executable.
+ */
+inline constexpr std::string_view interpreter_pch_name = "lila.pch";
 
 #ifdef MAYAFLUX_PLATFORM_MACOS
 inline Acquired<std::filesystem::path> resolve_homebrew_prefix()
@@ -37,6 +46,9 @@ inline Acquired<std::filesystem::path> homebrew_prefix()
 }
 #endif
 
+/**
+ * @brief Fixed places this platform's tools, SDKs, libraries and headers are looked for, in order.
+ */
 struct PlatformCandidates {
     std::vector<std::string> library_dirs;
     std::vector<std::string> include_dirs;
@@ -87,6 +99,12 @@ inline std::vector<std::string> dependency_fallbacks(std::string_view leaf)
     return paths;
 }
 
+/**
+ * @brief Where a named dependency's include directory may be, tried as the vendored root, the
+ *        configured hint, the fallback paths, then each system include with each suffix.
+ *
+ * A candidate counts only if marker_file exists in it, when one is named.
+ */
 struct DependencyHint {
     std::string vendored_root;
     std::string_view env_hint;
@@ -142,6 +160,29 @@ namespace detail {
 }
 
 /**
+ * @brief One thing found, or missed, while the interpreter flags were assembled.
+ *
+ * Reported rather than logged so the caller chooses where it goes.
+ */
+struct InterpreterFlagNote {
+    enum class Level : std::uint8_t {
+        Debug,
+        Warn
+    };
+
+    Level level;
+    std::string text;
+};
+
+/**
+ * @brief The ordered compile flags for the MayaFlux headers, and what was found while building them.
+ */
+struct InterpreterFlags {
+    std::vector<std::string> flags;
+    std::vector<InterpreterFlagNote> notes;
+};
+
+/**
  * @brief Host toolchain and dependency discovery.
  *
  * Every function returns by value. Results that cost a process spawn or a
@@ -171,6 +212,32 @@ public:
 
     /** @brief The include directory of a named dependency, or empty. */
     static std::string get_dep_includes(const std::string& library_name);
+
+    /**
+     * @brief The flags the interpreter, and any precompiled header it reads, compile the MayaFlux headers with.
+     *
+     * One list for both, so they cannot disagree: a precompiled header is only readable by a compiler
+     * given the same language and target flags. The language and target flags come from Config. The
+     * rest are found on this machine: the clang resource directory, the system and dependency include
+     * directories and, on macOS, the SDK.
+     *
+     * @param include_paths Extra include directories, added after the discovered ones.
+     * @return The flags in order with what was found while building them, or why pch.h could not be found.
+     */
+    static Acquired<InterpreterFlags> interpreter_flags(const std::vector<std::string>& include_paths);
+
+    /** @brief The directory of the running executable, or empty when it cannot be found. */
+    static std::filesystem::path executable_directory();
+
+    /**
+     * @brief The precompiled MayaFlux headers beside the running executable.
+     *
+     * A project's build places them there. They are only readable by the compiler that built them
+     * and only while the headers they cover are unchanged.
+     *
+     * @return The file, or nothing when the build did not produce one.
+     */
+    static std::optional<std::filesystem::path> find_interpreter_pch();
 
     static std::string resolve_dependency_include(const DependencyHint& hint);
 
@@ -362,6 +429,140 @@ inline std::string SystemConfig::resolve_dependency_include(const DependencyHint
     }
 
     return {};
+}
+
+inline Acquired<InterpreterFlags> SystemConfig::interpreter_flags(const std::vector<std::string>& include_paths)
+{
+    using Level = InterpreterFlagNote::Level;
+
+    InterpreterFlags result;
+    const auto note = [&result](Level level, std::string text) {
+        result.notes.push_back({ .level = level, .text = std::move(text) });
+    };
+
+    for (const auto flag : Config::JIT_BASE_FLAGS) {
+        result.flags.emplace_back(flag);
+    }
+
+    std::string pch_dir;
+    const auto runtime = acquire_header_root(Config::RUNTIME_DATA_DIR, "pch.h");
+    if (runtime) {
+        pch_dir = std::string(Config::RUNTIME_DATA_DIR);
+        note(Level::Debug, std::string("Using installed PCH from: ") + std::string(Config::PCH_RUNTIME_PATH));
+    } else {
+        const auto source = acquire_header_root(fs::path(Config::SOURCE_DIR) / "cmake", "pch.h");
+        if (!source) {
+            auto tried = runtime.error().tried;
+            tried.insert(tried.end(), source.error().tried.begin(), source.error().tried.end());
+            return std::unexpected(AcquireFailure {
+                .reason = AcquireFailure::Reason::Missing,
+                .request = "pch.h",
+                .tried = std::move(tried) });
+        }
+        pch_dir = std::string(Config::SOURCE_DIR) + "/cmake";
+        note(Level::Debug, std::string("Using source PCH from: ") + std::string(Config::PCH_SOURCE_PATH));
+    }
+
+    result.flags.push_back("-I" + pch_dir);
+
+    const std::string resource_dir = get_clang_resource_dir();
+    if (!resource_dir.empty()) {
+        result.flags.push_back("-resource-dir=" + resource_dir);
+        note(Level::Debug, std::string("Using clang resource dir: ") + resource_dir);
+    } else {
+        result.flags.emplace_back("-resource-dir=/usr/lib/clang/22");
+        note(Level::Warn, "Using default clang resource dir: /usr/lib/clang/22");
+    }
+
+    for (const auto& include : get_system_includes()) {
+        result.flags.push_back("-isystem" + include);
+    }
+
+#ifndef MAYAFLUX_PLATFORM_WINDOWS
+    const std::string eigen_include = get_dep_includes("eigen");
+    if (!eigen_include.empty()) {
+        result.flags.push_back("-isystem" + eigen_include);
+        note(Level::Debug, std::string("Added Eigen include path: ") + eigen_include);
+    } else {
+        note(Level::Warn, "Could not find Eigen include path - some features may not work");
+    }
+
+    const std::string freetype_include = get_dep_includes("freetype2");
+    if (!freetype_include.empty()) {
+        result.flags.push_back("-isystem" + freetype_include);
+        note(Level::Debug, std::string("Added FreeType include path: ") + freetype_include);
+    } else {
+        note(Level::Warn, "Could not find FreeType include path - some features may not work");
+    }
+#endif
+
+    const std::string magic_enum_include = get_dep_includes("magic_enum");
+    if (!magic_enum_include.empty()) {
+        result.flags.push_back("-I" + magic_enum_include);
+        note(Level::Debug, std::string("Added magic_enum include path: ") + magic_enum_include);
+    } else {
+        note(Level::Warn, "Could not find magic_enum include path - some features may not work");
+    }
+
+#ifdef MAYAFLUX_PLATFORM_MACOS
+    const std::string sdk_path = get_macos_sdk_path();
+    if (!sdk_path.empty()) {
+        result.flags.push_back("-isysroot" + sdk_path);
+        note(Level::Debug, "Using macOS SDK: " + sdk_path);
+    } else {
+        note(Level::Warn, "Could not find macOS SDK - JIT may fail to find system headers");
+    }
+    for (const auto flag : Config::JIT_MACOS_FLAGS) {
+        result.flags.emplace_back(flag);
+    }
+#endif
+
+    for (const auto& path : include_paths) {
+        result.flags.push_back("-I" + path);
+    }
+
+    for (const auto flag : Config::JIT_WINDOWS_FLAGS) {
+        result.flags.emplace_back(flag);
+    }
+
+    return result;
+}
+
+inline std::filesystem::path SystemConfig::executable_directory()
+{
+    std::error_code ec;
+#if defined(MAYAFLUX_PLATFORM_WINDOWS)
+    char* program = nullptr;
+    if (_get_pgmptr(&program) != 0 || program == nullptr) {
+        return {};
+    }
+    return std::filesystem::path(program).parent_path();
+#elif defined(MAYAFLUX_PLATFORM_MACOS)
+    uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    std::string buffer(size, '\0');
+    if (_NSGetExecutablePath(buffer.data(), &size) != 0) {
+        return {};
+    }
+    const auto resolved = std::filesystem::weakly_canonical(buffer.c_str(), ec);
+    return ec ? std::filesystem::path {} : resolved.parent_path();
+#else
+    const auto resolved = std::filesystem::read_symlink("/proc/self/exe", ec);
+    return ec ? std::filesystem::path {} : resolved.parent_path();
+#endif
+}
+
+inline std::optional<std::filesystem::path> SystemConfig::find_interpreter_pch()
+{
+    const auto directory = executable_directory();
+    if (directory.empty()) {
+        return std::nullopt;
+    }
+    auto candidate = directory / interpreter_pch_name;
+    if (!detail::path_is_regular_file(candidate)) {
+        return std::nullopt;
+    }
+    return candidate;
 }
 
 inline std::vector<std::string> SystemConfig::get_clang_includes()
