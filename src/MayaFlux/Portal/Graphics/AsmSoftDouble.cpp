@@ -131,6 +131,8 @@ namespace {
 
             m_text += "%main = OpFunction %void None %voidfn\n";
             m_text += "%entry = OpLabel\n";
+            m_text += "%fft_i = OpVariable %fft_pf_u32 Function\n";
+            m_text += "%fft_j = OpVariable %fft_pf_u32 Function\n";
             if (projection) {
                 m_text += "%fft_acc = OpVariable %fft_pf_v2 Function\n";
                 m_text += "%fft_kidx = OpVariable %fft_pf_u32 Function\n";
@@ -145,8 +147,31 @@ namespace {
             const Id base = word("OpIAdd", offset, word("OpIMul", window_id, stride));
             const Id zero = pair(k(0), k(0));
 
-            for (uint32_t round = 0; round < points / local; ++round) {
-                const Id index = add(local_id, k(round * local));
+            const auto counted = [this](std::string_view tag, std::string_view counter, uint32_t count, const auto& body) {
+                const std::string label = "%fft_" + std::string(tag);
+                const std::string variable(counter);
+                m_text += "OpStore " + variable + " " + k(0) + "\n";
+                m_text += "OpBranch " + label + "h\n";
+                m_text += label + "h = OpLabel\n";
+                m_text += "OpLoopMerge " + label + "m " + label + "c None\n";
+                m_text += "OpBranch " + label + "t\n";
+                m_text += label + "t = OpLabel\n";
+                const Id at = ins("%u32", "OpLoad", { variable });
+                m_text += "OpBranchConditional " + ult(at, k(count)) + " " + label + "b " + label + "m\n";
+                m_text += label + "b = OpLabel\n";
+                body(at);
+                m_text += "OpBranch " + label + "c\n";
+                m_text += label + "c = OpLabel\n";
+                m_text += "OpStore " + variable + " " + add(ins("%u32", "OpLoad", { variable }), k(1)) + "\n";
+                m_text += "OpBranch " + label + "h\n";
+                m_text += label + "m = OpLabel\n";
+            };
+            const auto lane = [this, &local_id, local](const Id& round) {
+                return add(local_id, word("OpIMul", round, k(local)));
+            };
+
+            counted("lo", "%fft_i", points / local, [&](const Id& round) {
+                const Id index = lane(round);
                 const Id valid = ult(index, length);
                 const Id element = word("OpIMul", add(base, index), k(2));
                 const Id re_index = sel(valid, element, k(0));
@@ -157,17 +182,20 @@ namespace {
                 const Id destination = bit_reverse(index);
                 store_shared("%fft_re", destination, re);
                 store_shared("%fft_im", destination, im);
-            }
+            });
             barrier();
 
-            for (uint32_t stage = 1; stage <= stages; ++stage) {
-                const uint32_t half = 1U << (stage - 1);
-                for (uint32_t round = 0; round < (points / 2) / local; ++round) {
-                    const Id pair_index = add(local_id, k(round * local));
-                    const Id within = band(pair_index, k(half - 1));
-                    const Id first = add(shl(shr(pair_index, k(stage - 1)), k(stage)), within);
-                    const Id second = add(first, k(half));
-                    const Id twiddle_element = shl(shl(within, k(stages - stage)), k(1));
+            counted("sg", "%fft_i", stages, [&](const Id& below) {
+                const Id half = shl(k(1), below);
+                const Id half_mask = sub(half, k(1));
+                const Id stage = add(below, k(1));
+                const Id twiddle_shift = sub(k(stages - 1), below);
+                counted("bt", "%fft_j", (points / 2) / local, [&](const Id& round) {
+                    const Id pair_index = lane(round);
+                    const Id within = band(pair_index, half_mask);
+                    const Id first = add(shl(shr(pair_index, below), stage), within);
+                    const Id second = add(first, half);
+                    const Id twiddle_element = shl(shl(within, twiddle_shift), k(1));
                     const Id wr = load_global(twiddle, twiddle_element);
                     const Id wi = load_global(twiddle, add(twiddle_element, k(1)));
 
@@ -183,89 +211,83 @@ namespace {
                     store_shared("%fft_im", first, addf(x0i, ti));
                     store_shared("%fft_re", second, addf(x0r, negf(tr)));
                     store_shared("%fft_im", second, addf(x0i, negf(ti)));
-                }
+                });
                 barrier();
-            }
+            });
 
             if (projection) {
                 const uint32_t bins = points / 2 + 1;
-                const uint32_t power_rounds = (bins + local - 1) / local;
-                for (uint32_t round = 0; round < power_rounds; ++round) {
-                    const std::string tag = std::to_string(round);
-                    const Id bin = add(local_id, k(round * local));
+                counted("po", "%fft_i", (bins + local - 1) / local, [&](const Id& round) {
+                    const Id bin = lane(round);
                     const Id inside = ult(bin, k(bins));
-                    m_text += "OpSelectionMerge %fft_pm" + tag + " None\n";
-                    m_text += "OpBranchConditional " + inside + " %fft_pw" + tag + " %fft_pm" + tag + "\n";
-                    m_text += "%fft_pw" + tag + " = OpLabel\n";
+                    m_text += "OpSelectionMerge %fft_pm None\n";
+                    m_text += "OpBranchConditional " + inside + " %fft_pw %fft_pm\n";
+                    m_text += "%fft_pw = OpLabel\n";
                     const Id re = mulf(load_shared("%fft_re", bin), scale);
                     const Id im = mulf(load_shared("%fft_im", bin), scale);
                     store_shared("%fft_re", bin, addf(mulf(re, re), mulf(im, im)));
-                    m_text += "OpBranch %fft_pm" + tag + "\n";
-                    m_text += "%fft_pm" + tag + " = OpLabel\n";
-                }
+                    m_text += "OpBranch %fft_pm\n";
+                    m_text += "%fft_pm = OpLabel\n";
+                });
                 barrier();
 
-                const uint32_t rows_rounds = (descriptors + local - 1) / local;
                 const Id result_base = word("OpIMul", window_id, k(descriptors));
-                for (uint32_t round = 0; round < rows_rounds; ++round) {
-                    const std::string tag = std::to_string(round);
-                    const Id row = add(local_id, k(round * local));
+                counted("ro", "%fft_i", (descriptors + local - 1) / local, [&](const Id& round) {
+                    const Id row = lane(round);
                     const Id inside = ult(row, k(descriptors));
-                    m_text += "OpSelectionMerge %fft_dm" + tag + " None\n";
-                    m_text += "OpBranchConditional " + inside + " %fft_dw" + tag + " %fft_dm" + tag + "\n";
-                    m_text += "%fft_dw" + tag + " = OpLabel\n";
+                    m_text += "OpSelectionMerge %fft_dm None\n";
+                    m_text += "OpBranchConditional " + inside + " %fft_dw %fft_dm\n";
+                    m_text += "%fft_dw = OpLabel\n";
                     m_text += "OpStore %fft_acc " + zero + "\n";
                     m_text += "OpStore %fft_kidx " + k(0) + "\n";
-                    m_text += "OpBranch %fft_lh" + tag + "\n";
-                    m_text += "%fft_lh" + tag + " = OpLabel\n";
-                    m_text += "OpLoopMerge %fft_lm" + tag + " %fft_lc" + tag + " None\n";
-                    m_text += "OpBranch %fft_lt" + tag + "\n";
-                    m_text += "%fft_lt" + tag + " = OpLabel\n";
+                    m_text += "OpBranch %fft_lh\n";
+                    m_text += "%fft_lh = OpLabel\n";
+                    m_text += "OpLoopMerge %fft_lm %fft_lc None\n";
+                    m_text += "OpBranch %fft_lt\n";
+                    m_text += "%fft_lt = OpLabel\n";
                     const Id bin_now = ins("%u32", "OpLoad", { "%fft_kidx" });
                     const Id more = ult(bin_now, k(bins));
-                    m_text += "OpBranchConditional " + more + " %fft_lb" + tag + " %fft_lm" + tag + "\n";
-                    m_text += "%fft_lb" + tag + " = OpLabel\n";
+                    m_text += "OpBranchConditional " + more + " %fft_lb %fft_lm\n";
+                    m_text += "%fft_lb = OpLabel\n";
                     const Id weight = load_global(weights, add(word("OpIMul", row, k(bins)), bin_now));
                     const Id power_now = load_shared("%fft_re", bin_now);
                     const Id running = ins("%v2u32", "OpLoad", { "%fft_acc" });
                     m_text += "OpStore %fft_acc " + addf(running, mulf(weight, power_now)) + "\n";
-                    m_text += "OpBranch %fft_lc" + tag + "\n";
-                    m_text += "%fft_lc" + tag + " = OpLabel\n";
+                    m_text += "OpBranch %fft_lc\n";
+                    m_text += "%fft_lc = OpLabel\n";
                     const Id next = add(ins("%u32", "OpLoad", { "%fft_kidx" }), k(1));
                     m_text += "OpStore %fft_kidx " + next + "\n";
-                    m_text += "OpBranch %fft_lh" + tag + "\n";
-                    m_text += "%fft_lm" + tag + " = OpLabel\n";
+                    m_text += "OpBranch %fft_lh\n";
+                    m_text += "%fft_lm = OpLabel\n";
                     store_global(result, add(result_base, row), ins("%v2u32", "OpLoad", { "%fft_acc" }));
-                    m_text += "OpBranch %fft_dm" + tag + "\n";
-                    m_text += "%fft_dm" + tag + " = OpLabel\n";
-                }
+                    m_text += "OpBranch %fft_dm\n";
+                    m_text += "%fft_dm = OpLabel\n";
+                });
             } else if (!power) {
                 const Id out_base = word("OpIMul", window_id, k(points * 2));
-                for (uint32_t round = 0; round < points / local; ++round) {
-                    const Id bin = add(local_id, k(round * local));
+                counted("co", "%fft_i", points / local, [&](const Id& round) {
+                    const Id bin = lane(round);
                     const Id re = mulf(load_shared("%fft_re", bin), scale);
                     const Id im = mulf(load_shared("%fft_im", bin), scale);
                     const Id element = add(out_base, shl(bin, k(1)));
                     store_global(result, element, re);
                     store_global(result, add(element, k(1)), im);
-                }
+                });
             } else {
                 const uint32_t bins = points / 2 + 1;
-                const uint32_t rounds = (bins + local - 1) / local;
                 const Id out_base = word("OpIMul", window_id, k(bins));
-                for (uint32_t round = 0; round < rounds; ++round) {
-                    const std::string tag = std::to_string(round);
-                    const Id bin = add(local_id, k(round * local));
+                counted("po", "%fft_i", (bins + local - 1) / local, [&](const Id& round) {
+                    const Id bin = lane(round);
                     const Id inside = ult(bin, k(bins));
-                    m_text += "OpSelectionMerge %fft_pm" + tag + " None\n";
-                    m_text += "OpBranchConditional " + inside + " %fft_pw" + tag + " %fft_pm" + tag + "\n";
-                    m_text += "%fft_pw" + tag + " = OpLabel\n";
+                    m_text += "OpSelectionMerge %fft_pm None\n";
+                    m_text += "OpBranchConditional " + inside + " %fft_pw %fft_pm\n";
+                    m_text += "%fft_pw = OpLabel\n";
                     const Id re = mulf(load_shared("%fft_re", bin), scale);
                     const Id im = mulf(load_shared("%fft_im", bin), scale);
                     store_global(result, add(out_base, bin), addf(mulf(re, re), mulf(im, im)));
-                    m_text += "OpBranch %fft_pm" + tag + "\n";
-                    m_text += "%fft_pm" + tag + " = OpLabel\n";
-                }
+                    m_text += "OpBranch %fft_pm\n";
+                    m_text += "%fft_pm = OpLabel\n";
+                });
             }
 
             m_text += "OpReturn\n";
@@ -279,9 +301,9 @@ namespace {
             globals += "%fft_re = OpVariable %fft_p_arr Workgroup\n";
             globals += "%fft_im = OpVariable %fft_p_arr Workgroup\n";
             globals += "%fft_p_sh = OpTypePointer Workgroup %v2u32\n";
+            globals += "%fft_pf_u32 = OpTypePointer Function %u32\n";
             if (projection) {
                 globals += "%fft_pf_v2 = OpTypePointer Function %v2u32\n";
-                globals += "%fft_pf_u32 = OpTypePointer Function %u32\n";
             }
             globals += "\n";
             return declarations() + globals + m_text;
