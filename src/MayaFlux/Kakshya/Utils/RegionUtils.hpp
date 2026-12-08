@@ -201,17 +201,8 @@ std::vector<std::vector<T>> extract_group_data(
             if (result.empty())
                 result.resize(region_data.size());
 
-            auto channel_pairs = std::views::zip(result, region_data);
-            auto total_sizes = channel_pairs | std::views::transform([](auto&& pair) {
-                return std::get<0>(pair).size() + std::get<1>(pair).size();
-            });
-
-            size_t i = 0;
-            for (auto size : total_sizes) {
-                result[i].reserve(size);
-                std::ranges::copy(region_data[i],
-                    std::back_inserter(result[i]));
-                ++i;
+            for (auto&& [gathered, piece] : std::views::zip(result, region_data)) {
+                gathered.insert(gathered.end(), piece.begin(), piece.end());
             }
         }
     }

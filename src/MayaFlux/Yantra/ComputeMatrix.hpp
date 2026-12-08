@@ -418,11 +418,10 @@ public:
      * is destroyed. No thread management is required by the caller.
      *
      * @code
-     * matrix->with_async(make_granular_input(container),
+     * matrix->with_async(ContainerIO { container },
      *     [](auto chain) {
-     *         return chain.then<SegmentOp>("segment")
-     *                     .then<AttributeOp>("attribute")
-     *                     .then<SortOp>("sort")
+     *         return chain.then<ContainerGroupFeatureExtractor>("pieces")
+     *                     .then<RegionSelector>("order")
      *                     .to_io();
      *     },
      *     [ex](Datum<Kakshya::RegionGroup> result) {

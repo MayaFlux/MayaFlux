@@ -217,10 +217,27 @@ protected:
             auto [numeric_data, info] = OperationHelper::extract_structured_double(const_cast<input_type&>(input));
             DataStructureInfo structure_info = info;
 
+            std::vector<std::vector<double>> split;
+            if constexpr (std::is_same_v<OutputType, Kakshya::RegionGroup>
+                && std::is_same_v<InputType, std::shared_ptr<Kakshya::SignalSourceContainer>>) {
+                if (input.data) {
+                    const auto& structure = input.data->get_structure();
+                    const auto count = static_cast<size_t>(structure.get_channel_count());
+                    if (structure.organization == Kakshya::OrganizationStrategy::INTERLEAVED && count > 1 && numeric_data.size() == 1) {
+                        split = Kakshya::deinterleave_channels(std::span<const double>(numeric_data.front()), count);
+                    }
+                }
+            }
+
             std::vector<std::span<const double>> channels;
-            channels.reserve(numeric_data.size());
-            for (auto& s : numeric_data)
-                channels.emplace_back(s.data(), s.size());
+            if (!split.empty()) {
+                for (const auto& s : split)
+                    channels.emplace_back(s.data(), s.size());
+            } else {
+                channels.reserve(numeric_data.size());
+                for (auto& s : numeric_data)
+                    channels.emplace_back(s.data(), s.size());
+            }
 
             const auto spans = intervals_of(channels, cfg);
 
@@ -360,7 +377,7 @@ using RegionFeatureExtractor = FeatureExtractor<Kakshya::Region, std::vector<std
 /// Regions out: DataVariant -> RegionGroup, the ranges the method picks as regions over every channel
 using GroupFeatureExtractor = FeatureExtractor<std::vector<Kakshya::DataVariant>, Kakshya::RegionGroup>;
 
-/// Regions out of a container: SignalContainer -> RegionGroup, in the container's frames
+/// Regions out of a container: SignalContainer -> RegionGroup, in the container's frames, an interleaved one split into its channels first
 using ContainerGroupFeatureExtractor = FeatureExtractor<std::shared_ptr<Kakshya::SignalSourceContainer>, Kakshya::RegionGroup>;
 
 /// Variant feature extractor: DataVariant -> DataVariant
