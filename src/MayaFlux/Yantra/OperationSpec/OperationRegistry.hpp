@@ -112,7 +112,7 @@ public:
      * registered under the enum that selector takes. A config without one leaves the
      * implementation listed in entries(), where it can be made, but resolve() and so a
      * grammar signature do not find it. Implementations built from their config are
-     * constructed by it.
+     * constructed by it. Adding a class already added changes nothing.
      *
      * @param assets Files the default settings read, kept on the entry.
      */
@@ -121,6 +121,10 @@ public:
     OperationRegistry& add(int priority = 50, std::vector<std::string> assets = {})
     {
         const std::type_index type { typeid(Op) };
+        if (std::ranges::find(m_added, type) != m_added.end()) {
+            return *this;
+        }
+        m_added.push_back(type);
         const bool listed = std::ranges::any_of(m_entries, [type](const Entry& entry) { return entry.type == type; });
         Op::supports::each([&]<typename Config>() {
             using Selection = selection_t<Config>;
@@ -317,6 +321,7 @@ private:
     using Registration = std::function<std::optional<Binding>(const ComputationSignature&, const OperationConfig*)>;
     std::vector<Registration> m_registrations;
     std::vector<Entry> m_entries;
+    std::vector<std::type_index> m_added;
 };
 
 /**
