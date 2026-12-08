@@ -118,6 +118,7 @@ struct VoicedWorkflow::State {
     AudioSubject subject; ///< The streams held, and what is done to them
     std::vector<std::shared_ptr<AudioPlayer>> views;
     std::vector<uint32_t> fixed;
+    std::vector<uint32_t> toolbar_ids; ///< The toolbar's buttons and status, made again alone when only what it shows changes
     Label status;
     size_t first_shown { 0 };
     size_t last_start { 0 };
@@ -161,7 +162,10 @@ struct VoicedWorkflow::State {
     std::vector<uint32_t> menu_ids; ///< The open menu's elements
     std::array<float, 2> menu_left {}; ///< Where the Plots and Actions buttons start
     bool unmarking { false }; ///< The mark button reads "Unmark", a mark being taken
-    bool editable { false }; ///< The edit button is shown, a time and a band being selected
+    bool editable { false }; ///< The edit button is shown, something being selected
+    bool actionable { false }; ///< The Actions button is shown, as has_actions() says
+    bool focusable { false }; ///< The Focus button is shown, as zoomed() says
+    bool marking { false }; ///< The Mark button is shown, as markable() says
     Forma::Located<std::string> toolbar_parts;
     Forma::Located<std::string> menu_parts;
     std::shared_ptr<Common::AnalysisView> analysis_view; ///< The methods that can be drawn, in the column
@@ -238,17 +242,29 @@ struct VoicedWorkflow::State {
 
     void chrome();
 
+    /** Make the toolbar again: its buttons, which follow the selection, curves, stack and groups, and the status text. Views are left as they are. */
+    void build_toolbar();
+
     [[nodiscard]] std::vector<MenuRow> menu_rows(Menu which) const;
 
     void drop_menu();
 
     void close_menu();
 
-    /** Whether the active source has both a time and a band of the spectrum selected, which is what an edit is made of. */
+    /** Whether the active source has a time or a band of the spectrum selected, which is what an edit is made of. */
     [[nodiscard]] bool selection_editable() const;
+
+    /** Whether the Actions menu is offered: a time or a band selected, a curve drawn, or a region marked. */
+    [[nodiscard]] bool has_actions() const;
+
+    /** Whether the active source is zoomed in time, so Focus has a stretch narrower than the whole to analyse. */
+    [[nodiscard]] bool zoomed() const;
 
     /** Whether the selection is exactly the region taken, which is what "Unmark" would remove. */
     [[nodiscard]] bool marked_now() const;
+
+    /** Whether the active source has a time selected, which is what Mark marks. */
+    [[nodiscard]] bool markable() const;
 
     /** The open menu, in rows under its button, over everything else. */
     void build_menu();
@@ -269,9 +285,6 @@ struct VoicedWorkflow::State {
 
     /** The render pane's lanes: those ticked there, in the order held. */
     std::vector<std::string> render_picked_lanes();
-
-    /** The toolbar's Record: stops a recording, else opens the render pane, and once it is open records by its path. */
-    void record_pressed();
 
     /** The render pane's record: stops a recording, else starts one by the pane's path. */
     void record_now();

@@ -68,7 +68,7 @@ Kinesis::AABB2D VoicedWorkflow::State::toolbar_box(float from, float to) const
 void VoicedWorkflow::State::button(const Kinesis::AABB2D& box, const std::string& name, std::function<void(State&)> act,
     const glm::vec4& color)
 {
-    View::button(*surface, metrics, fixed, box, name, [weak = self, act = std::move(act)] {
+    View::button(*surface, metrics, toolbar_ids, box, name, [weak = self, act = std::move(act)] {
         if (const auto state = weak.lock(); state && !state->closed) {
             act(*state);
         } }, color);
@@ -80,6 +80,95 @@ void VoicedWorkflow::State::show_plot(size_t plot, bool shown_now)
         plots[plot] = shown_now;
         rechrome = true;
     }
+}
+
+void VoicedWorkflow::State::build_toolbar()
+{
+    surface->destroy(toolbar_ids);
+    float at = -1.0F + metrics.margin.x;
+    Portal::Text::load_icon_font();
+    const auto icon = [this, &at](Portal::Text::Icon which, std::span<const glm::vec2> shape, void (*act)(State&)) {
+        const auto text = Portal::Text::icon(which);
+        const float wide = text ? metrics.width_of(*text) : 1.6F * metrics.row * metrics.pixel.x / metrics.pixel.y;
+        const auto box = toolbar_box(at, at + wide);
+        if (text) {
+            button(box, *text, act);
+        } else {
+            button(box, "", act);
+            View::glyph(*surface, toolbar_ids, box, shape);
+        }
+        at += wide + metrics.gap.x;
+    };
+    icon(Portal::Text::Icon::Play, Common::k_play_shape, [](State& state) { state.subject.play(); });
+    icon(Portal::Text::Icon::Stop, Common::k_stop_shape, [](State& state) { state.subject.stop_all(); });
+    icon(Portal::Text::Icon::ChevronUp, Common::k_up_shape, [](State& state) { state.scroll(-1); });
+    icon(Portal::Text::Icon::ChevronDown, Common::k_down_shape, [](State& state) { state.scroll(1); });
+
+    toolbar_parts.clear();
+    unmarking = marked_now();
+    editable = selection_editable();
+    actionable = has_actions();
+    focusable = zoomed();
+    marking = markable();
+    if (!actionable && menu_open == Menu::Actions) {
+        menu_open = Menu::None;
+    }
+    using Act = void (*)(State&);
+    const auto tool = [this, &at](const std::string& name, const std::string& caption, Act act, const glm::vec4& color) {
+        const auto box = toolbar_box(at, at + metrics.width_of(caption));
+        button(box, caption, act, color);
+        toolbar_parts.add(name, box);
+        at = box.max.x + metrics.gap.x;
+    };
+    const glm::vec4 plain = Common::palette().control;
+    const glm::vec4 lit = Common::palette().chosen_edge;
+
+    tool("+", "+", [](State& state) { static_cast<void>(state.capture({})); }, plain);
+    tool("-", "-", [](State& state) { static_cast<void>(state.remove(state.subject.active)); }, plain);
+    if (marking) {
+        const std::string mark_name = unmarking ? "Unmark" : "Mark";
+        tool(mark_name, mark_name, [](State& state) {
+            if (state.marked_now()) {
+                state.subject.erase();
+            } else {
+                state.subject.mark();
+            } }, plain);
+    }
+
+    tool("Render", "Render", [](State& state) { state.show_render(!state.render_open()); }, render_open() || recording ? lit : plain);
+
+    if (editor_tools) {
+        if (focusable) {
+            tool("Focus", "Focus", [](State& state) { static_cast<void>(state.focus()); }, plain);
+        }
+        if (editable) {
+            tool("Edit", "Edit", [](State& state) { state.show_edit(!state.edit_shown); }, edit_shown ? lit : plain);
+        }
+
+        at += metrics.gap.x;
+        menu_left[0] = at;
+        tool("Plots", "Plots " + Portal::Text::icon_or(menu_open == Menu::Plots ? Portal::Text::Icon::ChevronUp : Portal::Text::Icon::ChevronDown, menu_open == Menu::Plots ? "^" : "v"), [](State& state) {
+            state.menu_open = state.menu_open == Menu::Plots ? Menu::None : Menu::Plots;
+            state.rechrome = true; }, menu_open == Menu::Plots ? lit : plain);
+        if (actionable) {
+            menu_left[1] = at;
+            tool("Actions", "Actions " + Portal::Text::icon_or(menu_open == Menu::Actions ? Portal::Text::Icon::ChevronUp : Portal::Text::Icon::ChevronDown, menu_open == Menu::Actions ? "^" : "v"), [](State& state) {
+                state.menu_open = state.menu_open == Menu::Actions ? Menu::None : Menu::Actions;
+                state.rechrome = true; }, menu_open == Menu::Actions ? lit : plain);
+        }
+
+        at += metrics.gap.x;
+        tool("operations", "operations", [](State& state) {
+            if (state.column_shown) {
+                state.close_operations();
+            } else {
+                static_cast<void>(state.open_operations());
+            } }, column_shown ? lit : plain);
+        at -= metrics.gap.x;
+    }
+
+    status_left = at + metrics.gap.x;
+    status = View::label(*surface, metrics, toolbar_ids, toolbar_box(status_left, 1.0F - metrics.margin.x), " ");
 }
 
 void VoicedWorkflow::State::chrome()
@@ -120,78 +209,7 @@ void VoicedWorkflow::State::chrome()
     fixed.push_back(Forma::Pastelle::ground(*surface,
         Forma::Pastelle::Paper { .base = look.ground, .shade = look.mottle, .thread = look.control }));
 
-    float at = -1.0F + metrics.margin.x;
-    Portal::Text::load_icon_font();
-    const auto icon = [this, &at](Portal::Text::Icon which, std::span<const glm::vec2> shape, void (*act)(State&)) {
-        const auto text = Portal::Text::icon(which);
-        const float wide = text ? metrics.width_of(*text) : 1.6F * metrics.row * metrics.pixel.x / metrics.pixel.y;
-        const auto box = toolbar_box(at, at + wide);
-        if (text) {
-            button(box, *text, act);
-        } else {
-            button(box, "", act);
-            View::glyph(*surface, fixed, box, shape);
-        }
-        at += wide + metrics.gap.x;
-    };
-    icon(Portal::Text::Icon::Play, Common::k_play_shape, [](State& state) { state.subject.play(); });
-    icon(Portal::Text::Icon::Stop, Common::k_stop_shape, [](State& state) { state.subject.stop_all(); });
-    icon(Portal::Text::Icon::ChevronUp, Common::k_up_shape, [](State& state) { state.scroll(-1); });
-    icon(Portal::Text::Icon::ChevronDown, Common::k_down_shape, [](State& state) { state.scroll(1); });
-
-    toolbar_parts.clear();
-    unmarking = marked_now();
-    editable = selection_editable();
-    using Act = void (*)(State&);
-    const auto tool = [this, &at](const std::string& name, const std::string& caption, Act act, const glm::vec4& color) {
-        const auto box = toolbar_box(at, at + metrics.width_of(caption));
-        button(box, caption, act, color);
-        toolbar_parts.add(name, box);
-        at = box.max.x + metrics.gap.x;
-    };
-    const glm::vec4 plain = Common::palette().control;
-    const glm::vec4 lit = Common::palette().chosen_edge;
-
-    tool("+", "+", [](State& state) { static_cast<void>(state.capture({})); }, plain);
-    tool("-", "-", [](State& state) { static_cast<void>(state.remove(state.subject.active)); }, plain);
-    const std::string mark_name = unmarking ? "Unmark" : "Mark";
-    tool(mark_name, mark_name, [](State& state) {
-        if (state.marked_now()) {
-            state.subject.erase();
-        } else {
-            state.subject.mark();
-        } }, plain);
-
-    tool("Record", recording ? "Stop rec" : "Record", [](State& state) { state.record_pressed(); }, recording ? lit : plain);
-
-    if (editor_tools) {
-        tool("Focus", "Focus", [](State& state) { static_cast<void>(state.focus()); }, plain);
-        if (editable) {
-            tool("Edit", "Edit", [](State& state) { state.show_edit(!state.edit_shown); }, edit_shown ? lit : plain);
-        }
-
-        at += metrics.gap.x;
-        menu_left[0] = at;
-        tool("Plots", "Plots " + Portal::Text::icon_or(menu_open == Menu::Plots ? Portal::Text::Icon::ChevronUp : Portal::Text::Icon::ChevronDown, menu_open == Menu::Plots ? "^" : "v"), [](State& state) {
-            state.menu_open = state.menu_open == Menu::Plots ? Menu::None : Menu::Plots;
-            state.rechrome = true; }, menu_open == Menu::Plots ? lit : plain);
-        menu_left[1] = at;
-        tool("Actions", "Actions " + Portal::Text::icon_or(menu_open == Menu::Actions ? Portal::Text::Icon::ChevronUp : Portal::Text::Icon::ChevronDown, menu_open == Menu::Actions ? "^" : "v"), [](State& state) {
-            state.menu_open = state.menu_open == Menu::Actions ? Menu::None : Menu::Actions;
-            state.rechrome = true; }, menu_open == Menu::Actions ? lit : plain);
-
-        at += metrics.gap.x;
-        tool("operations", "operations", [](State& state) {
-            if (state.column_shown) {
-                state.close_operations();
-            } else {
-                static_cast<void>(state.open_operations());
-            } }, column_shown ? lit : plain);
-        at -= metrics.gap.x;
-    }
-
-    status_left = at + metrics.gap.x;
-    status = View::label(*surface, metrics, fixed, toolbar_box(status_left, 1.0F - metrics.margin.x), " ");
+    build_toolbar();
     if (editor_tools && analysis_shown && !stack_shown && !column_shown) {
         if (!analysis_view) {
             analysis_view = make_analysis_view();
@@ -313,8 +331,6 @@ std::vector<VoicedWorkflow::State::MenuRow> VoicedWorkflow::State::menu_rows(Men
     } else if (which == Menu::Actions) {
         rows.push_back({ .label = "Stack", .checked = stack_shown,
             .act = [](State& state) { state.show_stack(!state.stack_shown); }, .closes = true });
-        rows.push_back({ .label = "Render", .checked = render_open(),
-            .act = [](State& state) { state.show_render(!state.render_open()); }, .closes = true });
         rows.push_back({ .label = "Regions", .checked = regions_shown,
             .act = [](State& state) { state.show_regions(!state.regions_shown); }, .closes = true });
         rows.push_back({ .label = "Apply", .checked = std::nullopt,
@@ -340,7 +356,25 @@ void VoicedWorkflow::State::close_menu()
 
 bool VoicedWorkflow::State::selection_editable() const
 {
-    return subject.active && subject.active->selected && subject.active->band;
+    return subject.active && (subject.active->selected || subject.active->band);
+}
+
+bool VoicedWorkflow::State::has_actions() const
+{
+    const auto& here = subject.active;
+    return here
+        && (here->selected || here->band || here->level.drawn || here->target.drawn || (here->marked && !here->marked->regions.empty()));
+}
+
+bool VoicedWorkflow::State::markable() const
+{
+    return subject.active && subject.active->selected;
+}
+
+bool VoicedWorkflow::State::zoomed() const
+{
+    const auto& here = subject.active;
+    return here && here->view.second > here->view.first && (here->view.first != 0 || here->view.second < here->length);
 }
 
 bool VoicedWorkflow::State::marked_now() const
@@ -661,13 +695,15 @@ void VoicedWorkflow::State::tick()
     }
     const auto extent = surface->extent();
     const bool resized = extent != built_extent && extent.x > 0 && extent.y > 0;
-    if (unmarking != marked_now() || editable != selection_editable()) {
-        rechrome = true;
-    }
     const bool redone = std::exchange(rechrome, false) || resized || editor_tools != editing_active();
+    bool retooled = false;
     if (redone) {
         chrome();
         rearrange = true;
+    } else if (unmarking != marked_now() || editable != selection_editable() || actionable != has_actions() || focusable != zoomed() || marking != markable()) {
+        build_toolbar();
+        describe();
+        retooled = true;
     }
     const bool arranged = std::exchange(rearrange, false) || added;
     if (arranged) {
@@ -676,7 +712,7 @@ void VoicedWorkflow::State::tick()
     release_removed();
     if (menu_open == Menu::None || !editor_tools) {
         drop_menu();
-    } else if (menu_ids.empty() || arranged || redone) {
+    } else if (menu_ids.empty() || arranged || redone || retooled) {
         build_menu();
     }
     if (column) {
@@ -882,6 +918,7 @@ void VoicedWorkflow::State::close()
         regions_operations.reset();
     }
     surface->destroy(fixed);
+    surface->destroy(toolbar_ids);
     Forma::destroy(*surface, anchor);
 }
 

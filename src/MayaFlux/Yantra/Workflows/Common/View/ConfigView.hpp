@@ -77,6 +77,12 @@ public:
 
     [[nodiscard]] AccessorTree& tree() { return m_values->tree(); }
 
+    /**
+     * @brief Give the buttons under the stage new names and acts, such as a "record" that reads "stop" once
+     *        recording. They are laid out again on the next follow().
+     */
+    void set_actions(std::vector<ConfigAction> actions);
+
 private:
     /** Which grip holds a number on the stage. */
     enum class Held : uint8_t {
@@ -188,6 +194,9 @@ public:
     ConfigWindow& operator=(ConfigWindow&&) = delete;
 
     [[nodiscard]] bool open() const;
+
+    /** @brief As ConfigView::set_actions, for the view in the window. */
+    void set_actions(std::vector<ConfigAction> actions);
 
 private:
     struct State;

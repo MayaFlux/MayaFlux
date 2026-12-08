@@ -123,17 +123,6 @@ std::vector<std::string> VoicedWorkflow::State::render_picked_lanes()
     return subject.render_lanes(picked, *render_settings);
 }
 
-void VoicedWorkflow::State::record_pressed()
-{
-    if (recording) {
-        stop_recording();
-    } else if (render_open()) {
-        record_now();
-    } else {
-        show_render(true);
-    }
-}
-
 void VoicedWorkflow::State::record_now()
 {
     if (recording) {
@@ -168,6 +157,9 @@ bool VoicedWorkflow::State::start_recording(const Common::SoundRenderConfig& con
     recording_seconds = config.seconds;
     recording_path = config.path;
     rechrome = true;
+    if (render_window) {
+        render_window->set_actions(render_actions());
+    }
     say("recording to " + config.path);
     return true;
 }
@@ -182,6 +174,9 @@ void VoicedWorkflow::State::stop_recording()
         options.io->stop_audio_capture(id);
     }
     rechrome = true;
+    if (render_window && !closed) {
+        render_window->set_actions(render_actions());
+    }
     if (closed) {
         note = "recorded " + recording_path;
     } else {
@@ -328,7 +323,7 @@ std::vector<Common::ConfigAction> VoicedWorkflow::State::render_actions()
         { .name = "render regions", .run = act([](State& state) { state.render_chosen(); }) },
         { .name = "render lanes", .run = act([](State& state) { static_cast<void>(state.render_picked_lanes()); }) },
         { .name = "render taps", .run = act([](State& state) { static_cast<void>(state.subject.render_taps(*state.render_settings)); }) },
-        { .name = recording ? "stop recording" : "record", .run = act([](State& state) { state.record_now(); }) },
+        { .name = recording ? "stop" : "record", .run = act([](State& state) { state.record_now(); }) },
     };
 }
 

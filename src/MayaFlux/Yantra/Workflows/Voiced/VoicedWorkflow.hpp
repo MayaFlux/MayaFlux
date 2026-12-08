@@ -459,7 +459,7 @@ public:
 
     [[nodiscard]] bool recording() const;
 
-    /** @brief The settings the render pane edits, and the toolbar's Record and the pane's buttons render by. */
+    /** @brief The settings the render pane edits, which its buttons render and record by. */
     [[nodiscard]] std::shared_ptr<Common::SoundRenderConfig> render_config() const;
 
     /**
@@ -477,9 +477,8 @@ public:
      * "overlap_add" and "crossfade", for the group chosen in the regions pane, under "lanes" a tick for each lane held,
      * and under "recording" the seconds a recording lasts. Its buttons "render regions",
      * "render lanes", "render taps" and "record" render the chosen group, the ticked lanes and the taps, and start
-     * or stop a recording of the engine output.
-     * The regions pane's "render", the toolbar's "Record" (which records at once when the pane is already open) and the
-     * Actions menu's "Render" all open it. It shares its place with the stack, the analysis sidebar, the edit panel and
+     * a recording of the engine output; while it records, "record" reads "stop" and ends it.
+     * The regions pane's "render" and the toolbar's "Render" open it; "Render" closes it again. It shares its place with the stack, the analysis sidebar, the edit panel and
      * the regions pane, and showing one hides the others.
      */
     void show_render(bool shown);
@@ -500,9 +499,12 @@ public:
     /**
      * @brief Where a toolbar part is, by the name it has there, or nothing when it is not shown.
      *
-     * The buttons are "+", "-", "Mark" (which reads "Unmark" while a mark is taken, and is found by
-     * whichever it reads), "Focus", "Edit" (only while a time and a band are selected, and opening the panel to make an edit from), "Plots", "Actions" and "operations". While a menu is open its rows are
-     * found by their captions: "waveform", "spectrogram", "pitch", "analysis", "Stack", "Regions", "Apply" and "Revert".
+     * The buttons are "+", "-", "Mark" (while a time is selected; it reads "Unmark" while the selection is the
+     * mark taken, and is found by whichever it reads), "Render" (opening and closing the render pane, where recording starts and stops), and
+     * in an editor "Focus" (while zoomed in time), "Edit" (while a time or a band is selected, opening the panel to
+     * make an edit from), "Plots", "Actions" (while a time or a band is selected, a curve is drawn or a region is
+     * marked) and "operations". While a menu is open its rows are found by their captions: "waveform", "spectrogram",
+     * "pitch", "analysis", "Stack", "Regions", "Apply" and "Revert".
      */
     [[nodiscard]] std::optional<Kinesis::AABB2D> toolbar_area(std::string_view part) const;
 

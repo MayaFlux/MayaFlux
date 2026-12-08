@@ -639,6 +639,12 @@ void ConfigView::scroll(int by)
     }
 }
 
+void ConfigView::set_actions(std::vector<ConfigAction> actions)
+{
+    m_actions = std::move(actions);
+    m_reflow = true;
+}
+
 void ConfigView::follow()
 {
     if (m_frame.empty()) {
@@ -789,6 +795,11 @@ ConfigWindow::~ConfigWindow()
 bool ConfigWindow::open() const
 {
     return m_state->surface.is_open();
+}
+
+void ConfigWindow::set_actions(std::vector<ConfigAction> actions)
+{
+    m_state->view->set_actions(std::move(actions));
 }
 
 } // namespace MayaFlux::Yantra::Common
