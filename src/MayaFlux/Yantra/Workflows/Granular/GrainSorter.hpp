@@ -6,7 +6,7 @@
 
 /**
  * @file GrainSorter.hpp
- * @brief Grains put in a sequence: walked, followed, interleaved, repeated, mirrored or thinned.
+ * @brief Grains put in a sequence: walked, shuffled, followed, interleaved, repeated, mirrored or thinned.
  */
 
 namespace MayaFlux::Yantra::Granular {
@@ -17,6 +17,7 @@ namespace MayaFlux::Yantra::Granular {
  */
 enum class GrainOrder : uint8_t {
     WALK, ///< count draws by RegionSequencer: SEQUENTIAL, ROUND_ROBIN, RANDOM, or WEIGHTED by the measures
+    SHUFFLE, ///< Every grain once, in an order drawn uniformly among all orders
     LIKENESS, ///< From the first grain, each next one the nearest to the last in measure space: a path of alike grains
     FOLLOW, ///< From the sound's start, each next grain the one that measures nearest the stretch it would cover
     INTERLEAVE, ///< The clusters RegionSelector CLUSTER gave, one grain from each in turn
@@ -51,7 +52,7 @@ struct GrainSorterConfig : SorterConfig {
     double keep { 1.0 };
     /** LIKENESS: a grain may come again, though never twice in a row. */
     bool revisit { false };
-    /** WALK and THIN: seed of their draws, so a seed repeats a sequence. */
+    /** WALK, SHUFFLE and THIN: seed of their draws, so a seed repeats a sequence. */
     uint64_t seed { 0 };
     /** Window of the measures in samples. */
     uint32_t window_size { 1024 };

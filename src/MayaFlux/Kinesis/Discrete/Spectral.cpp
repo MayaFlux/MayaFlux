@@ -672,6 +672,8 @@ std::pair<std::vector<double>, std::vector<double>> pitch_scaled_split(
     Eigen::VectorXcd spectrum;
     Eigen::VectorXcd harmonic;
     Eigen::VectorXd restored;
+    std::vector<double> taper;
+    std::vector<double> voiced;
 
     for (size_t centre = 0; centre < size; centre += hop_size) {
         const double tau = period_at[std::min(centre, period_at.size() - 1)];
@@ -682,16 +684,27 @@ std::pair<std::vector<double>, std::vector<double>> pitch_scaled_split(
         const auto n = static_cast<size_t>(std::max(2.0, std::round(spanned)));
         const auto first = static_cast<std::ptrdiff_t>(centre) - static_cast<std::ptrdiff_t>(n / 2);
 
+        if (taper.size() != n) {
+            taper.resize(n);
+            for (size_t k = 0; k < n; ++k) {
+                taper[k] = 0.5 * (1.0 - std::cos(k_tau * static_cast<double>(k) / static_cast<double>(n)));
+            }
+        }
         frame.resize(static_cast<Eigen::Index>(n));
-        std::vector<double> taper(n);
-        for (size_t k = 0; k < n; ++k) {
-            taper[k] = 0.5 * (1.0 - std::cos(k_tau * static_cast<double>(k) / static_cast<double>(n)));
-            const std::ptrdiff_t at = first + static_cast<std::ptrdiff_t>(k);
-            const double sample = at >= 0 && at < static_cast<std::ptrdiff_t>(size) ? src[static_cast<size_t>(at)] : 0.0;
-            frame(static_cast<Eigen::Index>(k)) = sample * taper[k];
+        const auto lead = static_cast<size_t>(std::clamp<std::ptrdiff_t>(-first, 0, static_cast<std::ptrdiff_t>(n)));
+        const auto tail = static_cast<size_t>(std::clamp<std::ptrdiff_t>(static_cast<std::ptrdiff_t>(size) - first, 0, static_cast<std::ptrdiff_t>(n)));
+        double* framed = frame.data();
+        for (size_t k = 0; k < lead; ++k) {
+            framed[k] = 0.0;
+        }
+        for (size_t k = lead; k < tail; ++k) {
+            framed[k] = src[static_cast<size_t>(first + static_cast<std::ptrdiff_t>(k))] * taper[k];
+        }
+        for (size_t k = std::max(tail, lead); k < n; ++k) {
+            framed[k] = 0.0;
         }
 
-        std::vector<double> voiced(n, 0.0);
+        voiced.assign(n, 0.0);
         if (pitched) {
             fft.fwd(spectrum, frame);
             harmonic = Eigen::VectorXcd::Zero(static_cast<Eigen::Index>(n));
@@ -710,14 +723,10 @@ std::pair<std::vector<double>, std::vector<double>> pitch_scaled_split(
             }
         }
 
-        for (size_t k = 0; k < n; ++k) {
-            const std::ptrdiff_t at = first + static_cast<std::ptrdiff_t>(k);
-            if (at < 0 || at >= static_cast<std::ptrdiff_t>(size)) {
-                continue;
-            }
-            const auto i = static_cast<size_t>(at);
+        for (size_t k = lead; k < tail; ++k) {
+            const auto i = static_cast<size_t>(first + static_cast<std::ptrdiff_t>(k));
             summed_periodic[i] += voiced[k];
-            summed_signal[i] += frame(static_cast<Eigen::Index>(k));
+            summed_signal[i] += framed[k];
             summed_taper[i] += taper[k];
         }
     }

@@ -87,25 +87,27 @@ namespace {
     std::vector<double> along(const std::vector<double>& per_window, size_t samples, uint32_t window, uint32_t hop)
     {
         std::vector<double> out(samples, per_window.empty() ? 0.0 : per_window.front());
-        if (per_window.size() < 2) {
+        if (per_window.size() < 2 || samples == 0) {
             return out;
         }
         const double half = static_cast<double>(window) / 2.0;
-        const auto last = static_cast<double>(per_window.size() - 1);
-        for (size_t s = 0; s < samples; ++s) {
-            const double place = (static_cast<double>(s) - half) / static_cast<double>(hop);
-            if (place <= 0.0) {
-                continue;
+        const double step = static_cast<double>(hop);
+        const double inverse = 1.0 / step;
+        const auto sample_at = [samples](double place) {
+            return static_cast<size_t>(std::clamp(std::ceil(place), 0.0, static_cast<double>(samples)));
+        };
+        for (size_t i = 0; i + 1 < per_window.size(); ++i) {
+            const double centre = half + static_cast<double>(i) * step;
+            const size_t first = sample_at(centre);
+            const size_t end = sample_at(centre + step);
+            const double a = per_window[i];
+            const double slope = (per_window[i + 1] - a) * inverse;
+            for (size_t s = first; s < end; ++s) {
+                out[s] = a + slope * (static_cast<double>(s) - centre);
             }
-            if (place >= last) {
-                out[s] = per_window.back();
-                continue;
-            }
-            const auto lower = static_cast<size_t>(place);
-            const double a = per_window[lower];
-            const double b = per_window[lower + 1];
-            out[s] = a + (b - a) * (place - static_cast<double>(lower));
         }
+        const size_t tail = sample_at(half + static_cast<double>(per_window.size() - 1) * step);
+        std::fill(out.begin() + static_cast<std::ptrdiff_t>(tail), out.end(), per_window.back());
         return out;
     }
 
@@ -293,13 +295,15 @@ namespace {
         if (still(contour)) {
             return samples;
         }
-        const auto per = along(contour, samples.size(), step.window_size, step.hop_size);
         const double reach = std::log(step.most_gain);
+        std::vector<double> per_window(contour.size());
+        for (size_t i = 0; i < contour.size(); ++i) {
+            per_window[i] = contour[i] == 0.0 ? 1.0 : std::exp(contour[i] * reach);
+        }
+        const auto gain = along(per_window, samples.size(), step.window_size, step.hop_size);
         auto out = samples;
         for (size_t s = 0; s < out.size(); ++s) {
-            if (per[s] != 0.0) {
-                out[s] *= std::exp(per[s] * reach);
-            }
+            out[s] *= gain[s];
         }
         return out;
     }
@@ -332,13 +336,15 @@ namespace {
         if (still(contour)) {
             return samples;
         }
-        const auto per = along(contour, samples.size(), step.window_size, step.hop_size);
         const double reach = std::log(step.most_curve);
+        std::vector<double> per_window(contour.size());
+        for (size_t i = 0; i < contour.size(); ++i) {
+            per_window[i] = contour[i] == 0.0 ? 1.0 : std::exp(contour[i] * reach);
+        }
+        const auto exponent = along(per_window, samples.size(), step.window_size, step.hop_size);
         std::vector<double> shaped(samples.size());
         for (size_t s = 0; s < shaped.size(); ++s) {
-            shaped[s] = per[s] == 0.0
-                ? samples[s]
-                : std::copysign(std::pow(std::abs(samples[s]), std::exp(per[s] * reach)), samples[s]);
+            shaped[s] = exponent[s] == 1.0 ? samples[s] : std::copysign(std::pow(std::abs(samples[s]), exponent[s]), samples[s]);
         }
         return level_kept(samples, std::move(shaped), step);
     }
@@ -552,11 +558,11 @@ namespace {
 
     std::vector<double> ratios_of(const std::vector<double>& contour, size_t samples, const ContourStep& step)
     {
-        auto per = along(contour, samples, step.window_size, step.hop_size);
-        for (double& u : per) {
-            u = std::exp2(u * step.most_octaves);
+        std::vector<double> per_window(contour.size());
+        for (size_t i = 0; i < contour.size(); ++i) {
+            per_window[i] = contour[i] == 0.0 ? 1.0 : std::exp2(contour[i] * step.most_octaves);
         }
-        return per;
+        return along(per_window, samples, step.window_size, step.hop_size);
     }
 
     Channels moved_pitched(Channels channels, uint32_t measured_channel, double rate, const Spans& grains, const ContourStep& step)

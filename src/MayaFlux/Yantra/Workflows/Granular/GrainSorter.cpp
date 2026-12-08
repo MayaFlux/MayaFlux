@@ -198,6 +198,43 @@ namespace {
         return out;
     }
 
+    /**
+     * Values held over spans of value_span samples, integrated once so the mean over any stretch is two lookups,
+     * as Kinesis::Discrete::interval_weighted_mean gives it.
+     */
+    class HeldValues {
+    public:
+        HeldValues(const std::vector<double>& values, size_t value_span)
+            : m_values(values)
+            , m_span(static_cast<double>(value_span))
+            , m_integral(values.size() + 1, 0.0)
+        {
+            for (size_t i = 0; i < values.size(); ++i) {
+                m_integral[i + 1] = m_integral[i] + values[i] * m_span;
+            }
+        }
+
+        [[nodiscard]] double mean(size_t start, size_t end) const
+        {
+            const double reach = static_cast<double>(m_values.size()) * m_span;
+            const double from = static_cast<double>(start);
+            const double to = std::min(static_cast<double>(end), reach);
+            return to > from ? (integral(to) - integral(from)) / (to - from) : 0.0;
+        }
+
+    private:
+        [[nodiscard]] double integral(double at) const
+        {
+            const auto i = std::min(static_cast<size_t>(at / m_span), m_values.size());
+            const double rest = i < m_values.size() ? m_values[i] * (at - static_cast<double>(i) * m_span) : 0.0;
+            return m_integral[i] + rest;
+        }
+
+        const std::vector<double>& m_values;
+        double m_span;
+        std::vector<double> m_integral;
+    };
+
     std::vector<size_t> following(const Datum<Kakshya::RegionGroup>& input, const GrainSorterConfig& cfg)
     {
         const auto m = measured(input, cfg);
@@ -207,7 +244,18 @@ namespace {
             length = std::max(length, per_window.empty() ? 0 : (per_window.size() - 1) * cfg.hop_size + cfg.window_size);
         }
 
+        std::vector<HeldValues> held;
+        held.reserve(m.windows.size());
+        for (const auto& per_window : m.windows) {
+            held.emplace_back(per_window, cfg.hop_size);
+        }
+        std::vector<std::vector<double>> grain_values(spans.size());
+        for (size_t r = 0; r < spans.size(); ++r) {
+            grain_values[r] = values_of(m, r);
+        }
+
         std::vector<size_t> out;
+        std::vector<double> there(m.windows.size());
         size_t at = 0;
         while (at < length) {
             std::optional<size_t> nearest;
@@ -217,13 +265,10 @@ namespace {
                 if (span == 0) {
                     continue;
                 }
-                std::vector<double> there;
-                there.reserve(m.windows.size());
-                for (const auto& per_window : m.windows) {
-                    const auto mean = D::interval_weighted_mean(per_window, cfg.hop_size, { { at, at + span } });
-                    there.push_back(mean.empty() ? std::numeric_limits<double>::quiet_NaN() : mean.front());
+                for (size_t k = 0; k < held.size(); ++k) {
+                    there[k] = held[k].mean(at, at + span);
                 }
-                const double d = apart(m, cfg, there, values_of(m, r));
+                const double d = apart(m, cfg, there, grain_values[r]);
                 if (d < least) {
                     least = d;
                     nearest = r;
@@ -295,13 +340,21 @@ namespace {
         return out;
     }
 
+    std::vector<size_t> shuffled(size_t n, const GrainSorterConfig& cfg)
+    {
+        std::vector<size_t> out(n);
+        std::iota(out.begin(), out.end(), size_t { 0 });
+        Kinesis::Stochastic::Stochastic draw(Kinesis::Stochastic::Algorithm::UNIFORM, cfg.seed);
+        draw.shuffle(std::span<size_t>(out));
+        return out;
+    }
+
     std::vector<size_t> thinned(size_t n, const GrainSorterConfig& cfg)
     {
-        Kinesis::Stochastic::Stochastic draw;
-        draw.seed(cfg.seed);
+        Kinesis::Stochastic::Stochastic draw(Kinesis::Stochastic::Algorithm::UNIFORM, cfg.seed);
         std::vector<size_t> out;
         for (size_t r = 0; r < n; r += cfg.stride) {
-            if (cfg.keep >= 1.0 || draw(0.0, 1.0) < cfg.keep) {
+            if (cfg.keep >= 1.0 || draw.unit() < cfg.keep) {
                 out.push_back(r);
             }
         }
@@ -362,6 +415,9 @@ Datum<Kakshya::RegionGroup> GrainSorter::sort_implementation(const Datum<Kakshya
             break;
         case GrainOrder::REPEAT:
             record.taken = repeated(input, cfg);
+            break;
+        case GrainOrder::SHUFFLE:
+            record.taken = shuffled(n, cfg);
             break;
         case GrainOrder::MIRROR:
             record.taken = mirrored(n);
