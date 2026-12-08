@@ -565,6 +565,89 @@ std::vector<double> frequency_shift(
     return rotate_analytic(real, hilbert, shift_hz, sample_rate);
 }
 
+std::vector<double> frequency_scale(
+    std::span<const double> src,
+    std::span<const double> ratios,
+    uint32_t window_size,
+    uint32_t hop_size)
+{
+    if (src.empty() || window_size < 2 || hop_size == 0) {
+        return { src.begin(), src.end() };
+    }
+    const uint32_t N = window_size;
+    const uint32_t bins = N / 2 + 1;
+    const auto padded = autoregressive_extension(src, N);
+    const double lead = static_cast<double>(N) / 2.0 - static_cast<double>(N);
+    const double last = static_cast<double>(src.size() - 1);
+    const double omega = k_tau * static_cast<double>(hop_size) / static_cast<double>(N);
+
+    const auto ratio_at = [&](double sample) {
+        if (ratios.empty()) {
+            return 1.0;
+        }
+        const auto index = std::min(static_cast<size_t>(std::llround(sample)), ratios.size() - 1);
+        return ratios[index];
+    };
+
+    std::vector<double> previous(bins, 0.0);
+    std::vector<double> accumulated(bins, 0.0);
+    std::vector<double> magnitude(bins);
+    std::vector<double> frequency(bins);
+    std::vector<double> moved(bins);
+    std::vector<double> moved_frequency(bins);
+    std::vector<double> strongest(bins);
+    bool first = true;
+
+    const auto edited = apply_spectral(padded, N, hop_size,
+        [&](std::vector<std::complex<double>>& spec, size_t frame) {
+            for (uint32_t b = 0; b < bins; ++b) {
+                const double phase = std::arg(spec[b]);
+                const double centre = omega * static_cast<double>(b);
+                magnitude[b] = std::abs(spec[b]);
+                frequency[b] = first ? centre : centre + wrap_phase(phase - previous[b] - centre);
+                previous[b] = phase;
+            }
+
+            const double ratio = ratio_at(std::clamp(static_cast<double>(frame * hop_size) + lead, 0.0, last));
+            if (!(ratio > 0.0) || !std::isfinite(ratio) || ratio == 1.0) {
+                for (uint32_t b = 0; b < bins; ++b) {
+                    accumulated[b] = previous[b];
+                }
+                first = false;
+                return;
+            }
+
+            std::ranges::fill(moved, 0.0);
+            std::ranges::fill(moved_frequency, 0.0);
+            std::ranges::fill(strongest, 0.0);
+            for (uint32_t b = 0; b < bins; ++b) {
+                const auto j = static_cast<size_t>(std::llround(static_cast<double>(b) * ratio));
+                if (j >= bins) {
+                    continue;
+                }
+                moved[j] += magnitude[b];
+                if (magnitude[b] > strongest[j]) {
+                    strongest[j] = magnitude[b];
+                    moved_frequency[j] = frequency[b] * ratio;
+                }
+            }
+
+            for (uint32_t j = 0; j < bins; ++j) {
+                if (first) {
+                    accumulated[j] = previous[j];
+                } else {
+                    accumulated[j] += strongest[j] > 0.0 ? moved_frequency[j] : omega * static_cast<double>(j);
+                }
+                spec[j] = (j == 0 || j + 1 == bins)
+                    ? std::complex<double> { moved[j] * std::cos(accumulated[j]), 0.0 }
+                    : std::polar(moved[j], accumulated[j]);
+            }
+            first = false;
+        });
+
+    return { edited.begin() + N, edited.begin() + N + static_cast<std::ptrdiff_t>(src.size()) };
+}
+
 std::vector<double> spectral_projection(
     std::span<const double> src,
     uint32_t window_size,

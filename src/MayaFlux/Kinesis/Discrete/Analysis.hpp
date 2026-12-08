@@ -524,4 +524,32 @@ namespace MayaFlux::Kinesis::Discrete {
     uint32_t hop_size,
     double threshold = 0.1);
 
+// ============================================================================
+// Matching projections
+// ============================================================================
+
+/**
+ * @brief Gains on a non-negative series that bring its projections onto rows to targets, changing it least
+ *
+ * Of every series q with sum_k w_rk q_k = t_r for each row r, the one of least
+ * relative entropy to the given series is the series times exp(sum_r lambda_r w_rk).
+ * Lambda is found by damped Newton steps on the convex dual, each row first
+ * scaled to a largest weight of 1 and its multiplier held to [-most, most], so a
+ * target out of reach ends as near as the bound allows. Rows that repeat one
+ * another are solved together. Centroids and other ratios are rows too: a mean
+ * index of c over the series is the row k - c with target 0.
+ *
+ * @param series  Values to weight, as a power spectrum; negative values count as 0
+ * @param rows    Rows of series.size() weights, row major
+ * @param targets One per row
+ * @param most    Bound on each multiplier, on its row scaled to a largest weight of 1
+ * @return One gain per value of series; all 1 for a series with no positive value,
+ *         or rows that do not hold series.size() weights per target
+ */
+[[nodiscard]] MAYAFLUX_API std::vector<double> exponential_tilt(
+    std::span<const double> series,
+    std::span<const double> rows,
+    std::span<const double> targets,
+    double most);
+
 } // namespace MayaFlux::Kinesis::Discrete

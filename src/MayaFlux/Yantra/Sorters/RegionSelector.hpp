@@ -69,6 +69,21 @@ struct RegionMeasure {
 MF_DESCRIBE(RegionMeasure)
 
 /**
+ * @brief The values of a measure per window of samples, as its analyzer gives them.
+ *
+ * Window i starts at i * hop. Only by and the method of by are read. sample_rate
+ * reaches WAVEFORM measures alone, when it is above 0; otherwise they run at the
+ * analyzer's own. Model-backed analyzers, whose weights fix their rate, are never run here.
+ * SPECTRAL and WAVEFORM measures need a graphics device. ENERGY measures run on
+ * GpuEnergyAnalyzer when it can run the settings and its fitness is above the
+ * CPU analyzer's neutral 1, as a grammar would choose, and on EnergyAnalyzer otherwise.
+ *
+ * @return One value per window; empty when the analyzer gives none or fails.
+ */
+[[nodiscard]] MAYAFLUX_API std::vector<double> measure_windows(const RegionMeasure& measure,
+    const std::vector<double>& samples, uint32_t window, uint32_t hop, double sample_rate = 0.0);
+
+/**
  * @struct RegionSelectorConfig
  * @brief Settings of RegionSelector, stored whole in the operation's facets.
  */

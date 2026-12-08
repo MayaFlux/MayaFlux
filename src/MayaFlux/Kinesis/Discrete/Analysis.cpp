@@ -870,4 +870,93 @@ std::vector<size_t> onset_positions(std::span<const double> data, uint32_t windo
     return onset_peaks(flux, hop_size, threshold);
 }
 
+// ============================================================================
+// Matching projections
+// ============================================================================
+
+std::vector<double> exponential_tilt(
+    std::span<const double> series,
+    std::span<const double> rows,
+    std::span<const double> targets,
+    double most)
+{
+    const size_t n = series.size();
+    const size_t m = targets.size();
+    std::vector<double> gains(n, 1.0);
+    if (n == 0 || m == 0 || rows.size() != n * m || !(most >= 0.0)) {
+        return gains;
+    }
+
+    Eigen::VectorXd s(static_cast<Eigen::Index>(n));
+    for (size_t k = 0; k < n; ++k) {
+        s(static_cast<Eigen::Index>(k)) = std::isfinite(series[k]) ? std::max(series[k], 0.0) : 0.0;
+    }
+    const double total = s.sum();
+    if (!(total > 0.0)) {
+        return gains;
+    }
+    s /= total;
+
+    Eigen::MatrixXd w(static_cast<Eigen::Index>(m), static_cast<Eigen::Index>(n));
+    Eigen::VectorXd t(static_cast<Eigen::Index>(m));
+    for (size_t r = 0; r < m; ++r) {
+        double scale = 0.0;
+        for (size_t k = 0; k < n; ++k) {
+            scale = std::max(scale, std::abs(rows[r * n + k]));
+        }
+        const bool usable = scale > 0.0 && std::isfinite(scale) && std::isfinite(targets[r]);
+        for (size_t k = 0; k < n; ++k) {
+            w(static_cast<Eigen::Index>(r), static_cast<Eigen::Index>(k)) = usable ? rows[r * n + k] / scale : 0.0;
+        }
+        t(static_cast<Eigen::Index>(r)) = usable ? targets[r] / (scale * total) : 0.0;
+    }
+
+    const auto dual = [&](const Eigen::VectorXd& lambda, Eigen::VectorXd& q) {
+        q = s.array() * (w.transpose() * lambda).array().exp();
+        return q.sum() - lambda.dot(t);
+    };
+
+    Eigen::VectorXd lambda = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(m));
+    Eigen::VectorXd q;
+    double value = dual(lambda, q);
+    constexpr uint32_t k_steps = 100;
+    constexpr uint32_t k_halvings = 40;
+    for (uint32_t step = 0; step < k_steps; ++step) {
+        const Eigen::VectorXd gradient = w * q - t;
+        if (gradient.lpNorm<Eigen::Infinity>() <= 1e-13) {
+            break;
+        }
+        Eigen::MatrixXd hessian = w * q.asDiagonal() * w.transpose();
+        hessian.diagonal().array() += 1e-12 * std::max(hessian.trace() / static_cast<double>(m), 1e-300);
+        const Eigen::VectorXd direction = -hessian.ldlt().solve(gradient);
+        if (!direction.allFinite()) {
+            break;
+        }
+
+        bool moved = false;
+        double length = 1.0;
+        for (uint32_t h = 0; h < k_halvings; ++h, length *= 0.5) {
+            const Eigen::VectorXd next = (lambda + length * direction).cwiseMax(-most).cwiseMin(most);
+            Eigen::VectorXd q_next;
+            const double next_value = dual(next, q_next);
+            if (std::isfinite(next_value) && next_value < value) {
+                lambda = next;
+                q = std::move(q_next);
+                value = next_value;
+                moved = true;
+                break;
+            }
+        }
+        if (!moved) {
+            break;
+        }
+    }
+
+    const Eigen::VectorXd exponent = w.transpose() * lambda;
+    for (size_t k = 0; k < n; ++k) {
+        gains[k] = std::exp(exponent(static_cast<Eigen::Index>(k)));
+    }
+    return gains;
+}
+
 } // namespace MayaFlux::Kinesis::Discrete

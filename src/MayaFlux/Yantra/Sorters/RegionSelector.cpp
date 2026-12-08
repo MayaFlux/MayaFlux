@@ -1,5 +1,8 @@
 #include "RegionSelector.hpp"
 
+#include "MayaFlux/Kakshya/Source/SoundStreamContainer.hpp"
+#include "MayaFlux/Yantra/Analyzers/GpuEnergyAnalyzer.hpp"
+
 #include "MayaFlux/Kinesis/FeatureExtent.hpp"
 #include "MayaFlux/Kinesis/Discrete/Extract.hpp"
 #include "MayaFlux/Kakshya/Utils/ContainerUtils.hpp"
@@ -11,12 +14,17 @@ namespace {
     /** The values of one analyzer method per window of the samples, from its record. */
     template <typename Analyzer, typename Config, typename Method, typename Record, typename Channel>
     std::vector<double> windowed(const std::vector<double>& samples, Method method, uint32_t window, uint32_t hop,
-        std::vector<Channel> Record::*channels, std::vector<double> Channel::*values)
+        double sample_rate, std::vector<Channel> Record::*channels, std::vector<double> Channel::*values)
     {
         Config config;
         config.method = method;
         config.window_size = window;
         config.hop_size = hop;
+        if constexpr (std::is_same_v<Config, WaveformAnalyzerConfig>) {
+            if (sample_rate > 0.0) {
+                config.sample_rate = sample_rate;
+            }
+        }
         Analyzer analyzer(config);
         const auto answer = analyzer.apply_operation(DataIO { std::vector<Kakshya::DataVariant> { samples } });
         const Record* record = answer.facets.template get<Record>();
@@ -24,26 +32,6 @@ namespace {
             return {};
         }
         return (record->*channels).front().*values;
-    }
-
-    std::vector<double> windowed(const RegionMeasure& measure, const std::vector<double>& samples, uint32_t window, uint32_t hop)
-    {
-        switch (static_cast<MeasuredBy>(measure.by)) {
-        case MeasuredBy::ENERGY:
-            return windowed<StandardEnergyAnalyzer, EnergyAnalyzerConfig>(samples, static_cast<EnergyMethod>(measure.energy),
-                window, hop, &EnergyAnalysis::channels, &ChannelEnergy::energy_values);
-        case MeasuredBy::STATISTICS:
-            return windowed<StandardStatisticalAnalyzer, StatisticalAnalyzerConfig>(samples,
-                static_cast<StatisticalMethod>(measure.statistics), window, hop,
-                &StatisticalAnalysis::channel_statistics, &ChannelStatistics::statistical_values);
-        case MeasuredBy::SPECTRAL:
-            return windowed<StandardSpectralAnalyzer, SpectralAnalyzerConfig>(samples, static_cast<SpectralMethod>(measure.spectral),
-                window, hop, &SpectralAnalysis::channels, &ChannelSpectrum::values);
-        case MeasuredBy::WAVEFORM:
-            return windowed<StandardWaveformAnalyzer, WaveformAnalyzerConfig>(samples, static_cast<WaveformMethod>(measure.waveform),
-                window, hop, &WaveformAnalysis::channels, &ChannelWaveform::values);
-        }
-        return {};
     }
 
     /** Ascending, values that are not numbers last, equal ones in their order. */
@@ -60,6 +48,38 @@ namespace {
         return order;
     }
 
+}
+
+std::vector<double> measure_windows(const RegionMeasure& measure, const std::vector<double>& samples, uint32_t window, uint32_t hop,
+    double sample_rate)
+{
+    switch (static_cast<MeasuredBy>(measure.by)) {
+    case MeasuredBy::ENERGY: {
+        const auto method = static_cast<EnergyMethod>(measure.energy);
+        EnergyAnalyzerConfig settings;
+        settings.method = method;
+        settings.window_size = window;
+        settings.hop_size = hop;
+        if (GpuEnergyAnalyzer<>::runs_on_device(settings)
+            && GpuEnergyAnalyzer<>::fitness(DataIO { std::vector<Kakshya::DataVariant> { samples } }) > 1.0F) {
+            return windowed<GpuEnergyAnalyzer<>, EnergyAnalyzerConfig>(samples, method,
+                window, hop, sample_rate, &EnergyAnalysis::channels, &ChannelEnergy::energy_values);
+        }
+        return windowed<StandardEnergyAnalyzer, EnergyAnalyzerConfig>(samples, method,
+            window, hop, sample_rate, &EnergyAnalysis::channels, &ChannelEnergy::energy_values);
+    }
+    case MeasuredBy::STATISTICS:
+        return windowed<StandardStatisticalAnalyzer, StatisticalAnalyzerConfig>(samples,
+            static_cast<StatisticalMethod>(measure.statistics), window, hop, sample_rate,
+            &StatisticalAnalysis::channel_statistics, &ChannelStatistics::statistical_values);
+    case MeasuredBy::SPECTRAL:
+        return windowed<StandardSpectralAnalyzer, SpectralAnalyzerConfig>(samples, static_cast<SpectralMethod>(measure.spectral),
+            window, hop, sample_rate, &SpectralAnalysis::channels, &ChannelSpectrum::values);
+    case MeasuredBy::WAVEFORM:
+        return windowed<StandardWaveformAnalyzer, WaveformAnalyzerConfig>(samples, static_cast<WaveformMethod>(measure.waveform),
+            window, hop, sample_rate, &WaveformAnalysis::channels, &ChannelWaveform::values);
+    }
+    return {};
 }
 
 RegionSelector::RegionSelector(RegionSelectorConfig config)
@@ -115,6 +135,9 @@ Eigen::MatrixXd RegionSelector::measure(const Kakshya::RegionGroup& group,
             std::source_location::current(), "RegionSelector: {} samples are fewer than the window of {}", samples.size(), config.window_size);
     }
 
+    const auto sound = std::dynamic_pointer_cast<Kakshya::SoundStreamContainer>(container);
+    const double rate = sound ? static_cast<double>(sound->get_sample_rate()) : 0.0;
+
     const auto& regions = group.regions;
     std::vector<std::pair<size_t, size_t>> spans;
     spans.reserve(regions.size());
@@ -125,7 +148,7 @@ Eigen::MatrixXd RegionSelector::measure(const Kakshya::RegionGroup& group,
 
     Eigen::MatrixXd values(static_cast<Eigen::Index>(regions.size()), static_cast<Eigen::Index>(config.measures.size()));
     for (size_t m = 0; m < config.measures.size(); ++m) {
-        const auto per_window = windowed(config.measures[m], samples, config.window_size, config.hop_size);
+        const auto per_window = measure_windows(config.measures[m], samples, config.window_size, config.hop_size, rate);
         const auto means = Kinesis::Discrete::interval_weighted_mean(per_window, config.hop_size, spans);
         for (size_t r = 0; r < regions.size(); ++r) {
             const bool empty = spans[r].second <= spans[r].first;

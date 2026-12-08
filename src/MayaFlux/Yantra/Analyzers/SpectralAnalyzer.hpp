@@ -124,6 +124,30 @@ public:
     }
 
     /**
+     * @brief Rows of weights the power spectrum is projected onto: total, first moment, then one row per band.
+     *
+     * window_size / 2 + 1 weights per row, row major, as Kinesis::Discrete::spectral_projection takes them.
+     */
+    static std::vector<double> weights_for(const SpectralAnalyzerConfig& cfg)
+    {
+        const size_t bins = static_cast<size_t>(cfg.window_size) / 2 + 1;
+        const size_t bands = cfg.band_edges.size() - 1;
+        std::vector<double> weights((2 + bands) * bins, 0.0);
+        for (size_t k = 0; k < bins; ++k) {
+            const double fraction = static_cast<double>(k) / static_cast<double>(bins - 1);
+            weights[k] = 1.0;
+            weights[bins + k] = static_cast<double>(k);
+            for (size_t b = 0; b < bands; ++b) {
+                const bool last = b + 1 == bands;
+                if (fraction >= cfg.band_edges[b] && (fraction < cfg.band_edges[b + 1] || (last && fraction <= cfg.band_edges[b + 1]))) {
+                    weights[(2 + b) * bins + k] = 1.0;
+                }
+            }
+        }
+        return weights;
+    }
+
+    /**
      * @struct SpectralBuffer
      * @brief Where the descriptors of the latest record are on the device.
      *
@@ -348,28 +372,6 @@ private:
                 fail("Band edges must ascend strictly within 0 to 1");
             }
         }
-    }
-
-    /**
-     * @brief Rows of weights: total, first moment, then one row per band.
-     */
-    static std::vector<double> weights_for(const SpectralAnalyzerConfig& cfg)
-    {
-        const size_t bins = static_cast<size_t>(cfg.window_size) / 2 + 1;
-        const size_t bands = cfg.band_edges.size() - 1;
-        std::vector<double> weights((2 + bands) * bins, 0.0);
-        for (size_t k = 0; k < bins; ++k) {
-            const double fraction = static_cast<double>(k) / static_cast<double>(bins - 1);
-            weights[k] = 1.0;
-            weights[bins + k] = static_cast<double>(k);
-            for (size_t b = 0; b < bands; ++b) {
-                const bool last = b + 1 == bands;
-                if (fraction >= cfg.band_edges[b] && (fraction < cfg.band_edges[b + 1] || (last && fraction <= cfg.band_edges[b + 1]))) {
-                    weights[(2 + b) * bins + k] = 1.0;
-                }
-            }
-        }
-        return weights;
     }
 
     FftContext& context(const SpectralAnalyzerConfig& cfg) const

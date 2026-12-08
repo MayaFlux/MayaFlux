@@ -335,6 +335,29 @@ MAYAFLUX_API void phase_vocoder_rephase(
     uint32_t window_size = 1024,
     uint32_t hop_size = 256);
 
+/**
+ * @brief Carry every component of each window to its frequency times a ratio of that window.
+ *
+ * A phase vocoder that keeps its hop: the magnitude of each bin moves to the bin
+ * nearest its own times the ratio at the window's centre sample, and its true
+ * frequency, read from the phase advance since the window before, is scaled with
+ * it so moved partials stay continuous. Resonances move with the partials, as
+ * with resampling, and the duration stays. A window whose ratio is 1, or not a
+ * positive number, is left as it is. The signal is continued by window_size on
+ * both sides, as select_gain does, so the ends are overlapped by whole windows.
+ *
+ * @param src         Input samples
+ * @param ratios      Ratio at each sample of src, the last held past its end; empty is 1 everywhere
+ * @param window_size FFT frame size
+ * @param hop_size    Analysis and synthesis hop, at most window_size / 2
+ * @return            Output, same length as src
+ */
+[[nodiscard]] MAYAFLUX_API std::vector<double> frequency_scale(
+    std::span<const double> src,
+    std::span<const double> ratios,
+    uint32_t window_size = 1024,
+    uint32_t hop_size = 256);
+
 // ============================================================================
 // Spectral projections
 // ============================================================================

@@ -1,4 +1,5 @@
 #include "Transform.hpp"
+#include "Taper.hpp"
 
 #include <execution>
 
@@ -399,6 +400,58 @@ std::vector<double> pitch_synchronous_overlap_add(
     for (size_t i = 0; i < length; ++i) {
         if (weight[i] > 1.0)
             out[i] /= weight[i];
+    }
+    return out;
+}
+
+std::vector<double> resampled_overlap_add(
+    std::span<const double> src,
+    std::span<const double> ratios,
+    uint32_t window_size,
+    uint32_t hop_size)
+{
+    if (src.empty() || window_size < 2 || hop_size == 0 || hop_size > window_size / 2) {
+        return { src.begin(), src.end() };
+    }
+    const auto size = static_cast<std::ptrdiff_t>(src.size());
+    const auto taper = hann(window_size);
+    const auto half = static_cast<std::ptrdiff_t>(window_size / 2);
+    const double last = static_cast<double>(size - 1);
+
+    const auto read = [&](double at) {
+        if (at < 0.0 || at > last) {
+            return 0.0;
+        }
+        const auto lower = static_cast<size_t>(at);
+        const size_t upper = std::min(lower + 1, src.size() - 1);
+        const double along = at - static_cast<double>(lower);
+        return src[lower] + (src[upper] - src[lower]) * along;
+    };
+
+    std::vector<double> out(src.size(), 0.0);
+    std::vector<double> weight(src.size(), 0.0);
+    for (std::ptrdiff_t start = -half; start < size; start += hop_size) {
+        const std::ptrdiff_t centre = start + half;
+        double ratio = 1.0;
+        if (!ratios.empty()) {
+            const auto index = static_cast<size_t>(std::clamp<std::ptrdiff_t>(centre, 0, static_cast<std::ptrdiff_t>(ratios.size()) - 1));
+            ratio = ratios[index];
+        }
+        if (!(ratio > 0.0) || !std::isfinite(ratio)) {
+            ratio = 1.0;
+        }
+        for (uint32_t k = 0; k < window_size; ++k) {
+            const std::ptrdiff_t place = start + static_cast<std::ptrdiff_t>(k);
+            if (place < 0 || place >= size) {
+                continue;
+            }
+            const double at = static_cast<double>(centre) + static_cast<double>(static_cast<std::ptrdiff_t>(k) - half) * ratio;
+            out[static_cast<size_t>(place)] += taper[k] * read(at);
+            weight[static_cast<size_t>(place)] += taper[k];
+        }
+    }
+    for (size_t i = 0; i < out.size(); ++i) {
+        out[i] = weight[i] > 1e-12 ? out[i] / weight[i] : src[i];
     }
     return out;
 }
