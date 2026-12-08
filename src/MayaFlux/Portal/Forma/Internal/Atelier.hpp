@@ -217,6 +217,16 @@ namespace internal {
         [[nodiscard]] std::shared_ptr<Buffers::FormaBuffer> create_scroll_batch(Surface& surface);
 
         /**
+         * @brief What Surface::place() does: give an element, and everything
+         *        removed with it, a plane of its own, or put them back.
+         *
+         * Slices move into a buffer kept for the element, one per destination,
+         * which follows the composed view; put back, each returns to the buffer
+         * it came from, or to the surface's shared buffer when that one is gone.
+         */
+        void place(Surface& surface, uint32_t id, const std::function<glm::mat4()>& placement);
+
+        /**
          * @brief Construct a Layer and a Context wired to @p window.
          *
          * The Context is stored so its event coroutines outlive the call.

@@ -104,6 +104,26 @@ template <typename T>
 }
 
 /**
+ * @brief Produce a Form::wire that moves one of a set of points held in the unit square of @p bounds.
+ *
+ * A press grabs the point nearest it within @p radius, the earlier on a tie, a
+ * drag moves that point clamped to @p bounds, and the release lets go. A press
+ * that reaches none grabs nothing. Whatever draws the points is the caller's.
+ *
+ * @param bounds      NDC region the unit square is mapped onto.
+ * @param radius      Farthest NDC distance from a point at which a press grabs it.
+ * @param picked      Told on every press which point it grabbed, or nothing.
+ * @param live_offset Optional. Current translation of the drawn area.
+ * @param btn         Mouse button that grabs.
+ */
+[[nodiscard]] MAYAFLUX_API Form<std::vector<glm::vec2>>::Wire grab_nearest(
+    Kinesis::AABB2D bounds,
+    float radius,
+    std::function<void(std::optional<size_t>)> picked = {},
+    const std::function<glm::vec2()>& live_offset = {},
+    IO::MouseButtons btn = IO::MouseButtons::Left);
+
+/**
  * @brief Produce a Form::wire that writes the cursor position on hover.
  *
  * No button held. For geometry whose value is an NDC position rather than

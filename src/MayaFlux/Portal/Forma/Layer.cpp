@@ -45,6 +45,11 @@ bool Layer::remove(uint32_t id)
         std::erase_if(*edges, [](const auto& kv) { return kv.second.empty(); });
     }
 
+    for (auto& entry : m_placed) {
+        std::erase_if(entry.origins, [&ids](const auto& origin) { return std::ranges::contains(ids, origin.first); });
+    }
+    std::erase_if(m_placed, [](const Placed& entry) { return entry.origins.empty(); });
+
     return true;
 }
 
@@ -57,6 +62,7 @@ void Layer::clear()
     m_batch.reset();
     m_batches.clear();
     m_image_batches.clear();
+    m_placed.clear();
     m_elements.clear();
     m_index.clear();
     m_index_stale = false;
@@ -192,7 +198,7 @@ std::optional<std::pair<uint32_t, float>> Layer::topmost(glm::vec2 screen) const
         const auto depth = test_element(element, screen, viewed);
         if (!depth)
             continue;
-        if (!element.to_local && !placed())
+        if (!element.to_local && !element.placement && !placed())
             return std::pair { element.id, std::numeric_limits<float>::lowest() };
         if (!nearest || *depth < nearest->second)
             nearest.emplace(element.id, *depth);
@@ -226,7 +232,7 @@ std::vector<uint32_t> Layer::hit_test_all(glm::vec2 ndc) const
         const auto depth = test_element(element, ndc, viewed);
         if (!depth)
             continue;
-        if (element.to_local || placed())
+        if (element.to_local || element.placement || placed())
             ranked.emplace_back(*depth, element.id);
         else
             result.push_back(element.id);
@@ -245,7 +251,8 @@ std::optional<glm::vec2> Layer::local_point(uint32_t id, glm::vec2 screen) const
     if (!element)
         return std::nullopt;
 
-    const auto local = map_to_local(*element, screen, element->to_local ? std::nullopt : unprojected(screen));
+    const auto local = map_to_local(*element, screen,
+        element->to_local || element->placement ? std::nullopt : unprojected(screen));
     if (!local)
         return std::nullopt;
 
@@ -327,22 +334,46 @@ void Layer::set_placement(
     }
 }
 
+namespace {
+
+    /** A view composed with a plane's placement, drawing nothing when the plane is seen from behind. */
+    Kinesis::ViewTransform facing_front(const Kinesis::ViewTransform& composed)
+    {
+        const glm::mat4 back = glm::inverse(composed.view);
+        const bool perspective = composed.projection[2][3] != 0.0F;
+        const bool front = perspective ? back[3].z > 0.0F : back[2].z > 0.0F;
+
+        if (!front)
+            return { .view = composed.view, .projection = glm::mat4(0.0F) };
+
+        return composed;
+    }
+
+    int64_t rank_of(const glm::mat4& placed_view)
+    {
+        const float distance = -placed_view[3].z;
+        return -static_cast<int64_t>(std::clamp(distance * k_distance_scale, 0.0F, k_farthest));
+    }
+
+}
+
 Kinesis::ViewTransform Layer::drawn_view() const
 {
     if (!placed())
         return m_view.value_or(Kinesis::ViewTransform {});
 
     const Kinesis::ViewTransform seen = m_place_view();
-    const Kinesis::ViewTransform composed { .view = seen.view * m_placement(), .projection = seen.projection };
+    return facing_front({ .view = seen.view * m_placement(), .projection = seen.projection });
+}
 
-    const glm::mat4 back = glm::inverse(composed.view);
-    const bool perspective = composed.projection[2][3] != 0.0F;
-    const bool front = perspective ? back[3].z > 0.0F : back[2].z > 0.0F;
+Kinesis::ViewTransform Layer::drawn_view(uint32_t id) const
+{
+    const auto own = placement_of(id);
+    if (!own)
+        return drawn_view();
 
-    if (!front)
-        return { .view = composed.view, .projection = glm::mat4(0.0F) };
-
-    return composed;
+    const auto [view, model] = seen();
+    return facing_front({ .view = view.view * model * *own, .projection = view.projection });
 }
 
 int64_t Layer::placed_rank() const
@@ -350,19 +381,55 @@ int64_t Layer::placed_rank() const
     if (!placed())
         return 0;
 
-    const float distance = -(m_place_view().view * m_placement())[3].z;
-    return -static_cast<int64_t>(std::clamp(distance * k_distance_scale, 0.0F, k_farthest));
+    return rank_of(m_place_view().view * m_placement());
 }
 
-void Layer::follow(const std::shared_ptr<Buffers::FormaBuffer>& batch)
+int64_t Layer::placed_rank(uint32_t id) const
+{
+    const auto own = placement_of(id);
+    if (!own)
+        return placed_rank();
+
+    const auto [view, model] = seen();
+    return rank_of(view.view * model * *own);
+}
+
+std::pair<Kinesis::ViewTransform, glm::mat4> Layer::seen() const
+{
+    if (placed())
+        return { m_place_view(), m_placement() };
+
+    return { m_view.value_or(Kinesis::ViewTransform {}), glm::mat4(1.0F) };
+}
+
+std::optional<glm::mat4> Layer::placement_of(uint32_t id) const
+{
+    const Element* element = get(id);
+    if (!element || !element->placement)
+        return std::nullopt;
+
+    return element->placement();
+}
+
+void Layer::follow(const std::shared_ptr<Buffers::FormaBuffer>& batch, std::optional<uint32_t> element)
 {
     if (!batch)
         return;
 
     std::erase_if(m_batches, [](const Batch& held) { return held.buffer.expired(); });
+    const auto held = std::ranges::find_if(m_batches,
+        [&batch](const Batch& known) { return known.buffer.lock() == batch; });
+    if (held != m_batches.end()) {
+        held->element = element;
+        configure(*held);
+        return;
+    }
+
     m_batches.push_back({ .buffer = batch,
         .clip = std::nullopt,
-        .flat_band = batch->get_render_config().draw_band });
+        .flat_band = batch->get_render_config().draw_band,
+        .on_plane = false,
+        .element = element });
     configure(m_batches.back());
 }
 
@@ -390,7 +457,7 @@ void Layer::configure(Batch& batch) const
     if (!processor)
         return;
 
-    const bool on_plane = placed();
+    const bool on_plane = placed() || batch.element.has_value();
     const bool was_on_plane = std::exchange(batch.on_plane, on_plane);
 
     if (on_plane || was_on_plane) {
@@ -399,9 +466,11 @@ void Layer::configure(Batch& batch) const
             config.draw_band = Portal::Graphics::DrawBand::TRANSLUCENT;
             config.depth_test = Portal::Graphics::CompareOp::LESS_OR_EQUAL;
             config.depth_write = false;
-            buffer->set_draw_rank_source([layer = weak_from_this()]() -> int64_t {
+            buffer->set_draw_rank_source([layer = weak_from_this(), element = batch.element]() -> int64_t {
                 const auto held = layer.lock();
-                return held ? held->placed_rank() : 0;
+                if (!held)
+                    return 0;
+                return element ? held->placed_rank(*element) : held->placed_rank();
             });
         } else {
             config.draw_band = batch.flat_band;
@@ -591,20 +660,26 @@ std::optional<glm::vec3> Layer::unprojected(glm::vec2 screen) const
 }
 
 std::optional<glm::vec3> Layer::map_to_local(
-    const Element& el, glm::vec2 screen, const std::optional<glm::vec3>& viewed)
+    const Element& el, glm::vec2 screen, const std::optional<glm::vec3>& viewed) const
 {
+    std::optional<glm::vec3> local = viewed;
     if (el.to_local) {
-        const auto local = el.to_local(screen);
-        if (!local || !std::isfinite(local->x) || !std::isfinite(local->y) || !std::isfinite(local->z))
-            return std::nullopt;
-        return local;
+        local = el.to_local(screen);
+    } else if (el.placement) {
+        const auto under = seen();
+        const glm::mat4 model = under.second * el.placement();
+        local = plane_to_local([&under] { return under.first; }, [&model] { return model; })(screen);
+    } else {
+        return viewed;
     }
 
-    return viewed;
+    if (!local || !std::isfinite(local->x) || !std::isfinite(local->y) || !std::isfinite(local->z))
+        return std::nullopt;
+    return local;
 }
 
 std::optional<float> Layer::test_element(
-    const Element& el, glm::vec2 screen, const std::optional<glm::vec3>& viewed)
+    const Element& el, glm::vec2 screen, const std::optional<glm::vec3>& viewed) const
 {
     if (!el.interactive || !el.visible)
         return std::nullopt;

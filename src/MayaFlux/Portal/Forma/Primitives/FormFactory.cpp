@@ -633,28 +633,41 @@ Form<std::vector<glm::vec2>> handle_path(
         el.contains = {};
     };
 
-    Form<Points>::Wire wire = [bounds, grab_radius, live_offset](
-                                  Context& ctx, uint32_t id, const std::shared_ptr<MappedState<Points>>& state) {
+    Form<Points> form { std::move(fn) };
+    form.topology = Graphics::PrimitiveTopology::LINE_LIST;
+    form.capacity = (handles > 0 ? (handles - 1) * 2 + handles * 8 : 0) * sizeof(Kakshya::LineVertex);
+    form.wire = grab_nearest(bounds, grab_radius, {}, live_offset);
+    return form;
+}
+
+Form<std::vector<glm::vec2>>::Wire grab_nearest(
+    Kinesis::AABB2D bounds,
+    float radius,
+    std::function<void(std::optional<size_t>)> picked,
+    const std::function<glm::vec2()>& live_offset,
+    IO::MouseButtons btn)
+{
+    using Points = std::vector<glm::vec2>;
+
+    return [bounds, radius, picked = std::move(picked), live_offset, btn](
+               Context& ctx, uint32_t id, const std::shared_ptr<MappedState<Points>>& state) {
         const auto held = std::make_shared<std::optional<size_t>>();
         const auto project = Kinesis::unit_square(bounds, live_offset);
 
-        ctx.on_press(id, IO::MouseButtons::Left,
-            [state, held, bounds, grab_radius, live_offset](uint32_t, glm::vec2 ndc) {
+        ctx.on_press(id, btn,
+            [state, held, bounds, radius, picked, live_offset](uint32_t, glm::vec2 ndc) {
                 const glm::vec2 shift = live_offset ? live_offset() : glm::vec2(0.F);
                 const Kinesis::AABB2D live = bounds.translated(shift);
-                float nearest = grab_radius * grab_radius;
-                held->reset();
-                for (size_t i = 0; i < state->value.size(); ++i) {
-                    const glm::vec2 offset = live.point_at(state->value[i]) - ndc;
-                    const float distance = glm::dot(offset, offset);
-                    if (distance <= nearest) {
-                        nearest = distance;
-                        *held = i;
-                    }
-                }
+                std::vector<glm::vec2> placed;
+                placed.reserve(state->value.size());
+                for (const glm::vec2 p : state->value)
+                    placed.push_back(live.point_at(p));
+                *held = Kinesis::nearest_point(placed, ndc, radius);
+                if (picked)
+                    picked(*held);
             });
 
-        ctx.on_drag(id, IO::MouseButtons::Left,
+        ctx.on_drag(id, btn,
             [state, held, project](uint32_t, glm::vec2 ndc) {
                 if (!*held || **held >= state->value.size())
                     return;
@@ -663,16 +676,10 @@ Form<std::vector<glm::vec2>> handle_path(
                 state->write(std::move(moved));
             });
 
-        ctx.on_release(id, IO::MouseButtons::Left, [held](uint32_t, glm::vec2) {
+        ctx.on_release(id, btn, [held](uint32_t, glm::vec2) {
             held->reset();
         });
     };
-
-    Form<Points> form { std::move(fn) };
-    form.topology = Graphics::PrimitiveTopology::LINE_LIST;
-    form.capacity = (handles > 0 ? (handles - 1) * 2 + handles * 8 : 0) * sizeof(Kakshya::LineVertex);
-    form.wire = std::move(wire);
-    return form;
 }
 
 void wire_canvas_drag(

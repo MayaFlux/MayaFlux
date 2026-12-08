@@ -89,6 +89,17 @@ struct MAYAFLUX_API Element {
      */
     std::function<std::optional<glm::vec3>(glm::vec2)> to_local;
 
+    /**
+     * @brief The plane of its own the element lies on, relative to its
+     *        Layer's, set by Surface::place(). Empty for an element on the
+     *        Layer's own plane.
+     *
+     * Without a to_local the element is hit where that plane shows, carrying
+     * its distance along the pointer ray, so it is ranked by depth with every
+     * element that has a to_local.
+     */
+    std::function<glm::mat4()> placement;
+
     /// @brief Where this region's rendered output is written: a buffer of its
     ///        own, or a slice of one it shares. Empty for non-rendering
     ///        elements (pure hit-test regions).

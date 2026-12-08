@@ -310,6 +310,14 @@ public:
     /** @brief The view the layer's batches draw with now. Identity when it has none. */
     [[nodiscard]] Kinesis::ViewTransform drawn_view() const;
 
+    /**
+     * @brief The view an element placed by Surface::place() draws with now: the
+     *        layer's, composed with the layer's placement and the element's.
+     *
+     * drawn_view() for an element with no placement or an id that is missing.
+     */
+    [[nodiscard]] Kinesis::ViewTransform drawn_view(uint32_t id) const;
+
     // =========================================================================
     // Spatial queries - NDC space
     // =========================================================================
@@ -444,19 +452,42 @@ private:
         std::optional<Kinesis::AABB2D> clip;
         std::optional<Graphics::DrawBand> flat_band;
         bool on_plane {};
+        std::optional<uint32_t> element; ///< The placed element it draws, whose plane it follows
+    };
+
+    /**
+     * An element placed by Surface::place(): the buffers it, and what goes with
+     * it, draw into, one per destination (the window's under a null target), and
+     * each member with the buffer its slice was moved out of.
+     */
+    struct Placed {
+        uint32_t root {};
+        std::function<glm::mat4()> placement;
+        std::vector<std::pair<std::shared_ptr<Graphics::ImageTarget>, std::shared_ptr<Buffers::FormaBuffer>>> batches;
+        std::vector<std::pair<uint32_t, std::weak_ptr<Buffers::FormaBuffer>>> origins;
     };
 
     std::vector<Batch> m_batches;
+    std::vector<Placed> m_placed;
     std::function<Kinesis::ViewTransform()> m_place_view;
     std::function<glm::mat4()> m_placement;
     std::function<std::optional<glm::vec3>(glm::vec2)> m_placed_to_local;
 
-    void follow(const std::shared_ptr<Buffers::FormaBuffer>& batch);
+    void follow(const std::shared_ptr<Buffers::FormaBuffer>& batch, std::optional<uint32_t> element = std::nullopt);
     void clip_batch(const std::shared_ptr<Buffers::FormaBuffer>& batch, const Kinesis::AABB2D& rect);
     void configure(Batch& batch) const;
 
     /** @brief Draw rank of the layer's placement now, farther being lower. */
     [[nodiscard]] int64_t placed_rank() const;
+
+    /** @brief Draw rank of a placed element's plane now, farther being lower. */
+    [[nodiscard]] int64_t placed_rank(uint32_t id) const;
+
+    /** @brief The view the layer is seen with and the placement of its plane, identity for either it lacks. */
+    [[nodiscard]] std::pair<Kinesis::ViewTransform, glm::mat4> seen() const;
+
+    /** @brief The placement of an element's own plane relative to the layer's, or nothing for an element with none. */
+    [[nodiscard]] std::optional<glm::mat4> placement_of(uint32_t id) const;
 
     [[nodiscard]] std::optional<std::pair<uint32_t, float>> topmost(glm::vec2 screen) const;
 
@@ -485,11 +516,11 @@ private:
 
     [[nodiscard]] std::optional<glm::vec3> unprojected(glm::vec2 screen) const;
 
-    [[nodiscard]] static std::optional<glm::vec3> map_to_local(
-        const Element& el, glm::vec2 screen, const std::optional<glm::vec3>& viewed);
+    [[nodiscard]] std::optional<glm::vec3> map_to_local(
+        const Element& el, glm::vec2 screen, const std::optional<glm::vec3>& viewed) const;
 
-    [[nodiscard]] static std::optional<float> test_element(
-        const Element& el, glm::vec2 screen, const std::optional<glm::vec3>& viewed);
+    [[nodiscard]] std::optional<float> test_element(
+        const Element& el, glm::vec2 screen, const std::optional<glm::vec3>& viewed) const;
 };
 
 } // namespace MayaFlux::Portal::Forma
