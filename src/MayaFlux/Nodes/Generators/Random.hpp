@@ -81,6 +81,10 @@ public:
 /**
  * @class RandomContextGpu
  */
+/**
+ * @class RandomContextGpu
+ * @brief RandomContext with the node's latest output block as GPU-readable floats.
+ */
 class MAYAFLUX_API RandomContextGpu : public RandomContext, public GpuVectorData {
 public:
     RandomContextGpu(
@@ -127,16 +131,17 @@ public:
      */
     void set_type(Kinesis::Stochastic::Algorithm type);
 
+    /** @brief The generator's settings, as Kinesis::Stochastic::StochasticSettings describes them. */
+    [[nodiscard]] const Kinesis::Stochastic::StochasticSettings& settings() const noexcept { return m_generator.settings(); }
+
     /**
-     * @brief Configures distribution parameters
-     * @param key Parameter name
-     * @param value Parameter value
-     *
-     * Allows dynamic adjustment of distribution-specific parameters,
-     * such as mean and standard deviation for a normal distribution,
-     * or lambda for an exponential distribution.
+     * @brief Change the generator's settings.
+     * @throws std::invalid_argument For settings Kinesis::Stochastic::Stochastic refuses.
      */
-    inline void configure(const std::string& key, std::any value) { m_generator.configure(key, std::move(value)); }
+    void set_settings(const Kinesis::Stochastic::StochasticSettings& settings);
+
+    /** @brief Seed the generator, so its draws repeat; unseeded it takes one from the system's entropy. */
+    void seed(uint64_t seed) { m_generator.seed(seed); }
 
     /**
      * @brief Generates a single stochastic value
@@ -180,8 +185,11 @@ public:
      */
     void set_range(double start, double end);
 
-    void save_state() override { }
-    void restore_state() override { }
+    /** @brief Keep the generator as it is, streams and processes, to come back to. */
+    void save_state() override;
+
+    /** @brief Return to the generator kept by save_state, so the same draws come again. */
+    void restore_state() override;
 
     NodeContext& get_last_context() override;
 
@@ -223,7 +231,10 @@ private:
      * Controls the statistical spread in normal distribution.
      * Higher values increase entropy and distribution width.
      */
-    double m_normal_spread { 1.0 };
+    double m_normal_spread { 4.0 };
+
+    std::optional<Kinesis::Stochastic::Stochastic> m_saved_generator;
+    double m_saved_last_output { 0.0 };
 
     RandomContext m_context;
     RandomContextGpu m_context_gpu;

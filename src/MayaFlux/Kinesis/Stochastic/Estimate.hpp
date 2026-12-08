@@ -29,7 +29,7 @@ enum class EstimateModel : uint8_t {
  * @struct EstimateState
  * @brief Persistent state for an Estimate instance
  *
- * Mirrors GeneratorState in role: a stateful process that evolves over
+ * Like the processes a Stochastic keeps, a stateful process that evolves over
  * successive calls needs somewhere to keep that evolution, exposed for
  * analysis, visualization, or external nudging rather than hidden
  * entirely inside the class. Not every field is meaningful for every

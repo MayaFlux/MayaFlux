@@ -166,7 +166,7 @@ namespace {
                 rng(b.min.y, b.max.y),
                 rng(b.min.z, b.max.z)
             };
-            if (perlin.at(p.x, p.y, p.z) > rng(0.0, 1.0)) {
+            if (0.5 * (perlin.at(p.x, p.y, p.z) + 1.0) > rng(0.0, 1.0)) {
                 out.push_back({ .position = p, .color = glm::vec4((p - b.min) / b.extent(), 1.0F), .scalar = 0.5F });
             }
         }

@@ -41,7 +41,31 @@ std::vector<double> Random::process_batch(unsigned int num_samples)
 
 void Random::set_normal_spread(double spread)
 {
-    m_generator.configure("spread", spread);
+    auto settings = m_generator.settings();
+    settings.spread = spread;
+    set_settings(settings);
+}
+
+void Random::set_settings(const Kinesis::Stochastic::StochasticSettings& settings)
+{
+    m_generator.set_settings(settings);
+    m_normal_spread = settings.spread;
+}
+
+void Random::save_state()
+{
+    m_saved_generator = m_generator;
+    m_saved_last_output = m_last_output;
+    m_state_saved = true;
+}
+
+void Random::restore_state()
+{
+    if (m_saved_generator) {
+        m_generator = *m_saved_generator;
+    }
+    m_last_output = m_saved_last_output;
+    m_state_saved = false;
 }
 
 void Random::set_range(double start, double end)
