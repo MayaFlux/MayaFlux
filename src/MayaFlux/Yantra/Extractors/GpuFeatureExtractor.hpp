@@ -168,4 +168,7 @@ using GroupGpuFeatureExtractor = GpuFeatureExtractor<std::vector<Kakshya::DataVa
 /// Regions out of a container, measured on the device
 using ContainerGroupGpuFeatureExtractor = GpuFeatureExtractor<std::shared_ptr<Kakshya::SignalSourceContainer>, Kakshya::RegionGroup>;
 
+/// Segments of a container, measured on the device
+using ContainerSegmentGpuFeatureExtractor = GpuFeatureExtractor<std::shared_ptr<Kakshya::SignalSourceContainer>, std::vector<Kakshya::RegionSegment>>;
+
 } // namespace MayaFlux::Yantra

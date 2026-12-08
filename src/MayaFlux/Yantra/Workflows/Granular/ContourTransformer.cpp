@@ -50,10 +50,10 @@ namespace {
     }
 
     /** The grains' stretches in their order, those with no place left out. */
-    Spans stretches_of(const Kakshya::RegionGroup& group)
+    Spans stretches_of(std::span<const Kakshya::Region> regions)
     {
         Spans out;
-        for (const auto& region : group.regions) {
+        for (const auto& region : regions) {
             if (!region.start_coordinates.empty() && !region.end_coordinates.empty()) {
                 out.emplace_back(region.start_coordinates[0], region.end_coordinates[0] + 1);
             }
@@ -951,18 +951,16 @@ namespace {
 
 }
 
-ContourTransformer::ContourTransformer(ContourTransformerConfig config)
+void detail::check_contour(const ContourTransformerConfig& config)
 {
     for (const auto& step : steps_of(config)) {
         validate(step);
     }
-    set_config(std::move(config));
 }
 
-ContourTransformer::output_type ContourTransformer::transform_implementation(input_type& input)
+DataIO contour_sound(std::span<const Kakshya::Region> regions,
+    const std::shared_ptr<Kakshya::SignalSourceContainer>& container, const ContourTransformerConfig& cfg)
 {
-    const auto& cfg = config<ContourTransformerConfig>();
-    const auto container = input.get_container();
     const auto sound = std::dynamic_pointer_cast<Kakshya::SoundStreamContainer>(container);
     if (!sound) {
         error<std::runtime_error>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
@@ -974,7 +972,7 @@ ContourTransformer::output_type ContourTransformer::transform_implementation(inp
             std::source_location::current(), "ContourTransformer: channel {} is not in a sound of {}", cfg.channel, channels.size());
     }
 
-    const auto grains = stretches_of(input.data);
+    const auto grains = stretches_of(regions);
     const double rate = std::max<double>(sound->get_sample_rate(), 1.0);
     for (const auto& step : steps_of(cfg)) {
         switch (static_cast<ContourQuantity>(step.quantity)) {
@@ -991,7 +989,7 @@ ContourTransformer::output_type ContourTransformer::transform_implementation(inp
         }
     }
 
-    return output_type { std::vector<Kakshya::DataVariant>(channels.begin(), channels.end()) };
+    return DataIO { std::vector<Kakshya::DataVariant>(channels.begin(), channels.end()) };
 }
 
 } // namespace MayaFlux::Yantra::Granular

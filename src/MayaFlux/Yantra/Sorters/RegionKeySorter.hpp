@@ -4,6 +4,8 @@
 #include "BitonicSorter.hpp"
 #include "Sorter.hpp"
 
+#include "MayaFlux/Yantra/Data/RegionCarrier.hpp"
+
 /**
  * @file RegionKeySorter.hpp
  * @brief Orders region groups by a weighted score of their feature facets.
@@ -27,103 +29,94 @@ struct RegionKeySorterConfig : SorterConfig {
 
 MF_DESCRIBE(RegionKeySorterConfig)
 
-/**
- * @class RegionKeySorter
- * @brief Orders regions by their weighted sort score.
- *
- * Each region's score is weighted_sort_score over the configured keys. Regions
- * are ordered by ascending score. A DESCENDING key negates its term, so
- * direction lives in the keys. Empty keys leave the group unchanged. A region
- * that lacks any key's feature is a hard error.
- *
- * The GPU path orders the scores with BitonicSorter over order keys. It returns
- * the same permutation as the CPU path: ascending, with equal scores in input
- * order and NaN last.
- */
-class RegionKeySorter : public Sorter<Kakshya::RegionGroup, Kakshya::RegionGroup> {
-public:
-    using supports = Supports<RegionKeySorterConfig>;
+namespace Forms {
 
     /**
-     * @brief Construct a region key sorter from its settings.
-     * @param config Keys and GPU threshold. Key weights are validated.
+     * @class RegionKeySorter
+     * @brief Orders regions or segments by a weighted score of values set on each of them.
+     *
+     * Each element's score is weighted_sort_score over the configured keys: a
+     * region's own values, or a segment's own values (not its source region's).
+     * Elements are ordered by ascending score and copied whole. A DESCENDING key
+     * negates its term, so direction lives in the keys. Empty keys leave the
+     * order unchanged. An element that lacks any key's feature is a hard error.
+     *
+     * The GPU path orders the scores with BitonicSorter over order keys. It returns
+     * the same permutation as the CPU path: ascending, with equal scores in input
+     * order and NaN last. Use it as RegionKeySorter for a group of regions and
+     * SegmentKeySorter for a list of segments.
      */
-    explicit RegionKeySorter(RegionKeySorterConfig config = {})
-    {
-        validate_sort_keys(config.keys);
-        set_config(std::move(config));
-    }
+    template <RegionCarrier Carrier>
+    class RegionKeySorter : public Sorter<Carrier, Carrier> {
+    public:
+        using supports = Supports<RegionKeySorterConfig>;
 
-    /**
-     * @brief The stored settings, or defaults when none were set.
-     */
-    [[nodiscard]] ConfigRefs configs() const override
-    {
-        return stored_configs(supports {});
-    }
-
-    [[nodiscard]] SortingType get_sorting_type() const override
-    {
-        return SortingType::ALGORITHMIC;
-    }
-
-protected:
-    Datum<Kakshya::RegionGroup> sort_implementation(
-        const Datum<Kakshya::RegionGroup>& input) override;
-
-private:
-    /**
-     * @brief Ascending order of the scores, computed exactly on the GPU.
-     */
-    static std::vector<size_t> gpu_order(const std::vector<double>& scores);
-};
-
-inline Datum<Kakshya::RegionGroup> RegionKeySorter::sort_implementation(
-    const Datum<Kakshya::RegionGroup>& input)
-{
-    const auto& cfg = config<RegionKeySorterConfig>();
-    Datum<Kakshya::RegionGroup> out = input;
-    const auto n = out.data.regions.size();
-
-    if (n == 0 || cfg.keys.empty()) {
-        return out;
-    }
-
-    std::vector<double> scores(n);
-    for (size_t i = 0; i < n; ++i) {
-        const auto score = weighted_sort_score(out.data.regions[i], cfg.keys);
-        if (!score) {
-            error<std::runtime_error>(Journal::Component::Yantra, Journal::Context::ComputeMatrix, std::source_location::current(), "RegionKeySorter: a region lacks a sort key feature");
+        /**
+         * @brief Construct a key sorter from its settings.
+         * @param config Keys and GPU threshold. Key weights are validated.
+         */
+        explicit RegionKeySorter(RegionKeySorterConfig config = {})
+        {
+            validate_sort_keys(config.keys);
+            this->set_config(std::move(config));
         }
-        scores[i] = *score;
-    }
 
-    std::vector<size_t> order(n);
-    if (cfg.gpu_sort_threshold > 0 && n >= cfg.gpu_sort_threshold) {
-        order = gpu_order(scores);
-    } else {
-        std::iota(order.begin(), order.end(), size_t { 0 });
-        std::ranges::stable_sort(order, [&](size_t a, size_t b) { return scores[a] < scores[b]; });
-    }
+        /**
+         * @brief The stored settings, or defaults when none were set.
+         */
+        [[nodiscard]] ConfigRefs configs() const override
+        {
+            return this->stored_configs(supports {});
+        }
 
-    std::vector<Kakshya::Region> reordered;
-    reordered.reserve(n);
-    for (size_t idx : order) {
-        reordered.push_back(out.data.regions[idx]);
-    }
-    out.data.regions = std::move(reordered);
-    out.data.current_region_index = 0;
-    out.data.active_indices.clear();
-    return out;
+        [[nodiscard]] SortingType get_sorting_type() const override
+        {
+            return SortingType::ALGORITHMIC;
+        }
+
+    protected:
+        Datum<Carrier> sort_implementation(const Datum<Carrier>& input) override
+        {
+            const auto& cfg = this->template config<RegionKeySorterConfig>();
+            const auto n = carrier_size(input.data);
+            if (n == 0 || cfg.keys.empty()) {
+                return input;
+            }
+
+            std::vector<double> scores(n);
+            for (size_t i = 0; i < n; ++i) {
+                std::optional<double> score;
+                if constexpr (std::same_as<Carrier, Kakshya::RegionGroup>) {
+                    score = weighted_sort_score(input.data.regions[i], cfg.keys);
+                } else {
+                    score = weighted_sort_score(input.data[i], cfg.keys);
+                }
+                if (!score) {
+                    error<std::runtime_error>(Journal::Component::Yantra, Journal::Context::ComputeMatrix, std::source_location::current(), "RegionKeySorter: an element lacks a sort key feature");
+                }
+                scores[i] = *score;
+            }
+
+            std::vector<size_t> order(n);
+            if (cfg.gpu_sort_threshold > 0 && n >= cfg.gpu_sort_threshold) {
+                StandardSorterConfig ordering;
+                ordering.direction = SortingDirection::ASCENDING;
+                order = BitonicSorter<>(ordering).order(scores);
+            } else {
+                std::iota(order.begin(), order.end(), size_t { 0 });
+                std::ranges::stable_sort(order, [&](size_t a, size_t b) { return scores[a] < scores[b]; });
+            }
+            return reordered_by(input, std::span<const size_t>(order));
+        }
+    };
+
 }
 
-inline std::vector<size_t> RegionKeySorter::gpu_order(const std::vector<double>& scores)
-{
-    StandardSorterConfig config;
-    config.direction = SortingDirection::ASCENDING;
-    BitonicSorter<> sorter(config);
-    return sorter.order(scores);
-}
+/** @brief Orders the regions of a group by a weighted score of values set on each. */
+using RegionKeySorter = Forms::RegionKeySorter<Kakshya::RegionGroup>;
+
+/** @brief Orders segments by a weighted score of values set on each segment. */
+using SegmentKeySorter = Forms::RegionKeySorter<std::vector<Kakshya::RegionSegment>>;
 
 } // namespace MayaFlux::Yantra
 #include "RegionKeySorter.describe.hpp"

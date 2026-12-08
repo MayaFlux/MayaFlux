@@ -21,11 +21,11 @@ namespace {
     }
 
     /** Each grain's span, empty for one with no place. */
-    Spans spans_of(const Kakshya::RegionGroup& group)
+    Spans spans_of(std::span<const Kakshya::Region> regions)
     {
         Spans out;
-        out.reserve(group.regions.size());
-        for (const auto& region : group.regions) {
+        out.reserve(regions.size());
+        for (const auto& region : regions) {
             const bool placed = !region.start_coordinates.empty() && !region.end_coordinates.empty();
             out.emplace_back(placed ? region.start_coordinates[0] : 0, placed ? region.end_coordinates[0] + 1 : 0);
         }
@@ -64,9 +64,16 @@ namespace {
         }
     };
 
-    Measured measured(const Datum<Kakshya::RegionGroup>& input, const GrainSorterConfig& cfg)
+    /** The grains as they are read: the regions they cover and the container they lie in. */
+    struct Read {
+        std::span<const Kakshya::Region> regions;
+        std::shared_ptr<Kakshya::SignalSourceContainer> container;
+        const RegionSelection* selection;
+    };
+
+    Measured measured(const Read& input, const GrainSorterConfig& cfg)
     {
-        const auto container = input.get_container();
+        const auto& container = input.container;
         if (!container) {
             error<std::runtime_error>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
                 std::source_location::current(), "GrainSorter: the grains come without the container they lie in");
@@ -74,7 +81,7 @@ namespace {
         const auto samples = channel_of(container, cfg.channel);
         const auto sound = std::dynamic_pointer_cast<Kakshya::SoundStreamContainer>(container);
         const double rate = sound ? static_cast<double>(sound->get_sample_rate()) : 0.0;
-        const auto spans = spans_of(input.data);
+        const auto spans = spans_of(input.regions);
 
         Measured out;
         for (const auto& measure : cfg.measures) {
@@ -138,9 +145,10 @@ namespace {
         return out;
     }
 
-    std::vector<size_t> walked(const Datum<Kakshya::RegionGroup>& input, const GrainSorterConfig& cfg)
+    std::vector<size_t> walked(const Read& input, const GrainSorterConfig& cfg)
     {
-        Kakshya::RegionGroup group = input.data;
+        Kakshya::RegionGroup group;
+        group.regions.assign(input.regions.begin(), input.regions.end());
         group.region_selection_pattern = static_cast<Kakshya::RegionSelectionPattern>(cfg.pattern);
         const Facet<double> weight;
         const bool weighted = group.region_selection_pattern == Kakshya::RegionSelectionPattern::WEIGHTED;
@@ -154,7 +162,7 @@ namespace {
         if (weighted) {
             sequencer.set_weight_key(weight);
         }
-        const size_t count = cfg.count > 0 ? cfg.count : input.data.regions.size();
+        const size_t count = cfg.count > 0 ? cfg.count : input.regions.size();
         std::vector<size_t> out;
         out.reserve(count);
         while (out.size() < count) {
@@ -167,9 +175,9 @@ namespace {
         return out;
     }
 
-    std::vector<size_t> by_likeness(const Datum<Kakshya::RegionGroup>& input, const GrainSorterConfig& cfg)
+    std::vector<size_t> by_likeness(const Read& input, const GrainSorterConfig& cfg)
     {
-        const size_t n = input.data.regions.size();
+        const size_t n = input.regions.size();
         const auto m = measured(input, cfg);
         const size_t count = cfg.count > 0 ? cfg.count : n;
         std::vector<bool> used(n, false);
@@ -235,10 +243,10 @@ namespace {
         std::vector<double> m_integral;
     };
 
-    std::vector<size_t> following(const Datum<Kakshya::RegionGroup>& input, const GrainSorterConfig& cfg)
+    std::vector<size_t> following(const Read& input, const GrainSorterConfig& cfg)
     {
         const auto m = measured(input, cfg);
-        const auto spans = spans_of(input.data);
+        const auto spans = spans_of(input.regions);
         size_t length = 0;
         for (const auto& per_window : m.windows) {
             length = std::max(length, per_window.empty() ? 0 : (per_window.size() - 1) * cfg.hop_size + cfg.window_size);
@@ -283,10 +291,10 @@ namespace {
         return out;
     }
 
-    std::vector<size_t> interleaved(const Datum<Kakshya::RegionGroup>& input)
+    std::vector<size_t> interleaved(const Read& input)
     {
-        const auto* selection = input.facets.get<RegionSelection>();
-        const size_t n = input.data.regions.size();
+        const auto* selection = input.selection;
+        const size_t n = input.regions.size();
         if (!selection || selection->cluster.size() != n) {
             error<std::runtime_error>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
                 std::source_location::current(), "GrainSorter: INTERLEAVE takes the clusters RegionSelector CLUSTER gives, one for every grain");
@@ -311,9 +319,9 @@ namespace {
         return out;
     }
 
-    std::vector<size_t> repeated(const Datum<Kakshya::RegionGroup>& input, const GrainSorterConfig& cfg)
+    std::vector<size_t> repeated(const Read& input, const GrainSorterConfig& cfg)
     {
-        const size_t n = input.data.regions.size();
+        const size_t n = input.regions.size();
         std::vector<uint32_t> times(n, cfg.repeats);
         if (!cfg.measures.empty()) {
             const auto scores = scores_of(measured(input, cfg), cfg, n);
@@ -363,7 +371,7 @@ namespace {
 
 }
 
-GrainSorter::GrainSorter(GrainSorterConfig config)
+void detail::check_sequence(const GrainSorterConfig& config)
 {
     const auto order = static_cast<GrainOrder>(config.method);
     if (config.stride == 0 || config.repeats == 0) {
@@ -392,56 +400,35 @@ GrainSorter::GrainSorter(GrainSorterConfig config)
     if ((weighted || order == GrainOrder::LIKENESS || order == GrainOrder::FOLLOW) && config.measures.empty()) {
         refuse("LIKENESS, FOLLOW and a WEIGHTED walk need at least one measure");
     }
-    set_config(std::move(config));
 }
 
-Datum<Kakshya::RegionGroup> GrainSorter::sort_implementation(const Datum<Kakshya::RegionGroup>& input)
+std::vector<size_t> grain_sequence(std::span<const Kakshya::Region> regions,
+    const std::shared_ptr<Kakshya::SignalSourceContainer>& container, const RegionSelection* clusters, const GrainSorterConfig& cfg)
 {
-    const auto& cfg = config<GrainSorterConfig>();
-    const size_t n = input.data.regions.size();
-    GrainSequence record { .config = cfg };
-    Datum<Kakshya::RegionGroup> out = input;
-
-    if (n > 0) {
-        switch (static_cast<GrainOrder>(cfg.method)) {
-        case GrainOrder::LIKENESS:
-            record.taken = by_likeness(input, cfg);
-            break;
-        case GrainOrder::FOLLOW:
-            record.taken = following(input, cfg);
-            break;
-        case GrainOrder::INTERLEAVE:
-            record.taken = interleaved(input);
-            break;
-        case GrainOrder::REPEAT:
-            record.taken = repeated(input, cfg);
-            break;
-        case GrainOrder::SHUFFLE:
-            record.taken = shuffled(n, cfg);
-            break;
-        case GrainOrder::MIRROR:
-            record.taken = mirrored(n);
-            break;
-        case GrainOrder::THIN:
-            record.taken = thinned(n, cfg);
-            break;
-        case GrainOrder::WALK:
-        default:
-            record.taken = walked(input, cfg);
-            break;
-        }
+    const size_t n = regions.size();
+    if (n == 0) {
+        return {};
     }
-
-    std::vector<Kakshya::Region> sequence;
-    sequence.reserve(record.taken.size());
-    for (const size_t r : record.taken) {
-        sequence.push_back(input.data.regions[r]);
+    const Read input { .regions = regions, .container = container, .selection = clusters };
+    switch (static_cast<GrainOrder>(cfg.method)) {
+    case GrainOrder::LIKENESS:
+        return by_likeness(input, cfg);
+    case GrainOrder::FOLLOW:
+        return following(input, cfg);
+    case GrainOrder::INTERLEAVE:
+        return interleaved(input);
+    case GrainOrder::REPEAT:
+        return repeated(input, cfg);
+    case GrainOrder::SHUFFLE:
+        return shuffled(n, cfg);
+    case GrainOrder::MIRROR:
+        return mirrored(n);
+    case GrainOrder::THIN:
+        return thinned(n, cfg);
+    case GrainOrder::WALK:
+    default:
+        return walked(input, cfg);
     }
-    out.data.regions = std::move(sequence);
-    out.data.current_region_index = 0;
-    out.data.active_indices.clear();
-    out.facets.set(record);
-    return out;
 }
 
 } // namespace MayaFlux::Yantra::Granular

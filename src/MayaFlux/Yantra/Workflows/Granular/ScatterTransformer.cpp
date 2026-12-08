@@ -99,7 +99,8 @@ namespace {
 
     /** What the steps read besides the table. */
     struct Sound {
-        const Datum<Kakshya::RegionGroup>& grains;
+        std::span<const Kakshya::Region> regions;
+        std::shared_ptr<Kakshya::SignalSourceContainer> container;
         const ScatterTransformerConfig& config;
         Channels channels;
         std::vector<std::optional<Span>> spans;
@@ -107,22 +108,22 @@ namespace {
         double rate {};
     };
 
-    Sound sound_of(const Datum<Kakshya::RegionGroup>& grains, const ScatterTransformerConfig& config)
+    Sound sound_of(std::span<const Kakshya::Region> regions, const std::shared_ptr<Kakshya::SignalSourceContainer>& container,
+        const ScatterTransformerConfig& config)
     {
-        const auto container = grains.get_container();
         const auto sound = std::dynamic_pointer_cast<Kakshya::SoundStreamContainer>(container);
         if (!sound) {
             error<std::runtime_error>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
                 std::source_location::current(), "ScatterTransformer: the grains come without the sound they lie in");
         }
-        Sound out { .grains = grains, .config = config, .channels = channels_of(container) };
+        Sound out { .regions = regions, .container = container, .config = config, .channels = channels_of(container) };
         if (config.channel >= out.channels.size() || out.channels[config.channel].empty()) {
             error<std::runtime_error>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
                 std::source_location::current(), "ScatterTransformer: channel {} is not in a sound of {}", config.channel, out.channels.size());
         }
         out.length = out.channels[config.channel].size();
         out.rate = std::max<double>(sound->get_sample_rate(), 1.0);
-        for (const auto& region : grains.data.regions) {
+        for (const auto& region : regions) {
             std::optional<Span> span;
             if (!region.start_coordinates.empty() && !region.end_coordinates.empty()) {
                 const auto first = static_cast<size_t>(region.start_coordinates[0]);
@@ -149,7 +150,7 @@ namespace {
         measuring.window_size = sound.config.window_size;
         measuring.hop_size = sound.config.hop_size;
         measuring.channel = sound.config.channel;
-        const auto values = RegionSelector::measure(sound.grains.data, sound.grains.get_container(), measuring);
+        const auto values = measure_regions(sound.regions, sound.container, measuring);
 
         const auto grains = static_cast<size_t>(values.rows());
         const auto measures = static_cast<size_t>(values.cols());
@@ -502,22 +503,22 @@ namespace {
 
 }
 
-GrainScatter scattered(const Datum<Kakshya::RegionGroup>& grains, const ScatterTransformerConfig& config)
+void detail::check_scatter(const ScatterTransformerConfig& config)
 {
     validate(config);
-    return table_of(sound_of(grains, config));
 }
 
-ScatterTransformer::ScatterTransformer(ScatterTransformerConfig config)
+GrainScatter scatter_table(std::span<const Kakshya::Region> regions,
+    const std::shared_ptr<Kakshya::SignalSourceContainer>& container, const ScatterTransformerConfig& config)
 {
     validate(config);
-    set_config(std::move(config));
+    return table_of(sound_of(regions, container, config));
 }
 
-ScatterTransformer::output_type ScatterTransformer::transform_implementation(input_type& input)
+DataIO scatter_sound(std::span<const Kakshya::Region> regions,
+    const std::shared_ptr<Kakshya::SignalSourceContainer>& container, const ScatterTransformerConfig& cfg)
 {
-    const auto& cfg = config<ScatterTransformerConfig>();
-    const auto sound = sound_of(input, cfg);
+    const auto sound = sound_of(regions, container, cfg);
     auto table = table_of(sound);
     const uint32_t outputs = outputs_of(sound);
 
@@ -549,7 +550,7 @@ ScatterTransformer::output_type ScatterTransformer::transform_implementation(inp
         laid.emplace_back(std::pair { start, start + length_of(span) }, span);
     }
 
-    output_type answer { std::move(channels) };
+    DataIO answer { std::move(channels) };
     answer.facets.set(laid_from(), std::move(laid));
     answer.facets.set(std::move(table));
     return answer;

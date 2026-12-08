@@ -129,11 +129,15 @@ MF_DESCRIBE(FeatureExtraction)
  * @brief Method-selected feature extractor with typed configuration
  *
  * All extraction logic is delegated to ExtractionHelper functions. With a RegionGroup output it gives the ranges its
- * method picks as regions over every channel, in samples of the input, instead of copying them out; ONSET_* settings
- * other than the region size serve ONSET_PIECES too.
+ * method picks as regions over every channel, in samples of the input, instead of copying them out; with a list of
+ * RegionSegment it gives each as a segment of one source region spanning the whole input. ONSET_* settings other than
+ * the region size serve ONSET_PIECES too.
  */
 template <ComputeData InputType = std::vector<Kakshya::DataVariant>, ComputeData OutputType = std::vector<std::vector<double>>>
 class FeatureExtractor : public Extractor<InputType, OutputType> {
+    static constexpr bool cuts_spans = std::is_same_v<OutputType, Kakshya::RegionGroup>
+        || std::is_same_v<OutputType, std::vector<Kakshya::RegionSegment>>;
+
 public:
     using input_type = Datum<InputType>;
     using output_type = Datum<OutputType>;
@@ -218,7 +222,7 @@ protected:
             DataStructureInfo structure_info = info;
 
             std::vector<std::vector<double>> split;
-            if constexpr (std::is_same_v<OutputType, Kakshya::RegionGroup>
+            if constexpr (cuts_spans
                 && std::is_same_v<InputType, std::shared_ptr<Kakshya::SignalSourceContainer>>) {
                 if (input.data) {
                     const auto& structure = input.data->get_structure();
@@ -257,6 +261,21 @@ protected:
                         record.extracted_samples += end - start;
                     }
                 }
+            } else if constexpr (std::is_same_v<OutputType, std::vector<Kakshya::RegionSegment>>) {
+                size_t length = 0;
+                for (const auto& channel : channels) {
+                    length = std::max(length, channel.size());
+                }
+                const auto last = static_cast<uint32_t>(channels.empty() ? 0 : channels.size() - 1);
+                if (length > 0) {
+                    const auto whole = Kakshya::Region::audio_span(0, length - 1, 0, last);
+                    for (const auto& [start, end] : across_channels(spans, static_cast<ExtractionMethod>(cfg.method), length)) {
+                        if (end > start) {
+                            output.data.emplace_back(whole, std::vector<uint64_t> { start }, std::vector<uint64_t> { end - start });
+                            record.extracted_samples += end - start;
+                        }
+                    }
+                }
             } else {
                 std::vector<std::vector<double>> extracted_data;
                 extracted_data.reserve(channels.size());
@@ -269,7 +288,7 @@ protected:
 
             output.facets = input.facets;
             output.facets.set(record);
-            if constexpr (std::is_same_v<OutputType, Kakshya::RegionGroup>
+            if constexpr (cuts_spans
                 && std::is_same_v<InputType, std::shared_ptr<Kakshya::SignalSourceContainer>>) {
                 if (!output.get_container() && input.data) {
                     output.set_container(input.data);
@@ -379,6 +398,9 @@ using GroupFeatureExtractor = FeatureExtractor<std::vector<Kakshya::DataVariant>
 
 /// Regions out of a container: SignalContainer -> RegionGroup, in the container's frames, an interleaved one split into its channels first
 using ContainerGroupFeatureExtractor = FeatureExtractor<std::shared_ptr<Kakshya::SignalSourceContainer>, Kakshya::RegionGroup>;
+
+/// Segments out of a container: SignalContainer -> segments of the whole container, as ContainerGroupFeatureExtractor cuts it
+using ContainerSegmentFeatureExtractor = FeatureExtractor<std::shared_ptr<Kakshya::SignalSourceContainer>, std::vector<Kakshya::RegionSegment>>;
 
 /// Variant feature extractor: DataVariant -> DataVariant
 using VariantFeatureExtractor = FeatureExtractor<std::vector<Kakshya::DataVariant>, std::vector<Kakshya::DataVariant>>;

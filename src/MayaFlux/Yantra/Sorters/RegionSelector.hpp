@@ -4,6 +4,8 @@
 #include "Sorter.hpp"
 #include "SortingHelper.hpp"
 
+#include "MayaFlux/Yantra/Data/RegionCarrier.hpp"
+
 #include "MayaFlux/Yantra/Analyzers/EnergyAnalyzer.hpp"
 #include "MayaFlux/Yantra/Analyzers/SpectralAnalyzer.hpp"
 #include "MayaFlux/Yantra/Analyzers/StatisticalAnalyzer.hpp"
@@ -120,60 +122,117 @@ struct RegionSelection {
 MF_DESCRIBE(RegionSelection)
 
 /**
- * @class RegionSelector
- * @brief Orders, keeps, ranks or gathers the regions of a group by values measured on them.
- *
- * Each measure runs its analyzer once over a channel of the container that comes
- * with the group, and a region's value is the mean of the analyzer's windows over
- * the region's span, each weighted by how much of it the region covers; a window
- * counts from its start to the next one's. Nothing is written onto the regions:
- * the answer is the group, reordered or thinned, with a RegionSelection record.
- *
- * Unlike RegionKeySorter, which reads values a producer put on each region, the
- * values here come from the samples the regions cover.
- *
- * @code
- * RegionSelectorConfig config;
- * config.method = SelectionMethod::NEAREST;
- * config.measures = { { .by = MeasuredBy::SPECTRAL, .spectral = SpectralMethod::CENTROID, .target = 40.0 } };
- * RegionSelector selector(config);
- * const auto brightest_first = selector.apply_operation(RegionGroupIO { candidates, stream });
- * @endcode
+ * @brief Every region's value of every measure, as a RegionSelector reads them.
+ * @param regions The regions measured, in the container's coordinates.
+ * @return One row per region, one column per measure, in their orders; NaN for a region with no place.
+ * @throws std::runtime_error When there is no container, or the channel is not in it or is shorter than the window.
  */
-class RegionSelector : public Sorter<Kakshya::RegionGroup, Kakshya::RegionGroup> {
-public:
-    using supports = Supports<RegionSelectorConfig>;
-    using records = Supports<RegionSelection>;
+[[nodiscard]] MAYAFLUX_API Eigen::MatrixXd measure_regions(std::span<const Kakshya::Region> regions,
+    const std::shared_ptr<Kakshya::SignalSourceContainer>& container, const RegionSelectorConfig& config);
+
+/**
+ * @brief What a RegionSelector with these settings makes of these regions: the indices it keeps, in its order, and its record.
+ * @throws std::runtime_error As measure_regions does.
+ */
+[[nodiscard]] MAYAFLUX_API std::pair<std::vector<size_t>, RegionSelection> select_regions(std::span<const Kakshya::Region> regions,
+    const std::shared_ptr<Kakshya::SignalSourceContainer>& container, const RegionSelectorConfig& config);
+
+namespace detail {
+    /** @throws std::invalid_argument For settings a RegionSelector refuses. */
+    MAYAFLUX_API void check_selection(const RegionSelectorConfig& config);
+}
+
+namespace Forms {
 
     /**
-     * @brief Construct a region selector from its settings.
-     * @throws std::invalid_argument For no measures, a weight that is not positive, a hop of 0 or above the window,
-     *         or a SPECTRAL measure on a window that is not a power of two up to 2048.
+     * @class RegionSelector
+     * @brief Orders, keeps, ranks or gathers regions or segments by values measured on what they cover.
+     *
+     * Each measure runs its analyzer once over a channel of the container that comes
+     * with the grains, and an element's value is the mean of the analyzer's windows
+     * over the span it covers, each weighted by how much of it the element covers; a
+     * window counts from its start to the next one's. A segment covers its span of
+     * its source region. Nothing is written onto the elements: the answer is the
+     * group or the segments, reordered or thinned and each copied whole, with a
+     * RegionSelection record.
+     *
+     * Use it as RegionSelector for a group of regions and SegmentSelector for a list
+     * of segments. Unlike RegionKeySorter, which reads values set on each element,
+     * the values here come from the samples the elements cover.
+     *
+     * @code
+     * RegionSelectorConfig config;
+     * config.method = SelectionMethod::NEAREST;
+     * config.measures = { { .by = MeasuredBy::SPECTRAL, .spectral = SpectralMethod::CENTROID, .target = 40.0 } };
+     * RegionSelector selector(config);
+     * const auto brightest_first = selector.apply_operation(RegionGroupIO { candidates, stream });
+     * @endcode
      */
-    MAYAFLUX_API explicit RegionSelector(RegionSelectorConfig config = {});
+    template <RegionCarrier Carrier>
+    class RegionSelector : public Sorter<Carrier, Carrier> {
+    public:
+        using supports = Supports<RegionSelectorConfig>;
+        using records = Supports<RegionSelection>;
 
-    [[nodiscard]] ConfigRefs configs() const override
-    {
-        return stored_configs(supports {});
-    }
+        /**
+         * @brief Construct from its settings.
+         * @throws std::invalid_argument For no measures, a weight that is not positive, a hop of 0 or above the window,
+         *         or a SPECTRAL measure on a window that is not a power of two up to 2048.
+         */
+        explicit RegionSelector(RegionSelectorConfig config = {})
+        {
+            detail::check_selection(config);
+            this->set_config(std::move(config));
+        }
 
-    [[nodiscard]] SortingType get_sorting_type() const override
-    {
-        return SortingType::ALGORITHMIC;
-    }
+        [[nodiscard]] ConfigRefs configs() const override
+        {
+            return this->stored_configs(supports {});
+        }
 
-    /**
-     * @brief Every region's value of every measure, as the selection reads them.
-     * @return One row per region of the group, one column per measure, in their orders.
-     * @throws std::runtime_error When the channel is not in the container or is shorter than the window.
-     */
-    [[nodiscard]] MAYAFLUX_API static Eigen::MatrixXd measure(const Kakshya::RegionGroup& group,
-        const std::shared_ptr<Kakshya::SignalSourceContainer>& container, const RegionSelectorConfig& config);
+        [[nodiscard]] SortingType get_sorting_type() const override
+        {
+            return SortingType::ALGORITHMIC;
+        }
 
-protected:
-    /** @throws std::runtime_error When the group comes without a container. */
-    MAYAFLUX_API Datum<Kakshya::RegionGroup> sort_implementation(const Datum<Kakshya::RegionGroup>& input) override;
-};
+        /**
+         * @brief Every element's value of every measure, as the selection reads them.
+         * @return One row per element, one column per measure, in their orders.
+         * @throws std::runtime_error When the channel is not in the container or is shorter than the window.
+         */
+        [[nodiscard]] static Eigen::MatrixXd measure(const Carrier& grains,
+            const std::shared_ptr<Kakshya::SignalSourceContainer>& container, const RegionSelectorConfig& config)
+        {
+            return with_covered(grains, [&](std::span<const Kakshya::Region> regions) {
+                return measure_regions(regions, container, config);
+            });
+        }
+
+    protected:
+        /** @throws std::runtime_error When the grains come without a container. */
+        Datum<Carrier> sort_implementation(const Datum<Carrier>& input) override
+        {
+            const auto container = input.get_container();
+            if (!container) {
+                error<std::runtime_error>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
+                    std::source_location::current(), "RegionSelector: the regions come without the container they lie in");
+            }
+            auto [order, record] = with_covered(input.data, [&](std::span<const Kakshya::Region> regions) {
+                return select_regions(regions, container, this->template config<RegionSelectorConfig>());
+            });
+            auto out = reordered_by(input, std::span<const size_t>(order));
+            out.facets.set(std::move(record));
+            return out;
+        }
+    };
+
+}
+
+/** @brief Orders, keeps, ranks or gathers the regions of a group by values measured on them. */
+using RegionSelector = Forms::RegionSelector<Kakshya::RegionGroup>;
+
+/** @brief Orders, keeps, ranks or gathers segments by values measured on the spans they cover. */
+using SegmentSelector = Forms::RegionSelector<std::vector<Kakshya::RegionSegment>>;
 
 } // namespace MayaFlux::Yantra
 

@@ -137,87 +137,138 @@ struct GrainScatter {
 MF_DESCRIBE(GrainScatter)
 
 /**
- * @class ScatterTransformer
- * @brief Scatters grains in their order through time and across outputs, and sounds them.
- *
- * The input is a group of grains in the order they come, with the sound they lie
- * in, as GrainSorter or RegionSelector answers it. Each step gives every row of a
- * GrainScatter a value, from a ScatterField through a ScatterMap, and moves one
- * thing by it. The answer sums the rows into each output with
- * Kinesis::Discrete::overlap_add_intervals, each row under its own shape, gain and
- * level there, and carries the table, and under laid_from() where each row
- * lies in the answer and the stretch of the sound it was read from, so a viewer
- * shows the grains as regions. scattered() makes the table without sounding it.
- *
- * Before any step the grains are joined end to end: a SPLICED step within 0 s
- * keeps them so, and one of a few milliseconds lets each settle where it continues
- * best. One SPACED step of one value is a fixed hop; values taken in turn stagger;
- * a DRAWN field with an EXPONENTIAL draw is a cloud of independent onsets. Couplings come from fields that read
- * the table: a SHAPED step by GAP gives crowded grains sharp attacks, a SPREAD
- * step by START sweeps the outputs over time.
- *
- * It is not in make_default_registry(): add it with registry.add<Granular::ScatterTransformer>(),
- * and a grammar then resolves it by a ScatterQuantity, with Granular's defaults:
- * SPACED a grain every 25 ms, SPLICED within 10 ms, SPREAD once round the outputs
- * over the rows, TRAILED three echoes 125 ms apart, each half the last, and
- * SHAPED from a swell for the quietest grain by RMS to a sharp attack for the loudest.
- *
- * @code
- * ScatterStep cloud;
- * cloud.field = ScatterField::DRAWN;
- * cloud.draw = Kinesis::Stochastic::Algorithm::EXPONENTIAL;
- * cloud.map = ScatterMap::EXPONENTIAL;
- * cloud.low = 0.002;
- * cloud.high = 0.08;
- * ScatterStep wander;
- * wander.quantity = ScatterQuantity::SPREAD;
- * wander.field = ScatterField::DRAWN;
- * wander.draw = Kinesis::Stochastic::Algorithm::BROWNIAN;
- * wander.map = ScatterMap::LINEAR;
- * ScatterStep crowded;
- * crowded.quantity = ScatterQuantity::SHAPED;
- * crowded.field = ScatterField::GAP;
- * crowded.map = ScatterMap::LINEAR;
- * ScatterTransformerConfig config;
- * config.outputs = 2;
- * config.steps = { cloud, wander, crowded };
- * const auto sounded = ScatterTransformer(config).apply_operation(GrainSorter(order).apply_operation(RegionGroupIO { pieces, stream }));
- * @endcode
+ * @brief The table a ScatterTransformer with these settings makes of grains covering these regions, without sounding it.
+ * @throws std::invalid_argument For settings ScatterTransformer refuses.
+ * @throws std::runtime_error When there is no sound, or the channel read is not in it.
  */
-class ScatterTransformer : public Transformer<Kakshya::RegionGroup, std::vector<Kakshya::DataVariant>> {
-public:
-    using supports = Supports<ScatterTransformerConfig>;
-    using records = Supports<GrainScatter>;
+[[nodiscard]] MAYAFLUX_API GrainScatter scatter_table(std::span<const Kakshya::Region> regions,
+    const std::shared_ptr<Kakshya::SignalSourceContainer>& container, const ScatterTransformerConfig& config);
+
+/**
+ * @brief What a ScatterTransformer with these settings answers for grains covering these regions.
+ * @throws std::runtime_error As scatter_table does.
+ */
+[[nodiscard]] MAYAFLUX_API DataIO scatter_sound(std::span<const Kakshya::Region> regions,
+    const std::shared_ptr<Kakshya::SignalSourceContainer>& container, const ScatterTransformerConfig& config);
+
+namespace detail {
+    /** @throws std::invalid_argument For settings a ScatterTransformer refuses. */
+    MAYAFLUX_API void check_scatter(const ScatterTransformerConfig& config);
+}
+
+namespace Forms {
 
     /**
-     * @brief Construct from its settings.
-     * @throws std::invalid_argument For a hop of 0 or above the window, or a step with a PALETTE or TURN and no
-     *         values, an EXPONENTIAL map whose ends are not both above 0, NOVELTY or PERCENTILE with no measures,
-     *         a measure whose weight is not positive, or a decay outside 0 to 1.
+     * @class ScatterTransformer
+     * @brief Scatters grains in their order through time and across outputs, and sounds them.
+     *
+     * The input is grains in the order they come, a group of regions or a list of
+     * segments read over the spans they cover, with the sound they lie in, as
+     * GrainSorter or RegionSelector answers it. Use it as ScatterTransformer for a
+     * group and SegmentScatterTransformer for segments. Each step gives every row of a
+     * GrainScatter a value, from a ScatterField through a ScatterMap, and moves one
+     * thing by it. The answer sums the rows into each output with
+     * Kinesis::Discrete::overlap_add_intervals, each row under its own shape, gain and
+     * level there, and carries the table, and under laid_from() where each row
+     * lies in the answer and the stretch of the sound it was read from, so a viewer
+     * shows the grains as regions. scattered() makes the table without sounding it.
+     *
+     * Before any step the grains are joined end to end: a SPLICED step within 0 s
+     * keeps them so, and one of a few milliseconds lets each settle where it continues
+     * best. One SPACED step of one value is a fixed hop; values taken in turn stagger;
+     * a DRAWN field with an EXPONENTIAL draw is a cloud of independent onsets. Couplings come from fields that read
+     * the table: a SHAPED step by GAP gives crowded grains sharp attacks, a SPREAD
+     * step by START sweeps the outputs over time.
+     *
+     * It is not in make_default_registry(): add it with registry.add<Granular::ScatterTransformer>()
+     * (and SegmentScatterTransformer),
+     * and a grammar then resolves it by a ScatterQuantity, with Granular's defaults:
+     * SPACED a grain every 25 ms, SPLICED within 10 ms, SPREAD once round the outputs
+     * over the rows, TRAILED three echoes 125 ms apart, each half the last, and
+     * SHAPED from a swell for the quietest grain by RMS to a sharp attack for the loudest.
+     *
+     * @code
+     * ScatterStep cloud;
+     * cloud.field = ScatterField::DRAWN;
+     * cloud.draw = Kinesis::Stochastic::Algorithm::EXPONENTIAL;
+     * cloud.map = ScatterMap::EXPONENTIAL;
+     * cloud.low = 0.002;
+     * cloud.high = 0.08;
+     * ScatterStep wander;
+     * wander.quantity = ScatterQuantity::SPREAD;
+     * wander.field = ScatterField::DRAWN;
+     * wander.draw = Kinesis::Stochastic::Algorithm::BROWNIAN;
+     * wander.map = ScatterMap::LINEAR;
+     * ScatterStep crowded;
+     * crowded.quantity = ScatterQuantity::SHAPED;
+     * crowded.field = ScatterField::GAP;
+     * crowded.map = ScatterMap::LINEAR;
+     * ScatterTransformerConfig config;
+     * config.outputs = 2;
+     * config.steps = { cloud, wander, crowded };
+     * const auto sounded = ScatterTransformer(config).apply_operation(GrainSorter(order).apply_operation(RegionGroupIO { pieces, stream }));
+     * @endcode
      */
-    MAYAFLUX_API explicit ScatterTransformer(ScatterTransformerConfig config = {});
+    template <RegionCarrier Carrier>
+    class ScatterTransformer : public Transformer<Carrier, std::vector<Kakshya::DataVariant>> {
+    public:
+        using supports = Supports<ScatterTransformerConfig>;
+        using records = Supports<GrainScatter>;
+        using input_type = typename Transformer<Carrier, std::vector<Kakshya::DataVariant>>::input_type;
+        using output_type = typename Transformer<Carrier, std::vector<Kakshya::DataVariant>>::output_type;
 
-    [[nodiscard]] ConfigRefs configs() const override
-    {
-        return stored_configs(supports {});
-    }
+        /**
+         * @brief Construct from its settings.
+         * @throws std::invalid_argument For a hop of 0 or above the window, or a step with a PALETTE or TURN and no
+         *         values, an EXPONENTIAL map whose ends are not both above 0, NOVELTY or PERCENTILE with no measures,
+         *         a measure whose weight is not positive, or a decay outside 0 to 1.
+         */
+        explicit ScatterTransformer(ScatterTransformerConfig config = {})
+        {
+            detail::check_scatter(config);
+            this->set_config(std::move(config));
+        }
 
-    [[nodiscard]] TransformationType get_transformation_type() const override
-    {
-        return TransformationType::GRANULAR;
-    }
+        [[nodiscard]] ConfigRefs configs() const override
+        {
+            return this->stored_configs(supports {});
+        }
 
-protected:
-    /** @throws std::runtime_error As scattered() does. */
-    MAYAFLUX_API output_type transform_implementation(input_type& input) override;
-};
+        [[nodiscard]] TransformationType get_transformation_type() const override
+        {
+            return TransformationType::GRANULAR;
+        }
+
+    protected:
+        /** @throws std::runtime_error As scattered() does. */
+        output_type transform_implementation(input_type& input) override
+        {
+            return with_covered(input.data, [&](std::span<const Kakshya::Region> regions) {
+                return scatter_sound(regions, input.get_container(), this->template config<ScatterTransformerConfig>());
+            });
+        }
+    };
+
+}
+
+/** @brief Scatters the regions of a group through time and across outputs, and sounds them. */
+using ScatterTransformer = Forms::ScatterTransformer<Kakshya::RegionGroup>;
+
+/** @brief Scatters segments through time and across outputs, and sounds the spans they cover. */
+using SegmentScatterTransformer = Forms::ScatterTransformer<std::vector<Kakshya::RegionSegment>>;
 
 /**
  * @brief The table a ScatterTransformer with these settings makes of these grains, without sounding it.
  * @throws std::invalid_argument For settings ScatterTransformer refuses.
  * @throws std::runtime_error When the grains come without a sound, or the channel read is not in it.
  */
-[[nodiscard]] MAYAFLUX_API GrainScatter scattered(const Datum<Kakshya::RegionGroup>& grains, const ScatterTransformerConfig& config);
+template <RegionCarrier Carrier>
+[[nodiscard]] GrainScatter scattered(const Datum<Carrier>& grains, const ScatterTransformerConfig& config)
+{
+    return with_covered(grains.data, [&](std::span<const Kakshya::Region> regions) {
+        return scatter_table(regions, grains.get_container(), config);
+    });
+}
 
 } // namespace MayaFlux::Yantra::Granular
 

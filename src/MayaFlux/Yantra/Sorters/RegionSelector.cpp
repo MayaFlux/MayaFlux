@@ -82,7 +82,7 @@ std::vector<double> measure_windows(const RegionMeasure& measure, const std::vec
     return {};
 }
 
-RegionSelector::RegionSelector(RegionSelectorConfig config)
+void detail::check_selection(const RegionSelectorConfig& config)
 {
     const auto refuse = [](std::string_view why) {
         error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
@@ -103,10 +103,9 @@ RegionSelector::RegionSelector(RegionSelectorConfig config)
             refuse("a spectral measure needs a window that is a power of two up to 2048");
         }
     }
-    set_config(std::move(config));
 }
 
-Eigen::MatrixXd RegionSelector::measure(const Kakshya::RegionGroup& group,
+Eigen::MatrixXd measure_regions(std::span<const Kakshya::Region> regions,
     const std::shared_ptr<Kakshya::SignalSourceContainer>& container, const RegionSelectorConfig& config)
 {
     if (!container) {
@@ -138,7 +137,6 @@ Eigen::MatrixXd RegionSelector::measure(const Kakshya::RegionGroup& group,
     const auto sound = std::dynamic_pointer_cast<Kakshya::SoundStreamContainer>(container);
     const double rate = sound ? static_cast<double>(sound->get_sample_rate()) : 0.0;
 
-    const auto& regions = group.regions;
     std::vector<std::pair<size_t, size_t>> spans;
     spans.reserve(regions.size());
     for (const auto& region : regions) {
@@ -159,24 +157,16 @@ Eigen::MatrixXd RegionSelector::measure(const Kakshya::RegionGroup& group,
     return values;
 }
 
-Datum<Kakshya::RegionGroup> RegionSelector::sort_implementation(const Datum<Kakshya::RegionGroup>& input)
+std::pair<std::vector<size_t>, RegionSelection> select_regions(std::span<const Kakshya::Region> regions,
+    const std::shared_ptr<Kakshya::SignalSourceContainer>& container, const RegionSelectorConfig& cfg)
 {
-    const auto& cfg = config<RegionSelectorConfig>();
-    const auto container = input.get_container();
-    if (!container) {
-        error<std::runtime_error>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
-            std::source_location::current(), "RegionSelector: the regions come without the container they lie in");
-    }
-
-    Datum<Kakshya::RegionGroup> out = input;
     RegionSelection record { .config = cfg };
-    const size_t n = input.data.regions.size();
+    const size_t n = regions.size();
     if (n == 0) {
-        out.facets.set(record);
-        return out;
+        return { {}, std::move(record) };
     }
 
-    const Eigen::MatrixXd values = measure(input.data, container, cfg);
+    const Eigen::MatrixXd values = measure_regions(regions, container, cfg);
     const size_t count = cfg.measures.size();
     std::vector<double> mean(count, 0.0);
     std::vector<double> deviation(count, 0.0);
@@ -258,20 +248,13 @@ Datum<Kakshya::RegionGroup> RegionSelector::sort_implementation(const Datum<Kaks
     }
     }
 
-    std::vector<Kakshya::Region> chosen;
-    chosen.reserve(order.size());
-    for (const size_t r : order) {
-        chosen.push_back(input.data.regions[r]);
-        if (!scores.empty()) {
+    if (!scores.empty()) {
+        for (const size_t r : order) {
             record.score.push_back(scores[r]);
         }
     }
     record.cluster = std::move(clusters);
-    out.data.regions = std::move(chosen);
-    out.data.current_region_index = 0;
-    out.data.active_indices.clear();
-    out.facets.set(record);
-    return out;
+    return { std::move(order), std::move(record) };
 }
 
 } // namespace MayaFlux::Yantra

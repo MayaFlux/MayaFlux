@@ -78,53 +78,97 @@ struct GrainSequence {
 MF_DESCRIBE(GrainSequence)
 
 /**
- * @class GrainSorter
- * @brief Puts grains in a sequence, with repeats and gaps, for a realizer to lay out.
- *
- * The answer is a group of copies of the grains in the order made, a grain as
- * many times as the order takes it, with the container the group came with.
- * Sorters chain into one another, so a walk then a repeat then a thin is three
- * of them in a grammar or pipeline, and ContourTransformer lays the result out.
- * It is not in make_default_registry(): add it with registry.add<Granular::GrainSorter>(),
- * and a grammar then resolves it by a GrainOrder.
- *
- * @code
- * GrainSorterConfig path;
- * path.method = GrainOrder::LIKENESS;
- * path.measures = { { .by = MeasuredBy::ENERGY, .energy = EnergyMethod::ZERO_CROSSING } };
- * const auto alike = GrainSorter(path).apply_operation(RegionGroupIO { pieces, stream });
- * @endcode
+ * @brief The sequence a GrainSorter with these settings makes of these grains, as indices into them.
+ * @param regions The regions the grains cover, in the container's coordinates.
+ * @param container The container they lie in; read only when the order measures.
+ * @param clusters The record of a RegionSelector CLUSTER the grains came from, read by INTERLEAVE; may be null otherwise.
+ * @throws std::runtime_error When measures are read and there is no container, or INTERLEAVE finds no clusters for every grain.
  */
-class GrainSorter : public Sorter<Kakshya::RegionGroup, Kakshya::RegionGroup> {
-public:
-    using supports = Supports<GrainSorterConfig>;
-    using records = Supports<GrainSequence>;
+[[nodiscard]] MAYAFLUX_API std::vector<size_t> grain_sequence(std::span<const Kakshya::Region> regions,
+    const std::shared_ptr<Kakshya::SignalSourceContainer>& container, const RegionSelection* clusters, const GrainSorterConfig& config);
+
+namespace detail {
+    /** @throws std::invalid_argument For settings a GrainSorter refuses. */
+    MAYAFLUX_API void check_sequence(const GrainSorterConfig& config);
+}
+
+namespace Forms {
 
     /**
-     * @brief Construct from its settings.
-     * @throws std::invalid_argument For a stride or repeats of 0, a keep outside 0 to 1, a weight that is not
-     *         positive, a hop of 0 or above the window, a WALK pattern other than SEQUENTIAL, ROUND_ROBIN, RANDOM
-     *         or WEIGHTED, or LIKENESS, FOLLOW or a WEIGHTED walk with no measures.
+     * @class GrainSorter
+     * @brief Puts grains in a sequence, with repeats and gaps, for a realizer to lay out.
+     *
+     * The answer is the grains copied whole in the order made, a grain as many
+     * times as the order takes it, with the container they came with. A grain is a
+     * region of a group, or a segment read over the span it covers; a segment's own
+     * values and cache travel with each copy. Sorters chain into one another, so a
+     * walk then a repeat then a thin is three of them in a grammar or pipeline, and
+     * ContourTransformer or ScatterTransformer lays the result out. Use it as
+     * GrainSorter for a group and SegmentGrainSorter for segments.
+     *
+     * It is not in make_default_registry(): add it with registry.add<Granular::GrainSorter>()
+     * (and SegmentGrainSorter), and a grammar then resolves it by a GrainOrder.
+     *
+     * @code
+     * GrainSorterConfig path;
+     * path.method = GrainOrder::LIKENESS;
+     * path.measures = { { .by = MeasuredBy::ENERGY, .energy = EnergyMethod::ZERO_CROSSING } };
+     * const auto alike = GrainSorter(path).apply_operation(RegionGroupIO { pieces, stream });
+     * @endcode
      */
-    MAYAFLUX_API explicit GrainSorter(GrainSorterConfig config = {});
+    template <RegionCarrier Carrier>
+    class GrainSorter : public Sorter<Carrier, Carrier> {
+    public:
+        using supports = Supports<GrainSorterConfig>;
+        using records = Supports<GrainSequence>;
 
-    [[nodiscard]] ConfigRefs configs() const override
-    {
-        return stored_configs(supports {});
-    }
+        /**
+         * @brief Construct from its settings.
+         * @throws std::invalid_argument For a stride or repeats of 0, a keep outside 0 to 1, a weight that is not
+         *         positive, a hop of 0 or above the window, a WALK pattern other than SEQUENTIAL, ROUND_ROBIN, RANDOM
+         *         or WEIGHTED, or LIKENESS, FOLLOW or a WEIGHTED walk with no measures.
+         */
+        explicit GrainSorter(GrainSorterConfig config = {})
+        {
+            detail::check_sequence(config);
+            this->set_config(std::move(config));
+        }
 
-    [[nodiscard]] SortingType get_sorting_type() const override
-    {
-        return SortingType::PATTERN_BASED;
-    }
+        [[nodiscard]] ConfigRefs configs() const override
+        {
+            return this->stored_configs(supports {});
+        }
 
-protected:
-    /**
-     * @throws std::runtime_error When measures are read and the group comes without its container, or INTERLEAVE
-     *         finds no clusters for every grain.
-     */
-    MAYAFLUX_API Datum<Kakshya::RegionGroup> sort_implementation(const Datum<Kakshya::RegionGroup>& input) override;
-};
+        [[nodiscard]] SortingType get_sorting_type() const override
+        {
+            return SortingType::PATTERN_BASED;
+        }
+
+    protected:
+        /**
+         * @throws std::runtime_error When measures are read and the grains come without their container, or
+         *         INTERLEAVE finds no clusters for every grain.
+         */
+        Datum<Carrier> sort_implementation(const Datum<Carrier>& input) override
+        {
+            const auto& cfg = this->template config<GrainSorterConfig>();
+            GrainSequence record { .config = cfg };
+            record.taken = with_covered(input.data, [&](std::span<const Kakshya::Region> regions) {
+                return grain_sequence(regions, input.get_container(), input.facets.template get<RegionSelection>(), cfg);
+            });
+            auto out = reordered_by(input, std::span<const size_t>(record.taken));
+            out.facets.set(std::move(record));
+            return out;
+        }
+    };
+
+}
+
+/** @brief Puts the regions of a group in a sequence, with repeats and gaps. */
+using GrainSorter = Forms::GrainSorter<Kakshya::RegionGroup>;
+
+/** @brief Puts segments in a sequence, with repeats and gaps, each copied whole. */
+using SegmentGrainSorter = Forms::GrainSorter<std::vector<Kakshya::RegionSegment>>;
 
 } // namespace MayaFlux::Yantra::Granular
 

@@ -100,71 +100,107 @@ struct ContourTransformerConfig : TransformerConfig {
 MF_DESCRIBE(ContourTransformerConfig)
 
 /**
- * @class ContourTransformer
- * @brief Moves a sound's gestures to where an arrangement of its grains puts them.
- *
- * The input is a group of grains in the order they are arranged, with the
- * container they lie in, as RegionSelector answers it. Each step measures the
- * sound, gathers what it measured over the grains in their order and lays it end
- * to end (Kinesis::Discrete::gather_intervals), and moves the sound so that, from
- * its start, it measures what the grains did: the samples stay where they are and
- * the gestures move. Windows past the grains' summed length are left.
- *
- * PITCHED and DYNAMICS search their move for every window at once: each round
- * applies the same offset to every window's move, measures the moved sound with
- * the step's own analyzers, and keeps for each window the move that came nearest,
- * refined between its neighbours; a second round searches finer around it. Of
- * moves that come as near, the least is kept. Measures that need a graphics
- * device (SPECTRAL, WAVEFORM) need one here too. PROJECTIONS solves each window
- * in closed form.
- *
- * Grains with no container fail the transformer's validation and are passed
- * through untransformed, with a warning. The answer is the moved channels.
- *
- * It is not in make_default_registry(): add it to a registry with
- * registry.add<Granular::ContourTransformer>(), for Voiced through
- * VoicedOptions::operations. Once added, a grammar resolves it by a
- * ContourQuantity, which makes one step of that family with Granular's
- * defaults: DYNAMICS matches RMS, PITCHED matches the crossing rate through
- * resampled windows, PROJECTIONS matches SpectralAnalyzer's rows as shares.
- *
- * @code
- * ContourStep pitched;
- * pitched.quantity = ContourQuantity::PITCHED;
- * pitched.pitched_move = PitchedMove::RESAMPLED_WINDOWS;
- * pitched.measures = { { .by = MeasuredBy::ENERGY, .energy = EnergyMethod::ZERO_CROSSING },
- *     { .by = MeasuredBy::STATISTICS, .statistics = StatisticalMethod::SKEWNESS, .weight = 0.5 } };
- * ContourStep dynamics;
- * dynamics.measures.push_back({ .by = MeasuredBy::STATISTICS, .statistics = StatisticalMethod::KURTOSIS });
- * ContourTransformerConfig config;
- * config.steps = { pitched, dynamics };
- * const auto moved = ContourTransformer(config).apply_operation(RegionSelector(order).apply_operation(RegionGroupIO { pieces, stream }));
- * @endcode
+ * @brief What a ContourTransformer with these settings answers for grains covering these regions, in their order.
+ * @throws std::runtime_error When the container is not a sound, the channel is not in it, a measure gives no windows, or the pitch cannot be heard.
  */
-class ContourTransformer : public Transformer<Kakshya::RegionGroup, std::vector<Kakshya::DataVariant>> {
-public:
-    using supports = Supports<ContourTransformerConfig>;
+[[nodiscard]] MAYAFLUX_API DataIO contour_sound(std::span<const Kakshya::Region> regions,
+    const std::shared_ptr<Kakshya::SignalSourceContainer>& container, const ContourTransformerConfig& config);
+
+namespace detail {
+    /** @throws std::invalid_argument For a step whose settings cannot move: see ContourStep. */
+    MAYAFLUX_API void check_contour(const ContourTransformerConfig& config);
+}
+
+namespace Forms {
 
     /**
-     * @brief Construct from its settings.
-     * @throws std::invalid_argument For a step whose settings cannot move: see ContourStep.
+     * @class ContourTransformer
+     * @brief Moves a sound's gestures to where an arrangement of its grains puts them.
+     *
+     * The input is grains in the order they are arranged, a group of regions or a
+     * list of segments read over the spans they cover, with the container they lie
+     * in, as RegionSelector answers it. Use it as ContourTransformer for a group and
+     * SegmentContourTransformer for segments. Each step measures the
+     * sound, gathers what it measured over the grains in their order and lays it end
+     * to end (Kinesis::Discrete::gather_intervals), and moves the sound so that, from
+     * its start, it measures what the grains did: the samples stay where they are and
+     * the gestures move. Windows past the grains' summed length are left.
+     *
+     * PITCHED and DYNAMICS search their move for every window at once: each round
+     * applies the same offset to every window's move, measures the moved sound with
+     * the step's own analyzers, and keeps for each window the move that came nearest,
+     * refined between its neighbours; a second round searches finer around it. Of
+     * moves that come as near, the least is kept. Measures that need a graphics
+     * device (SPECTRAL, WAVEFORM) need one here too. PROJECTIONS solves each window
+     * in closed form.
+     *
+     * Grains with no container fail the transformer's validation and are passed
+     * through untransformed, with a warning. The answer is the moved channels.
+     *
+     * It is not in make_default_registry(): add it to a registry with
+     * registry.add<Granular::ContourTransformer>() (and SegmentContourTransformer), for Voiced through
+     * VoicedOptions::operations. Once added, a grammar resolves it by a
+     * ContourQuantity, which makes one step of that family with Granular's
+     * defaults: DYNAMICS matches RMS, PITCHED matches the crossing rate through
+     * resampled windows, PROJECTIONS matches SpectralAnalyzer's rows as shares.
+     *
+     * @code
+     * ContourStep pitched;
+     * pitched.quantity = ContourQuantity::PITCHED;
+     * pitched.pitched_move = PitchedMove::RESAMPLED_WINDOWS;
+     * pitched.measures = { { .by = MeasuredBy::ENERGY, .energy = EnergyMethod::ZERO_CROSSING },
+     *     { .by = MeasuredBy::STATISTICS, .statistics = StatisticalMethod::SKEWNESS, .weight = 0.5 } };
+     * ContourStep dynamics;
+     * dynamics.measures.push_back({ .by = MeasuredBy::STATISTICS, .statistics = StatisticalMethod::KURTOSIS });
+     * ContourTransformerConfig config;
+     * config.steps = { pitched, dynamics };
+     * const auto moved = ContourTransformer(config).apply_operation(RegionSelector(order).apply_operation(RegionGroupIO { pieces, stream }));
+     * @endcode
      */
-    MAYAFLUX_API explicit ContourTransformer(ContourTransformerConfig config = {});
+    template <RegionCarrier Carrier>
+    class ContourTransformer : public Transformer<Carrier, std::vector<Kakshya::DataVariant>> {
+    public:
+        using supports = Supports<ContourTransformerConfig>;
+        using input_type = typename Transformer<Carrier, std::vector<Kakshya::DataVariant>>::input_type;
+        using output_type = typename Transformer<Carrier, std::vector<Kakshya::DataVariant>>::output_type;
 
-    [[nodiscard]] ConfigRefs configs() const override
-    {
-        return stored_configs(supports {});
-    }
+        /**
+         * @brief Construct from its settings.
+         * @throws std::invalid_argument For a step whose settings cannot move: see ContourStep.
+         */
+        explicit ContourTransformer(ContourTransformerConfig config = {})
+        {
+            detail::check_contour(config);
+            this->set_config(std::move(config));
+        }
 
-    [[nodiscard]] TransformationType get_transformation_type() const override
-    {
-        return TransformationType::GRANULAR;
-    }
+        [[nodiscard]] ConfigRefs configs() const override
+        {
+            return this->stored_configs(supports {});
+        }
 
-protected:
-    /** @throws std::runtime_error When the container is not a sound, the channel is not in it, a measure gives no windows, or the pitch cannot be heard. */
-    MAYAFLUX_API output_type transform_implementation(input_type& input) override;
-};
+        [[nodiscard]] TransformationType get_transformation_type() const override
+        {
+            return TransformationType::GRANULAR;
+        }
+
+    protected:
+        /** @throws std::runtime_error As contour_sound does. */
+        output_type transform_implementation(input_type& input) override
+        {
+            return with_covered(input.data, [&](std::span<const Kakshya::Region> regions) {
+                return contour_sound(regions, input.get_container(), this->template config<ContourTransformerConfig>());
+            });
+        }
+    };
+
+}
+
+/** @brief Moves a sound's gestures to where an arrangement of the regions of a group puts them. */
+using ContourTransformer = Forms::ContourTransformer<Kakshya::RegionGroup>;
+
+/** @brief Moves a sound's gestures to where an arrangement of segments puts them. */
+using SegmentContourTransformer = Forms::ContourTransformer<std::vector<Kakshya::RegionSegment>>;
 
 } // namespace MayaFlux::Yantra::Granular
 

@@ -974,7 +974,7 @@ auto grains = Granular::Grains(sound).windows(1024, 512).select().found();
 const auto* selection = grains.facets.get<RegionSelection>();
 ```
 
-It starts from a sound to cut, or from grains already cut (`Granular::Grains(RegionGroupIO { group, stream })`). `grammar()` gives the stages as a grammar, the same form `OperationsView::grammar()` gives back. `found()` stops before the sounding stage and keeps every record. `to_stream_async` and `to_container_async` run on a thread of their own, kept by a `Parallel::AsyncGroup<>` you hold, and hand the result to a callback on that thread.
+It starts from a sound to cut, or from grains already cut (`Granular::Grains(RegionGroupIO { group, stream })`). A grain is a region of a group, or a segment of a source region: `Granular::SegmentGrains` takes segments, each carrying values of its own and a cache of what it covers, and every operation above has a segment form beside its group form (`SegmentSelector`, `SegmentKeySorter`, `SegmentGrainSorter`, `SegmentScatterTransformer`, `SegmentContourTransformer`, `ContainerSegmentFeatureExtractor`), which copies each segment whole. `grammar()` gives the stages as a grammar, the same form `OperationsView::grammar()` gives back. `found()` stops before the sounding stage and keeps every record. `to_stream_async` and `to_container_async` run on a thread of their own, kept by a `Parallel::AsyncGroup<>` you hold, and hand the result to a callback on that thread.
 
 ```mermaid
 flowchart LR
