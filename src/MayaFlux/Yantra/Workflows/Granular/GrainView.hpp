@@ -28,6 +28,10 @@ namespace MayaFlux::Yantra::Granular {
  * for each output, each grain a box where it starts and as long as it lasts, as tall as its level there, in the
  * colour the waveform gives the stretch it reads, bright while a voice sounds it, with a line where a loop of it
  * has reached. On the waveform each sounding voice is a tick at the frame it reads, over a wash of its stretch.
+ * Each output's band shows the samples it makes, in the colour of the grain loudest there, over a strip with a
+ * tick where each grain starts. The wheel over the lane zooms it about the pointer and a drag along it moves what
+ * it shows. Hovering names the grain loudest under the pointer, where it was cut from and where it lands, with its
+ * level on each output, and marks the stretch it was cut from on the waveform.
  * It lays no regions lane. Use it as Common::AudioPlayer, and call draw_grains() once a frame.
  */
 class MAYAFLUX_API GrainPlayer : public Common::AudioPlayer {
@@ -37,10 +41,12 @@ public:
 
     /**
      * @brief The scatter as it sounds: for each grain the frames [first, end) it takes in what the scatter makes,
-     *        its level on each output, whether a voice sounds it now and its colour; the frames the scatter makes;
-     *        and where a loop of it is, while one plays.
+     *        its level on each output, whether a voice sounds it now, its colour, the frames [first, end) of the
+     *        source it was cut from and its number in the grain list; the frames the scatter makes; where a loop of
+     *        it is, while one plays; and the samples each output makes, once worked out.
      */
-    using Scatter = std::function<std::tuple<std::vector<std::tuple<Common::Stretch, std::vector<double>, bool, glm::vec3>>, uint64_t, std::optional<uint64_t>>()>;
+    using Scatter = std::function<std::tuple<std::vector<std::tuple<Common::Stretch, std::vector<double>, bool, glm::vec3, Common::Stretch, size_t>>,
+        uint64_t, std::optional<uint64_t>, std::shared_ptr<const std::vector<std::vector<double>>>>()>;
 
     GrainPlayer(Portal::Forma::Surface surface, std::shared_ptr<Common::AudioSource> source, Events events,
         Voices voices, Scatter scatter);
@@ -52,16 +58,31 @@ protected:
     [[nodiscard]] std::vector<LaneSpec> lanes() const override;
     [[nodiscard]] float own_rows() const override { return 3.0F; }
     [[nodiscard]] std::string own_name() const override;
+    [[nodiscard]] bool sounding() const override;
 
     void build_lanes() override;
     void clear_lanes() override;
     void draw_lanes() override;
 
 private:
+    /** @brief The frames of a scatter of @p frames its lane shows. */
+    [[nodiscard]] Common::Stretch scatter_shown(uint64_t frames) const;
+
+    [[nodiscard]] static size_t scatter_outputs(
+        const std::vector<std::tuple<Common::Stretch, std::vector<double>, bool, glm::vec3, Common::Stretch, size_t>>& grains,
+        const std::shared_ptr<const std::vector<std::vector<double>>>& sound);
+
     Voices m_voices;
     Scatter m_scatter;
     std::optional<Portal::Forma::Mapped<std::vector<float>>> m_scatter_boxes;
     std::optional<Portal::Forma::Mapped<std::vector<float>>> m_voice_ticks;
+    Common::Stretch m_scatter_shown {}; ///< The frames of the scatter its lane shows; all of them while empty
+    std::vector<std::vector<std::pair<float, size_t>>> m_scatter_loudest; ///< Per output and column, the weight and place of the grain loudest there
+    std::tuple<const void*, Common::Stretch, size_t> m_columns_for {}; ///< The samples, frames and columns m_columns holds
+    std::vector<std::vector<std::pair<float, float>>> m_columns; ///< Per output and column, the least and greatest sample
+    std::optional<size_t> m_scatter_hovered; ///< The grain under the pointer, by its place in the scatter
+    std::optional<Common::View::Label> m_scatter_note;
+    std::optional<float> m_scatter_held; ///< Where a drag along the scatter lane was last
 };
 
 /**
@@ -70,11 +91,13 @@ private:
  *        measure, and a pool of voices heard as the scatter is edited.
  *
  * On the left a GrainPlayer of the source, its scatter lane showing where every grain lands. In a window of its own,
- * a plane with a point for each grain, placed across by the first measure of browse() and up by the second, in the
- * colour the waveform gives its stretch: hovering a point sounds its grain, pressing takes it and moves the play
- * position to it. On the right, the settings:
+ * a space with a point for each grain, placed across by the first measure of browse(), up by the second and in
+ * depth by where it lies in the source, in the colour the waveform gives its stretch. A middle drag turns the space
+ * and the wheel goes nearer. Hovering a point sounds its grain and stands cards facing the eye over it and the
+ * grains nearest it, each with the outline of its samples, its number and its time; pressing takes it and moves the
+ * play position to it. On the right, the settings:
  * the grain length and hop a cut makes grains of, how far grains stray when following the play position, the
- * voices of the pool, the measures of the plane, and the whole ScatterTransformerConfig, steps added and removed in
+ * voices of the pool, the measures of the space, and the whole ScatterTransformerConfig, steps added and removed in
  * place. Under them:
  * - "cut" makes windows of the source, a grain length long a hop apart, its grain list named "grains", in place of
  *   the one before.
@@ -84,7 +107,7 @@ private:
  * - "follow" sounds grains around the play position instead, a hop apart, each up to the stray either side.
  * - "render" sounds the scatter offline, off the frame, and gives the stream to keep.
  *
- * The scatter drawn and the measures of the plane are worked out off the frame whenever what they depend on changes.
+ * The scatter drawn and the measures of the space are worked out off the frame whenever what they depend on changes.
  * It holds the source and works on its own window, following itself every frame, and on its first frame cuts the
  * grains itself when the source has none. Its calls change the source another view may be drawing, so they belong
  * to the thread windows are drawn on, as its own controls are; from code, call them from a frame callback.
@@ -109,15 +132,21 @@ public:
     GrainView(GrainView&&) = delete;
     GrainView& operator=(GrainView&&) = delete;
 
-    /** @brief Whether the window of the lanes and settings is open. The plane's window may be closed alone. */
+    /** @brief Whether the window of the lanes and settings is open. The space's window may be closed alone. */
     [[nodiscard]] bool open() const;
+
+    /** @brief The window of the lanes and settings. */
+    [[nodiscard]] Portal::Forma::Surface& surface();
+
+    /** @brief The space's window, while it was made. */
+    [[nodiscard]] std::optional<Portal::Forma::Surface> space() const;
 
     [[nodiscard]] const std::shared_ptr<Common::AudioSource>& source() const;
 
     /** @brief The scatter heard, drawn and rendered. Edits from code are heard as edits on the pane are. */
     [[nodiscard]] const std::shared_ptr<ScatterTransformerConfig>& scatter() const;
 
-    /** @brief What places the grains on the plane: the first measure across, the second up. */
+    /** @brief What places the grains in the space: the first measure across, the second up. */
     [[nodiscard]] const std::shared_ptr<RegionSelectorConfig>& browse() const;
 
     /** @brief The grain length and hop, in seconds, that cut() and following use. A hop above the length is the length. */

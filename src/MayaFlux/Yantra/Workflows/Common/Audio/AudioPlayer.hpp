@@ -108,7 +108,7 @@ public:
     struct Events {
         std::function<void()> pressed; ///< The view was pressed in
         std::function<void()> play; ///< Start or stop playing the source
-        std::function<void()> switched; ///< Turn into the other view
+        std::function<void()> switched; ///< Turn into the other view. Without one there is no button
         std::function<void()> selected; ///< The selection changed
         std::function<void()> recapture; ///< Capture it again. Without one there is no button
         std::function<void()> taken; ///< A press took a region
@@ -215,6 +215,9 @@ protected:
 
     /** @brief The name written beside AudioLane::Own. */
     [[nodiscard]] virtual std::string own_name() const { return {}; }
+
+    /** @brief Whether what the play button starts is sounding, which shows it as stop. The source sounding, here. */
+    [[nodiscard]] virtual bool sounding() const;
 
     virtual void build_lanes() { }
     virtual void clear_lanes() { }

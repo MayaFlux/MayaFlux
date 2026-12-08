@@ -224,9 +224,14 @@ Kinesis::AABB2D AudioPlayer::tick_box(size_t index) const
     return { .min = { from, m_bottom }, .max = { std::min(from + 0.2F, m_right), m_bottom + m_metrics.row } };
 }
 
+bool AudioPlayer::sounding() const
+{
+    return m_source->sounding();
+}
+
 Kinesis::AABB2D AudioPlayer::time_area() const
 {
-    return { .min = { m_left, lane_box(AudioLane::Regions).min.y }, .max = { m_right, m_top } };
+    return { .min = { m_left, lane_box(open(AudioLane::Regions) ? AudioLane::Regions : AudioLane::Waveform).min.y }, .max = { m_right, m_top } };
 }
 
 uint64_t AudioPlayer::frame_at(float x) const
@@ -479,11 +484,13 @@ void AudioPlayer::build_controls()
     }
     m_surface.layer().set_visible(m_stop_icon, false);
 
-    const auto loop_box = side_box(2, 0, 1);
+    const auto loop_box = m_events.switched ? side_box(2, 0, 1) : side_box(2);
     m_loop = Forma::create<bool>(m_surface, lit_toggle(loop_box, m_metrics.pixel), source.loop);
     m_elements.push_back(m_loop.element.id);
     View::label(m_surface, m_metrics, m_elements, loop_box, "loop");
-    View::button(m_surface, m_metrics, m_elements, side_box(2, 1, 2), switch_name(), asks(&Events::switched));
+    if (m_events.switched) {
+        View::button(m_surface, m_metrics, m_elements, side_box(2, 1, 2), switch_name(), asks(&Events::switched));
+    }
 
     m_volume = Forma::create<float>(m_surface, filled_fader(side_box(3, 1, 2), m_metrics.pixel, palette().chosen_edge),
         static_cast<float>(std::clamp(source.volume, 0.0, 1.0)));
@@ -1490,6 +1497,7 @@ bool AudioPlayer::follow()
     }
 
     const bool playing = source.sounding();
+    const bool shown_playing = sounding();
     bool head = false;
     const auto at = playing && !m_seeking ? source.audition.front()->position(0) : source.position;
     if (at && *at >= source.view.first && *at < source.view.second) {
@@ -1498,10 +1506,10 @@ bool AudioPlayer::follow()
         head = true;
     }
     m_surface.layer().set_visible(m_playhead.element.id, head);
-    if (playing != m_sounding) {
-        m_sounding = playing;
-        m_surface.layer().set_visible(m_play_icon, !playing);
-        m_surface.layer().set_visible(m_stop_icon, playing);
+    if (shown_playing != m_sounding) {
+        m_sounding = shown_playing;
+        m_surface.layer().set_visible(m_play_icon, !shown_playing);
+        m_surface.layer().set_visible(m_stop_icon, shown_playing);
     }
     return relay;
 }
@@ -1516,7 +1524,7 @@ std::optional<Kinesis::AABB2D> AudioPlayer::area(AudioPart part) const
     case AudioPart::Recapture:
         return m_events.recapture ? std::optional(side_box(1, 1, 2)) : std::nullopt;
     case AudioPart::Switch:
-        return side_box(2, 1, 2);
+        return m_events.switched ? std::optional(side_box(2, 1, 2)) : std::nullopt;
     case AudioPart::Zoom:
         return side_box(5, 1, 2);
     case AudioPart::Height: {

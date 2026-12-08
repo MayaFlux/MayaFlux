@@ -29,13 +29,20 @@ namespace {
     constexpr float k_player_edge = 0.40F;
     constexpr float k_column_left = 0.43F;
     constexpr uint32_t k_release_frames = 240;
-    constexpr float k_point_pixels = 5.0F;
-    constexpr float k_reach_pixels = 10.0F;
-    constexpr size_t k_point_floats = 7;
+    constexpr float k_point_pixels = 6.0F;
+    constexpr float k_space_fov = 0.9F;
+    constexpr float k_space_reach = 0.012F; ///< How near the pointer's ray a point is hit, per unit of the camera's distance
+    constexpr float k_space_far = 1.0e9F; ///< The depth the space is hit at where no point is
+    constexpr float k_card_width = 0.3F; ///< In a card's own units, which k_space_text scales into the space's
+    constexpr float k_card_side = 0.04F; ///< How far right of the grain hovered the cards stand, in a card's units
+    constexpr float k_card_step = 0.21F; ///< How far apart the cards stand up the column, in a card's units
+    constexpr float k_space_text = 1.8F; ///< How much larger than on the flat a card or a name stands in the space
+    constexpr size_t k_cards = 5;
+    constexpr size_t k_card_columns = 48;
     constexpr const char* k_grain_list = "grains";
 
     using GrainList = std::vector<Kakshya::RegionSegment>;
-    using Placed = std::tuple<Stretch, std::vector<double>, bool, glm::vec3>;
+    using Placed = std::tuple<Stretch, std::vector<double>, bool, glm::vec3, Stretch, size_t>;
 
     /** A Hann window over @p seconds, silent after, the envelope every voice of the pool has. */
     Kinesis::TimeMap hann_over(double seconds)
@@ -144,13 +151,16 @@ std::string GrainPlayer::own_name() const
     return frames > 0 ? std::format("scatter, {:.1f} s", static_cast<double>(frames) / std::max(m_source->rate, 1.0)) : "scatter";
 }
 
+bool GrainPlayer::sounding() const
+{
+    return AudioPlayer::sounding() || (m_scatter && std::get<2>(m_scatter()).has_value());
+}
+
 void GrainPlayer::build_lanes()
 {
     if (m_scatter && open(AudioLane::Own)) {
-        size_t outputs = 1;
-        for (const auto& grain : std::get<0>(m_scatter())) {
-            outputs = std::max(outputs, std::get<1>(grain).size());
-        }
+        const auto scattered = m_scatter();
+        const size_t outputs = scatter_outputs(std::get<0>(scattered), std::get<3>(scattered));
         const auto& box = lane_box(AudioLane::Own);
         const float band = box.height() / static_cast<float>(outputs);
         for (size_t o = 0; o < outputs && outputs > 1; ++o) {
@@ -162,10 +172,87 @@ void GrainPlayer::build_lanes()
     }
     m_scatter_boxes = shape(Forma::Geometry::tinted_boxes(m_metrics.pixel, 0.0F), Topology::TRIANGLE_LIST);
     m_voice_ticks = shape(Forma::Geometry::tinted_boxes(m_metrics.pixel, 0.0F), Topology::TRIANGLE_LIST);
+    if (m_scatter && open(AudioLane::Own)) {
+        const auto& box = lane_box(AudioLane::Own);
+        const uint32_t id = m_surface.add(Forma::Element {}.with_name("scatter_lane").with_bounds(box)).id();
+        m_elements.push_back(id);
+        auto& ctx = m_surface.ctx();
+        ctx.on_scroll(id, [this, box](uint32_t, glm::vec2 at, double, double dy) {
+            const uint64_t frames = std::max<uint64_t>(std::get<1>(m_scatter()), 1);
+            const Stretch shown = scatter_shown(frames);
+            const double across = std::clamp(static_cast<double>((at.x - box.min.x) / box.width()), 0.0, 1.0);
+            const double width = static_cast<double>(shown.second - shown.first);
+            const double pivot = static_cast<double>(shown.first) + width * across;
+            const double wider = std::clamp(width * std::pow(0.85, dy), std::min(64.0, static_cast<double>(frames)), static_cast<double>(frames));
+            const double first = std::clamp(pivot - wider * across, 0.0, static_cast<double>(frames) - wider);
+            m_scatter_shown = { static_cast<uint64_t>(first), static_cast<uint64_t>(first + wider) };
+            draw_grains();
+        });
+        ctx.on_drag_begin(id, IO::MouseButtons::Left, [this](uint32_t, glm::vec2 at) { m_scatter_held = at.x; });
+        ctx.on_drag(id, IO::MouseButtons::Left, [this, box](uint32_t, glm::vec2 at) {
+            if (!m_scatter_held) {
+                return;
+            }
+            const uint64_t frames = std::max<uint64_t>(std::get<1>(m_scatter()), 1);
+            const Stretch shown = scatter_shown(frames);
+            const double width = static_cast<double>(shown.second - shown.first);
+            const double moved = static_cast<double>((*m_scatter_held - at.x) / box.width()) * width;
+            m_scatter_held = at.x;
+            const double first = std::clamp(static_cast<double>(shown.first) + moved, 0.0, static_cast<double>(frames) - width);
+            m_scatter_shown = { static_cast<uint64_t>(first), static_cast<uint64_t>(first + width) };
+            draw_grains();
+        });
+        ctx.on_drag_end(id, IO::MouseButtons::Left, [this](uint32_t, glm::vec2) { m_scatter_held.reset(); });
+        ctx.on_move(id, [this, box](uint32_t, glm::vec2 at) {
+            std::optional<size_t> found;
+            if (!m_scatter_loudest.empty() && !m_scatter_loudest.front().empty()) {
+                const size_t outputs = m_scatter_loudest.size();
+                const size_t columns = m_scatter_loudest.front().size();
+                const auto o = std::min(outputs - 1, static_cast<size_t>(std::max(0.0F, (box.max.y - at.y) / box.height()) * static_cast<float>(outputs)));
+                const auto c = std::min(columns - 1, static_cast<size_t>(std::max(0.0F, (at.x - box.min.x) / box.width()) * static_cast<float>(columns)));
+                if (const size_t index = m_scatter_loudest[o][c].second; index != SIZE_MAX) {
+                    found = index;
+                }
+            }
+            if (found != m_scatter_hovered) {
+                m_scatter_hovered = found;
+                draw_grains();
+            }
+        });
+        ctx.on_leave(id, [this](uint32_t) {
+            if (m_scatter_hovered) {
+                m_scatter_hovered.reset();
+                draw_grains();
+            }
+        });
+        m_scatter_note = View::label(m_surface, m_metrics, m_elements, { .min = box.min, .max = { box.min.x, box.min.y + m_metrics.row } }, "");
+    }
+}
+
+Common::Stretch GrainPlayer::scatter_shown(uint64_t frames) const
+{
+    if (m_scatter_shown.second <= m_scatter_shown.first || m_scatter_shown.second > frames) {
+        return { 0, frames };
+    }
+    return m_scatter_shown;
+}
+
+size_t GrainPlayer::scatter_outputs(const std::vector<std::tuple<Stretch, std::vector<double>, bool, glm::vec3, Stretch, size_t>>& grains,
+    const std::shared_ptr<const std::vector<std::vector<double>>>& sound)
+{
+    size_t outputs = sound ? std::max<size_t>(sound->size(), 1) : 1;
+    for (const auto& grain : grains) {
+        outputs = std::max(outputs, std::get<1>(grain).size());
+    }
+    return outputs;
 }
 
 void GrainPlayer::clear_lanes()
 {
+    m_scatter_loudest.clear();
+    m_columns_for = {};
+    m_scatter_hovered.reset();
+    m_scatter_note.reset();
     m_scatter_boxes.reset();
     m_voice_ticks.reset();
 }
@@ -179,33 +266,138 @@ void GrainPlayer::draw_grains()
 {
     if (m_scatter_boxes && open(AudioLane::Own) && m_scatter) {
         const auto& box = lane_box(AudioLane::Own);
-        const auto [grains, frames, at] = m_scatter();
-        size_t outputs = 1;
-        for (const auto& grain : grains) {
-            outputs = std::max(outputs, std::get<1>(grain).size());
-        }
+        const auto [grains, frames, at, sound] = m_scatter();
+        const size_t outputs = scatter_outputs(grains, sound);
         const float band = box.height() / static_cast<float>(outputs);
-        const auto x_at = [&box, total = std::max<uint64_t>(frames, 1)](uint64_t frame) {
-            return box.min.x + box.width() * static_cast<float>(std::min(frame, total)) / static_cast<float>(total);
+        const float strip = std::min(band * 0.14F, m_metrics.pixel.y * 10.0F);
+        const Stretch shown = scatter_shown(std::max<uint64_t>(frames, 1));
+        const double width = static_cast<double>(std::max<uint64_t>(shown.second - shown.first, 1));
+        const auto x_at = [&box, shown, width](uint64_t frame) {
+            const auto clamped = std::clamp(frame, shown.first, shown.second);
+            return box.min.x + box.width() * static_cast<float>(static_cast<double>(clamped - shown.first) / width);
         };
+        const auto columns = static_cast<size_t>(std::max(box.width() / m_metrics.pixel.x, 1.0F));
+        if (m_scatter_hovered && *m_scatter_hovered >= grains.size()) {
+            m_scatter_hovered.reset();
+        }
 
+        const std::tuple<const void*, Stretch, size_t> key { sound.get(), shown, columns };
+        if (key != m_columns_for) {
+            m_columns_for = key;
+            m_columns.assign(outputs, std::vector<std::pair<float, float>>(columns, { 0.0F, 0.0F }));
+            if (sound) {
+                double peak = 1.0e-9;
+                for (const auto& channel : *sound) {
+                    for (const double sample : channel) {
+                        peak = std::max(peak, std::abs(sample));
+                    }
+                }
+                for (size_t o = 0; o < outputs && o < sound->size(); ++o) {
+                    const auto& channel = (*sound)[o];
+                    for (size_t c = 0; c < columns; ++c) {
+                        const auto from = static_cast<size_t>(static_cast<double>(shown.first) + width * static_cast<double>(c) / static_cast<double>(columns));
+                        const auto to = std::max(from + 1, static_cast<size_t>(static_cast<double>(shown.first) + width * static_cast<double>(c + 1) / static_cast<double>(columns)));
+                        double low = 0.0;
+                        double high = 0.0;
+                        for (size_t k = from; k < to && k < channel.size(); ++k) {
+                            low = std::min(low, channel[k]);
+                            high = std::max(high, channel[k]);
+                        }
+                        m_columns[o][c] = { static_cast<float>(low / peak), static_cast<float>(high / peak) };
+                    }
+                }
+            }
+        }
+
+        std::vector<std::vector<std::pair<float, size_t>>> loudest(outputs, std::vector<std::pair<float, size_t>>(columns, { 0.0F, SIZE_MAX }));
         std::vector<float> boxes;
-        boxes.reserve(grains.size() * outputs * 7);
-        for (const auto& [span, levels, lit, tint] : grains) {
-            const float from = x_at(span.first);
-            const float to = std::max(x_at(span.second), from + m_metrics.pixel.x);
-            for (size_t o = 0; o < levels.size(); ++o) {
+        boxes.reserve((columns + grains.size()) * outputs * 7);
+        for (size_t i = 0; i < grains.size(); ++i) {
+            const auto& [span, levels, lit, tint, cut, number] = grains[i];
+            if (span.second <= shown.first || span.first >= shown.second) {
+                continue;
+            }
+            const auto first = static_cast<double>(span.first);
+            const auto length = static_cast<double>(std::max<uint64_t>(span.second - span.first, 1));
+            const auto c0 = static_cast<size_t>(std::max(0.0, (first - static_cast<double>(shown.first)) / width * static_cast<double>(columns)));
+            const auto c1 = std::min(columns, static_cast<size_t>(std::ceil((static_cast<double>(span.second) - static_cast<double>(shown.first)) / width * static_cast<double>(columns))));
+            for (size_t o = 0; o < levels.size() && o < outputs; ++o) {
                 const auto level = static_cast<float>(std::clamp(levels[o], 0.0, 1.0));
                 if (level <= 0.0F) {
                     continue;
                 }
-                const float bottom = box.max.y - band * static_cast<float>(o + 1) + m_metrics.pixel.y;
-                const float top = bottom + std::max((band - m_metrics.pixel.y) * level, m_metrics.pixel.y);
-                const glm::vec3 color = lit ? glm::min(tint * 1.25F, glm::vec3(1.0F)) : tint * 0.6F;
-                boxes.insert(boxes.end(), { from, to, bottom, top, color.r, color.g, color.b });
+                for (size_t c = c0; c < c1; ++c) {
+                    const double frame = static_cast<double>(shown.first) + width * (static_cast<double>(c) + 0.5) / static_cast<double>(columns);
+                    const double phase = std::clamp((frame - first) / length, 0.0, 1.0);
+                    const auto weight = level * static_cast<float>(0.5 - 0.5 * std::cos(2.0 * glm::pi<double>() * phase));
+                    if (weight > loudest[o][c].first) {
+                        loudest[o][c] = { weight, i };
+                    }
+                }
+                const float x = x_at(span.first);
+                const float bottom = box.max.y - band * static_cast<float>(o + 1);
+                const bool marked = m_scatter_hovered == i;
+                const glm::vec3 color = marked ? glm::vec3(1.0F) : lit ? glm::min(tint * 1.3F, glm::vec3(1.0F)) : tint * (0.35F + 0.5F * level);
+                boxes.insert(boxes.end(), { x, x + m_metrics.pixel.x * (marked ? 3.0F : 1.0F), bottom + m_metrics.pixel.y, bottom + strip, color.r, color.g, color.b });
             }
         }
-        if (at) {
+
+        const float step = box.width() / static_cast<float>(columns);
+        for (size_t o = 0; o < outputs; ++o) {
+            const float bottom = box.max.y - band * static_cast<float>(o + 1) + strip + m_metrics.pixel.y;
+            const float top = box.max.y - band * static_cast<float>(o) - m_metrics.pixel.y * 2.0F;
+            const float middle = (bottom + top) * 0.5F;
+            const float half = (top - bottom) * 0.5F;
+            boxes.insert(boxes.end(), { box.min.x, box.max.x, middle, middle + m_metrics.pixel.y, 0.18F, 0.18F, 0.18F });
+            for (size_t c = 0; c < columns; ++c) {
+                const auto [low, high] = o < m_columns.size() ? m_columns[o][c] : std::pair { 0.0F, 0.0F };
+                const auto [weight, index] = loudest[o][c];
+                if (index == SIZE_MAX && high - low <= 0.0F) {
+                    continue;
+                }
+                glm::vec3 color(0.4F);
+                if (index != SIZE_MAX) {
+                    const auto& grain = grains[index];
+                    color = m_scatter_hovered == index ? glm::vec3(1.0F)
+                        : std::get<2>(grain)           ? glm::min(std::get<3>(grain) * 1.3F, glm::vec3(1.0F))
+                                                       : std::get<3>(grain);
+                }
+                const float x = box.min.x + step * static_cast<float>(c);
+                const float from = middle + half * low;
+                const float to = std::max(middle + half * high, from + m_metrics.pixel.y);
+                boxes.insert(boxes.end(), { x, x + step, from, to, color.r, color.g, color.b });
+            }
+        }
+        m_scatter_loudest = std::move(loudest);
+
+        if (m_scatter_note) {
+            std::string note;
+            Kinesis::AABB2D place { .min = box.min, .max = { box.min.x, box.min.y + m_metrics.row } };
+            if (m_scatter_hovered) {
+                const auto& [span, levels, lit, tint, cut, number] = grains[*m_scatter_hovered];
+                const double rate = std::max(m_source->rate, 1.0);
+                note = std::format("grain {}, cut at {:.3f} s, lands at {:.3f} s, level", number,
+                    static_cast<double>(cut.first) / rate, static_cast<double>(span.first) / rate);
+                for (const double level : levels) {
+                    note += std::format(" {:.2f}", level);
+                }
+                const float wide = m_metrics.width_of(note) + m_metrics.pad.x * 2.0F;
+                const float left = std::clamp(x_at(span.first), box.min.x, std::max(box.min.x, box.max.x - wide));
+                place = { .min = { left, box.max.y - m_metrics.row * 1.1F }, .max = { left + wide, box.max.y - m_metrics.row * 0.1F } };
+                const glm::vec4 ground = Common::palette().ground;
+                boxes.insert(boxes.end(), { place.min.x, place.max.x, place.min.y, place.max.y, ground.r, ground.g, ground.b });
+            }
+            View::relabel(m_surface, m_metrics, *m_scatter_note, place, note);
+        }
+        if (shown.second - shown.first < frames) {
+            const float total = static_cast<float>(std::max<uint64_t>(frames, 1));
+            const float from = box.min.x + box.width() * static_cast<float>(shown.first) / total;
+            const float to = std::max(box.min.x + box.width() * static_cast<float>(shown.second) / total, from + m_metrics.pixel.x * 2.0F);
+            const glm::vec4 rule = Common::palette().faded;
+            boxes.insert(boxes.end(), { box.min.x, box.max.x, box.max.y - m_metrics.pixel.y, box.max.y, rule.r * 0.4F, rule.g * 0.4F, rule.b * 0.4F });
+            boxes.insert(boxes.end(), { from, to, box.max.y - m_metrics.pixel.y * 3.0F, box.max.y, rule.r, rule.g, rule.b });
+        }
+        if (at && *at >= shown.first && *at < shown.second) {
             const float x = x_at(*at);
             const glm::vec4 line = Common::palette().text;
             boxes.insert(boxes.end(), { x, x + m_metrics.pixel.x, box.min.y, box.max.y, line.r, line.g, line.b });
@@ -234,6 +426,24 @@ void GrainPlayer::draw_grains()
             if (reading >= view.first && reading < view.second) {
                 const float x = x_of(reading);
                 ticks.insert(ticks.end(), { x - m_metrics.pixel.x, x + m_metrics.pixel.x, box.min.y, box.max.y, color.r, color.g, color.b });
+            }
+        }
+        if (m_scatter_hovered && m_scatter) {
+            const auto scattered = std::get<0>(m_scatter());
+            if (*m_scatter_hovered < scattered.size()) {
+                const auto& cut = std::get<4>(scattered[*m_scatter_hovered]);
+                if (cut.second > view.first && cut.first < view.second) {
+                    const float from = x_of(std::max(cut.first, view.first));
+                    const float to = std::max(x_of(std::min(cut.second, view.second)), from + m_metrics.pixel.x * 2.0F);
+                    const float thick = m_metrics.pixel.y * 4.0F;
+                    for (const auto& [left, right, low, high] : std::array {
+                             std::array { from, to, box.min.y, box.min.y + thick },
+                             std::array { from, to, box.max.y - thick, box.max.y },
+                             std::array { from, from + m_metrics.pixel.x * 2.0F, box.min.y, box.max.y },
+                             std::array { to - m_metrics.pixel.x * 2.0F, to, box.min.y, box.max.y } }) {
+                        ticks.insert(ticks.end(), { left, right, low, high, 1.0F, 1.0F, 1.0F });
+                    }
+                }
             }
         }
         put(*m_voice_ticks, std::move(ticks));
@@ -270,6 +480,7 @@ struct GrainView::State {
     uint64_t loop_frames {};
 
     std::shared_ptr<const GrainScatter> table; ///< The scatter drawn, of table_regions
+    std::shared_ptr<const Common::Planar> table_sound; ///< What each output of the scatter drawn makes
     std::vector<Kakshya::Region> table_regions;
     std::string table_for;
     std::string table_trying;
@@ -280,19 +491,28 @@ struct GrainView::State {
     std::string measured_trying;
     bool measuring_pending {};
     std::vector<Kakshya::Region> measured_regions; ///< The grains measured, a row each
-    std::vector<glm::vec2> spots; ///< Where each grain's point is on the plane
+    std::shared_ptr<std::vector<glm::vec3>> spots { std::make_shared<std::vector<glm::vec3>>() }; ///< Each grain's place in the space
     std::vector<glm::vec3> spot_tints; ///< The colour the waveform gives each grain's stretch
     std::optional<size_t> hovered;
     std::tuple<std::optional<size_t>, std::optional<size_t>, size_t> points_drawn { std::nullopt, std::nullopt, SIZE_MAX };
-    std::string plane_names;
+    std::string space_names;
 
     std::shared_ptr<GrainPlayer> player;
     std::shared_ptr<Common::ConfigView> pane;
-    std::optional<Forma::Surface> plane_surface; ///< The plane's window
-    glm::uvec2 plane_built {};
-    Kinesis::AABB2D plane {};
-    std::optional<Forma::Mapped<std::vector<float>>> points;
-    std::vector<uint32_t> plane_ids;
+    std::optional<Forma::Surface> space_surface; ///< The space's window
+    glm::uvec2 space_built {};
+    std::optional<Forma::Mapped<std::vector<Kakshya::PointVertex>>> cloud; ///< A point for each grain
+    std::vector<std::pair<Forma::Mapped<std::vector<float>>, View::Label>> cards; ///< Tint, whether centred, then the outline; and its name
+    std::vector<std::optional<size_t>> card_grains; ///< The grain each card shows
+    std::vector<size_t> carded;
+    std::vector<uint32_t> space_ids;
+    float yaw { 0.7F };
+    float pitch { 0.35F };
+    float distance { 4.6F };
+    std::optional<size_t> card_centre; ///< The grain the cards stand beside
+    std::optional<Forma::Mapped<std::vector<Kakshya::LineVertex>>> leaders; ///< A line from each card to its grain
+    std::tuple<float, float, float, glm::uvec2, std::vector<size_t>> leaders_for {};
+    std::optional<glm::vec2> turning; ///< Where a middle drag turning the space was last
     glm::uvec2 built {};
     uint32_t anchor {};
     bool first_frame { true };
@@ -307,8 +527,9 @@ struct GrainView::State {
             MF_ERROR(Journal::Component::Yantra, Journal::Context::AsyncIO, "GrainView: render failed");
         }
     } };
-    Parallel::AsyncGroup<std::shared_ptr<const GrainScatter>> tabling { [this](const std::exception_ptr& failed) {
+    Parallel::AsyncGroup<std::pair<std::shared_ptr<const GrainScatter>, std::shared_ptr<const Common::Planar>>> tabling { [this](const std::exception_ptr& failed) {
         table.reset();
+        table_sound.reset();
         table_for = table_trying;
         table_pending = false;
         try {
@@ -452,7 +673,7 @@ struct GrainView::State {
         });
         out.trees.push_back(std::move(scattered));
         auto placed = members(browse);
-        placed.name = "plane";
+        placed.name = "space";
         out.trees.push_back(std::move(placed));
         return out;
     }
@@ -699,6 +920,7 @@ struct GrainView::State {
         auto regions = covered();
         if (regions.empty() || !source->stream) {
             table.reset();
+            table_sound.reset();
             table_regions.clear();
             table_for = key;
             return;
@@ -708,11 +930,13 @@ struct GrainView::State {
         std::shared_ptr<Kakshya::SignalSourceContainer> sound = source->stream;
         ScatterTransformerConfig settings = *scatter;
         tabling.submit(std::async(std::launch::async, [regions, sound, settings]() {
-            return std::make_shared<const GrainScatter>(scatter_table(regions, sound, settings));
+            return std::pair { std::make_shared<const GrainScatter>(scatter_table(regions, sound, settings)),
+                std::make_shared<const Common::Planar>(Common::planar_of(scatter_sound(regions, sound, settings))) };
         }),
-            [weak = self, key, regions](std::shared_ptr<const GrainScatter> made) {
+            [weak = self, key, regions](std::pair<std::shared_ptr<const GrainScatter>, std::shared_ptr<const Common::Planar>> made) {
                 if (const auto held = weak.lock()) {
-                    held->table = std::move(made);
+                    held->table = std::move(made.first);
+                    held->table_sound = std::move(made.second);
                     held->table_regions = regions;
                     held->table_for = key;
                     held->table_pending = false;
@@ -720,12 +944,12 @@ struct GrainView::State {
             });
     }
 
-    [[nodiscard]] std::tuple<std::vector<Placed>, uint64_t, std::optional<uint64_t>> scatter_now() const
+    [[nodiscard]] std::tuple<std::vector<Placed>, uint64_t, std::optional<uint64_t>, std::shared_ptr<const Common::Planar>> scatter_now() const
     {
         std::vector<Placed> out;
         uint64_t frames = 0;
         if (!table) {
-            return { out, frames, std::nullopt };
+            return { out, frames, std::nullopt, nullptr };
         }
         const auto sounding = sounding_starts();
         out.reserve(table->start.size());
@@ -740,14 +964,15 @@ struct GrainView::State {
             }
             const bool lit = std::ranges::contains(sounding, region.start_coordinates[0]);
             const glm::vec3 tint = Common::tint_of(*source, region.start_coordinates[0], region.end_coordinates[0] + 1);
-            out.emplace_back(Stretch { first, first + length }, std::move(levels), lit, tint);
+            out.emplace_back(Stretch { first, first + length }, std::move(levels), lit, tint,
+                Stretch { region.start_coordinates[0], region.end_coordinates[0] + 1 }, table->grain[r]);
         }
         std::optional<uint64_t> at;
         if (hearing && loop_frames > 0) {
             const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - loop_started).count();
             at = static_cast<uint64_t>(elapsed * source->rate) % loop_frames;
         }
-        return { std::move(out), frames, at };
+        return { std::move(out), frames, at, table_sound };
     }
 
     [[nodiscard]] std::vector<std::optional<std::pair<Stretch, uint64_t>>> voices_now() const
@@ -769,7 +994,7 @@ struct GrainView::State {
         return out;
     }
 
-    // ---- the plane ----
+    // ---- the measures ----
 
     void refresh_measures()
     {
@@ -805,23 +1030,23 @@ struct GrainView::State {
 
     void place_points()
     {
-        spots.clear();
+        spots->clear();
         spot_tints.clear();
         hovered.reset();
+        carded.clear();
         std::get<2>(points_drawn) = SIZE_MAX;
-        if (measured.rows() == 0 || !plane_surface) {
+        if (measured.rows() == 0) {
             return;
         }
         const auto across = spread_of(measured, 0);
         const auto up = spread_of(measured, 1);
-        const auto metrics = View::Metrics::of(*plane_surface);
-        const glm::vec2 inset = (k_point_pixels * 2.0F) * metrics.pixel + glm::vec2(0.0F, metrics.row);
-        const Kinesis::AABB2D inner { .min = plane.min + inset, .max = plane.max - inset };
-        spots.reserve(across.size());
+        const double length = static_cast<double>(std::max<uint64_t>(source->length, 1));
+        spots->reserve(across.size());
         spot_tints.reserve(across.size());
         for (size_t i = 0; i < across.size(); ++i) {
-            spots.push_back(inner.point_at({ across[i], up[i] }));
             const auto& region = measured_regions[std::min(i, measured_regions.size() - 1)];
+            const double at = region.start_coordinates.empty() ? 0.5 : static_cast<double>(region.start_coordinates[0]) / length;
+            spots->emplace_back(across[i] * 2.0F - 1.0F, up[i] * 2.0F - 1.0F, static_cast<float>(at) * 2.0F - 1.0F);
             spot_tints.push_back(region.start_coordinates.empty()
                     ? glm::vec3(0.55F, 0.75F, 0.9F)
                     : Common::tint_of(*source, region.start_coordinates[0], region.end_coordinates[0] + 1));
@@ -837,105 +1062,371 @@ struct GrainView::State {
         return source->grain_taken->second;
     }
 
+    // ---- the space ----
+
+    [[nodiscard]] Kinesis::ViewTransform view() const
+    {
+        const glm::uvec2 extent = space_surface ? space_surface->extent() : glm::uvec2(1);
+        const float aspect = static_cast<float>(std::max(extent.x, 1U)) / static_cast<float>(std::max(extent.y, 1U));
+        const glm::vec3 eye = distance * glm::vec3(std::cos(pitch) * std::sin(yaw), std::sin(pitch), std::cos(pitch) * std::cos(yaw));
+        return Kinesis::look_at_perspective(eye, glm::vec3(0.0F), k_space_fov, aspect, 0.05F, 100.0F);
+    }
+
+    void turn()
+    {
+        if (space_surface) {
+            space_surface->set_view(view());
+        }
+    }
+
+    [[nodiscard]] std::optional<std::pair<size_t, float>> spot_under(glm::vec2 screen) const
+    {
+        const auto hit = Kinesis::ray_nearest(*spots, Kinesis::ray_through(screen, view()), k_space_reach * distance);
+        if (!hit) {
+            return std::nullopt;
+        }
+        return std::pair { static_cast<size_t>(hit->id), hit->t };
+    }
+
     void draw_points()
     {
-        if (!points) {
+        if (!cloud || !space_surface) {
             return;
         }
-        const std::tuple<std::optional<size_t>, std::optional<size_t>, size_t> now { hovered, taken_index(), spots.size() };
+        const std::tuple<std::optional<size_t>, std::optional<size_t>, size_t> now { hovered, taken_index(), spots->size() };
         if (now == points_drawn) {
             return;
         }
         points_drawn = now;
-        std::vector<float> packed;
-        packed.reserve(spots.size() * k_point_floats);
-        for (size_t i = 0; i < spots.size(); ++i) {
+        std::vector<Kakshya::PointVertex> vertices;
+        vertices.reserve(spots->size());
+        for (size_t i = 0; i < spots->size(); ++i) {
             const bool lit = hovered == i || taken_index() == i;
-            const glm::vec3 color = lit ? glm::min(spot_tints[i] * 1.3F, glm::vec3(1.0F)) : spot_tints[i];
-            const float size = lit ? k_point_pixels * 2.5F : k_point_pixels;
-            packed.insert(packed.end(), { spots[i].x, spots[i].y, color.r, color.g, color.b, lit ? 1.0F : 0.75F, size });
+            const bool shown = std::ranges::contains(carded, i);
+            const glm::vec3 color = lit || shown ? glm::min(spot_tints[i] * 1.3F, glm::vec3(1.0F)) : spot_tints[i] * 0.85F;
+            vertices.push_back(Kakshya::PointVertex {
+                .position = (*spots)[i], .color = glm::vec4(color, lit || shown ? 1.0F : 0.8F),
+                .size = lit ? k_point_pixels * 2.5F : shown ? k_point_pixels * 1.7F : k_point_pixels });
         }
-        points->state->write(std::move(packed));
-        points->sync(&plane_surface->layer());
+        cloud->state->write(std::move(vertices));
+        cloud->sync(&space_surface->layer());
+        draw_cards();
     }
 
-    [[nodiscard]] std::optional<size_t> spot_at(glm::vec2 at) const
+    /** The grains a card is shown for: the one hovered, else the one taken, and those nearest it in the space. */
+    [[nodiscard]] std::vector<size_t> to_card() const
     {
-        if (!plane_surface) {
+        const auto centre = hovered ? hovered : taken_index();
+        if (!centre || *centre >= spots->size()) {
+            return {};
+        }
+        std::vector<std::pair<float, size_t>> near;
+        near.reserve(spots->size());
+        for (size_t i = 0; i < spots->size(); ++i) {
+            near.emplace_back(glm::distance((*spots)[i], (*spots)[*centre]), i);
+        }
+        const size_t count = std::min(cards.size(), near.size());
+        std::ranges::partial_sort(near, near.begin() + static_cast<std::ptrdiff_t>(count));
+        std::vector<size_t> out;
+        out.reserve(count);
+        for (size_t i = 0; i < count; ++i) {
+            out.push_back(near[i].second);
+        }
+        return out;
+    }
+
+    /** Tint, whether centred, then the least and greatest of the grain's first channel over k_card_columns columns, from -1 to 1. */
+    [[nodiscard]] std::vector<float> card_of(size_t grain, bool centre) const
+    {
+        std::vector<float> out(4 + k_card_columns * 2, 0.0F);
+        const glm::vec3 tint = grain < spot_tints.size() ? spot_tints[grain] : glm::vec3(0.6F);
+        out[0] = tint.r;
+        out[1] = tint.g;
+        out[2] = tint.b;
+        out[3] = centre ? 1.0F : 0.0F;
+        if (grain >= measured_regions.size() || measured_regions[grain].start_coordinates.empty()) {
+            return out;
+        }
+        const auto& region = measured_regions[grain];
+        const auto channels = Common::channels_of(*source, { region.start_coordinates[0], region.end_coordinates[0] + 1 });
+        if (channels.empty() || channels.front().empty()) {
+            return out;
+        }
+        const auto& samples = channels.front();
+        double peak = 1.0e-6;
+        for (const double sample : samples) {
+            peak = std::max(peak, std::abs(sample));
+        }
+        for (size_t c = 0; c < k_card_columns; ++c) {
+            const size_t from = c * samples.size() / k_card_columns;
+            const size_t to = std::max(from + 1, (c + 1) * samples.size() / k_card_columns);
+            double low = 0.0;
+            double high = 0.0;
+            for (size_t k = from; k < to && k < samples.size(); ++k) {
+                low = std::min(low, samples[k]);
+                high = std::max(high, samples[k]);
+            }
+            out[4 + c * 2] = static_cast<float>(low / peak);
+            out[4 + c * 2 + 1] = static_cast<float>(high / peak);
+        }
+        return out;
+    }
+
+    void draw_cards()
+    {
+        if (!space_surface || cards.empty()) {
+            return;
+        }
+        const auto wanted = to_card();
+        if (wanted == carded) {
+            return;
+        }
+        carded = wanted;
+        card_centre = wanted.empty() ? std::nullopt : std::optional(wanted.front());
+        std::get<2>(points_drawn) = SIZE_MAX;
+        auto& surface = *space_surface;
+        const auto metrics = View::Metrics::of(surface);
+        const double rate = std::max(source->rate, 1.0);
+        const auto centre = hovered ? hovered : taken_index();
+        for (size_t slot = 0; slot < cards.size(); ++slot) {
+            auto& [card, name] = cards[slot];
+            const bool used = slot < carded.size();
+            card_grains[slot] = used ? std::optional(carded[slot]) : std::nullopt;
+            surface.layer().set_visible(card.element.id, used);
+            surface.layer().set_visible(name.id, used);
+            if (!used) {
+                continue;
+            }
+            const size_t grain = carded[slot];
+            card.state->write(card_of(grain, centre == grain));
+            card.sync(&surface.layer());
+            const double at = grain < measured_regions.size() && !measured_regions[grain].start_coordinates.empty()
+                ? static_cast<double>(measured_regions[grain].start_coordinates[0]) / rate
+                : 0.0;
+            View::relabel(surface, metrics, name, card_name_box(metrics), std::format("{}  {:.2f} s", grain, at));
+        }
+    }
+
+    [[nodiscard]] static Kinesis::AABB2D card_box()
+    {
+        return { .min = { 0.0F, 0.0F }, .max = { k_card_width, k_card_width * 0.45F } };
+    }
+
+    [[nodiscard]] static Kinesis::AABB2D card_name_box(const View::Metrics& metrics)
+    {
+        const auto box = card_box();
+        return { .min = { box.min.x, box.max.y }, .max = { box.max.x + k_card_width, box.max.y + metrics.row } };
+    }
+
+    /** Where card @p slot stands: in a column right of the grain hovered, facing the eye. */
+    [[nodiscard]] std::optional<glm::mat4> card_placement(size_t slot) const
+    {
+        if (!card_centre || *card_centre >= spots->size() || slot >= card_grains.size() || !card_grains[slot]) {
             return std::nullopt;
         }
-        const float reach = k_reach_pixels * View::Metrics::of(*plane_surface).pixel.x;
-        return Kinesis::nearest_point(spots, at, reach);
+        return Kinesis::facing_placement((*spots)[*card_centre], view())
+            * glm::scale(glm::mat4(1.0F), glm::vec3(k_space_text, k_space_text, 1.0F))
+            * glm::translate(glm::mat4(1.0F), glm::vec3(k_card_side, k_card_step * static_cast<float>(slot), 0.0F));
+    }
+
+    void draw_leaders()
+    {
+        if (!leaders || !space_surface) {
+            return;
+        }
+        const std::tuple<float, float, float, glm::uvec2, std::vector<size_t>> now { yaw, pitch, distance, space_surface->extent(), carded };
+        if (now == leaders_for) {
+            return;
+        }
+        leaders_for = now;
+        std::vector<Kakshya::LineVertex> lines;
+        for (size_t slot = 0; slot < carded.size(); ++slot) {
+            const auto placed = card_placement(slot);
+            if (!placed || carded[slot] >= spots->size()) {
+                continue;
+            }
+            const float middle = card_box().max.y * 0.5F;
+            const glm::vec3 from = glm::vec3(*placed * glm::vec4(0.0F, middle, 0.0F, 1.0F));
+            const glm::vec4 tone(spot_tints[carded[slot]] * 0.8F, 1.0F);
+            lines.push_back(Kakshya::LineVertex { .position = (*spots)[carded[slot]], .color = tone, .thickness = 1.0F });
+            lines.push_back(Kakshya::LineVertex { .position = from, .color = tone, .thickness = 1.0F });
+        }
+        leaders->state->write(std::move(lines));
+        leaders->sync(&space_surface->layer());
     }
 
     void hover(glm::vec2 at)
     {
-        const auto found = spot_at(at);
-        if (found == hovered) {
+        const auto found = spot_under(at);
+        const std::optional<size_t> index = found ? std::optional(found->first) : std::nullopt;
+        if (index == hovered) {
             return;
         }
-        hovered = found;
-        if (found) {
-            sound_grain(*found);
+        hovered = index;
+        if (index) {
+            sound_grain(*index);
         }
     }
 
     void take(glm::vec2 at)
     {
-        const auto found = spot_at(at);
+        const auto found = spot_under(at);
         const auto list = grains();
-        if (!found || !list || *found >= list->size()) {
+        if (!found || !list || found->first >= list->size()) {
             return;
         }
-        source->grain_taken.emplace(list, *found);
-        const auto span = (*list)[*found].covered();
+        const size_t index = found->first;
+        source->grain_taken.emplace(list, index);
+        const auto span = (*list)[index].covered();
         source->selected = Stretch { span.start_coordinates[0], span.end_coordinates[0] + 1 };
         source->position = span.start_coordinates[0];
         *place = static_cast<double>(span.start_coordinates[0]);
         player->show_selection();
         player->draw();
-        sound_grain(*found);
+        sound_grain(index);
     }
 
-    void build_plane(glm::uvec2 extent)
+    /** A line of text standing at @p at in the space, turned to face the eye. */
+    void name_in_space(const View::Metrics& metrics, glm::vec3 at, const std::string& text, glm::vec4 color)
     {
-        if (!plane_surface) {
+        auto& surface = *space_surface;
+        const float width = metrics.width_of(text) + metrics.pad.x * 2.0F;
+        const auto made = View::label(surface, metrics, space_ids,
+            { .min = { -width * 0.5F, 0.0F }, .max = { width * 0.5F, metrics.row } }, text, color);
+        surface.place(made.id, [weak = self, at]() {
+            const auto held = weak.lock();
+            return held ? Kinesis::facing_placement(at, held->view()) * glm::scale(glm::mat4(1.0F), glm::vec3(k_space_text, k_space_text, 1.0F))
+                        : glm::mat4(1.0F);
+        });
+    }
+
+    void build_space(glm::uvec2 extent)
+    {
+        if (!space_surface) {
             return;
         }
-        auto& surface = *plane_surface;
-        plane_built = extent;
-        surface.destroy(plane_ids);
-        points.reset();
-        const glm::vec2 margin = 12.0F / glm::vec2(extent);
-        plane = { .min = glm::vec2(-1.0F) + margin, .max = glm::vec2(1.0F) - margin };
+        auto& surface = *space_surface;
+        space_built = extent;
+        surface.destroy(space_ids);
+        space_ids.clear();
+        cloud.reset();
+        leaders.reset();
+        leaders_for = {};
+        cards.clear();
+        card_grains.clear();
+        carded.clear();
+        turn();
+
         const auto metrics = View::Metrics::of(surface);
-        View::dress(surface, plane_ids, plane, Common::palette().well, 6.0F);
         const std::string across = browse->measures.empty() ? std::string("order") : measure_name(browse->measures[0]);
         const std::string up = browse->measures.size() < 2 ? std::string("order") : measure_name(browse->measures[1]);
-        plane_names = across + "|" + up;
-        View::label(surface, metrics, plane_ids,
-            { .min = { plane.min.x, plane.min.y }, .max = { plane.max.x, plane.min.y + metrics.row } }, "across: " + across);
-        View::label(surface, metrics, plane_ids,
-            { .min = { plane.min.x, plane.max.y - metrics.row }, .max = { plane.max.x, plane.max.y } }, "up: " + up);
+        space_names = across + "|" + up;
 
-        const Kinesis::AABB2D bounds = plane;
-        auto made = Forma::create_element<std::vector<float>>(surface,
-            [bounds](const std::vector<float>& packed, std::vector<uint8_t>& out, Forma::Element& element) {
-                std::vector<Kakshya::PointVertex> vertices;
-                vertices.reserve(packed.size() / k_point_floats);
-                for (size_t i = 0; i + k_point_floats <= packed.size(); i += k_point_floats) {
-                    vertices.push_back(Kakshya::PointVertex {
-                        .position = { packed[i], packed[i + 1], 0.0F },
-                        .color = { packed[i + 2], packed[i + 3], packed[i + 4], packed[i + 5] },
-                        .size = packed[i + 6] });
+        auto frame = Forma::create_element<float>(surface,
+            [](const float&, std::vector<uint8_t>& out, Forma::Element&) {
+                std::vector<Kakshya::LineVertex> lines;
+                const glm::vec4 edge = Common::palette().edge;
+                const glm::vec4 axis_tone = Common::palette().faded;
+                for (int axis = 0; axis < 3; ++axis) {
+                    for (int a = -1; a <= 1; a += 2) {
+                        for (int b = -1; b <= 1; b += 2) {
+                            glm::vec3 from(0.0F);
+                            glm::vec3 to(0.0F);
+                            from[axis] = -1.0F;
+                            to[axis] = 1.0F;
+                            from[(axis + 1) % 3] = to[(axis + 1) % 3] = static_cast<float>(a);
+                            from[(axis + 2) % 3] = to[(axis + 2) % 3] = static_cast<float>(b);
+                            const bool from_origin = a == -1 && b == -1;
+                            const glm::vec4 tone = from_origin ? axis_tone : edge;
+                            lines.push_back(Kakshya::LineVertex { .position = from, .color = tone, .thickness = from_origin ? 2.0F : 1.0F });
+                            lines.push_back(Kakshya::LineVertex { .position = to, .color = tone, .thickness = from_origin ? 2.0F : 1.0F });
+                        }
+                    }
                 }
-                Forma::Geometry::write_verts(out, vertices);
-                element.bounds_hint = bounds;
+                Forma::Geometry::write_verts(out, lines);
             },
-            std::vector<float> {}, Topology::POINT_LIST);
-        plane_ids.push_back(made.element.id);
-        const uint32_t id = made.element.id;
-        points = std::move(made);
+            0.0F, Topology::LINE_LIST);
+        space_ids.push_back(frame.element.id);
+
+        cloud = Forma::create_element<std::vector<Kakshya::PointVertex>>(surface,
+            [](const std::vector<Kakshya::PointVertex>& vertices, std::vector<uint8_t>& out, Forma::Element&) {
+                Forma::Geometry::write_verts(out, vertices);
+            },
+            std::vector<Kakshya::PointVertex> {}, Topology::POINT_LIST);
+        space_ids.push_back(cloud->element.id);
+        std::get<2>(points_drawn) = SIZE_MAX;
+
+        leaders = Forma::create_element<std::vector<Kakshya::LineVertex>>(surface,
+            [](const std::vector<Kakshya::LineVertex>& lines, std::vector<uint8_t>& out, Forma::Element&) {
+                Forma::Geometry::write_verts(out, lines);
+            },
+            std::vector<Kakshya::LineVertex> {}, Topology::LINE_LIST);
+        space_ids.push_back(leaders->element.id);
+
+        name_in_space(metrics, { 1.05F, -1.0F, -1.0F }, across + " >", Common::palette().text);
+        name_in_space(metrics, { -1.0F, 1.08F, -1.0F }, "^ " + up, Common::palette().text);
+        name_in_space(metrics, { -1.0F, -1.0F, 1.12F }, "later in the sound >", Common::palette().text);
+        name_in_space(metrics, { 0.0F, -1.35F, 0.0F }, "middle drag turns, wheel goes nearer, hover hears, press takes",
+            Common::palette().faded);
+
+        const uint32_t id = surface.add(Forma::Element {}
+                                            .with_name("grain_space")
+                                            .with_bounds({ .min = glm::vec2(-1.0F), .max = glm::vec2(1.0F) })
+                                            .with_to_local([weak = self](glm::vec2 screen) -> std::optional<glm::vec3> {
+                                                const auto held = weak.lock();
+                                                if (!held) {
+                                                    return std::nullopt;
+                                                }
+                                                const auto found = held->spot_under(screen);
+                                                return glm::vec3(screen, found ? found->second : k_space_far);
+                                            }))
+                                .id();
+        space_ids.push_back(id);
+
+        for (size_t slot = 0; slot < k_cards; ++slot) {
+            auto card = Forma::create_element<std::vector<float>>(surface,
+                [](const std::vector<float>& value, std::vector<uint8_t>& out, Forma::Element& element) {
+                    std::vector<Kakshya::LineVertex> lines;
+                    const auto box = card_box();
+                    element.bounds_hint = box;
+                    if (value.size() < 4 + k_card_columns * 2) {
+                        Forma::Geometry::write_verts(out, lines);
+                        return;
+                    }
+                    const glm::vec3 tint(value[0], value[1], value[2]);
+                    const bool centre = value[3] > 0.5F;
+                    const auto segment = [&lines](glm::vec2 a, glm::vec2 b, glm::vec4 color, float thickness) {
+                        lines.push_back(Kakshya::LineVertex { .position = glm::vec3(a, 0.0F), .color = color, .thickness = thickness });
+                        lines.push_back(Kakshya::LineVertex { .position = glm::vec3(b, 0.0F), .color = color, .thickness = thickness });
+                    };
+                    const glm::vec4 rim(tint * (centre ? 1.0F : 0.6F), 1.0F);
+                    segment(box.min, { box.max.x, box.min.y }, rim, 1.0F);
+                    segment({ box.max.x, box.min.y }, box.max, rim, 1.0F);
+                    segment(box.max, { box.min.x, box.max.y }, rim, 1.0F);
+                    segment({ box.min.x, box.max.y }, box.min, rim, 1.0F);
+                    const float middle = (box.min.y + box.max.y) * 0.5F;
+                    const float reach = (box.max.y - box.min.y) * 0.45F;
+                    const glm::vec4 trace(glm::min(tint * 1.2F, glm::vec3(1.0F)), 1.0F);
+                    for (size_t c = 0; c < k_card_columns; ++c) {
+                        const float x = box.min.x + (box.max.x - box.min.x) * (static_cast<float>(c) + 0.5F) / static_cast<float>(k_card_columns);
+                        segment({ x, middle + reach * value[4 + c * 2] }, { x, middle + reach * value[4 + c * 2 + 1] }, trace, centre ? 2.0F : 1.5F);
+                    }
+                    Forma::Geometry::write_verts(out, lines);
+                },
+                std::vector<float> {}, Topology::LINE_LIST);
+            auto name = View::label(surface, metrics, space_ids, card_name_box(metrics), "", Common::palette().text);
+            space_ids.push_back(card.element.id);
+            surface.layer().own(card.element.id, name.id);
+            surface.place(card.element.id, [weak = self, slot]() {
+                const auto held = weak.lock();
+                const auto placed = held ? held->card_placement(slot) : std::nullopt;
+                return placed.value_or(glm::mat4(1.0F));
+            });
+            surface.layer().set_visible(card.element.id, false);
+            surface.layer().set_visible(name.id, false);
+            cards.emplace_back(std::move(card), std::move(name));
+            card_grains.emplace_back();
+        }
 
         auto& ctx = surface.ctx();
         ctx.on_move(id, [weak = self](uint32_t, glm::vec2 at) {
@@ -953,7 +1444,33 @@ struct GrainView::State {
                 held->take(at);
             }
         });
-        place_points();
+        ctx.on_drag_begin(id, IO::MouseButtons::Middle, [weak = self](uint32_t, glm::vec2 at) {
+            if (const auto held = weak.lock()) {
+                held->turning = at;
+            }
+        });
+        ctx.on_drag(id, IO::MouseButtons::Middle, [weak = self](uint32_t, glm::vec2 at) {
+            const auto held = weak.lock();
+            if (!held || !held->turning) {
+                return;
+            }
+            const glm::vec2 moved = at - *held->turning;
+            held->turning = at;
+            held->yaw -= moved.x * 2.0F;
+            held->pitch = std::clamp(held->pitch - moved.y * 2.0F, -1.45F, 1.45F);
+            held->turn();
+        });
+        ctx.on_drag_end(id, IO::MouseButtons::Middle, [weak = self](uint32_t, glm::vec2) {
+            if (const auto held = weak.lock()) {
+                held->turning.reset();
+            }
+        });
+        ctx.on_scroll(id, [weak = self](uint32_t, glm::vec2, double, double dy) {
+            if (const auto held = weak.lock()) {
+                held->distance = std::clamp(held->distance * static_cast<float>(std::pow(0.9, dy)), 1.2F, 12.0F);
+                held->turn();
+            }
+        });
     }
 
     // ---- the window ----
@@ -1008,13 +1525,13 @@ struct GrainView::State {
         if (extent != built) {
             layout(extent);
         }
-        if (plane_surface && plane_surface->is_open()) {
+        if (space_surface && space_surface->is_open()) {
             const std::string names = std::format("{}|{}",
                 browse->measures.empty() ? std::string("order") : measure_name(browse->measures[0]),
                 browse->measures.size() < 2 ? std::string("order") : measure_name(browse->measures[1]));
-            const auto plane_extent = plane_surface->extent();
-            if (plane_extent.x > 0 && plane_extent.y > 0 && (plane_extent != plane_built || names != plane_names)) {
-                build_plane(plane_extent);
+            const auto space_extent = space_surface->extent();
+            if (space_extent.x > 0 && space_extent.y > 0 && (space_extent != space_built || names != space_names)) {
+                build_space(space_extent);
             }
         }
         if (source->position) {
@@ -1029,7 +1546,9 @@ struct GrainView::State {
             lay_player();
         }
         player->draw_grains();
+        draw_cards();
         draw_points();
+        draw_leaders();
         pane->follow();
         if ((hearing || following) && signature() != heard) {
             restart();
@@ -1054,15 +1573,13 @@ GrainView::GrainView(const std::shared_ptr<Vruta::TaskScheduler>& scheduler, con
     m_state->scheduler = scheduler;
     m_state->buffers = buffers;
 
-    const std::string plane_title = (number ? std::format("{} ({})", title, number + 1) : title) + ", plane";
-    m_state->plane_surface = Forma::create_surface(
-        Core::WindowCreateInfo { .title = plane_title, .width = 820, .height = 820 }, std::format("grain_plane_{}", number));
+    const std::string space_title = (number ? std::format("{} ({})", title, number + 1) : title) + ", space";
+    m_state->space_surface = Forma::create_surface(
+        Core::WindowCreateInfo { .title = space_title, .width = 1100, .height = 900 }, std::format("grain_space_{}", number));
 
     const auto look = Forma::Pastelle::make_palette();
-    for (auto* each : { &m_state->surface, &*m_state->plane_surface }) {
-        static_cast<void>(Forma::Pastelle::ground(*each,
-            Forma::Pastelle::Paper { .base = look.ground, .shade = look.mottle, .thread = look.control }));
-    }
+    static_cast<void>(Forma::Pastelle::ground(m_state->surface,
+        Forma::Pastelle::Paper { .base = look.ground, .shade = look.mottle, .thread = look.control }));
 
     Common::AudioPlayer::Events events;
     events.play = [weak = std::weak_ptr<State>(m_state)] {
@@ -1078,7 +1595,7 @@ GrainView::GrainView(const std::shared_ptr<Vruta::TaskScheduler>& scheduler, con
         },
         [weak] {
             const auto held = weak.lock();
-            return held ? held->scatter_now() : std::tuple<std::vector<Placed>, uint64_t, std::optional<uint64_t>> {};
+            return held ? held->scatter_now() : std::tuple<std::vector<Placed>, uint64_t, std::optional<uint64_t>, std::shared_ptr<const Common::Planar>> {};
         });
     m_state->player->set_active(true);
     m_state->pane = std::make_shared<Common::ConfigView>(m_state->surface, m_state->tree(), m_state->actions());
@@ -1099,13 +1616,19 @@ GrainView::~GrainView()
     m_state->measuring.drain();
     if (Forma::is_initialized()) {
         m_state->surface.request_close();
-        if (m_state->plane_surface) {
-            m_state->plane_surface->request_close();
+        if (m_state->space_surface) {
+            m_state->space_surface->request_close();
         }
+    }
+    {
     }
 }
 
 bool GrainView::open() const { return m_state->surface.is_open(); }
+
+Forma::Surface& GrainView::surface() { return m_state->surface; }
+
+std::optional<Forma::Surface> GrainView::space() const { return m_state->space_surface; }
 
 const std::shared_ptr<AudioSource>& GrainView::source() const { return m_state->source; }
 
