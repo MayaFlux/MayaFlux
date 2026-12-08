@@ -73,6 +73,52 @@ std::vector<double> slice_intervals(
     return out;
 }
 
+std::vector<double> overlap_add_intervals(
+    std::span<const double> data,
+    const std::vector<std::pair<size_t, size_t>>& intervals,
+    std::span<const size_t> starts,
+    std::span<const double> shape)
+{
+    const size_t count = std::min(intervals.size(), starts.size());
+    const auto laid = [&](size_t i) {
+        const auto& [s, e] = intervals[i];
+        return s < e && e <= data.size();
+    };
+
+    size_t length = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (laid(i)) {
+            length = std::max(length, starts[i] + (intervals[i].second - intervals[i].first));
+        }
+    }
+
+    const auto gain = [&shape](size_t j, size_t n) {
+        if (shape.empty()) {
+            return 1.0;
+        }
+        if (shape.size() == 1 || n == 1) {
+            return shape.front();
+        }
+        const double u = static_cast<double>(j) * static_cast<double>(shape.size() - 1) / static_cast<double>(n - 1);
+        const auto k = std::min(static_cast<size_t>(u), shape.size() - 2);
+        const double t = u - static_cast<double>(k);
+        return shape[k] + (shape[k + 1] - shape[k]) * t;
+    };
+
+    std::vector<double> out(length, 0.0);
+    for (size_t i = 0; i < count; ++i) {
+        if (!laid(i)) {
+            continue;
+        }
+        const auto& [s, e] = intervals[i];
+        const size_t n = e - s;
+        for (size_t j = 0; j < n; ++j) {
+            out[starts[i] + j] += data[s + j] * gain(j, n);
+        }
+    }
+    return out;
+}
+
 namespace {
 
     std::span<const double> values_inside(
