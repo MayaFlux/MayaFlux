@@ -10,6 +10,11 @@
 namespace MayaFlux::Kakshya {
 
 /**
+ * @brief Key for a cached CompositeArray held by a RegionSegment, shared because an array has no empty form.
+ */
+MAYAFLUX_API const Facet<std::shared_ptr<const CompositeArray>>& composite_cache();
+
+/**
  * @class CompositeContainer
  * @brief Owns composite data and a bounded, independently owned window.
  *
@@ -216,6 +221,9 @@ public:
 
     /**
      * @brief Copy valid one-dimensional segments into separate arrays.
+     *
+     * A cached segment returns its cached array, stored under composite_cache().
+     *
      * @param segments Source regions with offsets and element counts.
      * @return One owning array per valid segment; shorter than
      * segments.size() when a segment is malformed, out of bounds, or fails

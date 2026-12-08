@@ -33,7 +33,8 @@ using RegionWriteFn = std::function<void(size_t region_idx, uint32_t channel, st
  * @return New Region without the channel dimension.
  *
  * This function identifies the channel dimension based on the provided dimension descriptors
- * and removes it from the region's start and end coordinates.
+ * and removes it from the region's start and end coordinates. A region with no coordinate on
+ * that axis, such as a time span of a multichannel container, is returned unchanged.
  *
  * This is useful for operations that need to ignore the channel dimension, such as spatial-only processing
  * or planar data handling.
@@ -80,14 +81,25 @@ std::vector<T> flatten_channels(const std::vector<std::vector<T>>& channel_data)
  * @param source_data Source data span.
  * @param region Region to extract.
  * @param dimensions Dimension descriptors.
- * @return Vector containing the extracted region data.
+ * @return Vector containing the extracted region data; empty for a region inverted on any axis.
+ *         Coordinates past the data's dimensions, as the channel of a one channel span, are not read.
  * @throws std::out_of_range if region is out of bounds.
  */
 template <typename T>
 std::vector<T> extract_region_data(const std::span<const T>& source_data, const Region& region, const std::vector<DataDimension>& dimensions)
 {
-    for (size_t i = 0; i < region.start_coordinates.size(); ++i) {
-        if (region.end_coordinates[i] > 0 && (region.end_coordinates[i] >= dimensions[i].size)) {
+    const size_t rank = std::min({ region.start_coordinates.size(), region.end_coordinates.size(), dimensions.size() });
+    if (rank == 0) {
+        return {};
+    }
+    Region addressed = region;
+    addressed.start_coordinates.resize(rank);
+    addressed.end_coordinates.resize(rank);
+    if (addressed.get_volume() == 0) {
+        return {};
+    }
+    for (size_t i = 0; i < rank; ++i) {
+        if (addressed.end_coordinates[i] > 0 && addressed.end_coordinates[i] >= dimensions[i].size) {
             error<std::out_of_range>(
                 Journal::Component::Kakshya, Journal::Context::Runtime,
                 std::source_location::current(),
@@ -96,23 +108,23 @@ std::vector<T> extract_region_data(const std::span<const T>& source_data, const 
         }
     }
 
-    uint64_t region_size = region.get_volume();
+    uint64_t region_size = addressed.get_volume();
     std::vector<T> result;
     result.reserve(region_size);
 
-    std::vector<uint64_t> current = region.start_coordinates;
+    std::vector<uint64_t> current = addressed.start_coordinates;
     while (true) {
         uint64_t linear_index = coordinates_to_linear(current, dimensions);
         result.push_back(source_data[linear_index]);
 
         bool done = true;
         for (int dim = (int)current.size() - 1; dim >= 0; --dim) {
-            if (current[dim] < region.end_coordinates[dim]) {
+            if (current[dim] < addressed.end_coordinates[dim]) {
                 current[dim]++;
                 done = false;
                 break;
             }
-            current[dim] = region.start_coordinates[dim];
+            current[dim] = addressed.start_coordinates[dim];
         }
         if (done)
             break;
@@ -211,13 +223,18 @@ std::vector<std::vector<T>> extract_group_data(
 }
 
 /**
- * @brief Extract data for multiple segments from multi-channel source data.
+ * @brief Extract what several segments cover, one after the other, from multi-channel source data.
+ *
+ * A cached segment gives its variant_cache() data; any other gives the span it
+ * covers (RegionSegment::covered()), not its whole source region. A segment
+ * whose span does not lie inside its source region is skipped.
+ *
  * @tparam T Data type.
- * @param segments Vector of region segments to extract.
+ * @param segments Segments to extract, in order.
  * @param source_spans Vector of source data spans (one per channel).
  * @param dimensions Dimension descriptors.
  * @param organization Storage organization strategy.
- * @return Vector of vectors, each containing extracted data for one segment.
+ * @return One vector per channel holding every segment's data in order (one in all when interleaved).
  */
 template <typename T>
 std::vector<std::vector<T>> extract_segments_data(
@@ -256,7 +273,10 @@ std::vector<std::vector<T>> extract_segments_data(
                 }
             }
         } else {
-            auto region_data = extract_region_data<T>(source_spans, segment.source_region, dimensions, organization);
+            if (!segment.lies_inside()) {
+                continue;
+            }
+            auto region_data = extract_region_data<T>(source_spans, segment.covered(), dimensions, organization);
 
             if (organization == OrganizationStrategy::INTERLEAVED) {
                 if (result.empty())
@@ -618,14 +638,14 @@ MAYAFLUX_API std::optional<size_t> find_region_for_position(const std::vector<ui
  * @param regions vector of OrganizedRegions
  * @return Optional index of the containing region, or std::nullopt if not found.
  */
-MAYAFLUX_API std::optional<size_t> find_region_for_position(const std::vector<uint64_t>& position, std::vector<OrganizedRegion> regions);
+MAYAFLUX_API std::optional<size_t> find_region_for_position(const std::vector<uint64_t>& position, const std::vector<OrganizedRegion>& regions);
 
 /**
  * @brief Test whether two N-dimensional regions overlap on every shared axis.
  *
- * Regions are treated as closed intervals.  Only axes present in both
- * regions are tested; regions with fewer than 2 coordinates on either side
- * are never considered intersecting.
+ * Regions are treated as closed intervals. Only axes present in both
+ * regions are tested, so two time spans compare on time alone; a region with
+ * no coordinates never intersects.
  *
  * @param r1 First region.
  * @param r2 Second region.

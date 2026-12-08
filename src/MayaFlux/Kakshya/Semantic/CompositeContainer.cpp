@@ -101,12 +101,25 @@ std::vector<CompositeArray> CompositeContainer::get_region_data(const Region& re
     return result;
 }
 
+const Facet<std::shared_ptr<const CompositeArray>>& composite_cache()
+{
+    static const Facet<std::shared_ptr<const CompositeArray>> key;
+    return key;
+}
+
 std::vector<CompositeArray> CompositeContainer::get_segments_data(const std::vector<RegionSegment>& segments) const
 {
     std::vector<CompositeArray> result;
     result.reserve(segments.size());
 
     for (const auto& segment : segments) {
+        if (segment.is_cached) {
+            if (const auto held = segment.cache.payload.get(composite_cache())) {
+                result.push_back(*held);
+                continue;
+            }
+        }
+
         const auto& region = segment.source_region;
 
         if (region.start_coordinates.size() != 1 || region.end_coordinates.size() != 1

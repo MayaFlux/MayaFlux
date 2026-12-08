@@ -314,11 +314,12 @@ struct MAYAFLUX_API Region {
     /**
      * @brief Get the span (length) of the region along a dimension.
      * @param dimension_index The dimension to query.
-     * @return The span (number of elements) along the dimension.
+     * @return The span (number of elements) along the dimension; 0 for a missing axis or one whose end is before its start.
      */
     uint64_t get_span(uint32_t dimension_index = 0) const
     {
-        if (dimension_index >= start_coordinates.size())
+        if (dimension_index >= start_coordinates.size() || dimension_index >= end_coordinates.size()
+            || end_coordinates[dimension_index] < start_coordinates[dimension_index])
             return 0;
         return end_coordinates[dimension_index] - start_coordinates[dimension_index] + 1;
     }

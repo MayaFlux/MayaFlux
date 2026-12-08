@@ -22,13 +22,12 @@ RegionSequencer::RegionSequencer(RegionGroup group, uint64_t seed)
     for (size_t i = 0; i < m_group.regions.size(); ++i) {
         const Region& region = m_group.regions[i];
 
-        OrganizedRegion organized(m_group.name, i);
+        OrganizedRegion organized(i);
         organized.segments.emplace_back(region);
         organized.merge(m_group);
         organized.merge(region);
         organized.transition_type = m_group.transition_type;
         organized.transition_duration_ms = m_group.transition_duration_ms;
-        organized.selection_pattern = m_group.region_selection_pattern;
         organized.current_position = region.start_coordinates;
         organized.state = RegionState::READY;
         m_regions.push_back(std::move(organized));
