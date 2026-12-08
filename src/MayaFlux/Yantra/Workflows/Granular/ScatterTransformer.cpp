@@ -3,6 +3,7 @@
 #include "MayaFlux/Kakshya/Source/SoundStreamContainer.hpp"
 #include "MayaFlux/Kakshya/Utils/ContainerUtils.hpp"
 #include "MayaFlux/Kinesis/Discrete/Extract.hpp"
+#include "MayaFlux/Kinesis/Scalar.hpp"
 #include "MayaFlux/Yantra/OperationSpec/OperationHelper.hpp"
 
 namespace MayaFlux::Yantra::Granular {
@@ -396,18 +397,7 @@ namespace {
     void spread(GrainScatter& table, const std::vector<double>& values)
     {
         for (size_t r = 0; r < table.levels.size(); ++r) {
-            auto& levels = table.levels[r];
-            const size_t outputs = levels.size();
-            std::ranges::fill(levels, 0.0);
-            if (outputs == 1) {
-                levels[0] = 1.0;
-                continue;
-            }
-            const double place = (values[r] - std::floor(values[r])) * static_cast<double>(outputs);
-            const auto nearest = static_cast<size_t>(place) % outputs;
-            const double between = place - std::floor(place);
-            levels[nearest] += std::cos(0.5 * std::numbers::pi * between);
-            levels[(nearest + 1) % outputs] += std::sin(0.5 * std::numbers::pi * between);
+            Kinesis::cyclic_weights(values[r], table.levels[r]);
         }
     }
 

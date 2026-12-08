@@ -116,6 +116,28 @@ static_assert(sizeof(RenderTransform) == 3 * sizeof(glm::mat4));
 }
 
 /**
+ * @brief A placement whose z = 0 plane faces a view, at a position.
+ *
+ * The plane lies parallel to the view's image plane, its x and y along the
+ * view's right and up, so it is seen face on and upright from wherever the
+ * view is; +z points back toward the viewer. Every plane placed this way under
+ * one view is turned alike. Scale is the caller's: multiply the result by one.
+ *
+ * @param position Where the plane's origin goes, in the space the view takes points from.
+ * @param view     The view it faces; its projection is not read.
+ */
+[[nodiscard]] inline glm::mat4 facing_placement(const glm::vec3& position, const ViewTransform& view)
+{
+    const glm::mat3 turned = glm::inverse(glm::mat3(view.view));
+    return {
+        glm::vec4(glm::normalize(turned[0]), 0.0F),
+        glm::vec4(glm::normalize(turned[1]), 0.0F),
+        glm::vec4(glm::normalize(turned[2]), 0.0F),
+        glm::vec4(position, 1.0F),
+    };
+}
+
+/**
  * @brief Convert window pixel coordinates to NDC.
  * @param window_x   X in window space [0, width]
  * @param window_y   Y in window space [0, height] (top-left origin)

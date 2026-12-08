@@ -360,6 +360,92 @@ template <std::ranges::random_access_range R, typename Proj = std::identity>
     return results;
 }
 
+// =========================================================================
+// Nearest point of a set
+// =========================================================================
+
+namespace detail {
+
+    template <typename Point>
+    [[nodiscard]] std::optional<size_t> nearest_of(std::span<const Point> points, const Point& at, float radius) noexcept
+    {
+        if (!(radius >= 0.0F))
+            return std::nullopt;
+
+        float best = radius * radius;
+        std::optional<size_t> found;
+        for (size_t i = 0; i < points.size(); ++i) {
+            const Point d = points[i] - at;
+            const float squared = glm::dot(d, d);
+            if (found ? squared < best : squared <= best) {
+                best = squared;
+                found = i;
+            }
+        }
+        return found;
+    }
+
+}
+
+/**
+ * @brief The index of the point nearest a position, within a radius.
+ *
+ * The span form for a set held as a plain list, such as one a drag rewrites
+ * every frame; SpatialIndex::k_nearest serves a set kept in an index.
+ *
+ * @param points Positions to search.
+ * @param at     Position to search from.
+ * @param radius Farthest a point may be, inclusive. A negative one finds nothing.
+ * @return The nearest within reach, the earlier on a tie; nothing when none is.
+ */
+[[nodiscard]] inline std::optional<size_t> nearest_point(std::span<const glm::vec2> points, glm::vec2 at, float radius) noexcept
+{
+    return detail::nearest_of(points, at, radius);
+}
+
+/** @copydoc nearest_point(std::span<const glm::vec2>, glm::vec2, float) */
+[[nodiscard]] inline std::optional<size_t> nearest_point(std::span<const glm::vec3> points, const glm::vec3& at, float radius) noexcept
+{
+    return detail::nearest_of(points, at, radius);
+}
+
+/**
+ * @brief The point of a set nearest a ray's axis, within a tolerance, ahead of its origin.
+ *
+ * ray_cast() for a set held as a plain list. Among points within @p tolerance
+ * of the axis and not behind the origin, the one nearest the axis wins, and
+ * on a tie the one nearer the origin.
+ *
+ * @param points    Positions in the space of the ray.
+ * @param ray       Ray of any nonzero direction; it need not be normalized.
+ * @param tolerance Farthest a point may be from the axis, inclusive. A negative one finds nothing.
+ * @return HitResult whose id is the index in @p points and whose t is in units
+ *         of the direction; nothing when no point is within reach.
+ */
+[[nodiscard]] inline std::optional<HitResult> ray_nearest(
+    std::span<const glm::vec3> points, const Ray& ray, float tolerance) noexcept
+{
+    const float along = glm::dot(ray.direction, ray.direction);
+    if (!(tolerance >= 0.0F) || !(along > 0.0F))
+        return std::nullopt;
+
+    const float tol_sq = tolerance * tolerance;
+    std::optional<HitResult> best;
+    for (size_t i = 0; i < points.size(); ++i) {
+        const glm::vec3 op = points[i] - ray.origin;
+        const float t = glm::dot(op, ray.direction) / along;
+        const glm::vec3 off = op - ray.direction * t;
+        const float d_sq = glm::dot(off, off);
+        if (t < 0.0F || d_sq > tol_sq)
+            continue;
+
+        const float d = std::sqrt(d_sq);
+        if (!best || d < best->distance || (d == best->distance && t < best->t))
+            best = HitResult { .id = static_cast<uint32_t>(i), .distance = d, .t = t };
+    }
+    return best;
+}
+
 /**
  * @brief Recover the world-space position at a known depth for a given pixel.
  *

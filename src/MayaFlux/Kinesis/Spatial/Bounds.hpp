@@ -334,6 +334,64 @@ struct AABB3D {
     }
 };
 
+/**
+ * @brief The box in NDC that a box projects to under a view.
+ *
+ * The box is cut to what lies between the view's near and far planes before it
+ * is projected, so a box around the eye or partly beyond the far plane gives
+ * what of it lies within them. The result is not limited to [-1, 1]: a box
+ * near the eye can reach far past it, and its extent there is how large it
+ * appears. ndc_size_to_pixels() turns it into pixels.
+ *
+ * @param box  Box in the space the view takes points from.
+ * @param view View and projection, depth from 0 at the near plane to 1 at the far.
+ * @return Nothing when no part of the box lies between the two planes.
+ */
+[[nodiscard]] inline std::optional<AABB2D> projected_box(const AABB3D& box, const ViewTransform& view)
+{
+    const glm::mat4 clip = view.projection * view.view;
+    std::array<glm::vec4, 8> corners {};
+    for (size_t i = 0; i < corners.size(); ++i) {
+        corners[i] = clip * glm::vec4((i & 1U) ? box.max.x : box.min.x, (i & 2U) ? box.max.y : box.min.y,
+                                (i & 4U) ? box.max.z : box.min.z, 1.0F);
+    }
+
+    std::optional<AABB2D> covered;
+    const auto take = [&covered](const glm::vec4& point) {
+        if (point.w <= 0.0F)
+            return;
+        const glm::vec2 ndc = glm::vec2(point) / point.w;
+        if (!covered) {
+            covered = AABB2D { .min = ndc, .max = ndc };
+            return;
+        }
+        covered->min = glm::min(covered->min, ndc);
+        covered->max = glm::max(covered->max, ndc);
+    };
+
+    for (const auto& corner : corners) {
+        if (corner.z >= 0.0F && corner.w - corner.z >= 0.0F)
+            take(corner);
+    }
+
+    const auto crossing = [&take](const glm::vec4& a, const glm::vec4& b, float from, float to) {
+        if ((from < 0.0F) != (to < 0.0F))
+            take(glm::mix(a, b, from / (from - to)));
+    };
+    constexpr std::array<std::pair<size_t, size_t>, 12> edges { {
+        { 0, 1 }, { 2, 3 }, { 4, 5 }, { 6, 7 },
+        { 0, 2 }, { 1, 3 }, { 4, 6 }, { 5, 7 },
+        { 0, 4 }, { 1, 5 }, { 2, 6 }, { 3, 7 },
+    } };
+    for (const auto& [a, b] : edges) {
+        const glm::vec4& from = corners[a];
+        const glm::vec4& to = corners[b];
+        crossing(from, to, from.z, to.z);
+        crossing(from, to, from.w - from.z, to.w - to.z);
+    }
+    return covered;
+}
+
 // =============================================================================
 // Containment callables
 // All functions return std::function<bool(glm::vec2)> suitable for
@@ -429,6 +487,29 @@ stroke_bounds(std::span<const glm::vec2> points, float half_thickness)
                 return true;
         }
         return false;
+    };
+}
+
+/**
+ * @brief Containment test for a set of points, each reaching @p radius around it.
+ *
+ * A point is inside when it lies within @p radius of any of them, so a press
+ * between points that are farther apart than twice the radius misses and
+ * reaches whatever lies under. nearest_point() says which one was hit.
+ *
+ * @param points Positions in NDC. Copied into the closure.
+ * @param radius Reach of each in NDC units, inclusive. A negative one reaches nothing.
+ */
+[[nodiscard]] inline std::function<bool(glm::vec2)>
+point_bounds(std::span<const glm::vec2> points, float radius)
+{
+    std::vector<glm::vec2> pts(points.begin(), points.end());
+    const float r2 = radius >= 0.0F ? radius * radius : -1.0F;
+    return [pts = std::move(pts), r2](glm::vec2 p) {
+        return std::ranges::any_of(pts, [p, r2](glm::vec2 point) {
+            const glm::vec2 d = p - point;
+            return glm::dot(d, d) <= r2;
+        });
     };
 }
 

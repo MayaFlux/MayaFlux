@@ -109,6 +109,37 @@ template <typename T>
     return table[i] + (table[i + 1] - table[i]) * f;
 }
 
+/**
+ * @brief Weights that place a position on a cycle of equally spaced points, their squares summing to one.
+ *
+ * Point k sits at position k / n, and the cycle closes, so a position and the
+ * same position plus any whole number are one place. A position between two
+ * points is shared between them by a quarter cosine and sine; one on a point
+ * weighs it alone. Every other weight is zero.
+ *
+ * @param position Place on the cycle, one turn per unit. One that is not finite places nothing: every weight is zero.
+ * @param weights  One per point, overwritten. A single point takes the whole weight; none is left as it is.
+ */
+inline void cyclic_weights(double position, std::span<double> weights) noexcept
+{
+    const size_t n = weights.size();
+    if (n == 0)
+        return;
+    std::ranges::fill(weights, 0.0);
+    if (!std::isfinite(position))
+        return;
+    if (n == 1) {
+        weights[0] = 1.0;
+        return;
+    }
+
+    const double place = (position - std::floor(position)) * static_cast<double>(n);
+    const double between = place - std::floor(place);
+    const auto nearest = static_cast<size_t>(place) % n;
+    weights[nearest] += std::cos(0.5 * std::numbers::pi * between);
+    weights[(nearest + 1) % n] += std::sin(0.5 * std::numbers::pi * between);
+}
+
 // =============================================================================
 // Smoothing
 // =============================================================================
