@@ -93,12 +93,13 @@ private:
  * On the left a GrainPlayer of the source, its scatter lane showing where every grain lands. In a window of its own,
  * a space with a point for each grain, placed across by the first measure of browse(), up by the second and in
  * depth by where it lies in the source, in the colour the waveform gives its stretch. A middle drag turns the space
- * and the wheel goes nearer. Hovering a point sounds its grain and stands cards facing the eye over it and the
+ * and the wheel goes nearer. Hovering a point sounds its grain and stands cards facing the eye beside it, for it and the
  * grains nearest it, each with the outline of its samples, its number and its time; pressing takes it and moves the
- * play position to it. On the right, the settings:
+ * play position to it. With "depth" off in the settings the space lies flat instead: the two measures only, facing
+ * the eye, no cards and nothing to turn, quicker to sweep. On the right, the settings:
  * the grain length and hop a cut makes grains of, how far grains stray when following the play position, the
- * voices of the pool, the measures of the space, and the whole ScatterTransformerConfig, steps added and removed in
- * place. Under them:
+ * voices of the pool, whether the space has depth, the measures of the space, and the whole
+ * ScatterTransformerConfig, steps added and removed in place. Under them:
  * - "cut" makes windows of the source, a grain length long a hop apart, its grain list named "grains", in place of
  *   the one before.
  * - "hear" sounds the scatter of those grains through the pool, round and round, and sounds it again from the start

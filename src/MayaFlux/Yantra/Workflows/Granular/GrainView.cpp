@@ -38,6 +38,8 @@ namespace {
     constexpr float k_card_step = 0.21F; ///< How far apart the cards stand up the column, in a card's units
     constexpr float k_space_text = 1.8F; ///< How much larger than on the flat a card or a name stands in the space
     constexpr size_t k_cards = 5;
+    constexpr float k_flat_reach = 1.12F; ///< Half the width the flat space shows, the box being 2 across
+    constexpr float k_flat_tolerance = 0.035F; ///< How near the pointer a point is hit when flat, in the space's units
     constexpr size_t k_card_columns = 48;
     constexpr const char* k_grain_list = "grains";
 
@@ -509,6 +511,8 @@ struct GrainView::State {
     float yaw { 0.7F };
     float pitch { 0.35F };
     float distance { 4.6F };
+    bool depth { true }; ///< Whether the space places grains in depth and turns, or lies flat and faces the eye
+    bool spots_deep { true }; ///< What spots were placed for
     std::optional<size_t> card_centre; ///< The grain the cards stand beside
     std::optional<Forma::Mapped<std::vector<Kakshya::LineVertex>>> leaders; ///< A line from each card to its grain
     std::tuple<float, float, float, glm::uvec2, std::vector<size_t>> leaders_for {};
@@ -666,6 +670,7 @@ struct GrainView::State {
         out.add(field("hop seconds", &State::hop));
         out.add(field("stray seconds", &State::stray));
         out.add(field("voices", &State::voices));
+        out.add(field("depth", &State::depth));
         auto scattered = members(scatter);
         scattered.name = "scatter";
         std::erase_if(scattered.values, [](const Accessor& value) {
@@ -1030,6 +1035,7 @@ struct GrainView::State {
 
     void place_points()
     {
+        spots_deep = depth;
         spots->clear();
         spot_tints.clear();
         hovered.reset();
@@ -1046,7 +1052,7 @@ struct GrainView::State {
         for (size_t i = 0; i < across.size(); ++i) {
             const auto& region = measured_regions[std::min(i, measured_regions.size() - 1)];
             const double at = region.start_coordinates.empty() ? 0.5 : static_cast<double>(region.start_coordinates[0]) / length;
-            spots->emplace_back(across[i] * 2.0F - 1.0F, up[i] * 2.0F - 1.0F, static_cast<float>(at) * 2.0F - 1.0F);
+            spots->emplace_back(across[i] * 2.0F - 1.0F, up[i] * 2.0F - 1.0F, depth ? static_cast<float>(at) * 2.0F - 1.0F : 0.0F);
             spot_tints.push_back(region.start_coordinates.empty()
                     ? glm::vec3(0.55F, 0.75F, 0.9F)
                     : Common::tint_of(*source, region.start_coordinates[0], region.end_coordinates[0] + 1));
@@ -1068,6 +1074,11 @@ struct GrainView::State {
     {
         const glm::uvec2 extent = space_surface ? space_surface->extent() : glm::uvec2(1);
         const float aspect = static_cast<float>(std::max(extent.x, 1U)) / static_cast<float>(std::max(extent.y, 1U));
+        if (!depth) {
+            const auto facing = Kinesis::look_at({ 0.0F, 0.0F, 5.0F }, glm::vec3(0.0F));
+            const auto flat = Kinesis::ortho(-k_flat_reach, k_flat_reach, -k_flat_reach, k_flat_reach, 0.1F, 10.0F);
+            return { .view = facing.view, .projection = flat.projection };
+        }
         const glm::vec3 eye = distance * glm::vec3(std::cos(pitch) * std::sin(yaw), std::sin(pitch), std::cos(pitch) * std::cos(yaw));
         return Kinesis::look_at_perspective(eye, glm::vec3(0.0F), k_space_fov, aspect, 0.05F, 100.0F);
     }
@@ -1081,7 +1092,8 @@ struct GrainView::State {
 
     [[nodiscard]] std::optional<std::pair<size_t, float>> spot_under(glm::vec2 screen) const
     {
-        const auto hit = Kinesis::ray_nearest(*spots, Kinesis::ray_through(screen, view()), k_space_reach * distance);
+        const float tolerance = depth ? k_space_reach * distance : k_flat_tolerance;
+        const auto hit = Kinesis::ray_nearest(*spots, Kinesis::ray_through(screen, view()), tolerance);
         if (!hit) {
             return std::nullopt;
         }
@@ -1116,6 +1128,9 @@ struct GrainView::State {
     /** The grains a card is shown for: the one hovered, else the one taken, and those nearest it in the space. */
     [[nodiscard]] std::vector<size_t> to_card() const
     {
+        if (!depth) {
+            return {};
+        }
         const auto centre = hovered ? hovered : taken_index();
         if (!centre || *centre >= spots->size()) {
             return {};
@@ -1320,7 +1335,7 @@ struct GrainView::State {
         const auto metrics = View::Metrics::of(surface);
         const std::string across = browse->measures.empty() ? std::string("order") : measure_name(browse->measures[0]);
         const std::string up = browse->measures.size() < 2 ? std::string("order") : measure_name(browse->measures[1]);
-        space_names = across + "|" + up;
+        space_names = std::format("{}|{}|{}", across, up, depth);
 
         auto frame = Forma::create_element<float>(surface,
             [](const float&, std::vector<uint8_t>& out, Forma::Element&) {
@@ -1365,9 +1380,13 @@ struct GrainView::State {
 
         name_in_space(metrics, { 1.05F, -1.0F, -1.0F }, across + " >", Common::palette().text);
         name_in_space(metrics, { -1.0F, 1.08F, -1.0F }, "^ " + up, Common::palette().text);
-        name_in_space(metrics, { -1.0F, -1.0F, 1.12F }, "later in the sound >", Common::palette().text);
-        name_in_space(metrics, { 0.0F, -1.35F, 0.0F }, "middle drag turns, wheel goes nearer, hover hears, press takes",
-            Common::palette().faded);
+        if (depth) {
+            name_in_space(metrics, { -1.0F, -1.0F, 1.12F }, "later in the sound >", Common::palette().text);
+            name_in_space(metrics, { 0.0F, -1.35F, 0.0F }, "middle drag turns, wheel goes nearer, hover hears, press takes",
+                Common::palette().faded);
+        } else {
+            name_in_space(metrics, { 0.0F, -1.08F, 0.0F }, "hover hears, press takes", Common::palette().faded);
+        }
 
         const uint32_t id = surface.add(Forma::Element {}
                                             .with_name("grain_space")
@@ -1451,7 +1470,7 @@ struct GrainView::State {
         });
         ctx.on_drag(id, IO::MouseButtons::Middle, [weak = self](uint32_t, glm::vec2 at) {
             const auto held = weak.lock();
-            if (!held || !held->turning) {
+            if (!held || !held->turning || !held->depth) {
                 return;
             }
             const glm::vec2 moved = at - *held->turning;
@@ -1466,7 +1485,7 @@ struct GrainView::State {
             }
         });
         ctx.on_scroll(id, [weak = self](uint32_t, glm::vec2, double, double dy) {
-            if (const auto held = weak.lock()) {
+            if (const auto held = weak.lock(); held && held->depth) {
                 held->distance = std::clamp(held->distance * static_cast<float>(std::pow(0.9, dy)), 1.2F, 12.0F);
                 held->turn();
             }
@@ -1526,9 +1545,9 @@ struct GrainView::State {
             layout(extent);
         }
         if (space_surface && space_surface->is_open()) {
-            const std::string names = std::format("{}|{}",
+            const std::string names = std::format("{}|{}|{}",
                 browse->measures.empty() ? std::string("order") : measure_name(browse->measures[0]),
-                browse->measures.size() < 2 ? std::string("order") : measure_name(browse->measures[1]));
+                browse->measures.size() < 2 ? std::string("order") : measure_name(browse->measures[1]), depth);
             const auto space_extent = space_surface->extent();
             if (space_extent.x > 0 && space_extent.y > 0 && (space_extent != space_built || names != space_names)) {
                 build_space(space_extent);
@@ -1542,6 +1561,9 @@ struct GrainView::State {
         }
         refresh_table();
         refresh_measures();
+        if (depth != spots_deep) {
+            place_points();
+        }
         if (scatter_shape() != laid_scatter) {
             lay_player();
         }
