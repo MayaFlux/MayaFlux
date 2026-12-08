@@ -2,30 +2,9 @@
 
 #include "Buffer.hpp"
 #include "MayaFlux/Core/ProcessingTokens.hpp"
+#include "MayaFlux/Nodes/NodeSpec.hpp"
 
 namespace MayaFlux::Buffers {
-
-/**
- * @struct BufferRoutingState
- * @brief Represents the state of routing transitions for a buffer
- *
- * Tracks fade-in and fade-out state when routing a buffer from one channel to another.
- * Unlike nodes, buffers only support 1-to-1 routing due to their single channel_id architecture.
- */
-struct BufferRoutingState {
-    double from_amount { 1.0 };
-    double to_amount { 0.0 };
-    uint32_t cycles_elapsed {};
-    uint32_t from_channel {};
-    uint32_t to_channel {};
-    uint32_t fade_cycles {};
-
-    enum Phase : uint8_t {
-        NONE = 0x00,
-        ACTIVE = 0x01,
-        COMPLETED = 0x02
-    } phase { Phase::NONE };
-};
 
 /**
  * @class AudioBuffer
@@ -403,15 +382,15 @@ public:
 
     /**
      * @brief Retrieves the current routing state of the buffer
-     * @return Reference to the current BufferRoutingState structure
+     * @return The buffer's routing state: its gain on its own channel and on each channel it is sent to
      */
-    [[nodiscard]] const BufferRoutingState& get_routing_state() const { return m_routing_state; }
+    [[nodiscard]] const Nodes::RoutingState& get_routing_state() const { return m_routing_state; }
 
     /**
      * @brief Retrieves the current routing state of the buffer (non-const)
-     * @return Reference to the current BufferRoutingState structure
+     * @return The buffer's routing state, as the const form
      */
-    BufferRoutingState& get_routing_state() { return m_routing_state; }
+    Nodes::RoutingState& get_routing_state() { return m_routing_state; }
 
     /**
      * @brief Checks if the buffer is currently in a routing transition phase
@@ -419,7 +398,7 @@ public:
      */
     [[nodiscard]] bool needs_routing() const
     {
-        return m_routing_state.phase & (BufferRoutingState::ACTIVE | BufferRoutingState::COMPLETED);
+        return m_routing_state.engaged();
     }
 
 protected:
@@ -507,7 +486,7 @@ protected:
     /**
      * @brief Internal state tracking for routing transitions
      */
-    BufferRoutingState m_routing_state;
+    Nodes::RoutingState m_routing_state;
 
 private:
     std::atomic<bool> m_is_processing;

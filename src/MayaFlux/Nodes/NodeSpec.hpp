@@ -1,5 +1,8 @@
 #pragma once
 
+#include "MayaFlux/Kinesis/Tendency/Tendency.hpp"
+#include "MayaFlux/Transitive/Facet/ControlSnapshot.hpp"
+
 namespace MayaFlux::Nodes {
 
 inline constexpr uint32_t MAX_CHANNEL_COUNT = 32; ///< Hard limit imposed by uint32_t channel mask width
@@ -53,34 +56,161 @@ enum NodeState : uint32_t {
     ENGINE_OUTPUT_EXCLUDED_PROCESSED = ACTIVE | OUTPUT_EXCLUDED | PROCESSED, ///< Engine has processed this node with its output excluded
 };
 
+/** @brief The channels a route names, each with its gain over seconds since the route was given. */
+using ChannelGains = std::vector<std::pair<uint32_t, Kinesis::TimeMap>>;
+
 /**
  * @struct RoutingState
- * @brief Represents the state of routing transitions for a node
+ * @brief How much of a node, network or buffer reaches each output channel, and how that changes.
  *
- * This structure tracks the state of routing changes, including fade-in and fade-out phases,
- * channel counts, and elapsed cycles. It's used to manage smooth transitions when routing
- * changes occur, ensuring seamless audio output during dynamic reconfigurations of the processing graph.
+ * A route names output channels and the gain each follows over seconds since
+ * the route was given. At each block's start its maps are read at the block's
+ * end and every sample ramps there; a route given every_sample reads its maps
+ * at every sample instead, one call each. Channels a route does not name keep
+ * the gains they have. After its seconds each named channel holds the gain it
+ * reached and one held at 0 is left; with infinite seconds the maps are read
+ * until the channel is routed again. A route is given from any thread through
+ * incoming and taken on the audio thread at the next block's start, so the
+ * gains in use never change mid block.
  */
 struct RoutingState {
-    double amount[32];
-    uint32_t cycles_elapsed {};
-    uint32_t from_channels {};
-    uint32_t to_channels {};
-    uint32_t fade_cycles {};
+    /** @brief A route as given: its maps by channel, seconds they are read for, and whether they are read every sample. */
+    using Route = std::tuple<std::vector<std::pair<uint32_t, std::shared_ptr<const Kinesis::TimeMap>>>, double, bool>;
+
+    /** Gain the next sample of each channel takes. */
+    std::array<double, MAX_CHANNEL_COUNT> amount {};
+    /** Added to a channel's amount after each of its samples, so the block ramps to held. */
+    std::array<double, MAX_CHANNEL_COUNT> step {};
+    /** Gain each channel reaches at the end of the current block. */
+    std::array<double, MAX_CHANNEL_COUNT> held {};
+    /** The map each named channel follows, owned by route. */
+    std::array<const Kinesis::TimeMap*, MAX_CHANNEL_COUNT> maps {};
+    /** every_sample: samples of the current block each channel has taken. */
+    std::array<uint32_t, MAX_CHANNEL_COUNT> cursor {};
+    /** The route being followed. */
+    std::shared_ptr<const Route> route;
+    /** A route given and not yet taken. */
+    ControlSnapshot<Route> incoming;
+    /** Frames since the route was taken, at the current block's start. */
+    uint64_t elapsed {};
+    /** Frames in the current block. */
+    uint32_t block {};
+    /** The cycle this state was last updated in, for a source reached through several roots. */
+    uint64_t cycle {};
+    /** Samples per second the maps are read at. */
+    double rate { 48000.0 };
+    /** Seconds the maps are read for. */
+    double seconds {};
+    /** Channels the route names, one bit each. */
+    uint32_t named {};
+    /** Read the maps at every sample. */
+    bool every_sample {};
 
     /**
      * @enum Phase
-     * @brief Represents the current phase of a routing transition
-     *
-     * This enum defines the different phases of a routing transition, such as fade-out and fade-in.
-     * It allows the audio engine to manage the transition process effectively, ensuring that audio
-     * output remains seamless during dynamic changes in the processing graph.
+     * @brief Where a route is.
      */
     enum Phase : uint8_t {
-        NONE = 0x00, ///< No routing transition is currently active
-        ACTIVE = 0x01, ///< Currently in the fade-out phase of a routing transition
-        COMPLETED = 0x02 ///< Routing transition has completed
+        NONE = 0x00, ///< No route: every channel the source is on takes it whole
+        ACTIVE = 0x01, ///< Maps being read
+        COMPLETED = 0x02, ///< Maps read to their end; the channels held at 0 are left next
+        HELD = 0x04 ///< Gains held where a route left them
     } phase { Phase::NONE };
+
+    /** @brief Gain of a channel's next sample, then advanced. Called by the one root of that channel. */
+    [[nodiscard]] double next_gain(uint32_t channel) noexcept
+    {
+        if (channel >= MAX_CHANNEL_COUNT) {
+            return 0.0;
+        }
+        if (every_sample && phase == ACTIVE && maps[channel]) {
+            const auto frame = static_cast<double>(elapsed + cursor[channel]++);
+            const double value = (*maps[channel])(std::min(frame / rate, seconds));
+            return std::isfinite(value) ? value : held[channel];
+        }
+        const double gain = amount[channel];
+        amount[channel] += step[channel];
+        return gain;
+    }
+
+    /** @brief Gain of sample i of the current block of a channel, changing nothing. */
+    [[nodiscard]] double gain_at(uint32_t channel, size_t i) const noexcept
+    {
+        if (channel >= MAX_CHANNEL_COUNT) {
+            return 0.0;
+        }
+        if (every_sample && phase == ACTIVE && maps[channel]) {
+            const auto frame = static_cast<double>(elapsed + i);
+            const double value = (*maps[channel])(std::min(frame / rate, seconds));
+            return std::isfinite(value) ? value : held[channel];
+        }
+        return amount[channel] + step[channel] * static_cast<double>(i);
+    }
+
+    /** @brief True while a route is followed, held, or waiting to be taken. */
+    [[nodiscard]] bool engaged() const noexcept { return phase != NONE || incoming.due(); }
+
+    /**
+     * @brief Give a route, to be taken at the next block's start.
+     *
+     * A source with no route is first set whole on the channels it is on and
+     * silent on the rest, so a channel the route adds stays silent until the
+     * route is taken.
+     *
+     * @param gains The channels the route names and the gain each follows over seconds.
+     * @param route_seconds Seconds the maps are read for; infinite to read them until routed again.
+     * @param read_every_sample Read the maps at every sample, one call each, instead of ramping between block ends.
+     * @param channels Channels the source is on now, one bit each.
+     */
+    void give(ChannelGains gains, double route_seconds, bool read_every_sample, uint32_t channels)
+    {
+        Route given;
+        auto& [maps, length, every] = given;
+        maps.reserve(gains.size());
+        for (auto& [channel, map] : gains) {
+            if (channel < MAX_CHANNEL_COUNT && map.fn) {
+                maps.emplace_back(channel, std::make_shared<const Kinesis::TimeMap>(std::move(map)));
+            }
+        }
+        length = route_seconds;
+        every = read_every_sample;
+        if (phase == NONE) {
+            for (uint32_t ch = 0; ch < MAX_CHANNEL_COUNT; ++ch) {
+                amount[ch] = ((channels >> ch) & 1U) != 0 ? 1.0 : 0.0;
+            }
+            held = amount;
+            step.fill(0.0);
+        }
+        incoming.set(std::move(given));
+    }
+
+    /**
+     * @brief Gains that move a source from the channels it is on to others over seconds, from where each is now.
+     *
+     * What a fade by channels gives: each channel it is on or moves to follows a
+     * straight line from its present gain to 1 for a target channel and to 0 for
+     * one it leaves.
+     */
+    [[nodiscard]] ChannelGains moving(uint32_t channels, uint32_t targets, double route_seconds) const
+    {
+        ChannelGains out;
+        for (uint32_t ch = 0; ch < MAX_CHANNEL_COUNT; ++ch) {
+            const bool now = ((channels >> ch) & 1U) != 0;
+            const bool next = ((targets >> ch) & 1U) != 0;
+            if (!now && !next) {
+                continue;
+            }
+            const double from = phase == NONE ? (now ? 1.0 : 0.0) : held[ch];
+            const double to = next ? 1.0 : 0.0;
+            out.emplace_back(ch, Kinesis::TimeMap { .fn = [from, to, route_seconds](const double& t) {
+                if (!(route_seconds > 0.0) || t >= route_seconds) {
+                    return to;
+                }
+                return from + (to - from) * std::max(t, 0.0) / route_seconds;
+            } });
+        }
+        return out;
+    }
 };
 
 /**

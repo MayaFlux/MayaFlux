@@ -339,12 +339,12 @@ public:
      * @brief Routes a node's output to specific channels within a token domain
      * @param node Node to route
      * @param target_channels Vector of channel indices to route the node's output to
-     * @param fade_cycles Number of cycles to fade in the routing (optional)
+     * @param fade_cycles Samples to fade over, rounded up to whole blocks and at least one
      * @param token Processing domain to route within
      *
-     * This method adds the specified node to the root nodes of the target channels
-     * within the given processing domain. If fade_cycles is greater than 0, the routing
-     * will be smoothly faded in over that many processing cycles.
+     * Each channel the node is on or moves to follows a straight line from its
+     * present gain, to 1 on a target channel and to 0 on one it leaves, through
+     * route_node_to_channels with gains.
      */
     void route_node_to_channels(
         const std::shared_ptr<Node>& node,
@@ -356,17 +356,48 @@ public:
      * @brief Routes a network's output to specific channels within a token domain
      * @param network Network to route (must be an audio sink)
      * @param target_channels Vector of channel indices to route the network's output to
-     * @param fade_cycles Number of cycles to fade in the routing (optional)
+     * @param fade_cycles Samples to fade over, rounded up to whole blocks and at least one
      * @param token Processing domain to route within
      *
-     * This method registers the network and adds it to the specified channels' root nodes
-     * within the given processing domain. If fade_cycles is greater than 0, the routing
-     * will be smoothly faded in over that many processing cycles.
+     * Each channel the network is on or moves to follows a straight line from
+     * its present gain, as route_node_to_channels does for a node.
      */
     void route_network_to_channels(
         const std::shared_ptr<Network::NodeNetwork>& network,
         const std::vector<uint32_t>& target_channels,
         uint32_t fade_cycles,
+        ProcessingToken token);
+
+    /**
+     * @brief Sets how much of a node reaches each named channel over time.
+     * @param node Node to route
+     * @param gains Each channel named and its gain over seconds since this call; channels not named keep what they have
+     * @param seconds Seconds the maps are read for, after which each channel holds what it reached and one held at 0
+     *        is left; infinite to read them until the channel is routed again
+     * @param every_sample Read the maps at every sample, one call each, instead of at block ends with a ramp between
+     * @param token Processing domain to route within
+     *
+     * The node joins every named channel it is not on. The route is taken at
+     * the next block's start, so the gains in use never change mid block.
+     */
+    void route_node_to_channels(
+        const std::shared_ptr<Node>& node,
+        ChannelGains gains,
+        double seconds,
+        bool every_sample,
+        ProcessingToken token);
+
+    /**
+     * @brief Sets how much of a network reaches each named channel over time, as route_node_to_channels does for a node.
+     *
+     * The network must be an audio sink. It is registered for audio and uses
+     * every channel it is named on.
+     */
+    void route_network_to_channels(
+        const std::shared_ptr<Network::NodeNetwork>& network,
+        ChannelGains gains,
+        double seconds,
+        bool every_sample,
         ProcessingToken token);
 
     /**
@@ -412,6 +443,9 @@ public:
     bool is_network_registered(const std::shared_ptr<Network::NodeNetwork>& network);
 
 private:
+    /** @brief Seconds of a fade given in samples, rounded up to whole blocks and at least one. */
+    [[nodiscard]] double seconds_of_fade(uint32_t fade_samples) const;
+
     /**
      * @brief Registry of all nodes by their string identifiers
      */

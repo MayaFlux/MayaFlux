@@ -1,13 +1,13 @@
 #pragma once
 
 #include "MayaFlux/Core/ProcessingTokens.hpp"
+#include "MayaFlux/Nodes/NodeSpec.hpp"
 
 namespace MayaFlux::Buffers {
 
 class AudioBuffer;
 class TokenUnitManager;
 class BufferAccessControl;
-struct BufferRoutingState;
 
 /**
  * @class BufferSupplyMixing
@@ -132,15 +132,37 @@ public:
         ProcessingToken token);
 
     /**
-     * @brief Routes a buffer's processing from one channel to another with fade
-     * @param buffer Buffer to route
-     * @param target_channel Destination channel
-     * @param fade_cycles Number of processing cycles to fade over
+     * @brief Sets how much of a buffer reaches each named channel over time.
+     * @param buffer Buffer to route, one a channel owns or one only supplied to channels
+     * @param gains Each channel named and its gain over seconds since this call; channels not named keep what they have
+     * @param seconds Seconds the maps are read for, after which each channel holds what it reached; infinite to read
+     *        them until the channel is routed again
+     * @param every_sample Read the maps at every sample, one call each, instead of at block ends with a ramp between
      * @param token Processing domain
      *
-     * Transitions the buffer's channel_id from its current channel to the target channel
-     * with smooth crossfade. During transition, buffer continues processing in its original
-     * channel while fading in via supply to the target channel.
+     * The gain on the channel that owns the buffer scales it in that channel's
+     * root; on any other channel the buffer is supplied there and the gain scales
+     * the supply, times any level it was supplied at. When the maps end, a supply
+     * held at 0 is removed, and when the owning channel is held at 0 and exactly one
+     * other channel holds the buffer, that channel takes it over.
+     */
+    void route_buffer_to_channels(
+        const std::shared_ptr<AudioBuffer>& buffer,
+        Nodes::ChannelGains gains,
+        double seconds,
+        bool every_sample,
+        ProcessingToken token);
+
+    /**
+     * @brief Moves a buffer to another channel with a crossfade over blocks
+     * @param buffer Buffer to route
+     * @param target_channel Destination channel
+     * @param fade_cycles Blocks to fade over, at least one
+     * @param token Processing domain
+     *
+     * The owning channel falls from its present gain to 0 and the target rises
+     * to 1 in a straight line, through route_buffer_to_channels, and the target
+     * then owns the buffer.
      */
     void route_buffer_to_channel(
         const std::shared_ptr<AudioBuffer>& buffer,
@@ -172,11 +194,15 @@ private:
     /// Reference to the buffer access control
     BufferAccessControl& m_access_control;
 
-    /**
-     * @brief Updates a single buffer's routing state
-     * @param state Routing state to update
-     */
-    void update_routing_state(BufferRoutingState& state);
+    /// Cycles of routing updated, so a buffer reached through several roots is updated once a cycle
+    uint64_t m_routing_cycle {};
+
+    /// The channels a buffer is in: the one owning it and each it is supplied to, one bit each
+    [[nodiscard]] uint32_t channels_of(const std::shared_ptr<AudioBuffer>& buffer, ProcessingToken token) const;
+
+    /// Call visit once with each routed buffer of a token, owned or supplied
+    template <typename Visit>
+    void each_routed(ProcessingToken token, Visit&& visit);
 };
 
 } // namespace MayaFlux::Buffers

@@ -183,16 +183,18 @@ std::vector<std::vector<double>> NodeGraphManager::process_audio_networks(Proces
             const auto& net_buffer = network->get_audio_buffer();
             if (net_buffer && network->get_output_mode() == Network::OutputMode::AUDIO_SINK) {
                 if (network->needs_channel_routing()) {
-                    double scale = network->get_routing_state().amount[channel];
-                    if (scale == 0.0)
+                    const auto& routing = network->get_routing_state();
+                    const bool steady = !routing.every_sample && (channel >= MAX_CHANNEL_COUNT || routing.step[channel] == 0.0);
+                    const double first = routing.gain_at(channel, 0);
+                    if (steady && first == 0.0)
                         continue;
 
-                    if (scale == 1.0) {
+                    if (steady && first == 1.0) {
                         all_network_outputs.push_back(*net_buffer);
                     } else {
                         std::vector<double> scaled_buffer = *net_buffer;
-                        for (auto& sample : scaled_buffer)
-                            sample *= scale;
+                        for (size_t i = 0; i < scaled_buffer.size(); ++i)
+                            scaled_buffer[i] *= routing.gain_at(channel, i);
 
                         all_network_outputs.push_back(std::move(scaled_buffer));
                     }
@@ -644,16 +646,56 @@ NodeGraphManager::~NodeGraphManager()
 
 void NodeGraphManager::update_routing_states_for_cycle(ProcessingToken token)
 {
+    const auto rate = static_cast<double>(m_registered_sample_rate);
     for (const auto& node : m_node_registry) {
-        if (!node->needs_channel_routing())
+        if (!node->needs_channel_routing()) {
             continue;
-        update_routing_state(node->get_routing_state());
+        }
+        update_routing_state(node->get_routing_state(), node->get_channel_mask(), m_registered_block_size, rate);
     }
 
     for (const auto& network : get_all_networks(token)) {
-        if (!network || !network->needs_channel_routing())
+        if (!network || !network->needs_channel_routing()) {
             continue;
-        update_routing_state(network->get_routing_state());
+        }
+        update_routing_state(network->get_routing_state(), network->get_channel_mask(), m_registered_block_size, rate);
+    }
+}
+
+double NodeGraphManager::seconds_of_fade(uint32_t fade_samples) const
+{
+    const uint32_t block = std::max(1U, m_registered_block_size);
+    const uint32_t blocks = std::max(1U, (fade_samples + block - 1) / block);
+    return static_cast<double>(blocks) * block / static_cast<double>(std::max(1U, m_registered_sample_rate));
+}
+
+void NodeGraphManager::route_node_to_channels(
+    const std::shared_ptr<Node>& node,
+    ChannelGains gains,
+    double seconds,
+    bool every_sample,
+    ProcessingToken token)
+{
+    if (!node) {
+        return;
+    }
+    const uint32_t current = node->get_channel_mask();
+    std::vector<uint32_t> joining;
+    for (const auto& [channel, map] : gains) {
+        if (channel >= MAX_CHANNEL_COUNT) {
+            MF_WARN(Journal::Component::Nodes, Journal::Context::NodeProcessing,
+                "Route names channel {}, beyond the {} a route can reach; it is left out", channel, MAX_CHANNEL_COUNT);
+            continue;
+        }
+        if (((current >> channel) & 1U) == 0) {
+            joining.push_back(channel);
+        }
+    }
+
+    node->get_routing_state().give(std::move(gains), seconds, every_sample, current);
+
+    for (const auto channel : joining) {
+        add_to_root(node, token, channel);
     }
 }
 
@@ -663,41 +705,29 @@ void NodeGraphManager::route_node_to_channels(
     uint32_t fade_cycles,
     ProcessingToken token)
 {
-    uint32_t current_channels = node->get_channel_mask();
-
-    uint32_t target_bitmask = 0;
-    for (auto ch : target_channels) {
-        target_bitmask |= (1 << ch);
+    if (!node) {
+        return;
     }
-
-    uint32_t fade_blocks = (fade_cycles + m_registered_block_size - 1) / m_registered_block_size;
-    fade_blocks = std::max(1U, fade_blocks);
-
-    RoutingState state;
-    state.from_channels = current_channels;
-    state.to_channels = target_bitmask;
-    state.fade_cycles = fade_blocks;
-    state.phase = RoutingState::ACTIVE;
-
-    for (uint32_t ch = 0; ch < 32; ch++) {
-        state.amount[ch] = (current_channels & (1 << ch)) ? 1.0 : 0.0;
-    }
-
-    node->get_routing_state() = state;
-
+    uint32_t targets = 0;
     for (auto ch : target_channels) {
-        if (!(current_channels & (1 << ch))) {
-            add_to_root(node, token, ch);
+        if (ch < MAX_CHANNEL_COUNT) {
+            targets |= 1U << ch;
         }
     }
+    const double seconds = seconds_of_fade(fade_cycles);
+    route_node_to_channels(node, node->get_routing_state().moving(node->get_channel_mask(), targets, seconds), seconds, false, token);
 }
 
 void NodeGraphManager::route_network_to_channels(
     const std::shared_ptr<Network::NodeNetwork>& network,
-    const std::vector<uint32_t>& target_channels,
-    uint32_t fade_cycles,
+    ChannelGains gains,
+    double seconds,
+    bool every_sample,
     ProcessingToken token)
 {
+    if (!network) {
+        return;
+    }
     if (network->get_output_mode() != Network::OutputMode::AUDIO_SINK) {
         MF_WARN(Journal::Component::Nodes,
             Journal::Context::NodeProcessing,
@@ -713,34 +743,43 @@ void NodeGraphManager::route_network_to_channels(
         networks.push_back(network);
     }
 
-    uint32_t current_channels = network->get_channel_mask();
+    const uint32_t current = network->get_channel_mask();
+    uint32_t named = 0;
+    for (const auto& [channel, map] : gains) {
+        if (channel < MAX_CHANNEL_COUNT) {
+            named |= 1U << channel;
+        }
+    }
 
-    uint32_t target_bitmask = 0;
+    network->get_routing_state().give(std::move(gains), seconds, every_sample, current);
+
+    network->set_channel_mask(current | named);
+    for (uint32_t ch = 0; ch < MAX_CHANNEL_COUNT; ++ch) {
+        if (((named >> ch) & 1U) != 0) {
+            network->add_channel_usage(ch);
+            ensure_root_exists(token, ch);
+        }
+    }
+}
+
+void NodeGraphManager::route_network_to_channels(
+    const std::shared_ptr<Network::NodeNetwork>& network,
+    const std::vector<uint32_t>& target_channels,
+    uint32_t fade_cycles,
+    ProcessingToken token)
+{
+    if (!network) {
+        return;
+    }
+    uint32_t targets = 0;
     for (auto ch : target_channels) {
-        target_bitmask |= (1 << ch);
+        if (ch < MAX_CHANNEL_COUNT) {
+            targets |= 1U << ch;
+        }
     }
-
-    uint32_t combined_mask = current_channels | target_bitmask;
-    network->set_channel_mask(combined_mask);
-    for (auto ch : target_channels) {
-        network->add_channel_usage(ch);
-        ensure_root_exists(token, ch);
-    }
-
-    uint32_t fade_blocks = (fade_cycles + m_registered_block_size - 1) / m_registered_block_size;
-    fade_blocks = std::max(1U, fade_blocks);
-
-    RoutingState state;
-    state.from_channels = current_channels;
-    state.to_channels = target_bitmask;
-    state.fade_cycles = fade_blocks;
-    state.phase = RoutingState::ACTIVE;
-
-    for (uint32_t ch = 0; ch < 32; ch++) {
-        state.amount[ch] = (current_channels & (1 << ch)) ? 1.0 : 0.0;
-    }
-
-    network->get_routing_state() = state;
+    const double seconds = seconds_of_fade(fade_cycles);
+    route_network_to_channels(network, network->get_routing_state().moving(network->get_channel_mask(), targets, seconds),
+        seconds, false, token);
 }
 
 void NodeGraphManager::cleanup_completed_routing(ProcessingToken token)
@@ -748,18 +787,16 @@ void NodeGraphManager::cleanup_completed_routing(ProcessingToken token)
     std::vector<std::pair<std::shared_ptr<Node>, uint32_t>> nodes_to_remove;
 
     for (const auto& node : m_node_registry) {
-        if (!node->needs_channel_routing())
-            continue;
-
         auto& state = node->get_routing_state();
-
-        if (state.phase == RoutingState::COMPLETED) {
-            for (uint32_t ch = 0; ch < 32; ch++) {
-                if ((state.from_channels & (1 << ch)) && !(state.to_channels & (1 << ch))) {
-                    nodes_to_remove.emplace_back(node, ch);
-                }
+        if (state.phase != RoutingState::COMPLETED) {
+            continue;
+        }
+        const uint32_t channels = node->get_channel_mask();
+        const uint32_t left = settle_routing_state(state, channels);
+        for (uint32_t ch = 0; ch < MAX_CHANNEL_COUNT; ch++) {
+            if (((left & channels) >> ch) & 1U) {
+                nodes_to_remove.emplace_back(node, ch);
             }
-            state = RoutingState {};
         }
     }
 
@@ -770,20 +807,20 @@ void NodeGraphManager::cleanup_completed_routing(ProcessingToken token)
     std::vector<std::pair<std::shared_ptr<Network::NodeNetwork>, uint32_t>> networks_to_cleanup;
 
     for (const auto& network : get_all_networks(token)) {
-        if (!network || !network->needs_channel_routing())
+        if (!network) {
             continue;
-
+        }
         auto& state = network->get_routing_state();
-
-        if (state.phase == RoutingState::COMPLETED) {
-            network->set_channel_mask(state.to_channels);
-
-            for (uint32_t ch = 0; ch < 32; ch++) {
-                if ((state.from_channels & (1 << ch)) && !(state.to_channels & (1 << ch))) {
-                    networks_to_cleanup.emplace_back(network, ch);
-                }
+        if (state.phase != RoutingState::COMPLETED) {
+            continue;
+        }
+        const uint32_t channels = network->get_channel_mask();
+        const uint32_t left = settle_routing_state(state, channels);
+        network->set_channel_mask(channels & ~left);
+        for (uint32_t ch = 0; ch < MAX_CHANNEL_COUNT; ch++) {
+            if (((left & channels) >> ch) & 1U) {
+                networks_to_cleanup.emplace_back(network, ch);
             }
-            state = RoutingState {};
         }
     }
 

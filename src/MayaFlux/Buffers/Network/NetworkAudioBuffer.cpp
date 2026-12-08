@@ -82,23 +82,18 @@ void NetworkAudioProcessor::processing_function(const std::shared_ptr<Buffer>& b
     auto& buffer_data = audio_buffer->get_data();
     const auto& network_data = *net_output;
 
-    auto scale = static_cast<double>(m_mix);
-
-    if (m_self_processing) {
-        if (m_network->needs_channel_routing()) {
-            uint32_t channel = audio_buffer->get_channel_id();
-            double routing_amount = m_network->get_routing_state().amount[channel];
-            scale *= routing_amount;
-        }
-    }
-
-    if (scale == 0.0) {
-        return;
-    }
-
+    const auto scale = static_cast<double>(m_mix);
     const size_t copy_size = std::min(buffer_data.size(), network_data.size());
 
-    if (should_clear && scale == 1.0) {
+    if (m_self_processing && m_network->needs_channel_routing()) {
+        const uint32_t channel = audio_buffer->get_channel_id();
+        const auto& routing = m_network->get_routing_state();
+        for (size_t i = 0; i < copy_size; ++i) {
+            buffer_data[i] += network_data[i] * scale * routing.gain_at(channel, i);
+        }
+    } else if (scale == 0.0) {
+        return;
+    } else if (should_clear && scale == 1.0) {
         std::copy_n(network_data.begin(), copy_size, buffer_data.begin());
     } else {
         for (size_t i = 0; i < copy_size; ++i) {
