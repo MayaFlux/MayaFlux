@@ -211,6 +211,46 @@ public:
     void trigger(size_t index = 0, uint32_t offset = 0);
 
     /**
+     * @brief Start a reading of a region on a voice from the pool: an idle one, else the one started longest ago.
+     *
+     * The pool is the voices loaded beforehand with load(), each carrying what every reading
+     * shares (an envelope, a scale, a speed). Nothing is made or loaded here, so it can be
+     * called as often as grains come, from the processing thread. A voice taken while it
+     * sounds is cut, or faded out over set_release() frames.
+     *
+     * @code
+     * for (size_t voice = 0; voice < 8; ++voice) {
+     *     sampler->load(voice, sampler->slice_from_range(0, 2399).with_envelope(hann));
+     * }
+     * sampler->set_release(240);
+     * sampler->start(sampler->slice_from_range(start, start + 2399).region, offset);
+     * @endcode
+     *
+     * @param region Frames the voice reads.
+     * @param offset As trigger().
+     * @return The voice started, or nothing when none is loaded.
+     */
+    std::optional<size_t> start(const Kakshya::Region& region, uint32_t offset = 0);
+
+    /**
+     * @brief start() with the voice's scale set to a level.
+     *
+     * One reading on several outputs is a start on each output's sampler at its own
+     * level, with the same offset; each sampler takes a voice of its own pool.
+     *
+     * @code
+     * left->start(grain, offset, 0.8);
+     * right->start(grain, offset, 0.3);
+     * @endcode
+     */
+    std::optional<size_t> start(const Kakshya::Region& region, uint32_t offset, double level);
+
+    /**
+     * @brief Frames over which a voice taken by start() while it sounds fades out. See StreamSliceProcessor::set_release.
+     */
+    void set_release(uint32_t frames);
+
+    /**
      * @brief Deactivate a voice.
      * @param index Voice index.
      */
@@ -294,6 +334,11 @@ public:
      * @return Shared pointer to the internal AudioBuffer.
      */
     std::shared_ptr<Buffers::AudioBuffer> get_buffer() const { return m_buffer; }
+
+    /**
+     * @brief The processor whose slots are the voices, for a Kriya::slice_pattern over several outputs.
+     */
+    [[nodiscard]] const std::shared_ptr<Buffers::StreamSliceProcessor>& processor() const { return m_processor; }
 
     /**
      * @brief Get the underlying DynamicSoundStream.
