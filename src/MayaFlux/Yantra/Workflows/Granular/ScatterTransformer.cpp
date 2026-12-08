@@ -541,7 +541,16 @@ ScatterTransformer::output_type ScatterTransformer::transform_implementation(inp
         channels.emplace_back(std::move(out));
     }
 
+    std::vector<std::pair<std::pair<size_t, size_t>, std::pair<size_t, size_t>>> laid;
+    laid.reserve(table.grain.size());
+    for (size_t r = 0; r < table.grain.size(); ++r) {
+        const auto& span = *sound.spans[table.grain[r]];
+        const auto start = static_cast<size_t>(table.start[r]);
+        laid.emplace_back(std::pair { start, start + length_of(span) }, span);
+    }
+
     output_type answer { std::move(channels) };
+    answer.facets.set(laid_from(), std::move(laid));
     answer.facets.set(std::move(table));
     return answer;
 }

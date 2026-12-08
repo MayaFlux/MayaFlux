@@ -145,8 +145,9 @@ MF_DESCRIBE(GrainScatter)
  * GrainScatter a value, from a ScatterField through a ScatterMap, and moves one
  * thing by it. The answer sums the rows into each output with
  * Kinesis::Discrete::overlap_add_intervals, each row under its own shape, gain and
- * level there, and carries the table. scattered() makes the table without
- * sounding it.
+ * level there, and carries the table, and under laid_from() where each row
+ * lies in the answer and the stretch of the sound it was read from, so a viewer
+ * shows the grains as regions. scattered() makes the table without sounding it.
  *
  * Before any step the grains are joined end to end: a SPLICED step within 0 s
  * keeps them so, and one of a few milliseconds lets each settle where it continues

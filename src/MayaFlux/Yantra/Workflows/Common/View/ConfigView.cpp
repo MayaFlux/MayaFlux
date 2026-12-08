@@ -100,6 +100,9 @@ std::vector<ConfigView::Line> ConfigView::lines() const
                 self(self, subtree, path + "/", depth + 1);
             }
         }
+        for (const auto& action : tree.actions) {
+            out.push_back({ .path = prefix + "do " + action.name, .name = action.name, .action = &action, .depth = depth });
+        }
     };
     walk(walk, m_values->tree(), "", 0);
     return out;
@@ -197,7 +200,7 @@ void ConfigView::build(const Kinesis::AABB2D& box)
             .min = { at, box.max.y - metrics.gap.y - metrics.row },
             .max = { at + wide, box.max.y - metrics.gap.y }
         };
-        View::button(m_surface, metrics, m_frame, place, one.name, one.run, m_look.control);
+        View::button(m_surface, metrics, m_frame, place, one.name, one.run, one.on ? m_look.chosen_edge : m_look.control);
         m_frame_parts.add("action " + one.name, place);
         at += wide + metrics.gap.x;
     }
@@ -239,13 +242,16 @@ void ConfigView::build_list()
         row.path = line.path;
         row.box = place;
         const uint32_t face = View::dress(m_surface, m_list_elements, place,
-            line.value ? glm::vec4(0.0F) : m_look.control, 3.0F);
+            line.value || line.action ? glm::vec4(0.0F) : m_look.control, 3.0F);
         row.highlight = View::dress(m_surface, m_list_elements, place, m_look.chosen_wash, 3.0F);
         m_surface.layer().set_visible(row.highlight, line.value && line.path == m_selected);
         m_surface.layer().set_interactive(face, true);
 
         Kinesis::AABB2D named { .min = { place.min.x + indent * static_cast<float>(line.depth), place.min.y }, .max = { values, place.max.y } };
-        if (!line.value) {
+        if (line.action) {
+            named.max.x = std::min(named.min.x + metrics.width_of(line.name), right);
+            View::dress(m_surface, m_list_elements, named, m_look.control, 3.0F);
+        } else if (!line.value) {
             const float wide = metrics.row * metrics.pixel.x / metrics.pixel.y;
             View::glyph(m_surface, m_list_elements, { .min = named.min, .max = { named.min.x + wide, named.max.y } },
                 line.open ? std::span<const glm::vec2>(k_down_shape) : std::span<const glm::vec2>(k_play_shape));
@@ -264,7 +270,7 @@ void ConfigView::build_list()
             row.text = made.id;
         }
 
-        const bool header = !line.value;
+        const bool header = !line.value && !line.action;
         m_surface.ctx().on_press(face, IO::MouseButtons::Left, [weak, path = line.path, header](uint32_t, glm::vec2 at) {
             if (const auto self = weak.lock()) {
                 self->press_row(path, header, at);
@@ -554,8 +560,12 @@ void ConfigView::ask_text(const std::string& path)
 
 void ConfigView::press_row(const std::string& path, bool header, glm::vec2 at)
 {
+    const auto all = lines();
+    if (const auto acting = std::ranges::find(all, path, &Line::path); acting != all.end() && acting->action) {
+        acting->action->run();
+        return;
+    }
     if (header) {
-        const auto all = lines();
         const auto found = std::ranges::find(all, path, &Line::path);
         if (found == all.end()) {
             return;

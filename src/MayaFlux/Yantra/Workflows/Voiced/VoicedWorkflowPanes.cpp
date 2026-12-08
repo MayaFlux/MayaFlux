@@ -10,6 +10,12 @@ std::vector<Common::ConfigAction> VoicedWorkflow::State::operation_actions() con
                  static_cast<void>(state->apply_operation(true));
              }
          } },
+        { .name = "preview", .run = [weak = self] {
+             if (const auto state = weak.lock(); state && !state->closed) {
+                 state->toggle_preview();
+             }
+         },
+            .on = previewing },
     };
 }
 
@@ -522,7 +528,13 @@ std::vector<Common::ConfigAction> VoicedWorkflow::State::region_actions()
                   if (const auto state = weak.lock(); state && !state->closed) {
                       static_cast<void>(state->apply_regions(true));
                   }
-              } } };
+              } },
+        { .name = "preview", .run = [weak = self] {
+             if (const auto state = weak.lock(); state && !state->closed) {
+                 state->toggle_preview();
+             }
+         },
+            .on = previewing } };
 }
 
 std::shared_ptr<Common::OperationsView> VoicedWorkflow::State::regions_picks() const

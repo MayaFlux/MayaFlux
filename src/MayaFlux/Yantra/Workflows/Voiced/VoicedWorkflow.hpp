@@ -132,7 +132,9 @@ struct VoicedOptions {
  * Its "apply" runs what is picked on the selection, or on all of the active
  * stream when nothing is selected. A result that is channels or rows becomes a
  * new stream, regions become a group with its own lane, and a matrix is plotted in the operations
- * view.
+ * view. Channels that say under Yantra::laid_from() where each piece came from become a stream with
+ * a region over each piece. "preview", lit while on, here and in the regions pane's operations, makes
+ * each run replace the stream the run before made; turned off, the last one stays.
  * Operations backed by a model are given channel 0 of a stream with more.
  *
  * - Right drag selects. A right press clears. Scroll zooms time and middle drag moves in it;
@@ -554,6 +556,13 @@ public:
 
     /** @brief The operations view of the regions pane, made when its "operations" is first pressed. Null before. */
     [[nodiscard]] std::shared_ptr<Common::OperationsView> regions_operations() const;
+
+    /**
+     * @brief What pressing the regions pane's "operations" does, from code: opens them in a window of their own, or on
+     *        a surface with no window shows them beside the pane, or hides them when they are shown there.
+     * @return Them, or null with no surface.
+     */
+    std::shared_ptr<Common::OperationsView> open_regions_operations();
 
     /** @brief Remove a row of the active source's stack and what it stands for. Nothing for an index past the end. */
     void remove_row(size_t row);

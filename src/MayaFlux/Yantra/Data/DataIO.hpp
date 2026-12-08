@@ -32,6 +32,16 @@ using container_family_t = std::conditional_t<std::derived_from<C, Kakshya::Sign
         Kakshya::TensorContainer>>;
 
 /**
+ * @brief Facet key under which channels an operation answered say where each piece laid in them came from.
+ *
+ * One entry for each piece, in the order laid: its [first, end) frames in the answer, then the
+ * [first, end) frames of the input's container it was read from. Pieces may overlap in either, and
+ * a piece may come from the same frames as another. A viewer can show the pieces as regions of the
+ * answer, or place each back where it came from.
+ */
+[[nodiscard]] MAYAFLUX_API const Facet<std::vector<std::pair<std::pair<size_t, size_t>, std::pair<size_t, size_t>>>>& laid_from();
+
+/**
  * @brief Facet key under which a Datum carries a container of family @p F.
  */
 template <SourceContainer F>

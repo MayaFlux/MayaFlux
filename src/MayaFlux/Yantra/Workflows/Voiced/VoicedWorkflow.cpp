@@ -402,6 +402,8 @@ std::shared_ptr<Common::OperationsView> VoicedWorkflow::regions_operations() con
     return m_state->regions_picks();
 }
 
+std::shared_ptr<Common::OperationsView> VoicedWorkflow::open_regions_operations() { return m_state->open_regions_operations(); }
+
 AccessorTree VoicedWorkflow::records() const { return m_state->subject.records(); }
 
 void VoicedWorkflow::mark() { m_state->subject.mark(); }

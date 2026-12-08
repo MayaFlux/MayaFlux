@@ -134,7 +134,7 @@ std::shared_ptr<AudioSource> VoicedWorkflow::State::take_answer(const std::share
     if (!said.empty()) {
         view->say(said);
     }
-    return made;
+    return replace_preview(made);
 }
 
 std::shared_ptr<AudioSource> VoicedWorkflow::State::apply_operation(const std::shared_ptr<Kakshya::RegionGroup>& over,
@@ -200,6 +200,59 @@ std::shared_ptr<AudioSource> VoicedWorkflow::State::apply_operation(const std::s
     return take_answers(here, view, answers, stretches, each, in_place, overlap_add, crossfade, what);
 }
 
+std::shared_ptr<AudioSource> VoicedWorkflow::State::replace_preview(const std::shared_ptr<AudioSource>& made)
+{
+    if (!previewing || !made) {
+        return made;
+    }
+    if (const auto old = preview_lane.lock(); old && old != made) {
+        static_cast<void>(remove(old));
+    }
+    preview_lane = made;
+    return made;
+}
+
+void VoicedWorkflow::State::toggle_preview()
+{
+    previewing = !previewing;
+    if (!previewing) {
+        preview_lane.reset();
+    }
+    if (const auto view = picks()) {
+        view->set_actions(operation_actions());
+    }
+    if (const auto view = regions_picks()) {
+        view->set_actions(region_actions());
+    }
+}
+
+std::shared_ptr<AudioSource> VoicedWorkflow::State::take_laid(const std::shared_ptr<AudioSource>& here,
+    const Planar& channels, const std::vector<std::pair<std::pair<size_t, size_t>, std::pair<size_t, size_t>>>& laid,
+    bool in_place, bool overlap_add, uint32_t crossfade, const std::string& what)
+{
+    if (channels.empty() || channels.front().size() < 2) {
+        MF_ERROR(Journal::Component::Yantra, Journal::Context::Runtime, "VoicedWorkflow: '{}': {} left nothing", here->name, what);
+        return nullptr;
+    }
+    const auto last_channel = static_cast<uint64_t>(channels.size() - 1);
+    Kakshya::RegionGroup pieces(what);
+    for (const auto& [in_answer, in_source] : laid) {
+        if (in_answer.second <= in_answer.first || in_source.second <= in_source.first) {
+            continue;
+        }
+        auto region = Kakshya::Region::audio_span(in_answer.first, in_answer.second - 1, 0, last_channel);
+        region.set(Common::replaces, std::pair<uint64_t, uint64_t> { in_source.first, in_source.second });
+        pieces.add_region(std::move(region));
+    }
+    try {
+        return subject.place(here, RegionGroupIO { std::move(pieces), Common::stream_of(channels, here->rate) },
+            in_place, crossfade, what, overlap_add);
+    } catch (const std::exception& e) {
+        MF_ERROR(Journal::Component::Yantra, Journal::Context::Runtime, "VoicedWorkflow: '{}': {}", here->name, e.what());
+        return nullptr;
+    }
+}
+
 std::shared_ptr<AudioSource> VoicedWorkflow::State::take_answers(const std::shared_ptr<AudioSource>& here,
     const std::shared_ptr<Common::OperationsView>& view, const std::vector<std::any>& answers,
     const std::vector<Stretch>& stretches, bool each, bool in_place, bool overlap_add, uint32_t crossfade, const std::string& what)
@@ -222,6 +275,16 @@ std::shared_ptr<AudioSource> VoicedWorkflow::State::take_answers(const std::shar
     };
 
     std::shared_ptr<AudioSource> made;
+    if (const auto* data = std::any_cast<DataIO>(&answers.front()); data && !each && answers.size() == 1) {
+        if (const auto* laid = data->facets.get(laid_from())) {
+            made = take_laid(here, Common::planar_of(*data), *laid, in_place, overlap_add, crossfade, what);
+            view->say(made
+                    ? std::format("added {}: {} frames of {} channels, {} pieces laid", made->name, made->length,
+                          made->stream->get_num_channels(), laid->size())
+                    : what + " was not placed, see the log");
+            return replace_preview(made);
+        }
+    }
     if (audio(answers.front())) {
         std::vector<Planar> heard;
         for (const auto& answer : answers) {
@@ -254,7 +317,7 @@ std::shared_ptr<AudioSource> VoicedWorkflow::State::take_answers(const std::shar
                 ? std::format("added {}: {} frames of {} channels, from {} regions of {} frames, {} answered",
                       made->name, made->length, made->stream->get_num_channels(), stretches.size(), given, answered_frames)
                 : what + " was not placed, see the log");
-        return made;
+        return replace_preview(made);
     }
 
     if (std::any_cast<RegionGroupIO>(&answers.front())) {

@@ -166,6 +166,8 @@ struct VoicedWorkflow::State {
     bool actionable { false }; ///< The Actions button is shown, as has_actions() says
     bool focusable { false }; ///< The Focus button is shown, as zoomed() says
     bool marking { false }; ///< The Mark button is shown, as markable() says
+    bool previewing { false }; ///< Each run of operations replaces the lane the run before made
+    std::weak_ptr<AudioSource> preview_lane; ///< The lane the last run made while previewing
     Forma::Located<std::string> toolbar_parts;
     Forma::Located<std::string> menu_parts;
     std::shared_ptr<Common::AnalysisView> analysis_view; ///< The methods that can be drawn, in the column
@@ -420,6 +422,20 @@ struct VoicedWorkflow::State {
     [[nodiscard]] std::shared_ptr<AudioSource> apply_operation(const std::shared_ptr<Kakshya::RegionGroup>& over,
         const std::shared_ptr<Common::OperationsView>& view, bool each, bool in_place, bool overlap_add, uint32_t crossfade,
         bool pressed = false);
+
+    /** While previewing, let go of the lane the last run made, so each run leaves one lane; made as it is otherwise. */
+    std::shared_ptr<AudioSource> replace_preview(const std::shared_ptr<AudioSource>& made);
+
+    /** Turn previewing on or off in both operations views; turned off, the last preview stays as a lane. */
+    void toggle_preview();
+
+    /**
+     * Channels that say under laid_from() where each piece came from: placed as one lane with a region over each
+     * piece, or each piece put back over or added at its stretch, as in_place and overlap_add say.
+     */
+    std::shared_ptr<AudioSource> take_laid(const std::shared_ptr<AudioSource>& here, const Planar& channels,
+        const std::vector<std::pair<std::pair<size_t, size_t>, std::pair<size_t, size_t>>>& laid, bool in_place,
+        bool overlap_add, uint32_t crossfade, const std::string& what);
 
     /** What the regions form does with the answers, one a run, on the frame. */
     std::shared_ptr<AudioSource> take_answers(const std::shared_ptr<AudioSource>& here,

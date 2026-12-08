@@ -145,6 +145,9 @@ public:
     /** @brief Take over what another view picked and what it ran them as, leaving it empty. */
     void take_picks(OperationsView& from);
 
+    /** @brief Give the buttons beside what the operations are run as new names, acts and states, laid out again on the next follow(). */
+    void set_actions(std::vector<ConfigAction> actions);
+
     /** @brief The names of the picked operations, in order. A repeat is numbered. */
     [[nodiscard]] std::vector<std::string> picked() const;
 

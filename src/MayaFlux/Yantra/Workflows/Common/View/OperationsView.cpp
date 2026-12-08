@@ -1294,7 +1294,7 @@ void OperationsView::draw_bar(const Kinesis::AABB2D& box)
         });
     }
     for (const auto& action : m_actions) {
-        press(next(action.name), action.name, action.name, false, [run = action.run](OperationsView&) {
+        press(next(action.name), action.name, action.name, action.on, [run = action.run](OperationsView&) {
             if (run) {
                 run();
             }
@@ -1341,6 +1341,12 @@ void OperationsView::drop_config()
         m_config.reset();
     }
     m_config_of.clear();
+}
+
+void OperationsView::set_actions(std::vector<ConfigAction> actions)
+{
+    m_actions = std::move(actions);
+    m_dirty = true;
 }
 
 void OperationsView::follow()

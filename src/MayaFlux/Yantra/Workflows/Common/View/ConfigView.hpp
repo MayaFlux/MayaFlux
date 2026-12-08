@@ -22,6 +22,7 @@ namespace MayaFlux::Yantra::Common {
 struct ConfigAction {
     std::string name;
     std::function<void()> run;
+    bool on {}; ///< Drawn lit, as a switch that is on
 };
 
 /**
@@ -29,7 +30,9 @@ struct ConfigAction {
  * @brief An AccessorTree in a box, such as config() gives of any operation.
  *
  * On the left a row for each value with what it holds, and a header for each
- * subtree that folds it. Only the rows that fit are made; the wheel and the
+ * subtree that folds it. A subtree's actions are rows after it that run when
+ * pressed, so a list of structs shows "add" and each of its elements "remove";
+ * such a row is found as "row" and its path, ending in "do " and its name. Only the rows that fit are made; the wheel and the
  * arrows move through the rest. The first subtree of the root starts open.
  *
  * On the right the stage shows the selected value large. A number is held by a
@@ -102,6 +105,7 @@ private:
         std::string path;
         std::string name;
         const Accessor* value {};
+        const AccessorAction* action {};
         uint32_t depth {};
         bool open {};
     };
