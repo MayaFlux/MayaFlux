@@ -1,10 +1,9 @@
 #include "AudioSource.hpp"
 
-#include "MayaFlux/Buffers/AudioBuffer.hpp"
-#include "MayaFlux/Buffers/Container/StreamSliceProcessor.hpp"
 #include "MayaFlux/Kinesis/Discrete/IntervalScan.hpp"
 #include "MayaFlux/Kinesis/Discrete/Transform.hpp"
 #include "MayaFlux/Kriya/SamplingPipeline.hpp"
+#include "MayaFlux/Kriya/SlicePattern.hpp"
 
 namespace MayaFlux::Yantra::Common {
 
@@ -200,8 +199,8 @@ std::optional<std::vector<std::vector<double>>> AudioSource::render_tap(size_t i
     for (const auto& seat : tap.seats) {
         width = std::max(width, seat.output + 1);
     }
-    std::vector<std::vector<double>> out(width);
-    bool sounded = false;
+    std::vector<std::vector<Kakshya::StreamSlice>> voices(width);
+    std::optional<Kakshya::Region> region;
     for (const auto& seat : tap.seats) {
         auto slice = slice_of(tap, seat);
         if (!slice) {
@@ -210,29 +209,15 @@ std::optional<std::vector<std::vector<double>>> AudioSource::render_tap(size_t i
         if (slice->looping) {
             slice->loop_count = laps;
         }
-        const auto block = std::make_shared<Buffers::AudioBuffer>(seat.output, k_block);
-        block->resize(k_block);
-        const auto reader = std::make_shared<Buffers::StreamSliceProcessor>();
-        reader->on_attach(block);
-        reader->load(0, std::move(*slice));
-        reader->bind(0);
-
-        std::vector<double> heard;
-        while (reader->any_active() && heard.size() < room) {
-            reader->processing_function(block);
-            const auto& data = block->get_data();
-            heard.insert(heard.end(), data.begin(), data.end());
-        }
-        reader->on_detach(block);
-        out[seat.output] = std::move(heard);
-        sounded = true;
+        region = slice->region;
+        voices[seat.output].push_back(std::move(*slice));
     }
-    if (!sounded) {
+    if (!region) {
         return std::nullopt;
     }
-    const size_t longest = std::ranges::max(out | std::views::transform([](const auto& one) { return one.size(); }));
-    for (auto& one : out) {
-        one.resize(longest, 0.0);
+    auto out = Kriya::render_slice_pattern(std::move(voices), std::vector { *region }, std::vector { 0.0 }, room, k_block);
+    if (out.empty()) {
+        return std::nullopt;
     }
     return out;
 }
