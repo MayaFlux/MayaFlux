@@ -4,6 +4,48 @@
 
 namespace MayaFlux::Yantra::Voiced {
 
+namespace {
+
+    /**
+     * Grains an operation answered, in the frames of the source: each moved on by @p by, or, when the operation
+     * was given samples joined from stretches, mapped back from the joined frames and split where they were
+     * joined, each piece a span of the whole source that keeps the grain's own values.
+     */
+    std::vector<Kakshya::RegionSegment> placed_segments(const std::vector<Kakshya::RegionSegment>& answered, uint64_t by,
+        const std::vector<std::pair<size_t, size_t>>* joined, const AudioSource& source)
+    {
+        std::vector<Kakshya::RegionSegment> out;
+        const uint32_t channels = source.stream ? std::max(source.stream->get_num_channels(), 1U) : 1U;
+        const auto whole = Kakshya::Region::audio_span(0, std::max<uint64_t>(source.length, 1) - 1, 0, channels - 1);
+        for (const auto& segment : answered) {
+            const auto covered = segment.covered();
+            if (covered.start_coordinates.empty() || covered.end_coordinates.empty()) {
+                continue;
+            }
+            if (!joined) {
+                auto placed = segment;
+                placed.source_region.start_coordinates[0] += by;
+                placed.source_region.end_coordinates[0] += by;
+                out.push_back(std::move(placed));
+                continue;
+            }
+            const std::vector<std::pair<size_t, size_t>> inside {
+                { covered.start_coordinates[0], covered.end_coordinates[0] + 1 }
+            };
+            for (const auto& [first, end] : Kinesis::Discrete::unjoin_intervals(inside, *joined)) {
+                auto placed = segment;
+                placed.source_region = whole;
+                placed.offset_in_region = { first + by, 0 };
+                placed.segment_size = { end - first, 0 };
+                placed.clear_cache();
+                out.push_back(std::move(placed));
+            }
+        }
+        return out;
+    }
+
+}
+
 std::optional<std::pair<std::shared_ptr<AudioSource>, std::shared_ptr<Common::OperationsView>>> VoicedWorkflow::State::still_there(
     const std::weak_ptr<AudioSource>& source, const std::weak_ptr<Common::OperationsView>& view, const std::string& what) const
 {
@@ -82,6 +124,16 @@ std::shared_ptr<AudioSource> VoicedWorkflow::State::take_answer(const std::share
     std::shared_ptr<AudioSource> made;
     std::vector<std::string> told;
     for (bool once = true; once; once = false) {
+        if (const auto* found = std::any_cast<SegmentIO>(&answer)) {
+            auto grains = std::make_shared<std::vector<Kakshya::RegionSegment>>(
+                placed_segments(found->data, stretch.first, found->facets.get(Common::joined_from()), *here));
+            told.push_back(std::format("{} found {} grains", what, grains->size()));
+            if (!grains->empty()) {
+                here->grains.emplace_back(what, std::move(grains));
+            }
+            redraw_active();
+            continue;
+        }
         if (const auto* found = std::any_cast<RegionGroupIO>(&answer)) {
             auto group = std::make_shared<Kakshya::RegionGroup>(found->data);
             std::erase_if(group->regions, [](const Kakshya::Region& region) {
@@ -144,19 +196,15 @@ std::shared_ptr<AudioSource> VoicedWorkflow::State::apply_operation(const std::s
     if (!here || !view || view->picked().empty() || !over) {
         return nullptr;
     }
-    const std::string what = view->picked().back();
     const uint32_t channels = std::max(here->stream->get_num_channels(), 1U);
     const bool first_only = view->takes_one_channel() && channels > 1;
-    const auto fail = [&](const std::string& why) -> std::shared_ptr<AudioSource> {
-        MF_ERROR(Journal::Component::Yantra, Journal::Context::Runtime,
-            "VoicedWorkflow: '{}': {}", here->name, why);
-        view->say(why);
-        return nullptr;
-    };
 
     const auto regions = Common::readable(*here, *over, first_only ? 1U : channels);
     if (regions.empty()) {
-        return fail("the group has no regions in this stream");
+        const std::string why = "the group has no regions in this stream";
+        MF_ERROR(Journal::Component::Yantra, Journal::Context::Runtime, "VoicedWorkflow: '{}': {}", here->name, why);
+        view->say(why);
+        return nullptr;
     }
     std::vector<Stretch> stretches;
     for (const auto& region : regions) {
@@ -172,6 +220,52 @@ std::shared_ptr<AudioSource> VoicedWorkflow::State::apply_operation(const std::s
         one.active_indices.clear();
         inputs.emplace_back(RegionGroupIO { std::move(one), container });
     }
+    return run_over(here, view, std::move(inputs), std::move(stretches), each, in_place, overlap_add, crossfade, pressed);
+}
+
+std::shared_ptr<AudioSource> VoicedWorkflow::State::apply_operation(
+    const std::shared_ptr<std::vector<Kakshya::RegionSegment>>& over, const std::shared_ptr<Common::OperationsView>& view,
+    bool each, bool in_place, bool overlap_add, uint32_t crossfade, bool pressed)
+{
+    const auto here = subject.active;
+    if (!here || !view || view->picked().empty() || !over) {
+        return nullptr;
+    }
+    const uint32_t channels = std::max(here->stream->get_num_channels(), 1U);
+    const bool first_only = view->takes_one_channel() && channels > 1;
+
+    const auto grains = Common::readable(*here, *over, first_only ? 1U : channels);
+    if (grains.empty()) {
+        const std::string why = "the grains do not lie in this stream";
+        MF_ERROR(Journal::Component::Yantra, Journal::Context::Runtime, "VoicedWorkflow: '{}': {}", here->name, why);
+        view->say(why);
+        return nullptr;
+    }
+    std::vector<Stretch> stretches;
+    for (const auto& grain : grains) {
+        const auto covered = grain.covered();
+        stretches.emplace_back(covered.start_coordinates[0], covered.end_coordinates[0] + 1);
+    }
+
+    const std::shared_ptr<Kakshya::SignalSourceContainer> container = here->stream;
+    std::vector<std::any> inputs;
+    for (size_t i = 0; i < (each ? grains.size() : 1); ++i) {
+        inputs.emplace_back(SegmentIO { each ? std::vector<Kakshya::RegionSegment> { grains[i] } : grains, container });
+    }
+    return run_over(here, view, std::move(inputs), std::move(stretches), each, in_place, overlap_add, crossfade, pressed);
+}
+
+std::shared_ptr<AudioSource> VoicedWorkflow::State::run_over(const std::shared_ptr<AudioSource>& here,
+    const std::shared_ptr<Common::OperationsView>& view, std::vector<std::any> inputs, std::vector<Stretch> stretches,
+    bool each, bool in_place, bool overlap_add, uint32_t crossfade, bool pressed)
+{
+    const std::string what = view->picked().back();
+    const auto fail = [&](const std::string& why) -> std::shared_ptr<AudioSource> {
+        MF_ERROR(Journal::Component::Yantra, Journal::Context::Runtime,
+            "VoicedWorkflow: '{}': {}", here->name, why);
+        view->say(why);
+        return nullptr;
+    };
 
     if (pressed) {
         view->run_async(std::move(inputs),
@@ -318,6 +412,24 @@ std::shared_ptr<AudioSource> VoicedWorkflow::State::take_answers(const std::shar
                       made->name, made->length, made->stream->get_num_channels(), stretches.size(), given, answered_frames)
                 : what + " was not placed, see the log");
         return replace_preview(made);
+    }
+
+    if (std::any_cast<SegmentIO>(&answers.front())) {
+        auto grains = std::make_shared<std::vector<Kakshya::RegionSegment>>();
+        for (const auto& answer : answers) {
+            const auto* found = std::any_cast<SegmentIO>(&answer);
+            if (!found) {
+                return fail(what + " answered grains for one run and something else for another");
+            }
+            auto placed = placed_segments(found->data, 0, found->facets.get(Common::joined_from()), *here);
+            grains->insert(grains->end(), std::make_move_iterator(placed.begin()), std::make_move_iterator(placed.end()));
+        }
+        view->say(std::format("{} found {} grains", what, grains->size()));
+        if (!grains->empty()) {
+            here->grains.emplace_back(what, std::move(grains));
+            redraw_active();
+        }
+        return nullptr;
     }
 
     if (std::any_cast<RegionGroupIO>(&answers.front())) {

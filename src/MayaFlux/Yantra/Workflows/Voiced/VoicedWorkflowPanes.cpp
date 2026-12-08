@@ -4,7 +4,7 @@ namespace MayaFlux::Yantra::Voiced {
 
 std::vector<Common::ConfigAction> VoicedWorkflow::State::operation_actions() const
 {
-    return {
+    std::vector<Common::ConfigAction> out {
         { .name = "apply", .run = [weak = self] {
              if (const auto state = weak.lock(); state && !state->closed) {
                  static_cast<void>(state->apply_operation(true));
@@ -17,6 +17,27 @@ std::vector<Common::ConfigAction> VoicedWorkflow::State::operation_actions() con
          },
             .on = previewing },
     };
+    for (size_t i = 0; i < options.views.size(); ++i) {
+        out.push_back({ .name = options.views[i].first, .run = [weak = self, i] {
+                           const auto state = weak.lock();
+                           if (!state || state->closed || !state->subject.active || i >= state->options.views.size()) {
+                               return;
+                           }
+                           state->options.views[i].second(state->subject.active,
+                               [weak](std::shared_ptr<Kakshya::DynamicSoundStream> stream, std::string name) {
+                                   const auto held = weak.lock();
+                                   if (!held || !stream) {
+                                       return;
+                                   }
+                                   try {
+                                       held->subject.take_in(held->subject.make_source(std::move(stream), std::move(name)));
+                                   } catch (const std::exception& e) {
+                                       held->say(e.what());
+                                   }
+                               });
+                       } });
+    }
+    return out;
 }
 
 std::shared_ptr<Common::OperationsView> VoicedWorkflow::State::picks() const

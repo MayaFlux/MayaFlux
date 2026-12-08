@@ -408,7 +408,7 @@ struct VoicedWorkflow::State {
      */
     [[nodiscard]] std::shared_ptr<AudioSource> apply_operation(bool pressed = false);
 
-    /** What apply_operation() does with an answer, on the frame: regions as a lane, channels spliced in, the rest said. */
+    /** What apply_operation() does with an answer, on the frame: regions or grains as a lane, channels spliced in, the rest said. */
     std::shared_ptr<AudioSource> take_answer(const std::shared_ptr<AudioSource>& here,
         const std::shared_ptr<Common::OperationsView>& view, const std::any& answer, Stretch stretch, size_t as_given,
         bool first_only, const std::string& what);
@@ -422,6 +422,20 @@ struct VoicedWorkflow::State {
     [[nodiscard]] std::shared_ptr<AudioSource> apply_operation(const std::shared_ptr<Kakshya::RegionGroup>& over,
         const std::shared_ptr<Common::OperationsView>& view, bool each, bool in_place, bool overlap_add, uint32_t crossfade,
         bool pressed = false);
+
+    /**
+     * As above, on a list of grains of the active source: they are given a SegmentIO over the source's own stream,
+     * each keeping its own values, so a class with a form for segments gets them as they are, one with a form for
+     * regions the spans they cover, and any other their samples joined.
+     */
+    [[nodiscard]] std::shared_ptr<AudioSource> apply_operation(const std::shared_ptr<std::vector<Kakshya::RegionSegment>>& over,
+        const std::shared_ptr<Common::OperationsView>& view, bool each, bool in_place, bool overlap_add, uint32_t crossfade,
+        bool pressed = false);
+
+    /** Run the picked operations of a view on inputs made over stretches of a source, and take what they answer. */
+    std::shared_ptr<AudioSource> run_over(const std::shared_ptr<AudioSource>& here, const std::shared_ptr<Common::OperationsView>& view,
+        std::vector<std::any> inputs, std::vector<Stretch> stretches, bool each, bool in_place, bool overlap_add,
+        uint32_t crossfade, bool pressed);
 
     /** While previewing, let go of the lane the last run made, so each run leaves one lane; made as it is otherwise. */
     std::shared_ptr<AudioSource> replace_preview(const std::shared_ptr<AudioSource>& made);
@@ -437,7 +451,7 @@ struct VoicedWorkflow::State {
         const std::vector<std::pair<std::pair<size_t, size_t>, std::pair<size_t, size_t>>>& laid, bool in_place,
         bool overlap_add, uint32_t crossfade, const std::string& what);
 
-    /** What the regions form does with the answers, one a run, on the frame. */
+    /** What the regions form does with the answers, one a run, on the frame: grains answered become a grain lane. */
     std::shared_ptr<AudioSource> take_answers(const std::shared_ptr<AudioSource>& here,
         const std::shared_ptr<Common::OperationsView>& view, const std::vector<std::any>& answers,
         const std::vector<Stretch>& stretches, bool each, bool in_place, bool overlap_add, uint32_t crossfade,

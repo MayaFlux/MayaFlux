@@ -29,6 +29,7 @@ namespace {
     using Container = std::shared_ptr<Kakshya::SignalSourceContainer>;
     using Rows = std::vector<std::vector<double>>;
     using Tensor = std::shared_ptr<Kakshya::TensorContainer>;
+    using Segments = std::vector<Kakshya::RegionSegment>;
 
     constexpr float k_gutter = 14.0F;
     constexpr float k_radius = 5.0F;
@@ -51,7 +52,7 @@ namespace {
     /** The class held by a Datum, as it is written. */
     std::string data_name(std::type_index datum)
     {
-        const std::array<std::pair<std::type_index, std::string_view>, 10> known { {
+        const std::array<std::pair<std::type_index, std::string_view>, 11> known { {
             { typeid(Datum<Data>), "DataVariant" },
             { typeid(Datum<Container>), "container" },
             { typeid(Datum<Eigen::MatrixXd>), "MatrixXd" },
@@ -59,6 +60,7 @@ namespace {
             { typeid(Datum<Rows>), "rows" },
             { typeid(Datum<Kakshya::RegionGroup>), "RegionGroup" },
             { typeid(Datum<Kakshya::Region>), "Region" },
+            { typeid(Datum<Segments>), "segments" },
             { typeid(Datum<Kakshya::CompositeArray>), "CompositeArray" },
             { typeid(Datum<Kakshya::DataVariant>), "one DataVariant" },
             { typeid(Datum<Tensor>), "TensorContainer" },
@@ -96,7 +98,8 @@ namespace {
         };
         return as.template operator()<Data>() || as.template operator()<Container>() || as.template operator()<Eigen::MatrixXd>()
             || as.template operator()<Eigen::VectorXd>() || as.template operator()<Rows>() || as.template operator()<Kakshya::RegionGroup>()
-            || as.template operator()<Kakshya::Region>() || as.template operator()<Kakshya::CompositeArray>();
+            || as.template operator()<Kakshya::Region>() || as.template operator()<Segments>()
+            || as.template operator()<Kakshya::CompositeArray>();
     }
 
     Carried carried(std::any datum)
@@ -113,7 +116,8 @@ namespace {
     {
         const std::type_index holds = datum.type();
         return holds == typeid(Datum<Container>) || holds == typeid(Datum<Data>) || holds == typeid(Datum<Rows>)
-            || holds == typeid(Datum<Kakshya::RegionGroup>) || holds == typeid(Datum<Kakshya::Region>);
+            || holds == typeid(Datum<Kakshya::RegionGroup>) || holds == typeid(Datum<Kakshya::Region>)
+            || holds == typeid(Datum<Segments>);
     }
 
     /**
@@ -184,6 +188,25 @@ namespace {
         if (const auto* region = std::any_cast<Datum<Kakshya::Region>>(&datum)) {
             return wanted == typeid(Datum<Data>) ? with(Datum<Data> { region_samples({ region->data }, held.container) }) : std::any {};
         }
+        if (const auto* segments = std::any_cast<Datum<Segments>>(&datum)) {
+            if (segments->data.empty()) {
+                return {};
+            }
+            std::vector<Kakshya::Region> covered;
+            covered.reserve(segments->data.size());
+            for (const auto& segment : segments->data) {
+                covered.push_back(segment.covered());
+            }
+            if (wanted == typeid(Datum<Data>)) {
+                return with(Datum<Data> { region_samples(covered, held.container) });
+            }
+            if (wanted == typeid(Datum<Kakshya::RegionGroup>)) {
+                Kakshya::RegionGroup group("segments");
+                group.regions = std::move(covered);
+                return with(Datum<Kakshya::RegionGroup> { std::move(group), held.container });
+            }
+            return {};
+        }
         if (datum.type() != typeid(Datum<Container>)) {
             return {};
         }
@@ -208,6 +231,9 @@ namespace {
             group.add_region(whole);
             return with(Datum<Kakshya::RegionGroup> { std::move(group), held.container });
         }
+        if (wanted == typeid(Datum<Segments>)) {
+            return with(Datum<Segments> { Segments { Kakshya::RegionSegment(whole) }, held.container });
+        }
         return {};
     }
 
@@ -224,6 +250,10 @@ namespace {
             std::ranges::for_each(group->data.regions, add);
         } else if (const auto* region = std::any_cast<Datum<Kakshya::Region>>(&datum)) {
             add(region->data);
+        } else if (const auto* segments = std::any_cast<Datum<Segments>>(&datum)) {
+            for (const auto& segment : segments->data) {
+                add(segment.covered());
+            }
         }
         return spans;
     }
@@ -575,6 +605,9 @@ std::shared_ptr<ComputeMatrix> OperationsView::matrix() const
             || join<Eigen::MatrixXd, Eigen::MatrixXd>(*out, one.name, operation)
             || join<Rows, Rows>(*out, one.name, operation)
             || join<Kakshya::RegionGroup, Kakshya::RegionGroup>(*out, one.name, operation)
+            || join<Container, Segments>(*out, one.name, operation)
+            || join<Segments, Segments>(*out, one.name, operation)
+            || join<Segments, Data>(*out, one.name, operation)
             || join<Tensor, Tensor>(*out, one.name, operation);
         if (!joined) {
             MF_WARN(Journal::Component::Yantra, Journal::Context::Runtime,
@@ -620,7 +653,7 @@ std::any OperationsView::step(std::vector<Form>& forms, const std::any& previous
     } else {
         for (const std::type_index wanted : { std::type_index(material.type()), std::type_index(typeid(Datum<Container>)),
                  std::type_index(typeid(Datum<Data>)), std::type_index(typeid(Datum<Kakshya::RegionGroup>)),
-                 std::type_index(typeid(Datum<Kakshya::Region>)) }) {
+                 std::type_index(typeid(Datum<Kakshya::Region>)), std::type_index(typeid(Datum<Segments>)) }) {
             form = form_taking(wanted);
             if (form != forms.end()) {
                 given = as_input(wanted, material);
@@ -655,8 +688,12 @@ std::any OperationsView::step(std::vector<Form>& forms, const std::any& previous
     std::any answer = form->made->first.executor(given, ExecutionContext {});
     records = form->made->first.records(answer);
     carry(answer, given);
-    if (auto* group = std::any_cast<Datum<Kakshya::RegionGroup>>(&answer); group && !joined.empty()) {
-        group->facets.set(joined_from(), std::move(joined));
+    if (!joined.empty()) {
+        if (auto* group = std::any_cast<Datum<Kakshya::RegionGroup>>(&answer)) {
+            group->facets.set(joined_from(), std::move(joined));
+        } else if (auto* segments = std::any_cast<Datum<Segments>>(&answer)) {
+            segments->facets.set(joined_from(), std::move(joined));
+        }
     }
     return answer;
 }
@@ -836,6 +873,18 @@ void OperationsView::keep_results(const std::string& name, const std::any& answe
             }
         }
         tree.add(accessor<Spans>([spans]() -> std::optional<Spans> { return *spans; }, {}, "regions"));
+    }
+
+    if (const auto* segments = std::any_cast<Datum<Segments>>(&answer)) {
+        using Spans = std::vector<std::pair<uint64_t, uint64_t>>;
+        auto spans = std::make_shared<Spans>();
+        for (const auto& segment : segments->data) {
+            const auto covered = segment.covered();
+            if (!covered.start_coordinates.empty() && !covered.end_coordinates.empty()) {
+                spans->emplace_back(covered.start_coordinates[0], covered.end_coordinates[0]);
+            }
+        }
+        tree.add(accessor<Spans>([spans]() -> std::optional<Spans> { return *spans; }, {}, "segments"));
     }
 
     tree.trees = std::exchange(m_records, {}).trees;

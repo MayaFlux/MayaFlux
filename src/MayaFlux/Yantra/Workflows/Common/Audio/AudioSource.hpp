@@ -5,6 +5,7 @@
 #include "MayaFlux/Yantra/Workflows/Common/View/View.hpp"
 
 #include "MayaFlux/Kakshya/Region/RegionGroup.hpp"
+#include "MayaFlux/Kakshya/Region/RegionSegment.hpp"
 #include "MayaFlux/Kakshya/Source/DynamicSoundStream.hpp"
 #include "MayaFlux/Kinesis/Spatial/Bounds.hpp"
 #include "MayaFlux/Kriya/PipelineHelpers/TapSetting.hpp"
@@ -151,6 +152,12 @@ struct AudioSource : std::enable_shared_from_this<AudioSource> {
     /** The group the picked operations run on, the marks once any are made. None runs them on the selection, else all of the stream. */
     std::shared_ptr<Kakshya::RegionGroup> chosen;
     std::optional<std::pair<std::shared_ptr<Kakshya::RegionGroup>, size_t>> taken; ///< A group and a region of it
+    /**
+     * Grains as segments of the stream, each list named and shown a lane after the groups, in this order. A segment's
+     * own values are what was set on that grain, and they travel with it through every operation.
+     */
+    std::vector<std::pair<std::string, std::shared_ptr<std::vector<Kakshya::RegionSegment>>>> grains;
+    std::optional<std::pair<std::shared_ptr<std::vector<Kakshya::RegionSegment>>, size_t>> grain_taken; ///< A list of grains and one of it
     std::vector<std::shared_ptr<AudioCurves>> curves; ///< Shown a lane each by an editor, in this order
     std::array<PlotGuides, 3> guides {}; ///< Of the waveform, spectrogram and pitch
     /** The part of each of those drawn up and down, as fractions of its whole range. */

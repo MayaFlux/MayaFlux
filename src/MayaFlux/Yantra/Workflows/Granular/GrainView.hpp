@@ -1,0 +1,154 @@
+#pragma once
+
+#include "ScatterTransformer.hpp"
+
+#include "MayaFlux/Yantra/Workflows/Common/Audio/AudioPlayer.hpp"
+
+namespace MayaFlux::Vruta {
+class TaskScheduler;
+}
+
+namespace MayaFlux::Buffers {
+class BufferManager;
+}
+
+/**
+ * @file GrainView.hpp
+ * @brief Granular's own view of a stream: where its grains land once scattered, the grains as a population placed
+ *        by what they measure, and the voices sounding them.
+ */
+
+namespace MayaFlux::Yantra::Granular {
+
+/**
+ * @class GrainPlayer
+ * @brief The player of a source with the scatter as a lane, and its voices marked on the waveform.
+ *
+ * The scatter lane is AudioLane::Own: what the scatter makes, start to end across the lane whatever the zoom, a row
+ * for each output, each grain a box where it starts and as long as it lasts, as tall as its level there, in the
+ * colour the waveform gives the stretch it reads, bright while a voice sounds it, with a line where a loop of it
+ * has reached. On the waveform each sounding voice is a tick at the frame it reads, over a wash of its stretch.
+ * It lays no regions lane. Use it as Common::AudioPlayer, and call draw_grains() once a frame.
+ */
+class MAYAFLUX_API GrainPlayer : public Common::AudioPlayer {
+public:
+    /** @brief A voice: the frames [first, end) it reads and the frame it is at, or nothing while silent. */
+    using Voices = std::function<std::vector<std::optional<std::pair<Common::Stretch, uint64_t>>>()>;
+
+    /**
+     * @brief The scatter as it sounds: for each grain the frames [first, end) it takes in what the scatter makes,
+     *        its level on each output, whether a voice sounds it now and its colour; the frames the scatter makes;
+     *        and where a loop of it is, while one plays.
+     */
+    using Scatter = std::function<std::tuple<std::vector<std::tuple<Common::Stretch, std::vector<double>, bool, glm::vec3>>, uint64_t, std::optional<uint64_t>>()>;
+
+    GrainPlayer(Portal::Forma::Surface surface, std::shared_ptr<Common::AudioSource> source, Events events,
+        Voices voices, Scatter scatter);
+
+    /** @brief Draw the scatter and the voices as they are now. */
+    void draw_grains();
+
+protected:
+    [[nodiscard]] std::vector<LaneSpec> lanes() const override;
+    [[nodiscard]] float own_rows() const override { return 3.0F; }
+    [[nodiscard]] std::string own_name() const override;
+
+    void build_lanes() override;
+    void clear_lanes() override;
+    void draw_lanes() override;
+
+private:
+    Voices m_voices;
+    Scatter m_scatter;
+    std::optional<Portal::Forma::Mapped<std::vector<float>>> m_scatter_boxes;
+    std::optional<Portal::Forma::Mapped<std::vector<float>>> m_voice_ticks;
+};
+
+/**
+ * @class GrainView
+ * @brief A window of Granular's own over a source: the scatter of its grains, the grains placed by what they
+ *        measure, and a pool of voices heard as the scatter is edited.
+ *
+ * On the left a GrainPlayer of the source, its scatter lane showing where every grain lands. In a window of its own,
+ * a plane with a point for each grain, placed across by the first measure of browse() and up by the second, in the
+ * colour the waveform gives its stretch: hovering a point sounds its grain, pressing takes it and moves the play
+ * position to it. On the right, the settings:
+ * the grain length and hop a cut makes grains of, how far grains stray when following the play position, the
+ * voices of the pool, the measures of the plane, and the whole ScatterTransformerConfig, steps added and removed in
+ * place. Under them:
+ * - "cut" makes windows of the source, a grain length long a hop apart, its grain list named "grains", in place of
+ *   the one before.
+ * - "hear" sounds the scatter of those grains through the pool, round and round, and sounds it again from the start
+ *   whenever a setting changes. A voice has one envelope, a Hann window of the grain length, so a row's own shape is
+ *   not heard.
+ * - "follow" sounds grains around the play position instead, a hop apart, each up to the stray either side.
+ * - "render" sounds the scatter offline, off the frame, and gives the stream to keep.
+ *
+ * The scatter drawn and the measures of the plane are worked out off the frame whenever what they depend on changes.
+ * It holds the source and works on its own window, following itself every frame, and on its first frame cuts the
+ * grains itself when the source has none. Its calls change the source another view may be drawing, so they belong
+ * to the thread windows are drawn on, as its own controls are; from code, call them from a frame callback.
+ * Letting go of it stops what it sounds and closes the window. Needs Portal::Forma running.
+ *
+ * @code
+ * auto grains = std::make_unique<Granular::GrainView>(get_scheduler(), get_buffer_manager(), voiced->active(),
+ *     [voiced](std::shared_ptr<Kakshya::DynamicSoundStream> made, std::string name) { voiced->add(made, name); });
+ * @endcode
+ */
+class MAYAFLUX_API GrainView {
+public:
+    /** @brief Given what "render" made, and the name it suggests. */
+    using Keep = std::function<void(std::shared_ptr<Kakshya::DynamicSoundStream>, std::string)>;
+
+    GrainView(const std::shared_ptr<Vruta::TaskScheduler>& scheduler, const std::shared_ptr<Buffers::BufferManager>& buffers,
+        std::shared_ptr<Common::AudioSource> source, Keep keep = {}, const std::string& title = "Grains");
+    ~GrainView();
+
+    GrainView(const GrainView&) = delete;
+    GrainView& operator=(const GrainView&) = delete;
+    GrainView(GrainView&&) = delete;
+    GrainView& operator=(GrainView&&) = delete;
+
+    /** @brief Whether the window of the lanes and settings is open. The plane's window may be closed alone. */
+    [[nodiscard]] bool open() const;
+
+    [[nodiscard]] const std::shared_ptr<Common::AudioSource>& source() const;
+
+    /** @brief The scatter heard, drawn and rendered. Edits from code are heard as edits on the pane are. */
+    [[nodiscard]] const std::shared_ptr<ScatterTransformerConfig>& scatter() const;
+
+    /** @brief What places the grains on the plane: the first measure across, the second up. */
+    [[nodiscard]] const std::shared_ptr<RegionSelectorConfig>& browse() const;
+
+    /** @brief The grain length and hop, in seconds, that cut() and following use. A hop above the length is the length. */
+    void set_grain(double seconds, double hop);
+
+    /** @brief Make the source's "grains" list: windows a grain length long, a hop apart. */
+    void cut();
+
+    /** @brief Sound the scatter of the grains through the pool, or stop it. Nothing sounds with no grains. */
+    void hear(bool on);
+
+    /** @brief Sound grains around the play position, or stop. */
+    void follow(bool on);
+
+    [[nodiscard]] bool hearing() const;
+    [[nodiscard]] bool following() const;
+
+    /** @brief Sound the scatter offline, off the frame; what it makes goes to the Keep given. */
+    void render();
+
+    /**
+     * @brief A view for VoicedOptions::views: each press opens a GrainView on the active source, kept open with the
+     *        workflow, a stream it renders held as a new source.
+     */
+    [[nodiscard]] static std::pair<std::string,
+        std::function<void(const std::shared_ptr<Common::AudioSource>&, std::function<void(std::shared_ptr<Kakshya::DynamicSoundStream>, std::string)>)>>
+    offer(const std::shared_ptr<Vruta::TaskScheduler>& scheduler, const std::shared_ptr<Buffers::BufferManager>& buffers);
+
+private:
+    struct State;
+    std::shared_ptr<State> m_state;
+};
+
+} // namespace MayaFlux::Yantra::Granular

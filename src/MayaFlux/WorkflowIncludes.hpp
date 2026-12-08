@@ -21,6 +21,7 @@
 
 #ifndef MAYAFLUX_WORKFLOW_NO_GRANULAR
 #include "MayaFlux/Kinesis/Discrete/Taper.hpp"
+#include "MayaFlux/Yantra/Workflows/Granular/GrainView.hpp"
 #include "MayaFlux/Yantra/Workflows/Granular/Grains.hpp"
 using namespace MayaFlux::Yantra;
 #endif

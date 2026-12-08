@@ -2,6 +2,7 @@
 
 
 #include "MayaFlux/Yantra/Workflows/Common/View/RegionView.hpp"
+#include "AudioSourceUtils.hpp"
 
 #include "MayaFlux/Buffers/AudioBuffer.hpp"
 #include "MayaFlux/Buffers/Container/StreamSliceProcessor.hpp"
@@ -36,12 +37,10 @@ namespace {
     constexpr double k_smallest_shown = 0.02; ///< Of a plot's range
     constexpr double k_zoom_step = 1.25;
     constexpr int k_side_rows = 8;
-    constexpr double k_low_hz = 250.0;
-    constexpr double k_high_hz = 4000.0;
     constexpr glm::vec3 k_guide { 0.25F, 0.28F, 0.35F };
 
-    constexpr std::array<std::string_view, k_audio_lanes> k_lane_names { "waveform", "spectrogram", "pitch", "regions", "taps", "curves" };
-    constexpr std::array<float, k_audio_lanes> k_lane_rows { 2.0F, 2.0F, 2.0F, 1.0F, 1.0F, 2.0F };
+    constexpr std::array<std::string_view, k_audio_lanes> k_lane_names { "waveform", "spectrogram", "pitch", "regions", "taps", "curves", "" };
+    constexpr std::array<float, k_audio_lanes> k_lane_rows { 2.0F, 2.0F, 2.0F, 1.0F, 1.0F, 2.0F, 1.0F };
     constexpr float k_tap_gap_pixels = 3.0F;
     constexpr float k_grab_pixels = 8.0F;
     constexpr uint64_t k_shortest_tap = 64;
@@ -126,33 +125,6 @@ namespace {
         return static_cast<float>(std::clamp(std::log2(std::max(speed, 0.25)) / 4.0 + 0.5, 0.0, 1.0));
     }
 
-    /** Red, green and blue for how much of a stretch lies low, between and high. */
-    glm::vec3 tint_of(const AudioSource& source, uint64_t from, uint64_t to)
-    {
-        if (source.windows.empty()) {
-            return { 0.55F, 0.75F, 0.9F };
-        }
-        auto first = static_cast<size_t>(std::ranges::lower_bound(source.windows, from) - source.windows.begin());
-        auto end = static_cast<size_t>(std::ranges::lower_bound(source.windows, to) - source.windows.begin());
-        first = std::min(first, source.windows.size() - 1);
-        end = std::clamp(end, first + 1, source.windows.size());
-
-        glm::dvec3 energy { 0.0 };
-        for (uint32_t band = 0; band < k_audio_bands; ++band) {
-            const double middle = static_cast<double>(band_bins()[band] + band_bins()[band + 1]) * 0.5;
-            const double hz = middle / static_cast<double>(k_audio_bins) * source.rate * 0.5;
-            const int part = hz < k_low_hz ? 0 : (hz < k_high_hz ? 1 : 2);
-            for (size_t w = first; w < end; ++w) {
-                energy[part] += source.spectrum[w * k_audio_bands + band];
-            }
-        }
-        const glm::dvec3 amplitude = glm::sqrt(energy);
-        const double most = std::max({ amplitude.x, amplitude.y, amplitude.z });
-        if (!(most > 0.0)) {
-            return { 0.35F, 0.4F, 0.5F };
-        }
-        return glm::vec3(0.18) + 0.82F * glm::vec3(amplitude / most);
-    }
 
 } // namespace
 
@@ -202,12 +174,15 @@ float AudioPlayer::map_height() const
     return source.mapped && source.tap_of(*source.mapped) ? k_map_rows * m_metrics.row + m_metrics.gap.y : 0.0F;
 }
 
-std::vector<std::pair<const Kakshya::RegionGroup*, size_t>> AudioPlayer::grouping() const
+std::vector<std::pair<const void*, size_t>> AudioPlayer::grouping() const
 {
-    std::vector<std::pair<const Kakshya::RegionGroup*, size_t>> out;
-    out.reserve(m_source->groups.size());
+    std::vector<std::pair<const void*, size_t>> out;
+    out.reserve(m_source->groups.size() + m_source->grains.size());
     for (const auto& group : m_source->groups) {
         out.emplace_back(group.get(), RegionView::rows(*group));
+    }
+    for (const auto& [name, grains] : m_source->grains) {
+        out.emplace_back(grains.get(), grains ? RegionView::rows(*grains) : 1);
     }
     return out;
 }
@@ -217,6 +192,9 @@ float AudioPlayer::rows_of(AudioLane lane) const
     if (lane == AudioLane::Taps) {
         const float header = m_metrics.row + k_tap_gap_pixels * m_metrics.pixel.y;
         return (header + static_cast<float>(m_source->taps.size()) * tap_pitch()) / m_metrics.row;
+    }
+    if (lane == AudioLane::Own) {
+        return own_rows();
     }
     if (lane == AudioLane::Curves) {
         return k_lane_rows[static_cast<size_t>(lane)] * static_cast<float>(std::max<size_t>(m_source->curves.size(), 1));
@@ -379,8 +357,9 @@ void AudioPlayer::build(float top, float bottom, float edge)
             m_has_eye[index] = true;
             m_elements.push_back(m_eyes[index].element.id);
         }
-        if (spec.lane != AudioLane::Curves && (spec.lane != AudioLane::Regions || source.groups.empty())) {
-            View::label(m_surface, m_metrics, m_elements, named, std::string(k_lane_names[index]));
+        if (spec.lane != AudioLane::Curves && (spec.lane != AudioLane::Regions || (source.groups.empty() && source.grains.empty()))) {
+            View::label(m_surface, m_metrics, m_elements, named,
+                spec.lane == AudioLane::Own ? own_name() : std::string(k_lane_names[index]));
         }
         if (spec.open && index < source.guides.size() && height >= 2.0F * row) {
             guide_switches({ .min = { named.min.x, named.min.y - row }, .max = { named.max.x, named.min.y } },
@@ -410,16 +389,27 @@ void AudioPlayer::build(float top, float bottom, float edge)
     const auto& lane = lane_box(AudioLane::Regions);
     float group_top = lane.max.y;
     m_region_views.clear();
-    for (size_t i = 0; i < source.groups.size(); ++i) {
-        const float tall = lane.height() * static_cast<float>(m_laid_groups[i].second) / static_cast<float>(all_rows);
-        auto view = std::make_shared<RegionView>(m_surface, source.groups[i]);
+    const auto lay = [&](std::shared_ptr<RegionView> view, size_t rows, const std::string& name) {
+        const float tall = lane.height() * static_cast<float>(rows) / static_cast<float>(all_rows);
         view->build(m_metrics, { .min = { lane.min.x, group_top - tall }, .max = { lane.max.x, group_top } });
         View::label(m_surface, m_metrics, m_elements,
             { .min = { m_names_left, group_top - std::min(tall, m_metrics.row) },
                 .max = { m_left - m_metrics.gap.x, group_top } },
-            source.groups[i]->name);
+            name);
         m_region_views.push_back(std::move(view));
         group_top -= tall;
+    };
+    for (size_t i = 0; open(AudioLane::Regions) && i < source.groups.size(); ++i) {
+        lay(std::make_shared<RegionView>(m_surface, source.groups[i]), m_laid_groups[i].second, source.groups[i]->name);
+    }
+    for (size_t i = 0; open(AudioLane::Regions) && i < source.grains.size(); ++i) {
+        const auto& [name, grains] = source.grains[i];
+        lay(std::make_shared<RegionView>(m_surface, grains,
+                [held = std::weak_ptr<AudioSource>(m_source)](uint64_t first, uint64_t end) {
+                    const auto source_now = held.lock();
+                    return source_now ? tint_of(*source_now, first, end) : glm::vec3(0.55F, 0.75F, 0.9F);
+                }),
+            m_laid_groups[source.groups.size() + i].second, name);
     }
     build_taps();
 
@@ -682,15 +672,24 @@ void AudioPlayer::pressed(glm::vec2 at)
     }
     auto& source = *m_source;
     source.taken.reset();
+    source.grain_taken.reset();
     for (const auto& view : m_region_views) {
         if (const auto index = view->at(at, source.view)) {
-            source.taken.emplace(view->group(), *index);
+            if (view->group()) {
+                source.taken.emplace(view->group(), *index);
+                source.grain_taken.reset();
+            } else if (view->segments()) {
+                source.grain_taken.emplace(view->segments(), *index);
+                source.taken.reset();
+            }
         }
     }
     draw_regions();
 
-    if (source.taken) {
-        const auto& region = source.taken->first->regions[source.taken->second];
+    if (source.taken || source.grain_taken) {
+        const Kakshya::Region region = source.taken
+            ? source.taken->first->regions[source.taken->second]
+            : (*source.grain_taken->first)[source.grain_taken->second].covered();
         source.selected = Stretch { region.start_coordinates[0], region.end_coordinates[0] + 1 };
         source.position.reset();
         show_selection();
@@ -1381,9 +1380,13 @@ void AudioPlayer::draw_regions()
 {
     const auto& source = *m_source;
     for (const auto& view : m_region_views) {
-        view->draw(source.view, source.taken && source.taken->first == view->group()
-                ? std::optional(source.taken->second)
-                : std::nullopt);
+        std::optional<size_t> lit;
+        if (view->group() && source.taken && source.taken->first == view->group()) {
+            lit = source.taken->second;
+        } else if (view->segments() && source.grain_taken && source.grain_taken->first == view->segments()) {
+            lit = source.grain_taken->second;
+        }
+        view->draw(source.view, lit);
     }
 }
 

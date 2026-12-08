@@ -60,7 +60,8 @@ enum class OperationsAs : uint8_t {
  * the material: the input, or what the last extractor, sorter or transformer
  * made of samples or regions. Analyzers and measurements leave the material as
  * it was. A class with no container form reads the container, or the regions
- * of it; rows are taken as channels. Nothing is checked beforehand: an
+ * or segments of it; rows are taken as channels. A class with a form for
+ * regions is given the spans segments cover as a group. Nothing is checked beforehand: an
  * operation that cannot take what it is given fails run(). The configs shown are
  * given to whichever form runs.
  *
@@ -161,7 +162,7 @@ public:
     [[nodiscard]] bool takes_one_channel() const;
 
     /**
-     * @brief What a picked operation gave in the last run: "output" or "regions",
+     * @brief What a picked operation gave in the last run: "output", "regions" or "segments",
      *        then a tree for each record, then "records" for a composite answer. Empty before a run and once the picks change.
      */
     [[nodiscard]] AccessorTree results(size_t picked) const;

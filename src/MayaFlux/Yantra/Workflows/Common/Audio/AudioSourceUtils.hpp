@@ -80,8 +80,15 @@ inline const Facet<std::pair<uint64_t, uint64_t>> replaces {};
 /** A stretch of every channel of a source. */
 [[nodiscard]] MAYAFLUX_API std::vector<std::vector<double>> channels_of(const AudioSource& source, const Stretch& stretch);
 
-/** Copy a source's groups to one made from it, without the regions that reach a cut. */
+/** Copy a source's groups and grains to one made from it, without the regions or grains that reach a cut. What grains cached is dropped. */
 MAYAFLUX_API void hand_over(const AudioSource& from, AudioSource& to, std::optional<uint64_t> cut);
+
+/**
+ * The colour the waveform gives the frames [from, to) of a source: red, green and blue for how much of their
+ * spectrum lies below 250 Hz, between, and above 4 kHz, the strongest at full. A pale blue before the source is
+ * measured.
+ */
+[[nodiscard]] MAYAFLUX_API glm::vec3 tint_of(const AudioSource& source, uint64_t from, uint64_t to);
 
 /** The frames [first, end) a region covers in time, or nothing when it has none or lies past the end. */
 [[nodiscard]] MAYAFLUX_API std::optional<Stretch> stretch_of(const Kakshya::Region& region, uint64_t length);
@@ -107,9 +114,10 @@ MAYAFLUX_API void hand_over(const AudioSource& from, AudioSource& to, std::optio
     const std::vector<Planar>& answers, bool each, const std::string& name);
 
 /**
- * Copy the groups of a source to one made from it by writing pieces over stretches, edits being those
- * stretches in order and the length each piece has. A region after one moves by the difference, a region
- * of exactly a stretch takes the piece's length, and any other region that overlaps one is dropped.
+ * Copy the groups and grains of a source to one made from it by writing pieces over stretches, edits being
+ * those stretches in order and the length each piece has. A region or grain after one moves by the difference,
+ * one of exactly a stretch takes the piece's length, and any other that overlaps one is dropped. A grain carried
+ * lies in the whole of the new stream, keeps its own values and drops what it cached.
  */
 MAYAFLUX_API void carry_groups(const AudioSource& from, AudioSource& to, const std::vector<std::pair<Stretch, uint64_t>>& edits);
 
@@ -118,5 +126,11 @@ MAYAFLUX_API void carry_groups(const AudioSource& from, AudioSource& to, const s
  * asked for, with the facets they carry and the source's own frames whatever coordinates they came with.
  */
 [[nodiscard]] MAYAFLUX_API std::vector<Kakshya::Region> readable(const AudioSource& source, const Kakshya::RegionGroup& group, uint32_t channels);
+
+/**
+ * The grains that lie wholly in the source, as the operations are given them: over the channels asked for, each
+ * keeping its span inside its source region and its own values. A grain reaching past the end is left out.
+ */
+[[nodiscard]] MAYAFLUX_API std::vector<Kakshya::RegionSegment> readable(const AudioSource& source, const std::vector<Kakshya::RegionSegment>& grains, uint32_t channels);
 
 } // namespace MayaFlux::Yantra::Common

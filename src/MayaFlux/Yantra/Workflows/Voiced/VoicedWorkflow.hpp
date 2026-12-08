@@ -61,6 +61,14 @@ struct VoicedOptions {
     std::shared_ptr<const OperationRegistry> operations;
     /** @brief Opens audio files to capture from. Without it "open file" does nothing there. */
     std::shared_ptr<IO::IOManager> io;
+    /** @brief Holds a stream as a new source of the workflow under a name, as VoicedWorkflow::add() does. */
+    using Keep = std::function<void(std::shared_ptr<Kakshya::DynamicSoundStream>, std::string)>;
+
+    /**
+     * @brief Views of other workflows offered as buttons beside the operations, each by its name, opened on the
+     *        active source and given a way to keep what they make. Granular::GrainView::offer() makes one.
+     */
+    std::vector<std::pair<std::string, std::function<void(const std::shared_ptr<Common::AudioSource>&, Keep)>>> views;
 };
 
 /**
@@ -631,7 +639,7 @@ public:
      * The operations are given a RegionGroupIO over the stream, as any chain is, so a class with a form for
      * regions receives them as they are and any other the samples of the regions joined. Each region is run on
      * its own, or all of them in one run. What comes back is held by what it is: channels are placed as place()
-     * does, regions become a lane of the active source, and numbers or records are shown where the operations
+     * does, regions or grains become a lane of the active source, and numbers or records are shown where the operations
      * are. Nothing is placed unless every run answered.
      *
      * @param each Run on each region, else once on all of them.
@@ -641,6 +649,17 @@ public:
      * @return The new source, or null when nothing is picked, a run failed or nothing was placed as a source.
      */
     std::shared_ptr<Common::AudioSource> apply_operation(const std::shared_ptr<Kakshya::RegionGroup>& over,
+        bool each = true, bool in_place = false, uint32_t crossfade = 0, bool overlap_add = false);
+
+    /**
+     * @brief As above, on a list of grains of the active stream, one of Common::AudioSource::grains or any other.
+     *
+     * The grains are given as a SegmentIO over the stream, each with its own values, so a class with a form for
+     * segments receives them as they are, one with a form for regions the spans they cover, and any other their
+     * samples joined. Grains answered become a grain lane of the active source. A grain reaching past the end
+     * of the stream is left out.
+     */
+    std::shared_ptr<Common::AudioSource> apply_operation(const std::shared_ptr<std::vector<Kakshya::RegionSegment>>& over,
         bool each = true, bool in_place = false, uint32_t crossfade = 0, bool overlap_add = false);
 
     /**

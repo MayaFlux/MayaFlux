@@ -43,10 +43,11 @@ enum class AudioLane : uint8_t {
     Pitch,
     Regions,
     Taps,
-    Curves ///< An editor's measured curves, a part for each
+    Curves, ///< An editor's measured curves, a part for each
+    Own ///< A lane a subclass lays out and draws itself, sized by own_rows() and named by own_name()
 };
 
-inline constexpr size_t k_audio_lanes = 6;
+inline constexpr size_t k_audio_lanes = 7;
 
 /** @brief A part of an AudioPlayer beside its lanes. */
 enum class AudioPart : uint8_t {
@@ -83,13 +84,14 @@ enum class TapPart : uint8_t {
  * pointer up and down. Middle drag moves in time, and with Shift held that plot
  * up and down. The upright slider beside the time one zooms every plot up and down. A left press on a plot sets
  * where playing starts and a drag moves it along, which the playhead shows. With
- * Shift held it is left to an editor. A left press on a region
+ * Shift held it is left to an editor. A left press on a region, or on a grain,
  * takes it and selects its frames, so that playing plays it. Regions that overlap are stacked in rows, each a line of text high,
  * and the waveform takes the rest. "grid", "axis" and "key" under a plot's name
  * switch its guides. The slider across zooms time about the middle of what
  * is shown.
  *
- * The taps lane sits above the regions, which take a lane for each group. "+" makes a tap over the selection, or
+ * The taps lane sits above the regions, which take a lane for each group and then
+ * for each list of grains. "+" makes a tap over the selection, or
  * over all of the source. Each tap has a row: play or stop, restart, reverse,
  * loop, a button for each output, "map" and remove, and a bar over its stretch
  * which a left drag moves, or reshapes from an end. "map" opens a TimeMapEditor
@@ -208,6 +210,12 @@ protected:
     [[nodiscard]] virtual std::vector<LaneSpec> lanes() const;
     [[nodiscard]] virtual std::string switch_name() const { return "edit"; }
 
+    /** @brief Rows AudioLane::Own takes beside the other plots, when a subclass lays it out. */
+    [[nodiscard]] virtual float own_rows() const { return 1.0F; }
+
+    /** @brief The name written beside AudioLane::Own. */
+    [[nodiscard]] virtual std::string own_name() const { return {}; }
+
     virtual void build_lanes() { }
     virtual void clear_lanes() { }
     virtual void draw_lanes() { }
@@ -306,8 +314,8 @@ private:
     void draw_regions();
     void draw_ticks();
 
-    /** Each group and the rows it needs. */
-    [[nodiscard]] std::vector<std::pair<const Kakshya::RegionGroup*, size_t>> grouping() const;
+    /** Each group, then each list of grains, and the rows it needs. */
+    [[nodiscard]] std::vector<std::pair<const void*, size_t>> grouping() const;
     [[nodiscard]] float rows_of(AudioLane lane) const;
 
     /** Zoom about the middle of what is shown, keeping @p span frames. */
@@ -343,7 +351,7 @@ private:
     uint32_t m_highlight { 0 };
 
     Portal::Forma::Mapped<std::vector<float>> m_wave;
-    std::vector<std::shared_ptr<RegionView>> m_region_views; ///< One for each group, top down
+    std::vector<std::shared_ptr<RegionView>> m_region_views; ///< One for each group, then each list of grains, top down
     std::vector<View::Label> m_ticks;
     uint32_t m_play_icon { 0 };
     uint32_t m_stop_icon { 0 };
@@ -359,7 +367,7 @@ private:
     Portal::Forma::Mapped<float> m_zoom;
     uint64_t m_zoom_seen { 0 };
     bool m_zooming { false }; ///< The slider is moving the view, so it is not moved back
-    std::vector<std::pair<const Kakshya::RegionGroup*, size_t>> m_laid_groups; ///< What the regions lane was laid out for
+    std::vector<std::pair<const void*, size_t>> m_laid_groups; ///< What the regions lane was laid out for
     std::vector<std::shared_ptr<AudioCurves>> m_laid_curves; ///< What the layout was made for
     std::vector<PlotGuides> m_laid_guides;
     std::vector<uint32_t> m_guide_ids;

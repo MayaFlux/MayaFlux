@@ -397,6 +397,12 @@ std::shared_ptr<Common::AudioSource> VoicedWorkflow::apply_operation(const std::
     return m_state->apply_operation(over, m_state->regions_picks(), each, in_place, overlap_add, crossfade);
 }
 
+std::shared_ptr<Common::AudioSource> VoicedWorkflow::apply_operation(const std::shared_ptr<std::vector<Kakshya::RegionSegment>>& over,
+    bool each, bool in_place, uint32_t crossfade, bool overlap_add)
+{
+    return m_state->apply_operation(over, m_state->regions_picks(), each, in_place, overlap_add, crossfade);
+}
+
 std::shared_ptr<Common::OperationsView> VoicedWorkflow::regions_operations() const
 {
     return m_state->regions_picks();
