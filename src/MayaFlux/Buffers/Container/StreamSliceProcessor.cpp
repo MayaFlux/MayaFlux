@@ -166,6 +166,15 @@ std::optional<size_t> StreamSliceProcessor::start(const Kakshya::Region& region,
     return index;
 }
 
+std::optional<size_t> StreamSliceProcessor::start(const Kakshya::Region& region, uint32_t offset, double level,
+    std::shared_ptr<const Kinesis::TimeMap> envelope)
+{
+    const auto index = start(region, offset, level);
+    if (index && envelope)
+        m_slots[*index].slice.envelope = std::move(envelope);
+    return index;
+}
+
 void StreamSliceProcessor::set_release(uint32_t frames)
 {
     m_release = frames;

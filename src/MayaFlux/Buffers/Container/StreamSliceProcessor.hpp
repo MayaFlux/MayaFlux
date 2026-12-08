@@ -94,6 +94,15 @@ public:
     std::optional<size_t> start(const Kakshya::Region& region, uint32_t offset, double level);
 
     /**
+     * @brief start() with a level and an envelope of its own, so each reading has its own shape.
+     *
+     * The envelope stays on the slot for the readings after it, as one set through slice() does.
+     * A null envelope leaves the slot's.
+     */
+    std::optional<size_t> start(const Kakshya::Region& region, uint32_t offset, double level,
+        std::shared_ptr<const Kinesis::TimeMap> envelope);
+
+    /**
      * @brief Frames over which a slot taken by start() while it sounds fades out.
      *
      * The reading it had plays on under the new one until the new one's first frame, then

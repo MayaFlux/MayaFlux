@@ -99,16 +99,19 @@ private:
  * the eye, no cards and nothing to turn, quicker to sweep. On the right, the settings:
  * the grain length and hop a cut makes grains of, how far grains stray when following the play position, the
  * voices of the pool, whether the space has depth, the measures of the space, and the whole
- * ScatterTransformerConfig, steps added and removed in place. Under them:
+ * ScatterTransformerConfig, steps added and removed in place. Of the scatter and the space only what is read is
+ * shown: the rows follow the steps' kinds and the measures' analyzers as they change. Under them:
  * - "cut" makes windows of the source, a grain length long a hop apart, its grain list named "grains", in place of
- *   the one before.
- * - "hear" sounds the scatter of those grains through the pool, round and round, and sounds it again from the start
- *   whenever a setting changes. A voice has one envelope, a Hann window of the grain length, so a row's own shape is
- *   not heard.
+ *   the one before. Changing the grain length or the hop cuts again.
+ * - "hear" sounds the scatter of those grains through the pool, each grain under its own envelope, round and round
+ *   while the source loops and once while it does not, and sounds it again from the start whenever a setting
+ *   changes. Outputs past the source's are folded onto them at equal power.
  * - "follow" sounds grains around the play position instead, a hop apart, each up to the stray either side.
  * - "render" sounds the scatter offline, off the frame, and gives the stream to keep.
  *
- * The scatter drawn and the measures of the space are worked out off the frame whenever what they depend on changes.
+ * Every grain sounded takes the source's volume as it starts and reads at the source's speed, its envelope lasting
+ * as long as it sounds. The scatter drawn and the measures of the space are worked out off the frame whenever what
+ * they depend on changes.
  * It holds the source and works on its own window, following itself every frame, and on its first frame cuts the
  * grains itself when the source has none. Its calls change the source another view may be drawing, so they belong
  * to the thread windows are drawn on, as its own controls are; from code, call them from a frame callback.

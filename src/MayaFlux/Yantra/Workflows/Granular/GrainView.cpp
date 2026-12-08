@@ -54,6 +54,60 @@ namespace {
         } };
     }
 
+    /**
+     * A shape's gains over a reading of @p frames frames heard in @p seconds: the first on its first frame, the last
+     * on its last, read linearly between, as Kinesis::Discrete::overlap_add_intervals spreads them; 0 after it.
+     */
+    Kinesis::TimeMap shape_over(std::vector<double> shape, uint64_t frames, double seconds)
+    {
+        return { .fn = [shape = std::move(shape), frames, seconds](const double& t) {
+            if (shape.empty()) {
+                return t < seconds ? 1.0 : 0.0;
+            }
+            if (t >= seconds || t < 0.0) {
+                return 0.0;
+            }
+            if (shape.size() == 1 || frames < 2) {
+                return shape.front();
+            }
+            const double last = seconds * static_cast<double>(frames - 1) / static_cast<double>(frames);
+            const double at = std::min(t / std::max(last, 1.0e-12), 1.0) * static_cast<double>(shape.size() - 1);
+            const auto below = static_cast<size_t>(at);
+            const size_t above = std::min(below + 1, shape.size() - 1);
+            return shape[below] + (shape[above] - shape[below]) * (at - static_cast<double>(below));
+        } };
+    }
+
+    /** The name of the method field a measure by @p by reads. */
+    std::string_view method_of(MeasuredBy by)
+    {
+        switch (by) {
+        case MeasuredBy::STATISTICS:
+            return "statistics";
+        case MeasuredBy::SPECTRAL:
+            return "spectral";
+        case MeasuredBy::WAVEFORM:
+            return "waveform";
+        case MeasuredBy::ENERGY:
+        default:
+            return "energy";
+        }
+    }
+
+    /**
+     * Keep of each measure's tree only what is read: its analyzer, that analyzer's method, and @p kept besides.
+     * The trees are the measures' in their order.
+     */
+    void keep_read(std::vector<AccessorTree>& trees, const std::vector<RegionMeasure>& measures, std::initializer_list<std::string_view> kept)
+    {
+        for (size_t i = 0; i < trees.size() && i < measures.size(); ++i) {
+            const std::string_view method = method_of(static_cast<MeasuredBy>(measures[i].by));
+            std::erase_if(trees[i].values, [&](const Accessor& value) {
+                return value.name != "by" && value.name != method && std::ranges::find(kept, value.name) == kept.end();
+            });
+        }
+    }
+
     /** Every value of a tree as name and text, in order, so two readings differ when any value does. */
     void write_values(const AccessorTree& tree, std::string& out)
     {
@@ -89,11 +143,16 @@ namespace {
     /**
      * Each row's rank in a column among its finite values, from 0 for the least to 1 for the greatest, equal values
      * sharing the middle of their ranks, so a few outliers do not crowd the rest into a corner. 0.5 for one value or none.
+     * With no such column, each row's place among the rows, which is the grains' order.
      */
     std::vector<float> spread_of(const Eigen::MatrixXd& values, Eigen::Index column)
     {
         std::vector<float> out(static_cast<size_t>(values.rows()), 0.5F);
         if (column >= values.cols()) {
+            const auto last = static_cast<float>(std::max<Eigen::Index>(values.rows() - 1, 1));
+            for (size_t r = 0; r < out.size(); ++r) {
+                out[r] = static_cast<float>(r) / last;
+            }
             return out;
         }
         std::vector<std::pair<double, size_t>> finite;
@@ -470,6 +529,8 @@ struct GrainView::State {
     double hop { 0.04 }; ///< Seconds between grains cut, and between grains followed
     double stray { 0.05 }; ///< Seconds either side of the play position a followed grain may lie
     uint32_t voices { 16 };
+    std::pair<double, double> cut_with { grain, hop }; ///< The grain and hop the grains were last cut with
+    double voices_speed { 1.0 }; ///< The speed the voices were last given
 
     std::vector<std::shared_ptr<Kriya::SamplingPipeline>> pool;
     std::pair<uint32_t, double> pool_made;
@@ -614,7 +675,7 @@ struct GrainView::State {
 
     [[nodiscard]] std::string signature() const
     {
-        return std::format("{};{};{};{};{}", grain, hop, stray, voices, scatter_key());
+        return std::format("{};{};{};{};{};{};{}", grain, hop, stray, voices, source->loop, source->speed, scatter_key());
     }
 
     [[nodiscard]] uint64_t frames_of(double seconds) const
@@ -627,6 +688,7 @@ struct GrainView::State {
         if (!source->stream) {
             return;
         }
+        cut_with = { grain, hop };
         const uint64_t size = std::max<uint64_t>(frames_of(grain), 2);
         const uint64_t step = std::min(frames_of(hop), size);
         try {
@@ -671,16 +733,119 @@ struct GrainView::State {
         out.add(field("stray seconds", &State::stray));
         out.add(field("voices", &State::voices));
         out.add(field("depth", &State::depth));
-        auto scattered = members(scatter);
-        scattered.name = "scatter";
-        std::erase_if(scattered.values, [](const Accessor& value) {
-            return value.name == "strategy" || value.name == "quality" || value.name == "scope" || value.name == "intensity";
-        });
-        out.trees.push_back(std::move(scattered));
-        auto placed = members(browse);
-        placed.name = "space";
-        out.trees.push_back(std::move(placed));
+        out.trees.push_back(scatter_tree());
+        out.trees.push_back(space_tree());
         return out;
+    }
+
+    /** What decides which of the scatter's settings are read: the steps and their kinds, or the operation. */
+    [[nodiscard]] std::string scatter_settings_shape() const
+    {
+        std::string out = std::format("{};", scatter->steps.size());
+        if (scatter->steps.empty()) {
+            out += std::format("{};", static_cast<int>(static_cast<ScatterQuantity>(scatter->operation)));
+        }
+        for (const auto& step : scatter->steps) {
+            out += std::format("{},{},{},{}:", static_cast<int>(static_cast<ScatterQuantity>(step.quantity)),
+                static_cast<int>(static_cast<ScatterField>(step.field)), static_cast<int>(static_cast<ScatterMap>(step.map)),
+                step.measures.size());
+            for (const auto& measure : step.measures) {
+                out += std::format("{},", static_cast<int>(static_cast<MeasuredBy>(measure.by)));
+            }
+        }
+        return out;
+    }
+
+    [[nodiscard]] std::string space_settings_shape() const
+    {
+        std::string out = std::format("{};", browse->measures.size());
+        for (const auto& measure : browse->measures) {
+            out += std::format("{},", static_cast<int>(static_cast<MeasuredBy>(measure.by)));
+        }
+        return out;
+    }
+
+    /** The scatter's settings, only those its steps, or its operation, read. Made again when that changes. */
+    [[nodiscard]] AccessorTree scatter_tree() const
+    {
+        auto tree = members(scatter);
+        tree.name = "scatter";
+        const auto& steps = scatter->steps;
+        const auto measuring = [](ScatterQuantity quantity, ScatterField field) {
+            return quantity == ScatterQuantity::SPLICED || field == ScatterField::NOVELTY || field == ScatterField::PERCENTILE;
+        };
+        bool measures = false;
+        if (steps.empty()) {
+            const auto operation = static_cast<ScatterQuantity>(scatter->operation);
+            measures = operation == ScatterQuantity::SPLICED || operation == ScatterQuantity::SHAPED;
+        }
+        for (const auto& step : steps) {
+            measures = measures || measuring(static_cast<ScatterQuantity>(step.quantity), static_cast<ScatterField>(step.field));
+        }
+        std::erase_if(tree.values, [&](const Accessor& value) {
+            const auto& name = value.name;
+            return name == "strategy" || name == "quality" || name == "scope" || name == "intensity"
+                || (name == "operation" && !steps.empty())
+                || ((name == "window_size" || name == "hop_size" || name == "channel") && !measures);
+        });
+        for (auto& sub : tree.trees) {
+            if (sub.name != "steps") {
+                continue;
+            }
+            for (size_t i = 0; i < sub.trees.size() && i < steps.size(); ++i) {
+                const auto& step = steps[i];
+                const auto quantity = static_cast<ScatterQuantity>(step.quantity);
+                const auto field = static_cast<ScatterField>(step.field);
+                const auto map = static_cast<ScatterMap>(step.map);
+                const bool ranged = map == ScatterMap::LINEAR || map == ScatterMap::EXPONENTIAL;
+                const bool picked = map == ScatterMap::PALETTE || field == ScatterField::TURN;
+                std::erase_if(sub.trees[i].values, [&](const Accessor& value) {
+                    const auto& name = value.name;
+                    return ((name == "low" || name == "high") && !ranged)
+                        || (name == "values" && !picked)
+                        || ((name == "draw" || name == "seed") && field != ScatterField::DRAWN)
+                        || ((name == "echoes" || name == "decay") && quantity != ScatterQuantity::TRAILED);
+                });
+                const bool by_measures = field == ScatterField::NOVELTY || field == ScatterField::PERCENTILE;
+                std::erase_if(sub.trees[i].trees, [&](const AccessorTree& below) { return below.name == "measures" && !by_measures; });
+                for (auto& below : sub.trees[i].trees) {
+                    if (below.name == "measures") {
+                        keep_read(below.trees, step.measures, { "weight", "direction" });
+                    }
+                }
+            }
+        }
+        tree.stale = [weak = self, made = scatter_settings_shape()] {
+            const auto held = weak.lock();
+            return held && held->scatter_settings_shape() != made;
+        };
+        tree.remake = [weak = self] {
+            const auto held = weak.lock();
+            return held ? held->scatter_tree() : AccessorTree {};
+        };
+        return tree;
+    }
+
+    /** The measures that place the space, and how they read the sound: only what the space reads. */
+    [[nodiscard]] AccessorTree space_tree() const
+    {
+        auto tree = members(browse);
+        tree.name = "space";
+        std::erase_if(tree.values, [](const Accessor& value) { return value.name == "method" || value.name == "clusters"; });
+        for (auto& sub : tree.trees) {
+            if (sub.name == "measures") {
+                keep_read(sub.trees, browse->measures, {});
+            }
+        }
+        tree.stale = [weak = self, made = space_settings_shape()] {
+            const auto held = weak.lock();
+            return held && held->space_settings_shape() != made;
+        };
+        tree.remake = [weak = self] {
+            const auto held = weak.lock();
+            return held ? held->space_tree() : AccessorTree {};
+        };
+        return tree;
     }
 
     [[nodiscard]] std::vector<Common::ConfigAction> actions()
@@ -772,13 +937,41 @@ struct GrainView::State {
         if (index >= regions.size() || !ready_pool()) {
             return;
         }
-        const double level = 1.0 / std::sqrt(static_cast<double>(pool.size()));
+        const double level = source->volume / std::sqrt(static_cast<double>(pool.size()));
+        const auto envelope = grain_envelope();
         for (const auto& pipeline : pool) {
-            static_cast<void>(pipeline->start(regions[index], 0, level));
+            static_cast<void>(pipeline->processor()->start(regions[index], 0, level, envelope));
         }
     }
 
     // ---- hearing ----
+
+    /** Seconds a reading of @p frames lasts at the source's speed. */
+    [[nodiscard]] double heard_seconds(uint64_t frames) const
+    {
+        return static_cast<double>(frames) / std::max(source->rate, 1.0) / std::max(std::abs(source->speed), 1.0e-3);
+    }
+
+    /** A Hann window over a grain as long as a cut makes, at the source's speed. */
+    [[nodiscard]] std::shared_ptr<const Kinesis::TimeMap> grain_envelope() const
+    {
+        return std::make_shared<const Kinesis::TimeMap>(hann_over(heard_seconds(frames_of(grain))));
+    }
+
+    /** Give every voice the source's speed. Voices take it at their next block. */
+    void speed_voices()
+    {
+        if (voices_speed == source->speed) {
+            return;
+        }
+        voices_speed = source->speed;
+        for (const auto& pipeline : pool) {
+            const auto processor = pipeline->processor();
+            for (size_t slot = 0; slot < processor->slot_count(); ++slot) {
+                processor->slice(slot).speed = source->speed;
+            }
+        }
+    }
 
     void stop()
     {
@@ -818,24 +1011,41 @@ struct GrainView::State {
         std::iota(order.begin(), order.end(), size_t { 0 });
         std::ranges::stable_sort(order, {}, [&drawn](size_t r) { return drawn->start[r]; });
 
-        std::vector<std::pair<Kakshya::Region, std::vector<double>>> values;
+        const size_t outputs = pool.size();
+        auto rows = std::make_shared<std::vector<std::tuple<Kakshya::Region, std::vector<double>, std::shared_ptr<const Kinesis::TimeMap>>>>();
         std::vector<double> durations;
-        values.reserve(order.size());
+        rows->reserve(order.size());
         durations.reserve(order.size());
         const uint64_t first_start = drawn->start[order.front()];
         for (size_t i = 0; i < order.size(); ++i) {
             const size_t r = order[i];
-            std::vector<double> levels(pool.size(), drawn->gain[r]);
-            for (size_t o = 0; o < levels.size() && o < drawn->levels[r].size(); ++o) {
-                levels[o] *= drawn->levels[r][o];
+            const auto& region = regions[drawn->grain[r]];
+            std::vector<double> levels(outputs, 0.0);
+            for (size_t o = 0; o < drawn->levels[r].size(); ++o) {
+                const double level = drawn->gain[r] * drawn->levels[r][o];
+                levels[o % outputs] += level * level;
             }
-            values.emplace_back(regions[drawn->grain[r]], std::move(levels));
+            for (auto& level : levels) {
+                level = std::sqrt(level);
+            }
+            const uint64_t frames = region.end_coordinates[0] + 1 - region.start_coordinates[0];
+            auto envelope = std::make_shared<const Kinesis::TimeMap>(shape_over(drawn->shape[r], frames, heard_seconds(frames)));
+            rows->emplace_back(region, std::move(levels), std::move(envelope));
             const uint64_t next = i + 1 < order.size() ? drawn->start[order[i + 1]] : drawn->start[r] + frames_of(hop);
             durations.push_back(static_cast<double>(next - drawn->start[r]) / source->rate);
         }
         loop_frames = drawn->start[order.back()] + frames_of(hop) - first_start;
         loop_started = std::chrono::steady_clock::now();
-        running = Kriya::slice_pattern(on, processors(), Kriya::recurring(std::move(values)), std::move(durations));
+        const auto reading = [rows, held = source](size_t i) {
+            const auto& [region, levels, envelope] = (*rows)[i];
+            const double volume = held->volume;
+            return std::tuple { std::cref(region),
+                std::views::transform(std::span<const double>(levels), [volume](double level) { return level * volume; }), envelope };
+        };
+        auto steps = std::views::iota(size_t { 0 }, rows->size()) | std::views::transform(reading);
+        running = source->loop
+            ? Kriya::slice_pattern(on, processors(), Kriya::recurring(std::move(steps)), std::move(durations))
+            : Kriya::slice_pattern(on, processors(), std::move(steps), std::move(durations));
         return running != nullptr;
     }
 
@@ -850,10 +1060,13 @@ struct GrainView::State {
         const double reach = stray * source->rate;
         const uint32_t channels = std::max(source->stream->get_num_channels(), 1U);
         auto draw = std::make_shared<Kinesis::Stochastic::Stochastic>(Kinesis::Stochastic::Algorithm::UNIFORM);
-        auto around = [place = place, draw, reach, size, length, channels](uint64_t) {
+        auto around = [place = place, draw, reach, size, length, channels, held = source, envelope = grain_envelope(),
+                          levels = std::vector<double>(pool.size(), 1.0 / std::sqrt(static_cast<double>(pool.size())))](uint64_t) {
             const double at = *place + (reach > 0.0 ? (*draw)(-reach, reach) : 0.0) - static_cast<double>(size) * 0.5;
             const auto first = static_cast<uint64_t>(std::clamp(at, 0.0, static_cast<double>(length - size)));
-            return Kakshya::Region::audio_span(first, first + size - 1, 0, channels - 1);
+            const double volume = held->volume;
+            return std::tuple { Kakshya::Region::audio_span(first, first + size - 1, 0, channels - 1),
+                std::views::transform(std::span<const double>(levels), [volume](double level) { return level * volume; }), envelope };
         };
         running = Kriya::slice_pattern(on, processors(), std::move(around), std::vector { std::max(hop, 1.0 / source->rate) });
         return running != nullptr;
@@ -1019,6 +1232,9 @@ struct GrainView::State {
         measured_trying = key;
         std::shared_ptr<Kakshya::SignalSourceContainer> sound = source->stream;
         RegionSelectorConfig settings = *browse;
+        if (settings.measures.size() > 2) {
+            settings.measures.resize(2);
+        }
         measuring.submit(std::async(std::launch::async, [regions, sound, settings]() {
             return measure_regions(regions, sound, settings);
         }),
@@ -1540,6 +1756,14 @@ struct GrainView::State {
         }
         if (std::exchange(first_frame, false) && !grains()) {
             cut();
+        } else if (cut_with != std::pair { grain, hop }) {
+            cut();
+        }
+        speed_voices();
+        if (hearing && running && !running->is_active()) {
+            stop();
+            hearing = false;
+            retool();
         }
         if (extent != built) {
             layout(extent);

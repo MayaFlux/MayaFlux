@@ -16,6 +16,19 @@ namespace Detail {
             for (const auto& output : outputs) {
                 output->start(reading, offset);
             }
+        } else if constexpr (SliceShaped<Reading>) {
+            const Kakshya::Region& region = std::get<0>(reading);
+            const std::shared_ptr<const Kinesis::TimeMap> envelope = std::get<2>(reading);
+            auto output = outputs.begin();
+            for (const auto& level : std::get<1>(reading)) {
+                if (output == outputs.end()) {
+                    break;
+                }
+                if (static_cast<double>(level) > 0.0) {
+                    (*output)->start(region, offset, static_cast<double>(level), envelope);
+                }
+                ++output;
+            }
         } else {
             auto output = outputs.begin();
             for (const auto& level : reading.second) {

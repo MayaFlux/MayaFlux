@@ -17,14 +17,23 @@ namespace MayaFlux::Kriya {
 
 /**
  * @concept SliceReading
- * @brief What a slice_pattern starts at each step: a Region, or a pair of a Region and a level for each output
+ * @brief What a slice_pattern starts at each step: a Region; a pair of a Region and a level for each output; or a
+ *        tuple of a Region, a level for each output and the envelope the reading sounds under
  */
+template <typename Value>
+concept SliceShaped = requires(const Value& value) {
+    { std::get<0>(value) } -> std::convertible_to<const Kakshya::Region&>;
+    { *std::ranges::begin(std::get<1>(value)) } -> std::convertible_to<double>;
+    { std::get<2>(value) } -> std::convertible_to<std::shared_ptr<const Kinesis::TimeMap>>;
+};
+
 template <typename Value>
 concept SliceReading = std::convertible_to<const Value&, const Kakshya::Region&>
     || requires(const Value& value) {
            { value.first } -> std::convertible_to<const Kakshya::Region&>;
            { *std::ranges::begin(value.second) } -> std::convertible_to<double>;
-       };
+       }
+    || SliceShaped<Value>;
 
 /**
  * @brief A pattern whose steps start readings on pools of voices, each on its own frame
@@ -42,7 +51,9 @@ concept SliceReading = std::convertible_to<const Value&, const Kakshya::Region&>
  * on the first frame of the first block after it is added. Steps are at least a frame apart; the
  * seconds are summed and rounded once, so the spacing does not drift. A Region starts on every
  * output; a pair starts on output n at level n, skips a level of zero or less and outputs
- * past its levels. A step with no idle voice takes the one started longest ago.
+ * past its levels; a tuple starts as a pair does, each voice it starts under its envelope, which
+ * stays on the voice for the readings after it. A step with no idle voice takes the one started
+ * longest ago.
  *
  * Voices are processed in the same buffer pass, so a routine added after a SamplingPipeline is
  * built sounds every step one block after its frame, all alike.
