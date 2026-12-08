@@ -304,6 +304,28 @@ namespace {
         return out;
     }
 
+    /** The moved samples with each window's level brought back to what it was before the move. */
+    std::vector<double> level_kept(const std::vector<double>& before, std::vector<double> moved, const ContourStep& step)
+    {
+        const size_t windows = D::num_windows(std::min(before.size(), moved.size()), step.window_size, step.hop_size);
+        if (windows == 0) {
+            return moved;
+        }
+        const auto was = D::rms(before, windows, step.hop_size, step.window_size);
+        const auto is = D::rms(moved, windows, step.hop_size, step.window_size);
+        std::vector<double> restore(windows, 1.0);
+        for (size_t i = 0; i < windows; ++i) {
+            if (was[i] > 0.0 && is[i] > 0.0) {
+                restore[i] = was[i] / is[i];
+            }
+        }
+        const auto level = along(restore, moved.size(), step.window_size, step.hop_size);
+        for (size_t s = 0; s < moved.size(); ++s) {
+            moved[s] *= level[s];
+        }
+        return moved;
+    }
+
     /** Each magnitude raised to an exponent of its window, each window's level then restored. */
     std::vector<double> curved(const std::vector<double>& samples, const std::vector<double>& contour, const ContourStep& step)
     {
@@ -318,24 +340,7 @@ namespace {
                 ? samples[s]
                 : std::copysign(std::pow(std::abs(samples[s]), std::exp(per[s] * reach)), samples[s]);
         }
-
-        const size_t windows = D::num_windows(samples.size(), step.window_size, step.hop_size);
-        if (windows == 0) {
-            return shaped;
-        }
-        const auto before = D::rms(samples, windows, step.hop_size, step.window_size);
-        const auto after = D::rms(shaped, windows, step.hop_size, step.window_size);
-        std::vector<double> restore(windows, 1.0);
-        for (size_t i = 0; i < windows; ++i) {
-            if (before[i] > 0.0 && after[i] > 0.0) {
-                restore[i] = before[i] / after[i];
-            }
-        }
-        const auto level = along(restore, samples.size(), step.window_size, step.hop_size);
-        for (size_t s = 0; s < shaped.size(); ++s) {
-            shaped[s] *= level[s];
-        }
-        return shaped;
+        return level_kept(samples, std::move(shaped), step);
     }
 
     Channels moved_dynamics(Channels channels, uint32_t measured_channel, double rate, const Spans& grains, const ContourStep& step)
@@ -460,6 +465,91 @@ namespace {
         return out;
     }
 
+    /**
+     * The period in samples at every sample, from what was heard sharpened by refine_fundamental: linear between
+     * two heard periods, held from the nearer one next to a stretch with none, 0 inside such a stretch.
+     */
+    std::vector<double> periods_along(const Heard& heard, const std::vector<double>& samples, double rate)
+    {
+        std::vector<double> out(samples.size(), 0.0);
+        const size_t count = std::min(heard.positions.size(), heard.frequencies.size());
+        if (count == 0) {
+            return out;
+        }
+        std::vector<double> period(count, 0.0);
+        for (size_t i = 0; i < count; ++i) {
+            if (heard.frequencies[i] > 0.0) {
+                const double hz = D::refine_fundamental(samples, heard.positions[i], heard.frequencies[i], rate);
+                period[i] = hz > 0.0 ? rate / hz : 0.0;
+            }
+        }
+        size_t j = 0;
+        for (size_t s = 0; s < out.size(); ++s) {
+            while (j + 1 < count && heard.positions[j + 1] <= s) {
+                ++j;
+            }
+            if (s <= heard.positions[0] || j + 1 >= count) {
+                out[s] = s <= heard.positions[0] ? period[0] : period[count - 1];
+                continue;
+            }
+            const double a = period[j];
+            const double b = period[j + 1];
+            const auto from = static_cast<double>(heard.positions[j]);
+            const auto to = static_cast<double>(heard.positions[j + 1]);
+            const double along_span = (static_cast<double>(s) - from) / std::max(to - from, 1.0);
+            if (a > 0.0 && b > 0.0) {
+                out[s] = a + (b - a) * along_span;
+            } else {
+                out[s] = along_span < 0.5 ? a : b;
+            }
+        }
+        return out;
+    }
+
+    /**
+     * The two parts remixed: each window's odds of repeating energy against the rest moved by a factor of up to
+     * most_share either way, with their summed energy kept.
+     */
+    std::vector<double> remixed(const std::pair<std::vector<double>, std::vector<double>>& parts,
+        const std::vector<double>& contour, const ContourStep& step)
+    {
+        const auto& [periodic, aperiodic] = parts;
+        std::vector<double> out(periodic.size());
+        for (size_t i = 0; i < out.size(); ++i) {
+            out[i] = periodic[i] + aperiodic[i];
+        }
+        if (still(contour)) {
+            return out;
+        }
+        const size_t windows = D::num_windows(out.size(), step.window_size, step.hop_size);
+        if (windows == 0) {
+            return out;
+        }
+        const auto repeating = D::rms(periodic, windows, step.hop_size, step.window_size);
+        const auto rest = D::rms(aperiodic, windows, step.hop_size, step.window_size);
+        const double reach = std::log(step.most_share);
+        std::vector<double> lift(windows, 1.0);
+        std::vector<double> keep(windows, 1.0);
+        for (size_t i = 0; i < windows && i < contour.size(); ++i) {
+            const double ep = repeating[i] * repeating[i];
+            const double ea = rest[i] * rest[i];
+            if (contour[i] == 0.0 || !(ep > 0.0) || !(ea > 0.0)) {
+                continue;
+            }
+            const double share = ep / (ep + ea);
+            const double odds = (ep / ea) * std::exp(contour[i] * reach);
+            const double moved = odds / (1.0 + odds);
+            lift[i] = std::sqrt(moved / share);
+            keep[i] = std::sqrt((1.0 - moved) / (1.0 - share));
+        }
+        const auto lifted = along(lift, out.size(), step.window_size, step.hop_size);
+        const auto kept = along(keep, out.size(), step.window_size, step.hop_size);
+        for (size_t i = 0; i < out.size(); ++i) {
+            out[i] = lifted[i] * periodic[i] + kept[i] * aperiodic[i];
+        }
+        return out;
+    }
+
     std::vector<double> ratios_of(const std::vector<double>& contour, size_t samples, const ContourStep& step)
     {
         auto per = along(contour, samples, step.window_size, step.hop_size);
@@ -474,8 +564,24 @@ namespace {
         const auto& source = channels[measured_channel];
         Heard heard;
         const auto how = static_cast<PitchedMove>(step.pitched_move);
-        if (how == PitchedMove::PERIODS) {
+        if (how == PitchedMove::PERIODS || how == PitchedMove::PERIODIC_SHARE) {
             heard = step.pitch_weights.empty() ? heard_by_repetition(source, rate, step) : heard_by_model(source, rate, step);
+        }
+
+        if (how == PitchedMove::PERIODIC_SHARE) {
+            constexpr uint32_t k_periods = 4;
+            const auto period_at = periods_along(heard, source, rate);
+            const auto parts = D::pitch_scaled_split(source, period_at, k_periods, step.hop_size);
+            const Move share = [&](const std::vector<double>&, const std::vector<double>& u) { return remixed(parts, u, step); };
+            const auto aim = aim_of(step, source, rate, grains);
+            const auto contour = searched(step, aim, source, rate, share,
+                std::vector<double>(aim.windows, -1.0), std::vector<double>(aim.windows, 1.0));
+            for (size_t c = 0; c < channels.size(); ++c) {
+                channels[c] = c == measured_channel
+                    ? remixed(parts, contour, step)
+                    : remixed(D::pitch_scaled_split(channels[c], period_at, k_periods, step.hop_size), contour, step);
+            }
+            return channels;
         }
 
         const Move move = [&](const std::vector<double>& x, const std::vector<double>& u) {
@@ -485,9 +591,9 @@ namespace {
             const auto ratios = ratios_of(u, x.size(), step);
             switch (how) {
             case PitchedMove::RESAMPLED_WINDOWS:
-                return D::resampled_overlap_add(x, ratios, step.window_size, step.hop_size);
+                return level_kept(x, D::resampled_overlap_add(x, ratios, step.window_size, step.hop_size), step);
             case PitchedMove::SCALED_BINS:
-                return D::frequency_scale(x, ratios, step.window_size, step.hop_size);
+                return level_kept(x, D::frequency_scale(x, ratios, step.window_size, step.hop_size), step);
             case PitchedMove::PERIODS:
             default: {
                 std::vector<double> targets(heard.positions.size(), 0.0);
@@ -498,7 +604,7 @@ namespace {
                 }
                 auto out = D::pitch_synchronous_overlap_add(x, heard.positions, heard.frequencies, rate, 1.0, 1.0, targets);
                 out.resize(x.size(), 0.0);
-                return out;
+                return level_kept(x, std::move(out), step);
             }
             }
         };
@@ -743,6 +849,20 @@ namespace {
         return channels;
     }
 
+    /** The steps to make: those given, or one of the selected family with Granular's defaults. */
+    std::vector<ContourStep> steps_of(const ContourTransformerConfig& config)
+    {
+        if (!config.steps.empty()) {
+            return config.steps;
+        }
+        ContourStep step;
+        step.quantity = config.operation;
+        if (static_cast<ContourQuantity>(config.operation) == ContourQuantity::PITCHED) {
+            step.measures = { { .by = MeasuredBy::ENERGY, .energy = EnergyMethod::ZERO_CROSSING } };
+        }
+        return { step };
+    }
+
     void refuse(std::string_view why)
     {
         error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
@@ -814,9 +934,12 @@ namespace {
         if (how == PitchedMove::SCALED_BINS && !spectral_window) {
             refuse("SCALED_BINS needs a window that is a power of two from 64 and a hop of at most half of it");
         }
-        if (how == PitchedMove::PERIODS && step.pitch_weights.empty()
-            && !(step.low_frequency > 0.0 && step.high_frequency > step.low_frequency)) {
-            refuse("PERIODS by autocorrelation needs 0 < low_frequency < high_frequency");
+        const bool hears = how == PitchedMove::PERIODS || how == PitchedMove::PERIODIC_SHARE;
+        if (hears && step.pitch_weights.empty() && !(step.low_frequency > 0.0 && step.high_frequency > step.low_frequency)) {
+            refuse("PERIODS and PERIODIC_SHARE by autocorrelation need 0 < low_frequency < high_frequency");
+        }
+        if (how == PitchedMove::PERIODIC_SHARE && (!(step.most_share >= 1.0) || !std::isfinite(step.most_share))) {
+            refuse("PERIODIC_SHARE most_share must be a number of at least 1");
         }
     }
 
@@ -824,10 +947,7 @@ namespace {
 
 ContourTransformer::ContourTransformer(ContourTransformerConfig config)
 {
-    if (config.steps.empty()) {
-        refuse("there is no step");
-    }
-    for (const auto& step : config.steps) {
+    for (const auto& step : steps_of(config)) {
         validate(step);
     }
     set_config(std::move(config));
@@ -850,7 +970,7 @@ ContourTransformer::output_type ContourTransformer::transform_implementation(inp
 
     const auto grains = stretches_of(input.data);
     const double rate = std::max<double>(sound->get_sample_rate(), 1.0);
-    for (const auto& step : cfg.steps) {
+    for (const auto& step : steps_of(cfg)) {
         switch (static_cast<ContourQuantity>(step.quantity)) {
         case ContourQuantity::PITCHED:
             channels = moved_pitched(std::move(channels), cfg.channel, rate, grains, step);

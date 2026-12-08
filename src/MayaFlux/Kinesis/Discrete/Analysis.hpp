@@ -533,16 +533,19 @@ namespace MayaFlux::Kinesis::Discrete {
  *
  * Of every series q with sum_k w_rk q_k = t_r for each row r, the one of least
  * relative entropy to the given series is the series times exp(sum_r lambda_r w_rk).
- * Lambda is found by damped Newton steps on the convex dual, each row first
- * scaled to a largest weight of 1 and its multiplier held to [-most, most], so a
- * target out of reach ends as near as the bound allows. Rows that repeat one
- * another are solved together. Centroids and other ratios are rows too: a mean
- * index of c over the series is the row k - c with target 0.
+ * Lambda is found by Levenberg-Marquardt steps on the convex dual, so rows that
+ * repeat or sum to one another and rows over values near 0 are solved together.
+ * The relative entropy is held to most: a target out of reach, or one that asks
+ * for weight where the series has almost none, ends where the change reaches it.
+ * It is measured with both series taken over the given one's total, and weighs
+ * each value by how much it holds, so values near 0 may take large gains at
+ * little cost. Centroids and other ratios are rows too: a mean index of c over
+ * the series is the row k - c with target 0.
  *
  * @param series  Values to weight, as a power spectrum; negative values count as 0
  * @param rows    Rows of series.size() weights, row major
  * @param targets One per row
- * @param most    Bound on each multiplier, on its row scaled to a largest weight of 1
+ * @param most    Greatest relative entropy of the weighted series from the series, in nats
  * @return One gain per value of series; all 1 for a series with no positive value,
  *         or rows that do not hold series.size() weights per target
  */

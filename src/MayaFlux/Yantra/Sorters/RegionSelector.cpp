@@ -60,9 +60,9 @@ std::vector<double> measure_windows(const RegionMeasure& measure, const std::vec
         settings.method = method;
         settings.window_size = window;
         settings.hop_size = hop;
-        if (GpuEnergyAnalyzer<>::runs_on_device(settings)
-            && GpuEnergyAnalyzer<>::fitness(DataIO { std::vector<Kakshya::DataVariant> { samples } }) > 1.0F) {
-            return windowed<GpuEnergyAnalyzer<>, EnergyAnalyzerConfig>(samples, method,
+        if (StandardGpuEnergyAnalyzer::runs_on_device(settings)
+            && StandardGpuEnergyAnalyzer::fitness(DataIO { std::vector<Kakshya::DataVariant> { samples } }) > 1.0F) {
+            return windowed<StandardGpuEnergyAnalyzer, EnergyAnalyzerConfig>(samples, method,
                 window, hop, sample_rate, &EnergyAnalysis::channels, &ChannelEnergy::energy_values);
         }
         return windowed<StandardEnergyAnalyzer, EnergyAnalyzerConfig>(samples, method,

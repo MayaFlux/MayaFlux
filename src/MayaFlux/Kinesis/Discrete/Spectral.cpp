@@ -648,6 +648,89 @@ std::vector<double> frequency_scale(
     return { edited.begin() + N, edited.begin() + N + static_cast<std::ptrdiff_t>(src.size()) };
 }
 
+std::pair<std::vector<double>, std::vector<double>> pitch_scaled_split(
+    std::span<const double> src,
+    std::span<const double> period_at,
+    uint32_t periods,
+    uint32_t hop_size)
+{
+    const size_t size = src.size();
+    std::vector<double> periodic(size, 0.0);
+    std::vector<double> aperiodic(src.begin(), src.end());
+    if (size == 0 || period_at.empty() || hop_size == 0) {
+        return { periodic, aperiodic };
+    }
+    const uint32_t least = std::max(periods, 2U);
+    const auto reach = static_cast<double>(2 * hop_size);
+
+    std::vector<double> summed_periodic(size, 0.0);
+    std::vector<double> summed_signal(size, 0.0);
+    std::vector<double> summed_taper(size, 0.0);
+
+    Eigen::FFT<double> fft;
+    Eigen::VectorXd frame;
+    Eigen::VectorXcd spectrum;
+    Eigen::VectorXcd harmonic;
+    Eigen::VectorXd restored;
+
+    for (size_t centre = 0; centre < size; centre += hop_size) {
+        const double tau = period_at[std::min(centre, period_at.size() - 1)];
+        const bool pitched = std::isfinite(tau) && tau >= 2.0;
+        const double spanned = pitched
+            ? std::max(static_cast<double>(least), std::ceil(reach / tau)) * tau
+            : reach * 2.0;
+        const auto n = static_cast<size_t>(std::max(2.0, std::round(spanned)));
+        const auto first = static_cast<std::ptrdiff_t>(centre) - static_cast<std::ptrdiff_t>(n / 2);
+
+        frame.resize(static_cast<Eigen::Index>(n));
+        std::vector<double> taper(n);
+        for (size_t k = 0; k < n; ++k) {
+            taper[k] = 0.5 * (1.0 - std::cos(k_tau * static_cast<double>(k) / static_cast<double>(n)));
+            const std::ptrdiff_t at = first + static_cast<std::ptrdiff_t>(k);
+            const double sample = at >= 0 && at < static_cast<std::ptrdiff_t>(size) ? src[static_cast<size_t>(at)] : 0.0;
+            frame(static_cast<Eigen::Index>(k)) = sample * taper[k];
+        }
+
+        std::vector<double> voiced(n, 0.0);
+        if (pitched) {
+            fft.fwd(spectrum, frame);
+            harmonic = Eigen::VectorXcd::Zero(static_cast<Eigen::Index>(n));
+            const double per_harmonic = static_cast<double>(n) / tau;
+            for (size_t h = 1;; ++h) {
+                const auto k = static_cast<size_t>(std::llround(static_cast<double>(h) * per_harmonic));
+                if (k == 0 || 2 * k > n) {
+                    break;
+                }
+                harmonic(static_cast<Eigen::Index>(k)) = 2.0 * spectrum(static_cast<Eigen::Index>(k));
+                harmonic(static_cast<Eigen::Index>((n - k) % n)) = 2.0 * spectrum(static_cast<Eigen::Index>((n - k) % n));
+            }
+            fft.inv(restored, harmonic);
+            for (size_t k = 0; k < n; ++k) {
+                voiced[k] = restored(static_cast<Eigen::Index>(k)) * taper[k];
+            }
+        }
+
+        for (size_t k = 0; k < n; ++k) {
+            const std::ptrdiff_t at = first + static_cast<std::ptrdiff_t>(k);
+            if (at < 0 || at >= static_cast<std::ptrdiff_t>(size)) {
+                continue;
+            }
+            const auto i = static_cast<size_t>(at);
+            summed_periodic[i] += voiced[k];
+            summed_signal[i] += frame(static_cast<Eigen::Index>(k));
+            summed_taper[i] += taper[k];
+        }
+    }
+
+    for (size_t i = 0; i < size; ++i) {
+        if (summed_taper[i] > 1e-12) {
+            periodic[i] = summed_periodic[i] / summed_taper[i];
+            aperiodic[i] = summed_signal[i] / summed_taper[i] - periodic[i];
+        }
+    }
+    return { periodic, aperiodic };
+}
+
 std::vector<double> spectral_projection(
     std::span<const double> src,
     uint32_t window_size,

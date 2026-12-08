@@ -911,38 +911,43 @@ std::vector<double> exponential_tilt(
         t(static_cast<Eigen::Index>(r)) = usable ? targets[r] / (scale * total) : 0.0;
     }
 
-    const auto dual = [&](const Eigen::VectorXd& lambda, Eigen::VectorXd& q) {
-        q = s.array() * (w.transpose() * lambda).array().exp();
+    const auto dual = [&](const Eigen::VectorXd& lambda, Eigen::VectorXd& q, double& entropy) {
+        const Eigen::VectorXd exponent = w.transpose() * lambda;
+        q = s.array() * exponent.array().exp();
+        entropy = q.dot(exponent) - q.sum() + 1.0;
         return q.sum() - lambda.dot(t);
     };
 
     Eigen::VectorXd lambda = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(m));
     Eigen::VectorXd q;
-    double value = dual(lambda, q);
-    constexpr uint32_t k_steps = 100;
-    constexpr uint32_t k_halvings = 40;
+    double entropy = 0.0;
+    double value = dual(lambda, q, entropy);
+    double damping = -1.0;
+    constexpr uint32_t k_steps = 200;
+    constexpr uint32_t k_tries = 60;
+    const Eigen::MatrixXd identity = Eigen::MatrixXd::Identity(static_cast<Eigen::Index>(m), static_cast<Eigen::Index>(m));
     for (uint32_t step = 0; step < k_steps; ++step) {
         const Eigen::VectorXd gradient = w * q - t;
-        if (gradient.lpNorm<Eigen::Infinity>() <= 1e-13) {
+        if (gradient.lpNorm<Eigen::Infinity>() <= 1e-12) {
             break;
         }
-        Eigen::MatrixXd hessian = w * q.asDiagonal() * w.transpose();
-        hessian.diagonal().array() += 1e-12 * std::max(hessian.trace() / static_cast<double>(m), 1e-300);
-        const Eigen::VectorXd direction = -hessian.ldlt().solve(gradient);
-        if (!direction.allFinite()) {
-            break;
+        const Eigen::MatrixXd hessian = w * q.asDiagonal() * w.transpose();
+        if (damping < 0.0) {
+            damping = 1e-3 * std::max(hessian.trace() / static_cast<double>(m), 1e-300);
         }
 
         bool moved = false;
-        double length = 1.0;
-        for (uint32_t h = 0; h < k_halvings; ++h, length *= 0.5) {
-            const Eigen::VectorXd next = (lambda + length * direction).cwiseMax(-most).cwiseMin(most);
+        for (uint32_t tries = 0; tries < k_tries; ++tries, damping *= 10.0) {
+            const Eigen::VectorXd next = lambda - (hessian + damping * identity).ldlt().solve(gradient);
             Eigen::VectorXd q_next;
-            const double next_value = dual(next, q_next);
-            if (std::isfinite(next_value) && next_value < value) {
+            double next_entropy = 0.0;
+            const double next_value = dual(next, q_next, next_entropy);
+            if (std::isfinite(next_value) && next_value < value && next_entropy <= most) {
                 lambda = next;
                 q = std::move(q_next);
                 value = next_value;
+                entropy = next_entropy;
+                damping = std::max(damping / 10.0, 1e-15);
                 moved = true;
                 break;
             }

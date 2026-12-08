@@ -17,7 +17,7 @@ namespace MayaFlux::Yantra::Granular {
  * @brief How a ContourStep moves the sound.
  */
 enum class ContourQuantity : uint8_t {
-    PITCHED, ///< By a ratio of frequency, as the step's PitchedMove says
+    PITCHED, ///< As the step's PitchedMove says, each window keeping its level
     DYNAMICS, ///< By a gain, a curve on each sample's magnitude that keeps the level, and a gain again
     PROJECTIONS ///< By Kinesis::Discrete::exponential_tilt of each window's power onto rows
 };
@@ -29,7 +29,8 @@ enum class ContourQuantity : uint8_t {
 enum class PitchedMove : uint8_t {
     PERIODS, ///< Periods overlap added at the new spacing; resonances stay where they are
     RESAMPLED_WINDOWS, ///< Each window read at the ratio where it was; resonances move with the period
-    SCALED_BINS ///< Every bin carried to its frequency times the ratio; resonances move with the partials
+    SCALED_BINS, ///< Every bin carried to its frequency times the ratio; resonances move with the partials
+    PERIODIC_SHARE ///< What repeats at the period raised or lowered against the rest, their summed energy kept; a sound becomes only as clean as its periodic part, which keeps what of the rest falls on the harmonic bins
 };
 
 /**
@@ -54,16 +55,18 @@ struct ContourStep {
     /** PITCHED and DYNAMICS: moves tried in each round of the search, odd so that no move is one of them. */
     uint32_t candidates { 9 };
     /** PITCHED: how the ratio is applied. */
-    Reflect::EnumByte<PitchedMove> pitched_move { PitchedMove::PERIODS };
+    Reflect::EnumByte<PitchedMove> pitched_move { PitchedMove::RESAMPLED_WINDOWS };
     /** PITCHED: greatest move either way, in octaves. */
     double most_octaves { 2.0 };
-    /** PERIODS: SwiftF0 weights the periods are heard with; empty hears them by autocorrelation. */
+    /** PERIODIC_SHARE: greatest factor, either way, on the odds of a window's repeating energy against the rest. */
+    double most_share { 1000.0 };
+    /** PERIODS and PERIODIC_SHARE: SwiftF0 weights the periods are heard with; empty hears them by autocorrelation. */
     std::string pitch_weights;
-    /** PERIODS by autocorrelation: lowest repetition searched, in Hz. */
+    /** PERIODS and PERIODIC_SHARE by autocorrelation: lowest repetition searched, in Hz. */
     double low_frequency { 60.0 };
-    /** PERIODS by autocorrelation: highest repetition searched, in Hz. */
+    /** PERIODS and PERIODIC_SHARE by autocorrelation: highest repetition searched, in Hz. */
     double high_frequency { 1000.0 };
-    /** PERIODS: strength, or SwiftF0 confidence, below which a stretch has no period and keeps its own. */
+    /** PERIODS and PERIODIC_SHARE: strength, or SwiftF0 confidence, below which a stretch has no period and keeps its own. */
     double confidence_threshold { 0.5 };
     /** DYNAMICS: greatest gain, its inverse the least, over all of the step's gains together. */
     double most_gain { 8.0 };
@@ -75,7 +78,7 @@ struct ContourStep {
     std::vector<double> band_edges { 0.0, 0.25, 0.5, 1.0 };
     /** PROJECTIONS: rows after the first are matched as shares of the first, which is held, so each window keeps its own amount of it. */
     bool as_ratios { true };
-    /** PROJECTIONS: bound on each multiplier of the tilt. */
+    /** PROJECTIONS: greatest change a window takes, as relative entropy in nats from its own power spectrum. */
     double most_tilt { 8.0 };
 };
 
@@ -86,8 +89,10 @@ MF_DESCRIBE(ContourStep)
  * @brief Settings of ContourTransformer, stored whole in the operation's facets.
  */
 struct ContourTransformerConfig : TransformerConfig {
-    /** The moves, made in order. */
-    std::vector<ContourStep> steps { ContourStep {} };
+    /** With no steps, the family of the one step made, with Granular's defaults for it; a grammar selects it by this. */
+    Reflect::EnumByte<ContourQuantity> operation { ContourQuantity::DYNAMICS };
+    /** The moves, made in order; operation is not read while there are any. */
+    std::vector<ContourStep> steps;
     /** Channel measured; every channel is moved alike. */
     uint32_t channel { 0 };
 };
@@ -116,6 +121,13 @@ MF_DESCRIBE(ContourTransformerConfig)
  * Grains with no container fail the transformer's validation and are passed
  * through untransformed, with a warning. The answer is the moved channels.
  *
+ * It is not in make_default_registry(): add it to a registry with
+ * registry.add<Granular::ContourTransformer>(), for Voiced through
+ * VoicedOptions::operations. Once added, a grammar resolves it by a
+ * ContourQuantity, which makes one step of that family with Granular's
+ * defaults: DYNAMICS matches RMS, PITCHED matches the crossing rate through
+ * resampled windows, PROJECTIONS matches SpectralAnalyzer's rows as shares.
+ *
  * @code
  * ContourStep pitched;
  * pitched.quantity = ContourQuantity::PITCHED;
@@ -135,7 +147,7 @@ public:
 
     /**
      * @brief Construct from its settings.
-     * @throws std::invalid_argument For no steps, or a step whose settings cannot move: see ContourStep.
+     * @throws std::invalid_argument For a step whose settings cannot move: see ContourStep.
      */
     MAYAFLUX_API explicit ContourTransformer(ContourTransformerConfig config = {});
 

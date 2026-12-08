@@ -358,6 +358,36 @@ MAYAFLUX_API void phase_vocoder_rephase(
     uint32_t window_size = 1024,
     uint32_t hop_size = 256);
 
+/**
+ * @brief Split a signal into what repeats at its period and the rest, by the pitch-scaled harmonic filter.
+ *
+ * Windows are centred every hop_size samples. Each spans a whole number of the
+ * period at its centre, at least `periods` and enough to reach the next two
+ * centres, under a periodic Hann taper, so the harmonics of the period fall on
+ * known bins of its transform. Those bins, doubled for the taper's mean of one
+ * half, are the periodic part, and what is left of the window is the aperiodic
+ * part. Both are overlap added and divided by the summed tapers, so they sum to
+ * the signal. A window with no period, or one under 2 samples, is all aperiodic.
+ * After Jackson and Shadle, "Pitch-scaled estimation of simultaneous voiced and
+ * turbulence-noise components in speech", IEEE TSAP 2001, which takes 4 periods.
+ *
+ * The period must be right. One an octave too short leaves the odd harmonics in
+ * the aperiodic part; one an octave too long keeps them all but lets the rest in
+ * at the bins between them.
+ *
+ * @param src       Input samples
+ * @param period_at Period in samples, fractional, at each sample of src, the last held past its end;
+ *                  0 or less where there is none, and empty for none anywhere
+ * @param periods   Least whole periods a window spans, at least 2
+ * @param hop_size  Samples between window centres, at least 1
+ * @return          The periodic part and the aperiodic part, each as long as src
+ */
+[[nodiscard]] MAYAFLUX_API std::pair<std::vector<double>, std::vector<double>> pitch_scaled_split(
+    std::span<const double> src,
+    std::span<const double> period_at,
+    uint32_t periods = 4,
+    uint32_t hop_size = 256);
+
 // ============================================================================
 // Spectral projections
 // ============================================================================

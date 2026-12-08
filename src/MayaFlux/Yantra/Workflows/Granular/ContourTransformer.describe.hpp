@@ -21,6 +21,7 @@ struct Description<::MayaFlux::Yantra::Granular::ContourStep> {
             Member<&::MayaFlux::Yantra::Granular::ContourStep::candidates> { "candidates" },
             Member<&::MayaFlux::Yantra::Granular::ContourStep::pitched_move> { "pitched_move" },
             Member<&::MayaFlux::Yantra::Granular::ContourStep::most_octaves> { "most_octaves" },
+            Member<&::MayaFlux::Yantra::Granular::ContourStep::most_share> { "most_share" },
             Member<&::MayaFlux::Yantra::Granular::ContourStep::pitch_weights> { "pitch_weights" },
             Member<&::MayaFlux::Yantra::Granular::ContourStep::low_frequency> { "low_frequency" },
             Member<&::MayaFlux::Yantra::Granular::ContourStep::high_frequency> { "high_frequency" },
@@ -46,6 +47,7 @@ struct Description<::MayaFlux::Yantra::Granular::ContourTransformerConfig> {
             Member<&::MayaFlux::Yantra::Granular::ContourTransformerConfig::quality> { "quality" },
             Member<&::MayaFlux::Yantra::Granular::ContourTransformerConfig::scope> { "scope" },
             Member<&::MayaFlux::Yantra::Granular::ContourTransformerConfig::intensity> { "intensity" },
+            Member<&::MayaFlux::Yantra::Granular::ContourTransformerConfig::operation> { "operation" },
             Member<&::MayaFlux::Yantra::Granular::ContourTransformerConfig::steps> { "steps" },
             Member<&::MayaFlux::Yantra::Granular::ContourTransformerConfig::channel> { "channel" },
         };
