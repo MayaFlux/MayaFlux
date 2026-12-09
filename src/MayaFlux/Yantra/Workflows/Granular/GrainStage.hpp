@@ -14,6 +14,14 @@
 namespace MayaFlux::Yantra::Granular {
 
 /**
+ * @brief The colour a grain takes for a place along a scale, from deep blue through violet and magenta to pale pink.
+ *
+ * A ramp apart from the waveform's colours, which come from what a stretch holds, so what is read from a grain's
+ * colour is not mistaken for what the waveform shows. Positions outside 0 to 1 take the colour of the nearer end.
+ */
+[[nodiscard]] MAYAFLUX_API glm::vec3 grain_ramp(float unit);
+
+/**
  * @class GrainStage
  * @brief A source's waveform over the grains cut from it, joined by ribbons to where those grains land, over what
  *        each output makes.
@@ -26,7 +34,15 @@ namespace MayaFlux::Yantra::Granular {
  * it uses twice has two ribbons, and ribbons that cross are grains that changed their order.
  *
  * Pointing at a laid grain brightens its ribbon and the grain it was cut from; pointing at a cut grain brightens the
- * ribbon of each grain made of it. A left press on the waveform gives the frame to sought and a press on a laid grain
+ * ribbon of each grain made of it. Either also stands a card between the strips: the samples of the grain under the
+ * window it is sounded with, in its colour, and for a laid grain a bar for its level on each output. A press on a laid
+ * grain takes it and selects it. Grains wide enough on screen are drawn as the window they sound under, narrower ones
+ * as blocks.
+ *
+ * A grain is selected in either strip, and a grain cut from the source and each laid from it are one grain, by its
+ * number in the list. A press selects the grain pressed, with Shift added or taken from those selected; a press where
+ * none lies clears the selection; a drag along a strip selects every grain it crosses. The selected stand out in both
+ * strips and their ribbons are lit, and the card of the one selected last stays up. A left press on the waveform gives the frame to sought and a press on a laid grain
  * gives its number to taken. The wheel zooms either part about the pointer and a middle drag moves along it.
  * Whoever holds it calls draw() once a frame. Use it from the graphics thread, hold it by shared_ptr, build() it and
  * clear() it before letting go.
@@ -50,8 +66,11 @@ public:
     using Scatter = std::function<std::tuple<std::vector<Placed>, uint64_t, std::optional<uint64_t>,
         std::shared_ptr<const std::vector<std::vector<double>>>>()>;
 
-    /** @brief The frames [first, end) of each grain cut from the source, in the list's order. */
-    using Cut = std::function<std::vector<Common::Stretch>()>;
+    /**
+     * @brief The frames [first, end) of each grain cut from the source, in the list's order, and the colour of each.
+     *        A grain with no colour is grey.
+     */
+    using Cut = std::function<std::pair<std::vector<Common::Stretch>, std::vector<glm::vec3>>()>;
 
     /** @brief The frame grains are followed around, once one is set. */
     using Place = std::function<std::optional<uint64_t>()>;
@@ -81,6 +100,18 @@ public:
     /** @brief Given the number in the list of the grain a press on a laid grain or an output took. */
     std::function<void(size_t)> taken;
 
+    /** @brief Called when the selection changed. */
+    std::function<void()> selected;
+
+    /** @brief The numbers in the list of the grains selected, in order. */
+    [[nodiscard]] const std::vector<size_t>& selection() const { return m_selection; }
+
+    /** @brief Select these grains, the last shown on the card, and none for an empty list. Numbers past the cut are dropped as it is drawn. */
+    void select(const std::vector<size_t>& numbers);
+
+    /** @brief Show a key of the ramp the grains are coloured by, beside the first ruler, or not. */
+    void key(bool shown);
+
     /** @brief Lay out in a box of the surface and draw. */
     void build(const Kinesis::AABB2D& box);
 
@@ -93,6 +124,9 @@ public:
     /** @brief Where a part is, or nothing before build() and after clear(). */
     [[nodiscard]] std::optional<Kinesis::AABB2D> area(Part part) const;
 
+    /** @brief Where the card of the grain pointed at or kept is, or nothing while there is none. */
+    [[nodiscard]] std::optional<Kinesis::AABB2D> card() const { return m_card_box; }
+
     /** @brief The frames [first, end) of the source the waveform shows. */
     [[nodiscard]] Common::Stretch shown_of_source() const;
 
@@ -101,6 +135,9 @@ public:
 
 private:
     void listen(const Kinesis::AABB2D& box, bool source_side);
+    void assign(std::vector<size_t> numbers, std::optional<size_t> focus);
+    void pick(std::optional<size_t> number, bool more);
+    [[nodiscard]] uint64_t frame_in(const Kinesis::AABB2D& box, const Common::Stretch& view, float x) const;
     void relabel_rulers();
     void draw_waveform();
 
@@ -129,6 +166,13 @@ private:
     Portal::Forma::Mapped<std::vector<float>> m_wave;
     Portal::Forma::Mapped<std::vector<float>> m_ribbons;
     Portal::Forma::Mapped<std::vector<float>> m_boxes;
+    Portal::Forma::Mapped<std::vector<float>> m_card;
+    std::optional<Kinesis::AABB2D> m_card_box;
+    std::vector<size_t> m_selection;
+    std::optional<size_t> m_focus; ///< The grain selected last, whose card stays up
+    std::optional<std::pair<float, float>> m_band; ///< Across, where a drag along a strip began and now is
+    bool m_band_source { false }; ///< Whether that strip is the cuts
+    bool m_keyed { false };
     std::vector<uint32_t> m_elements;
     std::vector<Common::View::Label> m_source_ruler;
     std::vector<Common::View::Label> m_laid_ruler;
@@ -137,8 +181,6 @@ private:
     std::vector<float> m_wave_state;
     std::tuple<const void*, Common::Stretch, size_t> m_columns_for {};
     std::vector<std::vector<std::pair<float, float>>> m_columns;
-    std::vector<glm::vec3> m_cut_tints; ///< The colour of each cut grain's stretch, made again when the cut changes
-    std::pair<size_t, uint64_t> m_cut_tints_for { SIZE_MAX, 0 };
 
     std::vector<Placed> m_last_laid;
     std::vector<size_t> m_laid_rows;

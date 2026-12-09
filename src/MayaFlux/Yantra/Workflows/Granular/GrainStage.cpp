@@ -67,6 +67,15 @@ namespace {
 
 }
 
+glm::vec3 grain_ramp(float unit)
+{
+    constexpr std::array<glm::vec3, 5> stops { { { 0.10F, 0.12F, 0.50F }, { 0.33F, 0.22F, 0.85F }, { 0.72F, 0.30F, 0.85F }, { 0.96F, 0.50F, 0.72F }, { 1.0F, 0.88F, 0.92F } } };
+    const float at = std::clamp(unit, 0.0F, 1.0F) * static_cast<float>(stops.size() - 1);
+    const auto below = std::min(static_cast<size_t>(at), stops.size() - 1);
+    const auto above = std::min(below + 1, stops.size() - 1);
+    return glm::mix(stops[below], stops[above], at - static_cast<float>(below));
+}
+
 GrainStage::GrainStage(Forma::Surface surface, std::shared_ptr<Common::AudioSource> source, Voices voices, Scatter scatter,
     Cut cut, Place place)
     : m_surface(std::move(surface))
@@ -155,6 +164,7 @@ void GrainStage::build(const Kinesis::AABB2D& box)
         Topology::LINE_LIST);
 
     m_boxes = shape(m_surface, m_elements, Forma::Geometry::tinted_boxes(m_metrics.pixel, 0.0F), Topology::TRIANGLE_LIST);
+    m_card = shape(m_surface, m_elements, Forma::Geometry::tinted_lines(1.0F), Topology::LINE_LIST);
 
     const auto ruler = [this](const Kinesis::AABB2D& at, std::vector<View::Label>& into) {
         const float cell = at.width() / static_cast<float>(k_ticks);
@@ -183,6 +193,8 @@ void GrainStage::clear()
     m_hover_laid.reset();
     m_hover_cut.reset();
     m_held.reset();
+    m_band.reset();
+    m_card_box.reset();
     m_built = false;
 }
 
@@ -280,16 +292,119 @@ void GrainStage::listen(const Kinesis::AABB2D& box, bool source_side)
         }
     });
     ctx.on_press(id, IO::MouseButtons::Left, [this, source_side](uint32_t, glm::vec2 at) {
+        const bool more = has_flag(m_surface.ctx().modifiers(), IO::Modifiers::Shift);
         if (source_side) {
-            if (at.y >= m_waveform_box.min.y && sought) {
-                const Stretch view = shown_of_source();
-                const double across = std::clamp(static_cast<double>((at.x - m_waveform_box.min.x) / std::max(m_waveform_box.width(), 1.0e-6F)), 0.0, 1.0);
-                sought(static_cast<uint64_t>(static_cast<double>(view.first) + across * static_cast<double>(view.second - view.first)));
+            if (at.y >= m_waveform_box.min.y) {
+                if (sought) {
+                    sought(frame_in(m_waveform_box, shown_of_source(), at.x));
+                }
+            } else if (m_hover_cut) {
+                pick(*m_hover_cut, more);
+            } else if (!more) {
+                pick(std::nullopt, false);
             }
-        } else if (m_hover_laid && *m_hover_laid < m_last_laid.size() && taken) {
-            taken(std::get<5>(m_last_laid[*m_hover_laid]));
+        } else if (m_hover_laid && *m_hover_laid < m_last_laid.size()) {
+            const size_t number = std::get<5>(m_last_laid[*m_hover_laid]);
+            pick(number, more);
+            if (!more && taken) {
+                taken(number);
+            }
+        } else if (!more) {
+            pick(std::nullopt, false);
         }
     });
+    ctx.on_drag_begin(id, IO::MouseButtons::Left, [this, source_side](uint32_t, glm::vec2 at) {
+        const auto& strip = source_side ? m_cuts_box : m_laid_box;
+        if (at.y >= strip.min.y && at.y <= strip.max.y) {
+            m_band = std::pair { at.x, at.x };
+            m_band_source = source_side;
+        }
+    });
+    ctx.on_drag(id, IO::MouseButtons::Left, [this](uint32_t, glm::vec2 at) {
+        if (m_band) {
+            m_band->second = at.x;
+            draw();
+        }
+    });
+    ctx.on_drag_end(id, IO::MouseButtons::Left, [this, source_side](uint32_t, glm::vec2) {
+        if (!m_band) {
+            return;
+        }
+        const auto [from, to] = *m_band;
+        m_band.reset();
+        if (std::abs(to - from) <= 4.0F * m_metrics.pixel.x) {
+            draw();
+            return;
+        }
+        const auto& strip = source_side ? m_cuts_box : m_laid_box;
+        const Stretch view = source_side ? shown_of_source() : shown_of_laid();
+        const uint64_t first = frame_in(strip, view, std::min(from, to));
+        const uint64_t last = frame_in(strip, view, std::max(from, to));
+        std::vector<size_t> numbers;
+        if (source_side) {
+            for (size_t k = 0; k < m_last_cut.size(); ++k) {
+                if (m_last_cut[k].second > first && m_last_cut[k].first <= last) {
+                    numbers.push_back(k);
+                }
+            }
+        } else {
+            for (const auto& grain : m_last_laid) {
+                const Stretch& span = std::get<0>(grain);
+                if (span.second > first && span.first <= last) {
+                    numbers.push_back(std::get<5>(grain));
+                }
+            }
+        }
+        if (has_flag(m_surface.ctx().modifiers(), IO::Modifiers::Shift)) {
+            numbers.insert(numbers.end(), m_selection.begin(), m_selection.end());
+        }
+        const std::optional<size_t> focus = numbers.empty() ? std::nullopt : std::optional<size_t>(numbers.front());
+        assign(std::move(numbers), focus);
+    });
+}
+
+uint64_t GrainStage::frame_in(const Kinesis::AABB2D& box, const Stretch& view, float x) const
+{
+    const double across = std::clamp(static_cast<double>((x - box.min.x) / std::max(box.width(), 1.0e-6F)), 0.0, 1.0);
+    return static_cast<uint64_t>(static_cast<double>(view.first) + across * static_cast<double>(view.second - view.first));
+}
+
+void GrainStage::assign(std::vector<size_t> numbers, std::optional<size_t> focus)
+{
+    std::ranges::sort(numbers);
+    numbers.erase(std::ranges::unique(numbers).begin(), numbers.end());
+    const bool changed = numbers != m_selection;
+    m_selection = std::move(numbers);
+    m_focus = m_selection.empty() ? std::nullopt : focus;
+    draw();
+    if (changed && selected) {
+        selected();
+    }
+}
+
+void GrainStage::pick(std::optional<size_t> number, bool more)
+{
+    std::vector<size_t> next = more ? m_selection : std::vector<size_t> {};
+    if (number) {
+        const auto found = std::ranges::find(next, *number);
+        if (found != next.end()) {
+            next.erase(found);
+        } else {
+            next.push_back(*number);
+        }
+    }
+    assign(std::move(next), number);
+}
+
+void GrainStage::select(const std::vector<size_t>& numbers)
+{
+    assign(numbers, numbers.empty() ? std::nullopt : std::optional<size_t>(numbers.back()));
+}
+
+void GrainStage::key(bool shown)
+{
+    m_keyed = shown;
+    draw();
 }
 
 void GrainStage::relabel_rulers()
@@ -366,7 +481,7 @@ void GrainStage::draw()
     }
     using Laid = std::tuple<std::vector<Placed>, uint64_t, std::optional<uint64_t>, std::shared_ptr<const std::vector<std::vector<double>>>>;
     auto [laid, frames, loop_at, sound] = m_scatter ? m_scatter() : Laid {};
-    auto cuts = m_cut ? m_cut() : std::vector<Stretch> {};
+    auto [cuts, cut_colours] = m_cut ? m_cut() : std::pair<std::vector<Stretch>, std::vector<glm::vec3>> {};
     m_laid_frames = std::max<uint64_t>(frames, 1);
     const uint64_t length = std::max<uint64_t>(m_source->length, 1);
     const Stretch source_view = shown_of_source();
@@ -393,6 +508,10 @@ void GrainStage::draw()
     }
     if (m_hover_cut && *m_hover_cut >= cuts.size()) {
         m_hover_cut.reset();
+    }
+    std::erase_if(m_selection, [&cuts](size_t number) { return number >= cuts.size(); });
+    if (m_focus && !std::ranges::binary_search(m_selection, *m_focus)) {
+        m_focus = m_selection.empty() ? std::nullopt : std::optional<size_t>(m_selection.back());
     }
 
     std::vector<std::pair<uint64_t, uint64_t>> cut_spans;
@@ -423,22 +542,29 @@ void GrainStage::draw()
     const auto cut_hot = [&](size_t k) {
         return m_hover_cut == k || (m_hover_laid && std::get<5>(laid[*m_hover_laid]) == k);
     };
+    const auto chosen = [this](size_t number) { return std::ranges::binary_search(m_selection, number); };
 
     const float pixel_x = m_metrics.pixel.x;
     const float pixel_y = m_metrics.pixel.y;
     std::vector<float> boxes;
     boxes.reserve((cuts.size() + laid.size() * 2) * 7 + 4096);
 
+    const auto bump = [pixel_x](std::vector<float>& out, float left, float right, float low, float high, glm::vec3 color) {
+        const auto count = std::min<size_t>(static_cast<size_t>((right - left) / (2.0F * pixel_x)), 20);
+        if (count < 4) {
+            add_box(out, left, right, low, high, color);
+            return;
+        }
+        const float step = (right - left) / static_cast<float>(count);
+        for (size_t c = 0; c < count; ++c) {
+            const float phase = (static_cast<float>(c) + 0.5F) / static_cast<float>(count);
+            const float envelope = std::max(0.5F - 0.5F * std::cos(2.0F * glm::pi<float>() * phase), 0.1F);
+            add_box(out, left + step * static_cast<float>(c), left + step * static_cast<float>(c + 1), low, low + (high - low) * envelope, color);
+        }
+    };
+
     const float cut_tall = m_cuts_box.height() / static_cast<float>(m_cut_row_count);
     const glm::vec3 rest = glm::vec3(Common::palette().faded);
-    if (m_cut_tints_for != std::pair { cuts.size(), cuts.empty() ? uint64_t {} : cuts.back().second + cuts.front().first }) {
-        m_cut_tints.clear();
-        m_cut_tints.reserve(cuts.size());
-        for (const auto& cut : cuts) {
-            m_cut_tints.push_back(Common::tint_of(*m_source, cut.first, cut.second));
-        }
-        m_cut_tints_for = { cuts.size(), cuts.empty() ? uint64_t {} : cuts.back().second + cuts.front().first };
-    }
     for (size_t k = 0; k < cuts.size(); ++k) {
         if (!in_source(cuts[k])) {
             continue;
@@ -446,9 +572,15 @@ void GrainStage::draw()
         const float left = source_x(cuts[k].first);
         const float right = std::max(source_x(cuts[k].second), left + pixel_x);
         const float top = m_cuts_box.max.y - cut_tall * static_cast<float>(m_cut_rows[k]);
-        const glm::vec3 tint = k < m_cut_tints.size() ? m_cut_tints[k] : rest;
-        const glm::vec3 color = cut_hot(k) ? glm::vec3(1.0F) : used[k] ? tint : tint * 0.22F;
-        add_box(boxes, left, right, top - cut_tall + pixel_y, top, color);
+        const glm::vec3 tint = k < cut_colours.size() ? cut_colours[k] : rest;
+        glm::vec3 color = used[k] ? tint : tint * 0.22F;
+        if (chosen(k)) {
+            color = toward_white(tint, 0.5F);
+        }
+        if (cut_hot(k)) {
+            color = glm::vec3(1.0F);
+        }
+        bump(boxes, left, right, top - cut_tall + pixel_y, top, color);
     }
 
     const float laid_tall = m_laid_box.height() / static_cast<float>(m_laid_row_count);
@@ -472,11 +604,14 @@ void GrainStage::draw()
             if (lit) {
                 color = glm::min(color * 1.5F + glm::vec3(0.1F), glm::vec3(1.0F));
             }
+            if (chosen(number)) {
+                color = toward_white(color, 0.45F);
+            }
             if (laid_hot(i)) {
                 color = toward_white(color, 0.7F);
             }
             const float high = top - slice_tall * static_cast<float>(o);
-            add_box(boxes, left, right, high - slice_tall, high, color);
+            bump(boxes, left, right, high - slice_tall, high, color);
         }
     }
 
@@ -608,6 +743,27 @@ void GrainStage::draw()
         bracket(cuts[*m_hover_cut]);
     }
 
+    if (m_band) {
+        const auto& strip = m_band_source ? m_cuts_box : m_laid_box;
+        const float from = std::clamp(std::min(m_band->first, m_band->second), strip.min.x, strip.max.x);
+        const float to = std::clamp(std::max(m_band->first, m_band->second), strip.min.x, strip.max.x);
+        const float rim = pixel_x * 2.0F;
+        add_box(boxes, from, to, strip.max.y - rim, strip.max.y, glm::vec3(1.0F));
+        add_box(boxes, from, to, strip.min.y, strip.min.y + rim, glm::vec3(1.0F));
+        add_box(boxes, from, from + rim, strip.min.y, strip.max.y, glm::vec3(1.0F));
+        add_box(boxes, to - rim, to, strip.min.y, strip.max.y, glm::vec3(1.0F));
+    }
+    if (m_keyed) {
+        constexpr size_t k_key_cells = 14;
+        const float cell = 6.0F * pixel_x;
+        const float right = m_box.max.x - 8.0F * pixel_x;
+        const float top = m_box.max.y - m_metrics.row * 0.3F;
+        for (size_t c = 0; c < k_key_cells; ++c) {
+            const float x = right - cell * static_cast<float>(k_key_cells - c);
+            add_box(boxes, x, x + cell, top - m_metrics.row * 0.35F, top, grain_ramp(static_cast<float>(c) / static_cast<float>(k_key_cells - 1)));
+        }
+    }
+
     std::vector<float> ribbons;
     const size_t segments = laid.size() > k_curved_ribbons ? 1 : 8;
     const float base_alpha = std::clamp(0.55F / std::sqrt(static_cast<float>(std::max<size_t>(laid.size(), 1))), 0.04F, 0.35F);
@@ -617,7 +773,8 @@ void GrainStage::draw()
     for (size_t pass = 0; pass < 2; ++pass) {
         for (size_t i = 0; i < laid.size(); ++i) {
             const bool hot = laid_hot(i);
-            if ((pass == 1) != hot) {
+            const bool picked = chosen(std::get<5>(laid[i]));
+            if ((pass == 1) != (hot || picked)) {
                 continue;
             }
             const auto& [span, levels, lit, tint, cut, number] = laid[i];
@@ -626,9 +783,9 @@ void GrainStage::draw()
             }
             const float x_from = source_x((cut.first + cut.second) / 2);
             const float x_to = laid_x((span.first + span.second) / 2);
-            const float alpha = hot ? 0.95F : lit ? 0.7F : base_alpha;
-            const float thick = hot ? 2.5F : 1.0F;
-            const glm::vec3 color = hot ? glm::vec3(1.0F) : tint;
+            const float alpha = hot ? 0.95F : picked ? 0.85F : lit ? 0.7F : base_alpha;
+            const float thick = hot ? 2.5F : picked ? 2.0F : 1.0F;
+            const glm::vec3 color = hot ? glm::vec3(1.0F) : picked ? toward_white(tint, 0.4F) : tint;
             for (size_t s = 0; s < segments; ++s) {
                 const float t0 = static_cast<float>(s) / static_cast<float>(segments);
                 const float t1 = static_cast<float>(s + 1) / static_cast<float>(segments);
@@ -640,11 +797,100 @@ void GrainStage::draw()
         }
     }
 
+    std::vector<float> card_lines;
+    m_card_box.reset();
+    std::optional<size_t> focus_laid = m_hover_laid;
+    std::optional<size_t> focus_cut = focus_laid ? std::nullopt : m_hover_cut;
+    if (!focus_laid && !focus_cut && m_focus) {
+        for (size_t i = 0; i < laid.size(); ++i) {
+            if (std::get<5>(laid[i]) == *m_focus) {
+                focus_laid = i;
+                break;
+            }
+        }
+        if (!focus_laid && *m_focus < cuts.size()) {
+            focus_cut = m_focus;
+        }
+    }
+    if (focus_laid || focus_cut) {
+        Stretch from;
+        glm::vec3 tint(0.7F);
+        std::vector<double> levels;
+        float across = 0.0F;
+        if (focus_laid) {
+            const auto& [span, level_of, lit, color, cut, number] = laid[*focus_laid];
+            from = cut;
+            tint = color;
+            levels = level_of;
+            across = laid_x((span.first + span.second) / 2);
+        } else {
+            from = cuts[*focus_cut];
+            tint = *focus_cut < cut_colours.size() ? cut_colours[*focus_cut] : rest;
+            across = source_x((from.first + from.second) / 2);
+        }
+        const float wide = 280.0F * pixel_x;
+        const float tall = 120.0F * pixel_y;
+        const float left = std::clamp(across - wide * 0.5F, m_box.min.x, std::max(m_box.max.x - wide, m_box.min.x));
+        const float middle = (m_ribbons_box.min.y + m_ribbons_box.max.y) * 0.5F;
+        const Kinesis::AABB2D card { .min = { left, middle - tall * 0.5F }, .max = { left + wide, middle + tall * 0.5F } };
+        m_card_box = card;
+        add_box(boxes, card.min.x, card.max.x, card.min.y, card.max.y, glm::vec3(0.035F));
+        const float rim = pixel_x * 2.0F;
+        add_box(boxes, card.min.x, card.max.x, card.max.y - rim, card.max.y, tint);
+        add_box(boxes, card.min.x, card.max.x, card.min.y, card.min.y + rim, tint);
+        add_box(boxes, card.min.x, card.min.x + rim, card.min.y, card.max.y, tint);
+        add_box(boxes, card.max.x - rim, card.max.x, card.min.y, card.max.y, tint);
+
+        const float pad = 10.0F * pixel_x;
+        const float bars_wide = levels.empty() ? 0.0F : std::min(56.0F * pixel_x, 18.0F * pixel_x * static_cast<float>(levels.size()));
+        const Kinesis::AABB2D inner { .min = { card.min.x + pad, card.min.y + pad * (pixel_y / pixel_x) }, .max = { card.max.x - pad - bars_wide - (levels.empty() ? 0.0F : pad), card.max.y - pad * (pixel_y / pixel_x) } };
+        const float centre = (inner.min.y + inner.max.y) * 0.5F;
+        const float reach = inner.height() * 0.5F;
+        const size_t count = static_cast<size_t>(std::max(from.second, from.first + 1) - from.first);
+        std::vector<double> samples(std::min<size_t>(count, 8192), 0.0);
+        if (m_source->stream) {
+            m_source->stream->get_channel_frames(std::span<double>(samples), 0, from.first);
+        }
+        const float peak = std::max(m_source->peak, 1.0e-6F);
+        const auto steps = std::max<size_t>(static_cast<size_t>(inner.width() / (2.0F * pixel_x)), 1);
+        card_lines.insert(card_lines.end(), { inner.min.x, centre, inner.max.x, centre, 0.25F, 0.25F, 0.25F });
+        for (size_t c = 0; c < steps; ++c) {
+            const size_t a = samples.size() * c / steps;
+            const size_t b = std::max(samples.size() * (c + 1) / steps, a + 1);
+            double low = 0.0;
+            double high = 0.0;
+            for (size_t k = a; k < b && k < samples.size(); ++k) {
+                low = std::min(low, samples[k]);
+                high = std::max(high, samples[k]);
+            }
+            const float x = inner.min.x + inner.width() * (static_cast<float>(c) + 0.5F) / static_cast<float>(steps);
+            card_lines.insert(card_lines.end(), { x, centre + reach * std::clamp(static_cast<float>(low) / peak, -1.0F, 1.0F), x,
+                centre + reach * std::max(std::clamp(static_cast<float>(high) / peak, -1.0F, 1.0F), -0.99F) + pixel_y, tint.r, tint.g, tint.b });
+        }
+        constexpr size_t k_window_points = 32;
+        for (const float sign : { 1.0F, -1.0F }) {
+            for (size_t p = 0; p < k_window_points; ++p) {
+                const auto phase = [](size_t q) { return static_cast<float>(q) / static_cast<float>(k_window_points); };
+                const auto height = [&](size_t q) { return 0.5F - 0.5F * std::cos(2.0F * glm::pi<float>() * phase(q)); };
+                card_lines.insert(card_lines.end(), { inner.min.x + inner.width() * phase(p), centre + sign * reach * height(p),
+                    inner.min.x + inner.width() * phase(p + 1), centre + sign * reach * height(p + 1), 1.0F, 1.0F, 1.0F });
+            }
+        }
+        for (size_t o = 0; o < levels.size(); ++o) {
+            const float cell = bars_wide / static_cast<float>(levels.size());
+            const float x = card.max.x - pad - bars_wide + cell * static_cast<float>(o);
+            const auto level = static_cast<float>(std::clamp(levels[o], 0.0, 1.0));
+            add_box(boxes, x + pixel_x, x + cell - pixel_x, inner.min.y, inner.max.y, glm::vec3(0.1F));
+            add_box(boxes, x + pixel_x, x + cell - pixel_x, inner.min.y, inner.min.y + inner.height() * level, tint);
+        }
+    }
+
     m_last_laid = std::move(laid);
     m_last_cut = std::move(cuts);
     m_loudest = std::move(loudest);
     put(m_surface, m_ribbons, std::move(ribbons));
     put(m_surface, m_boxes, std::move(boxes));
+    put(m_surface, m_card, std::move(card_lines));
 }
 
 } // namespace MayaFlux::Yantra::Granular

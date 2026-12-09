@@ -21,6 +21,18 @@ class BufferManager;
 namespace MayaFlux::Yantra::Granular {
 
 /**
+ * @enum TintedBy
+ * @brief What the colour of a grain says, in the strips of the stage and in the space.
+ */
+enum class TintedBy : uint8_t {
+    PLACE, ///< Where in the source it was cut from, along a ramp from deep blue to pale pink, brighter for a louder grain
+    SPECTRUM, ///< What its stretch holds, in the colours of the waveform
+    USES, ///< How many times the scatter uses it, none dim, brighter for a louder grain
+    FIRST_MEASURE, ///< Its rank by the first measure of the space's settings
+    SECOND_MEASURE ///< Its rank by the second
+};
+
+/**
  * @class GrainView
  * @brief A window of Granular's own over a source: where its grains come from, where the scatter lays them, and the
  *        voices that sound them.
@@ -32,6 +44,9 @@ namespace MayaFlux::Yantra::Granular {
  * - "scatter", beside the arrangement: the level and speed grains are sounded at, whether the arrangement loops, and
  *   the whole ScatterTransformerConfig, steps added and removed in place, with "hear" and "render".
  * - "space", below them: the measures that place the grains in the space's window, and whether it has depth.
+ * - "selection", between the scatter and the space while grains are selected on the stage: where they were cut and
+ *   land, their levels and measures, with "hear", "follow here", "keep" (a new list of them), "drop" (a new list of the
+ *   rest) and "clear".
  * Of each only what is read is shown, and a selected row says on the stage what it changes. In a window of its own, a
  * space with a point for each grain, placed across by the first measure of browse(), up by the second and in depth by
  * where it lies in the source, in the colour the waveform gives its stretch. A middle drag turns the space and the
@@ -111,6 +126,25 @@ public:
      * @return False, changing nothing, for a list the source does not hold.
      */
     bool use(const std::shared_ptr<std::vector<Kakshya::RegionSegment>>& list);
+
+    /** @brief What the colour of a grain says. The stage's strips and the space follow. PLACE to begin with. */
+    void tint_by(TintedBy by);
+
+    [[nodiscard]] TintedBy tinted_by() const;
+
+    /** @brief Select grains of the list used, by their numbers in it, in place of those selected. None clears the selection. */
+    void select(const std::vector<size_t>& numbers);
+
+    /** @brief The numbers in the list used of the grains selected, in order. */
+    [[nodiscard]] std::vector<size_t> selected() const;
+
+    /**
+     * @brief Make a list of the grains selected, or of those not, and use it. It is named "selection" or "remaining",
+     *        in place of one of that name, and shown by Voiced as a lane. The selection is cleared.
+     * @param selected True for the grains selected, false for the rest.
+     * @return The list, or null where it would be empty or no list is used.
+     */
+    std::shared_ptr<std::vector<Kakshya::RegionSegment>> keep(bool selected);
 
     /** @brief Make the source's "grains" list, windows a grain length long a hop apart, and hear that list. */
     void cut();

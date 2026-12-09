@@ -27,8 +27,8 @@ namespace {
 
     constexpr float k_stage_edge = 0.30F; ///< Where the stage ends across, the panes beginning past it
     constexpr float k_panes_left = 0.33F;
-    constexpr float k_cut_share = 0.34F; ///< Of the panes' height, the cut pane's; the scatter's follows it and the space's takes the rest
-    constexpr float k_scatter_share = 0.40F;
+    constexpr float k_cut_share = 0.38F; ///< Of the panes' height, the cut pane's; the scatter's follows it and the space's takes the rest
+    constexpr float k_scatter_share = 0.36F;
     constexpr uint32_t k_release_frames = 240;
     constexpr float k_point_pixels = 6.0F;
     constexpr float k_space_fov = 0.9F;
@@ -308,6 +308,13 @@ struct GrainView::State {
     std::shared_ptr<Common::ConfigView> cut_pane;
     std::shared_ptr<Common::ConfigView> scatter_pane;
     std::shared_ptr<Common::ConfigView> space_pane;
+    std::shared_ptr<Common::ConfigView> selection_pane;
+    TintedBy tint { TintedBy::PLACE };
+    std::vector<glm::vec3> colours; ///< The colour of each grain of the list used, by what tint says
+    std::string colours_for;
+    bool colours_changed {};
+    bool keyed {}; ///< Whether the stage shows the key of the ramp
+    bool selecting {}; ///< Whether the selection pane is laid out
     double level { 1.0 }; ///< The volume of every grain sounded, taken from the source when opened
     double speed { 1.0 }; ///< How fast each grain reads the source
     bool loop { true }; ///< Whether hear plays the arrangement round and round
@@ -521,6 +528,8 @@ struct GrainView::State {
             "Only for follow: each grain is centred up to this far either side of the point a press on the waveform set, drawn at random."));
         out.add(field("voices", &State::voices,
             "How many grains can sound at once on each output. Used by hear, follow and hovering a point in the 3D window."));
+        out.add(field("tint", &State::tint,
+            "What a grain's colour says in the strips and in the space: where it was cut from, what it holds (the waveform's colours), how often the scatter uses it, or its rank by a measure of the space."));
         out.trees.push_back(lists_tree());
         return out;
     }
@@ -1076,7 +1085,9 @@ struct GrainView::State {
                 level *= table->gain[r];
             }
             const bool lit = std::ranges::contains(sounding, region.start_coordinates[0]);
-            const glm::vec3 tint = Common::tint_of(*source, region.start_coordinates[0], region.end_coordinates[0] + 1);
+            const glm::vec3 tint = table->grain[r] < colours.size()
+                ? colours[table->grain[r]]
+                : Common::tint_of(*source, region.start_coordinates[0], region.end_coordinates[0] + 1);
             out.emplace_back(Stretch { first, first + length }, std::move(levels), lit, tint,
                 Stretch { region.start_coordinates[0], region.end_coordinates[0] + 1 }, table->grain[r]);
         }
@@ -1164,9 +1175,9 @@ struct GrainView::State {
             const auto& region = measured_regions[std::min(i, measured_regions.size() - 1)];
             const double at = region.start_coordinates.empty() ? 0.5 : static_cast<double>(region.start_coordinates[0]) / length;
             spots->emplace_back(across[i] * 2.0F - 1.0F, up[i] * 2.0F - 1.0F, depth ? static_cast<float>(at) * 2.0F - 1.0F : 0.0F);
-            spot_tints.push_back(region.start_coordinates.empty()
-                    ? glm::vec3(0.55F, 0.75F, 0.9F)
-                    : Common::tint_of(*source, region.start_coordinates[0], region.end_coordinates[0] + 1));
+            spot_tints.push_back(i < colours.size()                ? colours[i]
+                    : region.start_coordinates.empty() ? glm::vec3(0.55F, 0.75F, 0.9F)
+                                                       : Common::tint_of(*source, region.start_coordinates[0], region.end_coordinates[0] + 1));
         }
     }
 
@@ -1405,6 +1416,9 @@ struct GrainView::State {
         const auto span = (*list)[index].covered();
         *place = static_cast<double>(span.start_coordinates[0]);
         placed = true;
+        if (stage->selection() != std::vector<size_t> { index }) {
+            stage->select({ index });
+        }
         stage->draw();
         sound_grain(index);
     }
@@ -1632,22 +1646,107 @@ struct GrainView::State {
         stage->clear();
         cut_pane->clear();
         scatter_pane->clear();
+        selection_pane->clear();
         space_pane->clear();
         const glm::vec2 margin = 12.0F / glm::vec2(extent);
         const float top = 1.0F - margin.y;
         const float bottom = -1.0F + margin.y;
         const float tall = top - bottom;
         const float right = 1.0F - margin.x;
-        const float cut_low = top - tall * k_cut_share;
-        const float scatter_low = cut_low - tall * k_scatter_share;
+        const float cut_share = selecting ? 0.30F : k_cut_share;
+        const float scatter_share = selecting ? 0.28F : k_scatter_share;
+        const float selection_share = selecting ? 0.22F : 0.0F;
+        const float cut_low = top - tall * cut_share;
+        const float scatter_low = cut_low - tall * scatter_share;
+        const float selection_low = scatter_low - tall * selection_share;
         stage->build({ .min = { -1.0F + margin.x, bottom }, .max = { k_stage_edge, top } });
         cut_pane->build({ .min = { k_panes_left, cut_low + margin.y }, .max = { right, top } });
         scatter_pane->build({ .min = { k_panes_left, scatter_low + margin.y }, .max = { right, cut_low } });
-        space_pane->build({ .min = { k_panes_left, bottom }, .max = { right, scatter_low } });
+        if (selecting) {
+            selection_pane->build({ .min = { k_panes_left, selection_low + margin.y }, .max = { right, scatter_low } });
+        }
+        space_pane->build({ .min = { k_panes_left, bottom }, .max = { right, selection_low } });
     }
 
-    /** Where each grain was cut from the source, in the list's order. */
-    [[nodiscard]] std::vector<Stretch> cut_spans()
+    /** The colour of each grain of the list used, made again when the list, what tint says, or what that reads changes. */
+    void refresh_colours()
+    {
+        std::string key = std::format("{};{};{}", grains_key(), static_cast<int>(tint), source->length);
+        if (tint == TintedBy::USES) {
+            key += table_for;
+        } else if (tint == TintedBy::FIRST_MEASURE || tint == TintedBy::SECOND_MEASURE) {
+            key += measured_for;
+        }
+        if (key == colours_for) {
+            return;
+        }
+        colours_for = key;
+        colours_changed = true;
+        colours.clear();
+        const auto regions = covered();
+        const auto length = static_cast<double>(std::max<uint64_t>(source->length, 1));
+        std::vector<size_t> uses;
+        std::vector<float> ranks;
+        if (tint == TintedBy::USES && table) {
+            uses.assign(regions.size(), 0);
+            for (const size_t number : table->grain) {
+                if (number < uses.size()) {
+                    ++uses[number];
+                }
+            }
+        }
+        std::vector<float> loudness;
+        if ((tint == TintedBy::PLACE || tint == TintedBy::USES) && source->stream) {
+            loudness.reserve(regions.size());
+            std::vector<double> samples;
+            float loudest = 1.0e-9F;
+            for (const auto& region : regions) {
+                const uint64_t from = region.start_coordinates[0];
+                const uint64_t count = std::max<uint64_t>(region.end_coordinates[0] + 1 - from, 1);
+                samples.assign(count, 0.0);
+                source->stream->get_channel_frames(std::span<double>(samples), 0, from);
+                double squares = 0.0;
+                for (const double sample : samples) {
+                    squares += sample * sample;
+                }
+                loudness.push_back(static_cast<float>(std::sqrt(squares / static_cast<double>(count))));
+                loudest = std::max(loudness.back(), loudest);
+            }
+            for (auto& value : loudness) {
+                value = 0.3F + 0.7F * std::sqrt(value / loudest);
+            }
+        }
+        const auto energetic = [&loudness](size_t i, glm::vec3 colour) { return i < loudness.size() ? colour * loudness[i] : colour; };
+        const bool by_measure = tint == TintedBy::FIRST_MEASURE || tint == TintedBy::SECOND_MEASURE;
+        if (by_measure && static_cast<size_t>(measured.rows()) == regions.size()) {
+            ranks = spread_of(measured, tint == TintedBy::FIRST_MEASURE ? 0 : 1);
+        }
+        colours.reserve(regions.size());
+        for (size_t i = 0; i < regions.size(); ++i) {
+            const uint64_t from = regions[i].start_coordinates[0];
+            const uint64_t to = regions[i].end_coordinates[0] + 1;
+            const auto place_colour = [&] { return energetic(i, grain_ramp(static_cast<float>(static_cast<double>(from + to) * 0.5 / length))); };
+            switch (tint) {
+            case TintedBy::SPECTRUM:
+                colours.push_back(Common::tint_of(*source, from, to));
+                break;
+            case TintedBy::USES:
+                colours.push_back(i < uses.size() ? (uses[i] == 0 ? glm::vec3(0.16F, 0.18F, 0.28F) : energetic(i, grain_ramp(static_cast<float>(std::min<size_t>(uses[i], 4)) / 4.0F))) : place_colour());
+                break;
+            case TintedBy::FIRST_MEASURE:
+            case TintedBy::SECOND_MEASURE:
+                colours.push_back(i < ranks.size() ? grain_ramp(ranks[i]) : place_colour());
+                break;
+            case TintedBy::PLACE:
+            default:
+                colours.push_back(place_colour());
+                break;
+            }
+        }
+    }
+
+    /** Where each grain was cut from the source, in the list's order, and its colour. */
+    [[nodiscard]] std::pair<std::vector<Stretch>, std::vector<glm::vec3>> cut_spans()
     {
         const std::string key = grains_key();
         if (key != cut_for) {
@@ -1657,7 +1756,187 @@ struct GrainView::State {
             }
             cut_for = key;
         }
-        return cut_cache;
+        return { cut_cache, colours };
+    }
+
+    // ---- the selection ----
+
+    [[nodiscard]] const std::vector<size_t>& chosen() const
+    {
+        static const std::vector<size_t> none;
+        return stage ? stage->selection() : none;
+    }
+
+    [[nodiscard]] std::optional<Kakshya::Region> chosen_first() const
+    {
+        const auto list = grains();
+        if (!list || chosen().empty() || chosen().front() >= list->size()) {
+            return std::nullopt;
+        }
+        return (*list)[chosen().front()].covered();
+    }
+
+    [[nodiscard]] std::string chosen_count_text() const
+    {
+        const auto list = grains();
+        return std::format("{} of {}", chosen().size(), list ? list->size() : 0);
+    }
+
+    [[nodiscard]] std::string chosen_cut_text() const
+    {
+        const auto list = grains();
+        if (!list || chosen().empty()) {
+            return {};
+        }
+        const double rate = std::max(source->rate, 1.0);
+        uint64_t first = UINT64_MAX;
+        uint64_t last = 0;
+        for (const size_t number : chosen()) {
+            if (number < list->size()) {
+                const auto span = (*list)[number].covered();
+                first = std::min<uint64_t>(first, span.start_coordinates[0]);
+                last = std::max<uint64_t>(last, span.end_coordinates[0] + 1);
+            }
+        }
+        return chosen().size() == 1 ? std::format("{:.3f} s, {:.3f} s long", static_cast<double>(first) / rate, static_cast<double>(last - first) / rate)
+                                    : std::format("{:.3f} s to {:.3f} s", static_cast<double>(first) / rate, static_cast<double>(last) / rate);
+    }
+
+    [[nodiscard]] std::string chosen_lands_text() const
+    {
+        if (!table || chosen().empty()) {
+            return {};
+        }
+        const double rate = std::max(source->rate, 1.0);
+        size_t times = 0;
+        std::optional<size_t> first;
+        for (size_t r = 0; r < table->grain.size(); ++r) {
+            if (std::ranges::binary_search(chosen(), table->grain[r])) {
+                ++times;
+                if (!first || table->start[r] < table->start[*first]) {
+                    first = r;
+                }
+            }
+        }
+        if (!first) {
+            return "not used";
+        }
+        return std::format("{} times, from {:.3f} s", times, static_cast<double>(table->start[*first]) / rate);
+    }
+
+    [[nodiscard]] std::string chosen_levels_text() const
+    {
+        if (!table || chosen().empty()) {
+            return {};
+        }
+        for (size_t r = 0; r < table->grain.size(); ++r) {
+            if (table->grain[r] == chosen().front()) {
+                std::string out;
+                for (const double level : table->levels[r]) {
+                    out += std::format("{}{:.2f}", out.empty() ? "" : " ", level * table->gain[r]);
+                }
+                return out;
+            }
+        }
+        return {};
+    }
+
+    [[nodiscard]] std::string chosen_measures_text() const
+    {
+        if (chosen().empty() || measured.rows() == 0 || chosen().front() >= static_cast<size_t>(measured.rows())) {
+            return {};
+        }
+        std::string out;
+        for (Eigen::Index c = 0; c < measured.cols(); ++c) {
+            out += std::format("{}{:.4g}", out.empty() ? "" : "  ", measured(static_cast<Eigen::Index>(chosen().front()), c));
+        }
+        return out;
+    }
+
+    /** A value of the selection, read as text each time and never written. */
+    [[nodiscard]] Accessor readout(std::string name, std::string (State::*text)() const, std::string note) const
+    {
+        auto made = Accessor::make<std::string>(
+            [weak = self, text]() -> std::optional<std::string> {
+                const auto held = weak.lock();
+                return held ? std::optional<std::string>(((*held).*text)()) : std::nullopt;
+            },
+            {}, std::move(name));
+        made.facets.set(Common::ConfigNote { .text = std::move(note) });
+        return made;
+    }
+
+    /** The pane for the grains selected on the stage. */
+    [[nodiscard]] AccessorTree selection_tree() const
+    {
+        AccessorTree out;
+        out.name = "selection";
+        out.add(readout("selected", &State::chosen_count_text, "How many grains of the list used are selected."));
+        out.add(readout("cut", &State::chosen_cut_text, "Where the first selected grain was cut from the source and how long it is, or the stretch all of them cover."));
+        out.add(readout("laid", &State::chosen_lands_text, "How often the scatter uses the selected grains, and where the first of them lands."));
+        out.add(readout("levels", &State::chosen_levels_text, "The first selected grain's level on each output, where the scatter lays it."));
+        out.add(readout("measures", &State::chosen_measures_text, "The first selected grain's value of each measure of the space's settings."));
+        return out;
+    }
+
+    [[nodiscard]] std::vector<Common::ConfigAction> selection_actions()
+    {
+        const auto act = [weak = self](void (*run)(State&)) {
+            return [weak, run] {
+                if (const auto held = weak.lock()) {
+                    run(*held);
+                }
+            };
+        };
+        return {
+            { .name = "hear", .run = act([](State& state) {
+                  size_t sounded = 0;
+                  for (const size_t number : state.chosen()) {
+                      if (sounded++ < 8) {
+                          state.sound_grain(number);
+                      }
+                  }
+              }) },
+            { .name = "follow here", .run = act([](State& state) {
+                  if (const auto first = state.chosen_first()) {
+                      *state.place = static_cast<double>(first->start_coordinates[0]);
+                      state.placed = true;
+                      state.stage->draw();
+                  }
+              }) },
+            { .name = "keep", .run = act([](State& state) { state.list_of(true); }) },
+            { .name = "drop", .run = act([](State& state) { state.list_of(false); }) },
+            { .name = "clear", .run = act([](State& state) { state.stage->select({}); }) },
+        };
+    }
+
+    /** A list of the grains selected or of the rest, used in place of the list now used. */
+    std::shared_ptr<GrainList> list_of(bool selected)
+    {
+        const auto list = grains();
+        if (!list) {
+            return nullptr;
+        }
+        const std::vector<size_t> numbers = chosen();
+        auto made = std::make_shared<GrainList>();
+        for (size_t i = 0; i < list->size(); ++i) {
+            if (std::ranges::binary_search(numbers, i) == selected) {
+                made->push_back((*list)[i]);
+            }
+        }
+        if (made->empty()) {
+            return nullptr;
+        }
+        const std::string name = selected ? "selection" : "remaining";
+        const auto held = std::ranges::find(source->grains, name, &GrainLists::value_type::first);
+        if (held == source->grains.end()) {
+            source->grains.emplace_back(name, made);
+        } else {
+            held->second = made;
+        }
+        use(made);
+        stage->select({});
+        return made;
     }
 
     void tick()
@@ -1701,6 +1980,18 @@ struct GrainView::State {
         *level_live = level;
         refresh_table();
         refresh_measures();
+        refresh_colours();
+        if (std::exchange(colours_changed, false) && measured.rows() > 0) {
+            place_points();
+        }
+        if (const bool now = tint != TintedBy::SPECTRUM; now != keyed) {
+            keyed = now;
+            stage->key(keyed);
+        }
+        if (const bool now = !stage->selection().empty(); now != selecting) {
+            selecting = now;
+            layout(extent);
+        }
         if (depth != spots_deep) {
             place_points();
         }
@@ -1710,6 +2001,9 @@ struct GrainView::State {
         draw_leaders();
         cut_pane->follow();
         scatter_pane->follow();
+        if (selecting) {
+            selection_pane->follow();
+        }
         space_pane->follow();
         if ((hearing || following) && signature() != heard) {
             restart();
@@ -1776,7 +2070,7 @@ void GrainView::begin(const std::shared_ptr<Vruta::TaskScheduler>& scheduler, co
         },
         [weak] {
             const auto held = weak.lock();
-            return held ? held->cut_spans() : std::vector<Stretch> {};
+            return held ? held->cut_spans() : std::pair<std::vector<Stretch>, std::vector<glm::vec3>> {};
         },
         [weak]() -> std::optional<uint64_t> {
             const auto held = weak.lock();
@@ -1797,6 +2091,9 @@ void GrainView::begin(const std::shared_ptr<Vruta::TaskScheduler>& scheduler, co
     m_state->cut_pane = std::make_shared<Common::ConfigView>(m_state->surface, m_state->cut_tree(), m_state->actions(true));
     m_state->scatter_pane = std::make_shared<Common::ConfigView>(m_state->surface, m_state->arrange_tree(), m_state->actions(false));
     m_state->space_pane = std::make_shared<Common::ConfigView>(m_state->surface, m_state->space_pane_tree());
+    m_state->selection_pane = std::make_shared<Common::ConfigView>(m_state->surface, m_state->selection_tree(), m_state->selection_actions());
+    m_state->stage->key(true);
+    m_state->keyed = true;
 
     m_state->anchor = m_state->surface.each_frame("grain_view", [weak] {
         if (const auto held = weak.lock()) {
@@ -1823,6 +2120,7 @@ GrainView::~GrainView()
             m_state->stage->clear();
             m_state->cut_pane->clear();
             m_state->scatter_pane->clear();
+            m_state->selection_pane->clear();
             m_state->space_pane->clear();
         }
     }
@@ -1849,6 +2147,16 @@ void GrainView::set_grain(double seconds, double hop)
 std::shared_ptr<std::vector<Kakshya::RegionSegment>> GrainView::grains() const { return m_state->grains(); }
 
 bool GrainView::use(const std::shared_ptr<std::vector<Kakshya::RegionSegment>>& list) { return m_state->use(list); }
+
+void GrainView::tint_by(TintedBy by) { m_state->tint = by; }
+
+TintedBy GrainView::tinted_by() const { return m_state->tint; }
+
+void GrainView::select(const std::vector<size_t>& numbers) { m_state->stage->select(numbers); }
+
+std::vector<size_t> GrainView::selected() const { return m_state->chosen(); }
+
+std::shared_ptr<std::vector<Kakshya::RegionSegment>> GrainView::keep(bool selected) { return m_state->list_of(selected); }
 
 void GrainView::cut() { m_state->cut(); }
 
