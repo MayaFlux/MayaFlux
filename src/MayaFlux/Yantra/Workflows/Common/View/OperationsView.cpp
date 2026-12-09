@@ -1026,6 +1026,7 @@ void OperationsView::draw_offers(const Kinesis::AABB2D& box)
     const float row = metrics.row + 8.0F * metrics.pixel.y;
 
     m_elements.push_back(Pastelle::framed(m_surface, box, k_clear, m_look.edge, k_radius));
+    m_tip.hide(m_surface);
     const float top = box.max.y - gutter.y;
     const float close_wide = metrics.width_of("close") + gutter.x;
     press({ .min = { box.max.x - gutter.x - close_wide, top - row }, .max = { box.max.x - gutter.x, top } },
@@ -1069,6 +1070,14 @@ void OperationsView::draw_offers(const Kinesis::AABB2D& box)
         }
     }
 
+    std::vector<bool> offers;
+    offers.reserve(lines.size());
+    for (const auto& line : lines) {
+        offers.push_back(line.second.has_value());
+    }
+    const std::vector<bool> shaded = View::shaded_rows(offers);
+    const glm::vec4 shade = glm::mix(m_look.ground, m_look.control, 0.55F);
+
     m_rows = lines.size();
     m_fit = static_cast<size_t>(std::max(std::floor(list.height() / row), 1.0F));
     m_first = std::min(m_first, m_rows > m_fit ? m_rows - m_fit : size_t { 0 });
@@ -1097,7 +1106,8 @@ void OperationsView::draw_offers(const Kinesis::AABB2D& box)
         const uint32_t face = m_elements.emplace_back(Pastelle::framed(m_surface, place,
             !offer       ? m_look.control
                 : warned ? m_look.chosen_wash
-                         : k_clear,
+                : shaded[i] ? shade
+                            : k_clear,
             warned ? m_look.chosen_edge : k_clear, k_radius));
         m_surface.layer().set_interactive(face, true);
         m_surface.ctx().on_scroll(face, wheel);
@@ -1123,6 +1133,18 @@ void OperationsView::draw_offers(const Kinesis::AABB2D& box)
         }
 
         const auto& entry = m_offers[*offer].front();
+        const std::string says = std::format("{} takes {} and gives {}.{}", entry.name, taken_by(m_offers[*offer]), data_name(entry.output),
+            entry.assets.empty() ? "" : entry.missing_assets().empty() ? " Its weights are there." : " Its weights are missing.");
+        m_surface.ctx().on_enter(face, [weak, place, box, says](uint32_t) {
+            if (const auto self = weak.lock()) {
+                self->m_tip.show(self->m_surface, View::Metrics::of(self->m_surface), place, box, says);
+            }
+        });
+        m_surface.ctx().on_leave(face, [weak](uint32_t) {
+            if (const auto self = weak.lock()) {
+                self->m_tip.hide(self->m_surface);
+            }
+        });
         m_surface.ctx().on_press(face, IO::MouseButtons::Left, [weak, picked = *offer](uint32_t, glm::vec2) {
             if (const auto self = weak.lock()) {
                 self->pick_offer(picked);
@@ -1433,6 +1455,7 @@ void OperationsView::clear()
 
 void OperationsView::wipe()
 {
+    m_tip.hide(m_surface);
     m_surface.destroy(m_elements);
     m_parts.clear();
     m_built = false;

@@ -8,8 +8,8 @@
 #include "MayaFlux/Portal/Forma/Primitives/Located.hpp"
 #include "MayaFlux/Portal/Forma/Primitives/Mapped.hpp"
 #include "MayaFlux/Portal/Forma/Primitives/Present.hpp"
-#include "MayaFlux/Transitive/Facet/ControlValue.hpp"
 #include "MayaFlux/Portal/Forma/Surface.hpp"
+#include "MayaFlux/Transitive/Facet/ControlValue.hpp"
 
 /**
  * @file ConfigView.hpp
@@ -23,6 +23,14 @@ struct ConfigAction {
     std::string name;
     std::function<void()> run;
     bool on {}; ///< Drawn lit, as a switch that is on
+};
+
+/**
+ * @struct ConfigNote
+ * @brief What a value does and where its effect shows, kept in an accessor's facets and shown on the stage under its name.
+ */
+struct ConfigNote {
+    std::string text;
 };
 
 /**
@@ -41,7 +49,9 @@ struct ConfigAction {
  * number holds now as that end of its range, kept by this view; a ControlRange
  * facet the value already carries is used until then. A number is also scrubbed
  * on its row. An enum shows every name, a bool a tick box here and on its row,
- * and anything else its text. "type" asks for the text in a window of its own.
+ * and anything else its text. "type" asks for the text in a window of its own. A value whose accessor carries a
+ * ConfigNote has it under its name, broken into lines that fit the stage, and in a box beside its row while the
+ * pointer is over it.
  *
  * Values go in through Portal::Forma::Mirrored, so Bridge::feed and deliver apply
  * to them. Use it from the graphics thread, hold it by shared_ptr, build() it,
@@ -158,6 +168,7 @@ private:
     std::vector<uint32_t> m_frame;
     std::vector<uint32_t> m_list_elements;
     View::Scrollbar m_scrollbar;
+    View::Tip m_tip; ///< The note of the row the pointer is over
     std::vector<uint32_t> m_stage_elements;
     std::vector<Row> m_rows;
     Portal::Forma::Located<std::string> m_stage_parts;

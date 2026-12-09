@@ -13,7 +13,8 @@ namespace MayaFlux::Yantra::Common {
  * @class TreeWindow
  * @brief A tree presented in a new window, with lists drawn in their rows and repeated records as tables.
  *
- * It appears on the window's first frame and scrolls with the wheel. Letting go
+ * It appears on the window's first frame and scrolls with the wheel. A row whose accessor carries a ConfigNote
+ * shows it in a box beside the row while the pointer is over it. Letting go
  * of this closes it. Needs Portal::Forma running.
  *
  * @code

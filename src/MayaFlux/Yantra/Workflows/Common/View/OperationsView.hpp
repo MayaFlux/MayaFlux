@@ -48,6 +48,8 @@ enum class OperationsAs : uint8_t {
  * except that one whose weights are missing is only warned of until "add anyway"
  * is pressed. "close" goes back without one.
  *
+ * While adding, every other offer is shaded, and the pointer over one shows in full what it takes and gives.
+ *
  * Where two parts meet, a drag moves the division.
  *
  * The left side otherwise holds the picked operations on one line, in the order
@@ -305,6 +307,7 @@ private:
     std::optional<uint32_t> m_ground;
     std::vector<uint32_t> m_elements;
     View::Scrollbar m_scrollbar;
+    View::Tip m_tip; ///< What the offer the pointer is over takes and gives
     Portal::Forma::Located<std::string> m_parts;
     Portal::Forma::Mapped<std::vector<float>> m_lines;
     std::vector<OperationType> m_opened; ///< Headings that are open while adding

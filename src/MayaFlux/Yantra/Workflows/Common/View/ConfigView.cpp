@@ -29,6 +29,8 @@ namespace {
 
     constexpr float k_grip_rows = 3.0F;
     constexpr size_t k_long_text = 40;
+    constexpr float k_stage_rows = 9.0F;
+    constexpr size_t k_note_rows = 8;
 
     const ControlType* names_of(const Accessor& value)
     {
@@ -211,6 +213,7 @@ void ConfigView::build(const Kinesis::AABB2D& box)
 
 void ConfigView::build_list()
 {
+    m_tip.hide(m_surface);
     m_surface.destroy(m_list_elements);
     m_rows.clear();
     m_frame_parts.erase_if([](const std::string& key) { return key == "up" || key == "down" || key == "scrollbar"; });
@@ -222,6 +225,13 @@ void ConfigView::build_list()
     for (const auto& line : all) {
         m_laid.push_back(line.path);
     }
+
+    std::vector<bool> is_value;
+    is_value.reserve(all.size());
+    for (const auto& line : all) {
+        is_value.push_back(line.value != nullptr);
+    }
+    const std::vector<bool> striped = View::shaded_rows(is_value);
 
     const auto room = static_cast<size_t>(std::max(m_list.height() / pitch, 1.0F));
     const bool over = all.size() > room;
@@ -241,8 +251,9 @@ void ConfigView::build_list()
         Row row;
         row.path = line.path;
         row.box = place;
+        const glm::vec4 stripe = glm::mix(m_look.ground, m_look.control, 0.55F);
         const uint32_t face = View::dress(m_surface, m_list_elements, place,
-            line.value || line.action ? glm::vec4(0.0F) : m_look.control, 3.0F);
+            striped[i] ? stripe : (line.value || line.action ? glm::vec4(0.0F) : m_look.control), 3.0F);
         row.highlight = View::dress(m_surface, m_list_elements, place, m_look.chosen_wash, 3.0F);
         m_surface.layer().set_visible(row.highlight, line.value && line.path == m_selected);
         m_surface.layer().set_interactive(face, true);
@@ -268,6 +279,19 @@ void ConfigView::build_list()
                 { .min = { values, place.min.y }, .max = { place.max.x, place.max.y } }, row.shown);
             row.element = made.element;
             row.text = made.id;
+        }
+
+        if (const auto* note = line.value ? line.value->facets.get<ConfigNote>() : nullptr) {
+            m_surface.ctx().on_enter(face, [weak, place, text = note->text](uint32_t) {
+                if (const auto self = weak.lock()) {
+                    self->m_tip.show(self->m_surface, View::Metrics::of(self->m_surface), place, self->m_box, text);
+                }
+            });
+            m_surface.ctx().on_leave(face, [weak](uint32_t) {
+                if (const auto self = weak.lock()) {
+                    self->m_tip.hide(self->m_surface);
+                }
+            });
         }
 
         const bool header = !line.value && !line.action;
@@ -361,6 +385,15 @@ void ConfigView::build_stage()
         return;
     }
     View::label(m_surface, metrics, m_stage_elements, line(metrics.row), value->name);
+    if (const auto* note = value->facets.get<ConfigNote>()) {
+        const float rows = (top - m_stage.min.y) / (metrics.row + metrics.gap.y);
+        const ControlType* choices = names_of(*value);
+        const float reserve = choices && !choices->combines ? static_cast<float>(choices->names.size()) + 1.0F : k_stage_rows;
+        const size_t room = rows > reserve ? static_cast<size_t>(rows - reserve) : 0;
+        for (const auto& text : View::wrapped(metrics, note->text, right - left, std::min(room, k_note_rows))) {
+            View::label(m_surface, metrics, m_stage_elements, line(metrics.row), text, m_look.faded);
+        }
+    }
 
     m_staged_text = value->text();
     if (!value->as<bool>()) {
@@ -742,6 +775,7 @@ void ConfigView::wipe()
         m_grip->close();
         m_grip.reset();
     }
+    m_tip.hide(m_surface);
     m_surface.destroy(m_stage_elements);
     m_surface.destroy(m_list_elements);
     m_surface.destroy(m_frame);

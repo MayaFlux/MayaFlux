@@ -72,6 +72,20 @@ namespace View {
     MAYAFLUX_API void relabel(Portal::Forma::Surface& surface, const Metrics& metrics, Label& text,
         const Kinesis::AABB2D& box, const std::string& content);
 
+    /**
+     * @brief @p text broken at its spaces by Portal::Text::fit_lines() into lines that each fit @p width as Metrics::width_of measures it, at most
+     *        @p most of them, the last ending ".." where the text was cut short.
+     */
+    [[nodiscard]] MAYAFLUX_API std::vector<std::string> wrapped(const Metrics& metrics, const std::string& text, float width, size_t most);
+
+    /**
+     * @brief Which rows of a list are shaded so that its rows can be told apart: the second, fourth and so on of each
+     *        run of rows that are values. A row that is not a value, such as a heading, ends a run.
+     * @param value Whether each row is a value.
+     * @return Whether each row is shaded, the same length.
+     */
+    [[nodiscard]] MAYAFLUX_API std::vector<bool> shaded_rows(const std::vector<bool>& value);
+
     /** @brief A box with text that calls @p act on a left press. */
     MAYAFLUX_API Label button(Portal::Forma::Surface& surface, const Metrics& metrics, std::vector<uint32_t>& owned,
         const Kinesis::AABB2D& box, const std::string& content, std::function<void()> act,
@@ -83,6 +97,36 @@ namespace View {
      */
     MAYAFLUX_API uint32_t glyph(Portal::Forma::Surface& surface, std::vector<uint32_t>& owned,
         const Kinesis::AABB2D& box, std::span<const glm::vec2> shape);
+
+    /**
+     * @class Tip
+     * @brief A few lines of text in a framed box beside whatever is hovered, which takes no input.
+     *
+     * show() it when the pointer enters something and hide() it when it leaves. It is placed after what it covers, so
+     * it is drawn over it. It is not kept while a view lays itself out again: hide() it from every layout and when the
+     * view is cleared.
+     *
+     * @code
+     * View::Tip tip;
+     * tip.show(surface, metrics, row_box, view_box, "What this row does.");
+     * tip.hide(surface);
+     * @endcode
+     */
+    class MAYAFLUX_API Tip {
+    public:
+        /**
+         * @param beside What is hovered. The box stands below it, or above it where there is no room below.
+         * @param within Where the box may stand.
+         * @param text What to say; wrapped to a width of its own.
+         */
+        void show(Portal::Forma::Surface& surface, const Metrics& metrics, const Kinesis::AABB2D& beside,
+            const Kinesis::AABB2D& within, const std::string& text);
+
+        void hide(Portal::Forma::Surface& surface);
+
+    private:
+        std::vector<uint32_t> m_ids;
+    };
 
     /**
      * @class Scrollbar

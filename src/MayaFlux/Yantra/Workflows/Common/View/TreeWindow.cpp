@@ -1,5 +1,6 @@
 #include "TreeWindow.hpp"
 
+#include "ConfigView.hpp"
 #include "View.hpp"
 
 #include "MayaFlux/Portal/Forma/Forma.hpp"
@@ -36,6 +37,15 @@ struct TreeWindow::State {
         options.area = { .min = { -0.98F, -1.0F }, .max = { 0.98F, 0.98F } };
         options.look = look;
         options.scrolls = true;
+        options.hovered = [tip = std::make_shared<View::Tip>(), surface = surface, within = options.area](
+                              const Accessor* value, const Kinesis::AABB2D& row) mutable {
+            const auto* note = value ? value->facets.get<ConfigNote>() : nullptr;
+            if (note) {
+                tip->show(surface, View::Metrics::of(surface), row, within, note->text);
+            } else {
+                tip->hide(surface);
+            }
+        };
         options.open = [](const AccessorTree&, uint32_t depth) { return depth < 2; };
         options.drawings = [shape = Forma::shape_grip()](const Accessor&) { return std::vector { shape }; };
         options.table = [](const AccessorTree& of) {
