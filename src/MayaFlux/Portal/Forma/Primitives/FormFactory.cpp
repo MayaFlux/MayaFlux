@@ -633,28 +633,41 @@ Form<std::vector<glm::vec2>> handle_path(
         el.contains = {};
     };
 
-    Form<Points>::Wire wire = [bounds, grab_radius, live_offset](
-                                  Context& ctx, uint32_t id, const std::shared_ptr<MappedState<Points>>& state) {
+    Form<Points> form { std::move(fn) };
+    form.topology = Graphics::PrimitiveTopology::LINE_LIST;
+    form.capacity = (handles > 0 ? (handles - 1) * 2 + handles * 8 : 0) * sizeof(Kakshya::LineVertex);
+    form.wire = grab_nearest(bounds, grab_radius, {}, live_offset);
+    return form;
+}
+
+Form<std::vector<glm::vec2>>::Wire grab_nearest(
+    Kinesis::AABB2D bounds,
+    float radius,
+    std::function<void(std::optional<size_t>)> picked,
+    const std::function<glm::vec2()>& live_offset,
+    IO::MouseButtons btn)
+{
+    using Points = std::vector<glm::vec2>;
+
+    return [bounds, radius, picked = std::move(picked), live_offset, btn](
+               Context& ctx, uint32_t id, const std::shared_ptr<MappedState<Points>>& state) {
         const auto held = std::make_shared<std::optional<size_t>>();
         const auto project = Kinesis::unit_square(bounds, live_offset);
 
-        ctx.on_press(id, IO::MouseButtons::Left,
-            [state, held, bounds, grab_radius, live_offset](uint32_t, glm::vec2 ndc) {
+        ctx.on_press(id, btn,
+            [state, held, bounds, radius, picked, live_offset](uint32_t, glm::vec2 ndc) {
                 const glm::vec2 shift = live_offset ? live_offset() : glm::vec2(0.F);
                 const Kinesis::AABB2D live = bounds.translated(shift);
-                float nearest = grab_radius * grab_radius;
-                held->reset();
-                for (size_t i = 0; i < state->value.size(); ++i) {
-                    const glm::vec2 offset = live.point_at(state->value[i]) - ndc;
-                    const float distance = glm::dot(offset, offset);
-                    if (distance <= nearest) {
-                        nearest = distance;
-                        *held = i;
-                    }
-                }
+                std::vector<glm::vec2> placed;
+                placed.reserve(state->value.size());
+                for (const glm::vec2 p : state->value)
+                    placed.push_back(live.point_at(p));
+                *held = Kinesis::nearest_point(placed, ndc, radius);
+                if (picked)
+                    picked(*held);
             });
 
-        ctx.on_drag(id, IO::MouseButtons::Left,
+        ctx.on_drag(id, btn,
             [state, held, project](uint32_t, glm::vec2 ndc) {
                 if (!*held || **held >= state->value.size())
                     return;
@@ -663,16 +676,10 @@ Form<std::vector<glm::vec2>> handle_path(
                 state->write(std::move(moved));
             });
 
-        ctx.on_release(id, IO::MouseButtons::Left, [held](uint32_t, glm::vec2) {
+        ctx.on_release(id, btn, [held](uint32_t, glm::vec2) {
             held->reset();
         });
     };
-
-    Form<Points> form { std::move(fn) };
-    form.topology = Graphics::PrimitiveTopology::LINE_LIST;
-    form.capacity = (handles > 0 ? (handles - 1) * 2 + handles * 8 : 0) * sizeof(Kakshya::LineVertex);
-    form.wire = std::move(wire);
-    return form;
 }
 
 void wire_canvas_drag(
@@ -755,6 +762,44 @@ GeometryFn<std::vector<float>> tinted_boxes(glm::vec2 pixel, float radius)
             verts.assign(3, Kakshya::Vertex { .position = { -2.0F, -2.0F, 0.0F }, .color = glm::vec4(0.0F) });
         }
         write_verts(out, Kakshya::to_mesh_vertices(verts, { 0.0F, 0.0F }));
+    };
+}
+
+GeometryFn<std::vector<float>> pictured_boxes()
+{
+    /// The tangent.w forma_plot.frag reads as a picture (PICTURE_CODE there); tangent.x is its index.
+    constexpr float k_picture_code = -3.0F;
+
+    return [](const std::vector<float>& state, std::vector<uint8_t>& out, Element&) {
+        using V = Kakshya::MeshVertex;
+        std::vector<V> verts;
+        for (size_t i = 0; i + 11 < state.size(); i += 12) {
+            const glm::vec4 tint { state[i + 9], state[i + 10], state[i + 11], 1.0F };
+            const glm::vec4 tangent { state[i + 8], 0.0F, 0.0F, k_picture_code };
+            const auto corner = [&](float x, float y, float u, float v) {
+                return V { .position = { x, y, 0.0F }, .color = tint, .uv = { u, v }, .tangent = tangent };
+            };
+            const float left = state[i];
+            const float right = state[i + 1];
+            const float bottom = state[i + 2];
+            const float top = state[i + 3];
+            const float u0 = state[i + 4];
+            const float u1 = state[i + 5];
+            const float v_top = state[i + 6];
+            const float v_bottom = state[i + 7];
+            verts.insert(verts.end(), {
+                                          corner(left, bottom, u0, v_bottom),
+                                          corner(right, bottom, u1, v_bottom),
+                                          corner(left, top, u0, v_top),
+                                          corner(right, bottom, u1, v_bottom),
+                                          corner(right, top, u1, v_top),
+                                          corner(left, top, u0, v_top),
+                                      });
+        }
+        if (verts.empty()) {
+            verts.assign(3, V { .position = { -2.0F, -2.0F, 0.0F }, .color = glm::vec4(0.0F) });
+        }
+        write_verts(out, verts);
     };
 }
 

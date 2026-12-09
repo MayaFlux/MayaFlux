@@ -25,6 +25,12 @@
 
 namespace MayaFlux::Yantra::Common {
 
+const Facet<std::pair<uint64_t, uint64_t>>& replaces()
+{
+    static const Facet<std::pair<uint64_t, uint64_t>> key;
+    return key;
+}
+
 namespace {
 
     template <typename Config>
@@ -348,6 +354,54 @@ void hand_over(const AudioSource& from, AudioSource& to, std::optional<uint64_t>
         }
         to.groups.push_back(std::move(copy));
     }
+    for (const auto& [name, grains] : from.grains) {
+        if (!grains) {
+            continue;
+        }
+        auto copy = std::make_shared<std::vector<Kakshya::RegionSegment>>(*grains);
+        std::erase_if(*copy, [&](const Kakshya::RegionSegment& segment) {
+            const auto covered = segment.covered();
+            return covered.end_coordinates.empty() || (cut && covered.end_coordinates[0] >= *cut);
+        });
+        for (auto& segment : *copy) {
+            segment.clear_cache();
+        }
+        if (!copy->empty()) {
+            if (grains == from.chosen_grains) {
+                to.chosen_grains = copy;
+            }
+            to.grains.emplace_back(name, std::move(copy));
+        }
+    }
+}
+
+glm::vec3 tint_of(const AudioSource& source, uint64_t from, uint64_t to)
+{
+    constexpr double k_low_hz = 250.0;
+    constexpr double k_high_hz = 4000.0;
+    if (source.windows.empty() || source.spectrum.empty()) {
+        return { 0.55F, 0.75F, 0.9F };
+    }
+    auto first = static_cast<size_t>(std::ranges::lower_bound(source.windows, from) - source.windows.begin());
+    auto end = static_cast<size_t>(std::ranges::lower_bound(source.windows, to) - source.windows.begin());
+    first = std::min(first, source.windows.size() - 1);
+    end = std::clamp(end, first + 1, source.windows.size());
+
+    glm::dvec3 energy { 0.0 };
+    for (uint32_t band = 0; band < k_audio_bands; ++band) {
+        const double middle = static_cast<double>(band_bins()[band] + band_bins()[band + 1]) * 0.5;
+        const double hz = middle / static_cast<double>(k_audio_bins) * source.rate * 0.5;
+        const int part = hz < k_low_hz ? 0 : (hz < k_high_hz ? 1 : 2);
+        for (size_t w = first; w < end; ++w) {
+            energy[part] += source.spectrum[w * k_audio_bands + band];
+        }
+    }
+    const glm::dvec3 amplitude = glm::sqrt(energy);
+    const double most = std::max({ amplitude.x, amplitude.y, amplitude.z });
+    if (!(most > 0.0)) {
+        return { 0.35F, 0.4F, 0.5F };
+    }
+    return glm::vec3(0.18) + 0.82F * glm::vec3(amplitude / most);
 }
 
 std::optional<Stretch> stretch_of(const Kakshya::Region& region, uint64_t length)
@@ -480,13 +534,38 @@ RegionGroupIO answered(const AudioSource& from, const std::vector<Stretch>& over
         }
         auto region = Kakshya::Region::audio_span(at, at + length - 1, 0, static_cast<uint32_t>(channels - 1));
         if (stretch) {
-            region.set(replaces, *stretch);
+            region.set(replaces(), *stretch);
         }
         group.add_region(std::move(region));
         at += length;
     }
     const std::shared_ptr<Kakshya::SignalSourceContainer> held = stream_of(whole, from.rate);
     return RegionGroupIO { std::move(group), held };
+}
+
+namespace {
+
+    /** Where the frames [first, end) lie after edits, as carry_groups() moves them; nothing when one overlaps them otherwise. */
+    std::optional<Stretch> moved_through(uint64_t first, uint64_t end, const std::vector<std::pair<Stretch, uint64_t>>& edits)
+    {
+        int64_t shift = 0;
+        for (const auto& [over, length] : edits) {
+            if (over.second <= first) {
+                shift += static_cast<int64_t>(length) - static_cast<int64_t>(over.second - over.first);
+                continue;
+            }
+            if (over.first >= end) {
+                break;
+            }
+            if (over.first == first && over.second == end) {
+                const auto moved = static_cast<uint64_t>(static_cast<int64_t>(first) + shift);
+                return Stretch { moved, moved + length };
+            }
+            return std::nullopt;
+        }
+        return Stretch { static_cast<uint64_t>(static_cast<int64_t>(first) + shift), static_cast<uint64_t>(static_cast<int64_t>(end) + shift) };
+    }
+
 }
 
 void carry_groups(const AudioSource& from, AudioSource& to, const std::vector<std::pair<Stretch, uint64_t>>& edits)
@@ -499,34 +578,12 @@ void carry_groups(const AudioSource& from, AudioSource& to, const std::vector<st
         std::vector<Kakshya::Region> kept;
         for (auto region : copy->regions) {
             if (!region.start_coordinates.empty() && !region.end_coordinates.empty()) {
-                const uint64_t first = region.start_coordinates[0];
-                const uint64_t end = region.end_coordinates[0] + 1;
-                int64_t shift = 0;
-                bool dropped = false;
-                bool resized = false;
-                for (const auto& [over, length] : edits) {
-                    if (over.second <= first) {
-                        shift += static_cast<int64_t>(length) - static_cast<int64_t>(over.second - over.first);
-                        continue;
-                    }
-                    if (over.first >= end) {
-                        break;
-                    }
-                    if (over.first == first && over.second == end) {
-                        resized = true;
-                        region.end_coordinates[0] = static_cast<uint64_t>(static_cast<int64_t>(first) + shift) + length - 1;
-                    } else {
-                        dropped = true;
-                    }
-                    break;
-                }
-                if (dropped) {
+                const auto moved = moved_through(region.start_coordinates[0], region.end_coordinates[0] + 1, edits);
+                if (!moved) {
                     continue;
                 }
-                region.start_coordinates[0] = static_cast<uint64_t>(static_cast<int64_t>(first) + shift);
-                if (!resized) {
-                    region.end_coordinates[0] = static_cast<uint64_t>(static_cast<int64_t>(end - 1) + shift);
-                }
+                region.start_coordinates[0] = moved->first;
+                region.end_coordinates[0] = moved->second - 1;
             }
             kept.push_back(std::move(region));
         }
@@ -541,6 +598,62 @@ void carry_groups(const AudioSource& from, AudioSource& to, const std::vector<st
         }
         to.groups.push_back(std::move(copy));
     }
+
+    const uint64_t frames = to.stream ? frames_in(*to.stream) : 0;
+    const uint32_t channels = to.stream ? std::max(to.stream->get_num_channels(), 1U) : 1U;
+    if (frames == 0) {
+        return;
+    }
+    const auto whole = Kakshya::Region::audio_span(0, frames - 1, 0, channels - 1);
+    for (const auto& [name, grains] : from.grains) {
+        if (!grains) {
+            continue;
+        }
+        auto copy = std::make_shared<std::vector<Kakshya::RegionSegment>>();
+        for (auto segment : *grains) {
+            const auto covered = segment.covered();
+            if (covered.start_coordinates.empty() || covered.end_coordinates.empty()) {
+                continue;
+            }
+            const auto moved = moved_through(covered.start_coordinates[0], covered.end_coordinates[0] + 1, edits);
+            if (!moved || moved->second > frames) {
+                continue;
+            }
+            segment.source_region = whole;
+            segment.offset_in_region = { moved->first, 0 };
+            segment.segment_size = { moved->second - moved->first, 0 };
+            segment.clear_cache();
+            copy->push_back(std::move(segment));
+        }
+        if (!copy->empty()) {
+            if (grains == from.chosen_grains) {
+                to.chosen_grains = copy;
+            }
+            to.grains.emplace_back(name, std::move(copy));
+        }
+    }
+}
+
+std::vector<Kakshya::RegionSegment> readable(const AudioSource& source, const std::vector<Kakshya::RegionSegment>& grains, uint32_t channels)
+{
+    std::vector<Kakshya::RegionSegment> out;
+    for (auto segment : grains) {
+        const auto covered = segment.covered();
+        const auto stretch = stretch_of(covered, source.length);
+        auto& region = segment.source_region;
+        if (!stretch || stretch->second != covered.end_coordinates[0] + 1 || region.end_coordinates.empty()) {
+            continue;
+        }
+        region.start_coordinates = { region.start_coordinates[0], 0 };
+        region.end_coordinates = { std::min<uint64_t>(region.end_coordinates[0], source.length - 1), channels - 1 };
+        region.modality = Kakshya::DataModality::AUDIO_MULTICHANNEL;
+        const uint64_t offset = segment.offset_in_region.empty() ? 0 : segment.offset_in_region[0];
+        const uint64_t size = segment.segment_size.empty() ? 0 : segment.segment_size[0];
+        segment.offset_in_region = { offset, 0 };
+        segment.segment_size = { size, 0 };
+        out.push_back(std::move(segment));
+    }
+    return out;
 }
 
 std::vector<Kakshya::Region> readable(const AudioSource& source, const Kakshya::RegionGroup& group, uint32_t channels)

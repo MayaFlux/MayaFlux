@@ -461,6 +461,14 @@ public:
         uint32_t fade_cycles,
         ProcessingToken token);
 
+    /** @brief See BufferSupplyMixing::route_buffer_to_channels. */
+    void route_buffer_to_channels(
+        const std::shared_ptr<AudioBuffer>& buffer,
+        Nodes::ChannelWeights weights,
+        double seconds,
+        bool every_sample,
+        ProcessingToken token);
+
     void update_routing_states(ProcessingToken token);
 
     void cleanup_completed_routing(ProcessingToken token);

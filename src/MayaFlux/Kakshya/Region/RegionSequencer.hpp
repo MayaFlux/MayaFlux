@@ -19,14 +19,13 @@ namespace MayaFlux::Kakshya {
  *
  * Patterns:
  * - SEQUENTIAL: group order, ending after the last region.
+ * - ALL and OVERLAP: the same order, each region once. Playing them together, or overlapped, is a consumer's, as
+ *   RegionWalkProcessor does.
  * - ROUND_ROBIN: group order, wrapping.
  * - RANDOM: uniform over the group.
  * - WEIGHTED: drawn by a Facet<double> read from each region, 1 when absent.
  * - EXCLUSIVE: stays on the group's current_region_index until the group is replaced.
  * - CUSTOM: chosen by the supplied Chooser.
- *
- * ALL and OVERLAP, and the CROSSFADE and OVERLAP transitions, are not
- * supported; unsupported_reason names them and the constructor rejects them.
  */
 class MAYAFLUX_API RegionSequencer {
 public:
@@ -39,14 +38,8 @@ public:
     /**
      * @param group Group to walk, copied.
      * @param seed Seed of the random patterns.
-     * @throws std::invalid_argument if the group uses an unsupported pattern or transition.
      */
     explicit RegionSequencer(RegionGroup group, uint64_t seed = 0);
-
-    /**
-     * @brief Why a group cannot be sequenced, or an empty string if it can.
-     */
-    [[nodiscard]] static std::string unsupported_reason(const RegionGroup& group);
 
     /**
      * @brief Read WEIGHTED weights from this key.

@@ -100,4 +100,25 @@ std::function<std::optional<glm::vec3>(glm::vec2)> mesh_to_local(
     return mesh_mapping(std::move(view), std::move(model), mesh, hierarchy, bounds);
 }
 
+std::function<std::optional<glm::vec3>(glm::vec2)> points_to_local(
+    std::function<Kinesis::ViewTransform()> view,
+    std::function<glm::mat4()> model,
+    const std::shared_ptr<const std::vector<glm::vec3>>& points,
+    float tolerance)
+{
+    return [view = std::move(view), model = std::move(model), points, tolerance](glm::vec2 screen) -> std::optional<glm::vec3> {
+        if (!points)
+            return std::nullopt;
+
+        const Kinesis::Ray ray = Kinesis::transform_ray(
+            glm::inverse(model()), Kinesis::ray_through(screen, view()));
+
+        const auto hit = Kinesis::ray_nearest(*points, ray, tolerance);
+        if (!hit)
+            return std::nullopt;
+
+        return glm::vec3(screen, hit->t);
+    };
+}
+
 } // namespace MayaFlux::Portal::Forma

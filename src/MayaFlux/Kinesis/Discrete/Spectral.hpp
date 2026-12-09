@@ -48,6 +48,56 @@ using SpectrumProcessor = std::function<void(std::vector<std::complex<double>>&,
     uint32_t hop_size,
     const SpectrumProcessor& processor);
 
+/**
+ * @brief The one-sided spectra of the frames of a signal, from the first sample to the last.
+ *
+ * Frame f is the Hann windowed window_size samples from f * hop_size, as apply_spectral frames them, zero past the
+ * end, and frames begin at every hop_size while a sample lies there, so the last frames hold the tail and the first
+ * holds the start. A signal shorter than a window is one frame.
+ *
+ * @param src         Input samples
+ * @param window_size FFT frame size, a power of 2 of at least 2
+ * @param hop_size    Samples between frames, at least 1
+ * @return            One spectrum of window_size / 2 + 1 bins for each frame; none for no samples
+ * @throws std::invalid_argument for a hop of 0 or a window that is not a power of 2 of at least 2
+ */
+[[nodiscard]] MAYAFLUX_API std::vector<std::vector<std::complex<double>>> spectral_frames(
+    std::span<const double> src,
+    uint32_t window_size,
+    uint32_t hop_size);
+
+/**
+ * @brief Add the inverse transform of one spectrum to an output, Hann windowed, as apply_spectral synthesises a frame.
+ *
+ * The windowed samples times @p weight are added to @p output from @p position, and the window squared to @p norm
+ * there; whatever lies past the end of @p output is left out. Spectra from any frames, laid at any positions,
+ * accumulate into the same pair, and normalise_overlap then divides: frames laid over one another are averaged by
+ * their window energy, not summed, so the level does not rise with how many overlap.
+ *
+ * @param output      Samples so far
+ * @param norm        Window energy so far, as many values as @p output
+ * @param spectrum    window_size / 2 + 1 bins
+ * @param position    First sample of the frame in @p output
+ * @param weight      Scales this frame's samples and not the energy it adds to norm, so a weaker frame counts for less
+ * @param window_size FFT frame size, as for spectral_frames
+ * @throws std::invalid_argument for a spectrum of another size, a norm of another size than output, or a window as
+ *         spectral_frames refuses
+ */
+MAYAFLUX_API void accumulate_spectrum(
+    std::span<double> output,
+    std::span<double> norm,
+    std::span<const std::complex<double>> spectrum,
+    size_t position,
+    double weight,
+    uint32_t window_size);
+
+/**
+ * @brief Divide each sample by the window energy laid over it, where there is any: the last step after accumulate_spectrum.
+ * @param output Samples
+ * @param norm   Window energy at each, as many values as @p output
+ */
+MAYAFLUX_API void normalise_overlap(std::span<double> output, std::span<const double> norm);
+
 // ============================================================================
 // Spectral transforms
 // ============================================================================
@@ -333,6 +383,59 @@ MAYAFLUX_API void phase_vocoder_rephase(
     double shift_hz,
     double sample_rate,
     uint32_t window_size = 1024,
+    uint32_t hop_size = 256);
+
+/**
+ * @brief Carry every component of each window to its frequency times a ratio of that window.
+ *
+ * A phase vocoder that keeps its hop: the magnitude of each bin moves to the bin
+ * nearest its own times the ratio at the window's centre sample, and its true
+ * frequency, read from the phase advance since the window before, is scaled with
+ * it so moved partials stay continuous. Resonances move with the partials, as
+ * with resampling, and the duration stays. A window whose ratio is 1, or not a
+ * positive number, is left as it is. The signal is continued by window_size on
+ * both sides, as select_gain does, so the ends are overlapped by whole windows.
+ *
+ * @param src         Input samples
+ * @param ratios      Ratio at each sample of src, the last held past its end; empty is 1 everywhere
+ * @param window_size FFT frame size
+ * @param hop_size    Analysis and synthesis hop, at most window_size / 2
+ * @return            Output, same length as src
+ */
+[[nodiscard]] MAYAFLUX_API std::vector<double> frequency_scale(
+    std::span<const double> src,
+    std::span<const double> ratios,
+    uint32_t window_size = 1024,
+    uint32_t hop_size = 256);
+
+/**
+ * @brief Split a signal into what repeats at its period and the rest, by the pitch-scaled harmonic filter.
+ *
+ * Windows are centred every hop_size samples. Each spans a whole number of the
+ * period at its centre, at least `periods` and enough to reach the next two
+ * centres, under a periodic Hann taper, so the harmonics of the period fall on
+ * known bins of its transform. Those bins, doubled for the taper's mean of one
+ * half, are the periodic part, and what is left of the window is the aperiodic
+ * part. Both are overlap added and divided by the summed tapers, so they sum to
+ * the signal. A window with no period, or one under 2 samples, is all aperiodic.
+ * After Jackson and Shadle, "Pitch-scaled estimation of simultaneous voiced and
+ * turbulence-noise components in speech", IEEE TSAP 2001, which takes 4 periods.
+ *
+ * The period must be right. One an octave too short leaves the odd harmonics in
+ * the aperiodic part; one an octave too long keeps them all but lets the rest in
+ * at the bins between them.
+ *
+ * @param src       Input samples
+ * @param period_at Period in samples, fractional, at each sample of src, the last held past its end;
+ *                  0 or less where there is none, and empty for none anywhere
+ * @param periods   Least whole periods a window spans, at least 2
+ * @param hop_size  Samples between window centres, at least 1
+ * @return          The periodic part and the aperiodic part, each as long as src
+ */
+[[nodiscard]] MAYAFLUX_API std::pair<std::vector<double>, std::vector<double>> pitch_scaled_split(
+    std::span<const double> src,
+    std::span<const double> period_at,
+    uint32_t periods = 4,
     uint32_t hop_size = 256);
 
 // ============================================================================

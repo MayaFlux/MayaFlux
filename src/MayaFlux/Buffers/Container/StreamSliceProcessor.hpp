@@ -73,6 +73,45 @@ public:
      */
     void unbind(size_t index);
 
+    /**
+     * @brief Bind a loaded slot to a region: an idle one, else the one started longest ago.
+     *
+     * The slot keeps everything else its slice carries (speed, scale, envelope, looping,
+     * source channel), so voices are loaded up front with what every reading shares and
+     * this points one at where to read. Slots are never made here. A slot taken while it
+     * sounds is cut at the new start, or released over set_release() frames.
+     *
+     * @param region Its coordinates are the frames and channels the voice reads, as StreamSlice::region.
+     * @param offset As bind().
+     * @return The slot started, or nothing when no slot is loaded.
+     */
+    std::optional<size_t> start(const Kakshya::Region& region, uint32_t offset = 0);
+
+    /**
+     * @brief start() with the voice's scale set to a level, so a reading sounds on several
+     *        outputs' processors each at its own level.
+     */
+    std::optional<size_t> start(const Kakshya::Region& region, uint32_t offset, double level);
+
+    /**
+     * @brief start() with a level and an envelope of its own, so each reading has its own shape.
+     *
+     * The envelope stays on the slot for the readings after it, as one set through slice() does.
+     * A null envelope leaves the slot's.
+     */
+    std::optional<size_t> start(const Kakshya::Region& region, uint32_t offset, double level,
+        std::shared_ptr<const Kinesis::TimeMap> envelope);
+
+    /**
+     * @brief Frames over which a slot taken by start() while it sounds fades out.
+     *
+     * The reading it had plays on under the new one until the new one's first frame, then
+     * falls to silence over this many frames. Zero, the default, cuts it. A slot taken again
+     * while it is still fading cuts that fade. Each loaded slot holds a second reader while
+     * this is above zero, so it is set before playing, not from the processing thread.
+     */
+    void set_release(uint32_t frames);
+
     [[nodiscard]] Kakshya::StreamSlice& slice(size_t index) { return m_slots[index].slice; }
     [[nodiscard]] const Kakshya::StreamSlice& slice(size_t index) const { return m_slots[index].slice; }
 
@@ -116,10 +155,15 @@ public:
     }
 
     /**
-     * @brief Check if any slot is active.
-     * @return True if any slot is active, false if all are inactive.
+     * @brief Check if any slot is active or still fading out after start() took it.
+     * @return True if any slot sounds, false if all are silent.
      */
     [[nodiscard]] bool any_active() const;
+
+    /**
+     * @brief Frames of the buffer it was attached to, the block an offset counts in. Zero before attachment.
+     */
+    [[nodiscard]] uint32_t frames_per_block() const { return m_frames_per_block; }
 
     /**
      * @brief Get the current number of slots.
@@ -134,19 +178,38 @@ public:
     void set_on_end(std::function<void(size_t)> cb) { m_on_end = std::move(cb); }
 
 private:
+    struct Fading {
+        std::shared_ptr<Kakshya::CursorAccessProcessor> proc;
+        std::shared_ptr<const Kinesis::TimeMap> envelope;
+        std::optional<uint32_t> source_channel;
+        double scale {};
+        uint64_t played {};
+        uint32_t offset {};
+        uint32_t length {};
+        uint32_t left {};
+    };
+
     struct Slot {
         Kakshya::StreamSlice slice {};
         std::shared_ptr<Kakshya::CursorAccessProcessor> proc;
         uint64_t played {};
         uint32_t offset {};
+        uint64_t started {};
+        Fading fading;
         std::vector<std::pair<uint64_t, uint64_t>> visited;
     };
 
     std::vector<Slot> m_slots;
     std::function<void(size_t)> m_on_end;
     uint32_t m_frames_per_block {};
+    uint32_t m_release {};
+    uint64_t m_starts {};
+    std::vector<double> m_read;
 
     void detach_slot(size_t index);
+    [[nodiscard]] std::optional<size_t> idle_or_oldest() const;
+    [[nodiscard]] std::shared_ptr<Kakshya::CursorAccessProcessor> make_reader(size_t index, const Kakshya::StreamSlice& slice);
+    bool read(Kakshya::CursorAccessProcessor& proc, Kakshya::DynamicSoundStream& stream, uint32_t channel, size_t frames);
 };
 
 } // namespace MayaFlux::Buffers

@@ -270,7 +270,7 @@ std::optional<size_t> find_region_for_position(const std::vector<uint64_t>& posi
     return std::nullopt;
 }
 
-std::optional<size_t> find_region_for_position(const std::vector<uint64_t>& position, std::vector<OrganizedRegion> regions)
+std::optional<size_t> find_region_for_position(const std::vector<uint64_t>& position, const std::vector<OrganizedRegion>& regions)
 {
     for (size_t i = 0; i < regions.size(); ++i) {
         if (regions[i].contains_position(position)) {
@@ -284,10 +284,12 @@ Region remove_channel_dimension(const Region& region, const std::vector<DataDime
 {
     Region result = region;
 
-    for (long i = 0; i < dimensions.size(); ++i) {
+    for (size_t i = 0; i < dimensions.size(); ++i) {
         if (dimensions[i].role == DataDimension::Role::CHANNEL) {
-            result.start_coordinates.erase(result.start_coordinates.begin() + i);
-            result.end_coordinates.erase(result.end_coordinates.begin() + i);
+            if (i < result.start_coordinates.size() && i < result.end_coordinates.size()) {
+                result.start_coordinates.erase(result.start_coordinates.begin() + static_cast<std::ptrdiff_t>(i));
+                result.end_coordinates.erase(result.end_coordinates.begin() + static_cast<std::ptrdiff_t>(i));
+            }
             break;
         }
     }
@@ -311,7 +313,7 @@ bool regions_intersect(const Region& r1, const Region& r2) noexcept
         r1.end_coordinates.size(),
         r2.start_coordinates.size(),
         r2.end_coordinates.size() });
-    if (ndim < 2)
+    if (ndim == 0)
         return false;
 
     for (size_t i = 0; i < ndim; ++i) {

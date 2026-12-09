@@ -2,7 +2,7 @@
 
 #include "MayaFlux/Nexus/Controls.hpp"
 #include "MayaFlux/Nexus/Pheme/Perception.hpp"
-#include "MayaFlux/Transitive/Reflect/FunctionCall.hpp"
+#include "MayaFlux/Transitive/Reflect/CallTrail.hpp"
 
 namespace MayaFlux::Nexus {
 
@@ -191,12 +191,11 @@ public:
      */
     void configure(Reflect::FunctionCall call, const std::function<void(Sensor&)>& apply)
     {
-        apply(*this);
-        m_configurations.push_back(std::move(call));
+        m_trail.run(*this, std::move(call), apply);
     }
 
     /** @brief The calls configure() was given, in order. */
-    [[nodiscard]] const std::vector<Reflect::FunctionCall>& configurations() const { return m_configurations; }
+    [[nodiscard]] const std::vector<Reflect::FunctionCall>& configurations() const { return m_trail.calls(); }
 
     /** @brief Remove the source set with set_perception(). */
     void clear_perception() { m_perception = nullptr; }
@@ -225,7 +224,7 @@ private:
     Reflect::FunctionCall m_fn_call;
     PerceptionFn m_fn;
     PerceptionFn m_perception;
-    std::vector<Reflect::FunctionCall> m_configurations;
+    Reflect::CallTrail<Sensor> m_trail;
     uint32_t m_id { 0 };
 
     friend class Fabric;

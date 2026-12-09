@@ -1,4 +1,5 @@
 #include "Transform.hpp"
+#include "Taper.hpp"
 
 #include <execution>
 
@@ -399,6 +400,55 @@ std::vector<double> pitch_synchronous_overlap_add(
     for (size_t i = 0; i < length; ++i) {
         if (weight[i] > 1.0)
             out[i] /= weight[i];
+    }
+    return out;
+}
+
+std::vector<double> resampled_overlap_add(
+    std::span<const double> src,
+    std::span<const double> ratios,
+    uint32_t window_size,
+    uint32_t hop_size)
+{
+    if (src.empty() || window_size < 2 || hop_size == 0 || hop_size > window_size / 2) {
+        return { src.begin(), src.end() };
+    }
+    const auto size = static_cast<std::ptrdiff_t>(src.size());
+    const auto taper = hann(window_size);
+    const auto half = static_cast<std::ptrdiff_t>(window_size / 2);
+    const double last = static_cast<double>(size - 1);
+    const double* samples = src.data();
+
+    std::vector<double> out(src.size(), 0.0);
+    std::vector<double> weight(src.size(), 0.0);
+    for (std::ptrdiff_t start = -half; start < size; start += hop_size) {
+        const std::ptrdiff_t centre = start + half;
+        double ratio = 1.0;
+        if (!ratios.empty()) {
+            ratio = ratios[static_cast<size_t>(std::clamp<std::ptrdiff_t>(centre, 0, static_cast<std::ptrdiff_t>(ratios.size()) - 1))];
+        }
+        if (!(ratio > 0.0) || !std::isfinite(ratio)) {
+            ratio = 1.0;
+        }
+        const auto first = static_cast<size_t>(std::max<std::ptrdiff_t>(0, -start));
+        const auto end = static_cast<size_t>(std::min<std::ptrdiff_t>(window_size, size - start));
+        const auto from = static_cast<double>(centre) - static_cast<double>(half) * ratio;
+
+        for (size_t k = first; k < end; ++k) {
+            const auto place = static_cast<size_t>(start + static_cast<std::ptrdiff_t>(k));
+            const double at = std::fma(static_cast<double>(k), ratio, from);
+            const double held = std::clamp(at, 0.0, last);
+            const auto lower = static_cast<size_t>(held);
+            const size_t upper = std::min(lower + 1, src.size() - 1);
+            const double along = held - static_cast<double>(lower);
+            const double value = samples[lower] + (samples[upper] - samples[lower]) * along;
+            const double inside = (at >= 0.0 && at <= last) ? 1.0 : 0.0;
+            out[place] += taper[k] * value * inside;
+            weight[place] += taper[k];
+        }
+    }
+    for (size_t i = 0; i < out.size(); ++i) {
+        out[i] = weight[i] > 1e-12 ? out[i] / weight[i] : src[i];
     }
     return out;
 }

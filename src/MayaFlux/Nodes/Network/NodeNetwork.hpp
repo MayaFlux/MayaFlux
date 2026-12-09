@@ -482,7 +482,7 @@ public:
      */
     [[nodiscard]] bool needs_channel_routing() const
     {
-        return m_routing_state.phase & (RoutingState::ACTIVE | RoutingState::COMPLETED);
+        return m_routing_state.engaged();
     }
 
     void set_sample_rate(uint32_t sample_rate) { m_sample_rate = sample_rate; }

@@ -100,7 +100,7 @@ namespace {
             }
             nothing_reported = false;
             target->write_fields(names, sources);
-            const auto* placed = frame.facets.get(Kakshya::volume_placement);
+            const auto* placed = frame.facets.get(Kakshya::volume_placement());
             target->set_placement(placed ? *placed : glm::mat4(1.0F));
         }
 

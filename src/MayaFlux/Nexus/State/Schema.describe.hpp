@@ -62,19 +62,6 @@ struct Description<::MayaFlux::Nexus::State::AudioSinkRecord> {
 };
 
 template <>
-struct Description<::MayaFlux::Nexus::State::CallRecord> {
-    static constexpr std::string_view name = "MayaFlux::Nexus::State::CallRecord";
-
-    static constexpr auto members()
-    {
-        return std::tuple {
-            Member<&::MayaFlux::Nexus::State::CallRecord::name> { "name" },
-            Member<&::MayaFlux::Nexus::State::CallRecord::arguments> { "arguments" },
-        };
-    }
-};
-
-template <>
 struct Description<::MayaFlux::Nexus::State::CarriedRecord> {
     static constexpr std::string_view name = "MayaFlux::Nexus::State::CarriedRecord";
 

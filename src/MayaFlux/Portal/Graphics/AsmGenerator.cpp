@@ -517,8 +517,8 @@ namespace {
      * (scalar element format: FLOAT32, UINT32, or INT32), written to a single
      * output SSBO of the same element count. Grid width and height are read
      * from the first two PC fields, mirroring emit_image_body's width/height
-     * PC convention. Out-of-bounds neighbor reads clamp to the nearest
-     * in-bounds cell.
+     * PC convention. Invocations outside width by height write nothing, and
+     * neighbor reads past an edge clamp to the nearest in-bounds cell.
      *
      * The op field selects how the center cell's own value and the eight-
      * neighbor sum combine into the output: Add sums center plus neighbor
@@ -558,6 +558,13 @@ namespace {
         o += "%ppc_height = OpAccessChain %ppc_u32 %pc %c1u\n";
         o += "%pc_height  = OpLoad %u32 %ppc_height\n\n";
 
+        o += "%oob_x = OpUGreaterThanEqual %bool %ix %pc_width\n";
+        o += "%oob_y = OpUGreaterThanEqual %bool %iy %pc_height\n";
+        o += "%oob   = OpLogicalOr %bool %oob_x %oob_y\n";
+        o += "OpSelectionMerge %main_merge None\n";
+        o += "OpBranchConditional %oob %main_merge %stencil_start\n\n";
+
+        o += "%stencil_start = OpLabel\n";
         o += "%w_m1 = OpISub %u32 %pc_width %c1u\n";
         o += "%h_m1 = OpISub %u32 %pc_height %c1u\n\n";
 
@@ -658,7 +665,9 @@ namespace {
         o += "%out_gep = OpAccessChain %pelem_" + out_name
             + " %buf_" + out_name + " %c0u %i_flat\n";
         o += "OpStore %out_gep " + result + "\n";
+        o += "OpBranch %main_merge\n\n";
 
+        o += "%main_merge = OpLabel\n";
         o += "OpReturn\n";
         o += "OpFunctionEnd\n";
         return o;

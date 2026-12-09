@@ -2,9 +2,11 @@
 
 #include "BufferAccessControl.hpp"
 #include "MayaFlux/Buffers/AudioBuffer.hpp"
+#include "MayaFlux/Buffers/BufferSpec.hpp"
 #include "MayaFlux/Buffers/BufferProcessingChain.hpp"
 #include "MayaFlux/Buffers/Root/MixProcessor.hpp"
 #include "MayaFlux/Journal/Archivist.hpp"
+#include "MayaFlux/Nodes/NodeUtils.hpp"
 #include "TokenUnitManager.hpp"
 
 namespace MayaFlux::Buffers {
@@ -183,6 +185,101 @@ std::vector<std::shared_ptr<AudioBuffer>> BufferSupplyMixing::clone_audio_buffer
     return cloned_buffers;
 }
 
+uint32_t BufferSupplyMixing::channels_of(const std::shared_ptr<AudioBuffer>& buffer, ProcessingToken token) const
+{
+    if (!buffer || !m_unit_manager.has_audio_unit(token)) {
+        return 0;
+    }
+    const auto& unit = m_unit_manager.get_audio_unit(token);
+    uint32_t channels = 0;
+    for (uint32_t ch = 0; ch < std::min(unit.channel_count, Nodes::MAX_CHANNEL_COUNT); ++ch) {
+        const auto root = unit.get_buffer(ch);
+        if (!root) {
+            continue;
+        }
+        const auto& children = root->get_child_buffers();
+        if (std::ranges::find(children, buffer) != children.end()) {
+            channels |= 1U << ch;
+            continue;
+        }
+        if (const auto chain = unit.get_chain(ch)) {
+            if (const auto mixer = chain->get_processor<MixProcessor>(root); mixer && mixer->has_source(buffer)) {
+                channels |= 1U << ch;
+            }
+        }
+    }
+    return channels;
+}
+
+template <typename Visit>
+void BufferSupplyMixing::each_routed(ProcessingToken token, Visit&& visit)
+{
+    auto& unit = m_unit_manager.get_audio_unit_mutable(token);
+    for (uint32_t channel = 0; channel < unit.channel_count; ++channel) {
+        auto root = unit.get_buffer(channel);
+        if (!root) {
+            continue;
+        }
+        for (auto& child : root->get_child_buffers()) {
+            if (child->needs_routing()) {
+                visit(child);
+            }
+        }
+        if (auto chain = unit.get_chain(channel)) {
+            if (auto mixer = chain->get_processor<MixProcessor>(root)) {
+                mixer->each_source([&visit](const std::shared_ptr<AudioBuffer>& source) {
+                    if (source->needs_routing()) {
+                        visit(source);
+                    }
+                });
+            }
+        }
+    }
+}
+
+void BufferSupplyMixing::route_buffer_to_channels(
+    const std::shared_ptr<AudioBuffer>& buffer,
+    Nodes::ChannelWeights weights,
+    double seconds,
+    bool every_sample,
+    ProcessingToken token)
+{
+    if (!buffer) {
+        MF_ERROR(Journal::Component::Buffers, Journal::Context::BufferManagement,
+            "BufferSupplyMixing: Invalid buffer for routing");
+        return;
+    }
+    if (!m_unit_manager.has_audio_unit(token)) {
+        MF_ERROR(Journal::Component::Buffers, Journal::Context::BufferManagement,
+            "BufferSupplyMixing: Invalid token for routing");
+        return;
+    }
+
+    const uint32_t count = std::min(m_unit_manager.get_audio_unit(token).channel_count, Nodes::MAX_CHANNEL_COUNT);
+    std::erase_if(weights, [count](const auto& weight) {
+        if (weight.first >= count) {
+            MF_ERROR(Journal::Component::Buffers, Journal::Context::BufferManagement,
+                "BufferSupplyMixing: Channel {} out of range for routing", weight.first);
+            return true;
+        }
+        return false;
+    });
+
+    const uint32_t present = channels_of(buffer, token);
+    std::vector<uint32_t> joining;
+    for (const auto& [channel, map] : weights) {
+        if (((present >> channel) & 1U) == 0) {
+            joining.push_back(channel);
+        }
+    }
+
+    buffer->get_routing_state().give(std::move(weights), seconds, every_sample, present);
+
+    for (const auto channel : joining) {
+        supply_audio_buffer_to(buffer, token, channel, 1.0, true);
+    }
+}
+
 void BufferSupplyMixing::route_buffer_to_channel(
     const std::shared_ptr<AudioBuffer>& buffer,
     uint32_t target_channel,
@@ -195,41 +292,28 @@ void BufferSupplyMixing::route_buffer_to_channel(
         return;
     }
 
-    uint32_t current_channel = buffer->get_channel_id();
-
+    const uint32_t current_channel = buffer->get_channel_id();
     if (current_channel == target_channel) {
         MF_WARN(Journal::Component::Buffers, Journal::Context::BufferManagement,
             "BufferSupplyMixing: Buffer already on target channel {}", target_channel);
         return;
     }
-
     if (!m_unit_manager.has_audio_unit(token)) {
         MF_ERROR(Journal::Component::Buffers, Journal::Context::BufferManagement,
             "BufferSupplyMixing: Invalid token for routing");
         return;
     }
-
-    auto& unit = m_unit_manager.get_audio_unit_mutable(token);
-    if (target_channel >= unit.channel_count) {
+    const auto& unit = m_unit_manager.get_audio_unit(token);
+    if (target_channel >= unit.channel_count || target_channel >= Nodes::MAX_CHANNEL_COUNT) {
         MF_ERROR(Journal::Component::Buffers, Journal::Context::BufferManagement,
             "BufferSupplyMixing: Target channel {} out of range", target_channel);
         return;
     }
 
-    uint32_t fade_blocks = std::max(1U, fade_cycles);
-
-    BufferRoutingState state;
-    state.from_channel = current_channel;
-    state.to_channel = target_channel;
-    state.fade_cycles = fade_blocks;
-    state.from_amount = 1.0;
-    state.to_amount = 0.0;
-    state.cycles_elapsed = 0;
-    state.phase = BufferRoutingState::ACTIVE;
-
-    buffer->get_routing_state() = state;
-
-    supply_audio_buffer_to(buffer, token, target_channel, 0.0);
+    const uint32_t blocks = std::max(1U, fade_cycles);
+    const double seconds = static_cast<double>(blocks) * unit.buffer_size / static_cast<double>(std::max<uint64_t>(1, s_registered_sample_rate));
+    const auto& state = buffer->get_routing_state();
+    route_buffer_to_channels(buffer, state.moving(1U << current_channel, 1U << target_channel, seconds), seconds, false, token);
 }
 
 void BufferSupplyMixing::update_routing_states_for_cycle(ProcessingToken token)
@@ -237,33 +321,19 @@ void BufferSupplyMixing::update_routing_states_for_cycle(ProcessingToken token)
     if (!m_unit_manager.has_audio_unit(token)) {
         return;
     }
+    const uint32_t frames = m_unit_manager.get_audio_unit(token).buffer_size;
+    const auto rate = static_cast<double>(s_registered_sample_rate);
+    const uint64_t cycle = ++m_routing_cycle;
 
-    auto& unit = m_unit_manager.get_audio_unit_mutable(token);
-
-    for (uint32_t channel = 0; channel < unit.channel_count; ++channel) {
-        auto root_buffer = unit.get_buffer(channel);
-
-        for (auto& child : root_buffer->get_child_buffers()) {
-            if (!child->needs_routing()) {
-                continue;
-            }
-
-            auto& state = child->get_routing_state();
-
-            if (state.phase != BufferRoutingState::ACTIVE) {
-                continue;
-            }
-
-            update_routing_state(state);
-
-            auto root_target = unit.get_buffer(state.to_channel);
-            auto chain_target = unit.get_chain(state.to_channel);
-
-            if (auto mix_proc = chain_target->get_processor<MixProcessor>(root_target)) {
-                mix_proc->update_source_mix(child, state.to_amount);
-            }
+    each_routed(token, [&](const std::shared_ptr<AudioBuffer>& buffer) {
+        auto& state = buffer->get_routing_state();
+        if (state.cycle == cycle) {
+            return;
         }
-    }
+        state.cycle = cycle;
+        const uint32_t present = state.incoming.due() ? channels_of(buffer, token) : 0U;
+        Nodes::update_routing_state(state, present, frames, rate);
+    });
 }
 
 void BufferSupplyMixing::cleanup_completed_routing(ProcessingToken token)
@@ -272,60 +342,39 @@ void BufferSupplyMixing::cleanup_completed_routing(ProcessingToken token)
         return;
     }
 
+    std::vector<std::pair<std::shared_ptr<AudioBuffer>, uint32_t>> settled;
+    each_routed(token, [&](const std::shared_ptr<AudioBuffer>& buffer) {
+        auto& state = buffer->get_routing_state();
+        if (state.phase != Nodes::RoutingState::COMPLETED) {
+            return;
+        }
+        const uint32_t present = channels_of(buffer, token);
+        settled.emplace_back(buffer, present & Nodes::settle_routing_state(state, present));
+    });
+
     auto& unit = m_unit_manager.get_audio_unit_mutable(token);
+    for (auto& [buffer, left] : settled) {
+        const uint32_t owner = buffer->get_channel_id();
+        auto owner_root = owner < unit.channel_count ? unit.get_buffer(owner) : nullptr;
+        const bool owned = owner_root && std::ranges::find(owner_root->get_child_buffers(), buffer) != owner_root->get_child_buffers().end();
+        const uint32_t present = channels_of(buffer, token);
 
-    std::vector<std::tuple<std::shared_ptr<AudioBuffer>, uint32_t, uint32_t>> buffers_to_move;
-
-    for (uint32_t channel = 0; channel < unit.channel_count; ++channel) {
-        auto root_buffer = unit.get_buffer(channel);
-
-        for (auto& child : root_buffer->get_child_buffers()) {
-            if (!child->needs_routing()) {
-                continue;
-            }
-
-            auto& state = child->get_routing_state();
-
-            if (state.phase == BufferRoutingState::COMPLETED) {
-                buffers_to_move.emplace_back(child, state.from_channel, state.to_channel);
+        for (uint32_t ch = 0; ch < Nodes::MAX_CHANNEL_COUNT; ++ch) {
+            if (((left >> ch) & 1U) != 0 && !(owned && ch == owner)) {
+                remove_supplied_audio_buffer(buffer, token, ch);
             }
         }
-    }
 
-    for (auto& [buffer, from_ch, to_ch] : buffers_to_move) {
-        auto root_from = unit.get_buffer(from_ch);
-        auto root_to = unit.get_buffer(to_ch);
-
-        root_from->remove_child_buffer(buffer);
-
-        buffer->set_channel_id(to_ch);
-        root_to->add_child_buffer(buffer);
-
-        remove_supplied_audio_buffer(buffer, token, to_ch);
-
-        buffer->get_routing_state() = BufferRoutingState {};
-    }
-}
-
-void BufferSupplyMixing::update_routing_state(BufferRoutingState& state)
-{
-    state.cycles_elapsed++;
-
-    double progress = 0.0;
-    if (state.fade_cycles > 0) {
-        progress = std::min(1.0, static_cast<double>(state.cycles_elapsed) / state.fade_cycles);
-    } else {
-        state.from_amount = 0.0;
-        state.to_amount = 1.0;
-        state.phase = BufferRoutingState::COMPLETED;
-        return;
-    }
-
-    state.from_amount = 1.0 - progress;
-    state.to_amount = progress;
-
-    if (state.cycles_elapsed >= state.fade_cycles) {
-        state.phase = BufferRoutingState::COMPLETED;
+        if (owned && ((left >> owner) & 1U) != 0) {
+            const uint32_t keeping = present & ~left & ~(1U << owner);
+            if (std::has_single_bit(keeping)) {
+                const auto heir = static_cast<uint32_t>(std::countr_zero(keeping));
+                owner_root->remove_child_buffer(buffer);
+                buffer->set_channel_id(heir);
+                unit.get_buffer(heir)->add_child_buffer(buffer);
+                remove_supplied_audio_buffer(buffer, token, heir);
+            }
+        }
     }
 }
 

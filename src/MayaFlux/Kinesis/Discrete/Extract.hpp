@@ -55,12 +55,33 @@ namespace MayaFlux::Kinesis::Discrete {
 /**
  * @brief Copy data from a set of half-open intervals into a flat vector
  * @param data Source span
- * @param intervals Sorted, non-overlapping [start, end) pairs
- * @return Concatenated data from all intervals
+ * @param intervals [start, end) pairs, copied in the order given, each whole, overlapping or not
+ * @return Concatenated data from all intervals; those reaching past the data are skipped
  */
 [[nodiscard]] MAYAFLUX_API std::vector<double> slice_intervals(
     std::span<const double> data,
     const std::vector<std::pair<size_t, size_t>>& intervals);
+
+/**
+ * @brief Pieces of data laid at given starts and summed where they overlap, each shaped over its own length
+ *
+ * The counterpart of slice_intervals: piece i is data over intervals[i], multiplied by the shape and added
+ * into the result from starts[i]. The shape's weights are spread evenly over each piece, its first on the
+ * piece's first sample and its last on the piece's last, read linearly between, so pieces of any length
+ * take the same shape. A piece of one sample takes the first weight.
+ *
+ * @param data      Source span
+ * @param intervals [start, end) pairs of data, in any order; any may repeat or overlap. One that is empty,
+ *                  reversed or reaches past the data is skipped, and so is one with no start.
+ * @param starts    Where each piece begins in the result, one per interval
+ * @param shape     Weights over each piece; empty leaves pieces as they are, one weight scales them
+ * @return As long as the furthest piece reaches; empty when no piece is laid
+ */
+[[nodiscard]] MAYAFLUX_API std::vector<double> overlap_add_intervals(
+    std::span<const double> data,
+    const std::vector<std::pair<size_t, size_t>>& intervals,
+    std::span<const size_t> starts,
+    std::span<const double> shape = {});
 
 /**
  * @brief Share of the values inside each interval that are at or above a threshold
@@ -105,6 +126,48 @@ namespace MayaFlux::Kinesis::Discrete {
     std::span<const double> values,
     size_t value_span,
     const std::vector<std::pair<size_t, size_t>>& intervals);
+
+/**
+ * @brief The values of a positioned series over intervals, in the intervals' order, laid end to end
+ *
+ * Value i stands at positions[i]. Each interval takes the values whose position lies in it, in their
+ * order, and moves them so that the interval starts where the one before it ended. Every interval keeps
+ * its length, so the gathered series spans their summed length. Intervals may come in any order, repeat
+ * or overlap; an empty or reversed one takes nothing and adds no length.
+ *
+ * @param values One value per position; only as many as there are positions are read
+ * @param positions Where each value stands, ascending
+ * @param intervals [start, end) pairs, in the order wanted
+ * @return The gathered positions, ascending from 0, and their values
+ */
+[[nodiscard]] MAYAFLUX_API std::pair<std::vector<size_t>, std::vector<double>> gather_intervals(
+    std::span<const double> values,
+    std::span<const size_t> positions,
+    const std::vector<std::pair<size_t, size_t>>& intervals);
+
+/**
+ * @brief Consecutive [start, end) intervals covering [0, length), cut at each position
+ * @param positions Cut points, in any order; those at 0, at or past length, or repeated are ignored
+ * @param length Total span length
+ * @return [0, p1), [p1, p2), ..., [pk, length); empty for a length of 0
+ */
+[[nodiscard]] MAYAFLUX_API std::vector<std::pair<size_t, size_t>> spans_between(
+    std::span<const size_t> positions,
+    size_t length);
+
+/**
+ * @brief Intervals of a signal made by joining spans of another, as intervals of that other
+ *
+ * Position 0 of the joined signal is spans[0].first, and each span follows the one
+ * before with no gap. An interval crossing a join is split there.
+ *
+ * @param intervals [start, end) pairs in the joined signal
+ * @param spans [start, end) pairs of the source, in the order joined
+ * @return The source's [start, end) pairs, in the order of the intervals, past the joined length dropped
+ */
+[[nodiscard]] MAYAFLUX_API std::vector<std::pair<size_t, size_t>> unjoin_intervals(
+    const std::vector<std::pair<size_t, size_t>>& intervals,
+    const std::vector<std::pair<size_t, size_t>>& spans);
 
 /**
  * @brief Build [start, end) intervals centred on a set of positions

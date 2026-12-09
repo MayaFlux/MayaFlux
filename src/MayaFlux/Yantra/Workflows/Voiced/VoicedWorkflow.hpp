@@ -59,8 +59,21 @@ struct VoicedOptions {
     std::string pitch_weights { "data/tensors/swiftf0/weights.pt" };
     /** @brief Where the operations offered come from, make_default_registry() when null. */
     std::shared_ptr<const OperationRegistry> operations;
+    /**
+     * @brief Called on the configs and the results the operations view shows before they are shown, such as to give
+     *        their values notes. Granular::explain gives those of the operations Granular adds to the registry.
+     */
+    std::function<void(AccessorTree&)> explain;
     /** @brief Opens audio files to capture from. Without it "open file" does nothing there. */
     std::shared_ptr<IO::IOManager> io;
+    /** @brief Holds a stream as a new source of the workflow under a name, as VoicedWorkflow::add() does. */
+    using Keep = std::function<void(std::shared_ptr<Kakshya::DynamicSoundStream>, std::string)>;
+
+    /**
+     * @brief Views of other workflows offered as buttons beside the operations, each by its name, opened on the
+     *        active source and given a way to keep what they make. Granular::GrainView::offer() makes one.
+     */
+    std::vector<std::pair<std::string, std::function<void(const std::shared_ptr<Common::AudioSource>&, Keep)>>> views;
 };
 
 /**
@@ -72,7 +85,13 @@ struct VoicedOptions {
  * pipeline, matrix or grammar, and splice() or add() takes what comes back.
  * Regions are Kakshya::RegionGroups on the source, so one with the source's stream
  * is a RegionGroupIO. Taps, play(), curves, mark() and apply() work the same with
- * a view or without. Without one every call belongs to one thread.
+ * a view or without. Without one every call belongs to one thread. With one, a
+ * source that add(), splice(), place() or apply() makes is measured on another
+ * thread and held on a later frame; until then it must not be read for its
+ * spectrum, pitch or peak, and what apply() returns is empty. A failure there
+ * is said in the view and logged, and that source never arrives. When the
+ * view's window closes, what is in flight is waited for and held, and every
+ * call after works as with no view.
  *
  * @code
  * auto voiced = std::make_shared<Voiced::VoicedWorkflow>(get_scheduler(), get_buffer_manager());
@@ -126,7 +145,9 @@ struct VoicedOptions {
  * Its "apply" runs what is picked on the selection, or on all of the active
  * stream when nothing is selected. A result that is channels or rows becomes a
  * new stream, regions become a group with its own lane, and a matrix is plotted in the operations
- * view.
+ * view. Channels that say under Yantra::laid_from() where each piece came from become a stream with
+ * a region over each piece. "preview", lit while on, here and in the regions pane's operations, makes
+ * each run replace the stream the run before made; turned off, the last one stays.
  * Operations backed by a model are given channel 0 of a stream with more.
  *
  * - Right drag selects. A right press clears. Scroll zooms time and middle drag moves in it;
@@ -189,13 +210,14 @@ public:
     [[nodiscard]] bool has_view() const;
 
     /**
-     * @brief Measure a stream and hold it. In a view it appears on the next frame.
+     * @brief Measure a stream and hold it.
      *
-     * The spectrum and pitch are measured here, on the calling thread, over what
-     * the stream holds now. What is returned is the frame's to use.
+     * The spectrum and pitch are measured over what the stream holds now: here
+     * without a view, otherwise on another thread, and the source appears on the
+     * frame after. In a view it may be called from any thread.
      *
      * @param name What is shown beside it.
-     * @return The source, or null when a view had too many added within one frame.
+     * @return The source.
      * @throws std::invalid_argument When there is no stream or it holds nothing.
      */
     std::shared_ptr<Common::AudioSource> add(std::shared_ptr<Kakshya::DynamicSoundStream> stream, std::string name);
@@ -452,7 +474,7 @@ public:
 
     [[nodiscard]] bool recording() const;
 
-    /** @brief The settings the render pane edits, and the toolbar's Record and the pane's buttons render by. */
+    /** @brief The settings the render pane edits, which its buttons render and record by. */
     [[nodiscard]] std::shared_ptr<Common::SoundRenderConfig> render_config() const;
 
     /**
@@ -470,9 +492,8 @@ public:
      * "overlap_add" and "crossfade", for the group chosen in the regions pane, under "lanes" a tick for each lane held,
      * and under "recording" the seconds a recording lasts. Its buttons "render regions",
      * "render lanes", "render taps" and "record" render the chosen group, the ticked lanes and the taps, and start
-     * or stop a recording of the engine output.
-     * The regions pane's "render", the toolbar's "Record" (which records at once when the pane is already open) and the
-     * Actions menu's "Render" all open it. It shares its place with the stack, the analysis sidebar, the edit panel and
+     * a recording of the engine output; while it records, "record" reads "stop" and ends it.
+     * The regions pane's "render" and the toolbar's "Render" open it; "Render" closes it again. It shares its place with the stack, the analysis sidebar, the edit panel and
      * the regions pane, and showing one hides the others.
      */
     void show_render(bool shown);
@@ -493,9 +514,12 @@ public:
     /**
      * @brief Where a toolbar part is, by the name it has there, or nothing when it is not shown.
      *
-     * The buttons are "+", "-", "Mark" (which reads "Unmark" while a mark is taken, and is found by
-     * whichever it reads), "Focus", "Edit" (only while a time and a band are selected, and opening the panel to make an edit from), "Plots", "Actions" and "operations". While a menu is open its rows are
-     * found by their captions: "waveform", "spectrogram", "pitch", "analysis", "Stack", "Regions", "Apply" and "Revert".
+     * The buttons are "+", "-", "Mark" (while a time is selected; it reads "Unmark" while the selection is the
+     * mark taken, and is found by whichever it reads), "Render" (opening and closing the render pane, where recording starts and stops), and
+     * in an editor "Focus" (while zoomed in time), "Edit" (while a time or a band is selected, opening the panel to
+     * make an edit from), "Plots", "Actions" (while a time or a band is selected, a curve is drawn or a region is
+     * marked) and "operations". While a menu is open its rows are found by their captions: "waveform", "spectrogram",
+     * "pitch", "analysis", "Stack", "Regions", "Apply" and "Revert".
      */
     [[nodiscard]] std::optional<Kinesis::AABB2D> toolbar_area(std::string_view part) const;
 
@@ -546,6 +570,13 @@ public:
     /** @brief The operations view of the regions pane, made when its "operations" is first pressed. Null before. */
     [[nodiscard]] std::shared_ptr<Common::OperationsView> regions_operations() const;
 
+    /**
+     * @brief What pressing the regions pane's "operations" does, from code: opens them in a window of their own, or on
+     *        a surface with no window shows them beside the pane, or hides them when they are shown there.
+     * @return Them, or null with no surface.
+     */
+    std::shared_ptr<Common::OperationsView> open_regions_operations();
+
     /** @brief Remove a row of the active source's stack and what it stands for. Nothing for an index past the end. */
     void remove_row(size_t row);
 
@@ -561,7 +592,8 @@ public:
      *
      * Pitch moves with TemporalOperation::PITCH_SYNCHRONOUS where a pitch was heard and one was drawn.
      * The new stream is measured afresh, drawn to the scales of the one it came from so the change
-     * shows, and takes as long as that and add(). The stack is left as it was, so a longer prefix can be
+     * shows. In a view the edits and the measuring run on another thread over the stack as it is now, and
+     * the source is filled and held on a later frame. The stack is left as it was, so a longer prefix can be
      * applied next.
      *
      * @param rows How many rows from the start, all by default.
@@ -612,7 +644,7 @@ public:
      * The operations are given a RegionGroupIO over the stream, as any chain is, so a class with a form for
      * regions receives them as they are and any other the samples of the regions joined. Each region is run on
      * its own, or all of them in one run. What comes back is held by what it is: channels are placed as place()
-     * does, regions become a lane of the active source, and numbers or records are shown where the operations
+     * does, regions or grains become a lane of the active source, and numbers or records are shown where the operations
      * are. Nothing is placed unless every run answered.
      *
      * @param each Run on each region, else once on all of them.
@@ -622,6 +654,17 @@ public:
      * @return The new source, or null when nothing is picked, a run failed or nothing was placed as a source.
      */
     std::shared_ptr<Common::AudioSource> apply_operation(const std::shared_ptr<Kakshya::RegionGroup>& over,
+        bool each = true, bool in_place = false, uint32_t crossfade = 0, bool overlap_add = false);
+
+    /**
+     * @brief As above, on a list of grains of the active stream, one of Common::AudioSource::grains or any other.
+     *
+     * The grains are given as a SegmentIO over the stream, each with its own values, so a class with a form for
+     * segments receives them as they are, one with a form for regions the spans they cover, and any other their
+     * samples joined. Grains answered become a grain lane of the active source. A grain reaching past the end
+     * of the stream is left out.
+     */
+    std::shared_ptr<Common::AudioSource> apply_operation(const std::shared_ptr<std::vector<Kakshya::RegionSegment>>& over,
         bool each = true, bool in_place = false, uint32_t crossfade = 0, bool overlap_add = false);
 
     /**

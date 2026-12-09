@@ -98,6 +98,10 @@ public:
      * 2. Runs per-frame hooks
      * 3. Cleans up closed windows
      *
+     * Event handlers run inside poll(), so one may open or destroy windows
+     * while the list is walked: a window opened there is polled in the same
+     * pass, and one destroyed there is not polled again.
+     *
      * @return True if processing should continue, false if all windows closed
      */
     bool process();

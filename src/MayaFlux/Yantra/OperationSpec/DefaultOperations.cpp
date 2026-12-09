@@ -11,6 +11,7 @@
 #include "MayaFlux/Yantra/Extractors/IntervalExtractor.hpp"
 #include "MayaFlux/Yantra/Extractors/VisionExtractor.hpp"
 #include "MayaFlux/Yantra/Sorters/BitonicSorter.hpp"
+#include "MayaFlux/Yantra/Sorters/RegionSelector.hpp"
 #include "MayaFlux/Yantra/Sorters/StandardSorter.hpp"
 #include "MayaFlux/Yantra/Transformers/ConvolutionTransformer.hpp"
 #include "MayaFlux/Yantra/Transformers/GpuConvolutionTransformer.hpp"
@@ -39,11 +40,19 @@ OperationRegistry make_default_registry()
         .add<ContainerFeatureExtractor>()
         .add<StandardGpuFeatureExtractor>()
         .add<ContainerGpuFeatureExtractor>()
+        .add<GroupFeatureExtractor>()
+        .add<ContainerGroupFeatureExtractor>()
+        .add<GroupGpuFeatureExtractor>()
+        .add<ContainerGroupGpuFeatureExtractor>()
+        .add<ContainerSegmentFeatureExtractor>()
+        .add<ContainerSegmentGpuFeatureExtractor>()
         .add<MatrixIntervalExtractor>()
         .add<StandardIntervalExtractor>()
         .add<VisionAnalyzer>()
         .add<VisionExtractor>()
         .add<StandardDataSorter>()
+        .add<RegionSelector>()
+        .add<SegmentSelector>()
         .add<BitonicSorter<>>()
         .add<StandardMatrixSorter>()
         .add<StandardVectorSorterEigen>()

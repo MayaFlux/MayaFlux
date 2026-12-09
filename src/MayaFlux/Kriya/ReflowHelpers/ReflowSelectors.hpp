@@ -1,10 +1,32 @@
 #pragma once
 
 #include "MayaFlux/Kakshya/FrameSource.hpp"
+#include "MayaFlux/Kakshya/Region/RegionSegment.hpp"
 #include "MayaFlux/Kriya/FrameOperation.hpp"
 #include "MayaFlux/Kriya/ReflowHelpers/ReflowSelect.hpp"
 
 namespace MayaFlux::Kriya {
+
+/**
+ * @brief The grains of a list as the frames of a source, so a selector picks which grain comes next.
+ *
+ * Grain n is frame n, at the time n seconds, so a selector reads a grain by its number and the time means nothing
+ * more. weighted_frames then shows the grains whose weights something writes, and nearest_by_feature the grains whose
+ * feature is nearest a query written by hand, a feature of a grain being any vector the callable makes of its
+ * segment, such as the values it owns. A grain is copied whole, its values and cache with it.
+ *
+ * @param grains The grains, at least one.
+ * @return The source, or null for no grains.
+ */
+[[nodiscard]] inline std::shared_ptr<const Kakshya::ResidentFrames<Kakshya::RegionSegment>> grain_frames(
+    std::vector<Kakshya::RegionSegment> grains)
+{
+    const auto sampling = Kinesis::TimeSampling::uniform(1.0);
+    if (!sampling || grains.empty()) {
+        return nullptr;
+    }
+    return Kakshya::ResidentFrames<Kakshya::RegionSegment>::create(*sampling, std::move(grains));
+}
 
 /**
  * @brief A selector that shows the frames of a list in proportion to weights something writes.

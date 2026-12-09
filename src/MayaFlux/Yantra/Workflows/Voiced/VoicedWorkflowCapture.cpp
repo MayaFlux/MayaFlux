@@ -70,22 +70,22 @@ std::shared_ptr<Common::CaptureSubject> VoicedWorkflow::State::capture(const std
 void VoicedWorkflow::State::add_takes(const Common::CaptureSubject::Streams& taken, size_t from, const std::string& name,
     const std::optional<Common::CaptureRecipe>& made)
 {
-    static_cast<void>(subject.adopt());
-    const size_t before = subject.sources.size();
     for (size_t i = from; i < taken.size(); ++i) {
         try {
             auto source = subject.make_source(taken[i], name);
             source->made_from = made;
-            subject.sources.push_back(std::move(source));
+            subject.take_in(std::move(source), [this, first = i == from](std::shared_ptr<AudioSource> arrived) {
+                subject.sources.push_back(std::move(arrived));
+                if (first) {
+                    subject.active = subject.sources.back();
+                    first_shown = subject.sources.size() - 1;
+                }
+                rearrange = true;
+            });
         } catch (const std::exception& e) {
             MF_ERROR(Journal::Component::Yantra, Journal::Context::Runtime,
                 "VoicedWorkflow: a captured piece was not added: {}", e.what());
         }
-    }
-    if (subject.sources.size() > before) {
-        subject.active = subject.sources[before];
-        first_shown = before;
-        rearrange = true;
     }
 }
 
@@ -98,20 +98,15 @@ void VoicedWorkflow::State::spawn(const Common::CaptureSubject::Streams& taken, 
     }
     auto other = std::make_unique<VoicedWorkflow>(on_scheduler, manager, options);
     other->show();
-    size_t added = 0;
     for (const auto& stream : taken) {
         try {
             auto source = other->m_state->subject.make_source(stream, "take");
             source->made_from = made;
-            added += other->m_state->subject.incoming.push(std::move(source)) ? 1 : 0;
+            other->m_state->subject.take_in(std::move(source));
         } catch (const std::exception& e) {
             MF_ERROR(Journal::Component::Yantra, Journal::Context::Runtime,
                 "VoicedWorkflow: a captured piece was not added: {}", e.what());
         }
-    }
-    if (added < taken.size()) {
-        MF_WARN(Journal::Component::Yantra, Journal::Context::Runtime,
-            "VoicedWorkflow: a new view took {} of {} pieces at once", added, taken.size());
     }
     spawned.push_back(std::move(other));
 }
@@ -139,10 +134,6 @@ void VoicedWorkflow::State::replace(const std::shared_ptr<AudioSource>& old, con
     source->hidden = old->hidden;
     source->loop = old->loop;
 
-    old->stop_audition();
-    old->stop_taps();
-    old->map_windows.clear();
-
     for (const auto& tap : old->taps) {
         source->volume = tap.setting.level;
         source->speed = tap.setting.speed;
@@ -168,9 +159,21 @@ void VoicedWorkflow::State::replace(const std::shared_ptr<AudioSource>& old, con
     source->volume = old->volume;
     source->speed = old->speed;
 
-    *old = std::move(*source);
-    subject.active = old;
-    rearrange = true;
+    subject.take_in(std::move(source), [this, old](std::shared_ptr<AudioSource> arrived) {
+        if (!subject.holds(old)) {
+            MF_WARN(Journal::Component::Yantra, Journal::Context::Runtime,
+                "VoicedWorkflow: '{}' was removed while its new take was measured, the take is dropped", arrived->name);
+            say(std::format("'{}' was removed before its new take arrived, the take is dropped", arrived->name));
+            arrived->release();
+            return;
+        }
+        old->stop_audition();
+        old->stop_taps();
+        old->map_windows.clear();
+        *old = std::move(*arrived);
+        subject.active = old;
+        rearrange = true;
+    });
     add_takes(taken, 1, old->name, made);
 }
 

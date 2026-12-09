@@ -168,6 +168,21 @@ void SamplingPipeline::trigger(size_t index, uint32_t offset)
     m_processor->bind(index, offset);
 }
 
+std::optional<size_t> SamplingPipeline::start(const Kakshya::Region& region, uint32_t offset)
+{
+    return m_processor->start(region, offset);
+}
+
+std::optional<size_t> SamplingPipeline::start(const Kakshya::Region& region, uint32_t offset, double level)
+{
+    return m_processor->start(region, offset, level);
+}
+
+void SamplingPipeline::set_release(uint32_t frames)
+{
+    m_processor->set_release(frames);
+}
+
 void SamplingPipeline::stop(size_t index)
 {
     if (index >= m_processor->slot_count()) {

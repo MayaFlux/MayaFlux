@@ -200,6 +200,10 @@ void Presented::rebuild(AccessorTree& tree)
     std::erase_if(m_rows, [&](const Row& row) { return !m_surface.layer().get(row.id); });
     std::erase_if(m_actions, [&](const ActionRow& row) { return !m_surface.layer().get(row.id); });
     std::erase_if(m_branches, [&](const Branch& branch) { return !m_surface.layer().get(branch.header); });
+    if (m_hovered && !m_surface.layer().get(*m_hovered)) {
+        m_hovered.reset();
+        m_options.hovered(nullptr, m_options.area);
+    }
 
     auto node = build_tree(tree, old.depth, old.parent, old.owner, open);
     if (old.parent)
@@ -221,10 +225,24 @@ std::shared_ptr<Arranged> Presented::build_row(Accessor& accessor)
                        .with_bounds(first)
                        .with_buffer(internal::atelier().batch_slice(m_surface, Graphics::PrimitiveTopology::TRIANGLE_LIST))
                        .with_text(accessor.name, row_params({ 64, static_cast<uint32_t>(m_row_pixels) }, m_options.look), first);
-    element.interactive = false;
+    element.interactive = static_cast<bool>(m_options.hovered);
     const uint32_t id = m_surface.layer().add(element).id();
     m_rows.push_back({ .accessor = &accessor, .id = id });
     adopt(id);
+    if (m_options.hovered) {
+        m_surface.ctx().on_enter(id, [weak = weak_from_this(), id, held = &accessor](uint32_t) {
+            if (const auto view = weak.lock(); view && !view->m_closed) {
+                view->m_hovered = id;
+                view->m_options.hovered(held, view->box_of(id));
+            }
+        });
+        m_surface.ctx().on_leave(id, [weak = weak_from_this(), id](uint32_t) {
+            if (const auto view = weak.lock(); view && !view->m_closed && view->m_hovered == id) {
+                view->m_hovered.reset();
+                view->m_options.hovered(nullptr, view->box_of(id));
+            }
+        });
+    }
 
     std::vector<Grip> grips;
     if (m_options.grips && accessor.writable())
@@ -521,6 +539,12 @@ const Presented::Row* Presented::row_of(const Accessor& accessor) const
     return nullptr;
 }
 
+Kinesis::AABB2D Presented::box_of(uint32_t id) const
+{
+    const Element* element = m_surface.layer().get(id);
+    return element && element->bounds_hint ? *element->bounds_hint : m_options.area;
+}
+
 std::optional<uint32_t> Presented::header(const void* key) const
 {
     if (m_closed || m_branches.empty())
@@ -552,6 +576,10 @@ void Presented::close()
 {
     if (m_closed)
         return;
+    if (m_hovered) {
+        m_hovered.reset();
+        m_options.hovered(nullptr, m_options.area);
+    }
     m_closed = true;
 
     m_values->close();

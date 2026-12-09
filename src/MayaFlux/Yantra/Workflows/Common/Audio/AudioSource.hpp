@@ -5,6 +5,7 @@
 #include "MayaFlux/Yantra/Workflows/Common/View/View.hpp"
 
 #include "MayaFlux/Kakshya/Region/RegionGroup.hpp"
+#include "MayaFlux/Kakshya/Region/RegionSegment.hpp"
 #include "MayaFlux/Kakshya/Source/DynamicSoundStream.hpp"
 #include "MayaFlux/Kinesis/Spatial/Bounds.hpp"
 #include "MayaFlux/Kriya/PipelineHelpers/TapSetting.hpp"
@@ -150,7 +151,15 @@ struct AudioSource : std::enable_shared_from_this<AudioSource> {
     std::shared_ptr<Kakshya::RegionGroup> marked; ///< The one of groups that marking adds to, made when first used
     /** The group the picked operations run on, the marks once any are made. None runs them on the selection, else all of the stream. */
     std::shared_ptr<Kakshya::RegionGroup> chosen;
+    /** The list of grains, one of grains, the picked operations run on in place of chosen; chosen and this are not both held. */
+    std::shared_ptr<std::vector<Kakshya::RegionSegment>> chosen_grains;
     std::optional<std::pair<std::shared_ptr<Kakshya::RegionGroup>, size_t>> taken; ///< A group and a region of it
+    /**
+     * Grains as segments of the stream, each list named and shown a lane after the groups, in this order. A segment's
+     * own values are what was set on that grain, and they travel with it through every operation.
+     */
+    std::vector<std::pair<std::string, std::shared_ptr<std::vector<Kakshya::RegionSegment>>>> grains;
+    std::optional<std::pair<std::shared_ptr<std::vector<Kakshya::RegionSegment>>, size_t>> grain_taken; ///< A list of grains and one of it
     std::vector<std::shared_ptr<AudioCurves>> curves; ///< Shown a lane each by an editor, in this order
     std::array<PlotGuides, 3> guides {}; ///< Of the waveform, spectrogram and pitch
     /** The part of each of those drawn up and down, as fractions of its whole range. */
@@ -230,6 +239,16 @@ struct AudioSource : std::enable_shared_from_this<AudioSource> {
     /** @brief Turn a tap around from where it is. A tap with a curve is not affected. */
     MAYAFLUX_API void reverse_tap(size_t index, bool backward);
 
+    /** @brief Set a tap's level, heard from the next block. */
+    MAYAFLUX_API void level_tap(size_t index, double level);
+
+    /**
+     * @brief Read a tap from one channel of the stream on every output it is routed to, heard from the
+     *        next block. With none, each output reads the channel of its own number, wrapping round the
+     *        stream's channels. A channel the stream does not have is ignored.
+     */
+    MAYAFLUX_API void channel_tap(size_t index, std::optional<uint32_t> channel);
+
     /**
      * @brief Read a tap along a curve over its stretch, or at its velocity again
      *        when there is none. A sounding tap starts from the beginning.
@@ -273,6 +292,7 @@ struct AudioSource : std::enable_shared_from_this<AudioSource> {
     [[nodiscard]] MAYAFLUX_API std::optional<uint64_t> tap_position(size_t index) const;
 
 private:
+    [[nodiscard]] uint32_t channel_of(const AudioTap& tap, const AudioTap::Seat& seat) const;
     [[nodiscard]] std::optional<Kakshya::StreamSlice> slice_of(const AudioTap& tap, const AudioTap::Seat& seat) const;
     bool seat_tap(AudioTap& tap, uint32_t output);
 };

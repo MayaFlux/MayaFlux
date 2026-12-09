@@ -55,6 +55,9 @@ namespace {
         namespace Maps = Kinesis::TimeMaps;
         const double seconds = std::max(curve.seconds, k_shortest);
 
+        if (curve.shape == TimeShape::Function) {
+            return curve.map ? *curve.map : Kinesis::constant<double, double>(0.0);
+        }
         if (curve.shape == TimeShape::Drawn) {
             return Maps::piecewise_linear(std::vector<double>(curve.drawn.begin(), curve.drawn.end()), seconds);
         }
@@ -112,9 +115,21 @@ TimeCurve TimeCurve::of(TimeShape shape, double seconds)
     return out;
 }
 
+TimeCurve TimeCurve::of(Kinesis::TimeMap fn, double seconds, bool cycle, Reflect::FunctionCall call)
+{
+    TimeCurve out;
+    out.seconds = std::clamp(seconds, k_shortest, k_longest);
+    out.shape = TimeShape::Function;
+    out.points.clear();
+    out.map = std::make_shared<const Kinesis::TimeMap>(std::move(fn));
+    out.call = std::move(call);
+    out.cycle = cycle;
+    return out;
+}
+
 void TimeCurve::become(TimeShape next)
 {
-    if (next == shape) {
+    if (next == shape || (next == TimeShape::Function && !map)) {
         return;
     }
     const auto outline = unit();
@@ -134,8 +149,14 @@ void TimeCurve::become(TimeShape next)
             made.emplace_back(static_cast<float>(i) / static_cast<float>(k_made_points - 1), at(i, k_made_points));
         }
         points = std::move(made);
+    } else if (next == TimeShape::Function) {
+        points.clear();
     } else {
         points = usual_points(next);
+    }
+    if (next != TimeShape::Function) {
+        map.reset();
+        call = {};
     }
     shape = next;
 }

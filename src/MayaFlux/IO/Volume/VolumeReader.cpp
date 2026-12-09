@@ -416,7 +416,7 @@ std::optional<Kakshya::VolumeData> VolumeReader::materialize(
                 "VolumeReader: grid '{}' does not lie on the lattice's cells and was resampled", summary.name);
         }
 
-        field.facets.set(Kakshya::volume_background, summary.background);
+        field.facets.set(Kakshya::volume_background(), summary.background);
         Kakshya::MeshAssemblyMetadata metadata;
         std::ranges::copy_if(summary.metadata, std::back_inserter(metadata.entries),
             [](const auto& entry) { return !own_metadata_key(entry.key); });
@@ -436,7 +436,7 @@ std::optional<Kakshya::VolumeData> VolumeReader::materialize(
     }
 
     if (glm::mat4(placement) != glm::mat4(1.0F)) {
-        result.facets.set(Kakshya::volume_placement, glm::mat4(placement));
+        result.facets.set(Kakshya::volume_placement(), glm::mat4(placement));
     }
     if (auto entries = m_archive->file_metadata(); !entries.empty()) {
         result.facets.set(Kakshya::MeshAssemblyMetadata { .entries = std::move(entries) });

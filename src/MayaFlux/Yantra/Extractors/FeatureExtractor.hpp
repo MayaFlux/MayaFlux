@@ -44,7 +44,9 @@ enum ExtractionMethod : uint8_t {
     OVERLAPPING_WINDOWS, ///< Extract overlapping windowed data
     ZERO_CROSSING_DATA, ///< Extract actual data at zero crossing points
     SILENCE_DATA, ///< Extract actual silent regions
-    ONSET_DATA ///< Extract actual onset/transient regions
+    ONSET_DATA, ///< Extract actual onset/transient regions
+    ONSET_PIECES, ///< Cut at each onset into pieces that cover the signal
+    QUIET_PIECES ///< Cut at the quietest windows into pieces that cover the signal
 };
 
 /**
@@ -102,6 +104,9 @@ struct FeatureExtractorConfig : ExtractorConfig {
     uint32_t onset_region_size { 512 };
     /** ONSET_DATA: FFT window length in samples. */
     uint32_t onset_fft_window_size { 1024 };
+
+    /** QUIET_PIECES: least distance between two cuts in samples. */
+    uint32_t quiet_min_distance { 4096 };
 };
 
 MF_DESCRIBE(FeatureExtractorConfig)
@@ -123,10 +128,16 @@ MF_DESCRIBE(FeatureExtraction)
  * @class FeatureExtractor
  * @brief Method-selected feature extractor with typed configuration
  *
- * All extraction logic is delegated to ExtractionHelper functions.
+ * All extraction logic is delegated to ExtractionHelper functions. With a RegionGroup output it gives the ranges its
+ * method picks as regions over every channel, in samples of the input, instead of copying them out; with a list of
+ * RegionSegment it gives each as a segment of one source region spanning the whole input. ONSET_* settings other than
+ * the region size serve ONSET_PIECES too.
  */
 template <ComputeData InputType = std::vector<Kakshya::DataVariant>, ComputeData OutputType = std::vector<std::vector<double>>>
 class FeatureExtractor : public Extractor<InputType, OutputType> {
+    static constexpr bool cuts_spans = std::is_same_v<OutputType, Kakshya::RegionGroup>
+        || std::is_same_v<OutputType, std::vector<Kakshya::RegionSegment>>;
+
 public:
     using input_type = Datum<InputType>;
     using output_type = Datum<OutputType>;
@@ -207,88 +218,152 @@ protected:
     {
         try {
             const auto& cfg = this->template config<FeatureExtractorConfig>();
-
             auto [numeric_data, info] = OperationHelper::extract_structured_double(const_cast<input_type&>(input));
             DataStructureInfo structure_info = info;
 
-            std::vector<std::span<const double>> channels;
-            channels.reserve(numeric_data.size());
-            for (auto& s : numeric_data)
-                channels.emplace_back(s.data(), s.size());
-
-            const uint32_t window = cfg.window_size;
-            const uint32_t hop = cfg.hop_size;
-
-            std::vector<std::vector<double>> extracted_data;
-
-            switch (static_cast<ExtractionMethod>(cfg.method)) {
-
-            case ExtractionMethod::HIGH_ENERGY_DATA:
-                extracted_data = extract_high_energy(channels, cfg.energy_threshold, window, hop, measures());
-                break;
-
-            case ExtractionMethod::PEAK_DATA:
-                extracted_data = extract_peaks(channels, cfg.peak_threshold, cfg.peak_min_distance, cfg.peak_region_size);
-                break;
-
-            case ExtractionMethod::OUTLIER_DATA:
-                extracted_data = extract_outliers(channels, cfg.std_dev_threshold, window, hop, measures());
-                break;
-
-            case ExtractionMethod::HIGH_SPECTRAL_DATA:
-                extracted_data = extract_high_spectral(channels, cfg.spectral_threshold, window, hop, measures());
-                break;
-
-            case ExtractionMethod::ABOVE_MEAN_DATA:
-                extracted_data = extract_above_mean(channels, cfg.mean_multiplier, window, hop, measures());
-                break;
-
-            case ExtractionMethod::OVERLAPPING_WINDOWS:
-                extracted_data = extract_overlapping_windows(channels, window, cfg.overlap);
-                break;
-
-            case ExtractionMethod::ZERO_CROSSING_DATA:
-                extracted_data = extract_zero_crossings(channels,
-                    cfg.zero_crossing_threshold,
-                    cfg.zero_crossing_min_distance,
-                    cfg.zero_crossing_region_size);
-                break;
-
-            case ExtractionMethod::SILENCE_DATA:
-                extracted_data = extract_silence(channels,
-                    cfg.silence_threshold,
-                    cfg.silence_min_duration,
-                    window, hop, measures());
-                break;
-
-            case ExtractionMethod::ONSET_DATA:
-                extracted_data = extract_onsets(channels,
-                    cfg.onset_threshold,
-                    cfg.onset_region_size,
-                    cfg.onset_fft_window_size,
-                    hop, measures());
-                break;
-
-            default:
-                error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix, std::source_location::current(), "Unknown extraction method");
+            std::vector<std::vector<double>> split;
+            if constexpr (cuts_spans
+                && std::is_same_v<InputType, std::shared_ptr<Kakshya::SignalSourceContainer>>) {
+                if (input.data) {
+                    const auto& structure = input.data->get_structure();
+                    const auto count = static_cast<size_t>(structure.get_channel_count());
+                    if (structure.organization == Kakshya::OrganizationStrategy::INTERLEAVED && count > 1 && numeric_data.size() == 1) {
+                        split = Kakshya::deinterleave_channels(std::span<const double>(numeric_data.front()), count);
+                    }
+                }
             }
 
-            output_type output = this->convert_result(extracted_data, structure_info);
+            std::vector<std::span<const double>> channels;
+            if (!split.empty()) {
+                for (const auto& s : split)
+                    channels.emplace_back(s.data(), s.size());
+            } else {
+                channels.reserve(numeric_data.size());
+                for (auto& s : numeric_data)
+                    channels.emplace_back(s.data(), s.size());
+            }
 
+            const auto spans = intervals_of(channels, cfg);
+
+            output_type output;
             FeatureExtraction record;
             record.config = cfg;
-            for (const auto& channel : extracted_data)
-                record.extracted_samples += channel.size();
+            if constexpr (std::is_same_v<OutputType, Kakshya::RegionGroup>) {
+                size_t length = 0;
+                for (const auto& channel : channels) {
+                    length = std::max(length, channel.size());
+                }
+                const auto last = static_cast<uint32_t>(channels.empty() ? 0 : channels.size() - 1);
+                output.data = Kakshya::RegionGroup(std::string(Reflect::enum_to_string(static_cast<ExtractionMethod>(cfg.method))));
+                for (const auto& [start, end] : across_channels(spans, static_cast<ExtractionMethod>(cfg.method), length)) {
+                    if (end > start) {
+                        output.data.add_region(Kakshya::Region::audio_span(start, end - 1, 0, last));
+                        record.extracted_samples += end - start;
+                    }
+                }
+            } else if constexpr (std::is_same_v<OutputType, std::vector<Kakshya::RegionSegment>>) {
+                size_t length = 0;
+                for (const auto& channel : channels) {
+                    length = std::max(length, channel.size());
+                }
+                const auto last = static_cast<uint32_t>(channels.empty() ? 0 : channels.size() - 1);
+                if (length > 0) {
+                    const auto whole = Kakshya::Region::audio_span(0, length - 1, 0, last);
+                    for (const auto& [start, end] : across_channels(spans, static_cast<ExtractionMethod>(cfg.method), length)) {
+                        if (end > start) {
+                            output.data.emplace_back(whole, std::vector<uint64_t> { start }, std::vector<uint64_t> { end - start });
+                            record.extracted_samples += end - start;
+                        }
+                    }
+                }
+            } else {
+                std::vector<std::vector<double>> extracted_data;
+                extracted_data.reserve(channels.size());
+                for (size_t i = 0; i < channels.size(); ++i) {
+                    extracted_data.push_back(Kinesis::Discrete::slice_intervals(channels[i], spans[i]));
+                    record.extracted_samples += extracted_data.back().size();
+                }
+                output = this->convert_result(extracted_data, structure_info);
+            }
 
             output.facets = input.facets;
             output.facets.set(record);
-
+            if constexpr (cuts_spans
+                && std::is_same_v<InputType, std::shared_ptr<Kakshya::SignalSourceContainer>>) {
+                if (!output.get_container() && input.data) {
+                    output.set_container(input.data);
+                }
+            }
             return output;
-
         } catch (const std::exception& e) {
             MF_ERROR(Journal::Component::Yantra, Journal::Context::ComputeMatrix, "Feature extraction failed: {}", e.what());
             return output_type {};
         }
+    }
+
+    /** The ranges the configured method picks, per channel. */
+    std::vector<std::vector<std::pair<size_t, size_t>>> intervals_of(
+        const std::vector<std::span<const double>>& channels, const FeatureExtractorConfig& cfg)
+    {
+        const uint32_t window = cfg.window_size;
+        const uint32_t hop = cfg.hop_size;
+        switch (static_cast<ExtractionMethod>(cfg.method)) {
+        case ExtractionMethod::HIGH_ENERGY_DATA:
+            return high_energy_intervals(channels, cfg.energy_threshold, window, hop, measures());
+        case ExtractionMethod::PEAK_DATA:
+            return peak_intervals(channels, cfg.peak_threshold, cfg.peak_min_distance, cfg.peak_region_size);
+        case ExtractionMethod::OUTLIER_DATA:
+            return outlier_intervals(channels, cfg.std_dev_threshold, window, hop, measures());
+        case ExtractionMethod::HIGH_SPECTRAL_DATA:
+            return high_spectral_intervals(channels, cfg.spectral_threshold, window, hop, measures());
+        case ExtractionMethod::ABOVE_MEAN_DATA:
+            return above_mean_intervals(channels, cfg.mean_multiplier, window, hop, measures());
+        case ExtractionMethod::OVERLAPPING_WINDOWS:
+            return window_intervals(channels, window, cfg.overlap);
+        case ExtractionMethod::ZERO_CROSSING_DATA:
+            return zero_crossing_intervals(channels, cfg.zero_crossing_threshold, cfg.zero_crossing_min_distance,
+                cfg.zero_crossing_region_size);
+        case ExtractionMethod::SILENCE_DATA:
+            return silence_intervals(channels, cfg.silence_threshold, cfg.silence_min_duration, window, hop, measures());
+        case ExtractionMethod::ONSET_DATA:
+            return onset_intervals(channels, cfg.onset_threshold, cfg.onset_region_size, cfg.onset_fft_window_size, hop,
+                measures());
+        case ExtractionMethod::ONSET_PIECES:
+            return onset_piece_intervals(channels, cfg.onset_threshold, cfg.onset_fft_window_size, hop, measures());
+        case ExtractionMethod::QUIET_PIECES:
+            return quiet_piece_intervals(channels, cfg.quiet_min_distance, window, hop, measures());
+        }
+        error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
+            std::source_location::current(), "Unknown extraction method");
+    }
+
+    /**
+     * One list of ranges over every channel: each channel's windows taken from the first, as they are alike, the
+     * pieces cut wherever any channel is cut, and any other ranges merged.
+     */
+    static std::vector<std::pair<size_t, size_t>> across_channels(
+        const std::vector<std::vector<std::pair<size_t, size_t>>>& spans, ExtractionMethod method, size_t length)
+    {
+        if (spans.empty()) {
+            return {};
+        }
+        if (method == ExtractionMethod::OVERLAPPING_WINDOWS) {
+            return spans.front();
+        }
+        if (method == ExtractionMethod::ONSET_PIECES || method == ExtractionMethod::QUIET_PIECES) {
+            std::vector<size_t> cuts;
+            for (const auto& channel : spans) {
+                for (const auto& [start, end] : channel) {
+                    cuts.push_back(start);
+                }
+            }
+            return Kinesis::Discrete::spans_between(cuts, length);
+        }
+        std::vector<std::pair<size_t, size_t>> all;
+        for (const auto& channel : spans) {
+            all.insert(all.end(), channel.begin(), channel.end());
+        }
+        return Kinesis::Discrete::merge_intervals(all);
     }
 
 private:
@@ -317,6 +392,15 @@ using ContainerFeatureExtractor = FeatureExtractor<std::shared_ptr<Kakshya::Sign
 
 /// Region feature extractor: Region -> multi vector<double>
 using RegionFeatureExtractor = FeatureExtractor<Kakshya::Region, std::vector<std::vector<double>>>;
+
+/// Regions out: DataVariant -> RegionGroup, the ranges the method picks as regions over every channel
+using GroupFeatureExtractor = FeatureExtractor<std::vector<Kakshya::DataVariant>, Kakshya::RegionGroup>;
+
+/// Regions out of a container: SignalContainer -> RegionGroup, in the container's frames, an interleaved one split into its channels first
+using ContainerGroupFeatureExtractor = FeatureExtractor<std::shared_ptr<Kakshya::SignalSourceContainer>, Kakshya::RegionGroup>;
+
+/// Segments out of a container: SignalContainer -> segments of the whole container, as ContainerGroupFeatureExtractor cuts it
+using ContainerSegmentFeatureExtractor = FeatureExtractor<std::shared_ptr<Kakshya::SignalSourceContainer>, std::vector<Kakshya::RegionSegment>>;
 
 /// Variant feature extractor: DataVariant -> DataVariant
 using VariantFeatureExtractor = FeatureExtractor<std::vector<Kakshya::DataVariant>, std::vector<Kakshya::DataVariant>>;

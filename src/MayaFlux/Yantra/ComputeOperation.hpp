@@ -114,13 +114,7 @@ public:
     using input_type = Datum<InputType>;
     using output_type = Datum<OutputType>;
 
-    /**
-     * @brief Constructor with data type validation warnings
-     */
-    ComputeOperation()
-    {
-        validate_operation_data_types();
-    }
+    ComputeOperation() = default;
 
     /**
      * @brief Virtual destructor for proper cleanup of derived classes
@@ -430,46 +424,6 @@ protected:
 private:
     std::vector<std::shared_ptr<ComputeOperation>> m_dependencies;
     Facets m_facets;
-
-    /**
-     * @brief Validate input/output types and warn about marker types
-     */
-    void validate_operation_data_types() const
-    {
-        if constexpr (std::is_same_v<InputType, Kakshya::Region>) {
-            MF_INFO(
-                Journal::Component::Yantra,
-                Journal::Context::Runtime,
-                "InputType 'Region' is an expressive marker, not a data holder. Operations will process coordinate data rather than signal data. Consider using DataVariant or SignalSourceContainer for signal processing.");
-        } else if constexpr (std::is_same_v<InputType, Kakshya::RegionGroup>) {
-            MF_INFO(
-                Journal::Component::Yantra,
-                Journal::Context::Runtime,
-                "InputType 'RegionGroup' is an expressive marker, not a data holder. Operations will process coordinate data rather than signal data. Consider using DataVariant or SignalSourceContainer for signal processing.");
-        } else if constexpr (std::is_same_v<InputType, std::vector<Kakshya::RegionSegment>>) {
-            MF_INFO(
-                Journal::Component::Yantra,
-                Journal::Context::Runtime,
-                "InputType 'RegionSegments' are expressive markers, not primary data holders. Operations will attempt to extract data from segment metadata. Consider using DataVariant or SignalSourceContainer for direct signal processing.");
-        }
-
-        if constexpr (std::is_same_v<OutputType, Kakshya::Region>) {
-            MF_INFO(
-                Journal::Component::Yantra,
-                Journal::Context::Runtime,
-                "OutputType 'Region' is an expressive marker, not a data holder. Operations will create spatial/temporal markers with results as metadata.");
-        } else if constexpr (std::is_same_v<OutputType, Kakshya::RegionGroup>) {
-            MF_INFO(
-                Journal::Component::Yantra,
-                Journal::Context::Runtime,
-                "OutputType 'RegionGroup' is an expressive marker, not a data holder. Operations will organize results into spatial/temporal groups.");
-        } else if constexpr (std::is_same_v<OutputType, std::vector<Kakshya::RegionSegment>>) {
-            MF_INFO(
-                Journal::Component::Yantra,
-                Journal::Context::Runtime,
-                "OutputType 'RegionSegments' is an expressive marker, not a data holder. Operations will create segments with results in metadata. Consider using DataVariant or SignalSourceContainer for direct signal processing.");
-        }
-    }
 
     friend class ComputeMatrix;
 };

@@ -1,20 +1,12 @@
 #pragma once
 
+#include "Describe.hpp"
+
 #if (defined(MAYAFLUX_COMPILER_CLANG) || defined(MAYAFLUX_COMPILER_GCC)) && !defined(MAYAFLUX_PLATFORM_WINDOWS)
 #include <cxxabi.h>
 #endif
 
 namespace MayaFlux::Reflect {
-
-namespace detail {
-
-    [[nodiscard]] inline std::string_view strip_namespaces(std::string_view name) noexcept
-    {
-        auto pos = name.rfind(':');
-        return (pos != std::string_view::npos) ? name.substr(pos + 1) : name;
-    }
-
-} // namespace detail
 
 /**
  * @brief Returns the fully qualified compile-time type name of @p T.
@@ -58,7 +50,7 @@ template <typename T>
 template <typename T>
 [[nodiscard]] constexpr std::string_view short_type_name() noexcept
 {
-    return detail::strip_namespaces(type_name<T>());
+    return unqualified(type_name<T>());
 }
 
 /**
@@ -74,7 +66,7 @@ template <typename T>
 [[nodiscard]] constexpr std::string_view short_type_name(char end) noexcept
 {
     constexpr std::string_view full = type_name<T>();
-    return detail::strip_namespaces(full.substr(0, full.find(end)));
+    return unqualified(full.substr(0, full.find(end)));
 }
 
 /**
@@ -110,7 +102,7 @@ template <typename T>
 [[nodiscard]] inline std::string short_dynamic_type_name(const T& obj) noexcept
 {
     auto full = dynamic_type_name(obj);
-    return std::string(detail::strip_namespaces(full));
+    return std::string(unqualified(full));
 }
 
 /**

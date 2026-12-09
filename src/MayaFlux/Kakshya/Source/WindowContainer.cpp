@@ -455,7 +455,7 @@ std::vector<OrganizedRegion> WindowContainer::region_crops(const std::string& gr
                 continue;
             }
 
-            OrganizedRegion crop(group_name, i);
+            OrganizedRegion crop(i);
             crop.merge(group);
             crop.merge(region);
             crop.state = RegionState::READY;

@@ -1,5 +1,7 @@
 #include "Spectral.hpp"
 
+#include "MayaFlux/Journal/Archivist.hpp"
+
 #include <execution>
 
 #include <Eigen/Dense>
@@ -50,6 +52,14 @@ namespace {
         for (uint32_t b = bins; b < N; ++b)
             full(static_cast<Eigen::Index>(b)) = std::conj(onesided[N - b]);
         return full;
+    }
+
+    void check_frame(uint32_t window_size, uint32_t hop_size)
+    {
+        if (window_size < 2 || (window_size & (window_size - 1)) != 0 || hop_size == 0) {
+            error<std::invalid_argument>(Journal::Component::Kinesis, Journal::Context::Runtime, std::source_location::current(),
+                "a spectral frame is a power of 2 of at least 2 samples taken every 1 or more; got {} every {}", window_size, hop_size);
+        }
     }
 
     /**
@@ -141,6 +151,73 @@ std::vector<double> apply_spectral(
     }
 
     return output;
+}
+
+std::vector<std::vector<std::complex<double>>> spectral_frames(
+    std::span<const double> src,
+    uint32_t window_size,
+    uint32_t hop_size)
+{
+    check_frame(window_size, hop_size);
+    std::vector<std::vector<std::complex<double>>> out;
+    if (src.empty()) {
+        return out;
+    }
+    const uint32_t N = window_size;
+    const uint32_t bins = N / 2 + 1;
+    const std::vector<double> win = make_hann(N);
+    Eigen::FFT<double> fft;
+    Eigen::VectorXd frame(N);
+    Eigen::VectorXcd spectrum;
+    for (size_t pos = 0; pos < src.size(); pos += hop_size) {
+        for (uint32_t k = 0; k < N; ++k) {
+            const size_t idx = pos + k;
+            frame(static_cast<Eigen::Index>(k)) = idx < src.size() ? src[idx] * win[k] : 0.0;
+        }
+        fft.fwd(spectrum, frame);
+        std::vector<std::complex<double>> onesided(bins);
+        for (uint32_t b = 0; b < bins; ++b) {
+            onesided[b] = spectrum(static_cast<Eigen::Index>(b));
+        }
+        out.push_back(std::move(onesided));
+    }
+    return out;
+}
+
+void accumulate_spectrum(
+    std::span<double> output,
+    std::span<double> norm,
+    std::span<const std::complex<double>> spectrum,
+    size_t position,
+    double weight,
+    uint32_t window_size)
+{
+    check_frame(window_size, 1);
+    if (spectrum.size() != window_size / 2 + 1 || norm.size() != output.size()) {
+        error<std::invalid_argument>(Journal::Component::Kinesis, Journal::Context::Runtime, std::source_location::current(),
+            "accumulate_spectrum: {} bins for a window of {}, and {} norm values for {} samples", spectrum.size(), window_size, norm.size(), output.size());
+    }
+    if (position >= output.size()) {
+        return;
+    }
+    const std::vector<double> win = make_hann(window_size);
+    Eigen::FFT<double> fft;
+    Eigen::VectorXd ifft_out;
+    const Eigen::VectorXcd full = to_full_spectrum(std::vector<std::complex<double>>(spectrum.begin(), spectrum.end()), window_size);
+    fft.inv(ifft_out, full);
+    for (uint32_t k = 0; k < window_size && position + k < output.size(); ++k) {
+        output[position + k] += weight * ifft_out(static_cast<Eigen::Index>(k)) * win[k];
+        norm[position + k] += win[k] * win[k];
+    }
+}
+
+void normalise_overlap(std::span<double> output, std::span<const double> norm)
+{
+    for (size_t i = 0; i < output.size() && i < norm.size(); ++i) {
+        if (norm[i] > 1e-10) {
+            output[i] /= norm[i];
+        }
+    }
 }
 
 // ============================================================================
@@ -563,6 +640,181 @@ std::vector<double> frequency_shift(
         });
 
     return rotate_analytic(real, hilbert, shift_hz, sample_rate);
+}
+
+std::vector<double> frequency_scale(
+    std::span<const double> src,
+    std::span<const double> ratios,
+    uint32_t window_size,
+    uint32_t hop_size)
+{
+    if (src.empty() || window_size < 2 || hop_size == 0) {
+        return { src.begin(), src.end() };
+    }
+    const uint32_t N = window_size;
+    const uint32_t bins = N / 2 + 1;
+    const auto padded = autoregressive_extension(src, N);
+    const double lead = static_cast<double>(N) / 2.0 - static_cast<double>(N);
+    const double last = static_cast<double>(src.size() - 1);
+    const double omega = k_tau * static_cast<double>(hop_size) / static_cast<double>(N);
+
+    const auto ratio_at = [&](double sample) {
+        if (ratios.empty()) {
+            return 1.0;
+        }
+        const auto index = std::min(static_cast<size_t>(std::llround(sample)), ratios.size() - 1);
+        return ratios[index];
+    };
+
+    std::vector<double> previous(bins, 0.0);
+    std::vector<double> accumulated(bins, 0.0);
+    std::vector<double> magnitude(bins);
+    std::vector<double> frequency(bins);
+    std::vector<double> moved(bins);
+    std::vector<double> moved_frequency(bins);
+    std::vector<double> strongest(bins);
+    bool first = true;
+
+    const auto edited = apply_spectral(padded, N, hop_size,
+        [&](std::vector<std::complex<double>>& spec, size_t frame) {
+            for (uint32_t b = 0; b < bins; ++b) {
+                const double phase = std::arg(spec[b]);
+                const double centre = omega * static_cast<double>(b);
+                magnitude[b] = std::abs(spec[b]);
+                frequency[b] = first ? centre : centre + wrap_phase(phase - previous[b] - centre);
+                previous[b] = phase;
+            }
+
+            const double ratio = ratio_at(std::clamp(static_cast<double>(frame * hop_size) + lead, 0.0, last));
+            if (!(ratio > 0.0) || !std::isfinite(ratio) || ratio == 1.0) {
+                for (uint32_t b = 0; b < bins; ++b) {
+                    accumulated[b] = previous[b];
+                }
+                first = false;
+                return;
+            }
+
+            std::ranges::fill(moved, 0.0);
+            std::ranges::fill(moved_frequency, 0.0);
+            std::ranges::fill(strongest, 0.0);
+            for (uint32_t b = 0; b < bins; ++b) {
+                const auto j = static_cast<size_t>(std::llround(static_cast<double>(b) * ratio));
+                if (j >= bins) {
+                    continue;
+                }
+                moved[j] += magnitude[b];
+                if (magnitude[b] > strongest[j]) {
+                    strongest[j] = magnitude[b];
+                    moved_frequency[j] = frequency[b] * ratio;
+                }
+            }
+
+            for (uint32_t j = 0; j < bins; ++j) {
+                if (first) {
+                    accumulated[j] = previous[j];
+                } else {
+                    accumulated[j] += strongest[j] > 0.0 ? moved_frequency[j] : omega * static_cast<double>(j);
+                }
+                spec[j] = (j == 0 || j + 1 == bins)
+                    ? std::complex<double> { moved[j] * std::cos(accumulated[j]), 0.0 }
+                    : std::polar(moved[j], accumulated[j]);
+            }
+            first = false;
+        });
+
+    return { edited.begin() + N, edited.begin() + N + static_cast<std::ptrdiff_t>(src.size()) };
+}
+
+std::pair<std::vector<double>, std::vector<double>> pitch_scaled_split(
+    std::span<const double> src,
+    std::span<const double> period_at,
+    uint32_t periods,
+    uint32_t hop_size)
+{
+    const size_t size = src.size();
+    std::vector<double> periodic(size, 0.0);
+    std::vector<double> aperiodic(src.begin(), src.end());
+    if (size == 0 || period_at.empty() || hop_size == 0) {
+        return { periodic, aperiodic };
+    }
+    const uint32_t least = std::max(periods, 2U);
+    const auto reach = static_cast<double>(2 * hop_size);
+
+    std::vector<double> summed_periodic(size, 0.0);
+    std::vector<double> summed_signal(size, 0.0);
+    std::vector<double> summed_taper(size, 0.0);
+
+    Eigen::FFT<double> fft;
+    Eigen::VectorXd frame;
+    Eigen::VectorXcd spectrum;
+    Eigen::VectorXcd harmonic;
+    Eigen::VectorXd restored;
+    std::vector<double> taper;
+    std::vector<double> voiced;
+
+    for (size_t centre = 0; centre < size; centre += hop_size) {
+        const double tau = period_at[std::min(centre, period_at.size() - 1)];
+        const bool pitched = std::isfinite(tau) && tau >= 2.0;
+        const double spanned = pitched
+            ? std::max(static_cast<double>(least), std::ceil(reach / tau)) * tau
+            : reach * 2.0;
+        const auto n = static_cast<size_t>(std::max(2.0, std::round(spanned)));
+        const auto first = static_cast<std::ptrdiff_t>(centre) - static_cast<std::ptrdiff_t>(n / 2);
+
+        if (taper.size() != n) {
+            taper.resize(n);
+            for (size_t k = 0; k < n; ++k) {
+                taper[k] = 0.5 * (1.0 - std::cos(k_tau * static_cast<double>(k) / static_cast<double>(n)));
+            }
+        }
+        frame.resize(static_cast<Eigen::Index>(n));
+        const auto lead = static_cast<size_t>(std::clamp<std::ptrdiff_t>(-first, 0, static_cast<std::ptrdiff_t>(n)));
+        const auto tail = static_cast<size_t>(std::clamp<std::ptrdiff_t>(static_cast<std::ptrdiff_t>(size) - first, 0, static_cast<std::ptrdiff_t>(n)));
+        double* framed = frame.data();
+        for (size_t k = 0; k < lead; ++k) {
+            framed[k] = 0.0;
+        }
+        for (size_t k = lead; k < tail; ++k) {
+            framed[k] = src[static_cast<size_t>(first + static_cast<std::ptrdiff_t>(k))] * taper[k];
+        }
+        for (size_t k = std::max(tail, lead); k < n; ++k) {
+            framed[k] = 0.0;
+        }
+
+        voiced.assign(n, 0.0);
+        if (pitched) {
+            fft.fwd(spectrum, frame);
+            harmonic = Eigen::VectorXcd::Zero(static_cast<Eigen::Index>(n));
+            const double per_harmonic = static_cast<double>(n) / tau;
+            for (size_t h = 1;; ++h) {
+                const auto k = static_cast<size_t>(std::llround(static_cast<double>(h) * per_harmonic));
+                if (k == 0 || 2 * k > n) {
+                    break;
+                }
+                harmonic(static_cast<Eigen::Index>(k)) = 2.0 * spectrum(static_cast<Eigen::Index>(k));
+                harmonic(static_cast<Eigen::Index>((n - k) % n)) = 2.0 * spectrum(static_cast<Eigen::Index>((n - k) % n));
+            }
+            fft.inv(restored, harmonic);
+            for (size_t k = 0; k < n; ++k) {
+                voiced[k] = restored(static_cast<Eigen::Index>(k)) * taper[k];
+            }
+        }
+
+        for (size_t k = lead; k < tail; ++k) {
+            const auto i = static_cast<size_t>(first + static_cast<std::ptrdiff_t>(k));
+            summed_periodic[i] += voiced[k];
+            summed_signal[i] += framed[k];
+            summed_taper[i] += taper[k];
+        }
+    }
+
+    for (size_t i = 0; i < size; ++i) {
+        if (summed_taper[i] > 1e-12) {
+            periodic[i] = summed_periodic[i] / summed_taper[i];
+            aperiodic[i] = summed_signal[i] / summed_taper[i] - periodic[i];
+        }
+    }
+    return { periodic, aperiodic };
 }
 
 std::vector<double> spectral_projection(

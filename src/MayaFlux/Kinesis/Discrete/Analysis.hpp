@@ -473,6 +473,20 @@ namespace MayaFlux::Kinesis::Discrete {
     size_t min_distance = 1);
 
 /**
+ * @brief Indices of local minima at least min_distance apart
+ *
+ * A minimum at index i satisfies data[i] <= data[i-1] and data[i] <= data[i+1].
+ * Where two lie closer than min_distance the lower is kept, the earlier on a tie.
+ *
+ * @param data Input span
+ * @param min_distance Minimum gap between accepted minima, 1 or more
+ * @return Sorted indices of the minima kept
+ */
+[[nodiscard]] MAYAFLUX_API std::vector<size_t> trough_positions(
+    std::span<const double> data,
+    size_t min_distance = 1);
+
+/**
  * @brief Sample indices of the onsets of a spectral flux curve.
  *
  * The curve is divided by its largest value, and its local maxima above the
@@ -509,5 +523,36 @@ namespace MayaFlux::Kinesis::Discrete {
     uint32_t window_size,
     uint32_t hop_size,
     double threshold = 0.1);
+
+// ============================================================================
+// Matching projections
+// ============================================================================
+
+/**
+ * @brief Factors on a non-negative series that bring its projections onto rows to targets, changing it least
+ *
+ * Of every series q with sum_k w_rk q_k = t_r for each row r, the one of least
+ * relative entropy to the given series is the series times exp(sum_r lambda_r w_rk).
+ * Lambda is found by Levenberg-Marquardt steps on the convex dual, so rows that
+ * repeat or sum to one another and rows over values near 0 are solved together.
+ * The relative entropy is held to most: a target out of reach, or one that asks
+ * for weight where the series has almost none, ends where the change reaches it.
+ * It is measured with both series taken over the given one's total, and weighs
+ * each value by how much it holds, so values near 0 may take large factors at
+ * little cost. Centroids and other ratios are rows too: a mean index of c over
+ * the series is the row k - c with target 0.
+ *
+ * @param series  Values to weight, as a power spectrum; negative values count as 0
+ * @param rows    Rows of series.size() weights, row major
+ * @param targets One per row
+ * @param most    Greatest relative entropy of the weighted series from the series, in nats
+ * @return One factor per value of series; all 1 for a series with no positive value,
+ *         or rows that do not hold series.size() weights per target
+ */
+[[nodiscard]] MAYAFLUX_API std::vector<double> exponential_tilt(
+    std::span<const double> series,
+    std::span<const double> rows,
+    std::span<const double> targets,
+    double most);
 
 } // namespace MayaFlux::Kinesis::Discrete

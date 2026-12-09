@@ -150,6 +150,22 @@ public:
     CaptureBuilder& capture(size_t cut, Kakshya::StreamSlice slice);
 
     /**
+     * @brief Make the next cut one that hears a pool of voices: every slice of @p pool, each through voices of its own.
+     *
+     * The cut hears each slice as capture(cut, slice) hears one and delivers them side by side, the channels of the
+     * first slice first, so a pool of n slices of one channel each is delivered as n channels. The slices may read
+     * different streams and any regions of them. A pool of one is a slice cut. With more, heard_from is empty and the
+     * regions heard index the channels delivered, from 0, as no one stream is read.
+     *
+     * @param cut The next unused number, 1 or more.
+     * @param pool The slices, at least one, each with a stream.
+     * @return The cut's capture settings.
+     * @throws std::invalid_argument When @p cut is not the next number, or the pool is empty or a slice has no stream.
+     * @throws std::logic_error When it would make a cut after start().
+     */
+    CaptureBuilder& capture(size_t cut, std::vector<Kakshya::StreamSlice> pool);
+
+    /**
      * @brief The slice of one channel of a cut made over one. Edits take effect on its next block.
      * @throws std::invalid_argument When the cut was not made over a slice or has no such channel.
      */
@@ -296,10 +312,10 @@ private:
                 return made;
             }
         }();
-        if constexpr (requires { input.facets.set(heard_regions, *heard.where); }) {
-            input.facets.set(heard_regions, *heard.where);
+        if constexpr (requires { input.facets.set(heard_regions(), *heard.where); }) {
+            input.facets.set(heard_regions(), *heard.where);
             if (heard.from) {
-                input.facets.set(heard_from, heard.from);
+                input.facets.set(heard_from(), heard.from);
             }
         }
         return input;

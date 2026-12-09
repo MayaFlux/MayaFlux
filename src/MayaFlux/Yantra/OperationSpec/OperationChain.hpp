@@ -60,9 +60,8 @@ concept AnnotatingOn = std::same_as<typename OpClass::input_type, Datum<DataType
  * Usage:
  * ```cpp
  * auto result = matrix->with(input_datum)
- *     .then<SegmentOp>("segment")
- *     .then<AttributeOp>("attribute")
- *     .then<SortOp>("sort")
+ *     .then<ContainerGroupFeatureExtractor>("pieces")
+ *     .then<RegionSelector>("order")
  *     .get();
  * ```
  */

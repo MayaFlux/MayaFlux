@@ -57,7 +57,7 @@ Operations are composed by the orchestration layer. Three shapes are available:
 
 `ComputeMatrix` is the general engine. It supports arbitrary composition: named operations, typed execute calls, two-op sequential chains, parallel execution across multiple operations on the same input, batch execution across multiple inputs on one operation, and fluent `.with().then().then().to_io()` chains. Crucially, `with_async()` runs an entire chain on a background thread and delivers the result via a completion callback. The matrix owns the future; destruction and `drain_async()` both guarantee completion. The fluent chain is typed end to end: the compiler enforces that each `.then<Op>()` call's input type matches the previous step's output type.
 
-`GrammarAwareComputeMatrix` extends `ComputeMatrix` with a `ComputationGrammar`. When the matrix runs `execute_with_grammar()`, the grammar picks the highest-priority rule that matches the input, runs it, and returns its result as the matrix's output. This enables pipelines whose operation selection is data-driven rather than hard-coded. `GranularMatrix` is a `GrammarAwareComputeMatrix` subclass for the granular workflow; it exposes its typed stages as `segment()`, `attribute()` and `sort()`.
+`GrammarAwareComputeMatrix` extends `ComputeMatrix` with a `ComputationGrammar`. When the matrix runs `execute_with_grammar()`, the grammar picks the highest-priority rule that matches the input, runs it, and returns its result as the matrix's output. This enables pipelines whose operation selection is data-driven rather than hard-coded.
 
 The async chain pattern in `ComputeMatrix` is not just fire-and-forget. It is the primary mechanism for building offline processing pipelines that do not block the audio or graphics thread. The chain lambda captures operation handles, the context, and any reconstruction state. The completion callback delivers a fully typed `Datum` result. Because the matrix holds the future and the chain is entirely described in the lambda, the caller's only obligation is to keep the matrix alive until the result arrives.
 
@@ -201,7 +201,7 @@ Containers are pure storage with processing state and optional reader support. T
 
 `TextureContainer` - layer-aware image data. Key methods: `get_layer_count()`, `to_image(layer)`, `from_image(layer, img)`, `set_pixels(...)`, `pixel_bytes()`. Used as the input/output carrier for `TextureExecutionContext` and for array shaders.
 
-`DynamicSoundStream` - writable sample stream. Produced by granular reconstruction (`STREAM` and `STREAM_ADDITIVE` outputs) and consumed by `create_sampler_from_stream`.
+`DynamicSoundStream` - writable sample stream. Produced by `Granular::Grains::to_stream()` and consumed by `create_sampler_from_stream`.
 
 ---
 
@@ -696,7 +696,7 @@ GPU work is a class on a GPU target, not a flag on a CPU class. These are the on
 | `SegmentedArgMax` | (executor) | The first maximum of each segment and its index, over word-pair doubles. |
 | `GpuTransformer` | `targets::vulkan` | GPU-only transformer. It dispatches through its own executor by overriding `apply_operation_internal`, has no CPU path, and errors if the executor is not ready. It is not registered by default. |
 
-`BitonicSorter` is what the granular workflow's GPU sort uses. `RegionKeySorter::gpu_order` builds a `BitonicSorter` and runs it whenever a `gpu_sort_threshold` is set and the grain count reaches it.
+`BitonicSorter` is what `RegionKeySorter`'s GPU path uses. `RegionKeySorter::gpu_order` builds a `BitonicSorter` and runs it whenever a `gpu_sort_threshold` is set and the region count reaches it.
 
 The spectral analyzer's output is a plain `Datum` of descriptors, so grammar rules can choose it by fitness exactly as they choose a CPU analyzer.
 
@@ -899,13 +899,13 @@ auto out = grammar->process(input);
 
 `assemble` takes the configs positionally, one per stage. Overloads take an explicit `OperationRegistry`; the ones without one use `make_default_registry()`. The registry catalogs which operation implements each selection, and for a selection with several candidates the grammar picks by target, permit and fitness.
 
-To build rules by hand, use `ComputationGrammar::Builder`. This is how the granular workflow builds its grammar:
+To build rules by hand, use `ComputationGrammar::Builder`. `uses()` pins a stage to an instance, which is how `Granular::Grains` builds its grammar from an empty registry:
 
 ```cpp
 auto builder = ComputationGrammar::Builder(std::make_shared<const OperationRegistry>());
-builder.rule(GranularStage::Segment).priority(100).uses(segment_op)
-       .rule(GranularStage::Attribute).priority(75).uses(attribute_op)
-       .rule(GranularStage::Sort).priority(50).uses(sort_op);
+builder.rule(ExtractionMethod::OVERLAPPING_WINDOWS).uses(std::make_shared<ContainerGroupFeatureExtractor>(windows))
+       .rule(SelectionMethod::ORDER).uses(std::make_shared<RegionSelector>(order))
+       .rule(Granular::ScatterQuantity::SPACED).uses(std::make_shared<Granular::ScatterTransformer>(spacing));
 auto grammar = builder.build();
 ```
 
@@ -946,125 +946,45 @@ grammar->remove_rule("gain_only");
 
 Workflows are complete pipelines built on `ComputeMatrix` + `ComputationGrammar`. They are not the only way to use Yantra; they are the reference pattern for how to compose the layers into a self-contained processing unit.
 
-### GranularWorkflow
+### Granular
 
-Offline granular analysis and reconstruction. The pipeline is: segment grains from a `SignalSourceContainer` into a `RegionGroup`, attribute each grain with a scalar feature, sort by that feature, then optionally reconstruct into a `SoundFileContainer` or `DynamicSoundStream`. The stages are typed members of `GranularMatrix`, and its grammar holds them under the `GranularStage` selections `Segment`, `Attribute`, `Sort` and `Reconstruct`.
+A grain is a unit of any representation: a stretch of samples, a run of spectral frames, a piece of a contour. Granular cuts material into grains, arranges them and realizes them. Nothing in it is a fixed pipeline: each step is an ordinary operation, so they compose in a grammar, pipeline or matrix like any other, and a Voiced view picks them like any other.
+
+| Step | Operations |
+|---|---|
+| Cut | `FeatureExtractor` with a `RegionGroup` output: windows, `ONSET_PIECES`, `QUIET_PIECES` and every other method |
+| Choose and order | `RegionSelector` (by values measured on the samples), `RegionKeySorter` (by values set on each region), `Granular::GrainSorter` (walks, shuffles, likeness paths, repeats, mirrors, thinning) |
+| Realize | `Granular::ScatterTransformer` (grains placed through time and across outputs, then sounded), `Granular::ContourTransformer` (the sound's gestures moved to where the order puts them) |
+
+Granular's own operations are not in `make_default_registry()`. Add them with `registry.add<Granular::GrainSorter>()` and the rest, and a grammar resolves them by `GrainOrder`, `ScatterQuantity` or `ContourQuantity`.
+
+`Granular::Grains` is the way in. Each call adds one stage, checked as it is added, and the endings run them:
+
+```cpp
+auto rising = Granular::Grains(sound).windows(4800, 4800).select().joined().to_container();
+rising | Audio;
+
+auto cloud = Granular::Grains(sound)
+                 .cut(onsets)
+                 .order(shuffle)
+                 .spaced(0.02)
+                 .to_stream();
+
+auto grains = Granular::Grains(sound).windows(1024, 512).select().found();
+const auto* selection = grains.facets.get<RegionSelection>();
+```
+
+It starts from a sound to cut, or from grains already cut (`Granular::Grains(RegionGroupIO { group, stream })`). A grain is a region of a group, or a segment of a source region: `Granular::SegmentGrains` takes segments, each carrying values of its own and a cache of what it covers, and every operation above has a segment form beside its group form (`SegmentSelector`, `SegmentKeySorter`, `SegmentGrainSorter`, `SegmentScatterTransformer`, `SegmentContourTransformer`, `ContainerSegmentFeatureExtractor`), which copies each segment whole. `grammar()` gives the stages as a grammar, the same form `OperationsView::grammar()` gives back. `found()` stops before the sounding stage and keeps every record. `to_stream_async` and `to_container_async` run on a thread of their own, kept by a `Parallel::AsyncGroup<>` you hold, and hand the result to a callback on that thread.
 
 ```mermaid
 flowchart LR
-    SRC["SignalSourceContainer"] --> SEG["segment, priority 100<br/>grain_size, hop_size"]
-    SEG --> RG["RegionGroup"]
-    RG --> ATT["attribute, priority 75<br/>AnalysisType and qualifier"]
-    ATT --> SORT["sort, priority 50"]
-    SORT --> T{"gpu_sort_threshold above 0<br/>and grains at or above it?"}
-    T -- yes --> GS["GPU bitonic sort<br/>BitonicSorter"]
-    T -- no --> CS["CPU sort"]
-    GS --> OUT{"GranularOutput"}
-    CS --> OUT
-    OUT -- "REGION_GROUP" --> O1["Datum of RegionGroup"]
-    OUT -- "CONTAINER" --> O2["SoundFileContainer<br/>concatenative"]
-    OUT -- "CONTAINER_ADDITIVE" --> O3["SoundFileContainer<br/>overlap-add"]
-    OUT -- "STREAM" --> O4["DynamicSoundStream<br/>concatenative"]
-    OUT -- "STREAM_ADDITIVE" --> O5["DynamicSoundStream<br/>overlap-add"]
-    O4 --> SP["SamplingPipeline"]
-    O5 --> SP
+    SRC["sound"] --> CUT["cut / windows<br/>FeatureExtractor"]
+    G0["grains already cut"] --> SEL
+    CUT --> SEL["select / sort / order<br/>any number"]
+    SEL --> F["found()<br/>RegionGroup and records"]
+    SEL --> R["contour / scatter / joined / spaced"]
+    R --> S["to_stream()<br/>to_container()"]
 ```
-
-The reconstruct stage, at priority 25, is added for every output other than `REGION_GROUP`.
-
-**Config:**
-```cpp
-GranularConfig config;
-config.grain_size         = 1024;
-config.hop_size           = 512;
-config.channel            = 0;
-config.ascending          = true;
-config.gpu_sort_threshold = 65536;  // 0 = always CPU
-config.taper              = {};     // optional per-grain taper for the additive outputs
-```
-
-**Attribution.** The attribute stage takes one of three forms, each with `make_granular_context`:
-
-```cpp
-// Built-in AnalysisType and a qualifier naming the scalar to take:
-auto ctx = make_granular_context(config, AnalysisType::FEATURE, /*qualifier=*/0);
-
-// Pre-configured analyzer instance:
-auto analyzer = std::make_shared<EnergyAnalyzer<>>();
-auto ctx = make_granular_context(config, analyzer, /*qualifier=*/0);
-
-// Custom span-level lambda:
-AttributeExecutor my_attr = [](std::span<const double> samples, const ExecutionContext&) {
-    return *std::max_element(samples.begin(), samples.end());
-};
-auto ctx = make_granular_context(config, std::move(my_attr));
-```
-
-The qualifier is a `Qualifier` (a `uint8_t`) that selects the scalar within an analysis type. It is not a string.
-
-**Output modes:**
-
-| `GranularOutput` | Terminal type |
-|---|---|
-| `REGION_GROUP` | `Datum<RegionGroup>` - sorted grain regions, no reconstruction. |
-| `CONTAINER` | `SoundFileContainer` - concatenative stitch. |
-| `CONTAINER_ADDITIVE` | `SoundFileContainer` - overlap-add reconstruction. |
-| `STREAM` | `DynamicSoundStream` - concatenative, ready for `SamplingPipeline`. |
-| `STREAM_ADDITIVE` | `DynamicSoundStream` - overlap-add. |
-
-**Synchronous:**
-```cpp
-// Terminates in RegionGroup (segment + attribute + sort only):
-GranularDatum grains = process(container, AnalysisType::FEATURE, config, /*qualifier=*/0);
-
-// Terminates in SoundFileContainer:
-auto result = process_to_container(container, AnalysisType::FEATURE, config, /*qualifier=*/0,
-                                   GranularOutput::CONTAINER);
-
-// Terminates in DynamicSoundStream, with a custom attribute:
-auto stream = process_to_stream(container, my_attr_lambda, config,
-                                GranularOutput::STREAM_ADDITIVE);
-```
-
-**Asynchronous:**
-```cpp
-auto matrix = std::make_shared<GranularMatrix>(GranularOutput::STREAM, config.taper);
-
-process_to_stream_async(
-    matrix, container,
-    AnalysisType::FEATURE,
-    [&](std::shared_ptr<DynamicSoundStream> stream) {
-        // called on worker thread; install stream into SamplingPipeline here
-        my_sampler = create_sampler_from_stream(stream, 0);
-    },
-    config, /*qualifier=*/0,
-    GranularOutput::STREAM);
-```
-
-The matrix owns the async future. Keep it alive until `drain_async()` or destruction.
-
-```mermaid
-sequenceDiagram
-    participant U as Caller thread
-    participant M as GranularMatrix
-    participant W as Worker thread
-
-    U->>M: process_to_stream_async(matrix, container, ..., on_complete)
-    M->>W: segment, attribute, sort, then reconstruct
-    Note over U: returns at once, audio is not blocked
-    W-->>U: on_complete(DynamicSoundStream), on the worker thread
-    Note over U,M: keep the matrix alive until drain_async() or destruction
-```
-
-**Using the stages directly.** A `GranularMatrix` exposes its typed stages, so the grammar can be extended or the stages reused:
-
-```cpp
-auto matrix = std::make_shared<GranularMatrix>(GranularOutput::CONTAINER_ADDITIVE, my_taper);
-auto segment = matrix->segment();   // SegmentOp
-auto sort    = matrix->sort();      // RegionKeySorter
-```
-
-Rules added to the grammar by name still override a stage through `execute_with_grammar()`.
 
 ---
 
@@ -1140,7 +1060,6 @@ void main() {
 | Branching, parallelism, fluent chaining, async | `ComputeMatrix` |
 | Dynamic operation selection on data properties | `GrammarAwareComputeMatrix` + `ComputationGrammar` |
 | Single shader; no operation abstraction needed | `exec->execute(datum, ctx)` directly |
-| Self-contained domain pipeline (the granular pattern) | `GranularMatrix`, with typed stages and free functions as entry points |
 
 ```mermaid
 flowchart TD

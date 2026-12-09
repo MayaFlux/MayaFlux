@@ -15,7 +15,6 @@
 #include "MayaFlux/Portal/Forma/Pastelle/Paper.hpp"
 #include "MayaFlux/Portal/Forma/Primitives/Located.hpp"
 #include "MayaFlux/Portal/Forma/Tend.hpp"
-#include "MayaFlux/Transitive/Memory/PendingQueue.hpp"
 #include "MayaFlux/Transitive/Reflect/EnumReflect.hpp"
 #include "MayaFlux/Vruta/Scheduler.hpp"
 #include "MayaFlux/Yantra/Analyzers/EnergyAnalyzer.hpp"
@@ -119,6 +118,7 @@ struct VoicedWorkflow::State {
     AudioSubject subject; ///< The streams held, and what is done to them
     std::vector<std::shared_ptr<AudioPlayer>> views;
     std::vector<uint32_t> fixed;
+    std::vector<uint32_t> toolbar_ids; ///< The toolbar's buttons and status, made again alone when only what it shows changes
     Label status;
     size_t first_shown { 0 };
     size_t last_start { 0 };
@@ -162,7 +162,12 @@ struct VoicedWorkflow::State {
     std::vector<uint32_t> menu_ids; ///< The open menu's elements
     std::array<float, 2> menu_left {}; ///< Where the Plots and Actions buttons start
     bool unmarking { false }; ///< The mark button reads "Unmark", a mark being taken
-    bool editable { false }; ///< The edit button is shown, a time and a band being selected
+    bool editable { false }; ///< The edit button is shown, something being selected
+    bool actionable { false }; ///< The Actions button is shown, as has_actions() says
+    bool focusable { false }; ///< The Focus button is shown, as zoomed() says
+    bool marking { false }; ///< The Mark button is shown, as markable() says
+    bool previewing { false }; ///< Each run of operations replaces the lane the run before made
+    std::weak_ptr<AudioSource> preview_lane; ///< The lane the last run made while previewing
     Forma::Located<std::string> toolbar_parts;
     Forma::Located<std::string> menu_parts;
     std::shared_ptr<Common::AnalysisView> analysis_view; ///< The methods that can be drawn, in the column
@@ -197,6 +202,9 @@ struct VoicedWorkflow::State {
 
     /** The view holding what was picked, open or not, or null before one was asked for. */
     [[nodiscard]] std::shared_ptr<Common::OperationsView> picks() const;
+
+    /** What the lane's operations run on: all of the active source, or the selection of it. */
+    [[nodiscard]] Common::OperationsView::Scope lane_scope() const;
 
     /** A window of its own, or a column where there is no window. A closed one hands over its picks. */
     std::shared_ptr<Common::OperationsView> open_operations();
@@ -239,17 +247,29 @@ struct VoicedWorkflow::State {
 
     void chrome();
 
+    /** Make the toolbar again: its buttons, which follow the selection, curves, stack and groups, and the status text. Views are left as they are. */
+    void build_toolbar();
+
     [[nodiscard]] std::vector<MenuRow> menu_rows(Menu which) const;
 
     void drop_menu();
 
     void close_menu();
 
-    /** Whether the active source has both a time and a band of the spectrum selected, which is what an edit is made of. */
+    /** Whether the active source has a time or a band of the spectrum selected, which is what an edit is made of. */
     [[nodiscard]] bool selection_editable() const;
+
+    /** Whether the Actions menu is offered: a time or a band selected, a curve drawn, or a region marked. */
+    [[nodiscard]] bool has_actions() const;
+
+    /** Whether the active source is zoomed in time, so Focus has a stretch narrower than the whole to analyse. */
+    [[nodiscard]] bool zoomed() const;
 
     /** Whether the selection is exactly the region taken, which is what "Unmark" would remove. */
     [[nodiscard]] bool marked_now() const;
+
+    /** Whether the active source has a time selected, which is what Mark marks. */
+    [[nodiscard]] bool markable() const;
 
     /** The open menu, in rows under its button, over everything else. */
     void build_menu();
@@ -270,9 +290,6 @@ struct VoicedWorkflow::State {
 
     /** The render pane's lanes: those ticked there, in the order held. */
     std::vector<std::string> render_picked_lanes();
-
-    /** The toolbar's Record: stops a recording, else opens the render pane, and once it is open records by its path. */
-    void record_pressed();
 
     /** The render pane's record: stops a recording, else starts one by the pane's path. */
     void record_now();
@@ -324,12 +341,17 @@ struct VoicedWorkflow::State {
     /** What the choice of a group is made of: the names are held for as long as the accessor is. */
     struct Choices {
         std::vector<std::shared_ptr<Kakshya::RegionGroup>> groups;
+        std::vector<std::shared_ptr<std::vector<Kakshya::RegionSegment>>> grain_lists;
+        std::vector<std::string> grain_names;
         std::vector<std::string> names;
         std::vector<std::string_view> views;
         std::vector<double> values;
     };
 
-    /** A choice among "none" and the groups of the active source, which is the group its operations and renders run on. */
+    /**
+     * A choice among "none", the groups of the active source and then its lists of grains, which is what its operations
+     * run on; a render runs on a group only.
+     */
     [[nodiscard]] Accessor choose_group(std::string name);
 
     [[nodiscard]] std::shared_ptr<Common::ConfigView> make_regions_view();
@@ -348,7 +370,7 @@ struct VoicedWorkflow::State {
     void show_regions_operations(bool shown);
 
     /** What the regions pane's apply does: its picked operations on the regions of the chosen group of the active source. */
-    std::shared_ptr<AudioSource> apply_regions();
+    std::shared_ptr<AudioSource> apply_regions(bool pressed = false);
 
     [[nodiscard]] std::shared_ptr<Common::StackView> make_stack_view();
 
@@ -388,18 +410,72 @@ struct VoicedWorkflow::State {
 
     void set_visible(const std::shared_ptr<AudioSource>& source, size_t plot, bool visible);
 
-    [[nodiscard]] std::shared_ptr<AudioSource> apply_operation();
+    /**
+     * Run the picked operations on the active source's selection. @p pressed runs them on another thread and
+     * takes the answer on a later frame, returning null; otherwise they run here and what is made is returned.
+     */
+    [[nodiscard]] std::shared_ptr<AudioSource> apply_operation(bool pressed = false);
+
+    /** What apply_operation() does with an answer, on the frame: regions or grains as a lane, channels spliced in, the rest said. */
+    std::shared_ptr<AudioSource> take_answer(const std::shared_ptr<AudioSource>& here,
+        const std::shared_ptr<Common::OperationsView>& view, const std::any& answer, Stretch stretch, size_t as_given,
+        bool first_only, const std::string& what);
 
     /**
      * Run the picked operations on the regions of a group of the active source. They are given a RegionGroupIO
      * over the source's own stream, so a class with a form for regions gets them as they are and any other the
      * samples of the regions joined, as in any chain. Channels answered are placed, regions answered become a
-     * lane of the source, and anything else is shown where the operations are.
+     * lane of the source, and anything else is shown where the operations are. @p pressed is as for the other.
      */
     [[nodiscard]] std::shared_ptr<AudioSource> apply_operation(const std::shared_ptr<Kakshya::RegionGroup>& over,
-        const std::shared_ptr<Common::OperationsView>& view, bool each, bool in_place, bool overlap_add, uint32_t crossfade);
+        const std::shared_ptr<Common::OperationsView>& view, bool each, bool in_place, bool overlap_add, uint32_t crossfade,
+        bool pressed = false);
+
+    /**
+     * As above, on a list of grains of the active source: they are given a SegmentIO over the source's own stream,
+     * each keeping its own values, so a class with a form for segments gets them as they are, one with a form for
+     * regions the spans they cover, and any other their samples joined.
+     */
+    [[nodiscard]] std::shared_ptr<AudioSource> apply_operation(const std::shared_ptr<std::vector<Kakshya::RegionSegment>>& over,
+        const std::shared_ptr<Common::OperationsView>& view, bool each, bool in_place, bool overlap_add, uint32_t crossfade,
+        bool pressed = false);
+
+    /** Run the picked operations of a view on inputs made over stretches of a source, and take what they answer. */
+    std::shared_ptr<AudioSource> run_over(const std::shared_ptr<AudioSource>& here, const std::shared_ptr<Common::OperationsView>& view,
+        std::vector<std::any> inputs, std::vector<Stretch> stretches, bool each, bool in_place, bool overlap_add,
+        uint32_t crossfade, bool pressed);
+
+    /** While previewing, let go of the lane the last run made, so each run leaves one lane; made as it is otherwise. */
+    std::shared_ptr<AudioSource> replace_preview(const std::shared_ptr<AudioSource>& made);
+
+    /** Turn previewing on or off in both operations views; turned off, the last preview stays as a lane. */
+    void toggle_preview();
+
+    /**
+     * Channels that say under laid_from() where each piece came from: placed as one lane with a region over each
+     * piece, or each piece put back over or added at its stretch, as in_place and overlap_add say.
+     */
+    std::shared_ptr<AudioSource> take_laid(const std::shared_ptr<AudioSource>& here, const Planar& channels,
+        const std::vector<std::pair<std::pair<size_t, size_t>, std::pair<size_t, size_t>>>& laid, bool in_place,
+        bool overlap_add, uint32_t crossfade, const std::string& what);
+
+    /** What the regions form does with the answers, one a run, on the frame: grains answered become a grain lane. */
+    std::shared_ptr<AudioSource> take_answers(const std::shared_ptr<AudioSource>& here,
+        const std::shared_ptr<Common::OperationsView>& view, const std::vector<std::any>& answers,
+        const std::vector<Stretch>& stretches, bool each, bool in_place, bool overlap_add, uint32_t crossfade,
+        const std::string& what);
+
+    /** The source and view an answer from another thread is for, while both are there to take it; a gone source is logged. */
+    [[nodiscard]] std::optional<std::pair<std::shared_ptr<AudioSource>, std::shared_ptr<Common::OperationsView>>> still_there(
+        const std::weak_ptr<AudioSource>& source, const std::weak_ptr<Common::OperationsView>& view, const std::string& what) const;
 
     void close();
+
+    /**
+     * The view's window closed, so its frame no longer runs: wait for what is measured on other threads, hold it,
+     * and from then on work in line, as with no view.
+     */
+    void view_closed();
 
     State(const std::shared_ptr<Vruta::TaskScheduler>& on_scheduler,
         const std::shared_ptr<Buffers::BufferManager>& manager, VoicedOptions given)

@@ -79,14 +79,6 @@ namespace detail {
 } // namespace detail
 
 /**
- * @brief Facet of a listed accessor naming the one whose numbers give its positions.
- *
- * The value is that accessor's key, such as FacetMember<&S::positions>::id(),
- * found beside it in the same tree. It describes the values to whatever shows them.
- */
-inline const Facet<const void*> positions_along {};
-
-/**
  * @brief A value as text: a number, `true` or `false`, a string, an enumerator
  *        name, the names of the flags set, or space separated components or
  *        elements of a sequence of numbers or enumerators. Any other type gives
@@ -679,6 +671,27 @@ namespace detail {
     concept DescribedSequence = std::ranges::random_access_range<T>
         && DescribedElement<std::ranges::range_value_t<T>>::value;
 
+    /** An element made fresh for a list: one made by default, or a new object of what it points to. */
+    template <typename Element>
+    [[nodiscard]] Element fresh()
+    {
+        if constexpr (DescribedPointee<Element>::value) {
+            return std::make_shared<typename Element::element_type>();
+        } else {
+            return Element {};
+        }
+    }
+
+    /** Whether a list of T can take a fresh element at its end and lose one at any place. */
+    template <typename T>
+    concept Growable = requires(T& held) {
+        held.push_back(fresh<std::ranges::range_value_t<T>>());
+        held.erase(held.begin());
+        { held.size() } -> std::convertible_to<size_t>;
+    } && std::default_initializable<std::ranges::range_value_t<T>>
+        && (!DescribedPointee<std::ranges::range_value_t<T>>::value
+            || std::default_initializable<typename std::ranges::range_value_t<T>::element_type>);
+
     template <typename T>
     concept DescribedMap = requires {
         typename T::key_type;
@@ -762,6 +775,22 @@ namespace detail {
                     return i < std::ranges::size(held) ? &held[i] : nullptr;
                 });
                 tree.trees.push_back(tree_of(opened(std::move(element)), std::format("[{}]", i), visited));
+            }
+            if constexpr (!std::is_const_v<Reference> && Growable<Held>) {
+                if (reach.change) {
+                    tree.actions.push_back(AccessorAction { .name = "add", .invoke = [reach] {
+                        reach.change([](Held& held) { held.push_back(fresh<Element>()); });
+                    } });
+                    for (size_t i = 0; i < count; ++i) {
+                        tree.trees[i].actions.push_back(AccessorAction { .name = "remove", .invoke = [reach, i] {
+                            reach.change([i](Held& held) {
+                                if (i < held.size()) {
+                                    held.erase(held.begin() + static_cast<std::ptrdiff_t>(i));
+                                }
+                            });
+                        } });
+                    }
+                }
             }
             tree.stale = [count_of, count] { return count_of() != count; };
             tree.remake = [reach, name, visited] { return branch_of<Held>(reach, name, visited); };

@@ -124,9 +124,6 @@ MAYAFLUX_API void extract_processed_data(
  * variant to double. Returns an empty vector on any error (null container,
  * channel out of range, empty region data).
  *
- * This is the domain-neutral replacement for Granular::extract_grain_samples.
- * It carries no assumption about grains, hop sizes, or granular semantics.
- *
  * @param region    Region whose first coordinate pair defines the sample range.
  * @param container Signal data source.
  * @param channel   Zero-based channel index.

@@ -250,6 +250,32 @@ public:
         std::function<glm::mat4()> placement);
 
     /**
+     * @brief Draw and hit test one element, and everything removed with it, on a
+     *        plane of its own.
+     *
+     * The plane is @p placement relative to this Surface's own: under its view,
+     * or its placement, as set_view() and set_placement() give them. The element
+     * keeps its coordinates in that plane, is hidden by what was drawn before it
+     * with depth, draws nothing seen from behind, and is hit where its plane
+     * shows, ranked by distance with every other element that lies in depth.
+     * Elements placed this way share the Surface's Context, so one press goes to
+     * the nearest of them. Each placed element draws through a buffer of its
+     * own. One made with create_buffer() keeps drawing with its own view and is
+     * only hit on the plane. An empty function puts the element back.
+     *
+     * @code
+     * surface.layer().own(item, detail);
+     * surface.ctx().on_enter(item, [&surface, detail](uint32_t) { surface.layer().set_visible(detail, true); });
+     * surface.ctx().on_leave(item, [&surface, detail](uint32_t) { surface.layer().set_visible(detail, false); });
+     * surface.place(item, [at, view] { return Kinesis::facing_placement(*at, view()); });
+     * @endcode
+     *
+     * @param id        Element to place. A missing id is ignored.
+     * @param placement Read for every draw and event.
+     */
+    void place(uint32_t id, std::function<glm::mat4()> placement);
+
+    /**
      * @brief Pixel size of a canvas given by its window or, without one, its image.
      *
      * For callbacks that must not keep the Surface alive.

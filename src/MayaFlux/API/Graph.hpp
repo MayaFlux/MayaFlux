@@ -2,6 +2,7 @@
 
 #include "MayaFlux/Buffers/BufferSpec.hpp"
 #include "MayaFlux/Core/ProcessingTokens.hpp"
+#include "MayaFlux/Nodes/NodeSpec.hpp"
 
 namespace MayaFlux {
 
@@ -67,6 +68,32 @@ MAYAFLUX_API void register_node(
     const std::shared_ptr<Nodes::Node>& node,
     const Nodes::ProcessingToken& token,
     uint32_t channel = 0);
+
+/**
+ * @brief Sets how much of a node reaches each named channel over time.
+ * @param node Node to route
+ * @param weights Each channel named and its weight over seconds since this call; channels not named keep what they have
+ * @param seconds Seconds the maps are read for, after which each channel holds what it reached and one held at 0 is
+ *        left; std::numeric_limits<double>::infinity() reads them until the channel is routed again, as a send
+ * @param every_sample Read the maps at every sample, one call each, for modulation that must be exact; otherwise
+ *        they are read at block ends and the weight ramps between, which is far cheaper
+ * @param token Processing domain to route within
+ *
+ * One call moves, sends, fades, pans and swells: a move is maps to 1 on the
+ * channels arrived at and to 0 on those left, a send is maps read for ever.
+ * The route is taken at the next block's start, from any thread.
+ *
+ * @code
+ * route_node(voice, { { 0, Kinesis::TimeMaps::linear(1.0, 0.0, 2.0) }, { 1, Kinesis::TimeMaps::linear(0.0, 1.0, 2.0) } }, 2.0);
+ * route_node(voice, { { 2, Kinesis::TimeMaps::exponential(0.001, 0.8, 6.0) } }, 6.0);
+ * @endcode
+ */
+MAYAFLUX_API void route_node(
+    const std::shared_ptr<Nodes::Node>& node,
+    Nodes::ChannelWeights weights,
+    double seconds,
+    bool every_sample = false,
+    const Nodes::ProcessingToken& token = Nodes::ProcessingToken::AUDIO_RATE);
 
 /**
  *  @breif Moves the node from its current channel(s) to the specified channel(s) with an optional fade time
@@ -175,6 +202,21 @@ MAYAFLUX_API void register_node_network(const std::shared_ptr<Nodes::Network::No
  * The network will no longer be available for managing nodes and their connections.
  */
 MAYAFLUX_API void unregister_node_network(const std::shared_ptr<Nodes::Network::NodeNetwork>& network, const Nodes::ProcessingToken& token = Nodes::ProcessingToken::AUDIO_RATE);
+
+/**
+ * @brief Sets how much of a network reaches each named channel over time, as route_node does for a node.
+ * @param network Network to route, an audio sink
+ * @param weights Each channel named and its weight over seconds since this call
+ * @param seconds Seconds the maps are read for; infinite reads them until the channel is routed again
+ * @param every_sample Read the maps at every sample, one call each, instead of at block ends with a ramp between
+ * @param token Processing domain to route within
+ */
+MAYAFLUX_API void route_network(
+    const std::shared_ptr<Nodes::Network::NodeNetwork>& network,
+    Nodes::ChannelWeights weights,
+    double seconds,
+    bool every_sample = false,
+    const Nodes::ProcessingToken& token = Nodes::ProcessingToken::AUDIO_RATE);
 
 /**
  *  @breif Moves the network from its current channel(s) to the specified channel(s) with an optional fade time
@@ -604,6 +646,26 @@ MAYAFLUX_API void set_mix_normalization_for_channel(uint32_t channel, bool enabl
  * @param enabled See set_mix_normalization_for_channel
  */
 MAYAFLUX_API void set_mix_normalization_for_channels(const std::vector<uint32_t>& channels, bool enabled);
+
+/**
+ * @brief Sets how much of a buffer reaches each named channel over time, as route_node does for a node.
+ * @param buffer Buffer to route: one a channel owns, or one only supplied to channels, as a sampler's
+ * @param weights Each channel named and its weight over seconds since this call; channels not named keep what they have
+ * @param seconds Seconds the maps are read for; infinite reads them until the channel is routed again
+ * @param every_sample Read the maps at every sample, one call each, instead of at block ends with a ramp between
+ * @param token Processing domain
+ *
+ * On a channel other than the owning one the buffer is supplied there and the
+ * weight scales the supply. When the maps end a supply held at 0 is removed, and
+ * when the owning channel is held at 0 and exactly one other channel holds the
+ * buffer, that channel takes it over.
+ */
+MAYAFLUX_API void route_buffer(
+    const std::shared_ptr<Buffers::AudioBuffer>& buffer,
+    Nodes::ChannelWeights weights,
+    double seconds,
+    bool every_sample = false,
+    const Buffers::ProcessingToken& token = Buffers::ProcessingToken::AUDIO_BACKEND);
 
 /**
  * @brief Routes a buffer from its current channel to a target channel with fade

@@ -194,6 +194,14 @@ void Surface::set_placement(
     }
 }
 
+void Surface::place(uint32_t id, std::function<glm::mat4()> placement)
+{
+    internal::atelier().place(*this, id, placement);
+    if (m_image) {
+        m_image->request_redraw();
+    }
+}
+
 Surface::Surface(SurfaceConfig config)
     : m_window_ownership(std::make_shared<WindowOwnership>(std::move(config.window)))
     , m_image(std::move(config.image))

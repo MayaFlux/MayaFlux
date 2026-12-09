@@ -21,6 +21,8 @@ namespace {
     constexpr float k_pad_pixels = 8.0F;
     constexpr float k_gap_pixels = 6.0F;
     constexpr float k_lead_pixels = 8.0F;
+    constexpr float k_tip_pixels = 320.0F;
+    constexpr size_t k_tip_lines = 10;
 
     std::vector<glm::vec2> rounded(const Kinesis::AABB2D& box, float radius, glm::vec2 pixel)
     {
@@ -116,6 +118,61 @@ void relabel(Forma::Surface& surface, const Metrics& metrics, Label& text,
     const auto area = text_box(metrics, box, shown);
     text.element.set_text(shown, type(surface, area));
     text.element.retarget(area);
+}
+
+std::vector<bool> shaded_rows(const std::vector<bool>& value)
+{
+    std::vector<bool> out;
+    out.reserve(value.size());
+    size_t run = 0;
+    for (const bool row : value) {
+        run = row ? run + 1 : 0;
+        out.push_back(row && run % 2 == 0);
+    }
+    return out;
+}
+
+std::vector<std::string> wrapped(const Metrics& metrics, const std::string& text, float width, size_t most)
+{
+    const float room = width / metrics.pixel.x - 2.0F * k_lead_pixels - 4.0F;
+    auto out = Portal::Text::fit_lines(text, std::max(room, 0.0F));
+    if (out.size() > most) {
+        out.resize(most);
+        if (!out.empty()) {
+            out.back() += "..";
+        }
+    }
+    return out;
+}
+
+void Tip::show(Forma::Surface& surface, const Metrics& metrics, const Kinesis::AABB2D& beside,
+    const Kinesis::AABB2D& within, const std::string& text)
+{
+    hide(surface);
+    const auto lines = wrapped(metrics, text, std::min(within.width(), k_tip_pixels * metrics.pixel.x), k_tip_lines);
+    if (lines.empty()) {
+        return;
+    }
+    float width = 0.0F;
+    for (const auto& line : lines) {
+        width = std::max(width, metrics.width_of(line));
+    }
+    const float height = static_cast<float>(lines.size()) * metrics.row + 2.0F * metrics.pad.y;
+    const Kinesis::AABB2D frame = Kinesis::place_within(beside, Kinesis::Side::Below, width, height, within, metrics.gap.y, Kinesis::Align::Start);
+    const float left = frame.min.x;
+    const glm::vec2 edge = 2.0F * metrics.pixel;
+    dress(surface, m_ids, frame, palette().chosen_edge, 4.0F);
+    dress(surface, m_ids, { .min = frame.min + edge, .max = frame.max - edge }, palette().well, 3.0F);
+    float at = frame.max.y - metrics.pad.y;
+    for (const auto& line : lines) {
+        label(surface, metrics, m_ids, { .min = { left, at - metrics.row }, .max = { left + width, at } }, line);
+        at -= metrics.row;
+    }
+}
+
+void Tip::hide(Forma::Surface& surface)
+{
+    surface.destroy(m_ids);
 }
 
 Label button(Forma::Surface& surface, const Metrics& metrics, std::vector<uint32_t>& owned,

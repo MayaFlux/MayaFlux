@@ -73,6 +73,52 @@ std::vector<double> slice_intervals(
     return out;
 }
 
+std::vector<double> overlap_add_intervals(
+    std::span<const double> data,
+    const std::vector<std::pair<size_t, size_t>>& intervals,
+    std::span<const size_t> starts,
+    std::span<const double> shape)
+{
+    const size_t count = std::min(intervals.size(), starts.size());
+    const auto laid = [&](size_t i) {
+        const auto& [s, e] = intervals[i];
+        return s < e && e <= data.size();
+    };
+
+    size_t length = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (laid(i)) {
+            length = std::max(length, starts[i] + (intervals[i].second - intervals[i].first));
+        }
+    }
+
+    const auto weight = [&shape](size_t j, size_t n) {
+        if (shape.empty()) {
+            return 1.0;
+        }
+        if (shape.size() == 1 || n == 1) {
+            return shape.front();
+        }
+        const double u = static_cast<double>(j) * static_cast<double>(shape.size() - 1) / static_cast<double>(n - 1);
+        const auto k = std::min(static_cast<size_t>(u), shape.size() - 2);
+        const double t = u - static_cast<double>(k);
+        return shape[k] + (shape[k + 1] - shape[k]) * t;
+    };
+
+    std::vector<double> out(length, 0.0);
+    for (size_t i = 0; i < count; ++i) {
+        if (!laid(i)) {
+            continue;
+        }
+        const auto& [s, e] = intervals[i];
+        const size_t n = e - s;
+        for (size_t j = 0; j < n; ++j) {
+            out[starts[i] + j] += data[s + j] * weight(j, n);
+        }
+    }
+    return out;
+}
+
 namespace {
 
     std::span<const double> values_inside(
@@ -146,6 +192,72 @@ std::vector<double> interval_weighted_mean(
             }
         }
         out.push_back(weight > 0 ? sum / static_cast<double>(weight) : 0.0);
+    }
+    return out;
+}
+
+std::pair<std::vector<size_t>, std::vector<double>> gather_intervals(
+    std::span<const double> values,
+    std::span<const size_t> positions,
+    const std::vector<std::pair<size_t, size_t>>& intervals)
+{
+    std::pair<std::vector<size_t>, std::vector<double>> out;
+    size_t offset = 0;
+    for (const auto& interval : intervals) {
+        const auto& [start, end] = interval;
+        if (end <= start) {
+            continue;
+        }
+        const auto inside = values_inside(values, positions, interval);
+        const auto first = inside.empty() ? size_t { 0 } : static_cast<size_t>(inside.data() - values.data());
+        for (size_t i = 0; i < inside.size(); ++i) {
+            out.first.push_back(offset + (positions[first + i] - start));
+            out.second.push_back(inside[i]);
+        }
+        offset += end - start;
+    }
+    return out;
+}
+
+std::vector<std::pair<size_t, size_t>> spans_between(std::span<const size_t> positions, size_t length)
+{
+    if (length == 0)
+        return {};
+
+    std::vector<size_t> cuts;
+    std::ranges::copy_if(positions, std::back_inserter(cuts), [length](size_t p) { return p > 0 && p < length; });
+    std::ranges::sort(cuts);
+    const auto repeated = std::ranges::unique(cuts);
+    cuts.erase(repeated.begin(), repeated.end());
+
+    std::vector<std::pair<size_t, size_t>> spans;
+    spans.reserve(cuts.size() + 1);
+    size_t start = 0;
+    for (const size_t cut : cuts) {
+        spans.emplace_back(start, cut);
+        start = cut;
+    }
+    spans.emplace_back(start, length);
+    return spans;
+}
+
+std::vector<std::pair<size_t, size_t>> unjoin_intervals(
+    const std::vector<std::pair<size_t, size_t>>& intervals,
+    const std::vector<std::pair<size_t, size_t>>& spans)
+{
+    std::vector<std::pair<size_t, size_t>> out;
+    for (const auto& [first, end] : intervals) {
+        size_t offset = 0;
+        for (const auto& [from, to] : spans) {
+            const size_t length = to > from ? to - from : 0;
+            const size_t lo = std::max(first, offset);
+            const size_t hi = std::min(end, offset + length);
+            if (lo < hi)
+                out.emplace_back(from + (lo - offset), from + (hi - offset));
+            offset += length;
+            if (offset >= end)
+                break;
+        }
     }
     return out;
 }

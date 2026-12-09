@@ -8,6 +8,7 @@
 #include "MayaFlux/Portal/Forma/Primitives/Located.hpp"
 #include "MayaFlux/Portal/Forma/Primitives/Mapped.hpp"
 #include "MayaFlux/Portal/Forma/Surface.hpp"
+#include "MayaFlux/Transitive/Parallel/AsyncGroup.hpp"
 #include "MayaFlux/Yantra/ComputePipeline.hpp"
 
 /**
@@ -18,6 +19,13 @@
 namespace MayaFlux::Yantra::Common {
 
 class TreeWindow;
+
+/**
+ * @brief On regions answered by an operation that was given the samples of regions joined end to end: the
+ *        [start, end) frames of the source each joined stretch came from, in order. Those regions are in the
+ *        joined samples' frames; Kinesis::Discrete::unjoin_intervals maps them back. One key for every module.
+ */
+[[nodiscard]] MAYAFLUX_API const Facet<std::vector<std::pair<size_t, size_t>>>& joined_from();
 
 /** @brief What the picked operations are meant as. They run the same way whichever it is. */
 enum class OperationsAs : uint8_t {
@@ -40,6 +48,8 @@ enum class OperationsAs : uint8_t {
  * except that one whose weights are missing is only warned of until "add anyway"
  * is pressed. "close" goes back without one.
  *
+ * While adding, every other offer is shaded, and the pointer over one shows in full what it takes and gives.
+ *
  * Where two parts meet, a drag moves the division.
  *
  * The left side otherwise holds the picked operations on one line, in the order
@@ -52,7 +62,8 @@ enum class OperationsAs : uint8_t {
  * the material: the input, or what the last extractor, sorter or transformer
  * made of samples or regions. Analyzers and measurements leave the material as
  * it was. A class with no container form reads the container, or the regions
- * of it; rows are taken as channels. Nothing is checked beforehand: an
+ * or segments of it; rows are taken as channels. A class with a form for
+ * regions is given the spans segments cover as a group. Nothing is checked beforehand: an
  * operation that cannot take what it is given fails run(). The configs shown are
  * given to whichever form runs.
  *
@@ -67,8 +78,13 @@ enum class OperationsAs : uint8_t {
  * what does not fit. A list is drawn in
  * its row and opens larger when pressed, as Portal::Forma::shape_grip() says.
  *
+ * run_async() runs the same chain on another thread with instances of its own, the
+ * configs shown copied to them as it starts, and gives the answers back in
+ * hand_back(). One runs at a time; one asked for meanwhile waits for it.
+ *
  * Use it from the graphics thread, hold it by shared_ptr, build() it, call
- * follow() once a frame and clear() it before letting go.
+ * follow() once a frame while it is shown and hand_back() once a frame whether it
+ * is or not, and clear() it before letting go.
  *
  * @code
  * auto view = std::make_shared<OperationsView>(surface, nullptr);
@@ -83,11 +99,31 @@ public:
     using Data = std::vector<Kakshya::DataVariant>;
 
     /**
+     * @brief Called on every tree of values before it is shown, such as to give each value a ConfigNote: a picked
+     *        operation's configs, and what a step gave.
+     */
+    using Explain = std::function<void(AccessorTree&)>;
+
+    /**
      * @param registry Where operations come from, make_default_registry() when null.
      * @param actions Buttons beside what the operations are run as.
+     * @param explain Called on the configs of a picked operation and on its results as they are shown, so whoever
+     *        knows what they mean can say so. A class of the library names its own members by pointer, so a hook
+     *        for them need not know which operation holds them.
      */
     OperationsView(Portal::Forma::Surface surface, std::shared_ptr<const OperationRegistry> registry,
-        std::vector<ConfigAction> actions = {});
+        std::vector<ConfigAction> actions = {}, Explain explain = {});
+
+    /** @brief Waits for a run in flight, whose answers are dropped, as are the runs waiting. */
+    ~OperationsView();
+
+    OperationsView(const OperationsView&) = delete;
+    OperationsView& operator=(const OperationsView&) = delete;
+    OperationsView(OperationsView&&) = delete;
+    OperationsView& operator=(OperationsView&&) = delete;
+
+    /** @brief What run_async() gives the answers to, one for each input, in order. */
+    using Answered = std::function<void(std::vector<std::any>)>;
 
     void build(const Kinesis::AABB2D& box);
     void clear();
@@ -121,6 +157,25 @@ public:
     /** @brief Take over what another view picked and what it ran them as, leaving it empty. */
     void take_picks(OperationsView& from);
 
+    /**
+     * @brief What part of its subject the picked operations run on: the first and last of it as fractions of the whole,
+     *        { 0, 1 } for all of it.
+     *
+     * Drawn beside the add button as the whole laid out flat with the part in scope filled in it, so a chain on all of
+     * a lane fills the whole and one on a part fills only that part. Nothing is drawn without it. Read on every
+     * follow(), the layout is made again when it changes. Area "scope".
+     */
+    using Scope = std::function<std::pair<float, float>()>;
+
+    /** @brief Show what part the picked operations run on, or nothing for an empty one. */
+    void set_scope(Scope scope);
+
+    /** @brief The part last drawn as the scope, { 0, 1 } before one is. */
+    [[nodiscard]] std::pair<float, float> scope() const { return m_scope_drawn; }
+
+    /** @brief Give the buttons beside what the operations are run as new names, acts and states, laid out again on the next follow(). */
+    void set_actions(std::vector<ConfigAction> actions);
+
     /** @brief The names of the picked operations, in order. A repeat is numbered. */
     [[nodiscard]] std::vector<std::string> picked() const;
 
@@ -134,7 +189,7 @@ public:
     [[nodiscard]] bool takes_one_channel() const;
 
     /**
-     * @brief What a picked operation gave in the last run: "output" or "regions",
+     * @brief What a picked operation gave in the last run: "output", "regions" or "segments",
      *        then a tree for each record, then "records" for a composite answer. Empty before a run and once the picks change.
      */
     [[nodiscard]] AccessorTree results(size_t picked) const;
@@ -156,6 +211,18 @@ public:
      */
     std::any run(const std::any& input);
 
+    /**
+     * @brief Run the picked operations on each input in turn on another thread, and give @p then the answers
+     *        in hand_back().
+     *
+     * The steps of the last input are drawn as run() draws them. Asked for while a run is in flight, it starts
+     * once that one lands, with the configs shown then. A failure is said and logged, and @p then does not run.
+     */
+    void run_async(std::vector<std::any> inputs, Answered then);
+
+    /** @brief Give a finished run_async() its answers and start one that waits. Call once a frame, shown or not. */
+    void hand_back();
+
     /** @brief The picked operations that take and give channels, in order. */
     [[nodiscard]] ComputationPipeline<Data> pipeline() const;
 
@@ -173,7 +240,7 @@ public:
 
     /**
      * @brief Where a part is: "results", "add", "close", "category " and its name such as
-     *        "category Analyzer", "offer N", "add anyway", "picked N", "up",
+     *        "category Analyzer", "offer N", "add anyway", "picked N", "scope", "up",
      *        "down", "remove", "pipeline", "matrix", "grammar" or an action by
      *        its name. Nothing for what is not shown.
      */
@@ -186,11 +253,22 @@ private:
         std::optional<std::pair<OperationRegistry::Binding, AccessorTree>> made;
     };
 
-    /** A picked class. The first form is made when picked and shows the configs. */
+    /**
+     * A picked class. The first form is made when picked and shows the configs. running is that form again,
+     * made at the first run_async(), which a worker runs while the shown one is edited.
+     */
     struct Picked {
         std::string name;
         std::vector<Form> forms;
+        Form running;
         bool assets {};
+    };
+
+    /** What a run on another thread gave: an answer for each input, the steps of the last, or why it stopped. */
+    struct Ran {
+        std::vector<std::any> answers;
+        std::vector<std::tuple<std::string, std::any, AccessorTree>> steps;
+        std::string failed;
     };
 
     /** Numbers a run gave, thinned to what can be seen. */
@@ -219,11 +297,20 @@ private:
         bool lit, std::function<void(OperationsView&)> act);
     void pick_offer(size_t offer);
 
-    [[nodiscard]] std::any step(Picked& one, const std::any& previous, const std::any& material);
+    [[nodiscard]] static std::any step(std::vector<Form>& forms, const std::any& previous, const std::any& material,
+        AccessorTree& records);
+
+    /** Every input through every step, on whichever thread calls it, touching nothing of a view. */
+    [[nodiscard]] static Ran run_chain(std::vector<std::pair<std::string, std::vector<Form>>> chain, std::vector<std::any> inputs);
+
+    void start(std::vector<std::any> inputs, Answered then);
+
+    void land(Ran&& done, const Answered& then);
 
     Portal::Forma::Surface m_surface;
     std::shared_ptr<const OperationRegistry> m_registry;
     std::vector<ConfigAction> m_actions;
+    Explain m_explain;
 
     std::vector<std::vector<OperationRegistry::Entry>> m_offers; ///< The forms of each
     std::vector<Picked> m_picked;
@@ -236,6 +323,8 @@ private:
     OperationsAs m_as { OperationsAs::Pipeline };
     std::optional<size_t> m_warned;
     std::string m_said;
+    Scope m_scope;
+    std::pair<float, float> m_scope_drawn { 0.0F, 1.0F };
 
     std::shared_ptr<ConfigView> m_config;
     std::string m_config_of;
@@ -246,6 +335,7 @@ private:
     std::optional<uint32_t> m_ground;
     std::vector<uint32_t> m_elements;
     View::Scrollbar m_scrollbar;
+    View::Tip m_tip; ///< What the offer the pointer is over takes and gives
     Portal::Forma::Located<std::string> m_parts;
     Portal::Forma::Mapped<std::vector<float>> m_lines;
     std::vector<OperationType> m_opened; ///< Headings that are open while adding
@@ -261,6 +351,9 @@ private:
     float m_down { 0.5F }; ///< Share of the left side under the picked, below them their numbers
     float m_stacked { 0.5F }; ///< Share of the height the configs take when stacked
     bool m_built { false };
+    bool m_in_flight { false };
+    std::deque<std::pair<std::vector<std::any>, Answered>> m_waiting;
+    Parallel::AsyncGroup<Ran> m_running; ///< Last, so it waits for a run in flight before the rest goes
 };
 
 /**
@@ -277,7 +370,7 @@ private:
 class MAYAFLUX_API OperationsWindow {
 public:
     OperationsWindow(std::shared_ptr<const OperationRegistry> registry,
-        std::vector<ConfigAction> actions = {}, const std::string& title = "Operations");
+        std::vector<ConfigAction> actions = {}, const std::string& title = "Operations", OperationsView::Explain explain = {});
     ~OperationsWindow();
 
     OperationsWindow(const OperationsWindow&) = delete;

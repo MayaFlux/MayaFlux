@@ -185,12 +185,7 @@ protected:
     bool validate_input(const input_type& input) const override
     {
         if constexpr (RequiresContainer<InputType>) {
-            const auto source = input.get_container();
-            if (!source) {
-                return false;
-            }
-            auto numeric_data = OperationHelper::extract_numeric_data(input.data, source);
-            return validate_multi_channel_data(numeric_data);
+            return input.get_container() != nullptr;
         } else {
             auto numeric_data = OperationHelper::extract_numeric_data(input.data);
             return validate_multi_channel_data(numeric_data);

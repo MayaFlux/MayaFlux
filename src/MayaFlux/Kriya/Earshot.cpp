@@ -11,6 +11,18 @@
 
 namespace MayaFlux::Kriya {
 
+const Facet<Kakshya::RegionGroup>& heard_regions()
+{
+    static const Facet<Kakshya::RegionGroup> key;
+    return key;
+}
+
+const Facet<std::shared_ptr<Kakshya::DynamicSoundStream>>& heard_from()
+{
+    static const Facet<std::shared_ptr<Kakshya::DynamicSoundStream>> key;
+    return key;
+}
+
 struct Earshot::State {
     struct Span {
         uint64_t first;
@@ -59,6 +71,7 @@ struct Earshot::Cut {
     std::vector<Voice> voices;
     std::shared_ptr<Kakshya::DynamicSoundStream> record;
     uint32_t record_channel { 0 };
+    bool pooled { false };
 };
 
 namespace {
@@ -161,40 +174,49 @@ CaptureBuilder& Earshot::capture(size_t cut)
 
 CaptureBuilder& Earshot::capture(size_t cut, Kakshya::StreamSlice slice)
 {
+    return capture(cut, std::vector<Kakshya::StreamSlice> { std::move(slice) });
+}
+
+CaptureBuilder& Earshot::capture(size_t cut, std::vector<Kakshya::StreamSlice> pool)
+{
     if (m_started) {
         error<std::logic_error>(Journal::Component::Kriya, Journal::Context::Configuration,
             std::source_location::current(), "Earshot: make cuts before start");
     }
-    if (cut != m_cuts.size() || !slice.stream) {
+    const bool streams = !pool.empty() && std::ranges::all_of(pool, [](const Kakshya::StreamSlice& one) { return one.stream != nullptr; });
+    if (cut != m_cuts.size() || !streams) {
         error<std::invalid_argument>(Journal::Component::Kriya, Journal::Context::Configuration,
-            std::source_location::current(), "Earshot: a slice cut takes the next number, {}, and a slice with a stream", m_cuts.size());
-    }
-
-    const uint32_t held = std::max<uint32_t>(slice.stream->get_num_channels(), 1);
-    uint32_t first = 0;
-    uint32_t last = held - 1;
-    if (slice.source_channel) {
-        first = last = *slice.source_channel;
-    } else if (slice.region.start_coordinates.size() > 1 && slice.region.end_coordinates.size() > 1) {
-        first = std::min<uint32_t>(slice.start_channel(), held - 1);
-        last = std::clamp<uint32_t>(slice.end_channel(), first, held - 1);
+            std::source_location::current(), "Earshot: a slice cut takes the next number, {}, and slices that each have a stream", m_cuts.size());
     }
 
     std::vector<Cut::Voice> voices;
-    for (uint32_t channel = first; channel <= last; ++channel) {
-        Cut::Voice voice {
-            .buffer = std::make_shared<Buffers::AudioBuffer>(0, static_cast<uint32_t>(m_sources.front()->get_data().size())),
-            .processor = std::make_shared<Buffers::StreamSliceProcessor>(),
-        };
-        voice.buffer->set_default_processor(voice.processor);
-        auto own = slice;
-        own.source_channel = channel;
-        voice.processor->load(0, std::move(own));
-        voices.push_back(std::move(voice));
+    const auto buffer_size = static_cast<uint32_t>(m_sources.front()->get_data().size());
+    for (const auto& slice : pool) {
+        const uint32_t held = std::max<uint32_t>(slice.stream->get_num_channels(), 1);
+        uint32_t first = 0;
+        uint32_t last = held - 1;
+        if (slice.source_channel) {
+            first = last = *slice.source_channel;
+        } else if (slice.region.start_coordinates.size() > 1 && slice.region.end_coordinates.size() > 1) {
+            first = std::min<uint32_t>(slice.start_channel(), held - 1);
+            last = std::clamp<uint32_t>(slice.end_channel(), first, held - 1);
+        }
+        for (uint32_t channel = first; channel <= last; ++channel) {
+            Cut::Voice voice {
+                .buffer = std::make_shared<Buffers::AudioBuffer>(0, buffer_size),
+                .processor = std::make_shared<Buffers::StreamSliceProcessor>(),
+            };
+            voice.buffer->set_default_processor(voice.processor);
+            auto own = slice;
+            own.source_channel = channel;
+            voice.processor->load(0, std::move(own));
+            voices.push_back(std::move(voice));
+        }
     }
 
+    const bool pooled = pool.size() > 1;
     CaptureBuilder builder(voices.front().buffer);
-    m_cuts.push_back(std::make_unique<Cut>(Cut { .capture = std::move(builder), .voices = std::move(voices) }));
+    m_cuts.push_back(std::make_unique<Cut>(Cut { .capture = std::move(builder), .voices = std::move(voices), .pooled = pooled }));
     return m_cuts.back()->capture;
 }
 
@@ -383,9 +405,12 @@ void Earshot::start()
         const auto& voices = m_cuts[cut]->voices;
         const size_t count = channels(cut);
         const auto record = m_cuts[cut]->record;
+        const bool pooled = m_cuts[cut]->pooled;
 
         uint32_t base = record ? m_cuts[cut]->record_channel : m_cuts.front()->record_channel;
-        if (!voices.empty()) {
+        if (pooled) {
+            base = 0;
+        } else if (!voices.empty()) {
             base = *voices.front().processor->slice(0).source_channel;
         }
 
@@ -426,7 +451,7 @@ void Earshot::start()
             }
 
             leading.push_back(std::move(op));
-            leading.push_back(BufferOperation::dispatch_to([state, joined, cut, channel, index, base, record, voices](Kakshya::DataVariant& data, uint32_t) {
+            leading.push_back(BufferOperation::dispatch_to([state, joined, cut, channel, index, base, record, voices, pooled](Kakshya::DataVariant& data, uint32_t) {
                 const auto stretches = state->pipeline->capture_stretches(index);
                 const auto* samples = std::get_if<std::vector<double>>(&data);
                 if (stretches.empty() || !samples || samples->empty() || state->stopped) {
@@ -466,7 +491,7 @@ void Earshot::start()
                         .channels = whole,
                         .where = regions_of(where, base, whole->size()),
                         .stream = stream_of(*whole, state->rate),
-                        .from = voices.empty() ? record : voices.front().processor->slice(0).stream,
+                        .from = voices.empty() ? record : pooled ? nullptr : voices.front().processor->slice(0).stream,
                     };
                     deliver(*state, heard, false, cut);
                     for (const auto& [wanted, handler] : state->heard_handlers) {

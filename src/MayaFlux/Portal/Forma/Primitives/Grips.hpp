@@ -115,4 +115,12 @@ namespace MayaFlux::Portal::Forma {
  */
 [[nodiscard]] MAYAFLUX_API Grip shape_grip(float rows = 1.F, float open_rows = 8.F);
 
+/**
+ * @brief Facet of a listed accessor naming the one whose numbers give its positions.
+ *
+ * The value is that accessor's key, such as FacetMember<&S::positions>::id(),
+ * found beside it in the same tree. It describes the values to whatever shows them.
+ */
+[[nodiscard]] MAYAFLUX_API const Facet<const void*>& positions_along();
+
 } // namespace MayaFlux::Portal::Forma

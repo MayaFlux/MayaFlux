@@ -335,40 +335,96 @@ std::vector<uint32_t> get_active_channels(uint32_t channel_mask, uint32_t fallba
     return channels;
 }
 
-void update_routing_state(RoutingState& state)
+void update_routing_state(RoutingState& state, uint32_t channels, uint32_t frames, double rate)
 {
-    state.cycles_elapsed++;
+    if (rate > 0.0) {
+        state.rate = rate;
+    }
+    if (state.phase == RoutingState::ACTIVE) {
+        state.elapsed += state.block;
+    }
 
-    double progress = 0.;
-    if (state.fade_cycles > 0) {
-        progress = std::min<double>(1.0, static_cast<double>(state.cycles_elapsed) / state.fade_cycles);
-    } else {
-        for (uint32_t ch = 0; ch < 32; ++ch) {
-            bool will_be_in = state.to_channels & (1 << ch);
-            state.amount[ch] = will_be_in ? 1.0 : 0.0;
+    if (auto route = state.incoming.pending()) {
+        if (state.phase == RoutingState::NONE) {
+            for (uint32_t ch = 0; ch < MAX_CHANNEL_COUNT; ++ch) {
+                state.held[ch] = ((channels >> ch) & 1U) != 0 ? 1.0 : 0.0;
+            }
         }
-        state.phase = RoutingState::NONE;
+        state.route = std::move(route);
+        state.maps.fill(nullptr);
+        state.named = 0;
+        const auto& [weights, seconds, every_sample] = *state.route;
+        for (const auto& [channel, map] : weights) {
+            if (channel < MAX_CHANNEL_COUNT && map && map->fn) {
+                state.maps[channel] = map.get();
+                state.named |= 1U << channel;
+            }
+        }
+        state.seconds = seconds > 0.0 ? seconds : 0.0;
+        state.every_sample = every_sample;
+        state.elapsed = 0;
+        state.phase = RoutingState::ACTIVE;
+        for (uint32_t ch = 0; ch < MAX_CHANNEL_COUNT; ++ch) {
+            if (state.maps[ch]) {
+                const double start = (*state.maps[ch])(0.0);
+                if (std::isfinite(start)) {
+                    state.held[ch] = start;
+                }
+            }
+        }
+    }
+
+    state.block = frames;
+    state.step.fill(0.0);
+    state.cursor.fill(0);
+    state.amount = state.held;
+    if (state.phase != RoutingState::ACTIVE || frames == 0) {
         return;
     }
 
-    for (uint32_t ch = 0; ch < 32; ch++) {
-        bool was_in = state.from_channels & (1 << ch);
-        bool will_be_in = state.to_channels & (1 << ch);
-
-        if (was_in && will_be_in) {
-            state.amount[ch] = 1.0;
-        } else if (was_in && !will_be_in) {
-            state.amount[ch] = 1.0 - progress;
-        } else if (!was_in && will_be_in) {
-            state.amount[ch] = progress;
-        } else {
-            state.amount[ch] = 0.0;
+    const double reached = static_cast<double>(state.elapsed + frames) / state.rate;
+    const double end = std::min(reached, state.seconds);
+    const double per_frame = 1.0 / static_cast<double>(frames);
+    for (uint32_t ch = 0; ch < MAX_CHANNEL_COUNT; ++ch) {
+        if (!state.maps[ch]) {
+            continue;
         }
+        const double value = (*state.maps[ch])(end);
+        const double target = std::isfinite(value) ? value : state.held[ch];
+        state.step[ch] = (target - state.amount[ch]) * per_frame;
+        state.held[ch] = target;
     }
-
-    if (state.cycles_elapsed >= state.fade_cycles) {
+    if (reached >= state.seconds) {
         state.phase = RoutingState::COMPLETED;
     }
+}
+
+uint32_t settle_routing_state(RoutingState& state, uint32_t channels)
+{
+    const uint32_t present = channels | state.named;
+    uint32_t left = 0;
+    bool whole = true;
+    for (uint32_t ch = 0; ch < MAX_CHANNEL_COUNT; ++ch) {
+        if (((present >> ch) & 1U) == 0) {
+            continue;
+        }
+        if (state.held[ch] == 0.0) {
+            left |= 1U << ch;
+        } else if (state.held[ch] != 1.0) {
+            whole = false;
+        }
+    }
+    state.amount = state.held;
+    state.step.fill(0.0);
+    state.cursor.fill(0);
+    state.maps.fill(nullptr);
+    state.route.reset();
+    state.named = 0;
+    state.every_sample = false;
+    state.elapsed = 0;
+    state.block = 0;
+    state.phase = whole ? RoutingState::NONE : RoutingState::HELD;
+    return left;
 }
 
 }

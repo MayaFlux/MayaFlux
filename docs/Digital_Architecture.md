@@ -296,7 +296,7 @@ Each operation declares the target it runs on, `targets::cpu` by default or `tar
 
 `ComputationPipeline` composes operations in sequence with optional grammar-driven selection at each stage.
 
-`GranularWorkflow` is a complete opinionated granular analysis and reconstruction implementation built on the grammar and matrix systems.
+Granular cuts material into grains, arranges them and realizes them, each step an ordinary operation; `Granular::Grains` chains them into one grammar from a sound or from grains already cut.
 
 ### Vision
 
@@ -610,15 +610,14 @@ flowchart LR
 ```
 
 
-A Yantra `GranularWorkflow` analyzes a `SoundFileContainer` using `Kinesis::Discrete` for onset detection and `EnergyAnalyzer` for grain attribution, produces a sorted `RegionGroup`, which a `SamplingPipeline` in Kriya plays back through the audio subsystem.
+Yantra's `Granular::Grains` cuts a `SoundFileContainer` into pieces at its onsets with `FeatureExtractor`, orders them by values `RegionSelector` measures with `EnergyAnalyzer`, and sounds them with `ScatterTransformer` into a `DynamicSoundStream`, which a `SamplingPipeline` in Kriya plays back through the audio subsystem.
 
 ```mermaid
 flowchart LR
-    A["SoundFileContainer<br/><i>Kakshya</i>"] --> B["Kinesis::Discrete<br/>onset detection"]
-    A --> C["EnergyAnalyzer<br/>grain attribution"]
-    B --> D["GranularWorkflow<br/><i>Yantra</i>"]
-    C --> D
-    D --> E["sorted RegionGroup"]
+    A["SoundFileContainer<br/><i>Kakshya</i>"] --> B["FeatureExtractor<br/>onset pieces"]
+    B --> C["RegionSelector<br/>EnergyAnalyzer measures"]
+    C --> D["ScatterTransformer<br/><i>Yantra::Granular</i>"]
+    D --> E["DynamicSoundStream"]
     E --> F["SamplingPipeline<br/><i>Kriya</i>"]
     F --> G["AudioSubsystem"]
 ```

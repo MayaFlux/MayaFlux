@@ -96,11 +96,6 @@ namespace {
         return buffers;
     }
 
-    Reflect::FunctionCall call_of(const State::CallRecord& record)
-    {
-        return { record.name, { record.arguments.begin(), record.arguments.end() } };
-    }
-
     bool bound_function(const Loading& load, const State::CallRecord& record)
     {
         return load.bindings && load.bindings->functions.contains(record.name);
@@ -168,15 +163,9 @@ namespace {
     void apply_configurations(Host& host, const std::vector<State::CallRecord>& calls,
         const Loading& load, const std::string& label)
     {
-        const auto had = host.configurations();
-        for (const auto& call : calls) {
-            if (std::ranges::find(had, call_of(call)) != had.end()) {
-                continue;
-            }
-            if (auto apply = made<std::function<void(Host&)>>(load, call, label + " configure")) {
-                host.configure(call_of(call), *apply);
-            }
-        }
+        Reflect::follow_trail(host, calls, [&](const State::CallRecord& call) {
+            return made<std::function<void(Host&)>>(load, call, label + " configure");
+        });
     }
 
     /** Add back the registered structs a record holds values of. */

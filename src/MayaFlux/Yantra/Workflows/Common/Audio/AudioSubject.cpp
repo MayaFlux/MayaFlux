@@ -8,7 +8,6 @@
 #include "MayaFlux/Kinesis/Discrete/Taper.hpp"
 #include "MayaFlux/Kinesis/Viewport/ScrollState.hpp"
 #include "MayaFlux/Kriya/SamplingPipeline.hpp"
-#include "MayaFlux/Transitive/Memory/PendingQueue.hpp"
 #include "MayaFlux/Transitive/Reflect/EnumReflect.hpp"
 #include "MayaFlux/Vruta/Scheduler.hpp"
 #include "MayaFlux/Yantra/Analyzers/EnergyAnalyzer.hpp"
@@ -100,6 +99,59 @@ namespace {
         return made;
     }
 
+    /** A measure over channel 0 of @p read, into @p curves. False, with the reason logged, when it fails or does not fit its windows. */
+    bool measured(const AudioSource& read, const Measure& measure, AudioCurves& curves)
+    {
+        const auto samples = samples_of(read, 0);
+        try {
+            auto [positions, values] = measure.run(DataIO {
+                std::vector<Kakshya::DataVariant> { Kakshya::DataVariant { samples } }, read.stream });
+            if (values.empty() || values.size() != positions.size()) {
+                MF_ERROR(Journal::Component::Yantra, Journal::Context::Runtime,
+                    "VoicedWorkflow: {} of '{}' gave {} values for {} windows",
+                    curves.name, read.name, values.size(), positions.size());
+                return false;
+            }
+            curves.positions = std::move(positions);
+            curves.lines.push_back(std::move(values));
+            return true;
+        } catch (const std::exception& e) {
+            MF_ERROR(Journal::Component::Yantra, Journal::Context::Runtime,
+                "VoicedWorkflow: {} of '{}' failed: {}", curves.name, read.name, e.what());
+            return false;
+        }
+    }
+
+    /** What a failure of work done on another thread is told as. */
+    void off_frame_failed(std::exception_ptr failed)
+    {
+        try {
+            std::rethrow_exception(std::move(failed));
+        } catch (const std::exception& e) {
+            MF_ERROR(Journal::Component::Yantra, Journal::Context::AsyncIO, "VoicedWorkflow: work off the frame failed: {}", e.what());
+        } catch (...) {
+            MF_ERROR(Journal::Component::Yantra, Journal::Context::AsyncIO, "VoicedWorkflow: work off the frame failed");
+        }
+    }
+
+    /** A copy of an edit region whose configs are its own, so a view editing them meanwhile changes nothing. */
+    Kakshya::Region held_edit(const Kakshya::Region& region)
+    {
+        Kakshya::Region copy = region;
+        if (const auto* configs = region.get<std::vector<EditConfig>>()) {
+            std::vector<EditConfig> held;
+            for (const auto& one : *configs) {
+                held.push_back(std::visit([](const auto& pointer) -> EditConfig {
+                    using Config = std::decay_t<decltype(*pointer)>;
+                    return pointer ? std::make_shared<Config>(*pointer) : std::shared_ptr<Config> {};
+                },
+                    one));
+            }
+            copy.set(std::move(held));
+        }
+        return copy;
+    }
+
     template <typename Record>
     void add_record(const Kakshya::Region& region, AccessorTree& into)
 {
@@ -118,6 +170,8 @@ AudioSubject::AudioSubject(const std::shared_ptr<Vruta::TaskScheduler>& schedule
     , m_buffers(buffer_manager)
     , m_io(std::move(io))
     , m_pitch_weights(std::move(pitch_weights))
+    , m_measures(off_frame_failed)
+    , m_work(off_frame_failed)
 {
 }
 
@@ -134,23 +188,9 @@ std::shared_ptr<Common::AudioCurves> AudioSubject::add_measure(const std::shared
         return nullptr;
     }
     const Measure& measure = audio_measures()[index];
-    const auto samples = samples_of(*source, 0);
     auto curves = std::make_shared<Common::AudioCurves>();
     curves->name = std::format("{} {}", measure.analyzer, measure.method);
-    try {
-        auto [positions, values] = measure.run(DataIO {
-            std::vector<Kakshya::DataVariant> { Kakshya::DataVariant { samples } }, source->stream });
-        if (values.empty() || values.size() != positions.size()) {
-            MF_ERROR(Journal::Component::Yantra, Journal::Context::Runtime,
-                "VoicedWorkflow: {} of '{}' gave {} values for {} windows",
-                curves->name, source->name, values.size(), positions.size());
-            return nullptr;
-        }
-        curves->positions = std::move(positions);
-        curves->lines.push_back(std::move(values));
-    } catch (const std::exception& e) {
-        MF_ERROR(Journal::Component::Yantra, Journal::Context::Runtime,
-            "VoicedWorkflow: {} of '{}' failed: {}", curves->name, source->name, e.what());
+    if (!measured(*source, measure, *curves)) {
         return nullptr;
     }
     source->curves.push_back(curves);
@@ -287,21 +327,61 @@ std::shared_ptr<AudioSource> AudioSubject::make_source(std::shared_ptr<Kakshya::
     source->target.values.resize(length / Common::Curve::hop + 1);
     source->level.clear();
     source->target.clear();
-    measure(*source);
     return source;
 }
 
-bool AudioSubject::adopt()
+void AudioSubject::take_in(std::function<std::shared_ptr<AudioSource>()> make, Arrived then)
 {
-    bool any = false;
-    incoming.drain([this, &any](std::shared_ptr<AudioSource>&& source) {
-        if (!active) {
-            active = source;
+    if (!then) {
+        then = [this](std::shared_ptr<AudioSource> made) {
+            if (!active) {
+                active = made;
+            }
+            sources.push_back(std::move(made));
+        };
+    }
+    if (!adopting) {
+        if (auto made = make()) {
+            measure(*made);
+            then(std::move(made));
         }
-        sources.push_back(std::move(source));
-        any = true;
-    });
-    return any;
+        return;
+    }
+    auto failed = std::make_shared<std::string>();
+    m_work.submit(std::async(std::launch::async, [this, make = std::move(make), failed]() -> std::shared_ptr<AudioSource> {
+        try {
+            auto made = make();
+            if (made) {
+                measure(*made);
+            }
+            return made;
+        } catch (const std::exception& e) {
+            *failed = e.what();
+        } catch (...) {
+            *failed = "an unknown failure";
+        }
+        return nullptr;
+    }),
+        [this, then = std::move(then), failed](std::shared_ptr<AudioSource>&& made) {
+            if (made) {
+                then(std::move(made));
+            } else if (!failed->empty()) {
+                MF_ERROR(Journal::Component::Yantra, Journal::Context::AsyncIO, "VoicedWorkflow: a source was not made: {}", *failed);
+                say("a source was not made: " + *failed);
+            }
+        });
+}
+
+void AudioSubject::take_in(std::shared_ptr<AudioSource> made, Arrived then)
+{
+    take_in([made = std::move(made)] { return made; }, std::move(then));
+}
+
+bool AudioSubject::adopt(bool wait)
+{
+    const bool made = m_work.hand_back(wait) > 0;
+    static_cast<void>(m_measures.hand_back(wait));
+    return made;
 }
 
 std::vector<std::pair<std::string, std::string>> AudioSubject::offered_measures()
@@ -321,11 +401,49 @@ void AudioSubject::toggle_measure(size_t index)
     }
     const Measure& measure = audio_measures()[index];
     const std::string name = std::format("{} {}", measure.analyzer, measure.method);
-    if (const auto found = std::ranges::find_if(here->curves, [&](const auto& curves) { return curves->name == name; });
-        found != here->curves.end()) {
+    const auto waiting = [this, &name](const std::shared_ptr<AudioSource>& of) {
+        return std::ranges::find_if(m_measuring, [&](const auto& one) { return one.second == name && one.first.lock() == of; });
+    };
+    if (const auto pending = waiting(here); pending != m_measuring.end()) {
+        m_measuring.erase(pending);
+    } else if (const auto found = std::ranges::find_if(here->curves, [&](const auto& curves) { return curves->name == name; });
+               found != here->curves.end()) {
         here->curves.erase(found);
-    } else {
+    } else if (!adopting) {
         static_cast<void>(add_measure(here, index));
+    } else {
+        auto read = std::make_shared<AudioSource>();
+        read->name = here->name;
+        read->stream = here->stream;
+        read->length = here->length;
+        auto curves = std::make_shared<Common::AudioCurves>();
+        curves->name = name;
+        m_measuring.emplace_back(here, name);
+        m_measures.submit(std::async(std::launch::async, [read, index, curves]() -> std::shared_ptr<Common::AudioCurves> {
+            return measured(*read, audio_measures()[index], *curves) ? curves : nullptr;
+        }),
+            [this, held = std::weak_ptr<AudioSource>(here), name](std::shared_ptr<Common::AudioCurves>&& made) {
+                const auto source = held.lock();
+                const auto pending = std::ranges::find_if(m_measuring,
+                    [&](const auto& one) { return one.second == name && one.first.lock() == source; });
+                if (pending == m_measuring.end()) {
+                    return;
+                }
+                m_measuring.erase(pending);
+                if (!made) {
+                    return;
+                }
+                if (!source || !holds(source)) {
+                    MF_WARN(Journal::Component::Yantra, Journal::Context::Runtime,
+                        "VoicedWorkflow: {} was measured for a source that went away, and is dropped", name);
+                    return;
+                }
+                source->curves.push_back(std::move(made));
+                if (events.redraw) {
+                    events.redraw();
+                }
+            });
+        return;
     }
     if (events.redraw) {
         events.redraw();
@@ -463,37 +581,58 @@ std::shared_ptr<AudioSource> AudioSubject::apply(size_t rows)
     here->reconcile_stack();
     const size_t last = std::min(rows, here->stack.size());
 
-    const uint32_t channels = std::max(here->stream->get_num_channels(), 1U);
-    std::vector<std::vector<double>> out;
-    for (uint32_t channel = 0; channel < channels; ++channel) {
-        out.push_back(samples_of(*here, channel));
-    }
-
+    std::vector<std::pair<Common::AudioAction, std::optional<Kakshya::Region>>> steps;
     size_t edits = 0;
-    bool any = false;
-    for (size_t row = 0; row < here->stack.size() && row < last; ++row) {
+    for (size_t row = 0; row < last; ++row) {
         const auto [kind, on] = here->stack[row];
         const size_t edit = kind == Common::AudioAction::Edit ? edits++ : 0;
         if (!on) {
             continue;
         }
-        any = true;
-        switch (kind) {
-        case Common::AudioAction::Edit:
-            out = edited(std::move(out), *here, std::span<const Kakshya::Region>(here->queued->regions).subspan(edit, 1));
-            break;
-        case Common::AudioAction::Pitch:
-            out = pitch_moved(std::move(out), *here);
-            break;
-        case Common::AudioAction::Level:
-            out = level_applied(std::move(out), *here);
-            break;
-        }
+        steps.emplace_back(kind, kind == Common::AudioAction::Edit
+                ? std::optional(held_edit(here->queued->regions[edit]))
+                : std::nullopt);
     }
-    if (!any) {
+    if (steps.empty()) {
         return nullptr;
     }
-    return keep(here, out, "edit", true, std::nullopt);
+
+    auto read = std::make_shared<AudioSource>();
+    read->name = here->name;
+    read->stream = here->stream;
+    read->length = here->length;
+    read->rate = here->rate;
+    read->pitch_at = here->pitch_at;
+    read->pitch_hz = here->pitch_hz;
+    read->pitch_sure = here->pitch_sure;
+    read->level = here->level;
+    read->target = here->target;
+
+    auto made = std::make_shared<AudioSource>();
+    take_in([this, made, read = std::move(read), steps = std::move(steps)] {
+        const uint32_t channels = std::max(read->stream->get_num_channels(), 1U);
+        Planar out;
+        for (uint32_t channel = 0; channel < channels; ++channel) {
+            out.push_back(samples_of(*read, channel));
+        }
+        for (const auto& [kind, region] : steps) {
+            switch (kind) {
+            case Common::AudioAction::Edit:
+                out = edited(std::move(out), *read, std::span<const Kakshya::Region>(&*region, 1));
+                break;
+            case Common::AudioAction::Pitch:
+                out = pitch_moved(std::move(out), *read);
+                break;
+            case Common::AudioAction::Level:
+                out = level_applied(std::move(out), *read);
+                break;
+            }
+        }
+        *made = std::move(*make_source(stream_of(out, read->rate), read->name + " edit"));
+        return made;
+    },
+        kept(here, true, std::nullopt));
+    return made;
 }
 
 std::optional<Kakshya::Region> AudioSubject::selection_region() const
@@ -628,25 +767,27 @@ std::shared_ptr<AudioSource> AudioSubject::splice(const std::shared_ptr<AudioSou
 std::shared_ptr<AudioSource> AudioSubject::keep(const std::shared_ptr<AudioSource>& here, const std::vector<std::vector<double>>& out,
     const std::string& what, bool carry, std::optional<uint64_t> cut)
 {
-    auto made = std::make_shared<Kakshya::DynamicSoundStream>(
-        static_cast<uint32_t>(here->rate), static_cast<uint32_t>(out.size()));
-    made->write_frames(std::vector<std::span<const double>>(out.begin(), out.end()), 0);
-
-    static_cast<void>(adopt());
-    auto source = make_source(std::move(made), here->name + " " + what);
-    if (carry) {
-        hand_over(*here, *source, cut);
-    }
-    source->peak = here->peak;
-    source->spectrum_peak = here->spectrum_peak;
-    source->hidden = here->hidden;
-    source->editing = here->editing;
-    sources.push_back(source);
-    active = source;
-    if (events.added) {
-        events.added();
-    }
+    auto source = make_source(stream_of(out, here->rate), here->name + " " + what);
+    take_in(source, kept(here, carry, cut));
     return source;
+}
+
+AudioSubject::Arrived AudioSubject::kept(std::shared_ptr<AudioSource> here, bool carry, std::optional<uint64_t> cut)
+{
+    return [this, here = std::move(here), carry, cut](std::shared_ptr<AudioSource> made) {
+        if (carry) {
+            hand_over(*here, *made, cut);
+        }
+        made->peak = here->peak;
+        made->spectrum_peak = here->spectrum_peak;
+        made->hidden = here->hidden;
+        made->editing = here->editing;
+        sources.push_back(made);
+        active = std::move(made);
+        if (events.added) {
+            events.added();
+        }
+    };
 }
 
 std::shared_ptr<AudioSource> AudioSubject::place(const std::shared_ptr<AudioSource>& from, const RegionGroupIO& answer,
@@ -679,7 +820,7 @@ std::shared_ptr<AudioSource> AudioSubject::place(const std::shared_ptr<AudioSour
         if (!inside) {
             continue;
         }
-        const auto* over = region.get(replaces);
+        const auto* over = region.get(replaces());
         if (!over) {
             return fail("a region of the answer does not say where it came from, so it can only be placed as pieces one after the other");
         }

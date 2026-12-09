@@ -418,4 +418,100 @@ private:
     bool m_engaged { false };
 };
 
+/**
+ * @brief Partition points into at most k clusters by Lloyd's iterations.
+ *
+ * The seeds are the first point and then, one at a time, the point farthest from
+ * every seed chosen, so the same points always give the same clusters. Each point
+ * joins its nearest centre, the earlier on a tie, and each centre moves to the mean
+ * of its points, until nothing moves or the iterations run out. Distance is
+ * Euclidean: scale the columns first to weigh them, as FeatureMetric's weights do.
+ * Clusters are numbered in the order their first point appears.
+ *
+ * @param points One point per row, every column one coordinate
+ * @param k Clusters wanted; fewer are made when there are fewer distinct points
+ * @param iterations Most rounds of assigning and moving
+ * @return The cluster of each point, from 0; all 0 for a k of 0
+ */
+[[nodiscard]] inline std::vector<uint32_t> k_means(const Eigen::MatrixXd& points, uint32_t k, uint32_t iterations = 100)
+{
+    const Eigen::Index n = points.rows();
+    if (n == 0 || k == 0) {
+        return std::vector<uint32_t>(static_cast<size_t>(n), 0U);
+    }
+
+    const auto nearest = [](const Eigen::MatrixXd& centres, const Eigen::RowVectorXd& point) {
+        Eigen::Index best = 0;
+        double closest = std::numeric_limits<double>::infinity();
+        for (Eigen::Index c = 0; c < centres.rows(); ++c) {
+            const double distance = (centres.row(c) - point).squaredNorm();
+            if (distance < closest) {
+                closest = distance;
+                best = c;
+            }
+        }
+        return best;
+    };
+
+    std::vector<Eigen::Index> seeds { 0 };
+    std::vector<double> to_seed(static_cast<size_t>(n));
+    for (Eigen::Index i = 0; i < n; ++i) {
+        to_seed[i] = (points.row(i) - points.row(0)).squaredNorm();
+    }
+    while (seeds.size() < k) {
+        const auto far = std::ranges::max_element(to_seed);
+        if (*far <= 0.0) {
+            break;
+        }
+        const auto chosen = static_cast<Eigen::Index>(far - to_seed.begin());
+        seeds.push_back(chosen);
+        for (Eigen::Index i = 0; i < n; ++i) {
+            to_seed[i] = std::min(to_seed[i], (points.row(i) - points.row(chosen)).squaredNorm());
+        }
+    }
+
+    Eigen::MatrixXd centres(static_cast<Eigen::Index>(seeds.size()), points.cols());
+    for (size_t c = 0; c < seeds.size(); ++c) {
+        centres.row(static_cast<Eigen::Index>(c)) = points.row(seeds[c]);
+    }
+
+    std::vector<Eigen::Index> assigned(static_cast<size_t>(n), -1);
+    for (uint32_t round = 0; round < std::max(iterations, 1U); ++round) {
+        bool moved = false;
+        for (Eigen::Index i = 0; i < n; ++i) {
+            const Eigen::Index c = nearest(centres, points.row(i));
+            if (c != assigned[i]) {
+                assigned[i] = c;
+                moved = true;
+            }
+        }
+        if (!moved) {
+            break;
+        }
+        Eigen::MatrixXd sums = Eigen::MatrixXd::Zero(centres.rows(), centres.cols());
+        std::vector<size_t> counts(static_cast<size_t>(centres.rows()), 0);
+        for (Eigen::Index i = 0; i < n; ++i) {
+            sums.row(assigned[i]) += points.row(i);
+            ++counts[assigned[i]];
+        }
+        for (Eigen::Index c = 0; c < centres.rows(); ++c) {
+            if (counts[c] > 0) {
+                centres.row(c) = sums.row(c) / static_cast<double>(counts[c]);
+            }
+        }
+    }
+
+    std::vector<uint32_t> labels(static_cast<size_t>(n));
+    std::vector<std::optional<uint32_t>> renamed(static_cast<size_t>(centres.rows()));
+    uint32_t next = 0;
+    for (Eigen::Index i = 0; i < n; ++i) {
+        auto& name = renamed[assigned[i]];
+        if (!name) {
+            name = next++;
+        }
+        labels[i] = *name;
+    }
+    return labels;
+}
+
 } // namespace MayaFlux::Kinesis

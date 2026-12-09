@@ -334,6 +334,64 @@ struct AABB3D {
     }
 };
 
+/**
+ * @brief The box in NDC that a box projects to under a view.
+ *
+ * The box is cut to what lies between the view's near and far planes before it
+ * is projected, so a box around the eye or partly beyond the far plane gives
+ * what of it lies within them. The result is not limited to [-1, 1]: a box
+ * near the eye can reach far past it, and its extent there is how large it
+ * appears. ndc_size_to_pixels() turns it into pixels.
+ *
+ * @param box  Box in the space the view takes points from.
+ * @param view View and projection, depth from 0 at the near plane to 1 at the far.
+ * @return Nothing when no part of the box lies between the two planes.
+ */
+[[nodiscard]] inline std::optional<AABB2D> projected_box(const AABB3D& box, const ViewTransform& view)
+{
+    const glm::mat4 clip = view.projection * view.view;
+    std::array<glm::vec4, 8> corners {};
+    for (size_t i = 0; i < corners.size(); ++i) {
+        corners[i] = clip * glm::vec4((i & 1U) ? box.max.x : box.min.x, (i & 2U) ? box.max.y : box.min.y,
+                                (i & 4U) ? box.max.z : box.min.z, 1.0F);
+    }
+
+    std::optional<AABB2D> covered;
+    const auto take = [&covered](const glm::vec4& point) {
+        if (point.w <= 0.0F)
+            return;
+        const glm::vec2 ndc = glm::vec2(point) / point.w;
+        if (!covered) {
+            covered = AABB2D { .min = ndc, .max = ndc };
+            return;
+        }
+        covered->min = glm::min(covered->min, ndc);
+        covered->max = glm::max(covered->max, ndc);
+    };
+
+    for (const auto& corner : corners) {
+        if (corner.z >= 0.0F && corner.w - corner.z >= 0.0F)
+            take(corner);
+    }
+
+    const auto crossing = [&take](const glm::vec4& a, const glm::vec4& b, float from, float to) {
+        if ((from < 0.0F) != (to < 0.0F))
+            take(glm::mix(a, b, from / (from - to)));
+    };
+    constexpr std::array<std::pair<size_t, size_t>, 12> edges { {
+        { 0, 1 }, { 2, 3 }, { 4, 5 }, { 6, 7 },
+        { 0, 2 }, { 1, 3 }, { 4, 6 }, { 5, 7 },
+        { 0, 4 }, { 1, 5 }, { 2, 6 }, { 3, 7 },
+    } };
+    for (const auto& [a, b] : edges) {
+        const glm::vec4& from = corners[a];
+        const glm::vec4& to = corners[b];
+        crossing(from, to, from.z, to.z);
+        crossing(from, to, from.w - from.z, to.w - to.z);
+    }
+    return covered;
+}
+
 // =============================================================================
 // Containment callables
 // All functions return std::function<bool(glm::vec2)> suitable for
@@ -429,6 +487,29 @@ stroke_bounds(std::span<const glm::vec2> points, float half_thickness)
                 return true;
         }
         return false;
+    };
+}
+
+/**
+ * @brief Containment test for a set of points, each reaching @p radius around it.
+ *
+ * A point is inside when it lies within @p radius of any of them, so a press
+ * between points that are farther apart than twice the radius misses and
+ * reaches whatever lies under. nearest_point() says which one was hit.
+ *
+ * @param points Positions in NDC. Copied into the closure.
+ * @param radius Reach of each in NDC units, inclusive. A negative one reaches nothing.
+ */
+[[nodiscard]] inline std::function<bool(glm::vec2)>
+point_bounds(std::span<const glm::vec2> points, float radius)
+{
+    std::vector<glm::vec2> pts(points.begin(), points.end());
+    const float r2 = radius >= 0.0F ? radius * radius : -1.0F;
+    return [pts = std::move(pts), r2](glm::vec2 p) {
+        return std::ranges::any_of(pts, [p, r2](glm::vec2 point) {
+            const glm::vec2 d = p - point;
+            return glm::dot(d, d) <= r2;
+        });
     };
 }
 
@@ -807,6 +888,60 @@ enum class Align : uint8_t {
     return side == Side::Right
         ? AABB2D { .min = { anchor.max.x + gap, y0 }, .max = { anchor.max.x + gap + w, y1 } }
         : AABB2D { .min = { anchor.min.x - gap - w, y0 }, .max = { anchor.min.x - gap, y1 } };
+}
+
+/**
+ * @brief @p box moved the least distance that puts it inside @p within.
+ *
+ * An axis along which the box is larger than @p within has the box centred on it. A box already inside is returned as it is.
+ */
+[[nodiscard]] inline AABB2D shifted_into(const AABB2D& box, const AABB2D& within) noexcept
+{
+    const auto offset = [](float low, float high, float from, float to) {
+        if (high - low > to - from) {
+            return (from + to - low - high) * 0.5F;
+        }
+        if (low < from) {
+            return from - low;
+        }
+        return high > to ? to - high : 0.F;
+    };
+    return box.translated({ offset(box.min.x, box.max.x, within.min.x, within.max.x),
+        offset(box.min.y, box.max.y, within.min.y, within.max.y) });
+}
+
+/**
+ * @brief place() kept inside @p within.
+ *
+ * The region goes on @p side of @p anchor. Where it would pass an edge of @p within along that axis, the opposite side
+ * is used if the region lies inside there. Then it is shifted_into() @p within along both axes, so where neither side
+ * has room it stays on @p side and is moved off the edge instead. Side::Over is only shifted.
+ *
+ * @param within Where the region may stand.
+ */
+[[nodiscard]] inline AABB2D place_within(
+    AABB2D anchor, Side side, float w, float h, const AABB2D& within,
+    float gap = 0.F, Align align = Align::Center) noexcept
+{
+    AABB2D region = place(anchor, side, w, h, gap, align);
+    if (side != Side::Over) {
+        const bool horizontal = side == Side::Right || side == Side::Left;
+        const auto inside = [&](const AABB2D& box) {
+            return horizontal ? box.min.x >= within.min.x && box.max.x <= within.max.x
+                              : box.min.y >= within.min.y && box.max.y <= within.max.y;
+        };
+        if (!inside(region)) {
+            const Side opposite = side == Side::Right ? Side::Left
+                : side == Side::Left                  ? Side::Right
+                : side == Side::Above                 ? Side::Below
+                                                      : Side::Above;
+            const AABB2D flipped = place(anchor, opposite, w, h, gap, align);
+            if (inside(flipped)) {
+                region = flipped;
+            }
+        }
+    }
+    return shifted_into(region, within);
 }
 
 // =============================================================================

@@ -6,13 +6,13 @@ namespace MayaFlux::Kakshya {
 
 /**
  * @struct OrganizedRegion
- * @brief A structured audio region with metadata and transition information
+ * @brief A region of a group organized into segments, with the group's and the region's values and its transition.
  *
- * Represents a higher-level organization of audio segments with associated
- * metadata, enabling complex non-linear audio arrangements and transitions.
+ * It knows its place in the group by index; the group itself is whatever made
+ * it, as RegionSequencer and WindowContainer::region_crops do. Positions it is
+ * asked about are in the container's coordinates, as its segments' spans are.
  */
 struct MAYAFLUX_API OrganizedRegion {
-    std::string group_name; ///< Name of the region group
     size_t region_index {}; ///< Index within the group
     std::vector<RegionSegment> segments; ///< Audio segments in this region
 
@@ -53,7 +53,6 @@ struct MAYAFLUX_API OrganizedRegion {
 
     RegionTransition transition_type = RegionTransition::IMMEDIATE; ///< Transition to next region
     double transition_duration_ms = 0.0; ///< Duration of transition in milliseconds
-    RegionSelectionPattern selection_pattern = RegionSelectionPattern::SEQUENTIAL;
 
     RegionState state = RegionState::IDLE;
     std::vector<uint64_t> current_position; ///< Current read position
@@ -67,9 +66,8 @@ struct MAYAFLUX_API OrganizedRegion {
 
     OrganizedRegion() = default;
 
-    OrganizedRegion(std::string name, size_t index)
-        : group_name(std::move(name))
-        , region_index(index)
+    explicit OrganizedRegion(size_t index)
+        : region_index(index)
     {
     }
 

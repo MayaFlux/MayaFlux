@@ -41,6 +41,9 @@ struct MAYAFLUX_API MixSource {
         return data[index] * mix_level;
     }
 
+    /** @brief The source buffer, or null once it is gone. */
+    [[nodiscard]] std::shared_ptr<AudioBuffer> buffer() const { return buffer_ref.lock(); }
+
 private:
     std::weak_ptr<AudioBuffer> buffer_ref;
 };
@@ -85,6 +88,20 @@ public:
      * @return true if source was found and updated
      */
     bool update_source_mix(const std::shared_ptr<AudioBuffer>& buffer, double new_mix_level);
+
+    /** @brief True when the buffer is one of the sources. */
+    [[nodiscard]] bool has_source(const std::shared_ptr<AudioBuffer>& buffer) const;
+
+    /** @brief Call visit with each source buffer still alive. */
+    template <typename Visit>
+    void each_source(Visit&& visit) const
+    {
+        for (const auto& source : m_sources) {
+            if (auto held = source.buffer()) {
+                visit(held);
+            }
+        }
+    }
 
 private:
     void cleanup();

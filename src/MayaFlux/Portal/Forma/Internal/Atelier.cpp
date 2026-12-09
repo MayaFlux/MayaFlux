@@ -72,6 +72,8 @@ void Atelier::shutdown()
     m_atlas_slots.clear();
     Graphics::get_texture_manager().release_image(m_text_fallback);
     m_text_fallback.reset();
+    Graphics::get_texture_manager().release_image(m_transparent);
+    m_transparent.reset();
 
     m_node_graph_manager = nullptr;
     m_buffer_manager = nullptr;
@@ -207,13 +209,26 @@ std::shared_ptr<Core::VKImage> Atelier::text_image()
     return m_text_fallback;
 }
 
+std::shared_ptr<Core::VKImage> Atelier::transparent_image()
+{
+    if (!m_transparent || !m_transparent->is_initialized()) {
+        auto& loom = Graphics::get_texture_manager();
+        if (loom.is_initialized()) {
+            constexpr std::array<uint8_t, 4> k_clear {};
+            m_transparent = loom.create_2d(1, 1, Graphics::ImageFormat::RGBA8, k_clear.data(), 1);
+        }
+    }
+    return m_transparent;
+}
+
 namespace {
 
     /**
      * A batch follows the view of the layer it belongs to, and draws into, and
      * measures its line widths against, the part of the image its surface names.
      */
-    void follow_surface(const std::shared_ptr<Buffers::FormaBuffer>& batch, const Surface& surface)
+    void follow_surface(const std::shared_ptr<Buffers::FormaBuffer>& batch, const Surface& surface,
+        std::optional<uint32_t> element = std::nullopt)
     {
         const auto processor = batch ? batch->get_render_processor() : nullptr;
         if (!processor) {
@@ -221,9 +236,12 @@ namespace {
         }
 
         processor->set_view_transform_source(
-            [layer = std::weak_ptr<Layer>(surface.layer_ptr())]() {
+            [layer = std::weak_ptr<Layer>(surface.layer_ptr()), element]() {
                 const auto held = layer.lock();
-                return held ? held->drawn_view() : Kinesis::ViewTransform {};
+                if (!held) {
+                    return Kinesis::ViewTransform {};
+                }
+                return element ? held->drawn_view(*element) : held->drawn_view();
             },
             false, Graphics::CullMode::NONE);
 
@@ -253,6 +271,10 @@ std::shared_ptr<Buffers::FormaBuffer> Atelier::create_batch(Graphics::RenderConf
     for (uint32_t slot = 0; slot < k_text_slots; ++slot) {
         render.additional_textures.push_back(
             { .name = slot == 0 ? std::string("text") : "text_" + std::to_string(slot), .image = image });
+    }
+    const auto transparent = transparent_image();
+    for (uint32_t slot = 0; slot < k_picture_slots; ++slot) {
+        render.additional_textures.push_back({ .name = "picture_" + std::to_string(slot), .image = transparent });
     }
     render.draw_priority = priority;
     return create_buffer(std::move(render));
@@ -311,6 +333,119 @@ FormaTarget Atelier::batch_slice(
 std::shared_ptr<Buffers::FormaBuffer> Atelier::create_scroll_batch(Surface& surface)
 {
     return create_batch(surface, surface.layer().claim_front_priority());
+}
+
+void Atelier::place(Surface& surface, uint32_t id, const std::function<glm::mat4()>& placement)
+{
+    auto& layer = surface.layer();
+    if (!layer.get(id)) {
+        return;
+    }
+
+    using Placed = Layer::Placed;
+    using Origin = std::weak_ptr<Buffers::FormaBuffer>;
+
+    const auto target_of = [&layer](const std::shared_ptr<Buffers::FormaBuffer>& buffer) -> std::shared_ptr<Graphics::ImageTarget> {
+        for (const auto& [target, held] : layer.m_image_batches) {
+            if (held == buffer) {
+                return target;
+            }
+        }
+        for (const auto& entry : layer.m_placed) {
+            for (const auto& [target, held] : entry.batches) {
+                if (held == buffer) {
+                    return target;
+                }
+            }
+        }
+        return nullptr;
+    };
+
+    const auto take_out = [&layer](uint32_t member) -> std::optional<std::pair<uint32_t, Origin>> {
+        for (auto& entry : layer.m_placed) {
+            const auto found = std::ranges::find(entry.origins, member, &std::pair<uint32_t, Origin>::first);
+            if (found != entry.origins.end()) {
+                auto taken = std::pair { entry.root, found->second };
+                entry.origins.erase(found);
+                return taken;
+            }
+        }
+        return std::nullopt;
+    };
+
+    const std::vector<uint32_t> members = layer.lifetime(id);
+
+    if (!placement) {
+        for (const uint32_t member : members) {
+            const auto taken = take_out(member);
+            Element* element = layer.get(member);
+            if (!taken || !element) {
+                continue;
+            }
+            element->placement = nullptr;
+            if (!element->buffer || element->buffer.slice() == 0) {
+                continue;
+            }
+            auto home = taken->second.lock();
+            if (!home || home->needs_removal()) {
+                const auto target = target_of(element->buffer.buffer());
+                home = target ? surface_batch(surface, target) : surface_batch(surface);
+            }
+            static_cast<void>(element->buffer.move_to(home));
+        }
+        std::erase_if(layer.m_placed, [](const Placed& entry) { return entry.origins.empty(); });
+        return;
+    }
+
+    auto found = std::ranges::find(layer.m_placed, id, &Placed::root);
+    if (found == layer.m_placed.end()) {
+        layer.m_placed.push_back({ .root = id });
+        found = layer.m_placed.end() - 1;
+    }
+    const size_t at = static_cast<size_t>(found - layer.m_placed.begin());
+    layer.m_placed[at].placement = placement;
+
+    for (const uint32_t member : members) {
+        Element* element = layer.get(member);
+        if (!element) {
+            continue;
+        }
+        element->placement = placement;
+
+        const bool here = std::ranges::contains(layer.m_placed[at].origins, member, &std::pair<uint32_t, Origin>::first);
+        if (here) {
+            continue;
+        }
+
+        Origin origin;
+        if (const auto taken = take_out(member)) {
+            origin = taken->second;
+        } else if (element->buffer && element->buffer.slice() != 0) {
+            origin = element->buffer.buffer();
+        }
+
+        if (element->buffer && element->buffer.slice() != 0) {
+            const auto target = target_of(element->buffer.buffer());
+            auto& batches = layer.m_placed[at].batches;
+            auto batch = std::ranges::find(batches, target, &std::pair<std::shared_ptr<Graphics::ImageTarget>, std::shared_ptr<Buffers::FormaBuffer>>::first);
+            if (batch == batches.end() || !batch->second || batch->second->needs_removal()) {
+                auto made = create_batch(target ? surface.image_config(target) : surface.render_config());
+                follow_surface(made, surface, id);
+                surface.layer_ptr()->follow(made, id);
+                if (batch == batches.end()) {
+                    batches.emplace_back(target, std::move(made));
+                } else {
+                    batch->second = std::move(made);
+                }
+                batch = std::ranges::find(batches, target, &std::pair<std::shared_ptr<Graphics::ImageTarget>, std::shared_ptr<Buffers::FormaBuffer>>::first);
+            }
+            static_cast<void>(element->buffer.move_to(batch->second));
+        }
+
+        layer.m_placed[at].origins.emplace_back(member, std::move(origin));
+    }
+
+    std::erase_if(layer.m_placed, [id](const Placed& entry) { return entry.root != id && entry.origins.empty(); });
 }
 
 std::pair<std::shared_ptr<Layer>, std::shared_ptr<Context>>

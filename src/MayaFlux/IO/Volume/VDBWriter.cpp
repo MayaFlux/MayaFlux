@@ -218,7 +218,7 @@ bool VDBWriter::write(
     }
 
     const glm::vec3 cell = data.lattice.cell_size();
-    const auto* placement = data.facets.get(Kakshya::volume_placement);
+    const auto* placement = data.facets.get(Kakshya::volume_placement());
     const glm::dmat4 index_to_world = glm::dmat4(placement ? *placement : glm::mat4(1.0F))
         * glm::translate(glm::dmat4(1.0), glm::dvec3(data.lattice.bounds.min + 0.5F * cell))
         * glm::scale(glm::dmat4(1.0), glm::dvec3(cell));
@@ -226,7 +226,7 @@ bool VDBWriter::write(
     Detail::VDBArchive archive;
 
     for (const auto& field : data.fields) {
-        const auto* held = field.facets.get(Kakshya::volume_background);
+        const auto* held = field.facets.get(Kakshya::volume_background());
         glm::dvec3 background = held ? *held : glm::dvec3(options.background);
 
         const bool level_set = !field.is_vector()

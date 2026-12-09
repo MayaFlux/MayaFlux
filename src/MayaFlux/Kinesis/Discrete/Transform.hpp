@@ -236,7 +236,10 @@ MAYAFLUX_API void interpolate_cubic(std::span<const double> src,
  * ratio and factor of 1 give the source back.
  *
  * It needs a sound with one pitch at a time and a contour that follows it; an
- * octave error in the contour is heard.
+ * octave error in the contour is heard. A sound with no pulses, such as a steady
+ * sum of sines, is heard at the common divisor of the pitches before and after
+ * (220 Hz moved to 330 Hz is heard at 110 Hz); on a pulse train, as a voice is,
+ * the pitch is the one asked for.
  *
  * @param data           Input span
  * @param positions      Sample indices of the contour points, ascending, in data's own sample rate
@@ -257,5 +260,29 @@ MAYAFLUX_API void interpolate_cubic(std::span<const double> src,
     double pitch_ratio,
     double stretch_factor = 1.0,
     std::span<const double> targets = {});
+
+/**
+ * @brief Read each window of a signal at a rate of its own and overlap add it where it was.
+ *
+ * Windows of window_size samples start every hop_size samples, the first reaching
+ * window_size / 2 before the signal so every sample is covered. Each is read around
+ * its centre at the ratio at that centre, tapered by a Hann window and added back at
+ * its own place, and the sum is divided by the summed taper. A ratio above 1 raises
+ * the period and every resonance with it, and the duration stays. Reading between
+ * samples is linear and unfiltered, so a ratio above 1 folds what it carries past
+ * Nyquist, and samples outside the signal are read as 0. A ratio of 1 everywhere
+ * gives the signal back.
+ *
+ * @param src         Input samples
+ * @param ratios      Ratio at each sample of src, the last held past its end; empty is 1 everywhere
+ * @param window_size Samples per window, at least 2
+ * @param hop_size    Samples between windows, from 1 to window_size / 2
+ * @return            Output, same length as src; a copy when the window or hop is out of range
+ */
+[[nodiscard]] MAYAFLUX_API std::vector<double> resampled_overlap_add(
+    std::span<const double> src,
+    std::span<const double> ratios,
+    uint32_t window_size,
+    uint32_t hop_size);
 
 } // namespace MayaFlux::Kinesis::Discrete

@@ -65,16 +65,27 @@ void MixProcessor::processing_function(const std::shared_ptr<Buffer>& buffer)
 
         auto& data = root_buffer->get_data();
         const bool normalize = root_buffer->is_mix_normalized();
+        const uint32_t channel = root_buffer->get_channel_id();
 
-        for (uint32_t i = 0; i < data.size(); i++) {
-            for (const auto& source : m_sources) {
-                if (source.has_sample_at(i)) {
+        for (const auto& source : m_sources) {
+            const size_t count = std::min(data.size(), source.data.size());
+            const auto held = source.buffer();
+            if (held && held->needs_routing()) {
+                const auto& routing = held->get_routing_state();
+                for (size_t i = 0; i < count; ++i) {
+                    data[i] += source.data[i] * source.mix_level * routing.weight_at(channel, i);
+                }
+            } else {
+                for (size_t i = 0; i < count; ++i) {
                     data[i] += source.get_mixed_sample(i);
                 }
             }
+        }
 
-            if (normalize) {
-                data[i] /= (double)m_sources.size();
+        if (normalize) {
+            const auto sources = static_cast<double>(m_sources.size());
+            for (double& sample : data) {
+                sample /= sources;
             }
         }
 
@@ -114,6 +125,11 @@ bool MixProcessor::update_source_mix(const std::shared_ptr<AudioBuffer>& buffer,
         }
     }
     return false;
+}
+
+bool MixProcessor::has_source(const std::shared_ptr<AudioBuffer>& buffer) const
+{
+    return std::ranges::any_of(m_sources, [&buffer](const MixSource& source) { return source.matches_buffer(buffer); });
 }
 
 }

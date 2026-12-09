@@ -4,7 +4,7 @@
 
 #include "MayaFlux/IO/Keys.hpp"
 #include "MayaFlux/Kriya/BroadcastEvents.hpp"
-#include "MayaFlux/Transitive/Reflect/FunctionCall.hpp"
+#include "MayaFlux/Transitive/Reflect/CallTrail.hpp"
 #include "MayaFlux/Vruta/NetworkSource.hpp"
 #include "MayaFlux/Vruta/WindowEventSource.hpp"
 
@@ -534,7 +534,7 @@ private:
 
     std::optional<std::function<void()>> m_bind_attach;
     bool m_bind_self {};
-    std::vector<Reflect::FunctionCall> m_configurations;
+    Reflect::CallTrail<Wiring> m_trail;
     std::vector<size_t> m_configured_triggers;
     std::vector<size_t> m_configured_steps;
     std::optional<std::function<void()>> m_bind_detach;

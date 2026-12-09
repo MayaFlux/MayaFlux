@@ -7,7 +7,7 @@
 #include "MayaFlux/Transitive/Facet/ControlValueStore.hpp"
 #include "MayaFlux/Transitive/Memory/PendingQueue.hpp"
 #include "MayaFlux/Transitive/Memory/SnapshotCell.hpp"
-#include "MayaFlux/Transitive/Reflect/FunctionCall.hpp"
+#include "MayaFlux/Transitive/Reflect/CallTrail.hpp"
 #include "MayaFlux/Vruta/BroadcastSource.hpp"
 
 namespace MayaFlux::Kriya {
@@ -386,12 +386,11 @@ public:
      */
     void configure(Reflect::FunctionCall call, const std::function<void(Course&)>& apply)
     {
-        apply(*this);
-        m_configurations.push_back(std::move(call));
+        m_trail.run(*this, std::move(call), apply);
     }
 
     /** @brief The calls configure() was given, in order. */
-    [[nodiscard]] const std::vector<Reflect::FunctionCall>& configurations() const { return m_configurations; }
+    [[nodiscard]] const std::vector<Reflect::FunctionCall>& configurations() const { return m_trail.calls(); }
 
     // State
 
@@ -461,6 +460,15 @@ public:
      */
     [[nodiscard]] std::optional<double> time_at(double extra_offset) const;
 
+    /**
+     * @brief Source time a number of seconds from now, at the speed the course has now.
+     *
+     * For a block read ahead of the clock: a part that begins @p seconds into the block reads at
+     * time_after(seconds), which is time_at(speed * seconds), since time_at adds its offset after
+     * the speed. Negative seconds read behind. Changes nothing.
+     */
+    [[nodiscard]] std::optional<double> time_after(double seconds) const;
+
     /** @brief Note the frame the course's time selected. Announces a change of index. */
     void report_frame(uint64_t index);
 
@@ -480,7 +488,7 @@ private:
     void scan_markers(double before, const CourseStep& step, const CourseSetting& setting) const;
     void refuse();
 
-    std::vector<Reflect::FunctionCall> m_configurations;
+    Reflect::CallTrail<Course> m_trail;
     CourseStore m_store;
     CourseControls& m_controls { open(m_store) };
     Memory::PendingQueue<Detail::CourseCommand, 64> m_commands;

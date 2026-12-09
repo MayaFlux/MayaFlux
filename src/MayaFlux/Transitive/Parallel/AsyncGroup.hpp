@@ -6,6 +6,19 @@
 
 namespace MayaFlux::Parallel {
 
+namespace detail {
+    /** @brief What AsyncGroup<T>::FollowUp is: a callable taking the result, or nothing for void. */
+    template <typename T>
+    struct FollowUpOf {
+        using type = std::function<void(T&&)>;
+    };
+
+    template <>
+    struct FollowUpOf<void> {
+        using type = std::function<void()>;
+    };
+}
+
 /**
  * @class AsyncGroup
  * @brief Owns a set of in-flight std::async futures on behalf of a subsystem.
@@ -15,6 +28,10 @@ namespace MayaFlux::Parallel {
  * pool: callers launch the work themselves, with std::async or anything
  * returning a std::future<T>, and hand the future to submit(). Submission, pruning
  * and drain are lock-free.
+ *
+ * A future submitted with a follow-up gives its result back: hand_back(), called
+ * by the owner where it may mutate (a frame, a tick), runs the follow-up of each
+ * finished task on its own thread.
  *
  * An exception from a submitted task goes to the handler given at construction.
  * Without one it is kept and returned by take_errors().
@@ -32,6 +49,12 @@ namespace MayaFlux::Parallel {
  * save_tasks.submit(std::async(std::launch::async, [] { return write_file(); }));
  *
  * save_tasks.drain();
+ *
+ * Parallel::AsyncGroup<Result> work;
+ * work.submit(std::async(std::launch::async, [] { return compute(); }),
+ *     [&held](Result&& result) { held.push_back(std::move(result)); });
+ *
+ * work.hand_back();
  * @endcode
  */
 template <typename T = void>
@@ -42,6 +65,9 @@ public:
      *        submitted future's get().
      */
     using ExceptionHandler = std::function<void(std::exception_ptr)>;
+
+    /** @brief What a finished task's result is given to by hand_back(). */
+    using FollowUp = typename detail::FollowUpOf<T>::type;
 
     AsyncGroup() = default;
 
@@ -84,13 +110,42 @@ public:
      */
     void submit(std::future<T> fut)
     {
-        m_tasks.push(std::move(fut));
+        m_tasks.push(Task { .future = std::move(fut), .then = {} });
+        prune();
+    }
 
+    /**
+     * @brief Retains @p fut with @p then, which runs on the thread that calls hand_back() once @p fut is ready.
+     *
+     * Safe from any thread. submit()'s own sweeps leave these tasks alone, so @p then never runs on a
+     * submitting thread. A task that throws, or whose @p then throws, goes to the exception policy. drain()
+     * and the destructor wait for these tasks and drop their follow-ups.
+     */
+    void submit(std::future<T> fut, FollowUp then)
+    {
+        m_tasks.push(Task { .future = std::move(fut), .then = std::move(then) });
+        prune();
+    }
+
+    /**
+     * @brief Runs the follow-up of every task submitted with one that has finished, on the calling thread.
+     *
+     * Tasks still running stay for a later call, unless @p wait, which blocks until each task with a follow-up
+     * is done and runs them all, for an owner that will hand back no more on its usual thread. Follow-ups run in
+     * no set order. A follow-up may submit; what it submits is handed back by a later call.
+     *
+     * @return How many tasks were handed back.
+     */
+    size_t hand_back(bool wait = false)
+    {
+        size_t handed = 0;
         m_tasks.sweep(
-            [](std::future<T>& f) {
-                return f.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
-            },
-            [this](std::future<T>& f) { finish(f); });
+            [wait](Task& task) { return task.then && (wait || ready(task)); },
+            [this, &handed](Task& task) {
+                ++handed;
+                finish(task, true);
+            });
+        return handed;
     }
 
     /**
@@ -103,7 +158,7 @@ public:
      */
     void drain()
     {
-        m_tasks.drain([this](std::future<T>& f) { finish(f); });
+        m_tasks.drain([this](Task& task) { finish(task, false); });
     }
 
     /**
@@ -132,13 +187,36 @@ public:
     }
 
 private:
-    void finish(std::future<T>& f)
+    struct Task {
+        std::future<T> future;
+        FollowUp then;
+    };
+
+    static bool ready(Task& task)
+    {
+        return task.future.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+    }
+
+    void prune()
+    {
+        m_tasks.sweep(
+            [](Task& task) { return !task.then && ready(task); },
+            [this](Task& task) { finish(task, false); });
+    }
+
+    void finish(Task& task, bool follow)
     {
         try {
             if constexpr (std::is_void_v<T>) {
-                f.get();
+                task.future.get();
+                if (follow) {
+                    task.then();
+                }
             } else {
-                (void)f.get();
+                T result = task.future.get();
+                if (follow) {
+                    task.then(std::move(result));
+                }
             }
         } catch (...) {
             report(std::current_exception());
@@ -155,7 +233,7 @@ private:
     }
 
     ExceptionHandler m_handler;
-    Memory::SweepList<std::future<T>> m_tasks;
+    Memory::SweepList<Task> m_tasks;
     Memory::SweepList<std::exception_ptr> m_errors;
 };
 

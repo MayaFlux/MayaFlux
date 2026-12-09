@@ -66,16 +66,6 @@ namespace {
         return (value - r.min) / (r.max - r.min);
     }
 
-    std::vector<State::CallRecord> call_records(const std::vector<Reflect::FunctionCall>& calls)
-    {
-        std::vector<State::CallRecord> records;
-        records.reserve(calls.size());
-        for (const auto& call : calls) {
-            records.push_back({ .name = call.first, .arguments = { call.second.begin(), call.second.end() } });
-        }
-        return records;
-    }
-
     std::map<std::string, std::string> controls_of(const QuantityStore& store)
     {
         std::map<std::string, std::string> held;
@@ -93,11 +83,6 @@ namespace {
     // -------------------------------------------------------------------------
     // Calls and names
     // -------------------------------------------------------------------------
-
-    State::CallRecord call_record(const Reflect::FunctionCall& call)
-    {
-        return { .name = call.first, .arguments = { call.second.begin(), call.second.end() } };
-    }
 
     template <typename Map, typename Object>
     std::string bound_name(const Map& names, const std::shared_ptr<Object>& object)
@@ -117,7 +102,7 @@ namespace {
             MF_WARN(Journal::Component::Nexus, Journal::Context::FileIO,
                 "StateEncoder: {} {} has no name and is not encoded", what, id);
         }
-        return call_record(call);
+        return Reflect::record_of(call);
     }
 
     // -------------------------------------------------------------------------
@@ -660,7 +645,7 @@ State::WiringRecord StateEncoder::build_wiring(const Fabric& fabric, uint32_t id
         if (exists && call.first.empty()) {
             rec.lost.emplace_back(what);
         }
-        return call_record(call);
+        return Reflect::record_of(call);
     };
 
     rec.interval = w->interval();
@@ -668,7 +653,7 @@ State::WiringRecord StateEncoder::build_wiring(const Fabric& fabric, uint32_t id
     if (w->times_count() > 1) {
         rec.times = w->times_count();
     }
-    rec.configurations = call_records(w->m_configurations);
+    rec.configurations = Reflect::records_of(w->m_trail.calls());
     for (size_t i = 0; i < w->move_steps().size(); ++i) {
         if (std::ranges::find(w->m_configured_steps, i) == w->m_configured_steps.end()) {
             const auto& step = w->move_steps()[i];
@@ -816,7 +801,7 @@ std::vector<State::AssetRecord> StateEncoder::save_assets(const std::string& dir
                 records.push_back({
                     .name = name,
                     .form = State::AssetForm::Call,
-                    .make = call_record(source.make),
+                    .make = Reflect::record_of(source.make),
                 });
                 continue;
             }
@@ -826,7 +811,7 @@ std::vector<State::AssetRecord> StateEncoder::save_assets(const std::string& dir
                 .form = source.row ? State::AssetForm::Part : State::AssetForm::Mesh,
                 .index = source.row.value_or(source.mesh),
             });
-            records.back().realize = call_record(source.realize);
+            records.back().realize = Reflect::record_of(source.realize);
             if (source.realize_bounds) {
                 records.back().bounds_min = source.realize_bounds->min;
                 records.back().bounds_max = source.realize_bounds->max;
@@ -869,7 +854,7 @@ std::vector<State::MotionRecord> StateEncoder::save_motions(
             .buffers = source.buffers,
             .rows = source.rows,
         };
-        record.realize = call_record(source.realize);
+        record.realize = Reflect::record_of(source.realize);
         if (source.realize_bounds) {
             record.bounds_min = source.realize_bounds->min;
             record.bounds_max = source.realize_bounds->max;
@@ -973,7 +958,7 @@ std::vector<State::CourseRecord> StateEncoder::save_courses() const
             record.range_in = range->in;
             record.range_out = range->out;
         }
-        record.configurations = call_records(course->configurations());
+        record.configurations = Reflect::records_of(course->configurations());
         if (record.configurations.empty()) {
             if (const auto map = held.time_map.value(); map && map->fn && record.follows.empty()) {
                 record.lost.emplace_back("its time map");
@@ -1074,9 +1059,9 @@ void StateEncoder::fill_attachment(State::EntityRecord& record, const Entity& en
 template <typename Record>
 void StateEncoder::fill_expanse(Record& record, const Expanse& expanse) const
 {
-    record.contains = call_record(expanse.fn_call());
-    record.on_enter = call_record(expanse.on_enter_fn_call());
-    record.on_exit = call_record(expanse.on_exit_fn_call());
+    record.contains = Reflect::record_of(expanse.fn_call());
+    record.on_enter = Reflect::record_of(expanse.on_enter_fn_call());
+    record.on_exit = Reflect::record_of(expanse.on_exit_fn_call());
     if (const auto box = expanse.bounds()) {
         record.bounds_min = box->min;
         record.bounds_max = box->max;
@@ -1099,7 +1084,7 @@ void StateEncoder::fill_expanse(Record& record, const Expanse& expanse) const
         record.subkind = std::move(registered);
         wrapped = nullptr;
     }
-    record.configurations = call_records(expanse.configurations());
+    record.configurations = Reflect::records_of(expanse.configurations());
     if ((!expanse.m_perceptions.empty() || !expanse.m_entries.empty() || !expanse.m_exits.empty()
             || !expanse.m_insides.empty())
         && expanse.configurations().empty()) {
@@ -1153,7 +1138,7 @@ bool StateEncoder::encode_fabric(
             ent.controls = controls_of(e->store());
             ent.influence = named_call(e->fn_call(), static_cast<bool>(e->fn()), "the function of Emitter", id);
             fill_sinks(ent, *e, m_bindings.get());
-            ent.configurations = call_records(e->configurations());
+            ent.configurations = Reflect::records_of(e->configurations());
             if (e->m_influence && e->configurations().empty()) {
                 MF_WARN(Journal::Component::Nexus, Journal::Context::FileIO,
                     "StateEncoder: the typed influence of Emitter {} was not set through configure() and is lost", id);
@@ -1168,7 +1153,7 @@ bool StateEncoder::encode_fabric(
             }
             ent.controls = controls_of(s->store());
             ent.perception = named_call(s->fn_call(), static_cast<bool>(s->fn()), "the function of Sensor", id);
-            ent.configurations = call_records(s->configurations());
+            ent.configurations = Reflect::records_of(s->configurations());
             if (s->m_perception && s->configurations().empty()) {
                 MF_WARN(Journal::Component::Nexus, Journal::Context::FileIO,
                     "StateEncoder: the typed perception of Sensor {} was not set through configure() and is lost", id);
@@ -1186,7 +1171,7 @@ bool StateEncoder::encode_fabric(
             ent.perception = named_call(a->perception_fn_call(), static_cast<bool>(a->perception_fn()),
                 "the perception function of Agent", id);
             fill_sinks(ent, *a, m_bindings.get());
-            ent.configurations = call_records(a->configurations());
+            ent.configurations = Reflect::records_of(a->configurations());
             if ((!a->m_influences.empty() || !a->m_perceptions.empty()) && a->configurations().empty()) {
                 MF_WARN(Journal::Component::Nexus, Journal::Context::FileIO,
                     "StateEncoder: typed influences or perceptions of Agent {} were not added through configure() and are lost", id);

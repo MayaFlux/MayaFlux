@@ -89,6 +89,19 @@ Viewpoint translate_viewpoint_toward(
     return moved;
 }
 
+std::pair<Viewpoint, float> scale_viewpoint_distance(
+    const Viewpoint& view, const glm::vec3& centre,
+    float factor, float nearest, float farthest)
+{
+    const float distance = glm::distance(glm::vec3(view.first[3]), centre);
+    if (!(distance > 0.0F)) {
+        return { view, 1.0F };
+    }
+
+    const float ratio = std::max(nearest, std::min(distance * factor, farthest)) / distance;
+    return { translate_viewpoint_toward(view, centre, 1.0F - ratio), ratio };
+}
+
 Viewpoint scale_viewpoint_window(
     const Viewpoint& view, float factor, glm::vec2 ndc, float aspect)
 {

@@ -411,14 +411,9 @@ namespace {
                 return;
             }
 
-            const float distance = glm::distance(glm::vec3(st->view.first[3]), st->pivot);
-            if (!(distance > 0.0F)) {
-                return;
-            }
-
-            const float ratio = glm::clamp(
-                distance * (1.0F - static_cast<float>(dy) * speed), nearest, farthest) / distance;
-            st->view = Kinesis::translate_viewpoint_toward(st->view, st->pivot, 1.0F - ratio);
+            const auto [moved, ratio] = Kinesis::scale_viewpoint_distance(
+                st->view, st->pivot, 1.0F - static_cast<float>(dy) * speed, nearest, farthest);
+            st->view = moved;
 
             if (st->view.second.orthographic) {
                 const glm::vec2 size = gate.size();

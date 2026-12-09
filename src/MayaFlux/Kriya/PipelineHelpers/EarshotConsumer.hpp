@@ -27,7 +27,7 @@ using HeardDatum = Yantra::Datum<std::vector<Kakshya::DataVariant>>;
  * frame its voice read for the blocks the delivery touches. Operations that pass
  * facets on carry it to their results.
  */
-inline const Facet<Kakshya::RegionGroup> heard_regions {};
+[[nodiscard]] MAYAFLUX_API const Facet<Kakshya::RegionGroup>& heard_regions();
 
 /**
  * @brief The stream the heard_regions of a delivery index: the stream a slice cut
@@ -35,7 +35,7 @@ inline const Facet<Kakshya::RegionGroup> heard_regions {};
  *
  * A record is written on the capture side while you hold it.
  */
-inline const Facet<std::shared_ptr<Kakshya::DynamicSoundStream>> heard_from {};
+[[nodiscard]] MAYAFLUX_API const Facet<std::shared_ptr<Kakshya::DynamicSoundStream>>& heard_from();
 
 /**
  * @brief The forms a delivery can be given in.

@@ -39,6 +39,9 @@ namespace internal {
     /// @brief Text slots every batch declares.
     inline constexpr uint32_t k_text_slots = 4;
 
+    /// @brief Picture slots every batch declares after its text slots, texture slots 4 to 7.
+    inline constexpr uint32_t k_picture_slots = 4;
+
     /**
      * @class Atelier
      * @brief Process-wide Forma workshop. Not part of the public surface.
@@ -217,6 +220,16 @@ namespace internal {
         [[nodiscard]] std::shared_ptr<Buffers::FormaBuffer> create_scroll_batch(Surface& surface);
 
         /**
+         * @brief What Surface::place() does: give an element, and everything
+         *        removed with it, a plane of its own, or put them back.
+         *
+         * Slices move into a buffer kept for the element, one per destination,
+         * which follows the composed view; put back, each returns to the buffer
+         * it came from, or to the surface's shared buffer when that one is gone.
+         */
+        void place(Surface& surface, uint32_t id, const std::function<glm::mat4()>& placement);
+
+        /**
          * @brief Construct a Layer and a Context wired to @p window.
          *
          * The Context is stored so its event coroutines outlive the call.
@@ -388,6 +401,13 @@ namespace internal {
             uint32_t data_id,
             const std::shared_ptr<Buffers::FormaBuffer>& batch = {});
 
+        /**
+         * @brief A 1x1 image with every channel and its alpha at zero, bound in a picture slot that holds no image.
+         *
+         * Null before the TextureLoom is up.
+         */
+        [[nodiscard]] std::shared_ptr<Core::VKImage> transparent_image();
+
     private:
         Atelier();
         ~Atelier();
@@ -404,6 +424,7 @@ namespace internal {
         std::unique_ptr<Inspector> m_inspect;
         std::unordered_map<const Text::GlyphAtlas*, Text::AtlasImage> m_atlas_images;
         std::shared_ptr<Core::VKImage> m_text_fallback;
+        std::shared_ptr<Core::VKImage> m_transparent;
         std::vector<const Text::GlyphAtlas*> m_atlas_slots;
 
         bool m_initialized {};

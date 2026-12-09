@@ -373,6 +373,16 @@ void BufferManager::route_buffer_to_channel(
     m_supply_mixing->route_buffer_to_channel(buffer, target_channel, fade_cycles, token);
 }
 
+void BufferManager::route_buffer_to_channels(
+    const std::shared_ptr<AudioBuffer>& buffer,
+    Nodes::ChannelWeights weights,
+    double seconds,
+    bool every_sample,
+    ProcessingToken token)
+{
+    m_supply_mixing->route_buffer_to_channels(buffer, std::move(weights), seconds, every_sample, token);
+}
+
 void BufferManager::update_routing_states(ProcessingToken token)
 {
     m_supply_mixing->update_routing_states_for_cycle(token);

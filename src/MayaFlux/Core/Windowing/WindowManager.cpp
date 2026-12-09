@@ -207,8 +207,14 @@ void WindowManager::remove_from_lookup(const std::shared_ptr<Window>& window)
 
 bool WindowManager::process()
 {
-    for (auto& w : m_processing_windows)
-        w->poll();
+    for (size_t i = 0; i < m_processing_windows.size();) {
+        const auto window = m_processing_windows[i];
+        window->poll();
+        const auto at = std::ranges::find(m_processing_windows, window);
+        if (at != m_processing_windows.end()) {
+            i = static_cast<size_t>(at - m_processing_windows.begin()) + 1;
+        }
+    }
 
     {
         std::lock_guard<std::mutex> lock(m_hooks_mutex);

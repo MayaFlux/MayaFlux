@@ -35,7 +35,7 @@ std::optional<Kakshya::VolumeData> download_volume(
     Kakshya::VolumeData result;
     result.lattice = volume->get_lattice();
     if (const auto placement = volume->get_placement(); placement != glm::mat4(1.0F)) {
-        result.facets.set(Kakshya::volume_placement, placement);
+        result.facets.set(Kakshya::volume_placement(), placement);
     }
     result.fields.reserve(names.size());
 
@@ -191,7 +191,7 @@ bool upload_volume(
     MF_DEBUG(Journal::Component::IO, Journal::Context::FileIO,
         "upload_volume: {} of {} fields", uploaded, data.fields.size());
 
-    const auto* placement = data.facets.get(Kakshya::volume_placement);
+    const auto* placement = data.facets.get(Kakshya::volume_placement());
     volume->set_placement(placement ? *placement : glm::mat4(1.0F));
 
     return true;

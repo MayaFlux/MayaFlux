@@ -29,6 +29,8 @@ namespace {
 
     constexpr float k_grip_rows = 3.0F;
     constexpr size_t k_long_text = 40;
+    constexpr float k_stage_rows = 9.0F;
+    constexpr size_t k_note_rows = 8;
 
     const ControlType* names_of(const Accessor& value)
     {
@@ -100,6 +102,9 @@ std::vector<ConfigView::Line> ConfigView::lines() const
                 self(self, subtree, path + "/", depth + 1);
             }
         }
+        for (const auto& action : tree.actions) {
+            out.push_back({ .path = prefix + "do " + action.name, .name = action.name, .action = &action, .depth = depth });
+        }
     };
     walk(walk, m_values->tree(), "", 0);
     return out;
@@ -157,7 +162,19 @@ void ConfigView::build(const Kinesis::AABB2D& box)
     m_box = box;
     const auto metrics = View::Metrics::of(m_surface);
     const float split = box.min.x + box.width() * m_list_share;
-    const float action = m_actions.empty() ? 0.0F : metrics.row + metrics.gap.y;
+    std::vector<size_t> action_row(m_actions.size(), 0);
+    size_t action_rows = m_actions.empty() ? 0 : 1;
+    float reach = metrics.gap.x;
+    for (size_t i = 0; i < m_actions.size(); ++i) {
+        const float wide = metrics.width_of(m_actions[i].name);
+        if (reach > metrics.gap.x && reach + wide > box.width()) {
+            ++action_rows;
+            reach = metrics.gap.x;
+        }
+        action_row[i] = action_rows - 1;
+        reach += wide + metrics.gap.x;
+    }
+    const float action = static_cast<float>(action_rows) * (metrics.row + metrics.gap.y);
     m_list = { .min = { box.min.x + metrics.gap.x, box.min.y + metrics.gap.y },
         .max = { split - metrics.gap.x, box.max.y - metrics.gap.y - action } };
     m_stage = { .min = { split + metrics.gap.x, box.min.y + metrics.gap.y },
@@ -191,13 +208,20 @@ void ConfigView::build(const Kinesis::AABB2D& box)
 
     m_frame_parts.clear();
     float at = box.min.x + metrics.gap.x;
-    for (const auto& one : m_actions) {
+    size_t on_row = 0;
+    for (size_t i = 0; i < m_actions.size(); ++i) {
+        const auto& one = m_actions[i];
+        if (action_row[i] != on_row) {
+            on_row = action_row[i];
+            at = box.min.x + metrics.gap.x;
+        }
         const float wide = metrics.width_of(one.name);
+        const float top = box.max.y - metrics.gap.y - static_cast<float>(on_row) * (metrics.row + metrics.gap.y);
         const Kinesis::AABB2D place {
-            .min = { at, box.max.y - metrics.gap.y - metrics.row },
-            .max = { at + wide, box.max.y - metrics.gap.y }
+            .min = { at, top - metrics.row },
+            .max = { at + wide, top }
         };
-        View::button(m_surface, metrics, m_frame, place, one.name, one.run, m_look.control);
+        View::button(m_surface, metrics, m_frame, place, one.name, one.run, one.on ? m_look.chosen_edge : m_look.control);
         m_frame_parts.add("action " + one.name, place);
         at += wide + metrics.gap.x;
     }
@@ -208,6 +232,7 @@ void ConfigView::build(const Kinesis::AABB2D& box)
 
 void ConfigView::build_list()
 {
+    m_tip.hide(m_surface);
     m_surface.destroy(m_list_elements);
     m_rows.clear();
     m_frame_parts.erase_if([](const std::string& key) { return key == "up" || key == "down" || key == "scrollbar"; });
@@ -219,6 +244,13 @@ void ConfigView::build_list()
     for (const auto& line : all) {
         m_laid.push_back(line.path);
     }
+
+    std::vector<bool> is_value;
+    is_value.reserve(all.size());
+    for (const auto& line : all) {
+        is_value.push_back(line.value != nullptr);
+    }
+    const std::vector<bool> striped = View::shaded_rows(is_value);
 
     const auto room = static_cast<size_t>(std::max(m_list.height() / pitch, 1.0F));
     const bool over = all.size() > room;
@@ -238,14 +270,18 @@ void ConfigView::build_list()
         Row row;
         row.path = line.path;
         row.box = place;
+        const glm::vec4 stripe = glm::mix(m_look.ground, m_look.control, 0.55F);
         const uint32_t face = View::dress(m_surface, m_list_elements, place,
-            line.value ? glm::vec4(0.0F) : m_look.control, 3.0F);
+            striped[i] ? stripe : (line.value || line.action ? glm::vec4(0.0F) : m_look.control), 3.0F);
         row.highlight = View::dress(m_surface, m_list_elements, place, m_look.chosen_wash, 3.0F);
         m_surface.layer().set_visible(row.highlight, line.value && line.path == m_selected);
         m_surface.layer().set_interactive(face, true);
 
         Kinesis::AABB2D named { .min = { place.min.x + indent * static_cast<float>(line.depth), place.min.y }, .max = { values, place.max.y } };
-        if (!line.value) {
+        if (line.action) {
+            named.max.x = std::min(named.min.x + metrics.width_of(line.name), right);
+            View::dress(m_surface, m_list_elements, named, m_look.control, 3.0F);
+        } else if (!line.value) {
             const float wide = metrics.row * metrics.pixel.x / metrics.pixel.y;
             View::glyph(m_surface, m_list_elements, { .min = named.min, .max = { named.min.x + wide, named.max.y } },
                 line.open ? std::span<const glm::vec2>(k_down_shape) : std::span<const glm::vec2>(k_play_shape));
@@ -264,7 +300,20 @@ void ConfigView::build_list()
             row.text = made.id;
         }
 
-        const bool header = !line.value;
+        if (const auto* note = line.value ? line.value->facets.get<ConfigNote>() : nullptr) {
+            m_surface.ctx().on_enter(face, [weak, place, text = note->text](uint32_t) {
+                if (const auto self = weak.lock()) {
+                    self->m_tip.show(self->m_surface, View::Metrics::of(self->m_surface), place, self->m_box, text);
+                }
+            });
+            m_surface.ctx().on_leave(face, [weak](uint32_t) {
+                if (const auto self = weak.lock()) {
+                    self->m_tip.hide(self->m_surface);
+                }
+            });
+        }
+
+        const bool header = !line.value && !line.action;
         m_surface.ctx().on_press(face, IO::MouseButtons::Left, [weak, path = line.path, header](uint32_t, glm::vec2 at) {
             if (const auto self = weak.lock()) {
                 self->press_row(path, header, at);
@@ -355,6 +404,15 @@ void ConfigView::build_stage()
         return;
     }
     View::label(m_surface, metrics, m_stage_elements, line(metrics.row), value->name);
+    if (const auto* note = value->facets.get<ConfigNote>()) {
+        const float rows = (top - m_stage.min.y) / (metrics.row + metrics.gap.y);
+        const ControlType* choices = names_of(*value);
+        const float reserve = choices && !choices->combines ? static_cast<float>(choices->names.size()) + 1.0F : k_stage_rows;
+        const size_t room = rows > reserve ? static_cast<size_t>(rows - reserve) : 0;
+        for (const auto& text : View::wrapped(metrics, note->text, right - left, std::min(room, k_note_rows))) {
+            View::label(m_surface, metrics, m_stage_elements, line(metrics.row), text, m_look.faded);
+        }
+    }
 
     m_staged_text = value->text();
     if (!value->as<bool>()) {
@@ -554,8 +612,12 @@ void ConfigView::ask_text(const std::string& path)
 
 void ConfigView::press_row(const std::string& path, bool header, glm::vec2 at)
 {
+    const auto all = lines();
+    if (const auto acting = std::ranges::find(all, path, &Line::path); acting != all.end() && acting->action) {
+        acting->action->run();
+        return;
+    }
     if (header) {
-        const auto all = lines();
         const auto found = std::ranges::find(all, path, &Line::path);
         if (found == all.end()) {
             return;
@@ -637,6 +699,12 @@ void ConfigView::scroll(int by)
         m_first = next;
         m_relist = true;
     }
+}
+
+void ConfigView::set_actions(std::vector<ConfigAction> actions)
+{
+    m_actions = std::move(actions);
+    m_reflow = true;
 }
 
 void ConfigView::follow()
@@ -726,6 +794,7 @@ void ConfigView::wipe()
         m_grip->close();
         m_grip.reset();
     }
+    m_tip.hide(m_surface);
     m_surface.destroy(m_stage_elements);
     m_surface.destroy(m_list_elements);
     m_surface.destroy(m_frame);
@@ -789,6 +858,11 @@ ConfigWindow::~ConfigWindow()
 bool ConfigWindow::open() const
 {
     return m_state->surface.is_open();
+}
+
+void ConfigWindow::set_actions(std::vector<ConfigAction> actions)
+{
+    m_state->view->set_actions(std::move(actions));
 }
 
 } // namespace MayaFlux::Yantra::Common

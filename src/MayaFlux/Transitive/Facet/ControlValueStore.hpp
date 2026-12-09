@@ -156,7 +156,7 @@ public:
         C& controls = *storage;
         m_extensions.push_back({ tag<C>(), std::move(storage), &snapshot_of<C> });
 
-        add_members(controls, std::string(short_name(Reflect::Generated::Description<C>::name)) + ".");
+        add_members(controls, std::string(Reflect::unqualified(Reflect::Generated::Description<C>::name)) + ".");
 
         return controls;
     }
@@ -391,12 +391,6 @@ private:
     [[nodiscard]] static std::shared_ptr<const void> snapshot_of(const void* held)
     {
         return std::make_shared<const C>(*static_cast<const C*>(held));
-    }
-
-    [[nodiscard]] static std::string_view short_name(std::string_view qualified) noexcept
-    {
-        const size_t cut = qualified.rfind("::");
-        return cut == std::string_view::npos ? qualified : qualified.substr(cut + 2);
     }
 
     template <typename C>

@@ -32,15 +32,38 @@ using container_family_t = std::conditional_t<std::derived_from<C, Kakshya::Sign
         Kakshya::TensorContainer>>;
 
 /**
+ * @brief Facet key under which channels an operation answered say where each piece laid in them came from.
+ *
+ * One entry for each piece, in the order laid: its [first, end) frames in the answer, then the
+ * [first, end) frames of the input's container it was read from. Pieces may overlap in either, and
+ * a piece may come from the same frames as another. A viewer can show the pieces as regions of the
+ * answer, or place each back where it came from.
+ */
+[[nodiscard]] MAYAFLUX_API const Facet<std::vector<std::pair<std::pair<size_t, size_t>, std::pair<size_t, size_t>>>>& laid_from();
+
+/**
+ * @brief Facet key under which a grain, a region of a group or a segment, keeps the grains it connects to.
+ *
+ * Each entry is the first and the last frame of the stretch of the container a grain covers, as
+ * Region::start_coordinates[0] and end_coordinates[0] say, so a connection is to a stretch and holds
+ * wherever the grains are reordered, repeated, kept or copied. grain_connections() finds the grains of a
+ * list a grain connects to. Operations of Granular read it: a LINKED order walks along it, and a TRAILED
+ * step sounds a grain again as the grains it connects to.
+ */
+[[nodiscard]] MAYAFLUX_API const Facet<std::vector<std::pair<uint64_t, uint64_t>>>& connected_to();
+
+/**
  * @brief Facet key under which a Datum carries a container of family @p F.
+ *
+ * Defined once in DataIO.cpp for each family, so every module reads the same key.
  */
 template <SourceContainer F>
     requires std::same_as<F, container_family_t<F>>
-const Facet<std::shared_ptr<F>>& container_key()
-{
-    static const Facet<std::shared_ptr<F>> key;
-    return key;
-}
+[[nodiscard]] const Facet<std::shared_ptr<F>>& container_key();
+
+extern template MAYAFLUX_API const Facet<std::shared_ptr<Kakshya::SignalSourceContainer>>& container_key<Kakshya::SignalSourceContainer>();
+extern template MAYAFLUX_API const Facet<std::shared_ptr<Kakshya::CompositeContainer>>& container_key<Kakshya::CompositeContainer>();
+extern template MAYAFLUX_API const Facet<std::shared_ptr<Kakshya::TensorContainer>>& container_key<Kakshya::TensorContainer>();
 
 /**
  * @struct Datum

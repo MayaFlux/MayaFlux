@@ -29,6 +29,7 @@ namespace {
     using Container = std::shared_ptr<Kakshya::SignalSourceContainer>;
     using Rows = std::vector<std::vector<double>>;
     using Tensor = std::shared_ptr<Kakshya::TensorContainer>;
+    using Segments = std::vector<Kakshya::RegionSegment>;
 
     constexpr float k_gutter = 14.0F;
     constexpr float k_radius = 5.0F;
@@ -51,7 +52,7 @@ namespace {
     /** The class held by a Datum, as it is written. */
     std::string data_name(std::type_index datum)
     {
-        const std::array<std::pair<std::type_index, std::string_view>, 10> known { {
+        const std::array<std::pair<std::type_index, std::string_view>, 11> known { {
             { typeid(Datum<Data>), "DataVariant" },
             { typeid(Datum<Container>), "container" },
             { typeid(Datum<Eigen::MatrixXd>), "MatrixXd" },
@@ -59,6 +60,7 @@ namespace {
             { typeid(Datum<Rows>), "rows" },
             { typeid(Datum<Kakshya::RegionGroup>), "RegionGroup" },
             { typeid(Datum<Kakshya::Region>), "Region" },
+            { typeid(Datum<Segments>), "segments" },
             { typeid(Datum<Kakshya::CompositeArray>), "CompositeArray" },
             { typeid(Datum<Kakshya::DataVariant>), "one DataVariant" },
             { typeid(Datum<Tensor>), "TensorContainer" },
@@ -96,7 +98,8 @@ namespace {
         };
         return as.template operator()<Data>() || as.template operator()<Container>() || as.template operator()<Eigen::MatrixXd>()
             || as.template operator()<Eigen::VectorXd>() || as.template operator()<Rows>() || as.template operator()<Kakshya::RegionGroup>()
-            || as.template operator()<Kakshya::Region>() || as.template operator()<Kakshya::CompositeArray>();
+            || as.template operator()<Kakshya::Region>() || as.template operator()<Segments>()
+            || as.template operator()<Kakshya::CompositeArray>();
     }
 
     Carried carried(std::any datum)
@@ -113,7 +116,8 @@ namespace {
     {
         const std::type_index holds = datum.type();
         return holds == typeid(Datum<Container>) || holds == typeid(Datum<Data>) || holds == typeid(Datum<Rows>)
-            || holds == typeid(Datum<Kakshya::RegionGroup>) || holds == typeid(Datum<Kakshya::Region>);
+            || holds == typeid(Datum<Kakshya::RegionGroup>) || holds == typeid(Datum<Kakshya::Region>)
+            || holds == typeid(Datum<Segments>);
     }
 
     /**
@@ -184,6 +188,25 @@ namespace {
         if (const auto* region = std::any_cast<Datum<Kakshya::Region>>(&datum)) {
             return wanted == typeid(Datum<Data>) ? with(Datum<Data> { region_samples({ region->data }, held.container) }) : std::any {};
         }
+        if (const auto* segments = std::any_cast<Datum<Segments>>(&datum)) {
+            if (segments->data.empty()) {
+                return {};
+            }
+            std::vector<Kakshya::Region> covered;
+            covered.reserve(segments->data.size());
+            for (const auto& segment : segments->data) {
+                covered.push_back(segment.covered());
+            }
+            if (wanted == typeid(Datum<Data>)) {
+                return with(Datum<Data> { region_samples(covered, held.container) });
+            }
+            if (wanted == typeid(Datum<Kakshya::RegionGroup>)) {
+                Kakshya::RegionGroup group("segments");
+                group.regions = std::move(covered);
+                return with(Datum<Kakshya::RegionGroup> { std::move(group), held.container });
+            }
+            return {};
+        }
         if (datum.type() != typeid(Datum<Container>)) {
             return {};
         }
@@ -208,7 +231,31 @@ namespace {
             group.add_region(whole);
             return with(Datum<Kakshya::RegionGroup> { std::move(group), held.container });
         }
+        if (wanted == typeid(Datum<Segments>)) {
+            return with(Datum<Segments> { Segments { Kakshya::RegionSegment(whole) }, held.container });
+        }
         return {};
+    }
+
+    /** The frames of the regions a datum holds, as region_samples joins them; nothing for any other datum. */
+    std::vector<std::pair<size_t, size_t>> joined_spans(const std::any& datum)
+    {
+        std::vector<std::pair<size_t, size_t>> spans;
+        const auto add = [&spans](const Kakshya::Region& region) {
+            if (!region.start_coordinates.empty() && !region.end_coordinates.empty()) {
+                spans.emplace_back(region.start_coordinates[0], region.end_coordinates[0] + 1);
+            }
+        };
+        if (const auto* group = std::any_cast<Datum<Kakshya::RegionGroup>>(&datum)) {
+            std::ranges::for_each(group->data.regions, add);
+        } else if (const auto* region = std::any_cast<Datum<Kakshya::Region>>(&datum)) {
+            add(region->data);
+        } else if (const auto* segments = std::any_cast<Datum<Segments>>(&datum)) {
+            for (const auto& segment : segments->data) {
+                add(segment.covered());
+            }
+        }
+        return spans;
     }
 
     /** An answer that came without a container keeps the one that was given. */
@@ -254,13 +301,38 @@ namespace {
 
 /** One step's tree in a window, presented once the window has a size. */
 
+const Facet<std::vector<std::pair<size_t, size_t>>>& joined_from()
+{
+    static const Facet<std::vector<std::pair<size_t, size_t>>> key;
+    return key;
+}
+
 OperationsView::OperationsView(Forma::Surface surface, std::shared_ptr<const OperationRegistry> registry,
-    std::vector<ConfigAction> actions)
+    std::vector<ConfigAction> actions, Explain explain)
     : m_surface(std::move(surface))
     , m_registry(registry ? std::move(registry) : std::make_shared<const OperationRegistry>(make_default_registry()))
     , m_actions(std::move(actions))
+    , m_explain(std::move(explain))
+    , m_running([](std::exception_ptr failed) {
+        try {
+            std::rethrow_exception(std::move(failed));
+        } catch (const std::exception& e) {
+            MF_ERROR(Journal::Component::Yantra, Journal::Context::AsyncIO, "OperationsView: what a run answered was not taken: {}", e.what());
+        } catch (...) {
+            MF_ERROR(Journal::Component::Yantra, Journal::Context::AsyncIO, "OperationsView: what a run answered was not taken");
+        }
+    })
 {
     gather();
+}
+
+OperationsView::~OperationsView()
+{
+    if (m_in_flight || !m_waiting.empty()) {
+        MF_WARN(Journal::Component::Yantra, Journal::Context::AsyncIO,
+            "OperationsView: closed with {} run{} unanswered, whose answers are dropped",
+            m_waiting.size() + (m_in_flight ? 1 : 0), m_waiting.size() + (m_in_flight ? 1 : 0) == 1 ? "" : "s");
+    }
 }
 
 void OperationsView::gather()
@@ -326,7 +398,7 @@ bool OperationsView::add(size_t offer)
     m_warned.reset();
     m_dirty = true;
 
-    Picked picked { .name = first.name, .assets = needs_assets(offer) };
+    Picked picked { .name = first.name, .running = { .entry = first }, .assets = needs_assets(offer) };
     for (const auto& entry : forms) {
         picked.forms.push_back({ .entry = entry });
     }
@@ -433,7 +505,11 @@ std::vector<std::string> OperationsView::picked() const
 
 AccessorTree OperationsView::controls(size_t picked) const
 {
-    return picked < m_picked.size() ? m_picked[picked].forms.front().made->second : AccessorTree {};
+    AccessorTree out = picked < m_picked.size() ? m_picked[picked].forms.front().made->second : AccessorTree {};
+    if (m_explain) {
+        m_explain(out);
+    }
+    return out;
 }
 
 void OperationsView::run_as(OperationsAs as)
@@ -534,6 +610,10 @@ std::shared_ptr<ComputeMatrix> OperationsView::matrix() const
             || join<Eigen::MatrixXd, Eigen::MatrixXd>(*out, one.name, operation)
             || join<Rows, Rows>(*out, one.name, operation)
             || join<Kakshya::RegionGroup, Kakshya::RegionGroup>(*out, one.name, operation)
+            || join<Kakshya::RegionGroup, Data>(*out, one.name, operation)
+            || join<Container, Segments>(*out, one.name, operation)
+            || join<Segments, Segments>(*out, one.name, operation)
+            || join<Segments, Data>(*out, one.name, operation)
             || join<Tensor, Tensor>(*out, one.name, operation);
         if (!joined) {
             MF_WARN(Journal::Component::Yantra, Journal::Context::Runtime,
@@ -564,23 +644,28 @@ std::shared_ptr<ComputationGrammar> OperationsView::grammar() const
     return out;
 }
 
-std::any OperationsView::step(Picked& one, const std::any& previous, const std::any& material)
+std::any OperationsView::step(std::vector<Form>& forms, const std::any& previous, const std::any& material,
+    AccessorTree& records)
 {
-    const auto form_taking = [&one](std::type_index wanted) {
-        return std::ranges::find_if(one.forms, [wanted](const Form& held) { return held.entry.input == wanted; });
+    const auto form_taking = [&forms](std::type_index wanted) {
+        return std::ranges::find_if(forms, [wanted](const Form& held) { return held.entry.input == wanted; });
     };
 
     std::any given;
+    std::vector<std::pair<size_t, size_t>> joined;
     auto form = form_taking(previous.type());
-    if (form != one.forms.end()) {
+    if (form != forms.end()) {
         given = previous;
     } else {
         for (const std::type_index wanted : { std::type_index(material.type()), std::type_index(typeid(Datum<Container>)),
                  std::type_index(typeid(Datum<Data>)), std::type_index(typeid(Datum<Kakshya::RegionGroup>)),
-                 std::type_index(typeid(Datum<Kakshya::Region>)) }) {
+                 std::type_index(typeid(Datum<Kakshya::Region>)), std::type_index(typeid(Datum<Segments>)) }) {
             form = form_taking(wanted);
-            if (form != one.forms.end()) {
+            if (form != forms.end()) {
                 given = as_input(wanted, material);
+                if (given.has_value() && wanted == typeid(Datum<Data>)) {
+                    joined = joined_spans(material);
+                }
             }
             if (given.has_value()) {
                 break;
@@ -589,26 +674,33 @@ std::any OperationsView::step(Picked& one, const std::any& previous, const std::
     }
 
     if (!given.has_value()) {
-        std::vector<OperationRegistry::Entry> forms;
-        for (const auto& held : one.forms) {
-            forms.push_back(held.entry);
+        std::vector<OperationRegistry::Entry> entries;
+        for (const auto& held : forms) {
+            entries.push_back(held.entry);
         }
         error<std::runtime_error>(Journal::Component::Yantra, Journal::Context::Runtime, std::source_location::current(),
-            "takes {}, and was given {}", taken_by(forms), data_name(previous.type()));
+            "takes {}, and was given {}", taken_by(entries), data_name(previous.type()));
     }
 
     if (!form->made) {
         form->made = form->entry.make();
     }
-    if (form != one.forms.begin()) {
-        const auto& shown = one.forms.front().made->second;
+    if (form != forms.begin()) {
+        const auto& shown = forms.front().made->second;
         shown.refresh();
         form->made->second.refresh();
         copy_values(shown, form->made->second);
     }
     std::any answer = form->made->first.executor(given, ExecutionContext {});
-    m_records = form->made->first.records(answer);
+    records = form->made->first.records(answer);
     carry(answer, given);
+    if (!joined.empty()) {
+        if (auto* group = std::any_cast<Datum<Kakshya::RegionGroup>>(&answer)) {
+            group->facets.set(joined_from(), std::move(joined));
+        } else if (auto* segments = std::any_cast<Datum<Segments>>(&answer)) {
+            segments->facets.set(joined_from(), std::move(joined));
+        }
+    }
     return answer;
 }
 
@@ -626,7 +718,7 @@ std::any OperationsView::run(const std::any& input)
     std::any material = input;
     for (auto& one : m_picked) {
         try {
-            datum = step(one, datum, material);
+            datum = step(one.forms, datum, material, m_records);
         } catch (const std::exception& e) {
             error<std::runtime_error>(Journal::Component::Yantra, Journal::Context::Runtime,
                 std::source_location::current(), "{}: {}", one.name, e.what());
@@ -638,6 +730,116 @@ std::any OperationsView::run(const std::any& input)
         keep_results(one.name, datum);
     }
     return datum;
+}
+
+OperationsView::Ran OperationsView::run_chain(std::vector<std::pair<std::string, std::vector<Form>>> chain,
+    std::vector<std::any> inputs)
+{
+    Ran ran;
+    for (size_t i = 0; i < inputs.size(); ++i) {
+        const bool last = i + 1 == inputs.size();
+        std::any datum = inputs[i];
+        std::any material = inputs[i];
+        for (auto& [name, forms] : chain) {
+            AccessorTree records;
+            try {
+                datum = step(forms, datum, material, records);
+            } catch (const std::exception& e) {
+                ran.failed = std::format("{}: {}", name, e.what());
+                return ran;
+            } catch (...) {
+                ran.failed = name + " failed";
+                return ran;
+            }
+            if (forms.front().entry.kind != OperationType::ANALYZER && is_material(datum)) {
+                material = datum;
+            }
+            if (last) {
+                ran.steps.emplace_back(name, datum, std::move(records));
+            }
+        }
+        ran.answers.push_back(std::move(datum));
+    }
+    return ran;
+}
+
+void OperationsView::run_async(std::vector<std::any> inputs, Answered then)
+{
+    if (m_in_flight) {
+        m_waiting.emplace_back(std::move(inputs), std::move(then));
+        say(std::format("running, {} waiting", m_waiting.size()));
+        return;
+    }
+    start(std::move(inputs), std::move(then));
+}
+
+void OperationsView::start(std::vector<std::any> inputs, Answered then)
+{
+    if (m_picked.empty()) {
+        say("nothing is picked");
+        return;
+    }
+    std::vector<std::pair<std::string, std::vector<Form>>> chain;
+    for (auto& one : m_picked) {
+        if (!one.running.made) {
+            try {
+                one.running.made = one.running.entry.make();
+            } catch (const std::exception& e) {
+                say(std::format("{} could not be made: {}", one.name, e.what()));
+                MF_ERROR(Journal::Component::Yantra, Journal::Context::Runtime, "OperationsView: {}", m_said);
+                return;
+            }
+        }
+        const auto& shown = one.forms.front().made->second;
+        shown.refresh();
+        one.running.made->second.refresh();
+        copy_values(shown, one.running.made->second);
+
+        std::vector<Form> forms { one.running };
+        for (size_t i = 1; i < one.forms.size(); ++i) {
+            forms.push_back({ .entry = one.forms[i].entry });
+        }
+        chain.emplace_back(one.name, std::move(forms));
+    }
+    m_in_flight = true;
+    say(std::format("running {}", m_picked.back().name));
+    m_running.submit(std::async(std::launch::async,
+                         [chain = std::move(chain), inputs = std::move(inputs)]() mutable {
+                             return run_chain(std::move(chain), std::move(inputs));
+                         }),
+        [this, then = std::move(then)](Ran&& done) { land(std::move(done), then); });
+}
+
+void OperationsView::land(Ran&& done, const Answered& then)
+{
+    m_in_flight = false;
+    m_results.clear();
+    m_trees.clear();
+    m_said.clear();
+    m_dirty = true;
+    for (auto& [name, datum, records] : done.steps) {
+        keep_numbers(name, datum);
+        m_records = std::move(records);
+        keep_results(name, datum);
+    }
+    if (!done.failed.empty()) {
+        MF_ERROR(Journal::Component::Yantra, Journal::Context::Runtime, "OperationsView: {}", done.failed);
+        say(std::move(done.failed));
+        return;
+    }
+    if (then) {
+        then(std::move(done.answers));
+    }
+}
+
+void OperationsView::hand_back()
+{
+    static_cast<void>(m_running.hand_back());
+    if (!m_in_flight && !m_waiting.empty()) {
+        auto [inputs, then] = std::move(m_waiting.front());
+        m_waiting.pop_front();
+        start(std::move(inputs), std::move(then));
+    }
 }
 
 void OperationsView::keep_results(const std::string& name, const std::any& answer)
@@ -679,6 +881,18 @@ void OperationsView::keep_results(const std::string& name, const std::any& answe
         tree.add(accessor<Spans>([spans]() -> std::optional<Spans> { return *spans; }, {}, "regions"));
     }
 
+    if (const auto* segments = std::any_cast<Datum<Segments>>(&answer)) {
+        using Spans = std::vector<std::pair<uint64_t, uint64_t>>;
+        auto spans = std::make_shared<Spans>();
+        for (const auto& segment : segments->data) {
+            const auto covered = segment.covered();
+            if (!covered.start_coordinates.empty() && !covered.end_coordinates.empty()) {
+                spans->emplace_back(covered.start_coordinates[0], covered.end_coordinates[0]);
+            }
+        }
+        tree.add(accessor<Spans>([spans]() -> std::optional<Spans> { return *spans; }, {}, "segments"));
+    }
+
     tree.trees = std::exchange(m_records, {}).trees;
     if (const auto* records = std::any_cast<Datum<Kakshya::CompositeArray>>(&answer)) {
         tree.trees.push_back(members(records->data));
@@ -688,7 +902,11 @@ void OperationsView::keep_results(const std::string& name, const std::any& answe
 
 AccessorTree OperationsView::results(size_t picked) const
 {
-    return picked < m_trees.size() ? m_trees[picked] : AccessorTree {};
+    AccessorTree out = picked < m_trees.size() ? m_trees[picked] : AccessorTree {};
+    if (m_explain) {
+        m_explain(out);
+    }
+    return out;
 }
 
 bool OperationsView::show_results(size_t picked)
@@ -818,6 +1036,7 @@ void OperationsView::draw_offers(const Kinesis::AABB2D& box)
     const float row = metrics.row + 8.0F * metrics.pixel.y;
 
     m_elements.push_back(Pastelle::framed(m_surface, box, k_clear, m_look.edge, k_radius));
+    m_tip.hide(m_surface);
     const float top = box.max.y - gutter.y;
     const float close_wide = metrics.width_of("close") + gutter.x;
     press({ .min = { box.max.x - gutter.x - close_wide, top - row }, .max = { box.max.x - gutter.x, top } },
@@ -861,6 +1080,14 @@ void OperationsView::draw_offers(const Kinesis::AABB2D& box)
         }
     }
 
+    std::vector<bool> offers;
+    offers.reserve(lines.size());
+    for (const auto& line : lines) {
+        offers.push_back(line.second.has_value());
+    }
+    const std::vector<bool> shaded = View::shaded_rows(offers);
+    const glm::vec4 shade = glm::mix(m_look.ground, m_look.control, 0.55F);
+
     m_rows = lines.size();
     m_fit = static_cast<size_t>(std::max(std::floor(list.height() / row), 1.0F));
     m_first = std::min(m_first, m_rows > m_fit ? m_rows - m_fit : size_t { 0 });
@@ -889,7 +1116,8 @@ void OperationsView::draw_offers(const Kinesis::AABB2D& box)
         const uint32_t face = m_elements.emplace_back(Pastelle::framed(m_surface, place,
             !offer       ? m_look.control
                 : warned ? m_look.chosen_wash
-                         : k_clear,
+                : shaded[i] ? shade
+                            : k_clear,
             warned ? m_look.chosen_edge : k_clear, k_radius));
         m_surface.layer().set_interactive(face, true);
         m_surface.ctx().on_scroll(face, wheel);
@@ -915,6 +1143,18 @@ void OperationsView::draw_offers(const Kinesis::AABB2D& box)
         }
 
         const auto& entry = m_offers[*offer].front();
+        const std::string says = std::format("{} takes {} and gives {}.{}", entry.name, taken_by(m_offers[*offer]), data_name(entry.output),
+            entry.assets.empty() ? "" : entry.missing_assets().empty() ? " Its weights are there." : " Its weights are missing.");
+        m_surface.ctx().on_enter(face, [weak, place, box, says](uint32_t) {
+            if (const auto self = weak.lock()) {
+                self->m_tip.show(self->m_surface, View::Metrics::of(self->m_surface), place, box, says);
+            }
+        });
+        m_surface.ctx().on_leave(face, [weak](uint32_t) {
+            if (const auto self = weak.lock()) {
+                self->m_tip.hide(self->m_surface);
+            }
+        });
         m_surface.ctx().on_press(face, IO::MouseButtons::Left, [weak, picked = *offer](uint32_t, glm::vec2) {
             if (const auto self = weak.lock()) {
                 self->pick_offer(picked);
@@ -972,6 +1212,22 @@ void OperationsView::draw_picked(const Kinesis::AABB2D& box)
             self.m_adding = true;
             self.m_first = 0;
         });
+
+    if (m_scope) {
+        m_scope_drawn = m_scope();
+        const float from = box.min.x + 2.0F * gutter.x + metrics.width_of("add operation") + metrics.gap.x;
+        const Kinesis::AABB2D track { .min = { from, top - 0.75F * row }, .max = { box.max.x - gutter.x, top - 0.25F * row } };
+        if (track.width() > 2.0F * metrics.pixel.x) {
+            const float first = std::clamp(m_scope_drawn.first, 0.0F, 1.0F);
+            const float last = std::clamp(m_scope_drawn.second, first, 1.0F);
+            const float wide = track.width();
+            const Kinesis::AABB2D part { .min = { track.min.x + first * wide, track.min.y },
+                .max = { std::max(track.min.x + last * wide, track.min.x + first * wide + metrics.pixel.x), track.max.y } };
+            m_elements.push_back(Pastelle::framed(m_surface, track, k_clear, m_look.edge, k_radius));
+            m_elements.push_back(Pastelle::framed(m_surface, part, m_look.chosen, m_look.chosen, k_radius));
+            m_parts.add("scope", track);
+        }
+    }
 
     if (m_picked.empty()) {
         View::label(m_surface, metrics, m_elements,
@@ -1135,7 +1391,7 @@ void OperationsView::draw_bar(const Kinesis::AABB2D& box)
         });
     }
     for (const auto& action : m_actions) {
-        press(next(action.name), action.name, action.name, false, [run = action.run](OperationsView&) {
+        press(next(action.name), action.name, action.name, action.on, [run = action.run](OperationsView&) {
             if (run) {
                 run();
             }
@@ -1166,7 +1422,7 @@ void OperationsView::draw_config(const Kinesis::AABB2D& box)
         return;
     }
     if (!m_config) {
-        m_config = std::make_shared<ConfigView>(m_surface, m_picked[m_chosen].forms.front().made->second);
+        m_config = std::make_shared<ConfigView>(m_surface, controls(m_chosen));
         m_config->build(box);
         m_config_of = wanted;
     } else if (resized) {
@@ -1184,10 +1440,19 @@ void OperationsView::drop_config()
     m_config_of.clear();
 }
 
+void OperationsView::set_actions(std::vector<ConfigAction> actions)
+{
+    m_actions = std::move(actions);
+    m_dirty = true;
+}
+
 void OperationsView::follow()
 {
     if (!m_built) {
         return;
+    }
+    if (m_scope && m_scope() != m_scope_drawn) {
+        m_dirty = true;
     }
     if (std::exchange(m_dirty, false)) {
         build(m_box);
@@ -1195,6 +1460,12 @@ void OperationsView::follow()
     if (m_config) {
         m_config->follow();
     }
+}
+
+void OperationsView::set_scope(Scope scope)
+{
+    m_scope = std::move(scope);
+    m_dirty = true;
 }
 
 std::optional<Kinesis::AABB2D> OperationsView::area(std::string_view part) const
@@ -1219,6 +1490,7 @@ void OperationsView::clear()
 
 void OperationsView::wipe()
 {
+    m_tip.hide(m_surface);
     m_surface.destroy(m_elements);
     m_parts.clear();
     m_built = false;
@@ -1236,6 +1508,7 @@ struct OperationsWindow::State {
 
     void tick()
     {
+        view->hand_back();
         const auto extent = surface.extent();
         if (!surface.is_open() || extent.x == 0 || extent.y == 0) {
             return;
@@ -1250,7 +1523,7 @@ struct OperationsWindow::State {
 };
 
 OperationsWindow::OperationsWindow(std::shared_ptr<const OperationRegistry> registry,
-    std::vector<ConfigAction> actions, const std::string& title)
+    std::vector<ConfigAction> actions, const std::string& title, OperationsView::Explain explain)
 {
     static uint64_t next {};
     const uint64_t number = next++;
@@ -1258,7 +1531,7 @@ OperationsWindow::OperationsWindow(std::shared_ptr<const OperationRegistry> regi
         Core::WindowCreateInfo { .title = number ? std::format("{} ({})", title, number + 1) : title, .width = 1500, .height = 900 },
         std::format("operations_view_{}", number));
     m_state = std::make_shared<State>(State { .surface = surface,
-        .view = std::make_shared<OperationsView>(surface, std::move(registry), std::move(actions)) });
+        .view = std::make_shared<OperationsView>(surface, std::move(registry), std::move(actions), std::move(explain)) });
     m_state->anchor = m_state->surface.each_frame("operations_window", [weak = std::weak_ptr<State>(m_state)] {
         if (const auto state = weak.lock()) {
             state->tick();

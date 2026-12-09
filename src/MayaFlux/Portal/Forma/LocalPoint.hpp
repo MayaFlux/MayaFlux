@@ -62,4 +62,31 @@ namespace MayaFlux::Portal::Forma {
     const std::shared_ptr<const Kinesis::BoxHierarchy>& hierarchy,
     Kinesis::AABB2D bounds);
 
+/**
+ * @brief An Element::to_local for a set of points: hits where the pointer's ray
+ *        passes within a tolerance of one of them.
+ *
+ * The result's x and y are the screen position itself and z is the distance
+ * along the pointer ray to the point found, so the set competes by depth with
+ * every other element. A callback finds the point again with
+ * Kinesis::ray_nearest() on the same ray. Give the host element bounds that
+ * hold the whole screen, such as Surface::full().
+ *
+ * @code
+ * host.with_bounds(surface.full())
+ *     .with_to_local(points_to_local(view, [] { return glm::mat4(1.0F); }, positions, 0.05F));
+ * @endcode
+ *
+ * @param view      View the points are seen with, read on each event.
+ * @param model     Placement of the points, read on each event.
+ * @param points    Positions before the placement, read on each event, so moving
+ *                  them in place moves what is hit.
+ * @param tolerance Farthest a point may be from the ray, in the units of the positions.
+ */
+[[nodiscard]] MAYAFLUX_API std::function<std::optional<glm::vec3>(glm::vec2)> points_to_local(
+    std::function<Kinesis::ViewTransform()> view,
+    std::function<glm::mat4()> model,
+    const std::shared_ptr<const std::vector<glm::vec3>>& points,
+    float tolerance);
+
 } // namespace MayaFlux::Portal::Forma

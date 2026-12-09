@@ -786,6 +786,31 @@ std::vector<size_t> peak_positions(std::span<const double> data, double threshol
     return pos;
 }
 
+std::vector<size_t> trough_positions(std::span<const double> data, size_t min_distance)
+{
+    if (data.size() < 3)
+        return {};
+
+    std::vector<size_t> candidates;
+    for (size_t i = 1; i + 1 < data.size(); ++i) {
+        if (data[i] <= data[i - 1] && data[i] <= data[i + 1])
+            candidates.push_back(i);
+    }
+    std::ranges::stable_sort(candidates, {}, [data](size_t i) { return data[i]; });
+
+    const size_t gap = std::max<size_t>(min_distance, 1);
+    std::set<size_t> kept;
+    for (const size_t i : candidates) {
+        const auto after = kept.lower_bound(i);
+        if (after != kept.end() && *after - i < gap)
+            continue;
+        if (after != kept.begin() && i - *std::prev(after) < gap)
+            continue;
+        kept.insert(i);
+    }
+    return { kept.begin(), kept.end() };
+}
+
 std::vector<size_t> onset_peaks(std::span<const double> flux, uint32_t hop_size, double threshold)
 {
     if (flux.empty())
@@ -843,6 +868,100 @@ std::vector<size_t> onset_positions(std::span<const double> data, uint32_t windo
     }
 
     return onset_peaks(flux, hop_size, threshold);
+}
+
+// ============================================================================
+// Matching projections
+// ============================================================================
+
+std::vector<double> exponential_tilt(
+    std::span<const double> series,
+    std::span<const double> rows,
+    std::span<const double> targets,
+    double most)
+{
+    const size_t n = series.size();
+    const size_t m = targets.size();
+    std::vector<double> factors(n, 1.0);
+    if (n == 0 || m == 0 || rows.size() != n * m || !(most >= 0.0)) {
+        return factors;
+    }
+
+    Eigen::VectorXd s(static_cast<Eigen::Index>(n));
+    for (size_t k = 0; k < n; ++k) {
+        s(static_cast<Eigen::Index>(k)) = std::isfinite(series[k]) ? std::max(series[k], 0.0) : 0.0;
+    }
+    const double total = s.sum();
+    if (!(total > 0.0)) {
+        return factors;
+    }
+    s /= total;
+
+    Eigen::MatrixXd w(static_cast<Eigen::Index>(m), static_cast<Eigen::Index>(n));
+    Eigen::VectorXd t(static_cast<Eigen::Index>(m));
+    for (size_t r = 0; r < m; ++r) {
+        double scale = 0.0;
+        for (size_t k = 0; k < n; ++k) {
+            scale = std::max(scale, std::abs(rows[r * n + k]));
+        }
+        const bool usable = scale > 0.0 && std::isfinite(scale) && std::isfinite(targets[r]);
+        for (size_t k = 0; k < n; ++k) {
+            w(static_cast<Eigen::Index>(r), static_cast<Eigen::Index>(k)) = usable ? rows[r * n + k] / scale : 0.0;
+        }
+        t(static_cast<Eigen::Index>(r)) = usable ? targets[r] / (scale * total) : 0.0;
+    }
+
+    const auto dual = [&](const Eigen::VectorXd& lambda, Eigen::VectorXd& q, double& entropy) {
+        const Eigen::VectorXd exponent = w.transpose() * lambda;
+        q = s.array() * exponent.array().exp();
+        entropy = q.dot(exponent) - q.sum() + 1.0;
+        return q.sum() - lambda.dot(t);
+    };
+
+    Eigen::VectorXd lambda = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(m));
+    Eigen::VectorXd q;
+    double entropy = 0.0;
+    double value = dual(lambda, q, entropy);
+    double damping = -1.0;
+    constexpr uint32_t k_steps = 200;
+    constexpr uint32_t k_tries = 60;
+    const Eigen::MatrixXd identity = Eigen::MatrixXd::Identity(static_cast<Eigen::Index>(m), static_cast<Eigen::Index>(m));
+    for (uint32_t step = 0; step < k_steps; ++step) {
+        const Eigen::VectorXd gradient = w * q - t;
+        if (gradient.lpNorm<Eigen::Infinity>() <= 1e-12) {
+            break;
+        }
+        const Eigen::MatrixXd hessian = w * q.asDiagonal() * w.transpose();
+        if (damping < 0.0) {
+            damping = 1e-3 * std::max(hessian.trace() / static_cast<double>(m), 1e-300);
+        }
+
+        bool moved = false;
+        for (uint32_t tries = 0; tries < k_tries; ++tries, damping *= 10.0) {
+            const Eigen::VectorXd next = lambda - (hessian + damping * identity).ldlt().solve(gradient);
+            Eigen::VectorXd q_next;
+            double next_entropy = 0.0;
+            const double next_value = dual(next, q_next, next_entropy);
+            if (std::isfinite(next_value) && next_value < value && next_entropy <= most) {
+                lambda = next;
+                q = std::move(q_next);
+                value = next_value;
+                entropy = next_entropy;
+                damping = std::max(damping / 10.0, 1e-15);
+                moved = true;
+                break;
+            }
+        }
+        if (!moved) {
+            break;
+        }
+    }
+
+    const Eigen::VectorXd exponent = w.transpose() * lambda;
+    for (size_t k = 0; k < n; ++k) {
+        factors[k] = std::exp(exponent(static_cast<Eigen::Index>(k)));
+    }
+    return factors;
 }
 
 } // namespace MayaFlux::Kinesis::Discrete

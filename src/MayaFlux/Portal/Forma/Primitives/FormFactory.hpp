@@ -104,6 +104,26 @@ template <typename T>
 }
 
 /**
+ * @brief Produce a Form::wire that moves one of a set of points held in the unit square of @p bounds.
+ *
+ * A press grabs the point nearest it within @p radius, the earlier on a tie, a
+ * drag moves that point clamped to @p bounds, and the release lets go. A press
+ * that reaches none grabs nothing. Whatever draws the points is the caller's.
+ *
+ * @param bounds      NDC region the unit square is mapped onto.
+ * @param radius      Farthest NDC distance from a point at which a press grabs it.
+ * @param picked      Told on every press which point it grabbed, or nothing.
+ * @param live_offset Optional. Current translation of the drawn area.
+ * @param btn         Mouse button that grabs.
+ */
+[[nodiscard]] MAYAFLUX_API Form<std::vector<glm::vec2>>::Wire grab_nearest(
+    Kinesis::AABB2D bounds,
+    float radius,
+    std::function<void(std::optional<size_t>)> picked = {},
+    const std::function<glm::vec2()>& live_offset = {},
+    IO::MouseButtons btn = IO::MouseButtons::Left);
+
+/**
  * @brief Produce a Form::wire that writes the cursor position on hover.
  *
  * No button held. For geometry whose value is an NDC position rather than
@@ -572,5 +592,19 @@ template <typename T>
  * @param radius Corner radius in pixels.
  */
 [[nodiscard]] MAYAFLUX_API GeometryFn<std::vector<float>> tinted_boxes(glm::vec2 pixel, float radius);
+
+/**
+ * @brief Boxes that each show part of an image bound with Layer::bind_picture. TRIANGLE_LIST.
+ *
+ * The state is twelve floats a box: left, right, bottom, top, then the part of the
+ * image shown as left, right, top and bottom in the image's own 0 to 1 (so 0, 1, 0, 1
+ * is the whole of it, with its top edge up), then the index bind_picture gave, and
+ * last red, green and blue, which the image is multiplied by (1, 1, 1 shows it as it
+ * is). The image's own alpha is kept. An empty state draws nothing.
+ *
+ * Draws only on a surface's own batch, where the slots are, and shares it with every other
+ * shape of the layer.
+ */
+[[nodiscard]] MAYAFLUX_API GeometryFn<std::vector<float>> pictured_boxes();
 
 } // namespace MayaFlux::Portal::Forma::Geometry

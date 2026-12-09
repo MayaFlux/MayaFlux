@@ -87,7 +87,7 @@ struct RenderFlow::PipelineKeyHash {
 };
 
 struct RenderFlow::SharedPipelines {
-    std::unordered_map<PipelineKey, std::weak_ptr<PipelineState>, PipelineKeyHash> entries;
+    Memory::SnapshotCell<std::unordered_map<PipelineKey, std::weak_ptr<PipelineState>, PipelineKeyHash>> entries;
 };
 
 RenderFlow::RenderFlow()
@@ -221,11 +221,11 @@ void RenderFlow::shutdown()
         return;
     }
 
-    m_resolve_pipelines.clear();
+    m_resolve_pipelines.reset();
 
     cleanup_pipelines();
 
-    m_window_associations.clear();
+    m_window_associations.reset();
 
     m_shader_foundry = nullptr;
     m_display_service = nullptr;
@@ -600,16 +600,18 @@ RenderPipelineID RenderFlow::create_pipeline(
     pipeline_key.finalize();
 
     auto& shared_entries = m_shared_pipelines->entries;
-    if (auto cached = shared_entries.find(pipeline_key); cached != shared_entries.end()) {
-        if (auto shared = cached->second.lock()) {
-            const auto shared_id = m_next_pipeline_id.fetch_add(1);
-            m_pipelines[shared_id] = std::move(shared);
-            MF_INFO(Journal::Component::Portal, Journal::Context::Rendering,
-                "Graphics pipeline cache HIT (ID: {}, {} IDs share this state, {} unique states)",
-                shared_id, m_pipelines[shared_id].use_count(), shared_entries.size());
-            return shared_id;
+    std::shared_ptr<PipelineState> shared;
+    if (const auto entries = shared_entries.read()) {
+        if (const auto cached = entries->find(pipeline_key); cached != entries->end()) {
+            shared = cached->second.lock();
         }
-        shared_entries.erase(cached);
+    }
+    if (shared) {
+        const auto shared_id = m_next_pipeline_id.fetch_add(1);
+        Memory::put_in(m_pipelines, shared_id, shared);
+        MF_INFO(Journal::Component::Portal, Journal::Context::Rendering,
+            "Graphics pipeline cache HIT (ID: {})", shared_id);
+        return shared_id;
     }
 
     auto device = m_shader_foundry->get_device();
@@ -675,29 +677,50 @@ RenderPipelineID RenderFlow::create_pipeline(
     }
     state->layout = pipeline->get_layout();
     state->push_constant_stages = push_constant_stages;
-    shared_entries.insert_or_assign(std::move(pipeline_key), state);
-    m_pipelines[pipeline_id] = std::move(state);
+
+    std::shared_ptr<PipelineState> kept;
+    size_t unique_states = 0;
+    shared_entries.update([&kept, &unique_states, &pipeline_key, &state](auto& entries) {
+        if (const auto cached = entries.find(pipeline_key); cached != entries.end()) {
+            if (auto live = cached->second.lock()) {
+                kept = std::move(live);
+                return false;
+            }
+        }
+        std::erase_if(entries, [](const auto& entry) { return entry.second.expired(); });
+        kept = state;
+        entries.insert_or_assign(pipeline_key, state);
+        unique_states = entries.size();
+        return true;
+    });
+    Memory::put_in(m_pipelines, pipeline_id, kept);
+
+    if (kept != state) {
+        MF_INFO(Journal::Component::Portal, Journal::Context::Rendering,
+            "Graphics pipeline made meanwhile on another thread, sharing it (ID: {})", pipeline_id);
+        return pipeline_id;
+    }
 
     MF_INFO(Journal::Component::Portal, Journal::Context::Rendering,
         "Graphics pipeline cache MISS, created (ID: {}, {} color attachments, {} unique states)",
-        pipeline_id, color_formats.size(), shared_entries.size());
+        pipeline_id, color_formats.size(), unique_states);
 
     return pipeline_id;
 }
 
 void RenderFlow::destroy_pipeline(RenderPipelineID pipeline_id)
 {
-    auto it = m_pipelines.find(pipeline_id);
-    if (it == m_pipelines.end()) {
+    if (!Memory::take_from(m_pipelines, pipeline_id)) {
         return;
     }
 
-    m_pipelines.erase(it);
-    std::erase_if(m_shared_pipelines->entries,
-        [](const auto& entry) { return entry.second.expired(); });
-
     MF_DEBUG(Journal::Component::Portal, Journal::Context::Rendering,
         "Destroyed graphics pipeline (ID: {})", pipeline_id);
+}
+
+std::shared_ptr<RenderFlow::PipelineState> RenderFlow::find_pipeline(RenderPipelineID pipeline_id) const
+{
+    return Memory::find_in(m_pipelines, pipeline_id).value_or(nullptr);
 }
 
 RenderFlow::PipelineState::~PipelineState()
@@ -719,8 +742,8 @@ RenderFlow::PipelineState::~PipelineState()
 
 void RenderFlow::cleanup_pipelines()
 {
-    m_shared_pipelines->entries.clear();
-    m_pipelines.clear();
+    m_shared_pipelines->entries.reset();
+    m_pipelines.reset();
 
     MF_DEBUG(Journal::Component::Portal, Journal::Context::Rendering,
         "Cleaned up all graphics pipelines");
@@ -729,11 +752,8 @@ void RenderFlow::cleanup_pipelines()
 vk::DescriptorSetLayout RenderFlow::get_view_transform_layout(
     RenderPipelineID pipeline_id) const
 {
-    auto it = m_pipelines.find(pipeline_id);
-    if (it == m_pipelines.end()) {
-        return {};
-    }
-    return it->second->view_transform_layout;
+    const auto pipeline = find_pipeline(pipeline_id);
+    return pipeline ? pipeline->view_transform_layout : vk::DescriptorSetLayout {};
 }
 
 //==============================================================================
@@ -769,15 +789,17 @@ void RenderFlow::begin_rendering(
         return;
     }
 
-    auto it = m_window_associations.find(window);
-    if (it == m_window_associations.end()) {
+    auto association = find_window(window);
+    if (!association) {
         MF_WARN(Journal::Component::Portal, Journal::Context::Rendering,
             "Window '{}' not registered for rendering. "
             "Call register_window_for_rendering() first.",
             window->get_create_info().title);
-        m_window_associations.emplace(window, WindowRenderAssociation { .window = window, .swapchain_image = swapchain_image });
-    } else {
-        it->second.swapchain_image = swapchain_image;
+        add_window(window);
+        association = find_window(window);
+    }
+    if (association) {
+        association->swapchain_image = swapchain_image;
     }
 
     if (!m_display_service) {
@@ -917,8 +939,8 @@ void RenderFlow::end_rendering(
 
     release_draw_inputs(cmd_id);
 
-    auto it = m_window_associations.find(window);
-    if (it == m_window_associations.end() || !it->second.swapchain_image) {
+    const auto association = find_window(window);
+    if (!association || !association->swapchain_image) {
         MF_RT_ERROR(Journal::Component::Portal, Journal::Context::Rendering,
             "No swapchain image tracked for window '{}'",
             window->get_create_info().title);
@@ -930,7 +952,7 @@ void RenderFlow::end_rendering(
     post_barrier.newLayout = vk::ImageLayout::ePresentSrcKHR;
     post_barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     post_barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    post_barrier.image = it->second.swapchain_image;
+    post_barrier.image = association->swapchain_image;
     post_barrier.subresourceRange.aspectMask = vk::ImageAspectFlagBits::eColor;
     post_barrier.subresourceRange.baseMipLevel = 0;
     post_barrier.subresourceRange.levelCount = 1;
@@ -946,7 +968,7 @@ void RenderFlow::end_rendering(
     post_dependency.pImageMemoryBarriers = &post_barrier;
     cmd.pipelineBarrier2(post_dependency);
 
-    it->second.swapchain_image = nullptr;
+    association->swapchain_image = nullptr;
 
     MF_TRACE(Journal::Component::Portal, Journal::Context::Rendering,
         "Ended dynamic rendering for window '{}'",
@@ -1236,9 +1258,15 @@ CommandBufferID RenderFlow::record_resolve(
 
     const std::tuple key { vertex, fragment, std::vector<vk::Format>(colors.begin(), colors.end()) };
     const auto& formats = std::get<2>(key);
-    auto held = std::ranges::find_if(m_resolve_pipelines, [&key](const auto& entry) { return entry.first == key; });
+    const auto matches = [&key](const auto& entry) { return entry.first == key; };
+    RenderPipelineID held = INVALID_RENDER_PIPELINE;
+    if (const auto resolves = m_resolve_pipelines.read()) {
+        if (const auto found = std::ranges::find_if(*resolves, matches); found != resolves->end()) {
+            held = found->second;
+        }
+    }
 
-    if (held == m_resolve_pipelines.end()) {
+    if (held == INVALID_RENDER_PIPELINE) {
         RenderPipelineConfig config;
         config.vertex_shader = m_shader_foundry->load_shader(vertex, ShaderStage::VERTEX);
         config.fragment_shader = m_shader_foundry->load_shader(fragment, ShaderStage::FRAGMENT);
@@ -1270,7 +1298,20 @@ CommandBufferID RenderFlow::record_resolve(
         if (pipeline == INVALID_RENDER_PIPELINE) {
             return INVALID_COMMAND_BUFFER;
         }
-        held = m_resolve_pipelines.insert(m_resolve_pipelines.end(), { key, pipeline });
+        m_resolve_pipelines.update([&held, &key, &matches, pipeline](auto& resolves) {
+            if (const auto found = std::ranges::find_if(resolves, matches); found != resolves.end()) {
+                held = found->second;
+                return false;
+            }
+            held = pipeline;
+            resolves.emplace_back(key, pipeline);
+            return true;
+        });
+        if (held != pipeline) {
+            destroy_pipeline(pipeline);
+            m_shader_foundry->destroy_shader(config.vertex_shader);
+            m_shader_foundry->destroy_shader(config.fragment_shader);
+        }
     }
 
     const auto cmd_id = m_shader_foundry->begin_secondary_commands(std::span<const vk::Format> { formats });
@@ -1278,7 +1319,7 @@ CommandBufferID RenderFlow::record_resolve(
 
     cmd.setViewport(0, vk::Viewport { 0.0F, 0.0F, static_cast<float>(width), static_cast<float>(height), 0.0F, 1.0F });
     cmd.setScissor(0, vk::Rect2D { {}, { width, height } });
-    bind_pipeline(cmd_id, held->second);
+    bind_pipeline(cmd_id, held);
 
     const auto sampler = get_sampler_factory().get_or_create(SamplerPresets::nearest_clamped());
     std::vector<vk::DescriptorImageInfo> images(reads.size());
@@ -1294,7 +1335,7 @@ CommandBufferID RenderFlow::record_resolve(
         writes[index].pImageInfo = &images[index];
         m_shader_foundry->hold_image(cmd_id, image);
     }
-    push_descriptors(cmd_id, held->second, writes);
+    push_descriptors(cmd_id, held, writes);
     draw(cmd_id, 3);
 
     m_shader_foundry->end_commands(cmd_id);
@@ -1411,8 +1452,8 @@ Core::TimelinePoint RenderFlow::draw_image_target_split(
 
 void RenderFlow::bind_pipeline(CommandBufferID cmd_id, RenderPipelineID pipeline_id)
 {
-    auto pipeline_it = m_pipelines.find(pipeline_id);
-    if (pipeline_it == m_pipelines.end()) {
+    const auto pipeline = find_pipeline(pipeline_id);
+    if (!pipeline) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::Rendering,
             "Invalid pipeline ID: {}", pipeline_id);
         return;
@@ -1425,7 +1466,7 @@ void RenderFlow::bind_pipeline(CommandBufferID cmd_id, RenderPipelineID pipeline
         return;
     }
 
-    pipeline_it->second->pipeline->bind(cmd);
+    pipeline->pipeline->bind(cmd);
 }
 
 void RenderFlow::bind_vertex_buffers(
@@ -1470,12 +1511,12 @@ std::optional<uint32_t> RenderFlow::first_unwritten_push_binding(
     RenderPipelineID pipeline_id,
     const std::vector<vk::WriteDescriptorSet>& writes) const
 {
-    const auto pipeline_it = m_pipelines.find(pipeline_id);
-    if (pipeline_it == m_pipelines.end() || !pipeline_it->second->push_set) {
+    const auto pipeline = find_pipeline(pipeline_id);
+    if (!pipeline || !pipeline->push_set) {
         return std::nullopt;
     }
 
-    for (const uint32_t required : pipeline_it->second->push_required) {
+    for (const uint32_t required : pipeline->push_required) {
         const bool written = std::ranges::any_of(writes, [required](const vk::WriteDescriptorSet& write) {
             return write.dstBinding == required;
         });
@@ -1493,14 +1534,14 @@ void RenderFlow::push_descriptors(
     const std::vector<vk::WriteDescriptorSet>& writes,
     std::span<const SlotLease> leases)
 {
-    auto pipeline_it = m_pipelines.find(pipeline_id);
-    if (pipeline_it == m_pipelines.end()) {
+    const auto pipeline = find_pipeline(pipeline_id);
+    if (!pipeline) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::Rendering,
             "Invalid pipeline ID: {}", pipeline_id);
         return;
     }
 
-    if (!pipeline_it->second->push_set) {
+    if (!pipeline->push_set) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::Rendering,
             "Pipeline {} has no push descriptor set", pipeline_id);
         return;
@@ -1513,7 +1554,7 @@ void RenderFlow::push_descriptors(
         return;
     }
 
-    pipeline_it->second->pipeline->push_descriptors(cmd, *pipeline_it->second->push_set, writes);
+    pipeline->pipeline->push_descriptors(cmd, *pipeline->push_set, writes);
 
     for (const auto& lease : leases) {
         m_shader_foundry->hold_until_complete(cmd_id, lease);
@@ -1526,8 +1567,8 @@ void RenderFlow::bind_descriptor_sets(
     const std::vector<DescriptorSetID>& descriptor_sets,
     uint32_t first_set)
 {
-    auto pipeline_it = m_pipelines.find(pipeline_id);
-    if (pipeline_it == m_pipelines.end()) {
+    const auto pipeline = find_pipeline(pipeline_id);
+    if (!pipeline) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::Rendering,
             "Invalid pipeline ID: {}", pipeline_id);
         return;
@@ -1548,7 +1589,7 @@ void RenderFlow::bind_descriptor_sets(
 
     cmd.bindDescriptorSets(
         vk::PipelineBindPoint::eGraphics,
-        pipeline_it->second->layout,
+        pipeline->layout,
         first_set,
         vk_sets,
         nullptr);
@@ -1561,8 +1602,8 @@ void RenderFlow::push_constants(
     size_t size,
     uint32_t offset)
 {
-    auto pipeline_it = m_pipelines.find(pipeline_id);
-    if (pipeline_it == m_pipelines.end()) {
+    const auto pipeline = find_pipeline(pipeline_id);
+    if (!pipeline) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::Rendering,
             "Invalid pipeline ID: {}", pipeline_id);
         return;
@@ -1576,8 +1617,8 @@ void RenderFlow::push_constants(
     }
 
     cmd.pushConstants(
-        pipeline_it->second->layout,
-        pipeline_it->second->push_constant_stages,
+        pipeline->layout,
+        pipeline->push_constant_stages,
         offset,
         static_cast<uint32_t>(size),
         data);
@@ -1665,11 +1706,7 @@ void RenderFlow::register_window_for_rendering(const std::shared_ptr<Core::Windo
             window->get_create_info().title);
     }
 
-    if (!m_window_associations.contains(window)) {
-        WindowRenderAssociation association;
-        association.window = window;
-        m_window_associations[window] = std::move(association);
-
+    if (add_window(window)) {
         MF_INFO(Journal::Component::Portal, Journal::Context::Rendering,
             "Registered window '{}' for dynamic rendering",
             window->get_create_info().title);
@@ -1682,11 +1719,7 @@ void RenderFlow::unregister_window(const std::shared_ptr<Core::Window>& window)
         return;
     }
 
-    auto it = m_window_associations.find(window);
-
-    if (it != m_window_associations.end()) {
-        m_window_associations.erase(it);
-
+    if (Memory::take_from(m_window_associations, window)) {
         MF_DEBUG(Journal::Component::Portal, Journal::Context::Rendering,
             "Unregistered window '{}' from rendering",
             window->get_create_info().title);
@@ -1695,21 +1728,45 @@ void RenderFlow::unregister_window(const std::shared_ptr<Core::Window>& window)
 
 bool RenderFlow::is_window_registered(const std::shared_ptr<Core::Window>& window) const
 {
-    return window && m_window_associations.contains(window);
+    return window && find_window(window);
 }
 
 std::vector<std::shared_ptr<Core::Window>> RenderFlow::get_registered_windows() const
 {
     std::vector<std::shared_ptr<Core::Window>> windows;
-    windows.reserve(m_window_associations.size());
 
-    for (const auto& [key, association] : m_window_associations) {
-        if (auto window = association.window.lock()) {
-            windows.push_back(window);
+    if (const auto associations = m_window_associations.read()) {
+        windows.reserve(associations->size());
+        for (const auto& [key, association] : *associations) {
+            if (auto window = association->window.lock()) {
+                windows.push_back(window);
+            }
         }
     }
 
     return windows;
+}
+
+std::shared_ptr<RenderFlow::WindowRenderAssociation> RenderFlow::find_window(
+    const std::shared_ptr<Core::Window>& window) const
+{
+    return Memory::find_in(m_window_associations, window).value_or(nullptr);
+}
+
+bool RenderFlow::add_window(const std::shared_ptr<Core::Window>& window)
+{
+    if (find_window(window)) {
+        return false;
+    }
+
+    const auto association = std::make_shared<WindowRenderAssociation>(WindowRenderAssociation { .window = window });
+    return m_window_associations.update([&window, &association](auto& associations) {
+        if (associations.find(window) != associations.end()) {
+            return false;
+        }
+        associations.insert_or_assign(window, association);
+        return true;
+    });
 }
 
 vk::ImageView RenderFlow::get_current_image_view(const std::shared_ptr<Core::Window>& window)
@@ -1732,18 +1789,18 @@ std::vector<DescriptorSetID> RenderFlow::allocate_pipeline_descriptors(
     RenderPipelineID pipeline_id,
     uint32_t first_layout_index)
 {
-    auto pipeline_it = m_pipelines.find(pipeline_id);
-    if (pipeline_it == m_pipelines.end()) {
+    const auto pipeline = find_pipeline(pipeline_id);
+    if (!pipeline) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::Rendering,
             "Invalid pipeline ID: {}", pipeline_id);
         return {};
     }
 
-    const auto& layouts = pipeline_it->second->layouts;
+    const auto& layouts = pipeline->layouts;
     std::vector<DescriptorSetID> descriptor_set_ids;
 
     for (uint32_t i = first_layout_index; i < layouts.size(); ++i) {
-        if (pipeline_it->second->push_set && *pipeline_it->second->push_set == i) {
+        if (pipeline->push_set && *pipeline->push_set == i) {
             continue;
         }
         auto ds_id = m_shader_foundry->allocate_descriptor_set(layouts[i]);
