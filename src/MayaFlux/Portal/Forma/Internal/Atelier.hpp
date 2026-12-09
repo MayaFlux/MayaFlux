@@ -39,6 +39,9 @@ namespace internal {
     /// @brief Text slots every batch declares.
     inline constexpr uint32_t k_text_slots = 4;
 
+    /// @brief Picture slots every batch declares after its text slots, texture slots 4 to 7.
+    inline constexpr uint32_t k_picture_slots = 4;
+
     /**
      * @class Atelier
      * @brief Process-wide Forma workshop. Not part of the public surface.
@@ -398,6 +401,13 @@ namespace internal {
             uint32_t data_id,
             const std::shared_ptr<Buffers::FormaBuffer>& batch = {});
 
+        /**
+         * @brief A 1x1 image with every channel and its alpha at zero, bound in a picture slot that holds no image.
+         *
+         * Null before the TextureLoom is up.
+         */
+        [[nodiscard]] std::shared_ptr<Core::VKImage> transparent_image();
+
     private:
         Atelier();
         ~Atelier();
@@ -414,6 +424,7 @@ namespace internal {
         std::unique_ptr<Inspector> m_inspect;
         std::unordered_map<const Text::GlyphAtlas*, Text::AtlasImage> m_atlas_images;
         std::shared_ptr<Core::VKImage> m_text_fallback;
+        std::shared_ptr<Core::VKImage> m_transparent;
         std::vector<const Text::GlyphAtlas*> m_atlas_slots;
 
         bool m_initialized {};

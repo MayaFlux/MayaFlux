@@ -72,6 +72,8 @@ void Atelier::shutdown()
     m_atlas_slots.clear();
     Graphics::get_texture_manager().release_image(m_text_fallback);
     m_text_fallback.reset();
+    Graphics::get_texture_manager().release_image(m_transparent);
+    m_transparent.reset();
 
     m_node_graph_manager = nullptr;
     m_buffer_manager = nullptr;
@@ -207,6 +209,18 @@ std::shared_ptr<Core::VKImage> Atelier::text_image()
     return m_text_fallback;
 }
 
+std::shared_ptr<Core::VKImage> Atelier::transparent_image()
+{
+    if (!m_transparent || !m_transparent->is_initialized()) {
+        auto& loom = Graphics::get_texture_manager();
+        if (loom.is_initialized()) {
+            constexpr std::array<uint8_t, 4> k_clear {};
+            m_transparent = loom.create_2d(1, 1, Graphics::ImageFormat::RGBA8, k_clear.data(), 1);
+        }
+    }
+    return m_transparent;
+}
+
 namespace {
 
     /**
@@ -257,6 +271,10 @@ std::shared_ptr<Buffers::FormaBuffer> Atelier::create_batch(Graphics::RenderConf
     for (uint32_t slot = 0; slot < k_text_slots; ++slot) {
         render.additional_textures.push_back(
             { .name = slot == 0 ? std::string("text") : "text_" + std::to_string(slot), .image = image });
+    }
+    const auto transparent = transparent_image();
+    for (uint32_t slot = 0; slot < k_picture_slots; ++slot) {
+        render.additional_textures.push_back({ .name = "picture_" + std::to_string(slot), .image = transparent });
     }
     render.draw_priority = priority;
     return create_buffer(std::move(render));

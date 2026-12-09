@@ -153,7 +153,7 @@ public:
     // =========================================================================
 
     Layer() = default;
-    ~Layer() = default;
+    ~Layer();
 
     Layer(const Layer&) = delete;
     Layer& operator=(const Layer&) = delete;
@@ -207,6 +207,36 @@ public:
         }
         return nullptr;
     }
+
+    // =========================================================================
+    // Pictures
+    // =========================================================================
+
+    /**
+     * @brief Put an image where the shapes of this layer can show it.
+     *
+     * Every batch of the layer, and every one made for it later, has four picture
+     * slots after its glyph atlases. This takes the first free one and binds @p image
+     * there; the shapes that draw it name the index returned, as
+     * Geometry::pictured_boxes does. The slots are the layer's, so one image serves
+     * every shape of the layer, and no more than four are held at once. A batch made
+     * with Forma::create_buffer is not the layer's and has no picture slots.
+     *
+     * The layer holds the image, retained through the TextureLoom, until
+     * release_picture() or its own end. The image must be in shader read layout, as
+     * one made by the TextureLoom from data is, and is sampled at its first level.
+     *
+     * @param image Image to show.
+     * @return Index 0 to 3, or nullopt for a null image or when all four slots hold one.
+     */
+    [[nodiscard]] std::optional<uint32_t> bind_picture(const std::shared_ptr<Core::VKImage>& image);
+
+    /**
+     * @brief Free a picture slot, which shows nothing until it is bound again.
+     *
+     * Drops the layer's hold on the image. An index with no image is ignored.
+     */
+    void release_picture(uint32_t index);
 
     // =========================================================================
     // Element mutation
@@ -468,6 +498,7 @@ private:
     };
 
     std::vector<Batch> m_batches;
+    std::array<std::shared_ptr<Core::VKImage>, 4> m_pictures; ///< The images of the picture slots; internal::k_picture_slots of them
     std::vector<Placed> m_placed;
     std::function<Kinesis::ViewTransform()> m_place_view;
     std::function<glm::mat4()> m_placement;
@@ -476,6 +507,9 @@ private:
     void follow(const std::shared_ptr<Buffers::FormaBuffer>& batch, std::optional<uint32_t> element = std::nullopt);
     void clip_batch(const std::shared_ptr<Buffers::FormaBuffer>& batch, const Kinesis::AABB2D& rect);
     void configure(Batch& batch) const;
+
+    /** @brief Bind picture slot @p index in every batch of the layer to its image, or to a transparent one. */
+    void show_picture(uint32_t index) const;
 
     /** @brief Draw rank of the layer's placement now, farther being lower. */
     [[nodiscard]] int64_t placed_rank() const;

@@ -39,6 +39,26 @@ float glyph_texel(int slot, vec2 uv)
     }
 }
 
+/// @brief The tangent.w of a vertex that draws a picture. Series use -1 and rasters -2.
+///        tangent.x is then the picture's index, 0 to 3, which is texture slot 4 + index.
+const float PICTURE_CODE = -3.0;
+
+/// @brief RGBA of picture @p index at @p uv. Read through a constant index, as the glyph
+///        slots are, and at level zero.
+vec4 picture_texel(int index, vec2 uv)
+{
+    switch (index) {
+    case 1:
+        return textureLod(textures[5], uv, 0.0);
+    case 2:
+        return textureLod(textures[6], uv, 0.0);
+    case 3:
+        return textureLod(textures[7], uv, 0.0);
+    default:
+        return textureLod(textures[4], uv, 0.0);
+    }
+}
+
 void main()
 {
     bool clipped = CLIP_MAX_X > CLIP_MIN_X
@@ -53,6 +73,16 @@ void main()
 
     if (series_pulls() && in_series.w == -2.0) {
         out_color = vec4(srgb_to_linear(series_raster_color(in_series, in_uv)), 1.0);
+        return;
+    }
+
+    if (in_series.w == PICTURE_CODE) {
+        vec4 shown = picture_texel(int(in_series.x + 0.5), mill_surface_uv(in_uv));
+        float opacity = shown.a * coverage * in_opacity;
+        if (opacity < ALPHA_CUTOFF) {
+            discard;
+        }
+        out_color = vec4(surface_shown_color(in_color * shown.rgb), opacity);
         return;
     }
 

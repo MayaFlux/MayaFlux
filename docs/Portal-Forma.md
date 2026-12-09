@@ -108,10 +108,29 @@ one. It is made again the next time something is placed.
 
 ### Texture slots
 
-The shared buffer has one texture slot, `text`, bound to the glyph atlas. Its
-fragment shader draws a negative vertex `weight` as glyph coverage from that
-slot and every other weight as flat colour, so line widths and point sizes in
-the weight slot are safe. See `Portal-Text.md` for glyph coverage.
+The shared buffer has eight texture slots. The first four, `text` to `text_3`, hold
+glyph atlases; the last four, `picture_0` to `picture_3`, hold images of the layer.
+Its fragment shader draws a negative vertex `weight` as glyph coverage from a text
+slot and every other weight as flat colour, so line widths and point sizes in the
+weight slot are safe. See `Portal-Text.md` for glyph coverage.
+
+An image reaches the picture slots through the layer, and a shape names it by index:
+
+```cpp
+const auto index = surface.layer().bind_picture(image);   // 0 to 3, nullopt when all four are taken
+// ... a state of twelve floats a box: left, right, bottom, top, the part of the image
+// as left, right, top, bottom in 0 to 1, the index, then red, green, blue
+auto shown = Forma::create_element<std::vector<float>>(surface,
+    Forma::Geometry::pictured_boxes(), state, Graphics::PrimitiveTopology::TRIANGLE_LIST);
+surface.layer().release_picture(*index);                  // when it is no longer shown
+```
+
+The layer binds the image into every batch it has and every batch it makes later, and
+holds it until released. A picture vertex is marked by `tangent.w == -3`, which no other
+shape of the batch carries (series use -1, rasters -2), with the index in `tangent.x`; a
+batch with no picture draws exactly as before. An image is sampled at its first level, and a
+layer holds four; more images than that need one image holding them and boxes that name a
+part of it.
 
 ### Placing an element
 

@@ -765,4 +765,42 @@ GeometryFn<std::vector<float>> tinted_boxes(glm::vec2 pixel, float radius)
     };
 }
 
+GeometryFn<std::vector<float>> pictured_boxes()
+{
+    /// The tangent.w forma_plot.frag reads as a picture (PICTURE_CODE there); tangent.x is its index.
+    constexpr float k_picture_code = -3.0F;
+
+    return [](const std::vector<float>& state, std::vector<uint8_t>& out, Element&) {
+        using V = Kakshya::MeshVertex;
+        std::vector<V> verts;
+        for (size_t i = 0; i + 11 < state.size(); i += 12) {
+            const glm::vec4 tint { state[i + 9], state[i + 10], state[i + 11], 1.0F };
+            const glm::vec4 tangent { state[i + 8], 0.0F, 0.0F, k_picture_code };
+            const auto corner = [&](float x, float y, float u, float v) {
+                return V { .position = { x, y, 0.0F }, .color = tint, .uv = { u, v }, .tangent = tangent };
+            };
+            const float left = state[i];
+            const float right = state[i + 1];
+            const float bottom = state[i + 2];
+            const float top = state[i + 3];
+            const float u0 = state[i + 4];
+            const float u1 = state[i + 5];
+            const float v_top = state[i + 6];
+            const float v_bottom = state[i + 7];
+            verts.insert(verts.end(), {
+                                          corner(left, bottom, u0, v_bottom),
+                                          corner(right, bottom, u1, v_bottom),
+                                          corner(left, top, u0, v_top),
+                                          corner(right, bottom, u1, v_bottom),
+                                          corner(right, top, u1, v_top),
+                                          corner(left, top, u0, v_top),
+                                      });
+        }
+        if (verts.empty()) {
+            verts.assign(3, V { .position = { -2.0F, -2.0F, 0.0F }, .color = glm::vec4(0.0F) });
+        }
+        write_verts(out, verts);
+    };
+}
+
 } // namespace MayaFlux::Portal::Forma::Geometry

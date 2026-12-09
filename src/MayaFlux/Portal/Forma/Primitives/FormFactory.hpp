@@ -593,4 +593,18 @@ template <typename T>
  */
 [[nodiscard]] MAYAFLUX_API GeometryFn<std::vector<float>> tinted_boxes(glm::vec2 pixel, float radius);
 
+/**
+ * @brief Boxes that each show part of an image bound with Layer::bind_picture. TRIANGLE_LIST.
+ *
+ * The state is twelve floats a box: left, right, bottom, top, then the part of the
+ * image shown as left, right, top and bottom in the image's own 0 to 1 (so 0, 1, 0, 1
+ * is the whole of it, with its top edge up), then the index bind_picture gave, and
+ * last red, green and blue, which the image is multiplied by (1, 1, 1 shows it as it
+ * is). The image's own alpha is kept. An empty state draws nothing.
+ *
+ * Draws only on a surface's own batch, where the slots are, and shares it with every other
+ * shape of the layer.
+ */
+[[nodiscard]] MAYAFLUX_API GeometryFn<std::vector<float>> pictured_boxes();
+
 } // namespace MayaFlux::Portal::Forma::Geometry

@@ -1,4 +1,5 @@
 #include "Layer.hpp"
+#include "Internal/Atelier.hpp"
 
 #include "LocalPoint.hpp"
 
@@ -425,12 +426,68 @@ void Layer::follow(const std::shared_ptr<Buffers::FormaBuffer>& batch, std::opti
         return;
     }
 
+    for (uint32_t index = 0; index < m_pictures.size(); ++index) {
+        if (m_pictures[index]) {
+            batch->bind_texture(internal::k_text_slots + index, m_pictures[index]);
+        }
+    }
+
     m_batches.push_back({ .buffer = batch,
         .clip = std::nullopt,
         .flat_band = batch->get_render_config().draw_band,
         .on_plane = false,
         .element = element });
     configure(m_batches.back());
+}
+
+Layer::~Layer()
+{
+    auto& loom = Portal::Graphics::get_texture_manager();
+    for (const auto& image : m_pictures) {
+        loom.release_image(image);
+    }
+}
+
+std::optional<uint32_t> Layer::bind_picture(const std::shared_ptr<Core::VKImage>& image)
+{
+    static_assert(std::tuple_size_v<decltype(m_pictures)> == internal::k_picture_slots);
+
+    if (!image) {
+        return std::nullopt;
+    }
+
+    const auto free = std::ranges::find_if(m_pictures, [](const auto& held) { return !held; });
+    if (free == m_pictures.end()) {
+        return std::nullopt;
+    }
+
+    Portal::Graphics::get_texture_manager().retain_image(image);
+    *free = image;
+
+    const auto index = static_cast<uint32_t>(std::distance(m_pictures.begin(), free));
+    show_picture(index);
+    return index;
+}
+
+void Layer::release_picture(uint32_t index)
+{
+    if (index >= m_pictures.size() || !m_pictures[index]) {
+        return;
+    }
+
+    Portal::Graphics::get_texture_manager().release_image(m_pictures[index]);
+    m_pictures[index].reset();
+    show_picture(index);
+}
+
+void Layer::show_picture(uint32_t index) const
+{
+    const auto image = m_pictures[index] ? m_pictures[index] : internal::atelier().transparent_image();
+    for (const auto& batch : m_batches) {
+        if (const auto buffer = batch.buffer.lock()) {
+            buffer->bind_texture(internal::k_text_slots + index, image);
+        }
+    }
 }
 
 void Layer::clip_batch(const std::shared_ptr<Buffers::FormaBuffer>& batch, const Kinesis::AABB2D& rect)
