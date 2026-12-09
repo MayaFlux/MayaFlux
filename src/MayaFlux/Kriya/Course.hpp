@@ -460,6 +460,15 @@ public:
      */
     [[nodiscard]] std::optional<double> time_at(double extra_offset) const;
 
+    /**
+     * @brief Source time a number of seconds from now, at the speed the course has now.
+     *
+     * For a block read ahead of the clock: a part that begins @p seconds into the block reads at
+     * time_after(seconds), which is time_at(speed * seconds), since time_at adds its offset after
+     * the speed. Negative seconds read behind. Changes nothing.
+     */
+    [[nodiscard]] std::optional<double> time_after(double seconds) const;
+
     /** @brief Note the frame the course's time selected. Announces a change of index. */
     void report_frame(uint64_t index);
 

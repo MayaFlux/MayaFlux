@@ -629,6 +629,12 @@ std::optional<double> Course::time_at(double extra_offset) const
     return m_clock.resolve(compose(), extra_offset);
 }
 
+std::optional<double> Course::time_after(double seconds) const
+{
+    const auto setting = compose();
+    return m_clock.resolve(setting, setting.speed * seconds);
+}
+
 void Course::report_frame(uint64_t index)
 {
     const bool changed = !m_last_frame || *m_last_frame != index;

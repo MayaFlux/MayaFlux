@@ -1213,6 +1213,22 @@ void OperationsView::draw_picked(const Kinesis::AABB2D& box)
             self.m_first = 0;
         });
 
+    if (m_scope) {
+        m_scope_drawn = m_scope();
+        const float from = box.min.x + 2.0F * gutter.x + metrics.width_of("add operation") + metrics.gap.x;
+        const Kinesis::AABB2D track { .min = { from, top - 0.75F * row }, .max = { box.max.x - gutter.x, top - 0.25F * row } };
+        if (track.width() > 2.0F * metrics.pixel.x) {
+            const float first = std::clamp(m_scope_drawn.first, 0.0F, 1.0F);
+            const float last = std::clamp(m_scope_drawn.second, first, 1.0F);
+            const float wide = track.width();
+            const Kinesis::AABB2D part { .min = { track.min.x + first * wide, track.min.y },
+                .max = { std::max(track.min.x + last * wide, track.min.x + first * wide + metrics.pixel.x), track.max.y } };
+            m_elements.push_back(Pastelle::framed(m_surface, track, k_clear, m_look.edge, k_radius));
+            m_elements.push_back(Pastelle::framed(m_surface, part, m_look.chosen, m_look.chosen, k_radius));
+            m_parts.add("scope", track);
+        }
+    }
+
     if (m_picked.empty()) {
         View::label(m_surface, metrics, m_elements,
             { .min = { box.min.x + gutter.x, top - 2.0F * row - gutter.y }, .max = { box.max.x - gutter.x, top - row - gutter.y } },
@@ -1435,12 +1451,21 @@ void OperationsView::follow()
     if (!m_built) {
         return;
     }
+    if (m_scope && m_scope() != m_scope_drawn) {
+        m_dirty = true;
+    }
     if (std::exchange(m_dirty, false)) {
         build(m_box);
     }
     if (m_config) {
         m_config->follow();
     }
+}
+
+void OperationsView::set_scope(Scope scope)
+{
+    m_scope = std::move(scope);
+    m_dirty = true;
 }
 
 std::optional<Kinesis::AABB2D> OperationsView::area(std::string_view part) const

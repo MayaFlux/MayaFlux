@@ -57,9 +57,20 @@ struct RegionContribution {
  * The group's callbacks fire on the processing thread: on_region_start when a
  * region begins, on_region_end when it has been delivered, and on_transition
  * with the finished and the next region whenever the walk changes region.
- * CALLBACK transitions add nothing else. The CROSSFADE and OVERLAP transitions,
- * the ALL and OVERLAP selection patterns, GATED with WHOLE delivery, and CUSTOM
- * without a chooser are rejected when the group is bound.
+ * CALLBACK transitions add nothing else.
+ *
+ * Overlap, in BLOCK delivery. With the CROSSFADE or OVERLAP transition, or the
+ * OVERLAP selection pattern, the next region begins transition_duration_ms before the
+ * active one ends, or as long before as the shorter of the two allows, and the two are
+ * mixed over it. CROSSFADE mixes at equal power, the active region falling as a
+ * cosine and the next rising as a sine; OVERLAP adds them as they are. A duration of 0
+ * joins the regions end to end. Both regions are in contributions() for the cycles
+ * the overlap spans, and on_transition and on_region_start fire when the next begins.
+ * The ALL selection pattern plays every region together from its start, added, each
+ * ending where it ends, and the walk ends when the longest has.
+ *
+ * GATED, CROSSFADE and OVERLAP with WHOLE delivery, the ALL and OVERLAP patterns with
+ * WHOLE delivery, and CUSTOM without a chooser are rejected when the group is bound.
  *
  * Group edits: refresh() reads the group again and publishes it through a
  * seqlock. process() adopts it at the start of the next cycle and starts the
@@ -127,13 +138,19 @@ private:
 
     [[nodiscard]] static bool is_ready(const Region& region, const ContainerDataStructure& structure);
     [[nodiscard]] uint64_t gate_frames(const RegionGroup& group) const;
+    [[nodiscard]] uint64_t overlap_frames(const RegionGroup& group) const;
 
     bool begin_region();
+    bool start_incoming(uint64_t left);
     void end_region();
     void finish_walk();
 
     void deliver_block(SignalSourceContainer& container);
+    void deliver_all(SignalSourceContainer& container);
     void deliver_whole(SignalSourceContainer& container);
+
+    void add_slice(SignalSourceContainer& container, size_t region_index, uint64_t position, uint64_t take,
+        uint64_t at, const std::function<double(uint64_t)>& weight);
 
     std::string m_group_name;
     RegionDelivery m_delivery;
@@ -158,6 +175,15 @@ private:
     uint64_t m_position {};
     uint64_t m_gate_remaining {};
     bool m_ended {};
+
+    std::optional<size_t> m_incoming;
+    uint64_t m_incoming_position {};
+    uint64_t m_overlap_length {};
+    bool m_incoming_tried {};
+
+    std::vector<uint64_t> m_all_position;
+    std::vector<bool> m_all_started;
+    std::vector<bool> m_all_done;
 
     std::vector<RegionContribution> m_contributions;
     std::vector<std::vector<double>> m_block;

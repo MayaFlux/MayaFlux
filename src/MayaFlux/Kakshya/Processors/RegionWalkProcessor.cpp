@@ -49,6 +49,7 @@ void RegionWalkProcessor::on_detach(const std::shared_ptr<SignalSourceContainer>
     m_sequencer.reset();
     m_active.reset();
     m_previous.reset();
+    m_incoming.reset();
     m_contributions.clear();
 }
 
@@ -61,9 +62,6 @@ void RegionWalkProcessor::refresh()
 
 std::string RegionWalkProcessor::check(const RegionGroup& group) const
 {
-    if (auto reason = RegionSequencer::unsupported_reason(group); !reason.empty()) {
-        return reason;
-    }
     if (group.region_selection_pattern == RegionSelectionPattern::CUSTOM && !m_chooser) {
         return "selection pattern CUSTOM needs a chooser";
     }
@@ -73,6 +71,16 @@ std::string RegionWalkProcessor::check(const RegionGroup& group) const
         }
         if (m_sample_rate == 0) {
             return "transition GATED needs a sample rate";
+        }
+    }
+    const bool overlaps = group.transition_type == RegionTransition::CROSSFADE || group.transition_type == RegionTransition::OVERLAP
+        || group.region_selection_pattern == RegionSelectionPattern::OVERLAP;
+    if (overlaps || group.region_selection_pattern == RegionSelectionPattern::ALL) {
+        if (m_delivery != RegionDelivery::BLOCK) {
+            return "overlapping regions needs BLOCK delivery";
+        }
+        if (overlaps && group.transition_duration_ms > 0.0 && m_sample_rate == 0) {
+            return "an overlap needs a sample rate";
         }
     }
     return {};
@@ -124,6 +132,11 @@ void RegionWalkProcessor::adopt_pending()
     m_position = 0;
     m_gate_remaining = 0;
     m_ended = false;
+    m_incoming.reset();
+    m_incoming_tried = false;
+    m_all_position.clear();
+    m_all_started.clear();
+    m_all_done.clear();
 }
 
 bool RegionWalkProcessor::is_ready(const Region& region, const ContainerDataStructure& structure)
@@ -149,6 +162,16 @@ uint64_t RegionWalkProcessor::gate_frames(const RegionGroup& group) const
     return static_cast<uint64_t>(std::llround(group.transition_duration_ms * 0.001 * static_cast<double>(m_sample_rate)));
 }
 
+uint64_t RegionWalkProcessor::overlap_frames(const RegionGroup& group) const
+{
+    const bool overlaps = group.transition_type == RegionTransition::CROSSFADE || group.transition_type == RegionTransition::OVERLAP
+        || group.region_selection_pattern == RegionSelectionPattern::OVERLAP;
+    if (!overlaps || group.transition_duration_ms <= 0.0) {
+        return 0;
+    }
+    return static_cast<uint64_t>(std::llround(group.transition_duration_ms * 0.001 * static_cast<double>(m_sample_rate)));
+}
+
 bool RegionWalkProcessor::begin_region()
 {
     const auto chosen = m_sequencer->next();
@@ -158,6 +181,7 @@ bool RegionWalkProcessor::begin_region()
     }
 
     m_active = chosen;
+    m_incoming_tried = false;
     const auto& group = m_sequencer->group();
     const Region& region = group.regions[*chosen];
     m_position = region.start_coordinates.empty() ? 0 : region.start_coordinates[0];
@@ -167,6 +191,30 @@ bool RegionWalkProcessor::begin_region()
     }
     if (group.on_region_start) {
         group.on_region_start(region);
+    }
+    return true;
+}
+
+bool RegionWalkProcessor::start_incoming(uint64_t left)
+{
+    m_incoming_tried = true;
+    const auto chosen = m_sequencer->next();
+    if (!chosen) {
+        return false;
+    }
+    const auto& group = m_sequencer->group();
+    const Region& next = group.regions[*chosen];
+    const uint64_t length = next.end_coordinates.empty() || next.start_coordinates.empty()
+        ? 0
+        : next.end_coordinates[0] - next.start_coordinates[0] + 1;
+    m_incoming = chosen;
+    m_incoming_position = next.start_coordinates.empty() ? 0 : next.start_coordinates[0];
+    m_overlap_length = std::min({ left, length, overlap_frames(group) });
+    if (group.on_transition && m_active) {
+        group.on_transition(group.regions[*m_active], next);
+    }
+    if (group.on_region_start) {
+        group.on_region_start(next);
     }
     return true;
 }
@@ -207,7 +255,11 @@ void RegionWalkProcessor::process(const std::shared_ptr<SignalSourceContainer>& 
         if (!m_sequencer) {
             container->update_processing_state(ProcessingState::IDLE);
         } else if (m_delivery == RegionDelivery::BLOCK) {
-            deliver_block(*container);
+            if (m_sequencer->group().region_selection_pattern == RegionSelectionPattern::ALL) {
+                deliver_all(*container);
+            } else {
+                deliver_block(*container);
+            }
         } else {
             deliver_whole(*container);
         }
@@ -220,6 +272,25 @@ void RegionWalkProcessor::process(const std::shared_ptr<SignalSourceContainer>& 
     m_is_processing.store(false, std::memory_order_relaxed);
 }
 
+void RegionWalkProcessor::add_slice(SignalSourceContainer& container, size_t region_index, uint64_t position, uint64_t take,
+    uint64_t at, const std::function<double(uint64_t)>& weight)
+{
+    const auto& structure = container.get_structure();
+    const uint64_t samples_per_frame = structure.organization == OrganizationStrategy::INTERLEAVED ? structure.get_channel_count() : 1;
+    Region slice = m_sequencer->group().regions[region_index];
+    slice.start_coordinates[0] = position;
+    slice.end_coordinates[0] = position + take - 1;
+    const auto data = container.get_region_data(slice);
+    for (size_t lane = 0; lane < std::min(data.size(), m_block.size()); ++lane) {
+        std::vector<double> storage;
+        const auto samples = extract_from_variant<double>(data[lane], storage);
+        const size_t count = std::min<size_t>(samples.size(), static_cast<size_t>(take * samples_per_frame));
+        for (size_t i = 0; i < count; ++i) {
+            m_block[lane][static_cast<size_t>(at * samples_per_frame) + i] += samples[i] * weight(i / samples_per_frame);
+        }
+    }
+}
+
 void RegionWalkProcessor::deliver_block(SignalSourceContainer& container)
 {
     const auto& structure = container.get_structure();
@@ -227,18 +298,11 @@ void RegionWalkProcessor::deliver_block(SignalSourceContainer& container)
     const uint64_t channels = structure.get_channel_count();
     const uint64_t samples_per_frame = interleaved ? channels : 1;
     const bool has_data = container.has_data();
+    const auto& group = m_sequencer->group();
+    const uint64_t overlap = overlap_frames(group);
+    const bool fade = group.transition_type == RegionTransition::CROSSFADE;
 
-    m_block.resize(interleaved ? 1 : static_cast<size_t>(channels));
-    for (auto& lane : m_block) {
-        lane.clear();
-        lane.reserve(m_frames_per_block * samples_per_frame);
-    }
-
-    const auto silence = [&](uint64_t frames) {
-        for (auto& lane : m_block) {
-            lane.insert(lane.end(), frames * samples_per_frame, 0.0);
-        }
-    };
+    m_block.assign(interleaved ? 1 : static_cast<size_t>(channels), std::vector<double>(m_frames_per_block * samples_per_frame, 0.0));
 
     uint64_t filled = 0;
     while (filled < m_frames_per_block) {
@@ -246,7 +310,6 @@ void RegionWalkProcessor::deliver_block(SignalSourceContainer& container)
 
         if (m_gate_remaining > 0) {
             const uint64_t take = std::min(remaining, m_gate_remaining);
-            silence(take);
             m_gate_remaining -= take;
             filled += take;
             continue;
@@ -256,39 +319,119 @@ void RegionWalkProcessor::deliver_block(SignalSourceContainer& container)
             break;
         }
 
-        const Region& region = m_sequencer->group().regions[*m_active];
+        const Region& region = group.regions[*m_active];
         if (!has_data || !is_ready(region, structure)) {
             break;
         }
 
         const uint64_t last = region.end_coordinates[0];
-        const uint64_t take = std::min(remaining, last - m_position + 1);
-
-        Region slice = region;
-        slice.start_coordinates[0] = m_position;
-        slice.end_coordinates[0] = m_position + take - 1;
-
-        const auto data = container.get_region_data(slice);
-        for (size_t lane = 0; lane < std::min(data.size(), m_block.size()); ++lane) {
-            std::vector<double> storage;
-            const auto samples = extract_from_variant<double>(data[lane], storage);
-            m_block[lane].insert(m_block[lane].end(), samples.begin(), samples.end());
+        if (m_position > last) {
+            end_region();
+            continue;
         }
-        for (auto& lane : m_block) {
-            lane.resize((filled + take) * samples_per_frame, 0.0);
+        const uint64_t left = last - m_position + 1;
+
+        if (overlap > 0 && !m_incoming && !m_incoming_tried && left <= overlap) {
+            start_incoming(left);
         }
 
-        m_contributions.push_back(RegionContribution { .region_index = *m_active, .first = filled, .count = take });
+        const bool mixing = m_incoming && left <= m_overlap_length
+            && is_ready(group.regions[*m_incoming], structure);
+        uint64_t take = std::min(remaining, left);
+        if (m_incoming && !mixing && left > m_overlap_length) {
+            take = std::min(take, left - m_overlap_length);
+        } else if (overlap > 0 && !m_incoming && !m_incoming_tried && left > overlap) {
+            take = std::min(take, left - overlap);
+        }
+
+        if (mixing) {
+            const uint64_t mixed = m_overlap_length - left;
+            const auto length = static_cast<double>(m_overlap_length);
+            const auto out = [=](uint64_t i) {
+                return fade ? std::cos(std::numbers::pi * 0.5 * (static_cast<double>(mixed + i) + 0.5) / length) : 1.0;
+            };
+            const auto in = [=](uint64_t i) {
+                return fade ? std::sin(std::numbers::pi * 0.5 * (static_cast<double>(mixed + i) + 0.5) / length) : 1.0;
+            };
+            add_slice(container, *m_active, m_position, take, filled, out);
+            add_slice(container, *m_incoming, m_incoming_position, take, filled, in);
+            m_contributions.push_back(RegionContribution { .region_index = *m_active, .first = filled, .count = take });
+            m_contributions.push_back(RegionContribution { .region_index = *m_incoming, .first = filled, .count = take });
+            m_incoming_position += take;
+        } else {
+            add_slice(container, *m_active, m_position, take, filled, [](uint64_t) { return 1.0; });
+            m_contributions.push_back(RegionContribution { .region_index = *m_active, .first = filled, .count = take });
+        }
         filled += take;
         m_position += take;
 
         if (m_position > last) {
+            const auto next = m_incoming;
+            const uint64_t next_position = m_incoming_position;
             end_region();
+            if (next) {
+                m_active = next;
+                m_position = next_position;
+                m_incoming.reset();
+                m_incoming_tried = false;
+            }
         }
     }
 
-    if (filled < m_frames_per_block) {
-        silence(m_frames_per_block - filled);
+    auto& processed = container.get_processed_data();
+    processed.resize(m_block.size());
+    for (size_t lane = 0; lane < m_block.size(); ++lane) {
+        processed[lane] = DataVariant(std::move(m_block[lane]));
+    }
+    container.update_processing_state(ProcessingState::PROCESSED);
+}
+
+void RegionWalkProcessor::deliver_all(SignalSourceContainer& container)
+{
+    const auto& structure = container.get_structure();
+    const bool interleaved = structure.organization == OrganizationStrategy::INTERLEAVED;
+    const uint64_t samples_per_frame = interleaved ? structure.get_channel_count() : 1;
+    const auto& group = m_sequencer->group();
+    const size_t count = group.regions.size();
+
+    m_block.assign(interleaved ? 1 : static_cast<size_t>(structure.get_channel_count()),
+        std::vector<double>(m_frames_per_block * samples_per_frame, 0.0));
+    if (m_all_position.size() != count) {
+        m_all_position.assign(count, 0);
+        m_all_started.assign(count, false);
+        m_all_done.assign(count, false);
+        for (size_t r = 0; r < count; ++r) {
+            m_all_position[r] = group.regions[r].start_coordinates.empty() ? 0 : group.regions[r].start_coordinates[0];
+        }
+    }
+
+    if (container.has_data()) {
+        for (size_t r = 0; r < count; ++r) {
+            const Region& region = group.regions[r];
+            if (m_all_done[r] || !is_ready(region, structure)) {
+                continue;
+            }
+            if (!m_all_started[r]) {
+                m_all_started[r] = true;
+                if (group.on_region_start) {
+                    group.on_region_start(region);
+                }
+            }
+            const uint64_t last = region.end_coordinates[0];
+            const uint64_t take = std::min(m_frames_per_block, last - m_all_position[r] + 1);
+            add_slice(container, r, m_all_position[r], take, 0, [](uint64_t) { return 1.0; });
+            m_contributions.push_back(RegionContribution { .region_index = r, .first = 0, .count = take });
+            m_all_position[r] += take;
+            if (m_all_position[r] > last) {
+                m_all_done[r] = true;
+                if (group.on_region_end) {
+                    group.on_region_end(region);
+                }
+            }
+        }
+    }
+    if (count > 0 && std::ranges::all_of(m_all_done, [](bool done) { return done; })) {
+        finish_walk();
     }
 
     auto& processed = container.get_processed_data();

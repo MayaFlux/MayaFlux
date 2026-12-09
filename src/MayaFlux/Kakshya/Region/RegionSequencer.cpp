@@ -9,13 +9,6 @@ RegionSequencer::RegionSequencer(RegionGroup group, uint64_t seed)
     : m_group(std::move(group))
     , m_seed(seed)
 {
-    if (const auto reason = unsupported_reason(m_group); !reason.empty()) {
-        error<std::invalid_argument>(
-            Journal::Component::Kakshya, Journal::Context::ContainerProcessing,
-            std::source_location::current(),
-            "RegionSequencer: {}", reason);
-    }
-
     m_generator.seed(m_seed);
 
     m_regions.reserve(m_group.regions.size());
@@ -34,29 +27,6 @@ RegionSequencer::RegionSequencer(RegionGroup group, uint64_t seed)
     }
 
     refresh_weights();
-}
-
-std::string RegionSequencer::unsupported_reason(const RegionGroup& group)
-{
-    switch (group.region_selection_pattern) {
-    case RegionSelectionPattern::ALL:
-        return "selection pattern ALL is not supported";
-    case RegionSelectionPattern::OVERLAP:
-        return "selection pattern OVERLAP is not supported";
-    default:
-        break;
-    }
-
-    switch (group.transition_type) {
-    case RegionTransition::CROSSFADE:
-        return "transition CROSSFADE is not supported";
-    case RegionTransition::OVERLAP:
-        return "transition OVERLAP is not supported";
-    default:
-        break;
-    }
-
-    return {};
 }
 
 void RegionSequencer::set_weight_key(Facet<double> key)
@@ -103,6 +73,8 @@ std::optional<size_t> RegionSequencer::next()
     std::optional<size_t> chosen;
     switch (m_group.region_selection_pattern) {
     case RegionSelectionPattern::SEQUENTIAL:
+    case RegionSelectionPattern::ALL:
+    case RegionSelectionPattern::OVERLAP:
         if (!m_current) {
             chosen = 0;
         } else if (*m_current + 1 < count) {

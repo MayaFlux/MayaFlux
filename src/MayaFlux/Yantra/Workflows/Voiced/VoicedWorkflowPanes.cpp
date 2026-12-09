@@ -45,6 +45,20 @@ std::shared_ptr<Common::OperationsView> VoicedWorkflow::State::picks() const
     return operations_window ? operations_window->view() : column;
 }
 
+Common::OperationsView::Scope VoicedWorkflow::State::lane_scope() const
+{
+    return [weak = self]() -> std::pair<float, float> {
+        const auto state = weak.lock();
+        const auto here = state ? state->subject.active : nullptr;
+        if (!here || !here->selected || here->length == 0) {
+            return { 0.0F, 1.0F };
+        }
+        const auto whole = static_cast<double>(here->length);
+        return { static_cast<float>(static_cast<double>(here->selected->first) / whole),
+            static_cast<float>(static_cast<double>(here->selected->second) / whole) };
+    };
+}
+
 std::shared_ptr<Common::OperationsView> VoicedWorkflow::State::open_operations()
 {
     if (!surface) {
@@ -53,6 +67,7 @@ std::shared_ptr<Common::OperationsView> VoicedWorkflow::State::open_operations()
     if (!surface->window()) {
         if (!column) {
             column = std::make_shared<Common::OperationsView>(*surface, options.operations, operation_actions(), options.explain);
+            column->set_scope(lane_scope());
         }
         if (!std::exchange(column_shown, true)) {
             rechrome = true;
@@ -61,6 +76,7 @@ std::shared_ptr<Common::OperationsView> VoicedWorkflow::State::open_operations()
     }
     if (!operations_window || !operations_window->open()) {
         auto made = std::make_unique<Common::OperationsWindow>(options.operations, operation_actions(), "Operations", options.explain);
+        made->view()->set_scope(lane_scope());
         if (operations_window) {
             made->view()->take_picks(*operations_window->view());
         }

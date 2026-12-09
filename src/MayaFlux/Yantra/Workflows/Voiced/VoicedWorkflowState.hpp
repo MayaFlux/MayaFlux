@@ -203,6 +203,9 @@ struct VoicedWorkflow::State {
     /** The view holding what was picked, open or not, or null before one was asked for. */
     [[nodiscard]] std::shared_ptr<Common::OperationsView> picks() const;
 
+    /** What the lane's operations run on: all of the active source, or the selection of it. */
+    [[nodiscard]] Common::OperationsView::Scope lane_scope() const;
+
     /** A window of its own, or a column where there is no window. A closed one hands over its picks. */
     std::shared_ptr<Common::OperationsView> open_operations();
 

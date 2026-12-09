@@ -157,6 +157,22 @@ public:
     /** @brief Take over what another view picked and what it ran them as, leaving it empty. */
     void take_picks(OperationsView& from);
 
+    /**
+     * @brief What part of its subject the picked operations run on: the first and last of it as fractions of the whole,
+     *        { 0, 1 } for all of it.
+     *
+     * Drawn beside the add button as the whole laid out flat with the part in scope filled in it, so a chain on all of
+     * a lane fills the whole and one on a part fills only that part. Nothing is drawn without it. Read on every
+     * follow(), the layout is made again when it changes. Area "scope".
+     */
+    using Scope = std::function<std::pair<float, float>()>;
+
+    /** @brief Show what part the picked operations run on, or nothing for an empty one. */
+    void set_scope(Scope scope);
+
+    /** @brief The part last drawn as the scope, { 0, 1 } before one is. */
+    [[nodiscard]] std::pair<float, float> scope() const { return m_scope_drawn; }
+
     /** @brief Give the buttons beside what the operations are run as new names, acts and states, laid out again on the next follow(). */
     void set_actions(std::vector<ConfigAction> actions);
 
@@ -224,7 +240,7 @@ public:
 
     /**
      * @brief Where a part is: "results", "add", "close", "category " and its name such as
-     *        "category Analyzer", "offer N", "add anyway", "picked N", "up",
+     *        "category Analyzer", "offer N", "add anyway", "picked N", "scope", "up",
      *        "down", "remove", "pipeline", "matrix", "grammar" or an action by
      *        its name. Nothing for what is not shown.
      */
@@ -307,6 +323,8 @@ private:
     OperationsAs m_as { OperationsAs::Pipeline };
     std::optional<size_t> m_warned;
     std::string m_said;
+    Scope m_scope;
+    std::pair<float, float> m_scope_drawn { 0.0F, 1.0F };
 
     std::shared_ptr<ConfigView> m_config;
     std::string m_config_of;
