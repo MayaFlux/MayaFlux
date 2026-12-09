@@ -74,7 +74,7 @@ namespace {
     }
 
     /**
-     * A shape's gains over a reading of @p frames frames heard in @p seconds: the first on its first frame, the last
+     * A shape's weights over a reading of @p frames frames heard in @p seconds: the first on its first frame, the last
      * on its last, read linearly between, as Kinesis::Discrete::overlap_add_intervals spreads them; 0 after it.
      */
     Kinesis::TimeMap shape_over(std::vector<double> shape, uint64_t frames, double seconds)
@@ -912,7 +912,7 @@ struct GrainView::State {
             const auto& region = regions[drawn->grain[r]];
             std::vector<double> levels(outputs, 0.0);
             for (size_t o = 0; o < drawn->levels[r].size(); ++o) {
-                const double level = drawn->gain[r] * drawn->levels[r][o];
+                const double level = drawn->weight[r] * drawn->levels[r][o];
                 levels[o % outputs] += level * level;
             }
             for (auto& level : levels) {
@@ -1068,7 +1068,7 @@ struct GrainView::State {
             frames = std::max(frames, first + length);
             std::vector<double> levels = table->levels[r];
             for (auto& level : levels) {
-                level *= table->gain[r];
+                level *= table->weight[r];
             }
             const bool lit = std::ranges::contains(sounding, region.start_coordinates[0]);
             const glm::vec3 tint = table->grain[r] < colours.size()
@@ -1835,7 +1835,7 @@ struct GrainView::State {
             if (table->grain[r] == chosen().front()) {
                 std::string out;
                 for (const double level : table->levels[r]) {
-                    out += std::format("{}{:.2f}", out.empty() ? "" : " ", level * table->gain[r]);
+                    out += std::format("{}{:.2f}", out.empty() ? "" : " ", level * table->weight[r]);
                 }
                 return out;
             }

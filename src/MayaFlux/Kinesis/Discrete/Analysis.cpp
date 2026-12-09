@@ -882,9 +882,9 @@ std::vector<double> exponential_tilt(
 {
     const size_t n = series.size();
     const size_t m = targets.size();
-    std::vector<double> gains(n, 1.0);
+    std::vector<double> factors(n, 1.0);
     if (n == 0 || m == 0 || rows.size() != n * m || !(most >= 0.0)) {
-        return gains;
+        return factors;
     }
 
     Eigen::VectorXd s(static_cast<Eigen::Index>(n));
@@ -893,7 +893,7 @@ std::vector<double> exponential_tilt(
     }
     const double total = s.sum();
     if (!(total > 0.0)) {
-        return gains;
+        return factors;
     }
     s /= total;
 
@@ -959,9 +959,9 @@ std::vector<double> exponential_tilt(
 
     const Eigen::VectorXd exponent = w.transpose() * lambda;
     for (size_t k = 0; k < n; ++k) {
-        gains[k] = std::exp(exponent(static_cast<Eigen::Index>(k)));
+        factors[k] = std::exp(exponent(static_cast<Eigen::Index>(k)));
     }
-    return gains;
+    return factors;
 }
 
 } // namespace MayaFlux::Kinesis::Discrete

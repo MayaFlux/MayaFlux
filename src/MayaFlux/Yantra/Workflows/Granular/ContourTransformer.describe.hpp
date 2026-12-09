@@ -26,7 +26,7 @@ struct Description<::MayaFlux::Yantra::Granular::ContourStep> {
             Member<&::MayaFlux::Yantra::Granular::ContourStep::low_frequency> { "low_frequency" },
             Member<&::MayaFlux::Yantra::Granular::ContourStep::high_frequency> { "high_frequency" },
             Member<&::MayaFlux::Yantra::Granular::ContourStep::confidence_threshold> { "confidence_threshold" },
-            Member<&::MayaFlux::Yantra::Granular::ContourStep::most_gain> { "most_gain" },
+            Member<&::MayaFlux::Yantra::Granular::ContourStep::most_factor> { "most_factor" },
             Member<&::MayaFlux::Yantra::Granular::ContourStep::most_curve> { "most_curve" },
             Member<&::MayaFlux::Yantra::Granular::ContourStep::rows> { "rows" },
             Member<&::MayaFlux::Yantra::Granular::ContourStep::band_edges> { "band_edges" },

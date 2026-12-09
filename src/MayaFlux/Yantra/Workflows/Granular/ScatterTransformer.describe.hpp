@@ -16,7 +16,7 @@ struct Description<::MayaFlux::Yantra::Granular::GrainScatter> {
             Member<&::MayaFlux::Yantra::Granular::GrainScatter::config> { "config" },
             Member<&::MayaFlux::Yantra::Granular::GrainScatter::grain> { "grain" },
             Member<&::MayaFlux::Yantra::Granular::GrainScatter::start> { "start" },
-            Member<&::MayaFlux::Yantra::Granular::GrainScatter::gain> { "gain" },
+            Member<&::MayaFlux::Yantra::Granular::GrainScatter::weight> { "weight" },
             Member<&::MayaFlux::Yantra::Granular::GrainScatter::levels> { "levels" },
             Member<&::MayaFlux::Yantra::Granular::GrainScatter::shape> { "shape" },
         };

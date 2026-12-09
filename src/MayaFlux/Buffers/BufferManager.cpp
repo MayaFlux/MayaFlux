@@ -375,12 +375,12 @@ void BufferManager::route_buffer_to_channel(
 
 void BufferManager::route_buffer_to_channels(
     const std::shared_ptr<AudioBuffer>& buffer,
-    Nodes::ChannelGains gains,
+    Nodes::ChannelWeights weights,
     double seconds,
     bool every_sample,
     ProcessingToken token)
 {
-    m_supply_mixing->route_buffer_to_channels(buffer, std::move(gains), seconds, every_sample, token);
+    m_supply_mixing->route_buffer_to_channels(buffer, std::move(weights), seconds, every_sample, token);
 }
 
 void BufferManager::update_routing_states(ProcessingToken token)

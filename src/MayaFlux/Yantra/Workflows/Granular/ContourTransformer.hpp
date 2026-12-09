@@ -18,7 +18,7 @@ namespace MayaFlux::Yantra::Granular {
  */
 enum class ContourQuantity : uint8_t {
     PITCHED, ///< As the step's PitchedMove says, each window keeping its level
-    DYNAMICS, ///< By a gain, a curve on each sample's magnitude that keeps the level, and a gain again
+    DYNAMICS, ///< By a factor, a curve on each sample's magnitude that keeps the level, and a factor again
     PROJECTIONS ///< By Kinesis::Discrete::exponential_tilt of each window's power onto rows
 };
 
@@ -68,8 +68,8 @@ struct ContourStep {
     double high_frequency { 1000.0 };
     /** PERIODS and PERIODIC_SHARE: strength, or SwiftF0 confidence, below which a stretch has no period and keeps its own. */
     double confidence_threshold { 0.5 };
-    /** DYNAMICS: greatest gain, its inverse the least, over all of the step's gains together. */
-    double most_gain { 8.0 };
+    /** DYNAMICS: greatest factor, its inverse the least, over all of the step's factors together. */
+    double most_factor { 8.0 };
     /** DYNAMICS: greatest exponent of the curve on magnitudes, its inverse the least. */
     double most_curve { 4.0 };
     /** PROJECTIONS: rows of window_size / 2 + 1 weights, row major; empty takes SpectralAnalyzer's total, first moment and one row per band. */

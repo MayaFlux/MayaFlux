@@ -239,7 +239,7 @@ void BufferSupplyMixing::each_routed(ProcessingToken token, Visit&& visit)
 
 void BufferSupplyMixing::route_buffer_to_channels(
     const std::shared_ptr<AudioBuffer>& buffer,
-    Nodes::ChannelGains gains,
+    Nodes::ChannelWeights weights,
     double seconds,
     bool every_sample,
     ProcessingToken token)
@@ -256,10 +256,10 @@ void BufferSupplyMixing::route_buffer_to_channels(
     }
 
     const uint32_t count = std::min(m_unit_manager.get_audio_unit(token).channel_count, Nodes::MAX_CHANNEL_COUNT);
-    std::erase_if(gains, [count](const auto& gain) {
-        if (gain.first >= count) {
+    std::erase_if(weights, [count](const auto& weight) {
+        if (weight.first >= count) {
             MF_ERROR(Journal::Component::Buffers, Journal::Context::BufferManagement,
-                "BufferSupplyMixing: Channel {} out of range for routing", gain.first);
+                "BufferSupplyMixing: Channel {} out of range for routing", weight.first);
             return true;
         }
         return false;
@@ -267,13 +267,13 @@ void BufferSupplyMixing::route_buffer_to_channels(
 
     const uint32_t present = channels_of(buffer, token);
     std::vector<uint32_t> joining;
-    for (const auto& [channel, map] : gains) {
+    for (const auto& [channel, map] : weights) {
         if (((present >> channel) & 1U) == 0) {
             joining.push_back(channel);
         }
     }
 
-    buffer->get_routing_state().give(std::move(gains), seconds, every_sample, present);
+    buffer->get_routing_state().give(std::move(weights), seconds, every_sample, present);
 
     for (const auto channel : joining) {
         supply_audio_buffer_to(buffer, token, channel, 1.0, true);

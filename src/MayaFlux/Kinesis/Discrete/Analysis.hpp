@@ -529,7 +529,7 @@ namespace MayaFlux::Kinesis::Discrete {
 // ============================================================================
 
 /**
- * @brief Gains on a non-negative series that bring its projections onto rows to targets, changing it least
+ * @brief Factors on a non-negative series that bring its projections onto rows to targets, changing it least
  *
  * Of every series q with sum_k w_rk q_k = t_r for each row r, the one of least
  * relative entropy to the given series is the series times exp(sum_r lambda_r w_rk).
@@ -538,7 +538,7 @@ namespace MayaFlux::Kinesis::Discrete {
  * The relative entropy is held to most: a target out of reach, or one that asks
  * for weight where the series has almost none, ends where the change reaches it.
  * It is measured with both series taken over the given one's total, and weighs
- * each value by how much it holds, so values near 0 may take large gains at
+ * each value by how much it holds, so values near 0 may take large factors at
  * little cost. Centroids and other ratios are rows too: a mean index of c over
  * the series is the row k - c with target 0.
  *
@@ -546,7 +546,7 @@ namespace MayaFlux::Kinesis::Discrete {
  * @param rows    Rows of series.size() weights, row major
  * @param targets One per row
  * @param most    Greatest relative entropy of the weighted series from the series, in nats
- * @return One gain per value of series; all 1 for a series with no positive value,
+ * @return One factor per value of series; all 1 for a series with no positive value,
  *         or rows that do not hold series.size() weights per target
  */
 [[nodiscard]] MAYAFLUX_API std::vector<double> exponential_tilt(

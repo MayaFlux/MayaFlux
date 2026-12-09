@@ -185,7 +185,7 @@ std::vector<std::vector<double>> NodeGraphManager::process_audio_networks(Proces
                 if (network->needs_channel_routing()) {
                     const auto& routing = network->get_routing_state();
                     const bool steady = !routing.every_sample && (channel >= MAX_CHANNEL_COUNT || routing.step[channel] == 0.0);
-                    const double first = routing.gain_at(channel, 0);
+                    const double first = routing.weight_at(channel, 0);
                     if (steady && first == 0.0)
                         continue;
 
@@ -194,7 +194,7 @@ std::vector<std::vector<double>> NodeGraphManager::process_audio_networks(Proces
                     } else {
                         std::vector<double> scaled_buffer = *net_buffer;
                         for (size_t i = 0; i < scaled_buffer.size(); ++i)
-                            scaled_buffer[i] *= routing.gain_at(channel, i);
+                            scaled_buffer[i] *= routing.weight_at(channel, i);
 
                         all_network_outputs.push_back(std::move(scaled_buffer));
                     }
@@ -671,7 +671,7 @@ double NodeGraphManager::seconds_of_fade(uint32_t fade_samples) const
 
 void NodeGraphManager::route_node_to_channels(
     const std::shared_ptr<Node>& node,
-    ChannelGains gains,
+    ChannelWeights weights,
     double seconds,
     bool every_sample,
     ProcessingToken token)
@@ -681,7 +681,7 @@ void NodeGraphManager::route_node_to_channels(
     }
     const uint32_t current = node->get_channel_mask();
     std::vector<uint32_t> joining;
-    for (const auto& [channel, map] : gains) {
+    for (const auto& [channel, map] : weights) {
         if (channel >= MAX_CHANNEL_COUNT) {
             MF_WARN(Journal::Component::Nodes, Journal::Context::NodeProcessing,
                 "Route names channel {}, beyond the {} a route can reach; it is left out", channel, MAX_CHANNEL_COUNT);
@@ -692,7 +692,7 @@ void NodeGraphManager::route_node_to_channels(
         }
     }
 
-    node->get_routing_state().give(std::move(gains), seconds, every_sample, current);
+    node->get_routing_state().give(std::move(weights), seconds, every_sample, current);
 
     for (const auto channel : joining) {
         add_to_root(node, token, channel);
@@ -720,7 +720,7 @@ void NodeGraphManager::route_node_to_channels(
 
 void NodeGraphManager::route_network_to_channels(
     const std::shared_ptr<Network::NodeNetwork>& network,
-    ChannelGains gains,
+    ChannelWeights weights,
     double seconds,
     bool every_sample,
     ProcessingToken token)
@@ -745,13 +745,13 @@ void NodeGraphManager::route_network_to_channels(
 
     const uint32_t current = network->get_channel_mask();
     uint32_t named = 0;
-    for (const auto& [channel, map] : gains) {
+    for (const auto& [channel, map] : weights) {
         if (channel < MAX_CHANNEL_COUNT) {
             named |= 1U << channel;
         }
     }
 
-    network->get_routing_state().give(std::move(gains), seconds, every_sample, current);
+    network->get_routing_state().give(std::move(weights), seconds, every_sample, current);
 
     network->set_channel_mask(current | named);
     for (uint32_t ch = 0; ch < MAX_CHANNEL_COUNT; ++ch) {

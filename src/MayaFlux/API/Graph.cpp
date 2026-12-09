@@ -133,12 +133,12 @@ void route_node(
 
 void route_node(
     const std::shared_ptr<Nodes::Node>& node,
-    Nodes::ChannelGains gains,
+    Nodes::ChannelWeights weights,
     double seconds,
     bool every_sample,
     const Nodes::ProcessingToken& token)
 {
-    get_node_graph_manager()->route_node_to_channels(node, std::move(gains), seconds, every_sample, token);
+    get_node_graph_manager()->route_node_to_channels(node, std::move(weights), seconds, every_sample, token);
 }
 
 Nodes::RootNode& get_audio_channel_root(uint32_t channel)
@@ -227,12 +227,12 @@ void unregister_node_network(const std::shared_ptr<Nodes::Network::NodeNetwork>&
 
 void route_network(
     const std::shared_ptr<Nodes::Network::NodeNetwork>& network,
-    Nodes::ChannelGains gains,
+    Nodes::ChannelWeights weights,
     double seconds,
     bool every_sample,
     const Nodes::ProcessingToken& token)
 {
-    get_node_graph_manager()->route_network_to_channels(network, std::move(gains), seconds, every_sample, token);
+    get_node_graph_manager()->route_network_to_channels(network, std::move(weights), seconds, every_sample, token);
 }
 
 void route_network(
@@ -370,12 +370,12 @@ void set_mix_normalization_for_channels(const std::vector<uint32_t>& channels, b
 
 void route_buffer(
     const std::shared_ptr<Buffers::AudioBuffer>& buffer,
-    Nodes::ChannelGains gains,
+    Nodes::ChannelWeights weights,
     double seconds,
     bool every_sample,
     const Buffers::ProcessingToken& token)
 {
-    get_buffer_manager()->route_buffer_to_channels(buffer, std::move(gains), seconds, every_sample, token);
+    get_buffer_manager()->route_buffer_to_channels(buffer, std::move(weights), seconds, every_sample, token);
 }
 
 void route_buffer(

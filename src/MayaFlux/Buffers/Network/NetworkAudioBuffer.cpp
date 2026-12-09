@@ -89,7 +89,7 @@ void NetworkAudioProcessor::processing_function(const std::shared_ptr<Buffer>& b
         const uint32_t channel = audio_buffer->get_channel_id();
         const auto& routing = m_network->get_routing_state();
         for (size_t i = 0; i < copy_size; ++i) {
-            buffer_data[i] += network_data[i] * scale * routing.gain_at(channel, i);
+            buffer_data[i] += network_data[i] * scale * routing.weight_at(channel, i);
         }
     } else if (scale == 0.0) {
         return;

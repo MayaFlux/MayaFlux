@@ -57,7 +57,7 @@ void ChannelProcessor::processing_function(const std::shared_ptr<Buffer>& buffer
                 if (child->needs_routing()) {
                     const auto& routing = child->get_routing_state();
                     for (size_t i = 0; i < count; i++) {
-                        output_data[i] += (child_data[i] * routing.gain_at(channel, i)) / divisor;
+                        output_data[i] += (child_data[i] * routing.weight_at(channel, i)) / divisor;
                     }
                 } else {
                     for (size_t i = 0; i < count; i++) {

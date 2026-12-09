@@ -290,20 +290,20 @@ namespace {
     // DYNAMICS
     // ------------------------------------------------------------------------
 
-    std::vector<double> gained(const std::vector<double>& samples, const std::vector<double>& contour, const ContourStep& step)
+    std::vector<double> scaled(const std::vector<double>& samples, const std::vector<double>& contour, const ContourStep& step)
     {
         if (still(contour)) {
             return samples;
         }
-        const double reach = std::log(step.most_gain);
+        const double reach = std::log(step.most_factor);
         std::vector<double> per_window(contour.size());
         for (size_t i = 0; i < contour.size(); ++i) {
             per_window[i] = contour[i] == 0.0 ? 1.0 : std::exp(contour[i] * reach);
         }
-        const auto gain = along(per_window, samples.size(), step.window_size, step.hop_size);
+        const auto factors = along(per_window, samples.size(), step.window_size, step.hop_size);
         auto out = samples;
         for (size_t s = 0; s < out.size(); ++s) {
-            out[s] *= gain[s];
+            out[s] *= factors[s];
         }
         return out;
     }
@@ -351,7 +351,7 @@ namespace {
 
     Channels moved_dynamics(Channels channels, uint32_t measured_channel, double rate, const Spans& grains, const ContourStep& step)
     {
-        const Move gain = [&step](const std::vector<double>& x, const std::vector<double>& u) { return gained(x, u, step); };
+        const Move scale = [&step](const std::vector<double>& x, const std::vector<double>& u) { return scaled(x, u, step); };
         const Move curve = [&step](const std::vector<double>& x, const std::vector<double>& u) { return curved(x, u, step); };
 
         auto x = channels[measured_channel];
@@ -359,8 +359,8 @@ namespace {
         const std::vector<double> least(aim.windows, -1.0);
         const std::vector<double> most(aim.windows, 1.0);
 
-        const auto first = searched(step, aim, x, rate, gain, least, most);
-        x = gain(x, first);
+        const auto first = searched(step, aim, x, rate, scale, least, most);
+        x = scale(x, first);
         const auto shape = searched(step, aim, x, rate, curve, least, most);
         x = curve(x, shape);
         std::vector<double> lower(aim.windows);
@@ -369,10 +369,10 @@ namespace {
             lower[i] = -1.0 - first[i];
             upper[i] = 1.0 - first[i];
         }
-        const auto second = searched(step, aim, x, rate, gain, lower, upper);
+        const auto second = searched(step, aim, x, rate, scale, lower, upper);
 
         for (auto& channel : channels) {
-            channel = gain(curve(gain(channel, first), shape), second);
+            channel = scale(curve(scale(channel, first), shape), second);
         }
         return channels;
     }
@@ -704,7 +704,7 @@ namespace {
         return wanted;
     }
 
-    /** Amplitude gains of one frame's bins that bring its rows to what they should come to, from its power. */
+    /** Amplitude factors of one frame's bins that bring its rows to what they should come to, from its power. */
     std::vector<double> tilt_of(std::span<const double> power, const std::vector<double>& rows,
         const std::vector<double>& wanted, const ContourStep& step)
     {
@@ -716,15 +716,15 @@ namespace {
         for (size_t r = 0; r < wanted.size(); ++r) {
             targets[r] = !step.as_ratios ? wanted[r] : (r == 0 ? whole : wanted[r] * whole);
         }
-        auto gains = D::exponential_tilt(power, rows, targets, step.most_tilt);
-        for (double& g : gains) {
+        auto factors = D::exponential_tilt(power, rows, targets, step.most_tilt);
+        for (double& g : factors) {
             g = std::sqrt(g);
         }
-        return gains;
+        return factors;
     }
 
     /**
-     * PROJECTIONS with the power measured by SpectralAnalyzer and the gains applied by SpectralChain, where
+     * PROJECTIONS with the power measured by SpectralAnalyzer and the factors applied by SpectralChain, where
      * GpuSpectralTransformer would take the device for the same channels; nothing otherwise.
      */
     std::optional<Channels> projections_on_device(const Channels& channels, uint32_t measured_channel, const Spans& grains,
@@ -775,16 +775,16 @@ namespace {
             if (wanted[f].empty()) {
                 continue;
             }
-            const auto gains = tilt_of(std::span<const double>(power.data() + f * bins, bins), rows, wanted[f], step);
+            const auto factors = tilt_of(std::span<const double>(power.data() + f * bins, bins), rows, wanted[f], step);
             auto& full = tilts[f];
             full.resize(window);
             for (uint32_t k = 0; k < window; ++k) {
-                full[k] = gains[k <= window / 2 ? k : window - k];
+                full[k] = factors[k <= window / 2 ? k : window - k];
             }
         }
 
         SpectralChain chain(window);
-        const auto gain_rows = [&tilts, window](size_t first, size_t many) {
+        const auto tilt_rows = [&tilts, window](size_t first, size_t many) {
             std::vector<double> out(many * window, 1.0);
             for (size_t f = first; f < first + many; ++f) {
                 if (f < tilts.size() && !tilts[f].empty()) {
@@ -796,7 +796,7 @@ namespace {
         Channels out(channels.size());
         for (size_t c = 0; c < channels.size(); ++c) {
             const auto extended = c == measured_channel ? padded : D::autoregressive_extension(channels[c], window);
-            out[c] = trimmed(chain.apply_gain_rows(extended, step.hop_size, gain_rows), window, channels[c].size());
+            out[c] = trimmed(chain.apply_gain_rows(extended, step.hop_size, tilt_rows), window, channels[c].size());
         }
         return out;
     }
@@ -829,11 +829,11 @@ namespace {
                 for (size_t b = 0; b < bins; ++b) {
                     power[b] = std::norm(spec[b]);
                 }
-                auto gains = tilt_of(power, rows, wanted[f], step);
+                auto factors = tilt_of(power, rows, wanted[f], step);
                 for (size_t b = 0; b < bins; ++b) {
-                    spec[b] *= gains[b];
+                    spec[b] *= factors[b];
                 }
-                tilts[f] = std::move(gains);
+                tilts[f] = std::move(factors);
             });
 
         for (size_t c = 0; c < channels.size(); ++c) {
@@ -924,8 +924,8 @@ namespace {
         }
 
         if (quantity == ContourQuantity::DYNAMICS) {
-            if (!(step.most_gain >= 1.0) || !std::isfinite(step.most_gain) || !(step.most_curve >= 1.0) || !std::isfinite(step.most_curve)) {
-                refuse("DYNAMICS most_gain and most_curve must be numbers of at least 1");
+            if (!(step.most_factor >= 1.0) || !std::isfinite(step.most_factor) || !(step.most_curve >= 1.0) || !std::isfinite(step.most_curve)) {
+                refuse("DYNAMICS most_factor and most_curve must be numbers of at least 1");
             }
             return;
         }

@@ -134,21 +134,21 @@ public:
     /**
      * @brief Sets how much of a buffer reaches each named channel over time.
      * @param buffer Buffer to route, one a channel owns or one only supplied to channels
-     * @param gains Each channel named and its gain over seconds since this call; channels not named keep what they have
+     * @param weights Each channel named and its weight over seconds since this call; channels not named keep what they have
      * @param seconds Seconds the maps are read for, after which each channel holds what it reached; infinite to read
      *        them until the channel is routed again
      * @param every_sample Read the maps at every sample, one call each, instead of at block ends with a ramp between
      * @param token Processing domain
      *
-     * The gain on the channel that owns the buffer scales it in that channel's
-     * root; on any other channel the buffer is supplied there and the gain scales
+     * The weight on the channel that owns the buffer scales it in that channel's
+     * root; on any other channel the buffer is supplied there and the weight scales
      * the supply, times any level it was supplied at. When the maps end, a supply
      * held at 0 is removed, and when the owning channel is held at 0 and exactly one
      * other channel holds the buffer, that channel takes it over.
      */
     void route_buffer_to_channels(
         const std::shared_ptr<AudioBuffer>& buffer,
-        Nodes::ChannelGains gains,
+        Nodes::ChannelWeights weights,
         double seconds,
         bool every_sample,
         ProcessingToken token);
@@ -160,7 +160,7 @@ public:
      * @param fade_cycles Blocks to fade over, at least one
      * @param token Processing domain
      *
-     * The owning channel falls from its present gain to 0 and the target rises
+     * The owning channel falls from its present weight to 0 and the target rises
      * to 1 in a straight line, through route_buffer_to_channels, and the target
      * then owns the buffer.
      */

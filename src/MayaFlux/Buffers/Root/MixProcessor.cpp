@@ -73,7 +73,7 @@ void MixProcessor::processing_function(const std::shared_ptr<Buffer>& buffer)
             if (held && held->needs_routing()) {
                 const auto& routing = held->get_routing_state();
                 for (size_t i = 0; i < count; ++i) {
-                    data[i] += source.data[i] * source.mix_level * routing.gain_at(channel, i);
+                    data[i] += source.data[i] * source.mix_level * routing.weight_at(channel, i);
                 }
             } else {
                 for (size_t i = 0; i < count; ++i) {

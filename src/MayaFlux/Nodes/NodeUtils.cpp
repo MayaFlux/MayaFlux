@@ -353,8 +353,8 @@ void update_routing_state(RoutingState& state, uint32_t channels, uint32_t frame
         state.route = std::move(route);
         state.maps.fill(nullptr);
         state.named = 0;
-        const auto& [gains, seconds, every_sample] = *state.route;
-        for (const auto& [channel, map] : gains) {
+        const auto& [weights, seconds, every_sample] = *state.route;
+        for (const auto& [channel, map] : weights) {
             if (channel < MAX_CHANNEL_COUNT && map && map->fn) {
                 state.maps[channel] = map.get();
                 state.named |= 1U << channel;

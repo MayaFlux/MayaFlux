@@ -382,7 +382,7 @@ public:
 
     /**
      * @brief Retrieves the current routing state of the buffer
-     * @return The buffer's routing state: its gain on its own channel and on each channel it is sent to
+     * @return The buffer's routing state: its weight on its own channel and on each channel it is sent to
      */
     [[nodiscard]] const Nodes::RoutingState& get_routing_state() const { return m_routing_state; }
 

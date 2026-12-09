@@ -316,11 +316,11 @@ MAYAFLUX_API std::vector<uint32_t> get_active_channels(const std::shared_ptr<Nod
 MAYAFLUX_API std::vector<uint32_t> get_active_channels(uint32_t channel_mask, uint32_t fallback_channel = 0);
 
 /**
- * @brief Take a route given since the last block and set every channel's gains for the coming block.
+ * @brief Take a route given since the last block and set every channel's weights for the coming block.
  *
  * Called at each block's start on the thread that plays the source. A channel
  * a route names starts at its map's value at 0 seconds; one it does not name
- * keeps its gain, or takes the source whole when no route was followed.
+ * keeps its weight, or takes the source whole when no route was followed.
  *
  * @param state The source's routing state.
  * @param channels Channels the source is on, one bit each.
@@ -330,7 +330,7 @@ MAYAFLUX_API std::vector<uint32_t> get_active_channels(uint32_t channel_mask, ui
 MAYAFLUX_API void update_routing_state(RoutingState& state, uint32_t channels, uint32_t frames, double rate);
 
 /**
- * @brief Settle a route whose maps were read to their end: each channel keeps the gain it reached.
+ * @brief Settle a route whose maps were read to their end: each channel keeps the weight it reached.
  *
  * The state becomes NONE when every channel left takes the source whole, and HELD otherwise.
  *

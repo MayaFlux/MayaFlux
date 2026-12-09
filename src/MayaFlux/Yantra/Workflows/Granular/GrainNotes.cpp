@@ -36,7 +36,7 @@ namespace {
         static const Notes notes {
             noted<&ScatterTransformerConfig::operation>("The one move made while there are no steps, with built-in values. Not read once a step is added."),
             noted<&ScatterTransformerConfig::outputs>("How many outputs the scatter makes; 0 is as many as the source has. Output n plays source channel n, wrapping round."),
-            noted<&ScatterTransformerConfig::shape>("Each grain's envelope, as gains from its start to its end, before any SHAPED move. Heard in hear and render."),
+            noted<&ScatterTransformerConfig::shape>("Each grain's envelope, as weights from its start to its end, before any SHAPED move. Heard in hear and render."),
             noted<&ScatterTransformerConfig::window_size>("Samples in each window when something here measures the grains."),
             noted<&ScatterTransformerConfig::hop_size>("Samples between those windows."),
             noted<&ScatterTransformerConfig::channel>("The source channel that measuring reads."),
@@ -49,7 +49,7 @@ namespace {
             noted<&ScatterStep::draw>("DRAWN: how each grain's number is drawn."),
             noted<&ScatterStep::seed>("DRAWN: the seed, so the same seed repeats the draw."),
             noted<&ScatterStep::echoes>("TRAILED: how many echoes each grain gains."),
-            noted<&ScatterStep::decay>("TRAILED: each echo's gain over the one before, 0 to 1."),
+            noted<&ScatterStep::decay>("TRAILED: each echo's weight over the one before, 0 to 1."),
 
             noted<&RegionSelectorConfig::method>("What is done with the values measured: order the regions, keep those within ranges, take the nearest to targets, or group them in clusters."),
             noted<&RegionSelectorConfig::window_size>("Samples in each window a region is measured with. SPECTRAL needs a power of two up to 2048."),
@@ -81,7 +81,7 @@ namespace {
             noted<&ContourStep::low_frequency>("PERIODS and PERIODIC_SHARE by autocorrelation: the lowest repetition searched, in Hz."),
             noted<&ContourStep::high_frequency>("PERIODS and PERIODIC_SHARE by autocorrelation: the highest repetition searched, in Hz."),
             noted<&ContourStep::confidence_threshold>("PERIODS and PERIODIC_SHARE: the strength, or SwiftF0 confidence, below which a stretch has no period and keeps its own."),
-            noted<&ContourStep::most_gain>("DYNAMICS: the greatest gain, its inverse the least, over all of the step's gains together."),
+            noted<&ContourStep::most_factor>("DYNAMICS: the greatest factor, its inverse the least, over all of the step's factors together."),
             noted<&ContourStep::most_curve>("DYNAMICS: the greatest exponent of the curve on magnitudes, its inverse the least."),
             noted<&ContourStep::rows>("PROJECTIONS: rows of window_size / 2 + 1 weights, row major; empty takes the spectral analyzer's total, first moment and one row per band."),
             noted<&ContourStep::band_edges>("PROJECTIONS with no rows: band edges as fractions of Nyquist."),
@@ -102,9 +102,9 @@ namespace {
 
             noted<&GrainScatter::grain>("Each row's grain, by its number in the group given; an echo repeats its row's."),
             noted<&GrainScatter::start>("Each row's first frame in the answer."),
-            noted<&GrainScatter::gain>("Each row's own gain; echoes fall by the decay."),
+            noted<&GrainScatter::weight>("Each row's own weight; echoes fall by the decay."),
             noted<&GrainScatter::levels>("Each row's level on each output."),
-            noted<&GrainScatter::shape>("Each row's envelope, as gains over its own length."),
+            noted<&GrainScatter::shape>("Each row's envelope, as weights over its own length."),
             noted<&RegionSelection::score>("For each region of the answer, in its order: the sum ORDER sorted by, or the distance NEAREST did. Empty otherwise."),
             noted<&RegionSelection::cluster>("CLUSTER: the cluster of each region of the answer, numbered in the order the clusters first appear."),
         };

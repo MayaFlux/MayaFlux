@@ -362,13 +362,13 @@ namespace {
         return best;
     }
 
-    void lay(std::vector<double>& laid, const std::vector<double>& piece, uint64_t start, double gain)
+    void lay(std::vector<double>& laid, const std::vector<double>& piece, uint64_t start, double weight)
     {
         if (laid.size() < start + piece.size()) {
             laid.resize(start + piece.size(), 0.0);
         }
         for (size_t j = 0; j < piece.size(); ++j) {
-            laid[start + j] += gain * piece[j];
+            laid[start + j] += weight * piece[j];
         }
     }
 
@@ -390,7 +390,7 @@ namespace {
                 const std::span<const double> source(sound.channels[channel].data() + span.first, head);
                 table.start[r] = best_fit(source, laid, table.start[r], reach);
             }
-            lay(laid, piece_of(sound, span, table.shape[r], channel), table.start[r], table.gain[r]);
+            lay(laid, piece_of(sound, span, table.shape[r], channel), table.start[r], table.weight[r]);
         }
     }
 
@@ -406,14 +406,14 @@ namespace {
         GrainScatter out { .config = table.config };
         for (size_t r = 0; r < table.grain.size(); ++r) {
             const auto apart = static_cast<uint64_t>(std::llround(std::max(values[r], 0.0) * rate));
-            double gain = table.gain[r];
+            double weight = table.weight[r];
             for (uint32_t k = 0; k <= step.echoes; ++k) {
                 out.grain.push_back(table.grain[r]);
                 out.start.push_back(table.start[r] + k * apart);
-                out.gain.push_back(gain);
+                out.weight.push_back(weight);
                 out.levels.push_back(table.levels[r]);
                 out.shape.push_back(table.shape[r]);
-                gain *= step.decay;
+                weight *= step.decay;
             }
         }
         table = std::move(out);
@@ -456,7 +456,7 @@ namespace {
             }
             table.grain.push_back(g);
             table.start.push_back(at);
-            table.gain.push_back(1.0);
+            table.weight.push_back(1.0);
             table.levels.emplace_back(outputs, 1.0);
             table.shape.push_back(sound.config.shape);
             at += length_of(*sound.spans[g]);
@@ -523,11 +523,11 @@ DataIO scatter_sound(std::span<const Kakshya::Region> regions,
         const auto from = static_cast<uint32_t>(o % sound.channels.size());
         std::vector<double> out(length, 0.0);
         for (size_t r = 0; r < table.grain.size(); ++r) {
-            const double gain = table.gain[r] * table.levels[r][o];
-            if (gain == 0.0) {
+            const double weight = table.weight[r] * table.levels[r][o];
+            if (weight == 0.0) {
                 continue;
             }
-            lay(out, piece_of(sound, *sound.spans[table.grain[r]], table.shape[r], from), table.start[r], gain);
+            lay(out, piece_of(sound, *sound.spans[table.grain[r]], table.shape[r], from), table.start[r], weight);
         }
         channels.emplace_back(std::move(out));
     }

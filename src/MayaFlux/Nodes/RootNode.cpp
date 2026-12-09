@@ -96,7 +96,7 @@ double RootNode::process_sample()
         }
 
         if (node->needs_channel_routing()) {
-            node_output *= node->get_routing_state().next_gain(m_channel);
+            node_output *= node->get_routing_state().next_weight(m_channel);
         }
 
         sample += node_output;

@@ -92,7 +92,7 @@ std::vector<double> overlap_add_intervals(
         }
     }
 
-    const auto gain = [&shape](size_t j, size_t n) {
+    const auto weight = [&shape](size_t j, size_t n) {
         if (shape.empty()) {
             return 1.0;
         }
@@ -113,7 +113,7 @@ std::vector<double> overlap_add_intervals(
         const auto& [s, e] = intervals[i];
         const size_t n = e - s;
         for (size_t j = 0; j < n; ++j) {
-            out[starts[i] + j] += data[s + j] * gain(j, n);
+            out[starts[i] + j] += data[s + j] * weight(j, n);
         }
     }
     return out;

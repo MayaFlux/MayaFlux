@@ -66,15 +66,15 @@ namespace MayaFlux::Kinesis::Discrete {
  * @brief Pieces of data laid at given starts and summed where they overlap, each shaped over its own length
  *
  * The counterpart of slice_intervals: piece i is data over intervals[i], multiplied by the shape and added
- * into the result from starts[i]. The shape's gains are spread evenly over each piece, its first on the
+ * into the result from starts[i]. The shape's weights are spread evenly over each piece, its first on the
  * piece's first sample and its last on the piece's last, read linearly between, so pieces of any length
- * take the same shape. A piece of one sample takes the first gain.
+ * take the same shape. A piece of one sample takes the first weight.
  *
  * @param data      Source span
  * @param intervals [start, end) pairs of data, in any order; any may repeat or overlap. One that is empty,
  *                  reversed or reaches past the data is skipped, and so is one with no start.
  * @param starts    Where each piece begins in the result, one per interval
- * @param shape     Gains over each piece; empty leaves pieces as they are, one gain scales them
+ * @param shape     Weights over each piece; empty leaves pieces as they are, one weight scales them
  * @return As long as the furthest piece reaches; empty when no piece is laid
  */
 [[nodiscard]] MAYAFLUX_API std::vector<double> overlap_add_intervals(

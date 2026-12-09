@@ -343,8 +343,8 @@ public:
      * @param token Processing domain to route within
      *
      * Each channel the node is on or moves to follows a straight line from its
-     * present gain, to 1 on a target channel and to 0 on one it leaves, through
-     * route_node_to_channels with gains.
+     * present weight, to 1 on a target channel and to 0 on one it leaves, through
+     * route_node_to_channels with weights.
      */
     void route_node_to_channels(
         const std::shared_ptr<Node>& node,
@@ -360,7 +360,7 @@ public:
      * @param token Processing domain to route within
      *
      * Each channel the network is on or moves to follows a straight line from
-     * its present gain, as route_node_to_channels does for a node.
+     * its present weight, as route_node_to_channels does for a node.
      */
     void route_network_to_channels(
         const std::shared_ptr<Network::NodeNetwork>& network,
@@ -371,18 +371,18 @@ public:
     /**
      * @brief Sets how much of a node reaches each named channel over time.
      * @param node Node to route
-     * @param gains Each channel named and its gain over seconds since this call; channels not named keep what they have
+     * @param weights Each channel named and its weight over seconds since this call; channels not named keep what they have
      * @param seconds Seconds the maps are read for, after which each channel holds what it reached and one held at 0
      *        is left; infinite to read them until the channel is routed again
      * @param every_sample Read the maps at every sample, one call each, instead of at block ends with a ramp between
      * @param token Processing domain to route within
      *
      * The node joins every named channel it is not on. The route is taken at
-     * the next block's start, so the gains in use never change mid block.
+     * the next block's start, so the weights in use never change mid block.
      */
     void route_node_to_channels(
         const std::shared_ptr<Node>& node,
-        ChannelGains gains,
+        ChannelWeights weights,
         double seconds,
         bool every_sample,
         ProcessingToken token);
@@ -395,7 +395,7 @@ public:
      */
     void route_network_to_channels(
         const std::shared_ptr<Network::NodeNetwork>& network,
-        ChannelGains gains,
+        ChannelWeights weights,
         double seconds,
         bool every_sample,
         ProcessingToken token);

@@ -245,14 +245,14 @@ void StreamSliceProcessor::processing_function(const std::shared_ptr<Buffer>& bu
                 const auto rate = static_cast<double>(slot.slice.stream->get_sample_rate());
                 const uint32_t done = fading.length - fading.left;
                 for (size_t s = 0; s < block; ++s) {
-                    double gain = fading.scale;
+                    double weight = fading.scale;
                     if (s >= fading.offset) {
                         const size_t into = done + (s - fading.offset);
-                        gain *= into < fading.length ? 1.0 - static_cast<double>(into) / fading.length : 0.0;
+                        weight *= into < fading.length ? 1.0 - static_cast<double>(into) / fading.length : 0.0;
                     }
                     if (fading.envelope && fading.envelope->fn)
-                        gain *= (*fading.envelope)(static_cast<double>(fading.played + s) / rate);
-                    dst[s] += m_read[s] * gain;
+                        weight *= (*fading.envelope)(static_cast<double>(fading.played + s) / rate);
+                    dst[s] += m_read[s] * weight;
                 }
             }
             fading.played += block;

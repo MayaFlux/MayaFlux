@@ -82,7 +82,7 @@ struct ScatterStep {
     uint64_t seed { 0 };
     /** TRAILED: echoes each row gains. */
     uint32_t echoes { 3 };
-    /** TRAILED: each echo's gain over the one before it, 0 to 1. */
+    /** TRAILED: each echo's weight over the one before it, 0 to 1. */
     double decay { 0.5 };
 };
 
@@ -99,7 +99,7 @@ struct ScatterTransformerConfig : TransformerConfig {
     std::vector<ScatterStep> steps;
     /** Channels of the answer; 0 for the sound's. Output n sounds the sound's channel n, round its channels. */
     uint32_t outputs { 0 };
-    /** Every row's envelope before a SHAPED step: gains over its own length, as Kinesis::Discrete::overlap_add_intervals reads them. */
+    /** Every row's envelope before a SHAPED step: weights over its own length, as Kinesis::Discrete::overlap_add_intervals reads them. */
     std::vector<double> shape { Kinesis::Discrete::hann(33) };
     /** NOVELTY and PERCENTILE: window of the measures in samples. */
     uint32_t window_size { 1024 };
@@ -126,11 +126,11 @@ struct GrainScatter {
     std::vector<size_t> grain;
     /** Each row's first frame in the answer. */
     std::vector<uint64_t> start;
-    /** Each row's own gain; echoes fall by the decay. */
-    std::vector<double> gain;
+    /** Each row's own weight; echoes fall by the decay. */
+    std::vector<double> weight;
     /** Each row's level on each output. */
     std::vector<std::vector<double>> levels;
-    /** Each row's envelope, gains over its own length. */
+    /** Each row's envelope, weights over its own length. */
     std::vector<std::vector<double>> shape;
 };
 
@@ -168,7 +168,7 @@ namespace Forms {
      * group and SegmentScatterTransformer for segments. Each step gives every row of a
      * GrainScatter a value, from a ScatterField through a ScatterMap, and moves one
      * thing by it. The answer sums the rows into each output with
-     * Kinesis::Discrete::overlap_add_intervals, each row under its own shape, gain and
+     * Kinesis::Discrete::overlap_add_intervals, each row under its own shape, weight and
      * level there, and carries the table, and under laid_from() where each row
      * lies in the answer and the stretch of the sound it was read from, so a viewer
      * shows the grains as regions. scattered() makes the table without sounding it.

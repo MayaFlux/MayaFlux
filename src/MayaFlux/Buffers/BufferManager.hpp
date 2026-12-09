@@ -464,7 +464,7 @@ public:
     /** @brief See BufferSupplyMixing::route_buffer_to_channels. */
     void route_buffer_to_channels(
         const std::shared_ptr<AudioBuffer>& buffer,
-        Nodes::ChannelGains gains,
+        Nodes::ChannelWeights weights,
         double seconds,
         bool every_sample,
         ProcessingToken token);
