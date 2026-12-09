@@ -42,6 +42,17 @@ using container_family_t = std::conditional_t<std::derived_from<C, Kakshya::Sign
 [[nodiscard]] MAYAFLUX_API const Facet<std::vector<std::pair<std::pair<size_t, size_t>, std::pair<size_t, size_t>>>>& laid_from();
 
 /**
+ * @brief Facet key under which a grain, a region of a group or a segment, keeps the grains it connects to.
+ *
+ * Each entry is the first and the last frame of the stretch of the container a grain covers, as
+ * Region::start_coordinates[0] and end_coordinates[0] say, so a connection is to a stretch and holds
+ * wherever the grains are reordered, repeated, kept or copied. grain_connections() finds the grains of a
+ * list a grain connects to. Operations of Granular read it: a LINKED order walks along it, and a TRAILED
+ * step sounds a grain again as the grains it connects to.
+ */
+[[nodiscard]] MAYAFLUX_API const Facet<std::vector<std::pair<uint64_t, uint64_t>>>& connected_to();
+
+/**
  * @brief Facet key under which a Datum carries a container of family @p F.
  */
 template <SourceContainer F>

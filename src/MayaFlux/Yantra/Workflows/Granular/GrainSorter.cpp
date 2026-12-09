@@ -357,6 +357,22 @@ namespace {
         return out;
     }
 
+    std::vector<size_t> linked(const Read& input, const GrainSorterConfig& cfg)
+    {
+        const auto adjacent = grain_connections(input.regions);
+        Kinesis::Stochastic::Stochastic draw(Kinesis::Stochastic::Algorithm::UNIFORM, cfg.seed);
+        const size_t count = cfg.count > 0 ? cfg.count : input.regions.size();
+        std::vector<size_t> out { 0 };
+        while (out.size() < count) {
+            const auto& next = adjacent[out.back()];
+            if (next.empty()) {
+                break;
+            }
+            out.push_back(next[std::min(static_cast<size_t>(draw.unit() * static_cast<double>(next.size())), next.size() - 1)]);
+        }
+        return out;
+    }
+
     std::vector<size_t> thinned(size_t n, const GrainSorterConfig& cfg)
     {
         Kinesis::Stochastic::Stochastic draw(Kinesis::Stochastic::Algorithm::UNIFORM, cfg.seed);
@@ -425,6 +441,8 @@ std::vector<size_t> grain_sequence(std::span<const Kakshya::Region> regions,
         return mirrored(n);
     case GrainOrder::THIN:
         return thinned(n, cfg);
+    case GrainOrder::LINKED:
+        return linked(input, cfg);
     case GrainOrder::WALK:
     default:
         return walked(input, cfg);

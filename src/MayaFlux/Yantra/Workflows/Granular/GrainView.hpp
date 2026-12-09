@@ -56,7 +56,9 @@ enum class TintedBy : uint8_t {
  * quantity (bind(), or the sound field of as_stage(), where the angle is the place round the outputs and the distance
  * the weight), so a grain placed by hand is arranged by hand and the scatter's step of that quantity takes what it was
  * given. Where a measure places the axis a drag only moves the grain from the measure's place, and a Shift drag hands it
- * over to where it is put; "release" in the selection pane lets go of both. With "depth" off the space lies flat instead.
+ * over to where it is put; "release" in the selection pane lets go of both. A Ctrl drag from one point to another connects
+ * the two, "connect nearest" connects each selected grain to those nearest it by the space's measures and "disconnect"
+ * takes the connections away; connections are lines in the space, and a LINKED order and the TRAILED step follow them. With "depth" off the space lies flat instead.
  *
  * - "cut" makes windows of the source, a grain length long a hop apart, its grain list named "grains", in place of
  *   the one before, and uses that list. Changing the grain length or the hop cuts again and leaves the list used.
@@ -191,6 +193,27 @@ public:
      *        give them again. Numbers past the grains are ignored.
      */
     void release(const std::vector<size_t>& numbers);
+
+    /**
+     * @brief Make grain @p from connect to grain @p to, as the stretch of the source the grain covers.
+     *
+     * Connections are kept on the grain under connected_to(), so they hold wherever grains are reordered, repeated,
+     * kept or copied. They are drawn in the space as a line from each grain, dim where it leaves and bright where it
+     * reaches, and read by a LINKED order of GrainSorter, which walks along them, and by the scatter's TRAILED step,
+     * which sounds a grain again as the grains it connects to. Connecting twice changes nothing. A Ctrl and left drag
+     * from one point to another in the space does the same.
+     * @return False, changing nothing, for a number past the grains.
+     */
+    bool connect(size_t from, size_t to);
+
+    /**
+     * @brief Connect each of the grains to the @p count grains nearest it by the measures of browse(), standardised
+     *        so a measure in larger units does not outweigh the rest. Needs the grains measured; before that nothing is done.
+     */
+    void connect_nearest(const std::vector<size_t>& numbers, size_t count);
+
+    /** @brief Take away every connection of the grains. Numbers past the grains are ignored. */
+    void disconnect(const std::vector<size_t>& numbers);
 
     /** @brief What the colour of a grain says. The stage's strips and the space follow. PLACE to begin with. */
     void tint_by(TintedBy by);

@@ -162,7 +162,19 @@ void ConfigView::build(const Kinesis::AABB2D& box)
     m_box = box;
     const auto metrics = View::Metrics::of(m_surface);
     const float split = box.min.x + box.width() * m_list_share;
-    const float action = m_actions.empty() ? 0.0F : metrics.row + metrics.gap.y;
+    std::vector<size_t> action_row(m_actions.size(), 0);
+    size_t action_rows = m_actions.empty() ? 0 : 1;
+    float reach = metrics.gap.x;
+    for (size_t i = 0; i < m_actions.size(); ++i) {
+        const float wide = metrics.width_of(m_actions[i].name);
+        if (reach > metrics.gap.x && reach + wide > box.width()) {
+            ++action_rows;
+            reach = metrics.gap.x;
+        }
+        action_row[i] = action_rows - 1;
+        reach += wide + metrics.gap.x;
+    }
+    const float action = static_cast<float>(action_rows) * (metrics.row + metrics.gap.y);
     m_list = { .min = { box.min.x + metrics.gap.x, box.min.y + metrics.gap.y },
         .max = { split - metrics.gap.x, box.max.y - metrics.gap.y - action } };
     m_stage = { .min = { split + metrics.gap.x, box.min.y + metrics.gap.y },
@@ -196,11 +208,18 @@ void ConfigView::build(const Kinesis::AABB2D& box)
 
     m_frame_parts.clear();
     float at = box.min.x + metrics.gap.x;
-    for (const auto& one : m_actions) {
+    size_t on_row = 0;
+    for (size_t i = 0; i < m_actions.size(); ++i) {
+        const auto& one = m_actions[i];
+        if (action_row[i] != on_row) {
+            on_row = action_row[i];
+            at = box.min.x + metrics.gap.x;
+        }
         const float wide = metrics.width_of(one.name);
+        const float top = box.max.y - metrics.gap.y - static_cast<float>(on_row) * (metrics.row + metrics.gap.y);
         const Kinesis::AABB2D place {
-            .min = { at, box.max.y - metrics.gap.y - metrics.row },
-            .max = { at + wide, box.max.y - metrics.gap.y }
+            .min = { at, top - metrics.row },
+            .max = { at + wide, top }
         };
         View::button(m_surface, metrics, m_frame, place, one.name, one.run, one.on ? m_look.chosen_edge : m_look.control);
         m_frame_parts.add("action " + one.name, place);

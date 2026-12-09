@@ -22,7 +22,7 @@ enum class ScatterQuantity : uint8_t {
     SPACED, ///< When each row starts: the value is the seconds from the row before it, the first row starting at 0
     SPLICED, ///< Each row's start moved, within the value in seconds either way, to where its grain best continues what the rows before it laid
     SPREAD, ///< Where each row sounds: the value is a place round the outputs, 0 to 1 once round, equal power between neighbours
-    TRAILED, ///< Each row sounding again after itself, echoes times, fainter by decay each time: the value is the seconds between them
+    TRAILED, ///< Each row sounding again after itself, echoes times, fainter by decay each time: the value is the seconds between them. A grain that connects to others (connected_to) is sounded again as those grains in turn, round and round, and one that connects to none as itself
     SHAPED, ///< Each row's envelope: the value, 0 to 1, is where the envelope's middle falls in the row, from a sharp attack to a swell
     WEIGHED ///< Each row's own weight: the value is the weight, 1 for the grain as it is and 0 for none of it, below 0 taken as 0; a TRAILED step after it lowers the echoes from it
 };
@@ -141,7 +141,7 @@ MF_DESCRIBE(ScatterTransformerConfig)
 struct GrainScatter {
     /** Settings it was made under. */
     ScatterTransformerConfig config;
-    /** Each row's grain, by its index in the group given; a TRAILED echo repeats its row's. */
+    /** Each row's grain, by its index in the group given; a TRAILED echo is its row's grain, or a grain that grain connects to. */
     std::vector<size_t> grain;
     /** Each row's first frame in the answer. */
     std::vector<uint64_t> start;

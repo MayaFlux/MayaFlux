@@ -61,6 +61,37 @@ decltype(auto) with_covered(const Carrier& carrier, Body&& body)
 }
 
 /**
+ * @brief For each of these regions, the indices of the regions it connects to, in the order it keeps them.
+ *
+ * A region connects to every region whose first and last frame are those of a stretch it keeps under
+ * connected_to(). A stretch no region covers is ignored, a region may connect to itself, and regions that
+ * cover the same stretch are all connected to. Regions with no frames connect to nothing and are
+ * connected to by nothing.
+ */
+[[nodiscard]] inline std::vector<std::vector<size_t>> grain_connections(std::span<const Kakshya::Region> regions)
+{
+    std::map<std::pair<uint64_t, uint64_t>, std::vector<size_t>> covering;
+    for (size_t i = 0; i < regions.size(); ++i) {
+        if (!regions[i].start_coordinates.empty() && !regions[i].end_coordinates.empty()) {
+            covering[{ regions[i].start_coordinates[0], regions[i].end_coordinates[0] }].push_back(i);
+        }
+    }
+    std::vector<std::vector<size_t>> out(regions.size());
+    for (size_t i = 0; i < regions.size(); ++i) {
+        const auto* kept = regions[i].get(connected_to());
+        if (kept == nullptr) {
+            continue;
+        }
+        for (const auto& stretch : *kept) {
+            if (const auto found = covering.find(stretch); found != covering.end()) {
+                out[i].insert(out[i].end(), found->second.begin(), found->second.end());
+            }
+        }
+    }
+    return out;
+}
+
+/**
  * @brief The datum with its elements copied whole in @p order, an index taken as many times as it appears.
  *
  * Everything else on the datum stays, its container and facets among it. A

@@ -108,6 +108,7 @@ namespace {
         const ScatterTransformerConfig& config;
         Channels channels;
         std::vector<std::optional<Span>> spans;
+        std::vector<std::vector<size_t>> connections;
         size_t length {};
         double rate {};
     };
@@ -138,6 +139,7 @@ namespace {
             }
             out.spans.push_back(span);
         }
+        out.connections = grain_connections(regions);
         return out;
     }
 
@@ -423,14 +425,21 @@ namespace {
         }
     }
 
-    void trailed(GrainScatter& table, const std::vector<double>& values, const ScatterStep& step, double rate)
+    void trailed(GrainScatter& table, const std::vector<double>& values, const ScatterStep& step, const Sound& sound)
     {
         GrainScatter out { .config = table.config };
         for (size_t r = 0; r < table.grain.size(); ++r) {
-            const auto apart = static_cast<uint64_t>(std::llround(std::max(values[r], 0.0) * rate));
+            const auto apart = static_cast<uint64_t>(std::llround(std::max(values[r], 0.0) * sound.rate));
+            std::vector<size_t> echoed;
+            for (const size_t to : sound.connections[table.grain[r]]) {
+                if (sound.spans[to]) {
+                    echoed.push_back(to);
+                }
+            }
             double weight = table.weight[r];
             for (uint32_t k = 0; k <= step.echoes; ++k) {
-                out.grain.push_back(table.grain[r]);
+                const size_t grain = k == 0 || echoed.empty() ? table.grain[r] : echoed[(k - 1) % echoed.size()];
+                out.grain.push_back(grain);
                 out.start.push_back(table.start[r] + k * apart);
                 out.weight.push_back(weight);
                 out.levels.push_back(table.levels[r]);
@@ -498,7 +507,7 @@ namespace {
                 spread(table, values);
                 break;
             case ScatterQuantity::TRAILED:
-                trailed(table, values, step, sound.rate);
+                trailed(table, values, step, sound);
                 break;
             case ScatterQuantity::WEIGHED:
                 weighed(table, values);

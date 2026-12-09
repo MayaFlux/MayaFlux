@@ -23,7 +23,8 @@ enum class GrainOrder : uint8_t {
     INTERLEAVE, ///< The clusters RegionSelector CLUSTER gave, one grain from each in turn
     REPEAT, ///< Each grain repeats times, or between 1 and repeats as the measures score it
     MIRROR, ///< The sequence, then back again without repeating the turn
-    THIN ///< Every stride-th grain, each then kept with probability keep
+    THIN, ///< Every stride-th grain, each then kept with probability keep
+    LINKED ///< From the first grain, each next grain drawn among the grains the last connects to (connected_to); a grain with none ends it
 };
 
 /**
@@ -42,7 +43,7 @@ struct GrainSorterConfig : SorterConfig {
     std::vector<RegionMeasure> measures;
     /** WALK: the RegionSequencer pattern drawn by. */
     Reflect::EnumByte<Kakshya::RegionSelectionPattern> pattern { Kakshya::RegionSelectionPattern::RANDOM };
-    /** WALK and LIKENESS: grains in the answer; 0 for as many as the group holds. */
+    /** WALK, LIKENESS and LINKED: grains in the answer; 0 for as many as the group holds. LINKED gives fewer where a grain connects to none. */
     uint32_t count { 0 };
     /** REPEAT: times each grain comes, or the most when measures score it. */
     uint32_t repeats { 2 };
@@ -52,7 +53,7 @@ struct GrainSorterConfig : SorterConfig {
     double keep { 1.0 };
     /** LIKENESS: a grain may come again, though never twice in a row. */
     bool revisit { false };
-    /** WALK, SHUFFLE and THIN: seed of their draws, so a seed repeats a sequence. */
+    /** WALK, SHUFFLE, THIN and LINKED: seed of their draws, so a seed repeats a sequence. */
     uint64_t seed { 0 };
     /** Window of the measures in samples. */
     uint32_t window_size { 1024 };
@@ -104,7 +105,8 @@ namespace Forms {
      * values and cache travel with each copy. Sorters chain into one another, so a
      * walk then a repeat then a thin is three of them in a grammar or pipeline, and
      * ContourTransformer or ScatterTransformer lays the result out. Use it as
-     * GrainSorter for a group and SegmentGrainSorter for segments.
+     * GrainSorter for a group and SegmentGrainSorter for segments. LINKED reads the connections the grains keep
+     * under connected_to(), which GrainView makes in its space, and needs no measures or container.
      *
      * It is not in make_default_registry(): add it with registry.add<Granular::GrainSorter>()
      * (and SegmentGrainSorter), and a grammar then resolves it by a GrainOrder.

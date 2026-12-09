@@ -18,7 +18,7 @@
 
 namespace MayaFlux::Yantra::Common {
 
-/** @brief Something to do, shown as a button under the stage. */
+/** @brief Something to do, shown as a button above the list. Buttons that do not fit across the pane go on rows below it. */
 struct ConfigAction {
     std::string name;
     std::function<void()> run;

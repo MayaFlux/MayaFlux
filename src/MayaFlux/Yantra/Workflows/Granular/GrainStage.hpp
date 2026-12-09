@@ -135,6 +135,8 @@ public:
 
 private:
     void listen(const Kinesis::AABB2D& box, bool source_side);
+    void listen_overview(const Kinesis::AABB2D& box, bool source_side);
+    void centre_on(bool source_side, float x);
     void assign(std::vector<size_t> numbers, std::optional<size_t> focus);
     void pick(std::optional<size_t> number, bool more);
     [[nodiscard]] uint64_t frame_in(const Kinesis::AABB2D& box, const Common::Stretch& view, float x) const;
@@ -155,6 +157,8 @@ private:
     Kinesis::AABB2D m_ribbons_box {};
     Kinesis::AABB2D m_laid_box {};
     Kinesis::AABB2D m_outputs_box {};
+    Kinesis::AABB2D m_source_overview_box {}; ///< The whole source, with where its grains lie and the part shown
+    Kinesis::AABB2D m_laid_overview_box {}; ///< The whole of what the scatter makes, as that
     bool m_built { false };
 
     Common::Stretch m_source_view {}; ///< What a zoom or drag left shown, once one has

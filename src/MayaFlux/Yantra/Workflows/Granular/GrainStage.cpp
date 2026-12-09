@@ -126,15 +126,17 @@ void GrainStage::build(const Kinesis::AABB2D& box)
     m_box = box;
     const float row = m_metrics.row;
     const float strip = k_strip_pixels * m_metrics.pixel.y;
-    const float spare = std::max(box.height() - 2.0F * row - 2.0F * strip, 0.0F);
+    const float overview = 0.55F * row;
+    const float spare = std::max(box.height() - 2.0F * row - 2.0F * strip - 2.0F * overview, 0.0F);
     const float wave_tall = spare * 0.32F;
     const float ribbon_tall = spare * 0.18F;
     const float outputs_tall = spare * 0.50F;
     const float left = box.min.x;
     const float right = box.max.x;
 
-    float y = box.max.y - row;
-    const Kinesis::AABB2D source_ruler { .min = { left, y }, .max = { right, box.max.y } };
+    m_source_overview_box = { .min = { left, box.max.y - overview }, .max = { right, box.max.y } };
+    float y = box.max.y - overview - row;
+    const Kinesis::AABB2D source_ruler { .min = { left, y }, .max = { right, box.max.y - overview } };
     m_waveform_box = { .min = { left, y - wave_tall }, .max = { right, y } };
     y -= wave_tall;
     m_cuts_box = { .min = { left, y - strip }, .max = { right, y } };
@@ -146,6 +148,7 @@ void GrainStage::build(const Kinesis::AABB2D& box)
     m_outputs_box = { .min = { left, y - outputs_tall }, .max = { right, y } };
     y -= outputs_tall;
     const Kinesis::AABB2D laid_ruler { .min = { left, y - row }, .max = { right, y } };
+    m_laid_overview_box = { .min = { left, y - row - overview }, .max = { right, y - row } };
 
     m_wave = shape(m_surface, m_elements, Forma::Geometry::tinted_lines(1.0F), Topology::LINE_LIST);
 
@@ -176,6 +179,8 @@ void GrainStage::build(const Kinesis::AABB2D& box)
     ruler(source_ruler, m_source_ruler);
     ruler(laid_ruler, m_laid_ruler);
 
+    listen_overview(m_source_overview_box, true);
+    listen_overview(m_laid_overview_box, false);
     listen({ .min = { left, m_cuts_box.min.y }, .max = { right, m_waveform_box.max.y } }, true);
     listen({ .min = { left, m_outputs_box.min.y }, .max = { right, m_laid_box.max.y } }, false);
 
@@ -196,6 +201,50 @@ void GrainStage::clear()
     m_band.reset();
     m_card_box.reset();
     m_built = false;
+}
+
+void GrainStage::centre_on(bool source_side, float x)
+{
+    const auto& track = source_side ? m_source_overview_box : m_laid_overview_box;
+    const uint64_t total = std::max<uint64_t>(source_side ? m_source->length : m_laid_frames, 1);
+    const Stretch shown = source_side ? shown_of_source() : shown_of_laid();
+    const auto width = static_cast<double>(shown.second - shown.first);
+    const double at = std::clamp(static_cast<double>((x - track.min.x) / std::max(track.width(), 1.0e-6F)), 0.0, 1.0);
+    const double first = std::clamp(at * static_cast<double>(total) - width * 0.5, 0.0, static_cast<double>(total) - width);
+    const Stretch moved { static_cast<uint64_t>(first), static_cast<uint64_t>(first + width) };
+    if (source_side) {
+        m_source_view = moved;
+        m_source_zoomed = true;
+    } else {
+        m_laid_view = moved;
+        m_laid_zoomed = true;
+    }
+    draw();
+}
+
+void GrainStage::listen_overview(const Kinesis::AABB2D& box, bool source_side)
+{
+    const uint32_t id = m_surface.add(Forma::Element {}.with_name(source_side ? "grain_source_overview" : "grain_laid_overview").with_bounds(box)).id();
+    m_elements.push_back(id);
+    auto& ctx = m_surface.ctx();
+    ctx.on_press(id, IO::MouseButtons::Left, [this, source_side](uint32_t, glm::vec2 at) { centre_on(source_side, at.x); });
+    ctx.on_drag(id, IO::MouseButtons::Left, [this, source_side](uint32_t, glm::vec2 at) { centre_on(source_side, at.x); });
+    ctx.on_scroll(id, [this, box, source_side](uint32_t, glm::vec2 at, double, double dy) {
+        const double pivot = std::clamp(static_cast<double>((at.x - box.min.x) / std::max(box.width(), 1.0e-6F)), 0.0, 1.0);
+        const uint64_t total = std::max<uint64_t>(source_side ? m_source->length : m_laid_frames, 1);
+        Stretch shown = source_side ? shown_of_source() : shown_of_laid();
+        const auto width = static_cast<double>(shown.second - shown.first);
+        const double within = std::clamp((pivot * static_cast<double>(total) - static_cast<double>(shown.first)) / std::max(width, 1.0), 0.0, 1.0);
+        zoom_about(shown, total, within, dy);
+        if (source_side) {
+            m_source_view = shown;
+            m_source_zoomed = true;
+        } else {
+            m_laid_view = shown;
+            m_laid_zoomed = true;
+        }
+        draw();
+    });
 }
 
 void GrainStage::listen(const Kinesis::AABB2D& box, bool source_side)
@@ -419,8 +468,10 @@ void GrainStage::relabel_rulers()
         }
     };
     const float row = m_metrics.row;
-    spread(m_source_ruler, { .min = { m_box.min.x, m_box.max.y - row }, .max = { m_box.max.x, m_box.max.y } }, shown_of_source());
-    spread(m_laid_ruler, { .min = { m_box.min.x, m_box.min.y }, .max = { m_box.max.x, m_box.min.y + row } }, shown_of_laid());
+    const float source_top = m_source_overview_box.min.y;
+    const float laid_low = m_laid_overview_box.max.y;
+    spread(m_source_ruler, { .min = { m_box.min.x, source_top - row }, .max = { m_box.max.x, source_top } }, shown_of_source());
+    spread(m_laid_ruler, { .min = { m_box.min.x, laid_low }, .max = { m_box.max.x, laid_low + row } }, shown_of_laid());
 }
 
 void GrainStage::draw_waveform()
@@ -753,11 +804,44 @@ void GrainStage::draw()
         add_box(boxes, from, from + rim, strip.min.y, strip.max.y, glm::vec3(1.0F));
         add_box(boxes, to - rim, to, strip.min.y, strip.max.y, glm::vec3(1.0F));
     }
+    const auto overview = [&](const Kinesis::AABB2D& track, uint64_t total, const Stretch& shown, bool zoomed) {
+        const float tall = track.height();
+        add_box(boxes, track.min.x, track.max.x, track.min.y + tall * 0.2F, track.max.y - tall * 0.2F, glm::vec3(0.10F));
+        const auto along = [&](uint64_t frame) {
+            return track.min.x + track.width() * static_cast<float>(static_cast<double>(std::min(frame, total)) / static_cast<double>(total));
+        };
+        const float from = along(shown.first);
+        const float to = std::max(along(shown.second), from + 4.0F * pixel_x);
+        const glm::vec3 wash = zoomed ? glm::vec3(0.34F) : glm::vec3(0.20F);
+        add_box(boxes, from, to, track.min.y, track.max.y, wash);
+        const glm::vec3 rim = zoomed ? glm::vec3(1.0F) : glm::vec3(0.45F);
+        add_box(boxes, from, to, track.max.y - pixel_y, track.max.y, rim);
+        add_box(boxes, from, to, track.min.y, track.min.y + pixel_y, rim);
+        add_box(boxes, from, from + 2.0F * pixel_x, track.min.y, track.max.y, rim);
+        add_box(boxes, to - 2.0F * pixel_x, to, track.min.y, track.max.y, rim);
+    };
+    overview(m_source_overview_box, length, source_view, m_source_zoomed);
+    overview(m_laid_overview_box, m_laid_frames, laid_view, m_laid_zoomed);
+    for (size_t k = 0; k < cuts.size(); ++k) {
+        const float tall = m_source_overview_box.height();
+        const float left = m_source_overview_box.min.x + m_source_overview_box.width() * static_cast<float>(static_cast<double>(std::min(cuts[k].first, length)) / static_cast<double>(length));
+        const float right = m_source_overview_box.min.x + m_source_overview_box.width() * static_cast<float>(static_cast<double>(std::min(cuts[k].second, length)) / static_cast<double>(length));
+        add_box(boxes, left, std::max(right, left + pixel_x), m_source_overview_box.min.y + tall * 0.3F, m_source_overview_box.max.y - tall * 0.3F,
+            k < cut_colours.size() ? cut_colours[k] : glm::vec3(0.6F));
+    }
+    for (const auto& grain : laid) {
+        const Stretch& span = std::get<0>(grain);
+        const float tall = m_laid_overview_box.height();
+        const float left = m_laid_overview_box.min.x + m_laid_overview_box.width() * static_cast<float>(static_cast<double>(std::min(span.first, m_laid_frames)) / static_cast<double>(m_laid_frames));
+        const float right = m_laid_overview_box.min.x + m_laid_overview_box.width() * static_cast<float>(static_cast<double>(std::min(span.second, m_laid_frames)) / static_cast<double>(m_laid_frames));
+        add_box(boxes, left, std::max(right, left + pixel_x), m_laid_overview_box.min.y + tall * 0.3F, m_laid_overview_box.max.y - tall * 0.3F, std::get<3>(grain));
+    }
+
     if (m_keyed) {
         constexpr size_t k_key_cells = 14;
         const float cell = 6.0F * pixel_x;
         const float right = m_box.max.x - 8.0F * pixel_x;
-        const float top = m_box.max.y - m_metrics.row * 0.3F;
+        const float top = m_source_overview_box.min.y - m_metrics.row * 0.3F;
         for (size_t c = 0; c < k_key_cells; ++c) {
             const float x = right - cell * static_cast<float>(k_key_cells - c);
             add_box(boxes, x, x + cell, top - m_metrics.row * 0.35F, top, grain_ramp(static_cast<float>(c) / static_cast<float>(k_key_cells - 1)));
