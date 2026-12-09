@@ -73,11 +73,19 @@ install(FILES
     ${CMAKE_SOURCE_DIR}/docs/Relations.md
     ${CMAKE_SOURCE_DIR}/docs/Matrix-Mesh-Radiance.md
     ${CMAKE_SOURCE_DIR}/docs/Granular-Guide.md
+    ${CMAKE_SOURCE_DIR}/docs/Forma.md
+    ${CMAKE_SOURCE_DIR}/docs/Forma-Bridge.md
+    ${CMAKE_SOURCE_DIR}/docs/Forma-Plot.md
     DESTINATION share/MayaFlux/guides
 )
 
 install(DIRECTORY ${CMAKE_SOURCE_DIR}/docs/assets/granular/
     DESTINATION share/MayaFlux/guides/assets/granular
+    FILES_MATCHING PATTERN "*.webp"
+)
+
+install(DIRECTORY ${CMAKE_SOURCE_DIR}/docs/assets/forma/
+    DESTINATION share/MayaFlux/guides/assets/forma
     FILES_MATCHING PATTERN "*.webp"
 )
 

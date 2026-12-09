@@ -46,6 +46,7 @@ data/fonts/
 *.gif
 *.webp
 !docs/assets/granular/*.webp
+!docs/assets/forma/*.webp
 *.avif
 *.bmp
 *.tif
