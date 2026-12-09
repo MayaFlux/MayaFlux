@@ -75,6 +75,16 @@ struct PresentOptions {
      */
     std::function<bool(const AccessorTree&)> table;
 
+    /**
+     * @brief Called as the pointer enters and leaves the label of an accessor's row.
+     *
+     * Given the accessor and where its label lies on entering, and null with where the label lay on leaving. It
+     * is also called with null when the row goes while the pointer is over it, as a subtree rebuilt or the view
+     * closed, so what was shown for the accessor can always be taken down. Headers, actions and the cells of a
+     * table are not accessors' rows. With none set the labels take no pointer events.
+     */
+    std::function<void(const Accessor*, const Kinesis::AABB2D&)> hovered;
+
     /** @brief Colours of the headers, rows and branches. */
     Pastelle::Palette look { Pastelle::make_palette() };
 
@@ -253,6 +263,9 @@ private:
 
     [[nodiscard]] const Row* row_of(const Accessor& accessor) const;
 
+    /** Where an element lies now, the options' area when it has no place. */
+    [[nodiscard]] Kinesis::AABB2D box_of(uint32_t id) const;
+
     std::shared_ptr<Mirrored> m_values;
     Surface m_surface;
     PresentOptions m_options;
@@ -269,6 +282,7 @@ private:
     float m_scroll {}; ///< How far down, in surface units
     uint32_t m_owner {};
     uint32_t m_anchor {};
+    std::optional<uint32_t> m_hovered; ///< The label of the row the pointer is over, while hovered is set
     bool m_closed {};
 };
 
