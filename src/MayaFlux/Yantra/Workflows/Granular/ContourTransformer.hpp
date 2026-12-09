@@ -137,7 +137,7 @@ namespace Forms {
      * Grains with no container fail the transformer's validation and are passed
      * through untransformed, with a warning. The answer is the moved channels.
      *
-     * It is not in make_default_registry(): add it to a registry with
+     * It is not in make_default_registry(): Granular::add_operations() adds it to a registry, or
      * registry.add<Granular::ContourTransformer>() (and SegmentContourTransformer), for Voiced through
      * VoicedOptions::operations. Once added, a grammar resolves it by a
      * ContourQuantity, which makes one step of that family with Granular's

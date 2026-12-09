@@ -206,7 +206,7 @@ namespace Forms {
      * the table: a SHAPED step by GAP gives crowded grains sharp attacks, a SPREAD
      * step by START sweeps the outputs over time.
      *
-     * It is not in make_default_registry(): add it with registry.add<Granular::ScatterTransformer>()
+     * It is not in make_default_registry(): Granular::add_operations() adds it, or registry.add<Granular::ScatterTransformer>()
      * (and SegmentScatterTransformer),
      * and a grammar then resolves it by a ScatterQuantity, with Granular's defaults:
      * SPACED a grain every 25 ms, SPLICED within 10 ms, SPREAD once round the outputs

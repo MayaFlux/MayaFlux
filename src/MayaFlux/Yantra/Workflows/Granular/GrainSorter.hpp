@@ -108,7 +108,7 @@ namespace Forms {
      * GrainSorter for a group and SegmentGrainSorter for segments. LINKED reads the connections the grains keep
      * under connected_to(), which GrainView makes in its space, and needs no measures or container.
      *
-     * It is not in make_default_registry(): add it with registry.add<Granular::GrainSorter>()
+     * It is not in make_default_registry(): Granular::add_operations() adds it, or registry.add<Granular::GrainSorter>()
      * (and SegmentGrainSorter), and a grammar then resolves it by a GrainOrder.
      *
      * @code
