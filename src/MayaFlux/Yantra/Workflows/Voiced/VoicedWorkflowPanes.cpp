@@ -52,7 +52,7 @@ std::shared_ptr<Common::OperationsView> VoicedWorkflow::State::open_operations()
     }
     if (!surface->window()) {
         if (!column) {
-            column = std::make_shared<Common::OperationsView>(*surface, options.operations, operation_actions());
+            column = std::make_shared<Common::OperationsView>(*surface, options.operations, operation_actions(), options.explain);
         }
         if (!std::exchange(column_shown, true)) {
             rechrome = true;
@@ -60,7 +60,7 @@ std::shared_ptr<Common::OperationsView> VoicedWorkflow::State::open_operations()
         return column;
     }
     if (!operations_window || !operations_window->open()) {
-        auto made = std::make_unique<Common::OperationsWindow>(options.operations, operation_actions());
+        auto made = std::make_unique<Common::OperationsWindow>(options.operations, operation_actions(), "Operations", options.explain);
         if (operations_window) {
             made->view()->take_picks(*operations_window->view());
         }
@@ -477,6 +477,11 @@ std::string VoicedWorkflow::State::regions_signature() const
     for (const auto& group : runnable()) {
         out += std::format("|{}", group->name);
     }
+    if (subject.active) {
+        for (const auto& [lane, list] : subject.active->grains) {
+            out += std::format("|{}@{}", lane, static_cast<const void*>(list.get()));
+        }
+    }
     return out;
 }
 
@@ -484,9 +489,20 @@ Accessor VoicedWorkflow::State::choose_group(std::string name)
 {
     auto choices = std::make_shared<Choices>();
     choices->groups = runnable();
+    if (subject.active) {
+        for (const auto& [lane, list] : subject.active->grains) {
+            if (list) {
+                choices->grain_lists.push_back(list);
+                choices->grain_names.push_back(lane.empty() ? std::string("grains") : lane);
+            }
+        }
+    }
     choices->names.emplace_back("none");
     for (const auto& group : choices->groups) {
         choices->names.push_back(group->name.empty() ? std::string("group") : group->name);
+    }
+    for (const auto& lane : choices->grain_names) {
+        choices->names.push_back(lane);
     }
     for (size_t i = 0; i < choices->names.size(); ++i) {
         choices->views.emplace_back(choices->names[i]);
@@ -499,15 +515,26 @@ Accessor VoicedWorkflow::State::choose_group(std::string name)
             if (!state) {
                 return std::nullopt;
             }
-            const auto target = state->subject.active ? state->subject.active->chosen : nullptr;
+            const auto here = state->subject.active;
+            const auto target = here ? here->chosen : nullptr;
             const auto found = std::ranges::find(choices->groups, target);
-            return target && found != choices->groups.end() ? static_cast<uint32_t>(found - choices->groups.begin()) + 1U : 0U;
+            if (target && found != choices->groups.end()) {
+                return static_cast<uint32_t>(found - choices->groups.begin()) + 1U;
+            }
+            const auto grains = here ? here->chosen_grains : nullptr;
+            const auto list = std::ranges::find(choices->grain_lists, grains);
+            return grains && list != choices->grain_lists.end()
+                ? static_cast<uint32_t>(choices->groups.size() + static_cast<size_t>(list - choices->grain_lists.begin())) + 1U
+                : 0U;
         },
         [weak = self, choices](const uint32_t& index) {
             if (const auto state = weak.lock(); state && state->subject.active) {
-                state->subject.active->chosen = index >= 1 && index <= choices->groups.size()
-                    ? choices->groups[index - 1]
-                    : std::shared_ptr<Kakshya::RegionGroup> {};
+                const auto here = state->subject.active;
+                const size_t groups = choices->groups.size();
+                here->chosen = index >= 1 && index <= groups ? choices->groups[index - 1] : std::shared_ptr<Kakshya::RegionGroup> {};
+                here->chosen_grains = index > groups && index <= groups + choices->grain_lists.size()
+                    ? choices->grain_lists[index - groups - 1]
+                    : std::shared_ptr<std::vector<Kakshya::RegionSegment>> {};
             }
         },
         std::move(name));
@@ -570,13 +597,13 @@ std::shared_ptr<Common::OperationsView> VoicedWorkflow::State::open_regions_oper
     }
     if (!surface->window()) {
         if (!regions_operations) {
-            regions_operations = std::make_shared<Common::OperationsView>(*surface, options.operations, region_actions());
+            regions_operations = std::make_shared<Common::OperationsView>(*surface, options.operations, region_actions(), options.explain);
         }
         show_regions_operations(!regions_operations_shown);
         return regions_operations;
     }
     if (!regions_operations_window || !regions_operations_window->open()) {
-        auto made = std::make_unique<Common::OperationsWindow>(options.operations, region_actions(), "Operations on regions");
+        auto made = std::make_unique<Common::OperationsWindow>(options.operations, region_actions(), "Operations on regions", options.explain);
         if (regions_operations_window) {
             made->view()->take_picks(*regions_operations_window->view());
         }
@@ -596,11 +623,19 @@ std::shared_ptr<AudioSource> VoicedWorkflow::State::apply_regions(bool pressed)
 {
     const auto view = regions_picks();
     const auto group = subject.active ? subject.active->chosen : nullptr;
+    const auto grains = subject.active ? subject.active->chosen_grains : nullptr;
     if (!view || view->picked().empty()) {
         return nullptr;
     }
+    if (grains && !group) {
+        if (grains->empty()) {
+            view->say("the list of grains chosen under on is empty");
+            return nullptr;
+        }
+        return apply_operation(grains, view, run_each, run_in_place, run_overlap_add, run_crossfade, pressed);
+    }
     if (!group || group->regions.empty()) {
-        view->say("choose a group under on");
+        view->say("choose a group or a list of grains under on");
         return nullptr;
     }
     return apply_operation(group, view, run_each, run_in_place, run_overlap_add, run_crossfade, pressed);

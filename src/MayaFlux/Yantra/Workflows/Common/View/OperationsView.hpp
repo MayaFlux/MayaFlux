@@ -99,11 +99,20 @@ public:
     using Data = std::vector<Kakshya::DataVariant>;
 
     /**
+     * @brief Called on every tree of values before it is shown, such as to give each value a ConfigNote: a picked
+     *        operation's configs, and what a step gave.
+     */
+    using Explain = std::function<void(AccessorTree&)>;
+
+    /**
      * @param registry Where operations come from, make_default_registry() when null.
      * @param actions Buttons beside what the operations are run as.
+     * @param explain Called on the configs of a picked operation and on its results as they are shown, so whoever
+     *        knows what they mean can say so. A class of the library names its own members by pointer, so a hook
+     *        for them need not know which operation holds them.
      */
     OperationsView(Portal::Forma::Surface surface, std::shared_ptr<const OperationRegistry> registry,
-        std::vector<ConfigAction> actions = {});
+        std::vector<ConfigAction> actions = {}, Explain explain = {});
 
     /** @brief Waits for a run in flight, whose answers are dropped, as are the runs waiting. */
     ~OperationsView();
@@ -285,6 +294,7 @@ private:
     Portal::Forma::Surface m_surface;
     std::shared_ptr<const OperationRegistry> m_registry;
     std::vector<ConfigAction> m_actions;
+    Explain m_explain;
 
     std::vector<std::vector<OperationRegistry::Entry>> m_offers; ///< The forms of each
     std::vector<Picked> m_picked;
@@ -342,7 +352,7 @@ private:
 class MAYAFLUX_API OperationsWindow {
 public:
     OperationsWindow(std::shared_ptr<const OperationRegistry> registry,
-        std::vector<ConfigAction> actions = {}, const std::string& title = "Operations");
+        std::vector<ConfigAction> actions = {}, const std::string& title = "Operations", OperationsView::Explain explain = {});
     ~OperationsWindow();
 
     OperationsWindow(const OperationsWindow&) = delete;

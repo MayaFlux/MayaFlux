@@ -361,6 +361,9 @@ void hand_over(const AudioSource& from, AudioSource& to, std::optional<uint64_t>
             segment.clear_cache();
         }
         if (!copy->empty()) {
+            if (grains == from.chosen_grains) {
+                to.chosen_grains = copy;
+            }
             to.grains.emplace_back(name, std::move(copy));
         }
     }
@@ -617,6 +620,9 @@ void carry_groups(const AudioSource& from, AudioSource& to, const std::vector<st
             copy->push_back(std::move(segment));
         }
         if (!copy->empty()) {
+            if (grains == from.chosen_grains) {
+                to.chosen_grains = copy;
+            }
             to.grains.emplace_back(name, std::move(copy));
         }
     }

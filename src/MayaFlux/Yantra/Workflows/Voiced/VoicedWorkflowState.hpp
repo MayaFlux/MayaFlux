@@ -338,12 +338,17 @@ struct VoicedWorkflow::State {
     /** What the choice of a group is made of: the names are held for as long as the accessor is. */
     struct Choices {
         std::vector<std::shared_ptr<Kakshya::RegionGroup>> groups;
+        std::vector<std::shared_ptr<std::vector<Kakshya::RegionSegment>>> grain_lists;
+        std::vector<std::string> grain_names;
         std::vector<std::string> names;
         std::vector<std::string_view> views;
         std::vector<double> values;
     };
 
-    /** A choice among "none" and the groups of the active source, which is the group its operations and renders run on. */
+    /**
+     * A choice among "none", the groups of the active source and then its lists of grains, which is what its operations
+     * run on; a render runs on a group only.
+     */
     [[nodiscard]] Accessor choose_group(std::string name);
 
     [[nodiscard]] std::shared_ptr<Common::ConfigView> make_regions_view();

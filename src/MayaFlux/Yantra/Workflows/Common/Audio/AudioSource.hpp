@@ -151,6 +151,8 @@ struct AudioSource : std::enable_shared_from_this<AudioSource> {
     std::shared_ptr<Kakshya::RegionGroup> marked; ///< The one of groups that marking adds to, made when first used
     /** The group the picked operations run on, the marks once any are made. None runs them on the selection, else all of the stream. */
     std::shared_ptr<Kakshya::RegionGroup> chosen;
+    /** The list of grains, one of grains, the picked operations run on in place of chosen; chosen and this are not both held. */
+    std::shared_ptr<std::vector<Kakshya::RegionSegment>> chosen_grains;
     std::optional<std::pair<std::shared_ptr<Kakshya::RegionGroup>, size_t>> taken; ///< A group and a region of it
     /**
      * Grains as segments of the stream, each list named and shown a lane after the groups, in this order. A segment's

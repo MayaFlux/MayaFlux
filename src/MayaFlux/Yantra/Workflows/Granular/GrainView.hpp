@@ -127,6 +127,17 @@ public:
      */
     bool use(const std::shared_ptr<std::vector<Kakshya::RegionSegment>>& list);
 
+    /** @brief Whether the space places grains in depth and turns, or lies flat and faces the eye. In depth to begin with. */
+    void set_depth(bool deep);
+
+    [[nodiscard]] bool depth() const;
+
+    /**
+     * @brief Stand the space's cards beside a grain, as pointing at its point does but with no sound, or take them down.
+     *        Numbers past the grains are ignored. Cards stand only where the space has depth.
+     */
+    void point_at(std::optional<size_t> number);
+
     /** @brief What the colour of a grain says. The stage's strips and the space follow. PLACE to begin with. */
     void tint_by(TintedBy by);
 

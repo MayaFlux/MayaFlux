@@ -1,5 +1,6 @@
 #include "GrainView.hpp"
 
+#include "GrainNotes.hpp"
 #include "Grains.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
@@ -39,7 +40,7 @@ namespace {
     constexpr float k_card_step = 0.21F; ///< How far apart the cards stand up the column, in a card's units
     constexpr float k_space_text = 1.8F; ///< How much larger than on the flat a card or a name stands in the space
     constexpr size_t k_cards = 5;
-    constexpr float k_flat_reach = 1.12F; ///< Half the width the flat space shows, the box being 2 across
+    constexpr float k_flat_reach = 1.25F; ///< Half the width the flat space shows, the box being 2 across
     constexpr float k_flat_tolerance = 0.035F; ///< How near the pointer a point is hit when flat, in the space's units
     constexpr size_t k_card_columns = 48;
     constexpr const char* k_grain_list = "grains";
@@ -147,37 +148,6 @@ namespace {
         for (auto& below : tree.trees) {
             annotate(below, notes);
         }
-    }
-
-    /** What each setting of the scatter does, for the pane. */
-    const Notes& scatter_notes()
-    {
-        static const Notes notes {
-            noted<&ScatterTransformerConfig::operation>("The one move made while there are no steps, with built-in values. Not read once a step is added."),
-            noted<&ScatterTransformerConfig::outputs>("How many outputs the scatter makes; 0 is as many as the source has. Output n plays source channel n, wrapping round."),
-            noted<&ScatterTransformerConfig::shape>("Each grain's envelope, as gains from its start to its end, before any SHAPED move. Heard in hear and render."),
-            noted<&ScatterTransformerConfig::window_size>("Samples in each window when something here measures the grains."),
-            noted<&ScatterTransformerConfig::hop_size>("Samples between those windows."),
-            noted<&ScatterTransformerConfig::channel>("The source channel that measuring reads."),
-            noted<&ScatterStep::quantity>("What this move changes: when each grain starts (SPACED), how far it slides to continue what came before (SPLICED), which outputs it sounds on (SPREAD), its echoes (TRAILED), or its envelope (SHAPED)."),
-            noted<&ScatterStep::field>("A number from 0 to 1 for every grain, such as its place in the source or a random draw. The map turns it into this move's value."),
-            noted<&ScatterStep::map>("How the field becomes the value. LINEAR and EXPONENTIAL run from low at 0 to high at 1. PALETTE picks one of values."),
-            noted<&ScatterStep::values>("PALETTE: the values picked from. TURN: how many turns there are."),
-            noted<&ScatterStep::low>("LINEAR and EXPONENTIAL: the value at field 0."),
-            noted<&ScatterStep::high>("LINEAR and EXPONENTIAL: the value at field 1."),
-            noted<&ScatterStep::draw>("DRAWN: how each grain's number is drawn."),
-            noted<&ScatterStep::seed>("DRAWN: the seed, so the same seed repeats the draw."),
-            noted<&ScatterStep::echoes>("TRAILED: how many echoes each grain gains."),
-            noted<&ScatterStep::decay>("TRAILED: each echo's gain over the one before, 0 to 1."),
-            noted<&RegionMeasure::by>("The analyzer the grains are measured by."),
-            noted<&RegionMeasure::energy>("What the analyzer reads of each grain."),
-            noted<&RegionMeasure::statistics>("What the analyzer reads of each grain."),
-            noted<&RegionMeasure::spectral>("What the analyzer reads of each grain."),
-            noted<&RegionMeasure::waveform>("What the analyzer reads of each grain."),
-            noted<&RegionMeasure::weight>("How much this measure counts when several are mixed."),
-            noted<&RegionMeasure::direction>("Ascending counts a higher value for, descending against."),
-        };
-        return notes;
     }
 
     /** What each setting of the space does, for the pane. */
@@ -706,7 +676,7 @@ struct GrainView::State {
                 }
             }
         }
-        annotate(tree, scatter_notes());
+        explain(tree);
         tree.stale = [weak = self, made = scatter_settings_shape()] {
             const auto held = weak.lock();
             return held && held->scatter_settings_shape() != made;
@@ -729,6 +699,7 @@ struct GrainView::State {
                 keep_read(sub.trees, browse->measures, {});
             }
         }
+        explain(tree);
         annotate(tree, space_notes());
         tree.values.insert(tree.values.begin(),
             field("depth", &State::depth,
@@ -1431,15 +1402,15 @@ struct GrainView::State {
     }
 
     /** A line of text standing at @p at in the space, turned to face the eye. */
-    void name_in_space(const View::Metrics& metrics, glm::vec3 at, const std::string& text, glm::vec4 color)
+    void name_in_space(const View::Metrics& metrics, glm::vec3 at, const std::string& text, glm::vec4 color, float scale = k_space_text)
     {
         auto& surface = *space_surface;
         const float width = metrics.width_of(text) + metrics.pad.x * 2.0F;
         const auto made = View::label(surface, metrics, space_ids,
             { .min = { -width * 0.5F, 0.0F }, .max = { width * 0.5F, metrics.row } }, text, color);
-        surface.place(made.id, [weak = self, at]() {
+        surface.place(made.id, [weak = self, at, scale]() {
             const auto held = weak.lock();
-            return held ? Kinesis::facing_placement(at, held->view()) * glm::scale(glm::mat4(1.0F), glm::vec3(k_space_text, k_space_text, 1.0F))
+            return held ? Kinesis::facing_placement(at, held->view()) * glm::scale(glm::mat4(1.0F), glm::vec3(scale, scale, 1.0F))
                         : glm::mat4(1.0F);
         });
     }
@@ -1507,14 +1478,17 @@ struct GrainView::State {
             std::vector<Kakshya::LineVertex> {}, Topology::LINE_LIST);
         space_ids.push_back(leaders->element.id);
 
-        name_in_space(metrics, { 1.05F, -1.0F, -1.0F }, across + " >", Common::palette().text);
-        name_in_space(metrics, { -1.0F, 1.08F, -1.0F }, "^ " + up, Common::palette().text);
         if (depth) {
+            name_in_space(metrics, { 1.05F, -1.0F, -1.0F }, across + " >", Common::palette().text);
+            name_in_space(metrics, { -1.0F, 1.08F, -1.0F }, "^ " + up, Common::palette().text);
             name_in_space(metrics, { -1.0F, -1.0F, 1.12F }, "later in the sound >", Common::palette().text);
             name_in_space(metrics, { 0.0F, -1.35F, 0.0F }, "middle drag turns, wheel goes nearer, hover hears, press takes",
                 Common::palette().faded);
         } else {
-            name_in_space(metrics, { 0.0F, -1.08F, 0.0F }, "hover hears, press takes", Common::palette().faded);
+            constexpr float k_flat_text = 1.0F;
+            name_in_space(metrics, { 0.0F, -1.1F, 0.0F }, across + " >", Common::palette().text, k_flat_text);
+            name_in_space(metrics, { -0.8F, 1.13F, 0.0F }, "^ " + up, Common::palette().text, k_flat_text);
+            name_in_space(metrics, { 0.0F, -1.2F, 0.0F }, "hover hears, press takes", Common::palette().faded, k_flat_text);
         }
 
         const uint32_t id = surface.add(Forma::Element {}
@@ -2147,6 +2121,12 @@ void GrainView::set_grain(double seconds, double hop)
 std::shared_ptr<std::vector<Kakshya::RegionSegment>> GrainView::grains() const { return m_state->grains(); }
 
 bool GrainView::use(const std::shared_ptr<std::vector<Kakshya::RegionSegment>>& list) { return m_state->use(list); }
+
+void GrainView::set_depth(bool deep) { m_state->depth = deep; }
+
+bool GrainView::depth() const { return m_state->depth; }
+
+void GrainView::point_at(std::optional<size_t> number) { m_state->hovered = number; }
 
 void GrainView::tint_by(TintedBy by) { m_state->tint = by; }
 

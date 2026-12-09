@@ -59,6 +59,11 @@ struct VoicedOptions {
     std::string pitch_weights { "data/tensors/swiftf0/weights.pt" };
     /** @brief Where the operations offered come from, make_default_registry() when null. */
     std::shared_ptr<const OperationRegistry> operations;
+    /**
+     * @brief Called on the configs and the results the operations view shows before they are shown, such as to give
+     *        their values notes. Granular::explain gives those of the operations Granular adds to the registry.
+     */
+    std::function<void(AccessorTree&)> explain;
     /** @brief Opens audio files to capture from. Without it "open file" does nothing there. */
     std::shared_ptr<IO::IOManager> io;
     /** @brief Holds a stream as a new source of the workflow under a name, as VoicedWorkflow::add() does. */

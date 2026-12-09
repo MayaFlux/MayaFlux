@@ -141,6 +141,7 @@ void AudioSource::release()
     taken.reset();
     marked.reset();
     chosen.reset();
+    chosen_grains.reset();
     groups.clear();
     grain_taken.reset();
     grains.clear();

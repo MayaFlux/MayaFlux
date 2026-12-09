@@ -308,10 +308,11 @@ const Facet<std::vector<std::pair<size_t, size_t>>>& joined_from()
 }
 
 OperationsView::OperationsView(Forma::Surface surface, std::shared_ptr<const OperationRegistry> registry,
-    std::vector<ConfigAction> actions)
+    std::vector<ConfigAction> actions, Explain explain)
     : m_surface(std::move(surface))
     , m_registry(registry ? std::move(registry) : std::make_shared<const OperationRegistry>(make_default_registry()))
     , m_actions(std::move(actions))
+    , m_explain(std::move(explain))
     , m_running([](std::exception_ptr failed) {
         try {
             std::rethrow_exception(std::move(failed));
@@ -504,7 +505,11 @@ std::vector<std::string> OperationsView::picked() const
 
 AccessorTree OperationsView::controls(size_t picked) const
 {
-    return picked < m_picked.size() ? m_picked[picked].forms.front().made->second : AccessorTree {};
+    AccessorTree out = picked < m_picked.size() ? m_picked[picked].forms.front().made->second : AccessorTree {};
+    if (m_explain) {
+        m_explain(out);
+    }
+    return out;
 }
 
 void OperationsView::run_as(OperationsAs as)
@@ -605,6 +610,7 @@ std::shared_ptr<ComputeMatrix> OperationsView::matrix() const
             || join<Eigen::MatrixXd, Eigen::MatrixXd>(*out, one.name, operation)
             || join<Rows, Rows>(*out, one.name, operation)
             || join<Kakshya::RegionGroup, Kakshya::RegionGroup>(*out, one.name, operation)
+            || join<Kakshya::RegionGroup, Data>(*out, one.name, operation)
             || join<Container, Segments>(*out, one.name, operation)
             || join<Segments, Segments>(*out, one.name, operation)
             || join<Segments, Data>(*out, one.name, operation)
@@ -896,7 +902,11 @@ void OperationsView::keep_results(const std::string& name, const std::any& answe
 
 AccessorTree OperationsView::results(size_t picked) const
 {
-    return picked < m_trees.size() ? m_trees[picked] : AccessorTree {};
+    AccessorTree out = picked < m_trees.size() ? m_trees[picked] : AccessorTree {};
+    if (m_explain) {
+        m_explain(out);
+    }
+    return out;
 }
 
 bool OperationsView::show_results(size_t picked)
@@ -1396,7 +1406,7 @@ void OperationsView::draw_config(const Kinesis::AABB2D& box)
         return;
     }
     if (!m_config) {
-        m_config = std::make_shared<ConfigView>(m_surface, m_picked[m_chosen].forms.front().made->second);
+        m_config = std::make_shared<ConfigView>(m_surface, controls(m_chosen));
         m_config->build(box);
         m_config_of = wanted;
     } else if (resized) {
@@ -1488,7 +1498,7 @@ struct OperationsWindow::State {
 };
 
 OperationsWindow::OperationsWindow(std::shared_ptr<const OperationRegistry> registry,
-    std::vector<ConfigAction> actions, const std::string& title)
+    std::vector<ConfigAction> actions, const std::string& title, OperationsView::Explain explain)
 {
     static uint64_t next {};
     const uint64_t number = next++;
@@ -1496,7 +1506,7 @@ OperationsWindow::OperationsWindow(std::shared_ptr<const OperationRegistry> regi
         Core::WindowCreateInfo { .title = number ? std::format("{} ({})", title, number + 1) : title, .width = 1500, .height = 900 },
         std::format("operations_view_{}", number));
     m_state = std::make_shared<State>(State { .surface = surface,
-        .view = std::make_shared<OperationsView>(surface, std::move(registry), std::move(actions)) });
+        .view = std::make_shared<OperationsView>(surface, std::move(registry), std::move(actions), std::move(explain)) });
     m_state->anchor = m_state->surface.each_frame("operations_window", [weak = std::weak_ptr<State>(m_state)] {
         if (const auto state = weak.lock()) {
             state->tick();
