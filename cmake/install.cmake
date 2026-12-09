@@ -72,7 +72,13 @@ install(FILES
     ${CMAKE_SOURCE_DIR}/docs/Viewport.md
     ${CMAKE_SOURCE_DIR}/docs/Relations.md
     ${CMAKE_SOURCE_DIR}/docs/Matrix-Mesh-Radiance.md
+    ${CMAKE_SOURCE_DIR}/docs/Granular-Guide.md
     DESTINATION share/MayaFlux/guides
+)
+
+install(DIRECTORY ${CMAKE_SOURCE_DIR}/docs/assets/granular/
+    DESTINATION share/MayaFlux/guides/assets/granular
+    FILES_MATCHING PATTERN "*.webp"
 )
 
 install(FILES
