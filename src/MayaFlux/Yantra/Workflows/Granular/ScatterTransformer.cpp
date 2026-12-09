@@ -319,6 +319,18 @@ namespace {
         }
     }
 
+    /** Each row's value replaced by its grain's own for the quantity, where it has a finite one. */
+    void owned(std::vector<double>& values, const GrainScatter& table, const Sound& sound, ScatterQuantity quantity)
+    {
+        const auto& key = own_value(quantity);
+        for (size_t r = 0; r < values.size(); ++r) {
+            const double* own = sound.regions[table.grain[r]].get(key);
+            if (own != nullptr && std::isfinite(*own)) {
+                values[r] = *own;
+            }
+        }
+    }
+
     void spaced(GrainScatter& table, const std::vector<double>& values, double rate)
     {
         double elapsed = 0.0;
@@ -467,6 +479,7 @@ namespace {
             for (double& v : values) {
                 v = mapped(v, step);
             }
+            owned(values, table, sound, static_cast<ScatterQuantity>(step.quantity));
             switch (static_cast<ScatterQuantity>(step.quantity)) {
             case ScatterQuantity::SPLICED:
                 spliced(table, values, sound);
@@ -491,6 +504,12 @@ namespace {
         return table;
     }
 
+}
+
+const Facet<double>& own_value(ScatterQuantity quantity)
+{
+    static const std::array<Facet<double>, static_cast<size_t>(ScatterQuantity::SHAPED) + 1> keys {};
+    return keys.at(static_cast<size_t>(quantity));
 }
 
 void detail::check_scatter(const ScatterTransformerConfig& config)

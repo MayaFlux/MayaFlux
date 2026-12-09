@@ -106,6 +106,12 @@ struct MAYAFLUX_API RegionSegment {
         return m_facets.get<T>();
     }
 
+    /** @brief Every value of the segment's own, apart from its source region's. */
+    [[nodiscard]] const Facets& values() const noexcept
+    {
+        return m_facets;
+    }
+
     RegionSegment() = default;
 
     /**

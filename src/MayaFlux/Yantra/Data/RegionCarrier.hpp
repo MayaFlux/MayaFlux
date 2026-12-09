@@ -40,7 +40,8 @@ template <RegionCarrier Carrier>
  * @brief Calls @p body with the regions a carrier's elements cover, in order, and returns what it returns.
  *
  * A group's own regions are passed as they are; a list of segments passes what
- * each segment covers.
+ * each segment covers, carrying the segment's own values and not its source
+ * region's, so whatever reads a value off a region reads a grain's own.
  */
 template <RegionCarrier Carrier, typename Body>
 decltype(auto) with_covered(const Carrier& carrier, Body&& body)
@@ -51,7 +52,9 @@ decltype(auto) with_covered(const Carrier& carrier, Body&& body)
         std::vector<Kakshya::Region> covered;
         covered.reserve(carrier.size());
         for (const auto& segment : carrier) {
-            covered.push_back(segment.covered());
+            auto region = segment.covered();
+            region.replace(segment.values());
+            covered.push_back(std::move(region));
         }
         return std::forward<Body>(body)(std::span<const Kakshya::Region>(covered));
     }

@@ -27,6 +27,20 @@ enum class ScatterQuantity : uint8_t {
 };
 
 /**
+ * @brief The key under which a grain keeps its own value for a quantity, in the units the quantity's step gives.
+ *
+ * A grain is a region of a group or a segment, and set(own_value(quantity), x) on
+ * it makes a step of that quantity give every row made from the grain x in place
+ * of what its field and map give, whatever the step and however often the grains
+ * are reordered, repeated or copied, so a value set by hand outlasts every run. A
+ * value that is not finite is not one. The same key orders grains by their own
+ * values: SortKey { .feature = own_value(quantity) }.
+ *
+ * @throws std::out_of_range For a quantity that is not one of the enumerators.
+ */
+[[nodiscard]] MAYAFLUX_API const Facet<double>& own_value(ScatterQuantity quantity);
+
+/**
  * @enum ScatterField
  * @brief A number from 0 to 1 for each row, which a ScatterMap turns into the step's value.
  *
@@ -60,6 +74,10 @@ enum class ScatterMap : uint8_t {
 /**
  * @struct ScatterStep
  * @brief One move of a ScatterTransformer, made on the table the steps before it left.
+ *
+ * A row whose grain has its own value for the step's quantity (own_value) takes
+ * that value, and the step's field, map and the settings they read give the
+ * rest.
  */
 struct ScatterStep {
     /** What is moved. */

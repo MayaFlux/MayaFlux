@@ -398,9 +398,22 @@ struct GrainView::State {
     {
         std::vector<Kakshya::Region> out;
         if (const auto list = grains()) {
-            out.reserve(list->size());
-            for (const auto& grain : *list) {
-                out.push_back(grain.covered());
+            with_covered(*list, [&out](std::span<const Kakshya::Region> regions) {
+                out.assign(regions.begin(), regions.end());
+            });
+        }
+        return out;
+    }
+
+    /** A number that changes when a grain of the list is given or loses a value of its own for any quantity of the scatter. */
+    [[nodiscard]] static size_t own_values_of(const GrainList& list)
+    {
+        size_t out = list.size();
+        for (const auto& grain : list) {
+            for (const auto quantity : { ScatterQuantity::SPACED, ScatterQuantity::SPLICED, ScatterQuantity::SPREAD,
+                     ScatterQuantity::TRAILED, ScatterQuantity::SHAPED }) {
+                const double* own = grain.get(own_value(quantity));
+                out = out * 1099511628211ULL ^ (own != nullptr ? std::hash<double> {}(*own) : size_t { 0x9e3779b9 });
             }
         }
         return out;
@@ -422,7 +435,7 @@ struct GrainView::State {
     [[nodiscard]] std::string grains_key() const
     {
         const auto list = grains();
-        return list ? std::format("{}:{};", static_cast<const void*>(list.get()), list->size()) : std::string(";");
+        return list ? std::format("{}:{}:{};", static_cast<const void*>(list.get()), list->size(), own_values_of(*list)) : std::string(";");
     }
 
     [[nodiscard]] std::string scatter_key() const
