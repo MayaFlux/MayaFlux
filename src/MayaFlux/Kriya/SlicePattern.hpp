@@ -22,6 +22,7 @@ namespace MayaFlux::Kriya {
  */
 template <typename Value>
 concept SliceShaped = requires(const Value& value) {
+    requires (std::tuple_size<std::remove_cvref_t<Value>>::value >= 3);
     { std::get<0>(value) } -> std::convertible_to<const Kakshya::Region&>;
     { *std::ranges::begin(std::get<1>(value)) } -> std::convertible_to<double>;
     { std::get<2>(value) } -> std::convertible_to<std::shared_ptr<const Kinesis::TimeMap>>;
