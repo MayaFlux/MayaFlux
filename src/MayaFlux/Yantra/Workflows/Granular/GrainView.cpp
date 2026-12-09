@@ -19,15 +19,16 @@ namespace MayaFlux::Yantra::Granular {
 
 namespace Forma = Portal::Forma;
 namespace View = Common::View;
-using Common::AudioLane;
 using Common::AudioSource;
 using Common::Stretch;
 using Topology = Portal::Graphics::PrimitiveTopology;
 
 namespace {
 
-    constexpr float k_player_edge = 0.40F;
-    constexpr float k_column_left = 0.43F;
+    constexpr float k_stage_edge = 0.30F; ///< Where the stage ends across, the panes beginning past it
+    constexpr float k_panes_left = 0.33F;
+    constexpr float k_cut_share = 0.34F; ///< Of the panes' height, the cut pane's; the scatter's follows it and the space's takes the rest
+    constexpr float k_scatter_share = 0.40F;
     constexpr uint32_t k_release_frames = 240;
     constexpr float k_point_pixels = 6.0F;
     constexpr float k_space_fov = 0.9F;
@@ -254,334 +255,6 @@ namespace {
 }
 
 // =============================================================================
-// GrainPlayer
-// =============================================================================
-
-GrainPlayer::GrainPlayer(Forma::Surface surface, std::shared_ptr<AudioSource> source, Events events, Voices voices, Scatter scatter)
-    : AudioPlayer(std::move(surface), std::move(source), std::move(events))
-    , m_voices(std::move(voices))
-    , m_scatter(std::move(scatter))
-{
-}
-
-std::vector<Common::AudioPlayer::LaneSpec> GrainPlayer::lanes() const
-{
-    return {
-        { .lane = AudioLane::Waveform, .laid = true, .open = true, .eye = false },
-        { .lane = AudioLane::Own, .laid = true, .open = true, .eye = false },
-        { .lane = AudioLane::Taps, .laid = true, .open = true, .eye = false },
-    };
-}
-
-std::string GrainPlayer::own_name() const
-{
-    if (!m_scatter) {
-        return "scatter";
-    }
-    const auto frames = std::get<1>(m_scatter());
-    return frames > 0 ? std::format("scatter, {:.1f} s", static_cast<double>(frames) / std::max(m_source->rate, 1.0)) : "scatter";
-}
-
-bool GrainPlayer::sounding() const
-{
-    return AudioPlayer::sounding() || (m_scatter && std::get<2>(m_scatter()).has_value());
-}
-
-void GrainPlayer::build_lanes()
-{
-    if (m_scatter && open(AudioLane::Own)) {
-        const auto scattered = m_scatter();
-        const size_t outputs = scatter_outputs(std::get<0>(scattered), std::get<3>(scattered));
-        const auto& box = lane_box(AudioLane::Own);
-        const float band = box.height() / static_cast<float>(outputs);
-        for (size_t o = 0; o < outputs && outputs > 1; ++o) {
-            const float middle = box.max.y - band * (static_cast<float>(o) + 0.5F);
-            View::label(m_surface, m_metrics, m_elements,
-                { .min = { m_names_left, middle - m_metrics.row * 0.5F }, .max = { m_left - m_metrics.gap.x, middle + m_metrics.row * 0.5F } },
-                std::format("out {}", o + 1), Common::palette().faded);
-        }
-    }
-    m_scatter_boxes = shape(Forma::Geometry::tinted_boxes(m_metrics.pixel, 0.0F), Topology::TRIANGLE_LIST);
-    m_voice_ticks = shape(Forma::Geometry::tinted_boxes(m_metrics.pixel, 0.0F), Topology::TRIANGLE_LIST);
-    if (m_scatter && open(AudioLane::Own)) {
-        const auto& box = lane_box(AudioLane::Own);
-        const uint32_t id = m_surface.add(Forma::Element {}.with_name("scatter_lane").with_bounds(box)).id();
-        m_elements.push_back(id);
-        auto& ctx = m_surface.ctx();
-        ctx.on_scroll(id, [this, box](uint32_t, glm::vec2 at, double, double dy) {
-            const uint64_t frames = std::max<uint64_t>(std::get<1>(m_scatter()), 1);
-            const Stretch shown = scatter_shown(frames);
-            const double across = std::clamp(static_cast<double>((at.x - box.min.x) / box.width()), 0.0, 1.0);
-            const double width = static_cast<double>(shown.second - shown.first);
-            const double pivot = static_cast<double>(shown.first) + width * across;
-            const double wider = std::clamp(width * std::pow(0.85, dy), std::min(64.0, static_cast<double>(frames)), static_cast<double>(frames));
-            const double first = std::clamp(pivot - wider * across, 0.0, static_cast<double>(frames) - wider);
-            m_scatter_shown = { static_cast<uint64_t>(first), static_cast<uint64_t>(first + wider) };
-            draw_grains();
-        });
-        ctx.on_drag_begin(id, IO::MouseButtons::Left, [this](uint32_t, glm::vec2 at) { m_scatter_held = at.x; });
-        ctx.on_drag(id, IO::MouseButtons::Left, [this, box](uint32_t, glm::vec2 at) {
-            if (!m_scatter_held) {
-                return;
-            }
-            const uint64_t frames = std::max<uint64_t>(std::get<1>(m_scatter()), 1);
-            const Stretch shown = scatter_shown(frames);
-            const double width = static_cast<double>(shown.second - shown.first);
-            const double moved = static_cast<double>((*m_scatter_held - at.x) / box.width()) * width;
-            m_scatter_held = at.x;
-            const double first = std::clamp(static_cast<double>(shown.first) + moved, 0.0, static_cast<double>(frames) - width);
-            m_scatter_shown = { static_cast<uint64_t>(first), static_cast<uint64_t>(first + width) };
-            draw_grains();
-        });
-        ctx.on_drag_end(id, IO::MouseButtons::Left, [this](uint32_t, glm::vec2) { m_scatter_held.reset(); });
-        ctx.on_move(id, [this, box](uint32_t, glm::vec2 at) {
-            std::optional<size_t> found;
-            if (!m_scatter_loudest.empty() && !m_scatter_loudest.front().empty()) {
-                const size_t outputs = m_scatter_loudest.size();
-                const size_t columns = m_scatter_loudest.front().size();
-                const auto o = std::min(outputs - 1, static_cast<size_t>(std::max(0.0F, (box.max.y - at.y) / box.height()) * static_cast<float>(outputs)));
-                const auto c = std::min(columns - 1, static_cast<size_t>(std::max(0.0F, (at.x - box.min.x) / box.width()) * static_cast<float>(columns)));
-                if (const size_t index = m_scatter_loudest[o][c].second; index != SIZE_MAX) {
-                    found = index;
-                }
-            }
-            if (found != m_scatter_hovered) {
-                m_scatter_hovered = found;
-                draw_grains();
-            }
-        });
-        ctx.on_leave(id, [this](uint32_t) {
-            if (m_scatter_hovered) {
-                m_scatter_hovered.reset();
-                draw_grains();
-            }
-        });
-        m_scatter_note = View::label(m_surface, m_metrics, m_elements, { .min = box.min, .max = { box.min.x, box.min.y + m_metrics.row } }, "");
-    }
-}
-
-Common::Stretch GrainPlayer::scatter_shown(uint64_t frames) const
-{
-    if (m_scatter_shown.second <= m_scatter_shown.first || m_scatter_shown.second > frames) {
-        return { 0, frames };
-    }
-    return m_scatter_shown;
-}
-
-size_t GrainPlayer::scatter_outputs(const std::vector<std::tuple<Stretch, std::vector<double>, bool, glm::vec3, Stretch, size_t>>& grains,
-    const std::shared_ptr<const std::vector<std::vector<double>>>& sound)
-{
-    size_t outputs = sound ? std::max<size_t>(sound->size(), 1) : 1;
-    for (const auto& grain : grains) {
-        outputs = std::max(outputs, std::get<1>(grain).size());
-    }
-    return outputs;
-}
-
-void GrainPlayer::clear_lanes()
-{
-    m_scatter_loudest.clear();
-    m_columns_for = {};
-    m_scatter_hovered.reset();
-    m_scatter_note.reset();
-    m_scatter_boxes.reset();
-    m_voice_ticks.reset();
-}
-
-void GrainPlayer::draw_lanes()
-{
-    draw_grains();
-}
-
-void GrainPlayer::draw_grains()
-{
-    if (m_scatter_boxes && open(AudioLane::Own) && m_scatter) {
-        const auto& box = lane_box(AudioLane::Own);
-        const auto [grains, frames, at, sound] = m_scatter();
-        const size_t outputs = scatter_outputs(grains, sound);
-        const float band = box.height() / static_cast<float>(outputs);
-        const float strip = std::min(band * 0.14F, m_metrics.pixel.y * 10.0F);
-        const Stretch shown = scatter_shown(std::max<uint64_t>(frames, 1));
-        const double width = static_cast<double>(std::max<uint64_t>(shown.second - shown.first, 1));
-        const auto x_at = [&box, shown, width](uint64_t frame) {
-            const auto clamped = std::clamp(frame, shown.first, shown.second);
-            return box.min.x + box.width() * static_cast<float>(static_cast<double>(clamped - shown.first) / width);
-        };
-        const auto columns = static_cast<size_t>(std::max(box.width() / m_metrics.pixel.x, 1.0F));
-        if (m_scatter_hovered && *m_scatter_hovered >= grains.size()) {
-            m_scatter_hovered.reset();
-        }
-
-        const std::tuple<const void*, Stretch, size_t> key { sound.get(), shown, columns };
-        if (key != m_columns_for) {
-            m_columns_for = key;
-            m_columns.assign(outputs, std::vector<std::pair<float, float>>(columns, { 0.0F, 0.0F }));
-            if (sound) {
-                double peak = 1.0e-9;
-                for (const auto& channel : *sound) {
-                    for (const double sample : channel) {
-                        peak = std::max(peak, std::abs(sample));
-                    }
-                }
-                for (size_t o = 0; o < outputs && o < sound->size(); ++o) {
-                    const auto& channel = (*sound)[o];
-                    for (size_t c = 0; c < columns; ++c) {
-                        const auto from = static_cast<size_t>(static_cast<double>(shown.first) + width * static_cast<double>(c) / static_cast<double>(columns));
-                        const auto to = std::max(from + 1, static_cast<size_t>(static_cast<double>(shown.first) + width * static_cast<double>(c + 1) / static_cast<double>(columns)));
-                        double low = 0.0;
-                        double high = 0.0;
-                        for (size_t k = from; k < to && k < channel.size(); ++k) {
-                            low = std::min(low, channel[k]);
-                            high = std::max(high, channel[k]);
-                        }
-                        m_columns[o][c] = { static_cast<float>(low / peak), static_cast<float>(high / peak) };
-                    }
-                }
-            }
-        }
-
-        std::vector<std::vector<std::pair<float, size_t>>> loudest(outputs, std::vector<std::pair<float, size_t>>(columns, { 0.0F, SIZE_MAX }));
-        std::vector<float> boxes;
-        boxes.reserve((columns + grains.size()) * outputs * 7);
-        for (size_t i = 0; i < grains.size(); ++i) {
-            const auto& [span, levels, lit, tint, cut, number] = grains[i];
-            if (span.second <= shown.first || span.first >= shown.second) {
-                continue;
-            }
-            const auto first = static_cast<double>(span.first);
-            const auto length = static_cast<double>(std::max<uint64_t>(span.second - span.first, 1));
-            const auto c0 = static_cast<size_t>(std::max(0.0, (first - static_cast<double>(shown.first)) / width * static_cast<double>(columns)));
-            const auto c1 = std::min(columns, static_cast<size_t>(std::ceil((static_cast<double>(span.second) - static_cast<double>(shown.first)) / width * static_cast<double>(columns))));
-            for (size_t o = 0; o < levels.size() && o < outputs; ++o) {
-                const auto level = static_cast<float>(std::clamp(levels[o], 0.0, 1.0));
-                if (level <= 0.0F) {
-                    continue;
-                }
-                for (size_t c = c0; c < c1; ++c) {
-                    const double frame = static_cast<double>(shown.first) + width * (static_cast<double>(c) + 0.5) / static_cast<double>(columns);
-                    const double phase = std::clamp((frame - first) / length, 0.0, 1.0);
-                    const auto weight = level * static_cast<float>(0.5 - 0.5 * std::cos(2.0 * glm::pi<double>() * phase));
-                    if (weight > loudest[o][c].first) {
-                        loudest[o][c] = { weight, i };
-                    }
-                }
-                const float x = x_at(span.first);
-                const float bottom = box.max.y - band * static_cast<float>(o + 1);
-                const bool marked = m_scatter_hovered == i;
-                const glm::vec3 color = marked ? glm::vec3(1.0F) : lit ? glm::min(tint * 1.3F, glm::vec3(1.0F)) : tint * (0.35F + 0.5F * level);
-                boxes.insert(boxes.end(), { x, x + m_metrics.pixel.x * (marked ? 3.0F : 1.0F), bottom + m_metrics.pixel.y, bottom + strip, color.r, color.g, color.b });
-            }
-        }
-
-        const float step = box.width() / static_cast<float>(columns);
-        for (size_t o = 0; o < outputs; ++o) {
-            const float bottom = box.max.y - band * static_cast<float>(o + 1) + strip + m_metrics.pixel.y;
-            const float top = box.max.y - band * static_cast<float>(o) - m_metrics.pixel.y * 2.0F;
-            const float middle = (bottom + top) * 0.5F;
-            const float half = (top - bottom) * 0.5F;
-            boxes.insert(boxes.end(), { box.min.x, box.max.x, middle, middle + m_metrics.pixel.y, 0.18F, 0.18F, 0.18F });
-            for (size_t c = 0; c < columns; ++c) {
-                const auto [low, high] = o < m_columns.size() ? m_columns[o][c] : std::pair { 0.0F, 0.0F };
-                const auto [weight, index] = loudest[o][c];
-                if (index == SIZE_MAX && high - low <= 0.0F) {
-                    continue;
-                }
-                glm::vec3 color(0.4F);
-                if (index != SIZE_MAX) {
-                    const auto& grain = grains[index];
-                    color = m_scatter_hovered == index ? glm::vec3(1.0F)
-                        : std::get<2>(grain)           ? glm::min(std::get<3>(grain) * 1.3F, glm::vec3(1.0F))
-                                                       : std::get<3>(grain);
-                }
-                const float x = box.min.x + step * static_cast<float>(c);
-                const float from = middle + half * low;
-                const float to = std::max(middle + half * high, from + m_metrics.pixel.y);
-                boxes.insert(boxes.end(), { x, x + step, from, to, color.r, color.g, color.b });
-            }
-        }
-        m_scatter_loudest = std::move(loudest);
-
-        if (m_scatter_note) {
-            std::string note;
-            Kinesis::AABB2D place { .min = box.min, .max = { box.min.x, box.min.y + m_metrics.row } };
-            if (m_scatter_hovered) {
-                const auto& [span, levels, lit, tint, cut, number] = grains[*m_scatter_hovered];
-                const double rate = std::max(m_source->rate, 1.0);
-                note = std::format("grain {}, cut at {:.3f} s, lands at {:.3f} s, level", number,
-                    static_cast<double>(cut.first) / rate, static_cast<double>(span.first) / rate);
-                for (const double level : levels) {
-                    note += std::format(" {:.2f}", level);
-                }
-                const float wide = m_metrics.width_of(note) + m_metrics.pad.x * 2.0F;
-                const float left = std::clamp(x_at(span.first), box.min.x, std::max(box.min.x, box.max.x - wide));
-                place = { .min = { left, box.max.y - m_metrics.row * 1.1F }, .max = { left + wide, box.max.y - m_metrics.row * 0.1F } };
-                const glm::vec4 ground = Common::palette().ground;
-                boxes.insert(boxes.end(), { place.min.x, place.max.x, place.min.y, place.max.y, ground.r, ground.g, ground.b });
-            }
-            View::relabel(m_surface, m_metrics, *m_scatter_note, place, note);
-        }
-        if (shown.second - shown.first < frames) {
-            const float total = static_cast<float>(std::max<uint64_t>(frames, 1));
-            const float from = box.min.x + box.width() * static_cast<float>(shown.first) / total;
-            const float to = std::max(box.min.x + box.width() * static_cast<float>(shown.second) / total, from + m_metrics.pixel.x * 2.0F);
-            const glm::vec4 rule = Common::palette().faded;
-            boxes.insert(boxes.end(), { box.min.x, box.max.x, box.max.y - m_metrics.pixel.y, box.max.y, rule.r * 0.4F, rule.g * 0.4F, rule.b * 0.4F });
-            boxes.insert(boxes.end(), { from, to, box.max.y - m_metrics.pixel.y * 3.0F, box.max.y, rule.r, rule.g, rule.b });
-        }
-        if (at && *at >= shown.first && *at < shown.second) {
-            const float x = x_at(*at);
-            const glm::vec4 line = Common::palette().text;
-            boxes.insert(boxes.end(), { x, x + m_metrics.pixel.x, box.min.y, box.max.y, line.r, line.g, line.b });
-        }
-        put(*m_scatter_boxes, std::move(boxes));
-    }
-
-    if (m_voice_ticks && open(AudioLane::Waveform) && m_voices) {
-        const auto& box = lane_box(AudioLane::Waveform);
-        const Stretch& view = m_source->view;
-        const auto voices = m_voices();
-        std::vector<float> ticks;
-        for (size_t i = 0; i < voices.size(); ++i) {
-            if (!voices[i]) {
-                continue;
-            }
-            const auto& [stretch, reading] = *voices[i];
-            if (stretch.second <= view.first || stretch.first >= view.second) {
-                continue;
-            }
-            const glm::vec3 color = Common::k_tap_colors[i % Common::k_tap_colors.size()];
-            const glm::vec3 wash = color * 0.35F;
-            const float from = x_of(std::max(stretch.first, view.first));
-            const float to = std::max(x_of(std::min(stretch.second, view.second)), from + m_metrics.pixel.x);
-            ticks.insert(ticks.end(), { from, to, box.min.y, box.min.y + box.height() * 0.08F, wash.r, wash.g, wash.b });
-            if (reading >= view.first && reading < view.second) {
-                const float x = x_of(reading);
-                ticks.insert(ticks.end(), { x - m_metrics.pixel.x, x + m_metrics.pixel.x, box.min.y, box.max.y, color.r, color.g, color.b });
-            }
-        }
-        if (m_scatter_hovered && m_scatter) {
-            const auto scattered = std::get<0>(m_scatter());
-            if (*m_scatter_hovered < scattered.size()) {
-                const auto& cut = std::get<4>(scattered[*m_scatter_hovered]);
-                if (cut.second > view.first && cut.first < view.second) {
-                    const float from = x_of(std::max(cut.first, view.first));
-                    const float to = std::max(x_of(std::min(cut.second, view.second)), from + m_metrics.pixel.x * 2.0F);
-                    const float thick = m_metrics.pixel.y * 4.0F;
-                    for (const auto& [left, right, low, high] : std::array {
-                             std::array { from, to, box.min.y, box.min.y + thick },
-                             std::array { from, to, box.max.y - thick, box.max.y },
-                             std::array { from, from + m_metrics.pixel.x * 2.0F, box.min.y, box.max.y },
-                             std::array { to - m_metrics.pixel.x * 2.0F, to, box.min.y, box.max.y } }) {
-                        ticks.insert(ticks.end(), { left, right, low, high, 1.0F, 1.0F, 1.0F });
-                    }
-                }
-            }
-        }
-        put(*m_voice_ticks, std::move(ticks));
-    }
-}
-
-// =============================================================================
 // GrainView
 // =============================================================================
 
@@ -631,8 +304,17 @@ struct GrainView::State {
     std::tuple<std::optional<size_t>, std::optional<size_t>, size_t> points_drawn { std::nullopt, std::nullopt, SIZE_MAX };
     std::string space_names;
 
-    std::shared_ptr<GrainPlayer> player;
-    std::shared_ptr<Common::ConfigView> pane;
+    std::shared_ptr<GrainStage> stage;
+    std::shared_ptr<Common::ConfigView> cut_pane;
+    std::shared_ptr<Common::ConfigView> scatter_pane;
+    std::shared_ptr<Common::ConfigView> space_pane;
+    double level { 1.0 }; ///< The volume of every grain sounded, taken from the source when opened
+    double speed { 1.0 }; ///< How fast each grain reads the source
+    bool loop { true }; ///< Whether hear plays the arrangement round and round
+    std::shared_ptr<double> level_live { std::make_shared<double>(1.0) }; ///< level, read by the routine
+    bool placed {}; ///< Whether a press on the waveform has set where grains are followed
+    std::string cut_for;
+    std::vector<Stretch> cut_cache;
     std::optional<Forma::Surface> space_surface; ///< The space's window
     bool own_window { true }; ///< Whether the surface is a window this made, and is closed with it
     glm::uvec2 space_built {};
@@ -653,7 +335,6 @@ struct GrainView::State {
     glm::uvec2 built {};
     uint32_t anchor {};
     bool first_frame { true };
-    std::pair<uint64_t, size_t> laid_scatter {}; ///< The scatter's frames and outputs the player was laid out for
 
     Parallel::AsyncGroup<std::shared_ptr<Kakshya::DynamicSoundStream>> work { [](const std::exception_ptr& failed) {
         try {
@@ -768,7 +449,7 @@ struct GrainView::State {
 
     [[nodiscard]] std::string signature() const
     {
-        return std::format("{};{};{};{};{};{};{}", grain, hop, stray, voices, source->loop, source->speed, scatter_key());
+        return std::format("{};{};{};{};{};{};{}", grain, hop, stray, voices, loop, speed, scatter_key());
     }
 
     [[nodiscard]] uint64_t frames_of(double seconds) const
@@ -827,21 +508,44 @@ struct GrainView::State {
         return made;
     }
 
-    [[nodiscard]] AccessorTree tree()
+    /** The pane beside the source: how it is cut, which list is used, and how grains are followed. */
+    [[nodiscard]] AccessorTree cut_tree()
     {
         AccessorTree out;
-        out.name = "grains";
+        out.name = "cut";
         out.add(field("grain seconds", &State::grain,
             "Length of each grain. Changing it cuts the source again. hear and follow play grains this long."));
         out.add(field("hop seconds", &State::hop,
             "Distance between the starts of the grains a cut makes. Changing it cuts again. follow starts a grain this often, and hear waits this long after the last grain before it loops."));
         out.add(field("stray seconds", &State::stray,
-            "Only for follow: each grain is centred up to this far either side of the play position, drawn at random."));
+            "Only for follow: each grain is centred up to this far either side of the point a press on the waveform set, drawn at random."));
         out.add(field("voices", &State::voices,
             "How many grains can sound at once on each output. Used by hear, follow and hovering a point in the 3D window."));
-        out.trees.push_back(scatter_tree());
-        out.trees.push_back(space_tree());
         out.trees.push_back(lists_tree());
+        return out;
+    }
+
+    /** The pane beside the arrangement: how grains are sounded, and the scatter that lays them. */
+    [[nodiscard]] AccessorTree arrange_tree()
+    {
+        AccessorTree out;
+        out.name = "arrange";
+        out.add(field("level", &State::level,
+            "Volume of every grain, as it starts. Used by hear, follow and hovering a point in the 3D window."));
+        out.add(field("speed", &State::speed,
+            "How fast each grain reads the source. Where grains land stays as it is. Taken when a sound restarts."));
+        out.add(field("loop", &State::loop,
+            "On, hear plays the arrangement round and round. Off, once."));
+        out.trees.push_back(scatter_tree());
+        return out;
+    }
+
+    /** The pane for the space's window. */
+    [[nodiscard]] AccessorTree space_pane_tree()
+    {
+        AccessorTree out;
+        out.name = "space";
+        out.trees.push_back(space_tree());
         return out;
     }
 
@@ -947,7 +651,7 @@ struct GrainView::State {
     [[nodiscard]] AccessorTree scatter_tree() const
     {
         auto tree = members(scatter);
-        tree.name = "scatter (sound)";
+        tree.name = "scatter";
         const auto& steps = scatter->steps;
         const auto measuring = [](ScatterQuantity quantity, ScatterField field) {
             return quantity == ScatterQuantity::SPLICED || field == ScatterField::NOVELTY || field == ScatterField::PERCENTILE;
@@ -1009,7 +713,7 @@ struct GrainView::State {
     [[nodiscard]] AccessorTree space_tree() const
     {
         auto tree = members(browse);
-        tree.name = "space (3D only)";
+        tree.name = "space";
         std::erase_if(tree.values, [](const Accessor& value) { return value.name == "method" || value.name == "clusters"; });
         for (auto& sub : tree.trees) {
             if (sub.name == "measures") {
@@ -1031,7 +735,8 @@ struct GrainView::State {
         return tree;
     }
 
-    [[nodiscard]] std::vector<Common::ConfigAction> actions()
+    /** The buttons of the cut pane, or of the arrangement's. */
+    [[nodiscard]] std::vector<Common::ConfigAction> actions(bool cutting)
     {
         const auto act = [weak = self](void (*run)(State&)) {
             return [weak, run] {
@@ -1040,18 +745,25 @@ struct GrainView::State {
                 }
             };
         };
+        if (cutting) {
+            return {
+                { .name = "cut", .run = act([](State& state) { state.cut(); }) },
+                { .name = "follow", .run = act([](State& state) { state.follow(!state.following); }), .on = following },
+            };
+        }
         return {
-            { .name = "cut", .run = act([](State& state) { state.cut(); }) },
             { .name = "hear", .run = act([](State& state) { state.hear(!state.hearing); }), .on = hearing },
-            { .name = "follow", .run = act([](State& state) { state.follow(!state.following); }), .on = following },
             { .name = "render", .run = act([](State& state) { state.render(); }) },
         };
     }
 
     void retool()
     {
-        if (pane) {
-            pane->set_actions(actions());
+        if (cut_pane) {
+            cut_pane->set_actions(actions(true));
+        }
+        if (scatter_pane) {
+            scatter_pane->set_actions(actions(false));
         }
     }
 
@@ -1120,10 +832,10 @@ struct GrainView::State {
         if (index >= regions.size() || !ready_pool()) {
             return;
         }
-        const double level = source->volume / std::sqrt(static_cast<double>(pool.size()));
+        const double volume = level / std::sqrt(static_cast<double>(pool.size()));
         const auto envelope = grain_envelope();
         for (const auto& pipeline : pool) {
-            static_cast<void>(pipeline->processor()->start(regions[index], 0, level, envelope));
+            static_cast<void>(pipeline->processor()->start(regions[index], 0, volume, envelope));
         }
     }
 
@@ -1132,7 +844,7 @@ struct GrainView::State {
     /** Seconds a reading of @p frames lasts at the source's speed. */
     [[nodiscard]] double heard_seconds(uint64_t frames) const
     {
-        return static_cast<double>(frames) / std::max(source->rate, 1.0) / std::max(std::abs(source->speed), 1.0e-3);
+        return static_cast<double>(frames) / std::max(source->rate, 1.0) / std::max(std::abs(speed), 1.0e-3);
     }
 
     /** A Hann window over a grain as long as a cut makes, at the source's speed. */
@@ -1144,14 +856,14 @@ struct GrainView::State {
     /** Give every voice the source's speed. Voices take it at their next block. */
     void speed_voices()
     {
-        if (voices_speed == source->speed) {
+        if (voices_speed == speed) {
             return;
         }
-        voices_speed = source->speed;
+        voices_speed = speed;
         for (const auto& pipeline : pool) {
             const auto processor = pipeline->processor();
             for (size_t slot = 0; slot < processor->slot_count(); ++slot) {
-                processor->slice(slot).speed = source->speed;
+                processor->slice(slot).speed = speed;
             }
         }
     }
@@ -1219,14 +931,14 @@ struct GrainView::State {
         }
         loop_frames = drawn->start[order.back()] + frames_of(hop) - first_start;
         loop_started = std::chrono::steady_clock::now();
-        const auto reading = [rows, held = source](size_t i) {
+        const auto reading = [rows, live = level_live](size_t i) {
             const auto& [region, levels, envelope] = (*rows)[i];
-            const double volume = held->volume;
+            const double volume = *live;
             return std::tuple { std::cref(region),
                 std::views::transform(std::span<const double>(levels), [volume](double level) { return level * volume; }), envelope };
         };
         auto steps = std::views::iota(size_t { 0 }, rows->size()) | std::views::transform(reading);
-        running = source->loop
+        running = loop
             ? Kriya::slice_pattern(on, processors(), Kriya::recurring(std::move(steps)), std::move(durations))
             : Kriya::slice_pattern(on, processors(), std::move(steps), std::move(durations));
         return running != nullptr;
@@ -1243,11 +955,11 @@ struct GrainView::State {
         const double reach = stray * source->rate;
         const uint32_t channels = std::max(source->stream->get_num_channels(), 1U);
         auto draw = std::make_shared<Kinesis::Stochastic::Stochastic>(Kinesis::Stochastic::Algorithm::UNIFORM);
-        auto around = [place = place, draw, reach, size, length, channels, held = source, envelope = grain_envelope(),
+        auto around = [place = place, draw, reach, size, length, channels, live = level_live, envelope = grain_envelope(),
                           levels = std::vector<double>(pool.size(), 1.0 / std::sqrt(static_cast<double>(pool.size())))](uint64_t) {
             const double at = *place + (reach > 0.0 ? (*draw)(-reach, reach) : 0.0) - static_cast<double>(size) * 0.5;
             const auto first = static_cast<uint64_t>(std::clamp(at, 0.0, static_cast<double>(length - size)));
-            const double volume = held->volume;
+            const double volume = *live;
             return std::tuple { Kakshya::Region::audio_span(first, first + size - 1, 0, channels - 1),
                 std::views::transform(std::span<const double>(levels), [volume](double level) { return level * volume; }), envelope };
         };
@@ -1682,22 +1394,26 @@ struct GrainView::State {
         }
     }
 
-    void take(glm::vec2 at)
+    /** Take grain @p index of the list in use: the grain taken, where grains are followed, and its sound. */
+    void choose_grain(size_t index)
     {
-        const auto found = spot_under(at);
         const auto list = grains();
-        if (!found || !list || found->first >= list->size()) {
+        if (!list || index >= list->size()) {
             return;
         }
-        const size_t index = found->first;
         source->grain_taken.emplace(list, index);
         const auto span = (*list)[index].covered();
-        source->selected = Stretch { span.start_coordinates[0], span.end_coordinates[0] + 1 };
-        source->position = span.start_coordinates[0];
         *place = static_cast<double>(span.start_coordinates[0]);
-        player->show_selection();
-        player->draw();
+        placed = true;
+        stage->draw();
         sound_grain(index);
+    }
+
+    void take(glm::vec2 at)
+    {
+        if (const auto found = spot_under(at)) {
+            choose_grain(found->first);
+        }
     }
 
     /** A line of text standing at @p at in the space, turned to face the eye. */
@@ -1910,22 +1626,38 @@ struct GrainView::State {
         return { frames, outputs };
     }
 
-    void lay_player()
-    {
-        const glm::vec2 margin = 12.0F / glm::vec2(glm::max(built, glm::uvec2(1)));
-        player->clear();
-        player->build(1.0F - margin.y, -1.0F + margin.y, k_player_edge);
-        laid_scatter = scatter_shape();
-    }
-
     void layout(glm::uvec2 extent)
     {
         built = extent;
-        player->clear();
-        pane->clear();
+        stage->clear();
+        cut_pane->clear();
+        scatter_pane->clear();
+        space_pane->clear();
         const glm::vec2 margin = 12.0F / glm::vec2(extent);
-        lay_player();
-        pane->build({ .min = { k_column_left, -1.0F + margin.y }, .max = { 1.0F - margin.x, 1.0F - margin.y } });
+        const float top = 1.0F - margin.y;
+        const float bottom = -1.0F + margin.y;
+        const float tall = top - bottom;
+        const float right = 1.0F - margin.x;
+        const float cut_low = top - tall * k_cut_share;
+        const float scatter_low = cut_low - tall * k_scatter_share;
+        stage->build({ .min = { -1.0F + margin.x, bottom }, .max = { k_stage_edge, top } });
+        cut_pane->build({ .min = { k_panes_left, cut_low + margin.y }, .max = { right, top } });
+        scatter_pane->build({ .min = { k_panes_left, scatter_low + margin.y }, .max = { right, cut_low } });
+        space_pane->build({ .min = { k_panes_left, bottom }, .max = { right, scatter_low } });
+    }
+
+    /** Where each grain was cut from the source, in the list's order. */
+    [[nodiscard]] std::vector<Stretch> cut_spans()
+    {
+        const std::string key = grains_key();
+        if (key != cut_for) {
+            cut_cache.clear();
+            for (const auto& region : covered()) {
+                cut_cache.emplace_back(region.start_coordinates[0], region.end_coordinates[0] + 1);
+            }
+            cut_for = key;
+        }
+        return cut_cache;
     }
 
     void tick()
@@ -1966,25 +1698,19 @@ struct GrainView::State {
                 build_space(space_extent);
             }
         }
-        if (source->position) {
-            *place = static_cast<double>(*source->position);
-        }
-        if (player->follow()) {
-            layout(extent);
-        }
+        *level_live = level;
         refresh_table();
         refresh_measures();
         if (depth != spots_deep) {
             place_points();
         }
-        if (scatter_shape() != laid_scatter) {
-            lay_player();
-        }
-        player->draw_grains();
+        stage->draw();
         draw_cards();
         draw_points();
         draw_leaders();
-        pane->follow();
+        cut_pane->follow();
+        scatter_pane->follow();
+        space_pane->follow();
         if ((hearing || following) && signature() != heard) {
             restart();
         }
@@ -2033,14 +1759,13 @@ void GrainView::begin(const std::shared_ptr<Vruta::TaskScheduler>& scheduler, co
     static_cast<void>(Forma::Pastelle::ground(m_state->surface,
         Forma::Pastelle::Paper { .base = look.ground, .shade = look.mottle, .thread = look.control }));
 
-    Common::AudioPlayer::Events events;
-    events.play = [weak = std::weak_ptr<State>(m_state)] {
-        if (const auto held = weak.lock()) {
-            held->hear(!held->hearing);
-        }
-    };
+    m_state->level = m_state->source->volume;
+    m_state->speed = m_state->source->speed;
+    m_state->loop = m_state->source->loop;
+    *m_state->level_live = m_state->level;
+
     const std::weak_ptr<State> weak = m_state;
-    m_state->player = std::make_shared<GrainPlayer>(m_state->surface, m_state->source, std::move(events),
+    m_state->stage = std::make_shared<GrainStage>(m_state->surface, m_state->source,
         [weak] {
             const auto held = weak.lock();
             return held ? held->voices_now() : std::vector<std::optional<std::pair<Stretch, uint64_t>>> {};
@@ -2048,9 +1773,30 @@ void GrainView::begin(const std::shared_ptr<Vruta::TaskScheduler>& scheduler, co
         [weak] {
             const auto held = weak.lock();
             return held ? held->scatter_now() : std::tuple<std::vector<Placed>, uint64_t, std::optional<uint64_t>, std::shared_ptr<const Common::Planar>> {};
+        },
+        [weak] {
+            const auto held = weak.lock();
+            return held ? held->cut_spans() : std::vector<Stretch> {};
+        },
+        [weak]() -> std::optional<uint64_t> {
+            const auto held = weak.lock();
+            return held && held->placed ? std::optional<uint64_t>(static_cast<uint64_t>(*held->place)) : std::nullopt;
         });
-    m_state->player->set_active(true);
-    m_state->pane = std::make_shared<Common::ConfigView>(m_state->surface, m_state->tree(), m_state->actions());
+    m_state->stage->sought = [weak](uint64_t frame) {
+        if (const auto held = weak.lock()) {
+            *held->place = static_cast<double>(frame);
+            held->placed = true;
+            held->stage->draw();
+        }
+    };
+    m_state->stage->taken = [weak](size_t number) {
+        if (const auto held = weak.lock()) {
+            held->choose_grain(number);
+        }
+    };
+    m_state->cut_pane = std::make_shared<Common::ConfigView>(m_state->surface, m_state->cut_tree(), m_state->actions(true));
+    m_state->scatter_pane = std::make_shared<Common::ConfigView>(m_state->surface, m_state->arrange_tree(), m_state->actions(false));
+    m_state->space_pane = std::make_shared<Common::ConfigView>(m_state->surface, m_state->space_pane_tree());
 
     m_state->anchor = m_state->surface.each_frame("grain_view", [weak] {
         if (const auto held = weak.lock()) {
@@ -2074,8 +1820,10 @@ GrainView::~GrainView()
             }
         } else {
             m_state->surface.destroy(m_state->anchor);
-            m_state->player->clear();
-            m_state->pane->clear();
+            m_state->stage->clear();
+            m_state->cut_pane->clear();
+            m_state->scatter_pane->clear();
+            m_state->space_pane->clear();
         }
     }
 }

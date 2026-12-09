@@ -39,8 +39,8 @@ namespace {
     constexpr int k_side_rows = 8;
     constexpr glm::vec3 k_guide { 0.25F, 0.28F, 0.35F };
 
-    constexpr std::array<std::string_view, k_audio_lanes> k_lane_names { "waveform", "spectrogram", "pitch", "regions", "taps", "curves", "" };
-    constexpr std::array<float, k_audio_lanes> k_lane_rows { 2.0F, 2.0F, 2.0F, 1.0F, 1.0F, 2.0F, 1.0F };
+    constexpr std::array<std::string_view, k_audio_lanes> k_lane_names { "waveform", "spectrogram", "pitch", "regions", "taps", "curves" };
+    constexpr std::array<float, k_audio_lanes> k_lane_rows { 2.0F, 2.0F, 2.0F, 1.0F, 1.0F, 2.0F };
     constexpr float k_tap_gap_pixels = 3.0F;
     constexpr float k_grab_pixels = 8.0F;
     constexpr uint64_t k_shortest_tap = 64;
@@ -193,9 +193,6 @@ float AudioPlayer::rows_of(AudioLane lane) const
         const float header = m_metrics.row + k_tap_gap_pixels * m_metrics.pixel.y;
         return (header + static_cast<float>(m_source->taps.size()) * tap_pitch()) / m_metrics.row;
     }
-    if (lane == AudioLane::Own) {
-        return own_rows();
-    }
     if (lane == AudioLane::Curves) {
         return k_lane_rows[static_cast<size_t>(lane)] * static_cast<float>(std::max<size_t>(m_source->curves.size(), 1));
     }
@@ -222,11 +219,6 @@ Kinesis::AABB2D AudioPlayer::tick_box(size_t index) const
 {
     const float from = m_left + (m_right - m_left) * static_cast<float>(index) / static_cast<float>(k_ticks);
     return { .min = { from, m_bottom }, .max = { std::min(from + 0.2F, m_right), m_bottom + m_metrics.row } };
-}
-
-bool AudioPlayer::sounding() const
-{
-    return m_source->sounding();
 }
 
 Kinesis::AABB2D AudioPlayer::time_area() const
@@ -363,8 +355,7 @@ void AudioPlayer::build(float top, float bottom, float edge)
             m_elements.push_back(m_eyes[index].element.id);
         }
         if (spec.lane != AudioLane::Curves && (spec.lane != AudioLane::Regions || (source.groups.empty() && source.grains.empty()))) {
-            View::label(m_surface, m_metrics, m_elements, named,
-                spec.lane == AudioLane::Own ? own_name() : std::string(k_lane_names[index]));
+            View::label(m_surface, m_metrics, m_elements, named, std::string(k_lane_names[index]));
         }
         if (spec.open && index < source.guides.size() && height >= 2.0F * row) {
             guide_switches({ .min = { named.min.x, named.min.y - row }, .max = { named.max.x, named.min.y } },
@@ -1497,7 +1488,6 @@ bool AudioPlayer::follow()
     }
 
     const bool playing = source.sounding();
-    const bool shown_playing = sounding();
     bool head = false;
     const auto at = playing && !m_seeking ? source.audition.front()->position(0) : source.position;
     if (at && *at >= source.view.first && *at < source.view.second) {
@@ -1506,10 +1496,10 @@ bool AudioPlayer::follow()
         head = true;
     }
     m_surface.layer().set_visible(m_playhead.element.id, head);
-    if (shown_playing != m_sounding) {
-        m_sounding = shown_playing;
-        m_surface.layer().set_visible(m_play_icon, !shown_playing);
-        m_surface.layer().set_visible(m_stop_icon, shown_playing);
+    if (playing != m_sounding) {
+        m_sounding = playing;
+        m_surface.layer().set_visible(m_play_icon, !playing);
+        m_surface.layer().set_visible(m_stop_icon, playing);
     }
     return relay;
 }

@@ -43,11 +43,10 @@ enum class AudioLane : uint8_t {
     Pitch,
     Regions,
     Taps,
-    Curves, ///< An editor's measured curves, a part for each
-    Own ///< A lane a subclass lays out and draws itself, sized by own_rows() and named by own_name()
+    Curves ///< An editor's measured curves, a part for each
 };
 
-inline constexpr size_t k_audio_lanes = 7;
+inline constexpr size_t k_audio_lanes = 6;
 
 /** @brief A part of an AudioPlayer beside its lanes. */
 enum class AudioPart : uint8_t {
@@ -209,15 +208,6 @@ protected:
 
     [[nodiscard]] virtual std::vector<LaneSpec> lanes() const;
     [[nodiscard]] virtual std::string switch_name() const { return "edit"; }
-
-    /** @brief Rows AudioLane::Own takes beside the other plots, when a subclass lays it out. */
-    [[nodiscard]] virtual float own_rows() const { return 1.0F; }
-
-    /** @brief The name written beside AudioLane::Own. */
-    [[nodiscard]] virtual std::string own_name() const { return {}; }
-
-    /** @brief Whether what the play button starts is sounding, which shows it as stop. The source sounding, here. */
-    [[nodiscard]] virtual bool sounding() const;
 
     virtual void build_lanes() { }
     virtual void clear_lanes() { }
