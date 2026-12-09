@@ -890,6 +890,60 @@ enum class Align : uint8_t {
         : AABB2D { .min = { anchor.min.x - gap - w, y0 }, .max = { anchor.min.x - gap, y1 } };
 }
 
+/**
+ * @brief @p box moved the least distance that puts it inside @p within.
+ *
+ * An axis along which the box is larger than @p within has the box centred on it. A box already inside is returned as it is.
+ */
+[[nodiscard]] inline AABB2D shifted_into(const AABB2D& box, const AABB2D& within) noexcept
+{
+    const auto offset = [](float low, float high, float from, float to) {
+        if (high - low > to - from) {
+            return (from + to - low - high) * 0.5F;
+        }
+        if (low < from) {
+            return from - low;
+        }
+        return high > to ? to - high : 0.F;
+    };
+    return box.translated({ offset(box.min.x, box.max.x, within.min.x, within.max.x),
+        offset(box.min.y, box.max.y, within.min.y, within.max.y) });
+}
+
+/**
+ * @brief place() kept inside @p within.
+ *
+ * The region goes on @p side of @p anchor. Where it would pass an edge of @p within along that axis, the opposite side
+ * is used if the region lies inside there. Then it is shifted_into() @p within along both axes, so where neither side
+ * has room it stays on @p side and is moved off the edge instead. Side::Over is only shifted.
+ *
+ * @param within Where the region may stand.
+ */
+[[nodiscard]] inline AABB2D place_within(
+    AABB2D anchor, Side side, float w, float h, const AABB2D& within,
+    float gap = 0.F, Align align = Align::Center) noexcept
+{
+    AABB2D region = place(anchor, side, w, h, gap, align);
+    if (side != Side::Over) {
+        const bool horizontal = side == Side::Right || side == Side::Left;
+        const auto inside = [&](const AABB2D& box) {
+            return horizontal ? box.min.x >= within.min.x && box.max.x <= within.max.x
+                              : box.min.y >= within.min.y && box.max.y <= within.max.y;
+        };
+        if (!inside(region)) {
+            const Side opposite = side == Side::Right ? Side::Left
+                : side == Side::Left                  ? Side::Right
+                : side == Side::Above                 ? Side::Below
+                                                      : Side::Above;
+            const AABB2D flipped = place(anchor, opposite, w, h, gap, align);
+            if (inside(flipped)) {
+                region = flipped;
+            }
+        }
+    }
+    return shifted_into(region, within);
+}
+
 // =============================================================================
 // HasBounds
 // =============================================================================

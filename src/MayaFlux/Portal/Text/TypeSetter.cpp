@@ -400,6 +400,57 @@ std::string fit_line(std::string_view text, float width)
     return atlas ? fit_line(text, *atlas, width) : std::string(text);
 }
 
+namespace {
+    template <typename Advance>
+    std::vector<std::string> break_at_spaces(std::string_view text, float width, const Advance& advance)
+    {
+        std::vector<std::string> lines;
+        if (text.empty()) {
+            return lines;
+        }
+        const float space = advance(" ");
+        for (size_t start = 0; start <= text.size();) {
+            const size_t newline = std::min(text.find('\n', start), text.size());
+            const std::string_view paragraph = text.substr(start, newline - start);
+            std::string line;
+            float used = 0.F;
+            for (size_t at = 0; at < paragraph.size();) {
+                const size_t end = std::min(paragraph.find(' ', at), paragraph.size());
+                if (end > at) {
+                    const std::string_view word = paragraph.substr(at, end - at);
+                    const float wide = advance(word);
+                    if (line.empty()) {
+                        line = word;
+                        used = wide;
+                    } else if (used + space + wide <= width) {
+                        line += ' ';
+                        line += word;
+                        used += space + wide;
+                    } else {
+                        lines.push_back(std::move(line));
+                        line = word;
+                        used = wide;
+                    }
+                }
+                at = end + 1;
+            }
+            lines.push_back(std::move(line));
+            start = newline + 1;
+        }
+        return lines;
+    }
+} // namespace
+
+std::vector<std::string> fit_lines(std::string_view text, GlyphAtlas& atlas, float width)
+{
+    return break_at_spaces(text, width, [&atlas](std::string_view s) { return x_at(s, atlas, s.size()).x; });
+}
+
+std::vector<std::string> fit_lines(std::string_view text, float width)
+{
+    return break_at_spaces(text, width, [](std::string_view s) { return line_width(s); });
+}
+
 float line_width(std::string_view text)
 {
     auto* atlas = TypeFaceFoundry::instance().get_default_glyph_atlas();

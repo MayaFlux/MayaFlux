@@ -293,6 +293,24 @@ struct PenPosition {
 /** @brief As fit_line() in the default atlas, the text itself when there is none. */
 [[nodiscard]] MAYAFLUX_API std::string fit_line(std::string_view text, float width);
 
+/**
+ * @brief A text broken at its spaces into lines of at most a width.
+ *
+ * Layout never breaks at words, so this is for text laid out a line at a time, such as a note under a name. Words
+ * stay whole and each line takes the next while it still fits, measured by advance as layout sets it. A word wider
+ * than the width stands alone, uncut. A newline always ends a line, so blank lines stay. Runs of spaces count as one,
+ * and no line begins or ends with one.
+ *
+ * @param text Source UTF-8 string.
+ * @param atlas GlyphAtlas it will be laid out with.
+ * @param width Room in pixels.
+ * @return The lines, none for an empty text.
+ */
+[[nodiscard]] MAYAFLUX_API std::vector<std::string> fit_lines(std::string_view text, GlyphAtlas& atlas, float width);
+
+/** @brief As fit_lines() in the default atlas, eight pixels a byte when there is none. */
+[[nodiscard]] MAYAFLUX_API std::vector<std::string> fit_lines(std::string_view text, float width);
+
 /** @brief Width in pixels of one line of text in the default atlas, eight pixels a byte when there is none. */
 [[nodiscard]] MAYAFLUX_API float line_width(std::string_view text);
 
