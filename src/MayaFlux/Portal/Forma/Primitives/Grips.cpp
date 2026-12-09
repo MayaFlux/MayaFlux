@@ -17,6 +17,12 @@
 
 namespace MayaFlux::Portal::Forma {
 
+const Facet<const void*>& positions_along()
+{
+    static const Facet<const void*> key;
+    return key;
+}
+
 namespace {
 
     /** A box to build in before the layout gives the real one. */
@@ -177,7 +183,7 @@ namespace {
     /** The positions an accessor names for itself with ControlAlong, empty for none. */
     std::vector<double> positions_of(Presented& view, const Accessor& accessor)
     {
-        const void* const* along = accessor.facets.get(positions_along);
+        const void* const* along = accessor.facets.get(positions_along());
         const AccessorTree* tree = along ? holding(view.tree(), &accessor) : nullptr;
         if (!tree)
             return {};

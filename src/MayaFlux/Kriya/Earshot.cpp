@@ -11,6 +11,18 @@
 
 namespace MayaFlux::Kriya {
 
+const Facet<Kakshya::RegionGroup>& heard_regions()
+{
+    static const Facet<Kakshya::RegionGroup> key;
+    return key;
+}
+
+const Facet<std::shared_ptr<Kakshya::DynamicSoundStream>>& heard_from()
+{
+    static const Facet<std::shared_ptr<Kakshya::DynamicSoundStream>> key;
+    return key;
+}
+
 struct Earshot::State {
     struct Span {
         uint64_t first;

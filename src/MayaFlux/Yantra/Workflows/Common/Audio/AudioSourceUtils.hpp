@@ -35,7 +35,7 @@ using EditConfig = std::variant<std::shared_ptr<SpectralTransformerConfig>, std:
  * @brief On a region of an answer: the frames [first, end) of the source it was made from, which placing
  *        in place writes it over. A region without it can only be placed as a new lane.
  */
-inline const Facet<std::pair<uint64_t, uint64_t>> replaces {};
+[[nodiscard]] MAYAFLUX_API const Facet<std::pair<uint64_t, uint64_t>>& replaces();
 
 [[nodiscard]] MAYAFLUX_API std::vector<double> samples_of(const AudioSource& source, uint32_t channel);
 

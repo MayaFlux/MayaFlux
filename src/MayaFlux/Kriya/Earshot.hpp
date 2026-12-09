@@ -312,10 +312,10 @@ private:
                 return made;
             }
         }();
-        if constexpr (requires { input.facets.set(heard_regions, *heard.where); }) {
-            input.facets.set(heard_regions, *heard.where);
+        if constexpr (requires { input.facets.set(heard_regions(), *heard.where); }) {
+            input.facets.set(heard_regions(), *heard.where);
             if (heard.from) {
-                input.facets.set(heard_from, heard.from);
+                input.facets.set(heard_from(), heard.from);
             }
         }
         return input;

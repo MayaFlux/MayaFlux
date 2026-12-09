@@ -10,13 +10,13 @@ namespace MayaFlux::Kakshya {
  * @brief In VolumeData::facets, the rigid placement of a lattice that is not axis aligned in the
  *        world: a lattice point p sits at volume_placement * p. Absent for an axis aligned one.
  */
-inline const Facet<glm::mat4> volume_placement { glm::mat4(1.0F) };
+[[nodiscard]] MAYAFLUX_API const Facet<glm::mat4>& volume_placement();
 
 /**
  * @brief In VolumeField::facets, the value of the cells nothing stores, a scalar in x. For a level
  *        set it is the narrow band's half width. Absent means zero.
  */
-inline const Facet<glm::dvec3> volume_background { glm::dvec3(0.0) };
+[[nodiscard]] MAYAFLUX_API const Facet<glm::dvec3>& volume_background();
 
 /**
  * @struct VolumeField

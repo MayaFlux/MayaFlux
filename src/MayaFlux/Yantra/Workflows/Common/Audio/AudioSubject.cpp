@@ -820,7 +820,7 @@ std::shared_ptr<AudioSource> AudioSubject::place(const std::shared_ptr<AudioSour
         if (!inside) {
             continue;
         }
-        const auto* over = region.get(replaces);
+        const auto* over = region.get(replaces());
         if (!over) {
             return fail("a region of the answer does not say where it came from, so it can only be placed as pieces one after the other");
         }

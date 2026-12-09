@@ -25,6 +25,12 @@
 
 namespace MayaFlux::Yantra::Common {
 
+const Facet<std::pair<uint64_t, uint64_t>>& replaces()
+{
+    static const Facet<std::pair<uint64_t, uint64_t>> key;
+    return key;
+}
+
 namespace {
 
     template <typename Config>
@@ -528,7 +534,7 @@ RegionGroupIO answered(const AudioSource& from, const std::vector<Stretch>& over
         }
         auto region = Kakshya::Region::audio_span(at, at + length - 1, 0, static_cast<uint32_t>(channels - 1));
         if (stretch) {
-            region.set(replaces, *stretch);
+            region.set(replaces(), *stretch);
         }
         group.add_region(std::move(region));
         at += length;

@@ -79,14 +79,6 @@ namespace detail {
 } // namespace detail
 
 /**
- * @brief Facet of a listed accessor naming the one whose numbers give its positions.
- *
- * The value is that accessor's key, such as FacetMember<&S::positions>::id(),
- * found beside it in the same tree. It describes the values to whatever shows them.
- */
-inline const Facet<const void*> positions_along {};
-
-/**
  * @brief A value as text: a number, `true` or `false`, a string, an enumerator
  *        name, the names of the flags set, or space separated components or
  *        elements of a sequence of numbers or enumerators. Any other type gives

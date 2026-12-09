@@ -335,7 +335,7 @@ std::shared_ptr<AudioSource> VoicedWorkflow::State::take_laid(const std::shared_
             continue;
         }
         auto region = Kakshya::Region::audio_span(in_answer.first, in_answer.second - 1, 0, last_channel);
-        region.set(Common::replaces, std::pair<uint64_t, uint64_t> { in_source.first, in_source.second });
+        region.set(Common::replaces(), std::pair<uint64_t, uint64_t> { in_source.first, in_source.second });
         pieces.add_region(std::move(region));
     }
     try {

@@ -54,14 +54,16 @@ using container_family_t = std::conditional_t<std::derived_from<C, Kakshya::Sign
 
 /**
  * @brief Facet key under which a Datum carries a container of family @p F.
+ *
+ * Defined once in DataIO.cpp for each family, so every module reads the same key.
  */
 template <SourceContainer F>
     requires std::same_as<F, container_family_t<F>>
-const Facet<std::shared_ptr<F>>& container_key()
-{
-    static const Facet<std::shared_ptr<F>> key;
-    return key;
-}
+[[nodiscard]] const Facet<std::shared_ptr<F>>& container_key();
+
+extern template MAYAFLUX_API const Facet<std::shared_ptr<Kakshya::SignalSourceContainer>>& container_key<Kakshya::SignalSourceContainer>();
+extern template MAYAFLUX_API const Facet<std::shared_ptr<Kakshya::CompositeContainer>>& container_key<Kakshya::CompositeContainer>();
+extern template MAYAFLUX_API const Facet<std::shared_ptr<Kakshya::TensorContainer>>& container_key<Kakshya::TensorContainer>();
 
 /**
  * @struct Datum
