@@ -15,6 +15,7 @@
 #include "MayaFlux/Portal/Forma/Pastelle/Paper.hpp"
 #include "MayaFlux/Portal/Forma/Primitives/FormFactory.hpp"
 #include "MayaFlux/Transitive/Parallel/AsyncGroup.hpp"
+#include "MayaFlux/Transitive/Reflect/TypeInfo.hpp"
 #include "MayaFlux/Vruta/Scheduler.hpp"
 #include "MayaFlux/Yantra/Workflows/Common/Audio/AudioSourceUtils.hpp"
 #include "MayaFlux/Yantra/Workflows/Common/View/ConfigView.hpp"
@@ -1276,7 +1277,7 @@ struct GrainView::State {
         work.submit(std::async(std::launch::async, [regions, sound, rate, settings]() {
             return Common::stream_of(Common::planar_of(scatter_sound(regions, sound, settings)), rate);
         }),
-            [weak = self, name = source->name + " scattered"](std::shared_ptr<Kakshya::DynamicSoundStream> made) {
+            [weak = self, name = source->name + " " + std::string(Reflect::short_type_name<ScatterTransformer>('<'))](std::shared_ptr<Kakshya::DynamicSoundStream> made) {
                 if (const auto held = weak.lock(); held && held->keep && made) {
                     held->keep(std::move(made), name);
                 }
@@ -2947,7 +2948,7 @@ GrainView::GrainView(const std::shared_ptr<Vruta::TaskScheduler>& scheduler, con
     const std::string space_title = (number ? std::format("{} ({})", title, number + 1) : title) + ", space";
     auto space = Forma::create_surface(
         Core::WindowCreateInfo { .title = space_title, .width = 1100, .height = 900 }, std::format("grain_space_{}", number));
-    begin(scheduler, buffers, std::move(source), std::move(surface), std::move(space), std::move(keep));
+    begin(scheduler, buffers, std::move(source), std::move(surface), std::move(space), std::move(keep), true);
 }
 
 GrainView::GrainView(const std::shared_ptr<Vruta::TaskScheduler>& scheduler, const std::shared_ptr<Buffers::BufferManager>& buffers,
@@ -2957,18 +2958,28 @@ GrainView::GrainView(const std::shared_ptr<Vruta::TaskScheduler>& scheduler, con
         error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::Configuration,
             std::source_location::current(), "GrainView: there is no source to show");
     }
-    begin(scheduler, buffers, std::move(source), std::move(surface), std::nullopt, std::move(keep));
+    begin(scheduler, buffers, std::move(source), std::move(surface), std::nullopt, std::move(keep), false);
+}
+
+GrainView::GrainView(const std::shared_ptr<Vruta::TaskScheduler>& scheduler, const std::shared_ptr<Buffers::BufferManager>& buffers,
+    std::shared_ptr<AudioSource> source, Forma::Surface surface, Forma::Surface space, Keep keep)
+{
+    if (!source) {
+        error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::Configuration,
+            std::source_location::current(), "GrainView: there is no source to show");
+    }
+    begin(scheduler, buffers, std::move(source), std::move(surface), std::move(space), std::move(keep), false);
 }
 
 void GrainView::begin(const std::shared_ptr<Vruta::TaskScheduler>& scheduler, const std::shared_ptr<Buffers::BufferManager>& buffers,
-    std::shared_ptr<AudioSource> source, Forma::Surface surface, std::optional<Forma::Surface> space, Keep keep)
+    std::shared_ptr<AudioSource> source, Forma::Surface surface, std::optional<Forma::Surface> space, Keep keep, bool own_windows)
 {
     m_state = std::make_shared<State>(std::move(source), std::move(keep), surface);
     m_state->self = m_state;
     m_state->scheduler = scheduler;
     m_state->buffers = buffers;
     m_state->space_surface = std::move(space);
-    m_state->own_window = m_state->space_surface.has_value();
+    m_state->own_window = own_windows;
 
     const auto look = Forma::Pastelle::make_palette();
     static_cast<void>(Forma::Pastelle::ground(m_state->surface,
@@ -3039,6 +3050,9 @@ GrainView::~GrainView()
             }
         } else {
             m_state->surface.destroy(m_state->anchor);
+            if (m_state->space_surface) {
+                m_state->space_surface->destroy(m_state->space_ids);
+            }
             m_state->stage->clear();
             m_state->cut_pane->clear();
             m_state->scatter_pane->clear();

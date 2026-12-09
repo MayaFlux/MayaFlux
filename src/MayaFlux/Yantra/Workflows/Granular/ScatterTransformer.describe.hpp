@@ -63,6 +63,7 @@ struct Description<::MayaFlux::Yantra::Granular::ScatterTransformerConfig> {
             Member<&::MayaFlux::Yantra::Granular::ScatterTransformerConfig::window_size> { "window_size" },
             Member<&::MayaFlux::Yantra::Granular::ScatterTransformerConfig::hop_size> { "hop_size" },
             Member<&::MayaFlux::Yantra::Granular::ScatterTransformerConfig::channel> { "channel" },
+            Member<&::MayaFlux::Yantra::Granular::ScatterTransformerConfig::frame_size> { "frame_size" },
         };
     }
 };

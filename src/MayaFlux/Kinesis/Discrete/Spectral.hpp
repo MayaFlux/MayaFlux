@@ -48,6 +48,56 @@ using SpectrumProcessor = std::function<void(std::vector<std::complex<double>>&,
     uint32_t hop_size,
     const SpectrumProcessor& processor);
 
+/**
+ * @brief The one-sided spectra of the frames of a signal, from the first sample to the last.
+ *
+ * Frame f is the Hann windowed window_size samples from f * hop_size, as apply_spectral frames them, zero past the
+ * end, and frames begin at every hop_size while a sample lies there, so the last frames hold the tail and the first
+ * holds the start. A signal shorter than a window is one frame.
+ *
+ * @param src         Input samples
+ * @param window_size FFT frame size, a power of 2 of at least 2
+ * @param hop_size    Samples between frames, at least 1
+ * @return            One spectrum of window_size / 2 + 1 bins for each frame; none for no samples
+ * @throws std::invalid_argument for a hop of 0 or a window that is not a power of 2 of at least 2
+ */
+[[nodiscard]] MAYAFLUX_API std::vector<std::vector<std::complex<double>>> spectral_frames(
+    std::span<const double> src,
+    uint32_t window_size,
+    uint32_t hop_size);
+
+/**
+ * @brief Add the inverse transform of one spectrum to an output, Hann windowed, as apply_spectral synthesises a frame.
+ *
+ * The windowed samples times @p weight are added to @p output from @p position, and the window squared to @p norm
+ * there; whatever lies past the end of @p output is left out. Spectra from any frames, laid at any positions,
+ * accumulate into the same pair, and normalise_overlap then divides: frames laid over one another are averaged by
+ * their window energy, not summed, so the level does not rise with how many overlap.
+ *
+ * @param output      Samples so far
+ * @param norm        Window energy so far, as many values as @p output
+ * @param spectrum    window_size / 2 + 1 bins
+ * @param position    First sample of the frame in @p output
+ * @param weight      Scales this frame's samples and not the energy it adds to norm, so a weaker frame counts for less
+ * @param window_size FFT frame size, as for spectral_frames
+ * @throws std::invalid_argument for a spectrum of another size, a norm of another size than output, or a window as
+ *         spectral_frames refuses
+ */
+MAYAFLUX_API void accumulate_spectrum(
+    std::span<double> output,
+    std::span<double> norm,
+    std::span<const std::complex<double>> spectrum,
+    size_t position,
+    double weight,
+    uint32_t window_size);
+
+/**
+ * @brief Divide each sample by the window energy laid over it, where there is any: the last step after accumulate_spectrum.
+ * @param output Samples
+ * @param norm   Window energy at each, as many values as @p output
+ */
+MAYAFLUX_API void normalise_overlap(std::span<double> output, std::span<const double> norm);
+
 // ============================================================================
 // Spectral transforms
 // ============================================================================

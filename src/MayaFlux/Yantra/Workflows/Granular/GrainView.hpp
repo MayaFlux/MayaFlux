@@ -99,6 +99,13 @@ public:
     GrainView(const std::shared_ptr<Vruta::TaskScheduler>& scheduler, const std::shared_ptr<Buffers::BufferManager>& buffers,
         std::shared_ptr<Common::AudioSource> source, Portal::Forma::Surface surface, Keep keep = {});
 
+    /**
+     * @brief The settings and the lanes on a surface of yours, and the space on another of yours. Neither is closed with
+     *        the view; what it laid on them is taken off.
+     */
+    GrainView(const std::shared_ptr<Vruta::TaskScheduler>& scheduler, const std::shared_ptr<Buffers::BufferManager>& buffers,
+        std::shared_ptr<Common::AudioSource> source, Portal::Forma::Surface surface, Portal::Forma::Surface space, Keep keep = {});
+
     ~GrainView();
 
     GrainView(const GrainView&) = delete;
@@ -287,7 +294,8 @@ private:
     struct State;
 
     void begin(const std::shared_ptr<Vruta::TaskScheduler>& scheduler, const std::shared_ptr<Buffers::BufferManager>& buffers,
-        std::shared_ptr<Common::AudioSource> source, Portal::Forma::Surface surface, std::optional<Portal::Forma::Surface> space, Keep keep);
+        std::shared_ptr<Common::AudioSource> source, Portal::Forma::Surface surface, std::optional<Portal::Forma::Surface> space, Keep keep,
+        bool own_windows);
 
     std::shared_ptr<State> m_state;
 };

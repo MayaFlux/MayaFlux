@@ -1,5 +1,7 @@
 #include "Spectral.hpp"
 
+#include "MayaFlux/Journal/Archivist.hpp"
+
 #include <execution>
 
 #include <Eigen/Dense>
@@ -50,6 +52,14 @@ namespace {
         for (uint32_t b = bins; b < N; ++b)
             full(static_cast<Eigen::Index>(b)) = std::conj(onesided[N - b]);
         return full;
+    }
+
+    void check_frame(uint32_t window_size, uint32_t hop_size)
+    {
+        if (window_size < 2 || (window_size & (window_size - 1)) != 0 || hop_size == 0) {
+            error<std::invalid_argument>(Journal::Component::Kinesis, Journal::Context::Runtime, std::source_location::current(),
+                "a spectral frame is a power of 2 of at least 2 samples taken every 1 or more; got {} every {}", window_size, hop_size);
+        }
     }
 
     /**
@@ -141,6 +151,73 @@ std::vector<double> apply_spectral(
     }
 
     return output;
+}
+
+std::vector<std::vector<std::complex<double>>> spectral_frames(
+    std::span<const double> src,
+    uint32_t window_size,
+    uint32_t hop_size)
+{
+    check_frame(window_size, hop_size);
+    std::vector<std::vector<std::complex<double>>> out;
+    if (src.empty()) {
+        return out;
+    }
+    const uint32_t N = window_size;
+    const uint32_t bins = N / 2 + 1;
+    const std::vector<double> win = make_hann(N);
+    Eigen::FFT<double> fft;
+    Eigen::VectorXd frame(N);
+    Eigen::VectorXcd spectrum;
+    for (size_t pos = 0; pos < src.size(); pos += hop_size) {
+        for (uint32_t k = 0; k < N; ++k) {
+            const size_t idx = pos + k;
+            frame(static_cast<Eigen::Index>(k)) = idx < src.size() ? src[idx] * win[k] : 0.0;
+        }
+        fft.fwd(spectrum, frame);
+        std::vector<std::complex<double>> onesided(bins);
+        for (uint32_t b = 0; b < bins; ++b) {
+            onesided[b] = spectrum(static_cast<Eigen::Index>(b));
+        }
+        out.push_back(std::move(onesided));
+    }
+    return out;
+}
+
+void accumulate_spectrum(
+    std::span<double> output,
+    std::span<double> norm,
+    std::span<const std::complex<double>> spectrum,
+    size_t position,
+    double weight,
+    uint32_t window_size)
+{
+    check_frame(window_size, 1);
+    if (spectrum.size() != window_size / 2 + 1 || norm.size() != output.size()) {
+        error<std::invalid_argument>(Journal::Component::Kinesis, Journal::Context::Runtime, std::source_location::current(),
+            "accumulate_spectrum: {} bins for a window of {}, and {} norm values for {} samples", spectrum.size(), window_size, norm.size(), output.size());
+    }
+    if (position >= output.size()) {
+        return;
+    }
+    const std::vector<double> win = make_hann(window_size);
+    Eigen::FFT<double> fft;
+    Eigen::VectorXd ifft_out;
+    const Eigen::VectorXcd full = to_full_spectrum(std::vector<std::complex<double>>(spectrum.begin(), spectrum.end()), window_size);
+    fft.inv(ifft_out, full);
+    for (uint32_t k = 0; k < window_size && position + k < output.size(); ++k) {
+        output[position + k] += weight * ifft_out(static_cast<Eigen::Index>(k)) * win[k];
+        norm[position + k] += win[k] * win[k];
+    }
+}
+
+void normalise_overlap(std::span<double> output, std::span<const double> norm)
+{
+    for (size_t i = 0; i < output.size() && i < norm.size(); ++i) {
+        if (norm[i] > 1e-10) {
+            output[i] /= norm[i];
+        }
+    }
 }
 
 // ============================================================================

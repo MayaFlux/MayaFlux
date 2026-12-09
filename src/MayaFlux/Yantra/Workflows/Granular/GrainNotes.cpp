@@ -37,6 +37,7 @@ namespace {
             noted<&ScatterTransformerConfig::operation>("The one move made while there are no steps, with built-in values. Not read once a step is added."),
             noted<&ScatterTransformerConfig::outputs>("How many outputs the scatter makes; 0 is as many as the source has. Output n plays source channel n, wrapping round."),
             noted<&ScatterTransformerConfig::shape>("Each grain's envelope, as weights from its start to its end, before any SHAPED move. Heard in hear and render."),
+            noted<&ScatterTransformerConfig::frame_size>("Samples in each spectral frame, 64 to 2048 in powers of two, or 0. With a size each grain is sounded as a run of spectral frames and grains laid over one another are averaged, not summed, so the level stays as it is however many overlap."),
             noted<&ScatterTransformerConfig::window_size>("Samples in each window when something here measures the grains."),
             noted<&ScatterTransformerConfig::hop_size>("Samples between those windows."),
             noted<&ScatterTransformerConfig::channel>("The source channel that measuring reads."),

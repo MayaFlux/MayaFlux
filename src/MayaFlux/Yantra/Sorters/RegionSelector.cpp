@@ -12,6 +12,14 @@ namespace MayaFlux::Yantra {
 namespace {
 
     /** The values of one analyzer method per window of the samples, from its record. */
+    /** One channel of samples as a datum that says what it is, so no analyzer infers it. */
+    DataIO samples_of(const std::vector<double>& samples)
+    {
+        return DataIO { std::vector<Kakshya::DataVariant> { samples },
+            std::vector<Kakshya::DataDimension> { Kakshya::DataDimension::time(samples.size(), "samples") },
+            Kakshya::DataModality::AUDIO_1D };
+    }
+
     template <typename Analyzer, typename Config, typename Method, typename Record, typename Channel>
     std::vector<double> windowed(const std::vector<double>& samples, Method method, uint32_t window, uint32_t hop,
         double sample_rate, std::vector<Channel> Record::*channels, std::vector<double> Channel::*values)
@@ -26,7 +34,7 @@ namespace {
             }
         }
         Analyzer analyzer(config);
-        const auto answer = analyzer.apply_operation(DataIO { std::vector<Kakshya::DataVariant> { samples } });
+        const auto answer = analyzer.apply_operation(samples_of(samples));
         const Record* record = answer.facets.template get<Record>();
         if (!record || (record->*channels).empty()) {
             return {};
@@ -61,7 +69,7 @@ std::vector<double> measure_windows(const RegionMeasure& measure, const std::vec
         settings.window_size = window;
         settings.hop_size = hop;
         if (StandardGpuEnergyAnalyzer::runs_on_device(settings)
-            && StandardGpuEnergyAnalyzer::fitness(DataIO { std::vector<Kakshya::DataVariant> { samples } }) > 1.0F) {
+            && StandardGpuEnergyAnalyzer::fitness(samples_of(samples)) > 1.0F) {
             return windowed<StandardGpuEnergyAnalyzer, EnergyAnalyzerConfig>(samples, method,
                 window, hop, sample_rate, &EnergyAnalysis::channels, &ChannelEnergy::energy_values);
         }

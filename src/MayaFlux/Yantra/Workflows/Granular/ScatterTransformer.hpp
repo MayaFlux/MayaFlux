@@ -126,6 +126,13 @@ struct ScatterTransformerConfig : TransformerConfig {
     uint32_t hop_size { 256 };
     /** NOVELTY, PERCENTILE and SPLICED: channel of the sound read. */
     uint32_t channel { 0 };
+    /**
+     * Samples in each spectral frame, a power of two from 64 to 2048, or 0. With a size, each grain is a run of
+     * spectral frames, a quarter of a frame apart, laid at its row's start, and the answer is their inverse transform,
+     * overlap added in the spectral domain: grains laid over one another are averaged by their window energy, weighted
+     * by their rows, and not summed, so the level does not rise with how many overlap. 0 sounds the grains' samples.
+     */
+    uint32_t frame_size { 0 };
 };
 
 MF_DESCRIBE(ScatterTransformerConfig)

@@ -3,6 +3,7 @@
 #include "MayaFlux/Kakshya/Source/SoundStreamContainer.hpp"
 #include "MayaFlux/Kakshya/Utils/ContainerUtils.hpp"
 #include "MayaFlux/Kinesis/Discrete/Extract.hpp"
+#include "MayaFlux/Kinesis/Discrete/Spectral.hpp"
 #include "MayaFlux/Kinesis/Scalar.hpp"
 #include "MayaFlux/Yantra/OperationSpec/OperationHelper.hpp"
 
@@ -60,6 +61,9 @@ namespace {
     {
         if (config.hop_size == 0 || config.hop_size > config.window_size) {
             refuse("the hop must be above 0 and at most the window");
+        }
+        if (config.frame_size != 0 && (config.frame_size < 64 || config.frame_size > 2048 || (config.frame_size & (config.frame_size - 1)) != 0)) {
+            refuse("a spectral frame is a power of two from 64 to 2048 samples, or 0 for none");
         }
         for (const auto& step : steps_of(config)) {
             const auto field = static_cast<ScatterField>(step.field);
@@ -546,6 +550,36 @@ GrainScatter scatter_table(std::span<const Kakshya::Region> regions,
     return table_of(sound_of(regions, container, config));
 }
 
+namespace {
+
+    /** What one output makes when each grain is a run of spectral frames laid in the spectral domain. */
+    std::vector<double> framed(const Sound& sound, const GrainScatter& table, uint32_t from, size_t output, size_t length)
+    {
+        const uint32_t size = sound.config.frame_size;
+        const uint32_t hop = size / 4;
+        std::vector<double> out(length, 0.0);
+        std::vector<double> norm(length, 0.0);
+        for (size_t r = 0; r < table.grain.size(); ++r) {
+            const double weight = table.weight[r] * table.levels[r][output];
+            if (weight == 0.0) {
+                continue;
+            }
+            const auto& span = *sound.spans[table.grain[r]];
+            const std::span<const double> grain(sound.channels[from].data() + span.first, length_of(span));
+            const auto spectra = D::spectral_frames(grain, size, hop);
+            const auto reach = static_cast<double>(grain.size());
+            for (size_t f = 0; f < spectra.size(); ++f) {
+                const double centre = (static_cast<double>(f * hop) + 0.5 * static_cast<double>(size)) / reach;
+                const double envelope = table.shape[r].empty() ? 1.0 : Kinesis::sample_table(table.shape[r], centre);
+                D::accumulate_spectrum(out, norm, spectra[f], static_cast<size_t>(table.start[r]) + f * hop, weight * envelope, size);
+            }
+        }
+        D::normalise_overlap(out, norm);
+        return out;
+    }
+
+}
+
 DataIO scatter_sound(std::span<const Kakshya::Region> regions,
     const std::shared_ptr<Kakshya::SignalSourceContainer>& container, const ScatterTransformerConfig& cfg)
 {
@@ -562,6 +596,10 @@ DataIO scatter_sound(std::span<const Kakshya::Region> regions,
     channels.reserve(outputs);
     for (uint32_t o = 0; o < outputs; ++o) {
         const auto from = static_cast<uint32_t>(o % sound.channels.size());
+        if (sound.config.frame_size > 0) {
+            channels.emplace_back(framed(sound, table, from, o, length));
+            continue;
+        }
         std::vector<double> out(length, 0.0);
         for (size_t r = 0; r < table.grain.size(); ++r) {
             const double weight = table.weight[r] * table.levels[r][o];
