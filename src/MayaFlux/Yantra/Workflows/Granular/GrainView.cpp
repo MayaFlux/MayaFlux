@@ -58,6 +58,11 @@ namespace {
     constexpr float k_card_step = 0.21F; ///< How far apart the cards stand up the column, in a card's units
     constexpr float k_space_text = 1.8F; ///< How much larger than on the flat a card or a name stands in the space
     constexpr size_t k_cards = 5;
+    constexpr float k_handle_size = 0.028F; ///< The ring a point grows, as a share of its distance from the eye
+    constexpr float k_handle_flat = 0.04F; ///< The same in the flat space, in the space's units
+    constexpr float k_port_reach = 2.5F; ///< Where the port stands from the point, in ring radii
+    constexpr float k_port_hit = 0.04F; ///< How near the port a press grabs it, across the window
+    constexpr size_t k_walk = 64; ///< Grains a walk along connections takes
     constexpr float k_flat_reach = 1.25F; ///< Half the width the flat space shows, the box being 2 across
     constexpr float k_flat_tolerance = 0.035F; ///< How near the pointer a point is hit when flat, in the space's units
     constexpr size_t k_card_columns = 48;
@@ -278,7 +283,7 @@ namespace {
         case ScatterQuantity::SPLICED:
         case ScatterQuantity::TRAILED:
         default:
-            return 4.0 * grain_seconds;
+            return 2.0 * grain_seconds;
         }
     }
 
@@ -342,6 +347,11 @@ struct GrainView::State {
     std::vector<glm::vec3> spot_tints; ///< The colour the waveform gives each grain's stretch
     std::optional<size_t> hovered;
     std::tuple<std::optional<size_t>, std::optional<size_t>, size_t> points_drawn { std::nullopt, std::nullopt, SIZE_MAX };
+    std::vector<size_t> points_picked; ///< The grains selected when the points were last drawn
+    std::optional<Forma::Mapped<std::vector<float>>> handle; ///< The ring a point grows under the pointer, with a port to connect from
+    std::optional<size_t> handle_grain; ///< The grain the ring stands round
+    uint64_t walks {}; ///< Walks made, so each draws its own turns
+    std::string space_buttons_for; ///< What the buttons of the space pane were last made for
     std::string space_names;
 
     std::shared_ptr<GrainStage> stage;
@@ -354,7 +364,7 @@ struct GrainView::State {
     std::string colours_for;
     bool colours_changed {};
     bool keyed {}; ///< Whether the stage shows the key of the ramp
-    bool selecting {}; ///< Whether the selection pane is laid out
+    bool selecting { true }; ///< Whether the selection pane is laid out: always, so nothing moves when a grain is selected
     double level { 1.0 }; ///< The volume of every grain sounded, taken from the source when opened
     double speed { 1.0 }; ///< How fast each grain reads the source
     bool loop { true }; ///< Whether hear plays the arrangement round and round
@@ -444,6 +454,34 @@ struct GrainView::State {
         up.by = MeasuredBy::SPECTRAL;
         up.spectral = SpectralMethod::CENTROID;
         browse->measures = { across, up };
+
+        across_by_hand = true;
+        up_by_hand = true;
+        deep_by_hand = true;
+        across_quantity = ScatterQuantity::SPACED;
+        up_quantity = ScatterQuantity::WEIGHED;
+        deep_quantity = ScatterQuantity::SHAPED;
+        ScatterStep spaced;
+        spaced.quantity = ScatterQuantity::SPACED;
+        spaced.field = ScatterField::PERCENTILE;
+        spaced.map = ScatterMap::LINEAR;
+        spaced.low = 0.005;
+        spaced.high = 0.12;
+        spaced.measures = { across };
+        ScatterStep weighed;
+        weighed.quantity = ScatterQuantity::WEIGHED;
+        weighed.field = ScatterField::PERCENTILE;
+        weighed.map = ScatterMap::LINEAR;
+        weighed.low = 0.4;
+        weighed.high = 1.6;
+        weighed.measures = { up };
+        ScatterStep shaped;
+        shaped.quantity = ScatterQuantity::SHAPED;
+        shaped.field = ScatterField::PLACE;
+        shaped.map = ScatterMap::LINEAR;
+        shaped.low = 0.2;
+        shaped.high = 0.8;
+        scatter->steps = { spaced, weighed, shaped };
     }
 
     // ---- grains ----
@@ -1628,20 +1666,23 @@ struct GrainView::State {
         if (!cloud || !space_surface) {
             return;
         }
+        const auto& picked = chosen();
         const std::tuple<std::optional<size_t>, std::optional<size_t>, size_t> now { hovered, taken_index(), spots->size() };
-        if (now == points_drawn) {
+        if (now == points_drawn && picked == points_picked) {
             return;
         }
         points_drawn = now;
+        points_picked = picked;
         std::vector<Kakshya::PointVertex> vertices;
         vertices.reserve(spots->size());
         for (size_t i = 0; i < spots->size(); ++i) {
             const bool lit = hovered == i || taken_index() == i;
             const bool shown = std::ranges::contains(carded, i);
-            const glm::vec3 color = lit || shown ? glm::min(spot_tints[i] * 1.3F, glm::vec3(1.0F)) : spot_tints[i] * 0.85F;
+            const bool chosen_here = std::ranges::binary_search(picked, i);
+            const glm::vec3 color = chosen_here ? glm::vec3(1.0F) : lit || shown ? glm::min(spot_tints[i] * 1.3F, glm::vec3(1.0F)) : spot_tints[i] * 0.85F;
             vertices.push_back(Kakshya::PointVertex {
-                .position = (*spots)[i], .color = glm::vec4(color, lit || shown ? 1.0F : 0.8F),
-                .size = lit ? k_point_pixels * 2.5F : shown ? k_point_pixels * 1.7F : k_point_pixels });
+                .position = (*spots)[i], .color = glm::vec4(color, chosen_here || lit || shown ? 1.0F : 0.8F),
+                .size = lit ? k_point_pixels * 2.5F : chosen_here ? k_point_pixels * 2.0F : shown ? k_point_pixels * 1.7F : k_point_pixels });
         }
         cloud->state->write(std::move(vertices));
         cloud->sync(&space_surface->layer());
@@ -1762,9 +1803,13 @@ struct GrainView::State {
         if (!card_centre || *card_centre >= spots->size() || slot >= card_grains.size() || !card_grains[slot]) {
             return std::nullopt;
         }
-        return Kinesis::facing_placement((*spots)[*card_centre], view())
+        const auto vt = view();
+        bool in_front = false;
+        const glm::vec2 centre = ndc_of(vt.projection * vt.view, (*spots)[*card_centre], in_front);
+        const float stack = in_front && centre.y > 0.1F ? -1.0F : 1.0F;
+        return Kinesis::facing_placement((*spots)[*card_centre], vt)
             * glm::scale(glm::mat4(1.0F), glm::vec3(k_space_text, k_space_text, 1.0F))
-            * glm::translate(glm::mat4(1.0F), glm::vec3(k_card_side, k_card_step * static_cast<float>(slot), 0.0F));
+            * glm::translate(glm::mat4(1.0F), glm::vec3(k_card_side, stack * k_card_step * static_cast<float>(slot), 0.0F));
     }
 
     void draw_leaders()
@@ -1793,6 +1838,173 @@ struct GrainView::State {
         leaders->sync(&space_surface->layer());
     }
 
+    /**
+     * Make a list of the grains reached by walking along connections from grain @p from, @p count at most, named "walk"
+     * in place of one of that name, and use it. Each walk draws its own turns.
+     */
+    std::shared_ptr<GrainList> walk(size_t from, size_t count)
+    {
+        const auto list = grains();
+        if (!list || from >= list->size() || !source->stream) {
+            return nullptr;
+        }
+        GrainList rotated;
+        rotated.reserve(list->size());
+        rotated.insert(rotated.end(), list->begin() + static_cast<std::ptrdiff_t>(from), list->end());
+        rotated.insert(rotated.end(), list->begin(), list->begin() + static_cast<std::ptrdiff_t>(from));
+        GrainSorterConfig order;
+        order.method = GrainOrder::LINKED;
+        order.count = static_cast<uint32_t>(std::max<size_t>(count, 1));
+        order.seed = walks++;
+        try {
+            const std::shared_ptr<Kakshya::SignalSourceContainer> sound = source->stream;
+            auto found = SegmentGrains(Datum<GrainList> { std::move(rotated), sound }).order(order).found();
+            auto made = std::make_shared<GrainList>(std::move(found.data));
+            const auto held = std::ranges::find(source->grains, std::string("walk"), &GrainLists::value_type::first);
+            if (held == source->grains.end()) {
+                source->grains.emplace_back("walk", made);
+            } else {
+                held->second = made;
+            }
+            use(made);
+            stage->select({});
+            return made;
+        } catch (const std::exception& e) {
+            MF_WARN(Journal::Component::Yantra, Journal::Context::Runtime, "GrainView: the walk failed: {}", e.what());
+            return nullptr;
+        }
+    }
+
+    /** What a press on an axis button binds it to next: each quantity in turn, then the measure again. */
+    void cycle(size_t axis)
+    {
+        if (as_stage) {
+            as_stage = false;
+            return;
+        }
+        const auto now = bound(axis);
+        if (!now) {
+            bind(axis, k_quantities.front());
+            return;
+        }
+        const auto at = std::ranges::find(k_quantities, *now);
+        const auto next = at + 1;
+        bind(axis, next == k_quantities.end() ? std::nullopt : std::optional<ScatterQuantity>(*next));
+    }
+
+    /** The buttons of the space pane: what each axis is placed by, a press binding it to the next, and the sound field. */
+    [[nodiscard]] std::vector<Common::ConfigAction> space_actions()
+    {
+        const auto weak = self;
+        std::vector<Common::ConfigAction> out;
+        if (!as_stage) {
+            static constexpr std::array<std::string_view, k_axes> words { "across", "up", "depth" };
+            const auto named = axis_names();
+            for (size_t axis = 0; axis < (depth ? k_axes : size_t { 2 }); ++axis) {
+                out.push_back({ .name = std::format("{}: {}", words[axis], named[axis]), .run = [weak, axis] {
+                                   if (const auto held = weak.lock()) {
+                                       held->cycle(axis);
+                                   }
+                               } });
+            }
+        }
+        out.push_back({ .name = "as stage", .run = [weak] {
+                           if (const auto held = weak.lock()) {
+                               held->as_stage = !held->as_stage;
+                           }
+                       },
+            .on = as_stage });
+        return out;
+    }
+
+    /** What the buttons of the space pane say, so they are made again when it changes. */
+    [[nodiscard]] std::string space_buttons_key() const
+    {
+        const auto named = axis_names();
+        return std::format("{}|{}|{}|{}|{}", named[0], named[1], named[2], as_stage, depth);
+    }
+
+    [[nodiscard]] static glm::vec2 ndc_of(const glm::mat4& through, const glm::vec3& world, bool& in_front)
+    {
+        const glm::vec4 clip = through * glm::vec4(world, 1.0F);
+        in_front = clip.w > 0.0F;
+        return in_front ? glm::vec2(clip.x, clip.y) / clip.w : glm::vec2(0.0F);
+    }
+
+    [[nodiscard]] float handle_scale() const
+    {
+        if (!handle_grain || *handle_grain >= spots->size()) {
+            return k_handle_flat;
+        }
+        return depth ? k_handle_size * glm::distance(glm::vec3(eye.first[3]), (*spots)[*handle_grain]) : k_handle_flat;
+    }
+
+    [[nodiscard]] std::optional<glm::mat4> handle_placement() const
+    {
+        if (!handle_grain || *handle_grain >= spots->size()) {
+            return std::nullopt;
+        }
+        return Kinesis::facing_placement((*spots)[*handle_grain], view()) * glm::scale(glm::mat4(1.0F), glm::vec3(handle_scale()));
+    }
+
+    /** Where the point under the ring and the port beside it stand across the window, nothing before the ring is up. */
+    [[nodiscard]] std::optional<std::pair<glm::vec2, glm::vec2>> handle_ndc() const
+    {
+        const auto placed = handle_placement();
+        if (!placed) {
+            return std::nullopt;
+        }
+        const auto vt = view();
+        const glm::mat4 through = vt.projection * vt.view;
+        bool front_point = false;
+        bool front_port = false;
+        const glm::vec2 point = ndc_of(through, glm::vec3(*placed * glm::vec4(0.0F, 0.0F, 0.0F, 1.0F)), front_point);
+        const glm::vec2 port = ndc_of(through, glm::vec3(*placed * glm::vec4(-k_port_reach, 0.0F, 0.0F, 1.0F)), front_port);
+        if (!front_point || !front_port) {
+            return std::nullopt;
+        }
+        return std::pair { point, port };
+    }
+
+    [[nodiscard]] bool near_port(glm::vec2 at) const
+    {
+        const auto ends = handle_ndc();
+        return ends && glm::distance(at, ends->second) < k_port_hit;
+    }
+
+    /** Whether the pointer is on the ring, the port or between them, where the ring stays up. */
+    [[nodiscard]] bool near_handle(glm::vec2 at) const
+    {
+        const auto ends = handle_ndc();
+        if (!ends) {
+            return false;
+        }
+        const glm::vec2 along = ends->second - ends->first;
+        const float length = glm::dot(along, along);
+        const float t = length > 0.0F ? std::clamp(glm::dot(at - ends->first, along) / length, 0.0F, 1.0F) : 0.0F;
+        return glm::distance(at, ends->first + along * t) < k_port_hit;
+    }
+
+    /** Stand the ring round the grain being moved, connected from or pointed at, or take it down. */
+    void draw_handle()
+    {
+        if (!handle || !space_surface) {
+            return;
+        }
+        const std::optional<size_t> want = linking ? linking : dragging ? dragging : hovered;
+        const std::optional<size_t> shown = want && *want < spots->size() ? want : std::nullopt;
+        if (shown == handle_grain) {
+            return;
+        }
+        handle_grain = shown;
+        space_surface->layer().set_visible(handle->element.id, shown.has_value());
+        if (shown) {
+            const glm::vec3 tint = *shown < spot_tints.size() ? spot_tints[*shown] : glm::vec3(0.8F);
+            handle->state->write({ tint.r, tint.g, tint.b });
+            handle->sync(&space_surface->layer());
+        }
+    }
+
     /** A line along each connection, dim at the grain it leaves and bright at the grain it reaches, and one from the grain being connected to the pointer. */
     void draw_links()
     {
@@ -1811,13 +2023,13 @@ struct GrainView::State {
             const auto regions = covered();
             const auto connections = grain_connections(regions);
             const auto selected = chosen();
-            const glm::vec4 dim = Common::palette().faded;
+            const glm::vec4 dim = glm::mix(glm::vec4(Common::palette().faded), glm::vec4(Common::palette().text), 0.4F);
             const glm::vec4 bright = Common::palette().text;
             for (size_t from = 0; from < connections.size(); ++from) {
                 const bool lit = std::ranges::binary_search(selected, from);
                 for (const size_t to : connections[from]) {
-                    lines.push_back(Kakshya::LineVertex { .position = (*spots)[from], .color = lit ? bright : dim, .thickness = lit ? 2.0F : 1.0F });
-                    lines.push_back(Kakshya::LineVertex { .position = (*spots)[to], .color = bright, .thickness = lit ? 2.0F : 1.0F });
+                    lines.push_back(Kakshya::LineVertex { .position = (*spots)[from], .color = lit ? bright : dim, .thickness = lit ? 3.0F : 2.0F });
+                    lines.push_back(Kakshya::LineVertex { .position = (*spots)[to], .color = bright, .thickness = lit ? 3.0F : 2.0F });
                 }
             }
             if (linking && link_to && *linking < spots->size()) {
@@ -1835,6 +2047,9 @@ struct GrainView::State {
             return;
         }
         const auto found = spot_under(at);
+        if (!found && hovered && handle_grain == hovered && near_handle(at)) {
+            return;
+        }
         const std::optional<size_t> index = found ? std::optional(found->first) : std::nullopt;
         if (index == hovered) {
             return;
@@ -1916,6 +2131,8 @@ struct GrainView::State {
         leaders.reset();
         leaders_for = {};
         links.reset();
+        handle.reset();
+        handle_grain.reset();
         cards.clear();
         card_grains.clear();
         carded.clear();
@@ -1968,6 +2185,37 @@ struct GrainView::State {
             std::vector<Kakshya::LineVertex> {}, Topology::LINE_LIST);
         space_ids.push_back(leaders->element.id);
 
+        handle = Forma::create_element<std::vector<float>>(surface,
+            [](const std::vector<float>& value, std::vector<uint8_t>& out, Forma::Element& element) {
+                std::vector<Kakshya::LineVertex> lines;
+                element.bounds_hint = Kinesis::AABB2D { .min = { -3.0F, -1.0F }, .max = { 1.0F, 1.0F } };
+                if (value.size() >= 3) {
+                    const glm::vec4 tone(glm::mix(glm::vec3(value[0], value[1], value[2]), glm::vec3(1.0F), 0.9F), 1.0F);
+                    const auto circle = [&lines, &tone](glm::vec2 middle, float radius, size_t sides, float thickness) {
+                        for (size_t k = 0; k < sides; ++k) {
+                            const float a = 6.2831853F * static_cast<float>(k) / static_cast<float>(sides);
+                            const float b = 6.2831853F * static_cast<float>(k + 1) / static_cast<float>(sides);
+                            lines.push_back(Kakshya::LineVertex { .position = glm::vec3(middle + radius * glm::vec2(std::cos(a), std::sin(a)), 0.0F), .color = tone, .thickness = thickness });
+                            lines.push_back(Kakshya::LineVertex { .position = glm::vec3(middle + radius * glm::vec2(std::cos(b), std::sin(b)), 0.0F), .color = tone, .thickness = thickness });
+                        }
+                    };
+                    circle({ 0.0F, 0.0F }, 1.0F, 28, 2.5F);
+                    lines.push_back(Kakshya::LineVertex { .position = glm::vec3(-1.0F, 0.0F, 0.0F), .color = tone, .thickness = 2.5F });
+                    lines.push_back(Kakshya::LineVertex { .position = glm::vec3(-(k_port_reach - 0.5F), 0.0F, 0.0F), .color = tone, .thickness = 2.5F });
+                    circle({ -k_port_reach, 0.0F }, 0.5F, 16, 3.5F);
+                }
+                Forma::Geometry::write_verts(out, lines);
+            },
+            std::vector<float> {}, Topology::LINE_LIST);
+        surface.layer().set_interactive(handle->element.id, false);
+        space_ids.push_back(handle->element.id);
+        surface.layer().set_visible(handle->element.id, false);
+        surface.place(handle->element.id, [weak = self]() {
+            const auto held = weak.lock();
+            const auto placed = held ? held->handle_placement() : std::nullopt;
+            return placed.value_or(glm::mat4(1.0F));
+        });
+
         links = Forma::create_element<std::vector<Kakshya::LineVertex>>(surface,
             [](const std::vector<Kakshya::LineVertex>& lines, std::vector<uint8_t>& out, Forma::Element&) {
                 Forma::Geometry::write_verts(out, lines);
@@ -1980,13 +2228,10 @@ struct GrainView::State {
             name_in_space(metrics, { 1.05F, -1.0F, -1.0F }, across + " >", Common::palette().text);
             name_in_space(metrics, { -1.0F, 1.08F, -1.0F }, "^ " + up, Common::palette().text);
             name_in_space(metrics, { -1.0F, -1.0F, 1.12F }, named[2] + " >", Common::palette().text);
-            name_in_space(metrics, { 0.0F, -1.35F, 0.0F }, "drag moves a grain, shift drag hands it over, Ctrl drag to another connects them, middle drag turns, wheel goes nearer, hover hears, press takes",
-                Common::palette().faded);
         } else {
             constexpr float k_flat_text = 1.0F;
             name_in_space(metrics, { 0.0F, -1.1F, 0.0F }, across + " >", Common::palette().text, k_flat_text);
             name_in_space(metrics, { -0.8F, 1.13F, 0.0F }, "^ " + up, Common::palette().text, k_flat_text);
-            name_in_space(metrics, { 0.0F, -1.2F, 0.0F }, "drag moves a grain, shift drag hands it over, Ctrl drag to another connects them, hover hears, press takes", Common::palette().faded, k_flat_text);
         }
 
         const uint32_t id = surface.add(Forma::Element {}
@@ -2069,8 +2314,9 @@ struct GrainView::State {
                 const auto found = held->spot_under(at);
                 const std::optional<size_t> grain = found ? std::optional<size_t>(found->first) : std::nullopt;
                 const bool connecting = held->space_surface && has_flag(held->space_surface->ctx().modifiers(), IO::Modifiers::Ctrl);
-                held->dragging = connecting ? std::nullopt : grain;
-                held->linking = connecting ? grain : std::nullopt;
+                const std::optional<size_t> from_port = held->handle_grain && held->near_port(at) ? held->handle_grain : std::nullopt;
+                held->linking = from_port ? from_port : connecting ? grain : std::nullopt;
+                held->dragging = held->linking ? std::nullopt : grain;
                 held->link_to.reset();
             }
         });
@@ -2430,6 +2676,11 @@ struct GrainView::State {
                   }
               }) },
             { .name = "connect nearest", .run = act([](State& state) { state.connect_nearest(state.chosen(), state.nearest); }) },
+            { .name = "walk", .run = act([](State& state) {
+                  if (!state.chosen().empty()) {
+                      state.walk(state.chosen().front(), k_walk);
+                  }
+              }) },
             { .name = "disconnect", .run = act([](State& state) { state.disconnect(state.chosen()); }) },
             { .name = "release", .run = act([](State& state) { state.release(state.chosen()); }) },
             { .name = "keep", .run = act([](State& state) { state.list_of(true); }) },
@@ -2505,6 +2756,10 @@ struct GrainView::State {
             }
         }
         *level_live = level;
+        if (const auto key = space_buttons_key(); key != space_buttons_for) {
+            space_buttons_for = key;
+            space_pane->set_actions(space_actions());
+        }
         refresh_table();
         refresh_measures();
         refresh_colours();
@@ -2515,16 +2770,13 @@ struct GrainView::State {
             keyed = now;
             stage->key(keyed);
         }
-        if (const bool now = !stage->selection().empty(); now != selecting) {
-            selecting = now;
-            layout(extent);
-        }
         if (depth != spots_deep || (measured.rows() > 0 && spot_key() != spots_for)) {
             place_points();
         }
         stage->draw();
         draw_cards();
         draw_points();
+        draw_handle();
         draw_leaders();
         draw_links();
         cut_pane->follow();
@@ -2618,7 +2870,8 @@ void GrainView::begin(const std::shared_ptr<Vruta::TaskScheduler>& scheduler, co
     };
     m_state->cut_pane = std::make_shared<Common::ConfigView>(m_state->surface, m_state->cut_tree(), m_state->actions(true));
     m_state->scatter_pane = std::make_shared<Common::ConfigView>(m_state->surface, m_state->arrange_tree(), m_state->actions(false));
-    m_state->space_pane = std::make_shared<Common::ConfigView>(m_state->surface, m_state->space_pane_tree());
+    m_state->space_buttons_for = m_state->space_buttons_key();
+    m_state->space_pane = std::make_shared<Common::ConfigView>(m_state->surface, m_state->space_pane_tree(), m_state->space_actions());
     m_state->selection_pane = std::make_shared<Common::ConfigView>(m_state->surface, m_state->selection_tree(), m_state->selection_actions());
     m_state->stage->key(true);
     m_state->keyed = true;
@@ -2707,6 +2960,8 @@ bool GrainView::connect(size_t from, size_t to) { return m_state->connect(from, 
 void GrainView::connect_nearest(const std::vector<size_t>& numbers, size_t count) { m_state->connect_nearest(numbers, count); }
 
 void GrainView::disconnect(const std::vector<size_t>& numbers) { m_state->disconnect(numbers); }
+
+std::shared_ptr<std::vector<Kakshya::RegionSegment>> GrainView::walk(size_t from, size_t count) { return m_state->walk(from, count); }
 
 void GrainView::tint_by(TintedBy by) { m_state->tint = by; }
 

@@ -153,8 +153,14 @@ public:
      *        browse() place the axis again: the first across, the second up, and a third in depth, or where the grain
      *        lies in the source where there is none. Leaves the stage.
      *
-     * A quantity's values span 0 to four grain lengths for SPACED, SPLICED and TRAILED, 0 to 1 for SPREAD and SHAPED,
+     * A quantity's values span 0 to two grain lengths for SPACED, SPLICED and TRAILED, 0 to 1 for SPREAD and SHAPED,
      * and 0 to 2 for WEIGHED, from one edge of the space to the other; values outside them stand at the edge.
+     *
+     * Two axes bound to one quantity both write it, the later axis last, so give each its own.
+     *
+     * The view opens with across bound to SPACED and up to WEIGHED and a scatter of those two steps, each taking a
+     * grain's rank by the first and second measure of browse(), so the space opens laid out by those measures and a
+     * drag changes the sound at once.
      */
     void bind(size_t axis, std::optional<ScatterQuantity> quantity);
 
@@ -214,6 +220,15 @@ public:
 
     /** @brief Take away every connection of the grains. Numbers past the grains are ignored. */
     void disconnect(const std::vector<size_t>& numbers);
+
+    /**
+     * @brief Walk along the connections from a grain: a new list of up to @p count grains, the first being grain @p from
+     *        and each next drawn among the grains the last connects to, as a LINKED GrainSorter does. A grain that
+     *        connects to none ends the walk. The list is named "walk", in place of one of that name, and used, and each
+     *        walk draws its own turns. "walk" in the selection pane does this from the first grain selected.
+     * @return The list, or null for a number past the grains.
+     */
+    std::shared_ptr<std::vector<Kakshya::RegionSegment>> walk(size_t from, size_t count = 64);
 
     /** @brief What the colour of a grain says. The stage's strips and the space follow. PLACE to begin with. */
     void tint_by(TintedBy by);
