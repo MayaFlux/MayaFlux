@@ -241,6 +241,14 @@ std::vector<ResolvedSequence> resolve(const VisionQuery& query)
     sequences.insert(sequences.end(), std::make_move_iterator(seeded.begin()), std::make_move_iterator(seeded.end()));
     sequences.insert(sequences.end(), std::make_move_iterator(unseeded.begin()), std::make_move_iterator(unseeded.end()));
 
+    ModelStep model;
+    if (has_flag(query.intents, VisionIntent::Classify) && query.classify)
+        model.classify = *query.classify;
+    if (has_flag(query.intents, VisionIntent::Embed) && query.embed)
+        model.embed = *query.embed;
+    if (model.classify || model.embed)
+        sequences.push_back({ .model = std::move(model) });
+
     return sequences;
 }
 

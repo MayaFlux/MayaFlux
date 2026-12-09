@@ -90,6 +90,73 @@
       }
     },
     {
+      "id": "dinov2_vits14",
+      "description": "DINOv2 ViT-S/14 distilled visual backbone (21M parameters) with its linear classification and segmentation heads, for native Vision inference.",
+      "source": {
+        "kind": "url"
+      },
+      "files": [
+        {
+          "url": "https://huggingface.co/facebook/dinov2-small/resolve/ed25f3a31f01632728cabb09d1542f84ab7b0056/model.safetensors",
+          "to": "tensors/dinov2_vits14/dinov2_vits14.safetensors",
+          "sha256": "ae1e99fcefd534ed978cdeb8326f08030c96e28b7a81ffcbc98a857c84d14be1",
+          "size_bytes": 88249960
+        },
+        {
+          "url": "https://huggingface.co/facebook/dinov2-small/resolve/ed25f3a31f01632728cabb09d1542f84ab7b0056/config.json",
+          "to": "tensors/dinov2_vits14/config.json",
+          "sha256": "1809f83e3bdb1609a501a610ad4a742f4fd8ae44d72ca4aa0df52d1f2ac8628d",
+          "size_bytes": 547
+        },
+        {
+          "url": "https://huggingface.co/facebook/dinov2-small/resolve/ed25f3a31f01632728cabb09d1542f84ab7b0056/preprocessor_config.json",
+          "to": "tensors/dinov2_vits14/preprocessor_config.json",
+          "sha256": "14e780d86fa1861f8751f868d7f45425b5feb55c38ca26f152ca5097ab30f828",
+          "size_bytes": 436
+        },
+        {
+          "url": "https://huggingface.co/facebook/dinov2-small/resolve/ed25f3a31f01632728cabb09d1542f84ab7b0056/README.md",
+          "to": "tensors/dinov2_vits14/MODEL_CARD.md",
+          "sha256": "4c20dca454a8e5c670e8de5c7e6040f512aeca5438516f7623eedc4e3b00599c",
+          "size_bytes": 3033
+        },
+        {
+          "url": "https://raw.githubusercontent.com/facebookresearch/dinov2/7764ea0f912e53c92e82eb78a2a1631e92725fc8/LICENSE",
+          "to": "tensors/dinov2_vits14/LICENSE",
+          "sha256": "600cc67cc4cb2f5ea317dcfc687ad1c74dc4bec8782bbe9db0afd83513b935b7",
+          "size_bytes": 11359
+        },
+        {
+          "url": "https://huggingface.co/facebook/dinov2-small-imagenet1k-1-layer/resolve/03e870f2220b7147526b10290eadbf2341c6c30b/config.json",
+          "to": "tensors/dinov2_vits14/imagenet1k_labels.json",
+          "sha256": "59043d30d9ed9c37366b90f978fe6c55c64b28022689895c853f415266722351",
+          "size_bytes": 58287
+        },
+        {
+          "url": "https://dl.fbaipublicfiles.com/dinov2/dinov2_vits14/dinov2_vits14_linear_head.pth",
+          "to": "tensors/dinov2_vits14/dinov2_vits14_linear_head.pth",
+          "sha256": "74d2e1e9e662cd2f614edb87866352fd956d0377f62ff2ba110e1e5e848b65b5",
+          "size_bytes": 3077159
+        },
+        {
+          "url": "https://dl.fbaipublicfiles.com/dinov2/dinov2_vits14/dinov2_vits14_ade20k_linear_head.pth",
+          "to": "tensors/dinov2_vits14/dinov2_vits14_ade20k_linear_head.pth",
+          "sha256": "67e10225e0bf1e2c6e8bc9e07020211ab58cbb4aa14efbaa32c52914931c4ade",
+          "size_bytes": 719673
+        },
+        {
+          "url": "https://dl.fbaipublicfiles.com/dinov2/dinov2_vits14/dinov2_vits14_voc2012_linear_head.pth",
+          "to": "tensors/dinov2_vits14/dinov2_vits14_voc2012_linear_head.pth",
+          "sha256": "98c9930cb6880a5473583acf317e89772cf57756b5b42e0576b4859d61532d50",
+          "size_bytes": 119566
+        }
+      ],
+      "license": {
+        "spdx": "Apache-2.0",
+        "notice": "tensors/dinov2_vits14/LICENSE"
+      }
+    },
+    {
       "id": "material_design_icons",
       "description": "Material Design Icons as a font, the icons of the Voiced editor's buttons, found by Portal::Text::load_icon_font. Optional: a button shows its word where there is no icon font.",
       "source": {

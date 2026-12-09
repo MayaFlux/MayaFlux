@@ -27,10 +27,11 @@ namespace MayaFlux::Kinesis::Vision {
  * Backed by today's VisionOp catalog: FindElements, TrackObjects,
  * DetectFeatures, DetectEdges, EstimateMotion, MeasureAppearance.
  *
- * Named but not yet backed by any VisionOp; resolving one of these is
- * expected to fail clearly until a supporting op exists, the same way
- * VisionGpuExecutor::config() returns INVALID_SHADER for an op with no
- * GPU implementation rather than omitting the op: Classify, EstimateDepth,
+ * Backed by a learned model lane rather than a VisionOp: Classify and Embed.
+ * They need weights and add nothing to the analysis without them.
+ *
+ * Named but not yet backed by anything; resolving one of these is expected to
+ * add nothing to the analysis until a supporting lane exists: EstimateDepth,
  * DetectAnomaly, Register.
  */
 enum class VisionIntent : uint32_t {
@@ -60,8 +61,8 @@ enum class VisionIntent : uint32_t {
     /// independent of anything found in it.
     MeasureAppearance = 1U << 5U,
 
-    /// Assign a label to a detected region or the whole frame. No backing
-    /// VisionOp exists yet; needs a learned-model op.
+    /// Name what the whole frame shows, as the best labels of a fixed
+    /// vocabulary with their probabilities. Run by the learned model lane.
     Classify = 1U << 6U,
 
     /// Per-pixel depth or disparity. No backing VisionOp exists yet; a
@@ -76,6 +77,12 @@ enum class VisionIntent : uint32_t {
     /// Align two or more frames into a common reference. No backing
     /// VisionOp exists yet; the only flag here whose input is plural.
     Register = 1U << 9U,
+
+    /// A learned description of the frame: one feature vector for the frame
+    /// and one for every patch of it, to compare, cluster or follow. Run by
+    /// the learned model lane. MeasureAppearance is the photometric
+    /// counterpart.
+    Embed = 1U << 10U,
 };
 
 MF_BITMASK_OPERATORS(VisionIntent)

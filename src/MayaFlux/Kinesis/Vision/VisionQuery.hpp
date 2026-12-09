@@ -102,6 +102,28 @@ struct EstimateMotionParams {
 struct MeasureAppearanceParams { };
 
 /**
+ * @brief Parameters for VisionIntent::Classify.
+ *
+ * Classification names the whole frame from a fixed vocabulary, so the weights
+ * and the labels are the model's, not a parameter. top_k is how many of the
+ * most likely labels the analysis keeps.
+ */
+struct ClassifyParams {
+    uint32_t top_k { 5 };
+};
+
+/**
+ * @brief Parameters for VisionIntent::Embed.
+ *
+ * keep_patches leaves the features of every patch on the device in the
+ * analysis. Off keeps only the frame's own vector, which is all a caller
+ * comparing frames needs.
+ */
+struct EmbedParams {
+    bool keep_patches { true };
+};
+
+/**
  * @brief Composed query: which VisionIntents are active, and each active
  *        one's parameters.
  *
@@ -118,6 +140,8 @@ struct VisionQuery {
     std::optional<DetectEdgesParams> detect_edges;
     std::optional<EstimateMotionParams> estimate_motion;
     std::optional<MeasureAppearanceParams> measure_appearance;
+    std::optional<ClassifyParams> classify;
+    std::optional<EmbedParams> embed;
 };
 
 /**
@@ -127,16 +151,27 @@ struct VisionQuery {
 using SeedAccessor = std::shared_ptr<Core::VKImage> (*)(const VisionResult&);
 
 /**
- * @brief One VisionSequence to run, and where its image argument comes from.
+ * @brief What the learned model lane is asked for. The lane runs the model
+ *        once and answers every member that is set.
+ */
+struct ModelStep {
+    std::optional<ClassifyParams> classify;
+    std::optional<EmbedParams> embed;
+};
+
+/**
+ * @brief One lane to run, and where its image argument comes from.
  *
- * seed_field null means seed from the query's own raw frame. Otherwise,
- * run sequences[seed_lane] first and pass seed_field(its result) as the
- * image argument in place of the raw frame.
+ * A lane is either a VisionSequence or, when model is set, the learned model
+ * lane, whose sequence has no steps. seed_field null means seed from the
+ * query's own raw frame. Otherwise, run sequences[seed_lane] first and pass
+ * seed_field(its result) as the image argument in place of the raw frame.
  */
 struct ResolvedSequence {
     VisionSequence sequence;
     size_t seed_lane { 0 };
     SeedAccessor seed_field { nullptr };
+    std::optional<ModelStep> model;
 };
 
 /**
@@ -152,7 +187,9 @@ struct ResolvedSequence {
  * output images after the shared prefix, because such a step would already
  * have destroyed the seed. Seeded sequences are returned right after the
  * first, unseeded ones last, and DetectEdges last of all so the edge image
- * it hands back is not overwritten by a later sequence.
+ * it hands back is not overwritten by a later sequence. Classify and Embed
+ * together make one model lane after all of those: the model runs once and
+ * reads the raw frame, so it neither seeds nor is seeded.
  *
  * @param query Active intents and their parameters.
  * @return Ordered ResolvedSequences to run against the same frame; empty

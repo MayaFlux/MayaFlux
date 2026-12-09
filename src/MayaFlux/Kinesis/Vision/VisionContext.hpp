@@ -3,6 +3,7 @@
 #include "ConnectedComponents.hpp"
 #include "Features.hpp"
 #include "Gradient.hpp"
+#include "LabelVocabulary.hpp"
 #include "OpticalFlow.hpp"
 #include "VisionOp.hpp"
 
@@ -115,6 +116,38 @@ struct ImageOutputs {
 };
 
 /**
+ * @brief What a learned model named the frame: its best labels and how likely each is.
+ *
+ * top holds (class, probability) pairs, most likely first. A class indexes the
+ * vocabulary's names. Probabilities are a softmax over the vocabulary, so they
+ * sum to one over every class, not over top.
+ */
+struct ClassifyAnalysis {
+    LabelVocabulary vocabulary { LabelVocabulary::ImageNet1k };
+    std::vector<std::pair<uint32_t, float>> top;
+};
+
+/**
+ * @brief A learned description of the frame: one vector for the whole and one for each patch.
+ *
+ * embedding is the frame's class token followed by the mean of its patch
+ * tokens, 2 * width values. The patch features stay on the device in patches,
+ * width values for each of the grid_w * grid_h + 1 tokens, token 0 being the
+ * class token, laid out as one row for each feature and one column for each
+ * token. Patch i of the grid, counted along its rows from the top left, is token
+ * i + 1. A patch covers the same share of the frame wherever the frame is
+ * resized to: its normalised extent is 1 / grid_w across and 1 / grid_h down.
+ * patches is valid until the model runs again.
+ */
+struct EmbedAnalysis {
+    std::vector<float> embedding;
+    std::shared_ptr<Portal::Graphics::GpuBufferHandle> patches;
+    uint32_t width { 0 };
+    uint32_t grid_w { 0 };
+    uint32_t grid_h { 0 };
+};
+
+/**
  * @brief Result of executing a VisionSequence on one frame.
  *
  * pixel_image holds the final normalised float pixel buffer as a DataVariant
@@ -184,6 +217,14 @@ struct VisionResult {
      */
     ImageOutputs images;
 
+    /**
+     * @brief Output of a learned model lane's classification, or empty.
+     */
+    std::optional<ClassifyAnalysis> classify;
+    /**
+     * @brief Output of a learned model lane's description of the frame, or empty.
+     */
+    std::optional<EmbedAnalysis> embed;
     uint32_t w { 0 };
     uint32_t h { 0 };
     VisionStatus status { VisionStatus::COMPLETE };

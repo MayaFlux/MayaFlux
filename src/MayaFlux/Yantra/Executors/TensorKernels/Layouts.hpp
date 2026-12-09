@@ -32,6 +32,7 @@ inline constexpr const char* softmax_shader = "nn_softmax.comp.spv";
 inline constexpr const char* attention_mix_shader = "nn_attention_mix.comp.spv";
 inline constexpr const char* map_shader = "nn_map.comp.spv";
 inline constexpr const char* reduce_shader = "nn_reduce.comp.spv";
+inline constexpr const char* conv2d_shader = "nn_conv2d.comp.spv";
 
 /** @brief nn_conv1d flag bit: add the bias. */
 inline constexpr uint32_t conv1d_flag_bias = 1;
@@ -65,6 +66,28 @@ struct Conv1dPC {
     uint32_t pad;
     uint32_t flags;
     uint32_t dilation;
+};
+
+/** @brief Push constants of nn_conv2d. Flags are those of nn_conv1d: bit 0 adds the bias, bits 2 and 3 pick the output activation. */
+struct Conv2dPC {
+    uint64_t src;
+    uint64_t weights;
+    uint64_t bias;
+    uint64_t dst;
+    uint32_t batch;
+    uint32_t c_in;
+    uint32_t h_in;
+    uint32_t w_in;
+    uint32_t c_out;
+    uint32_t h_out;
+    uint32_t w_out;
+    uint32_t kernel_h;
+    uint32_t kernel_w;
+    uint32_t stride;
+    uint32_t pad;
+    uint32_t flags;
+    uint32_t dilation;
+    uint32_t groups;
 };
 
 /** @brief Push constants of nn_frame_audio. */
@@ -202,6 +225,7 @@ struct ReducePC {
 static_assert(sizeof(MapPC) == 48);
 static_assert(sizeof(ReducePC) == 40);
 static_assert(sizeof(Conv1dPC) == 72);
+static_assert(sizeof(Conv2dPC) == 88);
 static_assert(sizeof(GroupedConv1dPC) == 72);
 static_assert(sizeof(NormalizePC) == 64);
 static_assert(sizeof(AddPC) == 32);

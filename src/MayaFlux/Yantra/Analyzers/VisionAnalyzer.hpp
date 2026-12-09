@@ -6,6 +6,7 @@
 #include "MayaFlux/Kinesis/Vision/VisionQuery.hpp"
 #include "MayaFlux/Yantra/Executors/ShaderExecutionContext.hpp"
 #include "MayaFlux/Yantra/Executors/TextureExecutionContext.hpp"
+#include "MayaFlux/Yantra/Executors/Vision/DinoV2Model.hpp"
 #include "MayaFlux/Yantra/Executors/VisionGpuDispatch.hpp"
 
 /**
@@ -36,8 +37,10 @@ namespace MayaFlux::Yantra {
  *
  * method is the set of VisionIntents to satisfy and is what a grammar selects
  * by. It overrides query.intents; the rest of query holds each intent's
- * parameters. Intents without a backing VisionOp (Classify, EstimateDepth,
- * DetectAnomaly, Register) resolve to nothing and add nothing to the analysis.
+ * parameters. Classify and Embed run the learned model lane, which reads the
+ * weights below the first time one is asked for. Intents without a backing lane
+ * (EstimateDepth, DetectAnomaly, Register) resolve to nothing and add nothing
+ * to the analysis.
  */
 struct VisionAnalyzerConfig : AnalyzerConfig {
     /** Intents to satisfy. */
@@ -48,6 +51,12 @@ struct VisionAnalyzerConfig : AnalyzerConfig {
     Kinesis::Vision::VisionAnalysisContext context;
     /** Layer of a texture container the operation path analyzes. */
     size_t frame_index { 0 };
+    /** Backbone weights of the learned model lane, read when Classify or Embed is first asked for. */
+    std::string weights_path { "data/tensors/dinov2_vits14/dinov2_vits14.safetensors" };
+    /** Head that names the frame, read with the backbone when Classify is asked for. */
+    std::string classifier_path { "data/tensors/dinov2_vits14/dinov2_vits14_linear_head.pth" };
+    /** Pixels along the longer side of the frame as the learned model sees it, snapped to whole patches. */
+    uint32_t model_side { 518 };
 
     /** @brief query with its intents taken from method. */
     [[nodiscard]] Kinesis::Vision::VisionQuery effective_query() const
@@ -239,7 +248,27 @@ private:
         size_t lane,
         const std::vector<Kinesis::Vision::ResolvedSequence>& resolved,
         std::vector<Kinesis::Vision::VisionResult>& results,
-        const std::shared_ptr<Core::VKImage>& image);
+        const std::shared_ptr<Core::VKImage>& image,
+        bool wait = true);
+
+    /**
+     * @brief Run or poll the learned model lane.
+     *
+     * The first call resamples @p image into the model's input, submits the
+     * model and, when @p wait is false, returns at once. Later calls poll until
+     * it completes. With @p wait the call returns when the result is in.
+     *
+     * @return False while the model has not completed; true once its result is appended to @p results.
+     * @throws std::runtime_error When the weights the config names are not there.
+     */
+    MAYAFLUX_API bool run_model_lane(
+        const Kinesis::Vision::ModelStep& step,
+        std::vector<Kinesis::Vision::VisionResult>& results,
+        const std::shared_ptr<Core::VKImage>& image,
+        bool wait);
+
+    /** @brief Wait for an outstanding model run and drop its result. */
+    void drain_model();
 
     /**
      * @brief Route every completed sequence result into one VisionAnalysis,
@@ -327,6 +356,11 @@ private:
     std::shared_ptr<ShaderExecutionContext<>> m_neighbor_ctx;
     std::shared_ptr<TextureExecutionContext> m_gradient_sample_ctx;
     std::shared_ptr<TextureExecutionContext> m_histogram_ctx;
+
+    std::unique_ptr<DinoV2Model> m_model;
+    std::shared_ptr<TextureExecutionContext> m_model_input;
+    bool m_model_imported { false };
+    bool m_model_pending { false };
 
     std::shared_ptr<Core::VKImage> m_upload_image;
     uint32_t m_upload_w { 0 };

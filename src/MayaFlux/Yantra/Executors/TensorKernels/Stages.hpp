@@ -145,6 +145,57 @@ namespace detail {
 }
 
 /**
+ * @brief One nn_conv2d dispatch: [batch, c_in, h_in, w_in] to [batch, c_out, h_out, w_out].
+ * @param layer The layer. Both channel counts must be multiples of groups.
+ * @param src Device address of the input, rows of w_in values.
+ * @param weights Device address of the weights, [c_out, c_in / groups, kernel_h, kernel_w].
+ * @param bias Device address of the bias, [c_out], or 0 for none.
+ * @param dst Device address of the output, rows of conv2d_length(layer, kernel_w, w_in) values.
+ * @param batch Independent repeats of the input.
+ * @param h_in Input height.
+ * @param w_in Input width.
+ * @throws std::invalid_argument When the layer is empty, the groups do not divide the channels or the output would be empty.
+ */
+[[nodiscard]] inline DependencyStage conv2d_stage(const Conv2d& layer, uint64_t src, uint64_t weights,
+    uint64_t bias, uint64_t dst, uint32_t batch, uint32_t h_in, uint32_t w_in)
+{
+    const uint32_t h_out = conv2d_length(layer, layer.kernel_h, h_in);
+    const uint32_t w_out = conv2d_length(layer, layer.kernel_w, w_in);
+    if (layer.c_in == 0 || layer.c_out == 0 || batch == 0 || h_out == 0 || w_out == 0) {
+        detail::refuse("Conv2d has no input channels, output channels, batch or output extent");
+    }
+    if (layer.c_in % layer.groups != 0 || layer.c_out % layer.groups != 0) {
+        detail::refuse("Conv2d needs channel counts that are multiples of its groups");
+    }
+    if (layer.activation > Activation::Gelu) {
+        detail::refuse("Conv2d applies no activation, ReLU, sigmoid or GELU");
+    }
+    const uint32_t flags = (bias != 0 ? conv1d_flag_bias : 0U)
+        | (static_cast<uint32_t>(layer.activation) << conv1d_activation_shift);
+    const Conv2dPC pc {
+        .src = src,
+        .weights = weights,
+        .bias = bias,
+        .dst = dst,
+        .batch = batch,
+        .c_in = layer.c_in,
+        .h_in = h_in,
+        .w_in = w_in,
+        .c_out = layer.c_out,
+        .h_out = h_out,
+        .w_out = w_out,
+        .kernel_h = layer.kernel_h,
+        .kernel_w = layer.kernel_w,
+        .stride = layer.stride,
+        .pad = layer.pad,
+        .flags = flags,
+        .dilation = layer.dilation,
+        .groups = layer.groups,
+    };
+    return detail::make_grid_stage(conv2d_shader, pc, static_cast<size_t>(batch) * layer.c_out * h_out * w_out);
+}
+
+/**
  * @brief The nn_normalize dispatch that measures every row of a tensor [outer, extent, inner] along extent.
  *
  * Writes the mean and 1 / sqrt(variance + epsilon) of each (outer, inner) row

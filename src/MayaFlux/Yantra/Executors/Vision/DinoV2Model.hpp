@@ -1,0 +1,250 @@
+#pragma once
+
+#include "MayaFlux/Kakshya/NDData/Tensor.hpp"
+#include "MayaFlux/Kinesis/Vision/LabelVocabulary.hpp"
+#include "MayaFlux/Yantra/Executors/GpuResourceManager.hpp"
+
+/**
+ * @file DinoV2Model.hpp
+ * @brief The DINOv2 vision transformer run on the GPU, one feature vector per 14 pixel patch of an image.
+ */
+
+namespace MayaFlux::Yantra {
+
+class GpuDispatchRecorder;
+
+/**
+ * @class DinoV2Model
+ * @brief A DINOv2 backbone and the linear heads trained on it: an image in, a feature per patch and labels out.
+ *
+ * Built from the tensors of a Hugging Face Dinov2Model checkpoint, such as the
+ * 223 tensors of dinov2_vits14.safetensors. A 14 by 14 convolution with stride 14
+ * turns an image into a grid of patches, a class token is placed before them,
+ * learned positions are added, and the blocks of pre-norm attention and a
+ * GELU feed-forward layer let every patch read every other. The width, number of
+ * blocks and heads are read from the weights, so the small, base and large
+ * checkpoints load alike; the giant one, which uses another feed-forward layer, is refused.
+ *
+ * The image is planar float32, red plane then green then blue, each normalised with
+ * mean 0.485, 0.456, 0.406 and standard deviation 0.229, 0.224, 0.225. Its width and
+ * height are multiples of 14. The positions were learned on a 37 by 37 grid and are
+ * resampled to the image's grid with the bicubic interpolation and 0.1 offset of the
+ * original code, once for each size. Every token depends on the whole image, so a
+ * call is one image and nothing is carried to the next. An image has at most
+ * max_tokens tokens. It runs on native float and must not run on the audio thread.
+ *
+ * Token 0 is the class token and the others follow in rows of the patch grid, from
+ * the top left. After the final layer norm they are the features every head reads.
+ * Heads are attached with attach_head and run in the same submission:
+ * - ImageNet1k: a linear layer over the class token joined with the mean of the
+ *   patch tokens, 1000 scores.
+ * - Ade20k and Voc2012: batch normalisation and a 1 by 1 convolution over every
+ *   patch, 150 or 21 scores per patch. The scores of a class are one row, one
+ *   value per patch, at the resolution of the patch grid.
+ *
+ * Heads are read as DINOv2 trains them: on its last block's normalised patch tokens, with the
+ * linear segmentation heads of the repository, which are not multi-scale.
+ */
+class MAYAFLUX_API DinoV2Model {
+public:
+    /** Pixels along one side of a patch. */
+    static constexpr uint32_t patch_size = 14;
+    /** Side of the grid of patches the positions were learned on. */
+    static constexpr uint32_t reference_grid = 37;
+    /** Most tokens, the class token and the patches, one image may have. */
+    static constexpr uint32_t max_tokens = 2500;
+
+    /**
+     * @brief Check that a tensor set holds the backbone weights.
+     * @param weights Candidate weights.
+     * @return Empty when usable, otherwise the first missing tensor or shape mismatch.
+     */
+    [[nodiscard]] static std::string diagnose(const Kakshya::TensorSet& weights);
+
+    /**
+     * @brief Check that a tensor set holds the weights of a head for a backbone of this width.
+     * @param vocabulary The head's labels.
+     * @param width Width of the backbone's features, as width() gives it.
+     * @param weights Candidate weights: the ImageNet linear head as tensors weight and bias, or a segmentation
+     *        checkpoint's decode_head tensors, which may sit under state_dict.
+     * @return Empty when usable, otherwise the first missing tensor or shape mismatch.
+     */
+    [[nodiscard]] static std::string diagnose_head(Kinesis::Vision::LabelVocabulary vocabulary, uint32_t width, const Kakshya::TensorSet& weights);
+
+    /**
+     * @brief Patches along one axis for an image of this many pixels, 0 when it is not a multiple of patch_size.
+     */
+    [[nodiscard]] static uint32_t grid_extent(uint32_t pixels) noexcept;
+
+    /**
+     * @brief Upload the weights and prepare the GPU resources.
+     * @param weights A set that diagnose accepts. Other element types than float32 are converted.
+     * @throws std::invalid_argument When diagnose rejects the set, raised before any device is touched, or a tensor cannot become float32.
+     * @throws std::runtime_error When no device is available.
+     */
+    explicit DinoV2Model(const Kakshya::TensorSet& weights);
+
+    /**
+     * @brief As above, appending to a recording the caller shares with other work.
+     * @param weights A set that diagnose accepts.
+     * @param recording Recording the model records into and whose compute isolation it follows. Null gives the model its own.
+     */
+    DinoV2Model(const Kakshya::TensorSet& weights, std::shared_ptr<GpuDispatchRecorder> recording);
+    ~DinoV2Model();
+
+    DinoV2Model(const DinoV2Model&) = delete;
+    DinoV2Model& operator=(const DinoV2Model&) = delete;
+    DinoV2Model(DinoV2Model&&) = delete;
+    DinoV2Model& operator=(DinoV2Model&&) = delete;
+
+    /** @brief Width of the features, 384 for the small checkpoint. */
+    [[nodiscard]] uint32_t width() const noexcept;
+
+    /**
+     * @brief Add a head, replacing one attached before for the same vocabulary.
+     * @param vocabulary The head's labels.
+     * @param weights A set that diagnose_head accepts for width().
+     * @throws std::invalid_argument When diagnose_head rejects the set.
+     * @throws std::logic_error While a submission has not been collected.
+     */
+    void attach_head(Kinesis::Vision::LabelVocabulary vocabulary, const Kakshya::TensorSet& weights);
+
+    /** @brief Whether a head is attached. */
+    [[nodiscard]] bool has_head(Kinesis::Vision::LabelVocabulary vocabulary) const noexcept;
+
+    /**
+     * @brief Run one image.
+     * @param pixels Planar normalised float32, 3 * width * height values.
+     * @param width Pixels across, a multiple of patch_size.
+     * @param height Pixels down, a multiple of patch_size.
+     * @return The final features of every token in turn, token after token, tokens(width, height) * width() values.
+     * @throws std::invalid_argument When the size is not a multiple of patch_size, has more than max_tokens tokens, or pixels holds another count.
+     */
+    [[nodiscard]] std::vector<float> process(std::span<const float> pixels, uint32_t width, uint32_t height);
+
+    /**
+     * @brief Run one image and submit, without waiting.
+     *
+     * Poll ready, then collect. One submission is outstanding at a time. With a
+     * shared recording everything recorded on it so far goes in the same submission.
+     *
+     * @return False when an earlier submission has not been collected; nothing is then run.
+     * @throws std::invalid_argument As process.
+     */
+    [[nodiscard]] bool submit(std::span<const float> pixels, uint32_t width, uint32_t height);
+
+    /** @brief True when nothing is outstanding or the submission has completed. Never waits. */
+    [[nodiscard]] bool ready() const;
+
+    /**
+     * @brief The features of the outstanding image, once it has completed.
+     * @return As process returns them. Nothing when nothing is outstanding or it has not completed. Never waits.
+     */
+    [[nodiscard]] std::optional<std::vector<float>> collect();
+
+    /**
+     * @brief Take the image from a device buffer another context fills, instead of from host pixels.
+     *
+     * The buffer holds 3 * width * height float32 values, planar and normalised as process expects, and is
+     * written before submit_image or record. process, submit and a caller's own fill of input_buffer are refused
+     * afterwards, since the buffer is the other context's.
+     *
+     * @param source The producer's slot, which follows the producer when it grows.
+     * @throws std::logic_error While a submission has not been collected.
+     */
+    void import_input(const SharedSlot& source);
+
+    /**
+     * @brief Run the image already in the input buffer and submit, without waiting.
+     *
+     * As submit, for an image a caller or an imported buffer has already written.
+     *
+     * @return False when an earlier submission has not been collected; nothing is then run.
+     * @throws std::invalid_argument When the size is not a multiple of patch_size or has more than max_tokens tokens.
+     */
+    [[nodiscard]] bool submit_image(uint32_t width, uint32_t height);
+
+    /**
+     * @brief Take the outstanding image once it has completed, leaving its features on the device.
+     *
+     * Where collect reads the features back, this only ends the submission, for a consumer that reads the
+     * device buffers or the heads.
+     *
+     * @return The number of tokens. Nothing when nothing is outstanding or it has not completed. Never waits.
+     */
+    [[nodiscard]] std::optional<uint32_t> finish();
+
+    /**
+     * @brief The device buffer a caller fills with an image before record, 3 * width * height float32 values.
+     *
+     * It follows the model when the size grows and is overwritten by the next image.
+     * A consumer on the same recording imports it with import_shared.
+     */
+    [[nodiscard]] SharedSlot input_buffer(uint32_t width, uint32_t height);
+
+    /**
+     * @brief Record the network on the image already in the input buffer, without a submission.
+     * @return The number of tokens recorded.
+     * @throws std::invalid_argument As process for the size.
+     */
+    [[nodiscard]] size_t record(uint32_t width, uint32_t height);
+
+    /** @brief Tokens an image of this size has: the class token and one for each patch, 0 when the size is not accepted. */
+    [[nodiscard]] static uint32_t tokens(uint32_t width, uint32_t height) noexcept;
+
+    /**
+     * @brief The device buffer of the final features, width() rows of one float32 per token.
+     *
+     * It exists from this call on, follows the model when it grows and is overwritten by the next image.
+     */
+    [[nodiscard]] SharedSlot token_buffer();
+
+    /**
+     * @brief The frame's own vector for the latest image: the class token, then the mean of the patch tokens, 2 * width() values.
+     * @throws std::logic_error When nothing has been run.
+     */
+    [[nodiscard]] std::vector<float> embedding();
+
+    /**
+     * @brief A handle to the device buffer of the final features, for a result that carries it.
+     *
+     * The buffer is token_buffer's: width() rows of one float32 per token, valid until the next image.
+     */
+    [[nodiscard]] std::shared_ptr<Portal::Graphics::GpuBufferHandle> token_handle();
+
+    /**
+     * @brief The scores of the ImageNet1k head for the latest image, 1000 values.
+     * @throws std::logic_error When the head is not attached or nothing has been run.
+     */
+    [[nodiscard]] std::vector<float> class_scores();
+
+    /**
+     * @brief The scores of a segmentation head for the latest image, one row for each class, one value for each patch.
+     * @param vocabulary Ade20k or Voc2012.
+     * @return label_count(vocabulary) rows of grid_width * grid_height values, the patches in rows from the top left.
+     * @throws std::logic_error When the head is not attached or nothing has been run.
+     * @throws std::invalid_argument When the vocabulary is ImageNet1k.
+     */
+    [[nodiscard]] std::vector<float> patch_scores(Kinesis::Vision::LabelVocabulary vocabulary);
+
+    /**
+     * @brief The device buffer of a head's scores for the latest image.
+     *
+     * The ImageNet1k head has 1000 float32 values. A segmentation head has
+     * label_count rows of one value per token, token 0 being the class token's, so a
+     * patch's value is at its index plus 1.
+     */
+    [[nodiscard]] SharedSlot score_buffer(Kinesis::Vision::LabelVocabulary vocabulary);
+
+    /** @brief Patches across the latest image. */
+    [[nodiscard]] uint32_t grid_width() const noexcept;
+
+    /** @brief Patches down the latest image. */
+    [[nodiscard]] uint32_t grid_height() const noexcept;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> m_impl;
+};
+
+} // namespace MayaFlux::Yantra

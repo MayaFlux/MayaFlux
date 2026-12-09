@@ -63,6 +63,28 @@ struct GroupedConv1d {
 };
 
 /**
+ * @struct Conv2d
+ * @brief One two dimensional convolution layer over [batch, c_in, h_in, w_in], with weights [c_out, c_in / groups, kernel_h, kernel_w].
+ *
+ * The input is zero padded by pad on every side, tap (ky, kx) reads dilation * ky
+ * rows and dilation * kx columns past the window start, and windows advance by
+ * stride along both axes. Each output channel reads only the input channels of its
+ * own group, so groups equal to both channel counts is a depthwise convolution.
+ * A patch embedding is the layer whose kernel and stride are the patch size.
+ */
+struct Conv2d {
+    uint32_t c_in {};
+    uint32_t c_out {};
+    uint32_t kernel_h {};
+    uint32_t kernel_w {};
+    uint32_t groups { 1 };
+    uint32_t stride { 1 };
+    uint32_t pad { 0 };
+    uint32_t dilation { 1 };
+    Activation activation { Activation::None };
+};
+
+/**
  * @enum NormAffine
  * @brief Which index selects the weight and bias applied after a normalisation.
  */
@@ -115,6 +137,23 @@ namespace detail {
     }
     const uint64_t full = (padded - layer.kernel) / layer.stride + 1U;
     return full > layer.trim ? static_cast<uint32_t>(full - layer.trim) : 0U;
+}
+
+/**
+ * @brief Output extent of a two dimensional convolution along one axis, 0 when the window does not fit the padded input.
+ * @param layer The layer. Kernel, stride, dilation and groups must be at least 1.
+ * @param kernel The layer's kernel extent along this axis.
+ * @param extent Input extent along this axis.
+ * @throws std::invalid_argument When kernel, stride, dilation or groups is 0.
+ */
+[[nodiscard]] inline uint32_t conv2d_length(const Conv2d& layer, uint32_t kernel, uint32_t extent)
+{
+    if (kernel == 0 || layer.stride == 0 || layer.dilation == 0 || layer.groups == 0) {
+        detail::refuse("Conv2d needs a kernel, stride, dilation and groups of at least 1");
+    }
+    const uint64_t span = static_cast<uint64_t>(layer.dilation) * (kernel - 1U) + 1U;
+    const uint64_t padded = static_cast<uint64_t>(extent) + 2ULL * layer.pad;
+    return padded < span ? 0U : static_cast<uint32_t>((padded - span) / layer.stride + 1U);
 }
 
 /**

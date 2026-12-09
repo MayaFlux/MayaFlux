@@ -172,6 +172,9 @@ struct MeasureAppearanceAnalysis {
  * their own struct docs) rather than a bare vector: both are real reduction
  * shader dispatches, not CPU loops.
  *
+ * classify/embed come from the learned model lane: see ClassifyAnalysis and
+ * EmbedAnalysis in VisionContext.hpp. They are empty without weights.
+ *
  * detect_edges/estimate_motion have no derived field of their own beyond
  * motion_activity: VisionExtractor::sample() answers "what is it like here"
  * for a region a caller supplies, on demand.
@@ -181,6 +184,8 @@ struct VisionAnalysis {
     std::optional<TrackObjectsAnalysis> track_objects;
     std::optional<DetectFeaturesAnalysis> detect_features;
     std::optional<MeasureAppearanceAnalysis> measure_appearance;
+    std::optional<ClassifyAnalysis> classify;
+    std::optional<EmbedAnalysis> embed;
     std::shared_ptr<Core::VKImage> detect_edges;
     std::shared_ptr<Core::VKImage> estimate_motion;
 

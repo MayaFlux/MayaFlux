@@ -136,6 +136,12 @@ std::shared_ptr<const Kinesis::Vision::VisionResult> VisionMatrix::result(Vision
         case VisionIntent::MeasureAppearance:
             serves = has(VisionOp::Sobel);
             break;
+        case VisionIntent::Classify:
+            serves = resolved[lane].model && resolved[lane].model->classify;
+            break;
+        case VisionIntent::Embed:
+            serves = resolved[lane].model && resolved[lane].model->embed;
+            break;
         default:
             break;
         }

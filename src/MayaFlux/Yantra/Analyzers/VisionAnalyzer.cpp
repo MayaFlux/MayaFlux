@@ -1,5 +1,7 @@
 #include "VisionAnalyzer.hpp"
 
+#include "WeightFile.hpp"
+
 #include "MayaFlux/Kakshya/Source/TextureContainer.hpp"
 #include "MayaFlux/Kakshya/Source/VideoStreamContainer.hpp"
 #include "MayaFlux/Kakshya/Source/WindowContainer.hpp"
@@ -24,6 +26,61 @@ namespace {
     struct RegionSamplePC {
         uint32_t px, py, pw, ph;
     };
+
+    struct ImageInputPC {
+        uint32_t width;
+        uint32_t height;
+    };
+
+    constexpr uint32_t k_model_input_binding = 2;
+
+    /**
+     * The size the learned model sees a frame at: the longer side near side pixels, each side a whole number
+     * of patches, shrunk until the token count is one the model accepts.
+     */
+    [[nodiscard]] std::pair<uint32_t, uint32_t> fit_model_size(uint32_t width, uint32_t height, uint32_t side)
+    {
+        constexpr uint32_t patch = DinoV2Model::patch_size;
+        const double scale = static_cast<double>(std::max<uint32_t>(side, patch)) / static_cast<double>(std::max(width, height));
+        const auto snap = [&](uint32_t extent) {
+            return std::max<uint32_t>(1, static_cast<uint32_t>(std::lround(static_cast<double>(extent) * scale / patch))) * patch;
+        };
+        uint32_t out_w = snap(width);
+        uint32_t out_h = snap(height);
+        while (DinoV2Model::tokens(out_w, out_h) == 0 && (out_w > patch || out_h > patch)) {
+            if (out_w >= out_h) {
+                out_w -= patch;
+            } else {
+                out_h -= patch;
+            }
+        }
+        return { out_w, out_h };
+    }
+
+    /** The best top_k classes of the scores, most likely first, with the probabilities a softmax over every class gives. */
+    [[nodiscard]] Kinesis::Vision::ClassifyAnalysis classify_from(const std::vector<float>& scores, uint32_t top_k)
+    {
+        Kinesis::Vision::ClassifyAnalysis out;
+        out.vocabulary = Kinesis::Vision::LabelVocabulary::ImageNet1k;
+        if (scores.empty()) {
+            return out;
+        }
+        const float peak = *std::ranges::max_element(scores);
+        double total = 0.0;
+        for (const float score : scores) {
+            total += std::exp(static_cast<double>(score - peak));
+        }
+        std::vector<uint32_t> order(scores.size());
+        std::iota(order.begin(), order.end(), 0U);
+        const auto keep = static_cast<std::ptrdiff_t>(std::min<size_t>(top_k, order.size()));
+        std::partial_sort(order.begin(), order.begin() + keep, order.end(),
+            [&](uint32_t a, uint32_t b) { return scores[a] > scores[b] || (scores[a] == scores[b] && a < b); });
+        for (std::ptrdiff_t i = 0; i < keep; ++i) {
+            out.top.emplace_back(order[static_cast<size_t>(i)],
+                static_cast<float>(std::exp(static_cast<double>(scores[order[static_cast<size_t>(i)]] - peak)) / total));
+        }
+        return out;
+    }
 
     [[nodiscard]] bool inside(const Kinesis::Vision::BoundingBox& box, const glm::vec2& p)
     {
@@ -58,6 +115,12 @@ namespace {
 
         if (result.images.canny)
             analysis.detect_edges = result.images.canny;
+
+        if (result.classify)
+            analysis.classify = result.classify;
+
+        if (result.embed)
+            analysis.embed = result.embed;
     }
 
 } // namespace
@@ -69,11 +132,25 @@ VisionAnalyzer::VisionAnalyzer(VisionAnalyzerConfig config)
 
 VisionAnalyzer::~VisionAnalyzer()
 {
+    drain_model();
     Portal::Graphics::get_texture_manager().release_image(m_upload_image);
+}
+
+void VisionAnalyzer::drain_model()
+{
+    if (!m_model_pending) {
+        return;
+    }
+    while (!m_model->ready()) {
+        std::this_thread::yield();
+    }
+    static_cast<void>(m_model->finish());
+    m_model_pending = false;
 }
 
 void VisionAnalyzer::reset()
 {
+    drain_model();
     for (const auto& executor : m_executors) {
         if (executor)
             executor->reset();
@@ -477,7 +554,7 @@ std::optional<Kinesis::Vision::VisionAnalysis> VisionAnalyzer::advance(
     }
 
     const size_t lane = m_run.results.size();
-    if (lane < m_run.resolved.size() && !run_lane(lane, m_run.resolved, m_run.results, m_frame))
+    if (lane < m_run.resolved.size() && !run_lane(lane, m_run.resolved, m_run.results, m_frame, false))
         return std::nullopt;
 
     if (m_run.results.size() < m_run.resolved.size())
@@ -540,16 +617,99 @@ Kinesis::Vision::VisionAnalysis VisionAnalyzer::analyze_resolved(
     return analysis;
 }
 
+bool VisionAnalyzer::run_model_lane(
+    const Kinesis::Vision::ModelStep& step,
+    std::vector<Kinesis::Vision::VisionResult>& results,
+    const std::shared_ptr<Core::VKImage>& image,
+    bool wait)
+{
+    using Kinesis::Vision::LabelVocabulary;
+    const auto& settings = config<VisionAnalyzerConfig>();
+
+    if (!m_model_pending) {
+        if (!m_model) {
+            m_model = std::make_unique<DinoV2Model>(read_weight_file(settings.weights_path, "VisionAnalyzer"));
+            m_model_imported = false;
+        }
+        if (step.classify && !m_model->has_head(LabelVocabulary::ImageNet1k))
+            m_model->attach_head(LabelVocabulary::ImageNet1k, read_weight_file(settings.classifier_path, "VisionAnalyzer"));
+
+        const auto [model_w, model_h] = fit_model_size(image->get_width(), image->get_height(), settings.model_side);
+
+        if (!m_model_input) {
+            m_model_input = std::make_shared<TextureExecutionContext>(
+                GpuComputeConfig {
+                    .shader_path = "nn_image_input.comp.spv",
+                    .workgroup_size = { 8, 8, 1 },
+                    .push_constant_size = sizeof(ImageInputPC) },
+                Portal::Graphics::ImageFormat::RGBA8,
+                TextureExecutionContext::OutputMode::SCALAR,
+                1,
+                std::vector<GpuBufferBinding> {
+                    { .set = 0, .binding = k_model_input_binding, .direction = GpuBufferBinding::Direction::INPUT_OUTPUT, .element_type = GpuBufferBinding::ElementType::FLOAT32 } });
+        }
+        m_model_input->ensure_shared_buffer(0, k_model_input_binding, 3ULL * model_w * model_h,
+            GpuBufferBinding::ElementType::FLOAT32, Portal::Graphics::BufferUsageHint::COMPUTE);
+        if (!m_model_imported) {
+            m_model->import_input(m_model_input->shared_slot(0, k_model_input_binding));
+            m_model_imported = true;
+        }
+
+        m_model_input->stage_image(image);
+        m_model_input->set_push_constants(ImageInputPC { .width = model_w, .height = model_h });
+        m_model_input->set_output_dimensions(model_w, model_h);
+
+        auto& foundry = Portal::Graphics::get_shader_foundry();
+        const auto fence = m_model_input->dispatch_async({});
+        m_model_input->clear_output_dimensions();
+        foundry.wait_for_fence(fence);
+        foundry.release_fence(fence);
+
+        if (!m_model->submit_image(model_w, model_h))
+            return false;
+        m_model_pending = true;
+    }
+
+    if (!wait && !m_model->ready())
+        return false;
+    while (!m_model->ready())
+        std::this_thread::yield();
+    static_cast<void>(m_model->finish());
+    m_model_pending = false;
+
+    Kinesis::Vision::VisionResult result;
+    result.w = image->get_width();
+    result.h = image->get_height();
+    if (step.classify)
+        result.classify = classify_from(m_model->class_scores(), step.classify->top_k);
+    if (step.embed) {
+        Kinesis::Vision::EmbedAnalysis embed;
+        embed.embedding = m_model->embedding();
+        if (step.embed->keep_patches)
+            embed.patches = m_model->token_handle();
+        embed.width = m_model->width();
+        embed.grid_w = m_model->grid_width();
+        embed.grid_h = m_model->grid_height();
+        result.embed = std::move(embed);
+    }
+    results.push_back(std::move(result));
+    return true;
+}
+
 bool VisionAnalyzer::run_lane(
     size_t lane,
     const std::vector<Kinesis::Vision::ResolvedSequence>& resolved,
     std::vector<Kinesis::Vision::VisionResult>& results,
-    const std::shared_ptr<Core::VKImage>& image)
+    const std::shared_ptr<Core::VKImage>& image,
+    bool wait)
 {
     if (m_executors.size() < resolved.size())
         m_executors.resize(resolved.size());
 
     const auto& entry = resolved[lane];
+    if (entry.model)
+        return run_model_lane(*entry.model, results, image, wait);
+
     auto& executor = m_executors[lane];
     if (!executor)
         executor = std::make_unique<VisionGpuExecutor>();
