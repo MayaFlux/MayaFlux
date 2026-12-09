@@ -99,10 +99,15 @@ private:
  * the eye, no cards and nothing to turn, quicker to sweep. On the right, the settings:
  * the grain length and hop a cut makes grains of, how far grains stray when following the play position, the
  * voices of the pool, whether the space has depth, the measures of the space, and the whole
- * ScatterTransformerConfig, steps added and removed in place. Of the scatter and the space only what is read is
- * shown: the rows follow the steps' kinds and the measures' analyzers as they change. Under them:
+ * ScatterTransformerConfig, steps added and removed in place. Any list of the source's grains may be heard, chosen in
+ * the settings or by pressing a grain in its lane; a list made by an operation in Voiced is drawn, scattered and
+ * placed as "grains" is. Of the scatter and the space only what is read is
+ * shown: the rows follow the steps' kinds and the measures' analyzers as they change. Selecting a row shows on the
+ * stage what it changes and where: the scatter group is the sound, seen in the scatter lane, heard in hear and kept by
+ * render, and the space group and "depth" change the space's window alone. Under them:
  * - "cut" makes windows of the source, a grain length long a hop apart, its grain list named "grains", in place of
- *   the one before. Changing the grain length or the hop cuts again.
+ *   the one before, and hears that list. Changing the grain length or the hop cuts "grains" again and leaves the
+ *   list heard as it is.
  * - "hear" sounds the scatter of those grains through the pool, each grain under its own envelope, round and round
  *   while the source loops and once while it does not, and sounds it again from the start whenever a setting
  *   changes. Outputs past the source's are folded onto them at equal power.
@@ -129,6 +134,13 @@ public:
 
     GrainView(const std::shared_ptr<Vruta::TaskScheduler>& scheduler, const std::shared_ptr<Buffers::BufferManager>& buffers,
         std::shared_ptr<Common::AudioSource> source, Keep keep = {}, const std::string& title = "Grains");
+    /**
+     * @brief The settings and the lanes on a surface of yours, in place of a window of its own, and with no window
+     *        for the space.
+     */
+    GrainView(const std::shared_ptr<Vruta::TaskScheduler>& scheduler, const std::shared_ptr<Buffers::BufferManager>& buffers,
+        std::shared_ptr<Common::AudioSource> source, Portal::Forma::Surface surface, Keep keep = {});
+
     ~GrainView();
 
     GrainView(const GrainView&) = delete;
@@ -156,7 +168,19 @@ public:
     /** @brief The grain length and hop, in seconds, that cut() and following use. A hop above the length is the length. */
     void set_grain(double seconds, double hop);
 
-    /** @brief Make the source's "grains" list: windows a grain length long, a hop apart. */
+    /**
+     * @brief The list of the source's grains it works on: the one chosen in the settings or by use(), or the one named
+     *        "grains" while none is or the one chosen has left the source. Null when there is none.
+     */
+    [[nodiscard]] std::shared_ptr<std::vector<Kakshya::RegionSegment>> grains() const;
+
+    /**
+     * @brief Work on another list of the source's grains, as choosing it in the settings does.
+     * @return False, changing nothing, for a list the source does not hold.
+     */
+    bool use(const std::shared_ptr<std::vector<Kakshya::RegionSegment>>& list);
+
+    /** @brief Make the source's "grains" list, windows a grain length long a hop apart, and hear that list. */
     void cut();
 
     /** @brief Sound the scatter of the grains through the pool, or stop it. Nothing sounds with no grains. */
@@ -181,6 +205,10 @@ public:
 
 private:
     struct State;
+
+    void begin(const std::shared_ptr<Vruta::TaskScheduler>& scheduler, const std::shared_ptr<Buffers::BufferManager>& buffers,
+        std::shared_ptr<Common::AudioSource> source, Portal::Forma::Surface surface, std::optional<Portal::Forma::Surface> space, Keep keep);
+
     std::shared_ptr<State> m_state;
 };
 

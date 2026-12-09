@@ -44,6 +44,7 @@ namespace {
     constexpr const char* k_grain_list = "grains";
 
     using GrainList = std::vector<Kakshya::RegionSegment>;
+    using GrainLists = std::vector<std::pair<std::string, std::shared_ptr<GrainList>>>;
     using Placed = std::tuple<Stretch, std::vector<double>, bool, glm::vec3, Stretch, size_t>;
 
     /** A Hann window over @p seconds, silent after, the envelope every voice of the pool has. */
@@ -123,6 +124,75 @@ namespace {
             write_values(below, out);
             out += '}';
         }
+    }
+
+    using Notes = std::vector<std::pair<const void*, std::string_view>>;
+
+    template <auto Member>
+    std::pair<const void*, std::string_view> noted(std::string_view text)
+    {
+        return { FacetMember<Member>::id(), text };
+    }
+
+    /** Give every value of @p tree and below the note @p notes hold for its member. */
+    void annotate(AccessorTree& tree, const Notes& notes)
+    {
+        for (auto& value : tree.values) {
+            const auto found = std::ranges::find(notes, value.key, &Notes::value_type::first);
+            if (found != notes.end()) {
+                value.facets.set(Common::ConfigNote { .text = std::string(found->second) });
+            }
+        }
+        for (auto& below : tree.trees) {
+            annotate(below, notes);
+        }
+    }
+
+    /** What each setting of the scatter does, for the pane. */
+    const Notes& scatter_notes()
+    {
+        static const Notes notes {
+            noted<&ScatterTransformerConfig::operation>("The one move made while there are no steps, with built-in values. Not read once a step is added."),
+            noted<&ScatterTransformerConfig::outputs>("How many outputs the scatter makes; 0 is as many as the source has. Output n plays source channel n, wrapping round."),
+            noted<&ScatterTransformerConfig::shape>("Each grain's envelope, as gains from its start to its end, before any SHAPED move. Heard in hear and render."),
+            noted<&ScatterTransformerConfig::window_size>("Samples in each window when something here measures the grains."),
+            noted<&ScatterTransformerConfig::hop_size>("Samples between those windows."),
+            noted<&ScatterTransformerConfig::channel>("The source channel that measuring reads."),
+            noted<&ScatterStep::quantity>("What this move changes: when each grain starts (SPACED), how far it slides to continue what came before (SPLICED), which outputs it sounds on (SPREAD), its echoes (TRAILED), or its envelope (SHAPED)."),
+            noted<&ScatterStep::field>("A number from 0 to 1 for every grain, such as its place in the source or a random draw. The map turns it into this move's value."),
+            noted<&ScatterStep::map>("How the field becomes the value. LINEAR and EXPONENTIAL run from low at 0 to high at 1. PALETTE picks one of values."),
+            noted<&ScatterStep::values>("PALETTE: the values picked from. TURN: how many turns there are."),
+            noted<&ScatterStep::low>("LINEAR and EXPONENTIAL: the value at field 0."),
+            noted<&ScatterStep::high>("LINEAR and EXPONENTIAL: the value at field 1."),
+            noted<&ScatterStep::draw>("DRAWN: how each grain's number is drawn."),
+            noted<&ScatterStep::seed>("DRAWN: the seed, so the same seed repeats the draw."),
+            noted<&ScatterStep::echoes>("TRAILED: how many echoes each grain gains."),
+            noted<&ScatterStep::decay>("TRAILED: each echo's gain over the one before, 0 to 1."),
+            noted<&RegionMeasure::by>("The analyzer the grains are measured by."),
+            noted<&RegionMeasure::energy>("What the analyzer reads of each grain."),
+            noted<&RegionMeasure::statistics>("What the analyzer reads of each grain."),
+            noted<&RegionMeasure::spectral>("What the analyzer reads of each grain."),
+            noted<&RegionMeasure::waveform>("What the analyzer reads of each grain."),
+            noted<&RegionMeasure::weight>("How much this measure counts when several are mixed."),
+            noted<&RegionMeasure::direction>("Ascending counts a higher value for, descending against."),
+        };
+        return notes;
+    }
+
+    /** What each setting of the space does, for the pane. */
+    const Notes& space_notes()
+    {
+        static const Notes notes {
+            noted<&RegionSelectorConfig::window_size>("3D window only. Samples in each window a grain is measured with. SPECTRAL needs a power of two up to 2048."),
+            noted<&RegionSelectorConfig::hop_size>("3D window only. Samples between those windows."),
+            noted<&RegionSelectorConfig::channel>("3D window only. The source channel measured."),
+            noted<&RegionMeasure::by>("3D window only. The analyzer this measure is read from. The first measure places grains across, the second up."),
+            noted<&RegionMeasure::energy>("3D window only. What the analyzer reads of each grain."),
+            noted<&RegionMeasure::statistics>("3D window only. What the analyzer reads of each grain."),
+            noted<&RegionMeasure::spectral>("3D window only. What the analyzer reads of each grain."),
+            noted<&RegionMeasure::waveform>("3D window only. What the analyzer reads of each grain."),
+        };
+        return notes;
     }
 
     std::string measure_name(const RegionMeasure& measure)
@@ -531,6 +601,7 @@ struct GrainView::State {
     uint32_t voices { 16 };
     std::pair<double, double> cut_with { grain, hop }; ///< The grain and hop the grains were last cut with
     double voices_speed { 1.0 }; ///< The speed the voices were last given
+    std::shared_ptr<GrainList> chosen_list; ///< The list of the source's grains heard and drawn; the one named "grains" while none is held or the one held has left the source
 
     std::vector<std::shared_ptr<Kriya::SamplingPipeline>> pool;
     std::pair<uint32_t, double> pool_made;
@@ -563,6 +634,7 @@ struct GrainView::State {
     std::shared_ptr<GrainPlayer> player;
     std::shared_ptr<Common::ConfigView> pane;
     std::optional<Forma::Surface> space_surface; ///< The space's window
+    bool own_window { true }; ///< Whether the surface is a window this made, and is closed with it
     glm::uvec2 space_built {};
     std::optional<Forma::Mapped<std::vector<Kakshya::PointVertex>>> cloud; ///< A point for each grain
     std::vector<std::pair<Forma::Mapped<std::vector<float>>, View::Label>> cards; ///< Tint, whether centred, then the outline; and its name
@@ -634,8 +706,16 @@ struct GrainView::State {
 
     // ---- grains ----
 
+    [[nodiscard]] bool holds(const std::shared_ptr<GrainList>& list) const
+    {
+        return list && std::ranges::find(source->grains, list, &GrainLists::value_type::second) != source->grains.end();
+    }
+
     [[nodiscard]] std::shared_ptr<GrainList> grains() const
     {
+        if (holds(chosen_list)) {
+            return chosen_list;
+        }
         const auto found = std::ranges::find(source->grains, std::string(k_grain_list),
             &std::pair<std::string, std::shared_ptr<GrainList>>::first);
         return found == source->grains.end() ? nullptr : found->second;
@@ -651,6 +731,19 @@ struct GrainView::State {
             }
         }
         return out;
+    }
+
+    /** Work on a list the source holds, and let go of a grain taken from another. */
+    bool use(const std::shared_ptr<GrainList>& list)
+    {
+        if (!holds(list)) {
+            return false;
+        }
+        chosen_list = list;
+        if (source->grain_taken && source->grain_taken->first != list) {
+            source->grain_taken.reset();
+        }
+        return true;
     }
 
     [[nodiscard]] std::string grains_key() const
@@ -683,7 +776,8 @@ struct GrainView::State {
         return static_cast<uint64_t>(std::max(std::llround(seconds * source->rate), 1LL));
     }
 
-    void cut()
+    /** Make the list named "grains" again, and hear it when @p take, as a press of "cut" does. */
+    void cut(bool take = true)
     {
         if (!source->stream) {
             return;
@@ -694,13 +788,16 @@ struct GrainView::State {
         try {
             const std::shared_ptr<Kakshya::SignalSourceContainer> sound = source->stream;
             auto found = SegmentGrains(sound).windows(static_cast<uint32_t>(size), static_cast<uint32_t>(step)).found();
-            auto list = std::make_shared<GrainList>(std::move(found.data));
+            const auto list = std::make_shared<GrainList>(std::move(found.data));
             const auto held = std::ranges::find(source->grains, std::string(k_grain_list),
                 &std::pair<std::string, std::shared_ptr<GrainList>>::first);
             if (held == source->grains.end()) {
-                source->grains.emplace_back(k_grain_list, std::move(list));
+                source->grains.emplace_back(k_grain_list, list);
             } else {
-                held->second = std::move(list);
+                held->second = list;
+            }
+            if (take) {
+                chosen_list = list;
             }
             source->grain_taken.reset();
             hovered.reset();
@@ -711,31 +808,112 @@ struct GrainView::State {
 
     // ---- the pane ----
 
+    /** A setting of the view itself, shown with @p note on the stage. */
+    template <typename T>
+    [[nodiscard]] Accessor field(std::string name, T State::* member, std::string note) const
+    {
+        auto made = Accessor::make<T>(
+            [weak = self, member]() -> std::optional<T> {
+                const auto held = weak.lock();
+                return held ? std::optional<T>(held.get()->*member) : std::nullopt;
+            },
+            [weak = self, member](const T& value) {
+                if (const auto held = weak.lock()) {
+                    held.get()->*member = value;
+                }
+            },
+            std::move(name));
+        made.facets.set(Common::ConfigNote { .text = std::move(note) });
+        return made;
+    }
+
     [[nodiscard]] AccessorTree tree()
     {
-        const auto field = [weak = self]<typename T>(std::string name, T State::* member) {
-            return Accessor::make<T>(
-                [weak, member]() -> std::optional<T> {
-                    const auto held = weak.lock();
-                    return held ? std::optional<T>(held.get()->*member) : std::nullopt;
-                },
-                [weak, member](const T& value) {
-                    if (const auto held = weak.lock()) {
-                        held.get()->*member = value;
-                    }
-                },
-                std::move(name));
-        };
         AccessorTree out;
         out.name = "grains";
-        out.add(field("grain seconds", &State::grain));
-        out.add(field("hop seconds", &State::hop));
-        out.add(field("stray seconds", &State::stray));
-        out.add(field("voices", &State::voices));
-        out.add(field("depth", &State::depth));
+        out.add(field("grain seconds", &State::grain,
+            "Length of each grain. Changing it cuts the source again. hear and follow play grains this long."));
+        out.add(field("hop seconds", &State::hop,
+            "Distance between the starts of the grains a cut makes. Changing it cuts again. follow starts a grain this often, and hear waits this long after the last grain before it loops."));
+        out.add(field("stray seconds", &State::stray,
+            "Only for follow: each grain is centred up to this far either side of the play position, drawn at random."));
+        out.add(field("voices", &State::voices,
+            "How many grains can sound at once on each output. Used by hear, follow and hovering a point in the 3D window."));
         out.trees.push_back(scatter_tree());
         out.trees.push_back(space_tree());
+        out.trees.push_back(lists_tree());
         return out;
+    }
+
+    /** What decides which lists the pane offers: each list's name and place, in order. */
+    [[nodiscard]] std::string lists_shape() const
+    {
+        std::string out;
+        for (const auto& [name, list] : source->grains) {
+            out += std::format("{}@{};", name, static_cast<const void*>(list.get()));
+        }
+        return out;
+    }
+
+    /** The lists of grains the source holds, one button each, the one heard lit. Made again when the lists change. */
+    [[nodiscard]] AccessorTree lists_tree() const
+    {
+        struct Choices {
+            std::vector<std::shared_ptr<GrainList>> lists;
+            std::vector<std::string> names;
+            std::vector<std::string_view> views;
+            std::vector<double> values;
+        };
+        auto choices = std::make_shared<Choices>();
+        for (size_t i = 0; i < source->grains.size(); ++i) {
+            const auto& [name, list] = source->grains[i];
+            const auto earlier = std::count_if(source->grains.begin(), source->grains.begin() + static_cast<std::ptrdiff_t>(i),
+                [&](const auto& before) { return before.first == name; });
+            std::string label = name.empty() ? std::string(k_grain_list) : name;
+            if (earlier > 0) {
+                label += std::format(" {}", earlier + 1);
+            }
+            choices->lists.push_back(list);
+            choices->names.push_back(std::move(label));
+            choices->values.push_back(static_cast<double>(i));
+        }
+        for (const auto& name : choices->names) {
+            choices->views.emplace_back(name);
+        }
+
+        AccessorTree tree { .name = "grain list" };
+        if (!choices->lists.empty()) {
+            auto on = Accessor::make<uint32_t>(
+                [weak = self, choices]() -> std::optional<uint32_t> {
+                    const auto held = weak.lock();
+                    if (!held) {
+                        return std::nullopt;
+                    }
+                    const auto found = std::ranges::find(choices->lists, held->grains());
+                    return found == choices->lists.end() ? std::nullopt
+                                                         : std::optional<uint32_t>(static_cast<uint32_t>(found - choices->lists.begin()));
+                },
+                [weak = self, choices](const uint32_t& index) {
+                    const auto held = weak.lock();
+                    if (held && index < choices->lists.size()) {
+                        held->use(choices->lists[index]);
+                    }
+                },
+                "grains from");
+            on.facets.set(ControlType { .id = typeid(uint32_t), .number = false, .enumeration = true, .combines = false,
+                .names = choices->views, .values = choices->values });
+            on.facets.set(Common::ConfigNote { .text = "Which list of the source's grains is heard, drawn and scattered. cut makes the one named grains; operations that find grains make others." });
+            tree.add(std::move(on));
+        }
+        tree.stale = [weak = self, made = lists_shape()] {
+            const auto held = weak.lock();
+            return held && held->lists_shape() != made;
+        };
+        tree.remake = [weak = self] {
+            const auto held = weak.lock();
+            return held ? held->lists_tree() : AccessorTree {};
+        };
+        return tree;
     }
 
     /** What decides which of the scatter's settings are read: the steps and their kinds, or the operation. */
@@ -769,7 +947,7 @@ struct GrainView::State {
     [[nodiscard]] AccessorTree scatter_tree() const
     {
         auto tree = members(scatter);
-        tree.name = "scatter";
+        tree.name = "scatter (sound)";
         const auto& steps = scatter->steps;
         const auto measuring = [](ScatterQuantity quantity, ScatterField field) {
             return quantity == ScatterQuantity::SPLICED || field == ScatterField::NOVELTY || field == ScatterField::PERCENTILE;
@@ -815,6 +993,7 @@ struct GrainView::State {
                 }
             }
         }
+        annotate(tree, scatter_notes());
         tree.stale = [weak = self, made = scatter_settings_shape()] {
             const auto held = weak.lock();
             return held && held->scatter_settings_shape() != made;
@@ -830,13 +1009,17 @@ struct GrainView::State {
     [[nodiscard]] AccessorTree space_tree() const
     {
         auto tree = members(browse);
-        tree.name = "space";
+        tree.name = "space (3D only)";
         std::erase_if(tree.values, [](const Accessor& value) { return value.name == "method" || value.name == "clusters"; });
         for (auto& sub : tree.trees) {
             if (sub.name == "measures") {
                 keep_read(sub.trees, browse->measures, {});
             }
         }
+        annotate(tree, space_notes());
+        tree.values.insert(tree.values.begin(),
+            field("depth", &State::depth,
+                "3D window only. On, grains are placed in depth by where they lie in the source and cards stand beside the grain hovered. Off, the window lies flat. Changes no sound."));
         tree.stale = [weak = self, made = space_settings_shape()] {
             const auto held = weak.lock();
             return held && held->space_settings_shape() != made;
@@ -1754,10 +1937,16 @@ struct GrainView::State {
         if (!surface.is_open() || extent.x == 0 || extent.y == 0) {
             return;
         }
+        if (!holds(chosen_list)) {
+            chosen_list.reset();
+        }
+        if (source->grain_taken && holds(source->grain_taken->first) && source->grain_taken->first != grains()) {
+            chosen_list = source->grain_taken->first;
+        }
         if (std::exchange(first_frame, false) && !grains()) {
-            cut();
+            cut(false);
         } else if (cut_with != std::pair { grain, hop }) {
-            cut();
+            cut(false);
         }
         speed_voices();
         if (hearing && running && !running->is_active()) {
@@ -1814,14 +2003,31 @@ GrainView::GrainView(const std::shared_ptr<Vruta::TaskScheduler>& scheduler, con
     auto surface = Forma::create_surface(
         Core::WindowCreateInfo { .title = number ? std::format("{} ({})", title, number + 1) : title, .width = 1800, .height = 880 },
         std::format("grain_view_{}", number));
+    const std::string space_title = (number ? std::format("{} ({})", title, number + 1) : title) + ", space";
+    auto space = Forma::create_surface(
+        Core::WindowCreateInfo { .title = space_title, .width = 1100, .height = 900 }, std::format("grain_space_{}", number));
+    begin(scheduler, buffers, std::move(source), std::move(surface), std::move(space), std::move(keep));
+}
+
+GrainView::GrainView(const std::shared_ptr<Vruta::TaskScheduler>& scheduler, const std::shared_ptr<Buffers::BufferManager>& buffers,
+    std::shared_ptr<AudioSource> source, Forma::Surface surface, Keep keep)
+{
+    if (!source) {
+        error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::Configuration,
+            std::source_location::current(), "GrainView: there is no source to show");
+    }
+    begin(scheduler, buffers, std::move(source), std::move(surface), std::nullopt, std::move(keep));
+}
+
+void GrainView::begin(const std::shared_ptr<Vruta::TaskScheduler>& scheduler, const std::shared_ptr<Buffers::BufferManager>& buffers,
+    std::shared_ptr<AudioSource> source, Forma::Surface surface, std::optional<Forma::Surface> space, Keep keep)
+{
     m_state = std::make_shared<State>(std::move(source), std::move(keep), surface);
     m_state->self = m_state;
     m_state->scheduler = scheduler;
     m_state->buffers = buffers;
-
-    const std::string space_title = (number ? std::format("{} ({})", title, number + 1) : title) + ", space";
-    m_state->space_surface = Forma::create_surface(
-        Core::WindowCreateInfo { .title = space_title, .width = 1100, .height = 900 }, std::format("grain_space_{}", number));
+    m_state->space_surface = std::move(space);
+    m_state->own_window = m_state->space_surface.has_value();
 
     const auto look = Forma::Pastelle::make_palette();
     static_cast<void>(Forma::Pastelle::ground(m_state->surface,
@@ -1861,12 +2067,16 @@ GrainView::~GrainView()
     m_state->tabling.drain();
     m_state->measuring.drain();
     if (Forma::is_initialized()) {
-        m_state->surface.request_close();
-        if (m_state->space_surface) {
-            m_state->space_surface->request_close();
+        if (m_state->own_window) {
+            m_state->surface.request_close();
+            if (m_state->space_surface) {
+                m_state->space_surface->request_close();
+            }
+        } else {
+            m_state->surface.destroy(m_state->anchor);
+            m_state->player->clear();
+            m_state->pane->clear();
         }
-    }
-    {
     }
 }
 
@@ -1887,6 +2097,10 @@ void GrainView::set_grain(double seconds, double hop)
     m_state->grain = std::max(seconds, 2.0 / std::max(m_state->source->rate, 1.0));
     m_state->hop = std::clamp(hop, 1.0 / std::max(m_state->source->rate, 1.0), m_state->grain);
 }
+
+std::shared_ptr<std::vector<Kakshya::RegionSegment>> GrainView::grains() const { return m_state->grains(); }
+
+bool GrainView::use(const std::shared_ptr<std::vector<Kakshya::RegionSegment>>& list) { return m_state->use(list); }
 
 void GrainView::cut() { m_state->cut(); }
 
