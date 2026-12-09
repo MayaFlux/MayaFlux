@@ -162,6 +162,7 @@ EOF
 %{_bindir}/lila_server
 %{_bindir}/mayaflux_reflect
 %{_bindir}/mayaflux_signatures
+%{_bindir}/mayaflux_precompile
 %{_libdir}/libMayaFluxLib.so*
 %{_libdir}/libMayaFluxHost.so*
 %{_libdir}/libLila.so*
