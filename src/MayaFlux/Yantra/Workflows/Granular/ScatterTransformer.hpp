@@ -23,7 +23,8 @@ enum class ScatterQuantity : uint8_t {
     SPLICED, ///< Each row's start moved, within the value in seconds either way, to where its grain best continues what the rows before it laid
     SPREAD, ///< Where each row sounds: the value is a place round the outputs, 0 to 1 once round, equal power between neighbours
     TRAILED, ///< Each row sounding again after itself, echoes times, fainter by decay each time: the value is the seconds between them
-    SHAPED ///< Each row's envelope: the value, 0 to 1, is where the envelope's middle falls in the row, from a sharp attack to a swell
+    SHAPED, ///< Each row's envelope: the value, 0 to 1, is where the envelope's middle falls in the row, from a sharp attack to a swell
+    WEIGHED ///< Each row's own weight: the value is the weight, 1 for the grain as it is and 0 for none of it, below 0 taken as 0; a TRAILED step after it lowers the echoes from it
 };
 
 /**
@@ -202,8 +203,9 @@ namespace Forms {
      * (and SegmentScatterTransformer),
      * and a grammar then resolves it by a ScatterQuantity, with Granular's defaults:
      * SPACED a grain every 25 ms, SPLICED within 10 ms, SPREAD once round the outputs
-     * over the rows, TRAILED three echoes 125 ms apart, each half the last, and
-     * SHAPED from a swell for the quietest grain by RMS to a sharp attack for the loudest.
+     * over the rows, TRAILED three echoes 125 ms apart, each half the last,
+     * SHAPED from a swell for the quietest grain by RMS to a sharp attack for the loudest, and
+     * WEIGHED every grain at 1.
      *
      * @code
      * ScatterStep cloud;

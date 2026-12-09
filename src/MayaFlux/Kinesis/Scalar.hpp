@@ -140,6 +140,44 @@ inline void cyclic_weights(double position, std::span<double> weights) noexcept
     weights[(nearest + 1) % n] += std::sin(0.5 * std::numbers::pi * between);
 }
 
+/**
+ * @brief The place on a cycle that cyclic_weights gives these weights: its inverse.
+ *
+ * The two neighbouring points that weigh most give the place between them by the
+ * angle their weights make, so every place from 0 up to but not including 1 is
+ * given back as cyclic_weights took it, to within rounding. Two points cannot say
+ * which side of the pair a place lies on, so a place and 1 minus it weigh alike
+ * and the lesser is given.
+ *
+ * @param weights One per point, as cyclic_weights fills them.
+ * @return A place from 0 up to but not including 1, one turn per unit; 0 for
+ *         fewer than two points or for weights none of which is above 0.
+ */
+[[nodiscard]] inline double cyclic_place(std::span<const double> weights) noexcept
+{
+    const size_t n = weights.size();
+    if (n < 2) {
+        return 0.0;
+    }
+    size_t nearest = 0;
+    for (size_t k = 1; k < n; ++k) {
+        if (weights[k] > weights[nearest]) {
+            nearest = k;
+        }
+    }
+    if (!(weights[nearest] > 0.0)) {
+        return 0.0;
+    }
+    const size_t next = (nearest + 1) % n;
+    const size_t before = (nearest + n - 1) % n;
+    const bool forward = weights[next] >= weights[before];
+    const size_t first = forward ? nearest : before;
+    const size_t second = forward ? next : nearest;
+    const double between = (2.0 / std::numbers::pi) * std::atan2(weights[second], weights[first]);
+    const double place = (static_cast<double>(first) + between) / static_cast<double>(n);
+    return place - std::floor(place);
+}
+
 // =============================================================================
 // Smoothing
 // =============================================================================

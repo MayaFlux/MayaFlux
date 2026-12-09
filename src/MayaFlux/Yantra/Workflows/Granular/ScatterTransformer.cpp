@@ -39,6 +39,9 @@ namespace {
         case ScatterQuantity::TRAILED:
             step.values = { 0.125 };
             break;
+        case ScatterQuantity::WEIGHED:
+            step.values = { 1.0 };
+            break;
         case ScatterQuantity::SHAPED:
             step.field = ScatterField::PERCENTILE;
             step.map = ScatterMap::LINEAR;
@@ -406,6 +409,13 @@ namespace {
         }
     }
 
+    void weighed(GrainScatter& table, const std::vector<double>& values)
+    {
+        for (size_t r = 0; r < table.weight.size(); ++r) {
+            table.weight[r] = std::max(values[r], 0.0);
+        }
+    }
+
     void spread(GrainScatter& table, const std::vector<double>& values)
     {
         for (size_t r = 0; r < table.levels.size(); ++r) {
@@ -490,6 +500,9 @@ namespace {
             case ScatterQuantity::TRAILED:
                 trailed(table, values, step, sound.rate);
                 break;
+            case ScatterQuantity::WEIGHED:
+                weighed(table, values);
+                break;
             case ScatterQuantity::SHAPED:
                 for (size_t r = 0; r < table.shape.size(); ++r) {
                     table.shape[r] = leaned(table.shape[r], values[r]);
@@ -508,7 +521,7 @@ namespace {
 
 const Facet<double>& own_value(ScatterQuantity quantity)
 {
-    static const std::array<Facet<double>, static_cast<size_t>(ScatterQuantity::SHAPED) + 1> keys {};
+    static const std::array<Facet<double>, static_cast<size_t>(ScatterQuantity::WEIGHED) + 1> keys {};
     return keys.at(static_cast<size_t>(quantity));
 }
 

@@ -4,6 +4,7 @@
 #include "Grains.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
+#include "MayaFlux/Kinesis/Scalar.hpp"
 #include "MayaFlux/Kinesis/Spatial/HitTest.hpp"
 #include "MayaFlux/Kinesis/Stochastic/Stochastic.hpp"
 #include "MayaFlux/Kinesis/Viewport/ViewpointOperations.hpp"
@@ -173,7 +174,7 @@ namespace {
             noted<&RegionSelectorConfig::window_size>("3D window only. Samples in each window a grain is measured with. SPECTRAL needs a power of two up to 2048."),
             noted<&RegionSelectorConfig::hop_size>("3D window only. Samples between those windows."),
             noted<&RegionSelectorConfig::channel>("3D window only. The source channel measured."),
-            noted<&RegionMeasure::by>("3D window only. The analyzer this measure is read from. The first measure places grains across, the second up."),
+            noted<&RegionMeasure::by>("3D window only. The analyzer this measure is read from. The first measure places grains across, the second up, a third in depth."),
             noted<&RegionMeasure::energy>("3D window only. What the analyzer reads of each grain."),
             noted<&RegionMeasure::statistics>("3D window only. What the analyzer reads of each grain."),
             noted<&RegionMeasure::spectral>("3D window only. What the analyzer reads of each grain."),
@@ -236,6 +237,58 @@ namespace {
             i = j + 1;
         }
         return out;
+    }
+
+    constexpr size_t k_axes = 3;
+    constexpr double k_weight_reach = 2.0; ///< The weight at the edge of the space
+
+    constexpr std::array<ScatterQuantity, 6> k_quantities { ScatterQuantity::SPACED, ScatterQuantity::SPLICED, ScatterQuantity::SPREAD,
+        ScatterQuantity::TRAILED, ScatterQuantity::SHAPED, ScatterQuantity::WEIGHED };
+
+    /**
+     * What was done to a grain by hand in the space: how far it was moved on each axis from where a measure puts it,
+     * then the place on each axis it was handed to, NaN where it was not.
+     */
+    const Facet<std::array<float, 6>>& hand_key()
+    {
+        static const Facet<std::array<float, 6>> key;
+        return key;
+    }
+
+    constexpr std::array<float, 6> k_unhanded { 0.0F, 0.0F, 0.0F, std::numeric_limits<float>::quiet_NaN(),
+        std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::quiet_NaN() };
+
+    std::array<float, 6> hand_of(const Kakshya::RegionSegment& grain)
+    {
+        const auto* held = grain.get(hand_key());
+        return held ? *held : k_unhanded;
+    }
+
+    /** The span of a quantity's values the space's edges stand for, from 0 to the reach. */
+    double reach_of(ScatterQuantity quantity, double grain_seconds)
+    {
+        switch (quantity) {
+        case ScatterQuantity::SPREAD:
+        case ScatterQuantity::SHAPED:
+            return 1.0;
+        case ScatterQuantity::WEIGHED:
+            return k_weight_reach;
+        case ScatterQuantity::SPACED:
+        case ScatterQuantity::SPLICED:
+        case ScatterQuantity::TRAILED:
+        default:
+            return 4.0 * grain_seconds;
+        }
+    }
+
+    float place_of(double value, double reach)
+    {
+        return static_cast<float>(std::clamp(value / reach, 0.0, 1.0) * 2.0 - 1.0);
+    }
+
+    double value_of(float place, double reach)
+    {
+        return (std::clamp(static_cast<double>(place), -1.0, 1.0) + 1.0) * 0.5 * reach;
     }
 
 }
@@ -320,6 +373,16 @@ struct GrainView::State {
     glm::vec3 pivot { 0.0F }; ///< What the eye turns about; a Shift middle drag moves it with the eye
     bool depth { true }; ///< Whether the space places grains in depth and turns, or lies flat and faces the eye
     bool spots_deep { true }; ///< What spots were placed for
+    bool across_by_hand {}; ///< Whether the axis across is the value grains own for across_quantity, in place of a measure
+    bool up_by_hand {};
+    bool deep_by_hand {};
+    ScatterQuantity across_quantity { ScatterQuantity::SPREAD };
+    ScatterQuantity up_quantity { ScatterQuantity::WEIGHED };
+    ScatterQuantity deep_quantity { ScatterQuantity::SPACED };
+    bool as_stage {}; ///< Whether the space is the sound field: a place round the outputs for the angle, weight for the distance, and the spacing in depth
+    std::string spots_for; ///< What the points were last placed by
+    std::array<std::vector<float>, k_axes> bases; ///< Where each axis puts each grain by its measure, before any hand placement
+    std::optional<size_t> dragging; ///< The grain a left drag in the space is moving
     std::optional<size_t> card_centre; ///< The grain the cards stand beside
     std::optional<Forma::Mapped<std::vector<Kakshya::LineVertex>>> leaders; ///< A line from each card to its grain
     std::tuple<glm::mat4, glm::uvec2, std::vector<size_t>> leaders_for {};
@@ -405,18 +468,118 @@ struct GrainView::State {
         return out;
     }
 
-    /** A number that changes when a grain of the list is given or loses a value of its own for any quantity of the scatter. */
+    /** A number that changes when a grain of the list is given, changes or loses a value of its own for any quantity of the scatter. */
     [[nodiscard]] static size_t own_values_of(const GrainList& list)
     {
         size_t out = list.size();
         for (const auto& grain : list) {
-            for (const auto quantity : { ScatterQuantity::SPACED, ScatterQuantity::SPLICED, ScatterQuantity::SPREAD,
-                     ScatterQuantity::TRAILED, ScatterQuantity::SHAPED }) {
+            for (const auto quantity : k_quantities) {
                 const double* own = grain.get(own_value(quantity));
                 out = out * 1099511628211ULL ^ (own != nullptr ? std::hash<double> {}(*own) : size_t { 0x9e3779b9 });
             }
         }
         return out;
+    }
+
+    /** A number that changes when a grain of the list is moved by hand in the space. */
+    [[nodiscard]] static size_t hands_of(const GrainList& list)
+    {
+        size_t out = list.size();
+        for (const auto& grain : list) {
+            for (const float v : hand_of(grain)) {
+                out = out * 1099511628211ULL ^ std::hash<float> {}(v);
+            }
+        }
+        return out;
+    }
+
+    /** What the points of the space are placed by: the grains and what is owned or done by hand to them, the scatter, and the bindings. */
+    [[nodiscard]] std::string spot_key() const
+    {
+        const auto list = grains();
+        return std::format("{};{:x};{};{};{};{};{};{};{};{};{}", grains_key(), list ? hands_of(*list) : size_t { 0 }, table_for,
+            across_by_hand, up_by_hand, deep_by_hand, as_stage, static_cast<int>(across_quantity), static_cast<int>(up_quantity),
+            static_cast<int>(deep_quantity), depth);
+    }
+
+    /** The quantity an axis (0 across, 1 up, 2 in depth) is bound to, or nothing where a measure places it. */
+    [[nodiscard]] std::optional<ScatterQuantity> bound(size_t axis) const
+    {
+        if (as_stage) {
+            return axis == 0 ? ScatterQuantity::SPREAD : axis == 1 ? ScatterQuantity::WEIGHED : ScatterQuantity::SPACED;
+        }
+        const bool hand = axis == 0 ? across_by_hand : axis == 1 ? up_by_hand : deep_by_hand;
+        if (!hand || axis >= k_axes) {
+            return std::nullopt;
+        }
+        return axis == 0 ? across_quantity : axis == 1 ? up_quantity : deep_quantity;
+    }
+
+    void bind(size_t axis, std::optional<ScatterQuantity> quantity)
+    {
+        if (axis >= k_axes) {
+            return;
+        }
+        bool& hand = axis == 0 ? across_by_hand : axis == 1 ? up_by_hand : deep_by_hand;
+        ScatterQuantity& what = axis == 0 ? across_quantity : axis == 1 ? up_quantity : deep_quantity;
+        hand = quantity.has_value();
+        if (quantity) {
+            what = *quantity;
+        }
+        as_stage = false;
+    }
+
+    /** The first row of the scatter drawn that each grain of the list has, where the scatter drawn is of this list. */
+    [[nodiscard]] std::vector<std::optional<size_t>> rows_of(size_t grain_count) const
+    {
+        std::vector<std::optional<size_t>> out(grain_count);
+        if (!table || table_for != scatter_key()) {
+            return out;
+        }
+        for (size_t r = 0; r < table->grain.size(); ++r) {
+            const size_t g = table->grain[r];
+            if (g < out.size() && !out[g]) {
+                out[g] = r;
+            }
+        }
+        return out;
+    }
+
+    /** A grain's value for a quantity: the one it owns, else the one the scatter drawn gives its first row, else nothing. */
+    [[nodiscard]] std::optional<double> shown_value(const GrainList& list, size_t g, std::optional<size_t> row, ScatterQuantity quantity) const
+    {
+        if (const double* own = list[g].get(own_value(quantity)); own != nullptr && std::isfinite(*own)) {
+            return *own;
+        }
+        if (!row || !table) {
+            return std::nullopt;
+        }
+        const size_t r = *row;
+        const double rate = std::max(source->rate, 1.0);
+        switch (quantity) {
+        case ScatterQuantity::SPACED:
+            return r == 0 ? 0.0 : std::max(static_cast<double>(table->start[r]) - static_cast<double>(table->start[r - 1]), 0.0) / rate;
+        case ScatterQuantity::SPREAD:
+            return Kinesis::cyclic_place(table->levels[r]);
+        case ScatterQuantity::TRAILED:
+            if (r + 1 < table->grain.size() && table->grain[r + 1] == table->grain[r]) {
+                return static_cast<double>(table->start[r + 1] - table->start[r]) / rate;
+            }
+            return std::nullopt;
+        case ScatterQuantity::SHAPED: {
+            const auto& shape = table->shape[r];
+            if (shape.size() < 2) {
+                return std::nullopt;
+            }
+            const auto peak = std::ranges::max_element(shape);
+            return static_cast<double>(peak - shape.begin()) / static_cast<double>(shape.size() - 1);
+        }
+        case ScatterQuantity::WEIGHED:
+            return table->weight[r];
+        case ScatterQuantity::SPLICED:
+        default:
+            return std::nullopt;
+        }
     }
 
     /** Work on a list the source holds, and let go of a grain taken from another. */
@@ -435,12 +598,14 @@ struct GrainView::State {
     [[nodiscard]] std::string grains_key() const
     {
         const auto list = grains();
-        return list ? std::format("{}:{}:{};", static_cast<const void*>(list.get()), list->size(), own_values_of(*list)) : std::string(";");
+        return list ? std::format("{}:{};", static_cast<const void*>(list.get()), list->size()) : std::string(";");
     }
 
     [[nodiscard]] std::string scatter_key() const
     {
+        const auto list = grains();
         std::string out = grains_key();
+        out += std::format("{:x};", list ? own_values_of(*list) : size_t { 0 });
         write_values(members(scatter), out);
         return out;
     }
@@ -647,9 +812,41 @@ struct GrainView::State {
 
     [[nodiscard]] std::string space_settings_shape() const
     {
-        std::string out = std::format("{};", browse->measures.size());
+        std::string out = std::format("{};{};{}{}{};", browse->measures.size(), as_stage, across_by_hand, up_by_hand, deep_by_hand);
         for (const auto& measure : browse->measures) {
             out += std::format("{},", static_cast<int>(static_cast<MeasuredBy>(measure.by)));
+        }
+        return out;
+    }
+
+    /** The settings that bind the axes of the space. Only those that are read are shown: the stage binds them itself. */
+    [[nodiscard]] std::vector<Accessor> axis_fields() const
+    {
+        std::vector<Accessor> out;
+        out.push_back(field("as stage", &State::as_stage,
+            "3D window only. On, the space is the sound field: a grain's place round the outputs is the angle, its weight the distance from the middle, and its spacing the depth. Dragging a grain writes those values to it."));
+        if (as_stage) {
+            return out;
+        }
+        out.push_back(field("across by hand", &State::across_by_hand,
+            "3D window only. On, grains are placed across by the value they own for across quantity, and a drag writes it. Off, by the first measure."));
+        if (across_by_hand) {
+            out.push_back(field("across quantity", &State::across_quantity,
+                "3D window only. What a drag across writes to a grain, which the scatter's step of that quantity then takes."));
+        }
+        out.push_back(field("up by hand", &State::up_by_hand,
+            "3D window only. On, grains are placed up by the value they own for up quantity, and a drag writes it. Off, by the second measure."));
+        if (up_by_hand) {
+            out.push_back(field("up quantity", &State::up_quantity,
+                "3D window only. What a drag up writes to a grain, which the scatter's step of that quantity then takes."));
+        }
+        if (depth) {
+            out.push_back(field("depth by hand", &State::deep_by_hand,
+                "3D window only. On, grains are placed in depth by the value they own for depth quantity, and a drag writes it. Off, by a third measure where there is one, and by where they lie in the source where there is not."));
+            if (deep_by_hand) {
+                out.push_back(field("depth quantity", &State::deep_quantity,
+                    "3D window only. What a drag in depth writes to a grain, which the scatter's step of that quantity then takes."));
+            }
         }
         return out;
     }
@@ -729,9 +926,11 @@ struct GrainView::State {
         }
         explain(tree);
         annotate(tree, space_notes());
-        tree.values.insert(tree.values.begin(),
+        auto axes = axis_fields();
+        axes.insert(axes.begin(),
             field("depth", &State::depth,
-                "3D window only. On, grains are placed in depth by where they lie in the source and cards stand beside the grain hovered. Off, the window lies flat. Changes no sound."));
+                "3D window only. On, grains are placed in depth and cards stand beside the grain hovered. Off, the window lies flat. Changes no sound."));
+        tree.values.insert(tree.values.begin(), std::make_move_iterator(axes.begin()), std::make_move_iterator(axes.end()));
         tree.stale = [weak = self, made = space_settings_shape()] {
             const auto held = weak.lock();
             return held && held->space_settings_shape() != made;
@@ -1137,8 +1336,8 @@ struct GrainView::State {
         measured_trying = key;
         std::shared_ptr<Kakshya::SignalSourceContainer> sound = source->stream;
         RegionSelectorConfig settings = *browse;
-        if (settings.measures.size() > 2) {
-            settings.measures.resize(2);
+        if (settings.measures.size() > k_axes) {
+            settings.measures.resize(k_axes);
         }
         measuring.submit(std::async(std::launch::async, [regions, sound, settings]() {
             return measure_regions(regions, sound, settings);
@@ -1154,9 +1353,31 @@ struct GrainView::State {
             });
     }
 
+    /** Where each axis puts each grain of the list by what places it, before any hand placement: a measure's rank, or the grain's place in the source. */
+    void place_bases(size_t count)
+    {
+        const double length = static_cast<double>(std::max<uint64_t>(source->length, 1));
+        for (size_t axis = 0; axis < k_axes; ++axis) {
+            bases[axis].assign(count, 0.0F);
+            if (axis == 2 && browse->measures.size() < 3) {
+                for (size_t i = 0; i < count && i < measured_regions.size(); ++i) {
+                    const auto& region = measured_regions[i];
+                    bases[axis][i] = region.start_coordinates.empty() ? 0.0F
+                                                                       : static_cast<float>(static_cast<double>(region.start_coordinates[0]) / length) * 2.0F - 1.0F;
+                }
+                continue;
+            }
+            const auto rank = spread_of(measured, static_cast<Eigen::Index>(axis));
+            for (size_t i = 0; i < count; ++i) {
+                bases[axis][i] = rank[i] * 2.0F - 1.0F;
+            }
+        }
+    }
+
     void place_points()
     {
         spots_deep = depth;
+        spots_for = spot_key();
         spots->clear();
         spot_tints.clear();
         hovered.reset();
@@ -1165,19 +1386,112 @@ struct GrainView::State {
         if (measured.rows() == 0) {
             return;
         }
-        const auto across = spread_of(measured, 0);
-        const auto up = spread_of(measured, 1);
-        const double length = static_cast<double>(std::max<uint64_t>(source->length, 1));
-        spots->reserve(across.size());
-        spot_tints.reserve(across.size());
-        for (size_t i = 0; i < across.size(); ++i) {
-            const auto& region = measured_regions[std::min(i, measured_regions.size() - 1)];
-            const double at = region.start_coordinates.empty() ? 0.5 : static_cast<double>(region.start_coordinates[0]) / length;
-            spots->emplace_back(across[i] * 2.0F - 1.0F, up[i] * 2.0F - 1.0F, depth ? static_cast<float>(at) * 2.0F - 1.0F : 0.0F);
-            spot_tints.push_back(i < colours.size()                ? colours[i]
+        const auto count = static_cast<size_t>(measured.rows());
+        const auto list = grains();
+        const bool aligned = list && list->size() == count;
+        place_bases(count);
+        const auto rows = aligned ? rows_of(count) : std::vector<std::optional<size_t>>(count);
+        const double seconds = grain;
+
+        const auto along = [&](size_t g, ScatterQuantity quantity) {
+            const auto value = aligned ? shown_value(*list, g, rows[g], quantity) : std::nullopt;
+            return value ? place_of(*value, reach_of(quantity, seconds)) : -1.0F;
+        };
+
+        spots->reserve(count);
+        spot_tints.reserve(count);
+        for (size_t g = 0; g < count; ++g) {
+            glm::vec3 at(0.0F);
+            const auto hand = aligned ? hand_of((*list)[g]) : k_unhanded;
+            for (size_t axis = 0; axis < (depth ? k_axes : size_t { 2 }); ++axis) {
+                if (const auto quantity = bound(axis)) {
+                    at[static_cast<int>(axis)] = along(g, *quantity);
+                } else if (!std::isnan(hand[3 + axis])) {
+                    at[static_cast<int>(axis)] = std::clamp(hand[3 + axis], -1.0F, 1.0F);
+                } else {
+                    at[static_cast<int>(axis)] = std::clamp(bases[axis][g] + hand[axis], -1.0F, 1.0F);
+                }
+            }
+            if (as_stage) {
+                const double turns = aligned ? shown_value(*list, g, rows[g], ScatterQuantity::SPREAD).value_or(0.0) : 0.0;
+                const double weight = aligned ? shown_value(*list, g, rows[g], ScatterQuantity::WEIGHED).value_or(1.0) : 1.0;
+                const auto radius = static_cast<float>(std::clamp(weight / k_weight_reach, 0.0, 1.0));
+                const auto angle = static_cast<float>(turns * 2.0 * std::numbers::pi);
+                at.x = radius * std::cos(angle);
+                at.y = radius * std::sin(angle);
+            }
+            spots->push_back(at);
+            const auto& region = measured_regions[std::min(g, measured_regions.size() - 1)];
+            spot_tints.push_back(g < colours.size()                ? colours[g]
                     : region.start_coordinates.empty() ? glm::vec3(0.55F, 0.75F, 0.9F)
                                                        : Common::tint_of(*source, region.start_coordinates[0], region.end_coordinates[0] + 1));
         }
+    }
+
+    /**
+     * Put a grain where @p to is in the space, as a drag does. Where an axis is bound to a quantity the value it stands for
+     * is written to the grain as its own. Where a measure places it, the grain is moved from the measure's place by hand,
+     * or with @p hand handed over to the hand, which keeps the place it was given whatever the measure says.
+     */
+    bool move(size_t number, glm::vec3 to, bool hand)
+    {
+        const auto list = grains();
+        if (!list || number >= list->size() || number >= bases[0].size()) {
+            return false;
+        }
+        to = glm::clamp(to, glm::vec3(-1.0F), glm::vec3(1.0F));
+        if (!depth) {
+            to.z = 0.0F;
+        }
+        auto& segment = (*list)[number];
+        auto held = hand_of(segment);
+        const size_t axes = depth ? k_axes : size_t { 2 };
+        const double seconds = grain;
+        if (as_stage) {
+            const double radius = std::min(glm::length(glm::vec2(to)), 1.0F);
+            const double turns = std::atan2(static_cast<double>(to.y), static_cast<double>(to.x)) / (2.0 * std::numbers::pi);
+            segment.set(own_value(ScatterQuantity::WEIGHED), radius * k_weight_reach);
+            segment.set(own_value(ScatterQuantity::SPREAD), turns - std::floor(turns));
+            if (depth) {
+                segment.set(own_value(ScatterQuantity::SPACED), value_of(to.z, reach_of(ScatterQuantity::SPACED, seconds)));
+            }
+        } else {
+            for (size_t axis = 0; axis < axes; ++axis) {
+                const float place = to[static_cast<int>(axis)];
+                if (const auto quantity = bound(axis)) {
+                    segment.set(own_value(*quantity), value_of(place, reach_of(*quantity, seconds)));
+                } else if (hand || !std::isnan(held[3 + axis])) {
+                    held[3 + axis] = place;
+                } else {
+                    held[axis] = place - bases[axis][number];
+                }
+            }
+        }
+        segment.set(hand_key(), held);
+        place_points();
+        return true;
+    }
+
+    /** Let go of what was done by hand to grains: their places in the space, and the values they own for the quantities the axes are bound to. */
+    void release(const std::vector<size_t>& numbers)
+    {
+        const auto list = grains();
+        if (!list) {
+            return;
+        }
+        for (const size_t number : numbers) {
+            if (number >= list->size()) {
+                continue;
+            }
+            auto& segment = (*list)[number];
+            segment.set(hand_key(), k_unhanded);
+            for (size_t axis = 0; axis < k_axes; ++axis) {
+                if (const auto quantity = bound(axis)) {
+                    segment.set(own_value(*quantity), std::numeric_limits<double>::quiet_NaN());
+                }
+            }
+        }
+        place_points();
     }
 
     [[nodiscard]] std::optional<size_t> taken_index() const
@@ -1398,6 +1712,9 @@ struct GrainView::State {
 
     void hover(glm::vec2 at)
     {
+        if (dragging) {
+            return;
+        }
         const auto found = spot_under(at);
         const std::optional<size_t> index = found ? std::optional(found->first) : std::nullopt;
         if (index == hovered) {
@@ -1448,6 +1765,25 @@ struct GrainView::State {
         });
     }
 
+    /** What each axis of the space is placed by, in words: across, up, then in depth. */
+    [[nodiscard]] std::array<std::string, k_axes> axis_names() const
+    {
+        if (as_stage) {
+            return { "place round the outputs", "weight, out from the middle", "spacing" };
+        }
+        std::array<std::string, k_axes> out;
+        for (size_t axis = 0; axis < k_axes; ++axis) {
+            if (const auto quantity = bound(axis)) {
+                out[axis] = std::format("own {}", Reflect::enum_to_string(*quantity));
+            } else if (axis < browse->measures.size()) {
+                out[axis] = measure_name(browse->measures[axis]);
+            } else {
+                out[axis] = axis == 2 ? "later in the sound" : "order";
+            }
+        }
+        return out;
+    }
+
     void build_space(glm::uvec2 extent)
     {
         if (!space_surface) {
@@ -1466,9 +1802,10 @@ struct GrainView::State {
         turn();
 
         const auto metrics = View::Metrics::of(surface);
-        const std::string across = browse->measures.empty() ? std::string("order") : measure_name(browse->measures[0]);
-        const std::string up = browse->measures.size() < 2 ? std::string("order") : measure_name(browse->measures[1]);
-        space_names = std::format("{}|{}|{}", across, up, depth);
+        const auto named = axis_names();
+        const std::string& across = named[0];
+        const std::string& up = named[1];
+        space_names = std::format("{}|{}|{}|{}", across, up, named[2], depth);
 
         auto frame = Forma::create_element<float>(surface,
             [](const float&, std::vector<uint8_t>& out, Forma::Element&) {
@@ -1514,14 +1851,14 @@ struct GrainView::State {
         if (depth) {
             name_in_space(metrics, { 1.05F, -1.0F, -1.0F }, across + " >", Common::palette().text);
             name_in_space(metrics, { -1.0F, 1.08F, -1.0F }, "^ " + up, Common::palette().text);
-            name_in_space(metrics, { -1.0F, -1.0F, 1.12F }, "later in the sound >", Common::palette().text);
-            name_in_space(metrics, { 0.0F, -1.35F, 0.0F }, "middle drag turns, wheel goes nearer, hover hears, press takes",
+            name_in_space(metrics, { -1.0F, -1.0F, 1.12F }, named[2] + " >", Common::palette().text);
+            name_in_space(metrics, { 0.0F, -1.35F, 0.0F }, "drag moves a grain, shift drag hands it over, middle drag turns, wheel goes nearer, hover hears, press takes",
                 Common::palette().faded);
         } else {
             constexpr float k_flat_text = 1.0F;
             name_in_space(metrics, { 0.0F, -1.1F, 0.0F }, across + " >", Common::palette().text, k_flat_text);
             name_in_space(metrics, { -0.8F, 1.13F, 0.0F }, "^ " + up, Common::palette().text, k_flat_text);
-            name_in_space(metrics, { 0.0F, -1.2F, 0.0F }, "hover hears, press takes", Common::palette().faded, k_flat_text);
+            name_in_space(metrics, { 0.0F, -1.2F, 0.0F }, "drag moves a grain, shift drag hands it over, hover hears, press takes", Common::palette().faded, k_flat_text);
         }
 
         const uint32_t id = surface.add(Forma::Element {}
@@ -1597,6 +1934,32 @@ struct GrainView::State {
         ctx.on_press(id, IO::MouseButtons::Left, [weak = self](uint32_t, glm::vec2 at) {
             if (const auto held = weak.lock()) {
                 held->take(at);
+            }
+        });
+        ctx.on_drag_begin(id, IO::MouseButtons::Left, [weak = self](uint32_t, glm::vec2 at) {
+            if (const auto held = weak.lock()) {
+                const auto found = held->spot_under(at);
+                held->dragging = found ? std::optional<size_t>(found->first) : std::nullopt;
+            }
+        });
+        ctx.on_drag(id, IO::MouseButtons::Left, [weak = self](uint32_t, glm::vec2 at) {
+            const auto held = weak.lock();
+            if (!held || !held->dragging || !held->space_surface || *held->dragging >= held->spots->size()) {
+                return;
+            }
+            const auto view = held->view();
+            const auto ray = Kinesis::ray_through(at, view);
+            const auto facing = -Kinesis::ray_through(glm::vec2(0.0F), view).direction;
+            const auto along = Kinesis::ray_plane_parameter(ray, (*held->spots)[*held->dragging], facing);
+            if (!along) {
+                return;
+            }
+            held->move(*held->dragging, ray.origin + ray.direction * *along,
+                has_flag(held->space_surface->ctx().modifiers(), IO::Modifiers::Shift));
+        });
+        ctx.on_drag_end(id, IO::MouseButtons::Left, [weak = self](uint32_t, glm::vec2) {
+            if (const auto held = weak.lock()) {
+                held->dragging.reset();
             }
         });
         ctx.on_drag_begin(id, IO::MouseButtons::Middle, [weak = self](uint32_t, glm::vec2 at) {
@@ -1919,6 +2282,7 @@ struct GrainView::State {
                       state.stage->draw();
                   }
               }) },
+            { .name = "release", .run = act([](State& state) { state.release(state.chosen()); }) },
             { .name = "keep", .run = act([](State& state) { state.list_of(true); }) },
             { .name = "drop", .run = act([](State& state) { state.list_of(false); }) },
             { .name = "clear", .run = act([](State& state) { state.stage->select({}); }) },
@@ -1984,9 +2348,8 @@ struct GrainView::State {
             layout(extent);
         }
         if (space_surface && space_surface->is_open()) {
-            const std::string names = std::format("{}|{}|{}",
-                browse->measures.empty() ? std::string("order") : measure_name(browse->measures[0]),
-                browse->measures.size() < 2 ? std::string("order") : measure_name(browse->measures[1]), depth);
+            const auto named = axis_names();
+            const std::string names = std::format("{}|{}|{}|{}", named[0], named[1], named[2], depth);
             const auto space_extent = space_surface->extent();
             if (space_extent.x > 0 && space_extent.y > 0 && (space_extent != space_built || names != space_names)) {
                 build_space(space_extent);
@@ -2007,7 +2370,7 @@ struct GrainView::State {
             selecting = now;
             layout(extent);
         }
-        if (depth != spots_deep) {
+        if (depth != spots_deep || (measured.rows() > 0 && spot_key() != spots_for)) {
             place_points();
         }
         stage->draw();
@@ -2168,6 +2531,26 @@ void GrainView::set_depth(bool deep) { m_state->depth = deep; }
 bool GrainView::depth() const { return m_state->depth; }
 
 void GrainView::point_at(std::optional<size_t> number) { m_state->hovered = number; }
+
+void GrainView::bind(size_t axis, std::optional<ScatterQuantity> quantity) { m_state->bind(axis, quantity); }
+
+std::optional<ScatterQuantity> GrainView::bound(size_t axis) const { return m_state->bound(axis); }
+
+void GrainView::as_stage(bool on) { m_state->as_stage = on; }
+
+bool GrainView::staged() const { return m_state->as_stage; }
+
+std::optional<glm::vec3> GrainView::spot(size_t number) const
+{
+    if (number >= m_state->spots->size()) {
+        return std::nullopt;
+    }
+    return (*m_state->spots)[number];
+}
+
+bool GrainView::move(size_t number, glm::vec3 to, bool hand) { return m_state->move(number, to, hand); }
+
+void GrainView::release(const std::vector<size_t>& numbers) { m_state->release(numbers); }
 
 void GrainView::tint_by(TintedBy by) { m_state->tint = by; }
 

@@ -43,15 +43,20 @@ enum class TintedBy : uint8_t {
  *   used, how far followed grains stray and the voices of the pool, with "cut" and "follow".
  * - "scatter", beside the arrangement: the level and speed grains are sounded at, whether the arrangement loops, and
  *   the whole ScatterTransformerConfig, steps added and removed in place, with "hear" and "render".
- * - "space", below them: the measures that place the grains in the space's window, and whether it has depth.
+ * - "space", below them: the measures that place the grains in the space's window, whether it has depth, which axes are
+ *   placed by a value grains own instead of a measure, and whether the space is the sound field.
  * - "selection", between the scatter and the space while grains are selected on the stage: where they were cut and
  *   land, their levels and measures, with "hear", "follow here", "keep" (a new list of them), "drop" (a new list of the
  *   rest) and "clear".
  * Of each only what is read is shown, and a selected row says on the stage what it changes. In a window of its own, a
  * space with a point for each grain, placed across by the first measure of browse(), up by the second and in depth by
  * where it lies in the source, in the colour the waveform gives its stretch. A middle drag turns the space and the
- * wheel goes nearer. Hovering a point sounds its grain and stands cards facing the eye beside it; pressing takes it.
- * With "depth" off the space lies flat instead.
+ * wheel goes nearer. Hovering a point sounds its grain and stands cards facing the eye beside it; pressing takes it;
+ * dragging moves it. A drag writes the value the place stands for to the grain as its own where an axis is bound to a
+ * quantity (bind(), or the sound field of as_stage(), where the angle is the place round the outputs and the distance
+ * the weight), so a grain placed by hand is arranged by hand and the scatter's step of that quantity takes what it was
+ * given. Where a measure places the axis a drag only moves the grain from the measure's place, and a Shift drag hands it
+ * over to where it is put; "release" in the selection pane lets go of both. With "depth" off the space lies flat instead.
  *
  * - "cut" makes windows of the source, a grain length long a hop apart, its grain list named "grains", in place of
  *   the one before, and uses that list. Changing the grain length or the hop cuts again and leaves the list used.
@@ -137,6 +142,55 @@ public:
      *        Numbers past the grains are ignored. Cards stand only where the space has depth.
      */
     void point_at(std::optional<size_t> number);
+
+    /**
+     * @brief Place the grains of an axis of the space by the value they own for a quantity, or by a measure.
+     * @param axis 0 across, 1 up, 2 in depth; others are ignored.
+     * @param quantity The quantity whose own_value places each grain, a grain with none standing where the scatter drawn
+     *        puts it for that quantity, or at the low edge where the scatter has none. With nothing the measures of
+     *        browse() place the axis again: the first across, the second up, and a third in depth, or where the grain
+     *        lies in the source where there is none. Leaves the stage.
+     *
+     * A quantity's values span 0 to four grain lengths for SPACED, SPLICED and TRAILED, 0 to 1 for SPREAD and SHAPED,
+     * and 0 to 2 for WEIGHED, from one edge of the space to the other; values outside them stand at the edge.
+     */
+    void bind(size_t axis, std::optional<ScatterQuantity> quantity);
+
+    /** @brief What an axis is placed by, or nothing where a measure places it. The stage binds all three. */
+    [[nodiscard]] std::optional<ScatterQuantity> bound(size_t axis) const;
+
+    /**
+     * @brief Make the space the sound field, or give it back to the bindings it had.
+     *
+     * On, a grain's place round the outputs (SPREAD) is the angle it stands at, its WEIGHED weight the distance from the
+     * middle, with the whole weight span 0 to 2 across a radius, and its SPACED spacing is its place in depth. Off, each
+     * axis is placed by what bind() left it.
+     */
+    void as_stage(bool on);
+
+    [[nodiscard]] bool staged() const;
+
+    /** @brief Where a grain stands in the space, in the units of its box, from -1 to 1. Nothing for a number past the grains or before they are measured. */
+    [[nodiscard]] std::optional<glm::vec3> spot(size_t number) const;
+
+    /**
+     * @brief Put a grain at a place in the space, as dragging it there does.
+     *
+     * The place is held inside the box, and its depth is 0 where the space lies flat. On an axis bound to a quantity the
+     * value that place stands for is written to the grain as its own, so the scatter's step of that quantity takes it
+     * and it outlasts every run. On an axis a measure places, the grain is moved from the measure's place by the
+     * difference, which changes no sound; with @p hand it is handed over instead, standing where it was put whatever
+     * the measure says, and a grain handed over stays so until released.
+     * @return False, changing nothing, for a number past the grains.
+     */
+    bool move(size_t number, glm::vec3 to, bool hand = false);
+
+    /**
+     * @brief Let go of what was done to grains by hand: how far they were moved and where they were handed over to in
+     *        the space, and the values they own for the quantities the axes are bound to, which the scatter's steps
+     *        give them again. Numbers past the grains are ignored.
+     */
+    void release(const std::vector<size_t>& numbers);
 
     /** @brief What the colour of a grain says. The stage's strips and the space follow. PLACE to begin with. */
     void tint_by(TintedBy by);
