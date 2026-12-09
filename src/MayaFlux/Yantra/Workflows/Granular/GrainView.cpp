@@ -6,6 +6,7 @@
 #include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Kinesis/Spatial/HitTest.hpp"
 #include "MayaFlux/Kinesis/Stochastic/Stochastic.hpp"
+#include "MayaFlux/Kinesis/Viewport/ViewpointOperations.hpp"
 #include "MayaFlux/Kriya/SamplingPipeline.hpp"
 #include "MayaFlux/Kriya/SlicePattern.hpp"
 #include "MayaFlux/Portal/Forma/Forma.hpp"
@@ -33,6 +34,21 @@ namespace {
     constexpr uint32_t k_release_frames = 240;
     constexpr float k_point_pixels = 6.0F;
     constexpr float k_space_fov = 0.9F;
+    constexpr float k_space_near_plane = 0.05F;
+    constexpr float k_space_far_plane = 100.0F;
+    constexpr float k_space_nearest = 1.2F; ///< The least the eye comes to what it turns about
+    constexpr float k_space_farthest = 12.0F;
+
+    /** The eye the space opens on, at yaw 0.7, pitch 0.35 and distance 4.6 from the origin. */
+    Kinesis::Viewpoint opening_viewpoint()
+    {
+        constexpr float yaw = 0.7F;
+        constexpr float pitch = 0.35F;
+        constexpr float distance = 4.6F;
+        const glm::vec3 eye = distance * glm::vec3(std::cos(pitch) * std::sin(yaw), std::sin(pitch), std::cos(pitch) * std::cos(yaw));
+        return { glm::inverse(glm::lookAt(eye, glm::vec3(0.0F), glm::vec3(0.0F, 1.0F, 0.0F))),
+            Kinesis::frustum_from_fov(k_space_fov, 1.0, k_space_near_plane, k_space_far_plane) };
+    }
     constexpr float k_space_reach = 0.012F; ///< How near the pointer's ray a point is hit, per unit of the camera's distance
     constexpr float k_space_far = 1.0e9F; ///< The depth the space is hit at where no point is
     constexpr float k_card_width = 0.3F; ///< In a card's own units, which k_space_text scales into the space's
@@ -300,14 +316,13 @@ struct GrainView::State {
     std::vector<std::optional<size_t>> card_grains; ///< The grain each card shows
     std::vector<size_t> carded;
     std::vector<uint32_t> space_ids;
-    float yaw { 0.7F };
-    float pitch { 0.35F };
-    float distance { 4.6F };
+    Kinesis::Viewpoint eye { opening_viewpoint() }; ///< Where the space is seen from, turning about the pivot
+    glm::vec3 pivot { 0.0F }; ///< What the eye turns about; a Shift middle drag moves it with the eye
     bool depth { true }; ///< Whether the space places grains in depth and turns, or lies flat and faces the eye
     bool spots_deep { true }; ///< What spots were placed for
     std::optional<size_t> card_centre; ///< The grain the cards stand beside
     std::optional<Forma::Mapped<std::vector<Kakshya::LineVertex>>> leaders; ///< A line from each card to its grain
-    std::tuple<float, float, float, glm::uvec2, std::vector<size_t>> leaders_for {};
+    std::tuple<glm::mat4, glm::uvec2, std::vector<size_t>> leaders_for {};
     std::optional<glm::vec2> turning; ///< Where a middle drag turning the space was last
     glm::uvec2 built {};
     uint32_t anchor {};
@@ -1172,8 +1187,13 @@ struct GrainView::State {
             const auto flat = Kinesis::ortho(-k_flat_reach, k_flat_reach, -k_flat_reach, k_flat_reach, 0.1F, 10.0F);
             return { .view = facing.view, .projection = flat.projection };
         }
-        const glm::vec3 eye = distance * glm::vec3(std::cos(pitch) * std::sin(yaw), std::sin(pitch), std::cos(pitch) * std::cos(yaw));
-        return Kinesis::look_at_perspective(eye, glm::vec3(0.0F), k_space_fov, aspect, 0.05F, 100.0F);
+        return Kinesis::view_from_frustum(eye.first, eye.second, aspect);
+    }
+
+    /** How far the eye is from what it turns about. */
+    [[nodiscard]] float reach() const
+    {
+        return glm::distance(glm::vec3(eye.first[3]), pivot);
     }
 
     void turn()
@@ -1185,7 +1205,7 @@ struct GrainView::State {
 
     [[nodiscard]] std::optional<std::pair<size_t, float>> spot_under(glm::vec2 screen) const
     {
-        const float tolerance = depth ? k_space_reach * distance : k_flat_tolerance;
+        const float tolerance = depth ? k_space_reach * reach() : k_flat_tolerance;
         const auto hit = Kinesis::ray_nearest(*spots, Kinesis::ray_through(screen, view()), tolerance);
         if (!hit) {
             return std::nullopt;
@@ -1342,7 +1362,7 @@ struct GrainView::State {
         if (!leaders || !space_surface) {
             return;
         }
-        const std::tuple<float, float, float, glm::uvec2, std::vector<size_t>> now { yaw, pitch, distance, space_surface->extent(), carded };
+        const std::tuple<glm::mat4, glm::uvec2, std::vector<size_t>> now { eye.first, space_surface->extent(), carded };
         if (now == leaders_for) {
             return;
         }
@@ -1578,8 +1598,15 @@ struct GrainView::State {
             }
             const glm::vec2 moved = at - *held->turning;
             held->turning = at;
-            held->yaw -= moved.x * 2.0F;
-            held->pitch = std::clamp(held->pitch - moved.y * 2.0F, -1.45F, 1.45F);
+            if (has_flag(held->space_surface->ctx().modifiers(), IO::Modifiers::Shift)) {
+                const float aspect = static_cast<float>(held->space_surface->extent().x) / static_cast<float>(std::max(held->space_surface->extent().y, 1U));
+                const float scale = held->reach() * std::tan(k_space_fov * 0.5F);
+                const glm::vec3 before(held->eye.first[3]);
+                held->eye = Kinesis::translate_viewpoint(held->eye, { -moved.x * scale * aspect, -moved.y * scale, 0.0F });
+                held->pivot += glm::vec3(held->eye.first[3]) - before;
+            } else {
+                held->eye = Kinesis::rotate_viewpoint_about(held->eye, held->pivot, -moved.x * 2.0F, moved.y * 2.0F);
+            }
             held->turn();
         });
         ctx.on_drag_end(id, IO::MouseButtons::Middle, [weak = self](uint32_t, glm::vec2) {
@@ -1589,7 +1616,8 @@ struct GrainView::State {
         });
         ctx.on_scroll(id, [weak = self](uint32_t, glm::vec2, double, double dy) {
             if (const auto held = weak.lock(); held && held->depth) {
-                held->distance = std::clamp(held->distance * static_cast<float>(std::pow(0.9, dy)), 1.2F, 12.0F);
+                held->eye = Kinesis::scale_viewpoint_distance(
+                    held->eye, held->pivot, static_cast<float>(std::pow(0.9, dy)), k_space_nearest, k_space_farthest).first;
                 held->turn();
             }
         });

@@ -236,7 +236,10 @@ MAYAFLUX_API void interpolate_cubic(std::span<const double> src,
  * ratio and factor of 1 give the source back.
  *
  * It needs a sound with one pitch at a time and a contour that follows it; an
- * octave error in the contour is heard.
+ * octave error in the contour is heard. A sound with no pulses, such as a steady
+ * sum of sines, is heard at the common divisor of the pitches before and after
+ * (220 Hz moved to 330 Hz is heard at 110 Hz); on a pulse train, as a voice is,
+ * the pitch is the one asked for.
  *
  * @param data           Input span
  * @param positions      Sample indices of the contour points, ascending, in data's own sample rate

@@ -50,6 +50,27 @@ namespace MayaFlux::Kinesis {
     const Viewpoint& view, const glm::vec3& point, float fraction);
 
 /**
+ * @brief Scale the eye's distance from a point, within limits, keeping orientation.
+ *
+ * The eye moves along the line to @p centre until its distance is @p factor
+ * times the present one, held to [nearest, farthest]; nearest wins if the limits
+ * cross, and a factor of 0 or less goes to nearest. The eye never reaches the
+ * point, so nearest must be positive. The frustum is untouched, so an orthographic
+ * window is scaled by the returned ratio, as scale_viewpoint_window does.
+ *
+ * @param view     Viewpoint to start from.
+ * @param centre   Point the distance is measured to.
+ * @param factor   New distance over the present one.
+ * @param nearest  Least distance allowed.
+ * @param farthest Greatest distance allowed.
+ * @return The moved viewpoint, and the new distance over the old (1 if nothing
+ *         moved, including when the eye is at @p centre).
+ */
+[[nodiscard]] MAYAFLUX_API std::pair<Viewpoint, float> scale_viewpoint_distance(
+    const Viewpoint& view, const glm::vec3& centre,
+    float factor, float nearest, float farthest);
+
+/**
  * @brief Scale the frustum window, keeping what is imaged at @p ndc there.
  *
  * @param view   Viewpoint to start from.
