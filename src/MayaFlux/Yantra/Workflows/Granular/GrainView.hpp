@@ -56,9 +56,13 @@ enum class TintedBy : uint8_t {
  * quantity (bind(), or the sound field of as_stage(), where the angle is the place round the outputs and the distance
  * the weight), so a grain placed by hand is arranged by hand and the scatter's step of that quantity takes what it was
  * given. Where a measure places the axis a drag only moves the grain from the measure's place, and a Shift drag hands it
- * over to where it is put; "release" in the selection pane lets go of both. A Ctrl drag from one point to another connects
- * the two, "connect nearest" connects each selected grain to those nearest it by the space's measures and "disconnect"
- * takes the connections away; connections are lines in the space, and a LINKED order and the TRAILED step follow them. With "depth" off the space lies flat instead.
+ * over to where it is put; "release" in the selection pane lets go of both. A point under the pointer grows a ring with a
+ * port beside it, and a drag from the port, or a Ctrl drag from the point, to another point connects the two. A drag
+ * across empty space draws a rectangle and selects the grains inside it, a Shift press adds a point to the selection or
+ * takes it out, and a press where no point lies clears it. "connect nearest" connects each selected grain to those
+ * nearest it by the space's measures, "disconnect" takes the connections away and "walk" plays along them; connections
+ * are lines in the space, and a LINKED order and the TRAILED step follow them. As the sound field the space shows the
+ * rings of the weights 1 and 2 and a spoke at the place of each output. With "depth" off the space lies flat instead.
  *
  * - "cut" makes windows of the source, a grain length long a hop apart, its grain list named "grains", in place of
  *   the one before, and uses that list. Changing the grain length or the hop cuts again and leaves the list used.
@@ -229,6 +233,13 @@ public:
      * @return The list, or null for a number past the grains.
      */
     std::shared_ptr<std::vector<Kakshya::RegionSegment>> walk(size_t from, size_t count = 64);
+
+    /**
+     * @brief Select the grains whose points lie inside a rectangle across the space's window, as a drag across empty
+     *        space does: corners in the window's own units, from -1 to 1 with up positive, in place of the grains
+     *        selected or, with @p more, added to them. A grain behind the eye is never inside.
+     */
+    void select_within(glm::vec2 a, glm::vec2 b, bool more = false);
 
     /** @brief What the colour of a grain says. The stage's strips and the space follow. PLACE to begin with. */
     void tint_by(TintedBy by);
