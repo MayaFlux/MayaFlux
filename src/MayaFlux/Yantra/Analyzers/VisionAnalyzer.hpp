@@ -426,6 +426,7 @@ private:
     std::shared_ptr<GpuDispatchRecorder> m_track_input_recording;
     std::shared_ptr<TextureExecutionContext> m_track_input;
     std::vector<glm::vec2> m_track_points;
+    uint32_t m_track_trial { 0 };
     bool m_track_pending { false };
 
     std::shared_ptr<Core::VKImage> m_upload_image;

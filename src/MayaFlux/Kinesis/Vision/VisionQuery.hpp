@@ -78,11 +78,20 @@ struct FindElementsParams {
  * peaks and region on the first frame, and again after a reset while none have
  * been found. At most 256 points are followed, the strongest keypoints when
  * more are detected; harris and peaks decide how they are spread.
+ *
+ * Detected points are on trial at first, since a camera's first frames are
+ * often dim, still settling or not yet of the scene, and a point picked from
+ * such a frame is never seen again. If at the end of the trial fewer than half
+ * are visible, they are picked again and their ids start over. A pick that
+ * holds is kept from then on, however long it is hidden. Named points are never
+ * replaced.
  */
 struct AppearanceTrackParams {
     std::vector<glm::vec2> points;
     /** Least probability of being visible at which a point counts as tracked. */
     float visibility_threshold { 0.8F };
+    /** Frames of the trial detected points are on. 0 keeps the first pick. */
+    uint32_t confirm_after { 12 };
 };
 
 /**

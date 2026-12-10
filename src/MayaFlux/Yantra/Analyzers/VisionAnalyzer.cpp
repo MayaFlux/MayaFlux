@@ -180,6 +180,7 @@ void VisionAnalyzer::reset()
         m_tracker->reset();
     }
     m_track_points.clear();
+    m_track_trial = 0;
     m_run = {};
     m_results = std::make_shared<const std::vector<Kinesis::Vision::VisionResult>>();
 }
@@ -802,6 +803,7 @@ bool VisionAnalyzer::run_track_lane(
         if (changed) {
             m_tracker->reset();
             m_track_points.clear();
+            m_track_trial = 0;
         }
 
         if (params.points.size() > m_track_points.size()) {
@@ -820,6 +822,7 @@ bool VisionAnalyzer::run_track_lane(
                     found.push_back(strongest[i].position);
                 }
                 m_tracker->add_points(found);
+                m_track_trial = params.confirm_after;
             }
         }
 
@@ -840,6 +843,11 @@ bool VisionAnalyzer::run_track_lane(
             std::this_thread::yield();
         tracks = m_tracker->collect(params.visibility_threshold).value_or(std::vector<Kinesis::Vision::TrackResult> {});
         m_track_pending = false;
+        if (m_track_trial > 0 && !tracks.empty() && --m_track_trial == 0) {
+            const auto visible = std::ranges::count_if(tracks, [](const auto& track) { return track.tracked; });
+            if (static_cast<size_t>(visible) * 2 < tracks.size())
+                m_tracker->reset();
+        }
     }
 
     Kinesis::Vision::VisionResult result;

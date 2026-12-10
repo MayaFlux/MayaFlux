@@ -606,7 +606,9 @@ query.track_objects = TrackObjectsParams {
 };
 ```
 
-The points are positions in the frame, as fractions of it: a click, the corners of a box from `FindElements`. Append to the list and the new points join while the old ones carry on; change it any other way and tracking starts again from the new list. Leave it empty and the points are the keypoints found on the first frame, using the `harris`, `peaks` and `region` of the same parameters. Up to 256 points are followed.
+The points are positions in the frame, as fractions of it: a click, the corners of a box from `FindElements`. Append to the list and the new points join while the old ones carry on; change it any other way and tracking starts again from the new list. Leave it empty and the points are the keypoints found using the `harris`, `peaks` and `region` of the same parameters. Up to 256 points are followed.
+
+A camera's first frames are often dim, still settling, or not yet of what you are pointing at, and a point picked from such a frame is never seen again. So detected points start on trial: after `confirm_after` frames (12 by default) they are picked again, with new ids, if fewer than half are visible. A pick that holds is kept from then on, however long something covers it. Set `confirm_after` to 0 to keep the first pick. Points you name are never replaced.
 
 The tracks come back as the same `TrackResult` as before, so everything that reads tracks reads these. Two differences: a hidden point stays in the list, with `tracked` false and its position a guess, and `error` is 1 minus the probability that the point is visible. `visibility_threshold` (0.8) is where `tracked` turns false.
 
