@@ -15,16 +15,16 @@
  *        extracts nothing. All pixel work runs on the GPU, the host only
  *        packs the analysis into buffers and dispatches.
  *
- * Extractor<shared_ptr<SignalSourceContainer>, vector<DataVariant>>,
- * like VisionAnalyzer is an Analyzer. extract_implementation reads the
- * VisionAnalysis facet VisionAnalyzer writes and runs the method selected by
- * VisionExtractMode, so a VisionAnalyzer -> VisionExtractor chain needs no
- * adapter. mask() alone stays outside that
+ * Extractor<shared_ptr<SignalSourceContainer>, shared_ptr<SignalSourceContainer>>.
+ * extract_implementation reads the VisionAnalysis facet VisionAnalyzer writes
+ * and runs the method selected by VisionExtractMode, so a VisionAnalyzer ->
+ * VisionExtractor chain needs no adapter. mask() alone stays outside that
  * path: it needs the VisionGpuExecutor that owns the label buffer.
  */
 
 namespace MayaFlux::Kakshya {
 class SignalSourceContainer;
+class TextureContainer;
 }
 
 namespace MayaFlux::Yantra {
@@ -167,20 +167,24 @@ MF_DESCRIBE(VisionExtractorConfig)
  * Thresholds and sizes used by the operation path are in VisionExtractorConfig;
  * the direct methods take only the data and the dimensions of what they read or write.
  *
+ * In a chain, a mode that makes an image answers it as the data: a
+ * TextureContainer holding it on the GPU, so the next operation reads that image
+ * and not the frame it was made from. The analysis in the facets still describes
+ * the frame it was taken on, without a layer. When there is nothing to make an
+ * image from, the data is empty. A mode that reads numbers back passes the data
+ * on as it came. Either way VisionExtraction in the facets says what was made.
+ *
  * Image-producing methods share one output slot, so a returned image stays
  * valid only until the next call that produces an image of the same size.
  * Hold on to a result by using it (display, copy) before extracting again.
  */
 class VisionExtractor
-    : public Extractor<std::shared_ptr<Kakshya::SignalSourceContainer>, std::vector<Kakshya::DataVariant>> {
+    : public Extractor<std::shared_ptr<Kakshya::SignalSourceContainer>, std::shared_ptr<Kakshya::SignalSourceContainer>> {
 public:
     using supports = Supports<VisionExtractorConfig>;
 
     /** @brief Runs on the GPU through Vulkan compute. */
     static constexpr Target target = targets::vulkan;
-
-    /** @brief A chain keeps its container and merges this step's facets, as for a FunctionalOperation. */
-    static constexpr bool annotates = true;
 
     MAYAFLUX_API explicit VisionExtractor(VisionExtractorConfig config = {});
 
@@ -359,6 +363,9 @@ private:
         uint32_t mode, float gain,
         uint32_t source_w, uint32_t source_h);
 
+
+    /** @brief The image the last image-producing chain step answered, as a container. */
+    std::shared_ptr<Kakshya::TextureContainer> m_held;
 
     /**
      * @brief The two contexts every method shares, one shader swapped in per

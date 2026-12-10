@@ -483,6 +483,26 @@ You can steer which things count. `VisionAnalysisContext` narrows the tracked su
 
 Image-producing methods share one output slot per size, so a returned image stays valid only until the next call that makes an image of the same size. Use it (display it, copy it) before extracting again.
 
+### Chaining images
+
+An extractor mode that makes an image answers it as the chain's data, in a
+`TextureContainer` that holds it on the GPU. The next operation reads that image,
+so a crop can be analyzed or extracted from again:
+
+```cpp
+// source: a TextureContainer, VideoStreamContainer or WindowContainer
+const auto closer = matrix->with(source)
+    .then<VisionAnalyzer>("analyze")
+    .then<VisionExtractor>("extract")
+    .then<VisionAnalyzer>("analyze")
+    .to_io();
+```
+
+The analysis already in the facets still describes the frame it was taken on. A
+mode that reads numbers back passes the data on unchanged. A CPU accessor on the
+container downloads the pixels, so nothing is read back until something asks.
+`TextureContainer::holding` puts an image of your own into a container the same way.
+
 ### An example: cutting out skin
 
 A colour range in HSV, run through the analyzer, with the largest element lifted out two ways. The full window shows the pixel-precise mask on black, so only the hand, arm or face remains. A corner shows the same element rebuilt from its contour polygon, holes included.

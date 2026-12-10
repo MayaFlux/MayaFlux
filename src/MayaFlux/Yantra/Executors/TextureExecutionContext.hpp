@@ -608,6 +608,9 @@ private:
     {
         const uint32_t layers = container.get_layer_count();
         const bool array = layers > 1;
+        if (!array && container.is_held(layer))
+            return container.to_image(layer);
+
         const ImageKey key {
             .width = container.get_width(),
             .height = container.get_height(),

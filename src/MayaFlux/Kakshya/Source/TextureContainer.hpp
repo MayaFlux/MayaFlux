@@ -112,6 +112,29 @@ public:
     [[nodiscard]] std::shared_ptr<Core::VKImage> to_image(uint32_t layer = 0) const;
 
     /**
+     * @brief Whether @p layer is held on the GPU: its image is the content, and a
+     *        CPU accessor downloads it first.
+     */
+    [[nodiscard]] bool is_held(uint32_t layer = 0) const;
+
+    /**
+     * @brief A container holding @p image as its one layer, where it is.
+     *
+     * Nothing is copied. to_image() gives the same image back, and the pixels are
+     * downloaded only when a CPU accessor asks for them. The container takes a
+     * hold of its own on the image and releases it when destroyed. Whoever drew
+     * the image may draw into it again, and the container then holds the newer
+     * content: copy a layer, as TextureCollection does, to keep one.
+     *
+     * @param image An initialised 2D image of one layer in a format ImageFormat names.
+     * @param reuse A container holding() returned before. When it holds @p image it is
+     *        returned again, its old pixels dropped; otherwise it is left alone.
+     * @return Null for an image that does not qualify.
+     */
+    [[nodiscard]] static std::shared_ptr<TextureContainer> holding(
+        const std::shared_ptr<Core::VKImage>& image, std::shared_ptr<TextureContainer> reuse = nullptr);
+
+    /**
      * @brief Upload all layers as a Vulkan 2D array texture.
      *
      * Concatenates pixel data from all layers in order (layer 0 first) and

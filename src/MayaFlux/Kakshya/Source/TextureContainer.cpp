@@ -68,9 +68,11 @@ TextureContainer::TextureContainer(uint32_t width, uint32_t height, ImageFormat 
 
     m_ready_for_processing.store(true);
 
-    MF_INFO(Journal::Component::Kakshya, Journal::Context::ContainerProcessing,
-        "TextureContainer created: {}x{} layers={} fmt={} bpp={}",
-        m_width, m_height, m_data.size(), static_cast<int>(m_format), m_bpp);
+    if (layers.value > 0) {
+        MF_INFO(Journal::Component::Kakshya, Journal::Context::ContainerProcessing,
+            "TextureContainer created: {}x{} layers={} fmt={} bpp={}",
+            m_width, m_height, m_data.size(), static_cast<int>(m_format), m_bpp);
+    }
 }
 
 TextureContainer::TextureContainer(const std::shared_ptr<Core::VKImage>& image, ImageFormat format)
@@ -135,6 +137,36 @@ uint32_t TextureContainer::append_image_layer(std::shared_ptr<Core::VKImage> ima
     setup_dimensions();
     update_processing_state(ProcessingState::READY);
     return layer;
+}
+
+bool TextureContainer::is_held(uint32_t layer) const
+{
+    return layer < m_cpu_stale.size() && m_cpu_stale[layer].load(std::memory_order_acquire);
+}
+
+std::shared_ptr<TextureContainer> TextureContainer::holding(
+    const std::shared_ptr<Core::VKImage>& image, std::shared_ptr<TextureContainer> reuse)
+{
+    if (!image || !image->is_initialized() || image->get_array_layers() != 1)
+        return nullptr;
+
+    if (reuse && reuse->layer_image(0) == image) {
+        reuse->hold_layer(0);
+        return reuse;
+    }
+
+    const auto format = TextureLoom::from_vulkan_format(image->get_format());
+    if (!format) {
+        MF_ERROR(Journal::Component::Kakshya, Journal::Context::ContainerProcessing,
+            "TextureContainer::holding image format {} has no ImageFormat", static_cast<int>(image->get_format()));
+        return nullptr;
+    }
+
+    std::shared_ptr<TextureContainer> out(
+        new TextureContainer(image->get_width(), image->get_height(), *format, LayerCount { 0 }));
+    TextureLoom::instance().retain_image(image);
+    out->append_image_layer(image);
+    return out;
 }
 
 std::shared_ptr<Core::VKImage> TextureContainer::layer_image(uint32_t layer) const

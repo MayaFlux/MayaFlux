@@ -212,6 +212,9 @@ MF_DESCRIBE(VisionAnalysis)
 /**
  * @brief Facet key for the frame a VisionAnalysis applies to, carried in a
  *        Datum's facets beside the analysis.
+ *
+ * Operations read it before the data. One that makes a new image removes it and
+ * answers that image as the data.
  */
 MAYAFLUX_API const Facet<std::shared_ptr<Core::VKImage>>& vision_frame();
 

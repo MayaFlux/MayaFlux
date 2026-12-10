@@ -1,5 +1,6 @@
 #include "VisionExtractor.hpp"
 
+#include "MayaFlux/Kakshya/Source/TextureContainer.hpp"
 #include "MayaFlux/Kakshya/Utils/ContainerUtils.hpp"
 #include "MayaFlux/Kakshya/Utils/DataUtils.hpp"
 #include "MayaFlux/Kinesis/Vision/PoseFollow.hpp"
@@ -62,6 +63,28 @@ namespace {
         uint32_t count, width, height;
     };
 
+    [[nodiscard]] bool makes_image(VisionExtractMode mode)
+    {
+        switch (mode) {
+        case VisionExtractMode::Crop:
+        case VisionExtractMode::Patches:
+        case VisionExtractMode::Crops:
+        case VisionExtractMode::Silhouettes:
+        case VisionExtractMode::Equalize:
+        case VisionExtractMode::Expose:
+        case VisionExtractMode::Edges:
+        case VisionExtractMode::MotionMask:
+        case VisionExtractMode::Annotate:
+            return true;
+        case VisionExtractMode::Sample:
+        case VisionExtractMode::SampleRegions:
+        case VisionExtractMode::SamplePoints:
+        case VisionExtractMode::SelectElement:
+            return false;
+        }
+        return false;
+    }
+
     constexpr std::array<uint32_t, 3> k_wg_image { 16, 16, 1 };
     constexpr std::array<uint32_t, 3> k_wg_reduce { 256, 1, 1 };
 
@@ -76,7 +99,7 @@ namespace {
      */
     [[nodiscard]] std::shared_ptr<TextureExecutionContext> make_image_context()
     {
-        return std::make_shared<TextureExecutionContext>(
+        auto context = std::make_shared<TextureExecutionContext>(
             GpuComputeConfig {},
             std::vector<GpuBufferBinding> {
                 binding_at(0, Direction::OUTPUT, ElementType::IMAGE_STORAGE),
@@ -87,6 +110,8 @@ namespace {
                 binding_at(5, Direction::INPUT, ElementType::FLOAT32),
             },
             OutputMode::IMAGE);
+        context->set_avoid_output_alias(true);
+        return context;
     }
 
     /**
@@ -823,6 +848,16 @@ VisionExtractor::output_type VisionExtractor::extract_implementation(const input
     output.metadata = input.metadata;
     output.facets = input.facets;
 
+    const VisionExtractMode mode = settings().method;
+    if (makes_image(mode)) {
+        output.facets.erase(Kinesis::Vision::vision_frame());
+        output.reset_container();
+    } else {
+        output.data = input.data;
+        output.dimensions = input.dimensions;
+        output.modality = input.modality;
+    }
+
     const auto supplied = input.facets.get(Kinesis::Vision::vision_frame());
 
     if (!supplied && !input.data) {
@@ -846,7 +881,6 @@ VisionExtractor::output_type VisionExtractor::extract_implementation(const input
     const uint32_t h = image->get_height();
 
     VisionExtraction extraction;
-    const VisionExtractMode mode = settings().method;
     extraction.mode = mode;
 
     switch (mode) {
@@ -889,6 +923,20 @@ VisionExtractor::output_type VisionExtractor::extract_implementation(const input
     case VisionExtractMode::SelectElement:
         extraction.element = select_element(*analysis, settings().focus.value_or(ElementFocus {}));
         break;
+    }
+
+    if (makes_image(mode) && extraction.image) {
+        m_held = Kakshya::TextureContainer::holding(extraction.image, std::move(m_held));
+        if (m_held) {
+            output.data = m_held;
+            output.set_container(m_held);
+            output.dimensions = m_held->get_structure().dimensions;
+            output.modality = m_held->get_structure().modality;
+
+            auto described = *analysis;
+            described.layer.reset();
+            output.facets.set(std::move(described));
+        }
     }
 
     output.facets.set(std::move(extraction));
