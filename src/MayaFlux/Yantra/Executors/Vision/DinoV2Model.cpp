@@ -203,22 +203,33 @@ namespace {
 
     /**
      * Whether a set is a head of this vocabulary for a backbone of this width, and how it reads the backbone: one
-     * scale reads the last block, four read the last four blocks stacked. Segmentation heads may sit under state_dict.
+     * scale reads the last block, four read the last four blocks stacked. A segmentation head may sit under any prefix: it
+     * is whatever precedes decode_head.conv_seg.weight in the set's own names, tried before no prefix so that a refusal describes the head found.
      */
     std::optional<HeadFit> fit_head(LabelVocabulary vocabulary, uint32_t width, const Kakshya::TensorSet& weights, std::string& reason)
     {
-        constexpr std::array<std::string_view, 2> prefixes { "", "state_dict." };
         constexpr std::array<uint32_t, 2> scale_counts { 1, k_stacked_blocks };
+        constexpr std::string_view anchor = "decode_head.conv_seg.weight";
         const bool segmentation = vocabulary != LabelVocabulary::ImageNet1k;
+        std::vector<std::string> prefixes;
+        if (segmentation) {
+            for (const auto& tensor : weights.tensors) {
+                const std::string_view name = tensor.spec().name;
+                if (name.size() > anchor.size() && name.ends_with(anchor)) {
+                    prefixes.emplace_back(name.substr(0, name.size() - anchor.size()));
+                }
+            }
+        }
+        prefixes.emplace_back();
         bool first = true;
         for (const uint32_t scales : scale_counts) {
             if (!segmentation && scales != 1) {
                 continue;
             }
-            for (size_t i = 0; i < (segmentation ? prefixes.size() : 1); ++i) {
+            for (size_t i = 0; i < prefixes.size(); ++i) {
                 std::string why = TensorKernels::check_tensors(weights, head_specs(vocabulary, width, scales, prefixes[i]));
                 if (why.empty()) {
-                    return HeadFit { .prefix = std::string(prefixes[i]), .scales = scales };
+                    return HeadFit { .prefix = prefixes[i], .scales = scales };
                 }
                 if (first) {
                     reason = std::move(why);

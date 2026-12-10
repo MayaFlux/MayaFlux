@@ -69,7 +69,7 @@ public:
      * @param vocabulary The head's labels.
      * @param width Width of the backbone's features, as width() gives it.
      * @param weights Candidate weights: the ImageNet linear head as tensors weight and bias, or a segmentation
-     *        checkpoint's decode_head tensors, linear or multi-scale, which may sit under state_dict.
+     *        checkpoint's decode_head tensors, linear or multi-scale, which may sit under any prefix.
      * @return Empty when usable, otherwise the first missing tensor or shape mismatch.
      */
     [[nodiscard]] static std::string diagnose_head(Kinesis::Vision::LabelVocabulary vocabulary, uint32_t width, const Kakshya::TensorSet& weights);
