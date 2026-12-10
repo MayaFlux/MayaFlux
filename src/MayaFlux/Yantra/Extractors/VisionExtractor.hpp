@@ -122,6 +122,7 @@ struct VisionExtractorConfig : ExtractorConfig {
      * place; crop() and sample() take the box around those of the first pose, and nothing when it has no area.
      */
     std::vector<uint32_t> joints;
+    /** Size crop() draws at; 0 on either side takes the region's own size there. */
     uint32_t output_width { 0 };
     uint32_t output_height { 0 };
     uint32_t patch_width { 0 };
@@ -177,6 +178,11 @@ MF_DESCRIBE(VisionExtractorConfig)
  * Image-producing methods share one output slot, so a returned image stays
  * valid only until the next call that produces an image of the same size.
  * Hold on to a result by using it (display, copy) before extracting again.
+ *
+ * A crop of the region's own size is kept apart: one such image is alive at a
+ * time, plus the one it was cropped from. A region that changes size replaces
+ * the image, which costs an allocation, so set a size for a region that moves.
+ * TextureLoom::retain_image keeps one past the next crop.
  */
 class VisionExtractor
     : public Extractor<std::shared_ptr<Kakshya::SignalSourceContainer>, std::shared_ptr<Kakshya::SignalSourceContainer>> {
@@ -204,7 +210,13 @@ public:
         return ExtractionType::FEATURE_GUIDED;
     }
 
-    /** @brief Crop of source at the focused element, or track/keypoint bounds. Null with nothing to crop. */
+    /**
+     * @brief Crop of source at the focused element, or track/keypoint bounds.
+     *
+     * A zero out_w or out_h takes the region's own size on that side, in source
+     * pixels and never more than the source. Null with nothing to crop, or when
+     * a side taken from the region has no extent.
+     */
     [[nodiscard]] MAYAFLUX_API std::shared_ptr<Core::VKImage> crop(
         const std::shared_ptr<Core::VKImage>& source,
         const Kinesis::Vision::VisionAnalysis& analysis,
@@ -366,6 +378,9 @@ private:
 
     /** @brief The image the last image-producing chain step answered, as a container. */
     std::shared_ptr<Kakshya::TextureContainer> m_held;
+
+    /** @brief Images of crops at the region's own size: two, so one can be cropped into the other. */
+    std::array<Portal::Graphics::ImageCacheEntry, 2> m_region_images;
 
     /**
      * @brief The two contexts every method shares, one shader swapped in per

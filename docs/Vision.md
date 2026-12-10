@@ -87,8 +87,11 @@ flowchart LR
 
 ```cpp
 auto matrix = Vision::VisionMatrix::create(query, VisionExtractMode::Crop);
-matrix->extractor()->set_output_size(256, 256);
-matrix->extractor()->set_element_focus(ElementFocus { .criterion = ElementCriterion::Area, .largest = true });
+auto extraction = matrix->extractor()->config<VisionExtractorConfig>();
+extraction.output_width = 256;
+extraction.output_height = 256;
+extraction.focus = ElementFocus { .criterion = ElementCriterion::Area, .largest = true };
+matrix->extractor()->set_config(extraction);
 
 matrix->execute(image);
 matrix->execute(texture_container, 3);
@@ -142,14 +145,14 @@ The extractor turns an analysis into something you can use. Most modes produce a
 
 | Mode | What it makes |
 |---|---|
-| `Crop` | The focused element, or the bounds of the tracks or keypoints, cut out at `set_output_size` |
-| `Crops` | Every element resampled to a tile and laid side by side in one atlas (`set_tile_size`) |
+| `Crop` | The focused element, or the bounds of the tracks or keypoints, cut out at `output_width` by `output_height`; a side left at 0 takes the region's own size |
+| `Crops` | Every element resampled to a tile and laid side by side in one atlas (`tile_width`, `tile_height`) |
 | `Silhouettes` | Every element cut by its contour polygon, holes included, on transparent |
-| `Patches` | A fixed-size crop at every keypoint, else every track, in one atlas (`set_patch_size`) |
+| `Patches` | A fixed-size crop at every keypoint, else every track, in one atlas (`patch_width`, `patch_height`) |
 | `Equalize` | The frame histogram-equalised from the histogram `MeasureAppearance` measured |
-| `Expose` | The frame scaled to reach a target mean brightness (`set_exposure_target`) |
-| `Edges` | The frame kept where an edge is, transparent elsewhere (`set_edge_threshold`) |
-| `MotionMask` | The frame kept where it is moving fast enough, with enough confidence (`set_motion_limits`) |
+| `Expose` | The frame scaled to reach a target mean brightness (`exposure_target`) |
+| `Edges` | The frame kept where an edge is, transparent elsewhere (`edge_threshold`) |
+| `MotionMask` | The frame kept where it is moving fast enough, with enough confidence (`min_speed`, `min_confidence`) |
 | `Annotate` | Everything found, drawn on the frame |
 
 `Annotate` draws element boxes in yellow, contours in cyan, tracks as arrows (green while tracked, red when lost) with their bounds and centroid in white, and keypoints in magenta with their bounds.
@@ -216,7 +219,10 @@ To configure the extraction before the run, make the matrix yourself and hand it
 
 ```cpp
 auto matrix = Vision::VisionMatrix::create(query, VisionExtractMode::Silhouettes);
-matrix->extractor()->set_tile_size(128, 128);
+auto extraction = matrix->extractor()->config<VisionExtractorConfig>();
+extraction.tile_width = 128;
+extraction.tile_height = 128;
+matrix->extractor()->set_config(extraction);
 
 auto shapes = vision->process_to_buffer(matrix, camera, { .target_window = window });
 ```
@@ -327,7 +333,9 @@ The extractor can change while it runs, so a layer can switch from equalized to 
 
 ```cpp
 .every(4.0, [matrix](Kriya::Chimera&) {
-    matrix->extractor()->set_mode(VisionExtractMode::MotionMask);
+    auto extraction = matrix->extractor()->config<VisionExtractorConfig>();
+    extraction.method = VisionExtractMode::MotionMask;
+    matrix->extractor()->set_config(extraction);
 })
 ```
 
@@ -524,7 +532,9 @@ query.find_elements = FindElementsParams {
 };
 
 auto matrix = Vision::VisionMatrix::create(query, VisionExtractMode::Silhouettes);
-matrix->extractor()->set_element_focus(ElementFocus { .criterion = ElementCriterion::Area, .largest = true });
+auto extraction = matrix->extractor()->config<VisionExtractorConfig>();
+extraction.focus = ElementFocus { .criterion = ElementCriterion::Area, .largest = true };
+matrix->extractor()->set_config(extraction);
 
 schedule_metro(0.1, [frames, matrix, cutout, polygon]() {
     const auto image = frames->get_gpu_texture();
@@ -560,7 +570,9 @@ static const std::array<ElementFocus, 5> focuses { {
     { .criterion = ElementCriterion::Proximity, .largest = true, .point = { 0.5F, 0.5F } },
 } };
 
-matrix->extractor()->set_element_focus(focuses[which]);
+auto extraction = matrix->extractor()->config<VisionExtractorConfig>();
+extraction.focus = focuses[which];
+matrix->extractor()->set_config(extraction);
 ```
 
 Every few seconds the focus can move to the next criterion: the largest, the roundest, the most elongated, the most alone, the closest to the middle. `select_element(analysis, focus)` tells you which one it picked.

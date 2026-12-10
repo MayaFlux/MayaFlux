@@ -85,6 +85,15 @@ namespace {
         return false;
     }
 
+    /** @brief Pixels a normalised extent covers of @p source, 1 to @p source; 0 when it has none. */
+    [[nodiscard]] uint32_t region_extent(float extent, uint32_t source)
+    {
+        if (!(extent > 0.0F))
+            return 0;
+        const float pixels = std::min(extent, 1.0F) * static_cast<float>(source);
+        return std::max(1U, static_cast<uint32_t>(std::lround(pixels)));
+    }
+
     constexpr std::array<uint32_t, 3> k_wg_image { 16, 16, 1 };
     constexpr std::array<uint32_t, 3> k_wg_reduce { 256, 1, 1 };
 
@@ -260,7 +269,11 @@ VisionExtractor::VisionExtractor(VisionExtractorConfig config)
     set_config(std::move(config));
 }
 
-VisionExtractor::~VisionExtractor() = default;
+VisionExtractor::~VisionExtractor()
+{
+    for (const auto& entry : m_region_images)
+        Portal::Graphics::get_texture_manager().release_image(entry.image);
+}
 
 GpuDispatchRecorder& VisionExtractor::recording()
 {
@@ -444,13 +457,39 @@ std::shared_ptr<Core::VKImage> VisionExtractor::crop(
     if (!region)
         return nullptr;
 
+    const bool sized = out_w != 0 && out_h != 0;
+    if (!sized) {
+        if (!source)
+            return nullptr;
+        out_w = out_w != 0 ? out_w : region_extent(region->w, source->get_width());
+        out_h = out_h != 0 ? out_h : region_extent(region->h, source->get_height());
+        if (out_w == 0 || out_h == 0)
+            return nullptr;
+    }
+
     auto& ctx = image_context();
     use_shader(ctx, "vision_crop.comp.spv", k_wg_image, sizeof(CropPC));
     ctx.stage_image(source);
     ctx.set_push_constants(CropPC {
         .src_x = region->x, .src_y = region->y, .src_w = region->w, .src_h = region->h,
         .out_w = out_w, .out_h = out_h });
-    return dispatch_image(ctx, recording(), out_w, out_h);
+    if (sized)
+        return dispatch_image(ctx, recording(), out_w, out_h);
+
+    auto& entry = m_region_images[m_region_images[0].image == source ? 1 : 0];
+    auto target = Portal::Graphics::get_texture_manager().acquire_cached_image(entry,
+        { .width = out_w,
+            .height = out_h,
+            .format = Portal::Graphics::ImageFormat::RGBA8,
+            .kind = Portal::Graphics::ImageKey::Kind::STORAGE_2D });
+    if (!target)
+        return nullptr;
+
+    ctx.stage_image_at(0, target, ElementType::IMAGE_STORAGE);
+    ctx.set_output_dimensions(out_w, out_h);
+    record_dispatch(ctx);
+    recording().submit();
+    return target;
 }
 
 std::shared_ptr<Core::VKImage> VisionExtractor::crops(
