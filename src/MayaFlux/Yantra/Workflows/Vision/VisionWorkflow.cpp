@@ -18,14 +18,6 @@ namespace MayaFlux::Yantra::Vision {
 
 namespace {
 
-    VisionIO run_chain(const std::shared_ptr<VisionMatrix>& matrix, VisionIO frame)
-    {
-        auto chain = matrix->with(std::move(frame)).then<VisionAnalyzer>("analyze");
-        if (matrix->extractor())
-            return chain.then<VisionExtractor>("extract").to_io();
-        return chain.to_io();
-    }
-
     using FrameResults = std::shared_ptr<Vruta::BroadcastSource<VisionIO>>;
 
     /**
@@ -146,7 +138,7 @@ namespace {
     void fit_results(
         Vruta::TaskScheduler& scheduler,
         const FrameResults& results,
-        const std::shared_ptr<VisionAnalyzer>& analyzer,
+        const std::shared_ptr<VisionMatrix>& matrix,
         const std::shared_ptr<Buffers::TextureBuffer>& frames,
         const std::shared_ptr<Buffers::TextureBuffer>& apply_to,
         const std::shared_ptr<Kakshya::SignalSourceContainer>& source,
@@ -163,7 +155,7 @@ namespace {
         auto mid_run = std::make_shared<bool>(false);
 
         Kriya::frame_results<VisionIO>(scheduler, results,
-            [analyzer, frames, apply_to, source, ended, held, companion, mid_run]() -> std::optional<VisionIO> {
+            [matrix, frames, apply_to, source, ended, held, companion, mid_run]() -> std::optional<VisionIO> {
                 if (ended())
                     return std::nullopt;
 
@@ -176,12 +168,12 @@ namespace {
                     *mid_run = true;
                 }
 
-                const auto analysis = analyzer->advance(image);
+                const auto analysis = matrix->advance(image);
                 if (!analysis)
                     return std::nullopt;
                 *mid_run = false;
 
-                const auto target = apply_to ? *companion : analyzer->get_frame();
+                const auto target = apply_to ? *companion : matrix->analyzer()->get_frame();
                 if (!target)
                     return std::nullopt;
                 return analyzed_frame(source, *analysis, target);
@@ -199,7 +191,7 @@ namespace {
     void interval_results(
         Vruta::TaskScheduler& scheduler,
         const FrameResults& results,
-        const std::shared_ptr<VisionAnalyzer>& analyzer,
+        const std::shared_ptr<VisionMatrix>& matrix,
         const std::shared_ptr<Buffers::TextureBuffer>& frames,
         const std::shared_ptr<Buffers::TextureBuffer>& apply_to,
         const std::shared_ptr<Kakshya::SignalSourceContainer>& source,
@@ -208,7 +200,7 @@ namespace {
         const std::string& name)
     {
         scheduler.add_task(Kriya::metro(interval_seconds,
-                               [weak_results = std::weak_ptr(results), analyzer, frames, apply_to, source, ended]() {
+                               [weak_results = std::weak_ptr(results), matrix, frames, apply_to, source, ended]() {
                                    if (ended())
                                        return;
                                    const auto target = weak_results.lock();
@@ -219,7 +211,7 @@ namespace {
                                    const auto applied = apply_to ? apply_to->get_gpu_texture() : image;
                                    if (!applied)
                                        return;
-                                   target->signal(analyzed_frame(source, analyzer->analyze_vision(image), applied));
+                                   target->signal(analyzed_frame(source, matrix->analyze(image), applied));
                                },
                                Vruta::ProcessingToken::FRAME_ACCURATE),
             name);
@@ -244,12 +236,11 @@ namespace {
         const std::string& name)
     {
         const std::shared_ptr<Kakshya::SignalSourceContainer> container = source;
-        const auto& analyzer = matrix->analyzer();
 
         if (interval_seconds > 0.0) {
-            interval_results(scheduler, results, analyzer, frames, apply_to, container, interval_seconds, ended, name);
+            interval_results(scheduler, results, matrix, frames, apply_to, container, interval_seconds, ended, name);
         } else {
-            fit_results(scheduler, results, analyzer, frames, apply_to, container, ended, name);
+            fit_results(scheduler, results, matrix, frames, apply_to, container, ended, name);
         }
     }
 
@@ -332,7 +323,10 @@ namespace {
 
             VisionIO frame = source ? VisionIO { source, source } : VisionIO {};
             frame.facets.set(Kinesis::Vision::vision_frame(), image);
-            if (const auto extracted = extracted_image(run_chain(matrix, std::move(frame))))
+            frame.facets.set(matrix->analyze(image));
+            if (!matrix->extractor())
+                continue;
+            if (const auto extracted = extract_frame(matrix, frame))
                 collection->append(extracted);
         }
 

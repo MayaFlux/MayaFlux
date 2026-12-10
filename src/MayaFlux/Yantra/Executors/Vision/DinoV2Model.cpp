@@ -2,7 +2,7 @@
 
 #include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Yantra/Executors/InferenceRuntime.hpp"
-#include "MayaFlux/Yantra/Executors/TensorKernels/Stages.hpp"
+#include "MayaFlux/Yantra/Executors/TensorKernels/Blocks.hpp"
 #include "MayaFlux/Yantra/Executors/TensorKernels/Weights.hpp"
 
 namespace MayaFlux::Yantra {
@@ -528,32 +528,27 @@ struct DinoV2Model::Impl {
 
     void append_block(std::vector<DependencyStage>& stages, uint32_t block, const TrunkBuffers& buffers, uint32_t tokens) const
     {
-        const uint32_t width = layout.width;
-        const float score_scale = 1.0F / std::sqrt(static_cast<float>(k_head_width));
-        const uint64_t hidden = buffers.hidden;
         const auto block_at = [&](size_t slot) { return blocks[block].address(address(WeightsBlock0 + block), slot); };
-        const auto dense = [&](uint64_t src, uint32_t in, size_t weight, size_t bias, uint64_t dst, uint32_t out, Activation activation = Activation::None) {
-            stages.push_back(TensorKernels::linear_stage(in, out, src, block_at(weight), block_at(bias), dst, tokens, activation));
+        const TensorKernels::TransformerWeights weights {
+            .norm_attention = block_at(NormAttentionWeight),
+            .norm_attention_bias = block_at(NormAttentionBias),
+            .query = block_at(QueryWeight),
+            .query_bias = block_at(QueryBias),
+            .key = block_at(KeyWeight),
+            .key_bias = block_at(KeyBias),
+            .value = block_at(ValueWeight),
+            .value_bias = block_at(ValueBias),
+            .output = block_at(OutputWeight),
+            .output_bias = block_at(OutputBias),
+            .norm_feed = block_at(NormFeedWeight),
+            .norm_feed_bias = block_at(NormFeedBias),
+            .expand = block_at(ExpandWeight),
+            .expand_bias = block_at(ExpandBias),
+            .reduce = block_at(ReduceWeight),
+            .reduce_bias = block_at(ReduceBias),
         };
-        const auto norm = [&](size_t weight, size_t bias) {
-            stages.push_back(TensorKernels::normalize_stats_stage(hidden, buffers.stats, 1, width, tokens, k_norm_epsilon));
-            stages.push_back(TensorKernels::normalize_apply_stage(hidden, buffers.stats, block_at(weight), block_at(bias), buffers.normed, 1, width, tokens, NormAffine::Along));
-        };
-
-        norm(NormAttentionWeight, NormAttentionBias);
-        dense(buffers.normed, width, QueryWeight, QueryBias, buffers.query, width);
-        dense(buffers.normed, width, KeyWeight, KeyBias, buffers.key, width);
-        dense(buffers.normed, width, ValueWeight, ValueBias, buffers.value, width);
-        stages.push_back(TensorKernels::attention_scores_stage(buffers.query, buffers.key, buffers.scores, layout.heads, k_head_width, tokens, score_scale));
-        stages.push_back(TensorKernels::softmax_rows_stage(buffers.scores, layout.heads * tokens, tokens));
-        stages.push_back(TensorKernels::attention_mix_stage(buffers.scores, buffers.value, buffers.query, layout.heads, k_head_width, tokens));
-        dense(buffers.query, width, OutputWeight, OutputBias, buffers.key, width);
-        stages.push_back(TensorKernels::add_stage(hidden, buffers.key, hidden, width * tokens));
-
-        norm(NormFeedWeight, NormFeedBias);
-        dense(buffers.normed, width, ExpandWeight, ExpandBias, buffers.expanded, width * k_expansion, Activation::Gelu);
-        dense(buffers.expanded, width * k_expansion, ReduceWeight, ReduceBias, buffers.key, width);
-        stages.push_back(TensorKernels::add_stage(hidden, buffers.key, hidden, width * tokens));
+        TensorKernels::append_transformer_block(stages, weights, buffers, layout.width, layout.heads,
+            layout.width * k_expansion, tokens, k_norm_epsilon);
     }
 
     [[nodiscard]] uint32_t record(uint32_t pixel_width, uint32_t pixel_height)

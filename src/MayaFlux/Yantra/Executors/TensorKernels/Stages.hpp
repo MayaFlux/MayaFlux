@@ -643,6 +643,24 @@ namespace detail {
 }
 
 /**
+ * @brief One nn_refine_peaks dispatch: the peak of each row of [rows, height, width] refined below its cell.
+ *
+ * @param scores Device address of the maps.
+ * @param points Device address of x then y for each row, as top_points_stage writes them with keep of 1.
+ * @param refined Device address of x, y in cells and the peak value for each row.
+ * @throws std::invalid_argument When rows or an extent is 0.
+ */
+[[nodiscard]] inline DependencyStage refine_peaks_stage(uint32_t rows, uint32_t height, uint32_t width,
+    uint64_t scores, uint64_t points, uint64_t refined)
+{
+    if (rows == 0 || height == 0 || width == 0) {
+        detail::refuse("Peak refinement needs rows and extents");
+    }
+    const RefinePeaksPC pc { .scores = scores, .points = points, .dst = refined, .rows = rows, .height = height, .width = width, .reserved = 0 };
+    return detail::make_stage(refine_peaks_shader, 1, pc, rows);
+}
+
+/**
  * @brief One nn_deform_attention dispatch: each query reads a few places of every level around its reference.
  * @param layout The shapes, see DeformAttention.
  * @param value Device address of the projected values, [heads * dim, cells of every level].

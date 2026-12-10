@@ -1,0 +1,50 @@
+#version 460
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 1) uniform sampler2D src_tex;
+
+layout(set = 0, binding = 2, std430) buffer PlanesBuf {
+    float planes[];
+};
+
+layout(push_constant) uniform PC {
+    vec2 origin;
+    vec2 pitch;
+    uint width;
+    uint height;
+    uint offset;
+} pc;
+
+const vec3 MEAN = vec3(0.485, 0.456, 0.406);
+const vec3 INVERSE_STD = vec3(1.0 / 0.229, 1.0 / 0.224, 1.0 / 0.225);
+
+/**
+ * @brief Cuts one person's crop from the source image as the input of a pose network.
+ *
+ * Output pixel p reads the source at origin + p * pitch, in pixel index
+ * coordinates, bilinearly. Outside the source the colour is zero. The result is
+ * three planes of width * height floats, red then green then blue, normalised
+ * with the mean and standard deviation the network was trained with, written
+ * from offset.
+ */
+void main()
+{
+    const uint x = gl_GlobalInvocationID.x;
+    const uint y = gl_GlobalInvocationID.y;
+    if (x >= pc.width || y >= pc.height)
+        return;
+
+    const vec2 size = vec2(textureSize(src_tex, 0));
+    const vec2 at = pc.origin + vec2(float(x), float(y)) * pc.pitch;
+    vec3 colour = vec3(0.0);
+    if (at.x >= 0.0 && at.y >= 0.0 && at.x <= size.x - 1.0 && at.y <= size.y - 1.0)
+        colour = textureLod(src_tex, (at + 0.5) / size, 0.0).rgb;
+    const vec3 value = (colour - MEAN) * INVERSE_STD;
+
+    const uint plane = pc.width * pc.height;
+    const uint index = pc.offset + y * pc.width + x;
+    planes[index] = value.r;
+    planes[index + plane] = value.g;
+    planes[index + 2u * plane] = value.b;
+}

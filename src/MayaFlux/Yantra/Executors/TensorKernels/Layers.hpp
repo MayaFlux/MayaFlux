@@ -85,6 +85,26 @@ struct Conv2d {
 };
 
 /**
+ * @struct TransformerBuffers
+ * @brief Device addresses a pre-norm transformer block works in.
+ *
+ * hidden holds the tokens, width rows of one value per token, and is read and
+ * written. The others are scratch: normed, query, key and value of the same
+ * size, stats of 2 values per token, scores of heads * tokens * tokens and
+ * expanded of the feed forward width times the tokens.
+ */
+struct TransformerBuffers {
+    uint64_t hidden {};
+    uint64_t normed {};
+    uint64_t stats {};
+    uint64_t query {};
+    uint64_t key {};
+    uint64_t value {};
+    uint64_t scores {};
+    uint64_t expanded {};
+};
+
+/**
  * @enum NormAffine
  * @brief Which index selects the weight and bias applied after a normalisation.
  */

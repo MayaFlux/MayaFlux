@@ -3,6 +3,7 @@
 #include "MayaFlux/Kakshya/StreamContainer.hpp"
 
 #include "MayaFlux/Kakshya/Utils/PixelStorage.hpp"
+#include "MayaFlux/Portal/Graphics/ImageTarget.hpp"
 
 #include "MayaFlux/Transitive/Memory/RingBuffer.hpp"
 #include "MayaFlux/Transitive/Memory/SeqLock.hpp"
@@ -57,7 +58,7 @@ public:
         ImageFormat format = ImageFormat::RGBA8,
         double frame_rate = 0.0);
 
-    ~VideoStreamContainer() override = default;
+    ~VideoStreamContainer() override;
 
     // =========================================================================
     // NDDimensionalContainer
@@ -328,6 +329,18 @@ public:
     /** @brief Pixel format governing storage type, channel count, and modality. */
     [[nodiscard]] ImageFormat get_format() const { return m_format; }
 
+    /**
+     * @brief The frame in the first slot as an image: a camera's latest frame,
+     *        or the first frame of a stream held in memory.
+     *
+     * The image belongs to the container, which refreshes it on every call and
+     * releases it when destroyed. A caller keeping it past that calls
+     * TextureLoom::retain_image.
+     *
+     * @return Null without a frame, and in ring mode.
+     */
+    [[nodiscard]] std::shared_ptr<Core::VKImage> to_image() const;
+
     /** @brief Component channels per pixel. Not bytes per pixel. */
     [[nodiscard]] uint32_t get_channels() const { return m_channels; }
 
@@ -372,6 +385,8 @@ protected:
     mutable Memory::Seqlock m_data_lock;
     mutable Memory::Seqlock m_region_lock;
     mutable Memory::Seqlock m_cb_lock;
+    mutable Portal::Graphics::ImageCacheEntry m_image;
+    mutable Memory::Seqlock m_image_lock;
 
     std::atomic<ProcessingState> m_processing_state { ProcessingState::IDLE };
     std::atomic<int> m_processing_token_channel { -1 };

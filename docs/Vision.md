@@ -618,6 +618,59 @@ Fetch the weights with `scripts/fetch_assets.py dinov2_vits14 trackon2_dinov2`; 
 
 ---
 
+### Body pose
+
+A matrix can do more than the analyzer does. Add a `PoseAnalyzer` and every
+analysis also says where the bodies are; add a `PoseMotionAnalyzer` after it and
+it says how they move.
+
+```cpp
+auto matrix = Yantra::Vision::VisionMatrix::create({}, VisionExtractMode::Annotate);
+matrix->create_operation<PoseAnalyzer>("pose");
+matrix->create_operation<PoseMotionAnalyzer>("motion");
+
+if (auto analysis = matrix->advance(image); analysis && analysis->pose) {
+    for (const auto& person : analysis->pose->poses)
+        draw(person.joints[9].position);   // the left wrist
+}
+```
+
+`advance` does not wait for the GPU, only its very first run reads and uploads
+the weights; `analyze` does the same work and waits. The query here is empty, so
+pose runs alone. Any other intents run first, on the same frame.
+
+Each pose has an `id`, the box that was read and 17 joints, named by
+`Kinesis::Vision::joint_names`. A joint has a position in the frame, a confidence
+and `visible`. The joints end at the wrists and ankles: there are no hands, feet
+or face points beyond nose, eyes and ears.
+
+**Where the box of a person comes from**, the first that applies:
+
+1. `PoseAnalyzerConfig::boxes`, which you name and which all run.
+2. With `from_analysis`, the elements of the same analysis, largest first, or
+   the bounds of its tracks. A person class mask is one way to get them, and it
+   holds up rendering while it runs.
+3. The person found in the last frame, in the box of their own joints.
+4. A search: upright windows covering the frame, one each frame.
+
+One person is followed by default. For more, name boxes or take them from the
+analysis and raise `max_people`; the time grows with each one.
+
+**Motion** is in `analysis->pose->motion`, one entry for each pose: a velocity
+for each joint in frame units per second, the angles at elbows, shoulders, hips
+and knees in radians, and their rates. A value is empty when it cannot be
+measured. For a recorded source set `frame_interval` to its frame time.
+
+**The extractor** draws the skeleton with `Annotate`. Set `joints` in its config
+to make `Patches` and `SamplePoints` read the picture at those joints, and `Crop`
+cut the box around them.
+
+**Weights.** `scripts/fetch_assets.py vitpose_plus_small` fetches the ViTPose++
+small network, published under Apache-2.0. Its training data includes
+COCO-WholeBody, whose terms are research and non commercial only; the licence
+tag does not address training data. `PoseAnalyzer` is not in the default
+registry; `add_model_operations` brings it in.
+
 ## 3. The pieces underneath: operations and sequences
 
 Beneath a query is a catalog of operations and a way to chain them. An intent is a request ("find the edges"). A `VisionSequence` is the mechanism: an ordered list of named steps, each with its own parameters.

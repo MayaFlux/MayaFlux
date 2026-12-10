@@ -52,6 +52,25 @@ VideoStreamContainer::VideoStreamContainer(uint32_t width,
 
 // =========================================================================
 // Dimensions
+VideoStreamContainer::~VideoStreamContainer()
+{
+    Portal::Graphics::TextureLoom::instance().release_image(m_image.image);
+}
+
+std::shared_ptr<Core::VKImage> VideoStreamContainer::to_image() const
+{
+    if (is_ring_mode())
+        return nullptr;
+
+    const auto pixels = get_frame_pixels(0);
+    if (pixels.empty())
+        return nullptr;
+
+    Memory::SerializedSeqlockWriteGuard guard(m_image_lock);
+    return Portal::Graphics::TextureLoom::instance().refresh_cached_image(
+        m_image, { .width = m_width, .height = m_height, .format = m_format }, pixels);
+}
+
 // =========================================================================
 
 void VideoStreamContainer::setup_dimensions()

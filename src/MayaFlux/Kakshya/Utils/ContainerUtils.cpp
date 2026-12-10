@@ -3,9 +3,27 @@
 #include "MayaFlux/Kakshya/DataProcessor.hpp"
 #include "RegionUtils.hpp"
 
+#include "MayaFlux/Kakshya/Source/TextureContainer.hpp"
+#include "MayaFlux/Kakshya/Source/VideoStreamContainer.hpp"
+#include "MayaFlux/Kakshya/Source/WindowContainer.hpp"
+
 #include "MayaFlux/Kakshya/StreamContainer.hpp"
 
 namespace MayaFlux::Kakshya {
+
+std::shared_ptr<Core::VKImage> to_image(const std::shared_ptr<SignalSourceContainer>& container, size_t layer)
+{
+    if (const auto texture = std::dynamic_pointer_cast<TextureContainer>(container))
+        return texture->to_image(static_cast<uint32_t>(layer));
+
+    if (const auto window = std::dynamic_pointer_cast<WindowContainer>(container))
+        return window->to_image();
+
+    if (const auto video = std::dynamic_pointer_cast<VideoStreamContainer>(container))
+        return video->to_image();
+
+    return nullptr;
+}
 
 std::unordered_map<std::string, std::any> extract_processing_state_info(const std::shared_ptr<SignalSourceContainer>& container)
 {

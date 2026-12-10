@@ -22,10 +22,6 @@
  * report their own get_width()/get_height().
  */
 
-namespace MayaFlux::Yantra::Vision {
-class VisionMatrix;
-}
-
 namespace MayaFlux::Kakshya {
 class SignalSourceContainer;
 }
@@ -229,8 +225,6 @@ public:
     [[nodiscard]] MAYAFLUX_API VisionGpuExecutor* get_executor() const;
 
 private:
-    friend class Vision::VisionMatrix;
-
     /**
      * @brief Uses input.data as the source container, or a supplied frame
      *        facet, and calls analyze_vision(). The query and context come
@@ -238,17 +232,6 @@ private:
      *        other Analyzer-family operation.
      */
     MAYAFLUX_API output_type analyze_implementation(const input_type& input) override;
-
-    /**
-     * @brief Resolve source/index to a GPU image, the same way
-     *        VisionProcessor does: TextureContainer's own to_image(index)
-     *        (zero-copy cache), or get_raw_data() uploaded into a
-     *        persistent m_upload_image for VideoStreamContainer/
-     *        WindowContainer. Null on an unsupported container type.
-     */
-    [[nodiscard]] MAYAFLUX_API std::shared_ptr<Core::VKImage> resolve_image(
-        const std::shared_ptr<Kakshya::SignalSourceContainer>& source,
-        size_t index);
 
     /**
      * @brief Shared body of both analyze_vision() overloads, once a GPU
@@ -430,10 +413,6 @@ private:
     uint32_t m_track_support { 0 };
     bool m_track_pending { false };
 
-    std::shared_ptr<Core::VKImage> m_upload_image;
-    uint32_t m_upload_w { 0 };
-    uint32_t m_upload_h { 0 };
-    Portal::Graphics::ImageFormat m_upload_format { Portal::Graphics::ImageFormat::RGBA8 };
 
     bool m_hold_failing { false };
     StepRun m_run;

@@ -5,6 +5,7 @@
 #include "Gradient.hpp"
 #include "LabelVocabulary.hpp"
 #include "OpticalFlow.hpp"
+#include "Skeleton.hpp"
 #include "VisionOp.hpp"
 
 #include "MayaFlux/Kakshya/NDData/NDData.hpp"
@@ -153,6 +154,48 @@ struct EmbedAnalysis {
     uint32_t width { 0 };
     uint32_t grid_w { 0 };
     uint32_t grid_h { 0 };
+};
+
+/** @brief One joint of a pose, at its normalised position in the frame. */
+struct Joint {
+    glm::vec2 position {};
+    /** Height of the network's peak for the joint. */
+    float confidence {};
+    /** True when confidence reaches the least the caller asked for. */
+    bool visible {};
+};
+
+/**
+ * @brief One person: the box that was read and the joints found in it, in the order of joint_names.
+ *
+ * id stays the same while the person is followed.
+ */
+struct Pose {
+    uint32_t id {};
+    BoundingBox box {};
+    std::array<Joint, joint_count> joints {};
+};
+
+/**
+ * @brief How one pose moves. A value is empty when it cannot be measured, as for a joint that is not visible.
+ *
+ * velocity is in normalised frame units per second. angle is in radians, signed,
+ * measured in pixels at the middle joint of each of angle_joints, and
+ * angle_rate in radians per second.
+ */
+struct PoseMotion {
+    std::array<std::optional<glm::vec2>, joint_count> velocity {};
+    std::array<std::optional<float>, angle_count> angle {};
+    std::array<std::optional<float>, angle_count> angle_rate {};
+};
+
+/**
+ * @brief The people in a frame. motion runs parallel to poses, and is empty unless motion was measured.
+ */
+struct PoseAnalysis {
+    std::vector<Pose> poses;
+    std::vector<PoseMotion> motion;
+    glm::uvec2 frame_size {};
 };
 
 /**

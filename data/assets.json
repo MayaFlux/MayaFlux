@@ -267,6 +267,37 @@
         "spdx": "MIT",
         "notice": "tensors/trackon2_dinov2/LICENSE"
       }
+    },
+    {
+      "id": "vitpose_plus_small",
+      "description": "ViTPose++ small body pose network, used by PoseAnalyzer. Apache-2.0 as published. Its training data includes COCO-WholeBody, whose terms are research and non commercial only; the licence tag does not address training data.",
+      "source": {
+        "kind": "url"
+      },
+      "files": [
+        {
+          "url": "https://huggingface.co/usyd-community/vitpose-plus-small/resolve/0c30b6534bb621af0162b481176742577264e36e/model.safetensors",
+          "to": "tensors/vitpose_plus_small/vitpose_plus_small.safetensors",
+          "sha256": "f7bad8ed09eeeb2a7de6b38faaa8a88d07838e23e9c06a2a782099bca7467cb9",
+          "size_bytes": 132619932
+        },
+        {
+          "url": "https://huggingface.co/usyd-community/vitpose-plus-small/resolve/0c30b6534bb621af0162b481176742577264e36e/config.json",
+          "to": "tensors/vitpose_plus_small/config.json",
+          "sha256": "9a81cb593c0af3c5a7e07bb4ffb4643d6a8163f73b4373d294b4a4997c8abe81",
+          "size_bytes": 1846
+        },
+        {
+          "url": "https://huggingface.co/usyd-community/vitpose-plus-small/resolve/0c30b6534bb621af0162b481176742577264e36e/README.md",
+          "to": "tensors/vitpose_plus_small/MODEL_CARD.md",
+          "sha256": "0f83999d99d35f74969ff14d33c29fe9657888d92f532baff8339ba1a486f834",
+          "size_bytes": 11656
+        }
+      ],
+      "license": {
+        "spdx": "Apache-2.0",
+        "notice": "tensors/vitpose_plus_small/MODEL_CARD.md"
+      }
     }
   ]
 }

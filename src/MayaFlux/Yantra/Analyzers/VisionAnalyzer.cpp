@@ -3,8 +3,7 @@
 #include "WeightFile.hpp"
 
 #include "MayaFlux/Kakshya/Source/TextureContainer.hpp"
-#include "MayaFlux/Kakshya/Source/VideoStreamContainer.hpp"
-#include "MayaFlux/Kakshya/Source/WindowContainer.hpp"
+#include "MayaFlux/Kakshya/Utils/ContainerUtils.hpp"
 #include "MayaFlux/Kakshya/Utils/DataUtils.hpp"
 #include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
 
@@ -148,7 +147,6 @@ VisionAnalyzer::~VisionAnalyzer()
 {
     drain_model();
     auto& loom = Portal::Graphics::get_texture_manager();
-    loom.release_image(m_upload_image);
     loom.release_image(m_frame_cache.image);
 }
 
@@ -513,51 +511,11 @@ float VisionAnalyzer::compute_mean_brightness(const std::array<uint32_t, 256>& h
     return raw.empty() ? 0.0F : raw[0];
 }
 
-std::shared_ptr<Core::VKImage> VisionAnalyzer::resolve_image(
-    const std::shared_ptr<Kakshya::SignalSourceContainer>& source,
-    size_t index)
-{
-    if (!source)
-        return nullptr;
-
-    if (auto tc = std::dynamic_pointer_cast<Kakshya::TextureContainer>(source))
-        return tc->to_image(static_cast<uint32_t>(index));
-
-    if (auto wc = std::dynamic_pointer_cast<Kakshya::WindowContainer>(source))
-        return wc->to_image();
-
-    auto vc = std::dynamic_pointer_cast<Kakshya::VideoStreamContainer>(source);
-    if (!vc)
-        return nullptr;
-
-    const uint32_t w = vc->get_width();
-    const uint32_t h = vc->get_height();
-    const auto format = vc->get_format();
-
-    const void* raw = source->get_raw_data();
-    if (!raw)
-        return nullptr;
-
-    if (!m_upload_image || m_upload_w != w || m_upload_h != h || m_upload_format != format) {
-        auto& loom = Portal::Graphics::TextureLoom::instance();
-        loom.release_image(m_upload_image);
-        m_upload_image = loom.create_2d(w, h, format, nullptr);
-        m_upload_w = w;
-        m_upload_h = h;
-        m_upload_format = format;
-    }
-    if (!m_upload_image)
-        return nullptr;
-
-    Portal::Graphics::TextureLoom::instance().upload_data(m_upload_image, raw, m_upload_image->get_size_bytes());
-    return m_upload_image;
-}
-
 Kinesis::Vision::VisionAnalysis VisionAnalyzer::analyze_vision(
     const std::shared_ptr<Kakshya::SignalSourceContainer>& source,
     size_t index)
 {
-    const auto image = resolve_image(source, index);
+    const auto image = Kakshya::to_image(source, index);
     if (!image)
         return {};
 

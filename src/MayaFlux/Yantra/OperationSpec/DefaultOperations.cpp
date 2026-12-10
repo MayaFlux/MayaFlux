@@ -2,6 +2,7 @@
 
 #include "MayaFlux/Yantra/Analyzers/EnergyAnalyzer.hpp"
 #include "MayaFlux/Yantra/Analyzers/GpuEnergyAnalyzer.hpp"
+#include "MayaFlux/Yantra/Analyzers/PoseMotionAnalyzer.hpp"
 #include "MayaFlux/Yantra/Analyzers/SpectralAnalyzer.hpp"
 #include "MayaFlux/Yantra/Analyzers/StatisticalAnalyzer.hpp"
 #include "MayaFlux/Yantra/Analyzers/VisionAnalyzer.hpp"
@@ -49,6 +50,7 @@ OperationRegistry make_default_registry()
         .add<MatrixIntervalExtractor>()
         .add<StandardIntervalExtractor>()
         .add<VisionAnalyzer>()
+        .add<PoseMotionAnalyzer>()
         .add<VisionExtractor>()
         .add<StandardDataSorter>()
         .add<RegionSelector>()

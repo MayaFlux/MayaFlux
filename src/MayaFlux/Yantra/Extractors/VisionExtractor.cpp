@@ -1,9 +1,8 @@
 #include "VisionExtractor.hpp"
 
-#include "MayaFlux/Kakshya/Source/TextureContainer.hpp"
-#include "MayaFlux/Kakshya/Source/VideoStreamContainer.hpp"
-#include "MayaFlux/Kakshya/Source/WindowContainer.hpp"
+#include "MayaFlux/Kakshya/Utils/ContainerUtils.hpp"
 #include "MayaFlux/Kakshya/Utils/DataUtils.hpp"
+#include "MayaFlux/Kinesis/Vision/PoseFollow.hpp"
 #include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
 
 #include <numeric>
@@ -208,6 +207,27 @@ namespace {
         add_line(segments, { p.x, p.y - half.y }, { p.x, p.y + half.y }, color);
     }
 
+    /** The part of a box inside the frame, nothing when none of it is. A pose reaches past the edges. */
+    [[nodiscard]] std::optional<Kinesis::Vision::BoundingBox> within_frame(const Kinesis::Vision::BoundingBox& box)
+    {
+        const float left = std::max(box.x, 0.0F);
+        const float top = std::max(box.y, 0.0F);
+        const float right = std::min(box.x + box.w, 1.0F);
+        const float bottom = std::min(box.y + box.h, 1.0F);
+        if (!(right > left && bottom > top))
+            return std::nullopt;
+        return Kinesis::Vision::BoundingBox { .x = left, .y = top, .w = right - left, .h = bottom - top };
+    }
+
+    /** The picked indices that name a joint. */
+    [[nodiscard]] std::vector<uint32_t> named_joints(const std::vector<uint32_t>& picked)
+    {
+        std::vector<uint32_t> joints;
+        std::ranges::copy_if(picked, std::back_inserter(joints),
+            [](uint32_t joint) { return joint < Kinesis::Vision::joint_count; });
+        return joints;
+    }
+
 } // namespace
 
 VisionExtractor::VisionExtractor(VisionExtractorConfig config)
@@ -215,10 +235,7 @@ VisionExtractor::VisionExtractor(VisionExtractorConfig config)
     set_config(std::move(config));
 }
 
-VisionExtractor::~VisionExtractor()
-{
-    Portal::Graphics::get_texture_manager().release_image(m_upload_image);
-}
+VisionExtractor::~VisionExtractor() = default;
 
 GpuDispatchRecorder& VisionExtractor::recording()
 {
@@ -272,12 +289,26 @@ std::optional<size_t> VisionExtractor::focus_box_index(const Kinesis::Vision::Vi
 std::optional<Kinesis::Vision::BoundingBox> VisionExtractor::region_for_analysis(
     const Kinesis::Vision::VisionAnalysis& analysis)
 {
+    if (const auto joints = named_joints(settings().joints); !joints.empty() && analysis.pose) {
+        if (analysis.pose->poses.empty())
+            return std::nullopt;
+        std::vector<Kinesis::Vision::Joint> picked;
+        for (const uint32_t joint : joints) {
+            picked.push_back(analysis.pose->poses.front().joints[joint]);
+            picked.back().visible = true;
+        }
+        const auto bounds = Kinesis::Vision::joint_bounds(picked, 0.0F);
+        return bounds ? within_frame(*bounds) : std::nullopt;
+    }
+
     if (const auto index = focus_box_index(analysis); index && *index < analysis.find_elements->boxes.size())
         return analysis.find_elements->boxes[*index];
     if (analysis.track_objects)
         return analysis.track_objects->bounds;
     if (analysis.detect_features)
         return analysis.detect_features->bounds;
+    if (analysis.pose && !analysis.pose->poses.empty())
+        return within_frame(analysis.pose->poses.front().box);
     return std::nullopt;
 }
 
@@ -310,6 +341,13 @@ std::vector<glm::vec2> VisionExtractor::points_for_analysis(
     const Kinesis::Vision::VisionAnalysis& analysis) const
 {
     std::vector<glm::vec2> points;
+    if (const auto joints = named_joints(settings().joints); !joints.empty() && analysis.pose) {
+        for (const auto& pose : analysis.pose->poses) {
+            for (const uint32_t joint : joints)
+                points.push_back(pose.joints[joint].position);
+        }
+        return points;
+    }
     if (analysis.detect_features) {
         points.reserve(analysis.detect_features->keypoints.size());
         for (const auto& k : analysis.detect_features->keypoints)
@@ -736,6 +774,20 @@ std::shared_ptr<Core::VKImage> VisionExtractor::annotate(
         add_rect(segments, analysis.detect_features->bounds, white);
     }
 
+    if (analysis.pose) {
+        const glm::vec4 orange { 1.0F, 0.5F, 0.0F, 1.0F };
+        for (const auto& pose : analysis.pose->poses) {
+            for (const auto& [from, to] : Kinesis::Vision::bones) {
+                if (pose.joints[from].visible && pose.joints[to].visible)
+                    add_line(segments, pose.joints[from].position, pose.joints[to].position, orange);
+            }
+            for (const auto& joint : pose.joints) {
+                if (joint.visible)
+                    add_cross(segments, joint.position, half, orange);
+            }
+        }
+    }
+
     const auto count = static_cast<uint32_t>(segments.size() / 8);
     if (segments.empty())
         segments.assign(8, 0.0F);
@@ -765,46 +817,6 @@ std::shared_ptr<Core::VKImage> VisionExtractor::annotate(
     return ctx.get_output_image(0);
 }
 
-std::shared_ptr<Core::VKImage> VisionExtractor::resolve_image(
-    const std::shared_ptr<Kakshya::SignalSourceContainer>& source,
-    size_t index)
-{
-    if (!source)
-        return nullptr;
-
-    if (auto tc = std::dynamic_pointer_cast<Kakshya::TextureContainer>(source))
-        return tc->to_image(static_cast<uint32_t>(index));
-
-    if (auto wc = std::dynamic_pointer_cast<Kakshya::WindowContainer>(source))
-        return wc->to_image();
-
-    auto vc = std::dynamic_pointer_cast<Kakshya::VideoStreamContainer>(source);
-    if (!vc)
-        return nullptr;
-
-    const uint32_t w = vc->get_width();
-    const uint32_t h = vc->get_height();
-    const auto format = vc->get_format();
-
-    const void* raw = source->get_raw_data();
-    if (!raw)
-        return nullptr;
-
-    if (!m_upload_image || m_upload_w != w || m_upload_h != h || m_upload_format != format) {
-        auto& loom = Portal::Graphics::TextureLoom::instance();
-        loom.release_image(m_upload_image);
-        m_upload_image = loom.create_2d(w, h, format, nullptr);
-        m_upload_w = w;
-        m_upload_h = h;
-        m_upload_format = format;
-    }
-    if (!m_upload_image)
-        return nullptr;
-
-    Portal::Graphics::TextureLoom::instance().upload_data(m_upload_image, raw, m_upload_image->get_size_bytes());
-    return m_upload_image;
-}
-
 VisionExtractor::output_type VisionExtractor::extract_implementation(const input_type& input)
 {
     output_type output;
@@ -824,7 +836,7 @@ VisionExtractor::output_type VisionExtractor::extract_implementation(const input
         return output;
     }
 
-    const auto image = supplied ? supplied : resolve_image(input.data, analysis->layer.value_or(0));
+    const auto image = supplied ? supplied : Kakshya::to_image(input.data, analysis->layer.value_or(0));
     if (!image) {
         MF_ERROR(Journal::Component::Yantra, Journal::Context::ComputeMatrix, "VisionExtractor: could not resolve image from container");
         return output;

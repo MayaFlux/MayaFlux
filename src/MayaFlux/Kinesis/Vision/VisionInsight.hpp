@@ -193,6 +193,8 @@ struct VisionAnalysis {
     std::optional<MeasureAppearanceAnalysis> measure_appearance;
     std::optional<ClassifyAnalysis> classify;
     std::optional<EmbedAnalysis> embed;
+    /** @brief Body poses, set by a pose operation. */
+    std::optional<PoseAnalysis> pose;
     std::shared_ptr<Core::VKImage> detect_edges;
     std::shared_ptr<Core::VKImage> estimate_motion;
     /** @brief VisionResult::images.class_map of a FindElements class mask, valid until the model lane runs again. */

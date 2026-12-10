@@ -115,6 +115,13 @@ struct VisionExtractorConfig : ExtractorConfig {
     size_t element_index { 0 };
     /** Rank elements by shape instead of using a fixed index; empty keeps the index. */
     std::optional<ElementFocus> focus;
+    /**
+     * Joints of a pose the methods act on, as indices into Kinesis::Vision::joint_names; 17 or more is ignored.
+     * With any set and a pose in the analysis, they come ahead of elements, tracks and keypoints: patches() and
+     * sample_points() take them from every pose, pose after pose in the order given here, hidden ones in their
+     * place; crop() and sample() take the box around those of the first pose, and nothing when it has no area.
+     */
+    std::vector<uint32_t> joints;
     uint32_t output_width { 0 };
     uint32_t output_height { 0 };
     uint32_t patch_width { 0 };
@@ -140,6 +147,10 @@ MF_DESCRIBE(VisionExtractorConfig)
 /**
  * @class VisionExtractor
  * @brief Extraction from each VisionAnalysis field.
+ *
+ * pose: annotate() draws the bones between visible joints; joints picks the
+ * points and regions the other methods take, and with none picked crop() and
+ * sample() fall back to the first pose's box.
  *
  * find_elements: crop() one element, crops() all, mask() by label buffer,
  * silhouettes() by contour polygon (no executor), sample_regions(), and
@@ -324,10 +335,6 @@ private:
 
     [[nodiscard]] const VisionExtractorConfig& settings() const { return config<VisionExtractorConfig>(); }
 
-    [[nodiscard]] MAYAFLUX_API std::shared_ptr<Core::VKImage> resolve_image(
-        const std::shared_ptr<Kakshya::SignalSourceContainer>& source,
-        size_t index);
-
     /** @brief Box index of the element the single-element methods act on. */
     [[nodiscard]] MAYAFLUX_API std::optional<size_t> focus_box_index(const Kinesis::Vision::VisionAnalysis& analysis);
 
@@ -352,10 +359,6 @@ private:
         uint32_t mode, float gain,
         uint32_t source_w, uint32_t source_h);
 
-    std::shared_ptr<Core::VKImage> m_upload_image;
-    uint32_t m_upload_w { 0 };
-    uint32_t m_upload_h { 0 };
-    Portal::Graphics::ImageFormat m_upload_format { Portal::Graphics::ImageFormat::RGBA8 };
 
     /**
      * @brief The two contexts every method shares, one shader swapped in per

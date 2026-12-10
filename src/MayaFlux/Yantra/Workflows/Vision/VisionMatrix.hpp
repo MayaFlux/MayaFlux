@@ -2,6 +2,8 @@
 
 #include "MayaFlux/Yantra/ComputePipeline.hpp"
 
+#include "MayaFlux/Yantra/Analyzers/PoseAnalyzer.hpp"
+#include "MayaFlux/Yantra/Analyzers/PoseMotionAnalyzer.hpp"
 #include "MayaFlux/Yantra/Analyzers/VisionAnalyzer.hpp"
 #include "MayaFlux/Yantra/Extractors/VisionExtractor.hpp"
 
@@ -17,6 +19,11 @@ namespace MayaFlux::Yantra::Vision {
  * images on every call, and tracking and motion compare each frame with the
  * previous one. Configure the extraction through extractor(). Build it with
  * create(): the matrix must be held by a shared_ptr to run.
+ *
+ * Operations added to the matrix join every analysis, in this order after the
+ * analyzer: a PoseAnalyzer, which sets VisionAnalysis::pose, and a
+ * PoseMotionAnalyzer, which fills its motion. Add one with create_operation.
+ * There must be exactly one of each: with two of either, neither runs.
  *
  * An analysis can be extracted from any frame, not only the one it was taken
  * on. Boxes, contours, tracks, keypoints and appearance statistics are
@@ -71,6 +78,23 @@ public:
      * what the extractor produced. The analysis may come from another frame.
      */
     void extract(const Kinesis::Vision::VisionAnalysis& analysis, const std::shared_ptr<Core::VKImage>& image);
+
+    /**
+     * @brief analyze() without waiting, one step of the analyzer or of a later
+     *        operation per call, all on the frame the first of those calls held.
+     *
+     * Later operations read analyzer()->get_frame(), so a completed analysis
+     * describes that one frame. analysis() and frame() are not set. The first
+     * call that needs a model's weights reads them before it returns.
+     *
+     * @return The analysis once every operation has completed.
+     */
+    [[nodiscard]] std::optional<Kinesis::Vision::VisionAnalysis> advance(const std::shared_ptr<Core::VKImage>& image);
+
+    /**
+     * @brief Drop what is in flight and forget what every operation carries between frames.
+     */
+    void reset();
 
     /** @brief The analysis of the last execute() or extract(), empty before the first. */
     [[nodiscard]] const Kinesis::Vision::VisionAnalysis& analysis() const { return m_analysis; }
@@ -146,6 +170,9 @@ private:
     double m_rate {};
 
     void count_call();
+
+    /** @brief The analyzer's result of the run advance() is stepping, while later operations work. */
+    std::optional<Kinesis::Vision::VisionAnalysis> m_stepped;
 
     /** @brief Hold @p image in @p held, releasing what was held there. */
     static void keep(std::shared_ptr<Core::VKImage>& held, std::shared_ptr<Core::VKImage> image);

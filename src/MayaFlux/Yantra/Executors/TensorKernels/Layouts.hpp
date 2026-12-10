@@ -55,6 +55,7 @@ inline constexpr const char* max_pool_shader = "nn_max_pool.comp.spv";
 inline constexpr const char* pixel_shuffle_shader = "nn_pixel_shuffle.comp.spv";
 inline constexpr const char* sample_points_shader = "nn_sample_points.comp.spv";
 inline constexpr const char* top_points_shader = "nn_top_points.comp.spv";
+inline constexpr const char* refine_peaks_shader = "nn_refine_peaks.comp.spv";
 inline constexpr const char* deform_attention_shader = "nn_deform_attention.comp.spv";
 /** Most cells top_points_stage keeps of one row. */
 inline constexpr uint32_t top_points_most = 16;
@@ -353,6 +354,17 @@ struct TopPointsPC {
     uint32_t keep;
 };
 
+/** @brief Push constants of nn_refine_peaks. */
+struct RefinePeaksPC {
+    uint64_t scores;
+    uint64_t points;
+    uint64_t dst;
+    uint32_t rows;
+    uint32_t height;
+    uint32_t width;
+    uint32_t reserved;
+};
+
 /** @brief Push constants of nn_deform_attention. */
 struct DeformAttentionPC {
     uint64_t value;
@@ -375,6 +387,7 @@ static_assert(sizeof(MaxPoolPC) == 48);
 static_assert(sizeof(PixelShufflePC) == 48);
 static_assert(sizeof(SamplePointsPC) == 40);
 static_assert(sizeof(TopPointsPC) == 32);
+static_assert(sizeof(RefinePeaksPC) == 40);
 static_assert(sizeof(DeformAttentionPC) == 96);
 static_assert(sizeof(MapPC) == 48);
 static_assert(sizeof(ReducePC) == 40);

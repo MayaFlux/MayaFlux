@@ -3,6 +3,7 @@
 #include "MayaFlux/Kakshya/NDData/Tensor.hpp"
 #include "MayaFlux/Kinesis/Vision/LabelVocabulary.hpp"
 #include "MayaFlux/Yantra/Executors/GpuResourceManager.hpp"
+#include "MayaFlux/Yantra/Executors/TensorKernels/Layers.hpp"
 
 /**
  * @file DinoV2Model.hpp
@@ -250,21 +251,9 @@ public:
     /**
      * @brief Device buffers append_blocks works in, for a model that runs the blocks inside its own graph.
      *
-     * hidden holds the tokens, width() rows of one value per token, and is read and
-     * written. The others are scratch: normed, query, key and value of the same size,
-     * stats of 2 values per token, scores of heads() * tokens * tokens and expanded of
-     * 4 times the size of hidden.
+     * Heads are 64 wide and the feed forward layer is 4 times the width.
      */
-    struct TrunkBuffers {
-        uint64_t hidden {};
-        uint64_t normed {};
-        uint64_t stats {};
-        uint64_t query {};
-        uint64_t key {};
-        uint64_t value {};
-        uint64_t scores {};
-        uint64_t expanded {};
-    };
+    using TrunkBuffers = TensorKernels::TransformerBuffers;
 
     /** @brief Number of transformer blocks, 12 for the small checkpoint. */
     [[nodiscard]] uint32_t blocks() const noexcept;

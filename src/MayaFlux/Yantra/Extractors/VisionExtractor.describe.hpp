@@ -49,6 +49,7 @@ struct Description<::MayaFlux::Yantra::VisionExtractorConfig> {
             Member<&::MayaFlux::Yantra::VisionExtractorConfig::method> { "method" },
             Member<&::MayaFlux::Yantra::VisionExtractorConfig::element_index> { "element_index" },
             Member<&::MayaFlux::Yantra::VisionExtractorConfig::focus> { "focus" },
+            Member<&::MayaFlux::Yantra::VisionExtractorConfig::joints> { "joints" },
             Member<&::MayaFlux::Yantra::VisionExtractorConfig::output_width> { "output_width" },
             Member<&::MayaFlux::Yantra::VisionExtractorConfig::output_height> { "output_height" },
             Member<&::MayaFlux::Yantra::VisionExtractorConfig::patch_width> { "patch_width" },
