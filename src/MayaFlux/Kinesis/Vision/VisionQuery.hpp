@@ -67,6 +67,25 @@ struct FindElementsParams {
 };
 
 /**
+ * @brief Tracking points by what they look like, with a learned model, in place of Lucas-Kanade.
+ *
+ * Each point is found again after being hidden, moving far or a change of
+ * light. points are positions in normalised frame coordinates, a click or the
+ * corners of a box, and are described by the frame they are first run on. The
+ * list is the tracked set: points appended to it join the ones already
+ * followed, and any other change starts tracking again from the new list. Left
+ * empty, the points are the keypoints detected with TrackObjectsParams' harris,
+ * peaks and region on the first frame, and again after a reset while none have
+ * been found. At most 256 points are followed, the strongest keypoints when
+ * more are detected; harris and peaks decide how they are spread.
+ */
+struct AppearanceTrackParams {
+    std::vector<glm::vec2> points;
+    /** Least probability of being visible at which a point counts as tracked. */
+    float visibility_threshold { 0.8F };
+};
+
+/**
  * @brief Parameters for VisionIntent::TrackObjects.
  *
  * region, a normalised rectangle, restricts where new points are detected:
@@ -76,12 +95,17 @@ struct FindElementsParams {
  * tracked keep being tracked wherever they move, including out of the
  * region; only detection is confined. EstimateMotion, when also active,
  * still covers the whole frame.
+ *
+ * With appearance set the points are followed by the learned tracker and track
+ * is not used. Its results are the same TrackResult, a hidden point staying in
+ * the list with tracked false and its estimated position.
  */
 struct TrackObjectsParams {
     HarrisParams harris {};
     ExtractPeaksParams peaks {};
     TrackKeypointsParams track {};
     std::optional<BoundingBox> region;
+    std::optional<AppearanceTrackParams> appearance;
 };
 
 /**
@@ -169,13 +193,15 @@ struct VisionQuery {
 using SeedAccessor = std::shared_ptr<Core::VKImage> (*)(const VisionResult&);
 
 /**
- * @brief What the learned model lane is asked for. The lane runs the model
- *        once and answers every member that is set.
+ * @brief What a learned model lane is asked for. A lane runs its model once
+ *        and answers every member that is set. track is a model of its own
+ *        and is never set beside the others.
  */
 struct ModelStep {
     std::optional<ClassifyParams> classify;
     std::optional<EmbedParams> embed;
     std::optional<ClassMaskParams> class_mask;
+    std::optional<AppearanceTrackParams> track;
 };
 
 /**
@@ -191,6 +217,8 @@ struct ResolvedSequence {
     size_t seed_lane { 0 };
     SeedAccessor seed_field { nullptr };
     std::optional<ModelStep> model;
+    /** The lane only feeds a later one, so its result is no part of the analysis. */
+    bool seed_only { false };
 };
 
 /**
@@ -210,7 +238,10 @@ struct ResolvedSequence {
  * a FindElements class mask together make one model lane: the model runs once
  * and reads the raw frame, so it is never seeded. The lane is last, unless a
  * class mask seeds the FindElements sequence from the lane's class map, in
- * which case it is first and every other lane follows it.
+ * which case it is first and every other lane follows it. TrackObjects with
+ * appearance set is not part of the flow sequence: it is a model lane of its
+ * own, last of all. When it has no points it is preceded by a seed_only
+ * sequence that detects them, named by the lane's seed_lane.
  *
  * @param query Active intents and their parameters.
  * @return Ordered ResolvedSequences to run against the same frame; empty

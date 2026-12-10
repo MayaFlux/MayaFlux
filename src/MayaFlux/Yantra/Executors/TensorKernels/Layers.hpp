@@ -164,4 +164,50 @@ namespace detail {
     return context + chunk_size + pad;
 }
 
+/** Most levels deform_attention_stage reads. */
+inline constexpr uint32_t deform_levels = 4;
+
+/**
+ * @struct Columns
+ * @brief Which columns nn_columns copies: for j below count, destination column
+ *        dst_offset + j * dst_step takes source column src_offset + (j / repeat) * src_step.
+ */
+struct Columns {
+    uint32_t rows {};
+    uint32_t count {};
+    uint32_t src_columns {};
+    uint32_t dst_columns {};
+    uint32_t src_offset { 0 };
+    uint32_t src_step { 1 };
+    uint32_t dst_offset { 0 };
+    uint32_t dst_step { 1 };
+    uint32_t repeat { 1 };
+    uint32_t period { 0 };
+};
+
+/**
+ * @struct DeformAttention
+ * @brief The shapes of one multi-scale deformable attention: heads of dim channels, and for
+ *        every query points places in each of levels planes of widths[l] by heights[l] cells.
+ */
+struct DeformAttention {
+    uint32_t heads {};
+    uint32_t dim {};
+    uint32_t queries {};
+    uint32_t points {};
+    uint32_t levels {};
+    std::array<uint32_t, deform_levels> widths {};
+    std::array<uint32_t, deform_levels> heights {};
+
+    /** @brief Cells of every level together. */
+    [[nodiscard]] constexpr uint32_t cells() const noexcept
+    {
+        uint32_t total = 0;
+        for (uint32_t level = 0; level < levels && level < deform_levels; ++level) {
+            total += widths[level] * heights[level];
+        }
+        return total;
+    }
+};
+
 } // namespace MayaFlux::Yantra::TensorKernels

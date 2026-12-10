@@ -324,9 +324,9 @@ namespace {
         std::array<double, 4> weight {};
     };
 
-    std::vector<Taps> axis_taps(uint32_t extent)
+    std::vector<Taps> axis_taps(uint32_t extent, double offset)
     {
-        const double scale = (static_cast<double>(extent) + k_interpolate_offset) / static_cast<double>(k_grid);
+        const double scale = (static_cast<double>(extent) + offset) / static_cast<double>(k_grid);
         std::vector<Taps> taps(extent);
         for (uint32_t i = 0; i < extent; ++i) {
             const double source = (static_cast<double>(i) + 0.5) / scale - 0.5;
@@ -344,7 +344,7 @@ namespace {
      * The position of every token for a grid of h0 by w0 patches, one row per channel and one column per token.
      * The table holds the class position and then the learned grid, token after token.
      */
-    std::vector<float> positions_for(std::span<const float> table, uint32_t width, uint32_t h0, uint32_t w0)
+    std::vector<float> positions_for(std::span<const float> table, uint32_t width, uint32_t h0, uint32_t w0, double offset)
     {
         const size_t tokens = 1 + static_cast<size_t>(h0) * w0;
         std::vector<float> out(static_cast<size_t>(width) * tokens);
@@ -360,8 +360,8 @@ namespace {
             }
             return out;
         }
-        const auto rows = axis_taps(h0);
-        const auto columns = axis_taps(w0);
+        const auto rows = axis_taps(h0, offset);
+        const auto columns = axis_taps(w0, offset);
         for (uint32_t y = 0; y < h0; ++y) {
             for (uint32_t x = 0; x < w0; ++x) {
                 const size_t token = 1 + static_cast<size_t>(y) * w0 + x;
@@ -495,7 +495,7 @@ struct DinoV2Model::Impl {
         if (placed_h == h0 && placed_w == w0) {
             return;
         }
-        const auto positions = positions_for(position_table, layout.width, h0, w0);
+        const auto positions = positions_for(position_table, layout.width, h0, w0, k_interpolate_offset);
         context->upload_shared_raw(0, Position, reinterpret_cast<const uint8_t*>(positions.data()), positions.size() * sizeof(float));
         placed_h = h0;
         placed_w = w0;
@@ -506,6 +506,54 @@ struct DinoV2Model::Impl {
         std::vector<float> rows(static_cast<size_t>(layout.width) * tokens);
         context->download_shared(0, Tokens, rows.data(), rows.size() * sizeof(float));
         return token_major(rows, layout.width, tokens);
+    }
+
+    [[nodiscard]] uint64_t front_at(size_t slot) const
+    {
+        return front.address(address(WeightsFront), slot);
+    }
+
+    void append_embedding(std::vector<DependencyStage>& stages, uint32_t pixel_width, uint32_t pixel_height, uint32_t tokens,
+        uint64_t image, uint64_t position, uint64_t patch_features, uint64_t hidden) const
+    {
+        const uint32_t patches = tokens - 1;
+        const uint32_t width = layout.width;
+        stages.push_back(TensorKernels::conv2d_stage(
+            { .c_in = 3, .c_out = width, .kernel_h = k_patch, .kernel_w = k_patch, .stride = k_patch },
+            image, front_at(PatchWeight), front_at(PatchBias), patch_features, 1, pixel_height, pixel_width));
+        stages.push_back(TensorKernels::map_stage(front_at(ClassToken), hidden, width, 1, 1, tokens));
+        stages.push_back(TensorKernels::map_stage(patch_features, hidden + sizeof(float), width, patches, patches, tokens));
+        stages.push_back(TensorKernels::add_stage(hidden, position, hidden, width * tokens));
+    }
+
+    void append_block(std::vector<DependencyStage>& stages, uint32_t block, const TrunkBuffers& buffers, uint32_t tokens) const
+    {
+        const uint32_t width = layout.width;
+        const float score_scale = 1.0F / std::sqrt(static_cast<float>(k_head_width));
+        const uint64_t hidden = buffers.hidden;
+        const auto block_at = [&](size_t slot) { return blocks[block].address(address(WeightsBlock0 + block), slot); };
+        const auto dense = [&](uint64_t src, uint32_t in, size_t weight, size_t bias, uint64_t dst, uint32_t out, Activation activation = Activation::None) {
+            stages.push_back(TensorKernels::linear_stage(in, out, src, block_at(weight), block_at(bias), dst, tokens, activation));
+        };
+        const auto norm = [&](size_t weight, size_t bias) {
+            stages.push_back(TensorKernels::normalize_stats_stage(hidden, buffers.stats, 1, width, tokens, k_norm_epsilon));
+            stages.push_back(TensorKernels::normalize_apply_stage(hidden, buffers.stats, block_at(weight), block_at(bias), buffers.normed, 1, width, tokens, NormAffine::Along));
+        };
+
+        norm(NormAttentionWeight, NormAttentionBias);
+        dense(buffers.normed, width, QueryWeight, QueryBias, buffers.query, width);
+        dense(buffers.normed, width, KeyWeight, KeyBias, buffers.key, width);
+        dense(buffers.normed, width, ValueWeight, ValueBias, buffers.value, width);
+        stages.push_back(TensorKernels::attention_scores_stage(buffers.query, buffers.key, buffers.scores, layout.heads, k_head_width, tokens, score_scale));
+        stages.push_back(TensorKernels::softmax_rows_stage(buffers.scores, layout.heads * tokens, tokens));
+        stages.push_back(TensorKernels::attention_mix_stage(buffers.scores, buffers.value, buffers.query, layout.heads, k_head_width, tokens));
+        dense(buffers.query, width, OutputWeight, OutputBias, buffers.key, width);
+        stages.push_back(TensorKernels::add_stage(hidden, buffers.key, hidden, width * tokens));
+
+        norm(NormFeedWeight, NormFeedBias);
+        dense(buffers.normed, width, ExpandWeight, ExpandBias, buffers.expanded, width * k_expansion, Activation::Gelu);
+        dense(buffers.expanded, width * k_expansion, ReduceWeight, ReduceBias, buffers.key, width);
+        stages.push_back(TensorKernels::add_stage(hidden, buffers.key, hidden, width * tokens));
     }
 
     [[nodiscard]] uint32_t record(uint32_t pixel_width, uint32_t pixel_height)
@@ -519,44 +567,20 @@ struct DinoV2Model::Impl {
         ensure_capacity(tokens, patches);
         place_positions(h0, w0);
 
-        const auto front_at = [&](size_t slot) { return front.address(address(WeightsFront), slot); };
-        const auto block_at = [&](uint32_t block, size_t slot) { return blocks[block].address(address(WeightsBlock0 + block), slot); };
-
         std::vector<DependencyStage> stages;
-        const auto dense = [&](uint64_t src, uint32_t in, uint64_t weight, uint64_t bias, uint64_t dst, uint32_t out, Activation activation = Activation::None) {
-            stages.push_back(TensorKernels::linear_stage(in, out, src, weight, bias, dst, tokens, activation));
-        };
         const auto norm_into = [&](uint64_t src, uint64_t dst, uint64_t weight, uint64_t bias) {
             stages.push_back(TensorKernels::normalize_stats_stage(src, address(Stats), 1, width, tokens, k_norm_epsilon));
             stages.push_back(TensorKernels::normalize_apply_stage(src, address(Stats), weight, bias, dst, 1, width, tokens, NormAffine::Along));
         };
 
-        stages.push_back(TensorKernels::conv2d_stage(
-            { .c_in = 3, .c_out = width, .kernel_h = k_patch, .kernel_w = k_patch, .stride = k_patch },
-            address(Input), front_at(PatchWeight), front_at(PatchBias), address(Patches), 1, pixel_height, pixel_width));
-
         const uint64_t hidden = address(Hidden);
-        stages.push_back(TensorKernels::map_stage(front_at(ClassToken), hidden, width, 1, 1, tokens));
-        stages.push_back(TensorKernels::map_stage(address(Patches), hidden + sizeof(float), width, patches, patches, tokens));
-        stages.push_back(TensorKernels::add_stage(hidden, address(Position), hidden, width * tokens));
+        append_embedding(stages, pixel_width, pixel_height, tokens, address(Input), address(Position), address(Patches), hidden);
 
+        const TrunkBuffers trunk { .hidden = hidden, .normed = address(Normed), .stats = address(Stats), .query = address(Query),
+            .key = address(Key), .value = address(Value), .scores = address(Scores), .expanded = address(Expanded) };
         const bool stacked = stacked_blocks();
-        const float score_scale = 1.0F / std::sqrt(static_cast<float>(k_head_width));
         for (uint32_t block = 0; block < layout.blocks; ++block) {
-            norm_into(hidden, address(Normed), block_at(block, NormAttentionWeight), block_at(block, NormAttentionBias));
-            dense(address(Normed), width, block_at(block, QueryWeight), block_at(block, QueryBias), address(Query), width);
-            dense(address(Normed), width, block_at(block, KeyWeight), block_at(block, KeyBias), address(Key), width);
-            dense(address(Normed), width, block_at(block, ValueWeight), block_at(block, ValueBias), address(Value), width);
-            stages.push_back(TensorKernels::attention_scores_stage(address(Query), address(Key), address(Scores), layout.heads, k_head_width, tokens, score_scale));
-            stages.push_back(TensorKernels::softmax_rows_stage(address(Scores), layout.heads * tokens, tokens));
-            stages.push_back(TensorKernels::attention_mix_stage(address(Scores), address(Value), address(Query), layout.heads, k_head_width, tokens));
-            dense(address(Query), width, block_at(block, OutputWeight), block_at(block, OutputBias), address(Key), width);
-            stages.push_back(TensorKernels::add_stage(hidden, address(Key), hidden, width * tokens));
-
-            norm_into(hidden, address(Normed), block_at(block, NormFeedWeight), block_at(block, NormFeedBias));
-            dense(address(Normed), width, block_at(block, ExpandWeight), block_at(block, ExpandBias), address(Expanded), width * k_expansion, Activation::Gelu);
-            dense(address(Expanded), width * k_expansion, block_at(block, ReduceWeight), block_at(block, ReduceBias), address(Key), width);
-            stages.push_back(TensorKernels::add_stage(hidden, address(Key), hidden, width * tokens));
+            append_block(stages, block, trunk, tokens);
 
             if (stacked && block + k_stacked_blocks >= layout.blocks) {
                 const uint64_t slot = static_cast<uint64_t>(block + k_stacked_blocks - layout.blocks) * width * tokens * sizeof(float);
@@ -654,6 +678,11 @@ DinoV2Model::DinoV2Model(const Kakshya::TensorSet& weights, std::shared_ptr<GpuD
 }
 
 DinoV2Model::~DinoV2Model() = default;
+
+std::shared_ptr<GpuDispatchRecorder> DinoV2Model::recording() const noexcept
+{
+    return m_impl->runtime.recording();
+}
 
 uint32_t DinoV2Model::width() const noexcept
 {
@@ -852,6 +881,43 @@ SharedSlot DinoV2Model::score_buffer(LabelVocabulary vocabulary)
 {
     m_impl->context->ensure_shared_buffer(0, score_binding(vocabulary), label_count(vocabulary), GpuBufferBinding::ElementType::FLOAT32);
     return m_impl->context->shared_slot(0, score_binding(vocabulary));
+}
+
+uint32_t DinoV2Model::blocks() const noexcept
+{
+    return m_impl->layout.blocks;
+}
+
+uint32_t DinoV2Model::heads() const noexcept
+{
+    return m_impl->layout.heads;
+}
+
+std::vector<float> DinoV2Model::positions(uint32_t width, uint32_t height, double offset) const
+{
+    static_cast<void>(checked_tokens(width, height));
+    return positions_for(m_impl->position_table, m_impl->layout.width, height / k_patch, width / k_patch, offset);
+}
+
+uint32_t DinoV2Model::append_embedding(std::vector<DependencyStage>& stages, uint32_t width, uint32_t height,
+    uint64_t image, uint64_t positions, uint64_t patches, uint64_t hidden) const
+{
+    const uint32_t count = checked_tokens(width, height);
+    m_impl->append_embedding(stages, width, height, count, image, positions, patches, hidden);
+    return count;
+}
+
+void DinoV2Model::append_blocks(std::vector<DependencyStage>& stages, uint32_t first, uint32_t count,
+    const TrunkBuffers& buffers, uint32_t tokens) const
+{
+    if (tokens == 0 || first > m_impl->layout.blocks || count > m_impl->layout.blocks - first) {
+        error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
+            std::source_location::current(), "DinoV2Model: blocks {} to {} of {} over {} tokens cannot be run",
+            first, first + count, m_impl->layout.blocks, tokens);
+    }
+    for (uint32_t block = first; block < first + count; ++block) {
+        m_impl->append_block(stages, block, buffers, tokens);
+    }
 }
 
 uint32_t DinoV2Model::grid_width() const noexcept

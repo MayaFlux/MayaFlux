@@ -1,0 +1,77 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer SourceRef {
+    float v[];
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer ResultRef {
+    float v[];
+};
+
+layout(push_constant) uniform PC {
+    SourceRef src;
+    SourceRef addend;
+    ResultRef dst;
+    uint channels;
+    uint height;
+    uint width;
+    uint out_height;
+    uint out_width;
+    uint flags;
+} pc;
+
+const uint FLAG_NEAREST = 1u;
+const uint FLAG_ADD = 2u;
+
+uint invocation_index()
+{
+    return gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+}
+
+/**
+ * @brief Resamples the planes of [channels, height, width] to [channels, out_height, out_width].
+ *
+ * Bilinear without aligned corners: the source of output index i is
+ * (i + 0.5) * extent / out_extent - 0.5, clamped at 0, its two neighbours
+ * clamped to the plane. FLAG_NEAREST takes source index i * extent / out_extent
+ * rounded down. FLAG_ADD adds addend, of the output's shape.
+ */
+void main()
+{
+    const uint idx = invocation_index();
+    const uint plane = pc.out_height * pc.out_width;
+    if (idx >= pc.channels * plane)
+        return;
+
+    const uint c = idx / plane;
+    const uint y = (idx % plane) / pc.out_width;
+    const uint x = idx % pc.out_width;
+    const uint base = c * pc.height * pc.width;
+
+    float value;
+    if ((pc.flags & FLAG_NEAREST) != 0u) {
+        const uint sy = (y * pc.height) / pc.out_height;
+        const uint sx = (x * pc.width) / pc.out_width;
+        value = pc.src.v[base + sy * pc.width + sx];
+    } else {
+        const vec2 at = max((vec2(float(x), float(y)) + 0.5) * vec2(float(pc.width), float(pc.height))
+                    / vec2(float(pc.out_width), float(pc.out_height))
+                - 0.5,
+            vec2(0.0));
+        const uvec2 limit = uvec2(pc.width - 1u, pc.height - 1u);
+        const uvec2 low = min(uvec2(at), limit);
+        const uvec2 high = min(low + uvec2(1u), limit);
+        const vec2 t = at - floor(at);
+        const float a = pc.src.v[base + low.y * pc.width + low.x];
+        const float b = pc.src.v[base + low.y * pc.width + high.x];
+        const float d = pc.src.v[base + high.y * pc.width + low.x];
+        const float e = pc.src.v[base + high.y * pc.width + high.x];
+        value = mix(mix(a, b, t.x), mix(d, e, t.x), t.y);
+    }
+    if ((pc.flags & FLAG_ADD) != 0u)
+        value += pc.addend.v[idx];
+    pc.dst.v[idx] = value;
+}

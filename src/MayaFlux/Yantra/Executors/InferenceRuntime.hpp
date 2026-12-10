@@ -43,6 +43,9 @@ public:
 
     [[nodiscard]] ShaderExecutionContext<>& context() const noexcept { return *m_context; }
 
+    /** @brief The recording the model appends to. */
+    [[nodiscard]] const std::shared_ptr<GpuDispatchRecorder>& recording() const noexcept { return m_recording; }
+
     /** @brief Device address of one of the model's shared buffers. */
     [[nodiscard]] uint64_t address(uint32_t binding) const { return m_context->shared_buffer_address(0, binding); }
 

@@ -12,6 +12,7 @@
 namespace MayaFlux::Yantra {
 
 class GpuDispatchRecorder;
+struct DependencyStage;
 
 /**
  * @class DinoV2Model
@@ -99,6 +100,13 @@ public:
     DinoV2Model& operator=(const DinoV2Model&) = delete;
     DinoV2Model(DinoV2Model&&) = delete;
     DinoV2Model& operator=(DinoV2Model&&) = delete;
+
+    /**
+     * @brief The recording the model records into.
+     *
+     * Its weights are uploaded through it, so a model that reads them records here too.
+     */
+    [[nodiscard]] std::shared_ptr<GpuDispatchRecorder> recording() const noexcept;
 
     /** @brief Width of the features, 384 for the small checkpoint. */
     [[nodiscard]] uint32_t width() const noexcept;
@@ -238,6 +246,69 @@ public:
      * patch's value is at its index plus 1.
      */
     [[nodiscard]] SharedSlot score_buffer(Kinesis::Vision::LabelVocabulary vocabulary);
+
+    /**
+     * @brief Device buffers append_blocks works in, for a model that runs the blocks inside its own graph.
+     *
+     * hidden holds the tokens, width() rows of one value per token, and is read and
+     * written. The others are scratch: normed, query, key and value of the same size,
+     * stats of 2 values per token, scores of heads() * tokens * tokens and expanded of
+     * 4 times the size of hidden.
+     */
+    struct TrunkBuffers {
+        uint64_t hidden {};
+        uint64_t normed {};
+        uint64_t stats {};
+        uint64_t query {};
+        uint64_t key {};
+        uint64_t value {};
+        uint64_t scores {};
+        uint64_t expanded {};
+    };
+
+    /** @brief Number of transformer blocks, 12 for the small checkpoint. */
+    [[nodiscard]] uint32_t blocks() const noexcept;
+
+    /** @brief Attention heads of every block. */
+    [[nodiscard]] uint32_t heads() const noexcept;
+
+    /**
+     * @brief The position of every token of an image, width() rows of one value per token.
+     * @param width Pixels across, a multiple of patch_size.
+     * @param height Pixels down, a multiple of patch_size.
+     * @param offset Added to the grid's extent when the learned grid is resampled to it: 0.1 is the original
+     *        repository's rule and 0 the one of Hugging Face transformers. A model trained on this backbone
+     *        needs the rule it was trained with.
+     * @throws std::invalid_argument When the size is not accepted.
+     */
+    [[nodiscard]] std::vector<float> positions(uint32_t width, uint32_t height, double offset) const;
+
+    /**
+     * @brief Append the stages that turn an image into tokens: the patch embedding, the class token and the positions.
+     *
+     * The stages use the model's weights and the caller's buffers, so they can be
+     * recorded by any context of the same device. Nothing of the model's own state
+     * changes.
+     *
+     * @param stages Stages to append to.
+     * @param width Pixels across, a multiple of patch_size.
+     * @param height Pixels down, a multiple of patch_size.
+     * @param image Device address of the planar normalised image.
+     * @param positions Device address of what positions() gives for this size.
+     * @param patches Scratch of width() values per patch.
+     * @param hidden The tokens written, width() rows of one value per token.
+     * @return The number of tokens.
+     * @throws std::invalid_argument When the size is not accepted.
+     */
+    uint32_t append_embedding(std::vector<DependencyStage>& stages, uint32_t width, uint32_t height,
+        uint64_t image, uint64_t positions, uint64_t patches, uint64_t hidden) const;
+
+    /**
+     * @brief Append blocks first to first + count - 1 over the tokens in buffers.hidden.
+     * @throws std::invalid_argument When the range leaves the model's blocks or tokens is 0.
+     */
+    void append_blocks(std::vector<DependencyStage>& stages, uint32_t first, uint32_t count,
+        const TrunkBuffers& buffers, uint32_t tokens) const;
 
     /** @brief Patches across the latest image. */
     [[nodiscard]] uint32_t grid_width() const noexcept;

@@ -208,8 +208,13 @@ std::vector<ResolvedSequence> resolve(const VisionQuery& query)
             std::make_move_iterator(steps.end()));
     };
 
-    if (has_flag(query.intents, VisionIntent::TrackObjects) && query.track_objects)
-        append_to_flow_lane(track_objects_chain(*query.track_objects));
+    const TrackObjectsParams* appearance = nullptr;
+    if (has_flag(query.intents, VisionIntent::TrackObjects) && query.track_objects) {
+        if (query.track_objects->appearance)
+            appearance = &*query.track_objects;
+        else
+            append_to_flow_lane(track_objects_chain(*query.track_objects));
+    }
 
     if (has_flag(query.intents, VisionIntent::EstimateMotion) && query.estimate_motion)
         append_to_flow_lane(estimate_motion_chain(*query.estimate_motion));
@@ -277,6 +282,16 @@ std::vector<ResolvedSequence> resolve(const VisionQuery& query)
 
     if (!class_mask_first && (model.classify || model.embed))
         sequences.push_back({ .model = std::move(model) });
+
+    if (appearance) {
+        ResolvedSequence tracker { .model = ModelStep { .track = appearance->appearance } };
+        if (appearance->appearance->points.empty()) {
+            const DetectFeaturesParams detect { .harris = appearance->harris, .peaks = appearance->peaks, .region = appearance->region };
+            sequences.push_back({ .sequence = detect_features_chain(detect), .seed_only = true });
+            tracker.seed_lane = sequences.size() - 1;
+        }
+        sequences.push_back(std::move(tracker));
+    }
 
     return sequences;
 }

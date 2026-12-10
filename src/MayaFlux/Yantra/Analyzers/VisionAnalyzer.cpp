@@ -152,6 +152,13 @@ VisionAnalyzer::~VisionAnalyzer()
 
 void VisionAnalyzer::drain_model()
 {
+    if (m_track_pending) {
+        while (!m_tracker->ready()) {
+            std::this_thread::yield();
+        }
+        static_cast<void>(m_tracker->collect());
+        m_track_pending = false;
+    }
     if (!m_model_pending) {
         return;
     }
@@ -169,6 +176,10 @@ void VisionAnalyzer::reset()
         if (executor)
             executor->reset();
     }
+    if (m_tracker) {
+        m_tracker->reset();
+    }
+    m_track_points.clear();
     m_run = {};
     m_results = std::make_shared<const std::vector<Kinesis::Vision::VisionResult>>();
 }
@@ -589,9 +600,15 @@ std::optional<Kinesis::Vision::VisionAnalysis> VisionAnalyzer::advance(
         m_label_lane = 0;
     }
 
-    const size_t lane = m_run.results.size();
-    if (lane < m_run.resolved.size() && !run_lane(lane, m_run.resolved, m_run.results, m_frame, false))
-        return std::nullopt;
+    while (m_run.results.size() < m_run.resolved.size()) {
+        const size_t lane = m_run.results.size();
+        if (!run_lane(lane, m_run.resolved, m_run.results, m_frame, false))
+            return std::nullopt;
+        const bool skipped = m_run.resolved[lane].seed_only
+            && std::holds_alternative<std::monostate>(m_run.results[lane].structured);
+        if (!skipped)
+            break;
+    }
 
     if (m_run.results.size() < m_run.resolved.size())
         return std::nullopt;
@@ -663,12 +680,7 @@ bool VisionAnalyzer::run_model_lane(
     const auto& settings = config<VisionAnalyzerConfig>();
 
     if (!m_model_pending) {
-        if (!m_model_recording)
-            m_model_recording = std::make_shared<GpuDispatchRecorder>(false);
-        if (!m_model) {
-            m_model = std::make_unique<DinoV2Model>(read_weight_file(settings.weights_path, "VisionAnalyzer"), m_model_recording);
-            m_model_imported = false;
-        }
+        ensure_model();
         if (step.classify && !m_model->has_head(LabelVocabulary::ImageNet1k))
             m_model->attach_head(LabelVocabulary::ImageNet1k, read_weight_file(settings.classifier_path, "VisionAnalyzer"));
         if (step.class_mask) {
@@ -684,33 +696,11 @@ bool VisionAnalyzer::run_model_lane(
         }
 
         const auto [model_w, model_h] = fit_model_size(image->get_width(), image->get_height(), settings.model_side);
-
-        if (!m_model_input) {
-            m_model_input = std::make_shared<TextureExecutionContext>(
-                GpuComputeConfig {
-                    .shader_path = "nn_image_input.comp.spv",
-                    .workgroup_size = { 8, 8, 1 },
-                    .push_constant_size = sizeof(ImageInputPC) },
-                Portal::Graphics::ImageFormat::RGBA8,
-                TextureExecutionContext::OutputMode::SCALAR,
-                1,
-                std::vector<GpuBufferBinding> {
-                    { .set = 0, .binding = k_model_input_binding, .direction = GpuBufferBinding::Direction::INPUT_OUTPUT, .element_type = GpuBufferBinding::ElementType::FLOAT32 } });
-            m_model_input->set_recording(m_model_recording);
-        }
-        m_model_input->ensure_shared_buffer(0, k_model_input_binding, 3ULL * model_w * model_h,
-            GpuBufferBinding::ElementType::FLOAT32, Portal::Graphics::BufferUsageHint::COMPUTE);
+        write_model_input(m_model_input, m_model_recording, image, model_w, model_h);
         if (!m_model_imported) {
             m_model->import_input(m_model_input->shared_slot(0, k_model_input_binding));
             m_model_imported = true;
         }
-
-        m_model_input->stage_image(image);
-        m_model_input->set_push_constants(ImageInputPC { .width = model_w, .height = model_h });
-        m_model_input->set_output_dimensions(model_w, model_h);
-
-        static_cast<void>(m_model_input->dispatch_async({}));
-        m_model_input->clear_output_dimensions();
 
         if (!m_model->submit_image(model_w, model_h))
             return false;
@@ -743,6 +733,119 @@ bool VisionAnalyzer::run_model_lane(
     }
     if (step.class_mask)
         result.images.class_map = class_map_for(*step.class_mask);
+    results.push_back(std::move(result));
+    return true;
+}
+
+void VisionAnalyzer::ensure_model()
+{
+    if (!m_model_recording)
+        m_model_recording = std::make_shared<GpuDispatchRecorder>(false);
+    if (!m_model) {
+        m_model = std::make_unique<DinoV2Model>(
+            read_weight_file(config<VisionAnalyzerConfig>().weights_path, "VisionAnalyzer"), m_model_recording);
+        m_model_imported = false;
+    }
+}
+
+void VisionAnalyzer::write_model_input(std::shared_ptr<TextureExecutionContext>& context,
+    const std::shared_ptr<GpuDispatchRecorder>& recording, const std::shared_ptr<Core::VKImage>& image,
+    uint32_t width, uint32_t height)
+{
+    if (!context) {
+        context = std::make_shared<TextureExecutionContext>(
+            GpuComputeConfig {
+                .shader_path = "nn_image_input.comp.spv",
+                .workgroup_size = { 8, 8, 1 },
+                .push_constant_size = sizeof(ImageInputPC) },
+            Portal::Graphics::ImageFormat::RGBA8,
+            TextureExecutionContext::OutputMode::SCALAR,
+            1,
+            std::vector<GpuBufferBinding> {
+                { .set = 0, .binding = k_model_input_binding, .direction = GpuBufferBinding::Direction::INPUT_OUTPUT, .element_type = GpuBufferBinding::ElementType::FLOAT32 } });
+        context->set_recording(recording);
+    }
+    context->ensure_shared_buffer(0, k_model_input_binding, 3ULL * width * height,
+        GpuBufferBinding::ElementType::FLOAT32, Portal::Graphics::BufferUsageHint::COMPUTE);
+
+    context->stage_image(image);
+    context->set_push_constants(ImageInputPC { .width = width, .height = height });
+    context->set_output_dimensions(width, height);
+
+    static_cast<void>(context->dispatch_async({}));
+    context->clear_output_dimensions();
+}
+
+bool VisionAnalyzer::run_track_lane(
+    const Kinesis::Vision::AppearanceTrackParams& params,
+    const Kinesis::Vision::VisionResult* seed,
+    std::vector<Kinesis::Vision::VisionResult>& results,
+    const std::shared_ptr<Core::VKImage>& image,
+    bool wait)
+{
+    std::vector<Kinesis::Vision::TrackResult> tracks;
+
+    if (!m_track_pending) {
+        if (!m_tracker) {
+            const auto& settings = config<VisionAnalyzerConfig>();
+            m_track_trunk = std::make_unique<DinoV2Model>(read_weight_file(settings.weights_path, "VisionAnalyzer"));
+            m_track_trunk->recording()->set_host_consumed();
+            m_tracker = std::make_unique<TrackOnModel>(*m_track_trunk, read_weight_file(settings.tracker_path, "VisionAnalyzer"));
+            m_track_points.clear();
+        }
+
+        const bool extends = params.points.size() >= m_track_points.size()
+            && std::equal(m_track_points.begin(), m_track_points.end(), params.points.begin());
+        const bool changed = params.points.empty()
+            ? !m_track_points.empty()
+            : !extends || (m_track_points.empty() && m_tracker->point_count() > 0);
+        if (changed) {
+            m_tracker->reset();
+            m_track_points.clear();
+        }
+
+        if (params.points.size() > m_track_points.size()) {
+            const auto added = std::span(params.points).subspan(m_track_points.size());
+            m_tracker->add_points(added);
+            m_track_points.insert(m_track_points.end(), added.begin(), added.end());
+        } else if (params.points.empty() && m_tracker->point_count() == 0 && seed) {
+            if (const auto* keypoints = std::get_if<std::vector<Kinesis::Vision::Keypoint>>(&seed->structured)) {
+                auto strongest = *keypoints;
+                const auto kept = std::min<size_t>(strongest.size(), TrackOnModel::max_points);
+                std::ranges::partial_sort(strongest, strongest.begin() + static_cast<std::ptrdiff_t>(kept),
+                    std::ranges::greater {}, &Kinesis::Vision::Keypoint::response);
+                std::vector<glm::vec2> found;
+                found.reserve(kept);
+                for (size_t i = 0; i < kept; ++i) {
+                    found.push_back(strongest[i].position);
+                }
+                m_tracker->add_points(found);
+            }
+        }
+
+        if (m_tracker->point_count() > 0) {
+            if (!m_track_input_recording)
+                m_track_input_recording = std::make_shared<GpuDispatchRecorder>(false);
+            write_model_input(m_track_input, m_track_input_recording, image,
+                TrackOnModel::image_width, TrackOnModel::image_height);
+            m_track_input->hand_over_shared(0, k_model_input_binding, *m_track_trunk->recording());
+            m_track_pending = m_tracker->submit_resident(m_track_input->shared_buffer_address(0, k_model_input_binding));
+        }
+    }
+
+    if (m_track_pending) {
+        if (!wait && !m_tracker->ready())
+            return false;
+        while (!m_tracker->ready())
+            std::this_thread::yield();
+        tracks = m_tracker->collect(params.visibility_threshold).value_or(std::vector<Kinesis::Vision::TrackResult> {});
+        m_track_pending = false;
+    }
+
+    Kinesis::Vision::VisionResult result;
+    result.w = image->get_width();
+    result.h = image->get_height();
+    result.structured = std::move(tracks);
     results.push_back(std::move(result));
     return true;
 }
@@ -806,6 +909,14 @@ bool VisionAnalyzer::run_lane(
         m_executors.resize(resolved.size());
 
     const auto& entry = resolved[lane];
+    if (entry.seed_only && m_tracker && m_track_points.empty() && m_tracker->point_count() > 0) {
+        results.emplace_back();
+        return true;
+    }
+    if (entry.model && entry.model->track) {
+        const auto* seed = entry.seed_lane < results.size() ? &results[entry.seed_lane] : nullptr;
+        return run_track_lane(*entry.model->track, seed, results, image, wait);
+    }
     if (entry.model)
         return run_model_lane(*entry.model, results, image, wait);
 
@@ -840,6 +951,8 @@ Kinesis::Vision::VisionAnalysis VisionAnalyzer::assemble(
     for (size_t lane = 0; lane < results.size(); ++lane) {
         const auto& result = results[lane];
         const auto& entry = resolved[lane];
+        if (entry.seed_only)
+            continue;
 
         collect_into(raw_tracks, raw_keypoints, analysis, result);
 

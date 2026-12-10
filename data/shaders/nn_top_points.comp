@@ -1,0 +1,105 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(buffer_reference, std430) readonly buffer SourceRef {
+    float v[];
+};
+
+layout(buffer_reference, std430) buffer ResultRef {
+    float v[];
+};
+
+layout(push_constant) uniform PC {
+    SourceRef scores;
+    ResultRef points;
+    uint rows;
+    uint height;
+    uint width;
+    uint keep;
+} pc;
+
+const uint WORKGROUP = 64u;
+const uint MOST = 16u;
+
+shared float s_value[WORKGROUP * MOST];
+shared uint s_index[WORKGROUP * MOST];
+
+/**
+ * @brief The places of the keep largest values of each row of [rows, height * width], one workgroup to a row.
+ *
+ * Writes keep points for each row, x then y, the centre of the cell normalised
+ * to the plane, largest first. Of equal values the earlier cell comes first.
+ * keep is at most MOST.
+ */
+void main()
+{
+    const uint row = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (row >= pc.rows)
+        return;
+    const uint extent = pc.height * pc.width;
+    const uint base = row * extent;
+    const uint lane = gl_LocalInvocationID.x;
+
+    float best[MOST];
+    uint place[MOST];
+    for (uint k = 0u; k < MOST; ++k) {
+        best[k] = -3.402823e38;
+        place[k] = 0xffffffffu;
+    }
+
+    for (uint i = lane; i < extent; i += WORKGROUP) {
+        const float value = pc.scores.v[base + i];
+        if (value <= best[pc.keep - 1u] && place[pc.keep - 1u] != 0xffffffffu)
+            continue;
+        uint at = pc.keep - 1u;
+        while (at > 0u && (value > best[at - 1u] || place[at - 1u] == 0xffffffffu)) {
+            best[at] = best[at - 1u];
+            place[at] = place[at - 1u];
+            --at;
+        }
+        best[at] = value;
+        place[at] = i;
+    }
+
+    for (uint k = 0u; k < MOST; ++k) {
+        s_value[lane * MOST + k] = best[k];
+        s_index[lane * MOST + k] = place[k];
+    }
+    memoryBarrierShared();
+    barrier();
+
+    if (lane != 0u)
+        return;
+
+    float last_value = 3.402823e38;
+    uint last_index = 0u;
+    bool first = true;
+    for (uint k = 0u; k < pc.keep; ++k) {
+        float value = -3.402823e38;
+        uint index = 0xffffffffu;
+        for (uint i = 0u; i < WORKGROUP * MOST; ++i) {
+            const uint candidate = s_index[i];
+            if (candidate == 0xffffffffu)
+                continue;
+            const float v = s_value[i];
+            const bool after = first || v < last_value || (v == last_value && candidate > last_index);
+            const bool better = index == 0xffffffffu || v > value || (v == value && candidate < index);
+            if (after && better) {
+                value = v;
+                index = candidate;
+            }
+        }
+        if (index == 0xffffffffu)
+            index = last_index;
+        else
+            last_value = value;
+        last_index = index;
+        first = false;
+
+        const uint at = (row * pc.keep + k) * 2u;
+        pc.points.v[at] = (float(index % pc.width) + 0.5) / float(pc.width);
+        pc.points.v[at + 1u] = (float(index / pc.width) + 0.5) / float(pc.height);
+    }
+}

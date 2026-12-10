@@ -7,6 +7,7 @@
 #include "MayaFlux/Yantra/Executors/ShaderExecutionContext.hpp"
 #include "MayaFlux/Yantra/Executors/TextureExecutionContext.hpp"
 #include "MayaFlux/Yantra/Executors/Vision/DinoV2Model.hpp"
+#include "MayaFlux/Yantra/Executors/Vision/TrackOnModel.hpp"
 #include "MayaFlux/Yantra/Executors/VisionGpuDispatch.hpp"
 
 /**
@@ -37,8 +38,12 @@ namespace MayaFlux::Yantra {
  *
  * method is the set of VisionIntents to satisfy and is what a grammar selects
  * by. It overrides query.intents; the rest of query holds each intent's
- * parameters. Classify and Embed run the learned model lane, which reads the
- * weights below the first time one is asked for. Intents without a backing lane
+ * parameters. Classify and Embed run the learned model lane, and TrackObjects
+ * with appearance parameters the learned tracker, which read the weights below
+ * the first time one is asked for. The tracker runs on the compute queue where
+ * the device has one apart from graphics, with a backbone of its own, so drawing
+ * and rendering do not wait behind it. The frame is resampled on the graphics
+ * queue and handed to the compute queue on the device. Intents without a backing lane
  * (EstimateDepth, DetectAnomaly, Register) resolve to nothing and add nothing
  * to the analysis.
  */
@@ -65,7 +70,12 @@ struct VisionAnalyzerConfig : AnalyzerConfig {
      * multi-scale head scores better than the linear one, dinov2_vits14_voc2012_linear_head.pth.
      */
     std::string voc2012_head_path { "data/tensors/dinov2_vits14/dinov2_vits14_voc2012_ms_head.pth" };
-    /** Pixels along the longer side of the frame as the learned model sees it, snapped to whole patches. */
+    /** Weights of the appearance tracker, read when TrackObjects carries appearance parameters. */
+    std::string tracker_path { "data/tensors/trackon2_dinov2/trackon2_dinov2_checkpoint.pt" };
+    /**
+     * Pixels along the longer side of the frame as the learned model sees it, snapped to whole patches. The
+     * appearance tracker has a size of its own and does not read this.
+     */
     uint32_t model_side { 518 };
 
     /** @brief query with its intents taken from method. */
@@ -278,6 +288,27 @@ private:
         bool wait);
 
     /**
+     * @brief Run or poll the appearance tracker's lane, as run_model_lane does.
+     * @param seed The result of the lane that detected the points, read when the step names none and none are tracked.
+     */
+    MAYAFLUX_API bool run_track_lane(
+        const Kinesis::Vision::AppearanceTrackParams& params,
+        const Kinesis::Vision::VisionResult* seed,
+        std::vector<Kinesis::Vision::VisionResult>& results,
+        const std::shared_ptr<Core::VKImage>& image,
+        bool wait);
+
+    /** @brief The backbone, read from the config's weights the first time. */
+    void ensure_model();
+
+    /**
+     * @brief Resample @p image into the input buffer of a learned model at width by height.
+     * @param context Built on first use, appending to @p recording.
+     */
+    void write_model_input(std::shared_ptr<TextureExecutionContext>& context, const std::shared_ptr<GpuDispatchRecorder>& recording,
+        const std::shared_ptr<Core::VKImage>& image, uint32_t width, uint32_t height);
+
+    /**
      * @brief The class map of the model's latest image for a class mask: the head's scores resampled to the
      *        model's input size and turned into probabilities, as nn_class_image describes.
      */
@@ -389,6 +420,13 @@ private:
     uint32_t m_model_w { 0 };
     uint32_t m_model_h { 0 };
     std::array<std::shared_ptr<TextureExecutionContext>, 3> m_class_image;
+
+    std::unique_ptr<DinoV2Model> m_track_trunk;
+    std::unique_ptr<TrackOnModel> m_tracker;
+    std::shared_ptr<GpuDispatchRecorder> m_track_input_recording;
+    std::shared_ptr<TextureExecutionContext> m_track_input;
+    std::vector<glm::vec2> m_track_points;
+    bool m_track_pending { false };
 
     std::shared_ptr<Core::VKImage> m_upload_image;
     uint32_t m_upload_w { 0 };

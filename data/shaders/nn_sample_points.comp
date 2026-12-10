@@ -1,0 +1,58 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(buffer_reference, std430) readonly buffer SourceRef {
+    float v[];
+};
+
+layout(buffer_reference, std430) buffer ResultRef {
+    float v[];
+};
+
+layout(push_constant) uniform PC {
+    SourceRef src;
+    SourceRef points;
+    ResultRef dst;
+    uint channels;
+    uint height;
+    uint width;
+    uint count;
+} pc;
+
+uint invocation_index()
+{
+    return gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+}
+
+/**
+ * @brief Every channel of [channels, height, width] at each of count points, as [channels, count].
+ *
+ * points holds x then y for each point, normalised so that 0 and 1 are the
+ * outer edges of the plane. The value is bilinear between the four nearest
+ * pixel centres, the position clamped to them, as a grid sample without
+ * aligned corners and with border padding is.
+ */
+void main()
+{
+    const uint idx = invocation_index();
+    if (idx >= pc.channels * pc.count)
+        return;
+
+    const uint n = idx % pc.count;
+    const uint c = idx / pc.count;
+    const uint base = c * pc.height * pc.width;
+
+    const vec2 size = vec2(float(pc.width), float(pc.height));
+    const vec2 at = clamp(vec2(pc.points.v[2u * n], pc.points.v[2u * n + 1u]) * size - 0.5, vec2(0.0), size - 1.0);
+    const uvec2 low = uvec2(at);
+    const uvec2 high = min(low + uvec2(1u), uvec2(pc.width - 1u, pc.height - 1u));
+    const vec2 t = at - floor(at);
+
+    const float a = pc.src.v[base + low.y * pc.width + low.x];
+    const float b = pc.src.v[base + low.y * pc.width + high.x];
+    const float d = pc.src.v[base + high.y * pc.width + low.x];
+    const float e = pc.src.v[base + high.y * pc.width + high.x];
+    pc.dst.v[idx] = mix(mix(a, b, t.x), mix(d, e, t.x), t.y);
+}

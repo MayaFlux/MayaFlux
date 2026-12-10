@@ -25,7 +25,7 @@ namespace MayaFlux::Kinesis::Vision {
  */
 struct TrackResult {
     glm::vec2 position; ///< Tracked position in normalised [0, 1] coordinates.
-    float error; ///< Residual photometric error after convergence.
+    float error; ///< Residual photometric error after convergence. A learned tracker gives 1 minus the probability that the point is visible.
     bool tracked; ///< False if tracking failed or diverged.
     glm::vec2 previous { 0.0F }; ///< Position of the point in the previous frame, normalised [0, 1].
     uint32_t id { 0 }; ///< Stable identifier of a persistent track. Zero for stateless trackers.

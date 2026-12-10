@@ -25,6 +25,7 @@ struct Description<::MayaFlux::Yantra::VisionAnalyzerConfig> {
             Member<&::MayaFlux::Yantra::VisionAnalyzerConfig::classifier_path> { "classifier_path" },
             Member<&::MayaFlux::Yantra::VisionAnalyzerConfig::ade20k_head_path> { "ade20k_head_path" },
             Member<&::MayaFlux::Yantra::VisionAnalyzerConfig::voc2012_head_path> { "voc2012_head_path" },
+            Member<&::MayaFlux::Yantra::VisionAnalyzerConfig::tracker_path> { "tracker_path" },
             Member<&::MayaFlux::Yantra::VisionAnalyzerConfig::model_side> { "model_side" },
         };
     }

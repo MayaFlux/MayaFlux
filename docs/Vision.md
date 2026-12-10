@@ -61,7 +61,7 @@ An intent set without parameters runs with its defaults. Set the matching field 
 | `Classify` | What the whole frame shows, named by a learned model | The best labels and their probabilities |
 | `Embed` | A learned description of the frame | One vector for the frame, one for every patch of it |
 
-`Classify` and `Embed` run a learned model, which needs its weights (see "Letting a model look" below). `EstimateDepth`, `DetectAnomaly` and `Register` are named so queries can grow into them. They have no backing operation yet and add nothing to an analysis.
+`Classify` and `Embed` run a learned model, which needs its weights (see "Letting a model look" below), and `TrackObjects` can be asked to use one ("Following by appearance"). `EstimateDepth`, `DetectAnomaly` and `Register` are named so queries can grow into them. They have no backing operation yet and add nothing to an analysis.
 
 `TrackObjects` and `EstimateMotion` share one sequence, so asking for both costs less than the two separately. Everything else is its own sequence, and sequences that begin with the same steps share that work.
 
@@ -594,6 +594,23 @@ const auto cutout = extractor->mask(*executor, image, analysis, map->get_width()
 ```
 
 And the model decides per patch, so the edge of a cutout follows the patch grid. The multi-scale heads, which read the last four blocks of the model, are the default and score better than the linear ones; the edge stays soft either way.
+
+### Following by appearance
+
+`TrackObjects` follows corners with Lucas-Kanade, which needs small motion and pixels that stay as they were. A point is lost when something passes in front of it, when it jumps, or when the light changes. Give `TrackObjectsParams` an `appearance` and the points are followed by what they look like instead, with the Track-On2 model over the same DINOv2 backbone. A hidden point is found again, with the same id.
+
+```cpp
+query.intents = VisionIntent::TrackObjects;
+query.track_objects = TrackObjectsParams {
+    .appearance = AppearanceTrackParams { .points = { { 0.42F, 0.37F }, { 0.60F, 0.51F } } },
+};
+```
+
+The points are positions in the frame, as fractions of it: a click, the corners of a box from `FindElements`. Append to the list and the new points join while the old ones carry on; change it any other way and tracking starts again from the new list. Leave it empty and the points are the keypoints found on the first frame, using the `harris`, `peaks` and `region` of the same parameters. Up to 256 points are followed.
+
+The tracks come back as the same `TrackResult` as before, so everything that reads tracks reads these. Two differences: a hidden point stays in the list, with `tracked` false and its position a guess, and `error` is 1 minus the probability that the point is visible. `visibility_threshold` (0.8) is where `tracked` turns false.
+
+Fetch the weights with `scripts/fetch_assets.py dinov2_vits14 trackon2_dinov2`; `VisionAnalyzerConfig::tracker_path` names the file if you keep it elsewhere. Every frame is run at 512 by 384, whatever its shape, and `model_side` does not apply. It is a great deal more work than Lucas-Kanade, tens of milliseconds a frame, so its tracks arrive at their own rate, slower than the screen's. Drawing keeps its rate beside it: the tracker runs on the compute queue where the device has one apart from graphics, and the frame is handed to it on the device. Run it live with `advance`, which submits and returns, rather than `analyze` or `execute`, which wait for the result on the calling thread. Points inform one another, so adding a point can move another's result slightly.
 
 ---
 

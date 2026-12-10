@@ -1,0 +1,59 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(buffer_reference, std430) readonly buffer SourceRef {
+    float v[];
+};
+
+layout(buffer_reference, std430) buffer ResultRef {
+    float v[];
+};
+
+layout(push_constant) uniform PC {
+    SourceRef src;
+    SourceRef addend;
+    ResultRef dst;
+    uint channels;
+    uint height;
+    uint width;
+    uint factor;
+    uint flags;
+    uint reserved;
+} pc;
+
+const uint FLAG_ADD = 1u;
+
+uint invocation_index()
+{
+    return gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+}
+
+/**
+ * @brief Moves channels into space: [channels * factor * factor, height, width] to
+ *        [channels, height * factor, width * factor].
+ *
+ * Output (c, y * factor + i, x * factor + j) is input (c * factor * factor +
+ * i * factor + j, y, x), as PyTorch's PixelShuffle orders it. A transposed
+ * convolution whose stride equals its kernel is a dense layer over every
+ * position followed by this. FLAG_ADD adds addend, of the output's shape.
+ */
+void main()
+{
+    const uint idx = invocation_index();
+    const uint out_width = pc.width * pc.factor;
+    const uint plane = pc.height * pc.factor * out_width;
+    if (idx >= pc.channels * plane)
+        return;
+
+    const uint c = idx / plane;
+    const uint y = (idx % plane) / out_width;
+    const uint x = idx % out_width;
+    const uint row = c * pc.factor * pc.factor + (y % pc.factor) * pc.factor + (x % pc.factor);
+
+    float value = pc.src.v[(row * pc.height + y / pc.factor) * pc.width + x / pc.factor];
+    if ((pc.flags & FLAG_ADD) != 0u)
+        value += pc.addend.v[idx];
+    pc.dst.v[idx] = value;
+}

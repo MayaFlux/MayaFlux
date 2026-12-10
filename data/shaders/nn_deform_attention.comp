@@ -1,0 +1,95 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(buffer_reference, std430) readonly buffer SourceRef {
+    float v[];
+};
+
+layout(buffer_reference, std430) buffer ResultRef {
+    float v[];
+};
+
+layout(push_constant) uniform PC {
+    SourceRef value;
+    SourceRef offsets;
+    SourceRef logits;
+    SourceRef reference;
+    ResultRef dst;
+    uint heads;
+    uint dim;
+    uint queries;
+    uint values;
+    uint levels;
+    uint points;
+    uvec2 extent[4];
+} pc;
+
+uint invocation_index()
+{
+    return gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+}
+
+float texel(uint start, uvec2 size, ivec2 at)
+{
+    if (at.x < 0 || at.y < 0 || at.x >= int(size.x) || at.y >= int(size.y))
+        return 0.0;
+    return pc.value.v[start + uint(at.y) * size.x + uint(at.x)];
+}
+
+/**
+ * @brief Multi-scale deformable attention: each query reads a few places of every level around its reference point.
+ *
+ * value is [heads * dim, values], the levels one after another, level l being
+ * extent[l].x by extent[l].y cells. offsets is [heads * levels * points * 2,
+ * queries] and logits [heads * levels * points, queries], both ordered head,
+ * level, point. reference holds x then y for each query, normalised. A place is
+ * the reference scaled to the level plus the offset, in cells, read bilinearly
+ * between cell centres with zero outside the level. The logits of a head are
+ * put through a softmax over its levels and points, which weighs the places.
+ * dst is [heads * dim, queries], head h owning channels h * dim onwards. This
+ * is the sampling of mmcv's MultiScaleDeformableAttention, without its
+ * projections.
+ */
+void main()
+{
+    const uint idx = invocation_index();
+    const uint channels = pc.heads * pc.dim;
+    if (idx >= channels * pc.queries)
+        return;
+
+    const uint q = idx % pc.queries;
+    const uint c = idx / pc.queries;
+    const uint h = c / pc.dim;
+    const uint places = pc.levels * pc.points;
+    const uint first = h * places;
+
+    float peak = -3.402823e38;
+    for (uint i = 0u; i < places; ++i)
+        peak = max(peak, pc.logits.v[(first + i) * pc.queries + q]);
+
+    const vec2 reference = vec2(pc.reference.v[2u * q], pc.reference.v[2u * q + 1u]);
+    float total = 0.0;
+    float acc = 0.0;
+    uint start = c * pc.values;
+    for (uint l = 0u; l < pc.levels; ++l) {
+        const uvec2 size = pc.extent[l];
+        for (uint p = 0u; p < pc.points; ++p) {
+            const uint at = first + l * pc.points + p;
+            const float weight = exp(pc.logits.v[at * pc.queries + q] - peak);
+            const vec2 offset = vec2(pc.offsets.v[2u * at * pc.queries + q], pc.offsets.v[(2u * at + 1u) * pc.queries + q]);
+            const vec2 position = reference * vec2(size) + offset - 0.5;
+            const ivec2 low = ivec2(floor(position));
+            const vec2 t = position - floor(position);
+            const float sample_value = mix(
+                mix(texel(start, size, low), texel(start, size, low + ivec2(1, 0)), t.x),
+                mix(texel(start, size, low + ivec2(0, 1)), texel(start, size, low + ivec2(1, 1)), t.x),
+                t.y);
+            total += weight;
+            acc += weight * sample_value;
+        }
+        start += size.x * size.y;
+    }
+    pc.dst.v[idx] = acc / total;
+}

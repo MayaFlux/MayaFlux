@@ -122,10 +122,10 @@ std::shared_ptr<const Kinesis::Vision::VisionResult> VisionMatrix::result(Vision
             serves = has(VisionOp::ConnectedComponents);
             break;
         case VisionIntent::TrackObjects:
-            serves = has(VisionOp::TrackKeypoints);
+            serves = has(VisionOp::TrackKeypoints) || (resolved[lane].model && resolved[lane].model->track);
             break;
         case VisionIntent::DetectFeatures:
-            serves = has(VisionOp::HarrisResponse) && !has(VisionOp::TrackKeypoints);
+            serves = has(VisionOp::HarrisResponse) && !has(VisionOp::TrackKeypoints) && !resolved[lane].seed_only;
             break;
         case VisionIntent::DetectEdges:
             serves = has(VisionOp::Canny);

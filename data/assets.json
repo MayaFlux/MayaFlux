@@ -242,6 +242,31 @@
         "spdx": "Apache-2.0",
         "notice": "fonts/material_symbols/LICENSE"
       }
+    },
+    {
+      "id": "trackon2_dinov2",
+      "description": "Track-On2 online point tracker over a DINOv2 ViT-S, used by VisionAnalyzer to track points by appearance. It needs the dinov2_vits14 asset for the backbone.",
+      "source": {
+        "kind": "url"
+      },
+      "files": [
+        {
+          "url": "https://huggingface.co/gorkaydemir/track_on2/resolve/672a47c4614f6d661edc36b7999a5bb5c3a5d2c9/trackon2_dinov2_checkpoint.pt",
+          "to": "tensors/trackon2_dinov2/trackon2_dinov2_checkpoint.pt",
+          "sha256": "34c35ea64ea68f3c633c901c2d7876964c34212455dfbb2d508aaea1c4978973",
+          "size_bytes": 93900427
+        },
+        {
+          "url": "https://raw.githubusercontent.com/gorkaydemir/track_on/7672a5e5432a20930d8a9fbba3340fff383138f7/LICENSE",
+          "to": "tensors/trackon2_dinov2/LICENSE",
+          "sha256": "704e0c0a0809a21decff9c363ede4ed9676aa99982acf83e6bbae683fbdc5209",
+          "size_bytes": 1072
+        }
+      ],
+      "license": {
+        "spdx": "MIT",
+        "notice": "tensors/trackon2_dinov2/LICENSE"
+      }
     }
   ]
 }
