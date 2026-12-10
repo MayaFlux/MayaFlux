@@ -158,6 +158,8 @@ private:
         bool is_active;
         vk::Semaphore wait_semaphore {};
         vk::PipelineStageFlags2 wait_stage;
+        uint64_t wait_value {};
+        bool host_consumed {};
         vk::QueryPool timestamp_pool;
         std::unordered_map<std::string, uint32_t> timestamp_queries;
         std::vector<SlotLease> holds;
@@ -716,6 +718,33 @@ public:
         vk::PipelineStageFlags2 wait_stage);
 
     /**
+     * @brief Make a command buffer's submission wait, on the GPU, for an earlier one on any queue.
+     *
+     * A command buffer holds one wait. This replaces one set before, by an
+     * earlier call or by begin_commands_with_wait.
+     *
+     * @param cmd_id Command buffer not yet submitted.
+     * @param after Point of the earlier submission, as fence_point gives it. An empty point waits for nothing.
+     * @param stage Pipeline stages of cmd_id that wait.
+     */
+    void wait_on(CommandBufferID cmd_id, Core::TimelinePoint after, vk::PipelineStageFlags2 stage);
+
+    /**
+     * @brief Declare that only the host reads what a command buffer writes, through its own fence.
+     *
+     * Rendering and image uploads wait for every submission whose output they
+     * might read, on every queue. One marked here is left out, so a long compute
+     * submission does not hold them back. Nothing it writes may be read by a
+     * later submission that is not ordered after it explicitly.
+     */
+    void set_host_consumed(CommandBufferID cmd_id);
+
+    /**
+     * @brief Queue family a command buffer is submitted to.
+     */
+    [[nodiscard]] uint32_t queue_family(CommandBufferID cmd_id) const;
+
+    /**
      * @brief Get Vulkan fence handle from FenceID
      * @param fence_id Fence ID
      */
@@ -731,6 +760,23 @@ public:
         vk::AccessFlags2 dst_access,
         vk::PipelineStageFlags2 src_stage,
         vk::PipelineStageFlags2 dst_stage);
+
+    /**
+     * @brief One half of handing a buffer from one queue family to another.
+     *
+     * The release goes in a command buffer of src_family and the acquire in one
+     * of dst_family that waits for it, both naming the same two families. Equal
+     * families make it an ordinary buffer barrier.
+     */
+    void buffer_barrier(
+        CommandBufferID cmd_id,
+        vk::Buffer buffer,
+        vk::AccessFlags2 src_access,
+        vk::AccessFlags2 dst_access,
+        vk::PipelineStageFlags2 src_stage,
+        vk::PipelineStageFlags2 dst_stage,
+        uint32_t src_family,
+        uint32_t dst_family);
 
     /**
      * @brief Insert a global memory barrier covering every buffer and image

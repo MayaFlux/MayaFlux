@@ -43,6 +43,8 @@ Portal::Graphics::FenceID GpuDispatchRecorder::submit()
     auto& foundry = Portal::Graphics::get_shader_foundry();
 
     record_closing_barrier(m_cmd);
+    if (m_host_consumed)
+        foundry.set_host_consumed(m_cmd);
     const auto fence = foundry.submit_async(m_cmd);
     m_cmd = Portal::Graphics::INVALID_COMMAND_BUFFER;
 
@@ -1004,6 +1006,36 @@ void GpuResourceManager::upload_shared_raw(uint32_t set, size_t binding_index, c
 void GpuResourceManager::fill_shared(uint32_t set, size_t binding_index, uint32_t value)
 {
     fill_slot(m_recording.get(), require_shared_allocation(set, binding_index)->slot, value);
+}
+
+void GpuResourceManager::hand_over_shared(uint32_t set, size_t binding_index, GpuDispatchRecorder& next)
+{
+    if (!m_recording) {
+        error<std::logic_error>(
+            Journal::Component::Yantra,
+            Journal::Context::BufferProcessing,
+            std::source_location::current(),
+            "GpuResourceManager: a buffer is handed over from a recording, and none is set");
+    }
+
+    const vk::Buffer buffer = require_shared_allocation(set, binding_index)->slot.buffer;
+    auto& foundry = Portal::Graphics::get_shader_foundry();
+    const auto from = m_recording->command();
+    const auto to = next.command();
+    const uint32_t from_family = foundry.queue_family(from);
+    const uint32_t to_family = foundry.queue_family(to);
+
+    foundry.buffer_barrier(from, buffer,
+        vk::AccessFlagBits2::eShaderWrite, vk::AccessFlagBits2::eNone,
+        vk::PipelineStageFlagBits2::eComputeShader, vk::PipelineStageFlagBits2::eNone,
+        from_family, to_family);
+
+    foundry.wait_on(to, foundry.fence_point(m_recording->submit()), vk::PipelineStageFlagBits2::eComputeShader);
+
+    foundry.buffer_barrier(to, buffer,
+        vk::AccessFlagBits2::eNone, vk::AccessFlagBits2::eShaderRead,
+        vk::PipelineStageFlagBits2::eComputeShader, vk::PipelineStageFlagBits2::eComputeShader,
+        from_family, to_family);
 }
 
 void GpuResourceManager::set_recording(std::shared_ptr<GpuDispatchRecorder> recording)

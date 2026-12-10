@@ -98,6 +98,14 @@ public:
     [[nodiscard]] bool compute_isolated() const { return m_compute_isolated; }
 
     /**
+     * @brief Declare that only the host reads what this recording writes.
+     *
+     * Rendering and image uploads then do not wait for its submissions. See
+     * ShaderFoundry::set_host_consumed.
+     */
+    void set_host_consumed() { m_host_consumed = true; }
+
+    /**
      * @brief Run release once everything recorded so far has completed.
      *
      * Held until the next submit while the recorder is open; otherwise handed
@@ -142,6 +150,7 @@ public:
     static void record_closing_barrier(Portal::Graphics::CommandBufferID cmd_id);
 
 private:
+    bool m_host_consumed {};
     bool m_compute_isolated;
     Portal::Graphics::CommandBufferID m_cmd { Portal::Graphics::INVALID_COMMAND_BUFFER };
     Portal::Graphics::FenceID m_last { Portal::Graphics::INVALID_FENCE };
@@ -313,6 +322,28 @@ public:
      *   next submission completes.
      */
     void set_recording(std::shared_ptr<GpuDispatchRecorder> recording);
+
+    /**
+     * @brief Submit the recording and give the shared buffer at (set, binding_index) to another one.
+     *
+     * Where import_shared joins contexts of one recording, this crosses from one
+     * recording to another, on whichever queues the two use. The other
+     * recording's next submission waits for this one on the GPU, owns the buffer
+     * from then on and reads it by its device address. The host waits for
+     * nothing. This context may write the buffer again once the other has
+     * finished with it, and then finds its old contents undefined.
+     *
+     * Only compute shader writes and compute shader reads are synchronized. A
+     * buffer last written by a host upload or a fill, or read by another stage
+     * such as a vertex shader, is not covered.
+     *
+     * @param set Descriptor set of the buffer.
+     * @param binding_index Binding of the buffer.
+     * @param next The recording that reads it.
+     * @throws std::logic_error When this manager has no recording.
+     * @throws std::out_of_range When there is no such buffer.
+     */
+    void hand_over_shared(uint32_t set, size_t binding_index, GpuDispatchRecorder& next);
 
     [[nodiscard]] bool has_recording() const { return m_recording != nullptr; }
 

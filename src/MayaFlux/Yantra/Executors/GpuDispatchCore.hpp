@@ -342,6 +342,15 @@ public:
         m_resources.import_shared(set, binding_index, source, element_type);
     }
 
+    /**
+     * @brief Submit this context's recording and give a shared buffer it wrote to another recording.
+     *        See GpuResourceManager::hand_over_shared.
+     */
+    void hand_over_shared(uint32_t set, size_t binding_index, GpuDispatchRecorder& next)
+    {
+        m_resources.hand_over_shared(set, binding_index, next);
+    }
+
     /** @brief The shared buffer at (set, binding_index) as a slot another context can import, empty when absent. */
     [[nodiscard]] SharedSlot shared_slot(uint32_t set, size_t binding_index) const
     {
