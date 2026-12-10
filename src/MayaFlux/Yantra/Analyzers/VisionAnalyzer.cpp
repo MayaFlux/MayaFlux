@@ -800,10 +800,14 @@ bool VisionAnalyzer::run_track_lane(
         const bool changed = params.points.empty()
             ? !m_track_points.empty()
             : !extends || (m_track_points.empty() && m_tracker->point_count() > 0);
-        if (changed) {
+        if (changed || (m_tracker->point_count() > 0 && params.support_grid != m_track_support)) {
             m_tracker->reset();
             m_track_points.clear();
             m_track_trial = 0;
+        }
+        if (m_tracker->point_count() == 0) {
+            m_tracker->set_support_grid(params.support_grid);
+            m_track_support = params.support_grid;
         }
 
         if (params.points.size() > m_track_points.size()) {

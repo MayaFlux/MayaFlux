@@ -32,7 +32,11 @@ class DinoV2Model;
  * nothing of that model's own state changes.
  *
  * Points attend to one another, so a point's result depends on which others are
- * tracked. It records into the backbone's recording, one submission at a time,
+ * tracked. A point on its own has nothing to say how its surroundings move, and
+ * when the thing it is on leaves it can settle on something alike and report it
+ * visible. set_support_grid adds points of the model's own that are tracked
+ * with yours and never returned, as the network was published to be used with
+ * few points. It records into the backbone's recording, one submission at a time,
  * runs on native float and must not run on the audio thread. A frame is tens of
  * milliseconds of device work, so give it a backbone with a recording of its
  * own: a DinoV2Model built without one records compute isolated, and work
@@ -46,8 +50,10 @@ public:
     static constexpr uint32_t image_width = 512;
     /** Pixels down the frame the network sees. */
     static constexpr uint32_t image_height = 384;
-    /** Most points tracked at once. */
+    /** Most points tracked at once, not counting support points. */
     static constexpr uint32_t max_points = 256;
+    /** Largest side of the grid of support points, the one the network was published with. */
+    static constexpr uint32_t max_support_side = 20;
     /** Frames each point remembers. */
     static constexpr uint32_t memory_frames = 72;
     /** Feature planes features() gives: strides 4, 8, 16 and 32, then the merged stride 4. */
@@ -81,6 +87,17 @@ public:
      */
     void add_points(std::span<const glm::vec2> points);
 
+    /**
+     * @brief Side of a grid of support points, spread over the frame, that join with the first points.
+     *
+     * They are described by the same frame and cost what as many points of your
+     * own would. 0, the default, adds none.
+     *
+     * @throws std::invalid_argument When side exceeds max_support_side.
+     * @throws std::logic_error While points are tracked.
+     */
+    void set_support_grid(uint32_t side);
+
     /** @brief Number of points tracked, including those not yet seen by a frame. */
     [[nodiscard]] uint32_t point_count() const noexcept;
 
@@ -110,7 +127,8 @@ public:
      *
      * One result for each point tracked when the frame was submitted, in the
      * order they were added. id counts from 1 in that order, previous is the
-     * position in the frame before (the position itself in a point's first), age
+     * position in the frame before when the point was visible in both, and
+     * otherwise the position itself, a hidden point's guess being no motion, age
      * the number of earlier frames it was visible in, and error is 1 minus the
      * probability that it is visible. A hidden point keeps its estimated
      * position and stays tracked.

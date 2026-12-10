@@ -30,6 +30,7 @@ namespace {
     constexpr uint32_t k_points = 4;
     constexpr uint32_t k_rerank = 16;
     constexpr uint32_t k_train_memory = 24;
+    constexpr uint32_t k_capacity = TrackOnModel::max_points + TrackOnModel::max_support_side * TrackOnModel::max_support_side;
     constexpr uint32_t k_slots = TrackOnModel::memory_frames + 1;
     constexpr uint32_t k_groups = 32;
     constexpr uint32_t k_ffn_width = 96;
@@ -445,6 +446,8 @@ struct TrackOnModel::Impl {
         glm::vec2 last {};
         uint32_t frames { 0 };
         uint32_t seen { 0 };
+        bool support { false };
+        bool visible { false };
     };
 
     const DinoV2Model* trunk;
@@ -459,6 +462,8 @@ struct TrackOnModel::Impl {
     std::vector<Point> points;
     uint32_t joined { 0 };
     uint32_t head { 0 };
+    uint32_t named { 0 };
+    uint32_t support_side { 0 };
     bool run { false };
     uint64_t frame { 0 };
     size_t result_offsets { 0 };
@@ -476,10 +481,10 @@ struct TrackOnModel::Impl {
 
         using Portal::Graphics::BufferUsageHint;
         constexpr auto type = GpuBufferBinding::ElementType::FLOAT32;
-        context->ensure_shared_buffer(0, Memory, static_cast<size_t>(k_dim) * max_points * k_slots, type, BufferUsageHint::COMPUTE);
-        context->ensure_shared_buffer(0, QueryInit, static_cast<size_t>(k_dim) * max_points, type, BufferUsageHint::COMPUTE);
-        context->ensure_shared_buffer(0, NewPoints, 2ULL * max_points, type, BufferUsageHint::COMPUTE);
-        context->ensure_shared_buffer(0, Mask, static_cast<size_t>(max_points) * k_slots, type, BufferUsageHint::COMPUTE);
+        context->ensure_shared_buffer(0, Memory, static_cast<size_t>(k_dim) * k_capacity * k_slots, type, BufferUsageHint::COMPUTE);
+        context->ensure_shared_buffer(0, QueryInit, static_cast<size_t>(k_dim) * k_capacity, type, BufferUsageHint::COMPUTE);
+        context->ensure_shared_buffer(0, NewPoints, 2ULL * k_capacity, type, BufferUsageHint::COMPUTE);
+        context->ensure_shared_buffer(0, Mask, static_cast<size_t>(k_capacity) * k_slots, type, BufferUsageHint::COMPUTE);
         context->ensure_shared_buffer(0, TimePositions, static_cast<size_t>(k_dim) * k_slots, type, BufferUsageHint::COMPUTE);
         context->ensure_shared_buffer(0, Input, 3ULL * k_width * k_height, type, BufferUsageHint::COMPUTE);
         context->ensure_shared_buffer(0, Features, k_feature_floats, type, BufferUsageHint::COMPUTE);
@@ -951,15 +956,15 @@ struct TrackOnModel::Impl {
             const uint64_t sampled = f.take(static_cast<size_t>(k_dim) * fresh);
             f.stages.push_back(TensorKernels::sample_points_stage(k_dim, k_planes[0].h, k_planes[0].w, fresh,
                 feature(4), address(NewPoints), sampled));
-            slice(f, k_dim, sampled, fresh, 0, address(QueryInit), max_points, first_fresh, fresh);
+            slice(f, k_dim, sampled, fresh, 0, address(QueryInit), k_capacity, first_fresh, fresh);
         }
 
         const uint64_t query = f.take(width);
-        slice(f, k_dim, address(QueryInit), max_points, 0, query, count, 0, count);
+        slice(f, k_dim, address(QueryInit), k_capacity, 0, query, count, 0, count);
 
         const uint32_t held = count * k_slots;
         const uint64_t memory = f.take(static_cast<size_t>(k_dim) * held);
-        slice(f, k_dim, address(Memory), max_points * k_slots, 0, memory, held, 0, held);
+        slice(f, k_dim, address(Memory), k_capacity * k_slots, 0, memory, held, 0, held);
         const auto place_query = [&] {
             columns(f, { .rows = k_dim, .count = count, .src_columns = count, .dst_columns = held, .dst_offset = memory_frames, .dst_step = k_slots }, query, memory);
         };
@@ -1030,7 +1035,7 @@ struct TrackOnModel::Impl {
         const uint64_t seen = linear(f, graph.visible_first, answer, count, Activation::Relu);
         linear_into(f, graph.visible_second, seen, address(Result) + result_visible * sizeof(float), count);
 
-        columns(f, { .rows = k_dim, .count = count, .src_columns = count, .dst_columns = max_points * k_slots, .dst_offset = head, .dst_step = k_slots },
+        columns(f, { .rows = k_dim, .count = count, .src_columns = count, .dst_columns = k_capacity * k_slots, .dst_offset = head, .dst_step = k_slots },
             answer, address(Memory));
         f.used = start;
     }
@@ -1055,8 +1060,27 @@ struct TrackOnModel::Impl {
         return true;
     }
 
+    /** The support grid, placed as the published evaluation places it on a frame of the network's size. */
+    void add_support()
+    {
+        const float margin_x = 1.0F / 64.0F;
+        const float margin_y = static_cast<float>(k_width) / (64.0F * static_cast<float>(k_height));
+        const auto along = [this](uint32_t i, float margin) {
+            return support_side == 1 ? 0.5F : margin + (1.0F - 2.0F * margin) * static_cast<float>(i) / static_cast<float>(support_side - 1);
+        };
+        for (uint32_t y = 0; y < support_side; ++y) {
+            for (uint32_t x = 0; x < support_side; ++x) {
+                const glm::vec2 at { along(x, margin_x), along(y, margin_y) };
+                points.push_back({ .start = at, .last = at, .support = true });
+            }
+        }
+    }
+
     void record()
     {
+        if (joined == 0) {
+            add_support();
+        }
         const auto count = static_cast<uint32_t>(points.size());
         const uint32_t fresh = count - joined;
         constexpr auto type = GpuBufferBinding::ElementType::FLOAT32;
@@ -1142,25 +1166,40 @@ TrackOnModel::~TrackOnModel()
 
 void TrackOnModel::add_points(std::span<const glm::vec2> points)
 {
-    if (points.size() > max_points - m_impl->points.size()) {
+    if (points.size() > max_points - m_impl->named) {
         error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
             std::source_location::current(), "TrackOnModel: {} points are tracked and {} more would exceed {}",
-            m_impl->points.size(), points.size(), max_points);
+            m_impl->named, points.size(), max_points);
     }
     for (const auto& point : points) {
         m_impl->points.push_back({ .start = point, .last = point });
     }
+    m_impl->named += static_cast<uint32_t>(points.size());
+}
+
+void TrackOnModel::set_support_grid(uint32_t side)
+{
+    if (side > max_support_side) {
+        error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
+            std::source_location::current(), "TrackOnModel: a support grid of side {} exceeds {}", side, max_support_side);
+    }
+    if (m_impl->named > 0) {
+        error<std::logic_error>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
+            std::source_location::current(), "TrackOnModel: the support grid is chosen before any point is tracked");
+    }
+    m_impl->support_side = side;
 }
 
 uint32_t TrackOnModel::point_count() const noexcept
 {
-    return static_cast<uint32_t>(m_impl->points.size());
+    return m_impl->named;
 }
 
 void TrackOnModel::reset()
 {
     m_impl->runtime.discard();
     m_impl->points.clear();
+    m_impl->named = 0;
     m_impl->joined = 0;
     m_impl->head = 0;
     m_impl->context->fill_shared(0, Memory, 0U);
@@ -1198,7 +1237,7 @@ std::optional<std::vector<Kinesis::Vision::TrackResult>> TrackOnModel::collect(f
     if (!count) {
         return std::nullopt;
     }
-    std::vector<Kinesis::Vision::TrackResult> tracks(*count);
+    std::vector<Kinesis::Vision::TrackResult> tracks;
     if (*count == 0) {
         return tracks;
     }
@@ -1207,9 +1246,13 @@ std::optional<std::vector<Kinesis::Vision::TrackResult>> TrackOnModel::collect(f
 
     const float* offset_x = raw.data() + m_impl->result_offsets;
     const float* offset_y = offset_x + *count;
+    tracks.reserve(m_impl->named);
     for (size_t n = 0; n < *count; ++n) {
         auto& point = m_impl->points[n];
-        auto& track = tracks[n];
+        if (point.support) {
+            continue;
+        }
+        auto& track = tracks.emplace_back();
         track.position = {
             raw[2 * n] + std::tanh(offset_x[n]) * k_offset_stride / static_cast<float>(image_width),
             raw[2 * n + 1] + std::tanh(offset_y[n]) * k_offset_stride / static_cast<float>(image_height),
@@ -1217,10 +1260,11 @@ std::optional<std::vector<Kinesis::Vision::TrackResult>> TrackOnModel::collect(f
         const float probability = 1.0F / (1.0F + std::exp(-raw[m_impl->result_visible + n]));
         track.tracked = probability >= visibility;
         track.error = 1.0F - probability;
-        track.previous = point.frames > 1 ? point.last : track.position;
-        track.id = static_cast<uint32_t>(n + 1);
+        track.previous = track.tracked && point.visible ? point.last : track.position;
+        track.id = static_cast<uint32_t>(tracks.size());
         track.age = point.seen;
         point.last = track.position;
+        point.visible = track.tracked;
         point.seen += track.tracked ? 1 : 0;
     }
     return tracks;

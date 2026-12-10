@@ -85,6 +85,11 @@ struct FindElementsParams {
  * are visible, they are picked again and their ids start over. A pick that
  * holds is kept from then on, however long it is hidden. Named points are never
  * replaced.
+ *
+ * A point on its own, a single click, can settle on something alike when what
+ * it was on leaves, and still count as visible. support_grid adds a grid of
+ * points over the frame that are tracked with yours and not reported, which
+ * lets the model see that the rest of the picture moved otherwise.
  */
 struct AppearanceTrackParams {
     std::vector<glm::vec2> points;
@@ -92,6 +97,12 @@ struct AppearanceTrackParams {
     float visibility_threshold { 0.8F };
     /** Frames of the trial detected points are on. 0 keeps the first pick. */
     uint32_t confirm_after { 12 };
+    /**
+     * Side of the grid of support points, up to 20, which the network was
+     * published with. Each costs the time of a point: 12 adds 144, about half
+     * as much again as a frame of a few points. 0 adds none.
+     */
+    uint32_t support_grid { 12 };
 };
 
 /**
