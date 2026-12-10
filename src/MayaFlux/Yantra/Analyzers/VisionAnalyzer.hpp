@@ -55,6 +55,16 @@ struct VisionAnalyzerConfig : AnalyzerConfig {
     std::string weights_path { "data/tensors/dinov2_vits14/dinov2_vits14.safetensors" };
     /** Head that names the frame, read with the backbone when Classify is asked for. */
     std::string classifier_path { "data/tensors/dinov2_vits14/dinov2_vits14_linear_head.pth" };
+    /**
+     * Head that labels each patch with an ADE20K class, read when a class mask names that vocabulary. The
+     * multi-scale head scores better than the linear one, dinov2_vits14_ade20k_linear_head.pth.
+     */
+    std::string ade20k_head_path { "data/tensors/dinov2_vits14/dinov2_vits14_ade20k_ms_head.pth" };
+    /**
+     * Head that labels each patch with a VOC2012 class, read when a class mask names that vocabulary. The
+     * multi-scale head scores better than the linear one, dinov2_vits14_voc2012_linear_head.pth.
+     */
+    std::string voc2012_head_path { "data/tensors/dinov2_vits14/dinov2_vits14_voc2012_ms_head.pth" };
     /** Pixels along the longer side of the frame as the learned model sees it, snapped to whole patches. */
     uint32_t model_side { 518 };
 
@@ -267,6 +277,12 @@ private:
         const std::shared_ptr<Core::VKImage>& image,
         bool wait);
 
+    /**
+     * @brief The class map of the model's latest image for a class mask: the head's scores resampled to the
+     *        model's input size and turned into probabilities, as nn_class_image describes.
+     */
+    [[nodiscard]] std::shared_ptr<Core::VKImage> class_map_for(const Kinesis::Vision::ClassMaskParams& mask);
+
     /** @brief Wait for an outstanding model run and drop its result. */
     void drain_model();
 
@@ -357,10 +373,14 @@ private:
     std::shared_ptr<TextureExecutionContext> m_gradient_sample_ctx;
     std::shared_ptr<TextureExecutionContext> m_histogram_ctx;
 
+    std::shared_ptr<GpuDispatchRecorder> m_model_recording;
     std::unique_ptr<DinoV2Model> m_model;
     std::shared_ptr<TextureExecutionContext> m_model_input;
     bool m_model_imported { false };
     bool m_model_pending { false };
+    uint32_t m_model_w { 0 };
+    uint32_t m_model_h { 0 };
+    std::array<std::shared_ptr<TextureExecutionContext>, 3> m_class_image;
 
     std::shared_ptr<Core::VKImage> m_upload_image;
     uint32_t m_upload_w { 0 };

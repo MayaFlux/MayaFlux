@@ -119,13 +119,16 @@ public:
      * @param config   Shader path, workgroup size, push constant size.
      * @param bindings Full binding list, image and buffer entries mixed freely.
      * @param mode     Controls what collect_gpu_outputs / collect_result return.
+     * @param output_format Pixel format of the storage image created per dispatch.
+     *                      Ignored when mode is SCALAR.
      */
     TextureExecutionContext(
         GpuComputeConfig config,
         const std::vector<GpuBufferBinding>& bindings,
-        OutputMode mode = OutputMode::SCALAR)
+        OutputMode mode = OutputMode::SCALAR,
+        Portal::Graphics::ImageFormat output_format = Portal::Graphics::ImageFormat::RGBA8)
         : Base(std::move(config), false)
-        , m_output_format(Portal::Graphics::ImageFormat::RGBA8)
+        , m_output_format(output_format)
         , m_output_mode(mode)
     {
         for (const auto& b : bindings) {

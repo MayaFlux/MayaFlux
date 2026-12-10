@@ -112,6 +112,7 @@ struct Description<::MayaFlux::Kinesis::Vision::VisionAnalysis> {
             Member<&::MayaFlux::Kinesis::Vision::VisionAnalysis::embed> { "embed" },
             Member<&::MayaFlux::Kinesis::Vision::VisionAnalysis::detect_edges> { "detect_edges" },
             Member<&::MayaFlux::Kinesis::Vision::VisionAnalysis::estimate_motion> { "estimate_motion" },
+            Member<&::MayaFlux::Kinesis::Vision::VisionAnalysis::class_map> { "class_map" },
             Member<&::MayaFlux::Kinesis::Vision::VisionAnalysis::motion_activity> { "motion_activity" },
             Member<&::MayaFlux::Kinesis::Vision::VisionAnalysis::layer> { "layer" },
         };

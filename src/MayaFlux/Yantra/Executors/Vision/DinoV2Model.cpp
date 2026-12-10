@@ -24,6 +24,7 @@ namespace {
     constexpr double k_cubic = -0.75;
     constexpr double k_interpolate_offset = 0.1;
     constexpr size_t k_vocabularies = 3;
+    constexpr uint32_t k_stacked_blocks = 4;
 
     struct Layout {
         uint32_t width {};
@@ -77,6 +78,7 @@ namespace {
         Position,
         Tokens,
         Pooled,
+        Stacked,
         ScoresImageNet,
         ScoresAde20k,
         ScoresVoc2012,
@@ -173,7 +175,7 @@ namespace {
         return specs;
     }
 
-    std::vector<TensorRequirement> head_specs(LabelVocabulary vocabulary, uint32_t width, std::string_view prefix)
+    std::vector<TensorRequirement> head_specs(LabelVocabulary vocabulary, uint32_t width, uint32_t scales, std::string_view prefix)
     {
         const uint64_t classes = label_count(vocabulary);
         if (vocabulary == LabelVocabulary::ImageNet1k) {
@@ -182,29 +184,46 @@ namespace {
                 { "bias", { classes } },
             };
         }
+        const uint64_t channels = static_cast<uint64_t>(width) * scales;
         const std::string head = std::format("{}decode_head.", prefix);
         return {
-            { head + "conv_seg.weight", { classes, width, 1, 1 } },
+            { head + "conv_seg.weight", { classes, channels, 1, 1 } },
             { head + "conv_seg.bias", { classes } },
-            { head + "bn.weight", { width } },
-            { head + "bn.bias", { width } },
-            { head + "bn.running_mean", { width } },
-            { head + "bn.running_var", { width } },
+            { head + "bn.weight", { channels } },
+            { head + "bn.bias", { channels } },
+            { head + "bn.running_mean", { channels } },
+            { head + "bn.running_var", { channels } },
         };
     }
 
-    std::optional<std::string> head_prefix(LabelVocabulary vocabulary, uint32_t width, const Kakshya::TensorSet& weights, std::string& reason)
+    struct HeadFit {
+        std::string prefix;
+        uint32_t scales { 1 };
+    };
+
+    /**
+     * Whether a set is a head of this vocabulary for a backbone of this width, and how it reads the backbone: one
+     * scale reads the last block, four read the last four blocks stacked. Segmentation heads may sit under state_dict.
+     */
+    std::optional<HeadFit> fit_head(LabelVocabulary vocabulary, uint32_t width, const Kakshya::TensorSet& weights, std::string& reason)
     {
         constexpr std::array<std::string_view, 2> prefixes { "", "state_dict." };
-        const size_t tries = vocabulary == LabelVocabulary::ImageNet1k ? 1 : prefixes.size();
-        for (size_t i = 0; i < tries; ++i) {
-            const auto specs = head_specs(vocabulary, width, prefixes[i]);
-            std::string why = TensorKernels::check_tensors(weights, specs);
-            if (why.empty()) {
-                return std::string(prefixes[i]);
+        constexpr std::array<uint32_t, 2> scale_counts { 1, k_stacked_blocks };
+        const bool segmentation = vocabulary != LabelVocabulary::ImageNet1k;
+        bool first = true;
+        for (const uint32_t scales : scale_counts) {
+            if (!segmentation && scales != 1) {
+                continue;
             }
-            if (i == 0) {
-                reason = std::move(why);
+            for (size_t i = 0; i < (segmentation ? prefixes.size() : 1); ++i) {
+                std::string why = TensorKernels::check_tensors(weights, head_specs(vocabulary, width, scales, prefixes[i]));
+                if (why.empty()) {
+                    return HeadFit { .prefix = std::string(prefixes[i]), .scales = scales };
+                }
+                if (first) {
+                    reason = std::move(why);
+                    first = false;
+                }
             }
         }
         return std::nullopt;
@@ -380,6 +399,7 @@ namespace {
 struct DinoV2Model::Impl {
     struct Head {
         TensorKernels::PackedWeights packed;
+        uint32_t scales { 1 };
     };
 
     InferenceRuntime runtime;
@@ -426,6 +446,11 @@ struct DinoV2Model::Impl {
         return runtime.address(buffer);
     }
 
+    [[nodiscard]] bool stacked_blocks() const
+    {
+        return std::ranges::any_of(heads, [](const std::optional<Head>& head) { return head && head->scales == k_stacked_blocks; });
+    }
+
     void ensure_capacity(uint32_t tokens, uint32_t patches)
     {
         using Portal::Graphics::BufferUsageHint;
@@ -439,6 +464,9 @@ struct DinoV2Model::Impl {
         context->ensure_shared_buffer(0, Scores, static_cast<size_t>(layout.heads) * tokens * tokens, type, BufferUsageHint::COMPUTE);
         context->ensure_shared_buffer(0, Expanded, width * k_expansion * tokens, type, BufferUsageHint::COMPUTE);
         context->ensure_shared_buffer(0, Pooled, 2 * width, type, BufferUsageHint::COMPUTE);
+        if (stacked_blocks()) {
+            context->ensure_shared_buffer(0, Stacked, k_stacked_blocks * width * tokens, type, BufferUsageHint::COMPUTE);
+        }
         for (size_t slot = 0; slot < k_vocabularies; ++slot) {
             if (!heads[slot]) {
                 continue;
@@ -485,7 +513,7 @@ struct DinoV2Model::Impl {
 
         std::vector<DependencyStage> stages;
         const auto dense = [&](uint64_t src, uint32_t in, uint64_t weight, uint64_t bias, uint64_t dst, uint32_t out, Activation activation = Activation::None) {
-            stages.push_back(TensorKernels::conv1d_stage({ .c_in = in, .c_out = out, .kernel = 1, .activation = activation }, src, weight, bias, dst, 1, tokens));
+            stages.push_back(TensorKernels::linear_stage(in, out, src, weight, bias, dst, tokens, activation));
         };
         const auto norm_into = [&](uint64_t src, uint64_t dst, uint64_t weight, uint64_t bias) {
             stages.push_back(TensorKernels::normalize_stats_stage(src, address(Stats), 1, width, tokens, k_norm_epsilon));
@@ -501,6 +529,7 @@ struct DinoV2Model::Impl {
         stages.push_back(TensorKernels::map_stage(address(Patches), hidden + sizeof(float), width, patches, patches, tokens));
         stages.push_back(TensorKernels::add_stage(hidden, address(Position), hidden, width * tokens));
 
+        const bool stacked = stacked_blocks();
         const float score_scale = 1.0F / std::sqrt(static_cast<float>(k_head_width));
         for (uint32_t block = 0; block < layout.blocks; ++block) {
             norm_into(hidden, address(Normed), block_at(block, NormAttentionWeight), block_at(block, NormAttentionBias));
@@ -508,7 +537,7 @@ struct DinoV2Model::Impl {
             dense(address(Normed), width, block_at(block, KeyWeight), block_at(block, KeyBias), address(Key), width);
             dense(address(Normed), width, block_at(block, ValueWeight), block_at(block, ValueBias), address(Value), width);
             stages.push_back(TensorKernels::attention_scores_stage(address(Query), address(Key), address(Scores), layout.heads, k_head_width, tokens, score_scale));
-            stages.push_back(TensorKernels::softmax_stage(address(Scores), layout.heads * tokens, tokens, 1));
+            stages.push_back(TensorKernels::softmax_rows_stage(address(Scores), layout.heads * tokens, tokens));
             stages.push_back(TensorKernels::attention_mix_stage(address(Scores), address(Value), address(Query), layout.heads, k_head_width, tokens));
             dense(address(Query), width, block_at(block, OutputWeight), block_at(block, OutputBias), address(Key), width);
             stages.push_back(TensorKernels::add_stage(hidden, address(Key), hidden, width * tokens));
@@ -517,6 +546,11 @@ struct DinoV2Model::Impl {
             dense(address(Normed), width, block_at(block, ExpandWeight), block_at(block, ExpandBias), address(Expanded), width * k_expansion, Activation::Gelu);
             dense(address(Expanded), width * k_expansion, block_at(block, ReduceWeight), block_at(block, ReduceBias), address(Key), width);
             stages.push_back(TensorKernels::add_stage(hidden, address(Key), hidden, width * tokens));
+
+            if (stacked && block + k_stacked_blocks >= layout.blocks) {
+                const uint64_t slot = static_cast<uint64_t>(block + k_stacked_blocks - layout.blocks) * width * tokens * sizeof(float);
+                norm_into(hidden, address(Stacked) + slot, front_at(FinalNormWeight), front_at(FinalNormBias));
+            }
         }
 
         norm_into(hidden, address(Tokens), front_at(FinalNormWeight), front_at(FinalNormBias));
@@ -539,8 +573,9 @@ struct DinoV2Model::Impl {
                 stages.push_back(TensorKernels::conv1d_stage({ .c_in = 2 * width, .c_out = classes, .kernel = 1 },
                     pooled, packed.address(base, 0), packed.address(base, 1), address(score_binding(vocabulary)), 1, 1));
             } else {
-                stages.push_back(TensorKernels::conv1d_stage({ .c_in = width, .c_out = classes, .kernel = 1 },
-                    address(Tokens), packed.address(base, 0), packed.address(base, 1), address(score_binding(vocabulary)), 1, tokens));
+                const uint32_t scales = heads[slot]->scales;
+                stages.push_back(TensorKernels::linear_stage(width * scales, classes, scales == 1 ? address(Tokens) : address(Stacked),
+                    packed.address(base, 0), packed.address(base, 1), address(score_binding(vocabulary)), tokens));
             }
         }
 
@@ -573,7 +608,7 @@ std::string DinoV2Model::diagnose(const Kakshya::TensorSet& weights)
 std::string DinoV2Model::diagnose_head(LabelVocabulary vocabulary, uint32_t width, const Kakshya::TensorSet& weights)
 {
     std::string reason;
-    return head_prefix(vocabulary, width, weights, reason) ? std::string {} : reason;
+    return fit_head(vocabulary, width, weights, reason) ? std::string {} : reason;
 }
 
 uint32_t DinoV2Model::grid_extent(uint32_t pixels) noexcept
@@ -618,18 +653,22 @@ void DinoV2Model::attach_head(LabelVocabulary vocabulary, const Kakshya::TensorS
 {
     m_impl->runtime.refuse_outstanding();
     std::string reason;
-    const auto prefix = head_prefix(vocabulary, width(), weights, reason);
-    if (!prefix) {
+    const auto fit = fit_head(vocabulary, width(), weights, reason);
+    if (!fit) {
         error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
             std::source_location::current(), "DinoV2Model: {}", reason);
     }
-    auto packed = pack(weights, head_specs(vocabulary, width(), *prefix));
+    if (fit->scales == k_stacked_blocks && m_impl->layout.blocks < k_stacked_blocks) {
+        error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
+            std::source_location::current(), "DinoV2Model: a head that reads {} blocks needs a backbone of at least that many", k_stacked_blocks);
+    }
+    auto packed = pack(weights, head_specs(vocabulary, width(), fit->scales, fit->prefix));
     if (vocabulary != LabelVocabulary::ImageNet1k) {
-        packed = fold_segmentation_head(packed, label_count(vocabulary), width());
+        packed = fold_segmentation_head(packed, label_count(vocabulary), width() * fit->scales);
     }
     TensorKernels::upload_packed_weights(*m_impl->context, 0, head_weight_binding(vocabulary), packed);
     packed.values = std::vector<float> {};
-    m_impl->heads[vocabulary_slot(vocabulary)] = Impl::Head { .packed = std::move(packed) };
+    m_impl->heads[vocabulary_slot(vocabulary)] = Impl::Head { .packed = std::move(packed), .scales = fit->scales };
 }
 
 bool DinoV2Model::has_head(LabelVocabulary vocabulary) const noexcept

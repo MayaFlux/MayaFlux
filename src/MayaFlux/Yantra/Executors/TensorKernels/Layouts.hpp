@@ -13,6 +13,8 @@ namespace MayaFlux::Yantra::TensorKernels {
 
 /** @brief Invocations per workgroup of the element-wise kernels. */
 inline constexpr uint32_t element_workgroup = 64;
+/** @brief Invocations of the workgroup that nn_softmax_rows gives each row. */
+inline constexpr uint32_t softmax_rows_workgroup = 256;
 /** @brief Invocations of the one workgroup nn_lstm_sequence runs in. */
 inline constexpr uint32_t lstm_workgroup = 512;
 /** @brief Widest hidden state nn_lstm_sequence supports. */
@@ -33,6 +35,8 @@ inline constexpr const char* attention_mix_shader = "nn_attention_mix.comp.spv";
 inline constexpr const char* map_shader = "nn_map.comp.spv";
 inline constexpr const char* reduce_shader = "nn_reduce.comp.spv";
 inline constexpr const char* conv2d_shader = "nn_conv2d.comp.spv";
+inline constexpr const char* linear_shader = "nn_linear.comp.spv";
+inline constexpr const char* softmax_rows_shader = "nn_softmax_rows.comp.spv";
 
 /** @brief nn_conv1d flag bit: add the bias. */
 inline constexpr uint32_t conv1d_flag_bias = 1;
@@ -88,6 +92,25 @@ struct Conv2dPC {
     uint32_t flags;
     uint32_t dilation;
     uint32_t groups;
+};
+
+/** @brief Push constants of nn_linear. Flags are those of nn_conv1d: bit 0 adds the bias, bits 2 and 3 pick the output activation. */
+struct LinearPC {
+    uint64_t src;
+    uint64_t weights;
+    uint64_t bias;
+    uint64_t dst;
+    uint32_t m;
+    uint32_t n;
+    uint32_t k;
+    uint32_t flags;
+};
+
+/** @brief Push constants of nn_softmax_rows. */
+struct SoftmaxRowsPC {
+    uint64_t data;
+    uint32_t rows;
+    uint32_t extent;
 };
 
 /** @brief Push constants of nn_frame_audio. */
@@ -226,6 +249,8 @@ static_assert(sizeof(MapPC) == 48);
 static_assert(sizeof(ReducePC) == 40);
 static_assert(sizeof(Conv1dPC) == 72);
 static_assert(sizeof(Conv2dPC) == 88);
+static_assert(sizeof(LinearPC) == 48);
+static_assert(sizeof(SoftmaxRowsPC) == 16);
 static_assert(sizeof(GroupedConv1dPC) == 72);
 static_assert(sizeof(NormalizePC) == 64);
 static_assert(sizeof(AddPC) == 32);

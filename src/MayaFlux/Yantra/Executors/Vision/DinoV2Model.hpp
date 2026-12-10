@@ -42,8 +42,11 @@ class GpuDispatchRecorder;
  *   patch, 150 or 21 scores per patch. The scores of a class are one row, one
  *   value per patch, at the resolution of the patch grid.
  *
- * Heads are read as DINOv2 trains them: on its last block's normalised patch tokens, with the
- * linear segmentation heads of the repository, which are not multi-scale.
+ * A segmentation head is either of the repository's two kinds, told apart by its
+ * weights. The linear head reads the last block's normalised tokens. The multi-scale head reads
+ * the last four blocks, each put through the final layer norm and stacked, four times the width.
+ * It scores better and costs four more norms. Its repository evaluation also averaged several image
+ * scales and a flip; this runs the image once.
  */
 class MAYAFLUX_API DinoV2Model {
 public:
@@ -66,7 +69,7 @@ public:
      * @param vocabulary The head's labels.
      * @param width Width of the backbone's features, as width() gives it.
      * @param weights Candidate weights: the ImageNet linear head as tensors weight and bias, or a segmentation
-     *        checkpoint's decode_head tensors, which may sit under state_dict.
+     *        checkpoint's decode_head tensors, linear or multi-scale, which may sit under state_dict.
      * @return Empty when usable, otherwise the first missing tensor or shape mismatch.
      */
     [[nodiscard]] static std::string diagnose_head(Kinesis::Vision::LabelVocabulary vocabulary, uint32_t width, const Kakshya::TensorSet& weights);

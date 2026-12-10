@@ -188,6 +188,8 @@ struct VisionAnalysis {
     std::optional<EmbedAnalysis> embed;
     std::shared_ptr<Core::VKImage> detect_edges;
     std::shared_ptr<Core::VKImage> estimate_motion;
+    /** @brief VisionResult::images.class_map of a FindElements class mask, valid until the model lane runs again. */
+    std::shared_ptr<Core::VKImage> class_map;
 
     /** @brief VisionResult::motion_energy from an active EstimateMotion sequence. */
     std::optional<float> motion_activity;

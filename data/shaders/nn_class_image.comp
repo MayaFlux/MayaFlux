@@ -1,0 +1,88 @@
+#version 460
+
+#include "include/vision_common.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, rgba32f) writeonly uniform image2D out_image;
+
+layout(set = 0, binding = 2, std430) readonly buffer ScoresBuf {
+    float scores[];
+};
+
+layout(set = 0, binding = 3, std430) readonly buffer SelectionBuf {
+    uint selected[];
+};
+
+/// @brief out_w, out_h: output pixels. grid_w, grid_h: patches across and down.
+///        tokens: columns of scores, the class token then every patch. classes:
+///        rows of scores and entries of selected.
+layout(push_constant) uniform PC {
+    uint out_w;
+    uint out_h;
+    uint grid_w;
+    uint grid_h;
+    uint tokens;
+    uint classes;
+} pc;
+
+/**
+ * @brief The score of class k at a position of the patch grid, bilinear between the four nearest patches.
+ *
+ * Positions are the patch centres in grid units and clamp at the edges, as a
+ * bilinear resize without aligned corners does. scores holds one row for each
+ * class and one column for each token, token 0 being the class token's.
+ */
+float class_score(uint k, uvec2 low, uvec2 high, vec2 t)
+{
+    const uint row = k * pc.tokens + 1u;
+    const float a = scores[row + low.y * pc.grid_w + low.x];
+    const float b = scores[row + low.y * pc.grid_w + high.x];
+    const float c = scores[row + high.y * pc.grid_w + low.x];
+    const float d = scores[row + high.y * pc.grid_w + high.x];
+    return mix(mix(a, b, t.x), mix(c, d, t.x), t.y);
+}
+
+/**
+ * @brief Turns the per patch class scores of a segmentation head into a class map the size of the output.
+ *
+ * Every pixel takes the scores of its place on the patch grid, resampled
+ * bilinearly, and a softmax over the classes gives it probabilities. Red is the
+ * summed probability of the classes selected[k] marks with a one, green the
+ * probability of the most likely class, blue its index, alpha one.
+ */
+void main()
+{
+    const ivec2 coord = thread_coord();
+    if (coord.x >= int(pc.out_w) || coord.y >= int(pc.out_h))
+        return;
+
+    const vec2 grid = vec2(float(pc.grid_w), float(pc.grid_h));
+    const vec2 at = max((vec2(coord) + 0.5) * grid / vec2(float(pc.out_w), float(pc.out_h)) - 0.5, vec2(0.0));
+    const vec2 base = floor(at);
+    const vec2 t = at - base;
+    const uvec2 low = min(uvec2(base), uvec2(pc.grid_w - 1u, pc.grid_h - 1u));
+    const uvec2 high = min(low + uvec2(1u), uvec2(pc.grid_w - 1u, pc.grid_h - 1u));
+
+    float peak = class_score(0u, low, high, t);
+    for (uint k = 1u; k < pc.classes; ++k)
+        peak = max(peak, class_score(k, low, high, t));
+
+    float total = 0.0;
+    float chosen = 0.0;
+    float best = -1.0e30;
+    uint best_class = 0u;
+    for (uint k = 0u; k < pc.classes; ++k) {
+        const float value = class_score(k, low, high, t);
+        const float weight = exp(value - peak);
+        total += weight;
+        if (selected[k] != 0u)
+            chosen += weight;
+        if (value > best) {
+            best = value;
+            best_class = k;
+        }
+    }
+
+    imageStore(out_image, coord, vec4(chosen / total, 1.0 / total, float(best_class), 1.0));
+}

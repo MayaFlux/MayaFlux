@@ -32,7 +32,18 @@ namespace {
         uint32_t height;
     };
 
+    struct ClassImagePC {
+        uint32_t out_w;
+        uint32_t out_h;
+        uint32_t grid_w;
+        uint32_t grid_h;
+        uint32_t tokens;
+        uint32_t classes;
+    };
+
     constexpr uint32_t k_model_input_binding = 2;
+    constexpr uint32_t k_class_scores_binding = 2;
+    constexpr uint32_t k_class_selection_binding = 3;
 
     /**
      * The size the learned model sees a frame at: the longer side near side pixels, each side a whole number
@@ -115,6 +126,9 @@ namespace {
 
         if (result.images.canny)
             analysis.detect_edges = result.images.canny;
+
+        if (result.images.class_map)
+            analysis.class_map = result.images.class_map;
 
         if (result.classify)
             analysis.classify = result.classify;
@@ -627,12 +641,25 @@ bool VisionAnalyzer::run_model_lane(
     const auto& settings = config<VisionAnalyzerConfig>();
 
     if (!m_model_pending) {
+        if (!m_model_recording)
+            m_model_recording = std::make_shared<GpuDispatchRecorder>(false);
         if (!m_model) {
-            m_model = std::make_unique<DinoV2Model>(read_weight_file(settings.weights_path, "VisionAnalyzer"));
+            m_model = std::make_unique<DinoV2Model>(read_weight_file(settings.weights_path, "VisionAnalyzer"), m_model_recording);
             m_model_imported = false;
         }
         if (step.classify && !m_model->has_head(LabelVocabulary::ImageNet1k))
             m_model->attach_head(LabelVocabulary::ImageNet1k, read_weight_file(settings.classifier_path, "VisionAnalyzer"));
+        if (step.class_mask) {
+            const auto vocabulary = step.class_mask->vocabulary;
+            if (vocabulary == LabelVocabulary::ImageNet1k) {
+                error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
+                    std::source_location::current(), "VisionAnalyzer: a class mask needs a vocabulary of patch labels, Ade20k or Voc2012");
+            }
+            if (!m_model->has_head(vocabulary)) {
+                m_model->attach_head(vocabulary,
+                    read_weight_file(vocabulary == LabelVocabulary::Ade20k ? settings.ade20k_head_path : settings.voc2012_head_path, "VisionAnalyzer"));
+            }
+        }
 
         const auto [model_w, model_h] = fit_model_size(image->get_width(), image->get_height(), settings.model_side);
 
@@ -647,6 +674,7 @@ bool VisionAnalyzer::run_model_lane(
                 1,
                 std::vector<GpuBufferBinding> {
                     { .set = 0, .binding = k_model_input_binding, .direction = GpuBufferBinding::Direction::INPUT_OUTPUT, .element_type = GpuBufferBinding::ElementType::FLOAT32 } });
+            m_model_input->set_recording(m_model_recording);
         }
         m_model_input->ensure_shared_buffer(0, k_model_input_binding, 3ULL * model_w * model_h,
             GpuBufferBinding::ElementType::FLOAT32, Portal::Graphics::BufferUsageHint::COMPUTE);
@@ -659,14 +687,13 @@ bool VisionAnalyzer::run_model_lane(
         m_model_input->set_push_constants(ImageInputPC { .width = model_w, .height = model_h });
         m_model_input->set_output_dimensions(model_w, model_h);
 
-        auto& foundry = Portal::Graphics::get_shader_foundry();
-        const auto fence = m_model_input->dispatch_async({});
+        static_cast<void>(m_model_input->dispatch_async({}));
         m_model_input->clear_output_dimensions();
-        foundry.wait_for_fence(fence);
-        foundry.release_fence(fence);
 
         if (!m_model->submit_image(model_w, model_h))
             return false;
+        m_model_w = model_w;
+        m_model_h = model_h;
         m_model_pending = true;
     }
 
@@ -692,8 +719,58 @@ bool VisionAnalyzer::run_model_lane(
         embed.grid_h = m_model->grid_height();
         result.embed = std::move(embed);
     }
+    if (step.class_mask)
+        result.images.class_map = class_map_for(*step.class_mask);
     results.push_back(std::move(result));
     return true;
+}
+
+std::shared_ptr<Core::VKImage> VisionAnalyzer::class_map_for(const Kinesis::Vision::ClassMaskParams& mask)
+{
+    const uint32_t classes = Kinesis::Vision::label_count(mask.vocabulary);
+    auto& context = m_class_image[static_cast<size_t>(mask.vocabulary)];
+    if (!context) {
+        context = std::make_shared<TextureExecutionContext>(
+            GpuComputeConfig {
+                .shader_path = "nn_class_image.comp.spv",
+                .workgroup_size = { 8, 8, 1 },
+                .push_constant_size = sizeof(ClassImagePC) },
+            std::vector<GpuBufferBinding> {
+                { .set = 0, .binding = 0, .direction = GpuBufferBinding::Direction::OUTPUT, .element_type = GpuBufferBinding::ElementType::IMAGE_STORAGE },
+                { .set = 0, .binding = k_class_scores_binding, .direction = GpuBufferBinding::Direction::INPUT, .element_type = GpuBufferBinding::ElementType::FLOAT32 },
+                { .set = 0, .binding = k_class_selection_binding, .direction = GpuBufferBinding::Direction::INPUT, .element_type = GpuBufferBinding::ElementType::UINT32 } },
+            TextureExecutionContext::OutputMode::IMAGE,
+            Portal::Graphics::ImageFormat::RGBA32F);
+        context->set_recording(m_model_recording);
+        context->import_shared(0, k_class_scores_binding, m_model->score_buffer(mask.vocabulary), GpuBufferBinding::ElementType::FLOAT32);
+        context->ensure_shared_buffer(0, k_class_selection_binding, classes, GpuBufferBinding::ElementType::UINT32,
+            Portal::Graphics::BufferUsageHint::COMPUTE);
+    }
+
+    std::vector<uint32_t> selected(classes, mask.classes.empty() ? 1U : 0U);
+    for (const uint32_t chosen : mask.classes) {
+        if (chosen < classes)
+            selected[chosen] = 1U;
+    }
+    context->upload_shared_raw(0, k_class_selection_binding, reinterpret_cast<const uint8_t*>(selected.data()), selected.size() * sizeof(uint32_t));
+
+    const uint32_t grid_w = m_model->grid_width();
+    const uint32_t grid_h = m_model->grid_height();
+    context->prepare_output_image(m_model_w, m_model_h);
+    context->set_push_constants(ClassImagePC {
+        .out_w = m_model_w,
+        .out_h = m_model_h,
+        .grid_w = grid_w,
+        .grid_h = grid_h,
+        .tokens = 1 + grid_w * grid_h,
+        .classes = classes });
+    context->set_output_dimensions(m_model_w, m_model_h);
+
+    static_cast<void>(context->dispatch_async({}));
+    context->clear_output_dimensions();
+    m_model_recording->wait();
+
+    return context->get_output_image(0);
 }
 
 bool VisionAnalyzer::run_lane(

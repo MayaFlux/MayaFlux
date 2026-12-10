@@ -196,6 +196,71 @@ namespace detail {
 }
 
 /**
+ * @brief One nn_linear dispatch: a dense layer over every column of [in, n] into [out, n], through shared memory.
+ *
+ * The same result as conv1d_stage with a kernel of one over n positions, in tiles of 64 by 64, so a layer
+ * of a transformer's width over a few hundred tokens does not read its weights once for every output.
+ *
+ * @param in Input channels, the rows of src.
+ * @param out Output channels, the rows of dst.
+ * @param src Device address of the input, [in, n].
+ * @param weights Device address of the weights, [out, in].
+ * @param bias Device address of the bias, [out], or 0 for none.
+ * @param dst Device address of the output, [out, n]. It must not overlap src.
+ * @param n Columns, the positions or tokens.
+ * @param activation None, ReLU, sigmoid or GELU, applied to the output.
+ * @throws std::invalid_argument When a size is 0 or the activation is another.
+ */
+[[nodiscard]] inline DependencyStage linear_stage(uint32_t in, uint32_t out, uint64_t src, uint64_t weights,
+    uint64_t bias, uint64_t dst, uint32_t n, Activation activation = Activation::None)
+{
+    if (in == 0 || out == 0 || n == 0) {
+        detail::refuse("Linear has no input channels, output channels or columns");
+    }
+    if (activation > Activation::Gelu) {
+        detail::refuse("Linear applies no activation, ReLU, sigmoid or GELU");
+    }
+    const LinearPC pc {
+        .src = src,
+        .weights = weights,
+        .bias = bias,
+        .dst = dst,
+        .m = out,
+        .n = n,
+        .k = in,
+        .flags = (bias != 0 ? conv1d_flag_bias : 0U) | (static_cast<uint32_t>(activation) << conv1d_activation_shift),
+    };
+    return DependencyStage {
+        .config = GpuComputeConfig { .shader_path = linear_shader, .workgroup_size = { 16, 16, 1 }, .push_constant_size = sizeof(LinearPC) },
+        .stage_fn = [pc](GpuDispatchCore& core) { core.set_push_constants(pc); },
+        .explicit_groups = std::array<uint32_t, 3> { detail::groups_for(n, 64), detail::groups_for(out, 64), 1U },
+    };
+}
+
+/**
+ * @brief One nn_softmax_rows dispatch: the softmax of every row of [rows, extent], in place, one workgroup to a row.
+ *
+ * The same result as softmax_stage with an inner extent of one, with the invocations of a workgroup reading
+ * their row together and reducing it through subgroups, so many long rows, such as the scores of attention, do
+ * not each wait on a single invocation.
+ *
+ * @param data Device address of the matrix, rows of extent values.
+ * @throws std::invalid_argument When rows or extent is 0.
+ */
+[[nodiscard]] inline DependencyStage softmax_rows_stage(uint64_t data, uint32_t rows, uint32_t extent)
+{
+    if (rows == 0 || extent == 0) {
+        detail::refuse("Softmax rows needs at least one row of at least one value");
+    }
+    const SoftmaxRowsPC pc { .data = data, .rows = rows, .extent = extent };
+    return DependencyStage {
+        .config = GpuComputeConfig { .shader_path = softmax_rows_shader, .workgroup_size = { softmax_rows_workgroup, 1, 1 }, .push_constant_size = sizeof(SoftmaxRowsPC) },
+        .stage_fn = [pc](GpuDispatchCore& core) { core.set_push_constants(pc); },
+        .explicit_groups = detail::group_grid(static_cast<size_t>(rows) * softmax_rows_workgroup, softmax_rows_workgroup),
+    };
+}
+
+/**
  * @brief The nn_normalize dispatch that measures every row of a tensor [outer, extent, inner] along extent.
  *
  * Writes the mean and 1 / sqrt(variance + epsilon) of each (outer, inner) row

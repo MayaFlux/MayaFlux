@@ -21,6 +21,11 @@ struct Description<::MayaFlux::Yantra::VisionAnalyzerConfig> {
             Member<&::MayaFlux::Yantra::VisionAnalyzerConfig::query> { "query" },
             Member<&::MayaFlux::Yantra::VisionAnalyzerConfig::context> { "context" },
             Member<&::MayaFlux::Yantra::VisionAnalyzerConfig::frame_index> { "frame_index" },
+            Member<&::MayaFlux::Yantra::VisionAnalyzerConfig::weights_path> { "weights_path" },
+            Member<&::MayaFlux::Yantra::VisionAnalyzerConfig::classifier_path> { "classifier_path" },
+            Member<&::MayaFlux::Yantra::VisionAnalyzerConfig::ade20k_head_path> { "ade20k_head_path" },
+            Member<&::MayaFlux::Yantra::VisionAnalyzerConfig::voc2012_head_path> { "voc2012_head_path" },
+            Member<&::MayaFlux::Yantra::VisionAnalyzerConfig::model_side> { "model_side" },
         };
     }
 };

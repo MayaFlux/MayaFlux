@@ -113,6 +113,12 @@ struct ImageOutputs {
     std::shared_ptr<Core::VKImage> component_colors; ///< ConnectedComponents::with_colors
     std::shared_ptr<Core::VKImage> contour_image; ///< FindContours::as_image
     std::shared_ptr<Core::VKImage> flow_visualization; ///< OpticalFlowDense::visualize
+    /**
+     * @brief A learned model lane's class map: red the probability that the
+     *        pixel belongs to a chosen class, green the probability of its
+     *        most likely class, blue that class's index, alpha 1.
+     */
+    std::shared_ptr<Core::VKImage> class_map;
 };
 
 /**

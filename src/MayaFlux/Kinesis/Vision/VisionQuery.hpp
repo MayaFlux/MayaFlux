@@ -16,12 +16,29 @@ namespace MayaFlux::Kinesis::Vision {
  *        conversion its chain leads with.
  *
  * Gray leads with RgbaToGray, Hsv with RgbaToHsv (channels are then hue,
- * saturation, value), Rgba with no conversion at all.
+ * saturation, value), Rgba with no conversion at all. ClassMask segments not
+ * the frame but what a learned model says of it: the chain starts from the
+ * model lane's class map, whose channel 0 is the probability that a pixel
+ * belongs to one of the chosen classes, so the method is best a fixed
+ * ThresholdParams on that probability. Otsu has no two populations to split
+ * when the classes are absent or fill the frame.
  */
 enum class SegmentationSpace : uint8_t {
     Gray,
     Rgba,
     Hsv,
+    ClassMask,
+};
+
+/**
+ * @brief Which classes of a vocabulary a class mask keeps.
+ *
+ * classes names them by their index in the vocabulary. Empty keeps every class,
+ * so the mask is everywhere one; an index beyond the vocabulary keeps nothing.
+ */
+struct ClassMaskParams {
+    LabelVocabulary vocabulary { LabelVocabulary::Ade20k };
+    std::vector<uint32_t> classes;
 };
 
 /**
@@ -37,6 +54,7 @@ using SegmentationMethod = std::variant<OtsuParams, ThresholdAdaptiveParams, Thr
 struct SegmentationParams {
     SegmentationSpace space { SegmentationSpace::Gray };
     SegmentationMethod method { OtsuParams {} };
+    ClassMaskParams classes {};
 };
 
 /**
@@ -157,6 +175,7 @@ using SeedAccessor = std::shared_ptr<Core::VKImage> (*)(const VisionResult&);
 struct ModelStep {
     std::optional<ClassifyParams> classify;
     std::optional<EmbedParams> embed;
+    std::optional<ClassMaskParams> class_mask;
 };
 
 /**
@@ -187,9 +206,11 @@ struct ResolvedSequence {
  * output images after the shared prefix, because such a step would already
  * have destroyed the seed. Seeded sequences are returned right after the
  * first, unseeded ones last, and DetectEdges last of all so the edge image
- * it hands back is not overwritten by a later sequence. Classify and Embed
- * together make one model lane after all of those: the model runs once and
- * reads the raw frame, so it neither seeds nor is seeded.
+ * it hands back is not overwritten by a later sequence. Classify, Embed and
+ * a FindElements class mask together make one model lane: the model runs once
+ * and reads the raw frame, so it is never seeded. The lane is last, unless a
+ * class mask seeds the FindElements sequence from the lane's class map, in
+ * which case it is first and every other lane follows it.
  *
  * @param query Active intents and their parameters.
  * @return Ordered ResolvedSequences to run against the same frame; empty
