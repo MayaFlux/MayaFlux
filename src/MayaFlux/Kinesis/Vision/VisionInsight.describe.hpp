@@ -59,6 +59,8 @@ struct Description<::MayaFlux::Kinesis::Vision::FindElementsAnalysis> {
             Member<&::MayaFlux::Kinesis::Vision::FindElementsAnalysis::boxes> { "boxes" },
             Member<&::MayaFlux::Kinesis::Vision::FindElementsAnalysis::shapes> { "shapes" },
             Member<&::MayaFlux::Kinesis::Vision::FindElementsAnalysis::nearest_neighbor_distance_px> { "nearest_neighbor_distance_px" },
+            Member<&::MayaFlux::Kinesis::Vision::FindElementsAnalysis::class_ids> { "class_ids" },
+            Member<&::MayaFlux::Kinesis::Vision::FindElementsAnalysis::class_confidence> { "class_confidence" },
         };
     }
 };

@@ -58,8 +58,10 @@ An intent set without parameters runs with its defaults. Set the matching field 
 | `DetectEdges` | Boundaries and gradients | The Canny edge image |
 | `EstimateMotion` | Dense motion over the whole frame, with no identity | The flow field and its colour-wheel picture |
 | `MeasureAppearance` | The frame itself: brightness, gradient, histogram | The gray frame and the Sobel image |
+| `Classify` | What the whole frame shows, named by a learned model | The best labels and their probabilities |
+| `Embed` | A learned description of the frame | One vector for the frame, one for every patch of it |
 
-`Classify`, `EstimateDepth`, `DetectAnomaly` and `Register` are named so queries can grow into them. They have no backing operation yet and fail clearly if you ask for one.
+`Classify` and `Embed` run a learned model, which needs its weights (see "Letting a model look" below). `EstimateDepth`, `DetectAnomaly` and `Register` are named so queries can grow into them. They have no backing operation yet and add nothing to an analysis.
 
 `TrackObjects` and `EstimateMotion` share one sequence, so asking for both costs less than the two separately. Everything else is its own sequence, and sequences that begin with the same steps share that work.
 
@@ -154,7 +156,7 @@ The extractor turns an analysis into something you can use. Most modes produce a
 
 Three modes return numbers instead of a picture: `Sample` (mean, min and max over the focused element), `SampleRegions` (the same for every element) and `SamplePoints` (the mean in a small window at every keypoint or track, with flow as the source it is the motion under each point). `SelectElement` gives the index of the element ranked first. A live workflow needs a mode that produces an image.
 
-Which element the single-element modes act on is a choice you make with an `ElementFocus`: rank by `Area`, `Compactness`, `AspectRatio`, `Isolation` (distance to the nearest neighbour) or `Proximity` (closest to a point), highest first or lowest first.
+Which element the single-element modes act on is a choice you make with an `ElementFocus`: rank by `Area`, `Compactness`, `AspectRatio`, `Isolation` (distance to the nearest neighbour) or `Proximity` (closest to a point), highest first or lowest first. `Label` picks the largest, or smallest, element of the class you name, for an analysis that carries classes.
 
 ### Running it live
 
@@ -450,11 +452,14 @@ What an analysis holds, one field per active intent:
 
 | Field | Contents |
 |---|---|
-| `find_elements` | `contours` (sorted by area when `max_contours` is set), `boxes`, `shapes` (compactness and aspect ratio per element), `nearest_neighbor_distance_px` |
+| `find_elements` | `contours` (sorted by area when `max_contours` is set), `boxes`, `shapes` (compactness and aspect ratio per element), `nearest_neighbor_distance_px`, and for a class mask `class_ids` and `class_confidence` |
 | `track_objects` | `tracks`, `centroid`, `velocity`, `bounds`, `mean_speed_px`, `mean_age`, `max_age`, `tracked_count`, `lost_count` |
 | `detect_features` | `keypoints`, `centroid`, `bounds`, `mean_response` |
 | `measure_appearance` | `gradient` (a `FieldSample`), a 256-bin `histogram`, `mean_brightness` |
 | `detect_edges`, `estimate_motion` | The Canny and flow images themselves |
+| `classify` | `top`: the best classes as (class, probability) pairs, most likely first |
+| `embed` | `embedding`, a float32 tensor of the frame's vector, the patch features on the device, and the patch grid |
+| `class_map` | The image of a class mask: what the model says of each pixel |
 | `motion_activity` | A single number for how much is moving |
 
 The centroids, bounds and means are GPU reductions, not loops over a downloaded list.
@@ -539,6 +544,56 @@ matrix->extractor()->set_element_focus(focuses[which]);
 ```
 
 Every few seconds the focus can move to the next criterion: the largest, the roundest, the most elongated, the most alone, the closest to the middle. `select_element(analysis, focus)` tells you which one it picked.
+
+### Letting a model look
+
+`Classify`, `Embed` and the class mask run a DINOv2 vision transformer on the GPU, next to the other sequences of the query. It runs once however many of them you ask for, and it never runs unless you ask for one. Its weights are data, not part of the library: fetch them with `scripts/fetch_assets.py dinov2_vits14` (and `ade20k_labels` for the ADE20K names), which puts them under `data/tensors`, and run from the project root. `VisionAnalyzerConfig` names each file (`weights_path`, `classifier_path`, `ade20k_head_path`, `voc2012_head_path`) if you keep them elsewhere.
+
+The model sees the frame resized so its long side is `model_side` pixels (518 by default), in whole 14 pixel patches. It is the heaviest thing a query can ask for, and a smaller `model_side` is the way to lighten it: a few hundred pixels is plenty for a live cutout.
+
+```cpp
+auto matrix = Vision::VisionMatrix::create(query, VisionExtractMode::Silhouettes);
+auto config = matrix->analyzer()->config<VisionAnalyzerConfig>();
+config.model_side = 336;
+matrix->analyzer()->set_config(config);
+```
+
+**`Classify`** names the whole frame from the 1000 ImageNet classes. `ClassifyParams::top_k` is how many labels to keep. ImageNet has no class for a person, so a frame of a room names objects, with low probabilities. The result holds class indices; `read_label_names` turns them into names, and `find_label` turns a name back into an index:
+
+```cpp
+const auto names = read_label_names(LabelVocabulary::ImageNet1k);
+for (const auto& [label, probability] : analysis.classify->top)
+    std::cout << names[label] << " " << probability << "\n";
+```
+
+**`Embed`** describes the frame as numbers. `analysis.embed->embedding` is a tensor of the frame's own vector (the class token, then the mean of the patch tokens). The feature of every patch stays on the device, so it can feed GPU work without a round trip; set `keep_patches` to `false` when you only need the frame's vector. Frames that look alike lie close together in it.
+
+**A class mask** is a `FindElements` whose pixels come from what the model says rather than from a threshold. Pick a vocabulary of patch labels, `Voc2012` (21 classes, 15 is person) or `Ade20k` (150 scene classes), and the classes to keep; an empty list keeps every class.
+
+```cpp
+query.intents = VisionIntent::FindElements;
+query.find_elements = FindElementsParams {
+    .components = { .export_label_buffer = true },
+    .contours = { .min_area = 0.002F },
+    .segmentation = {
+        .space = SegmentationSpace::ClassMask,
+        .method = ThresholdParams { .value = 0.5F },
+        .classes = { .vocabulary = LabelVocabulary::Voc2012, .classes = { 15 } },
+    },
+};
+```
+
+The mask is the model's probability that a pixel is one of the classes, so a fixed threshold is the right method: Otsu has nothing to split when the classes are absent or fill the frame. From there everything works as for any element: boxes, contours, shapes, `silhouette`, `crop`. Each element also says what it is: `class_ids[i]` is the class most of its pixels belong to and `class_confidence[i]` the mean probability of them, so a mask of several classes tells its elements apart, and `ElementFocus` with `Label` picks one.
+
+Two things differ from a colour threshold. The segmentation runs on the model's picture of the frame, so `analysis.class_map` and the label buffer have the model's size, not the camera's, and `mask` has to be given that size:
+
+```cpp
+const auto map = analysis.class_map;
+auto* executor = matrix->analyzer()->get_executor();
+const auto cutout = extractor->mask(*executor, image, analysis, map->get_width(), map->get_height());
+```
+
+And the model decides per patch, so the edge of a cutout follows the patch grid. The multi-scale heads, which read the last four blocks of the model, are the default and score better than the linear ones; the edge stays soft either way.
 
 ---
 

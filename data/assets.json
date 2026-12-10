@@ -169,6 +169,31 @@
       }
     },
     {
+      "id": "ade20k_labels",
+      "description": "The names of the 150 ADE20K classes in the order the DINOv2 ADE20K heads score them, read by read_label_names.",
+      "source": {
+        "kind": "url"
+      },
+      "files": [
+        {
+          "url": "https://huggingface.co/openmmlab/upernet-convnext-tiny/resolve/876ffc56b819a829448f7e81e9f8606deef6fb65/config.json",
+          "to": "tensors/ade20k_labels/ade20k_labels.json",
+          "sha256": "c7f6a85a6b69d57f363505d5019e0e34f8d7e272f238d3fc88b2fde202b0d279",
+          "size_bytes": 8755
+        },
+        {
+          "url": "https://huggingface.co/openmmlab/upernet-convnext-tiny/resolve/876ffc56b819a829448f7e81e9f8606deef6fb65/README.md",
+          "to": "tensors/ade20k_labels/MODEL_CARD.md",
+          "sha256": "fcd6b589ee354422b80f8036c985f6874d7888fdca51a30bd12396b0c418bc53",
+          "size_bytes": 1554
+        }
+      ],
+      "license": {
+        "spdx": "MIT",
+        "notice": "tensors/ade20k_labels/MODEL_CARD.md"
+      }
+    },
+    {
       "id": "material_design_icons",
       "description": "Material Design Icons as a font, the icons of the Voiced editor's buttons, found by Portal::Text::load_icon_font. Optional: a button shows its word where there is no icon font.",
       "source": {

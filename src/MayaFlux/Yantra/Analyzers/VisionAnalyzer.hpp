@@ -341,6 +341,14 @@ private:
     MAYAFLUX_API void compute_shapes(Kinesis::Vision::FindElementsAnalysis& fe, uint32_t w, uint32_t h);
 
     /**
+     * @brief The class and mean probability of every element of a class mask, filled in place into
+     *        fe.class_ids and fe.class_confidence from the class map and the labels of the FindElements
+     *        lane. No-op when fe.boxes is empty or the lane has not run.
+     */
+    MAYAFLUX_API void compute_classes(Kinesis::Vision::FindElementsAnalysis& fe,
+        const std::shared_ptr<Core::VKImage>& class_map, Kinesis::Vision::LabelVocabulary vocabulary);
+
+    /**
      * @brief MeasureAppearance's whole-frame gradient sample (region_sample.comp
      *        over result.images.sobel) and brightness histogram
      *        (otsu_histogram.comp over gray). gray is the frame's gray image,

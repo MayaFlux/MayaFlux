@@ -111,6 +111,11 @@ struct ElementShape {
  * A hole contour's label_id is 0 and has no corresponding box; a hole is
  * not itself a component.
  *
+ * class_ids and class_confidence, filled only for a FindElements class mask,
+ * are parallel to boxes as well: the class most of boxes[i]'s pixels belong to in
+ * the vocabulary the mask names, and the mean probability the model gave those
+ * pixels. They are empty otherwise.
+ *
  * shapes and nearest_neighbor_distance_px are both parallel to boxes (one
  * entry per real component, holes excluded): shapes[i] is boxes[i]'s own
  * compactness/aspect ratio, nearest_neighbor_distance_px[i] is the pixel
@@ -122,6 +127,8 @@ struct FindElementsAnalysis {
     std::vector<BoundingBox> boxes;
     std::vector<ElementShape> shapes;
     std::vector<float> nearest_neighbor_distance_px;
+    std::vector<uint32_t> class_ids;
+    std::vector<float> class_confidence;
 };
 
 /**

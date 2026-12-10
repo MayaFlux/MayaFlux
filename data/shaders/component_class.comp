@@ -1,0 +1,79 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(set = 0, binding = 1) uniform sampler2D class_tex;
+
+layout(buffer_reference, std430) readonly buffer LabelRef {
+    uint v[];
+};
+
+layout(buffer_reference, std430) buffer CountRef {
+    uint v[];
+};
+
+/// @brief labels: per pixel compact component label, 0 background, 1..components,
+///        the buffer ConnectedComponents filled. counts: components * classes
+///        pixel counts, zeroed before mode 0. sums: per component sum of the
+///        probabilities in 1/65535, zeroed before mode 0. result: two words per
+///        component, its most frequent class and its mean probability in 1/65535.
+///        mode 0 runs over the pixels, mode 1 over the components.
+layout(push_constant) uniform PC {
+    LabelRef labels;
+    CountRef counts;
+    CountRef sums;
+    CountRef result;
+    uint width;
+    uint height;
+    uint components;
+    uint classes;
+    uint mode;
+    uint pad0;
+} pc;
+
+/**
+ * @brief The class each connected component is mostly made of, from a class map.
+ *
+ * The class map is nn_class_image's: green the probability of a pixel's most likely
+ * class, blue that class's index. Mode 0 counts, for every labelled pixel, its class
+ * under its component and adds its probability to the component's sum. Mode 1 takes
+ * each component's most frequent class, the lowest index on a tie, and the mean of
+ * its probabilities. The class map and the label buffer have the same size.
+ */
+void main()
+{
+    if (pc.mode == 0u) {
+        const ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
+        if (coord.x >= int(pc.width) || coord.y >= int(pc.height))
+            return;
+        const uint label = pc.labels.v[uint(coord.y) * pc.width + uint(coord.x)];
+        if (label == 0u || label > pc.components)
+            return;
+        const vec4 texel = texelFetch(class_tex, coord, 0);
+        const uint k = min(uint(texel.b + 0.5), pc.classes - 1u);
+        atomicAdd(pc.counts.v[(label - 1u) * pc.classes + k], 1u);
+        atomicAdd(pc.sums.v[label - 1u], uint(texel.g * 65535.0 + 0.5));
+        return;
+    }
+
+    if (gl_GlobalInvocationID.y != 0u)
+        return;
+    const uint component = gl_GlobalInvocationID.x;
+    if (component >= pc.components)
+        return;
+
+    uint best_class = 0u;
+    uint best_count = 0u;
+    uint area = 0u;
+    for (uint k = 0u; k < pc.classes; ++k) {
+        const uint count = pc.counts.v[component * pc.classes + k];
+        area += count;
+        if (count > best_count) {
+            best_count = count;
+            best_class = k;
+        }
+    }
+    pc.result.v[component * 2u] = best_class;
+    pc.result.v[component * 2u + 1u] = area > 0u ? pc.sums.v[component] / area : 0u;
+}

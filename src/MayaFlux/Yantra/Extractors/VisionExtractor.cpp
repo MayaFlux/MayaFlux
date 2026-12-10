@@ -40,6 +40,7 @@ namespace {
     struct SelectPC {
         uint32_t count, criterion, largest;
         float px, py;
+        uint32_t label;
     };
 
     struct TonePC {
@@ -332,7 +333,7 @@ std::optional<size_t> VisionExtractor::select_element(
     const auto count = elements.boxes.size();
 
     std::vector<float> metrics;
-    metrics.reserve(count * 6);
+    metrics.reserve(count * 8);
     for (size_t i = 0; i < count; ++i) {
         const auto& box = elements.boxes[i];
         const uint32_t label = box.label_id != 0 ? box.label_id : static_cast<uint32_t>(i + 1U);
@@ -345,6 +346,8 @@ std::optional<size_t> VisionExtractor::select_element(
         metrics.push_back(i < elements.nearest_neighbor_distance_px.size() ? elements.nearest_neighbor_distance_px[i] : 0.0F);
         metrics.push_back(box.x + box.w * 0.5F);
         metrics.push_back(box.y + box.h * 0.5F);
+        metrics.push_back(i < elements.class_ids.size() ? static_cast<float>(elements.class_ids[i]) : -1.0F);
+        metrics.push_back(i < elements.class_confidence.size() ? elements.class_confidence[i] : 0.0F);
     }
 
     auto& ctx = reduce_context();
@@ -356,10 +359,13 @@ std::optional<size_t> VisionExtractor::select_element(
         .largest = focus.largest ? 1U : 0U,
         .px = focus.point.x,
         .py = focus.point.y,
+        .label = focus.label,
     });
 
     const auto raw = dispatch_reduce(ctx, 256, 2 * sizeof(float));
     if (raw.empty())
+        return std::nullopt;
+    if (focus.criterion == ElementCriterion::Label && raw.size() > 1 && raw[1] <= -1.0e29F)
         return std::nullopt;
 
     const auto index = static_cast<size_t>(std::lround(raw[0]));

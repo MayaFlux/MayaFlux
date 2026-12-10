@@ -8,6 +8,7 @@
 #include "VisionOp.hpp"
 
 #include "MayaFlux/Kakshya/NDData/NDData.hpp"
+#include "MayaFlux/Kakshya/NDData/Tensor.hpp"
 
 namespace MayaFlux::Core {
 class VKImage;
@@ -136,8 +137,9 @@ struct ClassifyAnalysis {
 /**
  * @brief A learned description of the frame: one vector for the whole and one for each patch.
  *
- * embedding is the frame's class token followed by the mean of its patch
- * tokens, 2 * width values. The patch features stay on the device in patches,
+ * embedding is a float32 tensor named "embedding" of shape [2 * width]: the frame's
+ * class token followed by the mean of its patch tokens. It is empty only when the tensor
+ * could not be built. The patch features stay on the device in patches,
  * width values for each of the grid_w * grid_h + 1 tokens, token 0 being the
  * class token, laid out as one row for each feature and one column for each
  * token. Patch i of the grid, counted along its rows from the top left, is token
@@ -146,7 +148,7 @@ struct ClassifyAnalysis {
  * patches is valid until the model runs again.
  */
 struct EmbedAnalysis {
-    std::vector<float> embedding;
+    std::optional<Kakshya::TensorData> embedding;
     std::shared_ptr<Portal::Graphics::GpuBufferHandle> patches;
     uint32_t width { 0 };
     uint32_t grid_w { 0 };

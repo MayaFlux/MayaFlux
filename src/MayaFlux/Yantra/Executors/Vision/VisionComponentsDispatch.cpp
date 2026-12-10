@@ -424,6 +424,65 @@ std::shared_ptr<Core::VKImage> VisionGpuExecutor::select_label(
     return selected;
 }
 
+std::vector<std::pair<uint32_t, float>> VisionGpuExecutor::label_classes(
+    const std::shared_ptr<Core::VKImage>& class_map,
+    uint32_t components, uint32_t classes,
+    uint32_t w, uint32_t h)
+{
+    components = std::min<uint32_t>(components, static_cast<uint32_t>(k_max_components));
+    if (!m_contexts || !class_map || components == 0 || classes == 0)
+        return {};
+
+    auto& cc = m_contexts->component_contours;
+    constexpr uint32_t set = 2;
+    cc.ensure_shared_buffer(set, 2, static_cast<size_t>(components) * classes, GpuBufferBinding::ElementType::UINT32);
+    cc.ensure_shared_buffer(set, 3, components, GpuBufferBinding::ElementType::UINT32);
+    cc.ensure_shared_buffer(set, 4, static_cast<size_t>(components) * 2U, GpuBufferBinding::ElementType::UINT32);
+    cc.fill_shared(set, 2, 0U);
+    cc.fill_shared(set, 3, 0U);
+
+    cc.swap_shader({
+        .shader_path = "component_class.comp.spv",
+        .workgroup_size = k_wg2d,
+        .push_constant_size = sizeof(LabelClassPC),
+    });
+    cc.stage_image_at(1, class_map, GpuBufferBinding::ElementType::IMAGE_SAMPLED,
+        Portal::Graphics::SamplerForge::instance().get_default_linear());
+    cc.prepare_output_image(w, h);
+
+    const auto push = [&](uint32_t mode) {
+        return LabelClassPC {
+            .labels = cc.shared_buffer_address(0, 6),
+            .counts = cc.shared_buffer_address(set, 2),
+            .sums = cc.shared_buffer_address(set, 3),
+            .result = cc.shared_buffer_address(set, 4),
+            .width = w,
+            .height = h,
+            .components = components,
+            .classes = classes,
+            .mode = mode,
+            .pad0 = 0,
+        };
+    };
+
+    cc.set_push_constants(push(0U));
+    cc.set_output_dimensions(w, h);
+    (void)cc.dispatch_async({});
+    cc.set_push_constants(push(1U));
+    cc.set_output_dimensions(components, 1);
+    (void)cc.dispatch_async({});
+    cc.clear_output_dimensions();
+
+    std::vector<uint32_t> raw(static_cast<size_t>(components) * 2U);
+    cc.download_shared(set, 4, raw.data(), raw.size() * sizeof(uint32_t));
+
+    std::vector<std::pair<uint32_t, float>> out;
+    out.reserve(components);
+    for (uint32_t i = 0; i < components; ++i)
+        out.emplace_back(raw[i * 2U], static_cast<float>(raw[i * 2U + 1U]) / 65535.0F);
+    return out;
+}
+
 std::vector<Kinesis::Vision::Contour> VisionGpuExecutor::read_exported_contours(
     const Kinesis::Vision::VisionResult& result)
 {

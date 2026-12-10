@@ -179,6 +179,19 @@ struct SelectLabelPC {
     uint32_t width;
     uint32_t height;
 };
+struct LabelClassPC {
+    uint64_t labels;
+    uint64_t counts;
+    uint64_t sums;
+    uint64_t result;
+    uint32_t width;
+    uint32_t height;
+    uint32_t components;
+    uint32_t classes;
+    uint32_t mode;
+    uint32_t pad0;
+};
+static_assert(sizeof(LabelClassPC) == 56);
 struct ContourSegmentsPC {
     uint32_t width;
     uint32_t height;

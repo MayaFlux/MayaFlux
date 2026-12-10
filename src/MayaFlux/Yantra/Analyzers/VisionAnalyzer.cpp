@@ -379,6 +379,28 @@ Kinesis::Vision::MeasureAppearanceAnalysis VisionAnalyzer::measure_appearance(
     return out;
 }
 
+void VisionAnalyzer::compute_classes(
+    Kinesis::Vision::FindElementsAnalysis& fe,
+    const std::shared_ptr<Core::VKImage>& class_map,
+    Kinesis::Vision::LabelVocabulary vocabulary)
+{
+    auto* executor = get_executor();
+    if (!executor || !class_map || fe.boxes.empty())
+        return;
+
+    const auto found = executor->label_classes(class_map, static_cast<uint32_t>(fe.boxes.size()),
+        Kinesis::Vision::label_count(vocabulary), class_map->get_width(), class_map->get_height());
+    if (found.size() != fe.boxes.size())
+        return;
+
+    fe.class_ids.reserve(found.size());
+    fe.class_confidence.reserve(found.size());
+    for (const auto& [label, confidence] : found) {
+        fe.class_ids.push_back(label);
+        fe.class_confidence.push_back(confidence);
+    }
+}
+
 Kinesis::Vision::FieldSample VisionAnalyzer::sample_full_frame(
     const std::shared_ptr<Core::VKImage>& image, uint32_t w, uint32_t h)
 {
@@ -711,7 +733,7 @@ bool VisionAnalyzer::run_model_lane(
         result.classify = classify_from(m_model->class_scores(), step.classify->top_k);
     if (step.embed) {
         Kinesis::Vision::EmbedAnalysis embed;
-        embed.embedding = m_model->embedding();
+        embed.embedding = Kakshya::TensorData::from_values<float>(m_model->embedding(), { 2ULL * m_model->width() }, "embedding");
         if (step.embed->keep_patches)
             embed.patches = m_model->token_handle();
         embed.width = m_model->width();
@@ -853,6 +875,12 @@ Kinesis::Vision::VisionAnalysis VisionAnalyzer::assemble(
 
     if (analysis.find_elements)
         compute_shapes(*analysis.find_elements, w, h);
+
+    if (analysis.find_elements && analysis.class_map) {
+        const auto& find = config<VisionAnalyzerConfig>().query.find_elements;
+        if (find && find->segmentation.space == Kinesis::Vision::SegmentationSpace::ClassMask)
+            compute_classes(*analysis.find_elements, analysis.class_map, find->segmentation.classes.vocabulary);
+    }
 
     return analysis;
 }

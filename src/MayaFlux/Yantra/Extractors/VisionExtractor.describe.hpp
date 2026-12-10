@@ -16,6 +16,7 @@ struct Description<::MayaFlux::Yantra::ElementFocus> {
             Member<&::MayaFlux::Yantra::ElementFocus::criterion> { "criterion" },
             Member<&::MayaFlux::Yantra::ElementFocus::largest> { "largest" },
             Member<&::MayaFlux::Yantra::ElementFocus::point> { "point" },
+            Member<&::MayaFlux::Yantra::ElementFocus::label> { "label" },
         };
     }
 };

@@ -54,7 +54,7 @@ enum class VisionExtractMode : uint8_t {
  * @brief Per-element measure select_element() ranks find_elements by, taken
  *        from what the analyzer already computed: contour area, shape
  *        compactness, aspect ratio, nearest-neighbour distance (isolation),
- *        or distance from a point.
+ *        distance from a point, or the class a learned model gave it.
  */
 enum class ElementCriterion : uint8_t {
     Area,
@@ -62,18 +62,23 @@ enum class ElementCriterion : uint8_t {
     AspectRatio,
     Isolation,
     Proximity,
+    Label,
 };
 
 /**
  * @brief How the extractor chooses among several found elements: rank by
  *        criterion, highest first when largest, lowest first otherwise.
  *        Proximity ignores largest and picks the element whose centre is
- *        closest to point.
+ *        closest to point. Label picks, among the elements whose class is
+ *        label, the one of the largest contour area, or the smallest when largest
+ *        is off; it finds none when the analysis carries no classes
+ *        (FindElementsAnalysis::class_ids) or no element has that class.
  */
 struct ElementFocus {
     ElementCriterion criterion { ElementCriterion::Area };
     bool largest { true };
     glm::vec2 point { 0.5F, 0.5F };
+    uint32_t label { 0 };
 };
 
 /**

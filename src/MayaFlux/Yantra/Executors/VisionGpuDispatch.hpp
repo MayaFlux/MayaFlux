@@ -432,6 +432,27 @@ public:
         uint32_t w, uint32_t h);
 
     /**
+     * @brief The class each connected component of the last run is mostly made of, read from a class map.
+     *
+     * Counts, for every pixel a component's label covers, the class the class map names there, and
+     * takes the most frequent, the lowest index on a tie, with the mean of the probabilities the map
+     * gives its pixels. The labels are those ConnectedComponents left in this executor, so the class
+     * map must be the image that run segmented, or one of the same size. Waits for the result.
+     *
+     * @param class_map   nn_class_image's output: green a pixel's probability, blue its class.
+     * @param components  Components of the run, label 1 to components.
+     * @param classes     Classes of the map's vocabulary; a class beyond it is counted as the last.
+     * @param w           Width of the run's image and of class_map.
+     * @param h           Height of the run's image and of class_map.
+     * @return            One (class, mean probability) pair for each component in label order, empty
+     *                    when nothing has run, or when components or classes is 0.
+     */
+    [[nodiscard]] std::vector<std::pair<uint32_t, float>> label_classes(
+        const std::shared_ptr<Core::VKImage>& class_map,
+        uint32_t components, uint32_t classes,
+        uint32_t w, uint32_t h);
+
+    /**
      * @brief Abandon outstanding work and clear the resume point.
      *
      * Waits for everything the contexts' recording submitted, then discards
