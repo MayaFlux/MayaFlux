@@ -101,6 +101,15 @@ void TextureContainer::setup_dimensions()
     }
 }
 
+TextureContainer::~TextureContainer()
+{
+    auto& loom = TextureLoom::instance();
+    for (const auto& entry : m_layer_image_cache) {
+        loom.release_image(entry.image);
+    }
+    loom.release_image(m_array_image_cache.image);
+}
+
 //=============================================================================
 // GPU-held layers
 //=============================================================================

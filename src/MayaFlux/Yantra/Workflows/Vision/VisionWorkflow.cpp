@@ -153,7 +153,12 @@ namespace {
         const std::function<bool()>& ended,
         const std::string& name)
     {
-        auto held = std::make_shared<Portal::Graphics::ImageCacheEntry>();
+        auto held = std::shared_ptr<Portal::Graphics::ImageCacheEntry>(
+            new Portal::Graphics::ImageCacheEntry,
+            [](Portal::Graphics::ImageCacheEntry* entry) {
+                Portal::Graphics::get_texture_manager().release_image(entry->image);
+                delete entry;
+            });
         auto companion = std::make_shared<std::shared_ptr<Core::VKImage>>();
         auto mid_run = std::make_shared<bool>(false);
 

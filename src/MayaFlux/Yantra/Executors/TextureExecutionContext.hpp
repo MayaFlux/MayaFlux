@@ -142,6 +142,11 @@ public:
         }
     }
 
+    ~TextureExecutionContext() override
+    {
+        Portal::Graphics::get_texture_manager().release_image(m_input_cache.image);
+    }
+
     /**
      * @brief Set the array layer staged from the input TextureContainer on the
      *        next dispatch_async call.
@@ -370,11 +375,7 @@ public:
      * keeps the images it has used, keyed by their creation parameters, so a
      * caller that alternates between a few sizes, such as a sequence that
      * downsamples every run, reuses them instead of allocating on every
-     * change. Images beyond a byte budget are dropped least recently used
-     * first, and asking for a dropped shape allocates again.
-     *
-     * TextureLoom retains every image it creates for the life of the process,
-     * so an image that is dropped from the cache is not freed.
+     * change. The context releases them when it is destroyed.
      */
     void prepare_output_image(uint32_t width, uint32_t height)
     {
@@ -631,8 +632,7 @@ private:
      *        creating and caching one when there is none.
      *
      * The hashed cache keeps the current image on a direct fast path. Entries
-     * remain cached after the byte threshold is exceeded; the cache warns
-     * once because TextureLoom retains created images until shutdown.
+     * remain cached after the byte threshold is exceeded; the cache warns once.
      */
     [[nodiscard]] std::shared_ptr<Core::VKImage> acquire_output_image(
         ImageSlot& slot, uint32_t width, uint32_t height, bool alternate = false)

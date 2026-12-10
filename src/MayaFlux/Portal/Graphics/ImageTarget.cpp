@@ -146,7 +146,7 @@ bool ImageTarget::resize(uint32_t width, uint32_t height)
     made.reserve(replacements.size());
     bool complete = true;
     for (const auto& replacement : replacements) {
-        ImageCacheEntry entry { .image = *replacement.held };
+        ImageCacheEntry entry;
         if (!loom.acquire_cached_image(entry, replacement.key)) {
             complete = false;
             break;

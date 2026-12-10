@@ -1,5 +1,7 @@
 #include "VisionMatrix.hpp"
 
+#include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
+
 namespace MayaFlux::Yantra::Vision {
 
 namespace {
@@ -39,6 +41,20 @@ std::shared_ptr<VisionMatrix> VisionMatrix::create(
     return std::make_shared<VisionMatrix>(query, extract, context);
 }
 
+VisionMatrix::~VisionMatrix()
+{
+    keep(m_frame, nullptr);
+    keep(m_extraction, nullptr);
+}
+
+void VisionMatrix::keep(std::shared_ptr<Core::VKImage>& held, std::shared_ptr<Core::VKImage> image)
+{
+    auto& loom = Portal::Graphics::get_texture_manager();
+    loom.retain_image(image);
+    loom.release_image(held);
+    held = std::move(image);
+}
+
 VisionMatrix::VisionMatrix(
     Kinesis::Vision::VisionQuery query,
     std::optional<VisionExtractMode> extract,
@@ -72,8 +88,8 @@ void VisionMatrix::execute(const std::shared_ptr<Core::VKImage>& image)
 {
     if (image)
         count_call();
-    m_frame = image;
-    m_extraction.reset();
+    keep(m_frame, image);
+    keep(m_extraction, nullptr);
     m_analysis = image ? analyzer()->analyze_vision(image) : Kinesis::Vision::VisionAnalysis {};
 }
 
@@ -86,8 +102,8 @@ void VisionMatrix::extract(const Kinesis::Vision::VisionAnalysis& analysis, cons
 {
     count_call();
     m_analysis = analysis;
-    m_frame = image;
-    m_extraction.reset();
+    keep(m_frame, image);
+    keep(m_extraction, nullptr);
 
     if (!image || !extractor())
         return;
@@ -98,7 +114,7 @@ void VisionMatrix::extract(const Kinesis::Vision::VisionAnalysis& analysis, cons
 
     const auto output = with(std::move(input)).then<VisionExtractor>("extract").to_io();
     if (const auto* extracted = output.facets.get<VisionExtraction>())
-        m_extraction = extracted->image;
+        keep(m_extraction, extracted->image);
 }
 
 std::shared_ptr<const Kinesis::Vision::VisionResult> VisionMatrix::result(VisionIntent intent)

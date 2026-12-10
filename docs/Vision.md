@@ -127,7 +127,7 @@ if (const auto elements = matrix->result(VisionIntent::FindElements)) {
 }
 ```
 
-A result you hold stays valid as long as you hold it. Its images are reused, so they show the newest analysis of that kind, and the same image keeps the same role from frame to frame. Attach one to something once and it follows the analysis.
+A result you hold stays valid as long as you hold it. Its images are reused, so they show the newest analysis of that kind, and the same image keeps the same role from frame to frame. Attach one to something once and it follows the analysis. The images belong to what made them: see [Notes](#notes) before keeping one past it.
 
 An analysis can be applied to a different frame than the one it came from:
 
@@ -804,6 +804,7 @@ flowchart TD
 - **Source changes.** Call `reset()` on the analyzer when the source jumps: a camera switch, a video seek. Otherwise tracking compares frames that have nothing to do with each other.
 
 - **Images are reused in place.** A result you hold keeps showing the newest analysis of its kind. An extraction image holds until the next extraction of the same size. If you need a still, copy it.
+- **Images belong to what made them.** A result image lasts while the workflow, matrix, analyzer or extractor that made it does, and a new frame size may replace it. A buffer you attach it to holds it, as does a Chimera layer or a matrix given it. To keep one yourself past that, call `retain_image` on the texture manager, and `release_image` when you are done.
 
 ## Where next
 

@@ -7,12 +7,33 @@
 #include "MayaFlux/Kakshya/Source/DynamicVideoStream.hpp"
 #include "MayaFlux/Kakshya/Source/TextureCollection.hpp"
 #include "MayaFlux/Kakshya/Utils/PixelStorage.hpp"
+#include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
 #include "MayaFlux/Kinesis/Tendency/TendencyFactories.hpp"
 #include "MayaFlux/Vruta/ChronUtils.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
 
 namespace MayaFlux::Kriya {
+
+namespace {
+
+    /** @brief Hold @p image in @p held, releasing what was held there. */
+    void keep(std::shared_ptr<Core::VKImage>& held, std::shared_ptr<Core::VKImage> image)
+    {
+        auto& loom = Portal::Graphics::get_texture_manager();
+        loom.retain_image(image);
+        loom.release_image(held);
+        held = std::move(image);
+    }
+
+} // namespace
+
+Chimera::State::~State()
+{
+    for (auto& layer : layers) {
+        keep(layer.image, nullptr);
+    }
+}
 
 void Chimera::State::halt()
 {
@@ -82,7 +103,7 @@ void Chimera::set(size_t layer, Kakshya::ImageData image)
     auto& target = m_state->layers.at(layer);
     target.ring.reset();
     target.collection.reset();
-    target.image.reset();
+    keep(target.image, nullptr);
     target.picture = std::make_shared<const Kakshya::ImageData>(std::move(image));
     target.dirty = true;
 }
@@ -97,7 +118,7 @@ void Chimera::set(size_t layer, std::shared_ptr<Core::VKImage> image)
     target.ring.reset();
     target.collection.reset();
     target.picture.reset();
-    target.image = std::move(image);
+    keep(target.image, std::move(image));
 }
 
 void Chimera::set(size_t layer, std::shared_ptr<Kakshya::DynamicVideoStream> ring)
@@ -107,7 +128,7 @@ void Chimera::set(size_t layer, std::shared_ptr<Kakshya::DynamicVideoStream> rin
     }
 
     auto& target = m_state->layers.at(layer);
-    target.image.reset();
+    keep(target.image, nullptr);
     target.picture.reset();
     target.collection.reset();
     target.ring = std::move(ring);
@@ -121,7 +142,7 @@ void Chimera::set(size_t layer, std::shared_ptr<Kakshya::TextureCollection> coll
     }
 
     auto& target = m_state->layers.at(layer);
-    target.image.reset();
+    keep(target.image, nullptr);
     target.picture.reset();
     target.ring.reset();
     target.collection = std::move(collection);
@@ -508,6 +529,9 @@ Chimera ChimeraBuilder::start()
     state->buffer = m_buffer;
     state->pipeline = m_pipeline;
     state->layers = m_layers;
+    for (const auto& layer : state->layers) {
+        Portal::Graphics::get_texture_manager().retain_image(layer.image);
+    }
     state->frame_rate = std::max(static_cast<double>(Vruta::s_registered_frame_rate), 1.0);
 
     uint32_t index = 0;

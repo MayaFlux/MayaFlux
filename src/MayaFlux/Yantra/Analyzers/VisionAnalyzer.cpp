@@ -147,7 +147,9 @@ VisionAnalyzer::VisionAnalyzer(VisionAnalyzerConfig config)
 VisionAnalyzer::~VisionAnalyzer()
 {
     drain_model();
-    Portal::Graphics::get_texture_manager().release_image(m_upload_image);
+    auto& loom = Portal::Graphics::get_texture_manager();
+    loom.release_image(m_upload_image);
+    loom.release_image(m_frame_cache.image);
 }
 
 void VisionAnalyzer::drain_model()

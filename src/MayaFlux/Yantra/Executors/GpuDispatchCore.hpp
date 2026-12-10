@@ -79,7 +79,7 @@ struct DependencyStage {
 class MAYAFLUX_API GpuDispatchCore {
 public:
     explicit GpuDispatchCore(GpuComputeConfig config, bool compute_isolated = true);
-    virtual ~GpuDispatchCore() = default;
+    virtual ~GpuDispatchCore();
 
     GpuDispatchCore(const GpuDispatchCore&) = delete;
     GpuDispatchCore& operator=(const GpuDispatchCore&) = delete;
@@ -260,6 +260,9 @@ public:
 
     /**
      * @brief Register a VKImage at an explicit binding index.
+     *
+     * The context holds the image until another is staged at the index or the
+     * context is destroyed, so its producer may release it at any time.
      *
      * Dispatches to the storage or sampled path based on kind. The image
      * will be transitioned to eGeneral (STORAGE) or eShaderReadOnlyOptimal
@@ -580,6 +583,9 @@ protected:
     std::vector<ImageBinding> m_image_bindings;
 
 private:
+    /** @brief Release every staged image and drop the bindings. */
+    void release_staged_images();
+
     /**
      * @brief True when a binding the shader statically uses has no staged image.
      *

@@ -7,6 +7,15 @@ using namespace VisionInternal;
 using namespace Portal::Graphics;
 using namespace Kinesis::Vision;
 
+FlowState::~FlowState()
+{
+    auto& loom = Portal::Graphics::get_texture_manager();
+    for (const auto& image : { atlas[0], atlas[1], flow_out[0], flow_out[1],
+             flow_lvl, dense_a, dense_b, dense_tensor, flow_vis }) {
+        loom.release_image(image);
+    }
+}
+
 namespace {
 
     constexpr std::array<FlowBufferSpec, 2> k_flow_export {
@@ -193,17 +202,18 @@ namespace {
             return true;
 
         auto& loom = Portal::Graphics::TextureLoom::instance();
-        const auto make = [&loom](uint32_t w, uint32_t h) {
-            return loom.create_storage_image(w, h, ImageFormat::RGBA32F);
+        const auto remake = [&loom](std::shared_ptr<Core::VKImage>& image, uint32_t w, uint32_t h) {
+            loom.release_image(image);
+            image = loom.create_storage_image(w, h, ImageFormat::RGBA32F);
         };
 
-        state.flow_out[0] = make(layout.level[0].w, layout.level[0].h);
-        state.flow_out[1] = make(layout.level[0].w, layout.level[0].h);
-        state.flow_lvl = make(layout.atlas_w, layout.atlas_h);
-        state.dense_a = make(layout.atlas_w, layout.atlas_h);
-        state.dense_b = make(layout.atlas_w, layout.atlas_h);
-        state.dense_tensor = make(layout.atlas_w, layout.atlas_h);
-        state.flow_vis = make(layout.level[0].w, layout.level[0].h);
+        remake(state.flow_out[0], layout.level[0].w, layout.level[0].h);
+        remake(state.flow_out[1], layout.level[0].w, layout.level[0].h);
+        remake(state.flow_lvl, layout.atlas_w, layout.atlas_h);
+        remake(state.dense_a, layout.atlas_w, layout.atlas_h);
+        remake(state.dense_b, layout.atlas_w, layout.atlas_h);
+        remake(state.dense_tensor, layout.atlas_w, layout.atlas_h);
+        remake(state.flow_vis, layout.level[0].w, layout.level[0].h);
         state.dense_layout = layout;
 
         return state.flow_out[0] && state.flow_out[1] && state.flow_lvl
@@ -740,6 +750,8 @@ void VisionGpuExecutor::build_flow_pyramid(VisionGpuContexts& contexts, uint32_t
 
     if (!state.atlas[0] || !(state.layout == layout)) {
         auto& loom = Portal::Graphics::TextureLoom::instance();
+        loom.release_image(state.atlas[0]);
+        loom.release_image(state.atlas[1]);
         state.atlas[0] = loom.create_storage_image(layout.atlas_w, layout.atlas_h, ImageFormat::RGBA16F);
         state.atlas[1] = loom.create_storage_image(layout.atlas_w, layout.atlas_h, ImageFormat::RGBA16F);
         state.layout = layout;

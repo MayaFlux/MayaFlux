@@ -38,6 +38,13 @@ namespace MayaFlux::Yantra {
  * the GPU except for the final tracks readback.
  */
 struct FlowState {
+    FlowState() = default;
+    FlowState(const FlowState&) = delete;
+    FlowState& operator=(const FlowState&) = delete;
+
+    /** @brief Releases the atlases and the dense images. */
+    MAYAFLUX_API ~FlowState();
+
     std::shared_ptr<Core::VKImage> atlas[2];
     Kinesis::Vision::PyramidLayout layout;
 

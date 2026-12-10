@@ -36,6 +36,8 @@ public:
         std::optional<VisionExtractMode> extract = {},
         Kinesis::Vision::VisionAnalysisContext context = {});
 
+    ~VisionMatrix();
+
     using GrammarAwareComputeMatrix::execute;
 
     /**
@@ -144,6 +146,9 @@ private:
     double m_rate {};
 
     void count_call();
+
+    /** @brief Hold @p image in @p held, releasing what was held there. */
+    static void keep(std::shared_ptr<Core::VKImage>& held, std::shared_ptr<Core::VKImage> image);
 };
 
 } // namespace MayaFlux::Yantra::Vision

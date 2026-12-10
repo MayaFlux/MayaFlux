@@ -67,6 +67,9 @@ namespace MayaFlux::Kakshya {
  *   the next capture are not valid afterwards.
  *
  * Write semantics (compositing) are deferred to a future processor.
+ *
+ * The container holds the images it returns and releases them when it is
+ * destroyed. A caller keeping one past that calls TextureLoom::retain_image.
  */
 class MAYAFLUX_API WindowContainer : public SignalSourceContainer {
 public:
@@ -85,7 +88,8 @@ public:
     explicit WindowContainer(std::shared_ptr<Core::Window> window,
         uint32_t frame_capacity = 60);
 
-    ~WindowContainer() override = default;
+    /** @brief Releases the images this container holds. */
+    ~WindowContainer() override;
 
     WindowContainer(const WindowContainer&) = delete;
     WindowContainer& operator=(const WindowContainer&) = delete;

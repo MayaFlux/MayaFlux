@@ -1,6 +1,7 @@
 #include "GpuDispatchCore.hpp"
 
 #include "MayaFlux/Core/Backends/Graphics/Vulkan/VKImage.hpp"
+#include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
 
 namespace MayaFlux::Yantra {
 
@@ -26,6 +27,20 @@ namespace {
     }
 
 } // namespace
+
+GpuDispatchCore::~GpuDispatchCore()
+{
+    release_staged_images();
+}
+
+void GpuDispatchCore::release_staged_images()
+{
+    auto& loom = Portal::Graphics::get_texture_manager();
+    for (const auto& binding : m_image_bindings) {
+        loom.release_image(binding.image);
+    }
+    m_image_bindings.clear();
+}
 
 void GpuDispatchCore::set_push_constants(const void* data, size_t bytes)
 {
@@ -87,6 +102,13 @@ void GpuDispatchCore::stage_image_at(size_t binding_index,
 {
     if (binding_index >= m_image_bindings.size())
         m_image_bindings.resize(binding_index + 1);
+
+    if (const auto& staged = m_image_bindings[binding_index].image; staged != image) {
+        auto& loom = Portal::Graphics::get_texture_manager();
+        loom.retain_image(image);
+        loom.release_image(staged);
+    }
+
     m_image_bindings[binding_index] = {
         .image = std::move(image),
         .sampler = (kind == GpuBufferBinding::ElementType::IMAGE_SAMPLED) ? sampler : nullptr,
@@ -476,10 +498,12 @@ void GpuDispatchCore::for_each_stage(const std::vector<DependencyStage>& stages,
     const auto original_passthrough_bytes = m_passthrough_bytes;
     const auto original_push_constants = m_push_constants;
 
+    m_image_bindings.clear();
+
     for (const auto& stage : stages) {
         m_gpu_config = stage.config;
         update_dispatch_key_cache();
-        m_image_bindings.clear();
+        release_staged_images();
         m_binding_data.clear();
         m_passthrough_bytes.clear();
         m_push_constants.clear();
@@ -511,6 +535,7 @@ void GpuDispatchCore::for_each_stage(const std::vector<DependencyStage>& stages,
     m_gpu_config = original_config;
     update_dispatch_key_cache();
     m_bindings = original_bindings;
+    release_staged_images();
     m_image_bindings = original_image_bindings;
     m_binding_data = original_binding_data;
     m_passthrough_bytes = original_passthrough_bytes;

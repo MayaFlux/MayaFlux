@@ -34,6 +34,9 @@ namespace MayaFlux::Kakshya {
  *   Workflow operations receive and return TextureContainer instances;
  *   TextureExecutionContext dispatches compute shaders against them.
  *   Concurrent image materialization calls on one container are serialized.
+ *
+ * The container holds the images it returns and releases them when it is
+ * destroyed. A caller keeping one past that calls TextureLoom::retain_image.
  */
 class MAYAFLUX_API TextureContainer : public SignalSourceContainer {
 public:
@@ -60,7 +63,8 @@ public:
         const std::shared_ptr<Core::VKImage>& image,
         ImageFormat format);
 
-    ~TextureContainer() override = default;
+    /** @brief Releases the images this container holds. */
+    ~TextureContainer() override;
 
     TextureContainer(const TextureContainer&) = delete;
     TextureContainer& operator=(const TextureContainer&) = delete;
@@ -394,7 +398,7 @@ protected:
      * downloads @p image once. Writing CPU pixels replaces the content.
      * @p image must be a single layer sampled 2D image with this container's
      * width, height and format. Not safe while another thread reads or writes
-     * the container.
+     * the container. The container takes over the caller's hold on @p image.
      *
      * @return Index of the new layer.
      */
