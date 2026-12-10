@@ -258,6 +258,9 @@ private:
     };
 
     std::optional<PendingTexture> m_pending_texture;
+
+    /** @brief Release and drop a texture that has not been bound. */
+    void release_pending_texture();
     std::atomic_flag m_texture_dirty;
 
     Kakshya::DataVariant m_pixel_pending;

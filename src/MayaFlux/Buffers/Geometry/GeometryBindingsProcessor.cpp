@@ -8,6 +8,7 @@
 #include "MayaFlux/Registry/Service/BufferService.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
+#include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
 
 namespace MayaFlux::Buffers {
 
@@ -15,6 +16,19 @@ GeometryBindingsProcessor::GeometryBindingsProcessor()
 {
     m_processing_token = ProcessingToken::GRAPHICS_BACKEND;
     initialize_buffer_service();
+}
+
+GeometryBindingsProcessor::~GeometryBindingsProcessor()
+{
+    release_pending_texture();
+}
+
+void GeometryBindingsProcessor::release_pending_texture()
+{
+    if (m_pending_texture) {
+        Portal::Graphics::get_texture_manager().release_image(m_pending_texture->image);
+        m_pending_texture.reset();
+    }
 }
 
 void GeometryBindingsProcessor::bind_geometry_node(
@@ -136,6 +150,8 @@ GeometryBindingsProcessor::get_binding(const std::string& name) const
 void GeometryBindingsProcessor::set_texture(
     std::shared_ptr<Core::VKImage> image, std::string binding)
 {
+    Portal::Graphics::get_texture_manager().retain_image(image);
+    release_pending_texture();
     m_pending_texture = PendingTexture {
         .image = std::move(image),
         .binding = std::move(binding),
@@ -154,7 +170,7 @@ void GeometryBindingsProcessor::processing_function(const std::shared_ptr<Buffer
                 }
             }
         }
-        m_pending_texture.reset();
+        release_pending_texture();
     }
 
     if (m_bindings.empty()) {

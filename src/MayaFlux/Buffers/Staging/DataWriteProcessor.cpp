@@ -38,7 +38,16 @@ namespace {
 
 DataWriteProcessor::~DataWriteProcessor()
 {
+    release_pending_texture();
     Portal::Graphics::get_texture_manager().release_image(m_gpu_texture);
+}
+
+void DataWriteProcessor::release_pending_texture()
+{
+    if (m_pending_texture) {
+        Portal::Graphics::get_texture_manager().release_image(m_pending_texture->image);
+        m_pending_texture.reset();
+    }
 }
 
 DataWriteProcessor::DataWriteProcessor()
@@ -222,6 +231,8 @@ void DataWriteProcessor::set_vertices(const void* data, size_t byte_count)
 
 void DataWriteProcessor::set_texture(std::shared_ptr<Core::VKImage> image, std::string binding)
 {
+    Portal::Graphics::get_texture_manager().retain_image(image);
+    release_pending_texture();
     m_pending_texture = PendingTexture { .image = std::move(image), .binding = std::move(binding) };
     m_texture_dirty.test_and_set(std::memory_order_release);
 }
@@ -304,7 +315,7 @@ void DataWriteProcessor::on_detach(const std::shared_ptr<Buffer>& /*buffer*/)
     }
     m_write_staging.reset();
     m_staging.reset();
-    m_pending_texture.reset();
+    release_pending_texture();
     m_data_pending.clear();
     m_active.clear();
 
@@ -334,7 +345,7 @@ void DataWriteProcessor::processing_function(const std::shared_ptr<Buffer>& buff
             if (auto rp = vk->get_render_processor()) {
                 rp->bind_texture({ .name = m_pending_texture->binding, .image = m_pending_texture->image });
             }
-            m_pending_texture.reset();
+            release_pending_texture();
         }
     }
 
