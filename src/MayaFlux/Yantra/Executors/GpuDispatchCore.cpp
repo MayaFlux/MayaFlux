@@ -143,6 +143,15 @@ void GpuDispatchCore::prepare_gpu_inputs(
     for (auto b : m_bindings) {
         const size_t idx = b.binding;
 
+        if (b.element_type == GpuBufferBinding::ElementType::IMAGE_STORAGE
+            || b.element_type == GpuBufferBinding::ElementType::IMAGE_SAMPLED) {
+            const auto reflected = m_resources.reflected_descriptor_type(key, b.set, b.binding);
+            if (reflected == vk::DescriptorType::eCombinedImageSampler)
+                b.element_type = GpuBufferBinding::ElementType::IMAGE_SAMPLED;
+            else if (reflected == vk::DescriptorType::eStorageImage)
+                b.element_type = GpuBufferBinding::ElementType::IMAGE_STORAGE;
+        }
+
         if (idx < m_binding_data.size() && !m_binding_data[idx].empty()) {
             m_resources.ensure_buffer(key, idx, m_binding_data[idx].size());
             m_resources.upload_raw(key, idx, m_binding_data[idx].data(), m_binding_data[idx].size());

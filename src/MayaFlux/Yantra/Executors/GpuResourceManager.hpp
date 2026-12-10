@@ -325,6 +325,17 @@ public:
     [[nodiscard]] bool uses_binding(const std::string& key, uint32_t set, uint32_t binding) const;
 
     /**
+     * @brief The descriptor type the unit's shader declares at (set, binding).
+     *
+     * Reflection-based, like uses_binding. Empty when the unit does not exist
+     * or its shader does not use the binding. A context's declared image
+     * access can differ from this; the shader's declaration is what the
+     * driver reads the descriptor as.
+     */
+    [[nodiscard]] std::optional<vk::DescriptorType> reflected_descriptor_type(
+        const std::string& key, uint32_t set, uint32_t binding) const;
+
+    /**
      * @brief True when the unit's layout holds (set, binding).
      *
      * Set 0 is the push set and holds every binding declared on the unit. A
@@ -474,6 +485,7 @@ private:
         std::vector<BufferSlot> buffer_slots;
         std::vector<std::shared_ptr<Core::VKImage>> image_slots;
         std::vector<std::pair<uint32_t, uint32_t>> active_bindings;
+        std::vector<std::pair<std::pair<uint32_t, uint32_t>, vk::DescriptorType>> reflected_types;
 
         bool ready {};
     };

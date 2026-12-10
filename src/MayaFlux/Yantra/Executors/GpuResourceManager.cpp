@@ -558,8 +558,10 @@ bool GpuResourceManager::initialise(const std::string& key,
     }
 
     unit->active_bindings.clear();
-    for (const auto& used : foundry.get_active_descriptor_bindings(unit->shader_id))
+    for (const auto& used : foundry.get_active_descriptor_bindings(unit->shader_id)) {
         unit->active_bindings.emplace_back(used.set, used.binding);
+        unit->reflected_types.push_back({ { used.set, used.binding }, used.type });
+    }
 
     std::vector<GpuBufferBinding> held;
     held.reserve(bindings.size());
@@ -574,10 +576,18 @@ bool GpuResourceManager::initialise(const std::string& key,
         const bool is_image = et == GpuBufferBinding::ElementType::IMAGE_STORAGE
             || et == GpuBufferBinding::ElementType::IMAGE_SAMPLED;
         if (is_image) {
+            auto type = element_type_to_vk(et);
+            const auto reflected = std::ranges::find(unit->reflected_types, std::pair { b.set, b.binding },
+                &std::pair<std::pair<uint32_t, uint32_t>, vk::DescriptorType>::first);
+            if (reflected != unit->reflected_types.end()
+                && (reflected->second == vk::DescriptorType::eStorageImage
+                    || reflected->second == vk::DescriptorType::eCombinedImageSampler)) {
+                type = reflected->second;
+            }
             by_set[b.set].push_back({
                 .set = b.set,
                 .binding = b.binding,
-                .type = element_type_to_vk(et),
+                .type = type,
             });
         }
     }
@@ -1174,6 +1184,19 @@ bool GpuResourceManager::holds_binding(const std::string& key, uint32_t set, uin
     if (!unit || !unit->ready || set == 0U)
         return true;
     return uses_binding(key, set, binding);
+}
+
+std::optional<vk::DescriptorType> GpuResourceManager::reflected_descriptor_type(
+    const std::string& key, uint32_t set, uint32_t binding) const
+{
+    const auto* unit = find_unit(key);
+    if (!unit)
+        return std::nullopt;
+    const auto found = std::ranges::find(unit->reflected_types, std::pair { set, binding },
+        &std::pair<std::pair<uint32_t, uint32_t>, vk::DescriptorType>::first);
+    if (found == unit->reflected_types.end())
+        return std::nullopt;
+    return found->second;
 }
 
 bool GpuResourceManager::uses_binding(const std::string& key, uint32_t set, uint32_t binding) const

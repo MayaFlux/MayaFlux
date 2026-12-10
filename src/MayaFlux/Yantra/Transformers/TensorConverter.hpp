@@ -42,7 +42,7 @@ MF_DESCRIBE(TensorConversionConfig)
  * auto result = convert->apply_operation(TensorContainerIO { weights });
  * @endcode
  */
-class MAYAFLUX_API TensorConverter final
+class TensorConverter final
     : public ComputeOperation<std::shared_ptr<Kakshya::TensorContainer>> {
 public:
     using supports = Supports<TensorConversionConfig>;
@@ -58,10 +58,10 @@ public:
     }
 
     /** @brief True when the input holds a valid tensor the configured conversion accepts. */
-    [[nodiscard]] bool validate_input(const input_type& input) const override;
+    [[nodiscard]] MAYAFLUX_API bool validate_input(const input_type& input) const override;
 
 protected:
-    output_type operation_function(const input_type& input) override;
+    MAYAFLUX_API output_type operation_function(const input_type& input) override;
 };
 
 }
