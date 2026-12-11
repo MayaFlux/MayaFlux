@@ -138,9 +138,7 @@ void VisionGpuExecutor::op_extract_peaks(
     kpts.reserve(count);
     for (const auto& kp : raw) {
         kpts.push_back({ .position = { kp.x, kp.y },
-            .response = kp.response,
-            .scale = 1.0F,
-            .angle = 0.0F });
+            .response = kp.response });
     }
     std::ranges::sort(kpts, [](const auto& a, const auto& b) { return a.response > b.response; });
 
@@ -182,8 +180,6 @@ Kakshya::SpatialData VisionGpuExecutor::read_exported_keypoints(
         out.push_back({
             .position = { records[i].x, records[i].y },
             .response = records[i].z,
-            .scale = 1.0F,
-            .angle = 0.0F,
         });
     }
     return Kinesis::Vision::keypoint_data(out);

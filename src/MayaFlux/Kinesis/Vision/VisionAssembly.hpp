@@ -89,7 +89,7 @@ MAYAFLUX_API void add_vision_contours(Kakshya::MeshAssemblyContainer& assembly,
  */
 [[nodiscard]] MAYAFLUX_API Kakshya::SpatialData contour_data(std::span<const Kinesis::Vision::Contour> contours);
 
-/** @brief Keypoints as one points frame, the response in Vertex::scalar. Their scale and angle are not held. */
+/** @brief Keypoints as one points frame, the response in Vertex::scalar. */
 [[nodiscard]] MAYAFLUX_API Kakshya::SpatialData keypoint_data(std::span<const Kinesis::Vision::Keypoint> keypoints);
 
 /** @brief Tracks as one points frame: ids, velocities that are the movement since the previous frame, tracked, error and age. */
@@ -112,7 +112,7 @@ MAYAFLUX_API void add_vision_contours(Kakshya::MeshAssemblyContainer& assembly,
  */
 MAYAFLUX_API void add_vision_points(Kakshya::MeshAssemblyContainer& assembly, Kakshya::SpatialData data, const std::string& name);
 
-/** @brief Add keypoints. Their scale and angle are not held. */
+/** @brief Add keypoints. */
 MAYAFLUX_API void add_vision_keypoints(Kakshya::MeshAssemblyContainer& assembly,
     std::span<const Kinesis::Vision::Keypoint> keypoints);
 

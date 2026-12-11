@@ -237,8 +237,6 @@ Kakshya::SpatialData extract_peaks(
                     (static_cast<float>(px) + 0.5F) / static_cast<float>(w),
                     (static_cast<float>(py) + 0.5F) / static_cast<float>(h) },
                 .response = val,
-                .scale = 1.0F,
-                .angle = 0.0F,
             });
         }
     }

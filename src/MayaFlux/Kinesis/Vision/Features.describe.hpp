@@ -17,7 +17,6 @@ struct Description<::MayaFlux::Kinesis::Vision::BoundingBox> {
             Member<&::MayaFlux::Kinesis::Vision::BoundingBox::y> { "y" },
             Member<&::MayaFlux::Kinesis::Vision::BoundingBox::w> { "w" },
             Member<&::MayaFlux::Kinesis::Vision::BoundingBox::h> { "h" },
-            Member<&::MayaFlux::Kinesis::Vision::BoundingBox::confidence> { "confidence" },
             Member<&::MayaFlux::Kinesis::Vision::BoundingBox::label_id> { "label_id" },
         };
     }

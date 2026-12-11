@@ -23,7 +23,6 @@ struct BoundingBox {
     float y {};
     float w {};
     float h {};
-    float confidence { 1.0F };
     uint32_t label_id {};
 
     /** @brief The rectangle in image coordinates, with no flip. */
@@ -87,8 +86,6 @@ struct Contour {
 struct Keypoint {
     glm::vec2 position;
     float response;
-    float scale;
-    float angle;
 };
 
 /**

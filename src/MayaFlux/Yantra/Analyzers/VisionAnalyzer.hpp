@@ -335,7 +335,8 @@ private:
     /**
      * @brief Dispatch track_reduce.comp over tracks and fill
      *        centroid/velocity/bounds/mean_speed_px/age stats on the
-     *        result. No-op (default fields) when tracks is empty.
+     *        result. The position, velocity, bounds and speed are those of the
+     *        tracked tracks. No-op (default fields) when tracks is empty.
      */
     [[nodiscard]] MAYAFLUX_API Kinesis::Vision::TrackObjectsAnalysis reduce_tracks(
         const std::vector<Kinesis::Vision::TrackResult>& tracks, uint32_t w, uint32_t h);
@@ -418,9 +419,9 @@ private:
      * @brief Run track_export_reduce.comp over lane @p lane's latest export.
      * @param tracks True for the track export, false for the keypoint export.
      * @param mode 0 keeps every record, 1 one track id, 2 the positions inside @p bounds.
-     * @return The twelve floats of the reduction, the number of records kept last, or nothing without an export.
+     * @return The sixteen floats of the reduction, in the layout track_reduce.comp writes, or nothing without an export.
      */
-    [[nodiscard]] std::vector<float> reduce_export(size_t lane, bool tracks, uint32_t mode, uint32_t id, const glm::vec4& bounds);
+    [[nodiscard]] std::vector<float> reduce_export(size_t lane, bool tracks, uint32_t mode, uint32_t id, const glm::vec4& bounds, uint32_t w, uint32_t h);
 
     std::vector<std::unique_ptr<VisionGpuExecutor>> m_executors;
     size_t m_label_lane { 0 };

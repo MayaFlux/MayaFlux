@@ -415,7 +415,7 @@ std::vector<Kinesis::Vision::Keypoint> keypoints_of(const Kakshya::SpatialData& 
     const auto* data = &source;
     out.reserve(data->vertices.size());
     for (const auto& vertex : data->vertices) {
-        out.push_back({ .position = flat(vertex), .response = vertex.scalar, .scale = 1.0F, .angle = 0.0F });
+        out.push_back({ .position = flat(vertex), .response = vertex.scalar });
     }
     return out;
 }

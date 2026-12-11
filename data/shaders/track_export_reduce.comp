@@ -17,9 +17,10 @@ layout(set = 0, binding = 0, std430) readonly buffer GroupBuf {
 };
 
 layout(set = 0, binding = 1, std430) writeonly buffer ReduceOutBuf {
-    vec4 sum_pos_vel;   // xy = sum(position), zw = sum(position - previous)
-    vec4 min_max;       // xy = min(position), zw = max(position)
-    vec4 extra_sum_max; // x = sum(age or response), y = max(age or response), z = sum(tracked), w = records kept
+    vec4 sum_pos_vel;   // xy = sum(position), zw = sum(position - previous), over the records that move
+    vec4 min_max;       // xy = min(position), zw = max(position), over the records that move
+    vec4 extra_sum_max; // x = sum(age or response), y = max(age or response), z = sum(tracked), w = sum of the movement in pixels
+    vec4 counts;        // x = records kept, y = records that move
 };
 
 layout(push_constant) uniform PushConstants {
@@ -28,8 +29,8 @@ layout(push_constant) uniform PushConstants {
     uint capacity;    // records the buffer can hold
     uint filter_mode; // 0 keeps every record, 1 keeps one track id, 2 keeps positions inside filter_bounds
     uint filter_id;
-    uint pad0;
-    uint pad1;
+    uint width;       // pixels across and down, which the movement in pixels is measured in
+    uint height;
     vec4 filter_bounds; // xy = lowest position kept, zw = highest
 } pc;
 
@@ -41,14 +42,17 @@ shared float s_sum_extra_x[256];
 shared float s_max_extra_x[256];
 shared float s_sum_extra_y[256];
 shared float s_kept[256];
+shared float s_speed[256];
+shared float s_moving[256];
 
 /**
  * @brief The reduction track_reduce.comp makes, over an exported record buffer where it lies on the device.
  *
  * Each thread scans a strided slice of the records the header counts, and a shared memory tree combines the
- * 256 partial results. Records the filter drops are not counted, and the number kept goes out in the last
- * word, since the host cannot know it. The output is the layout track_reduce.comp writes, so one host side
- * step turns either into a summary.
+ * 256 partial results. Records the filter drops are not counted, and the number kept goes out in the counts,
+ * since the host cannot know it. A track that is not tracked is kept but does not move: it counts in the
+ * ages and the counts, and not in the position, bounds or movement. The output is the layout track_reduce.comp
+ * writes, so one host side step turns either into a summary.
  */
 void main()
 {
@@ -64,12 +68,15 @@ void main()
     float max_extra_x = -1.0 / 0.0;
     float sum_extra_y = 0.0;
     float kept = 0.0;
+    float speed = 0.0;
+    float moving = 0.0;
 
     for (uint i = tid; i < count; i += 256u) {
         vec2 p;
         vec2 prev;
         float extra_x;
         float extra_y = 0.0;
+        bool moves = true;
         if (tracks) {
             const vec4 pose = pc.records.v[1u + 2u * i];
             const vec4 status = pc.records.v[2u + 2u * i];
@@ -79,6 +86,7 @@ void main()
             prev = pose.zw;
             extra_x = float(floatBitsToUint(status.w));
             extra_y = status.y > 0.5 ? 1.0 : 0.0;
+            moves = extra_y > 0.5;
         } else {
             const vec4 point = pc.records.v[1u + i];
             p = point.xy;
@@ -88,14 +96,19 @@ void main()
         if (pc.filter_mode == 2u && (any(lessThan(p, pc.filter_bounds.xy)) || any(greaterThan(p, pc.filter_bounds.zw))))
             continue;
 
-        sum_pos += p;
-        sum_vel += (p - prev);
-        mn = min(mn, p);
-        mx = max(mx, p);
         sum_extra_x += extra_x;
         max_extra_x = max(max_extra_x, extra_x);
         sum_extra_y += extra_y;
         kept += 1.0;
+
+        if (!moves)
+            continue;
+        sum_pos += p;
+        sum_vel += (p - prev);
+        mn = min(mn, p);
+        mx = max(mx, p);
+        speed += length((p - prev) * vec2(float(pc.width), float(pc.height)));
+        moving += 1.0;
     }
 
     s_sum_pos[tid] = sum_pos;
@@ -106,6 +119,8 @@ void main()
     s_max_extra_x[tid] = max_extra_x;
     s_sum_extra_y[tid] = sum_extra_y;
     s_kept[tid] = kept;
+    s_speed[tid] = speed;
+    s_moving[tid] = moving;
     barrier();
 
     for (uint stride = 128u; stride > 0u; stride >>= 1u) {
@@ -118,6 +133,8 @@ void main()
             s_max_extra_x[tid] = max(s_max_extra_x[tid], s_max_extra_x[tid + stride]);
             s_sum_extra_y[tid] += s_sum_extra_y[tid + stride];
             s_kept[tid] += s_kept[tid + stride];
+            s_speed[tid] += s_speed[tid + stride];
+            s_moving[tid] += s_moving[tid + stride];
         }
         barrier();
     }
@@ -125,6 +142,7 @@ void main()
     if (tid == 0u) {
         sum_pos_vel = vec4(s_sum_pos[0], s_sum_vel[0]);
         min_max = vec4(s_min[0], s_max[0]);
-        extra_sum_max = vec4(s_sum_extra_x[0], s_max_extra_x[0], s_sum_extra_y[0], s_kept[0] + float(group_words[0]) * 0.0);
+        extra_sum_max = vec4(s_sum_extra_x[0], s_max_extra_x[0], s_sum_extra_y[0], s_speed[0]);
+        counts = vec4(s_kept[0] + float(group_words[0]) * 0.0, s_moving[0], 0.0, 0.0);
     }
 }

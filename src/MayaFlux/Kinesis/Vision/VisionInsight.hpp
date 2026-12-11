@@ -61,11 +61,18 @@ struct VisionAnalysisContext {
 };
 
 /**
- * @brief Track reduction, computed on GPU (Yantra's track_reduce.comp) from
- *        the (context-filtered) subject tracks: sum reduced to mean for
- *        centroid/velocity, min/max reduced to bounds. Not a CPU loop over
- *        the downloaded track list. The tracks themselves are in
- *        VisionAnalysis::assembly.
+ * @brief Track reduction, computed on GPU (Yantra's track_reduce.comp, or
+ *        track_export_reduce.comp over an export) from the (context-filtered)
+ *        subject tracks. Not a CPU loop over the downloaded track list. The
+ *        tracks themselves are in VisionAnalysis::assembly.
+ *
+ * centroid, velocity, bounds and mean_speed_px are those of the tracks that
+ * are tracked: a lost point sits where it was guessed and says nothing of
+ * where the subject is. mean_speed_px is the mean of each track's own
+ * movement in pixels, so opposite motions do not cancel as they do in
+ * velocity, the mean displacement. mean_age, max_age and the two counts are
+ * those of every track. All are zero without tracks, and the position
+ * fields are zero while none is tracked.
  */
 struct TrackObjectsAnalysis {
     glm::vec2 centroid {};

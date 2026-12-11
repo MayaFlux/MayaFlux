@@ -490,7 +490,7 @@ The rest of an analysis, one field per active intent:
 
 | Field | Contents |
 |---|---|
-| `track_objects` | `centroid`, `velocity`, `bounds`, `mean_speed_px`, `mean_age`, `max_age`, `tracked_count`, `lost_count` |
+| `track_objects` | `centroid`, `velocity`, `bounds` and `mean_speed_px` of the tracks that are tracked (the speed is the mean of each track's own movement in pixels, so opposite motions do not cancel), and `mean_age`, `max_age`, `tracked_count` and `lost_count` of every track |
 | `detect_features` | `centroid`, `bounds`, `mean_response` |
 | `measure_appearance` | `gradient` (a `FieldSample`), a 256-bin `histogram`, `mean_brightness` |
 | `detect_edges`, `estimate_motion` | The Canny and flow images, each held in a texture container where it was drawn, so `to_image()` gives the image itself |
