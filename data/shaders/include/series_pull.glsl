@@ -19,8 +19,8 @@
 #extension GL_EXT_buffer_reference_uvec2 : require
 
 /** The device address of the table's rows, low word then high. Zero when the batch pulls nothing. */
-layout(constant_id = 15) const uint SERIES_ROWS_LOW = 0u;
-layout(constant_id = 16) const uint SERIES_ROWS_HIGH = 0u;
+layout(constant_id = 19) const uint SERIES_ROWS_LOW = 0u;
+layout(constant_id = 20) const uint SERIES_ROWS_HIGH = 0u;
 
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer SeriesFloats {
     float series_float[];

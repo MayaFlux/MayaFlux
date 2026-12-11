@@ -16,7 +16,7 @@ namespace MayaFlux::Buffers {
 
 namespace {
     /** The specialization constant of the low word of the series table's address, as in series_pull.glsl. */
-    constexpr uint32_t k_series_rows_constant = 15;
+    constexpr uint32_t k_series_rows_constant = 19;
     constexpr size_t k_capacity_bytes = 4 * 1024 * 1024; // 4 MiB default capacity, can be overridden by constructor
 }
 
