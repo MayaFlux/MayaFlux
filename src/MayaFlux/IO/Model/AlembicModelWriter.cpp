@@ -7,6 +7,7 @@
 #include "MayaFlux/IO/Image/FFmpegImageWriter.hpp"
 #include "MayaFlux/IO/Model/ModelReader.hpp"
 
+#include "MayaFlux/Kakshya/NDData/SpatialAccess.hpp"
 #include "MayaFlux/Kakshya/NDData/VertexFormats.hpp"
 #include "MayaFlux/Kakshya/Semantic/MeshAssemblyContainer.hpp"
 #include "MayaFlux/Kinesis/MatrixTransforms.hpp"
@@ -833,7 +834,8 @@ namespace {
                 GeometryScope uv_scope = kVertexScope;
                 GeometryScope normal_scope = kVertexScope;
                 std::vector<const Kakshya::SpatialAttribute*> rest;
-                for (const auto& attribute : data.attributes) {
+                const auto attributes = Kakshya::spatial_attributes(data);
+                for (const auto& attribute : attributes) {
                     const auto scope = alembic::to_alembic_scope(attribute.scope);
                     if (attribute.name == "width" && std::holds_alternative<std::vector<float>>(attribute.values)) {
                         widths = &std::get<std::vector<float>>(attribute.values);

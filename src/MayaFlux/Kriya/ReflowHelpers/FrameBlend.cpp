@@ -1,5 +1,6 @@
 #include "FrameBlend.hpp"
 
+#include "MayaFlux/Kakshya/NDData/SpatialAccess.hpp"
 #include "MayaFlux/Kakshya/NDData/VertexFormats.hpp"
 
 #include <glm/gtc/quaternion.hpp>
@@ -243,6 +244,24 @@ namespace {
         }
         for (size_t i = 0; i < placed.size(); ++i) {
             out->vertices[i].position = placed[i] / static_cast<float>(total);
+        }
+
+        auto columns = out->layout;
+        std::erase_if(columns.attributes, [&ordered](const auto& column) {
+            return !std::ranges::all_of(ordered, [&column](const auto& pick) {
+                return std::ranges::contains(pick.frame->layout.attributes, column.offset_in_vertex,
+                    &Kakshya::VertexAttributeLayout::offset_in_vertex);
+            });
+        });
+        if (!columns.attributes.empty()) {
+            std::vector<std::pair<const Kakshya::Vertex*, float>> sources(ordered.size());
+            for (size_t i = 0; i < placed.size(); ++i) {
+                for (size_t p = 0; p < ordered.size(); ++p) {
+                    sources[p] = { &ordered[p].frame->vertices[alignment.maps[p][i]],
+                        static_cast<float>(ordered[p].weight / total) };
+                }
+                out->vertices[i] = Kakshya::blend_spatial_columns(columns, out->vertices[i], sources);
+            }
         }
 
         const bool velocities = std::ranges::all_of(ordered, [&](const auto& pick) {

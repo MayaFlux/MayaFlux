@@ -61,8 +61,13 @@ struct SpatialAttribute {
  *               the number of positions, ids and velocities are empty.
  * Every attribute is sized by its scope against this frame, as SpatialAttribute says.
  *
- * A vertex holds a whole record. Its position is the point's; a column's value, where
- * a source has one, is the attribute of that name and not the vertex's own field.
+ * A vertex holds a whole record, of which its position is always the point's. layout
+ * lists the other fields the source filled; a field it does not list holds Vertex's own
+ * default and says nothing about the point. A column is placed as
+ * VertexLayout::for_raw() places it, and its modality and name say what the source had:
+ * RGB colour apart from RGBA, a "width" in real units apart from a "scalar". An empty
+ * layout means positions only. A named attribute that fits the frame takes the place
+ * of its column, see as_spatial_vertex_access().
  *
  * Frames are shared and never changed once a FrameSource publishes one.
  */
@@ -73,6 +78,7 @@ struct SpatialData {
     std::vector<uint64_t> ids;
     std::vector<glm::vec3> velocities;
     std::vector<SpatialAttribute> attributes;
+    VertexLayout layout {};
 };
 
 } // namespace MayaFlux::Kakshya

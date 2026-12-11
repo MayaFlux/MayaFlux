@@ -18,6 +18,7 @@
 
 #include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Kakshya/NDData/SmallFloat.hpp"
+#include "MayaFlux/Kakshya/NDData/SpatialAccess.hpp"
 #include "MayaFlux/Kakshya/NDData/VertexPlacement.hpp"
 #include "MayaFlux/Portal/Graphics/GraphicsUtils.hpp"
 #include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
@@ -790,6 +791,7 @@ namespace {
         if (mesh.HasNormals()) {
             attribute("normal", [&](unsigned int v) { return to_glm_vec3(mesh.mNormals[v]); });
         }
+        Kakshya::fill_spatial_columns(data);
         return data;
     }
 

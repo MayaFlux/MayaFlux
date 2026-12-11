@@ -546,6 +546,7 @@ namespace {
                 return std::nullopt;
             }
             const auto positions = frame->vertices | std::views::transform(&Kakshya::Vertex::position) | std::ranges::to<std::vector>();
+            const auto attributes = Kakshya::spatial_attributes(*frame);
             return snapshot_spatial(directory, stem, [&](IO::SpatialCache& cache) {
                 return cache.write("geometry",
                     IO::SpatialSample { .topology = frame->topology,
@@ -553,7 +554,7 @@ namespace {
                         .vertex_counts_per_curve = frame->vertex_counts_per_curve,
                         .ids = frame->ids,
                         .velocities = frame->velocities,
-                        .attributes = frame->attributes });
+                        .attributes = attributes });
             });
         }
         if (const auto geometry = std::dynamic_pointer_cast<Buffers::GeometryBuffer>(buffer)) {
