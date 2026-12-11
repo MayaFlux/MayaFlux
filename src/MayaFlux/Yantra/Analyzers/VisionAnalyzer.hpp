@@ -44,9 +44,7 @@ namespace MayaFlux::Yantra {
  * network on the compute queue where the device has one apart from graphics, so
  * drawing and rendering do not wait behind it; the tracker has a backbone of its
  * own. The frame is resampled on the graphics queue and handed to the compute
- * queue on the device, and the results are handed back the same way. Intents
- * without a backing lane (Register) resolve to nothing and add nothing to the
- * analysis.
+ * queue on the device, and the results are handed back the same way.
  */
 struct VisionAnalyzerConfig : AnalyzerConfig {
     /** Intents to satisfy. */

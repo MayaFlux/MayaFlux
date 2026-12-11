@@ -63,7 +63,7 @@ An intent set without parameters runs with its defaults. Set the matching field 
 | `EstimateDepth` | How far away each part of the frame is, estimated by a learned model | A depth map over the frame |
 | `DetectAnomaly` | What in the frame is not what is usually there | A map of how far each part departs from a learned baseline, and its peak |
 
-`Classify`, `Embed`, `EstimateDepth` and `DetectAnomaly` run a learned model, which needs its weights (see "Letting a model look" below), and `TrackObjects` can be asked to use one ("Following by appearance"). `Register` is named so queries can grow into it. It has no backing operation yet and adds nothing to an analysis.
+`Classify`, `Embed`, `EstimateDepth` and `DetectAnomaly` run a learned model, which needs its weights (see "Letting a model look" below), and `TrackObjects` can be asked to use one ("Following by appearance").
 
 `TrackObjects` and `EstimateMotion` share one sequence, so asking for both costs less than the two separately. Everything else is its own sequence, and sequences that begin with the same steps share that work.
 

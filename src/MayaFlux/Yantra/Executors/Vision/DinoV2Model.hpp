@@ -47,8 +47,7 @@ struct DependencyStage;
  * A segmentation head is either of the repository's two kinds, told apart by its
  * weights. The linear head reads the last block's normalised tokens. The multi-scale head reads
  * the last four blocks, each put through the final layer norm and stacked, four times the width.
- * It scores better and costs four more norms. Its repository evaluation also averaged several image
- * scales and a flip; this runs the image once.
+ * It scores better and costs four more norms.
  *
  * The depth head is the repository's linear one. It reads the last block's tokens before the final
  * layer norm, each patch joined with the class token, and scores 256 evenly spaced depths at every

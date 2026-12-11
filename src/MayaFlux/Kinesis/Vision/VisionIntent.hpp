@@ -29,9 +29,6 @@ namespace MayaFlux::Kinesis::Vision {
  *
  * Backed by a learned model lane rather than a VisionOp: Classify, Embed,
  * EstimateDepth and DetectAnomaly. They need weights.
- *
- * Named but not yet backed by anything; resolving one of these is expected to
- * add nothing to the analysis until a supporting lane exists: Register.
  */
 enum class VisionIntent : uint32_t {
     NONE = 0U,
@@ -73,8 +70,8 @@ enum class VisionIntent : uint32_t {
     /// frames. Run by the learned model lane.
     DetectAnomaly = 1U << 8U,
 
-    /// Align two or more frames into a common reference. No backing
-    /// VisionOp exists yet; the only flag here whose input is plural.
+    /// Align two or more frames into a common reference. The only flag here
+    /// whose input is plural.
     Register = 1U << 9U,
 
     /// A learned description of the frame: one feature vector for the frame
