@@ -31,11 +31,12 @@ namespace {
     {
         glm::vec3 low(std::numeric_limits<float>::max());
         glm::vec3 high(std::numeric_limits<float>::lowest());
-        for (const auto& position : shot.positions) {
+        const auto positions = std::views::transform(shot.vertices, &Kakshya::Vertex::position);
+        for (const auto& position : positions) {
             low = glm::min(low, position);
             high = glm::max(high, position);
         }
-        if (shot.positions.empty()) {
+        if (positions.empty()) {
             return {};
         }
 
@@ -150,7 +151,7 @@ std::shared_ptr<MeshAssemblyRealization> MeshAssemblyRealization::create(
             const auto source = assembly->placement(row)->source.value_or(0);
             const auto* spatial = assembly->spatial(source);
             size_t capacity = std::max<size_t>(
-                spatial ? spatial->positions.size() : 0, assembly->spatial_max_vertices(source).value_or(0));
+                spatial ? std::views::transform(spatial->vertices, &Kakshya::Vertex::position).size() : 0, assembly->spatial_max_vertices(source).value_or(0));
             const auto* form = assembly->get_data().sources[source].facets.get<Kakshya::MeshAssemblyCurveForm>();
             if (form && form->type != Kakshya::MeshAssemblyCurveType::Linear && options.curve_segments > 0) {
                 capacity *= options.curve_segments + 1;

@@ -545,10 +545,11 @@ namespace {
             if (!frame) {
                 return std::nullopt;
             }
+            const auto positions = frame->vertices | std::views::transform(&Kakshya::Vertex::position) | std::ranges::to<std::vector>();
             return snapshot_spatial(directory, stem, [&](IO::SpatialCache& cache) {
                 return cache.write("geometry",
                     IO::SpatialSample { .topology = frame->topology,
-                        .positions = frame->positions,
+                        .positions = positions,
                         .vertex_counts_per_curve = frame->vertex_counts_per_curve,
                         .ids = frame->ids,
                         .velocities = frame->velocities,

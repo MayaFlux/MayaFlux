@@ -1089,12 +1089,16 @@ namespace {
         for (const auto& stream : streams) {
             const auto frames = IO::SpatialFileFrames::create(path, stream);
             const auto frame = frames && frames->count() > 0 ? frames->read(0) : nullptr;
-            if (!frame || frame->positions.empty()) {
+            if (!frame) {
                 continue;
             }
-            const auto box = Kinesis::aabb(frame->positions);
+            const auto positions = frame->vertices | std::views::transform(&Kakshya::Vertex::position) | std::ranges::to<std::vector>();
+            if (positions.empty()) {
+                continue;
+            }
+            const auto box = Kinesis::aabb(positions);
             auto buffer = std::make_shared<Buffers::RecordedGeometryBuffer>(
-                static_cast<uint32_t>(frame->positions.size()), frame->topology,
+                static_cast<uint32_t>(positions.size()), frame->topology,
                 Kinesis::SamplerBounds { .min = box.min, .max = box.max });
             buffer->write_frame(frame);
             loaded.emplace(any ? record.name + "." + stream : record.name, std::move(buffer));

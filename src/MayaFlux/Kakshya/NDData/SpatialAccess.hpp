@@ -20,7 +20,7 @@ namespace MayaFlux::Kakshya {
  *
  * Curve frames use the line vertex defaults and layout, point frames the point ones.
  *
- * @param frame  Frame to read. Its positions give the vertex count.
+ * @param frame  Frame to read. The positions of its vertices give the vertex count.
  * @param config Values for every column the frame does not carry.
  * @return The records and their layout, or nullopt for a frame with no positions.
  */

@@ -50,7 +50,7 @@ void RecordedGeometryProcessor::load(const std::shared_ptr<RecordedGeometryBuffe
     m_runs.clear();
     m_count = 0;
 
-    if (m_frame && !m_frame->positions.empty()) {
+    if (m_frame && !std::views::transform(m_frame->vertices, &Kakshya::Vertex::position).empty()) {
         if (m_frame->topology != target->topology()) {
             if (!m_topology_reported) {
                 m_topology_reported = true;

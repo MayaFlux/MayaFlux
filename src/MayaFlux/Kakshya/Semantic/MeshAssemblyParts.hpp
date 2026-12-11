@@ -125,7 +125,7 @@ private:
 
 /**
  * @brief The line strips that trace curves through their control points.
- * @param frame Curves, their control points in positions and their lengths in vertex_counts_per_curve.
+ * @param frame Curves, their control points the vertices' positions and their lengths in vertex_counts_per_curve.
  * @param form How the control points describe the curves.
  * @param segments Line segments for each span of a curve, at least one.
  * @return One strip for each curve. Velocities and per point attributes are carried along the

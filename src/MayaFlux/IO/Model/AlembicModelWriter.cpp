@@ -816,12 +816,13 @@ namespace {
                 const auto frame = frames ? frames->read(s) : nullptr;
                 const Kakshya::SpatialData& data = frame ? *frame : first;
 
+                const auto vertex_positions = data.vertices | std::views::transform(&Kakshya::Vertex::position) | std::ranges::to<std::vector>();
                 std::vector<int32_t> counts = data.vertex_counts_per_curve;
                 if (curves && counts.empty()) {
                     if (data.topology == PrimitiveTopology::LINE_LIST) {
-                        counts.assign(data.positions.size() / 2, 2);
+                        counts.assign(vertex_positions.size() / 2, 2);
                     } else {
-                        counts.assign(1, static_cast<int32_t>(data.positions.size()));
+                        counts.assign(1, static_cast<int32_t>(vertex_positions.size()));
                     }
                 }
 
@@ -851,7 +852,7 @@ namespace {
                 }
 
                 const std::vector<glm::vec2> file_uvs = uvs ? flipped(*uvs) : std::vector<glm::vec2> {};
-                const P3fArraySample positions(data_as<V3f>(data.positions), data.positions.size());
+                const P3fArraySample positions(data_as<V3f>(vertex_positions), vertex_positions.size());
                 const auto fill = [&](auto& sample) {
                     sample.setPositions(positions);
                     if (!data.velocities.empty()) {
@@ -898,7 +899,7 @@ namespace {
                 const OCompoundProperty arb = curves ? lines->getSchema().getArbGeomParams()
                                                      : points->getSchema().getArbGeomParams();
                 for (const auto* attribute : rest) {
-                    size_t expected = data.positions.size();
+                    size_t expected = vertex_positions.size();
                     if (attribute->scope == Kakshya::SpatialScope::Constant) {
                         expected = 1;
                     } else if (attribute->scope == Kakshya::SpatialScope::Uniform) {

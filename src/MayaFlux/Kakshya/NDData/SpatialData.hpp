@@ -1,6 +1,7 @@
 #pragma once
 
 #include "NDData.hpp"
+#include "VertexFormats.hpp"
 
 namespace MayaFlux::Portal::Graphics {
 enum class PrimitiveTopology : uint8_t;
@@ -57,14 +58,17 @@ struct SpatialAttribute {
  *   POINT_LIST: ids and velocities may be present, vertex_counts_per_curve is empty
  *               (every position is its own point).
  *   LINE_LIST / LINE_STRIP: vertex_counts_per_curve is present and sums to
- *               positions.size(), ids and velocities are empty.
+ *               the number of positions, ids and velocities are empty.
  * Every attribute is sized by its scope against this frame, as SpatialAttribute says.
+ *
+ * A vertex holds a whole record. Its position is the point's; a column's value, where
+ * a source has one, is the attribute of that name and not the vertex's own field.
  *
  * Frames are shared and never changed once a FrameSource publishes one.
  */
 struct SpatialData {
     Portal::Graphics::PrimitiveTopology topology {};
-    std::vector<glm::vec3> positions;
+    std::vector<Vertex> vertices;
     std::vector<int32_t> vertex_counts_per_curve;
     std::vector<uint64_t> ids;
     std::vector<glm::vec3> velocities;

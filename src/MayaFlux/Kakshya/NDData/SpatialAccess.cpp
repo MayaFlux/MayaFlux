@@ -17,7 +17,7 @@ namespace {
             return {};
         }
 
-        const size_t count = frame.positions.size();
+        const size_t count = std::views::transform(frame.vertices, &Vertex::position).size();
         const bool curves = !frame.vertex_counts_per_curve.empty();
 
         const SpatialScope scope = (attribute.scope == SpatialScope::Uniform && !curves)
@@ -81,7 +81,8 @@ std::optional<VertexAccess> as_spatial_vertex_access(
     const SpatialData& frame,
     const VertexAccessConfig& config)
 {
-    const size_t count = frame.positions.size();
+    auto positions = frame.vertices | std::views::transform(&Vertex::position) | std::ranges::to<std::vector>();
+    const size_t count = positions.size();
     if (count == 0) {
         return std::nullopt;
     }
@@ -111,7 +112,7 @@ std::optional<VertexAccess> as_spatial_vertex_access(
 
     std::vector<DataVariant> channels;
     channels.reserve(used + 1);
-    channels.emplace_back(frame.positions);
+    channels.emplace_back(std::move(positions));
 
     for (size_t i = 0; i < used; ++i) {
         if (columns[i]) {
@@ -156,7 +157,7 @@ std::vector<uint32_t> spatial_cluster_ids(const SpatialData& frame)
             return ids;
         }
     }
-    return std::vector<uint32_t>(frame.positions.size(), 0U);
+    return std::vector<uint32_t>(std::views::transform(frame.vertices, &Vertex::position).size(), 0U);
 }
 
 } // namespace MayaFlux::Kakshya

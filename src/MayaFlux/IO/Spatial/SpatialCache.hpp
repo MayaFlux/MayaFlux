@@ -30,7 +30,9 @@ struct SpatialSample {
     {
         return {
             .topology = topology,
-            .positions = { positions.begin(), positions.end() },
+            .vertices = positions
+                | std::views::transform([](const glm::vec3& p) { return Kakshya::Vertex { .position = p }; })
+                | std::ranges::to<std::vector>(),
             .vertex_counts_per_curve = { vertex_counts_per_curve.begin(), vertex_counts_per_curve.end() },
             .ids = { ids.begin(), ids.end() },
             .velocities = { velocities.begin(), velocities.end() },
