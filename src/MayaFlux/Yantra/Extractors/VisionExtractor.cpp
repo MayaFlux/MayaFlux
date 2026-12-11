@@ -1,6 +1,7 @@
 #include "VisionExtractor.hpp"
 
 #include "MayaFlux/Kinesis/Vision/VisionAssembly.hpp"
+#include "MayaFlux/Kinesis/Vision/VisionOverlay.hpp"
 
 #include "MayaFlux/Kakshya/Source/TextureContainer.hpp"
 #include "MayaFlux/Kakshya/Utils/ContainerUtils.hpp"
@@ -223,24 +224,6 @@ namespace {
     void add_line(std::vector<float>& segments, glm::vec2 a, glm::vec2 b, glm::vec4 color)
     {
         segments.insert(segments.end(), { a.x, a.y, b.x, b.y, color.r, color.g, color.b, color.a });
-    }
-
-    void add_rect(std::vector<float>& segments, const Kinesis::Vision::BoundingBox& box, glm::vec4 color)
-    {
-        const glm::vec2 tl { box.x, box.y };
-        const glm::vec2 tr { box.x + box.w, box.y };
-        const glm::vec2 br { box.x + box.w, box.y + box.h };
-        const glm::vec2 bl { box.x, box.y + box.h };
-        add_line(segments, tl, tr, color);
-        add_line(segments, tr, br, color);
-        add_line(segments, br, bl, color);
-        add_line(segments, bl, tl, color);
-    }
-
-    void add_cross(std::vector<float>& segments, glm::vec2 p, glm::vec2 half, glm::vec4 color)
-    {
-        add_line(segments, { p.x - half.x, p.y }, { p.x + half.x, p.y }, color);
-        add_line(segments, { p.x, p.y - half.y }, { p.x, p.y + half.y }, color);
     }
 
     /** The part of a box inside the frame, nothing when none of it is. A pose reaches past the edges. */
@@ -818,53 +801,14 @@ std::shared_ptr<Core::VKImage> VisionExtractor::annotate(
     const Kinesis::Vision::VisionAnalysis& analysis,
     uint32_t source_w, uint32_t source_h)
 {
-    const glm::vec4 yellow { 1.0F, 1.0F, 0.0F, 1.0F };
-    const glm::vec4 cyan { 0.0F, 1.0F, 1.0F, 1.0F };
-    const glm::vec4 green { 0.0F, 1.0F, 0.0F, 1.0F };
-    const glm::vec4 red { 1.0F, 0.0F, 0.0F, 1.0F };
-    const glm::vec4 white { 1.0F, 1.0F, 1.0F, 1.0F };
-    const glm::vec4 magenta { 1.0F, 0.0F, 1.0F, 1.0F };
-
-    const glm::vec2 half { 3.0F / static_cast<float>(source_w), 3.0F / static_cast<float>(source_h) };
+    const auto lines = Kinesis::Vision::vision_overlay(analysis, { source_w, source_h });
 
     std::vector<float> segments;
-
-    for (const auto& box : Kinesis::Vision::vision_boxes(analysis.assembly))
-        add_rect(segments, box, yellow);
-    for (const auto& contour : Kinesis::Vision::vision_contours(analysis.assembly)) {
-        const auto n = contour.points.size();
-        for (size_t i = 0; n > 1 && i < n; ++i)
-            add_line(segments, contour.points[i], contour.points[(i + 1) % n], cyan);
-    }
-
-    if (const auto tracks = Kinesis::Vision::vision_tracks(analysis.assembly); !tracks.empty()) {
-        for (const auto& t : tracks) {
-            add_line(segments, t.previous, t.position, t.tracked ? green : red);
-            add_cross(segments, t.position, half, t.tracked ? green : red);
-        }
-        if (analysis.track_objects) {
-            add_rect(segments, analysis.track_objects->bounds, white);
-            add_cross(segments, analysis.track_objects->centroid, half, white);
-        }
-    }
-
-    if (const auto keypoints = Kinesis::Vision::vision_keypoints(analysis.assembly); !keypoints.empty()) {
-        for (const auto& k : keypoints)
-            add_cross(segments, k.position, half, magenta);
-        if (analysis.detect_features)
-            add_rect(segments, analysis.detect_features->bounds, white);
-    }
-
-    const glm::vec4 orange { 1.0F, 0.5F, 0.0F, 1.0F };
-    for (const auto& pose : Kinesis::Vision::vision_poses(analysis.assembly)) {
-        for (const auto& [from, to] : Kinesis::Vision::bones) {
-            if (pose.joints[from].visible && pose.joints[to].visible)
-                add_line(segments, pose.joints[from].position, pose.joints[to].position, orange);
-        }
-        for (const auto& joint : pose.joints) {
-            if (joint.visible)
-                add_cross(segments, joint.position, half, orange);
-        }
+    segments.reserve(lines->vertices.size() * 4);
+    for (size_t i = 0; i + 1 < lines->vertices.size(); i += 2) {
+        const auto& from = lines->vertices[i];
+        add_line(segments, { from.position.x, from.position.y },
+            { lines->vertices[i + 1].position.x, lines->vertices[i + 1].position.y }, from.color);
     }
 
     const auto count = static_cast<uint32_t>(segments.size() / 8);

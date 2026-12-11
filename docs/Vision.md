@@ -158,6 +158,22 @@ The extractor turns an analysis into something you can use. Most modes produce a
 
 `Annotate` draws element boxes in yellow, contours in cyan, tracks as arrows (green while tracked, red when lost) with their bounds and centroid in white, and keypoints in magenta with their bounds.
 
+The lines `Annotate` draws are a value of their own, and anything that draws lines can take it. `vision_overlay(analysis, { width, height })` gives them as one `SpatialData` of line segments with a colour on each vertex, in the image coordinates the assembly holds, and its last argument replaces the colours:
+
+```cpp
+auto lines = std::make_shared<Buffers::RecordedGeometryBuffer>(
+    4096, PrimitiveTopology::LINE_LIST, Kinesis::SamplerBounds { glm::vec3(-1.0F), glm::vec3(1.0F) });
+lines->setup_processors(Buffers::ProcessingToken::GRAPHICS_BACKEND);
+lines->setup_rendering({ .target_window = window });
+lines->set_placement(*Kakshya::MeshAssemblyAccess(*analysis.assembly).world(0));
+
+schedule_metro(1.0 / 30.0, [matrix, lines, size]() {
+    lines->write_frame(vision_overlay(matrix->analysis(), size, { .boxes = { 0.2F, 0.6F, 1.0F, 1.0F } }));
+}, "", Vruta::ProcessingToken::FRAME_ACCURATE);
+```
+
+`write_frame` may be called from any thread and keeps only the newest frame. The frame row's `world(0)` carries image coordinates to the view, so the lines land on the frame. The buffer draws a frame in a cycle of its own, so this is for something shown, and `Annotate` is the way to get the picture itself. A buffer has one topology and a capacity of vertices, and a frame past it is cut. Anything else the assembly holds goes the same way: `MeshAssemblyAccess::spatial(source)` is the frame of a points or curves source and `mesh(source)` the mesh of a mesh buffer.
+
 Three modes return numbers instead of a picture: `Sample` (mean, min and max over the focused element), `SampleRegions` (the same for every element) and `SamplePoints` (the mean in a small window at every keypoint or track, with flow as the source it is the motion under each point). `SelectElement` gives the index of the element ranked first. A live workflow needs a mode that produces an image.
 
 Which element the single-element modes act on is a choice you make with an `ElementFocus`: rank by `Area`, `Compactness`, `AspectRatio`, `Isolation` (distance to the nearest neighbour) or `Proximity` (closest to a point), highest first or lowest first. `Label` picks the largest, or smallest, element of the class you name, for an analysis that carries classes.
