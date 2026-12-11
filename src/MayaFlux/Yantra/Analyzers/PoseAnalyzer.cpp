@@ -1,6 +1,6 @@
 #include "PoseAnalyzer.hpp"
 
-#include "VisionAssembly.hpp"
+#include "MayaFlux/Kinesis/Vision/VisionAssembly.hpp"
 #include "WeightFile.hpp"
 
 #include "MayaFlux/Kakshya/Utils/ContainerUtils.hpp"
@@ -25,11 +25,11 @@ namespace {
 
     [[nodiscard]] std::vector<BoundingBox> offered_boxes(const VisionAnalysis& analysis)
     {
-        if (auto boxes = vision_boxes(analysis.assembly); !boxes.empty()) {
+        if (auto boxes = Kinesis::Vision::vision_boxes(analysis.assembly); !boxes.empty()) {
             std::ranges::stable_sort(boxes, std::ranges::greater {}, [](const BoundingBox& box) { return box.w * box.h; });
             return boxes;
         }
-        if (analysis.track_objects && !vision_tracks(analysis.assembly).empty()) {
+        if (analysis.track_objects && !Kinesis::Vision::vision_tracks(analysis.assembly).empty()) {
             return { analysis.track_objects->bounds };
         }
         return {};
@@ -143,8 +143,8 @@ Kinesis::Vision::VisionAnalysis PoseAnalyzer::finish()
     }
 
     const auto people = m_follower.accept(run.candidates, found, run.settings.min_joints, run.settings.follow_margin);
-    run.analysis.assembly = without_vision_poses(run.analysis.assembly);
-    add_vision_poses(*run.analysis.assembly, people);
+    run.analysis.assembly = Kinesis::Vision::without_vision_poses(run.analysis.assembly);
+    Kinesis::Vision::add_vision_poses(*run.analysis.assembly, people);
     run.analysis.pose = Kinesis::Vision::PoseAnalysis { .motion = {}, .frame_size = run.frame };
     return std::move(run.analysis);
 }

@@ -457,7 +457,7 @@ auto analysis = analyzer.analyze_vision(image);
 
 - **`reset()`** abandons outstanding work and clears retained state. Call it when the source changes: a camera switch, a video seek.
 
-The geometry of a frame is in `assembly`, read back with these:
+The geometry of a frame is in `assembly`, read back with these (declared in `Kinesis/Vision/VisionAssembly.hpp`, in `Kinesis::Vision`):
 
 | Reader | Gives |
 |---|---|
@@ -757,7 +757,7 @@ The pieces to know:
 
 - **Seeds.** `resolve(query)` turns a query into sequences, and a later sequence can start from an earlier sequence's image so a shared `RgbaToGray` is paid once.
 
-- **Images by step.** Each step that makes a picture leaves it in `VisionResult::images`, named for its op (`sobel`, `canny`, `threshold_otsu`, `flow_visualization`, and so on). The gray frame is `VisionResult::gray`, and structured results (tracks, contours, keypoints) are in `VisionResult::structured`.
+- **Images by step.** Each step that makes a picture leaves it in `VisionResult::images`, named for its op (`sobel`, `canny`, `threshold_otsu`, `flow_visualization`, and so on). The gray frame is `VisionResult::gray`, and structured results are in `VisionResult::structured`: an assembly holding one source, `contours`, `keypoints` or `tracks`, for the step that made it, read with the same `vision_contours`, `vision_keypoints` and `vision_tracks`, and left empty when the step ran and found nothing. `VisionResult::component_boxes` holds one rectangle per component.
 
 - **`Confine`.** Narrows everything after it to a normalised rectangle. Place it before `RgbaToGray` in a sequence with flow or tracking, because the flow pyramid is built from the gray frame at that point.
 
@@ -850,14 +850,15 @@ auto geo = vega.GeometryBuffer(points) | Graphics;
 geo->setup_rendering({ .target_window = window });
 
 schedule_metro(1.0 / 60.0, [points, vis]() {
-    const auto* tracks = std::get_if<std::vector<TrackResult>>(&vis->get_result().structured);
-    if (!tracks)
+    const auto* found = std::get_if<std::shared_ptr<Kakshya::MeshAssemblyContainer>>(&vis->get_result().structured);
+    if (!found || !has_vision_source(*found, "tracks"))
         return;
+    const auto tracks = vision_tracks(*found);
 
     const auto ndc = [](const glm::vec2& p) { return glm::vec3(p.x * 2.0F - 1.0F, -(p.y * 2.0F - 1.0F), 0.0F); };
 
     std::vector<Kakshya::PointVertex> verts;
-    for (const auto& track : *tracks) {
+    for (const auto& track : tracks) {
         if (track.tracked && verts.size() < 512)
             verts.push_back({ .position = ndc(track.position), .color = { 1.0F, 1.0F, 1.0F }, .size = 5.0F });
     }
@@ -865,7 +866,7 @@ schedule_metro(1.0 / 60.0, [points, vis]() {
 }, "", Vruta::ProcessingToken::FRAME_ACCURATE);
 ```
 
-Each `TrackResult` carries its `position`, its `previous` position, a stable `id`, its `age` and its residual `error`. Draw `position + (position - previous) * 8` for a point that leads the motion.
+Each track carries its `position`, its `previous` position, a stable `id`, its `age` and its residual `error`. Draw `position + (position - previous) * 8` for a point that leads the motion.
 
 ### Which way to run
 

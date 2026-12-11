@@ -6,7 +6,7 @@
 
 #include <glm/gtc/matrix_transform.hpp>
 
-namespace MayaFlux::Yantra {
+namespace MayaFlux::Kinesis::Vision {
 
 namespace {
 
@@ -88,40 +88,47 @@ std::shared_ptr<Kakshya::MeshAssemblyContainer> make_vision_assembly()
     return assembly;
 }
 
-void add_vision_elements(Kakshya::MeshAssemblyContainer& assembly,
-    std::span<const Kinesis::Vision::BoundingBox> boxes,
-    std::span<const Kinesis::Vision::Contour> contours,
+void add_vision_boxes(Kakshya::MeshAssemblyContainer& assembly,
+    std::span<const AABB2D> boxes,
     std::vector<Kakshya::SpatialAttribute> box_values)
 {
-    if (!boxes.empty()) {
-        std::vector<glm::vec3> positions;
-        std::vector<uint32_t> triangles;
-        Kakshya::FaceList faces;
-        positions.reserve(boxes.size() * 4);
-        triangles.reserve(boxes.size() * 6);
-        faces.sizes.assign(boxes.size(), 4U);
-
-        for (const auto& box : boxes) {
-            const auto first = static_cast<uint32_t>(positions.size());
-            positions.insert(positions.end(), { { box.x, box.y, 0.0F }, { box.x, box.y + box.h, 0.0F }, { box.x + box.w, box.y + box.h, 0.0F }, { box.x + box.w, box.y, 0.0F } });
-            triangles.insert(triangles.end(), { first, first + 1, first + 2, first, first + 2, first + 3 });
-            faces.corners.insert(faces.corners.end(), { first, first + 1, first + 2, first + 3 });
-        }
-
-        if (auto mesh = Kakshya::MeshData::from_positions(positions, triangles)) {
-            mesh->faces = std::move(faces);
-
-            Kakshya::MeshAssemblyInsertion put(assembly);
-            const auto source = put.add_mesh(std::move(*mesh), "boxes");
-            if (!box_values.empty()) {
-                Facets facets;
-                facets.set(Kakshya::MeshAssemblyAttributes { .values = std::move(box_values) });
-                assembly.set_source_facets(source, std::move(facets));
-            }
-            std::ignore = put.add_instance("boxes", source, frame_row(assembly));
-        }
+    if (boxes.empty()) {
+        return;
     }
 
+    std::vector<glm::vec3> positions;
+    std::vector<uint32_t> triangles;
+    Kakshya::FaceList faces;
+    positions.reserve(boxes.size() * 4);
+    triangles.reserve(boxes.size() * 6);
+    faces.sizes.assign(boxes.size(), 4U);
+
+    for (const auto& box : boxes) {
+        const auto first = static_cast<uint32_t>(positions.size());
+        positions.insert(positions.end(),
+            { { box.min.x, box.min.y, 0.0F }, { box.min.x, box.max.y, 0.0F },
+                { box.max.x, box.max.y, 0.0F }, { box.max.x, box.min.y, 0.0F } });
+        triangles.insert(triangles.end(), { first, first + 1, first + 2, first, first + 2, first + 3 });
+        faces.corners.insert(faces.corners.end(), { first, first + 1, first + 2, first + 3 });
+    }
+
+    if (auto mesh = Kakshya::MeshData::from_positions(positions, triangles)) {
+        mesh->faces = std::move(faces);
+
+        Kakshya::MeshAssemblyInsertion put(assembly);
+        const auto source = put.add_mesh(std::move(*mesh), "boxes");
+        if (!box_values.empty()) {
+            Facets facets;
+            facets.set(Kakshya::MeshAssemblyAttributes { .values = std::move(box_values) });
+            assembly.set_source_facets(source, std::move(facets));
+        }
+        std::ignore = put.add_instance("boxes", source, frame_row(assembly));
+    }
+}
+
+void add_vision_contours(Kakshya::MeshAssemblyContainer& assembly,
+    std::span<const Kinesis::Vision::Contour> contours)
+{
     SpatialData data { .topology = PrimitiveTopology::LINE_STRIP };
     std::vector<float> area;
     std::vector<float> perimeter;
@@ -249,6 +256,27 @@ std::shared_ptr<Kakshya::MeshAssemblyContainer> without_vision_poses(
         std::ignore = Kakshya::MeshAssemblyInsertion(*out).add_instance(source.name, index, frame_row(*out));
     }
     return out;
+}
+
+bool has_vision_source(const std::shared_ptr<Kakshya::MeshAssemblyContainer>& assembly, std::string_view name)
+{
+    if (!assembly) {
+        return false;
+    }
+    return std::ranges::any_of(assembly->get_data().sources,
+        [name](const auto& source) { return source.name == name; });
+}
+
+void add_vision_sources(Kakshya::MeshAssemblyContainer& assembly,
+    const std::shared_ptr<Kakshya::MeshAssemblyContainer>& from)
+{
+    if (!from) {
+        return;
+    }
+    for (const auto& source : from->get_data().sources) {
+        const auto index = assembly.add_source(source);
+        std::ignore = Kakshya::MeshAssemblyInsertion(assembly).add_instance(source.name, index, frame_row(assembly));
+    }
 }
 
 std::vector<Kinesis::Vision::BoundingBox> vision_boxes(
@@ -394,4 +422,4 @@ std::vector<Kinesis::Vision::Pose> vision_poses(
     return out;
 }
 
-} // namespace MayaFlux::Yantra
+} // namespace MayaFlux::Kinesis::Vision

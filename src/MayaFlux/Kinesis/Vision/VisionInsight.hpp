@@ -125,7 +125,7 @@ struct MeasureAppearanceAnalysis {
  *        that produced a result this call.
  *
  * assembly holds the geometry: component boxes and contours, keypoints,
- * tracks and people, laid out as Yantra's VisionAssembly.hpp says and read
+ * tracks and people, laid out as VisionAssembly.hpp says and read
  * back with its vision_boxes() and the rest.
  *
  * detect_edges/estimate_motion are exactly VisionResult::images.canny/flow.

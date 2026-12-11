@@ -7,6 +7,7 @@
 #include "Morphology.hpp"
 #include "OpticalFlow.hpp"
 #include "PixelOps.hpp"
+#include "VisionAssembly.hpp"
 
 #include <execution>
 
@@ -437,7 +438,9 @@ VisionResult VisionExecutor::run(
                 m_pass.set_geometry(w, h);
                 m_pass.result.structured = std::monostate {};
             } else {
-                m_pass.result.structured = std::move(contours);
+                auto found = make_vision_assembly();
+                add_vision_contours(*found, contours);
+                m_pass.result.structured = std::move(found);
                 slot_vec(m_pass.current).clear();
                 m_pass.result.w = 0;
                 m_pass.result.h = 0;
@@ -472,7 +475,9 @@ VisionResult VisionExecutor::run(
             if (wants_tracking && !peaks_feed_track)
                 std::swap(std::get<std::vector<float>>(m_prev_gray), m_curr_gray_cache);
 
-            m_pass.result.structured = std::move(kpts);
+            auto found = make_vision_assembly();
+            add_vision_keypoints(*found, kpts);
+            m_pass.result.structured = std::move(found);
             if (!peaks_feed_track) {
                 slot_vec(m_pass.current).clear();
                 m_pass.result.w = 0;
@@ -510,7 +515,9 @@ VisionResult VisionExecutor::run(
             } else {
                 std::swap(prev_vec, slot_vec(m_pass.current));
             }
-            m_pass.result.structured = std::move(tracked);
+            auto found = make_vision_assembly();
+            add_vision_tracks(*found, tracked);
+            m_pass.result.structured = std::move(found);
             slot_vec(m_pass.current).clear();
             m_pass.result.w = 0;
             m_pass.result.h = 0;

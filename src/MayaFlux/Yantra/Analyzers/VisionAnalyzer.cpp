@@ -1,6 +1,6 @@
 #include "VisionAnalyzer.hpp"
 
-#include "VisionAssembly.hpp"
+#include "MayaFlux/Kinesis/Vision/VisionAssembly.hpp"
 #include "WeightFile.hpp"
 
 #include "MayaFlux/Kakshya/Source/TextureContainer.hpp"
@@ -108,15 +108,24 @@ namespace {
         Kinesis::Vision::VisionAnalysis& analysis,
         const Kinesis::Vision::VisionResult& result)
     {
-        if (const auto* tracks = std::get_if<std::vector<Kinesis::Vision::TrackResult>>(&result.structured))
-            raw_tracks = *tracks;
+        if (const auto* found = std::get_if<std::shared_ptr<Kakshya::MeshAssemblyContainer>>(&result.structured)) {
+            if (Kinesis::Vision::has_vision_source(*found, "tracks"))
+                raw_tracks = Kinesis::Vision::vision_tracks(*found);
 
-        if (const auto* keypoints = std::get_if<std::vector<Kinesis::Vision::Keypoint>>(&result.structured))
-            raw_keypoints = *keypoints;
+            if (Kinesis::Vision::has_vision_source(*found, "keypoints"))
+                raw_keypoints = Kinesis::Vision::vision_keypoints(*found);
 
-        if (const auto* contours = std::get_if<std::vector<Kinesis::Vision::Contour>>(&result.structured)) {
-            raw_contours = *contours;
-            raw_boxes = result.component_boxes;
+            if (Kinesis::Vision::has_vision_source(*found, "contours")) {
+                raw_contours = Kinesis::Vision::vision_contours(*found);
+                raw_boxes.clear();
+                for (const auto& rect : result.component_boxes) {
+                    raw_boxes.push_back({ .x = rect.min.x,
+                        .y = rect.min.y,
+                        .w = rect.width(),
+                        .h = rect.height(),
+                        .label_id = static_cast<uint32_t>(raw_boxes.size() + 1) });
+                }
+            }
         }
 
         if (result.flow) {
@@ -795,8 +804,9 @@ bool VisionAnalyzer::run_track_lane(
             m_tracker->add_points(added);
             m_track_points.insert(m_track_points.end(), added.begin(), added.end());
         } else if (params.points.empty() && m_tracker->point_count() == 0 && seed) {
-            if (const auto* keypoints = std::get_if<std::vector<Kinesis::Vision::Keypoint>>(&seed->structured)) {
-                auto strongest = *keypoints;
+            const auto* held = std::get_if<std::shared_ptr<Kakshya::MeshAssemblyContainer>>(&seed->structured);
+            if (held && Kinesis::Vision::has_vision_source(*held, "keypoints")) {
+                auto strongest = Kinesis::Vision::vision_keypoints(*held);
                 const auto kept = std::min<size_t>(strongest.size(), TrackOnModel::max_points);
                 std::ranges::partial_sort(strongest, strongest.begin() + static_cast<std::ptrdiff_t>(kept),
                     std::ranges::greater {}, &Kinesis::Vision::Keypoint::response);
@@ -837,7 +847,9 @@ bool VisionAnalyzer::run_track_lane(
     Kinesis::Vision::VisionResult result;
     result.w = image->get_width();
     result.h = image->get_height();
-    result.structured = std::move(tracks);
+    auto found = Kinesis::Vision::make_vision_assembly();
+    Kinesis::Vision::add_vision_tracks(*found, tracks);
+    result.structured = std::move(found);
     results.push_back(std::move(result));
     return true;
 }
@@ -937,7 +949,7 @@ Kinesis::Vision::VisionAnalysis VisionAnalyzer::assemble(
     uint32_t w, uint32_t h)
 {
     Kinesis::Vision::VisionAnalysis analysis;
-    analysis.assembly = make_vision_assembly();
+    analysis.assembly = Kinesis::Vision::make_vision_assembly();
     std::optional<std::vector<Kinesis::Vision::TrackResult>> raw_tracks;
     std::optional<std::vector<Kinesis::Vision::Keypoint>> raw_keypoints;
     std::optional<std::vector<Kinesis::Vision::Contour>> raw_contours;
@@ -968,7 +980,12 @@ Kinesis::Vision::VisionAnalysis VisionAnalyzer::assemble(
             std::ranges::move(classes, std::back_inserter(values));
         }
 
-        add_vision_elements(*analysis.assembly, raw_boxes, *raw_contours, std::move(values));
+        std::vector<Kinesis::AABB2D> rects;
+        rects.reserve(raw_boxes.size());
+        for (const auto& box : raw_boxes)
+            rects.push_back(box.rect());
+        Kinesis::Vision::add_vision_boxes(*analysis.assembly, rects, std::move(values));
+        Kinesis::Vision::add_vision_contours(*analysis.assembly, *raw_contours);
     }
 
     if (raw_keypoints) {
@@ -977,7 +994,7 @@ Kinesis::Vision::VisionAnalysis VisionAnalyzer::assemble(
             std::erase_if(*raw_keypoints, [&](const auto& k) { return !inside(bounds, k.position); });
         }
         analysis.detect_features = reduce_keypoints(*raw_keypoints);
-        add_vision_keypoints(*analysis.assembly, *raw_keypoints);
+        Kinesis::Vision::add_vision_keypoints(*analysis.assembly, *raw_keypoints);
     }
 
     if (raw_tracks) {
@@ -992,7 +1009,7 @@ Kinesis::Vision::VisionAnalysis VisionAnalyzer::assemble(
             }
         }
         analysis.track_objects = reduce_tracks(*raw_tracks, w, h);
-        add_vision_tracks(*analysis.assembly, *raw_tracks);
+        Kinesis::Vision::add_vision_tracks(*analysis.assembly, *raw_tracks);
     }
 
     return analysis;

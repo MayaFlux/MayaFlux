@@ -2,7 +2,7 @@
 
 #include "MayaFlux/Transitive/Reflect/Describe.hpp"
 #include "Analyzer.hpp"
-#include "VisionAssembly.hpp"
+#include "MayaFlux/Kinesis/Vision/VisionAssembly.hpp"
 #include "MayaFlux/Kinesis/Vision/VisionInsight.hpp"
 #include "MayaFlux/Kinesis/Vision/VisionQuery.hpp"
 #include "MayaFlux/Yantra/Executors/ShaderExecutionContext.hpp"

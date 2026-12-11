@@ -1,7 +1,7 @@
 #pragma once
 
 #include "MayaFlux/Kakshya/Semantic/MeshAssemblyContainer.hpp"
-#include "MayaFlux/Kinesis/Vision/VisionContext.hpp"
+#include "VisionContext.hpp"
 
 /**
  * @file VisionAssembly.hpp
@@ -28,19 +28,22 @@
  * Every reader takes a null assembly and returns nothing.
  */
 
-namespace MayaFlux::Yantra {
+namespace MayaFlux::Kinesis::Vision {
 
 /** @brief An assembly holding the root row "frame" and nothing else. */
 [[nodiscard]] MAYAFLUX_API std::shared_ptr<Kakshya::MeshAssemblyContainer> make_vision_assembly();
 
 /**
- * @brief Add components and their contours.
- * @param box_values Per quad values of the boxes, each as long as @p boxes.
+ * @brief Add the components' boxes, one quad each, quad i being label i + 1.
+ * @param box_values Per quad values of the boxes, each as long as @p boxes. Nothing is added for no boxes.
  */
-MAYAFLUX_API void add_vision_elements(Kakshya::MeshAssemblyContainer& assembly,
-    std::span<const Kinesis::Vision::BoundingBox> boxes,
-    std::span<const Kinesis::Vision::Contour> contours,
+MAYAFLUX_API void add_vision_boxes(Kakshya::MeshAssemblyContainer& assembly,
+    std::span<const AABB2D> boxes,
     std::vector<Kakshya::SpatialAttribute> box_values = {});
+
+/** @brief Add contours. The source is added even when there are none, so a run that found none can be told from none that ran. */
+MAYAFLUX_API void add_vision_contours(Kakshya::MeshAssemblyContainer& assembly,
+    std::span<const Kinesis::Vision::Contour> contours);
 
 /** @brief Add keypoints. Their scale and angle are not held. */
 MAYAFLUX_API void add_vision_keypoints(Kakshya::MeshAssemblyContainer& assembly,
@@ -53,6 +56,14 @@ MAYAFLUX_API void add_vision_tracks(Kakshya::MeshAssemblyContainer& assembly,
 /** @brief Add one person per pose. */
 MAYAFLUX_API void add_vision_poses(Kakshya::MeshAssemblyContainer& assembly,
     std::span<const Kinesis::Vision::Pose> poses);
+
+/** @brief Whether @p assembly holds a source called @p name, even an empty one. */
+[[nodiscard]] MAYAFLUX_API bool has_vision_source(
+    const std::shared_ptr<Kakshya::MeshAssemblyContainer>& assembly, std::string_view name);
+
+/** @brief Add every source of @p from to @p assembly, each shown under the frame row. A null @p from adds nothing. */
+MAYAFLUX_API void add_vision_sources(Kakshya::MeshAssemblyContainer& assembly,
+    const std::shared_ptr<Kakshya::MeshAssemblyContainer>& from);
 
 /** @brief A new assembly with everything @p assembly holds except its people. Null gives an empty one. */
 [[nodiscard]] MAYAFLUX_API std::shared_ptr<Kakshya::MeshAssemblyContainer> without_vision_poses(
@@ -107,4 +118,4 @@ template <typename T>
     return {};
 }
 
-} // namespace MayaFlux::Yantra
+} // namespace MayaFlux::Kinesis::Vision

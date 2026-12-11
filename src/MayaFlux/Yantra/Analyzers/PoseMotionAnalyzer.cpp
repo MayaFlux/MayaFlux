@@ -1,6 +1,6 @@
 #include "PoseMotionAnalyzer.hpp"
 
-#include "VisionAssembly.hpp"
+#include "MayaFlux/Kinesis/Vision/VisionAssembly.hpp"
 
 #include "MayaFlux/Kinesis/Differential.hpp"
 
@@ -50,7 +50,7 @@ Kinesis::Vision::VisionAnalysis PoseMotionAnalyzer::analyze_motion(VisionAnalysi
     }
 
     std::unordered_map<uint32_t, Person> seen;
-    const auto people = vision_poses(analysis.assembly);
+    const auto people = Kinesis::Vision::vision_poses(analysis.assembly);
     pose.motion.assign(people.size(), {});
     for (size_t p = 0; p < people.size(); ++p) {
         const auto& found = people[p];

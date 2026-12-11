@@ -1,5 +1,7 @@
 #include "DispatchLayouts.hpp"
 
+#include "MayaFlux/Kinesis/Vision/VisionAssembly.hpp"
+
 namespace MayaFlux::Yantra {
 
 using namespace VisionInternal;
@@ -180,7 +182,9 @@ namespace {
         }
         commit_flow_frame(contexts);
 
-        contexts.pass.result.structured = std::move(tracks);
+        auto found = Kinesis::Vision::make_vision_assembly();
+        Kinesis::Vision::add_vision_tracks(*found, tracks);
+        contexts.pass.result.structured = std::move(found);
         contexts.pass.result.w = 0;
         contexts.pass.result.h = 0;
     }
@@ -316,7 +320,9 @@ bool VisionGpuExecutor::op_track_keypoints(VisionGpuContexts& contexts, const Vi
         return flow.shared_buffer_address(set, binding);
     };
 
-    contexts.pass.result.structured = std::vector<Kinesis::Vision::TrackResult> {};
+    auto none = Kinesis::Vision::make_vision_assembly();
+    Kinesis::Vision::add_vision_tracks(*none, {});
+    contexts.pass.result.structured = std::move(none);
     contexts.pass.result.w = 0;
     contexts.pass.result.h = 0;
 

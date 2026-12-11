@@ -1,6 +1,6 @@
 #include "VisionExtractor.hpp"
 
-#include "MayaFlux/Yantra/Analyzers/VisionAssembly.hpp"
+#include "MayaFlux/Kinesis/Vision/VisionAssembly.hpp"
 
 #include "MayaFlux/Kakshya/Source/TextureContainer.hpp"
 #include "MayaFlux/Kakshya/Utils/ContainerUtils.hpp"
@@ -306,14 +306,14 @@ TextureExecutionContext& VisionExtractor::reduce_context()
 
 std::optional<size_t> VisionExtractor::focus_box_index(const Kinesis::Vision::VisionAnalysis& analysis)
 {
-    const auto boxes = vision_boxes(analysis.assembly);
+    const auto boxes = Kinesis::Vision::vision_boxes(analysis.assembly);
     if (boxes.empty())
         return std::nullopt;
 
     if (settings().focus)
         return select_element(analysis, *settings().focus);
 
-    const auto contours = vision_contours(analysis.assembly);
+    const auto contours = Kinesis::Vision::vision_contours(analysis.assembly);
     if (settings().element_index < contours.size()) {
         const auto label = contours[settings().element_index].label_id;
         if (label != 0 && label <= boxes.size())
@@ -329,7 +329,7 @@ std::optional<size_t> VisionExtractor::focus_box_index(const Kinesis::Vision::Vi
 std::optional<Kinesis::Vision::BoundingBox> VisionExtractor::region_for_analysis(
     const Kinesis::Vision::VisionAnalysis& analysis)
 {
-    const auto poses = vision_poses(analysis.assembly);
+    const auto poses = Kinesis::Vision::vision_poses(analysis.assembly);
 
     if (const auto joints = named_joints(settings().joints); !joints.empty() && (!poses.empty() || analysis.pose)) {
         if (poses.empty())
@@ -344,7 +344,7 @@ std::optional<Kinesis::Vision::BoundingBox> VisionExtractor::region_for_analysis
     }
 
     if (const auto index = focus_box_index(analysis)) {
-        if (const auto boxes = vision_boxes(analysis.assembly); *index < boxes.size())
+        if (const auto boxes = Kinesis::Vision::vision_boxes(analysis.assembly); *index < boxes.size())
             return boxes[*index];
     }
     if (analysis.track_objects)
@@ -366,7 +366,7 @@ std::optional<uint32_t> VisionExtractor::label_for_analysis(
         return static_cast<uint32_t>(*index + 1U);
     }
 
-    const auto contours = vision_contours(analysis.assembly);
+    const auto contours = Kinesis::Vision::vision_contours(analysis.assembly);
     if (settings().element_index >= contours.size())
         return std::nullopt;
 
@@ -381,7 +381,7 @@ std::vector<glm::vec2> VisionExtractor::points_for_analysis(
 {
     std::vector<glm::vec2> points;
     if (const auto joints = named_joints(settings().joints); !joints.empty()) {
-        const auto poses = vision_poses(analysis.assembly);
+        const auto poses = Kinesis::Vision::vision_poses(analysis.assembly);
         if (!poses.empty() || analysis.pose) {
             for (const auto& pose : poses) {
                 for (const uint32_t joint : joints)
@@ -391,12 +391,12 @@ std::vector<glm::vec2> VisionExtractor::points_for_analysis(
         }
     }
 
-    if (const auto keypoints = vision_keypoints(analysis.assembly); !keypoints.empty() || analysis.detect_features) {
+    if (const auto keypoints = Kinesis::Vision::vision_keypoints(analysis.assembly); !keypoints.empty() || analysis.detect_features) {
         points.reserve(keypoints.size());
         for (const auto& k : keypoints)
             points.push_back(k.position);
     } else {
-        const auto tracks = vision_tracks(analysis.assembly);
+        const auto tracks = Kinesis::Vision::vision_tracks(analysis.assembly);
         points.reserve(tracks.size());
         for (const auto& t : tracks)
             points.push_back(t.position);
@@ -408,16 +408,16 @@ std::optional<size_t> VisionExtractor::select_element(
     const Kinesis::Vision::VisionAnalysis& analysis,
     const ElementFocus& focus)
 {
-    const auto boxes = vision_boxes(analysis.assembly);
+    const auto boxes = Kinesis::Vision::vision_boxes(analysis.assembly);
     if (boxes.empty())
         return std::nullopt;
 
-    const auto contours = vision_contours(analysis.assembly);
-    const auto compactness = vision_box_values<float>(analysis.assembly, "compactness");
-    const auto aspect = vision_box_values<float>(analysis.assembly, "aspect_ratio");
-    const auto distance = vision_box_values<float>(analysis.assembly, "neighbor_distance_px");
-    const auto class_ids = vision_box_values<uint32_t>(analysis.assembly, "class_id");
-    const auto confidence = vision_box_values<float>(analysis.assembly, "class_confidence");
+    const auto contours = Kinesis::Vision::vision_contours(analysis.assembly);
+    const auto compactness = Kinesis::Vision::vision_box_values<float>(analysis.assembly, "compactness");
+    const auto aspect = Kinesis::Vision::vision_box_values<float>(analysis.assembly, "aspect_ratio");
+    const auto distance = Kinesis::Vision::vision_box_values<float>(analysis.assembly, "neighbor_distance_px");
+    const auto class_ids = Kinesis::Vision::vision_box_values<uint32_t>(analysis.assembly, "class_id");
+    const auto confidence = Kinesis::Vision::vision_box_values<float>(analysis.assembly, "class_confidence");
     const auto count = boxes.size();
 
     std::vector<float> metrics;
@@ -508,7 +508,7 @@ std::shared_ptr<Core::VKImage> VisionExtractor::crops(
     const Kinesis::Vision::VisionAnalysis& analysis,
     uint32_t tile_w, uint32_t tile_h)
 {
-    const auto boxes = vision_boxes(analysis.assembly);
+    const auto boxes = Kinesis::Vision::vision_boxes(analysis.assembly);
     if (boxes.empty() || tile_w == 0 || tile_h == 0)
         return nullptr;
 
@@ -605,13 +605,13 @@ std::shared_ptr<Core::VKImage> VisionExtractor::silhouettes(
     const Kinesis::Vision::VisionAnalysis& analysis,
     uint32_t tile_w, uint32_t tile_h)
 {
-    const auto boxes = vision_boxes(analysis.assembly);
+    const auto boxes = Kinesis::Vision::vision_boxes(analysis.assembly);
     if (boxes.empty())
         return nullptr;
 
     std::vector<size_t> indices(boxes.size());
     std::iota(indices.begin(), indices.end(), size_t { 0 });
-    return fill_elements(source, boxes, vision_contours(analysis.assembly), indices, tile_w, tile_h);
+    return fill_elements(source, boxes, Kinesis::Vision::vision_contours(analysis.assembly), indices, tile_w, tile_h);
 }
 
 std::shared_ptr<Core::VKImage> VisionExtractor::silhouette(
@@ -622,11 +622,11 @@ std::shared_ptr<Core::VKImage> VisionExtractor::silhouette(
     const auto index = focus_box_index(analysis);
     if (!index)
         return nullptr;
-    const auto boxes = vision_boxes(analysis.assembly);
+    const auto boxes = Kinesis::Vision::vision_boxes(analysis.assembly);
     if (*index >= boxes.size())
         return nullptr;
 
-    return fill_elements(source, boxes, vision_contours(analysis.assembly), { *index }, tile_w, tile_h);
+    return fill_elements(source, boxes, Kinesis::Vision::vision_contours(analysis.assembly), { *index }, tile_w, tile_h);
 }
 
 Kinesis::Vision::FieldSample VisionExtractor::sample(
@@ -655,7 +655,7 @@ std::vector<Kinesis::Vision::FieldSample> VisionExtractor::sample_regions(
     const Kinesis::Vision::VisionAnalysis& analysis,
     uint32_t source_w, uint32_t source_h)
 {
-    const auto boxes = vision_boxes(analysis.assembly);
+    const auto boxes = Kinesis::Vision::vision_boxes(analysis.assembly);
     if (boxes.empty())
         return {};
 
@@ -829,15 +829,15 @@ std::shared_ptr<Core::VKImage> VisionExtractor::annotate(
 
     std::vector<float> segments;
 
-    for (const auto& box : vision_boxes(analysis.assembly))
+    for (const auto& box : Kinesis::Vision::vision_boxes(analysis.assembly))
         add_rect(segments, box, yellow);
-    for (const auto& contour : vision_contours(analysis.assembly)) {
+    for (const auto& contour : Kinesis::Vision::vision_contours(analysis.assembly)) {
         const auto n = contour.points.size();
         for (size_t i = 0; n > 1 && i < n; ++i)
             add_line(segments, contour.points[i], contour.points[(i + 1) % n], cyan);
     }
 
-    if (const auto tracks = vision_tracks(analysis.assembly); !tracks.empty()) {
+    if (const auto tracks = Kinesis::Vision::vision_tracks(analysis.assembly); !tracks.empty()) {
         for (const auto& t : tracks) {
             add_line(segments, t.previous, t.position, t.tracked ? green : red);
             add_cross(segments, t.position, half, t.tracked ? green : red);
@@ -848,7 +848,7 @@ std::shared_ptr<Core::VKImage> VisionExtractor::annotate(
         }
     }
 
-    if (const auto keypoints = vision_keypoints(analysis.assembly); !keypoints.empty()) {
+    if (const auto keypoints = Kinesis::Vision::vision_keypoints(analysis.assembly); !keypoints.empty()) {
         for (const auto& k : keypoints)
             add_cross(segments, k.position, half, magenta);
         if (analysis.detect_features)
@@ -856,7 +856,7 @@ std::shared_ptr<Core::VKImage> VisionExtractor::annotate(
     }
 
     const glm::vec4 orange { 1.0F, 0.5F, 0.0F, 1.0F };
-    for (const auto& pose : vision_poses(analysis.assembly)) {
+    for (const auto& pose : Kinesis::Vision::vision_poses(analysis.assembly)) {
         for (const auto& [from, to] : Kinesis::Vision::bones) {
             if (pose.joints[from].visible && pose.joints[to].visible)
                 add_line(segments, pose.joints[from].position, pose.joints[to].position, orange);

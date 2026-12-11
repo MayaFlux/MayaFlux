@@ -1,5 +1,7 @@
 #include "DispatchLayouts.hpp"
 
+#include "MayaFlux/Kinesis/Vision/VisionAssembly.hpp"
+
 namespace MayaFlux::Yantra {
 
 using namespace VisionInternal;
@@ -140,7 +142,10 @@ void VisionGpuExecutor::op_connected_components(
         }
     }
 
-    contexts.pass.result.component_boxes = cc_result.boxes;
+    contexts.pass.result.component_boxes.clear();
+    contexts.pass.result.component_boxes.reserve(cc_result.boxes.size());
+    for (const auto& box : cc_result.boxes)
+        contexts.pass.result.component_boxes.push_back(box.rect());
 
     if (contours_follow)
         return;
@@ -379,7 +384,9 @@ bool VisionGpuExecutor::op_find_contours(
         out_contours.push_back({ .points = std::move(pts), .area = ap.x, .perimeter = ap.y, .parent_label = m.z, .label_id = m.w });
     }
 
-    contexts.pass.result.structured = std::move(out_contours);
+    auto found = Kinesis::Vision::make_vision_assembly();
+    Kinesis::Vision::add_vision_contours(*found, out_contours);
+    contexts.pass.result.structured = std::move(found);
     contexts.pass.result.w = 0;
     contexts.pass.result.h = 0;
     return true;

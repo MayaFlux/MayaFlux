@@ -1,5 +1,7 @@
 #include "DispatchLayouts.hpp"
 
+#include "MayaFlux/Kinesis/Vision/VisionAssembly.hpp"
+
 namespace MayaFlux::Yantra {
 
 using namespace VisionInternal;
@@ -142,7 +144,9 @@ void VisionGpuExecutor::op_extract_peaks(
     }
     std::ranges::sort(kpts, [](const auto& a, const auto& b) { return a.response > b.response; });
 
-    contexts.pass.result.structured = std::move(kpts);
+    auto found = Kinesis::Vision::make_vision_assembly();
+    Kinesis::Vision::add_vision_keypoints(*found, kpts);
+    contexts.pass.result.structured = std::move(found);
     contexts.pass.result.w = 0;
     contexts.pass.result.h = 0;
 }

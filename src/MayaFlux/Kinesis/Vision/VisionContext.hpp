@@ -18,15 +18,23 @@ class VKImage;
 namespace MayaFlux::Portal::Graphics {
 struct GpuBufferHandle;
 }
+namespace MayaFlux::Kakshya {
+class MeshAssemblyContainer;
+}
 namespace MayaFlux::Kinesis::Vision {
 
+/**
+ * @brief What the last step that makes structured data left: gradients, the component labelling, or an assembly.
+ *
+ * The assembly holds one source and is laid out as VisionAssembly.hpp says: "contours" for FindContours,
+ * "keypoints" for ExtractPeaks and "tracks" for TrackKeypoints. A step that ran and found nothing leaves its
+ * source empty, so it can be told from a step that did not run, which leaves std::monostate.
+ */
 using StructuredOutput = std::variant<
     std::monostate,
     GradientResult,
     ComponentResult,
-    std::vector<Contour>,
-    std::vector<Keypoint>,
-    std::vector<TrackResult>>;
+    std::shared_ptr<Kakshya::MeshAssemblyContainer>>;
 
 /**
  * @brief Whether a run carried the sequence to its end.
@@ -243,18 +251,19 @@ struct VisionResult {
     std::shared_ptr<Core::VKImage> gray;
 
     /**
-     * @brief One BoundingBox per component from a ConnectedComponents step
-     *        in this sequence, label 1..count, or empty.
+     * @brief One rectangle per component from a ConnectedComponents step
+     *        in this sequence, label 1..count, or empty. Normalised image
+     *        coordinates, top-left origin.
      *
      * Populated whenever ConnectedComponents ran, whether or not FindContours
      * immediately follows: the box computation is a small readback of
      * already GPU-reduced min/max buffers, not per-pixel work, so it costs
      * nothing extra to keep regardless of what the sequence does next.
-     * label_id on each box matches Contour::label_id from a following
-     * FindContours step exactly, letting a caller join a contour's polygon
-     * to its own bounding box without re-deriving one from the polygon.
+     * Box i has label i + 1, which is the "label" of a contour of a following
+     * FindContours step, letting a caller join a contour's polygon to its
+     * own box without re-deriving one from the polygon.
      */
-    std::vector<BoundingBox> component_boxes;
+    std::vector<AABB2D> component_boxes;
 
     /**
      * @brief GPU-resident export buffers, one named slot per exporting op.

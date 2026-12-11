@@ -295,7 +295,7 @@ struct ConfineParams {
  * needs neither.
  *
  * export_boxes populates VisionResult::component_boxes even when FindContours
- * follows, for joining a Contour back to its box via Contour::label_id.
+ * follows, for joining a contour back to its box by its label.
  * export_label_buffer's label map is consumed via
  * VisionGpuExecutor::select_label(), not decoded to a host list.
  */
