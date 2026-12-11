@@ -31,7 +31,8 @@ void main()
     if (layer_present(in_entry, 0u)) {
         base *= layer_surface_sample(in_entry, 0u, in_map_uv, dx, dy);
     }
-    if (coverage <= 0.0) {
+    float opacity = layer_surface_opacity(in_entry, in_map_uv, dx, dy);
+    if (coverage <= 0.0 || opacity <= 0.0) {
         discard;
     }
     out_color = layer_surface_color(in_entry, base, 0.0);
