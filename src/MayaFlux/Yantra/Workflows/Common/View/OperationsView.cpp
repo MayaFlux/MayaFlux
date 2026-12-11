@@ -29,6 +29,7 @@ namespace {
     using Container = std::shared_ptr<Kakshya::SignalSourceContainer>;
     using Rows = std::vector<std::vector<double>>;
     using Tensor = std::shared_ptr<Kakshya::TensorContainer>;
+    using Assembly = std::shared_ptr<Kakshya::MeshAssemblyContainer>;
     using Segments = std::vector<Kakshya::RegionSegment>;
 
     constexpr float k_gutter = 14.0F;
@@ -618,7 +619,10 @@ std::shared_ptr<ComputeMatrix> OperationsView::matrix() const
             || join<Container, Segments>(*out, one.name, operation)
             || join<Segments, Segments>(*out, one.name, operation)
             || join<Segments, Data>(*out, one.name, operation)
-            || join<Tensor, Tensor>(*out, one.name, operation);
+            || join<Tensor, Tensor>(*out, one.name, operation)
+            || join<Container, Assembly>(*out, one.name, operation)
+            || join<Assembly, Assembly>(*out, one.name, operation)
+            || join<Assembly, Container>(*out, one.name, operation);
         if (!joined) {
             MF_WARN(Journal::Component::Yantra, Journal::Context::Runtime,
                 "OperationsView: '{}' was left out of the matrix", one.name);

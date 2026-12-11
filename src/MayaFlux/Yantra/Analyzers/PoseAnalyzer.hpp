@@ -13,7 +13,7 @@
  */
 
 namespace MayaFlux::Kakshya {
-class SignalSourceContainer;
+class MeshAssemblyContainer;
 }
 
 namespace MayaFlux::Yantra {
@@ -51,23 +51,23 @@ MF_DESCRIBE(PoseAnalyzerConfig)
 
 /**
  * @class PoseAnalyzer
- * @brief Cuts each person out of the frame, runs VitPoseModel on them and sets VisionAnalysis::pose.
+ * @brief Cuts each person out of the frame, runs VitPoseModel on them, adds them to
+ *        VisionAnalysis::assembly and sets VisionAnalysis::pose.
  *
- * It reads and rewrites the VisionAnalysis facet, so it chains after
- * VisionAnalyzer and before VisionExtractor, and runs on its own as well. The
+ * As an operation it takes the assembly as data and answers a new one holding
+ * the same things with the people added, so it chains after VisionAnalyzer and
+ * before VisionExtractor. The frame is the vision_frame facet or the Datum's
+ * signal container. On its own it takes a Datum with no assembly. The
  * model records on the compute queue, apart from rendering; the crop is cut on
  * the graphics queue and handed over on the device.
  */
 class PoseAnalyzer
-    : public Analyzer<std::shared_ptr<Kakshya::SignalSourceContainer>, std::vector<Kakshya::DataVariant>> {
+    : public Analyzer<std::shared_ptr<Kakshya::MeshAssemblyContainer>, std::shared_ptr<Kakshya::MeshAssemblyContainer>> {
 public:
     using supports = Supports<PoseAnalyzerConfig>;
 
     /** @brief Runs on the GPU through Vulkan compute. */
     static constexpr Target target = targets::vulkan;
-
-    /** @brief A chain keeps its container and merges this step's facets. */
-    static constexpr bool annotates = true;
 
     /** @brief People are followed between calls, so a grammar keeps this candidate. */
     static constexpr bool stateful = true;
@@ -92,7 +92,7 @@ public:
      * @brief Find the people in @p image and wait for the answer.
      * @param image The frame. Null returns @p analysis as given.
      * @param analysis What is already known of the frame.
-     * @return @p analysis with pose set.
+     * @return @p analysis with the people in a new assembly, replacing any it had, and pose set.
      * @throws std::runtime_error When the weights are not there.
      */
     [[nodiscard]] MAYAFLUX_API Kinesis::Vision::VisionAnalysis analyze_pose(const std::shared_ptr<Core::VKImage>& image,
@@ -105,7 +105,7 @@ public:
      * their arguments until the run completes. The very first run also reads
      * the weights and uploads them before returning.
      *
-     * @return Nothing while the model runs, then the analysis the run was given, with pose set.
+     * @return Nothing while the model runs, then the analysis the run was given, as analyze_pose answers it.
      * @throws std::runtime_error When the weights are not there.
      */
     [[nodiscard]] MAYAFLUX_API std::optional<Kinesis::Vision::VisionAnalysis> advance(const std::shared_ptr<Core::VKImage>& image,

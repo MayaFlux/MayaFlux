@@ -15,6 +15,10 @@
  *        itself, not to interpreting what came out of it.
  */
 
+namespace MayaFlux::Kakshya {
+class MeshAssemblyContainer;
+}
+
 namespace MayaFlux::Kinesis::Vision {
 
 /**
@@ -58,10 +62,10 @@ struct VisionAnalysisContext {
  * @brief Track reduction, computed on GPU (Yantra's track_reduce.comp) from
  *        the (context-filtered) subject tracks: sum reduced to mean for
  *        centroid/velocity, min/max reduced to bounds. Not a CPU loop over
- *        the downloaded track list.
+ *        the downloaded track list. The tracks themselves are in
+ *        VisionAnalysis::assembly.
  */
 struct TrackObjectsAnalysis {
-    std::vector<TrackResult> tracks;
     glm::vec2 centroid {};
     glm::vec2 velocity {};
     BoundingBox bounds {};
@@ -78,57 +82,13 @@ struct TrackObjectsAnalysis {
  *        as TrackObjectsAnalysis (track_reduce.comp, fed previous = position
  *        so the velocity output is always zero and simply not surfaced
  *        here): centroid and bounds over every detected keypoint. Not a CPU
- *        min/max loop over the downloaded keypoint list.
+ *        min/max loop over the downloaded keypoint list. The keypoints
+ *        themselves are in VisionAnalysis::assembly.
  */
 struct DetectFeaturesAnalysis {
-    std::vector<Keypoint> keypoints;
     glm::vec2 centroid {};
     BoundingBox bounds {};
     float mean_response { 0.0F };
-};
-
-/**
- * @brief Per-element shape descriptors, parallel to FindElementsAnalysis::boxes
- *        (shapes[i] describes boxes[i]).
- *
- * compactness is 4*pi*area/perimeter^2 in pixel units (1.0 for a perfect
- * circle, lower for elongated or irregular shapes). aspect_ratio is the
- * element's own bounding box width/height in pixel units.
- */
-struct ElementShape {
-    float compactness { 0.0F };
-    float aspect_ratio { 0.0F };
-};
-
-/**
- * @brief FindElements output: contours plus the per-component BoundingBoxes
- *        ConnectedComponents already computes on GPU as a matter of course.
- *
- * boxes is indexed by label 1..count (boxes[i] has label_id == i + 1),
- * independent of contours' order (contours may be reordered by
- * contour_topk_select.comp's area sort, or filtered by min_area). Join a
- * contour to its own box via contour.label_id: boxes[contour.label_id - 1].
- * A hole contour's label_id is 0 and has no corresponding box; a hole is
- * not itself a component.
- *
- * class_ids and class_confidence, filled only for a FindElements class mask,
- * are parallel to boxes as well: the class most of boxes[i]'s pixels belong to in
- * the vocabulary the mask names, and the mean probability the model gave those
- * pixels. They are empty otherwise.
- *
- * shapes and nearest_neighbor_distance_px are both parallel to boxes (one
- * entry per real component, holes excluded): shapes[i] is boxes[i]'s own
- * compactness/aspect ratio, nearest_neighbor_distance_px[i] is the pixel
- * distance from boxes[i]'s centroid to the closest other box's centroid
- * (0 when boxes has fewer than two elements).
- */
-struct FindElementsAnalysis {
-    std::vector<Contour> contours;
-    std::vector<BoundingBox> boxes;
-    std::vector<ElementShape> shapes;
-    std::vector<float> nearest_neighbor_distance_px;
-    std::vector<uint32_t> class_ids;
-    std::vector<float> class_confidence;
 };
 
 /**
@@ -164,20 +124,19 @@ struct MeasureAppearanceAnalysis {
  * @brief Composed analysis output: one populated field per active intent
  *        that produced a result this call.
  *
- * find_elements/detect_features are GPU-produced/GPU-reduced result types:
- * see FindElementsAnalysis and DetectFeaturesAnalysis respectively.
+ * assembly holds the geometry: component boxes and contours, keypoints,
+ * tracks and people, laid out as Yantra's VisionAssembly.hpp says and read
+ * back with its vision_boxes() and the rest.
+ *
  * detect_edges/estimate_motion are exactly VisionResult::images.canny/flow.
  *
- * find_elements.contours arrives already sorted by area, largest first,
- * when the caller set FindContoursParams::max_contours > 0 on the query:
- * that cap is driven by contour_topk_select.comp, a real GPU top-K-by-area
- * reduction already in the FindContours pipeline, so "the largest
- * contour" is find_elements->contours.front() for a caller who asked for
- * one, with no separate derived field needed.
+ * Contours arrive already sorted by area, largest first, when the caller set
+ * FindContoursParams::max_contours > 0 on the query: that cap is driven by
+ * contour_topk_select.comp, a real GPU top-K-by-area reduction already in the
+ * FindContours pipeline.
  *
- * track_objects/detect_features carry GPU-computed centroid/bounds (see
- * their own struct docs) rather than a bare vector: both are real reduction
- * shader dispatches, not CPU loops.
+ * track_objects/detect_features carry GPU-computed centroid/bounds: both are
+ * real reduction shader dispatches, not CPU loops.
  *
  * classify/embed come from the learned model lane: see ClassifyAnalysis and
  * EmbedAnalysis in VisionContext.hpp. They are empty without weights.
@@ -187,13 +146,14 @@ struct MeasureAppearanceAnalysis {
  * for a region a caller supplies, on demand.
  */
 struct VisionAnalysis {
-    std::optional<FindElementsAnalysis> find_elements;
+    /** @brief The frame's geometry. Null when no frame was analyzed. */
+    std::shared_ptr<Kakshya::MeshAssemblyContainer> assembly;
     std::optional<TrackObjectsAnalysis> track_objects;
     std::optional<DetectFeaturesAnalysis> detect_features;
     std::optional<MeasureAppearanceAnalysis> measure_appearance;
     std::optional<ClassifyAnalysis> classify;
     std::optional<EmbedAnalysis> embed;
-    /** @brief Body poses, set by a pose operation. */
+    /** @brief Set by a pose operation, which adds the people to the assembly. */
     std::optional<PoseAnalysis> pose;
     std::shared_ptr<Core::VKImage> detect_edges;
     std::shared_ptr<Core::VKImage> estimate_motion;

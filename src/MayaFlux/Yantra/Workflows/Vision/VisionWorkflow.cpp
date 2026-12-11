@@ -252,7 +252,14 @@ namespace {
         const std::shared_ptr<VisionMatrix>& matrix,
         const VisionIO& frame)
     {
-        return extracted_image(matrix->with(frame).then<VisionExtractor>("extract").to_io());
+        Datum<std::shared_ptr<Kakshya::MeshAssemblyContainer>> input;
+        input.facets = frame.facets;
+        if (const auto* analysis = frame.facets.get<Kinesis::Vision::VisionAnalysis>())
+            input.data = analysis->assembly;
+
+        return extracted_image(matrix->with(std::move(input))
+                .then<VisionExtractor, std::shared_ptr<Kakshya::SignalSourceContainer>>("extract")
+                .to_io());
     }
 
     /**

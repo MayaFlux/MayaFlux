@@ -2,6 +2,7 @@
 
 #include "MayaFlux/Transitive/Reflect/Describe.hpp"
 #include "Analyzer.hpp"
+#include "VisionAssembly.hpp"
 #include "MayaFlux/Kinesis/Vision/VisionInsight.hpp"
 #include "MayaFlux/Kinesis/Vision/VisionQuery.hpp"
 #include "MayaFlux/Yantra/Executors/ShaderExecutionContext.hpp"
@@ -12,7 +13,7 @@
 
 /**
  * @file VisionAnalyzer.hpp
- * @brief Analyzer<shared_ptr<SignalSourceContainer>, vector<DataVariant>>
+ * @brief Analyzer<shared_ptr<SignalSourceContainer>, shared_ptr<MeshAssemblyContainer>>
  *        whose query and context are its config, not call arguments, and
  *        whose analyze_vision(source) takes only the data, the same shape as
  *        analyze_energy(data)/analyze_statistics(data).
@@ -23,7 +24,9 @@
  */
 
 namespace MayaFlux::Kakshya {
+class MeshAssemblyContainer;
 class SignalSourceContainer;
+struct SpatialAttribute;
 }
 
 namespace MayaFlux::Yantra {
@@ -92,20 +95,20 @@ MF_DESCRIBE(VisionAnalyzerConfig)
  *        the GPU reductions (track_reduce.comp) over the (context-filtered)
  *        subject tracks/keypoints for centroid/velocity/bounds.
  *
+ * As an operation it answers VisionAnalysis::assembly as the data, with the
+ * frame's container still on the Datum and the VisionAnalysis in its facets.
+ *
  * Owns its VisionGpuExecutor for the same reason VisionProcessor does:
  * cross-frame state (retained optical flow atlases and detections) lives
  * on the executor's contexts and must survive between calls.
  */
 class VisionAnalyzer
-    : public Analyzer<std::shared_ptr<Kakshya::SignalSourceContainer>, std::vector<Kakshya::DataVariant>> {
+    : public Analyzer<std::shared_ptr<Kakshya::SignalSourceContainer>, std::shared_ptr<Kakshya::MeshAssemblyContainer>> {
 public:
     using supports = Supports<VisionAnalyzerConfig>;
 
     /** @brief Runs on the GPU through Vulkan compute. */
     static constexpr Target target = targets::vulkan;
-
-    /** @brief A chain keeps its container and merges this step's facets, as for a FunctionalOperation. */
-    static constexpr bool annotates = true;
 
     /** @brief Tracks and flow atlases persist between calls, so a grammar keeps this candidate. */
     static constexpr bool stateful = true;
@@ -349,17 +352,21 @@ private:
 
     /**
      * @brief Shape descriptors (element_shape.comp) and nearest-neighbour
-     *        distances (nearest_neighbor.comp) over fe.boxes, filled in
-     *        place. No-op when fe.boxes is empty.
+     *        distances (nearest_neighbor.comp) of every box, as the per box
+     *        values compactness, aspect_ratio and neighbor_distance_px. Empty
+     *        without boxes.
      */
-    MAYAFLUX_API void compute_shapes(Kinesis::Vision::FindElementsAnalysis& fe, uint32_t w, uint32_t h);
+    [[nodiscard]] MAYAFLUX_API std::vector<Kakshya::SpatialAttribute> compute_shapes(
+        std::span<const Kinesis::Vision::BoundingBox> boxes,
+        std::span<const Kinesis::Vision::Contour> contours,
+        uint32_t w, uint32_t h);
 
     /**
-     * @brief The class and mean probability of every element of a class mask, filled in place into
-     *        fe.class_ids and fe.class_confidence from the class map and the labels of the FindElements
-     *        lane. No-op when fe.boxes is empty or the lane has not run.
+     * @brief The class and mean probability of each of @p count elements of a class mask, as the per box
+     *        values class_id and class_confidence, from the class map and the labels of the FindElements
+     *        lane. Empty without elements or when the lane has not run.
      */
-    MAYAFLUX_API void compute_classes(Kinesis::Vision::FindElementsAnalysis& fe,
+    [[nodiscard]] MAYAFLUX_API std::vector<Kakshya::SpatialAttribute> compute_classes(size_t count,
         const std::shared_ptr<Core::VKImage>& class_map, Kinesis::Vision::LabelVocabulary vocabulary);
 
     /**

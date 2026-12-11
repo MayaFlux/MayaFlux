@@ -11,7 +11,7 @@
  */
 
 namespace MayaFlux::Kakshya {
-class SignalSourceContainer;
+class MeshAssemblyContainer;
 }
 
 namespace MayaFlux::Yantra {
@@ -36,7 +36,7 @@ MF_DESCRIBE(PoseMotionAnalyzerConfig)
 
 /**
  * @class PoseMotionAnalyzer
- * @brief Fills VisionAnalysis::pose motion from the poses of successive frames.
+ * @brief Fills VisionAnalysis::pose motion from the people of successive frames' assemblies.
  *
  * It follows each Pose::id on its own, so it chains after PoseAnalyzer. A joint
  * that is not visible has no motion and starts again when it returns, as does
@@ -44,11 +44,11 @@ MF_DESCRIBE(PoseMotionAnalyzerConfig)
  * no velocity. Host math, a few dozen numbers a person.
  */
 class PoseMotionAnalyzer
-    : public Analyzer<std::shared_ptr<Kakshya::SignalSourceContainer>, std::vector<Kakshya::DataVariant>> {
+    : public Analyzer<std::shared_ptr<Kakshya::MeshAssemblyContainer>, std::shared_ptr<Kakshya::MeshAssemblyContainer>> {
 public:
     using supports = Supports<PoseMotionAnalyzerConfig>;
 
-    /** @brief A chain keeps its container and merges this step's facets. */
+    /** @brief A chain keeps its assembly and merges this step's facets. */
     static constexpr bool annotates = true;
 
     /** @brief Motion carries from one call to the next, so a grammar keeps this candidate. */
@@ -67,7 +67,7 @@ public:
     }
 
     /**
-     * @brief @p analysis with the motion of each of its poses. Unchanged when it has no pose.
+     * @brief @p analysis with the motion of each person of its assembly. Unchanged when it has no pose.
      */
     [[nodiscard]] MAYAFLUX_API Kinesis::Vision::VisionAnalysis analyze_motion(Kinesis::Vision::VisionAnalysis analysis);
 

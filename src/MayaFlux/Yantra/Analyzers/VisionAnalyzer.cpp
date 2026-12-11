@@ -1,5 +1,6 @@
 #include "VisionAnalyzer.hpp"
 
+#include "VisionAssembly.hpp"
 #include "WeightFile.hpp"
 
 #include "MayaFlux/Kakshya/Source/TextureContainer.hpp"
@@ -102,6 +103,8 @@ namespace {
     void collect_into(
         std::optional<std::vector<Kinesis::Vision::TrackResult>>& raw_tracks,
         std::optional<std::vector<Kinesis::Vision::Keypoint>>& raw_keypoints,
+        std::optional<std::vector<Kinesis::Vision::Contour>>& raw_contours,
+        std::vector<Kinesis::Vision::BoundingBox>& raw_boxes,
         Kinesis::Vision::VisionAnalysis& analysis,
         const Kinesis::Vision::VisionResult& result)
     {
@@ -112,10 +115,8 @@ namespace {
             raw_keypoints = *keypoints;
 
         if (const auto* contours = std::get_if<std::vector<Kinesis::Vision::Contour>>(&result.structured)) {
-            analysis.find_elements = Kinesis::Vision::FindElementsAnalysis {
-                .contours = *contours,
-                .boxes = result.component_boxes,
-            };
+            raw_contours = *contours;
+            raw_boxes = result.component_boxes;
         }
 
         if (result.flow) {
@@ -196,7 +197,6 @@ Kinesis::Vision::TrackObjectsAnalysis VisionAnalyzer::reduce_tracks(
     const std::vector<Kinesis::Vision::TrackResult>& tracks, uint32_t w, uint32_t h)
 {
     Kinesis::Vision::TrackObjectsAnalysis result;
-    result.tracks = tracks;
 
     if (tracks.empty())
         return result;
@@ -256,7 +256,6 @@ Kinesis::Vision::DetectFeaturesAnalysis VisionAnalyzer::reduce_keypoints(
     const std::vector<Kinesis::Vision::Keypoint>& keypoints)
 {
     Kinesis::Vision::DetectFeaturesAnalysis result;
-    result.keypoints = keypoints;
 
     if (keypoints.empty())
         return result;
@@ -305,13 +304,25 @@ Kinesis::Vision::DetectFeaturesAnalysis VisionAnalyzer::reduce_keypoints(
     return result;
 }
 
-void VisionAnalyzer::compute_shapes(Kinesis::Vision::FindElementsAnalysis& fe, uint32_t w, uint32_t h)
+std::vector<Kakshya::SpatialAttribute> VisionAnalyzer::compute_shapes(
+    std::span<const Kinesis::Vision::BoundingBox> boxes,
+    std::span<const Kinesis::Vision::Contour> contours,
+    uint32_t w, uint32_t h)
 {
-    const auto n = fe.boxes.size();
-    fe.shapes.assign(n, {});
-    fe.nearest_neighbor_distance_px.assign(n, 0.0F);
+    const auto n = boxes.size();
     if (n == 0)
-        return;
+        return {};
+
+    std::vector<float> compactness(n, 0.0F);
+    std::vector<float> aspect(n, 0.0F);
+    std::vector<float> distance(n, 0.0F);
+    const auto values = [&] {
+        return std::vector<Kakshya::SpatialAttribute> {
+            { .name = "compactness", .scope = Kakshya::SpatialScope::Uniform, .values = std::move(compactness) },
+            { .name = "aspect_ratio", .scope = Kakshya::SpatialScope::Uniform, .values = std::move(aspect) },
+            { .name = "neighbor_distance_px", .scope = Kakshya::SpatialScope::Uniform, .values = std::move(distance) },
+        };
+    };
 
     const auto fw = static_cast<float>(w);
     const auto fh = static_cast<float>(h);
@@ -321,11 +332,11 @@ void VisionAnalyzer::compute_shapes(Kinesis::Vision::FindElementsAnalysis& fe, u
     std::vector<float> centroid_data;
     centroid_data.reserve(n * 2);
 
-    for (const auto& b : fe.boxes) {
-        const auto it = std::ranges::find_if(fe.contours,
+    for (const auto& b : boxes) {
+        const auto it = std::ranges::find_if(contours,
             [&](const auto& c) { return c.label_id == b.label_id; });
-        const float area_px = (it != fe.contours.end()) ? it->area * fw * fh : 0.0F;
-        const float perimeter_px = (it != fe.contours.end()) ? it->perimeter : 0.0F;
+        const float area_px = (it != contours.end()) ? it->area * fw * fh : 0.0F;
+        const float perimeter_px = (it != contours.end()) ? it->perimeter : 0.0F;
         element_data.push_back(area_px);
         element_data.push_back(perimeter_px);
         element_data.push_back(b.w * fw);
@@ -349,12 +360,12 @@ void VisionAnalyzer::compute_shapes(Kinesis::Vision::FindElementsAnalysis& fe, u
     const auto shape_output = m_shape_ctx->execute(Datum<std::vector<Kakshya::DataVariant>> {}, ExecutionContext {});
     const auto shape_raw = ShaderExecutionContext<>::read_output<float>(shape_output, 1);
     for (size_t i = 0; i < n && (i + 1) * 2 <= shape_raw.size(); ++i) {
-        fe.shapes[i].compactness = shape_raw[i * 2];
-        fe.shapes[i].aspect_ratio = shape_raw[i * 2 + 1];
+        compactness[i] = shape_raw[i * 2];
+        aspect[i] = shape_raw[i * 2 + 1];
     }
 
     if (n < 2)
-        return;
+        return values();
 
     if (!m_neighbor_ctx) {
         m_neighbor_ctx = std::make_shared<ShaderExecutionContext<>>(
@@ -370,7 +381,9 @@ void VisionAnalyzer::compute_shapes(Kinesis::Vision::FindElementsAnalysis& fe, u
     const auto dist_output = m_neighbor_ctx->execute(Datum<std::vector<Kakshya::DataVariant>> {}, ExecutionContext {});
     const auto dist_raw = ShaderExecutionContext<>::read_output<float>(dist_output, 1);
     for (size_t i = 0; i < n && i < dist_raw.size(); ++i)
-        fe.nearest_neighbor_distance_px[i] = dist_raw[i];
+        distance[i] = dist_raw[i];
+
+    return values();
 }
 
 Kinesis::Vision::MeasureAppearanceAnalysis VisionAnalyzer::measure_appearance(
@@ -391,26 +404,33 @@ Kinesis::Vision::MeasureAppearanceAnalysis VisionAnalyzer::measure_appearance(
     return out;
 }
 
-void VisionAnalyzer::compute_classes(
-    Kinesis::Vision::FindElementsAnalysis& fe,
+std::vector<Kakshya::SpatialAttribute> VisionAnalyzer::compute_classes(
+    size_t count,
     const std::shared_ptr<Core::VKImage>& class_map,
     Kinesis::Vision::LabelVocabulary vocabulary)
 {
     auto* executor = get_executor();
-    if (!executor || !class_map || fe.boxes.empty())
-        return;
+    if (!executor || !class_map || count == 0)
+        return {};
 
-    const auto found = executor->label_classes(class_map, static_cast<uint32_t>(fe.boxes.size()),
+    const auto found = executor->label_classes(class_map, static_cast<uint32_t>(count),
         Kinesis::Vision::label_count(vocabulary), class_map->get_width(), class_map->get_height());
-    if (found.size() != fe.boxes.size())
-        return;
+    if (found.size() != count)
+        return {};
 
-    fe.class_ids.reserve(found.size());
-    fe.class_confidence.reserve(found.size());
+    std::vector<uint32_t> ids;
+    std::vector<float> confidences;
+    ids.reserve(found.size());
+    confidences.reserve(found.size());
     for (const auto& [label, confidence] : found) {
-        fe.class_ids.push_back(label);
-        fe.class_confidence.push_back(confidence);
+        ids.push_back(label);
+        confidences.push_back(confidence);
     }
+
+    return {
+        { .name = "class_id", .scope = Kakshya::SpatialScope::Uniform, .values = std::move(ids) },
+        { .name = "class_confidence", .scope = Kakshya::SpatialScope::Uniform, .values = std::move(confidences) },
+    };
 }
 
 Kinesis::Vision::FieldSample VisionAnalyzer::sample_full_frame(
@@ -917,8 +937,11 @@ Kinesis::Vision::VisionAnalysis VisionAnalyzer::assemble(
     uint32_t w, uint32_t h)
 {
     Kinesis::Vision::VisionAnalysis analysis;
+    analysis.assembly = make_vision_assembly();
     std::optional<std::vector<Kinesis::Vision::TrackResult>> raw_tracks;
     std::optional<std::vector<Kinesis::Vision::Keypoint>> raw_keypoints;
+    std::optional<std::vector<Kinesis::Vision::Contour>> raw_contours;
+    std::vector<Kinesis::Vision::BoundingBox> raw_boxes;
 
     for (size_t lane = 0; lane < results.size(); ++lane) {
         const auto& result = results[lane];
@@ -926,7 +949,7 @@ Kinesis::Vision::VisionAnalysis VisionAnalyzer::assemble(
         if (entry.seed_only)
             continue;
 
-        collect_into(raw_tracks, raw_keypoints, analysis, result);
+        collect_into(raw_tracks, raw_keypoints, raw_contours, raw_boxes, analysis, result);
 
         if (result.images.sobel) {
             const auto& gray = result.gray || !entry.seed_field ? result.gray : results[entry.seed_lane].gray;
@@ -936,35 +959,40 @@ Kinesis::Vision::VisionAnalysis VisionAnalyzer::assemble(
 
     const auto& filtering = config<VisionAnalyzerConfig>().context;
 
-    if (raw_tracks && filtering.track_objects) {
-        const auto& ctx = *filtering.track_objects;
-        if (ctx.subject_track_id) {
-            const auto id = *ctx.subject_track_id;
-            std::erase_if(*raw_tracks, [&](const auto& t) { return t.id != id; });
-        } else if (ctx.subject_bounds) {
-            const auto& bounds = *ctx.subject_bounds;
-            std::erase_if(*raw_tracks, [&](const auto& t) { return !inside(bounds, t.position); });
-        }
-    }
+    if (raw_contours) {
+        auto values = compute_shapes(raw_boxes, *raw_contours, w, h);
 
-    if (raw_tracks)
-        analysis.track_objects = reduce_tracks(*raw_tracks, w, h);
-
-    if (raw_keypoints && filtering.detect_features_bounds) {
-        const auto& bounds = *filtering.detect_features_bounds;
-        std::erase_if(*raw_keypoints, [&](const auto& k) { return !inside(bounds, k.position); });
-    }
-
-    if (raw_keypoints)
-        analysis.detect_features = reduce_keypoints(*raw_keypoints);
-
-    if (analysis.find_elements)
-        compute_shapes(*analysis.find_elements, w, h);
-
-    if (analysis.find_elements && analysis.class_map) {
         const auto& find = config<VisionAnalyzerConfig>().query.find_elements;
-        if (find && find->segmentation.space == Kinesis::Vision::SegmentationSpace::ClassMask)
-            compute_classes(*analysis.find_elements, analysis.class_map, find->segmentation.classes.vocabulary);
+        if (analysis.class_map && find && find->segmentation.space == Kinesis::Vision::SegmentationSpace::ClassMask) {
+            auto classes = compute_classes(raw_boxes.size(), analysis.class_map, find->segmentation.classes.vocabulary);
+            std::ranges::move(classes, std::back_inserter(values));
+        }
+
+        add_vision_elements(*analysis.assembly, raw_boxes, *raw_contours, std::move(values));
+    }
+
+    if (raw_keypoints) {
+        if (filtering.detect_features_bounds) {
+            const auto& bounds = *filtering.detect_features_bounds;
+            std::erase_if(*raw_keypoints, [&](const auto& k) { return !inside(bounds, k.position); });
+        }
+        analysis.detect_features = reduce_keypoints(*raw_keypoints);
+        add_vision_keypoints(*analysis.assembly, *raw_keypoints);
+    }
+
+    if (raw_tracks) {
+        if (filtering.track_objects) {
+            const auto& ctx = *filtering.track_objects;
+            if (ctx.subject_track_id) {
+                const auto id = *ctx.subject_track_id;
+                std::erase_if(*raw_tracks, [&](const auto& t) { return t.id != id; });
+            } else if (ctx.subject_bounds) {
+                const auto& bounds = *ctx.subject_bounds;
+                std::erase_if(*raw_tracks, [&](const auto& t) { return !inside(bounds, t.position); });
+            }
+        }
+        analysis.track_objects = reduce_tracks(*raw_tracks, w, h);
+        add_vision_tracks(*analysis.assembly, *raw_tracks);
     }
 
     return analysis;
@@ -972,21 +1000,25 @@ Kinesis::Vision::VisionAnalysis VisionAnalyzer::assemble(
 
 VisionAnalyzer::output_type VisionAnalyzer::analyze_implementation(const input_type& input)
 {
-    output_type output;
+    Kinesis::Vision::VisionAnalysis analysis;
+    if (const auto image = input.facets.get(Kinesis::Vision::vision_frame())) {
+        analysis = analyze_vision(image);
+    } else if (input.data) {
+        analysis = analyze_vision(input.data, config<VisionAnalyzerConfig>().frame_index);
+    } else {
+        MF_ERROR(Journal::Component::Yantra, Journal::Context::ComputeMatrix, "VisionAnalyzer: missing container");
+        output_type output;
+        output.metadata = input.metadata;
+        output.facets = input.facets;
+        return output;
+    }
+
+    output_type output = analysis.assembly ? output_type { analysis.assembly } : output_type {};
     output.metadata = input.metadata;
     output.facets = input.facets;
-
-    if (const auto image = input.facets.get(Kinesis::Vision::vision_frame())) {
-        output.facets.set(analyze_vision(image));
-        return output;
-    }
-
-    if (!input.data) {
-        MF_ERROR(Journal::Component::Yantra, Journal::Context::ComputeMatrix, "VisionAnalyzer: missing container");
-        return output;
-    }
-
-    output.facets.set(analyze_vision(input.data, config<VisionAnalyzerConfig>().frame_index));
+    if (input.data)
+        output.set_container(input.data);
+    output.facets.set(std::move(analysis));
     return output;
 }
 

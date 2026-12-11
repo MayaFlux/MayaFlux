@@ -190,10 +190,10 @@ struct PoseMotion {
 };
 
 /**
- * @brief The people in a frame. motion runs parallel to poses, and is empty unless motion was measured.
+ * @brief What a pose operation found beside the people themselves, which are in the frame's
+ *        assembly. motion runs parallel to them, and is empty unless motion was measured.
  */
 struct PoseAnalysis {
-    std::vector<Pose> poses;
     std::vector<PoseMotion> motion;
     glm::uvec2 frame_size {};
 };

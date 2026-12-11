@@ -102,12 +102,13 @@ const auto frame = matrix->frame();
 
 `execute` takes a GPU image, or a frame of a container: a texture container's layer, a window's last frame or a video stream's frame. Keep the matrix for as long as frames arrive, because tracking and motion compare each frame with the one before.
 
-The answer is in `analysis()`, in normalised coordinates: boxes, outlines, tracks and points are fractions of the frame, so they apply at any size.
+The answer is in `analysis()`. What has a place in the frame (boxes, outlines, tracks, points and people) is in `analysis.assembly`, a mesh assembly in normalised coordinates: fractions of the frame, so they apply at any size.
 
 ```cpp
-if (const auto& found = analysis.find_elements; found && !found->boxes.empty()) {
-    const auto& box = found->boxes.front();
-    const auto& shape = found->shapes.front();
+const auto boxes = vision_boxes(analysis.assembly);
+const auto compactness = vision_box_values<float>(analysis.assembly, "compactness");
+if (!boxes.empty()) {
+    const auto& box = boxes.front();
 }
 ```
 
@@ -323,8 +324,8 @@ if (a.track_objects && a.track_objects->tracked_count > 0) {
     const auto centre = a.track_objects->centroid;
     c.params(2, { centre.x, centre.y, 0.25F, 0.0F });
 }
-if (a.find_elements && !a.find_elements->boxes.empty()) {
-    const auto& box = a.find_elements->boxes.front();
+if (const auto boxes = vision_boxes(a.assembly); !boxes.empty()) {
+    const auto& box = boxes.front();
     c.params(3, { box.x + box.w * 0.5F, box.y + box.h * 0.5F, std::max(box.w, box.h), 0.0F });
 }
 ```
@@ -456,13 +457,25 @@ auto analysis = analyzer.analyze_vision(image);
 
 - **`reset()`** abandons outstanding work and clears retained state. Call it when the source changes: a camera switch, a video seek.
 
-What an analysis holds, one field per active intent:
+The geometry of a frame is in `assembly`, read back with these:
+
+| Reader | Gives |
+|---|---|
+| `vision_boxes` | One box per component |
+| `vision_box_values` | One value per box, by name: `compactness`, `aspect_ratio`, `neighbor_distance_px`, and for a class mask `class_id` and `class_confidence` |
+| `vision_contours` | The outlines, sorted by area when `max_contours` is set |
+| `vision_keypoints` | The detected points |
+| `vision_tracks` | The tracked points, each with where it was in the previous frame |
+| `vision_poses` | The people a pose operation found |
+
+The assembly is a `MeshAssemblyContainer`, so writers, drawing and generic operations take it whole. In a chain it is what `VisionAnalyzer` answers.
+
+The rest of an analysis, one field per active intent:
 
 | Field | Contents |
 |---|---|
-| `find_elements` | `contours` (sorted by area when `max_contours` is set), `boxes`, `shapes` (compactness and aspect ratio per element), `nearest_neighbor_distance_px`, and for a class mask `class_ids` and `class_confidence` |
-| `track_objects` | `tracks`, `centroid`, `velocity`, `bounds`, `mean_speed_px`, `mean_age`, `max_age`, `tracked_count`, `lost_count` |
-| `detect_features` | `keypoints`, `centroid`, `bounds`, `mean_response` |
+| `track_objects` | `centroid`, `velocity`, `bounds`, `mean_speed_px`, `mean_age`, `max_age`, `tracked_count`, `lost_count` |
+| `detect_features` | `centroid`, `bounds`, `mean_response` |
 | `measure_appearance` | `gradient` (a `FieldSample`), a 256-bin `histogram`, `mean_brightness` |
 | `detect_edges`, `estimate_motion` | The Canny and flow images themselves |
 | `classify` | `top`: the best classes as (class, probability) pairs, most likely first |
@@ -480,7 +493,7 @@ You can steer which things count. `VisionAnalysisContext` narrows the tracked su
 
 | Method | Works on |
 |---|---|
-| `crop`, `crops`, `silhouette`, `silhouettes`, `mask`, `sample_regions`, `select_element` | `find_elements` |
+| `crop`, `crops`, `silhouette`, `silhouettes`, `mask`, `sample_regions`, `select_element` | boxes and contours |
 | `patches`, `sample_points` | tracks and keypoints |
 | `equalize`, `expose` | `measure_appearance` |
 | `edges` | `detect_edges` |
@@ -499,15 +512,19 @@ so a crop can be analyzed or extracted from again:
 
 ```cpp
 // source: a TextureContainer, VideoStreamContainer or WindowContainer
+using Assembly = std::shared_ptr<Kakshya::MeshAssemblyContainer>;
+using Container = std::shared_ptr<Kakshya::SignalSourceContainer>;
+
 const auto closer = matrix->with(source)
-    .then<VisionAnalyzer>("analyze")
-    .then<VisionExtractor>("extract")
-    .then<VisionAnalyzer>("analyze")
+    .then<VisionAnalyzer, Assembly>("analyze")
+    .then<VisionExtractor, Container>("extract")
+    .then<VisionAnalyzer, Assembly>("analyze")
     .to_io();
 ```
 
 The analysis already in the facets still describes the frame it was taken on. A
-mode that reads numbers back passes the data on unchanged. A CPU accessor on the
+mode that reads numbers back answers the frame. To extract again without
+analyzing again, `take(&VisionAnalysis::assembly)` first. A CPU accessor on the
 container downloads the pixels, so nothing is read back until something asks.
 `TextureContainer::holding` puts an image of your own into a container the same way.
 
@@ -542,7 +559,7 @@ schedule_metro(0.1, [frames, matrix, cutout, polygon]() {
         return;
 
     const auto analysis = matrix->analyze(image);
-    if (!analysis.find_elements || analysis.find_elements->boxes.empty())
+    if (vision_boxes(analysis.assembly).empty())
         return;
 
     const auto& extractor = matrix->extractor();
@@ -615,7 +632,7 @@ query.find_elements = FindElementsParams {
 };
 ```
 
-The mask is the model's probability that a pixel is one of the classes, so a fixed threshold is the right method: Otsu has nothing to split when the classes are absent or fill the frame. From there everything works as for any element: boxes, contours, shapes, `silhouette`, `crop`. Each element also says what it is: `class_ids[i]` is the class most of its pixels belong to and `class_confidence[i]` the mean probability of them, so a mask of several classes tells its elements apart, and `ElementFocus` with `Label` picks one.
+The mask is the model's probability that a pixel is one of the classes, so a fixed threshold is the right method: Otsu has nothing to split when the classes are absent or fill the frame. From there everything works as for any element: boxes, contours, shapes, `silhouette`, `crop`. Each element also says what it is: its `class_id` box value is the class most of its pixels belong to and its `class_confidence` the mean probability of them, so a mask of several classes tells its elements apart, and `ElementFocus` with `Label` picks one.
 
 Two things differ from a colour threshold. The segmentation runs on the model's picture of the frame, so `analysis.class_map` and the label buffer have the model's size, not the camera's, and `mask` has to be given that size:
 
@@ -662,7 +679,7 @@ matrix->create_operation<PoseAnalyzer>("pose");
 matrix->create_operation<PoseMotionAnalyzer>("motion");
 
 if (auto analysis = matrix->advance(image); analysis && analysis->pose) {
-    for (const auto& person : analysis->pose->poses)
+    for (const auto& person : vision_poses(analysis->assembly))
         draw(person.joints[9].position);   // the left wrist
 }
 ```

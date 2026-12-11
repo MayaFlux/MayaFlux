@@ -110,11 +110,14 @@ void VisionMatrix::extract(const Kinesis::Vision::VisionAnalysis& analysis, cons
     if (!image || !extractor())
         return;
 
-    ContainerIO input;
+    Datum<std::shared_ptr<Kakshya::MeshAssemblyContainer>> input;
+    input.data = analysis.assembly;
     input.facets.set(analysis);
     input.facets.set(Kinesis::Vision::vision_frame(), image);
 
-    const auto output = with(std::move(input)).then<VisionExtractor>("extract").to_io();
+    const auto output = with(std::move(input))
+                            .then<VisionExtractor, std::shared_ptr<Kakshya::SignalSourceContainer>>("extract")
+                            .to_io();
     if (const auto* extracted = output.facets.get<VisionExtraction>())
         keep(m_extraction, extracted->image);
 }

@@ -1,5 +1,6 @@
 #include "PoseAnalyzer.hpp"
 
+#include "VisionAssembly.hpp"
 #include "WeightFile.hpp"
 
 #include "MayaFlux/Kakshya/Utils/ContainerUtils.hpp"
@@ -24,12 +25,11 @@ namespace {
 
     [[nodiscard]] std::vector<BoundingBox> offered_boxes(const VisionAnalysis& analysis)
     {
-        if (analysis.find_elements && !analysis.find_elements->boxes.empty()) {
-            auto boxes = analysis.find_elements->boxes;
+        if (auto boxes = vision_boxes(analysis.assembly); !boxes.empty()) {
             std::ranges::stable_sort(boxes, std::ranges::greater {}, [](const BoundingBox& box) { return box.w * box.h; });
             return boxes;
         }
-        if (analysis.track_objects && !analysis.track_objects->tracks.empty()) {
+        if (analysis.track_objects && !vision_tracks(analysis.assembly).empty()) {
             return { analysis.track_objects->bounds };
         }
         return {};
@@ -142,10 +142,10 @@ Kinesis::Vision::VisionAnalysis PoseAnalyzer::finish()
         }
     }
 
-    Kinesis::Vision::PoseAnalysis pose;
-    pose.poses = m_follower.accept(run.candidates, found, run.settings.min_joints, run.settings.follow_margin);
-    pose.frame_size = run.frame;
-    run.analysis.pose = std::move(pose);
+    const auto people = m_follower.accept(run.candidates, found, run.settings.min_joints, run.settings.follow_margin);
+    run.analysis.assembly = without_vision_poses(run.analysis.assembly);
+    add_vision_poses(*run.analysis.assembly, people);
+    run.analysis.pose = Kinesis::Vision::PoseAnalysis { .motion = {}, .frame_size = run.frame };
     return std::move(run.analysis);
 }
 
@@ -182,26 +182,30 @@ std::optional<Kinesis::Vision::VisionAnalysis> PoseAnalyzer::advance(
 
 PoseAnalyzer::output_type PoseAnalyzer::analyze_implementation(const input_type& input)
 {
-    output_type output;
-    output.metadata = input.metadata;
-    output.facets = input.facets;
-
     VisionAnalysis analysis;
     if (const auto* known = input.facets.get<VisionAnalysis>()) {
         analysis = *known;
     }
+    if (input.data) {
+        analysis.assembly = input.data;
+    }
 
     std::shared_ptr<Core::VKImage> image = input.facets.get(Kinesis::Vision::vision_frame());
-    if (!image) {
+    if (const auto source = input.get_container(); !image && source) {
         const size_t index = analysis.layer.value_or(config<PoseAnalyzerConfig>().frame_index);
-        image = Kakshya::to_image(input.data, index);
+        image = Kakshya::to_image(source, index);
     }
     if (!image) {
         MF_ERROR(Journal::Component::Yantra, Journal::Context::ComputeMatrix, "PoseAnalyzer: no frame to analyze");
-        return output;
+        return input;
     }
 
-    output.facets.set(analyze_pose(image, std::move(analysis)));
+    analysis = analyze_pose(image, std::move(analysis));
+
+    output_type output { analysis.assembly };
+    output.metadata = input.metadata;
+    output.facets = input.facets;
+    output.facets.set(std::move(analysis));
     return output;
 }
 

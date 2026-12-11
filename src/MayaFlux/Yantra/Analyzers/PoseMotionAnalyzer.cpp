@@ -1,5 +1,7 @@
 #include "PoseMotionAnalyzer.hpp"
 
+#include "VisionAssembly.hpp"
+
 #include <glm/gtc/constants.hpp>
 
 namespace MayaFlux::Yantra {
@@ -48,9 +50,10 @@ Kinesis::Vision::VisionAnalysis PoseMotionAnalyzer::analyze_motion(VisionAnalysi
     }
 
     std::unordered_map<uint32_t, Person> seen;
-    pose.motion.assign(pose.poses.size(), {});
-    for (size_t p = 0; p < pose.poses.size(); ++p) {
-        const auto& found = pose.poses[p];
+    const auto people = vision_poses(analysis.assembly);
+    pose.motion.assign(people.size(), {});
+    for (size_t p = 0; p < people.size(); ++p) {
+        const auto& found = people[p];
         auto& motion = pose.motion[p];
 
         Person person;
@@ -110,12 +113,14 @@ Kinesis::Vision::VisionAnalysis PoseMotionAnalyzer::analyze_motion(VisionAnalysi
 
 PoseMotionAnalyzer::output_type PoseMotionAnalyzer::analyze_implementation(const input_type& input)
 {
-    output_type output;
-    output.metadata = input.metadata;
-    output.facets = input.facets;
+    output_type output = input;
 
-    if (const auto* analysis = input.facets.get<VisionAnalysis>()) {
-        output.facets.set(analyze_motion(*analysis));
+    if (const auto* known = input.facets.get<VisionAnalysis>()) {
+        VisionAnalysis analysis = *known;
+        if (input.data) {
+            analysis.assembly = input.data;
+        }
+        output.facets.set(analyze_motion(std::move(analysis)));
     }
     return output;
 }
