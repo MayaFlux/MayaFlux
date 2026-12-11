@@ -341,6 +341,17 @@ template <typename T>
 }
 
 /**
+ * @brief Signed angle that turns @p from onto @p to
+ * @return atan2(cross, dot) in radians, range (-pi, pi]; 0 when either vector has no length
+ */
+[[nodiscard]] inline float signed_angle(const glm::vec2& from, const glm::vec2& to) noexcept
+{
+    if (glm::dot(from, from) == 0.0F || glm::dot(to, to) == 0.0F)
+        return 0.0F;
+    return std::atan2(from.x * to.y - from.y * to.x, glm::dot(from, to));
+}
+
+/**
  * @brief Shortest signed angular difference between two headings
  * @param to Target angle in radians
  * @param from Source angle in radians

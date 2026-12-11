@@ -1,5 +1,7 @@
 #include "PoseFollow.hpp"
 
+#include "MayaFlux/Kinesis/Morphology.hpp"
+
 namespace MayaFlux::Kinesis::Vision {
 
 namespace {
@@ -63,15 +65,16 @@ std::vector<BoundingBox> search_windows(glm::uvec2 frame)
 
 std::optional<BoundingBox> joint_bounds(std::span<const Joint> joints, float margin)
 {
-    glm::vec2 low { std::numeric_limits<float>::max() };
-    glm::vec2 high { std::numeric_limits<float>::lowest() };
+    std::vector<glm::vec2> seen;
+    seen.reserve(joints.size());
     for (const auto& joint : joints) {
         if (joint.visible) {
-            low = glm::min(low, joint.position);
-            high = glm::max(high, joint.position);
+            seen.push_back(joint.position);
         }
     }
-    const glm::vec2 extent = high - low;
+    const auto box = aabb(std::span<const glm::vec2>(seen));
+    const glm::vec2 low = box.min;
+    const glm::vec2 extent = box.max - box.min;
     if (!(extent.x > 0.0F && extent.y > 0.0F)) {
         return std::nullopt;
     }
@@ -84,13 +87,7 @@ float box_overlap(const BoundingBox& a, const BoundingBox& b)
     if (!(a.w > 0.0F && a.h > 0.0F && b.w > 0.0F && b.h > 0.0F)) {
         return 0.0F;
     }
-    const float across = std::min(a.x + a.w, b.x + b.w) - std::max(a.x, b.x);
-    const float down = std::min(a.y + a.h, b.y + b.h) - std::max(a.y, b.y);
-    if (across <= 0.0F || down <= 0.0F) {
-        return 0.0F;
-    }
-    const float shared = across * down;
-    return shared / (a.w * a.h + b.w * b.h - shared);
+    return a.rect().intersection_over_union(b.rect());
 }
 
 std::vector<PoseCandidate> PoseFollower::choose(std::span<const BoundingBox> named,

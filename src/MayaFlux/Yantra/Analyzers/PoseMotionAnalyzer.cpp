@@ -2,7 +2,7 @@
 
 #include "VisionAssembly.hpp"
 
-#include <glm/gtc/constants.hpp>
+#include "MayaFlux/Kinesis/Differential.hpp"
 
 namespace MayaFlux::Yantra {
 
@@ -96,11 +96,11 @@ Kinesis::Vision::VisionAnalysis PoseMotionAnalyzer::analyze_motion(VisionAnalysi
                 person.angles[a].reset();
                 continue;
             }
-            const float angle = std::atan2(u.x * v.y - u.y * v.x, glm::dot(u, v));
+            const float angle = Kinesis::signed_angle(u, v);
             motion.angle[a] = angle;
             if (person.angles[a] && timed) {
                 motion.angle_rate[a] = static_cast<float>(
-                    std::remainder(angle - *person.angles[a], glm::two_pi<float>()) / *elapsed);
+                    Kinesis::angular_delta(angle, *person.angles[a]) / *elapsed);
             }
             person.angles[a] = angle;
         }

@@ -110,8 +110,29 @@ struct AABB2D {
 
     [[nodiscard]] float width() const noexcept { return max.x - min.x; }
     [[nodiscard]] float height() const noexcept { return max.y - min.y; }
+    [[nodiscard]] float area() const noexcept { return width() * height(); }
 
     [[nodiscard]] glm::vec2 center() const noexcept { return (min + max) * 0.5F; }
+
+    /** @brief What both rectangles cover, which is a segment or point where they only touch, or nothing. */
+    [[nodiscard]] std::optional<AABB2D> intersection(const AABB2D& other) const noexcept
+    {
+        if (!overlaps(other)) {
+            return std::nullopt;
+        }
+        return AABB2D { .min = glm::max(min, other.min), .max = glm::min(max, other.max) };
+    }
+
+    /** @brief Area of the intersection over area of the union; 0 when either has no area or they share none. */
+    [[nodiscard]] float intersection_over_union(const AABB2D& other) const noexcept
+    {
+        if (!(area() > 0.0F && other.area() > 0.0F)) {
+            return 0.0F;
+        }
+        const auto shared = intersection(other);
+        const float common = shared ? shared->area() : 0.0F;
+        return common > 0.0F ? common / (area() + other.area() - common) : 0.0F;
+    }
 
     [[nodiscard]] AABB2D translated(glm::vec2 offset) const noexcept
     {

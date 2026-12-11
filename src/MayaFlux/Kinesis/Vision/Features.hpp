@@ -24,6 +24,12 @@ struct BoundingBox {
     float confidence { 1.0F };
     uint32_t label_id {};
 
+    /** @brief The rectangle in image coordinates, with no flip. */
+    [[nodiscard]] Kinesis::AABB2D rect() const noexcept
+    {
+        return { .min = { x, y }, .max = { x + w, y + h } };
+    }
+
     /**
      * @brief Convert to NDC AABB2D for use with Portal::Forma::Element.
      *
