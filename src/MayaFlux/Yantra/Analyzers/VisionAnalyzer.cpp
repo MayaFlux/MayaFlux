@@ -203,6 +203,11 @@ namespace {
         if (result.images.depth)
             analysis.depth = Kakshya::TextureContainer::holding(result.images.depth);
 
+        if (result.images.anomaly) {
+            analysis.anomaly = Kakshya::TextureContainer::holding(result.images.anomaly);
+            analysis.anomaly_peak = result.anomaly_peak;
+        }
+
         if (result.class_scores)
             analysis.class_scores = result.class_scores;
 
@@ -256,6 +261,7 @@ void VisionAnalyzer::reset()
     if (m_tracker) {
         m_tracker->reset();
     }
+    m_forget_baseline = true;
     m_track_points.clear();
     m_track_trial = 0;
     m_run = {};
@@ -793,6 +799,13 @@ bool VisionAnalyzer::run_model_lane(
             }
         }
 
+        if (m_forget_baseline) {
+            m_model->forget_baseline();
+            m_forget_baseline = false;
+        }
+        if (step.anomaly && !m_model->learns_baseline()) {
+            m_model->learn_baseline(step.anomaly->baseline_frames, step.anomaly->warmup_frames, step.anomaly->reach);
+        }
         if (step.depth && !m_model->has_depth_head()) {
             m_model->attach_depth_head(read_weight_file(settings.depth_head_path, "VisionAnalyzer"),
                 settings.min_depth, settings.max_depth);
@@ -815,6 +828,7 @@ bool VisionAnalyzer::run_model_lane(
         std::this_thread::yield();
     static_cast<void>(m_model->finish());
     m_model_pending = false;
+    const auto departures = step.anomaly ? m_model->departures() : std::vector<float> {};
     m_model->hand_over_results(*m_model_graphics);
 
     Kinesis::Vision::VisionResult result;
@@ -843,9 +857,15 @@ bool VisionAnalyzer::run_model_lane(
             { Kinesis::Vision::label_count(vocabulary), DinoV2Model::tokens(m_model_w, m_model_h) }, "class_scores");
     }
     if (step.depth) {
-        result.images.depth = depth_image();
+        result.images.depth = plane_image(m_depth_image, m_model->depth_buffer().address(),
+            m_model->grid_width() * DinoV2Model::depth_upsample, m_model->grid_height() * DinoV2Model::depth_upsample);
     }
-    if (step.class_mask || step.depth) {
+    if (!departures.empty()) {
+        result.images.anomaly = plane_image(m_anomaly_image, m_model->departure_buffer().address(),
+            m_model->grid_width(), m_model->grid_height());
+        result.anomaly_peak = *std::ranges::max_element(departures);
+    }
+    if (step.class_mask || step.depth || !departures.empty()) {
         m_model_graphics->wait();
     } else {
         static_cast<void>(m_model_graphics->submit());
@@ -1027,10 +1047,11 @@ std::shared_ptr<Core::VKImage> VisionAnalyzer::class_map_for(const Kinesis::Visi
     return context->get_output_image(0);
 }
 
-std::shared_ptr<Core::VKImage> VisionAnalyzer::depth_image()
+std::shared_ptr<Core::VKImage> VisionAnalyzer::plane_image(std::shared_ptr<TextureExecutionContext>& context,
+    uint64_t plane, uint32_t width, uint32_t height)
 {
-    if (!m_depth_image) {
-        m_depth_image = std::make_shared<TextureExecutionContext>(
+    if (!context) {
+        context = std::make_shared<TextureExecutionContext>(
             GpuComputeConfig {
                 .shader_path = "nn_plane_image.comp.spv",
                 .workgroup_size = { 8, 8, 1 },
@@ -1039,22 +1060,22 @@ std::shared_ptr<Core::VKImage> VisionAnalyzer::depth_image()
                 { .set = 0, .binding = 0, .direction = GpuBufferBinding::Direction::OUTPUT, .element_type = GpuBufferBinding::ElementType::IMAGE_STORAGE } },
             TextureExecutionContext::OutputMode::IMAGE,
             Portal::Graphics::ImageFormat::R32F);
-        m_depth_image->set_recording(m_model_graphics);
+        context->set_recording(m_model_graphics);
     }
 
-    m_depth_image->prepare_output_image(m_model_w, m_model_h);
-    m_depth_image->set_push_constants(PlaneImagePC {
-        .plane = m_model->depth_buffer().address(),
-        .width = m_model->grid_width() * DinoV2Model::depth_upsample,
-        .height = m_model->grid_height() * DinoV2Model::depth_upsample,
+    context->prepare_output_image(m_model_w, m_model_h);
+    context->set_push_constants(PlaneImagePC {
+        .plane = plane,
+        .width = width,
+        .height = height,
         .out_width = m_model_w,
         .out_height = m_model_h });
-    m_depth_image->set_output_dimensions(m_model_w, m_model_h);
+    context->set_output_dimensions(m_model_w, m_model_h);
 
-    static_cast<void>(m_depth_image->dispatch_async({}));
-    m_depth_image->clear_output_dimensions();
+    static_cast<void>(context->dispatch_async({}));
+    context->clear_output_dimensions();
 
-    return m_depth_image->get_output_image(0);
+    return context->get_output_image(0);
 }
 
 bool VisionAnalyzer::run_lane(

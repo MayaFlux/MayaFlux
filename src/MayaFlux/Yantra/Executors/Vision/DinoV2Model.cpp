@@ -89,6 +89,8 @@ namespace {
         DepthLogits,
         DepthUpsampled,
         DepthCells,
+        BaselineSum,
+        Departures,
         WeightsDepth,
         WeightsFront,
         WeightsImageNet,
@@ -460,6 +462,16 @@ struct DinoV2Model::Impl {
         uint32_t scales { 1 };
     };
 
+    struct Baseline {
+        uint32_t frames {};
+        uint32_t warmup {};
+        uint32_t reach {};
+        uint32_t passed { 0 };
+        uint32_t taken { 0 };
+        uint32_t grid_w { 0 };
+        uint32_t grid_h { 0 };
+    };
+
     struct DepthHead {
         TensorKernels::PackedWeights packed;
         uint32_t bins {};
@@ -476,6 +488,8 @@ struct DinoV2Model::Impl {
     std::array<std::optional<Head>, k_vocabularies> heads;
     std::optional<DepthHead> depth_head;
     size_t depth_cells { 0 };
+    std::optional<Baseline> baseline;
+    size_t departed { 0 };
     uint32_t grid_w { 0 };
     uint32_t grid_h { 0 };
     size_t resident { 0 };
@@ -550,6 +564,43 @@ struct DinoV2Model::Impl {
             context->ensure_shared_buffer(0, DepthUpsampled, static_cast<size_t>(depth_head->bins) * cells, type, BufferUsageHint::COMPUTE);
             context->ensure_shared_buffer(0, DepthCells, cells, type, BufferUsageHint::COMPUTE);
         }
+        if (baseline) {
+            context->ensure_shared_buffer(0, BaselineSum, width * patches, type, BufferUsageHint::COMPUTE);
+            context->ensure_shared_buffer(0, Departures, patches, type, BufferUsageHint::COMPUTE);
+        }
+    }
+
+    /**
+     * What this run does for the baseline: nothing while warming up, one addition while it is being
+     * learned, and the comparison once it has its runs. A change of patch grid starts the learning over.
+     */
+    void append_baseline(std::vector<DependencyStage>& stages, uint32_t tokens, uint32_t h0, uint32_t w0)
+    {
+        departed = 0;
+        if (!baseline) {
+            return;
+        }
+        if (baseline->grid_w != w0 || baseline->grid_h != h0) {
+            baseline->taken = 0;
+            baseline->grid_w = w0;
+            baseline->grid_h = h0;
+        }
+        if (baseline->passed < baseline->warmup) {
+            ++baseline->passed;
+            return;
+        }
+
+        const uint32_t patches = tokens - 1;
+        const uint64_t features = address(Tokens) + sizeof(float);
+        if (baseline->taken < baseline->frames) {
+            stages.push_back(TensorKernels::feature_sum_stage(features, address(BaselineSum), layout.width, patches, tokens,
+                baseline->taken == 0));
+            ++baseline->taken;
+            return;
+        }
+        stages.push_back(TensorKernels::feature_departure_stage(features, address(BaselineSum), address(Departures),
+            layout.width, w0, h0, tokens, baseline->reach));
+        departed = patches;
     }
 
     /**
@@ -700,6 +751,7 @@ struct DinoV2Model::Impl {
         if (depth_head) {
             append_depth(stages, hidden, tokens, h0, w0);
         }
+        append_baseline(stages, tokens, h0, w0);
 
         context->record_stages(stages);
         depth_cells = depth_head ? static_cast<size_t>(patches) * depth_upsample * depth_upsample : 0;
@@ -709,6 +761,51 @@ struct DinoV2Model::Impl {
         return tokens;
     }
 };
+
+void DinoV2Model::learn_baseline(uint32_t frames, uint32_t warmup, uint32_t reach)
+{
+    m_impl->runtime.refuse_outstanding();
+    if (frames == 0 || reach > max_baseline_reach) {
+        error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
+            std::source_location::current(), "DinoV2Model: a baseline averages at least 1 run and reaches at most {} patches, not {} and {}",
+            max_baseline_reach, frames, reach);
+    }
+    m_impl->baseline = Impl::Baseline { .frames = frames, .warmup = warmup, .reach = reach };
+    m_impl->departed = 0;
+}
+
+void DinoV2Model::forget_baseline()
+{
+    m_impl->runtime.refuse_outstanding();
+    m_impl->baseline.reset();
+    m_impl->departed = 0;
+}
+
+bool DinoV2Model::learns_baseline() const noexcept
+{
+    return m_impl->baseline.has_value();
+}
+
+bool DinoV2Model::has_baseline() const noexcept
+{
+    return m_impl->baseline && m_impl->baseline->taken == m_impl->baseline->frames;
+}
+
+std::vector<float> DinoV2Model::departures()
+{
+    std::vector<float> out(m_impl->departed);
+    if (!out.empty()) {
+        m_impl->context->download_shared(0, Departures, out.data(), out.size() * sizeof(float));
+    }
+    return out;
+}
+
+SharedSlot DinoV2Model::departure_buffer()
+{
+    m_impl->context->ensure_shared_buffer(0, Departures, 1, GpuBufferBinding::ElementType::FLOAT32,
+        Portal::Graphics::BufferUsageHint::COMPUTE);
+    return m_impl->context->shared_slot(0, Departures);
+}
 
 std::string DinoV2Model::diagnose(const Kakshya::TensorSet& weights)
 {
@@ -896,12 +993,17 @@ bool DinoV2Model::submit_resident(uint64_t pixels, uint32_t width, uint32_t heig
 void DinoV2Model::hand_over_results(GpuDispatchRecorder& next)
 {
     m_impl->runtime.refuse_outstanding();
-    for (const uint32_t buffer : { static_cast<uint32_t>(Tokens), score_binding(LabelVocabulary::ImageNet1k),
-             score_binding(LabelVocabulary::Ade20k), score_binding(LabelVocabulary::Voc2012), static_cast<uint32_t>(DepthCells) }) {
-        if (m_impl->context->shared_slot(0, buffer)) {
+    const auto hand_over = [&](uint32_t buffer, bool written) {
+        if (written && m_impl->context->shared_slot(0, buffer)) {
             m_impl->context->hand_over_shared(0, buffer, next);
         }
+    };
+    hand_over(Tokens, true);
+    for (const auto vocabulary : { LabelVocabulary::ImageNet1k, LabelVocabulary::Ade20k, LabelVocabulary::Voc2012 }) {
+        hand_over(score_binding(vocabulary), true);
     }
+    hand_over(DepthCells, m_impl->depth_cells > 0);
+    hand_over(Departures, m_impl->departed > 0);
 }
 
 bool DinoV2Model::submit_image(uint32_t width, uint32_t height)

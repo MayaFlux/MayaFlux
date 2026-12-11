@@ -61,8 +61,9 @@ An intent set without parameters runs with its defaults. Set the matching field 
 | `Classify` | What the whole frame shows, named by a learned model | The best labels and their probabilities |
 | `Embed` | A learned description of the frame | One vector for the frame, one for every patch of it |
 | `EstimateDepth` | How far away each part of the frame is, estimated by a learned model | A depth map over the frame |
+| `DetectAnomaly` | What in the frame is not what is usually there | A map of how far each part departs from a learned baseline, and its peak |
 
-`Classify`, `Embed` and `EstimateDepth` run a learned model, which needs its weights (see "Letting a model look" below), and `TrackObjects` can be asked to use one ("Following by appearance"). `DetectAnomaly` and `Register` are named so queries can grow into them. They have no backing operation yet and add nothing to an analysis.
+`Classify`, `Embed`, `EstimateDepth` and `DetectAnomaly` run a learned model, which needs its weights (see "Letting a model look" below), and `TrackObjects` can be asked to use one ("Following by appearance"). `Register` is named so queries can grow into it. It has no backing operation yet and adds nothing to an analysis.
 
 `TrackObjects` and `EstimateMotion` share one sequence, so asking for both costs less than the two separately. Everything else is its own sequence, and sequences that begin with the same steps share that work.
 
@@ -498,6 +499,7 @@ The rest of an analysis, one field per active intent:
 | `classify` | `top`: the best classes as (class, probability) pairs, most likely first, and `scores`, the head's score of every class as a held tensor |
 | `embed` | `embedding`, a float32 tensor of the frame's vector, `patches`, the patch features as a held tensor of shape `[width, tokens]`, and the patch grid |
 | `class_map`, `class_scores` | The image of a class mask: what the model says of each pixel, held like the others, and the head's scores as a held tensor of shape `[classes, tokens]` |
+| `anomaly`, `anomaly_peak` | The departure map of `DetectAnomaly`, one float channel from 0 to 2 held in a texture container, and its greatest value |
 | `depth` | The depth map of `EstimateDepth`, one float channel holding metres, held in a texture container at the model's size |
 | `label_map` | The component of every pixel as a held `[rows, columns]` uint32 tensor, `0xFFFFFFFF` for background and `i + 1` for the i-th box; set when `FindElementsParams::components.export_label_buffer` is |
 | `track_export`, `keypoint_export` | What the GPU exported, held as `[rows, 4]` float tensors whose first row has the count in `x` as uint32 bits; set when `TrackKeypointsParams::export_tracks` or `ExtractPeaksParams::export_keypoints` is |
@@ -647,6 +649,15 @@ for (const auto& [label, probability] : analysis.classify->top)
 query.intents = VisionIntent::EstimateDepth;
 query.estimate_depth = EstimateDepthParams {};
 ```
+
+**`DetectAnomaly`** learns what the camera usually sees and says where a frame is not that. It passes over `warmup_frames` runs while the camera settles, averages the model's patch features over the next `baseline_frames`, and from then on gives `analysis.anomaly`: 0 where a place looks as it did, rising to 1 where what is there is unrelated to it. Comparing what the model makes of a patch, and not its pixels, is far less moved by exposure or a change of light. Whatever is in view while it learns counts as usual, so step out first.
+
+```cpp
+query.intents = VisionIntent::DetectAnomaly;
+query.detect_anomaly = DetectAnomalyParams { .baseline_frames = 60 };
+```
+
+The map is null until the baseline is learned. `analyzer()->reset_baseline()` learns it again, after the camera or the room has changed. `reach` is how many patches away a place may find its match, which forgives small shifts.
 
 **A class mask** is a `FindElements` whose pixels come from what the model says rather than from a threshold. Pick a vocabulary of patch labels, `Voc2012` (21 classes, 15 is person) or `Ade20k` (150 scene classes), and the classes to keep; an empty list keeps every class.
 

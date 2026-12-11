@@ -54,6 +54,10 @@ struct DependencyStage;
  * layer norm, each patch joined with the class token, and scores 256 evenly spaced depths at every
  * patch. The scores are upsampled depth_upsample times and each cell takes the depth they expect, so
  * the map is that much finer than the patch grid, in the unit and range of the training set.
+ *
+ * A baseline is what the backbone usually sees. learn_baseline takes it from the runs that follow,
+ * and every run after those also says how far each patch is from it: 1 minus the cosine similarity
+ * of the patch's features to the baseline's at and around the same place. No head is needed.
  */
 class MAYAFLUX_API DinoV2Model {
 public:
@@ -65,6 +69,8 @@ public:
     static constexpr uint32_t max_tokens = 2500;
     /** Cells of a depth map along one side of a patch. */
     static constexpr uint32_t depth_upsample = 4;
+    /** Most patches along each axis a baseline comparison may look away from a patch. */
+    static constexpr uint32_t max_baseline_reach = 4;
 
     /**
      * @brief Check that a tensor set holds the backbone weights.
@@ -153,6 +159,33 @@ public:
     [[nodiscard]] bool has_depth_head() const noexcept;
 
     /**
+     * @brief Take a baseline from the runs that follow, replacing any taken before.
+     *
+     * The next warmup runs are passed over, as a camera's first frames are often dim or still
+     * settling, and the frames runs after them are averaged. Every later run gives its departures.
+     * An image of another patch grid starts the averaging over from that image.
+     *
+     * @param frames Runs the baseline averages, at least 1.
+     * @param warmup Runs passed over first.
+     * @param reach Patches along each axis a patch looks for its match, 0 to its own place only.
+     * @throws std::invalid_argument When frames is 0 or reach is above max_baseline_reach.
+     * @throws std::logic_error While a submission has not been collected.
+     */
+    void learn_baseline(uint32_t frames, uint32_t warmup = 0, uint32_t reach = 1);
+
+    /**
+     * @brief Drop the baseline, so that later runs neither learn nor compare.
+     * @throws std::logic_error While a submission has not been collected.
+     */
+    void forget_baseline();
+
+    /** @brief Whether a baseline was asked for and not forgotten, learned or still being learned. */
+    [[nodiscard]] bool learns_baseline() const noexcept;
+
+    /** @brief Whether the baseline has all its runs, so that the next run compares. */
+    [[nodiscard]] bool has_baseline() const noexcept;
+
+    /**
      * @brief Run one image.
      * @param pixels Planar normalised float32, 3 * width * height values.
      * @param width Pixels across, a multiple of patch_size.
@@ -191,7 +224,7 @@ public:
     [[nodiscard]] bool submit_resident(uint64_t pixels, uint32_t width, uint32_t height);
 
     /**
-     * @brief Give the latest image's features, head scores and depth map to another recording.
+     * @brief Give the latest image's features, head scores, depth map and departures to another recording.
      *
      * For a compute shader that reads them on another recording, after the run has been
      * collected. See GpuResourceManager::hand_over_shared.
@@ -299,6 +332,22 @@ public:
      * It exists from this call on, follows the model when it grows and is overwritten by the next image.
      */
     [[nodiscard]] SharedSlot depth_buffer();
+
+    /**
+     * @brief How far each patch of the latest image is from the baseline, in rows from the top left.
+     *
+     * 0 where a patch looks as the baseline did there, 1 where it is unrelated, at most 2.
+     *
+     * @return grid_width() * grid_height() values, empty when the latest run compared nothing.
+     */
+    [[nodiscard]] std::vector<float> departures();
+
+    /**
+     * @brief The device buffer of the departures, float32, laid out as departures() gives them.
+     *
+     * It exists from this call on, follows the model when it grows and is overwritten by the next image.
+     */
+    [[nodiscard]] SharedSlot departure_buffer();
 
     /**
      * @brief Device buffers append_blocks works in, for a model that runs the blocks inside its own graph.

@@ -138,6 +138,11 @@ struct ImageOutputs {
      *        unit of the head that read it.
      */
     std::shared_ptr<Core::VKImage> depth;
+    /**
+     * @brief A learned model lane's departure map: one float channel, how far each pixel's
+     *        patch is from the baseline, 0 to 2.
+     */
+    std::shared_ptr<Core::VKImage> anomaly;
 };
 
 /**
@@ -299,6 +304,8 @@ struct VisionResult {
      * @brief The scores of a class mask's head, as VisionAnalysis::class_scores holds them, or null.
      */
     std::shared_ptr<Kakshya::TensorContainer> class_scores;
+    /** @brief The greatest departure of the learned model lane's latest comparison, or empty. */
+    std::optional<float> anomaly_peak;
     uint32_t w { 0 };
     uint32_t h { 0 };
     VisionStatus status { VisionStatus::COMPLETE };

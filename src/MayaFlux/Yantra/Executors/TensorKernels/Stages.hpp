@@ -590,6 +590,39 @@ namespace detail {
 }
 
 /**
+ * @brief One nn_feature_sum dispatch: the unit direction of each column of [channels, stride] added to [channels, count].
+ *
+ * first starts the sum over, writing the directions without adding.
+ *
+ * @throws std::invalid_argument When there are no channels or columns, or stride is below count.
+ */
+[[nodiscard]] inline DependencyStage feature_sum_stage(uint64_t src, uint64_t sum, uint32_t channels, uint32_t count,
+    uint32_t stride, bool first)
+{
+    if (channels == 0 || count == 0 || stride < count) {
+        detail::refuse("Feature sum needs channels, columns and a stride that holds them");
+    }
+    const FeatureSumPC pc { .src = src, .sum = sum, .channels = channels, .count = count, .stride = stride, .first = first ? 1U : 0U };
+    return detail::make_grid_stage(feature_sum_shader, pc, count);
+}
+
+/**
+ * @brief One nn_feature_departure dispatch: 1 minus the best cosine similarity of each cell to the summed cells within reach.
+ *
+ * @throws std::invalid_argument When there are no channels or cells, or stride is below the cell count.
+ */
+[[nodiscard]] inline DependencyStage feature_departure_stage(uint64_t src, uint64_t sum, uint64_t dst, uint32_t channels,
+    uint32_t width, uint32_t height, uint32_t stride, uint32_t reach)
+{
+    if (channels == 0 || width == 0 || height == 0 || stride < static_cast<uint64_t>(width) * height) {
+        detail::refuse("Feature departure needs channels, cells and a stride that holds them");
+    }
+    const FeatureDeparturePC pc { .src = src, .sum = sum, .dst = dst, .channels = channels, .width = width,
+        .height = height, .stride = stride, .reach = reach, .reserved = 0 };
+    return detail::make_grid_stage(feature_departure_shader, pc, static_cast<size_t>(width) * height);
+}
+
+/**
  * @brief One nn_max_pool dispatch over [channels, height, width].
  *
  * The output extents are (extent + 2 * pad - kernel) / stride + 1.

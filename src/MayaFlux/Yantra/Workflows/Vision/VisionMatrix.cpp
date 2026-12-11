@@ -32,6 +32,7 @@ namespace {
         complete(query.estimate_motion, intents, VisionIntent::EstimateMotion);
         complete(query.measure_appearance, intents, VisionIntent::MeasureAppearance);
         complete(query.estimate_depth, intents, VisionIntent::EstimateDepth);
+        complete(query.detect_anomaly, intents, VisionIntent::DetectAnomaly);
         return query;
     }
 

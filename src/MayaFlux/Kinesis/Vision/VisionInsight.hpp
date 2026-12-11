@@ -138,7 +138,7 @@ struct MeasureAppearanceAnalysis {
  * back with its vision_boxes() and the rest.
  *
  * detect_edges/estimate_motion are VisionResult::images.canny/flow, class_map the class
- * mask's map and depth the depth map, each held where it was drawn in a texture container of its own, so they pass
+ * mask's map, depth the depth map and anomaly the departure map, each held where it was drawn in a texture container of its own, so they pass
  * between operations as data. Drawing into the image again changes what the container holds.
  *
  * Contours arrive already sorted by area, largest first, when the caller set
@@ -149,7 +149,7 @@ struct MeasureAppearanceAnalysis {
  * track_objects/detect_features carry GPU-computed centroid/bounds: both are
  * real reduction shader dispatches, not CPU loops.
  *
- * classify/embed/depth come from the learned model lane: see ClassifyAnalysis and
+ * classify/embed/depth/anomaly come from the learned model lane: see ClassifyAnalysis and
  * EmbedAnalysis in VisionContext.hpp. They are empty without weights.
  *
  * detect_edges/estimate_motion have no derived field of their own beyond
@@ -178,6 +178,16 @@ struct VisionAnalysis {
      * trained on indoor scenes. A pixel covers the same share of the frame wherever the frame is resized to.
      */
     std::shared_ptr<Kakshya::TextureContainer> depth;
+    /**
+     * @brief VisionResult::images.anomaly, one float channel at the model's input size, valid until the
+     *        model lane runs again.
+     *
+     * 0 where a place looks as it did while the baseline was learned, rising to 1 where what is there
+     * is unrelated to it. Its edges follow the patch grid. Null while the baseline is being learned.
+     */
+    std::shared_ptr<Kakshya::TextureContainer> anomaly;
+    /** @brief The greatest value of anomaly, empty while there is none. */
+    std::optional<float> anomaly_peak;
     /**
      * @brief The scores of a class mask's head, a float32 tensor named "class_scores" of shape
      *        [label count, tokens]: one row for each class, one value for each token, token 0 being the

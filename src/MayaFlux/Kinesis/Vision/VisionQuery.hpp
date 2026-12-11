@@ -194,6 +194,24 @@ struct EmbedParams {
 struct EstimateDepthParams { };
 
 /**
+ * @brief Parameters for VisionIntent::DetectAnomaly.
+ *
+ * The baseline is learned from the first frames the query runs on, so keep out of view
+ * anything that should count as new. Counts are runs of the model, not time.
+ */
+struct DetectAnomalyParams {
+    /** Runs passed over before learning, while a camera settles. */
+    uint32_t warmup_frames { 30 };
+    /** Runs the baseline averages, at least 1. */
+    uint32_t baseline_frames { 30 };
+    /**
+     * Patches along each axis a patch of the frame looks for its match in the baseline, 0 to 4.
+     * 1 forgives a camera or an object shifting by up to a patch.
+     */
+    uint32_t reach { 1 };
+};
+
+/**
  * @brief Composed query: which VisionIntents are active, and each active
  *        one's parameters.
  *
@@ -213,6 +231,7 @@ struct VisionQuery {
     std::optional<ClassifyParams> classify;
     std::optional<EmbedParams> embed;
     std::optional<EstimateDepthParams> estimate_depth;
+    std::optional<DetectAnomalyParams> detect_anomaly;
 };
 
 /**
@@ -231,6 +250,7 @@ struct ModelStep {
     std::optional<EmbedParams> embed;
     std::optional<ClassMaskParams> class_mask;
     std::optional<EstimateDepthParams> depth;
+    std::optional<DetectAnomalyParams> anomaly;
     std::optional<AppearanceTrackParams> track;
 };
 
@@ -265,7 +285,7 @@ struct ResolvedSequence {
  * have destroyed the seed. Seeded sequences are returned right after the
  * first, unseeded ones last, and DetectEdges last of all so the edge image
  * it hands back is not overwritten by a later sequence. Classify, Embed,
- * EstimateDepth and a FindElements class mask together make one model lane: the model runs once
+ * EstimateDepth, DetectAnomaly and a FindElements class mask together make one model lane: the model runs once
  * and reads the raw frame, so it is never seeded. The lane is last, unless a
  * class mask seeds the FindElements sequence from the lane's class map, in
  * which case it is first and every other lane follows it. TrackObjects with

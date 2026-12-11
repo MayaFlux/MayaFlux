@@ -52,6 +52,8 @@ inline constexpr const char* softmax_rows_shader = "nn_softmax_rows.comp.spv";
 inline constexpr const char* columns_shader = "nn_columns.comp.spv";
 inline constexpr const char* resize_shader = "nn_resize.comp.spv";
 inline constexpr const char* bin_expectation_shader = "nn_bin_expectation.comp.spv";
+inline constexpr const char* feature_sum_shader = "nn_feature_sum.comp.spv";
+inline constexpr const char* feature_departure_shader = "nn_feature_departure.comp.spv";
 inline constexpr const char* max_pool_shader = "nn_max_pool.comp.spv";
 inline constexpr const char* pixel_shuffle_shader = "nn_pixel_shuffle.comp.spv";
 inline constexpr const char* sample_points_shader = "nn_sample_points.comp.spv";
@@ -394,6 +396,31 @@ struct BinExpectationPC {
     uint32_t reserved;
 };
 
+/** @brief Push constants of nn_feature_sum. */
+struct FeatureSumPC {
+    uint64_t src;
+    uint64_t sum;
+    uint32_t channels;
+    uint32_t count;
+    uint32_t stride;
+    uint32_t first;
+};
+
+/** @brief Push constants of nn_feature_departure. */
+struct FeatureDeparturePC {
+    uint64_t src;
+    uint64_t sum;
+    uint64_t dst;
+    uint32_t channels;
+    uint32_t width;
+    uint32_t height;
+    uint32_t stride;
+    uint32_t reach;
+    uint32_t reserved;
+};
+
+static_assert(sizeof(FeatureSumPC) == 32);
+static_assert(sizeof(FeatureDeparturePC) == 48);
 static_assert(sizeof(BinExpectationPC) == 40);
 static_assert(sizeof(ColumnsPC) == 64);
 static_assert(sizeof(ResizePC) == 48);

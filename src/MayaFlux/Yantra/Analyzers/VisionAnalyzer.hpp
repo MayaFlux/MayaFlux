@@ -38,15 +38,15 @@ namespace MayaFlux::Yantra {
  *
  * method is the set of VisionIntents to satisfy and is what a grammar selects
  * by. It overrides query.intents; the rest of query holds each intent's
- * parameters. Classify, Embed, EstimateDepth and class masks run the learned
+ * parameters. Classify, Embed, EstimateDepth, DetectAnomaly and class masks run the learned
  * model lane, and TrackObjects with appearance parameters the learned tracker,
  * which read the weights below the first time one is asked for. Both run their
  * network on the compute queue where the device has one apart from graphics, so
  * drawing and rendering do not wait behind it; the tracker has a backbone of its
  * own. The frame is resampled on the graphics queue and handed to the compute
  * queue on the device, and the results are handed back the same way. Intents
- * without a backing lane (DetectAnomaly, Register) resolve to nothing and add
- * nothing to the analysis.
+ * without a backing lane (Register) resolve to nothing and add nothing to the
+ * analysis.
  */
 struct VisionAnalyzerConfig : AnalyzerConfig {
     /** Intents to satisfy. */
@@ -228,6 +228,14 @@ public:
     MAYAFLUX_API void reset();
 
     /**
+     * @brief Learn what is usual again, from the next run of the model.
+     *
+     * For DetectAnomaly after the scene or the camera moved on. The query's DetectAnomalyParams are
+     * read again. Everything else the analyzer carries between frames stays.
+     */
+    void reset_baseline() { m_forget_baseline = true; }
+
+    /**
      * @brief The executor that ran the FindElements sequence, or the first
      *        executor when the query has none.
      *
@@ -313,8 +321,13 @@ private:
      */
     [[nodiscard]] std::shared_ptr<Core::VKImage> class_map_for(const Kinesis::Vision::ClassMaskParams& mask);
 
-    /** @brief The depth map of the model's latest image, resampled to the model's input size. */
-    [[nodiscard]] std::shared_ptr<Core::VKImage> depth_image();
+    /**
+     * @brief A float plane of the model's latest image, resampled to the model's input size.
+     * @param context Built on first use.
+     * @param plane Device address of the plane, owned by the graphics recording.
+     */
+    [[nodiscard]] std::shared_ptr<Core::VKImage> plane_image(std::shared_ptr<TextureExecutionContext>& context,
+        uint64_t plane, uint32_t width, uint32_t height);
 
     /** @brief Wait for an outstanding model run and drop its result. */
     void drain_model();
@@ -455,6 +468,8 @@ private:
     uint32_t m_model_h { 0 };
     std::array<std::shared_ptr<TextureExecutionContext>, 3> m_class_image;
     std::shared_ptr<TextureExecutionContext> m_depth_image;
+    std::shared_ptr<TextureExecutionContext> m_anomaly_image;
+    bool m_forget_baseline { false };
 
     std::unique_ptr<DinoV2Model> m_track_trunk;
     std::unique_ptr<TrackOnModel> m_tracker;
