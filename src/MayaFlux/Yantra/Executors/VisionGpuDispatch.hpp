@@ -325,34 +325,34 @@ public:
         const Kinesis::Vision::VisionParams& params);
 
     /**
-     * @brief Host tracks decoded from result.buffers.tracks, or empty.
+     * @brief Host tracks decoded from result.buffers.tracks, as one points frame, or an empty one.
      *
      * For occasional host access, not per-frame use: waits for submitted
      * work, then reads a device-local buffer through its host mapping. Valid
      * for one more run after the result was delivered.
      */
-    [[nodiscard]] static std::vector<Kinesis::Vision::TrackResult> read_exported_tracks(
+    [[nodiscard]] static Kakshya::SpatialData read_exported_tracks(
         const Kinesis::Vision::VisionResult& result);
 
     /**
-     * @brief Host keypoints decoded from result.buffers.keypoints, or empty.
+     * @brief Host keypoints decoded from result.buffers.keypoints, as one points frame, or an empty one.
      *
      * Independent of VisionResult::structured. For occasional host access,
      * not per-frame use; waits for submitted work first. Valid for one more
      * run after the result was delivered.
      */
-    [[nodiscard]] static std::vector<Kinesis::Vision::Keypoint> read_exported_keypoints(
+    [[nodiscard]] static Kakshya::SpatialData read_exported_keypoints(
         const Kinesis::Vision::VisionResult& result);
 
     /**
-     * @brief Host contours decoded from result.buffers.contours, or empty.
+     * @brief Host contours decoded from result.buffers.contours, as one curves frame, or an empty one.
      *
      * Always in compacted (unsorted) order; sort the returned list yourself
      * if you need top-K-by-area order. For occasional host access, not
      * per-frame use; waits for submitted work first. Valid for one more run
      * after the result was delivered.
      */
-    [[nodiscard]] static std::vector<Kinesis::Vision::Contour> read_exported_contours(
+    [[nodiscard]] static Kakshya::SpatialData read_exported_contours(
         const Kinesis::Vision::VisionResult& result);
 
     /**
@@ -437,6 +437,14 @@ public:
         const std::shared_ptr<Core::VKImage>& source,
         uint32_t target_label,
         uint32_t w, uint32_t h);
+
+    /**
+     * @brief The device buffer of the latest component labels, one uint32 for each pixel of the image they were found in.
+     *
+     * Empty before any ConnectedComponents step has run. It follows the executor when the image grows and is
+     * overwritten by the next run.
+     */
+    [[nodiscard]] SharedSlot label_buffer() const;
 
     /**
      * @brief The class each connected component of the last run is mostly made of, read from a class map.

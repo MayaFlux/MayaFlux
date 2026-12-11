@@ -2,6 +2,7 @@
 
 #include "Gradient.hpp"
 #include "ImageFilter.hpp"
+#include "VisionAssembly.hpp"
 
 #include <execution>
 
@@ -194,7 +195,7 @@ void harris_response(
     normalize_response(dst.first(n));
 }
 
-std::vector<Keypoint> extract_peaks(
+Kakshya::SpatialData extract_peaks(
     std::span<const float> response, uint32_t w, uint32_t h,
     float threshold, uint32_t nms_radius)
 {
@@ -246,7 +247,7 @@ std::vector<Keypoint> extract_peaks(
         return a.response > b.response;
     });
 
-    return keypoints;
+    return keypoint_data(keypoints);
 }
 
 } // namespace MayaFlux::Kinesis::Vision

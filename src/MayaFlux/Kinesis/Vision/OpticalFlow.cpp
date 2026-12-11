@@ -2,6 +2,7 @@
 
 #include "Gradient.hpp"
 #include "ImageFilter.hpp"
+#include "VisionAssembly.hpp"
 
 #include <execution>
 
@@ -169,7 +170,7 @@ namespace {
 
 } // namespace
 
-std::vector<TrackResult> track_keypoints(
+Kakshya::SpatialData track_keypoints(
     std::span<const float> prev_gray,
     std::span<const float> curr_gray,
     uint32_t w, uint32_t h,
@@ -189,7 +190,7 @@ std::vector<TrackResult> track_keypoints(
         forward_backward_threshold);
 }
 
-std::vector<TrackResult> track_keypoints(
+Kakshya::SpatialData track_keypoints(
     std::span<const float> prev_gray,
     std::span<const float> curr_gray,
     std::span<const float> grad_dx,
@@ -248,7 +249,7 @@ std::vector<TrackResult> track_keypoints(
             results[i] = result;
         });
 
-    return results;
+    return track_data(results);
 }
 
 } // namespace MayaFlux::Kinesis::Vision

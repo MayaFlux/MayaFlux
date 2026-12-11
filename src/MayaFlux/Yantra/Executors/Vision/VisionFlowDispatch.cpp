@@ -721,7 +721,7 @@ void VisionGpuExecutor::capture_pending_dense(VisionGpuContexts& contexts)
     pending->meta = meta;
 }
 
-std::vector<Kinesis::Vision::TrackResult> VisionGpuExecutor::read_exported_tracks(const Kinesis::Vision::VisionResult& result)
+Kakshya::SpatialData VisionGpuExecutor::read_exported_tracks(const Kinesis::Vision::VisionResult& result)
 {
     Portal::Graphics::get_shader_foundry().wait_submitted();
 
@@ -729,10 +729,10 @@ std::vector<Kinesis::Vision::TrackResult> VisionGpuExecutor::read_exported_track
     const auto count = exported_record_count(handle, 2);
 
     if (!count)
-        return {};
+        return Kinesis::Vision::track_data({});
 
     const auto* header = static_cast<const glm::vec4*>(handle->mapped_ptr);
-    return decode_track_records(header + 1, *count);
+    return Kinesis::Vision::track_data(decode_track_records(header + 1, *count));
 }
 
 void VisionGpuExecutor::build_flow_pyramid(VisionGpuContexts& contexts, uint32_t requested_levels, uint32_t src_channel)

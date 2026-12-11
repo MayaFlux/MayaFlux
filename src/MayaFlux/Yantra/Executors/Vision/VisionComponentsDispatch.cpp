@@ -107,6 +107,7 @@ void VisionGpuExecutor::op_connected_components(
     if (p.export_label_buffer) {
         contexts.pass.result.buffers.labels = std::make_shared<Portal::Graphics::GpuBufferHandle>(
             cc_pipeline.shared_buffer_handle(0, 6));
+        contexts.pass.result.buffers.label_extent = { w, h };
     }
 
     if (contours_follow && !p.export_boxes)
@@ -138,14 +139,11 @@ void VisionGpuExecutor::op_connected_components(
             const float y = static_cast<float>(bmin[i].y) * inv_h;
             const float bw = static_cast<float>(bmax[i].x - bmin[i].x + 1) * inv_w;
             const float bh = static_cast<float>(bmax[i].y - bmin[i].y + 1) * inv_h;
-            cc_result.boxes.push_back({ .x = x, .y = y, .w = bw, .h = bh, .confidence = 1.0F, .label_id = i + 1 });
+            cc_result.boxes.push_back({ .min = { x, y }, .max = { x + bw, y + bh } });
         }
     }
 
-    contexts.pass.result.component_boxes.clear();
-    contexts.pass.result.component_boxes.reserve(cc_result.boxes.size());
-    for (const auto& box : cc_result.boxes)
-        contexts.pass.result.component_boxes.push_back(box.rect());
+    contexts.pass.result.component_boxes = cc_result.boxes;
 
     if (contours_follow)
         return;
@@ -392,6 +390,11 @@ bool VisionGpuExecutor::op_find_contours(
     return true;
 }
 
+SharedSlot VisionGpuExecutor::label_buffer() const
+{
+    return m_contexts ? m_contexts->component_contours.shared_slot(0, 6) : SharedSlot {};
+}
+
 std::shared_ptr<Core::VKImage> VisionGpuExecutor::select_label(
     VisionGpuContexts& contexts,
     const std::shared_ptr<Core::VKImage>& source,
@@ -490,7 +493,7 @@ std::vector<std::pair<uint32_t, float>> VisionGpuExecutor::label_classes(
     return out;
 }
 
-std::vector<Kinesis::Vision::Contour> VisionGpuExecutor::read_exported_contours(
+Kakshya::SpatialData VisionGpuExecutor::read_exported_contours(
     const Kinesis::Vision::VisionResult& result)
 {
     Portal::Graphics::get_shader_foundry().wait_submitted();
@@ -498,7 +501,7 @@ std::vector<Kinesis::Vision::Contour> VisionGpuExecutor::read_exported_contours(
     const auto& view = result.buffers.contours;
     if (!view.meta || !view.meta->mapped_ptr || !view.points || !view.points->mapped_ptr
         || !view.area_perim || !view.area_perim->mapped_ptr) {
-        return {};
+        return Kinesis::Vision::contour_data({});
     }
 
     const auto* meta = static_cast<const glm::uvec4*>(view.meta->mapped_ptr);
@@ -525,7 +528,7 @@ std::vector<Kinesis::Vision::Contour> VisionGpuExecutor::read_exported_contours(
         const glm::vec2 ap = area_perim[idx];
         out.push_back({ .points = std::move(pts), .area = ap.x, .perimeter = ap.y, .parent_label = m.z, .label_id = m.w });
     }
-    return out;
+    return Kinesis::Vision::contour_data(out);
 }
 
 } // namespace MayaFlux::Yantra

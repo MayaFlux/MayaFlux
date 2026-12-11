@@ -126,8 +126,7 @@ void add_vision_boxes(Kakshya::MeshAssemblyContainer& assembly,
     }
 }
 
-void add_vision_contours(Kakshya::MeshAssemblyContainer& assembly,
-    std::span<const Kinesis::Vision::Contour> contours)
+Kakshya::SpatialData contour_data(std::span<const Kinesis::Vision::Contour> contours)
 {
     SpatialData data { .topology = PrimitiveTopology::LINE_STRIP };
     std::vector<float> area;
@@ -156,11 +155,16 @@ void add_vision_contours(Kakshya::MeshAssemblyContainer& assembly,
         { .name = "parent", .scope = SpatialScope::Uniform, .values = std::move(parent) },
         { .name = "label", .scope = SpatialScope::Uniform, .values = std::move(label) },
     };
-    show_points(assembly, std::move(data), "contours");
+    return data;
 }
 
-void add_vision_keypoints(Kakshya::MeshAssemblyContainer& assembly,
-    std::span<const Kinesis::Vision::Keypoint> keypoints)
+void add_vision_contours(Kakshya::MeshAssemblyContainer& assembly,
+    std::span<const Kinesis::Vision::Contour> contours)
+{
+    show_points(assembly, contour_data(contours), "contours");
+}
+
+Kakshya::SpatialData keypoint_data(std::span<const Kinesis::Vision::Keypoint> keypoints)
 {
     SpatialData data { .topology = PrimitiveTopology::POINT_LIST };
     data.vertices.reserve(keypoints.size());
@@ -170,11 +174,16 @@ void add_vision_keypoints(Kakshya::MeshAssemblyContainer& assembly,
         data.vertices.push_back(vertex);
     }
     list_scalar(data);
-    show_points(assembly, std::move(data), "keypoints");
+    return data;
 }
 
-void add_vision_tracks(Kakshya::MeshAssemblyContainer& assembly,
-    std::span<const Kinesis::Vision::TrackResult> tracks)
+void add_vision_keypoints(Kakshya::MeshAssemblyContainer& assembly,
+    std::span<const Kinesis::Vision::Keypoint> keypoints)
+{
+    show_points(assembly, keypoint_data(keypoints), "keypoints");
+}
+
+Kakshya::SpatialData track_data(std::span<const Kinesis::Vision::TrackResult> tracks)
 {
     SpatialData data { .topology = PrimitiveTopology::POINT_LIST };
     std::vector<uint32_t> tracked;
@@ -195,7 +204,18 @@ void add_vision_tracks(Kakshya::MeshAssemblyContainer& assembly,
         { .name = "error", .scope = SpatialScope::Varying, .values = std::move(residual) },
         { .name = "age", .scope = SpatialScope::Varying, .values = std::move(age) },
     };
-    show_points(assembly, std::move(data), "tracks");
+    return data;
+}
+
+void add_vision_tracks(Kakshya::MeshAssemblyContainer& assembly,
+    std::span<const Kinesis::Vision::TrackResult> tracks)
+{
+    show_points(assembly, track_data(tracks), "tracks");
+}
+
+void add_vision_points(Kakshya::MeshAssemblyContainer& assembly, Kakshya::SpatialData data, const std::string& name)
+{
+    show_points(assembly, std::move(data), name);
 }
 
 void add_vision_poses(Kakshya::MeshAssemblyContainer& assembly,
@@ -319,14 +339,10 @@ std::vector<Kinesis::Vision::BoundingBox> vision_boxes(
     return out;
 }
 
-std::vector<Kinesis::Vision::Contour> vision_contours(
-    const std::shared_ptr<Kakshya::MeshAssemblyContainer>& assembly)
+std::vector<Kinesis::Vision::Contour> contours_of(const Kakshya::SpatialData& source)
 {
     std::vector<Kinesis::Vision::Contour> out;
-    const auto* data = points_named(assembly, "contours");
-    if (!data) {
-        return out;
-    }
+    const auto* data = &source;
     out.reserve(data->vertex_counts_per_curve.size());
 
     size_t first = 0;
@@ -351,14 +367,17 @@ std::vector<Kinesis::Vision::Contour> vision_contours(
     return out;
 }
 
-std::vector<Kinesis::Vision::Keypoint> vision_keypoints(
+std::vector<Kinesis::Vision::Contour> vision_contours(
     const std::shared_ptr<Kakshya::MeshAssemblyContainer>& assembly)
 {
+    const auto* data = points_named(assembly, "contours");
+    return data ? contours_of(*data) : std::vector<Kinesis::Vision::Contour> {};
+}
+
+std::vector<Kinesis::Vision::Keypoint> keypoints_of(const Kakshya::SpatialData& source)
+{
     std::vector<Kinesis::Vision::Keypoint> out;
-    const auto* data = points_named(assembly, "keypoints");
-    if (!data) {
-        return out;
-    }
+    const auto* data = &source;
     out.reserve(data->vertices.size());
     for (const auto& vertex : data->vertices) {
         out.push_back({ .position = flat(vertex), .response = vertex.scalar, .scale = 1.0F, .angle = 0.0F });
@@ -366,14 +385,17 @@ std::vector<Kinesis::Vision::Keypoint> vision_keypoints(
     return out;
 }
 
-std::vector<Kinesis::Vision::TrackResult> vision_tracks(
+std::vector<Kinesis::Vision::Keypoint> vision_keypoints(
     const std::shared_ptr<Kakshya::MeshAssemblyContainer>& assembly)
 {
+    const auto* data = points_named(assembly, "keypoints");
+    return data ? keypoints_of(*data) : std::vector<Kinesis::Vision::Keypoint> {};
+}
+
+std::vector<Kinesis::Vision::TrackResult> tracks_of(const Kakshya::SpatialData& source)
+{
     std::vector<Kinesis::Vision::TrackResult> out;
-    const auto* data = points_named(assembly, "tracks");
-    if (!data) {
-        return out;
-    }
+    const auto* data = &source;
     out.reserve(data->vertices.size());
     for (size_t i = 0; i < data->vertices.size(); ++i) {
         const glm::vec2 position = flat(data->vertices[i]);
@@ -388,6 +410,13 @@ std::vector<Kinesis::Vision::TrackResult> vision_tracks(
         });
     }
     return out;
+}
+
+std::vector<Kinesis::Vision::TrackResult> vision_tracks(
+    const std::shared_ptr<Kakshya::MeshAssemblyContainer>& assembly)
+{
+    const auto* data = points_named(assembly, "tracks");
+    return data ? tracks_of(*data) : std::vector<Kinesis::Vision::TrackResult> {};
 }
 
 std::vector<Kinesis::Vision::Pose> vision_poses(

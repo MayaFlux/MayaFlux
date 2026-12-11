@@ -983,7 +983,26 @@ Kinesis::Vision::VisionAnalysis VisionAnalyzer::assemble(
         }
     }
 
+    for (size_t lane = 0; lane < results.size() && lane < m_executors.size(); ++lane) {
+        const auto& exported = results[lane].buffers;
+        if (resolved[lane].seed_only || !exported.labels || !m_executors[lane])
+            continue;
+        analysis.label_map = shared_tensor(m_executors[lane]->label_buffer(),
+            { exported.label_extent.y, exported.label_extent.x }, "labels");
+    }
+
     const auto& filtering = config<VisionAnalyzerConfig>().context;
+
+    const auto latest = [&](std::string_view name) {
+        for (size_t lane = results.size(); lane-- > 0;) {
+            if (resolved[lane].seed_only)
+                continue;
+            const auto* found = std::get_if<std::shared_ptr<Kakshya::MeshAssemblyContainer>>(&results[lane].structured);
+            if (found && Kinesis::Vision::has_vision_source(*found, name))
+                return *found;
+        }
+        return std::shared_ptr<Kakshya::MeshAssemblyContainer> {};
+    };
 
     if (raw_contours) {
         auto values = compute_shapes(raw_boxes, *raw_contours, w, h);
@@ -999,31 +1018,35 @@ Kinesis::Vision::VisionAnalysis VisionAnalyzer::assemble(
         for (const auto& box : raw_boxes)
             rects.push_back(box.rect());
         Kinesis::Vision::add_vision_boxes(*analysis.assembly, rects, std::move(values));
-        Kinesis::Vision::add_vision_contours(*analysis.assembly, *raw_contours);
+        Kinesis::Vision::add_vision_sources(*analysis.assembly, latest("contours"));
     }
 
     if (raw_keypoints) {
         if (filtering.detect_features_bounds) {
             const auto& bounds = *filtering.detect_features_bounds;
             std::erase_if(*raw_keypoints, [&](const auto& k) { return !inside(bounds, k.position); });
+            Kinesis::Vision::add_vision_keypoints(*analysis.assembly, *raw_keypoints);
+        } else {
+            Kinesis::Vision::add_vision_sources(*analysis.assembly, latest("keypoints"));
         }
         analysis.detect_features = reduce_keypoints(*raw_keypoints);
-        Kinesis::Vision::add_vision_keypoints(*analysis.assembly, *raw_keypoints);
     }
 
     if (raw_tracks) {
-        if (filtering.track_objects) {
-            const auto& ctx = *filtering.track_objects;
-            if (ctx.subject_track_id) {
-                const auto id = *ctx.subject_track_id;
-                std::erase_if(*raw_tracks, [&](const auto& t) { return t.id != id; });
-            } else if (ctx.subject_bounds) {
-                const auto& bounds = *ctx.subject_bounds;
-                std::erase_if(*raw_tracks, [&](const auto& t) { return !inside(bounds, t.position); });
-            }
+        const auto& ctx = filtering.track_objects;
+        const bool subject = ctx && (ctx->subject_track_id || ctx->subject_bounds);
+        if (subject && ctx->subject_track_id) {
+            const auto id = *ctx->subject_track_id;
+            std::erase_if(*raw_tracks, [&](const auto& t) { return t.id != id; });
+        } else if (subject) {
+            const auto& bounds = *ctx->subject_bounds;
+            std::erase_if(*raw_tracks, [&](const auto& t) { return !inside(bounds, t.position); });
         }
         analysis.track_objects = reduce_tracks(*raw_tracks, w, h);
-        Kinesis::Vision::add_vision_tracks(*analysis.assembly, *raw_tracks);
+        if (subject)
+            Kinesis::Vision::add_vision_tracks(*analysis.assembly, *raw_tracks);
+        else
+            Kinesis::Vision::add_vision_sources(*analysis.assembly, latest("tracks"));
     }
 
     return analysis;

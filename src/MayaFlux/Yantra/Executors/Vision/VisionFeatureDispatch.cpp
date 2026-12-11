@@ -151,7 +151,7 @@ void VisionGpuExecutor::op_extract_peaks(
     contexts.pass.result.h = 0;
 }
 
-std::vector<Kinesis::Vision::Keypoint> VisionGpuExecutor::read_exported_keypoints(
+Kakshya::SpatialData VisionGpuExecutor::read_exported_keypoints(
     const Kinesis::Vision::VisionResult& result)
 {
     Portal::Graphics::get_shader_foundry().wait_submitted();
@@ -159,7 +159,7 @@ std::vector<Kinesis::Vision::Keypoint> VisionGpuExecutor::read_exported_keypoint
     const auto& handle = result.buffers.keypoints;
     const auto count = exported_record_count(handle, 1);
     if (!count)
-        return {};
+        return Kinesis::Vision::keypoint_data({});
 
     const auto* records = static_cast<const glm::vec4*>(handle->mapped_ptr) + 1;
     std::vector<Kinesis::Vision::Keypoint> out;
@@ -172,7 +172,7 @@ std::vector<Kinesis::Vision::Keypoint> VisionGpuExecutor::read_exported_keypoint
             .angle = 0.0F,
         });
     }
-    return out;
+    return Kinesis::Vision::keypoint_data(out);
 }
 
 } // namespace MayaFlux::Yantra

@@ -1,6 +1,7 @@
 #include "Contours.hpp"
 
 #include "ConnectedComponents.hpp"
+#include "VisionAssembly.hpp"
 
 #include <execution>
 
@@ -108,23 +109,23 @@ namespace {
 
 } // namespace
 
-std::vector<Contour> find_contours(
+Kakshya::SpatialData find_contours(
     std::span<const float> mask, uint32_t w, uint32_t h,
     float min_area, uint32_t max_contours, uint32_t max_points_per_contour)
 {
     if (w == 0 || h == 0)
-        return {};
+        return contour_data({});
 
     const auto cc = connected_components(mask, w, h);
     return find_contours(cc, w, h, min_area, max_contours, max_points_per_contour);
 }
 
-std::vector<Contour> find_contours(
+Kakshya::SpatialData find_contours(
     const ComponentResult& cc, uint32_t w, uint32_t h,
     float min_area, uint32_t max_contours, uint32_t max_points_per_contour)
 {
     if (w == 0 || h == 0 || cc.count == 0)
-        return {};
+        return contour_data({});
 
     const size_t n = static_cast<size_t>(w) * h;
     std::vector<TraceSeed> seeds(cc.count, TraceSeed { .pixel = n, .label = 0, .parent = 0 });
@@ -199,6 +200,7 @@ std::vector<Contour> find_contours(
             auto contour = measure_contour(points, w, h, seed.parent);
             if (contour.area < min_area)
                 return;
+            contour.label_id = seed.parent == 0 ? seed.label : 0;
 
             result[ci] = std::move(contour);
             valid[ci] = 1;
@@ -220,7 +222,7 @@ std::vector<Contour> find_contours(
         out.resize(count);
     }
 
-    return out;
+    return contour_data(out);
 }
 
 void apply_contour_mask(

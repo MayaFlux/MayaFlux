@@ -172,6 +172,15 @@ struct VisionAnalysis {
      * overwrites it. Null without a class mask.
      */
     std::shared_ptr<Kakshya::TensorContainer> class_scores;
+    /**
+     * @brief The component of every pixel, a uint32 tensor named "labels" of shape [rows, columns]: 0xFFFFFFFF
+     *        for background and i + 1 for the i-th box of the elements.
+     *
+     * Held on the device and read when first used. It is the label map of the picture the components were
+     * found in, which is the class map's size for a class mask, and the executor overwrites it on its next run.
+     * Null unless the query set ConnectedComponentsParams::export_label_buffer.
+     */
+    std::shared_ptr<Kakshya::TensorContainer> label_map;
 
     /** @brief VisionResult::motion_energy from an active EstimateMotion sequence. */
     std::optional<float> motion_activity;

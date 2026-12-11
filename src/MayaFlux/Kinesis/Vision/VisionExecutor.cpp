@@ -175,7 +175,7 @@ VisionResult VisionExecutor::run(
     size_t nxt = k_slot_nxt;
     auto en = static_cast<Eigen::Index>(m_pass.plane_size());
     const bool wants_tracking = tracks_keypoints(sequence);
-    std::vector<Keypoint> current_keypoints;
+    std::vector<glm::vec2> current_keypoints;
 
     for (m_pass.index = 0; m_pass.index < sequence.steps.size(); ++m_pass.index) {
         const auto& step = m_pass.step();
@@ -408,6 +408,8 @@ VisionResult VisionExecutor::run(
                 m_pass.result.h = 0;
             }
 
+            m_pass.result.component_boxes = components.boxes;
+
             if (!p.export_labels && !contours_follow)
                 components.label_map.clear();
             m_pass.result.structured = std::move(components);
@@ -433,13 +435,13 @@ VisionResult VisionExecutor::run(
             auto contours = find_contours(*components, w, h,
                 p.min_area, p.max_contours, p.max_points_per_contour);
             if (p.as_image) {
-                render_contours(slot_vec(m_pass.current), contours, w, h);
+                render_contours(slot_vec(m_pass.current), contours_of(contours), w, h);
                 m_pass.channels = 4;
                 m_pass.set_geometry(w, h);
                 m_pass.result.structured = std::monostate {};
             } else {
                 auto found = make_vision_assembly();
-                add_vision_contours(*found, contours);
+                add_vision_points(*found, std::move(contours), "contours");
                 m_pass.result.structured = std::move(found);
                 slot_vec(m_pass.current).clear();
                 m_pass.result.w = 0;
@@ -465,18 +467,22 @@ VisionResult VisionExecutor::run(
         case VisionOp::ExtractPeaks: {
             const auto& p = get_params<ExtractPeaksParams>(step.params, step.op);
             auto kpts = extract_peaks(slot_vec(m_pass.current), w, h, p.threshold, p.nms_radius);
+            std::vector<glm::vec2> peaks;
+            peaks.reserve(kpts.vertices.size());
+            for (const auto& vertex : kpts.vertices)
+                peaks.emplace_back(vertex.position.x, vertex.position.y);
             const auto* next = m_pass.ahead();
             const bool peaks_feed_track = next && next->op == VisionOp::TrackKeypoints;
             if (peaks_feed_track)
-                current_keypoints = kpts;
+                current_keypoints = std::move(peaks);
             else
-                m_prev_keypoints = kpts;
+                m_prev_keypoints = std::move(peaks);
 
             if (wants_tracking && !peaks_feed_track)
                 std::swap(std::get<std::vector<float>>(m_prev_gray), m_curr_gray_cache);
 
             auto found = make_vision_assembly();
-            add_vision_keypoints(*found, kpts);
+            add_vision_points(*found, std::move(kpts), "keypoints");
             m_pass.result.structured = std::move(found);
             if (!peaks_feed_track) {
                 slot_vec(m_pass.current).clear();
@@ -494,16 +500,11 @@ VisionResult VisionExecutor::run(
                 ? std::span<const float>(m_curr_gray_cache)
                 : std::span<const float>(slot_vec(m_pass.current)).first(m_pass.plane_size());
             auto& prev_vec = std::get<std::vector<float>>(m_prev_gray);
-            std::vector<TrackResult> tracked;
+            auto tracked = track_data({});
             if (!prev_vec.empty() && !m_prev_keypoints.empty()) {
-                std::vector<glm::vec2> prev_pos;
-                prev_pos.reserve(m_prev_keypoints.size());
-                for (const auto& kp : m_prev_keypoints)
-                    prev_pos.push_back(kp.position);
-
                 tracked = track_keypoints(
                     prev_vec, curr_gray,
-                    w, h, prev_pos,
+                    w, h, m_prev_keypoints,
                     p.window_radius, p.max_iterations,
                     p.eigen_threshold, p.error_threshold,
                     p.forward_backward_threshold);
@@ -516,7 +517,7 @@ VisionResult VisionExecutor::run(
                 std::swap(prev_vec, slot_vec(m_pass.current));
             }
             auto found = make_vision_assembly();
-            add_vision_tracks(*found, tracked);
+            add_vision_points(*found, std::move(tracked), "tracks");
             m_pass.result.structured = std::move(found);
             slot_vec(m_pass.current).clear();
             m_pass.result.w = 0;

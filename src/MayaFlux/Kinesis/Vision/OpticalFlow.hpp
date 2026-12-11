@@ -62,9 +62,9 @@ struct TrackResult {
  * @param eigen_threshold Minimum eigenvalue for structure tensor validity.
  * @param error_threshold Maximum residual error to accept a track.
  * @param forward_backward_threshold Maximum return error in pixels; zero disables the check.
- * @return                TrackResult per input point, same order.
+ * @return                One point per input point, same order, as track_data lays it out.
  */
-[[nodiscard]] MAYAFLUX_API std::vector<TrackResult> track_keypoints(
+[[nodiscard]] MAYAFLUX_API Kakshya::SpatialData track_keypoints(
     std::span<const float> prev_gray,
     std::span<const float> curr_gray,
     uint32_t w, uint32_t h,
@@ -95,9 +95,9 @@ struct TrackResult {
  * @param eigen_threshold Minimum eigenvalue for structure tensor validity.
  * @param error_threshold Maximum residual error to accept a track.
  * @param forward_backward_threshold Maximum return error in pixels; zero disables the check.
- * @return TrackResult per input point, same order.
+ * @return One point per input point, same order, as track_data lays it out.
  */
-[[nodiscard]] MAYAFLUX_API std::vector<TrackResult> track_keypoints(
+[[nodiscard]] MAYAFLUX_API Kakshya::SpatialData track_keypoints(
     std::span<const float> prev_gray,
     std::span<const float> curr_gray,
     std::span<const float> grad_dx,

@@ -78,7 +78,7 @@ struct ContoursBufferView {
  *
  * tracks/keypoints decode via VisionGpuExecutor::read_exported_tracks()/
  * read_exported_keypoints(). labels is ConnectedComponents' per-pixel
- * compact label map (one uint32 per pixel, 0 background, 1..count
+ * compact label map (one uint32 per pixel, 0xFFFFFFFF background, 1..count
  * foreground, matching component_boxes/Contour::label_id), consumed via
  * VisionGpuExecutor::select_label() rather than decoded to a host list.
  * contours decodes via read_exported_contours(); see ContoursBufferView.
@@ -87,6 +87,8 @@ struct BufferOutputs {
     std::shared_ptr<Portal::Graphics::GpuBufferHandle> tracks;
     std::shared_ptr<Portal::Graphics::GpuBufferHandle> keypoints;
     std::shared_ptr<Portal::Graphics::GpuBufferHandle> labels;
+    /** @brief Pixels across and down of labels, which are those of the image the components were found in. */
+    glm::uvec2 label_extent {};
     ContoursBufferView contours;
 };
 
@@ -380,7 +382,7 @@ struct VisionPass {
 
     Handle prev {};
     Handle prev_cache {};
-    std::vector<Keypoint> prev_keypoints;
+    std::vector<glm::vec2> prev_keypoints;
 
     // -------------------------------------------------------------------------
     // Redundancy caches

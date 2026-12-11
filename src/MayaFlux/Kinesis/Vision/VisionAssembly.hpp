@@ -3,6 +3,8 @@
 #include "MayaFlux/Kakshya/Semantic/MeshAssemblyContainer.hpp"
 #include "VisionContext.hpp"
 
+#include "MayaFlux/Kakshya/NDData/SpatialData.hpp"
+
 /**
  * @file VisionAssembly.hpp
  * @brief The mesh assembly that holds a frame's Vision geometry: how it is written and read back.
@@ -44,6 +46,35 @@ MAYAFLUX_API void add_vision_boxes(Kakshya::MeshAssemblyContainer& assembly,
 /** @brief Add contours. The source is added even when there are none, so a run that found none can be told from none that ran. */
 MAYAFLUX_API void add_vision_contours(Kakshya::MeshAssemblyContainer& assembly,
     std::span<const Kinesis::Vision::Contour> contours);
+
+/**
+ * @brief Contours as one curves frame, closed by repeating each first point, with area, perimeter, parent and label
+ *        per curve.
+ */
+[[nodiscard]] MAYAFLUX_API Kakshya::SpatialData contour_data(std::span<const Kinesis::Vision::Contour> contours);
+
+/** @brief Keypoints as one points frame, the response in Vertex::scalar. Their scale and angle are not held. */
+[[nodiscard]] MAYAFLUX_API Kakshya::SpatialData keypoint_data(std::span<const Kinesis::Vision::Keypoint> keypoints);
+
+/** @brief Tracks as one points frame: ids, velocities that are the movement since the previous frame, tracked, error and age. */
+[[nodiscard]] MAYAFLUX_API Kakshya::SpatialData track_data(std::span<const Kinesis::Vision::TrackResult> tracks);
+
+/** @brief The contours of a frame contour_data made, without the repeated closing point. */
+[[nodiscard]] MAYAFLUX_API std::vector<Kinesis::Vision::Contour> contours_of(const Kakshya::SpatialData& data);
+
+/** @brief The keypoints of a frame keypoint_data made. */
+[[nodiscard]] MAYAFLUX_API std::vector<Kinesis::Vision::Keypoint> keypoints_of(const Kakshya::SpatialData& data);
+
+/** @brief The tracks of a frame track_data made. */
+[[nodiscard]] MAYAFLUX_API std::vector<Kinesis::Vision::TrackResult> tracks_of(const Kakshya::SpatialData& data);
+
+/**
+ * @brief Show a points or curves frame in the assembly under @p name, below the frame row.
+ *
+ * What the algorithms and the executors answer goes in as it is: "contours", "keypoints" and "tracks" are
+ * the names the readers look for.
+ */
+MAYAFLUX_API void add_vision_points(Kakshya::MeshAssemblyContainer& assembly, Kakshya::SpatialData data, const std::string& name);
 
 /** @brief Add keypoints. Their scale and angle are not held. */
 MAYAFLUX_API void add_vision_keypoints(Kakshya::MeshAssemblyContainer& assembly,
