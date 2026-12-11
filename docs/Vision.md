@@ -715,8 +715,21 @@ Each person is held in the assembly as points, in the order of
 vertex, `visible` for each point, and the person's `id` and `box` once. Under the
 person is one row per joint, named, each below its parent and listed as a
 skeleton, so a joint can also be looked up by name and the hierarchy is the kind
-an imported rig has. The 17 end at the wrists and ankles: there are no hands, feet or face
-points beyond nose, eyes and ears.
+an imported rig has. The 17 end at the wrists and ankles.
+
+For feet, face and hands as well, give the analyzer the whole body head and each
+pose has 133 points, the first 17 the same joints. Fetch it with
+`scripts/fetch_assets.py vitpose_plus_small_wholebody`.
+
+```cpp
+matrix->create_operation<PoseAnalyzer>("pose", PoseAnalyzerConfig {
+    .wholebody_head_path = "data/tensors/vitpose_plus_small_wholebody/vitpose_plus_small_wholebody.pth" });
+```
+
+`Kinesis::Vision::wholebody_joint_count` says how the points are laid out. A
+person's hand is small in the crop the model reads, so judge finger accuracy on
+your own camera. The 133 are read by a different expert of the network, so the
+body joints differ a little from the 17 joint reading.
 
 **Where the box of a person comes from**, the first that applies:
 

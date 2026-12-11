@@ -183,7 +183,8 @@ struct EmbedAnalysis {
  * angle_rate in radians from one frame to the next.
  */
 struct PoseMotion {
-    std::array<std::optional<glm::vec2>, joint_count> velocity {};
+    /** One for each joint of the pose. */
+    std::vector<std::optional<glm::vec2>> velocity = std::vector<std::optional<glm::vec2>>(joint_count);
     std::array<std::optional<float>, angle_count> angle {};
     std::array<std::optional<float>, angle_count> angle_rate {};
 };

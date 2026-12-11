@@ -18,6 +18,7 @@ struct Description<::MayaFlux::Yantra::PoseAnalyzerConfig> {
             Member<&::MayaFlux::Yantra::PoseAnalyzerConfig::granularity> { "granularity" },
             Member<&::MayaFlux::Yantra::PoseAnalyzerConfig::classification_enabled> { "classification_enabled" },
             Member<&::MayaFlux::Yantra::PoseAnalyzerConfig::weights_path> { "weights_path" },
+            Member<&::MayaFlux::Yantra::PoseAnalyzerConfig::wholebody_head_path> { "wholebody_head_path" },
             Member<&::MayaFlux::Yantra::PoseAnalyzerConfig::boxes> { "boxes" },
             Member<&::MayaFlux::Yantra::PoseAnalyzerConfig::from_analysis> { "from_analysis" },
             Member<&::MayaFlux::Yantra::PoseAnalyzerConfig::max_people> { "max_people" },

@@ -75,7 +75,8 @@ public:
     /**
      * @brief The people found in the chosen boxes.
      *
-     * A box with fewer than @p min_joints visible joints holds nobody. Two people
+     * A box with fewer than @p min_joints visible joints holds nobody, counting only the first
+     * joint_count, so the face and hands of a whole body pose do not make a person. Two people
      * not named, whose joints cover nearly the same area, are one: the more
      * confident is kept.
      *

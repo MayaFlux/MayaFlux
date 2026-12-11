@@ -73,7 +73,12 @@ void PoseAnalyzer::start(const std::shared_ptr<Core::VKImage>& image, VisionAnal
         .frame = { image->get_width(), image->get_height() } };
 
     if (!m_model) {
-        m_model = std::make_unique<VitPoseModel>(read_weight_file(run.settings.weights_path, "PoseAnalyzer"));
+        const auto weights = read_weight_file(run.settings.weights_path, "PoseAnalyzer");
+        std::optional<Kakshya::TensorSet> wholebody;
+        if (!run.settings.wholebody_head_path.empty()) {
+            wholebody = read_weight_file(run.settings.wholebody_head_path, "PoseAnalyzer");
+        }
+        m_model = std::make_unique<VitPoseModel>(weights, wholebody ? &*wholebody : nullptr);
         m_model->recording()->set_host_consumed();
     }
 
@@ -130,6 +135,7 @@ Kinesis::Vision::VisionAnalysis PoseAnalyzer::finish()
     auto run = std::move(*m_pending);
     m_pending.reset();
 
+    const size_t joints = m_model->joint_count();
     std::vector<Kakshya::SpatialData> found;
     found.reserve(read.size());
     for (size_t person = 0; person < read.size() && person < run.crops.size(); ++person) {
@@ -147,7 +153,7 @@ Kinesis::Vision::VisionAnalysis PoseAnalyzer::finish()
     std::shared_ptr<Kakshya::TensorContainer> heatmaps;
     if (!read.empty()) {
         heatmaps = shared_tensor(m_model->heatmap_buffer(),
-            { read.size(), Kinesis::Vision::joint_count, VitPoseModel::heatmap_height, VitPoseModel::heatmap_width }, "heatmaps");
+            { read.size(), joints, VitPoseModel::heatmap_height, VitPoseModel::heatmap_width }, "heatmaps");
     }
     run.analysis.pose = Kinesis::Vision::PoseAnalysis { .motion = {}, .frame_size = run.frame, .heatmaps = std::move(heatmaps) };
     return std::move(run.analysis);

@@ -10,6 +10,13 @@ namespace MayaFlux::Kinesis::Vision {
 /** Joints of a pose, the 17 of COCO. */
 inline constexpr size_t joint_count = 17;
 
+/**
+ * Points of a whole body pose, the 133 of COCO-WholeBody. The first joint_count are the joints above,
+ * then 17 to 22 are the feet, 23 to 90 the face, 91 to 111 the left hand and 112 to 132 the right.
+ * A hand is its wrist, then thumb to little finger, four points each from the base out.
+ */
+inline constexpr size_t wholebody_joint_count = 133;
+
 /** Angles measured on a pose. */
 inline constexpr size_t angle_count = 8;
 
@@ -25,17 +32,60 @@ inline constexpr std::array<std::array<uint8_t, 2>, 19> bones { {
     { 7, 9 }, { 8, 10 }, { 1, 2 }, { 0, 1 }, { 0, 2 }, { 1, 3 }, { 2, 4 }, { 3, 5 }, { 4, 6 }
 } };
 
+/** @brief The bones a whole body pose has beside bones: the feet and the two hands. The face has none. */
+inline constexpr std::array<std::array<uint8_t, 2>, 46> wholebody_bones { {
+    { 15, 17 }, { 15, 18 }, { 15, 19 }, { 16, 20 }, { 16, 21 }, { 16, 22 },
+    { 91, 92 }, { 92, 93 }, { 93, 94 }, { 94, 95 }, { 91, 96 }, { 96, 97 }, { 97, 98 }, { 98, 99 },
+    { 91, 100 }, { 100, 101 }, { 101, 102 }, { 102, 103 }, { 91, 104 }, { 104, 105 }, { 105, 106 }, { 106, 107 },
+    { 91, 108 }, { 108, 109 }, { 109, 110 }, { 110, 111 },
+    { 112, 113 }, { 113, 114 }, { 114, 115 }, { 115, 116 }, { 112, 117 }, { 117, 118 }, { 118, 119 }, { 119, 120 },
+    { 112, 121 }, { 121, 122 }, { 122, 123 }, { 123, 124 }, { 112, 125 }, { 125, 126 }, { 126, 127 }, { 127, 128 },
+    { 112, 129 }, { 129, 130 }, { 130, 131 }, { 131, 132 }
+} };
+
 /**
  * @brief The parent of every joint in the hierarchy a person is held as, -1 for the nose, its one root.
  *
- * A parent always has a smaller index.
+ * The first joint_count are the hierarchy of a body alone. A parent always has a smaller index.
  */
-inline constexpr std::array<int16_t, joint_count> joint_parents { -1, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 5, 6, 11, 12, 13, 14 };
+inline constexpr std::array<int16_t, wholebody_joint_count> joint_parents = [] {
+    constexpr std::array<int16_t, joint_count> body { -1, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 5, 6, 11, 12, 13, 14 };
+    std::array<int16_t, wholebody_joint_count> parents {};
+    for (size_t i = 0; i < joint_count; ++i) {
+        parents[i] = body[i];
+    }
+    for (size_t i = 17; i < 23; ++i) {
+        parents[i] = i < 20 ? 15 : 16;
+    }
+    for (size_t i = 23; i < 91; ++i) {
+        parents[i] = 0;
+    }
+    for (const size_t wrist : { 91U, 112U }) {
+        parents[wrist] = wrist == 91U ? 9 : 10;
+        for (size_t finger = 0; finger < 5; ++finger) {
+            for (size_t point = 0; point < 4; ++point) {
+                const size_t joint = wrist + 1 + finger * 4 + point;
+                parents[joint] = static_cast<int16_t>(point == 0 ? wrist : joint - 1);
+            }
+        }
+    }
+    return parents;
+}();
 
-/** @brief The name of a joint, as joint_names has it. */
+/** @brief The name of a joint: joint_names for a body, then the feet, the face and each hand. */
 [[nodiscard]] inline std::string joint_name(size_t joint)
 {
-    return std::string(joint_names[joint]);
+    constexpr std::array<std::string_view, 6> feet { "L_BigToe", "L_SmallToe", "L_Heel", "R_BigToe", "R_SmallToe", "R_Heel" };
+    if (joint < joint_count) {
+        return std::string(joint_names[joint]);
+    }
+    if (joint < 23) {
+        return std::string(feet[joint - joint_count]);
+    }
+    if (joint < 91) {
+        return "Face_" + std::to_string(joint - 23);
+    }
+    return (joint < 112 ? "L_Hand_" : "R_Hand_") + std::to_string((joint - 91) % 21);
 }
 
 /** @brief The three joints of every angle, the middle one being where it is measured. */

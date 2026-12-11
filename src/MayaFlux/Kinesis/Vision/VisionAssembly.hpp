@@ -23,7 +23,7 @@
  * - "keypoints": points, the response in Vertex::scalar.
  * - "tracks": points with ids, and velocities that are the movement since the previous frame;
  *   tracked, error and age per point.
- * - "person", one per pose, showing "joints": the points of joint_names in order,
+ * - "person", one per pose, showing "joints": the pose's 17 or 133 points in joint_name order,
  *   confidence in Vertex::scalar, visible per point, id and box (min x, min y, max x, max y) once.
  *   Under it are one row per joint, named by joint_name, in the hierarchy of joint_parents and
  *   listed as a skeleton, and "bones", a line list of the bones whose two ends are visible. The

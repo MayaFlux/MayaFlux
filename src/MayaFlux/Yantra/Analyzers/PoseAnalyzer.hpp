@@ -31,6 +31,12 @@ namespace MayaFlux::Yantra {
 struct PoseAnalyzerConfig : AnalyzerConfig {
     /** Network weights, read on the first run. */
     std::string weights_path { "data/tensors/vitpose_plus_small/vitpose_plus_small.safetensors" };
+    /**
+     * The whole body head, read with the weights on the first run. Empty finds the 17 body joints of a
+     * person; the vitpose_plus_small_wholebody asset's .pth finds 133, with feet, face and hands. Its
+     * body joints come from the network's whole body expert, not the one the 17 come from.
+     */
+    std::string wholebody_head_path;
     /** Boxes to read, normalised, every one of them each frame. */
     std::vector<Kinesis::AABB2D> boxes;
     /** Take boxes from the incoming analysis: find_elements, largest first, else the bounds of track_objects. */

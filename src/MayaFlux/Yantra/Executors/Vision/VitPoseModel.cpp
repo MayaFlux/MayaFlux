@@ -26,12 +26,10 @@ namespace {
     constexpr uint32_t k_grid_h = VitPoseModel::input_height / k_patch;
     constexpr uint32_t k_tokens = k_grid_w * k_grid_h;
     constexpr uint32_t k_up = 256;
-    constexpr uint32_t k_joints = Kinesis::Vision::joint_count;
+    constexpr uint32_t k_body_expert = 0;
+    constexpr uint32_t k_wholebody_expert = 5;
     constexpr uint32_t k_cells = VitPoseModel::heatmap_width * VitPoseModel::heatmap_height;
     constexpr size_t k_crop_floats = 3ULL * VitPoseModel::input_width * VitPoseModel::input_height;
-    constexpr size_t k_map_floats = static_cast<size_t>(k_joints) * k_cells;
-    constexpr size_t k_point_stride = 36;
-    constexpr size_t k_refined_stride = 52;
     constexpr float k_norm_epsilon = 1.0e-12F;
     constexpr double k_batch_norm_epsilon = 1.0e-5;
 
@@ -109,7 +107,17 @@ namespace {
         };
     }
 
-    std::vector<TensorRequirement> block_specs(uint32_t block)
+    [[nodiscard]] constexpr size_t whole_vec4(size_t floats)
+    {
+        return (floats + 3) / 4 * 4;
+    }
+
+    [[nodiscard]] uint32_t joints_of(const Kakshya::TensorSet* wholebody)
+    {
+        return static_cast<uint32_t>(wholebody ? Kinesis::Vision::wholebody_joint_count : Kinesis::Vision::joint_count);
+    }
+
+    std::vector<TensorRequirement> block_specs(uint32_t block, uint32_t expert)
     {
         const std::string prefix = std::format("backbone.encoder.layer.{}.", block);
         const auto named = [&](std::string_view name, std::vector<uint64_t> shape) {
@@ -131,27 +139,37 @@ namespace {
             named("mlp.fc1.weight", { k_expanded, k_width }),
             named("mlp.fc1.bias", { k_expanded }),
             named("mlp.fc2.weight", { k_shared, k_expanded }),
-            named("mlp.experts.0.weight", { k_expert, k_expanded }),
+            named(std::format("mlp.experts.{}.weight", expert), { k_expert, k_expanded }),
             named("mlp.fc2.bias", { k_shared }),
-            named("mlp.experts.0.bias", { k_expert }),
+            named(std::format("mlp.experts.{}.bias", expert), { k_expert }),
         };
     }
 
     constexpr size_t k_transposed = 5;
 
-    std::vector<TensorRequirement> head_specs()
+    /** The decoder's tensors, in the order of Head, under the names of the checkpoint they come from. */
+    std::vector<TensorRequirement> head_specs(bool wholebody)
     {
+        const std::array<std::string_view, 2> transposed = wholebody
+            ? std::array<std::string_view, 2> { "keypoint_head.deconv_layers.0", "keypoint_head.deconv_layers.3" }
+            : std::array<std::string_view, 2> { "head.deconv1", "head.deconv2" };
+        const std::array<std::string_view, 2> normed = wholebody
+            ? std::array<std::string_view, 2> { "keypoint_head.deconv_layers.1", "keypoint_head.deconv_layers.4" }
+            : std::array<std::string_view, 2> { "head.batchnorm1", "head.batchnorm2" };
+        const std::string_view last = wholebody ? "keypoint_head.final_layer" : "head.conv";
+        const uint64_t joints = wholebody ? Kinesis::Vision::wholebody_joint_count : Kinesis::Vision::joint_count;
+
         std::vector<TensorRequirement> specs;
         uint64_t channels = k_width;
-        for (const uint32_t layer : { 1U, 2U }) {
-            specs.push_back({ std::format("head.deconv{}.weight", layer), { channels, k_up, 4, 4 } });
+        for (size_t layer = 0; layer < 2; ++layer) {
+            specs.push_back({ std::format("{}.weight", transposed[layer]), { channels, k_up, 4, 4 } });
             for (const std::string_view name : { "weight", "bias", "running_mean", "running_var" }) {
-                specs.push_back({ std::format("head.batchnorm{}.{}", layer, name), { k_up } });
+                specs.push_back({ std::format("{}.{}", normed[layer], name), { k_up } });
             }
             channels = k_up;
         }
-        specs.push_back({ "head.conv.weight", { k_joints, k_up, 1, 1 } });
-        specs.push_back({ "head.conv.bias", { k_joints } });
+        specs.push_back({ std::format("{}.weight", last), { joints, k_up, 1, 1 } });
+        specs.push_back({ std::format("{}.bias", last), { joints } });
         return specs;
     }
 
@@ -170,7 +188,7 @@ namespace {
      * convolution of four times the channels followed by a pixel shuffle, and its batch normalisation folds
      * into the weights and a bias.
      */
-    PackedWeights fold_head(const PackedWeights& packed)
+    PackedWeights fold_head(const PackedWeights& packed, uint32_t joints)
     {
         constexpr std::array<std::array<int, 3>, 2> taps { { { 3, 1, -1 }, { -1, 2, 0 } } };
 
@@ -213,7 +231,7 @@ namespace {
             channels = k_up;
         }
         for (const size_t index : { 2 * k_transposed, 2 * k_transposed + 1 }) {
-            const size_t count = index == 2 * k_transposed ? static_cast<size_t>(k_joints) * k_up : k_joints;
+            const size_t count = index == 2 * k_transposed ? static_cast<size_t>(joints) * k_up : joints;
             const float* from = packed.values.data() + packed.offsets[index];
             folded.offsets.push_back(folded.values.size());
             folded.values.insert(folded.values.end(), from, from + count);
@@ -229,14 +247,22 @@ struct VitPoseModel::Impl {
     PackedWeights front;
     PackedWeights head;
     std::array<PackedWeights, k_blocks> blocks;
+    uint32_t joints;
+    size_t map_floats;
+    size_t point_stride;
+    size_t refined_stride;
     uint32_t people { 0 };
     uint32_t resident { 0 };
 
-    explicit Impl(const Kakshya::TensorSet& weights)
+    Impl(const Kakshya::TensorSet& weights, const Kakshya::TensorSet* wholebody)
         : runtime("VitPoseModel",
               GpuComputeConfig { .shader_path = TensorKernels::conv1d_shader, .workgroup_size = { TensorKernels::element_workgroup, 1, 1 }, .push_constant_size = sizeof(TensorKernels::Conv1dPC) },
               nullptr)
         , context(&runtime.context())
+        , joints(joints_of(wholebody))
+        , map_floats(static_cast<size_t>(joints) * k_cells)
+        , point_stride(whole_vec4(2ULL * joints))
+        , refined_stride(whole_vec4(3ULL * joints))
     {
         front = pack(weights, front_specs());
         const float* table = front.values.data() + front.offsets[PositionTable];
@@ -250,12 +276,12 @@ struct VitPoseModel::Impl {
         TensorKernels::upload_packed_weights(*context, 0, WeightsFront, front);
         front.values = std::vector<float> {};
 
-        head = fold_head(pack(weights, head_specs()));
+        head = fold_head(pack(wholebody ? *wholebody : weights, head_specs(wholebody != nullptr)), joints);
         TensorKernels::upload_packed_weights(*context, 0, WeightsHead, head);
         head.values = std::vector<float> {};
 
         for (uint32_t block = 0; block < k_blocks; ++block) {
-            blocks[block] = pack(weights, block_specs(block));
+            blocks[block] = pack(weights, block_specs(block, wholebody ? k_wholebody_expert : k_body_expert));
             TensorKernels::upload_packed_weights(*context, 0, WeightsBlock0 + block, blocks[block]);
             blocks[block].values = std::vector<float> {};
         }
@@ -286,9 +312,9 @@ struct VitPoseModel::Impl {
     {
         constexpr auto type = GpuBufferBinding::ElementType::FLOAT32;
         using Portal::Graphics::BufferUsageHint;
-        context->ensure_shared_buffer(0, Heatmaps, k_map_floats * count, type, BufferUsageHint::COMPUTE);
-        context->ensure_shared_buffer(0, Points, k_point_stride * count, type, BufferUsageHint::COMPUTE);
-        context->ensure_shared_buffer(0, Refined, k_refined_stride * count, type);
+        context->ensure_shared_buffer(0, Heatmaps, map_floats * count, type, BufferUsageHint::COMPUTE);
+        context->ensure_shared_buffer(0, Points, point_stride * count, type, BufferUsageHint::COMPUTE);
+        context->ensure_shared_buffer(0, Refined, refined_stride * count, type);
     }
 
     void append_person(std::vector<DependencyStage>& stages, uint64_t pixels, uint32_t person) const
@@ -342,12 +368,12 @@ struct VitPoseModel::Impl {
         up(k_width, k_grid_h, k_grid_w, features, UpWeight0, UpBias0, address(Upsampled));
         up(k_up, 2 * k_grid_h, 2 * k_grid_w, address(Upsampled), UpWeight1, UpBias1, address(Refinable));
 
-        const uint64_t maps = address(Heatmaps) + person * k_map_floats * sizeof(float);
-        const uint64_t points = address(Points) + person * k_point_stride * sizeof(float);
-        const uint64_t refined = address(Refined) + person * k_refined_stride * sizeof(float);
-        stages.push_back(TensorKernels::linear_stage(k_up, k_joints, address(Refinable), head_at(JointWeight), head_at(JointBias), maps, k_cells));
-        stages.push_back(TensorKernels::top_points_stage(k_joints, VitPoseModel::heatmap_height, VitPoseModel::heatmap_width, 1, maps, points));
-        stages.push_back(TensorKernels::refine_peaks_stage(k_joints, VitPoseModel::heatmap_height, VitPoseModel::heatmap_width, maps, points, refined));
+        const uint64_t maps = address(Heatmaps) + person * map_floats * sizeof(float);
+        const uint64_t points = address(Points) + person * point_stride * sizeof(float);
+        const uint64_t refined = address(Refined) + person * refined_stride * sizeof(float);
+        stages.push_back(TensorKernels::linear_stage(k_up, joints, address(Refinable), head_at(JointWeight), head_at(JointBias), maps, k_cells));
+        stages.push_back(TensorKernels::top_points_stage(joints, VitPoseModel::heatmap_height, VitPoseModel::heatmap_width, 1, maps, points));
+        stages.push_back(TensorKernels::refine_peaks_stage(joints, VitPoseModel::heatmap_height, VitPoseModel::heatmap_width, maps, points, refined));
     }
 
     void record(uint64_t pixels, uint32_t count)
@@ -366,26 +392,32 @@ struct VitPoseModel::Impl {
     }
 };
 
-std::string VitPoseModel::diagnose(const Kakshya::TensorSet& weights)
+std::string VitPoseModel::diagnose(const Kakshya::TensorSet& weights, const Kakshya::TensorSet* wholebody)
 {
     if (std::string why = TensorKernels::check_tensors(weights, front_specs()); !why.empty()) {
         return why;
     }
     for (uint32_t block = 0; block < k_blocks; ++block) {
-        if (std::string why = TensorKernels::check_tensors(weights, block_specs(block)); !why.empty()) {
+        const uint32_t expert = wholebody ? k_wholebody_expert : k_body_expert;
+        if (std::string why = TensorKernels::check_tensors(weights, block_specs(block, expert)); !why.empty()) {
             return why;
         }
     }
-    return TensorKernels::check_tensors(weights, head_specs());
+    return TensorKernels::check_tensors(wholebody ? *wholebody : weights, head_specs(wholebody != nullptr));
 }
 
-VitPoseModel::VitPoseModel(const Kakshya::TensorSet& weights)
+VitPoseModel::VitPoseModel(const Kakshya::TensorSet& weights, const Kakshya::TensorSet* wholebody)
 {
-    if (const std::string reason = diagnose(weights); !reason.empty()) {
+    if (const std::string reason = diagnose(weights, wholebody); !reason.empty()) {
         error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
             std::source_location::current(), "VitPoseModel: {}", reason);
     }
-    m_impl = std::make_unique<Impl>(weights);
+    m_impl = std::make_unique<Impl>(weights, wholebody);
+}
+
+uint32_t VitPoseModel::joint_count() const noexcept
+{
+    return m_impl->joints;
 }
 
 VitPoseModel::~VitPoseModel()
@@ -445,11 +477,13 @@ std::optional<std::vector<VitPoseModel::Joints>> VitPoseModel::collect()
     if (*count == 0) {
         return out;
     }
-    std::vector<float> raw(k_refined_stride * *count);
+    const size_t stride = m_impl->refined_stride;
+    std::vector<float> raw(stride * *count);
     m_impl->context->download_shared(0, Refined, raw.data(), raw.size() * sizeof(float));
     for (size_t person = 0; person < *count; ++person) {
-        const float* values = raw.data() + person * k_refined_stride;
-        for (size_t joint = 0; joint < k_joints; ++joint) {
+        const float* values = raw.data() + person * stride;
+        out[person].resize(m_impl->joints);
+        for (size_t joint = 0; joint < m_impl->joints; ++joint) {
             out[person][joint] = { values[3 * joint], values[3 * joint + 1], values[3 * joint + 2] };
         }
     }
@@ -468,9 +502,9 @@ std::vector<float> VitPoseModel::heatmaps(uint32_t person)
             std::source_location::current(), "VitPoseModel: the latest run had {} people, so there is no person {}",
             m_impl->people, person);
     }
-    std::vector<float> all(k_map_floats * (person + 1));
+    std::vector<float> all(m_impl->map_floats * (person + 1));
     m_impl->context->download_shared(0, Heatmaps, all.data(), all.size() * sizeof(float));
-    return { all.end() - static_cast<std::ptrdiff_t>(k_map_floats), all.end() };
+    return { all.end() - static_cast<std::ptrdiff_t>(m_impl->map_floats), all.end() };
 }
 
 } // namespace MayaFlux::Yantra

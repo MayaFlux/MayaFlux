@@ -307,6 +307,32 @@
         "spdx": "Apache-2.0",
         "notice": "tensors/vitpose_plus_small/MODEL_CARD.md"
       }
+    },
+    {
+      "id": "vitpose_plus_small_wholebody",
+      "description": "The 133 point COCO-WholeBody head of ViTPose++ small: body, feet, face and hands. It needs the vitpose_plus_small asset for the backbone; only the head of this file is read. Apache-2.0 as published. COCO-WholeBody terms are research and non commercial only; the licence tag does not address training data.",
+      "tags": ["vision", "pose"],
+      "source": {
+        "kind": "url"
+      },
+      "files": [
+        {
+          "url": "https://huggingface.co/CristianLazoQuispe/wholebodypose-weights/resolve/05f413371e19f49c7637a212bc7bdcf527272c28/vitpose/splitted_vitpose%2B_small_coco_wholebody_half.pth",
+          "to": "tensors/vitpose_plus_small_wholebody/vitpose_plus_small_wholebody.pth",
+          "sha256": "827d10b1aef3759c5aaeb790a4bfce75b86f136f8446f105c49e7cf327a26a4c",
+          "size_bytes": 48708456
+        },
+        {
+          "url": "https://huggingface.co/CristianLazoQuispe/wholebodypose-weights/resolve/05f413371e19f49c7637a212bc7bdcf527272c28/WEIGHTS_LICENSE.md",
+          "to": "tensors/vitpose_plus_small_wholebody/WEIGHTS_LICENSE.md",
+          "sha256": "c8d7148fe600accd90e8d8294171fa646d0c909e9b34efbcf5842710ee84ee8a",
+          "size_bytes": 1411
+        }
+      ],
+      "license": {
+        "spdx": "Apache-2.0",
+        "notice": "tensors/vitpose_plus_small_wholebody/WEIGHTS_LICENSE.md"
+      }
     }
   ]
 }

@@ -47,7 +47,7 @@ Kinesis::Vision::VisionAnalysis PoseMotionAnalyzer::analyze_motion(VisionAnalysi
         const auto ids = Kinesis::Vision::vision_values<uint32_t>(found, "id");
         const auto visible = Kinesis::Vision::vision_values<uint32_t>(found, "visible");
         const uint32_t id = ids.empty() ? 0U : ids.front();
-        const size_t joints = std::min(found.vertices.size(), Kinesis::Vision::joint_count);
+        const size_t joints = found.vertices.size();
         const auto seen_at = [&](size_t joint) { return joint < visible.size() && visible[joint] != 0U; };
 
         Person person;
@@ -55,7 +55,9 @@ Kinesis::Vision::VisionAnalysis PoseMotionAnalyzer::analyze_motion(VisionAnalysi
             person = std::move(known.mapped());
         }
 
-        std::array<glm::vec2, Kinesis::Vision::joint_count> placed {};
+        person.joints.resize(joints);
+        motion.velocity.assign(joints, std::nullopt);
+        std::vector<glm::vec2> placed(joints);
         for (size_t j = 0; j < joints; ++j) {
             const glm::vec2 position { found.vertices[j].position };
             auto& channel = person.joints[j];

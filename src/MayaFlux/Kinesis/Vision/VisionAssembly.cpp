@@ -291,7 +291,7 @@ void add_vision_poses(Kakshya::MeshAssemblyContainer& assembly,
     Kakshya::MeshAssemblyInsertion put(assembly);
 
     for (const auto& person : people) {
-        const size_t count = std::min(person.vertices.size(), joint_count);
+        const size_t count = std::min(person.vertices.size(), wholebody_joint_count);
         const auto visible = vision_values<uint32_t>(person, "visible");
         const auto seen = [&](size_t joint) { return joint < count && joint < visible.size() && visible[joint] != 0U; };
 
@@ -307,6 +307,7 @@ void add_vision_poses(Kakshya::MeshAssemblyContainer& assembly,
             }
         };
         connect(Kinesis::Vision::bones);
+        connect(Kinesis::Vision::wholebody_bones);
 
         const auto joint_source = put.add_points(person, "joints");
         const auto bone_source = put.add_points(std::move(bones), "bones");
