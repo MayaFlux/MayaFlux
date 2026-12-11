@@ -3,6 +3,7 @@
 #include "CompositeInsertion.hpp"
 
 #include "MayaFlux/Transitive/Reflect/DescribedBinding.hpp"
+#include "MayaFlux/Transitive/Reflect/EnumReflect.hpp"
 
 namespace MayaFlux::Kakshya {
 
@@ -293,6 +294,104 @@ struct CompositeFieldCodec<std::optional<T>> {
             return false;
         value = std::move(decoded);
         return true;
+    }
+};
+
+/** @brief An EnumByte is stored as its enum's underlying type. */
+template <typename E>
+struct CompositeFieldCodec<Reflect::EnumByte<E>> {
+    static bool add(CompositeLayout& layout, std::string name)
+    {
+        return CompositeFieldCodec<E>::add(layout, std::move(name));
+    }
+
+    static bool write(CompositeInsertion& insertion, size_t row,
+        std::string_view name, Reflect::EnumByte<E> value, std::string& error)
+    {
+        return CompositeFieldCodec<E>::write(insertion, row, name, static_cast<E>(value), error);
+    }
+
+    static bool read(const Composite& source, std::string_view name,
+        Reflect::EnumByte<E>& value, std::string& error)
+    {
+        E decoded {};
+        if (!CompositeFieldCodec<E>::read(source, name, decoded, error))
+            return false;
+        value = decoded;
+        return true;
+    }
+};
+
+/** @brief A fixed array is a list that must come back with exactly its N items. */
+template <typename T, size_t N>
+struct CompositeFieldCodec<std::array<T, N>> {
+    using List = CompositeFieldCodec<std::vector<T>>;
+
+    static bool add(CompositeLayout& layout, std::string name)
+    {
+        return List::add(layout, std::move(name));
+    }
+
+    static bool write(CompositeInsertion& insertion, size_t row,
+        std::string_view name, const std::array<T, N>& value, std::string& error)
+    {
+        return List::write(insertion, row, name, std::vector<T>(value.begin(), value.end()), error);
+    }
+
+    static bool read(const Composite& source, std::string_view name,
+        std::array<T, N>& value, std::string& error)
+    {
+        std::vector<T> decoded;
+        if (!List::read(source, name, decoded, error))
+            return false;
+        if (decoded.size() != N)
+            return detail::described_field_error(name, error);
+        std::ranges::move(decoded, value.begin());
+        return true;
+    }
+};
+
+/** @brief A pair is a compound with the fields "first" and "second". */
+template <typename A, typename B>
+struct CompositeFieldCodec<std::pair<A, B>> {
+    static CompositeLayout item_layout()
+    {
+        CompositeLayout layout;
+        CompositeFieldCodec<A>::add(layout, "first");
+        CompositeFieldCodec<B>::add(layout, "second");
+        return layout;
+    }
+
+    static bool add(CompositeLayout& layout, std::string name)
+    {
+        return layout.add_compound_field(std::move(name), item_layout());
+    }
+
+    static bool write(CompositeInsertion& insertion, size_t row,
+        std::string_view name, const std::pair<A, B>& value, std::string& error)
+    {
+        CompositeArray nested(item_layout());
+        CompositeInsertion nested_insertion(nested);
+        const size_t nested_row = nested_insertion.append();
+        if (!CompositeFieldCodec<A>::write(nested_insertion, nested_row, "first", value.first, error)
+            || !CompositeFieldCodec<B>::write(nested_insertion, nested_row, "second", value.second, error))
+            return false;
+        return insertion.set_compound(row, name, *nested.at(nested_row))
+            || detail::described_field_error(name, error);
+    }
+
+    static bool read(const Composite& source, std::string_view name,
+        std::pair<A, B>& value, std::string& error)
+    {
+        const auto* nested = source.compound(name);
+        static const CompositeLayout expected = item_layout();
+        if (!nested || nested->size() != 1
+            || !nested->layout().same_structure(expected))
+            return detail::described_field_error(name, error);
+        const auto record = nested->at(0);
+        return record
+            && CompositeFieldCodec<A>::read(*record, "first", value.first, error)
+            && CompositeFieldCodec<B>::read(*record, "second", value.second, error);
     }
 };
 

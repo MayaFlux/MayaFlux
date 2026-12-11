@@ -477,6 +477,18 @@ std::shared_ptr<const void> SharedSlot::hold() const
     return m_cell->allocation;
 }
 
+std::function<bool(std::span<std::byte>)> SharedSlot::reader() const
+{
+    if (!*this)
+        return {};
+    return [allocation = m_cell->allocation, recording = m_cell->recording](std::span<std::byte> destination) {
+        if (destination.size() > allocation->slot.allocated_bytes)
+            return false;
+        read_slot(recording.get(), allocation->slot, destination.data(), destination.size());
+        return true;
+    };
+}
+
 struct GpuResourceManager::SharedBuffers {
     std::map<std::pair<uint32_t, size_t>, std::shared_ptr<SharedCell>> cells;
 };

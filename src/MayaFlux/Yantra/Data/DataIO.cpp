@@ -13,6 +13,7 @@ const Facet<std::shared_ptr<F>>& container_key()
 template MAYAFLUX_API const Facet<std::shared_ptr<Kakshya::SignalSourceContainer>>& container_key<Kakshya::SignalSourceContainer>();
 template MAYAFLUX_API const Facet<std::shared_ptr<Kakshya::CompositeContainer>>& container_key<Kakshya::CompositeContainer>();
 template MAYAFLUX_API const Facet<std::shared_ptr<Kakshya::TensorContainer>>& container_key<Kakshya::TensorContainer>();
+template MAYAFLUX_API const Facet<std::shared_ptr<Kakshya::MeshAssemblyContainer>>& container_key<Kakshya::MeshAssemblyContainer>();
 
 const Facet<std::vector<std::pair<std::pair<size_t, size_t>, std::pair<size_t, size_t>>>>& laid_from()
 {

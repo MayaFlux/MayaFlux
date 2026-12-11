@@ -61,6 +61,8 @@ public:
         /** @brief The Datum it takes and the Datum it gives. */
         std::type_index input { typeid(void) };
         std::type_index output { typeid(void) };
+        /** @brief Every Datum a binding of it takes: input, then those of its other forms. */
+        std::vector<std::type_index> inputs;
         OperationType kind { OperationType::CUSTOM };
         /** @brief Files its default settings read, such as network weights. Empty for most. */
         std::vector<std::string> assets;
@@ -120,25 +122,36 @@ public:
         requires requires { typename Op::supports; }
     OperationRegistry& add(int priority = 50, std::vector<std::string> assets = {})
     {
-        const std::type_index type { typeid(Op) };
-        if (std::ranges::find(m_added, type) != m_added.end()) {
-            return *this;
-        }
-        m_added.push_back(type);
-        const bool listed = std::ranges::any_of(m_entries, [type](const Entry& entry) { return entry.type == type; });
-        Op::supports::each([&]<typename Config>() {
-            using Selection = selection_t<Config>;
-            if constexpr (std::is_void_v<Selection>) {
-                record<Op, Config>({}, {}, priority);
-            } else {
-                catalog_impl<Selection, Op, Config>(std::nullopt, {}, priority);
-            }
-        });
-        if (!listed) {
-            const auto added = std::ranges::find(m_entries, type, &Entry::type);
-            added->assets = std::move(assets);
-        }
-        return *this;
+        return add_class<Op>(priority, std::move(assets));
+    }
+
+    /**
+     * @brief As add(), for one class that takes several kinds of data.
+     *
+     * Op is the implementation a binding holds: its instance, its configs and its typed
+     * operation. Forms are the same class over other data. The binding also takes what they
+     * take, picking one by the type of the input, and runs it with the settings Op holds
+     * then. Selections, rules and bindings are counted as if Op had been added alone.
+     *
+     * Settings and context parameters reach a form from Op. Dependencies of Op do not, and
+     * a matrix or pipeline given Binding::operation takes only what Op takes.
+     *
+     * @tparam Op Shown implementation.
+     * @tparam Forms Instantiations of the same class, each taking its own data, none stateful.
+     *
+     * @code
+     * registry.add_forms<MathematicalTransformer<>, MathematicalTransformer<Tensor>>();
+     * @endcode
+     */
+    template <typename Op, typename... Forms>
+        requires(sizeof...(Forms) > 0 && requires { typename Op::supports; })
+    OperationRegistry& add_forms(int priority = 50)
+    {
+        static_assert((std::same_as<typename Forms::supports, typename Op::supports> && ...),
+            "The forms of an operation accept the same configs");
+        static_assert(!stateful_v<Op> && (!stateful_v<Forms> && ...),
+            "A stateful operation cannot have forms, as its state would split between them");
+        return add_class<Op, Forms...>(priority, {});
     }
 
     /** @brief Construct all registered implementations accepting this signature and config type. */
@@ -155,7 +168,31 @@ public:
     }
 
 private:
-    template <typename E, typename Op, typename Config>
+    template <typename Op, typename... Forms>
+    OperationRegistry& add_class(int priority, std::vector<std::string> assets)
+    {
+        const std::type_index type { typeid(Op) };
+        if (std::ranges::find(m_added, type) != m_added.end()) {
+            return *this;
+        }
+        m_added.push_back(type);
+        const bool listed = std::ranges::any_of(m_entries, [type](const Entry& entry) { return entry.type == type; });
+        Op::supports::each([&]<typename Config>() {
+            using Selection = selection_t<Config>;
+            if constexpr (std::is_void_v<Selection>) {
+                record<Op, Config, Forms...>({}, {}, priority);
+            } else {
+                catalog_impl<Selection, Op, Config, Forms...>(std::nullopt, {}, priority);
+            }
+        });
+        if (!listed) {
+            const auto added = std::ranges::find(m_entries, type, &Entry::type);
+            added->assets = std::move(assets);
+        }
+        return *this;
+    }
+
+    template <typename E, typename Op, typename Config, typename... Forms>
     OperationRegistry& catalog_impl(std::optional<E> only,
         std::function<std::shared_ptr<Op>(Config)> factory, int priority)
     {
@@ -169,7 +206,7 @@ private:
                 };
             }
         }
-        record<Op, Config>(std::move(prepare), factory, priority);
+        record<Op, Config, Forms...>(std::move(prepare), factory, priority);
         m_registrations.push_back(
             [only, factory = std::move(factory), priority](
                 const ComputationSignature& signature, const OperationConfig* supplied) -> std::optional<Binding> {
@@ -198,7 +235,7 @@ private:
                         std::source_location::current(),
                         "Catalog a single enum selection for an implementation without a method selector");
                 }
-                return bind<Op>(construct<Op, Config>(factory, std::move(config)), priority);
+                return bind<Op, Forms...>(construct<Op, Config>(factory, std::move(config)), priority);
             });
         return *this;
     }
@@ -245,7 +282,56 @@ private:
         return operation;
     }
 
-    template <typename Op>
+    template <typename Form>
+    [[nodiscard]] static bool form_takes(const std::shared_ptr<Form>& form, const std::any& input)
+    {
+        using Input = std::remove_cvref_t<decltype(std::declval<typename Form::input_type>().data)>;
+        using Output = std::remove_cvref_t<decltype(std::declval<typename Form::output_type>().data)>;
+        const auto* typed = std::any_cast<typename Form::input_type>(&input);
+        const std::shared_ptr<ComputeOperation<Input, Output>> base = form;
+        return typed && base->validate_input(*typed);
+    }
+
+    /**
+     * @brief Run a form on an input of its type, with the settings the shown implementation holds.
+     * @return Whether the input is of the form's type.
+     */
+    template <typename Shown, typename Form>
+    static bool run_form(const std::shared_ptr<Shown>& shown, const std::shared_ptr<Form>& form,
+        const std::any& input, const ExecutionContext& ctx, std::any& answer)
+    {
+        using Input = std::remove_cvref_t<decltype(std::declval<typename Form::input_type>().data)>;
+        using Output = std::remove_cvref_t<decltype(std::declval<typename Form::output_type>().data)>;
+        const auto* typed = std::any_cast<typename Form::input_type>(&input);
+        if (!typed) {
+            return false;
+        }
+        const std::shared_ptr<ComputeOperation<Input, Output>> base = form;
+        apply_context_parameters(shown, ctx);
+        base->merge_config(shown->stored_facets());
+        base->set_last_execution_context(ctx);
+        answer = base->apply_operation(*typed);
+        return true;
+    }
+
+    /** @brief Make a binding of the shown implementation take what its other forms take too. */
+    template <typename... Forms, typename Shown>
+    static void take_forms(Binding& binding, const std::shared_ptr<Shown>& shown)
+    {
+        const std::tuple forms { std::make_shared<Forms>()... };
+        binding.matcher = [forms, own = std::move(binding.matcher)](const std::any& input, const ExecutionContext& ctx) {
+            return own(input, ctx)
+                || std::apply([&](const auto&... form) { return (form_takes(form, input) || ...); }, forms);
+        };
+        binding.executor = [shown, forms, own = std::move(binding.executor)](const std::any& input, const ExecutionContext& ctx) -> std::any {
+            std::any answer;
+            const bool other = std::apply(
+                [&](const auto&... form) { return (run_form(shown, form, input, ctx, answer) || ...); }, forms);
+            return other ? answer : own(input, ctx);
+        };
+    }
+
+    template <typename Op, typename... Forms>
     static Binding bind(std::shared_ptr<Op> operation, int priority)
     {
         using Input = std::remove_cvref_t<decltype(std::declval<typename Op::input_type>().data)>;
@@ -253,7 +339,8 @@ private:
         std::any instance = operation;
         std::shared_ptr<ComputeOperation<Input, Output>> base = operation;
         std::any held = base;
-        return Binding {
+        std::shared_ptr<Op> shown = operation;
+        Binding binding {
             .type = std::type_index(typeid(Op)),
             .matcher = [base](const std::any& input, const ExecutionContext&) {
                 const auto* typed = std::any_cast<typename Op::input_type>(&input);
@@ -272,6 +359,10 @@ private:
             .operation = std::move(held),
             .records = &records_of<Op>,
         };
+        if constexpr (sizeof...(Forms) > 0) {
+            take_forms<Forms...>(binding, shown);
+        }
+        return binding;
     }
 
     template <typename Op>
@@ -290,7 +381,7 @@ private:
         }
     }
 
-    template <typename Op, typename Config>
+    template <typename Op, typename Config, typename... Forms>
     void record(std::function<void(Config&)> prepare, std::function<std::shared_ptr<Op>(Config)> factory, int priority)
     {
         const std::type_index type { typeid(Op) };
@@ -302,6 +393,7 @@ private:
             .type = type,
             .input = std::type_index(typeid(typename Op::input_type)),
             .output = std::type_index(typeid(typename Op::output_type)),
+            .inputs = { std::type_index(typeid(typename Op::input_type)), std::type_index(typeid(typename Forms::input_type))... },
             .kind = kind_of<Op>(),
             .make = [prepare = std::move(prepare), factory = std::move(factory), priority]() -> std::pair<Binding, AccessorTree> {
                 Config settings {};
@@ -313,7 +405,7 @@ private:
                 if constexpr (requires { typename Op::supports; }) {
                     controls = MayaFlux::config(operation);
                 }
-                return { bind<Op>(std::move(operation), priority), std::move(controls) };
+                return { bind<Op, Forms...>(std::move(operation), priority), std::move(controls) };
             },
         });
     }

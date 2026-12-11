@@ -2,6 +2,7 @@
 
 #include "GpuDispatchCore.hpp"
 
+#include "MayaFlux/Kakshya/Semantic/TensorContainer.hpp"
 #include "MayaFlux/Portal/Forma/Plot/SeriesSource.hpp"
 
 namespace MayaFlux::Yantra {
@@ -66,6 +67,74 @@ template <typename Owner>
     const Owner& owner, uint32_t set, size_t binding, size_t records, size_t width = 1)
 {
     return shared_series(owner.shared_slot(set, binding), records, width);
+}
+
+/**
+ * @brief A shared buffer as a tensor container of the given shape, held on the device.
+ *
+ * The element type is the one the owner declared for the buffer, VEC2_U32 being the eight
+ * bytes of a double. Nothing is copied: the container reads the buffer when the host asks
+ * for values, and holds the allocation.
+ *
+ * @param slot  The buffer.
+ * @param shape Sizes of the axes, contiguous. Empty for one axis of every element.
+ * @param name  Optional tensor name.
+ * @return Null when the slot is empty, holds a type with no tensor element, or is smaller
+ *         than the shape.
+ */
+[[nodiscard]] inline std::shared_ptr<Kakshya::TensorContainer> shared_tensor(
+    const SharedSlot& slot, std::vector<uint64_t> shape = {}, std::string name = {})
+{
+    const auto info = slot.info();
+    if (!info) {
+        return nullptr;
+    }
+
+    Kakshya::TensorDType dtype;
+    size_t count = info->element_count;
+    switch (info->element_type) {
+    case GpuBufferBinding::ElementType::FLOAT32:
+        dtype = Kakshya::TensorDType::of<float>();
+        break;
+    case GpuBufferBinding::ElementType::FLOAT64:
+        dtype = Kakshya::TensorDType::of<double>();
+        break;
+    case GpuBufferBinding::ElementType::VEC2_U32:
+        dtype = Kakshya::TensorDType::of<double>();
+        break;
+    case GpuBufferBinding::ElementType::UINT32:
+        dtype = Kakshya::TensorDType::of<uint32_t>();
+        break;
+    case GpuBufferBinding::ElementType::INT32:
+        dtype = Kakshya::TensorDType::of<int32_t>();
+        break;
+    default:
+        return nullptr;
+    }
+
+    if (shape.empty()) {
+        shape.push_back(count);
+    }
+    auto spec = Kakshya::TensorSpec::contiguous(dtype, std::move(shape), std::move(name));
+    const auto wanted = spec.element_count();
+    auto read = slot.reader();
+    if (!wanted || *wanted > count || !read) {
+        return nullptr;
+    }
+
+    return Kakshya::TensorContainer::holding(std::move(spec),
+        { .address = slot.address(), .keep = slot.hold(), .read = std::move(read) });
+}
+
+/**
+ * @brief The shared buffer of an owner as a held tensor container, as shared_tensor.
+ */
+template <typename Owner>
+    requires requires(const Owner& owner) { owner.shared_slot(0U, size_t {}); }
+[[nodiscard]] std::shared_ptr<Kakshya::TensorContainer> shared_tensor(
+    const Owner& owner, uint32_t set, size_t binding, std::vector<uint64_t> shape = {}, std::string name = {})
+{
+    return shared_tensor(owner.shared_slot(set, binding), std::move(shape), std::move(name));
 }
 
 /**

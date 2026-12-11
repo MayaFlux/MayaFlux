@@ -3,6 +3,7 @@
 #include "MayaFlux/Kakshya/NDData/TensorInsertion.hpp"
 #include "MayaFlux/Kakshya/SemanticContainer.hpp"
 #include "MayaFlux/Kakshya/Region/RegionGroup.hpp"
+#include "MayaFlux/Transitive/Memory/SeqLock.hpp"
 
 namespace MayaFlux::Kakshya {
 
@@ -10,6 +11,20 @@ namespace MayaFlux::Kakshya {
  * @brief Key for a cached TensorData held by a RegionSegment.
  */
 MAYAFLUX_API const Facet<TensorData>& tensor_cache();
+
+/**
+ * @struct TensorDeviceMemory
+ * @brief A tensor's elements in device memory: where they are, what keeps them, and how
+ *        the host reads them.
+ */
+struct TensorDeviceMemory {
+    /** Device address of element zero, or zero when there is none. */
+    uint64_t address { 0 };
+    /** Whatever must stay alive while the address is read. */
+    std::shared_ptr<const void> keep;
+    /** Copies the elements into host memory, waiting for what writes them. False when it cannot. */
+    std::function<bool(std::span<std::byte>)> read;
+};
 
 /**
  * @class TensorContainer
@@ -34,12 +49,22 @@ MAYAFLUX_API const Facet<TensorData>& tensor_cache();
  * auto rows = container.get_region_data(Region({ 0, 0 }, { 9, 1 }));
  * @endcode
  *
+ * A container made by holding() has its elements in device memory and no host copy until
+ * something asks for the values: the first such call reads them, once. Its dimensions and
+ * counts are known without reading.
+ *
  * @note Views borrow the container's storage. Replacing the tensor through
  * insert() or clear() invalidates them.
  */
 class MAYAFLUX_API TensorContainer : public SemanticContainer<TensorData> {
 public:
     ~TensorContainer() override;
+
+    /** @brief A copy of the tensor and region groups. A held tensor is read first. */
+    TensorContainer(const TensorContainer& other);
+
+    /** @brief As the copy constructor. */
+    TensorContainer& operator=(const TensorContainer& other);
 
     /**
      * @brief Take ownership of a tensor.
@@ -53,17 +78,46 @@ public:
      */
     explicit TensorContainer(TensorSpec spec);
 
-    /** @brief Borrow the tensor. */
-    [[nodiscard]] const TensorData& get_data() const noexcept { return m_data; }
+    /**
+     * @brief A container of a tensor that stays in device memory until the host reads it.
+     *
+     * Nothing is copied. Whoever wrote the memory may write it again, and a read after
+     * that holds the newer values: copy the tensor to keep one.
+     *
+     * @param spec Layout of the elements: contiguous, from element zero of the memory.
+     * @param memory Where they are. Its read must be set.
+     * @return Null for a spec that is not contiguous and consistent, or memory without a read.
+     */
+    [[nodiscard]] static std::shared_ptr<TensorContainer> holding(TensorSpec spec, TensorDeviceMemory memory);
 
-    /** @brief Create an insertion adapter for the tensor. */
-    [[nodiscard]] TensorInsertion insert() noexcept { return TensorInsertion(m_data); }
+    /** @brief Whether the elements are in device memory and the host has not replaced them. */
+    [[nodiscard]] bool is_held() const noexcept { return m_device.has_value(); }
+
+    /** @brief Device address of element zero of a held tensor, otherwise zero. */
+    [[nodiscard]] uint64_t device_address() const noexcept { return m_device ? m_device->address : 0; }
+
+    /** @brief What keeps a held tensor's memory alive, otherwise null. */
+    [[nodiscard]] std::shared_ptr<const void> device_hold() const noexcept { return m_device ? m_device->keep : nullptr; }
+
+    /** @brief Borrow the tensor. A held tensor is read into host memory first. */
+    [[nodiscard]] const TensorData& get_data() const noexcept
+    {
+        ensure_host();
+        return m_data;
+    }
+
+    /** @brief Create an insertion adapter for the tensor. A held tensor becomes a host one. */
+    [[nodiscard]] TensorInsertion insert() noexcept
+    {
+        claim_host();
+        return TensorInsertion(m_data);
+    }
 
     /**
      * @brief Borrow the whole tensor.
      * @return Access view, or std::nullopt when the container holds nothing valid.
      */
-    [[nodiscard]] std::optional<TensorAccess> view() const { return m_data.access(); }
+    [[nodiscard]] std::optional<TensorAccess> view() const { return get_data().access(); }
 
     /**
      * @brief Borrow the box a Region selects, without copying.
@@ -146,7 +200,20 @@ public:
     [[nodiscard]] bool has_data() const override { return get_total_elements() > 0; }
 
 private:
-    TensorData m_data;
+    /** @brief The layout of the tensor, known without reading a held one. */
+    [[nodiscard]] const TensorSpec& spec() const noexcept { return m_device ? m_device_spec : m_data.spec(); }
+
+    /** @brief Read a held tensor into m_data, once. */
+    void ensure_host() const noexcept;
+
+    /** @brief Read a held tensor and let go of the device memory, before the host writes. */
+    void claim_host() noexcept;
+
+    mutable TensorData m_data;
+    std::optional<TensorDeviceMemory> m_device;
+    TensorSpec m_device_spec;
+    mutable std::atomic<bool> m_host_stale { false };
+    mutable Memory::Seqlock m_read_lock;
 };
 
 }

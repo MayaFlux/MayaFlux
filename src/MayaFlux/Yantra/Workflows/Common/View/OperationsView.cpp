@@ -52,7 +52,7 @@ namespace {
     /** The class held by a Datum, as it is written. */
     std::string data_name(std::type_index datum)
     {
-        const std::array<std::pair<std::type_index, std::string_view>, 11> known { {
+        const std::array<std::pair<std::type_index, std::string_view>, 13> known { {
             { typeid(Datum<Data>), "DataVariant" },
             { typeid(Datum<Container>), "container" },
             { typeid(Datum<Eigen::MatrixXd>), "MatrixXd" },
@@ -64,6 +64,8 @@ namespace {
             { typeid(Datum<Kakshya::CompositeArray>), "CompositeArray" },
             { typeid(Datum<Kakshya::DataVariant>), "one DataVariant" },
             { typeid(Datum<Tensor>), "TensorContainer" },
+            { typeid(Datum<std::shared_ptr<Kakshya::CompositeContainer>>), "CompositeContainer" },
+            { typeid(Datum<std::shared_ptr<Kakshya::MeshAssemblyContainer>>), "mesh assembly" },
         } };
         const auto found = std::ranges::find(known, datum, &std::pair<std::type_index, std::string_view>::first);
         return found == known.end() ? "other" : std::string(found->second);
@@ -292,7 +294,9 @@ namespace {
     {
         std::string out;
         for (const auto& form : forms) {
-            out += (out.empty() ? "" : " or ") + data_name(form.input);
+            for (const auto input : form.inputs) {
+                out += (out.empty() ? "" : " or ") + data_name(input);
+            }
         }
         return out;
     }
@@ -648,7 +652,8 @@ std::any OperationsView::step(std::vector<Form>& forms, const std::any& previous
     AccessorTree& records)
 {
     const auto form_taking = [&forms](std::type_index wanted) {
-        return std::ranges::find_if(forms, [wanted](const Form& held) { return held.entry.input == wanted; });
+        return std::ranges::find_if(forms,
+            [wanted](const Form& held) { return std::ranges::contains(held.entry.inputs, wanted); });
     };
 
     std::any given;

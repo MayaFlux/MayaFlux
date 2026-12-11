@@ -52,6 +52,16 @@ public:
     /** @brief A hold on the current memory, for a reader of the address. See GpuResourceManager::shared_hold. */
     [[nodiscard]] std::shared_ptr<const void> hold() const;
 
+    /**
+     * @brief Reads the current memory from its start into host memory, as download_shared does.
+     *
+     * Each call waits for what was recorded into the buffer. The reader holds the memory, and
+     * keeps reading it when the owner later replaces the buffer.
+     *
+     * @return Empty when there is no buffer. The reader answers false for more bytes than it holds.
+     */
+    [[nodiscard]] std::function<bool(std::span<std::byte>)> reader() const;
+
 private:
     friend class GpuResourceManager;
 

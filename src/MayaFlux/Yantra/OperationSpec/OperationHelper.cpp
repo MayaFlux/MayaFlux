@@ -418,6 +418,211 @@ NumericChannels OperationHelper::extract_tensor_channels(const Kakshya::TensorDa
     return NumericChannels { std::move(spans), std::move(owner) };
 }
 
+namespace {
+
+    template <typename T>
+    constexpr size_t field_components = 1;
+
+    template <GlmType T>
+    constexpr size_t field_components<T> = static_cast<size_t>(T::length());
+
+    /**
+     * @brief Call visit with the field's type when it is one read as channels.
+     * @return Whether it was.
+     */
+    template <typename... Types, typename Visit>
+    bool visit_field_of(const Kakshya::CompositeField& field, Visit&& visit)
+    {
+        return ((field.type == typeid(Types) ? (visit.template operator()<Types>(), true) : false) || ...);
+    }
+
+    template <typename Visit>
+    bool visit_numeric_field(const Kakshya::CompositeField& field, Visit&& visit)
+    {
+        return visit_field_of<int8_t, int16_t, int32_t, int64_t, uint8_t, uint16_t, uint32_t, uint64_t,
+            float, double, glm::vec2, glm::vec3, glm::vec4>(field, std::forward<Visit>(visit));
+    }
+
+    NumericChannels owning_channels(std::vector<std::vector<double>> columns)
+    {
+        auto owner = std::make_shared<std::vector<std::vector<double>>>(std::move(columns));
+        NumericChannels::Spans spans;
+        spans.reserve(owner->size());
+        for (auto& column : *owner) {
+            spans.emplace_back(column.data(), column.size());
+        }
+        return NumericChannels { std::move(spans), std::move(owner) };
+    }
+
+    size_t common_length(const std::vector<std::vector<double>>& channels)
+    {
+        const size_t length = channels.empty() ? 0 : channels.front().size();
+        for (const auto& channel : channels) {
+            if (channel.size() != length) {
+                error<std::runtime_error>(Journal::Component::Yantra, Journal::Context::Runtime,
+                    std::source_location::current(), "Channels of one length are needed, got {} and {}", length, channel.size());
+            }
+        }
+        return length;
+    }
+
+    /**
+     * @brief Call visit with every vertex position held by an assembly's sources, in source order.
+     */
+    template <typename Data, typename Visit>
+    void for_each_position(Data& data, Visit&& visit)
+    {
+        for (auto& source : data.sources) {
+            if (auto* spatial = std::get_if<Kakshya::SpatialData>(&source.geometry)) {
+                for (auto& vertex : spatial->vertices) {
+                    visit(reinterpret_cast<std::conditional_t<std::is_const_v<Data>, const std::byte*, std::byte*>>(&vertex.position));
+                }
+            } else if (auto* mesh = std::get_if<Kakshya::MeshData>(&source.geometry)) {
+                auto* bytes = std::get_if<std::vector<uint8_t>>(&mesh->vertex_variant);
+                const auto word = mesh->layout.find_word_offset(Kakshya::DataModality::VERTEX_POSITIONS_3D);
+                const size_t stride = mesh->layout.stride_bytes;
+                if (!bytes || !word || stride == 0) {
+                    continue;
+                }
+                for (size_t at = *word * sizeof(float); at + sizeof(glm::vec3) <= bytes->size(); at += stride) {
+                    visit(reinterpret_cast<std::conditional_t<std::is_const_v<Data>, const std::byte*, std::byte*>>(bytes->data() + at));
+                }
+            }
+        }
+    }
+
+} // namespace
+
+NumericChannels OperationHelper::extract_composite_channels(const Kakshya::CompositeArray& records)
+{
+    const size_t rows = records.size();
+    if (rows == 0) {
+        return NumericChannels {};
+    }
+
+    std::vector<std::vector<double>> columns;
+    for (const auto& field : records.layout().fields()) {
+        visit_numeric_field(field, [&]<typename T>() {
+            const size_t first = columns.size();
+            columns.resize(first + field_components<T>, std::vector<double>(rows, 0.0));
+            for (size_t row = 0; row < rows; ++row) {
+                const auto element = records.at(row);
+                const auto value = element ? element->template get<T>(field.name) : std::nullopt;
+                if (!value) {
+                    continue;
+                }
+                if constexpr (GlmType<T>) {
+                    for (size_t c = 0; c < field_components<T>; ++c) {
+                        columns[first + c][row] = static_cast<double>((*value)[static_cast<int>(c)]);
+                    }
+                } else {
+                    columns[first][row] = static_cast<double>(*value);
+                }
+            }
+        });
+    }
+
+    return columns.empty() ? NumericChannels {} : owning_channels(std::move(columns));
+}
+
+Kakshya::CompositeArray OperationHelper::composite_from_channels(
+    const std::vector<std::vector<double>>& channels, const Kakshya::CompositeArray& source)
+{
+    const size_t rows = common_length(channels);
+    const bool same_records = rows == source.size();
+
+    Kakshya::CompositeArray records = same_records ? Kakshya::CompositeArray(source)
+                                                   : Kakshya::CompositeArray(source.layout());
+    if (!same_records) {
+        for (size_t row = 0; row < rows; ++row) {
+            records.append();
+        }
+    }
+
+    size_t column = 0;
+    for (const auto& field : source.layout().fields()) {
+        visit_numeric_field(field, [&]<typename T>() {
+            const size_t first = column;
+            column += field_components<T>;
+            if (column > channels.size() || (std::integral<T> && same_records)) {
+                return;
+            }
+            for (size_t row = 0; row < rows; ++row) {
+                if (same_records && !source.at(row)->has(field.name)) {
+                    continue;
+                }
+                T value {};
+                if constexpr (GlmType<T>) {
+                    for (size_t c = 0; c < field_components<T>; ++c) {
+                        value[static_cast<int>(c)] = static_cast<float>(channels[first + c][row]);
+                    }
+                } else if constexpr (std::integral<T>) {
+                    value = static_cast<T>(std::clamp(std::round(channels[first][row]),
+                        static_cast<double>(std::numeric_limits<T>::lowest()),
+                        static_cast<double>(std::numeric_limits<T>::max())));
+                } else {
+                    value = static_cast<T>(channels[first][row]);
+                }
+                records.set(row, field.name, value);
+            }
+        });
+    }
+
+    if (column != channels.size()) {
+        error<std::runtime_error>(Journal::Component::Yantra, Journal::Context::Runtime, std::source_location::current(),
+            "{} channels were given for records that read as {}", channels.size(), column);
+    }
+    return records;
+}
+
+NumericChannels OperationHelper::extract_assembly_positions(
+    const std::shared_ptr<Kakshya::MeshAssemblyContainer>& assembly)
+{
+    if (!assembly) {
+        error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::Runtime,
+            std::source_location::current(), "Cannot extract positions from null MeshAssemblyContainer");
+    }
+
+    std::vector<std::vector<double>> columns(3);
+    for_each_position(assembly->get_data(), [&columns](const std::byte* at) {
+        glm::vec3 position;
+        std::memcpy(&position, at, sizeof(position));
+        for (int c = 0; c < 3; ++c) {
+            columns[static_cast<size_t>(c)].push_back(static_cast<double>(position[c]));
+        }
+    });
+
+    return columns.front().empty() ? NumericChannels {} : owning_channels(std::move(columns));
+}
+
+std::shared_ptr<Kakshya::MeshAssemblyContainer> OperationHelper::assembly_from_positions(
+    const std::vector<std::vector<double>>& channels, const DataStructureInfo& structure_info)
+{
+    if (!structure_info.assembly_source) {
+        error<std::runtime_error>(Journal::Component::Yantra, Journal::Context::Runtime, std::source_location::current(),
+            "A mesh assembly cannot be built from channels without the assembly they were read from");
+    }
+    const size_t length = common_length(channels);
+
+    Kakshya::MeshAssemblyData data = structure_info.assembly_source->get_data();
+    size_t vertex = 0;
+    for_each_position(data, [&](std::byte* at) {
+        if (channels.size() == 3 && vertex < length) {
+            const glm::vec3 position(static_cast<float>(channels[0][vertex]),
+                static_cast<float>(channels[1][vertex]), static_cast<float>(channels[2][vertex]));
+            std::memcpy(at, &position, sizeof(position));
+        }
+        ++vertex;
+    });
+
+    if (channels.size() != 3 || vertex != length) {
+        error<std::runtime_error>(Journal::Component::Yantra, Journal::Context::Runtime, std::source_location::current(),
+            "{} channels of {} values were given for an assembly of {} vertices, which reads as 3",
+            channels.size(), length, vertex);
+    }
+    return std::make_shared<Kakshya::MeshAssemblyContainer>(std::move(data));
+}
+
 std::shared_ptr<Kakshya::TensorContainer> OperationHelper::tensor_from_channels(
     const std::vector<std::vector<double>>& channels, const DataStructureInfo& structure_info)
 {
