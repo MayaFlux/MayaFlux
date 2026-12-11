@@ -1,5 +1,6 @@
 #pragma once
 
+#include "MayaFlux/Kakshya/NDData/CompositeDescribe.hpp"
 #include "MayaFlux/Yantra/Data/DataIO.hpp"
 
 namespace MayaFlux::Yantra {
@@ -19,6 +20,125 @@ namespace detail {
     struct datum_data<Datum<T>> {
         using type = T;
     };
+
+    template <typename>
+    struct member_of;
+
+    template <typename Value, typename Record>
+    struct member_of<Value Record::*> {
+        using record_type = Record;
+    };
+
+    template <typename>
+    inline constexpr bool is_optional_member_v = false;
+    template <typename T>
+    inline constexpr bool is_optional_member_v<std::optional<T>> = true;
+
+    template <typename>
+    inline constexpr bool is_vector_member_v = false;
+    template <typename T>
+    inline constexpr bool is_vector_member_v<std::vector<T>> = true;
+
+    template <typename>
+    inline constexpr bool is_array_member_v = false;
+    template <typename T, size_t N>
+    inline constexpr bool is_array_member_v<std::array<T, N>> = true;
+
+    template <typename>
+    inline constexpr bool is_pair_member_v = false;
+    template <typename A, typename B>
+    inline constexpr bool is_pair_member_v<std::pair<A, B>> = true;
+
+    /**
+     * @brief Items as Composite records: a described struct a record each, a pair as the
+     *        fields "first" and "second", anything else as the field "value".
+     */
+    template <typename T>
+    [[nodiscard]] Kakshya::CompositeArray member_records(std::span<const T> items)
+    {
+        const auto layout = [] {
+            if constexpr (Reflect::Described<T>) {
+                return Kakshya::described_composite_layout<T>();
+            } else if constexpr (is_pair_member_v<T>) {
+                return Kakshya::CompositeFieldCodec<T>::item_layout();
+            } else {
+                Kakshya::CompositeLayout values;
+                Kakshya::CompositeFieldCodec<T>::add(values, "value");
+                return values;
+            }
+        }();
+
+        Kakshya::CompositeArray records(layout);
+        Kakshya::CompositeInsertion insertion(records);
+        std::string failed;
+        for (const T& item : items) {
+            const size_t row = insertion.append();
+            bool written = false;
+            if constexpr (Reflect::Described<T>) {
+                written = Kakshya::write_described(insertion, row, item, failed);
+            } else if constexpr (is_pair_member_v<T>) {
+                written = Kakshya::CompositeFieldCodec<std::remove_cvref_t<decltype(item.first)>>::write(
+                              insertion, row, "first", item.first, failed)
+                    && Kakshya::CompositeFieldCodec<std::remove_cvref_t<decltype(item.second)>>::write(
+                        insertion, row, "second", item.second, failed);
+            } else {
+                written = Kakshya::CompositeFieldCodec<T>::write(insertion, row, "value", item, failed);
+            }
+            if (!written) {
+                error<std::runtime_error>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
+                    std::source_location::current(), "A record member could not be written: {}", failed);
+            }
+        }
+        return records;
+    }
+
+    /**
+     * @brief A record member as chain data.
+     *
+     * ComputeData is itself. A fixed array is its values, a TensorData is held in a
+     * TensorContainer, and a struct, or a list of what is not ComputeData, is Composite
+     * records.
+     */
+    template <typename T>
+    [[nodiscard]] auto as_chain_data(const T& value)
+    {
+        if constexpr (std::same_as<T, Kakshya::TensorData>) {
+            return std::make_shared<Kakshya::TensorContainer>(value);
+        } else if constexpr (is_array_member_v<T>) {
+            return as_chain_data(std::vector<typename T::value_type>(value.begin(), value.end()));
+        } else if constexpr (ComputeData<T>) {
+            return value;
+        } else if constexpr (is_vector_member_v<T>) {
+            return member_records(std::span<const typename T::value_type>(value));
+        } else {
+            return member_records(std::span<const T>(&value, 1));
+        }
+    }
+
+    /**
+     * @brief Follow member pointers from a record, passing through the optionals on the way.
+     * @throws std::runtime_error When an optional on the way holds nothing.
+     */
+    template <typename Record, typename Member, typename... Rest>
+    [[nodiscard]] auto member_data(const Record& record, Member member, Rest... rest)
+    {
+        const auto& value = record.*member;
+        if constexpr (is_optional_member_v<std::remove_cvref_t<decltype(value)>>) {
+            if (!value) {
+                error<std::runtime_error>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
+                    std::source_location::current(), "The record holds nothing at that member");
+            }
+            if constexpr (sizeof...(Rest) > 0) {
+                return member_data(*value, rest...);
+            } else {
+                return as_chain_data(*value);
+            }
+        } else if constexpr (sizeof...(Rest) > 0) {
+            return member_data(value, rest...);
+        } else {
+            return as_chain_data(value);
+        }
+    }
 }
 
 /**
@@ -329,6 +449,69 @@ public:
                 std::source_location::current(),
                 "Exception in named operation '{}': {}", name, e.what());
         }
+    }
+
+    /**
+     * @brief Make a member of a result record the chain's data.
+     *
+     * The record is the one an earlier operation of the chain attached to the facets.
+     * Further member pointers reach into it, and optionals on the way are passed through.
+     * The container, metadata and facets stay, so other members can be taken later.
+     *
+     * A member that is ComputeData is the data as it is. A fixed array becomes its values,
+     * a TensorData a TensorContainer, and a struct, or a list of what is not ComputeData,
+     * a CompositeArray, its types being those described_composite_layout() takes.
+     *
+     * @code
+     * chain.then<VadAnalyzer<Data, Eigen::MatrixXd>, Eigen::MatrixXd>().take(&VadAnalysis::probabilities);
+     * chain.take(&EnergyAnalysis::channels);
+     * @endcode
+     *
+     * @return A chain of the member's data type.
+     * @throws std::runtime_error When no operation attached the record, or an optional on
+     *         the way holds nothing.
+     */
+    template <typename Member, typename... Rest>
+        requires std::is_member_object_pointer_v<Member>
+    auto take(Member member, Rest... rest)
+    {
+        using Record = typename detail::member_of<Member>::record_type;
+
+        if (!m_successful) {
+            error<std::runtime_error>(
+                Journal::Component::Yantra, Journal::Context::ComputeMatrix,
+                std::source_location::current(),
+                "Cannot continue chain after failed operation in take");
+        }
+
+        const Record* record = m_data.facets.template get<Record>();
+        if (!record) {
+            m_successful = false;
+            record_error("No record of the type taken from");
+            error<std::runtime_error>(
+                Journal::Component::Yantra, Journal::Context::ComputeMatrix,
+                std::source_location::current(),
+                "No operation in the chain attached a {}", typeid(Record).name());
+        }
+
+        auto data = detail::member_data(*record, member, rest...);
+        using Taken = decltype(data);
+
+        Datum<Taken> taken = [&] {
+            if constexpr (RequiresContainer<Taken>) {
+                if (const auto container = m_data.get_container()) {
+                    return Datum<Taken> { std::move(data), container };
+                }
+            }
+            return Datum<Taken> { std::move(data) };
+        }();
+        taken.metadata = m_data.metadata;
+        taken.facets = m_data.facets;
+
+        auto next = FluentExecutor<Executor, Taken>(m_executor, std::move(taken));
+        next.m_operation_history = m_operation_history;
+        next.m_operation_history.emplace_back("take");
+        return next;
     }
 
     /**

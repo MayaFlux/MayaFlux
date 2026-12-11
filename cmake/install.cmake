@@ -64,6 +64,7 @@ install(FILES
     ${CMAKE_SOURCE_DIR}/docs/Vision.md
     ${CMAKE_SOURCE_DIR}/docs/GPGPU-Guide.md
     ${CMAKE_SOURCE_DIR}/docs/GPU-CPU-IO-Map.md
+    ${CMAKE_SOURCE_DIR}/docs/IO-Guide.md
     ${CMAKE_SOURCE_DIR}/docs/OpenCL-Migration.md
     ${CMAKE_SOURCE_DIR}/docs/Portal-Text.md
     ${CMAKE_SOURCE_DIR}/docs/Viewport.md

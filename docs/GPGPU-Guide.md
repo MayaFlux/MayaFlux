@@ -1,6 +1,6 @@
 # Yantra Compute Guide
 
-Yantra is MayaFlux's offline compute and grammar pipeline substrate. It is the layer you reach for when computation needs to be composed, orchestrated, and reasoned about as a data transformation graph rather than executed as a one-shot callback. The scope is deliberately broad: audio analysis, GPU image processing, spectral transforms, spatial sorting, granular reconstruction, speech analysis and arbitrary GPGPU work all use the same types and the same execution machinery.
+Yantra is MayaFlux's compute and grammar substrate. It is the layer you reach for when computation needs to be composed, orchestrated, and reasoned about as a data transformation graph rather than executed as a one-shot callback. The scope is deliberately wide and it is still growing: audio analysis and exact double-precision DSP on the GPU, spectral editing, convolution, learned speech, pitch and phoneme models, image analysis with dozens of operations, body pose and point tracking, vision transformers, depth estimation, granular synthesis, and arbitrary GPGPU work all use the same types and the same execution machinery. A result can stay on the device as a tensor, feed the next stage with no host copy, be plotted straight from device memory, or become sound, geometry or an image. See [What Yantra covers](#what-yantra-covers) for the shape of it before the parts.
 
 The central premise is that audio samples, vertex positions, image pixels, spectral bins, and region descriptors are all just numbers with metadata. Yantra does not special-case any of them. All data flows through the same `Datum<T>` envelope, crosses every operation boundary in that envelope, and is processed by the same executor, operation, and matrix types regardless of what the numbers represent. Domain (audio, visual, spatial) is a routing annotation carried by `DataModality` on the `Datum`, not an architectural boundary in the system.
 
@@ -40,6 +40,26 @@ flowchart TB
 An operation is not a thin wrapper around a shader. It is the unit of algorithmic intent: a class with typed configuration, a category, and an implementation for each place it can run. Where it runs is declared on the class, not attached to it. A CPU operation needs no declaration. A GPU operation declares `static constexpr Target target = targets::vulkan;` and dispatches through its own executor. Grammar rules describe when and how to instantiate and invoke operations based on what data arrives, decoupling operation selection from call-site logic.
 
 ---
+
+## What Yantra covers
+
+The guide below is organised by layer. This section is organised by what you can do, so that the breadth is visible before the machinery. Every row is built from the same layers, and most rows compose with each other because they pass the same `Datum`.
+
+| You want to | What exists | Where in this guide |
+|---|---|---|
+| Measure sound | Energy, statistics, waveform and spectral descriptors per window, on CPU and on the GPU. Pitch every 16 ms (`PitchAnalyzer`, SwiftF0). Voice activity (`VadAnalyzer`, Silero). Phonemes per 20 ms frame (`PhonemeAnalyzer`, HuBERT) | [The operation map](#the-operation-map), [Speech and model operations](#speech-and-model-operations) |
+| Find parts of sound | `FeatureExtractor` (onsets, silence, peaks, outliers, overlapping windows, pieces), `IntervalExtractor` (hysteresis on any score sequence), `SpeechSegmenter`, `PhonemeExtractor` with a voicing gate | [The operation map](#the-operation-map) |
+| Change sound | Spectral edits (shift, pitch shift, time stretch, filter, gate, invert, harmonic enhance, band gain), convolution, correlation and deconvolution, time-domain edits, pointwise maps | [The operation map](#the-operation-map) |
+| Compute exactly | Double-precision arithmetic, FFT, reductions, lagged sums, overlap add and complex multiply accumulate on a device with no fp64 | [Doubles without fp64 on the device](#doubles-without-fp64-on-the-device) |
+| Run a network | Native float32 kernels for convolution, attention, LSTM, normalisation and more, packed from a safetensors or PyTorch file. Models: Silero, HuBERT, SwiftF0, DINOv2, ViTPose++, Track-On2 | [Models on tensor kernels](#models-on-tensor-kernels) |
+| See | A vision lane of more than twenty image operations (edges, morphology, contours, labelling, optical flow, keypoint tracking), learned classification, embedding and segmentation, whole body pose, point tracking, depth, and departure from a learned baseline | [The Vision lane](#the-vision-lane) |
+| Rearrange and grain | `Granular::Grains` cuts, selects, orders, scatters and contours sound as one grammar | [Workflows](#workflows) |
+| Hold, edit and hear audio | `VoicedWorkflow`: streams as material with a player, an editor with spectrogram and pitch, a stack of edits, operations picked from a list, and rendering | [Workflows](#workflows) |
+| Keep results on the device | Held tensors over shared buffers, `import_shared` within a recording, `hand_over_shared` across queues, and plots drawn from device memory | [Sharing a recording and its buffers](#sharing-a-recording-and-its-buffers) |
+| Compose all of it | `ComputeMatrix` chains, `ComputationPipeline`, and a `ComputationGrammar` that picks an implementation by target and fitness | [Orchestration Layer](#orchestration-layer) |
+| Write your own | A `.comp` file, a `ShaderSpec`, an `MF_KERNEL` body, a `WindowedKernelAnalyzer` kernel, or a `FunctionalOperation` | [Declarative Shaders](#declarative-shaders-shaderspec), [The operation map](#the-operation-map) |
+
+Some of what this allows is not obvious from the parts. A phoneme extractor returns regions, a region group goes straight into `Granular::Grains`, so speech can be cut into its vowels and scattered as a granular cloud with no glue code. A Vision result is a mesh assembly and held tensors, so a body pose can drive geometry and a result that stays on the device can be plotted from device memory without a download. A spectral edit written for the CPU has a Vulkan candidate of the same name, and a grammar chooses by what the device can do right now.
 
 ## The Compute Chain
 
@@ -180,8 +200,11 @@ Common aliases (`Yantra/Data/DataIO.hpp`):
 | `DataIO` | `Datum<std::vector<Kakshya::DataVariant>>` |
 | `ContainerIO` | `Datum<std::shared_ptr<Kakshya::SignalSourceContainer>>` |
 | `CompositeIO` | `Datum<Kakshya::CompositeArray>` |
+| `CompositeContainerIO` | `Datum<std::shared_ptr<Kakshya::CompositeContainer>>` |
 | `TensorContainerIO` | `Datum<std::shared_ptr<Kakshya::TensorContainer>>` |
+| `MeshAssemblyContainerIO` | `Datum<std::shared_ptr<Kakshya::MeshAssemblyContainer>>` |
 | `RegionIO` | `Datum<Kakshya::Region>` |
+| `RegionGroupIO` | `Datum<Kakshya::RegionGroup>` |
 | `SegmentIO` | `Datum<std::vector<Kakshya::RegionSegment>>` |
 
 Construction:
@@ -197,7 +220,11 @@ Containers are pure storage with processing state and optional reader support. T
 
 `SignalSourceContainer` - abstract base. Covers streaming, file-backed, and in-memory sources. Subclasses: `SoundFileContainer`, `SoundStreamContainer`, `AudioOutputContainer`, `DynamicSoundStream`, `VideoFileContainer`, `VideoStreamContainer`, `CameraContainer`, `PlotContainer`, `WindowContainer`, `TextureContainer`.
 
-`TensorContainer` - one N-dimensional tensor, for model weights, activations and other numeric arrays that are not signals. Tensors are read from safetensors and NumPy files with `IOManager::load_tensors`, and `TensorConverter` changes their element type (half, bfloat16, float, double, integers with optional quantization). A numeric operation reads a tensor as double channels: the axis with the `CHANNEL` role splits it, each channel holds the other axes in C order, and a tensor with no `CHANNEL` axis is one channel. Any element type converts and strides are honoured, and the values are copied. A tensor result is a float64 tensor that takes the shape and axes of the source when the channel count and length allow, and `[channels, length]` otherwise.
+`CompositeContainer` - typed records with nested and list fields, GLM fields and per-field presence. It lives on the host. A numeric operation reads a record field as a double series with its presence mask and writes the answer back into a copy of the records, integer fields keeping their integer values. Phoneme and analysis results arrive as composite records.
+
+`MeshAssemblyContainer` - placed geometry: meshes, materials, skins and animation as one passive container. A `Datum` can carry one, numeric operations read an assembly's vertex positions as channels and write back into a copy, and Vision hands its results over as one.
+
+`TensorContainer` - one N-dimensional tensor, for model weights, activations and other numeric arrays that are not signals. It can also hold a device buffer and read it into host memory only when the host first asks (`TensorContainer::holding`, and `shared_tensor` over a shared buffer, see [Sharing a recording and its buffers](#sharing-a-recording-and-its-buffers)), so a result nobody reads costs no transfer. Tensors are read from safetensors, NumPy and PyTorch files with `IOManager::load_tensors`, and `TensorConverter` changes their element type (half, bfloat16, float, double, integers with optional quantization). A numeric operation reads a tensor as double channels: the axis with the `CHANNEL` role splits it, each channel holds the other axes in C order, and a tensor with no `CHANNEL` axis is one channel. Any element type converts and strides are honoured, and the values are copied. A tensor result is a float64 tensor that takes the shape and axes of the source when the channel count and length allow, and `[channels, length]` otherwise.
 
 `TextureContainer` - layer-aware image data. Key methods: `get_layer_count()`, `to_image(layer)`, `from_image(layer, img)`, `set_pixels(...)`, `pixel_bytes()`. Used as the input/output carrier for `TextureExecutionContext` and for array shaders.
 
@@ -270,6 +297,41 @@ classDiagram
 ```
 
 
+### What is built on GpuDispatchCore
+
+`GpuDispatchCore` has few subclasses and a great many users. The way to read the executor directory is by the three roles things play around it.
+
+**Contexts** are the classes that derive from it:
+
+```mermaid
+flowchart TD
+    CORE["GpuDispatchCore"] --> GEC["GpuExecutionContext"]
+    GEC --> SEC["ShaderExecutionContext"]
+    GEC --> TEC["TextureExecutionContext"]
+    SEC --> WPC["WordPairExecutionContext"]
+    WPC --> FFT["FftContext"]
+    WPC --> SRC["SegmentedReductionContext"]
+```
+
+**Stage builders** are free functions that return a `DependencyStage` for `record_stages`. A stage is a config, a `stage_fn` that sets push constants and data on whichever context runs it, and a workgroup count that is fixed or written by an earlier stage. Because the stages run on any context, one context hosts a whole algorithm, and a recording turns a list of them into one submission. These are the builders in the tree:
+
+| Builder | Stage it records |
+|---|---|
+| `WordPairMap` | One exactly rounded double operation per element (`Add`, `Mul`, `Div`, `Sqrt`, `ToFloat32`) |
+| `StockhamFft` | An FFT of any power of two length, in doubles |
+| `LaggedPair` | Pairwise sums over a window for a range of lags, the autocorrelation pass |
+| `OverlapAdd` | Weighted overlap add of frames |
+| `ComplexMultiplyAccumulate` | Sums of complex products, exactly rounded |
+| `SegmentedArgMax` | The first maximum of each segment and its index |
+| `IntervalScanStage` | The hysteresis scan of the interval extractor, on device memory |
+| `TensorKernels::Stages` | One stage for each neural network layer: convolution, linear, LSTM, attention, normalisation, pooling, resize and more |
+
+Most builders come in two forms. One stages host data. The other, the resident form, carries device addresses in its push constants (`addressed_push`), so its input is whatever an earlier stage left in a shared buffer. That second form is how a chain of stages passes data with no host copy.
+
+**Compositions** own contexts and call builders on them. `WindowPasses`, `SpectralChain` and `ConvolutionChain` each give what their `Kinesis::Discrete` counterpart gives, in doubles on word pairs. They create their contexts on the first call that needs one, so they can be constructed before a device exists, and they block. `InferenceRuntime` is the device side of every native model: one `ShaderExecutionContext`, its recording and one outstanding submission. A model records its layer stages on it and either reads them at once or hands the count to `submit()` and takes the result with `take()` when the device is done. `VisionGpuContexts` is a fixed set of `TextureExecutionContext`s, one for every GPU image operation shape, run by the stateful `VisionGpuExecutor`.
+
+Subclass a context only to change how data is extracted or reconstructed. To add an algorithm, write a stage builder. To add a network, write its layer list. Everything else is configuration.
+
 ### GpuComputeConfig
 
 ```cpp
@@ -320,6 +382,12 @@ flowchart LR
 A shared binding is uploaded with `upload_shared_raw`. Staging host data into a binding that resolves to a shared buffer writes the context's own buffer, which the shader does not read.
 
 Several operations use this. `WaveformAnalyzer` uploads each chunk once for all of its passes, and `VadAnalyzer::record` leaves its probabilities on the device for `IntervalExtractor::submit_resident`. See [GPU operations in the library](#gpu-operations-in-the-library).
+
+**Across recordings.** `import_shared` joins contexts of one recording. `hand_over_shared(set, binding, next)` crosses from one recording to another, on whichever queues the two use: it submits this recording and the next one waits for it on the GPU, owns the buffer and reads it by device address. The host copies nothing and waits for nothing. Only compute writes and compute reads are synchronised. A buffer last written by a host upload or a fill, or read by another stage such as a vertex shader, is not covered, and the writer finds the old contents undefined after the handover.
+
+**Keeping rendering moving.** Rendering and host image uploads wait for every submission noted as produced, on every queue, so a long compute submission can hold back each frame even on its own queue. `GpuDispatchRecorder::set_host_consumed` marks a recording whose results are read only through its own fence, and `ShaderFoundry` then leaves its submissions out of that wait.
+
+**As a tensor.** `shared_tensor(slot, shape, name)`, or the form that takes an owner and a binding, makes a `Kakshya::TensorContainer` that holds the shared allocation on the device. Nothing is copied. The first host read, such as `view()`, `access()` or a copy, waits for what writes the buffer and reads it once. Until then it is a live view of the buffer, and `device_address()` lets a GPU consumer use it without any read. Vision returns its heatmaps, scores, embeddings and label maps this way. A `SharedSeries` follows a shared buffer whose owner replaces it or refills it with a new shape, for a plot or a consumer that holds the buffer across calls.
 
 ### ShaderExecutionContext\<InputType, OutputType\>
 
@@ -538,7 +606,7 @@ struct BindingSlot {
 - `Convolve2D` - 2D convolution, kernel weights in an SSBO.
 - `Scan` - inclusive prefix scan, double-buffered.
 - `SegmentedReduction` - one workgroup per segment over word-pair doubles. Input and output are `VEC2_U32`, with push constants for length, stride and offset. The combine is `Sum`, `Max` or `Min`, applied after a `ReductionMap` (`Identity`, `Abs`, `Square`).
-- `FFT` - radix-2 transform of word-pair doubles, one workgroup per window, up to 2048 points. The output is complex bins, power bins, or a projection onto weight rows (`SpectrumOutput`).
+- `FFT` - radix-2 transform of word-pair doubles, one workgroup per window, many windows in a dispatch, from 2 to 2048 points in shared memory. The output is complex bins, power bins, or a projection onto weight rows (`SpectrumOutput`). `StockhamFft` is the builder for a longer transform, any power of two, as stages over device memory.
 - `LaggedPair` - for every lag in a range, the sum over a window of a pairwise map of `x[i]` and `x[i + lag]` (`Product`, `SignChange`, `AbsDifference`, optionally mean-centred), as word-pair doubles. This is the autocorrelation pass.
 - `WordPairMap` - one IEEE double operation per element on word-pair doubles: `Add`, `Mul`, `Div`, `Sqrt`, or `ToFloat32`, each rounded to nearest even.
 - `SegmentedArgMax` - the first maximum of each segment of word-pair doubles and its index, one workgroup per segment.
@@ -668,7 +736,7 @@ Each family base has one override point for its CPU path:
 | `Extractor<In, Out>` | `extract_implementation()` |
 | `Analyzer<In, Out>` | `analyze_implementation()` |
 
-Built-in CPU transformers: `MathematicalTransformer`, `SpectralTransformer`, `TemporalTransformer`, `ConvolutionTransformer`, and `TensorConverter` for tensor element types. Built-in CPU analyzers: `EnergyAnalyzer`, `StatisticalAnalyzer`. Built-in extractor: `FeatureExtractor`. Built-in sorter: `StandardSorter`.
+The CPU classes of each family, and the GPU classes beside them, are listed in [The operation map](#the-operation-map).
 
 A CPU operation is configured through its config struct:
 
@@ -677,6 +745,46 @@ MathematicalTransformerConfig cfg;
 cfg.gain_factor = 2.0;
 auto gain = std::make_shared<MathematicalTransformer<>>(cfg);
 ```
+
+---
+
+## The operation map
+
+An operation is picked by an enum selection and a config, not by calling a function. That is why the same grammar can hold a CPU implementation and its GPU twin, and why an operation can be listed, configured and run from a view as easily as from code. The map below is by family. Each operation's modes are the members of its enum, and its config struct holds the rest of its settings.
+
+| Family | Operation | Modes or what it does | Runs on |
+|---|---|---|---|
+| Analyzer | `EnergyAnalyzer`, `GpuEnergyAnalyzer` | `RMS`, `PEAK`, `SPECTRAL`, `ZERO_CROSSING`, `HARMONIC`, `POWER`, `DYNAMIC_RANGE` | CPU, Vulkan |
+| Analyzer | `StatisticalAnalyzer` | `MEAN`, `VARIANCE`, `STD_DEV`, `SKEWNESS`, `KURTOSIS`, `MIN`, `MAX`, `MEDIAN`, `RANGE`, `PERCENTILE`, `MODE`, `MAD`, `CV`, `SUM`, `COUNT`, `ENTROPY`, `ZSCORE` | CPU |
+| Analyzer | `WaveformAnalyzer` | `LEVEL`, `CROSSING_RATE`, `PERIODICITY`, `PERIOD`, `FREQUENCY`, `PEAK`, `DC_OFFSET`, `CREST_FACTOR`, `HARMONICITY`, `LEVEL_CHANGE`, `PERIOD_CHANGE` | Vulkan |
+| Analyzer | `SpectralAnalyzer` | `TOTAL_POWER`, `CENTROID`, `FLUX` | Vulkan |
+| Analyzer | `WindowedKernelAnalyzer` | Your own kernel, once per window | Vulkan |
+| Analyzer | `VadAnalyzer`, `PhonemeAnalyzer`, `PitchAnalyzer` | Learned speech and pitch networks (`InferenceAnalyzer` is their base) | Vulkan |
+| Analyzer | `VisionAnalyzer`, `PoseAnalyzer`, `PoseMotionAnalyzer` | A configured `VisionQuery`; body pose; joint velocities, angles and finger bends | Vulkan |
+| Transformer | `MathematicalTransformer` | `GAIN`, `OFFSET`, `POWER`, `LOGARITHMIC`, `EXPONENTIAL`, `TRIGONOMETRIC`, `QUANTIZE`, `NORMALIZE`, `POLYNOMIAL` | CPU |
+| Transformer | `SpectralTransformer`, `GpuSpectralTransformer` | `FREQUENCY_SHIFT`, `PITCH_SHIFT`, `SPECTRAL_FILTER`, `HARMONIC_ENHANCE`, `SPECTRAL_GATE`, `INVERT`, `TIME_STRETCH`, `SELECTION_GAIN` | CPU, Vulkan |
+| Transformer | `TemporalTransformer` | `TIME_REVERSE`, `TIME_STRETCH`, `DELAY`, `FADE_IN_OUT`, `SLICE`, `INTERPOLATE`, `PITCH_SYNCHRONOUS` | CPU |
+| Transformer | `ConvolutionTransformer`, `GpuConvolutionTransformer` | `DIRECT_CONVOLUTION`, `CROSS_CORRELATION`, `MATCHED_FILTER`, `DECONVOLUTION`, `AUTO_CORRELATION` | CPU, Vulkan |
+| Transformer | `TensorConverter` | Element type conversion and quantization of a tensor | CPU |
+| Transformer | `GpuTransformer` | Whatever its executor dispatches, GPU only | Vulkan |
+| Transformer | `ScatterTransformer`, `ContourTransformer` | Granular realisation: `ScatterQuantity`, `ContourQuantity` | CPU |
+| Extractor | `FeatureExtractor`, `GpuFeatureExtractor` | `HIGH_ENERGY_DATA`, `PEAK_DATA`, `OUTLIER_DATA`, `HIGH_SPECTRAL_DATA`, `ABOVE_MEAN_DATA`, `OVERLAPPING_WINDOWS`, `ZERO_CROSSING_DATA`, `SILENCE_DATA`, `ONSET_DATA`, `ONSET_PIECES`, `QUIET_PIECES`; answers regions and cuts signals into pieces | CPU, Vulkan |
+| Extractor | `IntervalExtractor` | Hysteresis scan of score sequences, as a stream | Vulkan |
+| Extractor | `SpeechSegmenter`, `PhonemeExtractor` | Speech intervals with optional voicing and pitch; phonemes of a recording with `ALL`, `VOWELS` or `CONSONANTS` | Vulkan |
+| Extractor | `VisionExtractor` | `Crop`, `Sample`, `Patches`, `Crops`, `SampleRegions`, `SamplePoints`, `Silhouettes`, `Equalize`, `Expose`, `Edges`, `MotionMask`, `Annotate`, `SelectElement` | Vulkan |
+| Sorter | `StandardSorter`, `BitonicSorter` | Comparison sort on the CPU; exact bitonic sort of numeric channels | CPU, Vulkan |
+| Sorter | `RegionKeySorter`, `RegionSelector` | Order regions by a weighted score of values set on them; order, keep, rank by likeness or gather by values measured on what they cover | CPU, Vulkan above a size |
+| Sorter | `GrainSorter` | `GrainOrder`: walk, shuffle, follow, interleave, repeat, mirror, thin | CPU |
+
+The word-pair builders, the tensor kernels and the models of the executor layer are not rows in this table. They are what these operations are built from. The table maps kernel idioms to operations again in the [OpenCL migration guide](OpenCL-Migration.md#before-you-write-a-kernel).
+
+### How an operation is found
+
+- **The `supports` list.** An operation class declares the config structs it accepts as `using supports`. Each config that has a method, operation or algorithm selector is registered under the enum that selector takes. A config without one leaves the class constructible but invisible to a grammar signature.
+- **The registry.** `OperationRegistry` is explicitly owned. `add<Op>(priority, assets)` catalogs a class for every config it supports, and adding a class twice changes nothing. `make_default_registry()` holds the library's own operations. The model operations are added on request, and so are Granular's (`add_operations`), so a program that does not use them does not carry them. `resolve(signature)` returns the bindings that accept a signature and config type, each with its erased input and output contracts, a new instance with default settings, a tree of its configs, and the files its default settings read, with those that are missing.
+- **Forms.** `add_forms<Op, Forms...>()` registers one class over several kinds of data with one set of settings. The default analyzers and transformers read tensors, composite records and mesh assemblies this way, and the data sorter reads tensors. A binding takes the form that matches the type of its input.
+- **Chains and pools.** `FluentExecutor` is executor agnostic and its `take()` makes a member of a result record the data for the next link. `OperationPool` is a thread-safe pool of named instances. `FunctionalOperation` wraps one callable as an operation for a one-off idea. `ComputationSignature` keeps the ordered enum selections of a grammar stage with their types and values.
+- **Configs are trees.** Any operation's `config()` is an accessor tree. `ConfigView` shows one in a window and `OperationsView` lists every registered operation to pick from, so a settings panel needs no code written for a particular operation.
 
 ---
 
@@ -696,7 +804,9 @@ GPU work is a class on a GPU target, not a flag on a CPU class. These are the on
 | `SegmentedArgMax` | (executor) | The first maximum of each segment and its index, over word-pair doubles. |
 | `GpuTransformer` | `targets::vulkan` | GPU-only transformer. It dispatches through its own executor by overriding `apply_operation_internal`, has no CPU path, and errors if the executor is not ready. It is not registered by default. |
 
-`BitonicSorter` is what `RegionKeySorter`'s GPU path uses. `RegionKeySorter::gpu_order` builds a `BitonicSorter` and runs it whenever a `gpu_sort_threshold` is set and the region count reaches it.
+`BitonicSorter` is what `RegionKeySorter`'s GPU path uses. When `RegionKeySorterConfig::gpu_sort_threshold` is above zero and the region count reaches it, the sorter orders its scores with a `BitonicSorter`.
+
+The other Vulkan classes are `GpuEnergyAnalyzer`, `GpuFeatureExtractor`, `GpuSpectralTransformer` and `GpuConvolutionTransformer`, each the device candidate for the CPU class of the same family, and the model analyzers and extractors in the next sections. The full list by family is in [The operation map](#the-operation-map).
 
 The spectral analyzer's output is a plain `Datum` of descriptors, so grammar rules can choose it by fitness exactly as they choose a CPU analyzer.
 
@@ -754,6 +864,34 @@ auto audio = vowels.extract_data(samples_at_16k);
 Both extractors block until the result is ready and must not run on the audio thread. To record the input first, see `MayaFlux::record` in `API/Rigs.hpp`: it captures a live input channel into a `DynamicSoundStream` for a set time.
 
 To keep a result on the device instead, `VadAnalyzer::record` leaves the probabilities in a device buffer, and an `IntervalExtractor` on the same recording reads them with `bind_scores` and `submit_resident`, so no probability returns to the host.
+
+---
+
+## Models on tensor kernels
+
+The speech models above are one family of six. All of them are a weights file, a list of layer stages from `TensorKernels` and an `InferenceRuntime`, run on the library's own float32 kernels with no external runtime. The weights are not part of the library. `check_tensors` says whether a `TensorSet` holds what a network needs, `pack_weights` converts it to float32 in one block, and `upload_packed_weights` puts the block on a context.
+
+| Model | What goes in and what comes out | Operations that use it |
+|---|---|---|
+| `SileroVadModel` | 16 kHz samples in, one speech probability per 512 samples, as a stream | `VadAnalyzer`, `SpeechSegmenter` |
+| `HubertPhonemeModel` | An utterance in, a distribution over 39 ARPABET phonemes per 20 ms frame | `PhonemeAnalyzer`, `PhonemeExtractor` |
+| `SwiftF0Model` | 16 kHz samples in, one frame of pitch scores and a confidence every 256 samples, as a stream | `PitchAnalyzer` |
+| `DinoV2Model` | An image in, a feature per 14 pixel patch, and labels out of the linear heads trained on it | `VisionAnalyzer` (classify, embed, segment) |
+| `VitPoseModel` | The person crops of a frame in, 17 joints for each, or 133 points with the whole body head | `PoseAnalyzer` |
+| `TrackOnModel` | Frames in, chosen points followed by what they look like over a DINOv2 backbone | `VisionAnalyzer` tracking |
+
+The stream models keep their state between calls and run without blocking. A call that starts work returns, `ready()` says when it is done and `collect()` takes the result. The extractors that take a whole recording block until the result is ready and must not run on the audio thread. Results of the vision models are held tensors, so reading one is the host's choice.
+
+---
+
+## The Vision lane
+
+Vision is the widest family in Yantra and has its own guide, [Vision](Vision.md). In outline:
+
+- **A `VisionQuery` asks.** It is a set of intents, such as finding elements, tracking objects, detecting features and edges, or estimating motion, each with defaults and parameters. The learned steps are `Classify`, `Embed`, class masks, `EstimateDepth`, `DetectAnomaly` (what departs from a learned baseline), pose and point tracking.
+- **A `VisionSequence` is what runs.** It is an ordered list of `VisionOp` steps (grayscale and colour conversion, thresholds, blurs, edges, morphology, connected components, contours, Harris response, peaks, keypoint tracking, dense optical flow, and more) that `VisionAnalyzer` resolves from the query and `VisionGpuExecutor` runs on a fixed set of image contexts. The analyzer is stateful, because tracks and flow atlases persist from frame to frame, so a grammar keeps its choice of it.
+- **Every intermediate is an image.** The `VisionExtractor` turns what the analyzer found into pictures to keep: crops, samples, patches, silhouettes, edges, a motion mask, annotation lines, the selected element. Results that are not pictures are library data: boxes, scores and motion as tensors, and people and their joints in a mesh assembly.
+- **`VisionMatrix` and `VisionWorkflow` run it.** The matrix holds one analyzer for a query and, when an extraction mode is set, one extractor. The workflow runs a query live over a camera, a video file or a dynamic stream, delivers each frame's extraction into a texture buffer or a growing collection, or feeds a layer stream, paced by `LiveConfig`. Its static methods run to completion on the calling thread.
 
 ---
 
@@ -986,6 +1124,37 @@ flowchart LR
     R --> S["to_stream()<br/>to_container()"]
 ```
 
+### Voiced
+
+`Voiced::VoicedWorkflow` holds audio streams as material. It needs no view. `add()` holds a stream, and everything made from one is held as another: `samples()` gives a source's channels as a `Datum` for any operation, pipeline, matrix or grammar, and `splice()` or `add()` takes what comes back. Regions are `Kakshya::RegionGroup`s on the source. Taps, `play()`, curves, `mark()` and `apply()` work the same with a view or without one.
+
+```cpp
+auto voiced = std::make_shared<Voiced::VoicedWorkflow>(get_scheduler(), get_buffer_manager());
+const auto audio = voiced->add(get_io_manager()->load_audio_bounded("res/audio.wav", 48000 * 30, true), "audio");
+const auto fifth = voiced->splice(audio, grammar->process(voiced->samples(audio)), "fifth");
+voiced->show();
+```
+
+`show()` needs `Portal::Forma` running. Each stream opens as an `AudioPlayer`: waveform, regions, time axis, playhead and play controls. The editor adds a spectrogram and the pitch heard, a stack of edits that can each be applied up to or on its own, a time map editor for each tap, and operations picked by name from the registry and run as a pipeline, a matrix or a grammar. Analyzer methods can be plotted over the stream, results arrive as tables with plots, and regions, lanes or voices can be rendered to files. With a view, a source that `add()`, `splice()`, `place()` or `apply()` makes is measured on another thread and held on a later frame, so it must not be read for its spectrum, pitch or peak until then.
+
+### The shared views
+
+The views that Voiced and Granular draw with are in `Workflows/Common` and can be used on their own.
+
+| Part | What it is |
+|---|---|
+| `AudioSource`, `AudioSubject` | A stream held as something to measure, mark, edit and play, apart from whatever shows it |
+| `AudioPlayer`, `AudioEditor` | The waveform with regions and transport; the same with spectrogram, pitch and curves drawn over it |
+| `AnalysisView`, `StackView` | Every method of every audio analyzer in columns; the edits waiting on a source |
+| `ConfigView`, `ConfigWindow` | The values of any accessor tree, such as an operation's `config()`, with a note for each value saying what it does |
+| `OperationsView`, `OperationsWindow` | Every operation to pick from, those picked, and the configs of the one chosen, run as a pipeline, a matrix or a grammar |
+| `RegionView`, `TimeMapEditor`, `TreeWindow` | A region group as boxes along a stretch of frames; a time map as a curve to shape; any accessor tree in a window of its own |
+| `CaptureSubject`, `CaptureView` | What to capture from and how, kept as a recipe so a take can be made again |
+
+### Vision
+
+`VisionMatrix` and `VisionWorkflow` are described under [The Vision lane](#the-vision-lane) and in [Vision](Vision.md).
+
 ---
 
 ## Writing a Compute Shader for Yantra
@@ -1086,6 +1255,18 @@ flowchart TD
     D -- "custom buffer layout" --> D3["subclass GpuExecutionContext"]
 ```
 
+**What am I adding?**
+
+| I want to add | Write |
+|---|---|
+| A kernel over a few buffers | A `.comp` file, a `ShaderSpec`, or an `MF_KERNEL` body, run on a `ShaderExecutionContext` |
+| A kernel once per window of a sequence | A `WindowedKernelAnalyzer` config |
+| An algorithm of several passes | A stage builder returning `DependencyStage`s, run with `record_stages` on any context, with a resident form that takes device addresses |
+| A network | Its layer list over `TensorKernels::Stages`, an `InferenceRuntime`, and weights checked by `check_tensors` |
+| A one-off idea | A `FunctionalOperation` |
+| A reusable analysis, transform, extraction or sort | A family class with a config struct, registered with `registry.add<Op>()`, and a Vulkan twin on `targets::vulkan` if it has a device form |
+| One class over several kinds of data | `registry.add_forms<Op, Forms...>()` |
+
 **When to subclass vs. configure:**
 
-Subclass `GpuExecutionContext` only for custom data extraction or reconstruction. Subclass `GpuDispatchCore` only for custom dispatch sizing or staging not covered by the fluent API. Everything else is configuration.
+Subclass `GpuExecutionContext` only for custom data extraction or reconstruction. Subclass `GpuDispatchCore` only for custom dispatch sizing or staging not covered by the fluent API. Everything else is configuration, a stage builder or a registration.

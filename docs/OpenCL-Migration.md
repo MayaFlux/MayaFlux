@@ -12,6 +12,8 @@ The raw dispatch capability is comparable. Everything else is not.
 
 - **Kinesis is already written.** Kinesis is MayaFlux's pure-math library: discrete algorithms (spectral transforms, convolution, sorting, tapering, extraction), spatial indexing (`SpatialIndex`, proximity graphs, hit testing), geometry (marching cubes, motion curves, morphology, 2D geometry, primitives), stochastic functions and more. All of it is callable from an operation's CPU path. You compose from what exists instead of implementing and maintaining an FFT or a sort.
 
+- **A catalogue, not only a dispatcher.** Yantra ships analyzers, transformers, extractors and sorters with many modes each, GPU candidates beside their CPU classes, an image analysis lane with dozens of operations, and neural network runners that execute whole models from a weights file. The table in [Before you write a kernel](#before-you-write-a-kernel) lists them. In OpenCL each of those is a kernel you write or a library you link.
+
 - **Expression scales with the problem.** A single shader that transforms a buffer is a few lines with the fluent executor API. A multi-pass pipeline with grammar-driven operation selection, async reconstruction and overlap-add output is the same types composed differently. The grammar system lets you describe decision logic as data rather than nested conditionals, so it can be inspected, changed and tested apart from the operations it selects.
 
 - **Direction of travel.** OpenCL is in maintenance mode, and the ecosystem has fragmented across vendor extensions, SYCL, HIP and Metal Compute. Vulkan compute is where the industry has consolidated, and MayaFlux builds on it directly. Mesh and task shader stages are already recognised by the shader loader.
@@ -45,6 +47,11 @@ The raw dispatch capability is comparable. Everything else is not.
 | Event dependencies between kernels | `ComputeMatrix` async chain | `with_async(input, chain_lambda, on_complete)` |
 | One queue, several operations feeding each other | A shared `GpuDispatchRecorder` and `import_shared` | Contexts append to one command buffer with a barrier after each dispatch, and a reader aliases the owner's buffer with no copy. See the [CPU-GPU IO map](GPU-CPU-IO-Map.md) |
 | `clReleaseMemObject` / `clReleaseKernel` | RAII, nothing to release by hand | Fences from `dispatch_async` are the exception |
+| A kernel library you wrote or bought (clBLAS, clFFT, Boost.Compute) | Operations: analyzers, transformers, extractors, sorters, model runners | Pick by name and config instead of writing the kernel. See [Before you write a kernel](#before-you-write-a-kernel) |
+| Built-in math functions in a kernel | `KernelOp` in a `ShaderSpec` | `Sin`, `Exp`, `Log`, `Tanh`, `Sqrt`, `Fma`, `Mix`, `SmoothStep` and more, with no GLSL |
+| Weights and tensors of a network | `Kakshya::TensorSet`, read from safetensors, npy, npz or a PyTorch checkpoint | `pack_weights` converts to float32 and `upload_packed_weights` puts them on a context. See the [CPU-GPU IO map](GPU-CPU-IO-Map.md) |
+| Sharing a `cl_mem` between two queues | `GpuResourceManager::hand_over_shared` | Compute writes and compute reads only. The host waits for nothing |
+| Choosing the queue, and keeping a long compute job from stalling the frame | `compute_isolated` on the context or recording, and `GpuDispatchRecorder::set_host_consumed` | `set_host_consumed` marks results read through the recording's own fence, so rendering does not wait on that submission |
 
 The five steps below, and what each replaces:
 
@@ -388,6 +395,43 @@ OpenCL passes an offset and a count as kernel arguments and does the arithmetic 
 
 ---
 
+## Before you write a kernel
+
+Most OpenCL code is a kernel written because the library did not have it. Yantra is built the other way round: a large set of operations exists, each with typed configuration and a mode enum, and a kernel of your own is the last resort. Look here first. The lists below are the members of the enums today.
+
+Each operation declares where it can run (`targets::cpu`, `targets::vulkan`). A class with a `Gpu` prefix is the Vulkan candidate for a CPU class and takes the same config. A grammar or a matrix chooses between them by fitness, so the choice is not made at the call site.
+
+| The kernel you would write | Operation | Modes in the config | Runs on |
+|---|---|---|---|
+| Pointwise map: scale, offset, pow, log, exp, trig, polynomial | `MathematicalTransformer` | `GAIN`, `OFFSET`, `POWER`, `LOGARITHMIC`, `EXPONENTIAL`, `TRIGONOMETRIC`, `QUANTIZE`, `NORMALIZE`, `POLYNOMIAL` | CPU. For the device use a `KernelOp` in a `ShaderSpec`, or `GpuTransformer` |
+| Reduction and statistics | `StatisticalAnalyzer` | `MEAN`, `VARIANCE`, `STD_DEV`, `SKEWNESS`, `KURTOSIS`, `MIN`, `MAX`, `MEDIAN`, `RANGE`, `PERCENTILE`, `MODE`, `MAD`, `CV`, `SUM`, `COUNT`, `ENTROPY`, `ZSCORE` | CPU |
+| Energy per window | `EnergyAnalyzer`, `GpuEnergyAnalyzer` | `RMS`, `PEAK`, `SPECTRAL`, `ZERO_CROSSING`, `HARMONIC`, `POWER`, `DYNAMIC_RANGE` | CPU and Vulkan |
+| One reduction per segment, and arg max | `SegmentedReductionContext`, `SegmentedArgMax` | `Sum`, `Max`, `Min`, and the first maximum with its index | Vulkan, exact in double |
+| Time-domain descriptors per window | `WaveformAnalyzer` | `LEVEL`, `CROSSING_RATE`, `PERIODICITY`, `PERIOD`, `FREQUENCY`, `PEAK`, `DC_OFFSET`, `CREST_FACTOR`, `HARMONICITY`, `LEVEL_CHANGE`, `PERIOD_CHANGE` | Vulkan |
+| Spectral descriptors per window | `SpectralAnalyzer` | `TOTAL_POWER`, `CENTROID`, `FLUX` | Vulkan |
+| Your own kernel, once per window | `WindowedKernelAnalyzer` | A GLSL body or a whole `.comp`, over one to four sequences | Vulkan |
+| Sort | `BitonicSorter` for numbers, `StandardSorter` for comparisons, `RegionKeySorter` and `RegionSelector` for regions | `RegionSelector` orders, keeps, ranks by likeness or gathers by measured value | Vulkan for the bitonic sort |
+| FFT of any power of two | `FftContext`, `StockhamFft`, `SpectralChain` | Batched windows, complex, power or projected output, inverse | Vulkan, in doubles on word pairs |
+| Spectral edit and resynthesis | `SpectralTransformer`, `GpuSpectralTransformer` | `FREQUENCY_SHIFT`, `PITCH_SHIFT`, `SPECTRAL_FILTER`, `HARMONIC_ENHANCE`, `SPECTRAL_GATE`, `INVERT`, `TIME_STRETCH`, `SELECTION_GAIN` | CPU and Vulkan |
+| Convolution and correlation | `ConvolutionTransformer`, `GpuConvolutionTransformer`, `ConvolutionChain` | `DIRECT_CONVOLUTION`, `CROSS_CORRELATION`, `MATCHED_FILTER`, `DECONVOLUTION`, `AUTO_CORRELATION` | CPU and Vulkan |
+| Time-domain edits | `TemporalTransformer` | `TIME_REVERSE`, `TIME_STRETCH`, `DELAY`, `FADE_IN_OUT`, `SLICE`, `INTERPOLATE`, `PITCH_SYNCHRONOUS` | CPU |
+| Find the interesting parts | `FeatureExtractor`, `GpuFeatureExtractor` | `HIGH_ENERGY_DATA`, `PEAK_DATA`, `OUTLIER_DATA`, `HIGH_SPECTRAL_DATA`, `ABOVE_MEAN_DATA`, `OVERLAPPING_WINDOWS`, `ZERO_CROSSING_DATA`, `SILENCE_DATA`, `ONSET_DATA`, `ONSET_PIECES`, `QUIET_PIECES` | CPU and Vulkan |
+| Hysteresis thresholding of a score sequence | `IntervalExtractor` | Minimum run and gap, padding, a maximum run, a gate | Vulkan, as a stream |
+| Exact double arithmetic with no `cl_khr_fp64` | `WordPairMap`, `LaggedPair`, `OverlapAdd`, `ComplexMultiplyAccumulate` | One exactly rounded operation per element, lagged sums, weighted overlap add | Vulkan |
+| Image filters, edges, morphology, labelling, flow | `VisionAnalyzer` over a `VisionSequence` | `VisionOp`: `RgbaToGray`, `RgbaToHsv`, `GrayToRgba`, `Downsample2x`, `Threshold`, `ThresholdAdaptive`, `ThresholdOtsu`, `NormalizeInplace`, `NormalizeRange`, `GaussianBlur`, `FilterSeparable`, `Sobel`, `Scharr`, `Canny`, `Erode`, `Dilate`, `Open`, `Close`, `MorphGradient`, `ConnectedComponents`, `FindContours`, `HarrisResponse`, `ExtractPeaks`, `TrackKeypoints`, `Snapshot`, `OpticalFlowDense`, `Confine` | Vulkan, through `VisionGpuExecutor` |
+| What to take from an image result | `VisionExtractor` | `Crop`, `Sample`, `Patches`, `Crops`, `SampleRegions`, `SamplePoints`, `Silhouettes`, `Equalize`, `Expose`, `Edges`, `MotionMask`, `Annotate`, `SelectElement` | Vulkan |
+| Neural network layers | `TensorKernels`: `nn_conv1d`, `nn_conv1d_grouped`, `nn_conv2d`, `nn_linear`, `nn_lstm_sequence`, attention (scores, mix, tiled forms), `nn_deform_attention`, `nn_softmax`, `nn_normalize`, `nn_max_pool`, `nn_resize`, `nn_pixel_shuffle` and more | Layer descriptions and push layouts in `Layers.hpp` and `Layouts.hpp`, run by the stages in `Stages.hpp` | Vulkan, float32 |
+| Whole networks | `SileroVadModel`, `HubertPhonemeModel`, `SwiftF0Model`, `DinoV2Model`, `VitPoseModel`, `TrackOnModel`, with `VadAnalyzer`, `PhonemeAnalyzer`, `PitchAnalyzer`, `PoseAnalyzer` and the speech extractors on top | Weights come from a file the config names | Vulkan |
+| Granular synthesis | `Granular::Grains` over `GrainSorter`, `ScatterTransformer`, `ContourTransformer` | `GrainOrder`, `ScatterQuantity`, `ContourQuantity` | CPU |
+
+Three points matter when you move from OpenCL.
+
+- **Operations are found by name and by config, not by function.** `OperationRegistry` connects an enum vocabulary, a config struct and an implementation, and `make_default_registry()` holds the built-in ones. The model operations and Granular's are added to a registry on request, so a program that does not use them does not carry them.
+- **The fluent chain and the grammar compose them.** `ComputeMatrix` chains operations, a `ComputationGrammar` chooses among them by rule and fitness, and `FluentExecutor` chains any executor. A multi-kernel OpenCL pipeline is usually one of these and no kernel at all.
+- **Your own kernel still has a place.** `WindowedKernelAnalyzer` runs a body you supply over every window. `FunctionalOperation` wraps a callable as an operation for a one-off idea. A `ShaderSpec` or a `.comp` file, as in the steps above, is the escape hatch when none of this fits.
+
+---
+
 ## Raw GPU access: below the Yantra layer
 
 Yantra's executor API assumes data flows through `Datum` and that you want staging, dispatch sizing and readback managed for you. When that does not fit, MayaFlux exposes two lower levels. Reach for them for custom struct layouts, outputs that never come back to the CPU, geometry written straight into a vertex buffer, or dispatch tightly coupled to the frame loop.
@@ -536,12 +580,12 @@ For how data moves between the CPU and GPU at each level, see the [CPU-GPU IO ma
 
 ## What Yantra does not replace
 
-Yantra covers offline and ahead-of-time compute, plus async dispatch you drive yourself. It does not cover:
+Yantra is not limited to offline work. The stream models (`SileroVadModel`, `HubertPhonemeModel`, `SwiftF0Model`) keep state between calls and run without blocking, and `VisionWorkflow` can run a vision query over a live stream and deliver each frame's extraction to a buffer or a container. What Yantra does not do is decide when. It does not schedule itself against the audio callback or the frame clock. It does not cover:
 
-- **Real-time dispatch tied to the audio or graphics clock.** Use `GraphicsRoutine`, `GpuComputeNode` or direct Vulkan from a scheduled coroutine.
+- **Dispatch timing.** A scheduled coroutine, a `GraphicsRoutine` or a `GpuComputeNode` decides when work is submitted. Yantra's calls are made from there. A call that waits on a fence, such as a synchronous `execute()` or a whole-recording extractor, must not run on the audio thread.
 
 - **Rendering pipelines.** The graphics side is `Portal::Graphics` with `RenderFlow`, vertex and fragment shaders, and the buffer rendering subsystem.
 
-- **Streaming data that updates every buffer cycle.** Containers like `AudioOutputContainer` and `VideoStreamContainer` feed live data into the `Datum::container` field, but Vruta drives the dispatch timing, not `ComputeMatrix`.
+- **Per-cycle buffer processing as the main path.** For a shader that runs against a buffer every audio block or frame and never reads back, use a `ComputeProcessor` on a `VKBuffer` (above). Yantra's executors read back by default.
 
-For these cases, Yantra's data types (`Datum`, containers, `DataVariant`) cross the boundary freely. The executor and matrix layers stay on the offline and async side.
+Yantra's data types (`Datum`, containers, `DataVariant`, tensors) cross between these layers freely. See the [CPU-GPU IO map](GPU-CPU-IO-Map.md) for how each one reaches the device.

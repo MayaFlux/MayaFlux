@@ -8,6 +8,8 @@
 namespace MayaFlux::Kakshya {
 class CompositeArray;
 class CompositeContainer;
+class MeshAssemblyContainer;
+struct MeshAssemblyData;
 class TensorContainer;
 class TensorData;
 }
@@ -54,6 +56,10 @@ concept CompositeData = CompositeArrayData<T> || CompositeContainerData<T>;
 template <typename T>
 concept TensorContainerData = std::same_as<T, std::shared_ptr<Kakshya::TensorContainer>>;
 
+/** @brief Shared ownership of a MeshAssemblyContainer. */
+template <typename T>
+concept MeshAssemblyContainerData = std::same_as<T, std::shared_ptr<Kakshya::MeshAssemblyContainer>>;
+
 // =============================================================================
 // ComputeData concept
 // =============================================================================
@@ -69,6 +75,7 @@ concept TensorContainerData = std::same_as<T, std::shared_ptr<Kakshya::TensorCon
  * - Kakshya::CompositeArray
  * - std::shared_ptr<Kakshya::CompositeContainer>
  * - std::shared_ptr<Kakshya::TensorContainer>
+ * - std::shared_ptr<Kakshya::MeshAssemblyContainer>
  * - Kakshya::Region
  * - Kakshya::RegionGroup
  * - std::vector<Kakshya::RegionSegment>
@@ -81,6 +88,7 @@ template <typename T>
 concept ComputeData =
     CompositeData<T>                                               ||
     TensorContainerData<T>                                         ||
+    MeshAssemblyContainerData<T>                                   ||
     std::same_as<T, Kakshya::DataVariant>                          ||
     std::same_as<T, std::vector<Kakshya::DataVariant>>             ||
     std::same_as<T, std::shared_ptr<Kakshya::SignalSourceContainer>> ||
@@ -242,6 +250,16 @@ struct extraction_traits_d<T> {
     using variant_result_type = void;
 };
 
+/** @brief A mesh assembly has no DataVariant extraction; its positions come from OperationHelper::extract_numeric_data. */
+template <MeshAssemblyContainerData T>
+struct extraction_traits_d<T> {
+    static constexpr bool is_multi_variant = false;
+    static constexpr bool requires_container = false;
+    static constexpr bool is_region_like = false;
+    using result_type = void;
+    using variant_result_type = void;
+};
+
 /**
  * @brief extraction_traits_d for any Eigen matrix type.
  *
@@ -375,6 +393,17 @@ struct extraction_traits<T> {
     using native_element_type = void;
     using algorithm_result_type = void;
     using native_result_type = const Kakshya::TensorData&;
+};
+
+/** @brief Declare the borrowed MeshAssemblyData as the native result type. */
+template <MeshAssemblyContainerData T>
+struct extraction_traits<T> {
+    static constexpr bool is_multi_variant = false;
+    static constexpr bool requires_container = false;
+    static constexpr bool is_region_like = false;
+    using native_element_type = void;
+    using algorithm_result_type = void;
+    using native_result_type = const Kakshya::MeshAssemblyData&;
 };
 
 template <typename T>

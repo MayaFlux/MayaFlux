@@ -88,9 +88,9 @@ MAYAFLUX_API void harris_response(
  * @param h          Image height in pixels.
  * @param threshold  Minimum response value to consider. In [0, 1].
  * @param nms_radius Non-maximum suppression half-window size in pixels.
- * @return           Keypoints sorted by descending response.
+ * @return           The keypoints as one points frame, as keypoint_data lays it out, sorted by descending response.
  */
-[[nodiscard]] MAYAFLUX_API std::vector<Keypoint> extract_peaks(
+[[nodiscard]] MAYAFLUX_API Kakshya::SpatialData extract_peaks(
     std::span<const float> response, uint32_t w, uint32_t h,
     float threshold, uint32_t nms_radius);
 

@@ -1,0 +1,60 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(buffer_reference, std430) readonly buffer SourceRef {
+    float v[];
+};
+
+layout(buffer_reference, std430) buffer ResultRef {
+    float v[];
+};
+
+layout(push_constant) uniform PC {
+    SourceRef src;
+    ResultRef dst;
+    uint channels;
+    uint height;
+    uint width;
+    uint out_height;
+    uint out_width;
+    uint kernel;
+    uint stride;
+    uint pad;
+} pc;
+
+uint invocation_index()
+{
+    return gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+}
+
+/**
+ * @brief The largest value of each window of [channels, height, width], as [channels, out_height, out_width].
+ *
+ * A window is kernel by kernel, starts at output index times stride minus pad,
+ * and takes only what lies inside the plane.
+ */
+void main()
+{
+    const uint idx = invocation_index();
+    const uint plane = pc.out_height * pc.out_width;
+    if (idx >= pc.channels * plane)
+        return;
+
+    const uint c = idx / plane;
+    const int y = int((idx % plane) / pc.out_width) * int(pc.stride) - int(pc.pad);
+    const int x = int(idx % pc.out_width) * int(pc.stride) - int(pc.pad);
+    const uint base = c * pc.height * pc.width;
+
+    float top = -3.402823e38;
+    for (int dy = 0; dy < int(pc.kernel); ++dy) {
+        for (int dx = 0; dx < int(pc.kernel); ++dx) {
+            const int sy = y + dy;
+            const int sx = x + dx;
+            if (sy >= 0 && sy < int(pc.height) && sx >= 0 && sx < int(pc.width))
+                top = max(top, pc.src.v[base + uint(sy) * pc.width + uint(sx)]);
+        }
+    }
+    pc.dst.v[idx] = top;
+}

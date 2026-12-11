@@ -1512,7 +1512,7 @@ void BackendResourceManager::download_image_data(
         return;
     }
 
-    if (image->get_memory()) {
+    if (image->supports_host_transfer()) {
         download_image_host(image, data, size, restore_layout, restore_stage);
         return;
     }

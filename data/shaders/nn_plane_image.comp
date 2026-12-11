@@ -1,0 +1,49 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+
+#include "include/vision_common.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, r32f) writeonly uniform image2D out_image;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer PlaneRef {
+    float v[];
+};
+
+layout(push_constant) uniform PC {
+    PlaneRef plane;
+    uint width;
+    uint height;
+    uint out_width;
+    uint out_height;
+} pc;
+
+/**
+ * @brief A plane of floats of height rows by width, resampled bilinearly into a one channel image.
+ *
+ * Without aligned corners, as nn_resize does: the source of output pixel i is
+ * (i + 0.5) * extent / out_extent - 0.5, clamped at 0, its two neighbours
+ * clamped to the plane.
+ */
+void main()
+{
+    const ivec2 coord = thread_coord();
+    if (coord.x >= int(pc.out_width) || coord.y >= int(pc.out_height))
+        return;
+
+    const vec2 at = max((vec2(coord) + 0.5) * vec2(float(pc.width), float(pc.height))
+                / vec2(float(pc.out_width), float(pc.out_height))
+            - 0.5,
+        vec2(0.0));
+    const uvec2 limit = uvec2(pc.width - 1u, pc.height - 1u);
+    const uvec2 low = min(uvec2(at), limit);
+    const uvec2 high = min(low + uvec2(1u), limit);
+    const vec2 t = at - floor(at);
+
+    const float a = pc.plane.v[low.y * pc.width + low.x];
+    const float b = pc.plane.v[low.y * pc.width + high.x];
+    const float c = pc.plane.v[high.y * pc.width + low.x];
+    const float d = pc.plane.v[high.y * pc.width + high.x];
+    imageStore(out_image, coord, vec4(mix(mix(a, b, t.x), mix(c, d, t.x), t.y), 0.0, 0.0, 1.0));
+}

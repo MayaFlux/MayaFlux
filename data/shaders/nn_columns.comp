@@ -1,0 +1,58 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer SourceRef {
+    float v[];
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer ResultRef {
+    float v[];
+};
+
+layout(push_constant) uniform PC {
+    SourceRef src;
+    SourceRef addend;
+    ResultRef dst;
+    uint rows;
+    uint count;
+    uint src_columns;
+    uint dst_columns;
+    uint src_offset;
+    uint src_step;
+    uint dst_offset;
+    uint dst_step;
+    uint repeat;
+    uint period;
+} pc;
+
+uint invocation_index()
+{
+    return gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+}
+
+/**
+ * @brief Copies chosen columns of a matrix to chosen columns of another, row for row.
+ *
+ * For every row c and j below count, dst[c, dst_offset + j * dst_step] takes
+ * src[c, src_offset + (j / repeat) * src_step]. src has src_columns columns and
+ * dst has dst_columns. With a period other than 0, addend[c, j % period], of
+ * period columns, is added on the way. This is every move the columns of a
+ * [channels, positions] matrix need: concatenation, slices, gathering and
+ * scattering at a stride, repetition, and adding a pattern that recurs.
+ */
+void main()
+{
+    const uint idx = invocation_index();
+    if (idx >= pc.rows * pc.count)
+        return;
+
+    const uint j = idx % pc.count;
+    const uint c = idx / pc.count;
+
+    float value = pc.src.v[c * pc.src_columns + pc.src_offset + (j / pc.repeat) * pc.src_step];
+    if (pc.period != 0u)
+        value += pc.addend.v[c * pc.period + j % pc.period];
+    pc.dst.v[c * pc.dst_columns + pc.dst_offset + j * pc.dst_step] = value;
+}

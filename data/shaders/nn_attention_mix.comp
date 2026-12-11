@@ -17,7 +17,9 @@ layout(push_constant) uniform PC {
     ResultRef dst;
     uint heads;
     uint dim;
-    uint time;
+    uint queries;
+    uint keys;
+    uint group;
     uint reserved;
 } pc;
 
@@ -27,27 +29,30 @@ uint invocation_index()
 }
 
 /**
- * @brief Mixes the values of every position by the attention weights of each query, per head.
+ * @brief Mixes the values each query may see by its attention weights, per head.
  *
- * weights is [heads, time, time], row (h, tq) holding the weights of query tq
- * over the positions. v and dst are [heads * dim, time]. dst[h * dim + d, tq]
- * is the sum over tk of weights[h, tq, tk] * v[h * dim + d, tk].
+ * weights is [heads, queries, keys], row (h, tq) holding the weights of query
+ * tq over its block of keys. v is [heads * dim, blocks * keys], laid out as the
+ * keys of nn_attention_scores, and dst is [heads * dim, queries].
+ * dst[h * dim + d, tq] is the sum over tk of weights[h, tq, tk] times the value
+ * at column tk of the query's block.
  */
 void main()
 {
     const uint idx = invocation_index();
     const uint channels = pc.heads * pc.dim;
-    if (idx >= channels * pc.time)
+    if (idx >= channels * pc.queries)
         return;
 
-    const uint tq = idx % pc.time;
-    const uint c = idx / pc.time;
+    const uint tq = idx % pc.queries;
+    const uint c = idx / pc.queries;
     const uint h = c / pc.dim;
 
-    const uint w_base = (h * pc.time + tq) * pc.time;
-    const uint v_base = c * pc.time;
+    const uint columns = ((pc.queries + pc.group - 1u) / pc.group) * pc.keys;
+    const uint w_base = (h * pc.queries + tq) * pc.keys;
+    const uint v_base = c * columns + (tq / pc.group) * pc.keys;
     float acc = 0.0;
-    for (uint tk = 0u; tk < pc.time; ++tk)
+    for (uint tk = 0u; tk < pc.keys; ++tk)
         acc += pc.weights.v[w_base + tk] * pc.v.v[v_base + tk];
     pc.dst.v[idx] = acc;
 }

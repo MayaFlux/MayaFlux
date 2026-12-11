@@ -1,11 +1,22 @@
 #include "DispatchLayouts.hpp"
 
+#include "MayaFlux/Kinesis/Vision/VisionAssembly.hpp"
+
 namespace MayaFlux::Yantra {
 
 using namespace VisionInternal;
 
 using namespace Portal::Graphics;
 using namespace Kinesis::Vision;
+
+FlowState::~FlowState()
+{
+    auto& loom = Portal::Graphics::get_texture_manager();
+    for (const auto& image : { atlas[0], atlas[1], flow_out[0], flow_out[1],
+             flow_lvl, dense_a, dense_b, dense_tensor, flow_vis }) {
+        loom.release_image(image);
+    }
+}
 
 namespace {
 
@@ -164,6 +175,7 @@ namespace {
                 if (!view)
                     view = std::make_shared<Portal::Graphics::GpuBufferHandle>(flow.shared_buffer_handle(slot.set, slot.binding));
                 state.last_export = view;
+                state.published_slot = state.export_slot;
                 state.export_slot ^= 1U;
             }
             contexts.pass.result.buffers.tracks = state.last_export;
@@ -171,7 +183,9 @@ namespace {
         }
         commit_flow_frame(contexts);
 
-        contexts.pass.result.structured = std::move(tracks);
+        auto found = Kinesis::Vision::make_vision_assembly();
+        Kinesis::Vision::add_vision_tracks(*found, tracks);
+        contexts.pass.result.structured = std::move(found);
         contexts.pass.result.w = 0;
         contexts.pass.result.h = 0;
     }
@@ -193,17 +207,18 @@ namespace {
             return true;
 
         auto& loom = Portal::Graphics::TextureLoom::instance();
-        const auto make = [&loom](uint32_t w, uint32_t h) {
-            return loom.create_storage_image(w, h, ImageFormat::RGBA32F);
+        const auto remake = [&loom](std::shared_ptr<Core::VKImage>& image, uint32_t w, uint32_t h) {
+            loom.release_image(image);
+            image = loom.create_storage_image(w, h, ImageFormat::RGBA32F);
         };
 
-        state.flow_out[0] = make(layout.level[0].w, layout.level[0].h);
-        state.flow_out[1] = make(layout.level[0].w, layout.level[0].h);
-        state.flow_lvl = make(layout.atlas_w, layout.atlas_h);
-        state.dense_a = make(layout.atlas_w, layout.atlas_h);
-        state.dense_b = make(layout.atlas_w, layout.atlas_h);
-        state.dense_tensor = make(layout.atlas_w, layout.atlas_h);
-        state.flow_vis = make(layout.level[0].w, layout.level[0].h);
+        remake(state.flow_out[0], layout.level[0].w, layout.level[0].h);
+        remake(state.flow_out[1], layout.level[0].w, layout.level[0].h);
+        remake(state.flow_lvl, layout.atlas_w, layout.atlas_h);
+        remake(state.dense_a, layout.atlas_w, layout.atlas_h);
+        remake(state.dense_b, layout.atlas_w, layout.atlas_h);
+        remake(state.dense_tensor, layout.atlas_w, layout.atlas_h);
+        remake(state.flow_vis, layout.level[0].w, layout.level[0].h);
         state.dense_layout = layout;
 
         return state.flow_out[0] && state.flow_out[1] && state.flow_lvl
@@ -306,7 +321,9 @@ bool VisionGpuExecutor::op_track_keypoints(VisionGpuContexts& contexts, const Vi
         return flow.shared_buffer_address(set, binding);
     };
 
-    contexts.pass.result.structured = std::vector<Kinesis::Vision::TrackResult> {};
+    auto none = Kinesis::Vision::make_vision_assembly();
+    Kinesis::Vision::add_vision_tracks(*none, {});
+    contexts.pass.result.structured = std::move(none);
     contexts.pass.result.w = 0;
     contexts.pass.result.h = 0;
 
@@ -705,7 +722,25 @@ void VisionGpuExecutor::capture_pending_dense(VisionGpuContexts& contexts)
     pending->meta = meta;
 }
 
-std::vector<Kinesis::Vision::TrackResult> VisionGpuExecutor::read_exported_tracks(const Kinesis::Vision::VisionResult& result)
+SharedSlot VisionGpuExecutor::track_export() const
+{
+    if (!m_contexts || !m_contexts->flow_state.last_export)
+        return {};
+    const auto& slot = k_flow_export[m_contexts->flow_state.published_slot];
+    return m_contexts->flow.shared_slot(slot.set, slot.binding);
+}
+
+uint64_t VisionGpuExecutor::hand_over_track_export(GpuDispatchRecorder& next)
+{
+    if (!m_contexts || !m_contexts->flow_state.last_export)
+        return 0;
+    const auto& slot = k_flow_export[m_contexts->flow_state.published_slot];
+    m_contexts->recording->wait();
+    m_contexts->flow.hand_over_shared(slot.set, slot.binding, next);
+    return m_contexts->flow.shared_buffer_address(slot.set, slot.binding);
+}
+
+Kakshya::SpatialData VisionGpuExecutor::read_exported_tracks(const Kinesis::Vision::VisionResult& result)
 {
     Portal::Graphics::get_shader_foundry().wait_submitted();
 
@@ -713,10 +748,10 @@ std::vector<Kinesis::Vision::TrackResult> VisionGpuExecutor::read_exported_track
     const auto count = exported_record_count(handle, 2);
 
     if (!count)
-        return {};
+        return Kinesis::Vision::track_data({});
 
     const auto* header = static_cast<const glm::vec4*>(handle->mapped_ptr);
-    return decode_track_records(header + 1, *count);
+    return Kinesis::Vision::track_data(decode_track_records(header + 1, *count));
 }
 
 void VisionGpuExecutor::build_flow_pyramid(VisionGpuContexts& contexts, uint32_t requested_levels, uint32_t src_channel)
@@ -740,6 +775,8 @@ void VisionGpuExecutor::build_flow_pyramid(VisionGpuContexts& contexts, uint32_t
 
     if (!state.atlas[0] || !(state.layout == layout)) {
         auto& loom = Portal::Graphics::TextureLoom::instance();
+        loom.release_image(state.atlas[0]);
+        loom.release_image(state.atlas[1]);
         state.atlas[0] = loom.create_storage_image(layout.atlas_w, layout.atlas_h, ImageFormat::RGBA16F);
         state.atlas[1] = loom.create_storage_image(layout.atlas_w, layout.atlas_h, ImageFormat::RGBA16F);
         state.layout = layout;

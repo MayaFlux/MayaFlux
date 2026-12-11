@@ -18,6 +18,7 @@
 
 #include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Kakshya/NDData/SmallFloat.hpp"
+#include "MayaFlux/Kakshya/NDData/SpatialAccess.hpp"
 #include "MayaFlux/Kakshya/NDData/VertexPlacement.hpp"
 #include "MayaFlux/Portal/Graphics/GraphicsUtils.hpp"
 #include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
@@ -760,9 +761,9 @@ namespace {
             data.vertex_counts_per_curve.assign(order.size() / 2, 2);
         }
 
-        data.positions.reserve(order.size());
+        data.vertices.reserve(order.size());
         for (const unsigned int v : order) {
-            data.positions.push_back(to_glm_vec3(mesh.mVertices[v]));
+            data.vertices.push_back({ .position = to_glm_vec3(mesh.mVertices[v]) });
         }
 
         const auto attribute = [&](const char* name, auto&& read) {
@@ -790,6 +791,7 @@ namespace {
         if (mesh.HasNormals()) {
             attribute("normal", [&](unsigned int v) { return to_glm_vec3(mesh.mNormals[v]); });
         }
+        Kakshya::fill_spatial_columns(data);
         return data;
     }
 

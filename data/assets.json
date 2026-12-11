@@ -5,6 +5,7 @@
     {
       "id": "silero_vad",
       "description": "Silero voice activity detection network at 16 kHz, used by VadAnalyzer.",
+      "tags": ["audio", "speech"],
       "source": {
         "kind": "git",
         "repo": "https://github.com/snakers4/silero-vad",
@@ -30,6 +31,7 @@
     {
       "id": "hubert_phoneme_en",
       "description": "HuBERT base network fine tuned for English phoneme recognition at 16 kHz, used by PhonemeAnalyzer.",
+      "tags": ["audio", "speech"],
       "source": {
         "kind": "url"
       },
@@ -67,6 +69,7 @@
     {
       "id": "swiftf0",
       "description": "SwiftF0 monophonic pitch network at 16 kHz.",
+      "tags": ["audio", "pitch"],
       "source": {
         "kind": "git",
         "repo": "https://github.com/lars76/swift-f0-training",
@@ -90,8 +93,121 @@
       }
     },
     {
+      "id": "dinov2_vits14",
+      "description": "DINOv2 ViT-S/14 distilled visual backbone (21M parameters) with its linear classification and segmentation heads, the multi-scale segmentation heads and the linear depth head, for native Vision inference. The depth head was trained on NYU Depth V2; the licence tag does not address training data.",
+      "tags": ["vision", "tracking"],
+      "source": {
+        "kind": "url"
+      },
+      "files": [
+        {
+          "url": "https://huggingface.co/facebook/dinov2-small/resolve/ed25f3a31f01632728cabb09d1542f84ab7b0056/model.safetensors",
+          "to": "tensors/dinov2_vits14/dinov2_vits14.safetensors",
+          "sha256": "ae1e99fcefd534ed978cdeb8326f08030c96e28b7a81ffcbc98a857c84d14be1",
+          "size_bytes": 88249960
+        },
+        {
+          "url": "https://huggingface.co/facebook/dinov2-small/resolve/ed25f3a31f01632728cabb09d1542f84ab7b0056/config.json",
+          "to": "tensors/dinov2_vits14/config.json",
+          "sha256": "1809f83e3bdb1609a501a610ad4a742f4fd8ae44d72ca4aa0df52d1f2ac8628d",
+          "size_bytes": 547
+        },
+        {
+          "url": "https://huggingface.co/facebook/dinov2-small/resolve/ed25f3a31f01632728cabb09d1542f84ab7b0056/preprocessor_config.json",
+          "to": "tensors/dinov2_vits14/preprocessor_config.json",
+          "sha256": "14e780d86fa1861f8751f868d7f45425b5feb55c38ca26f152ca5097ab30f828",
+          "size_bytes": 436
+        },
+        {
+          "url": "https://huggingface.co/facebook/dinov2-small/resolve/ed25f3a31f01632728cabb09d1542f84ab7b0056/README.md",
+          "to": "tensors/dinov2_vits14/MODEL_CARD.md",
+          "sha256": "4c20dca454a8e5c670e8de5c7e6040f512aeca5438516f7623eedc4e3b00599c",
+          "size_bytes": 3033
+        },
+        {
+          "url": "https://raw.githubusercontent.com/facebookresearch/dinov2/7764ea0f912e53c92e82eb78a2a1631e92725fc8/LICENSE",
+          "to": "tensors/dinov2_vits14/LICENSE",
+          "sha256": "600cc67cc4cb2f5ea317dcfc687ad1c74dc4bec8782bbe9db0afd83513b935b7",
+          "size_bytes": 11359
+        },
+        {
+          "url": "https://huggingface.co/facebook/dinov2-small-imagenet1k-1-layer/resolve/03e870f2220b7147526b10290eadbf2341c6c30b/config.json",
+          "to": "tensors/dinov2_vits14/imagenet1k_labels.json",
+          "sha256": "59043d30d9ed9c37366b90f978fe6c55c64b28022689895c853f415266722351",
+          "size_bytes": 58287
+        },
+        {
+          "url": "https://dl.fbaipublicfiles.com/dinov2/dinov2_vits14/dinov2_vits14_linear_head.pth",
+          "to": "tensors/dinov2_vits14/dinov2_vits14_linear_head.pth",
+          "sha256": "74d2e1e9e662cd2f614edb87866352fd956d0377f62ff2ba110e1e5e848b65b5",
+          "size_bytes": 3077159
+        },
+        {
+          "url": "https://dl.fbaipublicfiles.com/dinov2/dinov2_vits14/dinov2_vits14_ade20k_linear_head.pth",
+          "to": "tensors/dinov2_vits14/dinov2_vits14_ade20k_linear_head.pth",
+          "sha256": "67e10225e0bf1e2c6e8bc9e07020211ab58cbb4aa14efbaa32c52914931c4ade",
+          "size_bytes": 719673
+        },
+        {
+          "url": "https://dl.fbaipublicfiles.com/dinov2/dinov2_vits14/dinov2_vits14_voc2012_linear_head.pth",
+          "to": "tensors/dinov2_vits14/dinov2_vits14_voc2012_linear_head.pth",
+          "sha256": "98c9930cb6880a5473583acf317e89772cf57756b5b42e0576b4859d61532d50",
+          "size_bytes": 119566
+        },
+        {
+          "url": "https://dl.fbaipublicfiles.com/dinov2/dinov2_vits14/dinov2_vits14_ade20k_ms_head.pth",
+          "to": "tensors/dinov2_vits14/dinov2_vits14_ade20k_ms_head.pth",
+          "sha256": "408274169dc22a5f80dd9c899ccad53a619965ee016659348eb094c5404436ee",
+          "size_bytes": 2830053
+        },
+        {
+          "url": "https://dl.fbaipublicfiles.com/dinov2/dinov2_vits14/dinov2_vits14_voc2012_ms_head.pth",
+          "to": "tensors/dinov2_vits14/dinov2_vits14_voc2012_ms_head.pth",
+          "sha256": "181b5aec92dac7178e69debe65033bdb84c6e220739a66ca67395aff758f975e",
+          "size_bytes": 446586
+        },
+        {
+          "url": "https://dl.fbaipublicfiles.com/dinov2/dinov2_vits14/dinov2_vits14_nyu_linear_head.pth",
+          "to": "tensors/dinov2_vits14/dinov2_vits14_nyu_linear_head.pth",
+          "sha256": "6062f6789bf73ac06458c1e6c6cb067790da09c78004a33245207f0ad5f7e93c",
+          "size_bytes": 2367211
+        }
+      ],
+      "license": {
+        "spdx": "Apache-2.0",
+        "notice": "tensors/dinov2_vits14/LICENSE"
+      }
+    },
+    {
+      "id": "ade20k_labels",
+      "description": "The names of the 150 ADE20K classes in the order the DINOv2 ADE20K heads score them, read by read_label_names.",
+      "tags": ["vision"],
+      "source": {
+        "kind": "url"
+      },
+      "files": [
+        {
+          "url": "https://huggingface.co/openmmlab/upernet-convnext-tiny/resolve/876ffc56b819a829448f7e81e9f8606deef6fb65/config.json",
+          "to": "tensors/ade20k_labels/ade20k_labels.json",
+          "sha256": "c7f6a85a6b69d57f363505d5019e0e34f8d7e272f238d3fc88b2fde202b0d279",
+          "size_bytes": 8755
+        },
+        {
+          "url": "https://huggingface.co/openmmlab/upernet-convnext-tiny/resolve/876ffc56b819a829448f7e81e9f8606deef6fb65/README.md",
+          "to": "tensors/ade20k_labels/MODEL_CARD.md",
+          "sha256": "fcd6b589ee354422b80f8036c985f6874d7888fdca51a30bd12396b0c418bc53",
+          "size_bytes": 1554
+        }
+      ],
+      "license": {
+        "spdx": "MIT",
+        "notice": "tensors/ade20k_labels/MODEL_CARD.md"
+      }
+    },
+    {
       "id": "material_design_icons",
       "description": "Material Design Icons as a font, the icons of the Voiced editor's buttons, found by Portal::Text::load_icon_font. Optional: a button shows its word where there is no icon font.",
+      "tags": ["fonts"],
       "source": {
         "kind": "url"
       },
@@ -117,6 +233,7 @@
     {
       "id": "material_symbols",
       "description": "Material Symbols (outlined, variable) as a font, taken by Portal::Text::load_icon_font when Material Design Icons is not there. Optional.",
+      "tags": ["fonts"],
       "source": {
         "kind": "url"
       },
@@ -137,6 +254,90 @@
       "license": {
         "spdx": "Apache-2.0",
         "notice": "fonts/material_symbols/LICENSE"
+      }
+    },
+    {
+      "id": "trackon2_dinov2",
+      "description": "Track-On2 online point tracker over a DINOv2 ViT-S, used by VisionAnalyzer to track points by appearance. It needs the dinov2_vits14 asset for the backbone.",
+      "tags": ["vision", "tracking"],
+      "source": {
+        "kind": "url"
+      },
+      "files": [
+        {
+          "url": "https://huggingface.co/gorkaydemir/track_on2/resolve/672a47c4614f6d661edc36b7999a5bb5c3a5d2c9/trackon2_dinov2_checkpoint.pt",
+          "to": "tensors/trackon2_dinov2/trackon2_dinov2_checkpoint.pt",
+          "sha256": "34c35ea64ea68f3c633c901c2d7876964c34212455dfbb2d508aaea1c4978973",
+          "size_bytes": 93900427
+        },
+        {
+          "url": "https://raw.githubusercontent.com/gorkaydemir/track_on/7672a5e5432a20930d8a9fbba3340fff383138f7/LICENSE",
+          "to": "tensors/trackon2_dinov2/LICENSE",
+          "sha256": "704e0c0a0809a21decff9c363ede4ed9676aa99982acf83e6bbae683fbdc5209",
+          "size_bytes": 1072
+        }
+      ],
+      "license": {
+        "spdx": "MIT",
+        "notice": "tensors/trackon2_dinov2/LICENSE"
+      }
+    },
+    {
+      "id": "vitpose_plus_small",
+      "description": "ViTPose++ small body pose network, used by PoseAnalyzer. Apache-2.0 as published. Its training data includes COCO-WholeBody, whose terms are research and non commercial only; the licence tag does not address training data.",
+      "tags": ["vision", "pose"],
+      "source": {
+        "kind": "url"
+      },
+      "files": [
+        {
+          "url": "https://huggingface.co/usyd-community/vitpose-plus-small/resolve/0c30b6534bb621af0162b481176742577264e36e/model.safetensors",
+          "to": "tensors/vitpose_plus_small/vitpose_plus_small.safetensors",
+          "sha256": "f7bad8ed09eeeb2a7de6b38faaa8a88d07838e23e9c06a2a782099bca7467cb9",
+          "size_bytes": 132619932
+        },
+        {
+          "url": "https://huggingface.co/usyd-community/vitpose-plus-small/resolve/0c30b6534bb621af0162b481176742577264e36e/config.json",
+          "to": "tensors/vitpose_plus_small/config.json",
+          "sha256": "9a81cb593c0af3c5a7e07bb4ffb4643d6a8163f73b4373d294b4a4997c8abe81",
+          "size_bytes": 1846
+        },
+        {
+          "url": "https://huggingface.co/usyd-community/vitpose-plus-small/resolve/0c30b6534bb621af0162b481176742577264e36e/README.md",
+          "to": "tensors/vitpose_plus_small/MODEL_CARD.md",
+          "sha256": "0f83999d99d35f74969ff14d33c29fe9657888d92f532baff8339ba1a486f834",
+          "size_bytes": 11656
+        }
+      ],
+      "license": {
+        "spdx": "Apache-2.0",
+        "notice": "tensors/vitpose_plus_small/MODEL_CARD.md"
+      }
+    },
+    {
+      "id": "vitpose_plus_small_wholebody",
+      "description": "The 133 point COCO-WholeBody head of ViTPose++ small: body, feet, face and hands. It needs the vitpose_plus_small asset for the backbone; only the head of this file is read. Apache-2.0 as published. COCO-WholeBody terms are research and non commercial only; the licence tag does not address training data.",
+      "tags": ["vision", "pose"],
+      "source": {
+        "kind": "url"
+      },
+      "files": [
+        {
+          "url": "https://huggingface.co/CristianLazoQuispe/wholebodypose-weights/resolve/05f413371e19f49c7637a212bc7bdcf527272c28/vitpose/splitted_vitpose%2B_small_coco_wholebody_half.pth",
+          "to": "tensors/vitpose_plus_small_wholebody/vitpose_plus_small_wholebody.pth",
+          "sha256": "827d10b1aef3759c5aaeb790a4bfce75b86f136f8446f105c49e7cf327a26a4c",
+          "size_bytes": 48708456
+        },
+        {
+          "url": "https://huggingface.co/CristianLazoQuispe/wholebodypose-weights/resolve/05f413371e19f49c7637a212bc7bdcf527272c28/WEIGHTS_LICENSE.md",
+          "to": "tensors/vitpose_plus_small_wholebody/WEIGHTS_LICENSE.md",
+          "sha256": "c8d7148fe600accd90e8d8294171fa646d0c909e9b34efbcf5842710ee84ee8a",
+          "size_bytes": 1411
+        }
+      ],
+      "license": {
+        "spdx": "Apache-2.0",
+        "notice": "tensors/vitpose_plus_small_wholebody/WEIGHTS_LICENSE.md"
       }
     }
   ]

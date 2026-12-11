@@ -1,0 +1,53 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer SourceRef {
+    float v[];
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer ResultRef {
+    float v[];
+};
+
+layout(push_constant) uniform PC {
+    SourceRef src;
+    ResultRef sum;
+    uint channels;
+    uint count;
+    uint stride;
+    uint first;
+} pc;
+
+uint invocation_index()
+{
+    return gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+}
+
+/**
+ * @brief Adds the direction of each column of [channels, stride] to a running sum of [channels, count].
+ *
+ * Column i of src is scaled to unit length and added to column i of sum, so
+ * every addition weighs the same whatever the column's length. first not 0
+ * starts the sum over: the column is written, not added.
+ */
+void main()
+{
+    const uint i = invocation_index();
+    if (i >= pc.count)
+        return;
+
+    float squared = 0.0;
+    for (uint c = 0u; c < pc.channels; ++c) {
+        const float value = pc.src.v[c * pc.stride + i];
+        squared += value * value;
+    }
+    const float scale = inversesqrt(max(squared, 1.0e-12));
+
+    for (uint c = 0u; c < pc.channels; ++c) {
+        const float value = pc.src.v[c * pc.stride + i] * scale;
+        const uint at = c * pc.count + i;
+        pc.sum.v[at] = pc.first != 0u ? value : pc.sum.v[at] + value;
+    }
+}

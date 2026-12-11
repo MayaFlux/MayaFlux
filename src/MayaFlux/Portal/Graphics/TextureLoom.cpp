@@ -586,6 +586,7 @@ std::shared_ptr<Core::VKImage> TextureLoom::acquire_cached_image(
     }
 
     if (image) {
+        release_image(entry.image);
         entry.key = key;
         entry.image = image;
     }
@@ -617,6 +618,25 @@ std::shared_ptr<Core::VKImage> TextureLoom::refresh_cached_image(
     upload_data(image, pixels.data(), pixels.size());
 
     return image;
+}
+
+ImageCacheSet& ImageCacheSet::operator=(ImageCacheSet&& other) noexcept
+{
+    m_entries.swap(other.m_entries);
+    std::swap(m_byte_budget, other.m_byte_budget);
+    std::swap(m_cached_bytes, other.m_cached_bytes);
+    std::swap(m_budget_warned, other.m_budget_warned);
+    std::swap(m_last_key, other.m_last_key);
+    std::swap(m_last_entry, other.m_last_entry);
+    return *this;
+}
+
+ImageCacheSet::~ImageCacheSet()
+{
+    auto& loom = get_texture_manager();
+    for (const auto& [key, entry] : m_entries) {
+        loom.release_image(entry.cache.image);
+    }
 }
 
 std::shared_ptr<Core::VKImage> ImageCacheSet::acquire(

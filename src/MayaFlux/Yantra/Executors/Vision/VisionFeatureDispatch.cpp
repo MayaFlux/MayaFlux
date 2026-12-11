@@ -1,5 +1,7 @@
 #include "DispatchLayouts.hpp"
 
+#include "MayaFlux/Kinesis/Vision/VisionAssembly.hpp"
+
 namespace MayaFlux::Yantra {
 
 using namespace VisionInternal;
@@ -136,18 +138,32 @@ void VisionGpuExecutor::op_extract_peaks(
     kpts.reserve(count);
     for (const auto& kp : raw) {
         kpts.push_back({ .position = { kp.x, kp.y },
-            .response = kp.response,
-            .scale = 1.0F,
-            .angle = 0.0F });
+            .response = kp.response });
     }
     std::ranges::sort(kpts, [](const auto& a, const auto& b) { return a.response > b.response; });
 
-    contexts.pass.result.structured = std::move(kpts);
+    auto found = Kinesis::Vision::make_vision_assembly();
+    Kinesis::Vision::add_vision_keypoints(*found, kpts);
+    contexts.pass.result.structured = std::move(found);
     contexts.pass.result.w = 0;
     contexts.pass.result.h = 0;
 }
 
-std::vector<Kinesis::Vision::Keypoint> VisionGpuExecutor::read_exported_keypoints(
+SharedSlot VisionGpuExecutor::keypoint_export() const
+{
+    return m_contexts ? m_contexts->structured.shared_slot(0, 3) : SharedSlot {};
+}
+
+uint64_t VisionGpuExecutor::hand_over_keypoint_export(GpuDispatchRecorder& next)
+{
+    if (!m_contexts || !keypoint_export())
+        return 0;
+    m_contexts->recording->wait();
+    m_contexts->structured.hand_over_shared(0, 3, next);
+    return m_contexts->structured.shared_buffer_address(0, 3);
+}
+
+Kakshya::SpatialData VisionGpuExecutor::read_exported_keypoints(
     const Kinesis::Vision::VisionResult& result)
 {
     Portal::Graphics::get_shader_foundry().wait_submitted();
@@ -155,7 +171,7 @@ std::vector<Kinesis::Vision::Keypoint> VisionGpuExecutor::read_exported_keypoint
     const auto& handle = result.buffers.keypoints;
     const auto count = exported_record_count(handle, 1);
     if (!count)
-        return {};
+        return Kinesis::Vision::keypoint_data({});
 
     const auto* records = static_cast<const glm::vec4*>(handle->mapped_ptr) + 1;
     std::vector<Kinesis::Vision::Keypoint> out;
@@ -164,11 +180,9 @@ std::vector<Kinesis::Vision::Keypoint> VisionGpuExecutor::read_exported_keypoint
         out.push_back({
             .position = { records[i].x, records[i].y },
             .response = records[i].z,
-            .scale = 1.0F,
-            .angle = 0.0F,
         });
     }
-    return out;
+    return Kinesis::Vision::keypoint_data(out);
 }
 
 } // namespace MayaFlux::Yantra

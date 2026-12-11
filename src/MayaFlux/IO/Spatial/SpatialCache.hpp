@@ -1,6 +1,6 @@
 #pragma once
 
-#include "MayaFlux/Kakshya/NDData/SpatialData.hpp"
+#include "MayaFlux/Kakshya/NDData/SpatialAccess.hpp"
 
 namespace MayaFlux::IO {
 
@@ -25,17 +25,24 @@ struct SpatialSample {
     std::span<const glm::vec3> velocities;
     std::span<const Kakshya::SpatialAttribute> attributes;
 
-    /** @brief A SpatialData holding a copy of everything this sample borrows. */
+    /**
+     * @brief A SpatialData holding a copy of everything this sample borrows, its
+     *        vertex columns filled from the attributes.
+     */
     [[nodiscard]] Kakshya::SpatialData to_data() const
     {
-        return {
+        Kakshya::SpatialData data {
             .topology = topology,
-            .positions = { positions.begin(), positions.end() },
+            .vertices = positions
+                | std::views::transform([](const glm::vec3& p) { return Kakshya::Vertex { .position = p }; })
+                | std::ranges::to<std::vector>(),
             .vertex_counts_per_curve = { vertex_counts_per_curve.begin(), vertex_counts_per_curve.end() },
             .ids = { ids.begin(), ids.end() },
             .velocities = { velocities.begin(), velocities.end() },
             .attributes = { attributes.begin(), attributes.end() },
         };
+        Kakshya::fill_spatial_columns(data);
+        return data;
     }
 };
 

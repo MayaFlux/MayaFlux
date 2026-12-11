@@ -4,12 +4,6 @@
 
 namespace MayaFlux::Kinesis::Vision {
 
-const Facet<std::shared_ptr<Core::VKImage>>& vision_frame()
-{
-    static const Facet<std::shared_ptr<Core::VKImage>> key;
-    return key;
-}
-
 namespace {
 
     VisionSequence find_elements_chain(const FindElementsParams& r)
@@ -26,6 +20,7 @@ namespace {
             builder.rgba_to_hsv();
             break;
         case SegmentationSpace::Rgba:
+        case SegmentationSpace::ClassMask:
             break;
         }
 
@@ -101,6 +96,11 @@ namespace {
     }
 
     /** @brief VisionResult field an op's output can be handed off through, or nullptr. */
+    SeedAccessor class_map_accessor()
+    {
+        return [](const VisionResult& r) { return r.images.class_map; };
+    }
+
     SeedAccessor seed_accessor_for(VisionOp op)
     {
         switch (op) {
@@ -180,6 +180,23 @@ std::vector<ResolvedSequence> resolve(const VisionQuery& query)
     std::vector<VisionStep> flow_lane;
     std::vector<std::vector<VisionStep>> other_chains;
 
+    ModelStep model;
+    if (has_flag(query.intents, VisionIntent::Classify) && query.classify)
+        model.classify = *query.classify;
+    if (has_flag(query.intents, VisionIntent::Embed) && query.embed)
+        model.embed = *query.embed;
+    if (has_flag(query.intents, VisionIntent::EstimateDepth) && query.estimate_depth)
+        model.depth = *query.estimate_depth;
+    if (has_flag(query.intents, VisionIntent::DetectAnomaly) && query.detect_anomaly)
+        model.anomaly = *query.detect_anomaly;
+
+    const bool find_elements_active = has_flag(query.intents, VisionIntent::FindElements) && query.find_elements;
+    const bool class_mask_first = find_elements_active
+        && query.find_elements->segmentation.space == SegmentationSpace::ClassMask;
+    std::optional<std::vector<VisionStep>> class_mask_chain;
+    if (class_mask_first)
+        model.class_mask = query.find_elements->segmentation.classes;
+
     auto append_to_flow_lane = [&](VisionSequence chain) {
         auto steps = std::move(chain.steps);
         if (!flow_lane.empty() && !steps.empty() && steps.front().op == VisionOp::RgbaToGray)
@@ -189,14 +206,23 @@ std::vector<ResolvedSequence> resolve(const VisionQuery& query)
             std::make_move_iterator(steps.end()));
     };
 
-    if (has_flag(query.intents, VisionIntent::TrackObjects) && query.track_objects)
-        append_to_flow_lane(track_objects_chain(*query.track_objects));
+    const TrackObjectsParams* appearance = nullptr;
+    if (has_flag(query.intents, VisionIntent::TrackObjects) && query.track_objects) {
+        if (query.track_objects->appearance)
+            appearance = &*query.track_objects;
+        else
+            append_to_flow_lane(track_objects_chain(*query.track_objects));
+    }
 
     if (has_flag(query.intents, VisionIntent::EstimateMotion) && query.estimate_motion)
         append_to_flow_lane(estimate_motion_chain(*query.estimate_motion));
 
-    if (has_flag(query.intents, VisionIntent::FindElements) && query.find_elements)
-        other_chains.push_back(find_elements_chain(*query.find_elements).steps);
+    if (find_elements_active) {
+        if (class_mask_first)
+            class_mask_chain = find_elements_chain(*query.find_elements).steps;
+        else
+            other_chains.push_back(find_elements_chain(*query.find_elements).steps);
+    }
 
     if (has_flag(query.intents, VisionIntent::DetectFeatures) && query.detect_features)
         other_chains.push_back(detect_features_chain(*query.detect_features).steps);
@@ -208,21 +234,32 @@ std::vector<ResolvedSequence> resolve(const VisionQuery& query)
         other_chains.push_back(detect_edges_chain(*query.detect_edges).steps);
 
     std::vector<ResolvedSequence> sequences;
-    sequences.reserve(1 + other_chains.size());
+    sequences.reserve(2 + other_chains.size());
     std::optional<size_t> reference_index;
+
+    if (class_mask_first)
+        sequences.push_back({ .model = model });
 
     if (!flow_lane.empty()) {
         sequences.push_back({ .sequence = VisionSequence { .steps = std::move(flow_lane) } });
-        reference_index = 0;
+        reference_index = sequences.size() - 1;
     }
 
     std::vector<ResolvedSequence> seeded;
     std::vector<ResolvedSequence> unseeded;
 
+    if (class_mask_chain) {
+        seeded.push_back({
+            .sequence = VisionSequence { .steps = std::move(*class_mask_chain) },
+            .seed_lane = 0,
+            .seed_field = class_map_accessor(),
+        });
+    }
+
     for (auto& steps : other_chains) {
         if (!reference_index) {
             sequences.push_back({ .sequence = VisionSequence { .steps = std::move(steps) } });
-            reference_index = 0;
+            reference_index = sequences.size() - 1;
             continue;
         }
 
@@ -240,6 +277,19 @@ std::vector<ResolvedSequence> resolve(const VisionQuery& query)
 
     sequences.insert(sequences.end(), std::make_move_iterator(seeded.begin()), std::make_move_iterator(seeded.end()));
     sequences.insert(sequences.end(), std::make_move_iterator(unseeded.begin()), std::make_move_iterator(unseeded.end()));
+
+    if (!class_mask_first && (model.classify || model.embed || model.depth || model.anomaly))
+        sequences.push_back({ .model = std::move(model) });
+
+    if (appearance) {
+        ResolvedSequence tracker { .model = ModelStep { .track = appearance->appearance } };
+        if (appearance->appearance->points.empty()) {
+            const DetectFeaturesParams detect { .harris = appearance->harris, .peaks = appearance->peaks, .region = appearance->region };
+            sequences.push_back({ .sequence = detect_features_chain(detect), .seed_only = true });
+            tracker.seed_lane = sequences.size() - 1;
+        }
+        sequences.push_back(std::move(tracker));
+    }
 
     return sequences;
 }

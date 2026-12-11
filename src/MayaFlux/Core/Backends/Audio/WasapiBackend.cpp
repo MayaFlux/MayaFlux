@@ -555,6 +555,8 @@ void WasapiStream::start()
 
     ResetEvent(m_stop_event);
 
+    prime_render_buffers();
+
     if (m_capture_client)
         m_capture_client->Start();
     m_render_client->Start();
@@ -566,6 +568,22 @@ void WasapiStream::start()
             "WasapiStream: CreateThread failed");
 
     m_is_running.store(true, std::memory_order_release);
+}
+
+void WasapiStream::prime_render_buffers()
+{
+    std::ranges::fill(m_render_ring, 0.0);
+    m_ring_read_pos = 0;
+    m_ring_write_pos = m_render_buffer_frames % m_ring_frames;
+
+    UINT32 padding = 0;
+    if (FAILED(m_render_client->GetCurrentPadding(&padding)) || padding >= m_render_buffer_frames)
+        return;
+
+    const UINT32 room = m_render_buffer_frames - padding;
+    BYTE* buf = nullptr;
+    if (SUCCEEDED(m_render_sink->GetBuffer(room, &buf)) && buf)
+        m_render_sink->ReleaseBuffer(room, AUDCLNT_BUFFERFLAGS_SILENT);
 }
 
 void WasapiStream::stop()

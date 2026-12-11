@@ -60,6 +60,8 @@ using namespace MayaFlux::Yantra;
 #endif
 
 #ifndef MAYAFLUX_COMPUTE_NO_TEXTURE
+#include "MayaFlux/Yantra/Analyzers/PoseAnalyzer.hpp"
+#include "MayaFlux/Yantra/Analyzers/PoseMotionAnalyzer.hpp"
 #include "MayaFlux/Yantra/Analyzers/VisionAnalyzer.hpp"
 #include "MayaFlux/Yantra/Executors/TextureExecutionContext.hpp"
 #include "MayaFlux/Yantra/Extractors/VisionExtractor.hpp"

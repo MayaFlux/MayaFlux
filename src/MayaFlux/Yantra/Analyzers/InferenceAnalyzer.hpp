@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Analyzer.hpp"
+#include "WeightFile.hpp"
 
 #include "MayaFlux/IO/Tensor/SafetensorsFormat.hpp"
 #include "MayaFlux/IO/Tensor/TensorFormat.hpp"
@@ -99,28 +100,7 @@ protected:
      */
     void load(const std::string& path, std::string_view analyzer)
     {
-        if (!std::filesystem::exists(path)) {
-            error<std::runtime_error>(Journal::Component::Yantra, Journal::Context::FileIO,
-                std::source_location::current(),
-                "{}: no weights at '{}'. Fetch them in Weave, or set the weights path in the config", analyzer, path);
-        }
-        auto& formats = IO::TensorFormatRegistry::instance();
-        if (!formats.find("safetensors")) {
-            IO::SafetensorsReader::register_with_registry();
-        }
-        if (!formats.find("torch")) {
-            IO::TorchCheckpointReader::register_with_registry();
-        }
-        const auto reader = formats.create_reader(path);
-        std::optional<Kakshya::TensorSet> tensors;
-        if (reader && reader->open(path)) {
-            tensors = reader->read_tensors();
-        }
-        if (!tensors) {
-            error<std::runtime_error>(Journal::Component::Yantra, Journal::Context::FileIO,
-                std::source_location::current(), "{}: the weights at '{}' cannot be read", analyzer, path);
-        }
-        adopt(*tensors, analyzer);
+        adopt(read_weight_file(path, analyzer), analyzer);
         m_loaded_path = path;
         m_model.reset();
     }

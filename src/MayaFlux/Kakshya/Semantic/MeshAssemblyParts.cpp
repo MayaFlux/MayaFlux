@@ -1,5 +1,6 @@
 #include "MeshAssemblyParts.hpp"
 
+#include "MayaFlux/Kakshya/NDData/SpatialAccess.hpp"
 #include "MayaFlux/Kakshya/NDData/VertexFormats.hpp"
 #include "MayaFlux/Kinesis/Polyhedral/VertexRecords.hpp"
 #include "MayaFlux/Portal/Graphics/GraphicsUtils.hpp"
@@ -185,7 +186,9 @@ SpatialData trace_curves(const SpatialData& frame, const MeshAssemblyCurveForm& 
 
     SpatialData out;
     out.topology = frame.topology;
-    const size_t points = frame.positions.size();
+    out.layout = frame.layout;
+    const auto positions = frame.vertices | std::views::transform(&Vertex::position) | std::ranges::to<std::vector>();
+    const size_t points = positions.size();
 
     /** Per output point: its shape, and where among the span end values it reads. */
     std::vector<Blend> shape;
@@ -245,8 +248,15 @@ SpatialData trace_curves(const SpatialData& frame, const MeshAssemblyCurveForm& 
         return held;
     };
 
+    std::vector<std::pair<const Vertex*, float>> sources;
     for (size_t at = 0; at < shape.size(); ++at) {
-        out.positions.push_back(blended(frame.positions, shape[at]));
+        sources.clear();
+        for (const auto& [index, weight] : carried(at)) {
+            sources.emplace_back(&frame.vertices[index], weight);
+        }
+        Vertex vertex = blend_spatial_columns(frame.layout, blended(frame.vertices, shape[at]), sources);
+        vertex.position = blended(positions, shape[at]);
+        out.vertices.push_back(vertex);
         if (frame.velocities.size() == points) {
             out.velocities.push_back(blended(frame.velocities, shape[at]));
         }

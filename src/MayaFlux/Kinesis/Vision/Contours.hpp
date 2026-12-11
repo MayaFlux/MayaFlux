@@ -6,7 +6,7 @@
  * @file Contours.hpp
  * @brief Contour extraction from binary float masks.
  *
- * Pure functions. No MayaFlux type dependencies.
+ * Pure functions.
  *
  * ## Conventions
  * - Input masks are single-channel float where >= 0.5f is foreground
@@ -45,9 +45,10 @@ namespace MayaFlux::Kinesis::Vision {
  * @param min_area     Minimum normalised area [0,1] to retain. Default 0 (no filter).
  * @param max_contours Maximum number of contours to return. 0 means no limit.
  * @param max_points_per_contour Maximum trace length. 0 means no caller limit.
- * @return             Contours with normalised points and area, and pixel perimeter.
+ * @return             The contours as one curves frame, as contour_data lays it out: normalised points,
+ *                     area, pixel perimeter, parent and label per curve.
  */
-[[nodiscard]] MAYAFLUX_API std::vector<Contour> find_contours(
+[[nodiscard]] MAYAFLUX_API Kakshya::SpatialData find_contours(
     std::span<const float> mask, uint32_t w, uint32_t h,
     float min_area = 0.0F, uint32_t max_contours = 0,
     uint32_t max_points_per_contour = 0);
@@ -65,9 +66,9 @@ namespace MayaFlux::Kinesis::Vision {
  * @param min_area Minimum normalised area to retain.
  * @param max_contours Maximum number of contours to return; zero is unlimited.
  * @param max_points_per_contour Maximum trace length; zero is unlimited.
- * @return Outer and hole contours with normalized points and pixel perimeter.
+ * @return Outer and hole contours as one curves frame, as contour_data lays it out.
  */
-[[nodiscard]] MAYAFLUX_API std::vector<Contour> find_contours(
+[[nodiscard]] MAYAFLUX_API Kakshya::SpatialData find_contours(
     const ComponentResult& components, uint32_t w, uint32_t h,
     float min_area = 0.0F, uint32_t max_contours = 0,
     uint32_t max_points_per_contour = 0);

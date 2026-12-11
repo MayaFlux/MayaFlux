@@ -43,6 +43,8 @@ Portal::Graphics::FenceID GpuDispatchRecorder::submit()
     auto& foundry = Portal::Graphics::get_shader_foundry();
 
     record_closing_barrier(m_cmd);
+    if (m_host_consumed)
+        foundry.set_host_consumed(m_cmd);
     const auto fence = foundry.submit_async(m_cmd);
     m_cmd = Portal::Graphics::INVALID_COMMAND_BUFFER;
 
@@ -388,11 +390,11 @@ namespace {
      *
      * With a recording, it is submitted and waited for first.
      */
-    void read_slot(GpuDispatchRecorder* recording, const VulkanBufferSlot& slot, void* dest, size_t byte_size)
+    void read_slot(GpuDispatchRecorder* recording, const VulkanBufferSlot& slot, void* dest, size_t byte_size, size_t byte_offset = 0)
     {
         if (recording)
             recording->wait();
-        std::memcpy(dest, slot.mapped_ptr, byte_size);
+        std::memcpy(dest, static_cast<const std::byte*>(slot.mapped_ptr) + byte_offset, byte_size);
     }
 
 } // anonymous namespace
@@ -473,6 +475,18 @@ std::shared_ptr<const void> SharedSlot::hold() const
     if (!*this)
         return nullptr;
     return m_cell->allocation;
+}
+
+std::function<bool(std::span<std::byte>)> SharedSlot::reader(size_t byte_offset) const
+{
+    if (!*this)
+        return {};
+    return [allocation = m_cell->allocation, recording = m_cell->recording, byte_offset](std::span<std::byte> destination) {
+        if (byte_offset > allocation->slot.allocated_bytes || destination.size() > allocation->slot.allocated_bytes - byte_offset)
+            return false;
+        read_slot(recording.get(), allocation->slot, destination.data(), destination.size(), byte_offset);
+        return true;
+    };
 }
 
 struct GpuResourceManager::SharedBuffers {
@@ -558,8 +572,10 @@ bool GpuResourceManager::initialise(const std::string& key,
     }
 
     unit->active_bindings.clear();
-    for (const auto& used : foundry.get_active_descriptor_bindings(unit->shader_id))
+    for (const auto& used : foundry.get_active_descriptor_bindings(unit->shader_id)) {
         unit->active_bindings.emplace_back(used.set, used.binding);
+        unit->reflected_types.push_back({ { used.set, used.binding }, used.type });
+    }
 
     std::vector<GpuBufferBinding> held;
     held.reserve(bindings.size());
@@ -574,10 +590,18 @@ bool GpuResourceManager::initialise(const std::string& key,
         const bool is_image = et == GpuBufferBinding::ElementType::IMAGE_STORAGE
             || et == GpuBufferBinding::ElementType::IMAGE_SAMPLED;
         if (is_image) {
+            auto type = element_type_to_vk(et);
+            const auto reflected = std::ranges::find(unit->reflected_types, std::pair { b.set, b.binding },
+                &std::pair<std::pair<uint32_t, uint32_t>, vk::DescriptorType>::first);
+            if (reflected != unit->reflected_types.end()
+                && (reflected->second == vk::DescriptorType::eStorageImage
+                    || reflected->second == vk::DescriptorType::eCombinedImageSampler)) {
+                type = reflected->second;
+            }
             by_set[b.set].push_back({
                 .set = b.set,
                 .binding = b.binding,
-                .type = element_type_to_vk(et),
+                .type = type,
             });
         }
     }
@@ -996,6 +1020,36 @@ void GpuResourceManager::fill_shared(uint32_t set, size_t binding_index, uint32_
     fill_slot(m_recording.get(), require_shared_allocation(set, binding_index)->slot, value);
 }
 
+void GpuResourceManager::hand_over_shared(uint32_t set, size_t binding_index, GpuDispatchRecorder& next)
+{
+    if (!m_recording) {
+        error<std::logic_error>(
+            Journal::Component::Yantra,
+            Journal::Context::BufferProcessing,
+            std::source_location::current(),
+            "GpuResourceManager: a buffer is handed over from a recording, and none is set");
+    }
+
+    const vk::Buffer buffer = require_shared_allocation(set, binding_index)->slot.buffer;
+    auto& foundry = Portal::Graphics::get_shader_foundry();
+    const auto from = m_recording->command();
+    const auto to = next.command();
+    const uint32_t from_family = foundry.queue_family(from);
+    const uint32_t to_family = foundry.queue_family(to);
+
+    foundry.buffer_barrier(from, buffer,
+        vk::AccessFlagBits2::eShaderWrite, vk::AccessFlagBits2::eNone,
+        vk::PipelineStageFlagBits2::eComputeShader, vk::PipelineStageFlagBits2::eNone,
+        from_family, to_family);
+
+    foundry.wait_on(to, foundry.fence_point(m_recording->submit()), vk::PipelineStageFlagBits2::eComputeShader);
+
+    foundry.buffer_barrier(to, buffer,
+        vk::AccessFlagBits2::eNone, vk::AccessFlagBits2::eShaderRead,
+        vk::PipelineStageFlagBits2::eComputeShader, vk::PipelineStageFlagBits2::eComputeShader,
+        from_family, to_family);
+}
+
 void GpuResourceManager::set_recording(std::shared_ptr<GpuDispatchRecorder> recording)
 {
     if (recording && recording->compute_isolated() != m_compute_isolated) {
@@ -1174,6 +1228,19 @@ bool GpuResourceManager::holds_binding(const std::string& key, uint32_t set, uin
     if (!unit || !unit->ready || set == 0U)
         return true;
     return uses_binding(key, set, binding);
+}
+
+std::optional<vk::DescriptorType> GpuResourceManager::reflected_descriptor_type(
+    const std::string& key, uint32_t set, uint32_t binding) const
+{
+    const auto* unit = find_unit(key);
+    if (!unit)
+        return std::nullopt;
+    const auto found = std::ranges::find(unit->reflected_types, std::pair { set, binding },
+        &std::pair<std::pair<uint32_t, uint32_t>, vk::DescriptorType>::first);
+    if (found == unit->reflected_types.end())
+        return std::nullopt;
+    return found->second;
 }
 
 bool GpuResourceManager::uses_binding(const std::string& key, uint32_t set, uint32_t binding) const

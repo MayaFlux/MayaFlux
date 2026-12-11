@@ -2,6 +2,7 @@
 
 #include "MayaFlux/Kakshya/NDData/Composite.hpp"
 #include "MayaFlux/Kakshya/Semantic/CompositeContainer.hpp"
+#include "MayaFlux/Kakshya/Semantic/MeshAssemblyContainer.hpp"
 #include "MayaFlux/Kakshya/Semantic/TensorContainer.hpp"
 #include "MayaFlux/Kakshya/Utils/DataUtils.hpp"
 #include "StructureIntrospection.hpp"
@@ -11,25 +12,28 @@ namespace MayaFlux::Yantra {
 /**
  * @concept SourceContainer
  * @brief A container a Datum can carry: a SignalSourceContainer, a CompositeContainer,
- *        a TensorContainer, or a type derived from one of them.
+ *        a TensorContainer, a MeshAssemblyContainer, or a type derived from one of them.
  */
 template <typename C>
 concept SourceContainer = std::derived_from<C, Kakshya::SignalSourceContainer>
     || std::derived_from<C, Kakshya::CompositeContainer>
-    || std::derived_from<C, Kakshya::TensorContainer>;
+    || std::derived_from<C, Kakshya::TensorContainer>
+    || std::derived_from<C, Kakshya::MeshAssemblyContainer>;
 
 /**
  * @brief The container family a SourceContainer belongs to.
  *
  * Every SignalSourceContainer child maps to SignalSourceContainer; the other
- * two families map to themselves.
+ * families map to themselves.
  */
 template <SourceContainer C>
 using container_family_t = std::conditional_t<std::derived_from<C, Kakshya::SignalSourceContainer>,
     Kakshya::SignalSourceContainer,
     std::conditional_t<std::derived_from<C, Kakshya::CompositeContainer>,
         Kakshya::CompositeContainer,
-        Kakshya::TensorContainer>>;
+        std::conditional_t<std::derived_from<C, Kakshya::TensorContainer>,
+            Kakshya::TensorContainer,
+            Kakshya::MeshAssemblyContainer>>>;
 
 /**
  * @brief Facet key under which channels an operation answered say where each piece laid in them came from.
@@ -64,6 +68,7 @@ template <SourceContainer F>
 extern template MAYAFLUX_API const Facet<std::shared_ptr<Kakshya::SignalSourceContainer>>& container_key<Kakshya::SignalSourceContainer>();
 extern template MAYAFLUX_API const Facet<std::shared_ptr<Kakshya::CompositeContainer>>& container_key<Kakshya::CompositeContainer>();
 extern template MAYAFLUX_API const Facet<std::shared_ptr<Kakshya::TensorContainer>>& container_key<Kakshya::TensorContainer>();
+extern template MAYAFLUX_API const Facet<std::shared_ptr<Kakshya::MeshAssemblyContainer>>& container_key<Kakshya::MeshAssemblyContainer>();
 
 /**
  * @struct Datum
@@ -250,13 +255,14 @@ struct Datum {
 
     /**
      * @brief Check if a container of any family is associated
-     * @return True if a signal, composite or tensor container is set
+     * @return True if a signal, composite, tensor or mesh assembly container is set
      */
     [[nodiscard]] bool has_container() const
     {
         return get_container<Kakshya::SignalSourceContainer>()
             || get_container<Kakshya::CompositeContainer>()
-            || get_container<Kakshya::TensorContainer>();
+            || get_container<Kakshya::TensorContainer>()
+            || get_container<Kakshya::MeshAssemblyContainer>();
     }
 
     /**
@@ -483,18 +489,20 @@ std::vector<Datum<T>> as_io_batch(std::vector<T>&& inputs)
  * - MultiVariant (data variant)
  * - CompositeData (schema-bearing records or their owning container)
  * - TensorContainerData (a tensor container)
+ * - MeshAssemblyContainerData (a mesh assembly container)
  * - RegionLike (regions or region groups)
  * - EigenMatrixLike (Eigen matrices/vectors)
  * - Datum (input/output containers with structure)
  */
 template <typename T>
-concept OperationReadyData = CompositeData<T> || TensorContainerData<T> || MultiVariant<T> || RegionLike<T> || EigenMatrixLike<T> || is_IO<T>::value;
+concept OperationReadyData = CompositeData<T> || TensorContainerData<T> || MeshAssemblyContainerData<T> || MultiVariant<T> || RegionLike<T> || EigenMatrixLike<T> || is_IO<T>::value;
 
 using DataIO = Datum<std::vector<Kakshya::DataVariant>>; ///< IO for data variant
 using ContainerIO = Datum<std::shared_ptr<Kakshya::SignalSourceContainer>>; ///< IO for signal containers
 using CompositeIO = Datum<Kakshya::CompositeArray>; ///< IO for owning Composite records
 using CompositeContainerIO = Datum<std::shared_ptr<Kakshya::CompositeContainer>>; ///< IO for Composite containers
 using TensorContainerIO = Datum<std::shared_ptr<Kakshya::TensorContainer>>; ///< IO for Tensor containers
+using MeshAssemblyContainerIO = Datum<std::shared_ptr<Kakshya::MeshAssemblyContainer>>; ///< IO for mesh assembly containers
 using RegionIO = Datum<Kakshya::Region>; ///< IO for single regions
 using RegionGroupIO = Datum<Kakshya::RegionGroup>; ///< IO for region groups
 using SegmentIO = Datum<std::vector<Kakshya::RegionSegment>>; ///< IO for region segments

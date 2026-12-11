@@ -1,5 +1,6 @@
 #pragma once
 
+#include "MayaFlux/Kakshya/NDData/SpatialData.hpp"
 #include "MayaFlux/Kinesis/Spatial/Bounds.hpp"
 
 namespace MayaFlux::Core {
@@ -7,36 +8,6 @@ class VKImage;
 }
 
 namespace MayaFlux::Kinesis::Vision {
-
-/**
- * @brief Axis-aligned bounding box in normalised image coordinates.
- *
- * Origin is top-left, x and y in [0, 1], +Y down. Distinct from
- * Kinesis::AABB2D which is NDC with center origin and +Y up.
- *
- * Use to_ndc() to convert to AABB2D for Forma hit testing.
- */
-struct BoundingBox {
-    float x {};
-    float y {};
-    float w {};
-    float h {};
-    float confidence { 1.0F };
-    uint32_t label_id {};
-
-    /**
-     * @brief Convert to NDC AABB2D for use with Portal::Forma::Element.
-     *
-     * Maps [0, 1] image space to [-1, 1] NDC, flipping Y axis.
-     */
-    [[nodiscard]] Kinesis::AABB2D to_ndc() const noexcept
-    {
-        return {
-            .min = { x * 2.0F - 1.0F, 1.0F - (y + h) * 2.0F },
-            .max = { (x + w) * 2.0F - 1.0F, 1.0F - y * 2.0F },
-        };
-    }
-};
 
 /**
  * @brief Closed contour extracted from a binary mask.
@@ -59,7 +30,7 @@ struct Contour {
 
     /**
      * @brief 1-based label id of the component this contour traces, matching
-     *        ComponentResult::boxes and BoundingBox::label_id numbering, and
+     *        ComponentResult::boxes numbering, and
      *        the value written per pixel in ConnectedComponents' device
      *        label buffer. 0 for a hole contour: a hole has no foreground
      *        pixels of its own to select by label, it is already absent
@@ -77,8 +48,6 @@ struct Contour {
 struct Keypoint {
     glm::vec2 position;
     float response;
-    float scale;
-    float angle;
 };
 
 /**

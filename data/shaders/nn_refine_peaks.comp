@@ -1,0 +1,110 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+
+layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer SourceRef {
+    float v[];
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer ResultRef {
+    float v[];
+};
+
+layout(push_constant) uniform PC {
+    SourceRef scores;
+    SourceRef points;
+    ResultRef dst;
+    uint rows;
+    uint height;
+    uint width;
+    uint reserved;
+} pc;
+
+const int RADIUS = 5;
+const float SIGMA = 0.8;
+const float EPSILON = 1.1920929e-7;
+
+float s_kernel[2 * RADIUS + 1];
+
+int reflect_index(int i, int n)
+{
+    const int period = 2 * n;
+    const int wrapped = ((i % period) + period) % period;
+    return wrapped < n ? wrapped : period - 1 - wrapped;
+}
+
+float value_at(uint row, int x, int y)
+{
+    return pc.scores.v[(row * pc.height + uint(y)) * pc.width + uint(x)];
+}
+
+/** The map smoothed by the Gaussian at (x, y), clamped and its logarithm taken. */
+float smoothed_log(uint row, int x, int y)
+{
+    const int cx = clamp(x, 0, int(pc.width) - 1);
+    const int cy = clamp(y, 0, int(pc.height) - 1);
+    float sum = 0.0;
+    for (int j = -RADIUS; j <= RADIUS; ++j) {
+        const int sy = reflect_index(cy + j, int(pc.height));
+        float line = 0.0;
+        for (int i = -RADIUS; i <= RADIUS; ++i)
+            line += s_kernel[i + RADIUS] * value_at(row, reflect_index(cx + i, int(pc.width)), sy);
+        sum += s_kernel[j + RADIUS] * line;
+    }
+    return log(clamp(sum, 0.001, 50.0));
+}
+
+/**
+ * @brief Refines the peak of each row of [rows, height, width] below its cell, as DARK does.
+ *
+ * points holds the centre of each row's peak cell, x then y normalised to the
+ * map, as nn_top_points writes it. dst takes x and y in cells and the peak's
+ * value, three floats for each row. The map is smoothed with a Gaussian of
+ * sigma 0.8 and radius 5 with reflected edges, and the logarithm's gradient and
+ * Hessian around the cell give one Newton step. A peak that is not positive has
+ * x and y of -1.
+ */
+void main()
+{
+    const uint row = gl_WorkGroupID.x;
+    if (row >= pc.rows)
+        return;
+
+    const int x = int(round(pc.points.v[2u * row] * float(pc.width) - 0.5));
+    const int y = int(round(pc.points.v[2u * row + 1u] * float(pc.height) - 0.5));
+    const float score = value_at(row, x, y);
+
+    vec2 place = vec2(-1.0);
+    if (score > 0.0) {
+        float total = 0.0;
+        for (int i = -RADIUS; i <= RADIUS; ++i) {
+            s_kernel[i + RADIUS] = exp(-float(i * i) / (2.0 * SIGMA * SIGMA));
+            total += s_kernel[i + RADIUS];
+        }
+        for (int i = 0; i <= 2 * RADIUS; ++i)
+            s_kernel[i] /= total;
+
+        const float centre = smoothed_log(row, x, y);
+        const float right = smoothed_log(row, x + 1, y);
+        const float left = smoothed_log(row, x - 1, y);
+        const float down = smoothed_log(row, x, y + 1);
+        const float up = smoothed_log(row, x, y - 1);
+        const float far = smoothed_log(row, x + 1, y + 1);
+        const float near = smoothed_log(row, x - 1, y - 1);
+
+        const float dx = 0.5 * (right - left);
+        const float dy = 0.5 * (down - up);
+        const float dxx = right - 2.0 * centre + left + EPSILON;
+        const float dyy = down - 2.0 * centre + up + EPSILON;
+        const float dxy = 0.5 * (far - right - down + 2.0 * centre - left - up + near);
+        const float determinant = dxx * dyy - dxy * dxy;
+        place = vec2(float(x), float(y));
+        if (determinant != 0.0)
+            place -= vec2(dyy * dx - dxy * dy, dxx * dy - dxy * dx) / determinant;
+    }
+
+    pc.dst.v[3u * row] = place.x;
+    pc.dst.v[3u * row + 1u] = place.y;
+    pc.dst.v[3u * row + 2u] = score;
+}

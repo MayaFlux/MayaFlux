@@ -257,6 +257,7 @@ void TextureArrayBuffer::write_layer_value(size_t index, const glm::vec4& values
 TextureArrayBuffer::~TextureArrayBuffer()
 {
     Portal::Graphics::get_texture_manager().release_image(m_blank_image);
+    Portal::Graphics::get_texture_manager().release_image(m_source_cache.image);
 }
 
 void TextureArrayBuffer::bind_layer_data()

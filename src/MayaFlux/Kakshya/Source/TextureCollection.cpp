@@ -57,8 +57,11 @@ bool TextureCollection::append(const std::shared_ptr<Core::VKImage>& image, Port
         ? layer_image(slot)
         : TextureLoom::instance().create_2d(get_width(), get_height(), get_format());
 
-    if (!target || !copy_into(image, target, mode))
+    if (!target || !copy_into(image, target, mode)) {
+        if (!reuse)
+            TextureLoom::instance().release_image(target);
         return false;
+    }
 
     if (reuse) {
         hold_layer(slot);

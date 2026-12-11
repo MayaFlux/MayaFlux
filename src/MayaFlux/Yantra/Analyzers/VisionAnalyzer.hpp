@@ -2,15 +2,18 @@
 
 #include "MayaFlux/Transitive/Reflect/Describe.hpp"
 #include "Analyzer.hpp"
+#include "MayaFlux/Kinesis/Vision/VisionAssembly.hpp"
 #include "MayaFlux/Kinesis/Vision/VisionInsight.hpp"
 #include "MayaFlux/Kinesis/Vision/VisionQuery.hpp"
 #include "MayaFlux/Yantra/Executors/ShaderExecutionContext.hpp"
 #include "MayaFlux/Yantra/Executors/TextureExecutionContext.hpp"
+#include "MayaFlux/Yantra/Executors/Vision/DinoV2Model.hpp"
+#include "MayaFlux/Yantra/Executors/Vision/TrackOnModel.hpp"
 #include "MayaFlux/Yantra/Executors/VisionGpuDispatch.hpp"
 
 /**
  * @file VisionAnalyzer.hpp
- * @brief Analyzer<shared_ptr<SignalSourceContainer>, vector<DataVariant>>
+ * @brief Analyzer<shared_ptr<SignalSourceContainer>, shared_ptr<MeshAssemblyContainer>>
  *        whose query and context are its config, not call arguments, and
  *        whose analyze_vision(source) takes only the data, the same shape as
  *        analyze_energy(data)/analyze_statistics(data).
@@ -20,12 +23,11 @@
  * report their own get_width()/get_height().
  */
 
-namespace MayaFlux::Yantra::Vision {
-class VisionMatrix;
-}
-
 namespace MayaFlux::Kakshya {
+class MeshAssemblyContainer;
 class SignalSourceContainer;
+class TextureContainer;
+struct SpatialAttribute;
 }
 
 namespace MayaFlux::Yantra {
@@ -36,8 +38,13 @@ namespace MayaFlux::Yantra {
  *
  * method is the set of VisionIntents to satisfy and is what a grammar selects
  * by. It overrides query.intents; the rest of query holds each intent's
- * parameters. Intents without a backing VisionOp (Classify, EstimateDepth,
- * DetectAnomaly, Register) resolve to nothing and add nothing to the analysis.
+ * parameters. Classify, Embed, EstimateDepth, DetectAnomaly and class masks run the learned
+ * model lane, and TrackObjects with appearance parameters the learned tracker,
+ * which read the weights below the first time one is asked for. Both run their
+ * network on the compute queue where the device has one apart from graphics, so
+ * drawing and rendering do not wait behind it; the tracker has a backbone of its
+ * own. The frame is resampled on the graphics queue and handed to the compute
+ * queue on the device, and the results are handed back the same way.
  */
 struct VisionAnalyzerConfig : AnalyzerConfig {
     /** Intents to satisfy. */
@@ -48,6 +55,36 @@ struct VisionAnalyzerConfig : AnalyzerConfig {
     Kinesis::Vision::VisionAnalysisContext context;
     /** Layer of a texture container the operation path analyzes. */
     size_t frame_index { 0 };
+    /** Backbone weights of the learned model lane, read when it is first asked for anything. */
+    std::string weights_path { "data/tensors/dinov2_vits14/dinov2_vits14.safetensors" };
+    /** Head that names the frame, read with the backbone when Classify is asked for. */
+    std::string classifier_path { "data/tensors/dinov2_vits14/dinov2_vits14_linear_head.pth" };
+    /**
+     * Head that labels each patch with an ADE20K class, read when a class mask names that vocabulary. The
+     * multi-scale head scores better than the linear one, dinov2_vits14_ade20k_linear_head.pth.
+     */
+    std::string ade20k_head_path { "data/tensors/dinov2_vits14/dinov2_vits14_ade20k_ms_head.pth" };
+    /**
+     * Head that labels each patch with a VOC2012 class, read when a class mask names that vocabulary. The
+     * multi-scale head scores better than the linear one, dinov2_vits14_voc2012_linear_head.pth.
+     */
+    std::string voc2012_head_path { "data/tensors/dinov2_vits14/dinov2_vits14_voc2012_ms_head.pth" };
+    /**
+     * Head that estimates depth, read when EstimateDepth is first asked for. The default was trained on indoor
+     * scenes; dinov2_vits14_kitti_linear_head.pth was trained on driving, with max_depth 80.
+     */
+    std::string depth_head_path { "data/tensors/dinov2_vits14/dinov2_vits14_nyu_linear_head.pth" };
+    /** Depth the first bin of the depth head stands for, in metres, read with the head. */
+    float min_depth { 0.001F };
+    /** Depth the last bin of the depth head stands for, in metres, read with the head. */
+    float max_depth { 10.0F };
+    /** Weights of the appearance tracker, read when TrackObjects carries appearance parameters. */
+    std::string tracker_path { "data/tensors/trackon2_dinov2/trackon2_dinov2_checkpoint.pt" };
+    /**
+     * Pixels along the longer side of the frame as the learned model sees it, snapped to whole patches. The
+     * appearance tracker has a size of its own and does not read this.
+     */
+    uint32_t model_side { 518 };
 
     /** @brief query with its intents taken from method. */
     [[nodiscard]] Kinesis::Vision::VisionQuery effective_query() const
@@ -67,20 +104,20 @@ MF_DESCRIBE(VisionAnalyzerConfig)
  *        the GPU reductions (track_reduce.comp) over the (context-filtered)
  *        subject tracks/keypoints for centroid/velocity/bounds.
  *
+ * As an operation it answers VisionAnalysis::assembly as the data, with the
+ * frame's container still on the Datum and the VisionAnalysis in its facets.
+ *
  * Owns its VisionGpuExecutor for the same reason VisionProcessor does:
  * cross-frame state (retained optical flow atlases and detections) lives
  * on the executor's contexts and must survive between calls.
  */
 class VisionAnalyzer
-    : public Analyzer<std::shared_ptr<Kakshya::SignalSourceContainer>, std::vector<Kakshya::DataVariant>> {
+    : public Analyzer<std::shared_ptr<Kakshya::SignalSourceContainer>, std::shared_ptr<Kakshya::MeshAssemblyContainer>> {
 public:
     using supports = Supports<VisionAnalyzerConfig>;
 
     /** @brief Runs on the GPU through Vulkan compute. */
     static constexpr Target target = targets::vulkan;
-
-    /** @brief A chain keeps its container and merges this step's facets, as for a FunctionalOperation. */
-    static constexpr bool annotates = true;
 
     /** @brief Tracks and flow atlases persist between calls, so a grammar keeps this candidate. */
     static constexpr bool stateful = true;
@@ -156,9 +193,11 @@ public:
 
     /**
      * @brief The copy of the frame the current or last advance() run
-     *        analyzes. Replaced when the next run starts.
+     *        analyzes, held where it is in a texture container. Replaced when the next run starts.
+     *
+     * Null before a run, and when the copy's format has no ImageFormat. to_image() of it is the image itself.
      */
-    [[nodiscard]] const std::shared_ptr<Core::VKImage>& get_frame() const { return m_frame; }
+    [[nodiscard]] const std::shared_ptr<Kakshya::TextureContainer>& get_frame() const { return m_frame_held; }
 
     /**
      * @brief The VisionResult of every sequence of the last completed
@@ -187,6 +226,14 @@ public:
     MAYAFLUX_API void reset();
 
     /**
+     * @brief Learn what is usual again, from the next run of the model.
+     *
+     * For DetectAnomaly after the scene or the camera moved on. The query's DetectAnomalyParams are
+     * read again. Everything else the analyzer carries between frames stays.
+     */
+    void reset_baseline() { m_forget_baseline = true; }
+
+    /**
      * @brief The executor that ran the FindElements sequence, or the first
      *        executor when the query has none.
      *
@@ -200,8 +247,6 @@ public:
     [[nodiscard]] MAYAFLUX_API VisionGpuExecutor* get_executor() const;
 
 private:
-    friend class Vision::VisionMatrix;
-
     /**
      * @brief Uses input.data as the source container, or a supplied frame
      *        facet, and calls analyze_vision(). The query and context come
@@ -209,17 +254,6 @@ private:
      *        other Analyzer-family operation.
      */
     MAYAFLUX_API output_type analyze_implementation(const input_type& input) override;
-
-    /**
-     * @brief Resolve source/index to a GPU image, the same way
-     *        VisionProcessor does: TextureContainer's own to_image(index)
-     *        (zero-copy cache), or get_raw_data() uploaded into a
-     *        persistent m_upload_image for VideoStreamContainer/
-     *        WindowContainer. Null on an unsupported container type.
-     */
-    [[nodiscard]] MAYAFLUX_API std::shared_ptr<Core::VKImage> resolve_image(
-        const std::shared_ptr<Kakshya::SignalSourceContainer>& source,
-        size_t index);
 
     /**
      * @brief Shared body of both analyze_vision() overloads, once a GPU
@@ -239,7 +273,62 @@ private:
         size_t lane,
         const std::vector<Kinesis::Vision::ResolvedSequence>& resolved,
         std::vector<Kinesis::Vision::VisionResult>& results,
-        const std::shared_ptr<Core::VKImage>& image);
+        const std::shared_ptr<Core::VKImage>& image,
+        bool wait = true);
+
+    /**
+     * @brief Run or poll the learned model lane.
+     *
+     * The first call resamples @p image into the model's input, submits the
+     * model and, when @p wait is false, returns at once. Later calls poll until
+     * it completes. With @p wait the call returns when the result is in.
+     *
+     * @return False while the model has not completed; true once its result is appended to @p results.
+     * @throws std::runtime_error When the weights the config names are not there.
+     */
+    MAYAFLUX_API bool run_model_lane(
+        const Kinesis::Vision::ModelStep& step,
+        std::vector<Kinesis::Vision::VisionResult>& results,
+        const std::shared_ptr<Core::VKImage>& image,
+        bool wait);
+
+    /**
+     * @brief Run or poll the appearance tracker's lane, as run_model_lane does.
+     * @param seed The result of the lane that detected the points, read when the step names none and none are tracked.
+     */
+    MAYAFLUX_API bool run_track_lane(
+        const Kinesis::Vision::AppearanceTrackParams& params,
+        const Kinesis::Vision::VisionResult* seed,
+        std::vector<Kinesis::Vision::VisionResult>& results,
+        const std::shared_ptr<Core::VKImage>& image,
+        bool wait);
+
+    /** @brief The backbone, read from the config's weights the first time. */
+    void ensure_model();
+
+    /**
+     * @brief Resample @p image into the input buffer of a learned model at width by height.
+     * @param context Built on first use, appending to @p recording.
+     */
+    void write_model_input(std::shared_ptr<TextureExecutionContext>& context, const std::shared_ptr<GpuDispatchRecorder>& recording,
+        const std::shared_ptr<Core::VKImage>& image, uint32_t width, uint32_t height);
+
+    /**
+     * @brief The class map of the model's latest image for a class mask: the head's scores resampled to the
+     *        model's input size and turned into probabilities, as nn_class_image describes.
+     */
+    [[nodiscard]] std::shared_ptr<Core::VKImage> class_map_for(const Kinesis::Vision::ClassMaskParams& mask);
+
+    /**
+     * @brief A float plane of the model's latest image, resampled to the model's input size.
+     * @param context Built on first use.
+     * @param plane Device address of the plane, owned by the graphics recording.
+     */
+    [[nodiscard]] std::shared_ptr<Core::VKImage> plane_image(std::shared_ptr<TextureExecutionContext>& context,
+        uint64_t plane, uint32_t width, uint32_t height);
+
+    /** @brief Wait for an outstanding model run and drop its result. */
+    void drain_model();
 
     /**
      * @brief Route every completed sequence result into one VisionAnalysis,
@@ -270,7 +359,8 @@ private:
     /**
      * @brief Dispatch track_reduce.comp over tracks and fill
      *        centroid/velocity/bounds/mean_speed_px/age stats on the
-     *        result. No-op (default fields) when tracks is empty.
+     *        result. The position, velocity, bounds and speed are those of the
+     *        tracked tracks. No-op (default fields) when tracks is empty.
      */
     [[nodiscard]] MAYAFLUX_API Kinesis::Vision::TrackObjectsAnalysis reduce_tracks(
         const std::vector<Kinesis::Vision::TrackResult>& tracks, uint32_t w, uint32_t h);
@@ -289,11 +379,41 @@ private:
         const std::vector<Kinesis::Vision::Keypoint>& keypoints);
 
     /**
-     * @brief Shape descriptors (element_shape.comp) and nearest-neighbour
-     *        distances (nearest_neighbor.comp) over fe.boxes, filled in
-     *        place. No-op when fe.boxes is empty.
+     * @brief The summary of lane @p lane's latest track export, reduced where it lies on the device
+     *        (track_export_reduce.comp), with the subject filter of the config applied there.
+     *
+     * Nothing is downloaded, repacked or uploaded. The lane must have exported its tracks.
+     *
+     * @return Nothing when the lane has no export.
      */
-    MAYAFLUX_API void compute_shapes(Kinesis::Vision::FindElementsAnalysis& fe, uint32_t w, uint32_t h);
+    [[nodiscard]] MAYAFLUX_API std::optional<Kinesis::Vision::TrackObjectsAnalysis> reduce_exported_tracks(
+        size_t lane, uint32_t w, uint32_t h);
+
+    /**
+     * @brief The summary of lane @p lane's latest keypoint export, reduced on the device as reduce_exported_tracks does,
+     *        with the keypoint bounds of the config as the filter.
+     * @return Nothing when the lane has no export.
+     */
+    [[nodiscard]] MAYAFLUX_API std::optional<Kinesis::Vision::DetectFeaturesAnalysis> reduce_exported_keypoints(size_t lane);
+
+    /**
+     * @brief Shape descriptors (element_shape.comp) and nearest-neighbour
+     *        distances (nearest_neighbor.comp) of every box, as the per box
+     *        values compactness, aspect_ratio and neighbor_distance_px. Empty
+     *        without boxes.
+     */
+    [[nodiscard]] MAYAFLUX_API std::vector<Kakshya::SpatialAttribute> compute_shapes(
+        std::span<const Kinesis::AABB2D> boxes,
+        std::span<const Kinesis::Vision::Contour> contours,
+        uint32_t w, uint32_t h);
+
+    /**
+     * @brief The class and mean probability of each of @p count elements of a class mask, as the per box
+     *        values class_id and class_confidence, from the class map and the labels of the FindElements
+     *        lane. Empty without elements or when the lane has not run.
+     */
+    [[nodiscard]] MAYAFLUX_API std::vector<Kakshya::SpatialAttribute> compute_classes(size_t count,
+        const std::shared_ptr<Core::VKImage>& class_map, Kinesis::Vision::LabelVocabulary vocabulary);
 
     /**
      * @brief MeasureAppearance's whole-frame gradient sample (region_sample.comp
@@ -319,19 +439,45 @@ private:
     /** @brief Dispatch histogram_reduce.comp over an already-computed histogram. */
     [[nodiscard]] MAYAFLUX_API float compute_mean_brightness(const std::array<uint32_t, 256>& histogram);
 
+    /**
+     * @brief Run track_export_reduce.comp over lane @p lane's latest export.
+     * @param tracks True for the track export, false for the keypoint export.
+     * @param mode 0 keeps every record, 1 one track id, 2 the positions inside @p bounds.
+     * @return The sixteen floats of the reduction, in the layout track_reduce.comp writes, or nothing without an export.
+     */
+    [[nodiscard]] std::vector<float> reduce_export(size_t lane, bool tracks, uint32_t mode, uint32_t id, const glm::vec4& bounds, uint32_t w, uint32_t h);
+
     std::vector<std::unique_ptr<VisionGpuExecutor>> m_executors;
     size_t m_label_lane { 0 };
     std::shared_ptr<ShaderExecutionContext<>> m_track_reducer;
+    std::shared_ptr<GpuDispatchRecorder> m_reduce_recording;
+    std::shared_ptr<ShaderExecutionContext<>> m_export_reducer;
     std::shared_ptr<ShaderExecutionContext<>> m_brightness_reducer;
     std::shared_ptr<ShaderExecutionContext<>> m_shape_ctx;
     std::shared_ptr<ShaderExecutionContext<>> m_neighbor_ctx;
     std::shared_ptr<TextureExecutionContext> m_gradient_sample_ctx;
     std::shared_ptr<TextureExecutionContext> m_histogram_ctx;
 
-    std::shared_ptr<Core::VKImage> m_upload_image;
-    uint32_t m_upload_w { 0 };
-    uint32_t m_upload_h { 0 };
-    Portal::Graphics::ImageFormat m_upload_format { Portal::Graphics::ImageFormat::RGBA8 };
+    std::shared_ptr<GpuDispatchRecorder> m_model_graphics;
+    std::unique_ptr<DinoV2Model> m_model;
+    std::shared_ptr<TextureExecutionContext> m_model_input;
+    bool m_model_pending { false };
+    uint32_t m_model_w { 0 };
+    uint32_t m_model_h { 0 };
+    std::array<std::shared_ptr<TextureExecutionContext>, 3> m_class_image;
+    std::shared_ptr<TextureExecutionContext> m_depth_image;
+    std::shared_ptr<TextureExecutionContext> m_anomaly_image;
+    bool m_forget_baseline { false };
+
+    std::unique_ptr<DinoV2Model> m_track_trunk;
+    std::unique_ptr<TrackOnModel> m_tracker;
+    std::shared_ptr<GpuDispatchRecorder> m_track_input_recording;
+    std::shared_ptr<TextureExecutionContext> m_track_input;
+    std::vector<glm::vec2> m_track_points;
+    uint32_t m_track_trial { 0 };
+    uint32_t m_track_support { 0 };
+    bool m_track_pending { false };
+
 
     bool m_hold_failing { false };
     StepRun m_run;
@@ -340,6 +486,7 @@ private:
     };
     Portal::Graphics::ImageCacheEntry m_frame_cache;
     std::shared_ptr<Core::VKImage> m_frame;
+    std::shared_ptr<Kakshya::TextureContainer> m_frame_held;
 };
 
 } // namespace MayaFlux::Yantra

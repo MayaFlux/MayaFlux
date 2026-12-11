@@ -2,6 +2,7 @@
 
 #include "MayaFlux/Kakshya/NDData/Composite.hpp"
 #include "MayaFlux/Kakshya/Semantic/CompositeContainer.hpp"
+#include "MayaFlux/Kakshya/Semantic/MeshAssemblyContainer.hpp"
 #include "MayaFlux/Kakshya/Semantic/TensorContainer.hpp"
 #include "MayaFlux/Kakshya/Utils/DataUtils.hpp"
 
@@ -30,6 +31,25 @@ namespace {
     std::pair<std::vector<Kakshya::DataDimension>, Kakshya::DataModality> no_container_structure()
     {
         return { { { Kakshya::DataDimension::time(0) } }, Kakshya::DataModality::UNKNOWN };
+    }
+
+    std::pair<std::vector<Kakshya::DataDimension>, Kakshya::DataModality> inclusive_span(
+        const Kakshya::Region& region, Kakshya::DataModality modality, std::string axis)
+    {
+        if (region.start_coordinates.size() != region.end_coordinates.size()) {
+            error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::Runtime,
+                std::source_location::current(), "Region start and end coordinates must have equal dimensionality");
+        }
+
+        const auto first = region.start_coordinates.front();
+        const auto last = region.end_coordinates.front();
+        const auto span = std::max(first, last) - std::min(first, last) + 1;
+        if (modality == Kakshya::DataModality::UNKNOWN)
+            modality = Kakshya::DataModality::TENSOR_ND;
+
+        std::vector<Kakshya::DataDimension> dimensions;
+        dimensions.emplace_back(std::move(axis), span, 1, Kakshya::DataDimension::Role::CUSTOM);
+        return { std::move(dimensions), region.modality.value_or(modality) };
     }
 
 }
@@ -227,22 +247,50 @@ infer_from_region(const Kakshya::Region& region, const std::shared_ptr<Kakshya::
         return infer_from_composite_container(container);
     }
 
-    if (region.start_coordinates.size() != region.end_coordinates.size()) {
+    return inclusive_span(region, container->get_structure().modality, "elements");
+}
+
+std::pair<std::vector<Kakshya::DataDimension>, Kakshya::DataModality>
+infer_from_mesh_assembly(const std::shared_ptr<Kakshya::MeshAssemblyContainer>& container)
+{
+    if (!container) {
         error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::Runtime,
-            std::source_location::current(), "Region start and end coordinates must have equal dimensionality");
+            std::source_location::current(), "Cannot infer structure from null MeshAssemblyContainer");
     }
 
-    const auto first = region.start_coordinates.front();
-    const auto last = region.end_coordinates.front();
-    const auto span = std::max(first, last) - std::min(first, last) + 1;
+    return { container->get_dimensions(), container->get_structure().modality };
+}
 
-    auto modality = container->get_structure().modality;
-    if (modality == Kakshya::DataModality::UNKNOWN)
-        modality = Kakshya::DataModality::TENSOR_ND;
+std::pair<std::vector<Kakshya::DataDimension>, Kakshya::DataModality>
+infer_from_region(const Kakshya::Region& region, const std::shared_ptr<Kakshya::MeshAssemblyContainer>& container)
+{
+    if (!container) {
+        return { { { Kakshya::DataDimension::time(1) } }, Kakshya::DataModality::UNKNOWN };
+    }
 
-    std::vector<Kakshya::DataDimension> dimensions;
-    dimensions.emplace_back("elements", span, 1, Kakshya::DataDimension::Role::CUSTOM);
-    return { std::move(dimensions), region.modality.value_or(modality) };
+    if (region.start_coordinates.empty() && region.end_coordinates.empty()) {
+        return infer_from_mesh_assembly(container);
+    }
+
+    return inclusive_span(region, container->get_structure().modality, "placements");
+}
+
+std::pair<std::vector<Kakshya::DataDimension>, Kakshya::DataModality>
+infer_from_region_group(const Kakshya::RegionGroup& group, const std::shared_ptr<Kakshya::MeshAssemblyContainer>& container)
+{
+    if (!container || group.regions.empty()) {
+        return no_container_structure();
+    }
+    return infer_from_region(group.get_bounding_region(), container);
+}
+
+std::pair<std::vector<Kakshya::DataDimension>, Kakshya::DataModality>
+infer_from_segments(const std::vector<Kakshya::RegionSegment>& segments, const std::shared_ptr<Kakshya::MeshAssemblyContainer>& container)
+{
+    if (segments.empty() || !container) {
+        return no_container_structure();
+    }
+    return infer_from_region(representative_region(segments), container);
 }
 
 std::pair<std::vector<Kakshya::DataDimension>, Kakshya::DataModality>

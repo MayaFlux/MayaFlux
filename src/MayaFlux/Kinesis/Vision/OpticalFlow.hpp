@@ -25,7 +25,7 @@ namespace MayaFlux::Kinesis::Vision {
  */
 struct TrackResult {
     glm::vec2 position; ///< Tracked position in normalised [0, 1] coordinates.
-    float error; ///< Residual photometric error after convergence.
+    float error; ///< Residual photometric error after convergence. A learned tracker gives 1 minus the probability that the point is visible.
     bool tracked; ///< False if tracking failed or diverged.
     glm::vec2 previous { 0.0F }; ///< Position of the point in the previous frame, normalised [0, 1].
     uint32_t id { 0 }; ///< Stable identifier of a persistent track. Zero for stateless trackers.
@@ -62,9 +62,9 @@ struct TrackResult {
  * @param eigen_threshold Minimum eigenvalue for structure tensor validity.
  * @param error_threshold Maximum residual error to accept a track.
  * @param forward_backward_threshold Maximum return error in pixels; zero disables the check.
- * @return                TrackResult per input point, same order.
+ * @return                One point per input point, same order, as track_data lays it out.
  */
-[[nodiscard]] MAYAFLUX_API std::vector<TrackResult> track_keypoints(
+[[nodiscard]] MAYAFLUX_API Kakshya::SpatialData track_keypoints(
     std::span<const float> prev_gray,
     std::span<const float> curr_gray,
     uint32_t w, uint32_t h,
@@ -95,9 +95,9 @@ struct TrackResult {
  * @param eigen_threshold Minimum eigenvalue for structure tensor validity.
  * @param error_threshold Maximum residual error to accept a track.
  * @param forward_backward_threshold Maximum return error in pixels; zero disables the check.
- * @return TrackResult per input point, same order.
+ * @return One point per input point, same order, as track_data lays it out.
  */
-[[nodiscard]] MAYAFLUX_API std::vector<TrackResult> track_keypoints(
+[[nodiscard]] MAYAFLUX_API Kakshya::SpatialData track_keypoints(
     std::span<const float> prev_gray,
     std::span<const float> curr_gray,
     std::span<const float> grad_dx,

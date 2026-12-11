@@ -1,5 +1,10 @@
 #include "VisionMatrix.hpp"
 
+#include "MayaFlux/Journal/Archivist.hpp"
+#include "MayaFlux/Kakshya/Source/TextureContainer.hpp"
+#include "MayaFlux/Kakshya/Utils/ContainerUtils.hpp"
+#include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
+
 namespace MayaFlux::Yantra::Vision {
 
 namespace {
@@ -26,6 +31,8 @@ namespace {
         complete(query.detect_edges, intents, VisionIntent::DetectEdges);
         complete(query.estimate_motion, intents, VisionIntent::EstimateMotion);
         complete(query.measure_appearance, intents, VisionIntent::MeasureAppearance);
+        complete(query.estimate_depth, intents, VisionIntent::EstimateDepth);
+        complete(query.detect_anomaly, intents, VisionIntent::DetectAnomaly);
         return query;
     }
 
@@ -37,6 +44,20 @@ std::shared_ptr<VisionMatrix> VisionMatrix::create(
     Kinesis::Vision::VisionAnalysisContext context)
 {
     return std::make_shared<VisionMatrix>(query, extract, context);
+}
+
+VisionMatrix::~VisionMatrix()
+{
+    keep(m_frame, nullptr);
+    keep(m_extraction, nullptr);
+}
+
+void VisionMatrix::keep(std::shared_ptr<Core::VKImage>& held, std::shared_ptr<Core::VKImage> image)
+{
+    auto& loom = Portal::Graphics::get_texture_manager();
+    loom.retain_image(image);
+    loom.release_image(held);
+    held = std::move(image);
 }
 
 VisionMatrix::VisionMatrix(
@@ -72,33 +93,43 @@ void VisionMatrix::execute(const std::shared_ptr<Core::VKImage>& image)
 {
     if (image)
         count_call();
-    m_frame = image;
-    m_extraction.reset();
-    m_analysis = image ? analyzer()->analyze_vision(image) : Kinesis::Vision::VisionAnalysis {};
+    keep(m_frame, image);
+    keep(m_extraction, nullptr);
+    m_analysis = image ? analyze(image) : Kinesis::Vision::VisionAnalysis {};
 }
 
 void VisionMatrix::execute(const std::shared_ptr<Kakshya::SignalSourceContainer>& source, size_t index)
 {
-    execute(source ? analyzer()->resolve_image(source, index) : nullptr);
+    execute(Kakshya::to_image(source, index));
 }
 
 void VisionMatrix::extract(const Kinesis::Vision::VisionAnalysis& analysis, const std::shared_ptr<Core::VKImage>& image)
 {
     count_call();
     m_analysis = analysis;
-    m_frame = image;
-    m_extraction.reset();
+    keep(m_frame, image);
+    keep(m_extraction, nullptr);
 
     if (!image || !extractor())
         return;
 
-    ContainerIO input;
-    input.facets.set(analysis);
-    input.facets.set(Kinesis::Vision::vision_frame(), image);
+    const auto held = Kakshya::TextureContainer::holding(image);
+    if (!held) {
+        MF_WARN(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
+            "VisionMatrix::extract: the frame cannot be held as a container, so nothing was extracted");
+        return;
+    }
 
-    const auto output = with(std::move(input)).then<VisionExtractor>("extract").to_io();
+    Datum<std::shared_ptr<Kakshya::MeshAssemblyContainer>> input;
+    input.data = analysis.assembly;
+    input.set_container(held);
+    input.facets.set(analysis);
+
+    const auto output = with(std::move(input))
+                            .then<VisionExtractor, std::shared_ptr<Kakshya::SignalSourceContainer>>("extract")
+                            .to_io();
     if (const auto* extracted = output.facets.get<VisionExtraction>())
-        m_extraction = extracted->image;
+        keep(m_extraction, extracted->image);
 }
 
 std::shared_ptr<const Kinesis::Vision::VisionResult> VisionMatrix::result(VisionIntent intent)
@@ -122,10 +153,10 @@ std::shared_ptr<const Kinesis::Vision::VisionResult> VisionMatrix::result(Vision
             serves = has(VisionOp::ConnectedComponents);
             break;
         case VisionIntent::TrackObjects:
-            serves = has(VisionOp::TrackKeypoints);
+            serves = has(VisionOp::TrackKeypoints) || (resolved[lane].model && resolved[lane].model->track);
             break;
         case VisionIntent::DetectFeatures:
-            serves = has(VisionOp::HarrisResponse) && !has(VisionOp::TrackKeypoints);
+            serves = has(VisionOp::HarrisResponse) && !has(VisionOp::TrackKeypoints) && !resolved[lane].seed_only;
             break;
         case VisionIntent::DetectEdges:
             serves = has(VisionOp::Canny);
@@ -135,6 +166,12 @@ std::shared_ptr<const Kinesis::Vision::VisionResult> VisionMatrix::result(Vision
             break;
         case VisionIntent::MeasureAppearance:
             serves = has(VisionOp::Sobel);
+            break;
+        case VisionIntent::Classify:
+            serves = resolved[lane].model && resolved[lane].model->classify;
+            break;
+        case VisionIntent::Embed:
+            serves = resolved[lane].model && resolved[lane].model->embed;
             break;
         default:
             break;
@@ -149,13 +186,60 @@ std::shared_ptr<const Kinesis::Vision::VisionResult> VisionMatrix::result(Vision
 
 Kinesis::Vision::VisionAnalysis VisionMatrix::analyze(const std::shared_ptr<Core::VKImage>& image)
 {
-    return analyzer()->analyze_vision(image);
+    auto analysis = analyzer()->analyze_vision(image);
+    if (const auto pose = get_operation<PoseAnalyzer>())
+        analysis = pose->analyze_pose(image, std::move(analysis));
+    if (const auto motion = get_operation<PoseMotionAnalyzer>())
+        analysis = motion->analyze_motion(std::move(analysis));
+    return analysis;
 }
 
 Kinesis::Vision::VisionAnalysis VisionMatrix::analyze(
     const std::shared_ptr<Kakshya::SignalSourceContainer>& source, size_t index)
 {
-    return analyzer()->analyze_vision(source, index);
+    if (!get_operation<PoseAnalyzer>())
+        return analyzer()->analyze_vision(source, index);
+
+    const auto image = Kakshya::to_image(source, index);
+    if (!image)
+        return {};
+
+    auto analysis = analyze(image);
+    if (std::dynamic_pointer_cast<Kakshya::TextureContainer>(source))
+        analysis.layer = index;
+    return analysis;
+}
+
+std::optional<Kinesis::Vision::VisionAnalysis> VisionMatrix::advance(const std::shared_ptr<Core::VKImage>& image)
+{
+    if (!m_stepped) {
+        m_stepped = analyzer()->advance(image);
+        if (!m_stepped)
+            return std::nullopt;
+    }
+
+    if (const auto pose = get_operation<PoseAnalyzer>()) {
+        const auto held = analyzer()->get_frame();
+        auto posed = pose->advance(held ? held->to_image(0) : nullptr, *m_stepped);
+        if (!posed)
+            return std::nullopt;
+        m_stepped = std::move(posed);
+    }
+
+    if (const auto motion = get_operation<PoseMotionAnalyzer>())
+        m_stepped = motion->analyze_motion(std::move(*m_stepped));
+
+    return std::exchange(m_stepped, std::nullopt);
+}
+
+void VisionMatrix::reset()
+{
+    analyzer()->reset();
+    if (const auto pose = get_operation<PoseAnalyzer>())
+        pose->reset();
+    if (const auto motion = get_operation<PoseMotionAnalyzer>())
+        motion->reset();
+    m_stepped.reset();
 }
 
 } // namespace MayaFlux::Yantra::Vision

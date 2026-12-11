@@ -1,0 +1,100 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(buffer_reference, std430) readonly buffer FloatRef {
+    float v[];
+};
+
+layout(buffer_reference, std430) buffer ResultRef {
+    float v[];
+};
+
+layout(push_constant) uniform PC {
+    FloatRef weights;
+    FloatRef v;
+    ResultRef dst;
+    uint heads;
+    uint dim;
+    uint queries;
+    uint keys;
+    uint group;
+    uint reserved;
+} pc;
+
+const uint TILE = 64u;
+const uint STEP = 16u;
+const uint THREADS = 256u;
+
+shared float value_tile[TILE][STEP + 1u];
+shared float weight_tile[STEP][TILE];
+
+/**
+ * @brief The mix of nn_attention_mix when every query sees the same keys, as tiled matrix products.
+ *
+ * For one head, dst [dim, queries] is v [dim, keys] times the head's weights
+ * [queries, keys] transposed, so a workgroup of 16 by 16 invocations makes a
+ * tile of 64 channels by 64 queries, staging values and weights through shared
+ * memory sixteen keys at a time, as nn_linear does. The workgroup grid is x
+ * over queries and y over the channel tiles of every head in turn. group is at
+ * least queries.
+ */
+void main()
+{
+    const uint tx = gl_LocalInvocationID.x;
+    const uint ty = gl_LocalInvocationID.y;
+    const uint lane = ty * 16u + tx;
+    const uint per_head = (pc.dim + TILE - 1u) / TILE;
+    const uint head = gl_WorkGroupID.y / per_head;
+    const uint row0 = (gl_WorkGroupID.y % per_head) * TILE;
+    const uint col0 = gl_WorkGroupID.x * TILE;
+
+    float acc[4][4];
+    for (uint i = 0u; i < 4u; ++i)
+        for (uint j = 0u; j < 4u; ++j)
+            acc[i][j] = 0.0;
+
+    for (uint k0 = 0u; k0 < pc.keys; k0 += STEP) {
+        for (uint i = 0u; i < 4u; ++i) {
+            const uint at = lane + i * THREADS;
+
+            const uint vr = at / STEP;
+            const uint vc = at % STEP;
+            const uint row = row0 + vr;
+            const uint inner = k0 + vc;
+            value_tile[vr][vc] = (row < pc.dim && inner < pc.keys) ? pc.v.v[(head * pc.dim + row) * pc.keys + inner] : 0.0;
+
+            const uint wr = at / TILE;
+            const uint wc = at % TILE;
+            const uint depth = k0 + wr;
+            const uint col = col0 + wc;
+            weight_tile[wr][wc] = (depth < pc.keys && col < pc.queries) ? pc.weights.v[(head * pc.queries + col) * pc.keys + depth] : 0.0;
+        }
+        barrier();
+
+        for (uint kk = 0u; kk < STEP; ++kk) {
+            float a[4];
+            float b[4];
+            for (uint i = 0u; i < 4u; ++i)
+                a[i] = value_tile[ty + 16u * i][kk];
+            for (uint j = 0u; j < 4u; ++j)
+                b[j] = weight_tile[kk][tx + 16u * j];
+            for (uint i = 0u; i < 4u; ++i)
+                for (uint j = 0u; j < 4u; ++j)
+                    acc[i][j] += a[i] * b[j];
+        }
+        barrier();
+    }
+
+    for (uint i = 0u; i < 4u; ++i) {
+        const uint row = row0 + ty + 16u * i;
+        if (row >= pc.dim)
+            continue;
+        for (uint j = 0u; j < 4u; ++j) {
+            const uint col = col0 + tx + 16u * j;
+            if (col < pc.queries)
+                pc.dst.v[(head * pc.dim + row) * pc.queries + col] = acc[i][j];
+        }
+    }
+}

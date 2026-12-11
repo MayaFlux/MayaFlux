@@ -1,0 +1,52 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer SourceRef {
+    float v[];
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 4) writeonly buffer ResultRef {
+    float v[];
+};
+
+layout(push_constant) uniform PC {
+    SourceRef src;
+    ResultRef dst;
+    uint bins;
+    uint count;
+    float first;
+    float step_size;
+    float floor_weight;
+    uint reserved;
+} pc;
+
+uint invocation_index()
+{
+    return gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+}
+
+/**
+ * @brief The value each column of [bins, count] expects, its rows standing for evenly spaced values.
+ *
+ * Row k stands for first + k * step_size and weighs max(src[k, i], 0) +
+ * floor_weight. dst[i] is the weighted mean of those values, so it lies between
+ * the first and the last of them. floor_weight is above zero, which keeps the
+ * mean defined where no row is above zero.
+ */
+void main()
+{
+    const uint i = invocation_index();
+    if (i >= pc.count)
+        return;
+
+    float total = 0.0;
+    float sum = 0.0;
+    for (uint k = 0u; k < pc.bins; ++k) {
+        const float weight = max(pc.src.v[k * pc.count + i], 0.0) + pc.floor_weight;
+        total += weight;
+        sum += weight * (pc.first + float(k) * pc.step_size);
+    }
+    pc.dst.v[i] = sum / total;
+}

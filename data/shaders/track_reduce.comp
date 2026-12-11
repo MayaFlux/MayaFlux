@@ -7,9 +7,10 @@ layout(set = 0, binding = 0, std430) readonly buffer TrackDataBuf {
 };
 
 layout(set = 0, binding = 1, std430) writeonly buffer ReduceOutBuf {
-    vec4 sum_pos_vel;   // xy = sum(position), zw = sum(position - previous)
-    vec4 min_max;       // xy = min(position), zw = max(position)
-    vec4 extra_sum_max; // x = sum(extra.x), y = max(extra.x), z = sum(extra.y), w unused
+    vec4 sum_pos_vel;   // xy = sum(position), zw = sum(position - previous), over the records that move
+    vec4 min_max;       // xy = min(position), zw = max(position), over the records that move
+    vec4 extra_sum_max; // x = sum(extra.x), y = max(extra.x), z = sum(extra.y), w = sum of the movement in pixels
+    vec4 counts;        // x = records, y = records that move
 };
 
 /// @brief Per-record extra scalars, reduced alongside position/velocity.
@@ -21,6 +22,9 @@ layout(set = 0, binding = 2, std430) readonly buffer ExtraDataBuf {
 
 layout(push_constant) uniform PushConstants {
     uint count;
+    uint tracked_only; // 1 moves only the records whose extra.y is set, 0 moves every record
+    uint width;        // pixels across, which the movement in pixels is measured in
+    uint height;
 } pc;
 
 shared vec2 s_sum_pos[256];
@@ -30,11 +34,20 @@ shared vec2 s_max[256];
 shared float s_sum_extra_x[256];
 shared float s_max_extra_x[256];
 shared float s_sum_extra_y[256];
+shared float s_speed[256];
+shared float s_moving[256];
 
 /**
  * @brief Single-workgroup reduction over a track list: sum of position and
- *        velocity (position - previous), the min/max position bounds, and
- *        sum/max/sum of the two extra per-record scalars.
+ *        velocity (position - previous), the min/max position bounds, the sum
+ *        of each record's movement in pixels, and sum/max/sum of the two extra
+ *        per-record scalars.
+ *
+ *        Position, velocity, bounds and movement count only the records that
+ *        move: with tracked_only set, those whose second extra scalar is set, so
+ *        a point that was lost and sits where it was guessed does not pull a
+ *        centroid or a bound. The extra scalars and the record count cover every
+ *        record.
  *
  * Same shape as contour_topk_select.comp's top-K reduction: each thread
  * scans a strided slice, then a shared-memory tree reduction combines the
@@ -54,19 +67,26 @@ void main()
     float sum_extra_x = 0.0;
     float max_extra_x = -1.0 / 0.0;
     float sum_extra_y = 0.0;
+    float speed = 0.0;
+    float moving = 0.0;
 
     for (uint i = tid; i < pc.count; i += 256u) {
+        const vec2 extra = extra_data[i];
+        sum_extra_x += extra.x;
+        max_extra_x = max(max_extra_x, extra.x);
+        sum_extra_y += extra.y;
+
+        if (pc.tracked_only == 1u && extra.y < 0.5)
+            continue;
+
         const vec2 p = track_data[i].xy;
         const vec2 prev = track_data[i].zw;
         sum_pos += p;
         sum_vel += (p - prev);
         mn = min(mn, p);
         mx = max(mx, p);
-
-        const vec2 extra = extra_data[i];
-        sum_extra_x += extra.x;
-        max_extra_x = max(max_extra_x, extra.x);
-        sum_extra_y += extra.y;
+        speed += length((p - prev) * vec2(float(pc.width), float(pc.height)));
+        moving += 1.0;
     }
 
     s_sum_pos[tid] = sum_pos;
@@ -76,6 +96,8 @@ void main()
     s_sum_extra_x[tid] = sum_extra_x;
     s_max_extra_x[tid] = max_extra_x;
     s_sum_extra_y[tid] = sum_extra_y;
+    s_speed[tid] = speed;
+    s_moving[tid] = moving;
     barrier();
 
     for (uint stride = 128u; stride > 0u; stride >>= 1u) {
@@ -87,6 +109,8 @@ void main()
             s_sum_extra_x[tid] += s_sum_extra_x[tid + stride];
             s_max_extra_x[tid] = max(s_max_extra_x[tid], s_max_extra_x[tid + stride]);
             s_sum_extra_y[tid] += s_sum_extra_y[tid + stride];
+            s_speed[tid] += s_speed[tid + stride];
+            s_moving[tid] += s_moving[tid + stride];
         }
         barrier();
     }
@@ -94,6 +118,7 @@ void main()
     if (tid == 0u) {
         sum_pos_vel = vec4(s_sum_pos[0], s_sum_vel[0]);
         min_max = vec4(s_min[0], s_max[0]);
-        extra_sum_max = vec4(s_sum_extra_x[0], s_max_extra_x[0], s_sum_extra_y[0], 0.0);
+        extra_sum_max = vec4(s_sum_extra_x[0], s_max_extra_x[0], s_sum_extra_y[0], s_speed[0]);
+        counts = vec4(float(pc.count), s_moving[0], 0.0, 0.0);
     }
 }

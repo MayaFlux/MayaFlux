@@ -1,0 +1,97 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(buffer_reference, std430) readonly buffer FloatRef {
+    float v[];
+};
+
+layout(buffer_reference, std430) buffer ResultRef {
+    float v[];
+};
+
+layout(push_constant) uniform PC {
+    FloatRef src;
+    ResultRef stats;
+    FloatRef weight;
+    FloatRef bias;
+    ResultRef dst;
+    uint outer;
+    uint extent;
+    uint inner;
+    float epsilon;
+    uint flags;
+    uint reserved;
+} pc;
+
+const uint WORKGROUP = 256u;
+
+shared float s_partial[64];
+
+/**
+ * @brief The sum of one value per invocation, on every invocation.
+ *
+ * Reduces inside each subgroup, exchanges the per-subgroup partials through
+ * shared memory and combines them. The trailing barrier lets the next call reuse the scratch.
+ */
+float workgroup_sum(float v)
+{
+    v = subgroupAdd(v);
+    if (subgroupElect())
+        s_partial[gl_SubgroupID] = v;
+    memoryBarrierShared();
+    barrier();
+
+    float total = 0.0;
+    for (uint i = 0u; i < gl_NumSubgroups; ++i)
+        total += s_partial[i];
+
+    barrier();
+    return total;
+}
+
+/**
+ * @brief The measures of nn_normalize for long rows: one workgroup to an (outer, inner) row.
+ *
+ * Writes the row's mean and 1 / sqrt(variance + epsilon) to stats as
+ * nn_normalize does without FLAG_APPLY, which still applies them. The
+ * invocations walk the row together, each summing with compensation. Rows are
+ * numbered along x and then y.
+ */
+void main()
+{
+    const uint row = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (row >= pc.outer * pc.inner)
+        return;
+    const uint base = (row / pc.inner) * pc.extent * pc.inner + row % pc.inner;
+    const uint lane = gl_LocalInvocationID.x;
+
+    precise float sum = 0.0;
+    precise float carry = 0.0;
+    for (uint l = lane; l < pc.extent; l += WORKGROUP) {
+        precise float y = pc.src.v[base + l * pc.inner] - carry;
+        precise float t = sum + y;
+        carry = (t - sum) - y;
+        sum = t;
+    }
+    const float mean = workgroup_sum(sum) / float(pc.extent);
+
+    precise float square = 0.0;
+    carry = 0.0;
+    for (uint l = lane; l < pc.extent; l += WORKGROUP) {
+        const float d = pc.src.v[base + l * pc.inner] - mean;
+        precise float y = d * d - carry;
+        precise float t = square + y;
+        carry = (t - square) - y;
+        square = t;
+    }
+    const float variance = workgroup_sum(square) / float(pc.extent);
+
+    if (lane == 0u) {
+        pc.stats.v[2u * row] = mean;
+        pc.stats.v[2u * row + 1u] = inversesqrt(variance + pc.epsilon);
+    }
+}

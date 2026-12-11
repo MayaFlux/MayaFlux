@@ -5,6 +5,8 @@
 #include "MayaFlux/Buffers/Textures/TextureArrayBuffer.hpp"
 #include "MayaFlux/IO/IOManager.hpp"
 #include "MayaFlux/Kakshya/Source/CameraContainer.hpp"
+#include "MayaFlux/Kakshya/Source/TextureContainer.hpp"
+#include "MayaFlux/Kakshya/Utils/ContainerUtils.hpp"
 #include "MayaFlux/Kakshya/Utils/DataUtils.hpp"
 #include "MayaFlux/Kriya/BroadcastEvents.hpp"
 #include "MayaFlux/Kriya/BufferPipeline.hpp"
@@ -17,14 +19,6 @@
 namespace MayaFlux::Yantra::Vision {
 
 namespace {
-
-    VisionIO run_chain(const std::shared_ptr<VisionMatrix>& matrix, VisionIO frame)
-    {
-        auto chain = matrix->with(std::move(frame)).then<VisionAnalyzer>("analyze");
-        if (matrix->extractor())
-            return chain.then<VisionExtractor>("extract").to_io();
-        return chain.to_io();
-    }
 
     using FrameResults = std::shared_ptr<Vruta::BroadcastSource<VisionIO>>;
 
@@ -57,18 +51,32 @@ namespace {
     }
 
     /**
-     * @brief @p source carrying @p analysis and the frame @p image it was
-     *        taken on.
+     * @brief The frame @p image as a container, or @p source when the image is not one a container can hold.
+     */
+    std::shared_ptr<Kakshya::SignalSourceContainer> framed(
+        const std::shared_ptr<Kakshya::SignalSourceContainer>& source,
+        const std::shared_ptr<Core::VKImage>& image)
+    {
+        if (const auto held = Kakshya::TextureContainer::holding(image))
+            return held;
+        return source;
+    }
+
+    /**
+     * @brief The frame @p image it was taken on, carrying @p analysis.
+     *
+     * The frame is the container, held where it was drawn. @p source stands in when the image
+     * cannot be held.
      */
     VisionIO analyzed_frame(
         const std::shared_ptr<Kakshya::SignalSourceContainer>& source,
         const Kinesis::Vision::VisionAnalysis& analysis,
         const std::shared_ptr<Core::VKImage>& image)
     {
-        VisionIO frame { source };
-        frame.set_container(source);
+        const auto container = framed(source, image);
+        VisionIO frame { container };
+        frame.set_container(container);
         frame.facets.set(analysis);
-        frame.facets.set(Kinesis::Vision::vision_frame(), image);
         return frame;
     }
 
@@ -146,19 +154,24 @@ namespace {
     void fit_results(
         Vruta::TaskScheduler& scheduler,
         const FrameResults& results,
-        const std::shared_ptr<VisionAnalyzer>& analyzer,
+        const std::shared_ptr<VisionMatrix>& matrix,
         const std::shared_ptr<Buffers::TextureBuffer>& frames,
         const std::shared_ptr<Buffers::TextureBuffer>& apply_to,
         const std::shared_ptr<Kakshya::SignalSourceContainer>& source,
         const std::function<bool()>& ended,
         const std::string& name)
     {
-        auto held = std::make_shared<Portal::Graphics::ImageCacheEntry>();
+        auto held = std::shared_ptr<Portal::Graphics::ImageCacheEntry>(
+            new Portal::Graphics::ImageCacheEntry,
+            [](Portal::Graphics::ImageCacheEntry* entry) {
+                Portal::Graphics::get_texture_manager().release_image(entry->image);
+                delete entry;
+            });
         auto companion = std::make_shared<std::shared_ptr<Core::VKImage>>();
         auto mid_run = std::make_shared<bool>(false);
 
         Kriya::frame_results<VisionIO>(scheduler, results,
-            [analyzer, frames, apply_to, source, ended, held, companion, mid_run]() -> std::optional<VisionIO> {
+            [matrix, frames, apply_to, source, ended, held, companion, mid_run]() -> std::optional<VisionIO> {
                 if (ended())
                     return std::nullopt;
 
@@ -171,12 +184,13 @@ namespace {
                     *mid_run = true;
                 }
 
-                const auto analysis = analyzer->advance(image);
+                const auto analysis = matrix->advance(image);
                 if (!analysis)
                     return std::nullopt;
                 *mid_run = false;
 
-                const auto target = apply_to ? *companion : analyzer->get_frame();
+                const auto held = matrix->analyzer()->get_frame();
+                const auto target = apply_to ? *companion : (held ? held->to_image(0) : nullptr);
                 if (!target)
                     return std::nullopt;
                 return analyzed_frame(source, *analysis, target);
@@ -194,7 +208,7 @@ namespace {
     void interval_results(
         Vruta::TaskScheduler& scheduler,
         const FrameResults& results,
-        const std::shared_ptr<VisionAnalyzer>& analyzer,
+        const std::shared_ptr<VisionMatrix>& matrix,
         const std::shared_ptr<Buffers::TextureBuffer>& frames,
         const std::shared_ptr<Buffers::TextureBuffer>& apply_to,
         const std::shared_ptr<Kakshya::SignalSourceContainer>& source,
@@ -203,7 +217,7 @@ namespace {
         const std::string& name)
     {
         scheduler.add_task(Kriya::metro(interval_seconds,
-                               [weak_results = std::weak_ptr(results), analyzer, frames, apply_to, source, ended]() {
+                               [weak_results = std::weak_ptr(results), matrix, frames, apply_to, source, ended]() {
                                    if (ended())
                                        return;
                                    const auto target = weak_results.lock();
@@ -214,7 +228,7 @@ namespace {
                                    const auto applied = apply_to ? apply_to->get_gpu_texture() : image;
                                    if (!applied)
                                        return;
-                                   target->signal(analyzed_frame(source, analyzer->analyze_vision(image), applied));
+                                   target->signal(analyzed_frame(source, matrix->analyze(image), applied));
                                },
                                Vruta::ProcessingToken::FRAME_ACCURATE),
             name);
@@ -239,12 +253,11 @@ namespace {
         const std::string& name)
     {
         const std::shared_ptr<Kakshya::SignalSourceContainer> container = source;
-        const auto& analyzer = matrix->analyzer();
 
         if (interval_seconds > 0.0) {
-            interval_results(scheduler, results, analyzer, frames, apply_to, container, interval_seconds, ended, name);
+            interval_results(scheduler, results, matrix, frames, apply_to, container, interval_seconds, ended, name);
         } else {
-            fit_results(scheduler, results, analyzer, frames, apply_to, container, ended, name);
+            fit_results(scheduler, results, matrix, frames, apply_to, container, ended, name);
         }
     }
 
@@ -256,7 +269,14 @@ namespace {
         const std::shared_ptr<VisionMatrix>& matrix,
         const VisionIO& frame)
     {
-        return extracted_image(matrix->with(frame).then<VisionExtractor>("extract").to_io());
+        Datum<std::shared_ptr<Kakshya::MeshAssemblyContainer>> input;
+        input.facets = frame.facets;
+        if (const auto* analysis = frame.facets.get<Kinesis::Vision::VisionAnalysis>())
+            input.data = analysis->assembly;
+
+        return extracted_image(matrix->with(std::move(input))
+                .then<VisionExtractor, std::shared_ptr<Kakshya::SignalSourceContainer>>("extract")
+                .to_io());
     }
 
     /**
@@ -325,9 +345,12 @@ namespace {
             if (!image)
                 continue;
 
-            VisionIO frame = source ? VisionIO { source, source } : VisionIO {};
-            frame.facets.set(Kinesis::Vision::vision_frame(), image);
-            if (const auto extracted = extracted_image(run_chain(matrix, std::move(frame))))
+            const auto container = framed(source, image);
+            VisionIO frame = container ? VisionIO { container, container } : VisionIO {};
+            frame.facets.set(matrix->analyze(image));
+            if (!matrix->extractor())
+                continue;
+            if (const auto extracted = extract_frame(matrix, frame))
                 collection->append(extracted);
         }
 
@@ -513,7 +536,7 @@ Kriya::ChimeraBuilder VisionWorkflow::process_to_stream(const WorkflowStreamConf
     start(config.source, frames, config.live.value_or(LiveConfig {}), config.matrix, name,
         [matrix = config.matrix, record = config.record](const VisionIO& frame) {
             const auto* analysis = frame.facets.get<Kinesis::Vision::VisionAnalysis>();
-            const auto image = frame.facets.get(Kinesis::Vision::vision_frame());
+            const auto image = Kakshya::to_image(frame.get_container());
             if (!analysis || !image)
                 return;
 

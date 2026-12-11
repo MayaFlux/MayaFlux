@@ -446,6 +446,8 @@ std::shared_ptr<PointCloudNetwork> make_point_cloud_network(
         if (!extents && Kakshya::spatial_widths_are_extents(*spatial)) {
             unsized = *spatial;
             std::erase_if(unsized->attributes, [](const auto& attribute) { return attribute.name == "width"; });
+            std::erase_if(unsized->layout.attributes,
+                [](const auto& column) { return column.offset_in_vertex == offsetof(Kakshya::Vertex, scalar); });
         }
 
         const auto access = Kakshya::as_spatial_vertex_access(unsized ? *unsized : *spatial);

@@ -30,9 +30,10 @@ namespace {
     };
 
     /**
-     * @brief Convert a non-storage seed frame to an rgba32f storage image.
+     * @brief Convert a seed frame to the rgba32f storage image the ops bind.
      *
-     * Frames already carrying storage usage pass through. Otherwise
+     * An rgba32f storage image passes through. Any other, a storage image of
+     * another format included, is converted:
      * vision_ingest.comp samples the frame as a texture (sampler does the
      * unorm/sRGB decode) into contexts.ingest's rgba32f output. Recorded
      * into the run's command buffer; the barrier after every recorded
@@ -45,7 +46,8 @@ namespace {
     {
         if (!frame || !frame->is_initialized())
             return frame;
-        if (static_cast<bool>(frame->get_usage_flags() & vk::ImageUsageFlagBits::eStorage))
+        if (static_cast<bool>(frame->get_usage_flags() & vk::ImageUsageFlagBits::eStorage)
+            && frame->get_format() == vk::Format::eR32G32B32A32Sfloat)
             return frame;
 
         auto& ingest = contexts.ingest;

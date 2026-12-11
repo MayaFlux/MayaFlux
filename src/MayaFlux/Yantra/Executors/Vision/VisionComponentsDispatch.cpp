@@ -1,5 +1,7 @@
 #include "DispatchLayouts.hpp"
 
+#include "MayaFlux/Kinesis/Vision/VisionAssembly.hpp"
+
 namespace MayaFlux::Yantra {
 
 using namespace VisionInternal;
@@ -105,6 +107,7 @@ void VisionGpuExecutor::op_connected_components(
     if (p.export_label_buffer) {
         contexts.pass.result.buffers.labels = std::make_shared<Portal::Graphics::GpuBufferHandle>(
             cc_pipeline.shared_buffer_handle(0, 6));
+        contexts.pass.result.buffers.label_extent = { w, h };
     }
 
     if (contours_follow && !p.export_boxes)
@@ -136,7 +139,7 @@ void VisionGpuExecutor::op_connected_components(
             const float y = static_cast<float>(bmin[i].y) * inv_h;
             const float bw = static_cast<float>(bmax[i].x - bmin[i].x + 1) * inv_w;
             const float bh = static_cast<float>(bmax[i].y - bmin[i].y + 1) * inv_h;
-            cc_result.boxes.push_back({ .x = x, .y = y, .w = bw, .h = bh, .confidence = 1.0F, .label_id = i + 1 });
+            cc_result.boxes.push_back({ .min = { x, y }, .max = { x + bw, y + bh } });
         }
     }
 
@@ -379,10 +382,17 @@ bool VisionGpuExecutor::op_find_contours(
         out_contours.push_back({ .points = std::move(pts), .area = ap.x, .perimeter = ap.y, .parent_label = m.z, .label_id = m.w });
     }
 
-    contexts.pass.result.structured = std::move(out_contours);
+    auto found = Kinesis::Vision::make_vision_assembly();
+    Kinesis::Vision::add_vision_contours(*found, out_contours);
+    contexts.pass.result.structured = std::move(found);
     contexts.pass.result.w = 0;
     contexts.pass.result.h = 0;
     return true;
+}
+
+SharedSlot VisionGpuExecutor::label_buffer() const
+{
+    return m_contexts ? m_contexts->component_contours.shared_slot(0, 6) : SharedSlot {};
 }
 
 std::shared_ptr<Core::VKImage> VisionGpuExecutor::select_label(
@@ -424,7 +434,66 @@ std::shared_ptr<Core::VKImage> VisionGpuExecutor::select_label(
     return selected;
 }
 
-std::vector<Kinesis::Vision::Contour> VisionGpuExecutor::read_exported_contours(
+std::vector<std::pair<uint32_t, float>> VisionGpuExecutor::label_classes(
+    const std::shared_ptr<Core::VKImage>& class_map,
+    uint32_t components, uint32_t classes,
+    uint32_t w, uint32_t h)
+{
+    components = std::min<uint32_t>(components, static_cast<uint32_t>(k_max_components));
+    if (!m_contexts || !class_map || components == 0 || classes == 0)
+        return {};
+
+    auto& cc = m_contexts->component_contours;
+    constexpr uint32_t set = 2;
+    cc.ensure_shared_buffer(set, 2, static_cast<size_t>(components) * classes, GpuBufferBinding::ElementType::UINT32);
+    cc.ensure_shared_buffer(set, 3, components, GpuBufferBinding::ElementType::UINT32);
+    cc.ensure_shared_buffer(set, 4, static_cast<size_t>(components) * 2U, GpuBufferBinding::ElementType::UINT32);
+    cc.fill_shared(set, 2, 0U);
+    cc.fill_shared(set, 3, 0U);
+
+    cc.swap_shader({
+        .shader_path = "component_class.comp.spv",
+        .workgroup_size = k_wg2d,
+        .push_constant_size = sizeof(LabelClassPC),
+    });
+    cc.stage_image_at(1, class_map, GpuBufferBinding::ElementType::IMAGE_SAMPLED,
+        Portal::Graphics::SamplerForge::instance().get_default_linear());
+    cc.prepare_output_image(w, h);
+
+    const auto push = [&](uint32_t mode) {
+        return LabelClassPC {
+            .labels = cc.shared_buffer_address(0, 6),
+            .counts = cc.shared_buffer_address(set, 2),
+            .sums = cc.shared_buffer_address(set, 3),
+            .result = cc.shared_buffer_address(set, 4),
+            .width = w,
+            .height = h,
+            .components = components,
+            .classes = classes,
+            .mode = mode,
+            .pad0 = 0,
+        };
+    };
+
+    cc.set_push_constants(push(0U));
+    cc.set_output_dimensions(w, h);
+    (void)cc.dispatch_async({});
+    cc.set_push_constants(push(1U));
+    cc.set_output_dimensions(components, 1);
+    (void)cc.dispatch_async({});
+    cc.clear_output_dimensions();
+
+    std::vector<uint32_t> raw(static_cast<size_t>(components) * 2U);
+    cc.download_shared(set, 4, raw.data(), raw.size() * sizeof(uint32_t));
+
+    std::vector<std::pair<uint32_t, float>> out;
+    out.reserve(components);
+    for (uint32_t i = 0; i < components; ++i)
+        out.emplace_back(raw[i * 2U], static_cast<float>(raw[i * 2U + 1U]) / 65535.0F);
+    return out;
+}
+
+Kakshya::SpatialData VisionGpuExecutor::read_exported_contours(
     const Kinesis::Vision::VisionResult& result)
 {
     Portal::Graphics::get_shader_foundry().wait_submitted();
@@ -432,7 +501,7 @@ std::vector<Kinesis::Vision::Contour> VisionGpuExecutor::read_exported_contours(
     const auto& view = result.buffers.contours;
     if (!view.meta || !view.meta->mapped_ptr || !view.points || !view.points->mapped_ptr
         || !view.area_perim || !view.area_perim->mapped_ptr) {
-        return {};
+        return Kinesis::Vision::contour_data({});
     }
 
     const auto* meta = static_cast<const glm::uvec4*>(view.meta->mapped_ptr);
@@ -459,7 +528,7 @@ std::vector<Kinesis::Vision::Contour> VisionGpuExecutor::read_exported_contours(
         const glm::vec2 ap = area_perim[idx];
         out.push_back({ .points = std::move(pts), .area = ap.x, .perimeter = ap.y, .parent_label = m.z, .label_id = m.w });
     }
-    return out;
+    return Kinesis::Vision::contour_data(out);
 }
 
 } // namespace MayaFlux::Yantra

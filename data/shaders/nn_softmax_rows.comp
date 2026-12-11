@@ -1,0 +1,95 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(buffer_reference, std430) buffer DataRef {
+    float v[];
+};
+
+layout(push_constant) uniform PC {
+    DataRef data;
+    uint rows;
+    uint extent;
+} pc;
+
+const uint WORKGROUP = 256u;
+
+shared float s_partial[64];
+
+/**
+ * @brief The largest of one value per invocation, on every invocation.
+ *
+ * Reduces inside each subgroup, exchanges the per-subgroup partials through
+ * shared memory and combines them. The trailing barrier lets the next call reuse the scratch.
+ */
+float workgroup_max(float v)
+{
+    v = subgroupMax(v);
+    if (subgroupElect())
+        s_partial[gl_SubgroupID] = v;
+    memoryBarrierShared();
+    barrier();
+
+    float top = s_partial[0];
+    for (uint i = 1u; i < gl_NumSubgroups; ++i)
+        top = max(top, s_partial[i]);
+
+    barrier();
+    return top;
+}
+
+/**
+ * @brief The sum of one value per invocation, on every invocation, reduced as workgroup_max is.
+ */
+float workgroup_sum(float v)
+{
+    v = subgroupAdd(v);
+    if (subgroupElect())
+        s_partial[gl_SubgroupID] = v;
+    memoryBarrierShared();
+    barrier();
+
+    float total = 0.0;
+    for (uint i = 0u; i < gl_NumSubgroups; ++i)
+        total += s_partial[i];
+
+    barrier();
+    return total;
+}
+
+/**
+ * @brief Softmax of every row of a matrix [rows, extent], in place, one workgroup to a row.
+ *
+ * The invocations of a workgroup walk their row together, so neighbouring
+ * invocations read neighbouring values. The row's largest value is taken
+ * first, so every value ends up positive and each row sums to 1. Workgroups
+ * are numbered along x and then y, so a matrix with more rows than one axis
+ * allows is spread over two.
+ */
+void main()
+{
+    const uint row = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (row >= pc.rows)
+        return;
+    const uint base = row * pc.extent;
+    const uint lane = gl_LocalInvocationID.x;
+
+    float top = -3.402823e38;
+    for (uint i = lane; i < pc.extent; i += WORKGROUP)
+        top = max(top, pc.data.v[base + i]);
+    top = workgroup_max(top);
+
+    float sum = 0.0;
+    for (uint i = lane; i < pc.extent; i += WORKGROUP) {
+        const float e = exp(pc.data.v[base + i] - top);
+        pc.data.v[base + i] = e;
+        sum += e;
+    }
+    const float inverse = 1.0 / workgroup_sum(sum);
+
+    for (uint i = lane; i < pc.extent; i += WORKGROUP)
+        pc.data.v[base + i] *= inverse;
+}

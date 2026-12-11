@@ -38,6 +38,13 @@ namespace MayaFlux::Yantra {
  * the GPU except for the final tracks readback.
  */
 struct FlowState {
+    FlowState() = default;
+    FlowState(const FlowState&) = delete;
+    FlowState& operator=(const FlowState&) = delete;
+
+    /** @brief Releases the atlases and the dense images. */
+    MAYAFLUX_API ~FlowState();
+
     std::shared_ptr<Core::VKImage> atlas[2];
     Kinesis::Vision::PyramidLayout layout;
 
@@ -104,6 +111,7 @@ struct FlowState {
     std::shared_ptr<Portal::Graphics::GpuBufferHandle> export_view[2];
     std::shared_ptr<Portal::Graphics::GpuBufferHandle> last_export;
     uint32_t export_slot { 0 };
+    uint32_t published_slot { 0 };
     bool export_pending { false };
 
     /**
@@ -318,34 +326,34 @@ public:
         const Kinesis::Vision::VisionParams& params);
 
     /**
-     * @brief Host tracks decoded from result.buffers.tracks, or empty.
+     * @brief Host tracks decoded from result.buffers.tracks, as one points frame, or an empty one.
      *
      * For occasional host access, not per-frame use: waits for submitted
      * work, then reads a device-local buffer through its host mapping. Valid
      * for one more run after the result was delivered.
      */
-    [[nodiscard]] static std::vector<Kinesis::Vision::TrackResult> read_exported_tracks(
+    [[nodiscard]] static Kakshya::SpatialData read_exported_tracks(
         const Kinesis::Vision::VisionResult& result);
 
     /**
-     * @brief Host keypoints decoded from result.buffers.keypoints, or empty.
+     * @brief Host keypoints decoded from result.buffers.keypoints, as one points frame, or an empty one.
      *
      * Independent of VisionResult::structured. For occasional host access,
      * not per-frame use; waits for submitted work first. Valid for one more
      * run after the result was delivered.
      */
-    [[nodiscard]] static std::vector<Kinesis::Vision::Keypoint> read_exported_keypoints(
+    [[nodiscard]] static Kakshya::SpatialData read_exported_keypoints(
         const Kinesis::Vision::VisionResult& result);
 
     /**
-     * @brief Host contours decoded from result.buffers.contours, or empty.
+     * @brief Host contours decoded from result.buffers.contours, as one curves frame, or an empty one.
      *
      * Always in compacted (unsorted) order; sort the returned list yourself
      * if you need top-K-by-area order. For occasional host access, not
      * per-frame use; waits for submitted work first. Valid for one more run
      * after the result was delivered.
      */
-    [[nodiscard]] static std::vector<Kinesis::Vision::Contour> read_exported_contours(
+    [[nodiscard]] static Kakshya::SpatialData read_exported_contours(
         const Kinesis::Vision::VisionResult& result);
 
     /**
@@ -403,7 +411,7 @@ public:
      *
      * @param contexts     The same context set a prior run() populated.
      * @param source       Frame to select pixels from, eShaderReadOnlyOptimal.
-     * @param target_label 1-based label id, matching BoundingBox::label_id /
+     * @param target_label 1-based label id, a box's index plus one and
      *                     Contour::label_id from that same run.
      * @param w            Frame width in pixels.
      * @param h            Frame height in pixels.
@@ -429,6 +437,68 @@ public:
     [[nodiscard]] std::shared_ptr<Core::VKImage> select_label(
         const std::shared_ptr<Core::VKImage>& source,
         uint32_t target_label,
+        uint32_t w, uint32_t h);
+
+    /**
+     * @brief The device buffer of the latest published track export: a vec4 header whose x holds the record count as
+     *        uint bits, then two vec4 for each track.
+     *
+     * The first of each pair is the position and then the previous position, the second the error, whether it is
+     * tracked as 0 or 1, and the id and the age as uint bits. Empty before a track step has exported. The executor
+     * writes the other of its two buffers next, so this one stays as it is for one more publish.
+     */
+    [[nodiscard]] SharedSlot track_export() const;
+
+    /**
+     * @brief The device buffer of the latest keypoint export: a vec4 header whose x holds the record count as uint bits,
+     *        then one vec4 for each keypoint, its position and its response.
+     *
+     * Empty before a peak step has run, and the header holds the count only when that step exported
+     * (ExtractPeaksParams::export_keypoints). The next peak step overwrites it.
+     */
+    [[nodiscard]] SharedSlot keypoint_export() const;
+
+    /**
+     * @brief Give the latest track export to another recording and answer where it is.
+     *
+     * Waits for the work that wrote it, then crosses as GpuResourceManager::hand_over_shared does, so a dispatch of
+     * @p next may read it by the address answered. The executor finds its old contents undefined once it writes the
+     * buffer again.
+     *
+     * @return The device address, or zero when there is no export.
+     */
+    [[nodiscard]] uint64_t hand_over_track_export(GpuDispatchRecorder& next);
+
+    /** @brief As hand_over_track_export, for the latest keypoint export. */
+    [[nodiscard]] uint64_t hand_over_keypoint_export(GpuDispatchRecorder& next);
+
+    /**
+     * @brief The device buffer of the latest component labels, one uint32 for each pixel of the image they were found in.
+     *
+     * Empty before any ConnectedComponents step has run. It follows the executor when the image grows and is
+     * overwritten by the next run.
+     */
+    [[nodiscard]] SharedSlot label_buffer() const;
+
+    /**
+     * @brief The class each connected component of the last run is mostly made of, read from a class map.
+     *
+     * Counts, for every pixel a component's label covers, the class the class map names there, and
+     * takes the most frequent, the lowest index on a tie, with the mean of the probabilities the map
+     * gives its pixels. The labels are those ConnectedComponents left in this executor, so the class
+     * map must be the image that run segmented, or one of the same size. Waits for the result.
+     *
+     * @param class_map   nn_class_image's output: green a pixel's probability, blue its class.
+     * @param components  Components of the run, label 1 to components.
+     * @param classes     Classes of the map's vocabulary; a class beyond it is counted as the last.
+     * @param w           Width of the run's image and of class_map.
+     * @param h           Height of the run's image and of class_map.
+     * @return            One (class, mean probability) pair for each component in label order, empty
+     *                    when nothing has run, or when components or classes is 0.
+     */
+    [[nodiscard]] std::vector<std::pair<uint32_t, float>> label_classes(
+        const std::shared_ptr<Core::VKImage>& class_map,
+        uint32_t components, uint32_t classes,
         uint32_t w, uint32_t h);
 
     /**

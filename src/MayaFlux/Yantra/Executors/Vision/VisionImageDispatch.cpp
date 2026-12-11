@@ -99,10 +99,10 @@ GpuVisionPass::Completed VisionGpuExecutor::op_confine(
 
     const auto confine_input = contexts.pass.current;
 
-    const auto src_x = static_cast<uint32_t>(p.bounds.x * static_cast<float>(w));
-    const auto src_y = static_cast<uint32_t>(p.bounds.y * static_cast<float>(h));
-    const auto src_w = std::max<uint32_t>(1U, static_cast<uint32_t>(p.bounds.w * static_cast<float>(w)));
-    const auto src_h = std::max<uint32_t>(1U, static_cast<uint32_t>(p.bounds.h * static_cast<float>(h)));
+    const auto src_x = static_cast<uint32_t>(p.bounds.min.x * static_cast<float>(w));
+    const auto src_y = static_cast<uint32_t>(p.bounds.min.y * static_cast<float>(h));
+    const auto src_w = std::max<uint32_t>(1U, static_cast<uint32_t>(p.bounds.width() * static_cast<float>(w)));
+    const auto src_h = std::max<uint32_t>(1U, static_cast<uint32_t>(p.bounds.height() * static_cast<float>(h)));
 
     const uint32_t out_w = p.resize_to_source ? w : src_w;
     const uint32_t out_h = p.resize_to_source ? h : src_h;

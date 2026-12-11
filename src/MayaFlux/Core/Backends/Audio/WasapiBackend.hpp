@@ -143,6 +143,15 @@ private:
     static DWORD WINAPI render_thread_proc(LPVOID param);
     void render_loop();
 
+    /**
+     * @brief Fill the device buffer and the render ring with silence before the stream starts.
+     *
+     * Without it the render thread's first wake finds the ring empty and calls the engine
+     * back to back, at CPU speed, until the ring holds a whole device buffer, while the
+     * device itself starts with no data. Called by start() only, before the render thread exists.
+     */
+    void prime_render_buffers();
+
     IMMDevice* m_output_device = nullptr;
     IMMDevice* m_input_device = nullptr;
 

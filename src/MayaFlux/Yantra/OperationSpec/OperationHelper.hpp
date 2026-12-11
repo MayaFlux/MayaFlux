@@ -10,13 +10,16 @@ namespace MayaFlux::Yantra {
 
 /**
  * @struct DataStructureInfo
- * @brief Dimensions, modality, source type, and optional Composite field schema.
+ * @brief Dimensions, modality, source type, optional Composite field schema, and what the
+ *        numeric channels of structured data were read from.
  */
 struct DataStructureInfo {
     Kakshya::DataModality modality = Kakshya::DataModality::UNKNOWN;
     std::vector<Kakshya::DataDimension> dimensions;
     std::type_index original_type = std::type_index(typeid(void));
     std::optional<Kakshya::CompositeLayout> composite_layout;
+    std::shared_ptr<const Kakshya::CompositeArray> composite_source; ///< Records the channels were read from
+    std::shared_ptr<const Kakshya::MeshAssemblyContainer> assembly_source; ///< Assembly the channels were read from
 
     DataStructureInfo() = default;
     DataStructureInfo(Kakshya::DataModality mod,
@@ -89,14 +92,16 @@ namespace detail {
     template <typename T>
     inline constexpr bool is_composite_operation_data_v = is_composite_operation_data<T>::value;
 
-    /** @brief True for data with no implicit numeric channel extraction, which is Composite data. */
+    /** @brief True for data with no native-typed channel extraction: Composite data and mesh assemblies. */
     template <typename T>
-    struct is_structured_operation_data : std::bool_constant<CompositeData<T>> { };
+    struct is_structured_operation_data
+        : std::bool_constant<CompositeData<T> || MeshAssemblyContainerData<T>> { };
 
     template <ComputeData T>
-    struct is_structured_operation_data<Datum<T>> : std::bool_constant<CompositeData<T>> { };
+    struct is_structured_operation_data<Datum<T>>
+        : std::bool_constant<CompositeData<T> || MeshAssemblyContainerData<T>> { };
 
-    /** @brief Composite data, which has no implicit numeric channel extraction. */
+    /** @brief Composite data and mesh assemblies, which have no native-typed channel extraction. */
     template <typename T>
     inline constexpr bool is_structured_operation_data_v = is_structured_operation_data<T>::value;
 
@@ -265,6 +270,47 @@ public:
         }
 
         return std::optional<Kakshya::CompositeArray>(std::move(result));
+    }
+
+    // =========================================================================
+    // Composite records and mesh assemblies as channels
+    // =========================================================================
+
+    /**
+     * @brief The numeric fields of Composite records as double channels, one element a record.
+     *
+     * Fields are read in layout order: an arithmetic field is one channel and a glm vector
+     * field one channel a component. Text, binary, dynamic, compound and list fields are
+     * not read. A record without a field reads as zero.
+     *
+     * @return The channels, which own their storage, or none for no records or no numeric field.
+     */
+    static NumericChannels extract_composite_channels(const Kakshya::CompositeArray& records);
+
+    /**
+     * @brief The vertex positions of a mesh assembly as three double channels, x, y and z.
+     *
+     * Sources are read in order: the vertices of every mesh and of every points or curves
+     * source, each in its own space and once, whatever rows place it.
+     *
+     * @return The channels, which own their storage, or none when no source holds a vertex.
+     * @throws std::invalid_argument If the assembly is null.
+     */
+    static NumericChannels extract_assembly_positions(
+        const std::shared_ptr<Kakshya::MeshAssemblyContainer>& assembly);
+
+    /** @brief Numeric channels of Composite records, as extract_composite_channels. */
+    template <CompositeData T>
+    static NumericChannels extract_numeric_data(const T& records)
+    {
+        return extract_composite_channels(extract_composite_data(records));
+    }
+
+    /** @brief Numeric channels of a mesh assembly, as extract_assembly_positions. */
+    template <MeshAssemblyContainerData T>
+    static NumericChannels extract_numeric_data(const T& assembly)
+    {
+        return extract_assembly_positions(assembly);
     }
 
     // =========================================================================
@@ -637,7 +683,6 @@ public:
      * @throws std::runtime_error if container required but not provided
      */
     template <OperationReadyData T>
-        requires(!detail::is_structured_operation_data_v<T>)
     static std::tuple<NumericChannels, DataStructureInfo>
     extract_structured_double(T& compute_data)
     {
@@ -646,6 +691,7 @@ public:
             info.original_type = std::type_index(typeid(std::decay_t<decltype(compute_data.data)>));
             info.dimensions = compute_data.dimensions;
             info.modality = compute_data.modality;
+            keep_source(info, compute_data.data);
 
             if constexpr (RequiresContainer<std::decay_t<decltype(compute_data.data)>>) {
                 const auto source = compute_data.get_container();
@@ -668,6 +714,7 @@ public:
             auto [dimensions, modality] = infer_structure(compute_data);
             info.dimensions = dimensions;
             info.modality = modality;
+            keep_source(info, compute_data);
 
             return std::make_tuple(std::move(double_data), info);
         }
@@ -753,7 +800,7 @@ public:
      * @return Reconstructed data of type T
      */
     template <ComputeData T>
-        requires(!is_IO<T>::value && !CompositeData<T> && !TensorContainerData<T>)
+        requires(!is_IO<T>::value && !CompositeData<T> && !TensorContainerData<T> && !MeshAssemblyContainerData<T>)
     static T reconstruct_from_double(const std::vector<std::vector<double>>& double_data,
         const DataStructureInfo& structure_info)
     {
@@ -785,7 +832,7 @@ public:
      * @return Reconstructed data of type T
      */
     template <typename T>
-        requires(is_IO<T>::value && !detail::is_structured_operation_data_v<T>)
+        requires(is_IO<T>::value && !CompositeArrayData<std::decay_t<decltype(std::declval<T>().data)>>)
     static T reconstruct_from_double(const std::vector<std::vector<double>>& double_data,
         const DataStructureInfo& structure_info)
     {
@@ -800,6 +847,10 @@ public:
             io_data.data = recreate_eigen_matrix(double_data, result_info);
         else
             io_data.data = reconstruct_from_double<UnderlyingType>(double_data, result_info);
+
+        if constexpr (CompositeContainerData<UnderlyingType> || MeshAssemblyContainerData<UnderlyingType>) {
+            std::tie(io_data.dimensions, io_data.modality) = infer_structure(io_data.data);
+        }
 
         if (io_data.dimensions.empty()) {
             auto [dimensions, modality] = infer_structure(io_data.data);
@@ -818,7 +869,9 @@ public:
      * @param structure_info Carries the layout of the records in composite_layout
      * @return Records in which column i fills the i-th numeric field of the layout, cast to its declared
      *         type. Text, binary and dynamic fields are left absent for the caller to fill, as are
-     *         numeric fields beyond the columns given.
+     *         numeric fields beyond the columns given. Where structure_info.composite_source is set,
+     *         the columns are those extract_composite_channels read from it: floating point and glm
+     *         fields take them, and everything else stays as the source has it.
      * @throws std::runtime_error Without a layout, with columns of unequal length or more columns than numeric fields
      * @throws std::invalid_argument When a value does not fit the integer field it is meant for
      */
@@ -827,6 +880,9 @@ public:
     static T reconstruct_from_double(const std::vector<std::vector<double>>& double_data,
         const DataStructureInfo& structure_info)
     {
+        if (structure_info.composite_source) {
+            return composite_from_channels(double_data, *structure_info.composite_source);
+        }
         if (!structure_info.composite_layout) {
             error<std::runtime_error>(Journal::Component::Yantra, Journal::Context::Runtime, std::source_location::current(),
                 "Composite records cannot be built from columns without a field layout");
@@ -874,6 +930,31 @@ public:
         return T { reconstruct_from_double<Kakshya::CompositeArray>(double_data, structure_info) };
     }
 
+    /** @brief Build a CompositeContainer of the records reconstruct_from_double<CompositeArray> gives. */
+    template <typename T>
+        requires CompositeContainerData<T>
+    static T reconstruct_from_double(const std::vector<std::vector<double>>& double_data,
+        const DataStructureInfo& structure_info)
+    {
+        return std::make_shared<Kakshya::CompositeContainer>(
+            reconstruct_from_double<Kakshya::CompositeArray>(double_data, structure_info));
+    }
+
+    /**
+     * @brief The source assembly with its vertex positions replaced by three channels.
+     * @param double_data x, y and z, as extract_assembly_positions lays them.
+     * @param structure_info Carries the assembly the channels were read from in assembly_source.
+     * @return A new assembly. Its frame sources and region groups are not carried over.
+     * @throws std::runtime_error Without a source, or when the channels do not match its vertices.
+     */
+    template <typename T>
+        requires MeshAssemblyContainerData<T>
+    static T reconstruct_from_double(const std::vector<std::vector<double>>& double_data,
+        const DataStructureInfo& structure_info)
+    {
+        return assembly_from_positions(double_data, structure_info);
+    }
+
     /**
      * @brief Setup operation buffer from Datum or ComputeData type
      * @tparam T Datum or ComputeData type
@@ -882,7 +963,6 @@ public:
      * @return Tuple of [working_spans, structure_info]
      */
     template <OperationReadyData T>
-        requires(!detail::is_structured_operation_data_v<T>)
     static auto setup_operation_buffer(T& input, std::vector<std::vector<double>>& working_buffer)
     {
         auto [data_spans, structure_info] = extract_structured_double(input);
@@ -919,6 +999,23 @@ public:
     static std::vector<double> decode_word_pairs(std::span<const uint8_t> bytes);
 
 private:
+    template <typename T>
+    static void keep_source(DataStructureInfo& info, const T& data)
+    {
+        if constexpr (CompositeData<T>) {
+            info.composite_source = std::make_shared<const Kakshya::CompositeArray>(extract_composite_data(data));
+            info.composite_layout = info.composite_source->layout();
+        } else if constexpr (MeshAssemblyContainerData<T>) {
+            info.assembly_source = data;
+        }
+    }
+
+    static Kakshya::CompositeArray composite_from_channels(
+        const std::vector<std::vector<double>>& channels, const Kakshya::CompositeArray& source);
+
+    static std::shared_ptr<Kakshya::MeshAssemblyContainer> assembly_from_positions(
+        const std::vector<std::vector<double>>& channels, const DataStructureInfo& structure_info);
+
     template <typename ValueT>
     static bool fill_composite_field(Kakshya::CompositeArray& records, const Kakshya::CompositeField& field,
         const std::vector<double>& column)

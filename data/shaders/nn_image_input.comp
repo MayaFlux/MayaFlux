@@ -1,0 +1,42 @@
+#version 460
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 1) uniform sampler2D src_tex;
+
+layout(set = 0, binding = 2, std430) buffer PlanesBuf {
+    float planes[];
+};
+
+layout(push_constant) uniform PC {
+    uint width;
+    uint height;
+} pc;
+
+const vec3 MEAN = vec3(0.485, 0.456, 0.406);
+const vec3 INVERSE_STD = vec3(1.0 / 0.229, 1.0 / 0.224, 1.0 / 0.225);
+
+/**
+ * @brief Resamples the source image to width by height and writes it as the input of a vision network.
+ *
+ * planes is three planes of width * height floats, red then green then blue,
+ * each channel normalised with the mean and standard deviation the network was
+ * trained with. The source is sampled bilinearly at the centre of each output
+ * pixel over the whole image, so the aspect ratio follows the sizes given.
+ */
+void main()
+{
+    const uint x = gl_GlobalInvocationID.x;
+    const uint y = gl_GlobalInvocationID.y;
+    if (x >= pc.width || y >= pc.height)
+        return;
+
+    const vec2 uv = (vec2(float(x), float(y)) + 0.5) / vec2(float(pc.width), float(pc.height));
+    const vec3 value = (texture(src_tex, uv).rgb - MEAN) * INVERSE_STD;
+
+    const uint plane = pc.width * pc.height;
+    const uint at = y * pc.width + x;
+    planes[at] = value.r;
+    planes[plane + at] = value.g;
+    planes[2u * plane + at] = value.b;
+}

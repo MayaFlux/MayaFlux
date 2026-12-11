@@ -15,11 +15,19 @@ layout(push_constant) uniform PC {
     FloatRef q;
     FloatRef k;
     ResultRef scores;
+    FloatRef bias;
     uint heads;
     uint dim;
-    uint time;
+    uint queries;
+    uint keys;
+    uint group;
+    uint flags;
     float scale;
 } pc;
+
+const uint FLAG_BIAS = 1u;
+const uint FLAG_COSINE = 2u;
+const float NORM_FLOOR = 1.0e-12;
 
 uint invocation_index()
 {
@@ -27,27 +35,47 @@ uint invocation_index()
 }
 
 /**
- * @brief Scaled dot products of every query with every key, per attention head.
+ * @brief Scaled dot products of every query with the keys it may see, per attention head.
  *
- * q and k are [heads * dim, time], head h owning channels h * dim onwards.
- * scores is [heads, time, time]: scores[h, tq, tk] is scale times the dot
- * product of query tq and key tk over the dim channels of head h.
+ * q is [heads * dim, queries], head h owning channels h * dim onwards. Every
+ * run of group queries shares a block of keys columns of k, one block after
+ * another, so k is [heads * dim, blocks * keys] with blocks the queries over
+ * group, rounded up. scores is [heads, queries, keys]: scores[h, tq, tk] is
+ * scale times the dot product of query tq and key tk of its block over the dim
+ * channels of head h. FLAG_COSINE divides by both lengths, each at least
+ * NORM_FLOOR. FLAG_BIAS adds bias[column of k], which with a large negative
+ * value hides a key.
  */
 void main()
 {
     const uint idx = invocation_index();
-    if (idx >= pc.heads * pc.time * pc.time)
+    if (idx >= pc.heads * pc.queries * pc.keys)
         return;
 
-    const uint tk = idx % pc.time;
-    const uint tq = (idx / pc.time) % pc.time;
-    const uint h = idx / (pc.time * pc.time);
+    const uint tk = idx % pc.keys;
+    const uint tq = (idx / pc.keys) % pc.queries;
+    const uint h = idx / (pc.keys * pc.queries);
 
+    const uint columns = ((pc.queries + pc.group - 1u) / pc.group) * pc.keys;
+    const uint column = (tq / pc.group) * pc.keys + tk;
+
+    const bool cosine = (pc.flags & FLAG_COSINE) != 0u;
     float acc = 0.0;
-    const uint base = h * pc.dim * pc.time;
+    float q_square = 0.0;
+    float k_square = 0.0;
     for (uint d = 0u; d < pc.dim; ++d) {
-        const uint row = base + d * pc.time;
-        acc += pc.q.v[row + tq] * pc.k.v[row + tk];
+        const float a = pc.q.v[(h * pc.dim + d) * pc.queries + tq];
+        const float b = pc.k.v[(h * pc.dim + d) * columns + column];
+        acc += a * b;
+        if (cosine) {
+            q_square += a * a;
+            k_square += b * b;
+        }
     }
-    pc.scores.v[idx] = acc * pc.scale;
+    if (cosine)
+        acc /= max(sqrt(q_square), NORM_FLOOR) * max(sqrt(k_square), NORM_FLOOR);
+    float score = acc * pc.scale;
+    if ((pc.flags & FLAG_BIAS) != 0u)
+        score += pc.bias.v[column];
+    pc.scores.v[idx] = score;
 }

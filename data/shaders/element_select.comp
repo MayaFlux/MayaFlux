@@ -2,8 +2,9 @@
 
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
-/// @brief Six floats per element: area, compactness, aspect ratio, nearest
-///        neighbour distance, centre x, centre y.
+/// @brief Eight floats per element: area, compactness, aspect ratio, nearest
+///        neighbour distance, centre x, centre y, class (-1 when none) and
+///        the class's mean probability.
 layout(set = 0, binding = 3, std430) readonly buffer MetricBuf {
     float metrics[];
 };
@@ -14,26 +15,36 @@ layout(set = 0, binding = 6, std430) writeonly buffer ResultBuf {
 };
 
 /// @brief criterion: 0 area, 1 compactness, 2 aspect ratio, 3 isolation,
-///        4 proximity to (px, py). largest: 1 picks the highest value, 0 the
-///        lowest; proximity always picks the closest.
+///        4 proximity to (px, py), 5 the largest area, or the smallest when
+///        largest is 0, among the elements of class label. largest: 1 picks the
+///        highest value, 0 the lowest; proximity always picks the closest.
 layout(push_constant) uniform PC {
     uint count;
     uint criterion;
     uint largest;
     float px;
     float py;
+    uint label;
 } pc;
 
 shared float s_score[256];
 shared uint s_index[256];
 
+const float NO_MATCH = -1.0e30;
+
 float score_of(uint i)
 {
     if (pc.criterion == 4u) {
-        const vec2 center = vec2(metrics[i * 6u + 4u], metrics[i * 6u + 5u]);
+        const vec2 center = vec2(metrics[i * 8u + 4u], metrics[i * 8u + 5u]);
         return -distance(center, vec2(pc.px, pc.py));
     }
-    const float v = metrics[i * 6u + pc.criterion];
+    if (pc.criterion == 5u) {
+        if (int(metrics[i * 8u + 6u]) != int(pc.label))
+            return NO_MATCH;
+        const float area = metrics[i * 8u];
+        return pc.largest != 0u ? area : -area;
+    }
+    const float v = metrics[i * 8u + pc.criterion];
     return pc.largest != 0u ? v : -v;
 }
 
@@ -79,6 +90,6 @@ void main()
 
     if (tid == 0u) {
         result[0] = float(s_index[0]);
-        result[1] = pc.largest != 0u || pc.criterion == 4u ? s_score[0] : -s_score[0];
+        result[1] = pc.largest != 0u || pc.criterion >= 4u ? s_score[0] : -s_score[0];
     }
 }

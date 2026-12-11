@@ -7,6 +7,7 @@
 #include "MayaFlux/IO/Image/FFmpegImageWriter.hpp"
 #include "MayaFlux/IO/Model/ModelReader.hpp"
 
+#include "MayaFlux/Kakshya/NDData/SpatialAccess.hpp"
 #include "MayaFlux/Kakshya/NDData/VertexFormats.hpp"
 #include "MayaFlux/Kakshya/Semantic/MeshAssemblyContainer.hpp"
 #include "MayaFlux/Kinesis/MatrixTransforms.hpp"
@@ -552,7 +553,8 @@ namespace {
     {
         using Portal::Graphics::PrimitiveTopology;
 
-        const size_t count = data.positions.size();
+        const auto positions = std::views::transform(data.vertices, &Kakshya::Vertex::position);
+        const size_t count = positions.size();
         if (count == 0) {
             return nullptr;
         }
@@ -561,10 +563,10 @@ namespace {
         mesh->mNumVertices = static_cast<unsigned int>(count);
         mesh->mVertices = new aiVector3D[count];
         for (size_t v = 0; v < count; ++v) {
-            mesh->mVertices[v] = to_ai(data.positions[v]);
+            mesh->mVertices[v] = to_ai(positions[v]);
         }
 
-        for (const auto& attribute : data.attributes) {
+        for (const auto& attribute : Kakshya::spatial_attributes(data)) {
             if (const auto* colors = std::get_if<std::vector<glm::vec4>>(&attribute.values);
                 colors && colors->size() == count && attribute.name == "color") {
                 mesh->mColors[0] = new aiColor4D[count];

@@ -52,6 +52,10 @@ infer_from_composite_container(const std::shared_ptr<Kakshya::CompositeContainer
 MAYAFLUX_API std::pair<std::vector<Kakshya::DataDimension>, Kakshya::DataModality>
 infer_from_tensor_container(const std::shared_ptr<Kakshya::TensorContainer>& container);
 
+/** @brief Infer the placement row axis and modality of a MeshAssemblyContainer. */
+MAYAFLUX_API std::pair<std::vector<Kakshya::DataDimension>, Kakshya::DataModality>
+infer_from_mesh_assembly(const std::shared_ptr<Kakshya::MeshAssemblyContainer>& container);
+
 /**
  * @brief Infer structure from Region (placeholder since regions are markers)
  */
@@ -77,6 +81,14 @@ MAYAFLUX_API std::pair<std::vector<Kakshya::DataDimension>, Kakshya::DataModalit
 infer_from_region(const Kakshya::Region& region, const std::shared_ptr<Kakshya::CompositeContainer>& container);
 
 /**
+ * @brief Infer the row axis of the placements a Region selects in a mesh assembly.
+ *
+ * Without coordinates the whole assembly is described.
+ */
+MAYAFLUX_API std::pair<std::vector<Kakshya::DataDimension>, Kakshya::DataModality>
+infer_from_region(const Kakshya::Region& region, const std::shared_ptr<Kakshya::MeshAssemblyContainer>& container);
+
+/**
  * @brief Infer structure from RegionGroup
  */
 MAYAFLUX_API std::pair<std::vector<Kakshya::DataDimension>, Kakshya::DataModality>
@@ -89,6 +101,10 @@ infer_from_region_group(const Kakshya::RegionGroup& group, const std::shared_ptr
 /** @brief Infer structure from the bounds of a RegionGroup over a composite container. */
 MAYAFLUX_API std::pair<std::vector<Kakshya::DataDimension>, Kakshya::DataModality>
 infer_from_region_group(const Kakshya::RegionGroup& group, const std::shared_ptr<Kakshya::CompositeContainer>& container);
+
+/** @brief Infer structure from the bounds of a RegionGroup over a mesh assembly. */
+MAYAFLUX_API std::pair<std::vector<Kakshya::DataDimension>, Kakshya::DataModality>
+infer_from_region_group(const Kakshya::RegionGroup& group, const std::shared_ptr<Kakshya::MeshAssemblyContainer>& container);
 
 /**
  * @brief Infer structure from RegionSegments
@@ -103,6 +119,10 @@ infer_from_segments(const std::vector<Kakshya::RegionSegment>& segments, const s
 /** @brief Infer structure from RegionSegments over a composite container. */
 MAYAFLUX_API std::pair<std::vector<Kakshya::DataDimension>, Kakshya::DataModality>
 infer_from_segments(const std::vector<Kakshya::RegionSegment>& segments, const std::shared_ptr<Kakshya::CompositeContainer>& container);
+
+/** @brief Infer structure from RegionSegments over a mesh assembly. */
+MAYAFLUX_API std::pair<std::vector<Kakshya::DataDimension>, Kakshya::DataModality>
+infer_from_segments(const std::vector<Kakshya::RegionSegment>& segments, const std::shared_ptr<Kakshya::MeshAssemblyContainer>& container);
 
 /**
  * @brief Infer structure from Eigen matrix/vector
@@ -203,6 +223,8 @@ infer_structure(const T& data, const std::shared_ptr<Kakshya::SignalSourceContai
         return infer_from_composite_container(data);
     } else if constexpr (TensorContainerData<T>) {
         return infer_from_tensor_container(data);
+    } else if constexpr (MeshAssemblyContainerData<T>) {
+        return infer_from_mesh_assembly(data);
     } else if constexpr (std::is_same_v<T, Kakshya::DataVariant>) {
         return infer_from_data_variant(data);
     } else if constexpr (std::is_same_v<T, std::vector<Kakshya::DataVariant>>) {
@@ -223,15 +245,17 @@ infer_structure(const T& data, const std::shared_ptr<Kakshya::SignalSourceContai
 }
 
 /**
- * @brief Infer dimensions and modality of region-like data over a tensor or composite container.
+ * @brief Infer dimensions and modality of region-like data over a tensor, composite or
+ *        mesh assembly container.
  * @tparam T ComputeData type
- * @tparam C TensorContainer or CompositeContainer
+ * @tparam C TensorContainer, CompositeContainer or MeshAssemblyContainer
  * @param data Input data to analyze
  * @param container Container the regions select from
  * @return Pair of (dimensions, modality); data that is not region-like is inferred on its own
  */
 template <ComputeData T, typename C>
-    requires(std::same_as<C, Kakshya::TensorContainer> || std::same_as<C, Kakshya::CompositeContainer>)
+    requires(std::same_as<C, Kakshya::TensorContainer> || std::same_as<C, Kakshya::CompositeContainer>
+        || std::same_as<C, Kakshya::MeshAssemblyContainer>)
 static std::pair<std::vector<Kakshya::DataDimension>, Kakshya::DataModality>
 infer_structure(const T& data, const std::shared_ptr<C>& container)
 {

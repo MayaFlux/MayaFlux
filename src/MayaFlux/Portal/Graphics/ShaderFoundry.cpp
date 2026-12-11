@@ -1403,14 +1403,54 @@ Core::TimelinePoint ShaderFoundry::submit_state(
 
     std::vector<vk::SemaphoreSubmitInfo> waits;
     if (state.wait_semaphore) {
-        waits.emplace_back(state.wait_semaphore, 0, state.wait_stage);
+        waits.emplace_back(state.wait_semaphore, state.wait_value, state.wait_stage);
     }
 
     const vk::CommandBuffer commands[] = { state.cmd };
     auto& cmd_manager = m_backend->get_command_manager();
     const Core::TimelinePoint point = cmd_manager.submit(queue, commands, waits, signals);
-    cmd_manager.note_produced(point);
+    if (!state.host_consumed) {
+        cmd_manager.note_produced(point);
+    }
     return point;
+}
+
+void ShaderFoundry::wait_on(CommandBufferID cmd_id, Core::TimelinePoint after, vk::PipelineStageFlags2 stage)
+{
+    const auto state = find_command(cmd_id);
+    if (!state || !after) {
+        return;
+    }
+
+    auto& cmd_manager = m_backend->get_command_manager();
+    for (const vk::Queue queue : { m_graphics_queue, m_compute_queue, m_transfer_queue }) {
+        if (queue && cmd_manager.timeline_index(queue) == after.timeline) {
+            state->wait_semaphore = cmd_manager.get_timeline(queue);
+            state->wait_value = after.value;
+            state->wait_stage = stage;
+            return;
+        }
+    }
+}
+
+void ShaderFoundry::set_host_consumed(CommandBufferID cmd_id)
+{
+    if (const auto state = find_command(cmd_id)) {
+        state->host_consumed = true;
+    }
+}
+
+uint32_t ShaderFoundry::queue_family(CommandBufferID cmd_id) const
+{
+    const auto& families = m_backend->get_context().get_queue_families();
+    const auto state = find_command(cmd_id);
+    if (state && state->type == CommandBufferType::COMPUTE) {
+        return families.compute_family.value_or(families.graphics_family.value_or(0));
+    }
+    if (state && state->type == CommandBufferType::TRANSFER) {
+        return families.transfer_family.value_or(families.graphics_family.value_or(0));
+    }
+    return families.graphics_family.value_or(0);
 }
 
 void ShaderFoundry::collect_retired_commands()
@@ -1668,6 +1708,20 @@ void ShaderFoundry::buffer_barrier(
     vk::PipelineStageFlags2 src_stage,
     vk::PipelineStageFlags2 dst_stage)
 {
+    buffer_barrier(cmd_id, buffer, src_access, dst_access, src_stage, dst_stage,
+        VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED);
+}
+
+void ShaderFoundry::buffer_barrier(
+    CommandBufferID cmd_id,
+    vk::Buffer buffer,
+    vk::AccessFlags2 src_access,
+    vk::AccessFlags2 dst_access,
+    vk::PipelineStageFlags2 src_stage,
+    vk::PipelineStageFlags2 dst_stage,
+    uint32_t src_family,
+    uint32_t dst_family)
+{
     const auto state = find_command(cmd_id);
     if (!state) {
         return;
@@ -1678,8 +1732,8 @@ void ShaderFoundry::buffer_barrier(
     barrier.srcAccessMask = src_access;
     barrier.dstStageMask = dst_stage;
     barrier.dstAccessMask = dst_access;
-    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.srcQueueFamilyIndex = src_family == dst_family ? VK_QUEUE_FAMILY_IGNORED : src_family;
+    barrier.dstQueueFamilyIndex = src_family == dst_family ? VK_QUEUE_FAMILY_IGNORED : dst_family;
     barrier.buffer = buffer;
     barrier.offset = 0;
     barrier.size = VK_WHOLE_SIZE;

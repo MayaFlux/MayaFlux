@@ -1153,7 +1153,11 @@ namespace {
         Word64 add64(const Word64& a, const Word64& b)
         {
             const Id lo = add(a.lo, b.lo);
+#if defined(MAYAFLUX_PLATFORM_MACOS)
             const Id carry = sel(ult(lo, a.lo), k(1), k(0));
+#else
+            const Id carry = shr(bor(band(a.lo, b.lo), band(bor(a.lo, b.lo), bnot(lo))), k(31));
+#endif
             return { lo, add(add(a.hi, b.hi), carry) };
         }
 

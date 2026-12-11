@@ -275,6 +275,9 @@ public:
         m_facets.merge(incoming);
     }
 
+    /** @brief Everything stored on this operation, its config structs among it. */
+    [[nodiscard]] const Facets& stored_facets() const noexcept { return m_facets; }
+
     /**
      * @brief The base view of the config structs this operation holds.
      *
@@ -368,39 +371,23 @@ protected:
      */
     output_type convert_result(std::vector<std::vector<double>>& result_data, DataStructureInfo& metadata)
     {
-        constexpr bool can_reconstruct_from_double =
-            (ComputeData<output_type> && !is_IO<output_type>::value && !CompositeData<output_type>)
-            || (is_IO<output_type>::value && !detail::is_structured_operation_data_v<output_type>)
-            || CompositeArrayData<output_type>
-            || (is_IO<output_type>::value && CompositeArrayData<std::decay_t<decltype(std::declval<output_type>().data)>>);
+        std::any any_data = metadata;
 
-        if constexpr (!can_reconstruct_from_double) {
-            error<std::runtime_error>(
-                Journal::Component::Yantra,
-                Journal::Context::Runtime,
-                std::source_location::current(),
-                "Reconstruction from double is not available for this output type");
-            return output_type {};
-        } else {
-            std::any any_data = metadata;
-
-            if (m_last_execution_context.reconstruction_callback) {
-                auto reconstructed = m_last_execution_context.reconstruction_callback(result_data, any_data);
-                auto result = safe_any_cast<output_type>(reconstructed);
-                if (result) {
-                    return *result.value;
-                }
-
-                MF_WARN(
-                    Journal::Component::Yantra,
-                    Journal::Context::Runtime,
-                    "Reconstruction callback type mismatch: {}",
-                    result.error);
-                return OperationHelper::reconstruct_from_double<output_type>(result_data, metadata);
+        if (m_last_execution_context.reconstruction_callback) {
+            auto reconstructed = m_last_execution_context.reconstruction_callback(result_data, any_data);
+            auto result = safe_any_cast<output_type>(reconstructed);
+            if (result) {
+                return *result.value;
             }
 
-            return OperationHelper::reconstruct_from_double<output_type>(result_data, metadata);
+            MF_WARN(
+                Journal::Component::Yantra,
+                Journal::Context::Runtime,
+                "Reconstruction callback type mismatch: {}",
+                result.error);
         }
+
+        return OperationHelper::reconstruct_from_double<output_type>(result_data, metadata);
     }
 
     output_type apply_hooks(const input_type& input, const ExecutionContext& context)

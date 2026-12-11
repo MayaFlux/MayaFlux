@@ -286,6 +286,10 @@ public:
 
     /**
      * @brief Reuse a matching image in an owner-held entry or create it once.
+     *
+     * The entry holds its image. A new image releases the hold on the one it
+     * replaces, and the owner releases the last one with release_image. Anyone
+     * keeping the returned image past that calls retain_image.
      * @param entry Cache entry retained by the image producer.
      * @param key Immutable image allocation properties.
      * @return Matching image, or nullptr on failure.
@@ -588,8 +592,8 @@ private:
  * @brief Cache images keyed by immutable allocation properties.
  *
  * The byte budget is a warning threshold. Entries remain cached after the
- * threshold is exceeded because TextureLoom retains created images until
- * shutdown and eviction would recreate them on a later request.
+ * threshold is exceeded, since eviction would recreate them on a later request.
+ * The set holds every image it caches and releases them when destroyed.
  */
 class MAYAFLUX_API ImageCacheSet {
 public:
@@ -601,8 +605,8 @@ public:
     ImageCacheSet(const ImageCacheSet&) = delete;
     ImageCacheSet& operator=(const ImageCacheSet&) = delete;
     ImageCacheSet(ImageCacheSet&&) noexcept = default;
-    ImageCacheSet& operator=(ImageCacheSet&&) noexcept = default;
-    ~ImageCacheSet() = default;
+    ImageCacheSet& operator=(ImageCacheSet&& other) noexcept;
+    ~ImageCacheSet();
 
     [[nodiscard]] std::shared_ptr<Core::VKImage> acquire(
         TextureLoom& loom, const ImageKey& key);

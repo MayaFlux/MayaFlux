@@ -15,16 +15,18 @@
  *        extracts nothing. All pixel work runs on the GPU, the host only
  *        packs the analysis into buffers and dispatches.
  *
- * Extractor<shared_ptr<SignalSourceContainer>, vector<DataVariant>>,
- * like VisionAnalyzer is an Analyzer. extract_implementation reads the
- * VisionAnalysis facet VisionAnalyzer writes and runs the method selected by
- * VisionExtractMode, so a VisionAnalyzer -> VisionExtractor chain needs no
- * adapter. mask() alone stays outside that
+ * Extractor<shared_ptr<MeshAssemblyContainer>, shared_ptr<SignalSourceContainer>>.
+ * extract_implementation reads the assembly VisionAnalyzer answers, with the
+ * VisionAnalysis in its facets and the frame in its signal container, and runs
+ * the method selected by VisionExtractMode, so a VisionAnalyzer ->
+ * VisionExtractor chain needs no adapter. mask() alone stays outside that
  * path: it needs the VisionGpuExecutor that owns the label buffer.
  */
 
 namespace MayaFlux::Kakshya {
+class MeshAssemblyContainer;
 class SignalSourceContainer;
+class TextureContainer;
 }
 
 namespace MayaFlux::Yantra {
@@ -54,7 +56,7 @@ enum class VisionExtractMode : uint8_t {
  * @brief Per-element measure select_element() ranks find_elements by, taken
  *        from what the analyzer already computed: contour area, shape
  *        compactness, aspect ratio, nearest-neighbour distance (isolation),
- *        or distance from a point.
+ *        distance from a point, or the class a learned model gave it.
  */
 enum class ElementCriterion : uint8_t {
     Area,
@@ -62,18 +64,23 @@ enum class ElementCriterion : uint8_t {
     AspectRatio,
     Isolation,
     Proximity,
+    Label,
 };
 
 /**
  * @brief How the extractor chooses among several found elements: rank by
  *        criterion, highest first when largest, lowest first otherwise.
  *        Proximity ignores largest and picks the element whose centre is
- *        closest to point.
+ *        closest to point. Label picks, among the elements whose class is
+ *        label, the one of the largest contour area, or the smallest when largest
+ *        is off; it finds none when the analysis carries no classes
+ *        (the "class_id" box values) or no element has that class.
  */
 struct ElementFocus {
     ElementCriterion criterion { ElementCriterion::Area };
     bool largest { true };
     glm::vec2 point { 0.5F, 0.5F };
+    uint32_t label { 0 };
 };
 
 /**
@@ -110,6 +117,15 @@ struct VisionExtractorConfig : ExtractorConfig {
     size_t element_index { 0 };
     /** Rank elements by shape instead of using a fixed index; empty keeps the index. */
     std::optional<ElementFocus> focus;
+    /**
+     * Joints of a pose the methods act on, as indices into a person's points, the first 17 being those of
+     * Kinesis::Vision::joint_names; an index the poses do not have is ignored.
+     * With any set and a pose in the analysis, they come ahead of elements, tracks and keypoints: patches() and
+     * sample_points() take them from every pose, pose after pose in the order given here, hidden ones in their
+     * place; crop() and sample() take the box around those of the first pose, and nothing when it has no area.
+     */
+    std::vector<uint32_t> joints;
+    /** Size crop() draws at; 0 on either side takes the region's own size there. */
     uint32_t output_width { 0 };
     uint32_t output_height { 0 };
     uint32_t patch_width { 0 };
@@ -136,14 +152,20 @@ MF_DESCRIBE(VisionExtractorConfig)
  * @class VisionExtractor
  * @brief Extraction from each VisionAnalysis field.
  *
- * find_elements: crop() one element, crops() all, mask() by label buffer,
+ * The geometry is read from VisionAnalysis::assembly.
+ *
+ * people: annotate() draws the bones between visible joints; joints picks the
+ * points and regions the other methods take, and with none picked crop() and
+ * sample() fall back to the first pose's box.
+ *
+ * components: crop() one element, crops() all, mask() by label buffer,
  * silhouettes() by contour polygon (no executor), sample_regions(), and
  * select_element() to rank by shape. tracks and keypoints: patches() and
  * sample_points(). measure_appearance: equalize() and expose(). detect_edges:
  * edges(). estimate_motion: motion_mask(). Any field: annotate() draws
  * everything found onto the frame.
  *
- * Which find_elements entry the single-element methods use comes from
+ * Which component the single-element methods use comes from
  * the config focus when set (GPU-ranked by shape), otherwise from
  * element_index into contours (sorted by area when max_contours was
  * set) or, with no contours, into boxes.
@@ -151,20 +173,30 @@ MF_DESCRIBE(VisionExtractorConfig)
  * Thresholds and sizes used by the operation path are in VisionExtractorConfig;
  * the direct methods take only the data and the dimensions of what they read or write.
  *
+ * In a chain, a mode that makes an image answers it as the data: a
+ * TextureContainer holding it on the GPU, so the next operation reads that image
+ * and not the frame it was made from. The analysis in the facets still describes
+ * the frame it was taken on, without a layer. When there is nothing to make an
+ * image from, the data is empty. A mode that reads numbers back answers the
+ * frame. Either way VisionExtraction in the facets says what was made. To
+ * extract again from the same assembly, take(&VisionAnalysis::assembly) first.
+ *
  * Image-producing methods share one output slot, so a returned image stays
  * valid only until the next call that produces an image of the same size.
  * Hold on to a result by using it (display, copy) before extracting again.
+ *
+ * A crop of the region's own size is kept apart: one such image is alive at a
+ * time, plus the one it was cropped from. A region that changes size replaces
+ * the image, which costs an allocation, so set a size for a region that moves.
+ * TextureLoom::retain_image keeps one past the next crop.
  */
 class VisionExtractor
-    : public Extractor<std::shared_ptr<Kakshya::SignalSourceContainer>, std::vector<Kakshya::DataVariant>> {
+    : public Extractor<std::shared_ptr<Kakshya::MeshAssemblyContainer>, std::shared_ptr<Kakshya::SignalSourceContainer>> {
 public:
     using supports = Supports<VisionExtractorConfig>;
 
     /** @brief Runs on the GPU through Vulkan compute. */
     static constexpr Target target = targets::vulkan;
-
-    /** @brief A chain keeps its container and merges this step's facets, as for a FunctionalOperation. */
-    static constexpr bool annotates = true;
 
     MAYAFLUX_API explicit VisionExtractor(VisionExtractorConfig config = {});
 
@@ -184,14 +216,20 @@ public:
         return ExtractionType::FEATURE_GUIDED;
     }
 
-    /** @brief Crop of source at the focused element, or track/keypoint bounds. Null with nothing to crop. */
+    /**
+     * @brief Crop of source at the focused element, or track/keypoint bounds.
+     *
+     * A zero out_w or out_h takes the region's own size on that side, in source
+     * pixels and never more than the source. Null with nothing to crop, or when
+     * a side taken from the region has no extent.
+     */
     [[nodiscard]] MAYAFLUX_API std::shared_ptr<Core::VKImage> crop(
         const std::shared_ptr<Core::VKImage>& source,
         const Kinesis::Vision::VisionAnalysis& analysis,
         uint32_t out_w, uint32_t out_h);
 
     /**
-     * @brief Every find_elements box resampled to tile_w x tile_h, side by
+     * @brief Every component box resampled to tile_w x tile_h, side by
      *        side in one atlas (tile_w * count, tile_h), in box order.
      */
     [[nodiscard]] MAYAFLUX_API std::shared_ptr<Core::VKImage> crops(
@@ -234,7 +272,7 @@ public:
         const Kinesis::Vision::VisionAnalysis& analysis,
         uint32_t source_w, uint32_t source_h);
 
-    /** @brief sample() for every find_elements box in one dispatch, in box order. */
+    /** @brief sample() for every component box in one dispatch, in box order. */
     [[nodiscard]] MAYAFLUX_API std::vector<Kinesis::Vision::FieldSample> sample_regions(
         const std::shared_ptr<Core::VKImage>& source,
         const Kinesis::Vision::VisionAnalysis& analysis,
@@ -260,9 +298,9 @@ public:
         uint32_t source_w, uint32_t source_h);
 
     /**
-     * @brief Index into find_elements boxes of the element ranked first by
+     * @brief Index into the component boxes of the element ranked first by
      *        focus, chosen on the GPU from the analyzer's own area, shape and
-     *        nearest-neighbour results. Empty without find_elements boxes.
+     *        nearest-neighbour results. Empty without component boxes.
      */
     [[nodiscard]] MAYAFLUX_API std::optional<size_t> select_element(
         const Kinesis::Vision::VisionAnalysis& analysis,
@@ -319,14 +357,10 @@ private:
 
     [[nodiscard]] const VisionExtractorConfig& settings() const { return config<VisionExtractorConfig>(); }
 
-    [[nodiscard]] MAYAFLUX_API std::shared_ptr<Core::VKImage> resolve_image(
-        const std::shared_ptr<Kakshya::SignalSourceContainer>& source,
-        size_t index);
-
     /** @brief Box index of the element the single-element methods act on. */
     [[nodiscard]] MAYAFLUX_API std::optional<size_t> focus_box_index(const Kinesis::Vision::VisionAnalysis& analysis);
 
-    [[nodiscard]] MAYAFLUX_API std::optional<Kinesis::Vision::BoundingBox> region_for_analysis(
+    [[nodiscard]] MAYAFLUX_API std::optional<Kinesis::AABB2D> region_for_analysis(
         const Kinesis::Vision::VisionAnalysis& analysis);
 
     [[nodiscard]] MAYAFLUX_API std::optional<uint32_t> label_for_analysis(
@@ -337,7 +371,8 @@ private:
 
     [[nodiscard]] MAYAFLUX_API std::shared_ptr<Core::VKImage> fill_elements(
         const std::shared_ptr<Core::VKImage>& source,
-        const Kinesis::Vision::FindElementsAnalysis& elements,
+        std::span<const Kinesis::AABB2D> boxes,
+        std::span<const Kinesis::Vision::Contour> contours,
         const std::vector<size_t>& indices,
         uint32_t tile_w, uint32_t tile_h);
 
@@ -347,10 +382,12 @@ private:
         uint32_t mode, float gain,
         uint32_t source_w, uint32_t source_h);
 
-    std::shared_ptr<Core::VKImage> m_upload_image;
-    uint32_t m_upload_w { 0 };
-    uint32_t m_upload_h { 0 };
-    Portal::Graphics::ImageFormat m_upload_format { Portal::Graphics::ImageFormat::RGBA8 };
+
+    /** @brief The image the last image-producing chain step answered, as a container. */
+    std::shared_ptr<Kakshya::TextureContainer> m_held;
+
+    /** @brief Images of crops at the region's own size: two, so one can be cropped into the other. */
+    std::array<Portal::Graphics::ImageCacheEntry, 2> m_region_images;
 
     /**
      * @brief The two contexts every method shares, one shader swapped in per

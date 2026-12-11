@@ -323,6 +323,18 @@ std::vector<DataVariant> WindowContainer::get_region_data(const Region& region) 
     return result;
 }
 
+WindowContainer::~WindowContainer()
+{
+    auto& loom = Portal::Graphics::TextureLoom::instance();
+    loom.release_image(m_surface_image.image);
+    for (const auto& entry : m_frame_images) {
+        loom.release_image(entry.image);
+    }
+    for (const auto& [extent, entry] : m_region_images) {
+        loom.release_image(entry.image);
+    }
+}
+
 std::shared_ptr<Core::VKImage> WindowContainer::to_image() const
 {
     auto snapshot = snapshot_pixels();

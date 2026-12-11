@@ -1,0 +1,73 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer SourceRef {
+    float v[];
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 4) writeonly buffer ResultRef {
+    float v[];
+};
+
+layout(push_constant) uniform PC {
+    SourceRef src;
+    SourceRef sum;
+    ResultRef dst;
+    uint channels;
+    uint width;
+    uint height;
+    uint stride;
+    uint reach;
+    uint reserved;
+} pc;
+
+uint invocation_index()
+{
+    return gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+}
+
+/**
+ * @brief How far each cell of a width by height grid of features is from the baseline around it.
+ *
+ * src is [channels, stride], one column for each cell in rows from the top
+ * left, and sum the [channels, width * height] directions the baseline was
+ * summed from. dst is 1 minus the greatest cosine similarity between a cell and
+ * the baseline cells within reach of it along each axis: 0 where it points as
+ * one of them does, 1 where it is unrelated to all of them, at most 2.
+ */
+void main()
+{
+    const uint i = invocation_index();
+    const uint count = pc.width * pc.height;
+    if (i >= count)
+        return;
+
+    float own = 0.0;
+    for (uint c = 0u; c < pc.channels; ++c) {
+        const float value = pc.src.v[c * pc.stride + i];
+        own += value * value;
+    }
+
+    const ivec2 at = ivec2(int(i % pc.width), int(i / pc.width));
+    const ivec2 limit = ivec2(int(pc.width) - 1, int(pc.height) - 1);
+    const ivec2 low = max(at - int(pc.reach), ivec2(0));
+    const ivec2 high = min(at + int(pc.reach), limit);
+
+    float best = -1.0;
+    for (int y = low.y; y <= high.y; ++y) {
+        for (int x = low.x; x <= high.x; ++x) {
+            const uint cell = uint(y) * pc.width + uint(x);
+            float dot_product = 0.0;
+            float squared = 0.0;
+            for (uint c = 0u; c < pc.channels; ++c) {
+                const float base = pc.sum.v[c * count + cell];
+                dot_product += pc.src.v[c * pc.stride + i] * base;
+                squared += base * base;
+            }
+            best = max(best, dot_product * inversesqrt(max(own * squared, 1.0e-24)));
+        }
+    }
+    pc.dst.v[i] = clamp(1.0 - best, 0.0, 2.0);
+}

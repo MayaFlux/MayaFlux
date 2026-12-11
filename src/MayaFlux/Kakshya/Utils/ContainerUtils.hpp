@@ -2,7 +2,23 @@
 
 #include "MayaFlux/Kakshya/SignalSourceContainer.hpp"
 
+namespace MayaFlux::Core {
+class VKImage;
+}
+
 namespace MayaFlux::Kakshya {
+
+/**
+ * @brief The current image of a container that holds pictures.
+ *
+ * A TextureContainer gives layer @p layer, a window its latest frame, and a
+ * video or camera stream the frame in its first slot. The image belongs to the
+ * container, as its own to_image() says.
+ *
+ * @return Null for any other container, for a null one, or without a frame.
+ */
+[[nodiscard]] MAYAFLUX_API std::shared_ptr<Core::VKImage> to_image(
+    const std::shared_ptr<SignalSourceContainer>& container, size_t layer = 0);
 
 /**
  * @brief Extract processing state information from container.

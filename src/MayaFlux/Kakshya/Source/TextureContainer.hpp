@@ -34,6 +34,9 @@ namespace MayaFlux::Kakshya {
  *   Workflow operations receive and return TextureContainer instances;
  *   TextureExecutionContext dispatches compute shaders against them.
  *   Concurrent image materialization calls on one container are serialized.
+ *
+ * The container holds the images it returns and releases them when it is
+ * destroyed. A caller keeping one past that calls TextureLoom::retain_image.
  */
 class MAYAFLUX_API TextureContainer : public SignalSourceContainer {
 public:
@@ -60,7 +63,8 @@ public:
         const std::shared_ptr<Core::VKImage>& image,
         ImageFormat format);
 
-    ~TextureContainer() override = default;
+    /** @brief Releases the images this container holds. */
+    ~TextureContainer() override;
 
     TextureContainer(const TextureContainer&) = delete;
     TextureContainer& operator=(const TextureContainer&) = delete;
@@ -106,6 +110,29 @@ public:
      * upload.
      */
     [[nodiscard]] std::shared_ptr<Core::VKImage> to_image(uint32_t layer = 0) const;
+
+    /**
+     * @brief Whether @p layer is held on the GPU: its image is the content, and a
+     *        CPU accessor downloads it first.
+     */
+    [[nodiscard]] bool is_held(uint32_t layer = 0) const;
+
+    /**
+     * @brief A container holding @p image as its one layer, where it is.
+     *
+     * Nothing is copied. to_image() gives the same image back, and the pixels are
+     * downloaded only when a CPU accessor asks for them. The container takes a
+     * hold of its own on the image and releases it when destroyed. Whoever drew
+     * the image may draw into it again, and the container then holds the newer
+     * content: copy a layer, as TextureCollection does, to keep one.
+     *
+     * @param image An initialised 2D image of one layer in a format ImageFormat names.
+     * @param reuse A container holding() returned before. When it holds @p image it is
+     *        returned again, its old pixels dropped; otherwise it is left alone.
+     * @return Null for an image that does not qualify.
+     */
+    [[nodiscard]] static std::shared_ptr<TextureContainer> holding(
+        const std::shared_ptr<Core::VKImage>& image, std::shared_ptr<TextureContainer> reuse = nullptr);
 
     /**
      * @brief Upload all layers as a Vulkan 2D array texture.
@@ -394,7 +421,7 @@ protected:
      * downloads @p image once. Writing CPU pixels replaces the content.
      * @p image must be a single layer sampled 2D image with this container's
      * width, height and format. Not safe while another thread reads or writes
-     * the container.
+     * the container. The container takes over the caller's hold on @p image.
      *
      * @return Index of the new layer.
      */

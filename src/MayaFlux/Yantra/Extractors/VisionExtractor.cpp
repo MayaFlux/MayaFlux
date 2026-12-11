@@ -1,9 +1,13 @@
 #include "VisionExtractor.hpp"
 
+#include "MayaFlux/Kinesis/Vision/VisionAssembly.hpp"
+#include "MayaFlux/Kinesis/Vision/VisionOverlay.hpp"
+#include "MayaFlux/Kinesis/Morphology.hpp"
+
 #include "MayaFlux/Kakshya/Source/TextureContainer.hpp"
-#include "MayaFlux/Kakshya/Source/VideoStreamContainer.hpp"
-#include "MayaFlux/Kakshya/Source/WindowContainer.hpp"
+#include "MayaFlux/Kakshya/Utils/ContainerUtils.hpp"
 #include "MayaFlux/Kakshya/Utils/DataUtils.hpp"
+#include "MayaFlux/Kinesis/Vision/PoseFollow.hpp"
 #include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
 
 #include <numeric>
@@ -40,6 +44,7 @@ namespace {
     struct SelectPC {
         uint32_t count, criterion, largest;
         float px, py;
+        uint32_t label;
     };
 
     struct TonePC {
@@ -62,6 +67,37 @@ namespace {
         uint32_t count, width, height;
     };
 
+    [[nodiscard]] bool makes_image(VisionExtractMode mode)
+    {
+        switch (mode) {
+        case VisionExtractMode::Crop:
+        case VisionExtractMode::Patches:
+        case VisionExtractMode::Crops:
+        case VisionExtractMode::Silhouettes:
+        case VisionExtractMode::Equalize:
+        case VisionExtractMode::Expose:
+        case VisionExtractMode::Edges:
+        case VisionExtractMode::MotionMask:
+        case VisionExtractMode::Annotate:
+            return true;
+        case VisionExtractMode::Sample:
+        case VisionExtractMode::SampleRegions:
+        case VisionExtractMode::SamplePoints:
+        case VisionExtractMode::SelectElement:
+            return false;
+        }
+        return false;
+    }
+
+    /** @brief Pixels a normalised extent covers of @p source, 1 to @p source; 0 when it has none. */
+    [[nodiscard]] uint32_t region_extent(float extent, uint32_t source)
+    {
+        if (!(extent > 0.0F))
+            return 0;
+        const float pixels = std::min(extent, 1.0F) * static_cast<float>(source);
+        return std::max(1U, static_cast<uint32_t>(std::lround(pixels)));
+    }
+
     constexpr std::array<uint32_t, 3> k_wg_image { 16, 16, 1 };
     constexpr std::array<uint32_t, 3> k_wg_reduce { 256, 1, 1 };
 
@@ -76,7 +112,7 @@ namespace {
      */
     [[nodiscard]] std::shared_ptr<TextureExecutionContext> make_image_context()
     {
-        return std::make_shared<TextureExecutionContext>(
+        auto context = std::make_shared<TextureExecutionContext>(
             GpuComputeConfig {},
             std::vector<GpuBufferBinding> {
                 binding_at(0, Direction::OUTPUT, ElementType::IMAGE_STORAGE),
@@ -87,6 +123,8 @@ namespace {
                 binding_at(5, Direction::INPUT, ElementType::FLOAT32),
             },
             OutputMode::IMAGE);
+        context->set_avoid_output_alias(true);
+        return context;
     }
 
     /**
@@ -174,13 +212,13 @@ namespace {
         };
     }
 
-    [[nodiscard]] std::array<uint32_t, 4> pixel_rect(const Kinesis::Vision::BoundingBox& box, uint32_t w, uint32_t h)
+    [[nodiscard]] std::array<uint32_t, 4> pixel_rect(const Kinesis::AABB2D& box, uint32_t w, uint32_t h)
     {
         return {
-            static_cast<uint32_t>(box.x * static_cast<float>(w)),
-            static_cast<uint32_t>(box.y * static_cast<float>(h)),
-            std::max<uint32_t>(1U, static_cast<uint32_t>(box.w * static_cast<float>(w))),
-            std::max<uint32_t>(1U, static_cast<uint32_t>(box.h * static_cast<float>(h))),
+            static_cast<uint32_t>(box.min.x * static_cast<float>(w)),
+            static_cast<uint32_t>(box.min.y * static_cast<float>(h)),
+            std::max<uint32_t>(1U, static_cast<uint32_t>(box.width() * static_cast<float>(w))),
+            std::max<uint32_t>(1U, static_cast<uint32_t>(box.height() * static_cast<float>(h))),
         };
     }
 
@@ -189,22 +227,24 @@ namespace {
         segments.insert(segments.end(), { a.x, a.y, b.x, b.y, color.r, color.g, color.b, color.a });
     }
 
-    void add_rect(std::vector<float>& segments, const Kinesis::Vision::BoundingBox& box, glm::vec4 color)
+    /** The part of a box inside the frame, nothing when none of it is. A pose reaches past the edges. */
+    [[nodiscard]] std::optional<Kinesis::AABB2D> within_frame(const Kinesis::AABB2D& box)
     {
-        const glm::vec2 tl { box.x, box.y };
-        const glm::vec2 tr { box.x + box.w, box.y };
-        const glm::vec2 br { box.x + box.w, box.y + box.h };
-        const glm::vec2 bl { box.x, box.y + box.h };
-        add_line(segments, tl, tr, color);
-        add_line(segments, tr, br, color);
-        add_line(segments, br, bl, color);
-        add_line(segments, bl, tl, color);
+        const auto inside = box.intersection({ .min = { 0.0F, 0.0F }, .max = { 1.0F, 1.0F } });
+        return inside && inside->area() > 0.0F ? inside : std::nullopt;
     }
 
-    void add_cross(std::vector<float>& segments, glm::vec2 p, glm::vec2 half, glm::vec4 color)
+    using People = std::vector<std::shared_ptr<const Kakshya::SpatialData>>;
+
+    /** The picked indices that name a joint of @p poses, of the 17 every pose has when there are none. */
+    [[nodiscard]] std::vector<uint32_t> named_joints(const std::vector<uint32_t>& picked,
+        const People& poses)
     {
-        add_line(segments, { p.x - half.x, p.y }, { p.x + half.x, p.y }, color);
-        add_line(segments, { p.x, p.y - half.y }, { p.x, p.y + half.y }, color);
+        const size_t count = poses.empty() ? Kinesis::Vision::joint_count : poses.front()->vertices.size();
+        std::vector<uint32_t> joints;
+        std::ranges::copy_if(picked, std::back_inserter(joints),
+            [count](uint32_t joint) { return joint < count; });
+        return joints;
     }
 
 } // namespace
@@ -216,7 +256,8 @@ VisionExtractor::VisionExtractor(VisionExtractorConfig config)
 
 VisionExtractor::~VisionExtractor()
 {
-    Portal::Graphics::get_texture_manager().release_image(m_upload_image);
+    for (const auto& entry : m_region_images)
+        Portal::Graphics::get_texture_manager().release_image(entry.image);
 }
 
 GpuDispatchRecorder& VisionExtractor::recording()
@@ -248,58 +289,74 @@ TextureExecutionContext& VisionExtractor::reduce_context()
 
 std::optional<size_t> VisionExtractor::focus_box_index(const Kinesis::Vision::VisionAnalysis& analysis)
 {
-    if (!analysis.find_elements)
+    const auto boxes = Kinesis::Vision::vision_boxes(analysis.assembly);
+    if (boxes.empty())
         return std::nullopt;
-
-    const auto& elements = *analysis.find_elements;
 
     if (settings().focus)
         return select_element(analysis, *settings().focus);
 
-    if (settings().element_index < elements.contours.size()) {
-        const auto label = elements.contours[settings().element_index].label_id;
-        if (label != 0 && label <= elements.boxes.size())
+    const auto contours = Kinesis::Vision::vision_contours(analysis.assembly);
+    if (settings().element_index < contours.size()) {
+        const auto label = contours[settings().element_index].label_id;
+        if (label != 0 && label <= boxes.size())
             return static_cast<size_t>(label - 1U);
     }
 
-    if (settings().element_index < elements.boxes.size())
+    if (settings().element_index < boxes.size())
         return settings().element_index;
 
     return std::nullopt;
 }
 
-std::optional<Kinesis::Vision::BoundingBox> VisionExtractor::region_for_analysis(
+std::optional<Kinesis::AABB2D> VisionExtractor::region_for_analysis(
     const Kinesis::Vision::VisionAnalysis& analysis)
 {
-    if (const auto index = focus_box_index(analysis); index && *index < analysis.find_elements->boxes.size())
-        return analysis.find_elements->boxes[*index];
+    const auto poses = Kinesis::Vision::vision_poses(analysis.assembly);
+
+    if (const auto joints = named_joints(settings().joints, poses); !joints.empty() && (!poses.empty() || analysis.pose)) {
+        if (poses.empty())
+            return std::nullopt;
+        std::vector<glm::vec2> picked;
+        for (const uint32_t joint : joints)
+            picked.emplace_back(poses.front()->vertices[joint].position);
+        const auto bounds = Kinesis::aabb(std::span<const glm::vec2>(picked));
+        const glm::vec2 extent = bounds.max - bounds.min;
+        if (!(extent.x > 0.0F && extent.y > 0.0F))
+            return std::nullopt;
+        return within_frame({ .min = bounds.min, .max = bounds.max });
+    }
+
+    if (const auto index = focus_box_index(analysis)) {
+        if (const auto boxes = Kinesis::Vision::vision_boxes(analysis.assembly); *index < boxes.size())
+            return boxes[*index];
+    }
     if (analysis.track_objects)
         return analysis.track_objects->bounds;
     if (analysis.detect_features)
         return analysis.detect_features->bounds;
+    if (!poses.empty()) {
+        if (const auto box = Kinesis::Vision::vision_values<glm::vec4>(*poses.front(), "box"); !box.empty())
+            return within_frame({ .min = { box.front().x, box.front().y }, .max = { box.front().z, box.front().w } });
+    }
     return std::nullopt;
 }
 
 std::optional<uint32_t> VisionExtractor::label_for_analysis(
     const Kinesis::Vision::VisionAnalysis& analysis)
 {
-    if (!analysis.find_elements)
-        return std::nullopt;
-
-    const auto& elements = *analysis.find_elements;
-
     if (settings().focus) {
         const auto index = select_element(analysis, *settings().focus);
         if (!index)
             return std::nullopt;
-        const auto label = elements.boxes[*index].label_id;
-        return label != 0 ? label : static_cast<uint32_t>(*index + 1U);
+        return static_cast<uint32_t>(*index + 1U);
     }
 
-    if (settings().element_index >= elements.contours.size())
+    const auto contours = Kinesis::Vision::vision_contours(analysis.assembly);
+    if (settings().element_index >= contours.size())
         return std::nullopt;
 
-    const auto label = elements.contours[settings().element_index].label_id;
+    const auto label = contours[settings().element_index].label_id;
     if (label == 0)
         return std::nullopt;
     return label;
@@ -309,13 +366,26 @@ std::vector<glm::vec2> VisionExtractor::points_for_analysis(
     const Kinesis::Vision::VisionAnalysis& analysis) const
 {
     std::vector<glm::vec2> points;
-    if (analysis.detect_features) {
-        points.reserve(analysis.detect_features->keypoints.size());
-        for (const auto& k : analysis.detect_features->keypoints)
+    if (!settings().joints.empty()) {
+        const auto poses = Kinesis::Vision::vision_poses(analysis.assembly);
+        const auto joints = named_joints(settings().joints, poses);
+        if (!joints.empty() && (!poses.empty() || analysis.pose)) {
+            for (const auto& pose : poses) {
+                for (const uint32_t joint : joints)
+                    points.push_back(joint < pose->vertices.size() ? glm::vec2(pose->vertices[joint].position) : glm::vec2 {});
+            }
+            return points;
+        }
+    }
+
+    if (const auto keypoints = Kinesis::Vision::vision_keypoints(analysis.assembly); !keypoints.empty() || analysis.detect_features) {
+        points.reserve(keypoints.size());
+        for (const auto& k : keypoints)
             points.push_back(k.position);
-    } else if (analysis.track_objects) {
-        points.reserve(analysis.track_objects->tracks.size());
-        for (const auto& t : analysis.track_objects->tracks)
+    } else {
+        const auto tracks = Kinesis::Vision::vision_tracks(analysis.assembly);
+        points.reserve(tracks.size());
+        for (const auto& t : tracks)
             points.push_back(t.position);
     }
     return points;
@@ -325,26 +395,40 @@ std::optional<size_t> VisionExtractor::select_element(
     const Kinesis::Vision::VisionAnalysis& analysis,
     const ElementFocus& focus)
 {
-    if (!analysis.find_elements || analysis.find_elements->boxes.empty())
+    const auto boxes = Kinesis::Vision::vision_boxes(analysis.assembly);
+    if (boxes.empty())
         return std::nullopt;
 
-    const auto& elements = *analysis.find_elements;
-    const auto count = elements.boxes.size();
+    const auto contours = Kinesis::Vision::vision_contours(analysis.assembly);
+    const auto compactness = Kinesis::Vision::vision_box_values<float>(analysis.assembly, "compactness");
+    const auto aspect = Kinesis::Vision::vision_box_values<float>(analysis.assembly, "aspect_ratio");
+    const auto distance = Kinesis::Vision::vision_box_values<float>(analysis.assembly, "neighbor_distance_px");
+    const auto class_ids = Kinesis::Vision::vision_box_values<uint32_t>(analysis.assembly, "class_id");
+    const auto confidence = Kinesis::Vision::vision_box_values<float>(analysis.assembly, "class_confidence");
+    const auto count = boxes.size();
+
+    std::vector<float> area(count);
+    std::vector<bool> traced(count, false);
+    for (const auto& contour : contours) {
+        if (contour.label_id >= 1 && contour.label_id <= count && !traced[contour.label_id - 1]) {
+            area[contour.label_id - 1] = contour.area;
+            traced[contour.label_id - 1] = true;
+        }
+    }
 
     std::vector<float> metrics;
-    metrics.reserve(count * 6);
+    metrics.reserve(count * 8);
     for (size_t i = 0; i < count; ++i) {
-        const auto& box = elements.boxes[i];
-        const uint32_t label = box.label_id != 0 ? box.label_id : static_cast<uint32_t>(i + 1U);
-        const auto contour = std::ranges::find_if(elements.contours,
-            [label](const auto& c) { return c.label_id == label; });
+        const auto& box = boxes[i];
 
-        metrics.push_back(contour != elements.contours.end() ? contour->area : box.w * box.h);
-        metrics.push_back(i < elements.shapes.size() ? elements.shapes[i].compactness : 0.0F);
-        metrics.push_back(i < elements.shapes.size() ? elements.shapes[i].aspect_ratio : 0.0F);
-        metrics.push_back(i < elements.nearest_neighbor_distance_px.size() ? elements.nearest_neighbor_distance_px[i] : 0.0F);
-        metrics.push_back(box.x + box.w * 0.5F);
-        metrics.push_back(box.y + box.h * 0.5F);
+        metrics.push_back(traced[i] ? area[i] : box.area());
+        metrics.push_back(i < compactness.size() ? compactness[i] : 0.0F);
+        metrics.push_back(i < aspect.size() ? aspect[i] : 0.0F);
+        metrics.push_back(i < distance.size() ? distance[i] : 0.0F);
+        metrics.push_back(box.center().x);
+        metrics.push_back(box.center().y);
+        metrics.push_back(i < class_ids.size() ? static_cast<float>(class_ids[i]) : -1.0F);
+        metrics.push_back(i < confidence.size() ? confidence[i] : 0.0F);
     }
 
     auto& ctx = reduce_context();
@@ -356,10 +440,13 @@ std::optional<size_t> VisionExtractor::select_element(
         .largest = focus.largest ? 1U : 0U,
         .px = focus.point.x,
         .py = focus.point.y,
+        .label = focus.label,
     });
 
     const auto raw = dispatch_reduce(ctx, 256, 2 * sizeof(float));
     if (raw.empty())
+        return std::nullopt;
+    if (focus.criterion == ElementCriterion::Label && raw.size() > 1 && raw[1] <= -1.0e29F)
         return std::nullopt;
 
     const auto index = static_cast<size_t>(std::lround(raw[0]));
@@ -375,13 +462,39 @@ std::shared_ptr<Core::VKImage> VisionExtractor::crop(
     if (!region)
         return nullptr;
 
+    const bool sized = out_w != 0 && out_h != 0;
+    if (!sized) {
+        if (!source)
+            return nullptr;
+        out_w = out_w != 0 ? out_w : region_extent(region->width(), source->get_width());
+        out_h = out_h != 0 ? out_h : region_extent(region->height(), source->get_height());
+        if (out_w == 0 || out_h == 0)
+            return nullptr;
+    }
+
     auto& ctx = image_context();
     use_shader(ctx, "vision_crop.comp.spv", k_wg_image, sizeof(CropPC));
     ctx.stage_image(source);
     ctx.set_push_constants(CropPC {
-        .src_x = region->x, .src_y = region->y, .src_w = region->w, .src_h = region->h,
+        .src_x = region->min.x, .src_y = region->min.y, .src_w = region->width(), .src_h = region->height(),
         .out_w = out_w, .out_h = out_h });
-    return dispatch_image(ctx, recording(), out_w, out_h);
+    if (sized)
+        return dispatch_image(ctx, recording(), out_w, out_h);
+
+    auto& entry = m_region_images[m_region_images[0].image == source ? 1 : 0];
+    auto target = Portal::Graphics::get_texture_manager().acquire_cached_image(entry,
+        { .width = out_w,
+            .height = out_h,
+            .format = Portal::Graphics::ImageFormat::RGBA8,
+            .kind = Portal::Graphics::ImageKey::Kind::STORAGE_2D });
+    if (!target)
+        return nullptr;
+
+    ctx.stage_image_at(0, target, ElementType::IMAGE_STORAGE);
+    ctx.set_output_dimensions(out_w, out_h);
+    record_dispatch(ctx);
+    recording().submit();
+    return target;
 }
 
 std::shared_ptr<Core::VKImage> VisionExtractor::crops(
@@ -389,16 +502,16 @@ std::shared_ptr<Core::VKImage> VisionExtractor::crops(
     const Kinesis::Vision::VisionAnalysis& analysis,
     uint32_t tile_w, uint32_t tile_h)
 {
-    if (!analysis.find_elements || analysis.find_elements->boxes.empty() || tile_w == 0 || tile_h == 0)
+    const auto boxes = Kinesis::Vision::vision_boxes(analysis.assembly);
+    if (boxes.empty() || tile_w == 0 || tile_h == 0)
         return nullptr;
 
-    const auto& boxes = analysis.find_elements->boxes;
     const auto count = static_cast<uint32_t>(boxes.size());
 
     std::vector<float> rects;
     rects.reserve(boxes.size() * 4);
     for (const auto& b : boxes)
-        rects.insert(rects.end(), { b.x, b.y, b.w, b.h });
+        rects.insert(rects.end(), { b.min.x, b.min.y, b.width(), b.height() });
 
     auto& ctx = image_context();
     use_shader(ctx, "vision_region_atlas.comp.spv", k_wg_image, sizeof(AtlasPC));
@@ -423,7 +536,8 @@ std::shared_ptr<Core::VKImage> VisionExtractor::mask(
 
 std::shared_ptr<Core::VKImage> VisionExtractor::fill_elements(
     const std::shared_ptr<Core::VKImage>& source,
-    const Kinesis::Vision::FindElementsAnalysis& elements,
+    std::span<const Kinesis::AABB2D> boxes,
+    std::span<const Kinesis::Vision::Contour> contours,
     const std::vector<size_t>& indices,
     uint32_t tile_w, uint32_t tile_h)
 {
@@ -436,12 +550,12 @@ std::shared_ptr<Core::VKImage> VisionExtractor::fill_elements(
     table.reserve(indices.size() * 6);
 
     for (const auto index : indices) {
-        const auto& box = elements.boxes[index];
-        const uint32_t label = box.label_id != 0 ? box.label_id : static_cast<uint32_t>(index + 1U);
+        const auto& box = boxes[index];
+        const auto label = static_cast<uint32_t>(index + 1U);
 
         const auto first_polygon = static_cast<uint32_t>(polygons.size() / 2);
         uint32_t polygon_count = 0;
-        for (const auto& contour : elements.contours) {
+        for (const auto& contour : contours) {
             const bool owned = contour.label_id == label || (contour.label_id == 0 && contour.parent_label == label);
             if (!owned || contour.points.size() < 3)
                 continue;
@@ -454,10 +568,10 @@ std::shared_ptr<Core::VKImage> VisionExtractor::fill_elements(
         }
 
         table.insert(table.end(), {
-                                      std::bit_cast<uint32_t>(box.x),
-                                      std::bit_cast<uint32_t>(box.y),
-                                      std::bit_cast<uint32_t>(box.w),
-                                      std::bit_cast<uint32_t>(box.h),
+                                      std::bit_cast<uint32_t>(box.min.x),
+                                      std::bit_cast<uint32_t>(box.min.y),
+                                      std::bit_cast<uint32_t>(box.width()),
+                                      std::bit_cast<uint32_t>(box.height()),
                                       first_polygon,
                                       polygon_count,
                                   });
@@ -485,12 +599,13 @@ std::shared_ptr<Core::VKImage> VisionExtractor::silhouettes(
     const Kinesis::Vision::VisionAnalysis& analysis,
     uint32_t tile_w, uint32_t tile_h)
 {
-    if (!analysis.find_elements || analysis.find_elements->boxes.empty())
+    const auto boxes = Kinesis::Vision::vision_boxes(analysis.assembly);
+    if (boxes.empty())
         return nullptr;
 
-    std::vector<size_t> indices(analysis.find_elements->boxes.size());
+    std::vector<size_t> indices(boxes.size());
     std::iota(indices.begin(), indices.end(), size_t { 0 });
-    return fill_elements(source, *analysis.find_elements, indices, tile_w, tile_h);
+    return fill_elements(source, boxes, Kinesis::Vision::vision_contours(analysis.assembly), indices, tile_w, tile_h);
 }
 
 std::shared_ptr<Core::VKImage> VisionExtractor::silhouette(
@@ -499,10 +614,13 @@ std::shared_ptr<Core::VKImage> VisionExtractor::silhouette(
     uint32_t tile_w, uint32_t tile_h)
 {
     const auto index = focus_box_index(analysis);
-    if (!index || *index >= analysis.find_elements->boxes.size())
+    if (!index)
+        return nullptr;
+    const auto boxes = Kinesis::Vision::vision_boxes(analysis.assembly);
+    if (*index >= boxes.size())
         return nullptr;
 
-    return fill_elements(source, *analysis.find_elements, { *index }, tile_w, tile_h);
+    return fill_elements(source, boxes, Kinesis::Vision::vision_contours(analysis.assembly), { *index }, tile_w, tile_h);
 }
 
 Kinesis::Vision::FieldSample VisionExtractor::sample(
@@ -531,10 +649,10 @@ std::vector<Kinesis::Vision::FieldSample> VisionExtractor::sample_regions(
     const Kinesis::Vision::VisionAnalysis& analysis,
     uint32_t source_w, uint32_t source_h)
 {
-    if (!analysis.find_elements || analysis.find_elements->boxes.empty())
+    const auto boxes = Kinesis::Vision::vision_boxes(analysis.assembly);
+    if (boxes.empty())
         return {};
 
-    const auto& boxes = analysis.find_elements->boxes;
     const auto count = static_cast<uint32_t>(boxes.size());
 
     std::vector<uint32_t> rects;
@@ -664,7 +782,7 @@ std::shared_ptr<Core::VKImage> VisionExtractor::edges(
     auto& ctx = image_context();
     use_shader(ctx, "edge_select.comp.spv", k_wg_image, sizeof(EdgePC));
     ctx.stage_image(source);
-    ctx.stage_image_at(2, analysis.detect_edges, ElementType::IMAGE_SAMPLED, default_sampler());
+    ctx.stage_image_at(2, analysis.detect_edges->to_image(0), ElementType::IMAGE_SAMPLED, default_sampler());
     ctx.set_push_constants(EdgePC { .threshold = settings().edge_threshold, .out_w = source_w, .out_h = source_h });
     return dispatch_image(ctx, recording(), source_w, source_h);
 }
@@ -682,7 +800,7 @@ std::shared_ptr<Core::VKImage> VisionExtractor::motion_mask(
     auto& ctx = image_context();
     use_shader(ctx, "flow_mask.comp.spv", k_wg_image, sizeof(MotionPC));
     ctx.stage_image(source);
-    ctx.stage_image_at(2, analysis.estimate_motion, ElementType::IMAGE_SAMPLED, default_sampler());
+    ctx.stage_image_at(2, analysis.estimate_motion->to_image(0), ElementType::IMAGE_SAMPLED, default_sampler());
     ctx.set_push_constants(MotionPC {
         .min_speed = settings().min_speed, .min_confidence = settings().min_confidence,
         .out_w = source_w, .out_h = source_h });
@@ -694,40 +812,14 @@ std::shared_ptr<Core::VKImage> VisionExtractor::annotate(
     const Kinesis::Vision::VisionAnalysis& analysis,
     uint32_t source_w, uint32_t source_h)
 {
-    const glm::vec4 yellow { 1.0F, 1.0F, 0.0F, 1.0F };
-    const glm::vec4 cyan { 0.0F, 1.0F, 1.0F, 1.0F };
-    const glm::vec4 green { 0.0F, 1.0F, 0.0F, 1.0F };
-    const glm::vec4 red { 1.0F, 0.0F, 0.0F, 1.0F };
-    const glm::vec4 white { 1.0F, 1.0F, 1.0F, 1.0F };
-    const glm::vec4 magenta { 1.0F, 0.0F, 1.0F, 1.0F };
-
-    const glm::vec2 half { 3.0F / static_cast<float>(source_w), 3.0F / static_cast<float>(source_h) };
+    const auto lines = Kinesis::Vision::vision_overlay(analysis, { source_w, source_h });
 
     std::vector<float> segments;
-
-    if (analysis.find_elements) {
-        for (const auto& box : analysis.find_elements->boxes)
-            add_rect(segments, box, yellow);
-        for (const auto& contour : analysis.find_elements->contours) {
-            const auto n = contour.points.size();
-            for (size_t i = 0; n > 1 && i < n; ++i)
-                add_line(segments, contour.points[i], contour.points[(i + 1) % n], cyan);
-        }
-    }
-
-    if (analysis.track_objects && !analysis.track_objects->tracks.empty()) {
-        for (const auto& t : analysis.track_objects->tracks) {
-            add_line(segments, t.previous, t.position, t.tracked ? green : red);
-            add_cross(segments, t.position, half, t.tracked ? green : red);
-        }
-        add_rect(segments, analysis.track_objects->bounds, white);
-        add_cross(segments, analysis.track_objects->centroid, half, white);
-    }
-
-    if (analysis.detect_features && !analysis.detect_features->keypoints.empty()) {
-        for (const auto& k : analysis.detect_features->keypoints)
-            add_cross(segments, k.position, half, magenta);
-        add_rect(segments, analysis.detect_features->bounds, white);
+    segments.reserve(lines->vertices.size() * 4);
+    for (size_t i = 0; i + 1 < lines->vertices.size(); i += 2) {
+        const auto& from = lines->vertices[i];
+        add_line(segments, { from.position.x, from.position.y },
+            { lines->vertices[i + 1].position.x, lines->vertices[i + 1].position.y }, from.color);
     }
 
     const auto count = static_cast<uint32_t>(segments.size() / 8);
@@ -759,66 +851,37 @@ std::shared_ptr<Core::VKImage> VisionExtractor::annotate(
     return ctx.get_output_image(0);
 }
 
-std::shared_ptr<Core::VKImage> VisionExtractor::resolve_image(
-    const std::shared_ptr<Kakshya::SignalSourceContainer>& source,
-    size_t index)
-{
-    if (!source)
-        return nullptr;
-
-    if (auto tc = std::dynamic_pointer_cast<Kakshya::TextureContainer>(source))
-        return tc->to_image(static_cast<uint32_t>(index));
-
-    if (auto wc = std::dynamic_pointer_cast<Kakshya::WindowContainer>(source))
-        return wc->to_image();
-
-    auto vc = std::dynamic_pointer_cast<Kakshya::VideoStreamContainer>(source);
-    if (!vc)
-        return nullptr;
-
-    const uint32_t w = vc->get_width();
-    const uint32_t h = vc->get_height();
-    const auto format = vc->get_format();
-
-    const void* raw = source->get_raw_data();
-    if (!raw)
-        return nullptr;
-
-    if (!m_upload_image || m_upload_w != w || m_upload_h != h || m_upload_format != format) {
-        auto& loom = Portal::Graphics::TextureLoom::instance();
-        loom.release_image(m_upload_image);
-        m_upload_image = loom.create_2d(w, h, format, nullptr);
-        m_upload_w = w;
-        m_upload_h = h;
-        m_upload_format = format;
-    }
-    if (!m_upload_image)
-        return nullptr;
-
-    Portal::Graphics::TextureLoom::instance().upload_data(m_upload_image, raw, m_upload_image->get_size_bytes());
-    return m_upload_image;
-}
-
 VisionExtractor::output_type VisionExtractor::extract_implementation(const input_type& input)
 {
-    output_type output;
+    const VisionExtractMode mode = settings().method;
+    const auto source = input.get_container();
+
+    output_type output = !makes_image(mode) && source ? output_type { source } : output_type {};
     output.metadata = input.metadata;
     output.facets = input.facets;
 
-    const auto supplied = input.facets.get(Kinesis::Vision::vision_frame());
+    if (makes_image(mode)) {
+        output.reset_container();
+    } else if (source) {
+        output.set_container(source);
+    }
 
-    if (!supplied && !input.data) {
+    if (!source) {
         MF_ERROR(Journal::Component::Yantra, Journal::Context::ComputeMatrix, "VisionExtractor: missing container");
         return output;
     }
 
-    const auto* analysis = input.facets.get<Kinesis::Vision::VisionAnalysis>();
-    if (!analysis) {
-        MF_ERROR(Journal::Component::Yantra, Journal::Context::ComputeMatrix, "VisionExtractor: missing VisionAnalysis facet");
+    const auto* known = input.facets.get<Kinesis::Vision::VisionAnalysis>();
+    if (!known && !input.data) {
+        MF_ERROR(Journal::Component::Yantra, Journal::Context::ComputeMatrix, "VisionExtractor: nothing to extract from, no assembly and no VisionAnalysis facet");
         return output;
     }
+    auto analysis = known ? *known : Kinesis::Vision::VisionAnalysis {};
+    if (input.data)
+        analysis.assembly = input.data;
 
-    const auto image = supplied ? supplied : resolve_image(input.data, analysis->layer.value_or(0));
+    const auto texture = std::dynamic_pointer_cast<Kakshya::TextureContainer>(source);
+    const auto image = Kakshya::to_image(source, texture && texture->get_layer_count() > 1 ? analysis.layer.value_or(0) : 0);
     if (!image) {
         MF_ERROR(Journal::Component::Yantra, Journal::Context::ComputeMatrix, "VisionExtractor: could not resolve image from container");
         return output;
@@ -828,51 +891,65 @@ VisionExtractor::output_type VisionExtractor::extract_implementation(const input
     const uint32_t h = image->get_height();
 
     VisionExtraction extraction;
-    const VisionExtractMode mode = settings().method;
     extraction.mode = mode;
 
     switch (mode) {
     case VisionExtractMode::Crop:
-        extraction.image = crop(image, *analysis, settings().output_width, settings().output_height);
+        extraction.image = crop(image, analysis, settings().output_width, settings().output_height);
         break;
     case VisionExtractMode::Sample:
-        extraction.sample = sample(image, *analysis, w, h);
+        extraction.sample = sample(image, analysis, w, h);
         break;
     case VisionExtractMode::Patches:
-        extraction.image = patches(image, *analysis, settings().patch_width, settings().patch_height, w, h);
+        extraction.image = patches(image, analysis, settings().patch_width, settings().patch_height, w, h);
         break;
     case VisionExtractMode::Crops:
-        extraction.image = crops(image, *analysis, settings().tile_width, settings().tile_height);
+        extraction.image = crops(image, analysis, settings().tile_width, settings().tile_height);
         break;
     case VisionExtractMode::SampleRegions:
-        extraction.samples = sample_regions(image, *analysis, w, h);
+        extraction.samples = sample_regions(image, analysis, w, h);
         break;
     case VisionExtractMode::SamplePoints:
-        extraction.points = sample_points(image, *analysis, settings().sample_radius, w, h);
+        extraction.points = sample_points(image, analysis, settings().sample_radius, w, h);
         break;
     case VisionExtractMode::Silhouettes:
-        extraction.image = silhouettes(image, *analysis, settings().tile_width, settings().tile_height);
+        extraction.image = silhouettes(image, analysis, settings().tile_width, settings().tile_height);
         break;
     case VisionExtractMode::Equalize:
-        extraction.image = equalize(image, *analysis, w, h);
+        extraction.image = equalize(image, analysis, w, h);
         break;
     case VisionExtractMode::Expose:
-        extraction.image = expose(image, *analysis, settings().exposure_target, w, h);
+        extraction.image = expose(image, analysis, settings().exposure_target, w, h);
         break;
     case VisionExtractMode::Edges:
-        extraction.image = edges(image, *analysis, w, h);
+        extraction.image = edges(image, analysis, w, h);
         break;
     case VisionExtractMode::MotionMask:
-        extraction.image = motion_mask(image, *analysis, w, h);
+        extraction.image = motion_mask(image, analysis, w, h);
         break;
     case VisionExtractMode::Annotate:
-        extraction.image = annotate(image, *analysis, w, h);
+        extraction.image = annotate(image, analysis, w, h);
         break;
     case VisionExtractMode::SelectElement:
-        extraction.element = select_element(*analysis, settings().focus.value_or(ElementFocus {}));
+        extraction.element = select_element(analysis, settings().focus.value_or(ElementFocus {}));
         break;
     }
 
+    if (makes_image(mode) && extraction.image) {
+        m_held = Kakshya::TextureContainer::holding(extraction.image, std::move(m_held));
+        if (m_held) {
+            output.data = m_held;
+            output.set_container(m_held);
+            output.dimensions = m_held->get_structure().dimensions;
+            output.modality = m_held->get_structure().modality;
+
+            analysis.layer.reset();
+            output.facets.set(std::move(analysis));
+        }
+    }
+
+    if (!makes_image(mode))
+        output.facets.set(std::move(analysis));
     output.facets.set(std::move(extraction));
     return output;
 }

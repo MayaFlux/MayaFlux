@@ -44,6 +44,17 @@ namespace detail {
         };
     }
 
+    /** A stage of a kernel that makes 64 by 64 tiles with a workgroup of 16 by 16. */
+    template <typename PC>
+    [[nodiscard]] DependencyStage make_tile_stage(const char* shader, const PC& pc, uint32_t columns, uint32_t rows)
+    {
+        return DependencyStage {
+            .config = GpuComputeConfig { .shader_path = shader, .workgroup_size = { 16, 16, 1 }, .push_constant_size = sizeof(PC) },
+            .stage_fn = [pc](GpuDispatchCore& core) { core.set_push_constants(pc); },
+            .explicit_groups = std::array<uint32_t, 3> { columns, rows, 1U },
+        };
+    }
+
     template <typename PC>
     [[nodiscard]] DependencyStage make_stage(const char* shader, uint32_t local, const PC& pc, uint32_t groups)
     {
@@ -145,6 +156,126 @@ namespace detail {
 }
 
 /**
+ * @brief One nn_conv2d dispatch: [batch, c_in, h_in, w_in] to [batch, c_out, h_out, w_out].
+ * @param layer The layer. Both channel counts must be multiples of groups.
+ * @param src Device address of the input, rows of w_in values.
+ * @param weights Device address of the weights, [c_out, c_in / groups, kernel_h, kernel_w].
+ * @param bias Device address of the bias, [c_out], or 0 for none.
+ * @param dst Device address of the output, rows of conv2d_length(layer, kernel_w, w_in) values.
+ * @param batch Independent repeats of the input.
+ * @param h_in Input height.
+ * @param w_in Input width.
+ * @throws std::invalid_argument When the layer is empty, the groups do not divide the channels or the output would be empty.
+ */
+[[nodiscard]] inline DependencyStage conv2d_stage(const Conv2d& layer, uint64_t src, uint64_t weights,
+    uint64_t bias, uint64_t dst, uint32_t batch, uint32_t h_in, uint32_t w_in)
+{
+    const uint32_t h_out = conv2d_length(layer, layer.kernel_h, h_in);
+    const uint32_t w_out = conv2d_length(layer, layer.kernel_w, w_in);
+    if (layer.c_in == 0 || layer.c_out == 0 || batch == 0 || h_out == 0 || w_out == 0) {
+        detail::refuse("Conv2d has no input channels, output channels, batch or output extent");
+    }
+    if (layer.c_in % layer.groups != 0 || layer.c_out % layer.groups != 0) {
+        detail::refuse("Conv2d needs channel counts that are multiples of its groups");
+    }
+    if (layer.activation > Activation::Gelu) {
+        detail::refuse("Conv2d applies no activation, ReLU, sigmoid or GELU");
+    }
+    const uint32_t flags = (bias != 0 ? conv1d_flag_bias : 0U)
+        | (static_cast<uint32_t>(layer.activation) << conv1d_activation_shift);
+    const Conv2dPC pc {
+        .src = src,
+        .weights = weights,
+        .bias = bias,
+        .dst = dst,
+        .batch = batch,
+        .c_in = layer.c_in,
+        .h_in = h_in,
+        .w_in = w_in,
+        .c_out = layer.c_out,
+        .h_out = h_out,
+        .w_out = w_out,
+        .kernel_h = layer.kernel_h,
+        .kernel_w = layer.kernel_w,
+        .stride = layer.stride,
+        .pad = layer.pad,
+        .flags = flags,
+        .dilation = layer.dilation,
+        .groups = layer.groups,
+    };
+    if (layer.groups == 1 && layer.c_out >= conv2d_tiled_channels) {
+        return detail::make_tile_stage(conv2d_tiled_shader, pc,
+            detail::groups_for(static_cast<size_t>(batch) * h_out * w_out, tile_extent), detail::groups_for(layer.c_out, tile_extent));
+    }
+    return detail::make_grid_stage(conv2d_shader, pc, static_cast<size_t>(batch) * layer.c_out * h_out * w_out);
+}
+
+/**
+ * @brief One nn_linear dispatch: a dense layer over every column of [in, n] into [out, n], through shared memory.
+ *
+ * The same result as conv1d_stage with a kernel of one over n positions, in tiles of 64 by 64, so a layer
+ * of a transformer's width over a few hundred tokens does not read its weights once for every output.
+ *
+ * @param in Input channels, the rows of src.
+ * @param out Output channels, the rows of dst.
+ * @param src Device address of the input, [in, n].
+ * @param weights Device address of the weights, [out, in].
+ * @param bias Device address of the bias, [out], or 0 for none.
+ * @param dst Device address of the output, [out, n]. It must not overlap src.
+ * @param n Columns, the positions or tokens.
+ * @param activation None, ReLU, sigmoid or GELU, applied to the output.
+ * @throws std::invalid_argument When a size is 0 or the activation is another.
+ */
+[[nodiscard]] inline DependencyStage linear_stage(uint32_t in, uint32_t out, uint64_t src, uint64_t weights,
+    uint64_t bias, uint64_t dst, uint32_t n, Activation activation = Activation::None)
+{
+    if (in == 0 || out == 0 || n == 0) {
+        detail::refuse("Linear has no input channels, output channels or columns");
+    }
+    if (activation > Activation::Gelu) {
+        detail::refuse("Linear applies no activation, ReLU, sigmoid or GELU");
+    }
+    const LinearPC pc {
+        .src = src,
+        .weights = weights,
+        .bias = bias,
+        .dst = dst,
+        .m = out,
+        .n = n,
+        .k = in,
+        .flags = (bias != 0 ? conv1d_flag_bias : 0U) | (static_cast<uint32_t>(activation) << conv1d_activation_shift),
+    };
+    return DependencyStage {
+        .config = GpuComputeConfig { .shader_path = linear_shader, .workgroup_size = { 16, 16, 1 }, .push_constant_size = sizeof(LinearPC) },
+        .stage_fn = [pc](GpuDispatchCore& core) { core.set_push_constants(pc); },
+        .explicit_groups = std::array<uint32_t, 3> { detail::groups_for(n, 64), detail::groups_for(out, 64), 1U },
+    };
+}
+
+/**
+ * @brief One nn_softmax_rows dispatch: the softmax of every row of [rows, extent], in place, one workgroup to a row.
+ *
+ * The same result as softmax_stage with an inner extent of one, with the invocations of a workgroup reading
+ * their row together and reducing it through subgroups, so many long rows, such as the scores of attention, do
+ * not each wait on a single invocation.
+ *
+ * @param data Device address of the matrix, rows of extent values.
+ * @throws std::invalid_argument When rows or extent is 0.
+ */
+[[nodiscard]] inline DependencyStage softmax_rows_stage(uint64_t data, uint32_t rows, uint32_t extent)
+{
+    if (rows == 0 || extent == 0) {
+        detail::refuse("Softmax rows needs at least one row of at least one value");
+    }
+    const SoftmaxRowsPC pc { .data = data, .rows = rows, .extent = extent };
+    return DependencyStage {
+        .config = GpuComputeConfig { .shader_path = softmax_rows_shader, .workgroup_size = { softmax_rows_workgroup, 1, 1 }, .push_constant_size = sizeof(SoftmaxRowsPC) },
+        .stage_fn = [pc](GpuDispatchCore& core) { core.set_push_constants(pc); },
+        .explicit_groups = detail::group_grid(static_cast<size_t>(rows) * softmax_rows_workgroup, softmax_rows_workgroup),
+    };
+}
+
+/**
  * @brief The nn_normalize dispatch that measures every row of a tensor [outer, extent, inner] along extent.
  *
  * Writes the mean and 1 / sqrt(variance + epsilon) of each (outer, inner) row
@@ -163,6 +294,13 @@ namespace detail {
     }
     const NormalizePC pc { .src = src, .stats = stats, .weight = 0, .bias = 0, .dst = 0,
         .outer = outer, .extent = extent, .inner = inner, .epsilon = epsilon, .flags = 0, .reserved = 0 };
+    if (extent >= normalize_long_row) {
+        return DependencyStage {
+            .config = GpuComputeConfig { .shader_path = normalize_rows_shader, .workgroup_size = { normalize_rows_workgroup, 1, 1 }, .push_constant_size = sizeof(NormalizePC) },
+            .stage_fn = [pc](GpuDispatchCore& core) { core.set_push_constants(pc); },
+            .explicit_groups = detail::group_grid(static_cast<size_t>(outer) * inner * normalize_rows_workgroup, normalize_rows_workgroup),
+        };
+    }
     return detail::make_grid_stage(normalize_shader, pc, static_cast<size_t>(outer) * inner);
 }
 
@@ -210,21 +348,35 @@ namespace detail {
 }
 
 /**
- * @brief One nn_attention_scores dispatch: scale times the dot product of every query with every key, per head.
+ * @brief One nn_attention_scores dispatch: scale times the dot product of every query with the keys it may see, per head.
  *
- * q and k are [heads * dim, time], head h owning channels h * dim onwards.
- * scores is [heads, time, time], indexed head, query, key.
+ * q is [heads * dim, time], head h owning channels h * dim onwards. scores is
+ * [heads, time, keys], indexed head, query, key. Every run of group queries
+ * shares a block of keys columns of k, one block after another. The defaults
+ * give self attention: one block of time keys that every query sees.
  *
+ * @param keys Keys each query sees, 0 for time.
+ * @param group Queries that share a block of keys, 0 for all of them.
+ * @param bias Device address of one value per column of k added to its scores, or 0 for none.
+ * @param cosine Divide each product by the lengths of its query and key.
  * @throws std::invalid_argument When heads, dim or time is 0.
  */
 [[nodiscard]] inline DependencyStage attention_scores_stage(uint64_t q, uint64_t k, uint64_t scores,
-    uint32_t heads, uint32_t dim, uint32_t time, float scale)
+    uint32_t heads, uint32_t dim, uint32_t time, float scale, uint32_t keys = 0, uint32_t group = 0,
+    uint64_t bias = 0, bool cosine = false)
 {
     if (heads == 0 || dim == 0 || time == 0) {
         detail::refuse("Attention needs heads, a head width and positions");
     }
-    const AttentionScoresPC pc { .q = q, .k = k, .scores = scores, .heads = heads, .dim = dim, .time = time, .scale = scale };
-    return detail::make_grid_stage(attention_scores_shader, pc, static_cast<size_t>(heads) * time * time);
+    const uint32_t seen = keys == 0 ? time : keys;
+    const AttentionScoresPC pc { .q = q, .k = k, .scores = scores, .bias = bias, .heads = heads, .dim = dim,
+        .queries = time, .keys = seen, .group = group == 0 ? time : group,
+        .flags = (bias != 0 ? 1U : 0U) | (cosine ? 2U : 0U), .scale = scale, .reserved = 0 };
+    if (pc.group >= time && pc.flags == 0) {
+        return detail::make_tile_stage(attention_scores_tiled_shader, pc,
+            detail::groups_for(seen, tile_extent), heads * detail::groups_for(time, tile_extent));
+    }
+    return detail::make_grid_stage(attention_scores_shader, pc, static_cast<size_t>(heads) * time * seen);
 }
 
 /**
@@ -241,21 +393,28 @@ namespace detail {
 }
 
 /**
- * @brief One nn_attention_mix dispatch: the values of every position mixed by each query's attention weights.
+ * @brief One nn_attention_mix dispatch: the values each query may see mixed by its attention weights.
  *
- * weights is [heads, time, time] as attention_scores_stage and softmax_stage
- * leave it. v and dst are [heads * dim, time].
+ * weights is [heads, time, keys] as attention_scores_stage and a softmax over
+ * keys leave it. v is [heads * dim, columns], laid out as that stage's keys,
+ * and dst is [heads * dim, time].
  *
+ * @param keys Values each query sees, 0 for time.
+ * @param group Queries that share a block of values, 0 for all of them.
  * @throws std::invalid_argument When heads, dim or time is 0.
  */
 [[nodiscard]] inline DependencyStage attention_mix_stage(uint64_t weights, uint64_t v, uint64_t dst,
-    uint32_t heads, uint32_t dim, uint32_t time)
+    uint32_t heads, uint32_t dim, uint32_t time, uint32_t keys = 0, uint32_t group = 0)
 {
     if (heads == 0 || dim == 0 || time == 0) {
         detail::refuse("Attention needs heads, a head width and positions");
     }
-    const AttentionMixPC pc { .weights = weights, .v = v, .dst = dst, .heads = heads, .dim = dim, .time = time, .reserved = 0 };
-    return detail::make_grid_stage(attention_mix_shader, pc, static_cast<size_t>(heads) * dim * time);
+    const AttentionMixPC pc { .weights = weights, .v = v, .dst = dst, .heads = heads, .dim = dim,
+        .queries = time, .keys = keys == 0 ? time : keys, .group = group == 0 ? time : group, .reserved = 0 };
+    if (pc.group < time) {
+        return detail::make_grid_stage(attention_mix_shader, pc, static_cast<size_t>(heads) * dim * time);
+    }
+    return detail::make_tile_stage(attention_mix_tiled_shader, pc, detail::groups_for(time, tile_extent), heads * detail::groups_for(dim, tile_extent));
 }
 
 /**
@@ -369,6 +528,215 @@ namespace detail {
     const ReducePC pc { .src = src, .dst = dst, .outer = outer, .extent = extent, .inner = inner,
         .op = op == KernelOp::Sum ? 0U : (op == KernelOp::Max ? 1U : 2U), .scale = scale, .reserved = 0 };
     return detail::make_grid_stage(reduce_shader, pc, static_cast<size_t>(outer) * inner);
+}
+
+/**
+ * @brief One nn_columns dispatch: columns of one matrix copied to columns of another, row for row.
+ * @param layout Which columns, see Columns.
+ * @param src Device address of the source, [rows, src_columns].
+ * @param dst Device address of the destination, [rows, dst_columns]. It must not overlap src.
+ * @param addend Device address of [rows, period] added on the way, read when period is not 0.
+ * @throws std::invalid_argument When rows, count or repeat is 0, or a period is given without an addend.
+ */
+[[nodiscard]] inline DependencyStage columns_stage(const Columns& layout, uint64_t src, uint64_t dst, uint64_t addend = 0)
+{
+    if (layout.rows == 0 || layout.count == 0 || layout.repeat == 0) {
+        detail::refuse("Columns needs rows, a count and a repeat of at least 1");
+    }
+    if (layout.period != 0 && addend == 0) {
+        detail::refuse("Columns has a period but nothing to add");
+    }
+    const ColumnsPC pc { .src = src, .addend = addend, .dst = dst, .rows = layout.rows, .count = layout.count,
+        .src_columns = layout.src_columns, .dst_columns = layout.dst_columns, .src_offset = layout.src_offset,
+        .src_step = layout.src_step, .dst_offset = layout.dst_offset, .dst_step = layout.dst_step,
+        .repeat = layout.repeat, .period = layout.period };
+    return detail::make_grid_stage(columns_shader, pc, static_cast<size_t>(layout.rows) * layout.count);
+}
+
+/**
+ * @brief One nn_resize dispatch: [channels, height, width] resampled to [channels, out_height, out_width].
+ * @param nearest Take the nearest source value below instead of the bilinear one.
+ * @param addend Device address of values of the output's shape to add, or 0 for none.
+ * @throws std::invalid_argument When an extent is 0.
+ */
+[[nodiscard]] inline DependencyStage resize_stage(uint32_t channels, uint32_t height, uint32_t width,
+    uint32_t out_height, uint32_t out_width, uint64_t src, uint64_t dst, bool nearest = false, uint64_t addend = 0)
+{
+    if (channels == 0 || height == 0 || width == 0 || out_height == 0 || out_width == 0) {
+        detail::refuse("Resize needs channels and two extents on each side");
+    }
+    const ResizePC pc { .src = src, .addend = addend, .dst = dst, .channels = channels, .height = height,
+        .width = width, .out_height = out_height, .out_width = out_width,
+        .flags = (nearest ? 1U : 0U) | (addend != 0 ? 2U : 0U) };
+    return detail::make_grid_stage(resize_shader, pc, static_cast<size_t>(channels) * out_height * out_width);
+}
+
+/**
+ * @brief One nn_bin_expectation dispatch: [bins, count] to the value each column expects.
+ *
+ * Row k stands for first + k * step_size and weighs its value, at least 0, plus floor_weight.
+ *
+ * @throws std::invalid_argument When there are no bins or no columns, or floor_weight is not above 0.
+ */
+[[nodiscard]] inline DependencyStage bin_expectation_stage(uint64_t src, uint64_t dst, uint32_t bins, uint32_t count,
+    float first, float step_size, float floor_weight)
+{
+    if (bins == 0 || count == 0 || !(floor_weight > 0.0F)) {
+        detail::refuse("Bin expectation needs bins, columns and a floor weight above 0");
+    }
+    const BinExpectationPC pc { .src = src, .dst = dst, .bins = bins, .count = count, .first = first,
+        .step_size = step_size, .floor_weight = floor_weight, .reserved = 0 };
+    return detail::make_grid_stage(bin_expectation_shader, pc, count);
+}
+
+/**
+ * @brief One nn_feature_sum dispatch: the unit direction of each column of [channels, stride] added to [channels, count].
+ *
+ * first starts the sum over, writing the directions without adding.
+ *
+ * @throws std::invalid_argument When there are no channels or columns, or stride is below count.
+ */
+[[nodiscard]] inline DependencyStage feature_sum_stage(uint64_t src, uint64_t sum, uint32_t channels, uint32_t count,
+    uint32_t stride, bool first)
+{
+    if (channels == 0 || count == 0 || stride < count) {
+        detail::refuse("Feature sum needs channels, columns and a stride that holds them");
+    }
+    const FeatureSumPC pc { .src = src, .sum = sum, .channels = channels, .count = count, .stride = stride, .first = first ? 1U : 0U };
+    return detail::make_grid_stage(feature_sum_shader, pc, count);
+}
+
+/**
+ * @brief One nn_feature_departure dispatch: 1 minus the best cosine similarity of each cell to the summed cells within reach.
+ *
+ * @throws std::invalid_argument When there are no channels or cells, or stride is below the cell count.
+ */
+[[nodiscard]] inline DependencyStage feature_departure_stage(uint64_t src, uint64_t sum, uint64_t dst, uint32_t channels,
+    uint32_t width, uint32_t height, uint32_t stride, uint32_t reach)
+{
+    if (channels == 0 || width == 0 || height == 0 || stride < static_cast<uint64_t>(width) * height) {
+        detail::refuse("Feature departure needs channels, cells and a stride that holds them");
+    }
+    const FeatureDeparturePC pc { .src = src, .sum = sum, .dst = dst, .channels = channels, .width = width,
+        .height = height, .stride = stride, .reach = reach, .reserved = 0 };
+    return detail::make_grid_stage(feature_departure_shader, pc, static_cast<size_t>(width) * height);
+}
+
+/**
+ * @brief One nn_max_pool dispatch over [channels, height, width].
+ *
+ * The output extents are (extent + 2 * pad - kernel) / stride + 1.
+ *
+ * @throws std::invalid_argument When an extent, the kernel or the stride is 0, or the window does not fit.
+ */
+[[nodiscard]] inline DependencyStage max_pool_stage(uint32_t channels, uint32_t height, uint32_t width,
+    uint32_t kernel, uint32_t stride, uint32_t pad, uint64_t src, uint64_t dst)
+{
+    if (channels == 0 || height == 0 || width == 0 || kernel == 0 || stride == 0
+        || height + 2 * pad < kernel || width + 2 * pad < kernel) {
+        detail::refuse("Max pool needs channels, extents, a stride and a window that fits");
+    }
+    const uint32_t out_height = (height + 2 * pad - kernel) / stride + 1;
+    const uint32_t out_width = (width + 2 * pad - kernel) / stride + 1;
+    const MaxPoolPC pc { .src = src, .dst = dst, .channels = channels, .height = height, .width = width,
+        .out_height = out_height, .out_width = out_width, .kernel = kernel, .stride = stride, .pad = pad };
+    return detail::make_grid_stage(max_pool_shader, pc, static_cast<size_t>(channels) * out_height * out_width);
+}
+
+/**
+ * @brief One nn_pixel_shuffle dispatch: [channels * factor * factor, height, width] to
+ *        [channels, height * factor, width * factor].
+ * @param addend Device address of values of the output's shape to add, or 0 for none.
+ * @throws std::invalid_argument When an extent or the factor is 0.
+ */
+[[nodiscard]] inline DependencyStage pixel_shuffle_stage(uint32_t channels, uint32_t height, uint32_t width,
+    uint32_t factor, uint64_t src, uint64_t dst, uint64_t addend = 0)
+{
+    if (channels == 0 || height == 0 || width == 0 || factor == 0) {
+        detail::refuse("Pixel shuffle needs channels, extents and a factor");
+    }
+    const PixelShufflePC pc { .src = src, .addend = addend, .dst = dst, .channels = channels, .height = height,
+        .width = width, .factor = factor, .flags = addend != 0 ? 1U : 0U, .reserved = 0 };
+    return detail::make_grid_stage(pixel_shuffle_shader, pc,
+        static_cast<size_t>(channels) * height * factor * width * factor);
+}
+
+/**
+ * @brief One nn_sample_points dispatch: every channel of [channels, height, width] read bilinearly at count points.
+ * @param points Device address of x then y for each point, normalised to the plane.
+ * @param dst Device address of [channels, count].
+ * @throws std::invalid_argument When an extent or the count is 0.
+ */
+[[nodiscard]] inline DependencyStage sample_points_stage(uint32_t channels, uint32_t height, uint32_t width,
+    uint32_t count, uint64_t src, uint64_t points, uint64_t dst)
+{
+    if (channels == 0 || height == 0 || width == 0 || count == 0) {
+        detail::refuse("Sample points needs channels, extents and points");
+    }
+    const SamplePointsPC pc { .src = src, .points = points, .dst = dst, .channels = channels,
+        .height = height, .width = width, .count = count };
+    return detail::make_grid_stage(sample_points_shader, pc, static_cast<size_t>(channels) * count);
+}
+
+/**
+ * @brief One nn_top_points dispatch: the centres of the keep largest cells of each row of [rows, height * width].
+ * @param points Device address of keep points for each row, x then y, normalised to the plane, largest first.
+ * @throws std::invalid_argument When rows, an extent or keep is 0, or keep exceeds top_points_most.
+ */
+[[nodiscard]] inline DependencyStage top_points_stage(uint32_t rows, uint32_t height, uint32_t width,
+    uint32_t keep, uint64_t scores, uint64_t points)
+{
+    if (rows == 0 || height == 0 || width == 0 || keep == 0 || keep > top_points_most) {
+        detail::refuse("Top points needs rows, extents and from 1 to 16 cells to keep");
+    }
+    const TopPointsPC pc { .scores = scores, .points = points, .rows = rows, .height = height, .width = width, .keep = keep };
+    return detail::make_stage(top_points_shader, top_points_workgroup, pc, rows);
+}
+
+/**
+ * @brief One nn_refine_peaks dispatch: the peak of each row of [rows, height, width] refined below its cell.
+ *
+ * @param scores Device address of the maps.
+ * @param points Device address of x then y for each row, as top_points_stage writes them with keep of 1.
+ * @param refined Device address of x, y in cells and the peak value for each row.
+ * @throws std::invalid_argument When rows or an extent is 0.
+ */
+[[nodiscard]] inline DependencyStage refine_peaks_stage(uint32_t rows, uint32_t height, uint32_t width,
+    uint64_t scores, uint64_t points, uint64_t refined)
+{
+    if (rows == 0 || height == 0 || width == 0) {
+        detail::refuse("Peak refinement needs rows and extents");
+    }
+    const RefinePeaksPC pc { .scores = scores, .points = points, .dst = refined, .rows = rows, .height = height, .width = width, .reserved = 0 };
+    return detail::make_stage(refine_peaks_shader, 1, pc, rows);
+}
+
+/**
+ * @brief One nn_deform_attention dispatch: each query reads a few places of every level around its reference.
+ * @param layout The shapes, see DeformAttention.
+ * @param value Device address of the projected values, [heads * dim, cells of every level].
+ * @param offsets Device address of [heads * levels * points * 2, queries].
+ * @param logits Device address of [heads * levels * points, queries].
+ * @param reference Device address of x then y for each query, normalised.
+ * @param dst Device address of [heads * dim, queries].
+ * @throws std::invalid_argument When a size is 0 or there are more levels than deform_levels.
+ */
+[[nodiscard]] inline DependencyStage deform_attention_stage(const DeformAttention& layout, uint64_t value,
+    uint64_t offsets, uint64_t logits, uint64_t reference, uint64_t dst)
+{
+    if (layout.heads == 0 || layout.dim == 0 || layout.queries == 0 || layout.points == 0
+        || layout.levels == 0 || layout.levels > deform_levels || layout.cells() == 0) {
+        detail::refuse("Deformable attention needs heads, queries, points and from 1 to 4 levels with cells");
+    }
+    DeformAttentionPC pc { .value = value, .offsets = offsets, .logits = logits, .reference = reference, .dst = dst,
+        .heads = layout.heads, .dim = layout.dim, .queries = layout.queries, .values = layout.cells(),
+        .levels = layout.levels, .points = layout.points, .extent = {} };
+    for (uint32_t level = 0; level < layout.levels; ++level) {
+        pc.extent[2UL * level] = layout.widths[level];
+        pc.extent[2UL * level + 1] = layout.heights[level];
+    }
+    return detail::make_grid_stage(deform_attention_shader, pc,
+        static_cast<size_t>(layout.heads) * layout.dim * layout.queries);
 }
 
 } // namespace MayaFlux::Yantra::TensorKernels

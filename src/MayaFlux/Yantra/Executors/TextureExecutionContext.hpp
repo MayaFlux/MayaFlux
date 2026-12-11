@@ -119,13 +119,16 @@ public:
      * @param config   Shader path, workgroup size, push constant size.
      * @param bindings Full binding list, image and buffer entries mixed freely.
      * @param mode     Controls what collect_gpu_outputs / collect_result return.
+     * @param output_format Pixel format of the storage image created per dispatch.
+     *                      Ignored when mode is SCALAR.
      */
     TextureExecutionContext(
         GpuComputeConfig config,
         const std::vector<GpuBufferBinding>& bindings,
-        OutputMode mode = OutputMode::SCALAR)
+        OutputMode mode = OutputMode::SCALAR,
+        Portal::Graphics::ImageFormat output_format = Portal::Graphics::ImageFormat::RGBA8)
         : Base(std::move(config), false)
-        , m_output_format(Portal::Graphics::ImageFormat::RGBA8)
+        , m_output_format(output_format)
         , m_output_mode(mode)
     {
         for (const auto& b : bindings) {
@@ -137,6 +140,11 @@ public:
                 m_aux_bindings.push_back(b);
             }
         }
+    }
+
+    ~TextureExecutionContext() override
+    {
+        Portal::Graphics::get_texture_manager().release_image(m_input_cache.image);
     }
 
     /**
@@ -367,11 +375,7 @@ public:
      * keeps the images it has used, keyed by their creation parameters, so a
      * caller that alternates between a few sizes, such as a sequence that
      * downsamples every run, reuses them instead of allocating on every
-     * change. Images beyond a byte budget are dropped least recently used
-     * first, and asking for a dropped shape allocates again.
-     *
-     * TextureLoom retains every image it creates for the life of the process,
-     * so an image that is dropped from the cache is not freed.
+     * change. The context releases them when it is destroyed.
      */
     void prepare_output_image(uint32_t width, uint32_t height)
     {
@@ -604,6 +608,9 @@ private:
     {
         const uint32_t layers = container.get_layer_count();
         const bool array = layers > 1;
+        if (!array && container.is_held(layer))
+            return container.to_image(layer);
+
         const ImageKey key {
             .width = container.get_width(),
             .height = container.get_height(),
@@ -628,8 +635,7 @@ private:
      *        creating and caching one when there is none.
      *
      * The hashed cache keeps the current image on a direct fast path. Entries
-     * remain cached after the byte threshold is exceeded; the cache warns
-     * once because TextureLoom retains created images until shutdown.
+     * remain cached after the byte threshold is exceeded; the cache warns once.
      */
     [[nodiscard]] std::shared_ptr<Core::VKImage> acquire_output_image(
         ImageSlot& slot, uint32_t width, uint32_t height, bool alternate = false)

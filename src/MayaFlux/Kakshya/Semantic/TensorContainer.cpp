@@ -64,36 +64,103 @@ TensorContainer::TensorContainer(TensorSpec spec)
 
 TensorContainer::~TensorContainer() = default;
 
+TensorContainer::TensorContainer(const TensorContainer& other)
+    : SemanticContainer<TensorData>(other)
+    , m_data(other.get_data())
+    , m_device(other.m_device)
+    , m_device_spec(other.m_device_spec)
+{
+}
+
+TensorContainer& TensorContainer::operator=(const TensorContainer& other)
+{
+    if (this != &other) {
+        SemanticContainer<TensorData>::operator=(other);
+        m_data = other.get_data();
+        m_device = other.m_device;
+        m_device_spec = other.m_device_spec;
+        m_host_stale.store(false, std::memory_order_release);
+    }
+    return *this;
+}
+
+std::shared_ptr<TensorContainer> TensorContainer::holding(TensorSpec spec, TensorDeviceMemory memory)
+{
+    if (!spec.is_valid() || !spec.is_contiguous() || spec.byte_offset != 0 || !memory.read) {
+        MF_ERROR(Journal::Component::Kakshya, Journal::Context::ContainerProcessing,
+            "TensorContainer::holding needs a contiguous tensor and memory that can be read");
+        return nullptr;
+    }
+
+    auto out = std::make_shared<TensorContainer>(TensorSpec::contiguous(spec.dtype, { 0 }, spec.name));
+    out->m_device_spec = std::move(spec);
+    out->m_device = std::move(memory);
+    out->m_host_stale.store(true, std::memory_order_release);
+    return out;
+}
+
+void TensorContainer::ensure_host() const noexcept
+{
+    if (!m_host_stale.load(std::memory_order_acquire))
+        return;
+
+    Memory::SerializedSeqlockWriteGuard guard(m_read_lock);
+    if (!m_host_stale.load(std::memory_order_acquire))
+        return;
+
+    try {
+        auto allocated = TensorData::allocate(m_device_spec);
+        if (allocated && m_device->read(allocated->storage())) {
+            m_data = std::move(*allocated);
+        } else {
+            MF_ERROR(Journal::Component::Kakshya, Journal::Context::ContainerProcessing,
+                "TensorContainer: the held tensor could not be read");
+        }
+    } catch (const std::exception& e) {
+        MF_ERROR(Journal::Component::Kakshya, Journal::Context::ContainerProcessing,
+            "TensorContainer: reading the held tensor failed: {}", e.what());
+    }
+
+    m_host_stale.store(false, std::memory_order_release);
+}
+
+void TensorContainer::claim_host() noexcept
+{
+    ensure_host();
+    m_device.reset();
+}
+
 std::optional<TensorAccess> TensorContainer::view(const Region& region) const
 {
-    const auto window = m_data.spec().window(region);
+    const auto window = spec().window(region);
     if (!window)
         return std::nullopt;
 
+    ensure_host();
     return as_tensor_access(m_data.storage(), *window, false);
 }
 
 std::vector<DataDimension> TensorContainer::get_dimensions() const
 {
-    return m_data.spec().dimensions();
+    return spec().dimensions();
 }
 
 uint64_t TensorContainer::get_total_elements() const
 {
-    return m_data.spec().element_count().value_or(0);
+    return spec().element_count().value_or(0);
 }
 
 MemoryLayout TensorContainer::get_memory_layout() const
 {
-    const auto& spec = m_data.spec();
-    if (spec.rank() > 1 && !spec.strides.empty() && spec.strides == column_major_strides(spec.shape))
+    const auto& layout = spec();
+    if (layout.rank() > 1 && !layout.strides.empty() && layout.strides == column_major_strides(layout.shape))
         return MemoryLayout::COLUMN_MAJOR;
     return MemoryLayout::ROW_MAJOR;
 }
 
 uint64_t TensorContainer::get_frame_size() const
 {
-    const auto& shape = m_data.spec().shape;
+    const auto& shape = spec().shape;
     if (shape.empty())
         return 0;
     return std::accumulate(shape.begin() + 1, shape.end(), uint64_t { 1 }, std::multiplies<> {});
@@ -101,7 +168,7 @@ uint64_t TensorContainer::get_frame_size() const
 
 uint64_t TensorContainer::get_num_frames() const
 {
-    const auto& shape = m_data.spec().shape;
+    const auto& shape = spec().shape;
     return shape.empty() ? 0 : shape.front();
 }
 
@@ -176,6 +243,7 @@ void TensorContainer::set_region_data(const Region& region, const std::vector<Te
     if (!source)
         return;
 
+    claim_host();
     TensorInsertion(m_data).assign_window(region, *source);
 }
 
@@ -186,7 +254,7 @@ bool TensorContainer::is_region_loaded(const Region& region) const
 
 uint64_t TensorContainer::coordinates_to_linear_index(const std::vector<uint64_t>& coordinates) const
 {
-    const auto& shape = m_data.spec().shape;
+    const auto& shape = spec().shape;
     if (coordinates.size() != shape.size())
         return 0;
 
@@ -201,7 +269,7 @@ uint64_t TensorContainer::coordinates_to_linear_index(const std::vector<uint64_t
 
 std::vector<uint64_t> TensorContainer::linear_index_to_coordinates(uint64_t linear_index) const
 {
-    const auto& shape = m_data.spec().shape;
+    const auto& shape = spec().shape;
     if (linear_index >= get_total_elements())
         return {};
 
@@ -216,7 +284,9 @@ std::vector<uint64_t> TensorContainer::linear_index_to_coordinates(uint64_t line
 void TensorContainer::clear()
 {
     auto emptied = TensorData::allocate(
-        TensorSpec::contiguous(m_data.spec().dtype, { 0 }, m_data.spec().name));
+        TensorSpec::contiguous(spec().dtype, { 0 }, spec().name));
+    m_device.reset();
+    m_host_stale.store(false, std::memory_order_release);
     if (emptied)
         m_data = std::move(*emptied);
     clear_region_groups();
@@ -224,7 +294,7 @@ void TensorContainer::clear()
 
 const void* TensorContainer::get_raw_data() const
 {
-    const auto access = m_data.access();
+    const auto access = get_data().access();
     return access ? access->element_data() : nullptr;
 }
 

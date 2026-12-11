@@ -97,7 +97,7 @@ public:
     /** @brief Replace the layer's content with a still image, delivered on the next frame. */
     void set(size_t layer, Kakshya::ImageData image);
 
-    /** @brief Replace the layer's content with a GPU image copied every frame. */
+    /** @brief Replace the layer's content with a GPU image copied every frame. The layer holds it. */
     void set(size_t layer, std::shared_ptr<Core::VKImage> image);
 
     /** @brief Replace the layer's content with a ring, read as the layer's lag or speed say. */
@@ -146,6 +146,13 @@ private:
         std::vector<Layer> layers;
         double frame_rate { 60.0 };
         uint64_t ticks {};
+
+        State() = default;
+        State(const State&) = delete;
+        State& operator=(const State&) = delete;
+
+        /** @brief Releases the images the layers hold. */
+        ~State();
 
         void halt();
     };

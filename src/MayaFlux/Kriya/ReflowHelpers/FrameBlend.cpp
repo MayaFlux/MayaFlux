@@ -1,5 +1,6 @@
 #include "FrameBlend.hpp"
 
+#include "MayaFlux/Kakshya/NDData/SpatialAccess.hpp"
 #include "MayaFlux/Kakshya/NDData/VertexFormats.hpp"
 
 #include <glm/gtc/quaternion.hpp>
@@ -160,18 +161,19 @@ namespace {
     Alignment align_points(std::span<const WeightedFrame<Kakshya::SpatialData>> picks, size_t base_index)
     {
         const auto& base = *picks[base_index].frame;
+        const auto base_positions = std::views::transform(base.vertices, &Kakshya::Vertex::position);
         Alignment alignment;
         alignment.maps.resize(picks.size());
 
         for (size_t p = 0; p < picks.size(); ++p) {
             const auto& frame = *picks[p].frame;
-            if (frame.topology != base.topology || frame.positions.size() != base.positions.size()
+            if (frame.topology != base.topology || std::views::transform(frame.vertices, &Kakshya::Vertex::position).size() != base_positions.size()
                 || frame.vertex_counts_per_curve != base.vertex_counts_per_curve) {
                 return alignment;
             }
 
             auto& map = alignment.maps[p];
-            map.resize(base.positions.size());
+            map.resize(base_positions.size());
             std::iota(map.begin(), map.end(), size_t { 0 });
 
             const bool both_ids = !base.ids.empty() && frame.ids.size() == base.ids.size();
@@ -233,11 +235,37 @@ namespace {
         }
 
         auto out = std::make_shared<Kakshya::SpatialData>(*base.frame);
-        out->positions = mean_of<glm::vec3>(ordered, &alignment.maps, total,
-            [](const Kakshya::SpatialData& frame) { return &frame.positions; });
+        std::vector<glm::vec3> placed(std::views::transform(out->vertices, &Kakshya::Vertex::position).size(), glm::vec3(0.0F));
+        for (size_t p = 0; p < ordered.size(); ++p) {
+            const auto positions = std::views::transform(ordered[p].frame->vertices, &Kakshya::Vertex::position);
+            for (size_t i = 0; i < placed.size(); ++i) {
+                placed[i] += positions[alignment.maps[p][i]] * static_cast<float>(ordered[p].weight);
+            }
+        }
+        for (size_t i = 0; i < placed.size(); ++i) {
+            out->vertices[i].position = placed[i] / static_cast<float>(total);
+        }
+
+        auto columns = out->layout;
+        std::erase_if(columns.attributes, [&ordered](const auto& column) {
+            return !std::ranges::all_of(ordered, [&column](const auto& pick) {
+                return std::ranges::contains(pick.frame->layout.attributes, column.offset_in_vertex,
+                    &Kakshya::VertexAttributeLayout::offset_in_vertex);
+            });
+        });
+        if (!columns.attributes.empty()) {
+            std::vector<std::pair<const Kakshya::Vertex*, float>> sources(ordered.size());
+            for (size_t i = 0; i < placed.size(); ++i) {
+                for (size_t p = 0; p < ordered.size(); ++p) {
+                    sources[p] = { &ordered[p].frame->vertices[alignment.maps[p][i]],
+                        static_cast<float>(ordered[p].weight / total) };
+                }
+                out->vertices[i] = Kakshya::blend_spatial_columns(columns, out->vertices[i], sources);
+            }
+        }
 
         const bool velocities = std::ranges::all_of(ordered, [&](const auto& pick) {
-            return pick.frame->velocities.size() == out->positions.size() && !out->positions.empty();
+            return pick.frame->velocities.size() == placed.size() && !placed.empty();
         });
         if (velocities) {
             out->velocities = mean_of<glm::vec3>(ordered, &alignment.maps, total,

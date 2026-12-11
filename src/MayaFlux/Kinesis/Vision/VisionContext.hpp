@@ -1,12 +1,16 @@
 #pragma once
 
+#include "MayaFlux/Transitive/Reflect/Describe.hpp"
 #include "ConnectedComponents.hpp"
 #include "Features.hpp"
 #include "Gradient.hpp"
+#include "LabelVocabulary.hpp"
 #include "OpticalFlow.hpp"
+#include "Skeleton.hpp"
 #include "VisionOp.hpp"
 
 #include "MayaFlux/Kakshya/NDData/NDData.hpp"
+#include "MayaFlux/Kakshya/NDData/Tensor.hpp"
 
 namespace MayaFlux::Core {
 class VKImage;
@@ -15,15 +19,24 @@ class VKImage;
 namespace MayaFlux::Portal::Graphics {
 struct GpuBufferHandle;
 }
+namespace MayaFlux::Kakshya {
+class MeshAssemblyContainer;
+class TensorContainer;
+}
 namespace MayaFlux::Kinesis::Vision {
 
+/**
+ * @brief What the last step that makes structured data left: gradients, the component labelling, or an assembly.
+ *
+ * The assembly holds one source and is laid out as VisionAssembly.hpp says: "contours" for FindContours,
+ * "keypoints" for ExtractPeaks and "tracks" for TrackKeypoints. A step that ran and found nothing leaves its
+ * source empty, so it can be told from a step that did not run, which leaves std::monostate.
+ */
 using StructuredOutput = std::variant<
     std::monostate,
     GradientResult,
     ComponentResult,
-    std::vector<Contour>,
-    std::vector<Keypoint>,
-    std::vector<TrackResult>>;
+    std::shared_ptr<Kakshya::MeshAssemblyContainer>>;
 
 /**
  * @brief Whether a run carried the sequence to its end.
@@ -65,7 +78,7 @@ struct ContoursBufferView {
  *
  * tracks/keypoints decode via VisionGpuExecutor::read_exported_tracks()/
  * read_exported_keypoints(). labels is ConnectedComponents' per-pixel
- * compact label map (one uint32 per pixel, 0 background, 1..count
+ * compact label map (one uint32 per pixel, 0xFFFFFFFF background, 1..count
  * foreground, matching component_boxes/Contour::label_id), consumed via
  * VisionGpuExecutor::select_label() rather than decoded to a host list.
  * contours decodes via read_exported_contours(); see ContoursBufferView.
@@ -74,6 +87,8 @@ struct BufferOutputs {
     std::shared_ptr<Portal::Graphics::GpuBufferHandle> tracks;
     std::shared_ptr<Portal::Graphics::GpuBufferHandle> keypoints;
     std::shared_ptr<Portal::Graphics::GpuBufferHandle> labels;
+    /** @brief Pixels across and down of labels, which are those of the image the components were found in. */
+    glm::uvec2 label_extent {};
     ContoursBufferView contours;
 };
 
@@ -112,6 +127,98 @@ struct ImageOutputs {
     std::shared_ptr<Core::VKImage> component_colors; ///< ConnectedComponents::with_colors
     std::shared_ptr<Core::VKImage> contour_image; ///< FindContours::as_image
     std::shared_ptr<Core::VKImage> flow_visualization; ///< OpticalFlowDense::visualize
+    /**
+     * @brief A learned model lane's class map: red the probability that the
+     *        pixel belongs to a chosen class, green the probability of its
+     *        most likely class, blue that class's index, alpha 1.
+     */
+    std::shared_ptr<Core::VKImage> class_map;
+    /**
+     * @brief A learned model lane's depth map: one float channel, the depth of each pixel in the
+     *        unit of the head that read it.
+     */
+    std::shared_ptr<Core::VKImage> depth;
+    /**
+     * @brief A learned model lane's departure map: one float channel, how far each pixel's
+     *        patch is from the baseline, 0 to 2.
+     */
+    std::shared_ptr<Core::VKImage> anomaly;
+};
+
+/**
+ * @brief What a learned model named the frame: its best labels and how likely each is.
+ *
+ * top holds (class, probability) pairs, most likely first. A class indexes the
+ * vocabulary's names. Probabilities are a softmax over the vocabulary, so they
+ * sum to one over every class, not over top.
+ */
+struct ClassifyAnalysis {
+    LabelVocabulary vocabulary { LabelVocabulary::ImageNet1k };
+    std::vector<std::pair<uint32_t, float>> top;
+    /**
+     * @brief The head's score of every class, a float32 tensor named "class_scores" of shape [label count].
+     *
+     * Held on the device and read when first used. It belongs to the model, so a later run of
+     * the lane overwrites it. Null when the scores could not be held.
+     */
+    std::shared_ptr<Kakshya::TensorContainer> scores;
+};
+
+/**
+ * @brief A learned description of the frame: one vector for the whole and one for each patch.
+ *
+ * embedding is a float32 tensor named "embedding" of shape [2 * width]: the frame's
+ * class token followed by the mean of its patch tokens. It is empty only when the tensor
+ * could not be built. The patch features stay on the device in patches, a float32
+ * tensor named "patches" of shape [width, grid_w * grid_h + 1]: one row for each
+ * feature and one column for each token, token 0 being the class token. Patch i of
+ * the grid, counted along its rows from the top left, is token i + 1. A patch covers
+ * the same share of the frame wherever the frame is resized to: its normalised extent
+ * is 1 / grid_w across and 1 / grid_h down. patches is read when first used and
+ * belongs to the model, so a later run overwrites it. Null unless the query kept patches.
+ */
+struct EmbedAnalysis {
+    std::optional<Kakshya::TensorData> embedding;
+    std::shared_ptr<Kakshya::TensorContainer> patches;
+    uint32_t width { 0 };
+    uint32_t grid_w { 0 };
+    uint32_t grid_h { 0 };
+};
+
+/**
+ * @brief How one pose moves. A value is empty when it cannot be measured, as for a joint that is not visible.
+ *
+ * Motion is per frame: velocity is in normalised frame units from one frame to the next. angle
+ * is in radians, signed, measured in pixels at the middle joint of each of angle_joints, and
+ * angle_rate in radians from one frame to the next. A whole body pose has the angles of
+ * wholebody_angle_joints after those. A straight joint reads pi with either sign, so take the
+ * size of an angle for how far it is bent.
+ */
+struct PoseMotion {
+    /** One for each joint of the pose. */
+    std::vector<std::optional<glm::vec2>> velocity = std::vector<std::optional<glm::vec2>>(joint_count);
+    std::vector<std::optional<float>> angle = std::vector<std::optional<float>>(angle_count);
+    std::vector<std::optional<float>> angle_rate = std::vector<std::optional<float>>(angle_count);
+};
+
+MF_DESCRIBE(PoseMotion)
+
+/**
+ * @brief What a pose operation found beside the people themselves, which are in the frame's
+ *        assembly as VisionAssembly.hpp says. motion runs parallel to them, and is empty unless motion was measured.
+ */
+struct PoseAnalysis {
+    std::vector<PoseMotion> motion;
+    glm::uvec2 frame_size {};
+    /**
+     * @brief The joint heatmaps of every crop the model read, a float32 tensor named "heatmaps" of shape
+     *        [crops, joints, rows, columns].
+     *
+     * A crop is a candidate box, so the crops are not always the people that were kept. Held on the
+     * device and read when first used. It belongs to the model, so the next run overwrites it. Null when
+     * nothing was read.
+     */
+    std::shared_ptr<Kakshya::TensorContainer> heatmaps;
 };
 
 /**
@@ -159,18 +266,19 @@ struct VisionResult {
     std::shared_ptr<Core::VKImage> gray;
 
     /**
-     * @brief One BoundingBox per component from a ConnectedComponents step
-     *        in this sequence, label 1..count, or empty.
+     * @brief One rectangle per component from a ConnectedComponents step
+     *        in this sequence, label 1..count, or empty. Normalised image
+     *        coordinates, top-left origin.
      *
      * Populated whenever ConnectedComponents ran, whether or not FindContours
      * immediately follows: the box computation is a small readback of
      * already GPU-reduced min/max buffers, not per-pixel work, so it costs
      * nothing extra to keep regardless of what the sequence does next.
-     * label_id on each box matches Contour::label_id from a following
-     * FindContours step exactly, letting a caller join a contour's polygon
-     * to its own bounding box without re-deriving one from the polygon.
+     * Box i has label i + 1, which is the "label" of a contour of a following
+     * FindContours step, letting a caller join a contour's polygon to its
+     * own box without re-deriving one from the polygon.
      */
-    std::vector<BoundingBox> component_boxes;
+    std::vector<AABB2D> component_boxes;
 
     /**
      * @brief GPU-resident export buffers, one named slot per exporting op.
@@ -184,6 +292,20 @@ struct VisionResult {
      */
     ImageOutputs images;
 
+    /**
+     * @brief Output of a learned model lane's classification, or empty.
+     */
+    std::optional<ClassifyAnalysis> classify;
+    /**
+     * @brief Output of a learned model lane's description of the frame, or empty.
+     */
+    std::optional<EmbedAnalysis> embed;
+    /**
+     * @brief The scores of a class mask's head, as VisionAnalysis::class_scores holds them, or null.
+     */
+    std::shared_ptr<Kakshya::TensorContainer> class_scores;
+    /** @brief The greatest departure of the learned model lane's latest comparison, or empty. */
+    std::optional<float> anomaly_peak;
     uint32_t w { 0 };
     uint32_t h { 0 };
     VisionStatus status { VisionStatus::COMPLETE };
@@ -255,7 +377,7 @@ struct VisionPass {
 
     Handle prev {};
     Handle prev_cache {};
-    std::vector<Keypoint> prev_keypoints;
+    std::vector<glm::vec2> prev_keypoints;
 
     // -------------------------------------------------------------------------
     // Redundancy caches
@@ -363,3 +485,4 @@ using CpuVisionPass = VisionPass<size_t>;
 using GpuVisionPass = VisionPass<std::shared_ptr<Core::VKImage>>;
 
 } // namespace MayaFlux::Kinesis::Vision
+#include "VisionContext.describe.hpp"

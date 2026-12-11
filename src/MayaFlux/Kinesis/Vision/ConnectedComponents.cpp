@@ -121,7 +121,7 @@ ComponentResult connected_components(
     const float inv_w = 1.0F / static_cast<float>(w);
     const float inv_h = 1.0F / static_cast<float>(h);
 
-    std::vector<BoundingBox> boxes;
+    std::vector<AABB2D> boxes;
     boxes.reserve(compact);
 
     for (uint32_t i = 1; i <= compact; ++i) {
@@ -130,7 +130,7 @@ ComponentResult connected_components(
         const float y = static_cast<float>(e.y_min) * inv_h;
         const float bw = static_cast<float>(e.x_max - e.x_min + 1) * inv_w;
         const float bh = static_cast<float>(e.y_max - e.y_min + 1) * inv_h;
-        boxes.push_back({ .x = x, .y = y, .w = bw, .h = bh, .confidence = 1.0F, .label_id = i });
+        boxes.push_back({ .min = { x, y }, .max = { x + bw, y + bh } });
     }
 
     return { .label_map = std::move(labels), .boxes = std::move(boxes), .count = compact };

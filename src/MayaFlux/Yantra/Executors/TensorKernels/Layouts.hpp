@@ -13,6 +13,10 @@ namespace MayaFlux::Yantra::TensorKernels {
 
 /** @brief Invocations per workgroup of the element-wise kernels. */
 inline constexpr uint32_t element_workgroup = 64;
+/** Rows and columns of one workgroup of the tiled kernels. */
+inline constexpr uint32_t tile_extent = 64;
+/** @brief Invocations of the workgroup that nn_softmax_rows gives each row. */
+inline constexpr uint32_t softmax_rows_workgroup = 256;
 /** @brief Invocations of the one workgroup nn_lstm_sequence runs in. */
 inline constexpr uint32_t lstm_workgroup = 512;
 /** @brief Widest hidden state nn_lstm_sequence supports. */
@@ -26,12 +30,40 @@ inline constexpr const char* magnitude_shader = "nn_magnitude.comp.spv";
 inline constexpr const char* lstm_sequence_shader = "nn_lstm_sequence.comp.spv";
 inline constexpr const char* grouped_conv1d_shader = "nn_conv1d_grouped.comp.spv";
 inline constexpr const char* normalize_shader = "nn_normalize.comp.spv";
+inline constexpr const char* normalize_rows_shader = "nn_normalize_rows.comp.spv";
+/** Shortest row normalize_stats_stage gives a workgroup of its own. */
+inline constexpr uint32_t normalize_long_row = 4096;
+/** Workgroup size of nn_normalize_rows. */
+inline constexpr uint32_t normalize_rows_workgroup = 256;
 inline constexpr const char* add_shader = "nn_add.comp.spv";
 inline constexpr const char* attention_scores_shader = "nn_attention_scores.comp.spv";
+inline constexpr const char* attention_scores_tiled_shader = "nn_attention_scores_tiled.comp.spv";
 inline constexpr const char* softmax_shader = "nn_softmax.comp.spv";
 inline constexpr const char* attention_mix_shader = "nn_attention_mix.comp.spv";
+inline constexpr const char* attention_mix_tiled_shader = "nn_attention_mix_tiled.comp.spv";
 inline constexpr const char* map_shader = "nn_map.comp.spv";
 inline constexpr const char* reduce_shader = "nn_reduce.comp.spv";
+inline constexpr const char* conv2d_shader = "nn_conv2d.comp.spv";
+inline constexpr const char* conv2d_tiled_shader = "nn_conv2d_tiled.comp.spv";
+/** Fewest output channels for which conv2d_stage takes the tiled kernel. */
+inline constexpr uint32_t conv2d_tiled_channels = 16;
+inline constexpr const char* linear_shader = "nn_linear.comp.spv";
+inline constexpr const char* softmax_rows_shader = "nn_softmax_rows.comp.spv";
+inline constexpr const char* columns_shader = "nn_columns.comp.spv";
+inline constexpr const char* resize_shader = "nn_resize.comp.spv";
+inline constexpr const char* bin_expectation_shader = "nn_bin_expectation.comp.spv";
+inline constexpr const char* feature_sum_shader = "nn_feature_sum.comp.spv";
+inline constexpr const char* feature_departure_shader = "nn_feature_departure.comp.spv";
+inline constexpr const char* max_pool_shader = "nn_max_pool.comp.spv";
+inline constexpr const char* pixel_shuffle_shader = "nn_pixel_shuffle.comp.spv";
+inline constexpr const char* sample_points_shader = "nn_sample_points.comp.spv";
+inline constexpr const char* top_points_shader = "nn_top_points.comp.spv";
+inline constexpr const char* refine_peaks_shader = "nn_refine_peaks.comp.spv";
+inline constexpr const char* deform_attention_shader = "nn_deform_attention.comp.spv";
+/** Most cells top_points_stage keeps of one row. */
+inline constexpr uint32_t top_points_most = 16;
+/** Workgroup size of nn_top_points. */
+inline constexpr uint32_t top_points_workgroup = 64;
 
 /** @brief nn_conv1d flag bit: add the bias. */
 inline constexpr uint32_t conv1d_flag_bias = 1;
@@ -65,6 +97,47 @@ struct Conv1dPC {
     uint32_t pad;
     uint32_t flags;
     uint32_t dilation;
+};
+
+/** @brief Push constants of nn_conv2d. Flags are those of nn_conv1d: bit 0 adds the bias, bits 2 and 3 pick the output activation. */
+struct Conv2dPC {
+    uint64_t src;
+    uint64_t weights;
+    uint64_t bias;
+    uint64_t dst;
+    uint32_t batch;
+    uint32_t c_in;
+    uint32_t h_in;
+    uint32_t w_in;
+    uint32_t c_out;
+    uint32_t h_out;
+    uint32_t w_out;
+    uint32_t kernel_h;
+    uint32_t kernel_w;
+    uint32_t stride;
+    uint32_t pad;
+    uint32_t flags;
+    uint32_t dilation;
+    uint32_t groups;
+};
+
+/** @brief Push constants of nn_linear. Flags are those of nn_conv1d: bit 0 adds the bias, bits 2 and 3 pick the output activation. */
+struct LinearPC {
+    uint64_t src;
+    uint64_t weights;
+    uint64_t bias;
+    uint64_t dst;
+    uint32_t m;
+    uint32_t n;
+    uint32_t k;
+    uint32_t flags;
+};
+
+/** @brief Push constants of nn_softmax_rows. */
+struct SoftmaxRowsPC {
+    uint64_t data;
+    uint32_t rows;
+    uint32_t extent;
 };
 
 /** @brief Push constants of nn_frame_audio. */
@@ -147,10 +220,15 @@ struct AttentionScoresPC {
     uint64_t q;
     uint64_t k;
     uint64_t scores;
+    uint64_t bias;
     uint32_t heads;
     uint32_t dim;
-    uint32_t time;
+    uint32_t queries;
+    uint32_t keys;
+    uint32_t group;
+    uint32_t flags;
     float scale;
+    uint32_t reserved;
 };
 
 /** @brief Push constants of nn_softmax. */
@@ -169,7 +247,9 @@ struct AttentionMixPC {
     uint64_t dst;
     uint32_t heads;
     uint32_t dim;
-    uint32_t time;
+    uint32_t queries;
+    uint32_t keys;
+    uint32_t group;
     uint32_t reserved;
 };
 
@@ -199,15 +279,169 @@ struct ReducePC {
     uint32_t reserved;
 };
 
+/** @brief Push constants of nn_columns. */
+struct ColumnsPC {
+    uint64_t src;
+    uint64_t addend;
+    uint64_t dst;
+    uint32_t rows;
+    uint32_t count;
+    uint32_t src_columns;
+    uint32_t dst_columns;
+    uint32_t src_offset;
+    uint32_t src_step;
+    uint32_t dst_offset;
+    uint32_t dst_step;
+    uint32_t repeat;
+    uint32_t period;
+};
+
+/** @brief Push constants of nn_resize. */
+struct ResizePC {
+    uint64_t src;
+    uint64_t addend;
+    uint64_t dst;
+    uint32_t channels;
+    uint32_t height;
+    uint32_t width;
+    uint32_t out_height;
+    uint32_t out_width;
+    uint32_t flags;
+};
+
+/** @brief Push constants of nn_max_pool. */
+struct MaxPoolPC {
+    uint64_t src;
+    uint64_t dst;
+    uint32_t channels;
+    uint32_t height;
+    uint32_t width;
+    uint32_t out_height;
+    uint32_t out_width;
+    uint32_t kernel;
+    uint32_t stride;
+    uint32_t pad;
+};
+
+/** @brief Push constants of nn_pixel_shuffle. */
+struct PixelShufflePC {
+    uint64_t src;
+    uint64_t addend;
+    uint64_t dst;
+    uint32_t channels;
+    uint32_t height;
+    uint32_t width;
+    uint32_t factor;
+    uint32_t flags;
+    uint32_t reserved;
+};
+
+/** @brief Push constants of nn_sample_points. */
+struct SamplePointsPC {
+    uint64_t src;
+    uint64_t points;
+    uint64_t dst;
+    uint32_t channels;
+    uint32_t height;
+    uint32_t width;
+    uint32_t count;
+};
+
+/** @brief Push constants of nn_top_points. */
+struct TopPointsPC {
+    uint64_t scores;
+    uint64_t points;
+    uint32_t rows;
+    uint32_t height;
+    uint32_t width;
+    uint32_t keep;
+};
+
+/** @brief Push constants of nn_refine_peaks. */
+struct RefinePeaksPC {
+    uint64_t scores;
+    uint64_t points;
+    uint64_t dst;
+    uint32_t rows;
+    uint32_t height;
+    uint32_t width;
+    uint32_t reserved;
+};
+
+/** @brief Push constants of nn_deform_attention. */
+struct DeformAttentionPC {
+    uint64_t value;
+    uint64_t offsets;
+    uint64_t logits;
+    uint64_t reference;
+    uint64_t dst;
+    uint32_t heads;
+    uint32_t dim;
+    uint32_t queries;
+    uint32_t values;
+    uint32_t levels;
+    uint32_t points;
+    std::array<uint32_t, 8> extent;
+};
+
+/** @brief Push constants of nn_bin_expectation. */
+struct BinExpectationPC {
+    uint64_t src;
+    uint64_t dst;
+    uint32_t bins;
+    uint32_t count;
+    float first;
+    float step_size;
+    float floor_weight;
+    uint32_t reserved;
+};
+
+/** @brief Push constants of nn_feature_sum. */
+struct FeatureSumPC {
+    uint64_t src;
+    uint64_t sum;
+    uint32_t channels;
+    uint32_t count;
+    uint32_t stride;
+    uint32_t first;
+};
+
+/** @brief Push constants of nn_feature_departure. */
+struct FeatureDeparturePC {
+    uint64_t src;
+    uint64_t sum;
+    uint64_t dst;
+    uint32_t channels;
+    uint32_t width;
+    uint32_t height;
+    uint32_t stride;
+    uint32_t reach;
+    uint32_t reserved;
+};
+
+static_assert(sizeof(FeatureSumPC) == 32);
+static_assert(sizeof(FeatureDeparturePC) == 48);
+static_assert(sizeof(BinExpectationPC) == 40);
+static_assert(sizeof(ColumnsPC) == 64);
+static_assert(sizeof(ResizePC) == 48);
+static_assert(sizeof(MaxPoolPC) == 48);
+static_assert(sizeof(PixelShufflePC) == 48);
+static_assert(sizeof(SamplePointsPC) == 40);
+static_assert(sizeof(TopPointsPC) == 32);
+static_assert(sizeof(RefinePeaksPC) == 40);
+static_assert(sizeof(DeformAttentionPC) == 96);
 static_assert(sizeof(MapPC) == 48);
 static_assert(sizeof(ReducePC) == 40);
 static_assert(sizeof(Conv1dPC) == 72);
+static_assert(sizeof(Conv2dPC) == 88);
+static_assert(sizeof(LinearPC) == 48);
+static_assert(sizeof(SoftmaxRowsPC) == 16);
 static_assert(sizeof(GroupedConv1dPC) == 72);
 static_assert(sizeof(NormalizePC) == 64);
 static_assert(sizeof(AddPC) == 32);
-static_assert(sizeof(AttentionScoresPC) == 40);
+static_assert(sizeof(AttentionScoresPC) == 64);
 static_assert(sizeof(SoftmaxPC) == 24);
-static_assert(sizeof(AttentionMixPC) == 40);
+static_assert(sizeof(AttentionMixPC) == 48);
 static_assert(sizeof(FrameAudioPC) == 32);
 static_assert(sizeof(MagnitudePC) == 32);
 static_assert(sizeof(LstmPC) == 64);

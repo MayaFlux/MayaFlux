@@ -27,11 +27,8 @@ namespace MayaFlux::Kinesis::Vision {
  * Backed by today's VisionOp catalog: FindElements, TrackObjects,
  * DetectFeatures, DetectEdges, EstimateMotion, MeasureAppearance.
  *
- * Named but not yet backed by any VisionOp; resolving one of these is
- * expected to fail clearly until a supporting op exists, the same way
- * VisionGpuExecutor::config() returns INVALID_SHADER for an op with no
- * GPU implementation rather than omitting the op: Classify, EstimateDepth,
- * DetectAnomaly, Register.
+ * Backed by a learned model lane rather than a VisionOp: Classify, Embed,
+ * EstimateDepth and DetectAnomaly. They need weights.
  */
 enum class VisionIntent : uint32_t {
     NONE = 0U,
@@ -60,22 +57,28 @@ enum class VisionIntent : uint32_t {
     /// independent of anything found in it.
     MeasureAppearance = 1U << 5U,
 
-    /// Assign a label to a detected region or the whole frame. No backing
-    /// VisionOp exists yet; needs a learned-model op.
+    /// Name what the whole frame shows, as the best labels of a fixed
+    /// vocabulary with their probabilities. Run by the learned model lane.
     Classify = 1U << 6U,
 
-    /// Per-pixel depth or disparity. No backing VisionOp exists yet; a
-    /// different output shape entirely from every flag above it.
+    /// How far from the camera each part of the frame is, as a field over it,
+    /// estimated from the one frame. Run by the learned model lane.
     EstimateDepth = 1U << 7U,
 
-    /// Flag departure from a learned or authored baseline. No backing
-    /// VisionOp exists yet; needs a reference/baseline concept VisionOp
-    /// has no notion of today.
+    /// How far each part of the frame is from what was usually there, as a
+    /// field over it and its peak. The baseline is learned from the first
+    /// frames. Run by the learned model lane.
     DetectAnomaly = 1U << 8U,
 
-    /// Align two or more frames into a common reference. No backing
-    /// VisionOp exists yet; the only flag here whose input is plural.
+    /// Align two or more frames into a common reference. The only flag here
+    /// whose input is plural.
     Register = 1U << 9U,
+
+    /// A learned description of the frame: one feature vector for the frame
+    /// and one for every patch of it, to compare, cluster or follow. Run by
+    /// the learned model lane. MeasureAppearance is the photometric
+    /// counterpart.
+    Embed = 1U << 10U,
 };
 
 MF_BITMASK_OPERATORS(VisionIntent)

@@ -6,12 +6,12 @@
  * @file ConnectedComponents.hpp
  * @brief Connected component labelling on normalised float masks.
  *
- * Pure functions. No MayaFlux type dependencies.
+ * Pure functions.
  *
  * ## Conventions
  * - Input masks are single-channel float where >= 0.5f is foreground
  * - Label 0 is background; component labels start at 1
- * - BoundingBox coordinates are normalised to [0, 1]
+ * - Box coordinates are normalised to [0, 1]
  * - 8-connectivity is used throughout
  */
 
@@ -22,7 +22,7 @@ namespace MayaFlux::Kinesis::Vision {
  */
 struct ComponentResult {
     std::vector<uint32_t> label_map; ///< Per-pixel labels; CPU executor output is empty unless export_labels is set.
-    std::vector<BoundingBox> boxes; ///< One BoundingBox per component, label 1..count.
+    std::vector<AABB2D> boxes; ///< One rectangle per component in normalised image coordinates, component i being label i + 1.
     uint32_t count; ///< Number of components found.
     bool truncated { false };
 };
@@ -34,7 +34,7 @@ struct ComponentResult {
  * labels and records equivalences. Second pass resolves equivalences and
  * relabels to a compact 1..count range.
  *
- * BoundingBox per component is computed during the second pass.
+ * One rectangle per component is computed during the second pass.
  * Coordinates are normalised by w and h to [0, 1].
  *
  * @param mask Single-channel float span, size must be w * h.

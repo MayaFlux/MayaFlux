@@ -236,11 +236,15 @@ namespace {
     std::optional<Cloud> recorded_cloud(const std::shared_ptr<Buffers::RecordedGeometryBuffer>& buffer)
     {
         const auto frame = buffer->current_frame();
-        if (!frame || frame->positions.empty()) {
+        if (!frame) {
+            return std::nullopt;
+        }
+        auto positions = frame->vertices | std::views::transform(&Kakshya::Vertex::position) | std::ranges::to<std::vector>();
+        if (positions.empty()) {
             return std::nullopt;
         }
 
-        Cloud cloud { .positions = frame->positions, .clusters = Kakshya::spatial_cluster_ids(*frame) };
+        Cloud cloud { .positions = std::move(positions), .clusters = Kakshya::spatial_cluster_ids(*frame) };
         const size_t drawn = std::min<size_t>(cloud.positions.size(), buffer->capacity());
         cloud.positions.resize(drawn);
         cloud.clusters.resize(std::min(cloud.clusters.size(), drawn));
