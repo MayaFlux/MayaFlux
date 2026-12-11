@@ -5,6 +5,7 @@
     {
       "id": "silero_vad",
       "description": "Silero voice activity detection network at 16 kHz, used by VadAnalyzer.",
+      "tags": ["audio", "speech"],
       "source": {
         "kind": "git",
         "repo": "https://github.com/snakers4/silero-vad",
@@ -30,6 +31,7 @@
     {
       "id": "hubert_phoneme_en",
       "description": "HuBERT base network fine tuned for English phoneme recognition at 16 kHz, used by PhonemeAnalyzer.",
+      "tags": ["audio", "speech"],
       "source": {
         "kind": "url"
       },
@@ -67,6 +69,7 @@
     {
       "id": "swiftf0",
       "description": "SwiftF0 monophonic pitch network at 16 kHz.",
+      "tags": ["audio", "pitch"],
       "source": {
         "kind": "git",
         "repo": "https://github.com/lars76/swift-f0-training",
@@ -92,6 +95,7 @@
     {
       "id": "dinov2_vits14",
       "description": "DINOv2 ViT-S/14 distilled visual backbone (21M parameters) with its linear classification and segmentation heads and the multi-scale segmentation heads, for native Vision inference.",
+      "tags": ["vision", "tracking"],
       "source": {
         "kind": "url"
       },
@@ -171,6 +175,7 @@
     {
       "id": "ade20k_labels",
       "description": "The names of the 150 ADE20K classes in the order the DINOv2 ADE20K heads score them, read by read_label_names.",
+      "tags": ["vision"],
       "source": {
         "kind": "url"
       },
@@ -196,6 +201,7 @@
     {
       "id": "material_design_icons",
       "description": "Material Design Icons as a font, the icons of the Voiced editor's buttons, found by Portal::Text::load_icon_font. Optional: a button shows its word where there is no icon font.",
+      "tags": ["fonts"],
       "source": {
         "kind": "url"
       },
@@ -221,6 +227,7 @@
     {
       "id": "material_symbols",
       "description": "Material Symbols (outlined, variable) as a font, taken by Portal::Text::load_icon_font when Material Design Icons is not there. Optional.",
+      "tags": ["fonts"],
       "source": {
         "kind": "url"
       },
@@ -246,6 +253,7 @@
     {
       "id": "trackon2_dinov2",
       "description": "Track-On2 online point tracker over a DINOv2 ViT-S, used by VisionAnalyzer to track points by appearance. It needs the dinov2_vits14 asset for the backbone.",
+      "tags": ["vision", "tracking"],
       "source": {
         "kind": "url"
       },
@@ -271,6 +279,7 @@
     {
       "id": "vitpose_plus_small",
       "description": "ViTPose++ small body pose network, used by PoseAnalyzer. Apache-2.0 as published. Its training data includes COCO-WholeBody, whose terms are research and non commercial only; the licence tag does not address training data.",
+      "tags": ["vision", "pose"],
       "source": {
         "kind": "url"
       },
