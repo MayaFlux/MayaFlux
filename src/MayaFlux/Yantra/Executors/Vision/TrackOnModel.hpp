@@ -146,6 +146,15 @@ public:
      */
     [[nodiscard]] std::vector<float> features(uint32_t plane);
 
+    /**
+     * @brief The device buffer of the latest frame's feature planes, one after another.
+     *
+     * Every plane is 256 channels of rows of cells, channel after channel, float32. Planes 0 to 3 are strides
+     * 4, 8, 16 and 32 and the last the merged stride 4 plane, as features() numbers them. It is overwritten
+     * by the next frame.
+     */
+    [[nodiscard]] SharedSlot feature_buffer();
+
 private:
     struct Impl;
     std::unique_ptr<Impl> m_impl;

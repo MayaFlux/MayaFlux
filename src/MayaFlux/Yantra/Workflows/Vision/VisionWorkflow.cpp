@@ -5,6 +5,8 @@
 #include "MayaFlux/Buffers/Textures/TextureArrayBuffer.hpp"
 #include "MayaFlux/IO/IOManager.hpp"
 #include "MayaFlux/Kakshya/Source/CameraContainer.hpp"
+#include "MayaFlux/Kakshya/Source/TextureContainer.hpp"
+#include "MayaFlux/Kakshya/Utils/ContainerUtils.hpp"
 #include "MayaFlux/Kakshya/Utils/DataUtils.hpp"
 #include "MayaFlux/Kriya/BroadcastEvents.hpp"
 #include "MayaFlux/Kriya/BufferPipeline.hpp"
@@ -49,18 +51,32 @@ namespace {
     }
 
     /**
-     * @brief @p source carrying @p analysis and the frame @p image it was
-     *        taken on.
+     * @brief The frame @p image as a container, or @p source when the image is not one a container can hold.
+     */
+    std::shared_ptr<Kakshya::SignalSourceContainer> framed(
+        const std::shared_ptr<Kakshya::SignalSourceContainer>& source,
+        const std::shared_ptr<Core::VKImage>& image)
+    {
+        if (const auto held = Kakshya::TextureContainer::holding(image))
+            return held;
+        return source;
+    }
+
+    /**
+     * @brief The frame @p image it was taken on, carrying @p analysis.
+     *
+     * The frame is the container, held where it was drawn. @p source stands in when the image
+     * cannot be held.
      */
     VisionIO analyzed_frame(
         const std::shared_ptr<Kakshya::SignalSourceContainer>& source,
         const Kinesis::Vision::VisionAnalysis& analysis,
         const std::shared_ptr<Core::VKImage>& image)
     {
-        VisionIO frame { source };
-        frame.set_container(source);
+        const auto container = framed(source, image);
+        VisionIO frame { container };
+        frame.set_container(container);
         frame.facets.set(analysis);
-        frame.facets.set(Kinesis::Vision::vision_frame(), image);
         return frame;
     }
 
@@ -328,8 +344,8 @@ namespace {
             if (!image)
                 continue;
 
-            VisionIO frame = source ? VisionIO { source, source } : VisionIO {};
-            frame.facets.set(Kinesis::Vision::vision_frame(), image);
+            const auto container = framed(source, image);
+            VisionIO frame = container ? VisionIO { container, container } : VisionIO {};
             frame.facets.set(matrix->analyze(image));
             if (!matrix->extractor())
                 continue;
@@ -519,7 +535,7 @@ Kriya::ChimeraBuilder VisionWorkflow::process_to_stream(const WorkflowStreamConf
     start(config.source, frames, config.live.value_or(LiveConfig {}), config.matrix, name,
         [matrix = config.matrix, record = config.record](const VisionIO& frame) {
             const auto* analysis = frame.facets.get<Kinesis::Vision::VisionAnalysis>();
-            const auto image = frame.facets.get(Kinesis::Vision::vision_frame());
+            const auto image = Kakshya::to_image(frame.get_container());
             if (!analysis || !image)
                 return;
 

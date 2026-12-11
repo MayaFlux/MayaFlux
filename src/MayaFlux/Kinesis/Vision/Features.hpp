@@ -1,6 +1,7 @@
 #pragma once
 
 #include "MayaFlux/Kinesis/Spatial/Bounds.hpp"
+#include "MayaFlux/Transitive/Reflect/Describe.hpp"
 
 namespace MayaFlux::Core {
 class VKImage;
@@ -43,6 +44,8 @@ struct BoundingBox {
         };
     }
 };
+
+MF_DESCRIBE(BoundingBox)
 
 /**
  * @brief Closed contour extracted from a binary mask.
@@ -106,3 +109,4 @@ struct SnapshotEntry {
 };
 
 } // namespace MayaFlux::Kinesis::Vision
+#include "Features.describe.hpp"

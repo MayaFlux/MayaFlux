@@ -1,5 +1,6 @@
 #pragma once
 
+#include "MayaFlux/Transitive/Reflect/Describe.hpp"
 #include "ConnectedComponents.hpp"
 #include "Features.hpp"
 #include "Gradient.hpp"
@@ -20,6 +21,7 @@ struct GpuBufferHandle;
 }
 namespace MayaFlux::Kakshya {
 class MeshAssemblyContainer;
+class TensorContainer;
 }
 namespace MayaFlux::Kinesis::Vision {
 
@@ -141,6 +143,13 @@ struct ImageOutputs {
 struct ClassifyAnalysis {
     LabelVocabulary vocabulary { LabelVocabulary::ImageNet1k };
     std::vector<std::pair<uint32_t, float>> top;
+    /**
+     * @brief The head's score of every class, a float32 tensor named "class_scores" of shape [label count].
+     *
+     * Held on the device and read when first used. It belongs to the model, so a later run of
+     * the lane overwrites it. Null when the scores could not be held.
+     */
+    std::shared_ptr<Kakshya::TensorContainer> scores;
 };
 
 /**
@@ -148,17 +157,17 @@ struct ClassifyAnalysis {
  *
  * embedding is a float32 tensor named "embedding" of shape [2 * width]: the frame's
  * class token followed by the mean of its patch tokens. It is empty only when the tensor
- * could not be built. The patch features stay on the device in patches,
- * width values for each of the grid_w * grid_h + 1 tokens, token 0 being the
- * class token, laid out as one row for each feature and one column for each
- * token. Patch i of the grid, counted along its rows from the top left, is token
- * i + 1. A patch covers the same share of the frame wherever the frame is
- * resized to: its normalised extent is 1 / grid_w across and 1 / grid_h down.
- * patches is valid until the model runs again.
+ * could not be built. The patch features stay on the device in patches, a float32
+ * tensor named "patches" of shape [width, grid_w * grid_h + 1]: one row for each
+ * feature and one column for each token, token 0 being the class token. Patch i of
+ * the grid, counted along its rows from the top left, is token i + 1. A patch covers
+ * the same share of the frame wherever the frame is resized to: its normalised extent
+ * is 1 / grid_w across and 1 / grid_h down. patches is read when first used and
+ * belongs to the model, so a later run overwrites it. Null unless the query kept patches.
  */
 struct EmbedAnalysis {
     std::optional<Kakshya::TensorData> embedding;
-    std::shared_ptr<Portal::Graphics::GpuBufferHandle> patches;
+    std::shared_ptr<Kakshya::TensorContainer> patches;
     uint32_t width { 0 };
     uint32_t grid_w { 0 };
     uint32_t grid_h { 0 };
@@ -187,15 +196,17 @@ struct Pose {
 /**
  * @brief How one pose moves. A value is empty when it cannot be measured, as for a joint that is not visible.
  *
- * velocity is in normalised frame units per second. angle is in radians, signed,
- * measured in pixels at the middle joint of each of angle_joints, and
- * angle_rate in radians per second.
+ * Motion is per frame: velocity is in normalised frame units from one frame to the next. angle
+ * is in radians, signed, measured in pixels at the middle joint of each of angle_joints, and
+ * angle_rate in radians from one frame to the next.
  */
 struct PoseMotion {
     std::array<std::optional<glm::vec2>, joint_count> velocity {};
     std::array<std::optional<float>, angle_count> angle {};
     std::array<std::optional<float>, angle_count> angle_rate {};
 };
+
+MF_DESCRIBE(PoseMotion)
 
 /**
  * @brief What a pose operation found beside the people themselves, which are in the frame's
@@ -204,6 +215,15 @@ struct PoseMotion {
 struct PoseAnalysis {
     std::vector<PoseMotion> motion;
     glm::uvec2 frame_size {};
+    /**
+     * @brief The joint heatmaps of every crop the model read, a float32 tensor named "heatmaps" of shape
+     *        [crops, joints, rows, columns].
+     *
+     * A crop is a candidate box, so the crops are not always the people that were kept. Held on the
+     * device and read when first used. It belongs to the model, so the next run overwrites it. Null when
+     * nothing was read.
+     */
+    std::shared_ptr<Kakshya::TensorContainer> heatmaps;
 };
 
 /**
@@ -285,6 +305,10 @@ struct VisionResult {
      * @brief Output of a learned model lane's description of the frame, or empty.
      */
     std::optional<EmbedAnalysis> embed;
+    /**
+     * @brief The scores of a class mask's head, as VisionAnalysis::class_scores holds them, or null.
+     */
+    std::shared_ptr<Kakshya::TensorContainer> class_scores;
     uint32_t w { 0 };
     uint32_t h { 0 };
     VisionStatus status { VisionStatus::COMPLETE };
@@ -464,3 +488,4 @@ using CpuVisionPass = VisionPass<size_t>;
 using GpuVisionPass = VisionPass<std::shared_ptr<Core::VKImage>>;
 
 } // namespace MayaFlux::Kinesis::Vision
+#include "VisionContext.describe.hpp"

@@ -110,10 +110,14 @@ void VisionMatrix::extract(const Kinesis::Vision::VisionAnalysis& analysis, cons
     if (!image || !extractor())
         return;
 
+    const auto held = Kakshya::TextureContainer::holding(image);
+    if (!held)
+        return;
+
     Datum<std::shared_ptr<Kakshya::MeshAssemblyContainer>> input;
     input.data = analysis.assembly;
+    input.set_container(held);
     input.facets.set(analysis);
-    input.facets.set(Kinesis::Vision::vision_frame(), image);
 
     const auto output = with(std::move(input))
                             .then<VisionExtractor, std::shared_ptr<Kakshya::SignalSourceContainer>>("extract")

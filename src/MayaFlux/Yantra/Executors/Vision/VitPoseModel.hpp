@@ -2,6 +2,7 @@
 
 #include "MayaFlux/Kakshya/NDData/Tensor.hpp"
 #include "MayaFlux/Kinesis/Vision/Skeleton.hpp"
+#include "MayaFlux/Yantra/Executors/GpuResourceManager.hpp"
 
 /**
  * @file VitPoseModel.hpp
@@ -97,6 +98,14 @@ public:
      * @throws std::out_of_range When the latest run had no such person.
      */
     [[nodiscard]] std::vector<float> heatmaps(uint32_t person);
+
+    /**
+     * @brief The device buffer of the latest run's heatmaps, every person's in turn.
+     *
+     * Each person has joint_count maps of heatmap_height rows of heatmap_width cells, float32, joint
+     * after joint. It follows the model when the number of people grows and is overwritten by the next run.
+     */
+    [[nodiscard]] SharedSlot heatmap_buffer();
 
 private:
     struct Impl;

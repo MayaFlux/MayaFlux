@@ -1270,6 +1270,11 @@ std::optional<std::vector<Kinesis::Vision::TrackResult>> TrackOnModel::collect(f
     return tracks;
 }
 
+SharedSlot TrackOnModel::feature_buffer()
+{
+    return m_impl->context->shared_slot(0, Features);
+}
+
 std::vector<float> TrackOnModel::features(uint32_t plane)
 {
     if (plane >= feature_planes) {

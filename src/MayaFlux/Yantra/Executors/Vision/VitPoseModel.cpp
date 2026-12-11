@@ -456,6 +456,11 @@ std::optional<std::vector<VitPoseModel::Joints>> VitPoseModel::collect()
     return out;
 }
 
+SharedSlot VitPoseModel::heatmap_buffer()
+{
+    return m_impl->context->shared_slot(0, Heatmaps);
+}
+
 std::vector<float> VitPoseModel::heatmaps(uint32_t person)
 {
     if (person >= m_impl->people) {

@@ -3,7 +3,9 @@
 #include "MayaFlux/Kinesis/Vision/VisionAssembly.hpp"
 #include "WeightFile.hpp"
 
+#include "MayaFlux/Kakshya/Source/TextureContainer.hpp"
 #include "MayaFlux/Kakshya/Utils/ContainerUtils.hpp"
+#include "MayaFlux/Yantra/Executors/SharedSeries.hpp"
 
 namespace MayaFlux::Yantra {
 
@@ -145,7 +147,12 @@ Kinesis::Vision::VisionAnalysis PoseAnalyzer::finish()
     const auto people = m_follower.accept(run.candidates, found, run.settings.min_joints, run.settings.follow_margin);
     run.analysis.assembly = Kinesis::Vision::without_vision_poses(run.analysis.assembly);
     Kinesis::Vision::add_vision_poses(*run.analysis.assembly, people);
-    run.analysis.pose = Kinesis::Vision::PoseAnalysis { .motion = {}, .frame_size = run.frame };
+    std::shared_ptr<Kakshya::TensorContainer> heatmaps;
+    if (!read.empty()) {
+        heatmaps = shared_tensor(m_model->heatmap_buffer(),
+            { read.size(), Kinesis::Vision::joint_count, VitPoseModel::heatmap_height, VitPoseModel::heatmap_width }, "heatmaps");
+    }
+    run.analysis.pose = Kinesis::Vision::PoseAnalysis { .motion = {}, .frame_size = run.frame, .heatmaps = std::move(heatmaps) };
     return std::move(run.analysis);
 }
 
@@ -190,10 +197,11 @@ PoseAnalyzer::output_type PoseAnalyzer::analyze_implementation(const input_type&
         analysis.assembly = input.data;
     }
 
-    std::shared_ptr<Core::VKImage> image = input.facets.get(Kinesis::Vision::vision_frame());
-    if (const auto source = input.get_container(); !image && source) {
+    std::shared_ptr<Core::VKImage> image;
+    if (const auto source = input.get_container()) {
+        const auto texture = std::dynamic_pointer_cast<Kakshya::TextureContainer>(source);
         const size_t index = analysis.layer.value_or(config<PoseAnalyzerConfig>().frame_index);
-        image = Kakshya::to_image(source, index);
+        image = Kakshya::to_image(source, texture && texture->get_layer_count() > 1 ? index : 0);
     }
     if (!image) {
         MF_ERROR(Journal::Component::Yantra, Journal::Context::ComputeMatrix, "PoseAnalyzer: no frame to analyze");

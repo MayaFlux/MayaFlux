@@ -19,7 +19,6 @@ struct Description<::MayaFlux::Yantra::PoseMotionAnalyzerConfig> {
             Member<&::MayaFlux::Yantra::PoseMotionAnalyzerConfig::classification_enabled> { "classification_enabled" },
             Member<&::MayaFlux::Yantra::PoseMotionAnalyzerConfig::model> { "model" },
             Member<&::MayaFlux::Yantra::PoseMotionAnalyzerConfig::window> { "window" },
-            Member<&::MayaFlux::Yantra::PoseMotionAnalyzerConfig::frame_interval> { "frame_interval" },
         };
     }
 };

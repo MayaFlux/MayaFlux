@@ -25,11 +25,6 @@ struct PoseMotionAnalyzerConfig : AnalyzerConfig {
     Kinesis::Stochastic::EstimateModel model { Kinesis::Stochastic::EstimateModel::TREND };
     /** Frames the smoothing looks back over. 1 smooths nothing. */
     uint32_t window { 5 };
-    /**
-     * Seconds from one frame to the next, for a finite source. 0 measures the
-     * time between calls. A negative value measures no motion.
-     */
-    double frame_interval { 0.0 };
 };
 
 MF_DESCRIBE(PoseMotionAnalyzerConfig)
@@ -38,7 +33,9 @@ MF_DESCRIBE(PoseMotionAnalyzerConfig)
  * @class PoseMotionAnalyzer
  * @brief Fills VisionAnalysis::pose motion from the people of successive frames' assemblies.
  *
- * It follows each Pose::id on its own, so it chains after PoseAnalyzer. A joint
+ * Time is the frame: every call is one step of the model, so velocities and angle rates are per frame
+ * whatever the source's rate, and a frame's motion does not depend on when the call was made. It follows
+ * each Pose::id on its own, so it chains after PoseAnalyzer. A joint
  * that is not visible has no motion and starts again when it returns, as does
  * everyone when the frame size changes. A person's first frame has angles and
  * no velocity. Host math, a few dozen numbers a person.
@@ -84,7 +81,6 @@ private:
     MAYAFLUX_API output_type analyze_implementation(const input_type& input) override;
 
     std::unordered_map<uint32_t, Person> m_people;
-    std::optional<std::chrono::steady_clock::time_point> m_last;
     glm::uvec2 m_frame {};
 };
 

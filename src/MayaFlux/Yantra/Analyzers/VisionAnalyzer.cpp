@@ -6,6 +6,7 @@
 #include "MayaFlux/Kakshya/Source/TextureContainer.hpp"
 #include "MayaFlux/Kakshya/Utils/ContainerUtils.hpp"
 #include "MayaFlux/Kakshya/Utils/DataUtils.hpp"
+#include "MayaFlux/Yantra/Executors/SharedSeries.hpp"
 #include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
 
 namespace MayaFlux::Yantra {
@@ -129,15 +130,18 @@ namespace {
         }
 
         if (result.flow) {
-            analysis.estimate_motion = result.flow;
+            analysis.estimate_motion = Kakshya::TextureContainer::holding(result.flow);
             analysis.motion_activity = result.motion_energy;
         }
 
         if (result.images.canny)
-            analysis.detect_edges = result.images.canny;
+            analysis.detect_edges = Kakshya::TextureContainer::holding(result.images.canny);
 
         if (result.images.class_map)
-            analysis.class_map = result.images.class_map;
+            analysis.class_map = Kakshya::TextureContainer::holding(result.images.class_map);
+
+        if (result.class_scores)
+            analysis.class_scores = result.class_scores;
 
         if (result.classify)
             analysis.classify = result.classify;
@@ -544,13 +548,15 @@ Kinesis::Vision::VisionAnalysis VisionAnalyzer::analyze_vision(
     const std::shared_ptr<Kakshya::SignalSourceContainer>& source,
     size_t index)
 {
-    const auto image = Kakshya::to_image(source, index);
+    const auto texture = std::dynamic_pointer_cast<Kakshya::TextureContainer>(source);
+    const size_t layer = texture && texture->get_layer_count() > 1 ? index : 0;
+    const auto image = Kakshya::to_image(source, layer);
     if (!image)
         return {};
 
     auto analysis = analyze_resolved(image);
-    if (std::dynamic_pointer_cast<Kakshya::TextureContainer>(source))
-        analysis.layer = index;
+    if (texture)
+        analysis.layer = layer;
     return analysis;
 }
 
@@ -709,20 +715,28 @@ bool VisionAnalyzer::run_model_lane(
     Kinesis::Vision::VisionResult result;
     result.w = image->get_width();
     result.h = image->get_height();
-    if (step.classify)
+    if (step.classify) {
         result.classify = classify_from(m_model->class_scores(), step.classify->top_k);
+        result.classify->scores = shared_tensor(m_model->score_buffer(LabelVocabulary::ImageNet1k),
+            { Kinesis::Vision::label_count(LabelVocabulary::ImageNet1k) }, "class_scores");
+    }
     if (step.embed) {
         Kinesis::Vision::EmbedAnalysis embed;
         embed.embedding = Kakshya::TensorData::from_values<float>(m_model->embedding(), { 2ULL * m_model->width() }, "embedding");
         if (step.embed->keep_patches)
-            embed.patches = m_model->token_handle();
+            embed.patches = shared_tensor(m_model->token_buffer(),
+                { m_model->width(), DinoV2Model::tokens(m_model_w, m_model_h) }, "patches");
         embed.width = m_model->width();
         embed.grid_w = m_model->grid_width();
         embed.grid_h = m_model->grid_height();
         result.embed = std::move(embed);
     }
-    if (step.class_mask)
+    if (step.class_mask) {
+        const auto vocabulary = step.class_mask->vocabulary;
         result.images.class_map = class_map_for(*step.class_mask);
+        result.class_scores = shared_tensor(m_model->score_buffer(vocabulary),
+            { Kinesis::Vision::label_count(vocabulary), DinoV2Model::tokens(m_model_w, m_model_h) }, "class_scores");
+    }
     results.push_back(std::move(result));
     return true;
 }
@@ -976,7 +990,7 @@ Kinesis::Vision::VisionAnalysis VisionAnalyzer::assemble(
 
         const auto& find = config<VisionAnalyzerConfig>().query.find_elements;
         if (analysis.class_map && find && find->segmentation.space == Kinesis::Vision::SegmentationSpace::ClassMask) {
-            auto classes = compute_classes(raw_boxes.size(), analysis.class_map, find->segmentation.classes.vocabulary);
+            auto classes = compute_classes(raw_boxes.size(), analysis.class_map->to_image(0), find->segmentation.classes.vocabulary);
             std::ranges::move(classes, std::back_inserter(values));
         }
 
@@ -1018,9 +1032,7 @@ Kinesis::Vision::VisionAnalysis VisionAnalyzer::assemble(
 VisionAnalyzer::output_type VisionAnalyzer::analyze_implementation(const input_type& input)
 {
     Kinesis::Vision::VisionAnalysis analysis;
-    if (const auto image = input.facets.get(Kinesis::Vision::vision_frame())) {
-        analysis = analyze_vision(image);
-    } else if (input.data) {
+    if (input.data) {
         analysis = analyze_vision(input.data, config<VisionAnalyzerConfig>().frame_index);
     } else {
         MF_ERROR(Journal::Component::Yantra, Journal::Context::ComputeMatrix, "VisionAnalyzer: missing container");

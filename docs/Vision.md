@@ -477,13 +477,16 @@ The rest of an analysis, one field per active intent:
 | `track_objects` | `centroid`, `velocity`, `bounds`, `mean_speed_px`, `mean_age`, `max_age`, `tracked_count`, `lost_count` |
 | `detect_features` | `centroid`, `bounds`, `mean_response` |
 | `measure_appearance` | `gradient` (a `FieldSample`), a 256-bin `histogram`, `mean_brightness` |
-| `detect_edges`, `estimate_motion` | The Canny and flow images themselves |
-| `classify` | `top`: the best classes as (class, probability) pairs, most likely first |
-| `embed` | `embedding`, a float32 tensor of the frame's vector, the patch features on the device, and the patch grid |
-| `class_map` | The image of a class mask: what the model says of each pixel |
+| `detect_edges`, `estimate_motion` | The Canny and flow images, each held in a texture container where it was drawn, so `to_image()` gives the image itself |
+| `classify` | `top`: the best classes as (class, probability) pairs, most likely first, and `scores`, the head's score of every class as a held tensor |
+| `embed` | `embedding`, a float32 tensor of the frame's vector, `patches`, the patch features as a held tensor of shape `[width, tokens]`, and the patch grid |
+| `class_map`, `class_scores` | The image of a class mask: what the model says of each pixel, held like the others, and the head's scores as a held tensor of shape `[classes, tokens]` |
+| `pose` | `motion` per person, and `heatmaps`, a held tensor of shape `[crops, joints, rows, columns]` |
 | `motion_activity` | A single number for how much is moving |
 
 The centroids, bounds and means are GPU reductions, not loops over a downloaded list.
+
+A held tensor stays on the device until the host asks for its values, and the model that made it overwrites it on its next run. The summaries are records, so a chain takes them as data: `chain.take(&VisionAnalysis::track_objects)` gives one Composite record, `take(&VisionAnalysis::pose, &PoseAnalysis::motion)` one per person, and `take(&VisionAnalysis::embed, &EmbedAnalysis::patches)` the patch tensor.
 
 You can steer which things count. `VisionAnalysisContext` narrows the tracked subject by region or by a track id that persists from frame to frame, and narrows feature detection to a region. The subject is whatever you decide it is: a previous result, a UI selection, another sensor.
 
@@ -615,7 +618,7 @@ for (const auto& [label, probability] : analysis.classify->top)
     std::cout << names[label] << " " << probability << "\n";
 ```
 
-**`Embed`** describes the frame as numbers. `analysis.embed->embedding` is a tensor of the frame's own vector (the class token, then the mean of the patch tokens). The feature of every patch stays on the device, so it can feed GPU work without a round trip; set `keep_patches` to `false` when you only need the frame's vector. Frames that look alike lie close together in it.
+**`Embed`** describes the frame as numbers. `analysis.embed->embedding` is a tensor of the frame's own vector (the class token, then the mean of the patch tokens). The feature of every patch stays on the device as the held tensor `analysis.embed->patches`, so it can feed GPU work without a round trip; set `keep_patches` to `false` when you only need the frame's vector. Frames that look alike lie close together in it.
 
 **A class mask** is a `FindElements` whose pixels come from what the model says rather than from a threshold. Pick a vocabulary of patch labels, `Voc2012` (21 classes, 15 is person) or `Ade20k` (150 scene classes), and the classes to keep; an empty list keeps every class.
 
@@ -637,7 +640,7 @@ The mask is the model's probability that a pixel is one of the classes, so a fix
 Two things differ from a colour threshold. The segmentation runs on the model's picture of the frame, so `analysis.class_map` and the label buffer have the model's size, not the camera's, and `mask` has to be given that size:
 
 ```cpp
-const auto map = analysis.class_map;
+const auto map = analysis.class_map->to_image(0);
 auto* executor = matrix->analyzer()->get_executor();
 const auto cutout = extractor->mask(*executor, image, analysis, map->get_width(), map->get_height());
 ```
@@ -706,9 +709,11 @@ One person is followed by default. For more, name boxes or take them from the
 analysis and raise `max_people`; the time grows with each one.
 
 **Motion** is in `analysis->pose->motion`, one entry for each pose: a velocity
-for each joint in frame units per second, the angles at elbows, shoulders, hips
-and knees in radians, and their rates. A value is empty when it cannot be
-measured. For a recorded source set `frame_interval` to its frame time.
+for each joint in frame units per frame, the angles at elbows, shoulders, hips
+and knees in radians, and their rates in radians per frame. A value is empty
+when it cannot be measured. Time is the frame, so a recorded source and a live
+one give the same numbers, and a velocity per second is the velocity times the
+source's frame rate.
 
 **The extractor** draws the skeleton with `Annotate`. Set `joints` in its config
 to make `Patches` and `SamplePoints` read the picture at those joints, and `Crop`

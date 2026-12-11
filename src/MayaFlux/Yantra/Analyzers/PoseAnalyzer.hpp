@@ -56,8 +56,8 @@ MF_DESCRIBE(PoseAnalyzerConfig)
  *
  * As an operation it takes the assembly as data and answers a new one holding
  * the same things with the people added, so it chains after VisionAnalyzer and
- * before VisionExtractor. The frame is the vision_frame facet or the Datum's
- * signal container. On its own it takes a Datum with no assembly. The
+ * before VisionExtractor. The frame is the Datum's signal container, which
+ * TextureContainer::holding makes of an image. On its own it takes a Datum with no assembly. The
  * model records on the compute queue, apart from rendering; the crop is cut on
  * the graphics queue and handed over on the device.
  */

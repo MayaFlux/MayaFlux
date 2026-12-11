@@ -788,7 +788,7 @@ std::shared_ptr<Core::VKImage> VisionExtractor::edges(
     auto& ctx = image_context();
     use_shader(ctx, "edge_select.comp.spv", k_wg_image, sizeof(EdgePC));
     ctx.stage_image(source);
-    ctx.stage_image_at(2, analysis.detect_edges, ElementType::IMAGE_SAMPLED, default_sampler());
+    ctx.stage_image_at(2, analysis.detect_edges->to_image(0), ElementType::IMAGE_SAMPLED, default_sampler());
     ctx.set_push_constants(EdgePC { .threshold = settings().edge_threshold, .out_w = source_w, .out_h = source_h });
     return dispatch_image(ctx, recording(), source_w, source_h);
 }
@@ -806,7 +806,7 @@ std::shared_ptr<Core::VKImage> VisionExtractor::motion_mask(
     auto& ctx = image_context();
     use_shader(ctx, "flow_mask.comp.spv", k_wg_image, sizeof(MotionPC));
     ctx.stage_image(source);
-    ctx.stage_image_at(2, analysis.estimate_motion, ElementType::IMAGE_SAMPLED, default_sampler());
+    ctx.stage_image_at(2, analysis.estimate_motion->to_image(0), ElementType::IMAGE_SAMPLED, default_sampler());
     ctx.set_push_constants(MotionPC {
         .min_speed = settings().min_speed, .min_confidence = settings().min_confidence,
         .out_w = source_w, .out_h = source_h });
@@ -906,15 +906,12 @@ VisionExtractor::output_type VisionExtractor::extract_implementation(const input
     output.facets = input.facets;
 
     if (makes_image(mode)) {
-        output.facets.erase(Kinesis::Vision::vision_frame());
         output.reset_container();
     } else if (source) {
         output.set_container(source);
     }
 
-    const auto supplied = input.facets.get(Kinesis::Vision::vision_frame());
-
-    if (!supplied && !source) {
+    if (!source) {
         MF_ERROR(Journal::Component::Yantra, Journal::Context::ComputeMatrix, "VisionExtractor: missing container");
         return output;
     }
@@ -928,7 +925,8 @@ VisionExtractor::output_type VisionExtractor::extract_implementation(const input
     if (input.data)
         analysis.assembly = input.data;
 
-    const auto image = supplied ? supplied : Kakshya::to_image(source, analysis.layer.value_or(0));
+    const auto texture = std::dynamic_pointer_cast<Kakshya::TextureContainer>(source);
+    const auto image = Kakshya::to_image(source, texture && texture->get_layer_count() > 1 ? analysis.layer.value_or(0) : 0);
     if (!image) {
         MF_ERROR(Journal::Component::Yantra, Journal::Context::ComputeMatrix, "VisionExtractor: could not resolve image from container");
         return output;

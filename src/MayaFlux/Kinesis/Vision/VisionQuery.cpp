@@ -4,12 +4,6 @@
 
 namespace MayaFlux::Kinesis::Vision {
 
-const Facet<std::shared_ptr<Core::VKImage>>& vision_frame()
-{
-    static const Facet<std::shared_ptr<Core::VKImage>> key;
-    return key;
-}
-
 namespace {
 
     VisionSequence find_elements_chain(const FindElementsParams& r)

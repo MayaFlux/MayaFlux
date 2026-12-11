@@ -17,6 +17,8 @@
 
 namespace MayaFlux::Kakshya {
 class MeshAssemblyContainer;
+class TensorContainer;
+class TextureContainer;
 }
 
 namespace MayaFlux::Kinesis::Vision {
@@ -128,7 +130,9 @@ struct MeasureAppearanceAnalysis {
  * tracks and people, laid out as VisionAssembly.hpp says and read
  * back with its vision_boxes() and the rest.
  *
- * detect_edges/estimate_motion are exactly VisionResult::images.canny/flow.
+ * detect_edges/estimate_motion are VisionResult::images.canny/flow, and class_map the class
+ * mask's map, each held where it was drawn in a texture container of its own, so they pass
+ * between operations as data. Drawing into the image again changes what the container holds.
  *
  * Contours arrive already sorted by area, largest first, when the caller set
  * FindContoursParams::max_contours > 0 on the query: that cap is driven by
@@ -155,10 +159,19 @@ struct VisionAnalysis {
     std::optional<EmbedAnalysis> embed;
     /** @brief Set by a pose operation, which adds the people to the assembly. */
     std::optional<PoseAnalysis> pose;
-    std::shared_ptr<Core::VKImage> detect_edges;
-    std::shared_ptr<Core::VKImage> estimate_motion;
+    std::shared_ptr<Kakshya::TextureContainer> detect_edges;
+    std::shared_ptr<Kakshya::TextureContainer> estimate_motion;
     /** @brief VisionResult::images.class_map of a FindElements class mask, valid until the model lane runs again. */
-    std::shared_ptr<Core::VKImage> class_map;
+    std::shared_ptr<Kakshya::TextureContainer> class_map;
+    /**
+     * @brief The scores of a class mask's head, a float32 tensor named "class_scores" of shape
+     *        [label count, tokens]: one row for each class, one value for each token, token 0 being the
+     *        class token and patch i of the grid token i + 1.
+     *
+     * Held on the device and read when first used. It belongs to the model lane, so a later run
+     * overwrites it. Null without a class mask.
+     */
+    std::shared_ptr<Kakshya::TensorContainer> class_scores;
 
     /** @brief VisionResult::motion_energy from an active EstimateMotion sequence. */
     std::optional<float> motion_activity;
@@ -168,15 +181,6 @@ struct VisionAnalysis {
 };
 
 MF_DESCRIBE(VisionAnalysis)
-
-/**
- * @brief Facet key for the frame a VisionAnalysis applies to, carried in a
- *        Datum's facets beside the analysis.
- *
- * Operations read it before the data. One that makes a new image removes it and
- * answers that image as the data.
- */
-MAYAFLUX_API const Facet<std::shared_ptr<Core::VKImage>>& vision_frame();
 
 } // namespace MayaFlux::Kinesis::Vision
 #include "VisionInsight.describe.hpp"

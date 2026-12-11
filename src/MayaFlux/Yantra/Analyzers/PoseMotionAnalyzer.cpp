@@ -22,7 +22,6 @@ PoseMotionAnalyzer::PoseMotionAnalyzer(PoseMotionAnalyzerConfig config)
 void PoseMotionAnalyzer::reset()
 {
     m_people.clear();
-    m_last.reset();
     m_frame = {};
 }
 
@@ -33,16 +32,6 @@ Kinesis::Vision::VisionAnalysis PoseMotionAnalyzer::analyze_motion(VisionAnalysi
     }
     const auto& settings = config<PoseMotionAnalyzerConfig>();
     auto& pose = *analysis.pose;
-
-    const auto now = std::chrono::steady_clock::now();
-    std::optional<double> elapsed;
-    if (settings.frame_interval != 0.0) {
-        elapsed = settings.frame_interval;
-    } else if (m_last) {
-        elapsed = std::chrono::duration<double>(now - *m_last).count();
-    }
-    m_last = now;
-    const bool timed = elapsed && *elapsed > 0.0;
 
     if (pose.frame_size != m_frame) {
         m_people.clear();
@@ -78,10 +67,7 @@ Kinesis::Vision::VisionAnalysis PoseMotionAnalyzer::analyze_motion(VisionAnalysi
                 }
                 continue;
             }
-            if (!timed) {
-                continue;
-            }
-            channel->update(joint.position, *elapsed);
+            channel->update(joint.position, 1.0);
             placed[j] = channel->history()[0];
             motion.velocity[j] = channel->derivative<1>();
         }
@@ -98,9 +84,8 @@ Kinesis::Vision::VisionAnalysis PoseMotionAnalyzer::analyze_motion(VisionAnalysi
             }
             const float angle = Kinesis::signed_angle(u, v);
             motion.angle[a] = angle;
-            if (person.angles[a] && timed) {
-                motion.angle_rate[a] = static_cast<float>(
-                    Kinesis::angular_delta(angle, *person.angles[a]) / *elapsed);
+            if (person.angles[a]) {
+                motion.angle_rate[a] = Kinesis::angular_delta(angle, *person.angles[a]);
             }
             person.angles[a] = angle;
         }
