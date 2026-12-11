@@ -75,7 +75,7 @@ private:
     /** @brief What is carried for one person. */
     struct Person {
         std::vector<std::optional<Kinesis::MotionChannel<glm::vec2>>> joints;
-        std::array<std::optional<float>, Kinesis::Vision::angle_count> angles;
+        std::vector<std::optional<float>> angles;
     };
 
     MAYAFLUX_API output_type analyze_implementation(const input_type& input) override;

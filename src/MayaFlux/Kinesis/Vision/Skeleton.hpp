@@ -93,6 +93,28 @@ inline constexpr std::array<std::array<uint8_t, 3>, angle_count> angle_joints { 
     { 5, 7, 9 }, { 6, 8, 10 }, { 7, 5, 11 }, { 8, 6, 12 }, { 5, 11, 13 }, { 6, 12, 14 }, { 11, 13, 15 }, { 12, 14, 16 }
 } };
 
+/** Angles measured on a whole body pose: angle_count, then three on each of its ten fingers. */
+inline constexpr size_t wholebody_angle_count = angle_count + 30;
+
+/**
+ * @brief The angles a whole body pose has beside angle_joints: the bend at each of the three joints of a
+ *        finger, from the base out, thumb to little finger, the left hand and then the right.
+ */
+inline constexpr std::array<std::array<uint8_t, 3>, wholebody_angle_count - angle_count> wholebody_angle_joints = [] {
+    std::array<std::array<uint8_t, 3>, wholebody_angle_count - angle_count> joints {};
+    size_t at = 0;
+    for (const size_t wrist : { 91U, 112U }) {
+        for (size_t finger = 0; finger < 5; ++finger) {
+            const size_t base = wrist + 1 + finger * 4;
+            const std::array<size_t, 5> chain { wrist, base, base + 1, base + 2, base + 3 };
+            for (size_t bend = 0; bend < 3; ++bend) {
+                joints[at++] = { static_cast<uint8_t>(chain[bend]), static_cast<uint8_t>(chain[bend + 1]), static_cast<uint8_t>(chain[bend + 2]) };
+            }
+        }
+    }
+    return joints;
+}();
+
 /** @brief Name of every angle, in the order of angle_joints. */
 inline constexpr std::array<std::string_view, angle_count> angle_names {
     "left_elbow", "right_elbow", "left_shoulder", "right_shoulder", "left_hip", "right_hip", "left_knee", "right_knee"

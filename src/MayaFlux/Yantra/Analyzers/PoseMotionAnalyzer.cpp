@@ -80,12 +80,23 @@ Kinesis::Vision::VisionAnalysis PoseMotionAnalyzer::analyze_motion(VisionAnalysi
         }
 
         const glm::vec2 extent { pose.frame_size };
-        for (size_t a = 0; a < angle_count; ++a) {
-            const auto& [first, middle, last] = Kinesis::Vision::angle_joints[a];
+        const size_t angles = joints == Kinesis::Vision::wholebody_joint_count
+            ? Kinesis::Vision::wholebody_angle_count
+            : angle_count;
+        person.angles.resize(angles);
+        motion.angle.assign(angles, std::nullopt);
+        motion.angle_rate.assign(angles, std::nullopt);
+        for (size_t a = 0; a < angles; ++a) {
+            const auto& [first, middle, last] = a < angle_count
+                ? Kinesis::Vision::angle_joints[a]
+                : Kinesis::Vision::wholebody_angle_joints[a - angle_count];
+            if (!seen_at(first) || !seen_at(middle) || !seen_at(last)) {
+                person.angles[a].reset();
+                continue;
+            }
             const glm::vec2 u = (placed[first] - placed[middle]) * extent;
             const glm::vec2 v = (placed[last] - placed[middle]) * extent;
-            if (!seen_at(first) || !seen_at(middle) || !seen_at(last)
-                || glm::dot(u, u) == 0.0F || glm::dot(v, v) == 0.0F) {
+            if (glm::dot(u, u) == 0.0F || glm::dot(v, v) == 0.0F) {
                 person.angles[a].reset();
                 continue;
             }

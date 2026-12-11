@@ -180,13 +180,15 @@ struct EmbedAnalysis {
  *
  * Motion is per frame: velocity is in normalised frame units from one frame to the next. angle
  * is in radians, signed, measured in pixels at the middle joint of each of angle_joints, and
- * angle_rate in radians from one frame to the next.
+ * angle_rate in radians from one frame to the next. A whole body pose has the angles of
+ * wholebody_angle_joints after those. A straight joint reads pi with either sign, so take the
+ * size of an angle for how far it is bent.
  */
 struct PoseMotion {
     /** One for each joint of the pose. */
     std::vector<std::optional<glm::vec2>> velocity = std::vector<std::optional<glm::vec2>>(joint_count);
-    std::array<std::optional<float>, angle_count> angle {};
-    std::array<std::optional<float>, angle_count> angle_rate {};
+    std::vector<std::optional<float>> angle = std::vector<std::optional<float>>(angle_count);
+    std::vector<std::optional<float>> angle_rate = std::vector<std::optional<float>>(angle_count);
 };
 
 MF_DESCRIBE(PoseMotion)

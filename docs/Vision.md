@@ -727,6 +727,9 @@ matrix->create_operation<PoseAnalyzer>("pose", PoseAnalyzerConfig {
 ```
 
 `Kinesis::Vision::wholebody_joint_count` says how the points are laid out. A
+`PoseMotionAnalyzer` then also gives the bend of every finger: three angles on
+each, with their rates, after the eight body angles, in the order of
+`wholebody_angle_joints`. A
 person's hand is small in the crop the model reads, so judge finger accuracy on
 your own camera. The 133 are read by a different expert of the network, so the
 body joints differ a little from the 17 joint reading.
