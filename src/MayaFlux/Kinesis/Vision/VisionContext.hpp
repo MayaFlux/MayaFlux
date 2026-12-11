@@ -133,6 +133,11 @@ struct ImageOutputs {
      *        most likely class, blue that class's index, alpha 1.
      */
     std::shared_ptr<Core::VKImage> class_map;
+    /**
+     * @brief A learned model lane's depth map: one float channel, the depth of each pixel in the
+     *        unit of the head that read it.
+     */
+    std::shared_ptr<Core::VKImage> depth;
 };
 
 /**

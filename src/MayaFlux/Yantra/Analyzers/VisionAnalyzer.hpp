@@ -38,14 +38,15 @@ namespace MayaFlux::Yantra {
  *
  * method is the set of VisionIntents to satisfy and is what a grammar selects
  * by. It overrides query.intents; the rest of query holds each intent's
- * parameters. Classify and Embed run the learned model lane, and TrackObjects
- * with appearance parameters the learned tracker, which read the weights below
- * the first time one is asked for. The tracker runs on the compute queue where
- * the device has one apart from graphics, with a backbone of its own, so drawing
- * and rendering do not wait behind it. The frame is resampled on the graphics
- * queue and handed to the compute queue on the device. Intents without a backing lane
- * (EstimateDepth, DetectAnomaly, Register) resolve to nothing and add nothing
- * to the analysis.
+ * parameters. Classify, Embed, EstimateDepth and class masks run the learned
+ * model lane, and TrackObjects with appearance parameters the learned tracker,
+ * which read the weights below the first time one is asked for. Both run their
+ * network on the compute queue where the device has one apart from graphics, so
+ * drawing and rendering do not wait behind it; the tracker has a backbone of its
+ * own. The frame is resampled on the graphics queue and handed to the compute
+ * queue on the device, and the results are handed back the same way. Intents
+ * without a backing lane (DetectAnomaly, Register) resolve to nothing and add
+ * nothing to the analysis.
  */
 struct VisionAnalyzerConfig : AnalyzerConfig {
     /** Intents to satisfy. */
@@ -56,7 +57,7 @@ struct VisionAnalyzerConfig : AnalyzerConfig {
     Kinesis::Vision::VisionAnalysisContext context;
     /** Layer of a texture container the operation path analyzes. */
     size_t frame_index { 0 };
-    /** Backbone weights of the learned model lane, read when Classify or Embed is first asked for. */
+    /** Backbone weights of the learned model lane, read when it is first asked for anything. */
     std::string weights_path { "data/tensors/dinov2_vits14/dinov2_vits14.safetensors" };
     /** Head that names the frame, read with the backbone when Classify is asked for. */
     std::string classifier_path { "data/tensors/dinov2_vits14/dinov2_vits14_linear_head.pth" };
@@ -70,6 +71,15 @@ struct VisionAnalyzerConfig : AnalyzerConfig {
      * multi-scale head scores better than the linear one, dinov2_vits14_voc2012_linear_head.pth.
      */
     std::string voc2012_head_path { "data/tensors/dinov2_vits14/dinov2_vits14_voc2012_ms_head.pth" };
+    /**
+     * Head that estimates depth, read when EstimateDepth is first asked for. The default was trained on indoor
+     * scenes; dinov2_vits14_kitti_linear_head.pth was trained on driving, with max_depth 80.
+     */
+    std::string depth_head_path { "data/tensors/dinov2_vits14/dinov2_vits14_nyu_linear_head.pth" };
+    /** Depth the first bin of the depth head stands for, in metres, read with the head. */
+    float min_depth { 0.001F };
+    /** Depth the last bin of the depth head stands for, in metres, read with the head. */
+    float max_depth { 10.0F };
     /** Weights of the appearance tracker, read when TrackObjects carries appearance parameters. */
     std::string tracker_path { "data/tensors/trackon2_dinov2/trackon2_dinov2_checkpoint.pt" };
     /**
@@ -303,6 +313,9 @@ private:
      */
     [[nodiscard]] std::shared_ptr<Core::VKImage> class_map_for(const Kinesis::Vision::ClassMaskParams& mask);
 
+    /** @brief The depth map of the model's latest image, resampled to the model's input size. */
+    [[nodiscard]] std::shared_ptr<Core::VKImage> depth_image();
+
     /** @brief Wait for an outstanding model run and drop its result. */
     void drain_model();
 
@@ -434,14 +447,14 @@ private:
     std::shared_ptr<TextureExecutionContext> m_gradient_sample_ctx;
     std::shared_ptr<TextureExecutionContext> m_histogram_ctx;
 
-    std::shared_ptr<GpuDispatchRecorder> m_model_recording;
+    std::shared_ptr<GpuDispatchRecorder> m_model_graphics;
     std::unique_ptr<DinoV2Model> m_model;
     std::shared_ptr<TextureExecutionContext> m_model_input;
-    bool m_model_imported { false };
     bool m_model_pending { false };
     uint32_t m_model_w { 0 };
     uint32_t m_model_h { 0 };
     std::array<std::shared_ptr<TextureExecutionContext>, 3> m_class_image;
+    std::shared_ptr<TextureExecutionContext> m_depth_image;
 
     std::unique_ptr<DinoV2Model> m_track_trunk;
     std::unique_ptr<TrackOnModel> m_tracker;

@@ -60,8 +60,9 @@ An intent set without parameters runs with its defaults. Set the matching field 
 | `MeasureAppearance` | The frame itself: brightness, gradient, histogram | The gray frame and the Sobel image |
 | `Classify` | What the whole frame shows, named by a learned model | The best labels and their probabilities |
 | `Embed` | A learned description of the frame | One vector for the frame, one for every patch of it |
+| `EstimateDepth` | How far away each part of the frame is, estimated by a learned model | A depth map over the frame |
 
-`Classify` and `Embed` run a learned model, which needs its weights (see "Letting a model look" below), and `TrackObjects` can be asked to use one ("Following by appearance"). `EstimateDepth`, `DetectAnomaly` and `Register` are named so queries can grow into them. They have no backing operation yet and add nothing to an analysis.
+`Classify`, `Embed` and `EstimateDepth` run a learned model, which needs its weights (see "Letting a model look" below), and `TrackObjects` can be asked to use one ("Following by appearance"). `DetectAnomaly` and `Register` are named so queries can grow into them. They have no backing operation yet and add nothing to an analysis.
 
 `TrackObjects` and `EstimateMotion` share one sequence, so asking for both costs less than the two separately. Everything else is its own sequence, and sequences that begin with the same steps share that work.
 
@@ -497,6 +498,7 @@ The rest of an analysis, one field per active intent:
 | `classify` | `top`: the best classes as (class, probability) pairs, most likely first, and `scores`, the head's score of every class as a held tensor |
 | `embed` | `embedding`, a float32 tensor of the frame's vector, `patches`, the patch features as a held tensor of shape `[width, tokens]`, and the patch grid |
 | `class_map`, `class_scores` | The image of a class mask: what the model says of each pixel, held like the others, and the head's scores as a held tensor of shape `[classes, tokens]` |
+| `depth` | The depth map of `EstimateDepth`, one float channel holding metres, held in a texture container at the model's size |
 | `label_map` | The component of every pixel as a held `[rows, columns]` uint32 tensor, `0xFFFFFFFF` for background and `i + 1` for the i-th box; set when `FindElementsParams::components.export_label_buffer` is |
 | `track_export`, `keypoint_export` | What the GPU exported, held as `[rows, 4]` float tensors whose first row has the count in `x` as uint32 bits; set when `TrackKeypointsParams::export_tracks` or `ExtractPeaksParams::export_keypoints` is |
 | `track_features` | The appearance tracker's five feature planes, each a held `[256, rows, columns]` tensor |
@@ -618,7 +620,7 @@ Every few seconds the focus can move to the next criterion: the largest, the rou
 
 ### Letting a model look
 
-`Classify`, `Embed` and the class mask run a DINOv2 vision transformer on the GPU, next to the other sequences of the query. It runs once however many of them you ask for, and it never runs unless you ask for one. Its weights are data, not part of the library: fetch them with `scripts/fetch_assets.py dinov2_vits14` (and `ade20k_labels` for the ADE20K names), which puts them under `data/tensors`, and run from the project root. `VisionAnalyzerConfig` names each file (`weights_path`, `classifier_path`, `ade20k_head_path`, `voc2012_head_path`) if you keep them elsewhere.
+`Classify`, `Embed`, `EstimateDepth` and the class mask run a DINOv2 vision transformer on the GPU, next to the other sequences of the query. The network runs on the compute queue where the device has one apart from graphics, so drawing does not wait behind it. Live, run it with `advance`: `analyze` and `execute` wait for the result on the calling thread, and on the graphics clock that holds the frame. It runs once however many of them you ask for, and it never runs unless you ask for one. Its weights are data, not part of the library: fetch them with `scripts/fetch_assets.py dinov2_vits14` (and `ade20k_labels` for the ADE20K names), which puts them under `data/tensors`, and run from the project root. `VisionAnalyzerConfig` names each file (`weights_path`, `classifier_path`, `ade20k_head_path`, `voc2012_head_path`, `depth_head_path`) if you keep them elsewhere.
 
 The model sees the frame resized so its long side is `model_side` pixels (518 by default), in whole 14 pixel patches. It is the heaviest thing a query can ask for, and a smaller `model_side` is the way to lighten it: a few hundred pixels is plenty for a live cutout.
 
@@ -638,6 +640,13 @@ for (const auto& [label, probability] : analysis.classify->top)
 ```
 
 **`Embed`** describes the frame as numbers. `analysis.embed->embedding` is a tensor of the frame's own vector (the class token, then the mean of the patch tokens). The feature of every patch stays on the device as the held tensor `analysis.embed->patches`, so it can feed GPU work without a round trip; set `keep_patches` to `false` when you only need the frame's vector. Frames that look alike lie close together in it.
+
+**`EstimateDepth`** gives `analysis.depth`, one float for each pixel of the model's picture of the frame. It is an estimate from a single frame by a network trained on indoor scenes (NYU Depth V2), in metres up to 10, and not a measurement: read it for what is nearer and how things move in depth before trusting a distance. The values are not colours, so scale them before showing the image. `VisionAnalyzerConfig` takes another of the repository's linear depth heads through `depth_head_path`, with `min_depth` and `max_depth` as it was trained; the KITTI head, for driving, runs to 80.
+
+```cpp
+query.intents = VisionIntent::EstimateDepth;
+query.estimate_depth = EstimateDepthParams {};
+```
 
 **A class mask** is a `FindElements` whose pixels come from what the model says rather than from a threshold. Pick a vocabulary of patch labels, `Voc2012` (21 classes, 15 is person) or `Ade20k` (150 scene classes), and the classes to keep; an empty list keeps every class.
 

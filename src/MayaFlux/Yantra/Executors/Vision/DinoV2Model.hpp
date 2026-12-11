@@ -37,7 +37,7 @@ struct DependencyStage;
  *
  * Token 0 is the class token and the others follow in rows of the patch grid, from
  * the top left. After the final layer norm they are the features every head reads.
- * Heads are attached with attach_head and run in the same submission:
+ * Heads are attached with attach_head, and a depth head with attach_depth_head, and run in the same submission:
  * - ImageNet1k: a linear layer over the class token joined with the mean of the
  *   patch tokens, 1000 scores.
  * - Ade20k and Voc2012: batch normalisation and a 1 by 1 convolution over every
@@ -49,6 +49,11 @@ struct DependencyStage;
  * the last four blocks, each put through the final layer norm and stacked, four times the width.
  * It scores better and costs four more norms. Its repository evaluation also averaged several image
  * scales and a flip; this runs the image once.
+ *
+ * The depth head is the repository's linear one. It reads the last block's tokens before the final
+ * layer norm, each patch joined with the class token, and scores 256 evenly spaced depths at every
+ * patch. The scores are upsampled depth_upsample times and each cell takes the depth they expect, so
+ * the map is that much finer than the patch grid, in the unit and range of the training set.
  */
 class MAYAFLUX_API DinoV2Model {
 public:
@@ -58,6 +63,8 @@ public:
     static constexpr uint32_t reference_grid = 37;
     /** Most tokens, the class token and the patches, one image may have. */
     static constexpr uint32_t max_tokens = 2500;
+    /** Cells of a depth map along one side of a patch. */
+    static constexpr uint32_t depth_upsample = 4;
 
     /**
      * @brief Check that a tensor set holds the backbone weights.
@@ -75,6 +82,14 @@ public:
      * @return Empty when usable, otherwise the first missing tensor or shape mismatch.
      */
     [[nodiscard]] static std::string diagnose_head(Kinesis::Vision::LabelVocabulary vocabulary, uint32_t width, const Kakshya::TensorSet& weights);
+
+    /**
+     * @brief Check that a tensor set holds the weights of a depth head for a backbone of this width.
+     * @param width Width of the backbone's features, as width() gives it.
+     * @param weights Candidate weights: a depth checkpoint's decode_head.conv_depth tensors, which may sit under any prefix.
+     * @return Empty when usable, otherwise the first missing tensor or shape mismatch.
+     */
+    [[nodiscard]] static std::string diagnose_depth_head(uint32_t width, const Kakshya::TensorSet& weights);
 
     /**
      * @brief Patches along one axis for an image of this many pixels, 0 when it is not a multiple of patch_size.
@@ -125,6 +140,19 @@ public:
     [[nodiscard]] bool has_head(Kinesis::Vision::LabelVocabulary vocabulary) const noexcept;
 
     /**
+     * @brief Add the depth head, replacing one attached before.
+     * @param weights A set that diagnose_depth_head accepts for width().
+     * @param min_depth Depth the first bin stands for, as the head was trained: 0.001 for both published sets.
+     * @param max_depth Depth the last bin stands for: 10 for the head trained on NYU, 80 for the one trained on KITTI.
+     * @throws std::invalid_argument When diagnose_depth_head rejects the set, or the range is empty or not finite.
+     * @throws std::logic_error While a submission has not been collected.
+     */
+    void attach_depth_head(const Kakshya::TensorSet& weights, float min_depth, float max_depth);
+
+    /** @brief Whether a depth head is attached. */
+    [[nodiscard]] bool has_depth_head() const noexcept;
+
+    /**
      * @brief Run one image.
      * @param pixels Planar normalised float32, 3 * width * height values.
      * @param width Pixels across, a multiple of patch_size.
@@ -155,21 +183,28 @@ public:
     [[nodiscard]] std::optional<std::vector<float>> collect();
 
     /**
-     * @brief Take the image from a device buffer another context fills, instead of from host pixels.
+     * @brief As submit, for an image already on the device.
+     * @param pixels Device address of 3 * width * height float32 values, planar and normalised as process
+     *        expects, readable by the recording's queue when its next submission runs.
+     * @throws std::invalid_argument When the size is not a multiple of patch_size or has more than max_tokens tokens.
+     */
+    [[nodiscard]] bool submit_resident(uint64_t pixels, uint32_t width, uint32_t height);
+
+    /**
+     * @brief Give the latest image's features, head scores and depth map to another recording.
      *
-     * The buffer holds 3 * width * height float32 values, planar and normalised as process expects, and is
-     * written before submit_image or record. process, submit and a caller's own fill of input_buffer are refused
-     * afterwards, since the buffer is the other context's.
+     * For a compute shader that reads them on another recording, after the run has been
+     * collected. See GpuResourceManager::hand_over_shared.
      *
-     * @param source The producer's slot, which follows the producer when it grows.
+     * @param next The recording that reads them.
      * @throws std::logic_error While a submission has not been collected.
      */
-    void import_input(const SharedSlot& source);
+    void hand_over_results(GpuDispatchRecorder& next);
 
     /**
      * @brief Run the image already in the input buffer and submit, without waiting.
      *
-     * As submit, for an image a caller or an imported buffer has already written.
+     * As submit, for an image a caller has already written there.
      *
      * @return False when an earlier submission has not been collected; nothing is then run.
      * @throws std::invalid_argument When the size is not a multiple of patch_size or has more than max_tokens tokens.
@@ -247,6 +282,23 @@ public:
      * patch's value is at its index plus 1.
      */
     [[nodiscard]] SharedSlot score_buffer(Kinesis::Vision::LabelVocabulary vocabulary);
+
+    /**
+     * @brief The depth map of the latest image, in rows from the top left.
+     *
+     * grid_width() * depth_upsample cells across by grid_height() * depth_upsample down. A cell covers the
+     * same share of the image wherever the image is resized to.
+     *
+     * @throws std::logic_error When no image has been run with a depth head attached.
+     */
+    [[nodiscard]] std::vector<float> depth();
+
+    /**
+     * @brief The device buffer of the depth map, float32, laid out as depth() gives it.
+     *
+     * It exists from this call on, follows the model when it grows and is overwritten by the next image.
+     */
+    [[nodiscard]] SharedSlot depth_buffer();
 
     /**
      * @brief Device buffers append_blocks works in, for a model that runs the blocks inside its own graph.

@@ -31,6 +31,7 @@ namespace {
         complete(query.detect_edges, intents, VisionIntent::DetectEdges);
         complete(query.estimate_motion, intents, VisionIntent::EstimateMotion);
         complete(query.measure_appearance, intents, VisionIntent::MeasureAppearance);
+        complete(query.estimate_depth, intents, VisionIntent::EstimateDepth);
         return query;
     }
 

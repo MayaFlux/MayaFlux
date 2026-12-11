@@ -146,6 +146,10 @@ struct LagRelation {
  * the best lag is chosen by absolute value since a strong inverse
  * relationship is as informative as a strong direct one.
  *
+ * A lag other than zero is searched only while the windows still overlap
+ * by half the shorter span, and by three samples at least: two samples
+ * correlate at full strength whatever they hold.
+ *
  * Bounded rather than full-length for the same reason estimate_period
  * in TemporalMeasures.hpp bounds its period search: the caller stating
  * the range of offsets that could plausibly matter keeps the search
@@ -155,8 +159,16 @@ struct LagRelation {
 [[nodiscard]] inline LagRelation relation_lag(
     std::span<const double> a, std::span<const double> b, long max_lag) noexcept
 {
+    const auto na = static_cast<long>(a.size());
+    const auto nb = static_cast<long>(b.size());
+    const long least = std::max(3L, (std::min(na, nb) + 1) / 2);
+
     LagRelation best;
     for (long lag = -max_lag; lag <= max_lag; ++lag) {
+        const long overlap = std::min(na - std::max(0L, -lag), nb - std::max(0L, lag));
+        if (lag != 0 && overlap < least)
+            continue;
+
         const double r = relation_at_lag(a, b, lag);
         if (std::abs(r) > std::abs(best.strength)) {
             best.strength = r;

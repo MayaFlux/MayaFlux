@@ -572,6 +572,24 @@ namespace detail {
 }
 
 /**
+ * @brief One nn_bin_expectation dispatch: [bins, count] to the value each column expects.
+ *
+ * Row k stands for first + k * step_size and weighs its value, at least 0, plus floor_weight.
+ *
+ * @throws std::invalid_argument When there are no bins or no columns, or floor_weight is not above 0.
+ */
+[[nodiscard]] inline DependencyStage bin_expectation_stage(uint64_t src, uint64_t dst, uint32_t bins, uint32_t count,
+    float first, float step_size, float floor_weight)
+{
+    if (bins == 0 || count == 0 || !(floor_weight > 0.0F)) {
+        detail::refuse("Bin expectation needs bins, columns and a floor weight above 0");
+    }
+    const BinExpectationPC pc { .src = src, .dst = dst, .bins = bins, .count = count, .first = first,
+        .step_size = step_size, .floor_weight = floor_weight, .reserved = 0 };
+    return detail::make_grid_stage(bin_expectation_shader, pc, count);
+}
+
+/**
  * @brief One nn_max_pool dispatch over [channels, height, width].
  *
  * The output extents are (extent + 2 * pad - kernel) / stride + 1.

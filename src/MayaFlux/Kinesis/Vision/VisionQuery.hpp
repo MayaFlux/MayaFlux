@@ -186,6 +186,14 @@ struct EmbedParams {
 };
 
 /**
+ * @brief Parameters for VisionIntent::EstimateDepth.
+ *
+ * Empty: the head and the range it was trained over are settings of the model that
+ * answers it, not of the query.
+ */
+struct EstimateDepthParams { };
+
+/**
  * @brief Composed query: which VisionIntents are active, and each active
  *        one's parameters.
  *
@@ -204,6 +212,7 @@ struct VisionQuery {
     std::optional<MeasureAppearanceParams> measure_appearance;
     std::optional<ClassifyParams> classify;
     std::optional<EmbedParams> embed;
+    std::optional<EstimateDepthParams> estimate_depth;
 };
 
 /**
@@ -221,6 +230,7 @@ struct ModelStep {
     std::optional<ClassifyParams> classify;
     std::optional<EmbedParams> embed;
     std::optional<ClassMaskParams> class_mask;
+    std::optional<EstimateDepthParams> depth;
     std::optional<AppearanceTrackParams> track;
 };
 
@@ -254,8 +264,8 @@ struct ResolvedSequence {
  * output images after the shared prefix, because such a step would already
  * have destroyed the seed. Seeded sequences are returned right after the
  * first, unseeded ones last, and DetectEdges last of all so the edge image
- * it hands back is not overwritten by a later sequence. Classify, Embed and
- * a FindElements class mask together make one model lane: the model runs once
+ * it hands back is not overwritten by a later sequence. Classify, Embed,
+ * EstimateDepth and a FindElements class mask together make one model lane: the model runs once
  * and reads the raw frame, so it is never seeded. The lane is last, unless a
  * class mask seeds the FindElements sequence from the lane's class map, in
  * which case it is first and every other lane follows it. TrackObjects with

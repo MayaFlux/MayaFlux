@@ -51,6 +51,7 @@ inline constexpr const char* linear_shader = "nn_linear.comp.spv";
 inline constexpr const char* softmax_rows_shader = "nn_softmax_rows.comp.spv";
 inline constexpr const char* columns_shader = "nn_columns.comp.spv";
 inline constexpr const char* resize_shader = "nn_resize.comp.spv";
+inline constexpr const char* bin_expectation_shader = "nn_bin_expectation.comp.spv";
 inline constexpr const char* max_pool_shader = "nn_max_pool.comp.spv";
 inline constexpr const char* pixel_shuffle_shader = "nn_pixel_shuffle.comp.spv";
 inline constexpr const char* sample_points_shader = "nn_sample_points.comp.spv";
@@ -381,6 +382,19 @@ struct DeformAttentionPC {
     std::array<uint32_t, 8> extent;
 };
 
+/** @brief Push constants of nn_bin_expectation. */
+struct BinExpectationPC {
+    uint64_t src;
+    uint64_t dst;
+    uint32_t bins;
+    uint32_t count;
+    float first;
+    float step_size;
+    float floor_weight;
+    uint32_t reserved;
+};
+
+static_assert(sizeof(BinExpectationPC) == 40);
 static_assert(sizeof(ColumnsPC) == 64);
 static_assert(sizeof(ResizePC) == 48);
 static_assert(sizeof(MaxPoolPC) == 48);

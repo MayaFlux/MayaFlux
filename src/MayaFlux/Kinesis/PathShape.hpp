@@ -94,6 +94,9 @@ namespace MayaFlux::Kinesis {
  * turning and very different signed turning, near one full revolution
  * against near zero. A clockwise and a counterclockwise circle are
  * identical under absolute turning and opposite under this.
+ *
+ * A repeated point has no heading and is passed over, so a path that
+ * rests turns as much as one that does not.
  */
 [[nodiscard]] inline float signed_turning(std::span<const glm::vec2> path) noexcept
 {
@@ -101,10 +104,14 @@ namespace MayaFlux::Kinesis {
         return 0.0F;
 
     float total = 0.0F;
-    float prev = heading(path[1] - path[0]);
-    for (size_t i = 2; i < path.size(); ++i) {
-        const float h = heading(path[i] - path[i - 1]);
-        total += angular_delta(h, prev);
+    std::optional<float> prev;
+    for (size_t i = 1; i < path.size(); ++i) {
+        const glm::vec2 step = path[i] - path[i - 1];
+        if (step.x == 0.0F && step.y == 0.0F)
+            continue;
+        const float h = heading(step);
+        if (prev)
+            total += angular_delta(h, *prev);
         prev = h;
     }
     return total;
@@ -190,7 +197,7 @@ struct TurningProfile {
  * @param rotation_invariant Subtract the initial heading from every
  *        sample, making the profile independent of which direction the
  *        path was started in
- * @return A profile of exactly @p samples entries
+ * @return A profile of @p samples - 1 headings, one for each segment
  *
  * Resamples to uniform arc length first, so the profile is indexed by
  * distance along the path rather than by time, and two recordings of
@@ -244,7 +251,9 @@ struct TurningProfile {
  * opposite way at every point. Profiles of different lengths are not
  * comparable and return infinity rather than silently truncating,
  * since a partial comparison of two shapes is not a weaker answer but
- * a wrong one.
+ * a wrong one. Whole turns between the two first headings are taken out,
+ * so paths started either side of the direction where heading wraps
+ * compare as the neighbours they are.
  */
 [[nodiscard]] inline float profile_distance(
     const TurningProfile& a, const TurningProfile& b) noexcept
@@ -252,9 +261,12 @@ struct TurningProfile {
     if (a.turning.size() != b.turning.size() || a.turning.empty())
         return std::numeric_limits<float>::infinity();
 
+    constexpr float turn = 2.0F * std::numbers::pi_v<float>;
+    const float wound = std::round((a.turning[0] - b.turning[0]) / turn) * turn;
+
     float acc = 0.0F;
     for (size_t i = 0; i < a.turning.size(); ++i) {
-        const float d = a.turning[i] - b.turning[i];
+        const float d = a.turning[i] - b.turning[i] - wound;
         acc += d * d;
     }
     return std::sqrt(acc / static_cast<float>(a.turning.size()));

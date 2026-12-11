@@ -185,6 +185,8 @@ std::vector<ResolvedSequence> resolve(const VisionQuery& query)
         model.classify = *query.classify;
     if (has_flag(query.intents, VisionIntent::Embed) && query.embed)
         model.embed = *query.embed;
+    if (has_flag(query.intents, VisionIntent::EstimateDepth) && query.estimate_depth)
+        model.depth = *query.estimate_depth;
 
     const bool find_elements_active = has_flag(query.intents, VisionIntent::FindElements) && query.find_elements;
     const bool class_mask_first = find_elements_active
@@ -274,7 +276,7 @@ std::vector<ResolvedSequence> resolve(const VisionQuery& query)
     sequences.insert(sequences.end(), std::make_move_iterator(seeded.begin()), std::make_move_iterator(seeded.end()));
     sequences.insert(sequences.end(), std::make_move_iterator(unseeded.begin()), std::make_move_iterator(unseeded.end()));
 
-    if (!class_mask_first && (model.classify || model.embed))
+    if (!class_mask_first && (model.classify || model.embed || model.depth))
         sequences.push_back({ .model = std::move(model) });
 
     if (appearance) {

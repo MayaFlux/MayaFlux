@@ -24,6 +24,40 @@ namespace detail {
         return t * t * (3.0 - 2.0 * t);
     }
 
+    /**
+     * @brief The mean of one axis of a sample set
+     *
+     * Arithmetic when @p period is zero. Otherwise the direction of the mean
+     * of the values placed on a circle of that period, in
+     * -period/2..period/2, so values either side of the seam average to the
+     * seam and not to the middle of the range.
+     */
+    [[nodiscard]] inline double axis_mean(
+        std::span<const Eigen::VectorXd> samples, Eigen::Index axis, double period) noexcept
+    {
+        if (period <= 0.0) {
+            double sum = 0.0;
+            for (const auto& s : samples)
+                sum += s(axis);
+            return sum / static_cast<double>(samples.size());
+        }
+
+        const double turn = 2.0 * std::numbers::pi / period;
+        double x = 0.0;
+        double y = 0.0;
+        for (const auto& s : samples) {
+            x += std::cos(s(axis) * turn);
+            y += std::sin(s(axis) * turn);
+        }
+        return std::atan2(y, x) / turn;
+    }
+
+    /** @brief value - from, the short way round when @p period is above zero. */
+    [[nodiscard]] inline double axis_offset(double value, double from, double period) noexcept
+    {
+        return period > 0.0 ? std::remainder(value - from, period) : value - from;
+    }
+
 } // namespace detail
 
 /**
@@ -165,13 +199,17 @@ struct EllipsoidExtent {
  * @param metric Supplies wrapping; weights do not participate since the
  *        bounds are already stated in each axis's own units
  * @return 1.0 fully inside, 0.0 fully outside, intermediate within the
- *         soft margin, governed by the worst axis
+ *         soft margin, governed by the worst axis. 0.0 for an extent of another
+ *         dimension, such as the empty one fitted from no samples
  */
 [[nodiscard]] inline double membership(
     const BoxExtent& extent,
     const Eigen::VectorXd& point,
     const FeatureMetric& metric)
 {
+    if (extent.lower.size() != point.size() || extent.upper.size() != point.size())
+        return 0.0;
+
     double worst = 1.0;
     for (Eigen::Index i = 0; i < point.size(); ++i) {
         const double centre = 0.5 * (extent.lower(i) + extent.upper(i));
@@ -203,13 +241,16 @@ struct EllipsoidExtent {
  * @param point Observation, same dimension as the extent
  * @param metric Supplies wrapping on the offset from the centre
  * @return 1.0 at normalized distance one or below, falling to 0.0 at
- *         one plus softness
+ *         one plus softness. 0.0 for an extent of another dimension
  */
 [[nodiscard]] inline double membership(
     const EllipsoidExtent& extent,
     const Eigen::VectorXd& point,
     const FeatureMetric& metric)
 {
+    if (extent.centre.size() != point.size() || extent.radii.size() != point.size())
+        return 0.0;
+
     const Eigen::VectorXd d = metric.delta(point, extent.centre);
     double acc = 0.0;
     for (Eigen::Index i = 0; i < d.size(); ++i) {
@@ -235,7 +276,8 @@ struct EllipsoidExtent {
  * than the caller guessing that pressure should count twice as much as
  * speed, the weights come from how much each axis actually varied across
  * the observations. An axis with no variation gets unit weight rather
- * than an infinite one.
+ * than an infinite one. Spread on an axis with a period is measured round
+ * the circle.
  */
 [[nodiscard]] inline FeatureMetric fit_metric(
     std::span<const Eigen::VectorXd> samples,
@@ -245,26 +287,21 @@ struct EllipsoidExtent {
         return {};
 
     const Eigen::Index n = samples.front().size();
-    Eigen::VectorXd mean = Eigen::VectorXd::Zero(n);
-    for (const auto& s : samples)
-        mean += s;
-    mean /= static_cast<double>(samples.size());
-
-    Eigen::VectorXd var = Eigen::VectorXd::Zero(n);
-    for (const auto& s : samples) {
-        const Eigen::VectorXd d = s - mean;
-        var += d.cwiseProduct(d);
-    }
-    var /= static_cast<double>(samples.size());
+    const Eigen::VectorXd wraps = (periods.size() == n) ? periods : Eigen::VectorXd::Zero(n);
 
     Eigen::VectorXd weights(n);
     for (Eigen::Index i = 0; i < n; ++i) {
-        const double sd = std::sqrt(var(i));
+        const double mean = detail::axis_mean(samples, i, wraps(i));
+        double acc = 0.0;
+        for (const auto& s : samples) {
+            const double d = detail::axis_offset(s(i), mean, wraps(i));
+            acc += d * d;
+        }
+        const double sd = std::sqrt(acc / static_cast<double>(samples.size()));
         weights(i) = (sd > 1e-12) ? (1.0 / sd) : 1.0;
     }
 
-    return { .weights = weights,
-        .periods = (periods.size() == n) ? periods : Eigen::VectorXd::Zero(n) };
+    return { .weights = weights, .periods = wraps };
 }
 
 /**
@@ -274,6 +311,9 @@ struct EllipsoidExtent {
  *        axis, in 0..1. One takes the full min and max
  * @param softness_fraction Soft margin per axis, as a fraction of that
  *        axis's fitted width
+ * @param periods Per-axis wrap periods, or an empty vector for none. The
+ *        bounds of a wrapping axis lie around its mean and may pass the end
+ *        of the period, so test them under a metric with the same periods
  * @return Bounds at the symmetric quantiles implied by @p coverage
  *
  * Quantiles rather than min and max so one badly performed demonstration
@@ -284,7 +324,8 @@ struct EllipsoidExtent {
 [[nodiscard]] inline BoxExtent fit_box(
     std::span<const Eigen::VectorXd> samples,
     double coverage = 0.9,
-    double softness_fraction = 0.15)
+    double softness_fraction = 0.15,
+    const Eigen::VectorXd& periods = {})
 {
     if (samples.empty())
         return {};
@@ -301,9 +342,11 @@ struct EllipsoidExtent {
     axis.reserve(samples.size());
 
     for (Eigen::Index i = 0; i < n; ++i) {
+        const double period = (periods.size() == n) ? periods(i) : 0.0;
+        const double origin = period > 0.0 ? detail::axis_mean(samples, i, period) : 0.0;
         axis.clear();
         for (const auto& s : samples)
-            axis.push_back(s(i));
+            axis.push_back(period > 0.0 ? origin + detail::axis_offset(s(i), origin, period) : s(i));
         std::ranges::sort(axis);
 
         const auto last = static_cast<double>(axis.size() - 1);
@@ -326,6 +369,7 @@ struct EllipsoidExtent {
  *        standard deviation
  * @param softness Additional normalized distance over which membership
  *        falls to zero beyond the fitted radius
+ * @param periods Per-axis wrap periods, or an empty vector for none
  * @return Centre at the sample mean, radii at @p radius_sigma standard
  *         deviations
  *
@@ -337,27 +381,25 @@ struct EllipsoidExtent {
 [[nodiscard]] inline EllipsoidExtent fit_ellipsoid(
     std::span<const Eigen::VectorXd> samples,
     double radius_sigma = 2.0,
-    double softness = 0.5)
+    double softness = 0.5,
+    const Eigen::VectorXd& periods = {})
 {
     if (samples.empty())
         return {};
 
     const Eigen::Index n = samples.front().size();
-    Eigen::VectorXd mean = Eigen::VectorXd::Zero(n);
-    for (const auto& s : samples)
-        mean += s;
-    mean /= static_cast<double>(samples.size());
-
-    Eigen::VectorXd var = Eigen::VectorXd::Zero(n);
-    for (const auto& s : samples) {
-        const Eigen::VectorXd d = s - mean;
-        var += d.cwiseProduct(d);
-    }
-    var /= static_cast<double>(samples.size());
-
+    Eigen::VectorXd mean(n);
     Eigen::VectorXd radii(n);
-    for (Eigen::Index i = 0; i < n; ++i)
-        radii(i) = std::max(radius_sigma * std::sqrt(var(i)), 1e-9);
+    for (Eigen::Index i = 0; i < n; ++i) {
+        const double period = (periods.size() == n) ? periods(i) : 0.0;
+        mean(i) = detail::axis_mean(samples, i, period);
+        double acc = 0.0;
+        for (const auto& s : samples) {
+            const double d = detail::axis_offset(s(i), mean(i), period);
+            acc += d * d;
+        }
+        radii(i) = std::max(radius_sigma * std::sqrt(acc / static_cast<double>(samples.size())), 1e-9);
+    }
 
     return { .centre = mean, .radii = radii, .softness = softness };
 }

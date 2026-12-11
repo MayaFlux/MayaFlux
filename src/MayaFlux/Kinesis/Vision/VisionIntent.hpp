@@ -27,12 +27,12 @@ namespace MayaFlux::Kinesis::Vision {
  * Backed by today's VisionOp catalog: FindElements, TrackObjects,
  * DetectFeatures, DetectEdges, EstimateMotion, MeasureAppearance.
  *
- * Backed by a learned model lane rather than a VisionOp: Classify and Embed.
- * They need weights and add nothing to the analysis without them.
+ * Backed by a learned model lane rather than a VisionOp: Classify, Embed and
+ * EstimateDepth. They need weights.
  *
  * Named but not yet backed by anything; resolving one of these is expected to
- * add nothing to the analysis until a supporting lane exists: EstimateDepth,
- * DetectAnomaly, Register.
+ * add nothing to the analysis until a supporting lane exists: DetectAnomaly,
+ * Register.
  */
 enum class VisionIntent : uint32_t {
     NONE = 0U,
@@ -65,8 +65,8 @@ enum class VisionIntent : uint32_t {
     /// vocabulary with their probabilities. Run by the learned model lane.
     Classify = 1U << 6U,
 
-    /// Per-pixel depth or disparity. No backing VisionOp exists yet; a
-    /// different output shape entirely from every flag above it.
+    /// How far from the camera each part of the frame is, as a field over it,
+    /// estimated from the one frame. Run by the learned model lane.
     EstimateDepth = 1U << 7U,
 
     /// Flag departure from a learned or authored baseline. No backing

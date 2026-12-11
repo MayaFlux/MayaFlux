@@ -1,4 +1,5 @@
 #version 460
+#extension GL_EXT_buffer_reference : require
 
 #include "include/vision_common.glsl"
 
@@ -6,8 +7,8 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(set = 0, binding = 0, rgba32f) writeonly uniform image2D out_image;
 
-layout(set = 0, binding = 2, std430) readonly buffer ScoresBuf {
-    float scores[];
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer ScoresRef {
+    float v[];
 };
 
 layout(set = 0, binding = 3, std430) readonly buffer SelectionBuf {
@@ -18,6 +19,7 @@ layout(set = 0, binding = 3, std430) readonly buffer SelectionBuf {
 ///        tokens: columns of scores, the class token then every patch. classes:
 ///        rows of scores and entries of selected.
 layout(push_constant) uniform PC {
+    ScoresRef scores;
     uint out_w;
     uint out_h;
     uint grid_w;
@@ -36,10 +38,10 @@ layout(push_constant) uniform PC {
 float class_score(uint k, uvec2 low, uvec2 high, vec2 t)
 {
     const uint row = k * pc.tokens + 1u;
-    const float a = scores[row + low.y * pc.grid_w + low.x];
-    const float b = scores[row + low.y * pc.grid_w + high.x];
-    const float c = scores[row + high.y * pc.grid_w + low.x];
-    const float d = scores[row + high.y * pc.grid_w + high.x];
+    const float a = pc.scores.v[row + low.y * pc.grid_w + low.x];
+    const float b = pc.scores.v[row + low.y * pc.grid_w + high.x];
+    const float c = pc.scores.v[row + high.y * pc.grid_w + low.x];
+    const float d = pc.scores.v[row + high.y * pc.grid_w + high.x];
     return mix(mix(a, b, t.x), mix(c, d, t.x), t.y);
 }
 

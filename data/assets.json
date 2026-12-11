@@ -94,7 +94,7 @@
     },
     {
       "id": "dinov2_vits14",
-      "description": "DINOv2 ViT-S/14 distilled visual backbone (21M parameters) with its linear classification and segmentation heads and the multi-scale segmentation heads, for native Vision inference.",
+      "description": "DINOv2 ViT-S/14 distilled visual backbone (21M parameters) with its linear classification and segmentation heads, the multi-scale segmentation heads and the linear depth head, for native Vision inference. The depth head was trained on NYU Depth V2; the licence tag does not address training data.",
       "tags": ["vision", "tracking"],
       "source": {
         "kind": "url"
@@ -165,6 +165,12 @@
           "to": "tensors/dinov2_vits14/dinov2_vits14_voc2012_ms_head.pth",
           "sha256": "181b5aec92dac7178e69debe65033bdb84c6e220739a66ca67395aff758f975e",
           "size_bytes": 446586
+        },
+        {
+          "url": "https://dl.fbaipublicfiles.com/dinov2/dinov2_vits14/dinov2_vits14_nyu_linear_head.pth",
+          "to": "tensors/dinov2_vits14/dinov2_vits14_nyu_linear_head.pth",
+          "sha256": "6062f6789bf73ac06458c1e6c6cb067790da09c78004a33245207f0ad5f7e93c",
+          "size_bytes": 2367211
         }
       ],
       "license": {

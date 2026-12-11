@@ -137,8 +137,8 @@ struct MeasureAppearanceAnalysis {
  * tracks and people, laid out as VisionAssembly.hpp says and read
  * back with its vision_boxes() and the rest.
  *
- * detect_edges/estimate_motion are VisionResult::images.canny/flow, and class_map the class
- * mask's map, each held where it was drawn in a texture container of its own, so they pass
+ * detect_edges/estimate_motion are VisionResult::images.canny/flow, class_map the class
+ * mask's map and depth the depth map, each held where it was drawn in a texture container of its own, so they pass
  * between operations as data. Drawing into the image again changes what the container holds.
  *
  * Contours arrive already sorted by area, largest first, when the caller set
@@ -149,7 +149,7 @@ struct MeasureAppearanceAnalysis {
  * track_objects/detect_features carry GPU-computed centroid/bounds: both are
  * real reduction shader dispatches, not CPU loops.
  *
- * classify/embed come from the learned model lane: see ClassifyAnalysis and
+ * classify/embed/depth come from the learned model lane: see ClassifyAnalysis and
  * EmbedAnalysis in VisionContext.hpp. They are empty without weights.
  *
  * detect_edges/estimate_motion have no derived field of their own beyond
@@ -170,6 +170,14 @@ struct VisionAnalysis {
     std::shared_ptr<Kakshya::TextureContainer> estimate_motion;
     /** @brief VisionResult::images.class_map of a FindElements class mask, valid until the model lane runs again. */
     std::shared_ptr<Kakshya::TextureContainer> class_map;
+    /**
+     * @brief VisionResult::images.depth, one float channel at the model's input size, valid until the model
+     *        lane runs again.
+     *
+     * With the default head a value is metres from the camera, estimated from the one frame by a network
+     * trained on indoor scenes. A pixel covers the same share of the frame wherever the frame is resized to.
+     */
+    std::shared_ptr<Kakshya::TextureContainer> depth;
     /**
      * @brief The scores of a class mask's head, a float32 tensor named "class_scores" of shape
      *        [label count, tokens]: one row for each class, one value for each token, token 0 being the

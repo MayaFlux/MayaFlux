@@ -25,6 +25,9 @@ namespace {
     constexpr double k_interpolate_offset = 0.1;
     constexpr size_t k_vocabularies = 3;
     constexpr uint32_t k_stacked_blocks = 4;
+    constexpr uint32_t k_depth_bins = 256;
+    constexpr float k_depth_floor = 0.1F;
+    constexpr std::string_view k_depth_anchor = "decode_head.conv_depth.weight";
 
     struct Layout {
         uint32_t width {};
@@ -82,6 +85,11 @@ namespace {
         ScoresImageNet,
         ScoresAde20k,
         ScoresVoc2012,
+        DepthJoined,
+        DepthLogits,
+        DepthUpsampled,
+        DepthCells,
+        WeightsDepth,
         WeightsFront,
         WeightsImageNet,
         WeightsAde20k,
@@ -196,6 +204,54 @@ namespace {
         };
     }
 
+    /** Whatever precedes anchor in a set's tensor names, each a prefix a head may sit under, and then no prefix. */
+    std::vector<std::string> prefixes_before(const Kakshya::TensorSet& weights, std::string_view anchor)
+    {
+        std::vector<std::string> prefixes;
+        for (const auto& tensor : weights.tensors) {
+            const std::string_view name = tensor.spec().name;
+            if (name.size() > anchor.size() && name.ends_with(anchor)) {
+                prefixes.emplace_back(name.substr(0, name.size() - anchor.size()));
+            }
+        }
+        prefixes.emplace_back();
+        return prefixes;
+    }
+
+    std::vector<TensorRequirement> depth_specs(uint32_t bins, uint32_t width, std::string_view prefix)
+    {
+        return {
+            { std::format("{}decode_head.conv_depth.weight", prefix), { bins, 2ULL * width, 1, 1 } },
+            { std::format("{}decode_head.conv_depth.bias", prefix), { bins } },
+        };
+    }
+
+    struct DepthFit {
+        std::string prefix;
+        uint32_t bins {};
+    };
+
+    /** Whether a set is a depth head for a backbone of this width. Its bins are the rows of its weights. */
+    std::optional<DepthFit> fit_depth_head(uint32_t width, const Kakshya::TensorSet& weights, std::string& reason)
+    {
+        bool first = true;
+        for (const std::string& prefix : prefixes_before(weights, k_depth_anchor)) {
+            const auto* found = weights.find(prefix + std::string(k_depth_anchor));
+            const uint32_t bins = found != nullptr && !found->spec().shape.empty() && found->spec().shape[0] > 1
+                ? static_cast<uint32_t>(found->spec().shape[0])
+                : k_depth_bins;
+            std::string why = TensorKernels::check_tensors(weights, depth_specs(bins, width, prefix));
+            if (why.empty()) {
+                return DepthFit { .prefix = prefix, .bins = bins };
+            }
+            if (first) {
+                reason = std::move(why);
+                first = false;
+            }
+        }
+        return std::nullopt;
+    }
+
     struct HeadFit {
         std::string prefix;
         uint32_t scales { 1 };
@@ -211,16 +267,7 @@ namespace {
         constexpr std::array<uint32_t, 2> scale_counts { 1, k_stacked_blocks };
         constexpr std::string_view anchor = "decode_head.conv_seg.weight";
         const bool segmentation = vocabulary != LabelVocabulary::ImageNet1k;
-        std::vector<std::string> prefixes;
-        if (segmentation) {
-            for (const auto& tensor : weights.tensors) {
-                const std::string_view name = tensor.spec().name;
-                if (name.size() > anchor.size() && name.ends_with(anchor)) {
-                    prefixes.emplace_back(name.substr(0, name.size() - anchor.size()));
-                }
-            }
-        }
-        prefixes.emplace_back();
+        const std::vector<std::string> prefixes = segmentation ? prefixes_before(weights, anchor) : std::vector<std::string> { {} };
         bool first = true;
         for (const uint32_t scales : scale_counts) {
             if (!segmentation && scales != 1) {
@@ -413,6 +460,13 @@ struct DinoV2Model::Impl {
         uint32_t scales { 1 };
     };
 
+    struct DepthHead {
+        TensorKernels::PackedWeights packed;
+        uint32_t bins {};
+        float min_depth {};
+        float max_depth {};
+    };
+
     InferenceRuntime runtime;
     ShaderExecutionContext<>* context;
     Layout layout;
@@ -420,12 +474,13 @@ struct DinoV2Model::Impl {
     std::vector<TensorKernels::PackedWeights> blocks;
     std::vector<float> position_table;
     std::array<std::optional<Head>, k_vocabularies> heads;
+    std::optional<DepthHead> depth_head;
+    size_t depth_cells { 0 };
     uint32_t grid_w { 0 };
     uint32_t grid_h { 0 };
     size_t resident { 0 };
     uint32_t placed_h { 0 };
     uint32_t placed_w { 0 };
-    bool imported_input { false };
 
     Impl(const Kakshya::TensorSet& weights, const Layout& shape, std::shared_ptr<GpuDispatchRecorder> shared)
         : runtime("DinoV2Model",
@@ -488,6 +543,39 @@ struct DinoV2Model::Impl {
                 : static_cast<size_t>(label_count(vocabulary)) * tokens;
             context->ensure_shared_buffer(0, score_binding(vocabulary), count, type);
         }
+        if (depth_head) {
+            const size_t cells = static_cast<size_t>(patches) * depth_upsample * depth_upsample;
+            context->ensure_shared_buffer(0, DepthJoined, 2 * width * patches, type, BufferUsageHint::COMPUTE);
+            context->ensure_shared_buffer(0, DepthLogits, static_cast<size_t>(depth_head->bins) * patches, type, BufferUsageHint::COMPUTE);
+            context->ensure_shared_buffer(0, DepthUpsampled, static_cast<size_t>(depth_head->bins) * cells, type, BufferUsageHint::COMPUTE);
+            context->ensure_shared_buffer(0, DepthCells, cells, type, BufferUsageHint::COMPUTE);
+        }
+    }
+
+    /**
+     * Each patch joined with the class token, the head's convolution at patch resolution, its scores
+     * upsampled, and the depth each cell expects. The convolution has a kernel of one, so doing it before
+     * the upsampling, and not after as the repository does, gives the same values.
+     */
+    void append_depth(std::vector<DependencyStage>& stages, uint64_t hidden, uint32_t tokens, uint32_t h0, uint32_t w0) const
+    {
+        const uint32_t patches = tokens - 1;
+        const uint32_t width = layout.width;
+        const uint32_t bins = depth_head->bins;
+        const uint64_t joined = address(DepthJoined);
+        const uint64_t base = address(WeightsDepth);
+
+        stages.push_back(TensorKernels::map_stage(hidden + sizeof(float), joined, width, patches, tokens, patches));
+        stages.push_back(TensorKernels::columns_stage(
+            { .rows = width, .count = patches, .src_columns = tokens, .dst_columns = patches, .src_step = 0 },
+            hidden, joined + static_cast<uint64_t>(width) * patches * sizeof(float)));
+        stages.push_back(TensorKernels::linear_stage(2 * width, bins, joined,
+            depth_head->packed.address(base, 0), depth_head->packed.address(base, 1), address(DepthLogits), patches));
+        stages.push_back(TensorKernels::resize_stage(bins, h0, w0, h0 * depth_upsample, w0 * depth_upsample,
+            address(DepthLogits), address(DepthUpsampled)));
+        stages.push_back(TensorKernels::bin_expectation_stage(address(DepthUpsampled), address(DepthCells), bins,
+            patches * depth_upsample * depth_upsample, depth_head->min_depth,
+            (depth_head->max_depth - depth_head->min_depth) / static_cast<float>(bins - 1), k_depth_floor));
     }
 
     void place_positions(uint32_t h0, uint32_t w0)
@@ -551,7 +639,7 @@ struct DinoV2Model::Impl {
             layout.width * k_expansion, tokens, k_norm_epsilon);
     }
 
-    [[nodiscard]] uint32_t record(uint32_t pixel_width, uint32_t pixel_height)
+    [[nodiscard]] uint32_t record(uint32_t pixel_width, uint32_t pixel_height, uint64_t image)
     {
         const uint32_t tokens = checked_tokens(pixel_width, pixel_height);
         const uint32_t h0 = pixel_height / k_patch;
@@ -569,7 +657,7 @@ struct DinoV2Model::Impl {
         };
 
         const uint64_t hidden = address(Hidden);
-        append_embedding(stages, pixel_width, pixel_height, tokens, address(Input), address(Position), address(Patches), hidden);
+        append_embedding(stages, pixel_width, pixel_height, tokens, image, address(Position), address(Patches), hidden);
 
         const TrunkBuffers trunk { .hidden = hidden, .normed = address(Normed), .stats = address(Stats), .query = address(Query),
             .key = address(Key), .value = address(Value), .scores = address(Scores), .expanded = address(Expanded) };
@@ -609,7 +697,12 @@ struct DinoV2Model::Impl {
             }
         }
 
+        if (depth_head) {
+            append_depth(stages, hidden, tokens, h0, w0);
+        }
+
         context->record_stages(stages);
+        depth_cells = depth_head ? static_cast<size_t>(patches) * depth_upsample * depth_upsample : 0;
         resident = tokens;
         grid_h = h0;
         grid_w = w0;
@@ -711,22 +804,40 @@ bool DinoV2Model::has_head(LabelVocabulary vocabulary) const noexcept
     return m_impl->heads[vocabulary_slot(vocabulary)].has_value();
 }
 
-namespace {
+std::string DinoV2Model::diagnose_depth_head(uint32_t width, const Kakshya::TensorSet& weights)
+{
+    std::string reason;
+    return fit_depth_head(width, weights, reason) ? std::string {} : reason;
+}
 
-    void refuse_imported(bool imported)
-    {
-        if (imported) {
-            error<std::logic_error>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
-                std::source_location::current(), "DinoV2Model: the image comes from an imported buffer, so pixels cannot be given to it");
-        }
+void DinoV2Model::attach_depth_head(const Kakshya::TensorSet& weights, float min_depth, float max_depth)
+{
+    m_impl->runtime.refuse_outstanding();
+    if (!std::isfinite(min_depth) || !std::isfinite(max_depth) || !(max_depth > min_depth)) {
+        error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
+            std::source_location::current(), "DinoV2Model: the depth range {} to {} is empty or not finite", min_depth, max_depth);
     }
+    std::string reason;
+    const auto fit = fit_depth_head(width(), weights, reason);
+    if (!fit) {
+        error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
+            std::source_location::current(), "DinoV2Model: {}", reason);
+    }
+    auto packed = pack(weights, depth_specs(fit->bins, width(), fit->prefix));
+    TensorKernels::upload_packed_weights(*m_impl->context, 0, WeightsDepth, packed);
+    packed.values = std::vector<float> {};
+    m_impl->depth_head = Impl::DepthHead { .packed = std::move(packed), .bins = fit->bins, .min_depth = min_depth, .max_depth = max_depth };
+    m_impl->depth_cells = 0;
+}
 
+bool DinoV2Model::has_depth_head() const noexcept
+{
+    return m_impl->depth_head.has_value();
 }
 
 std::vector<float> DinoV2Model::process(std::span<const float> pixels, uint32_t width, uint32_t height)
 {
     m_impl->runtime.refuse_outstanding();
-    refuse_imported(m_impl->imported_input);
     const uint32_t count = checked_tokens(width, height);
     if (pixels.size() != 3ULL * width * height) {
         error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
@@ -735,7 +846,7 @@ std::vector<float> DinoV2Model::process(std::span<const float> pixels, uint32_t 
     }
     static_cast<void>(input_buffer(width, height));
     m_impl->context->upload_shared_raw(0, Input, reinterpret_cast<const uint8_t*>(pixels.data()), pixels.size() * sizeof(float));
-    static_cast<void>(m_impl->record(width, height));
+    static_cast<void>(m_impl->record(width, height, m_impl->address(Input)));
     return m_impl->read_tokens(count);
 }
 
@@ -744,7 +855,6 @@ bool DinoV2Model::submit(std::span<const float> pixels, uint32_t width, uint32_t
     if (m_impl->runtime.busy()) {
         return false;
     }
-    refuse_imported(m_impl->imported_input);
     const uint32_t count = checked_tokens(width, height);
     if (pixels.size() != 3ULL * width * height) {
         error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
@@ -753,7 +863,7 @@ bool DinoV2Model::submit(std::span<const float> pixels, uint32_t width, uint32_t
     }
     static_cast<void>(input_buffer(width, height));
     m_impl->context->upload_shared_raw(0, Input, reinterpret_cast<const uint8_t*>(pixels.data()), pixels.size() * sizeof(float));
-    static_cast<void>(m_impl->record(width, height));
+    static_cast<void>(m_impl->record(width, height, m_impl->address(Input)));
     m_impl->runtime.submit(count);
     return true;
 }
@@ -772,11 +882,26 @@ std::optional<std::vector<float>> DinoV2Model::collect()
     return m_impl->read_tokens(static_cast<uint32_t>(*count));
 }
 
-void DinoV2Model::import_input(const SharedSlot& source)
+bool DinoV2Model::submit_resident(uint64_t pixels, uint32_t width, uint32_t height)
+{
+    if (m_impl->runtime.busy()) {
+        return false;
+    }
+    const uint32_t count = checked_tokens(width, height);
+    static_cast<void>(m_impl->record(width, height, pixels));
+    m_impl->runtime.submit(count);
+    return true;
+}
+
+void DinoV2Model::hand_over_results(GpuDispatchRecorder& next)
 {
     m_impl->runtime.refuse_outstanding();
-    m_impl->context->import_shared(0, Input, source, GpuBufferBinding::ElementType::FLOAT32);
-    m_impl->imported_input = true;
+    for (const uint32_t buffer : { static_cast<uint32_t>(Tokens), score_binding(LabelVocabulary::ImageNet1k),
+             score_binding(LabelVocabulary::Ade20k), score_binding(LabelVocabulary::Voc2012), static_cast<uint32_t>(DepthCells) }) {
+        if (m_impl->context->shared_slot(0, buffer)) {
+            m_impl->context->hand_over_shared(0, buffer, next);
+        }
+    }
 }
 
 bool DinoV2Model::submit_image(uint32_t width, uint32_t height)
@@ -785,7 +910,7 @@ bool DinoV2Model::submit_image(uint32_t width, uint32_t height)
         return false;
     }
     const uint32_t count = checked_tokens(width, height);
-    static_cast<void>(m_impl->record(width, height));
+    static_cast<void>(m_impl->record(width, height, m_impl->address(Input)));
     m_impl->runtime.submit(count);
     return true;
 }
@@ -802,9 +927,6 @@ std::optional<uint32_t> DinoV2Model::finish()
 SharedSlot DinoV2Model::input_buffer(uint32_t width, uint32_t height)
 {
     static_cast<void>(checked_tokens(width, height));
-    if (m_impl->imported_input) {
-        return m_impl->context->shared_slot(0, Input);
-    }
     m_impl->context->ensure_shared_buffer(0, Input, 3ULL * width * height, GpuBufferBinding::ElementType::FLOAT32,
         Portal::Graphics::BufferUsageHint::COMPUTE);
     return m_impl->context->shared_slot(0, Input);
@@ -812,7 +934,25 @@ SharedSlot DinoV2Model::input_buffer(uint32_t width, uint32_t height)
 
 size_t DinoV2Model::record(uint32_t width, uint32_t height)
 {
-    return m_impl->record(width, height);
+    return m_impl->record(width, height, m_impl->address(Input));
+}
+
+std::vector<float> DinoV2Model::depth()
+{
+    if (m_impl->depth_cells == 0) {
+        error<std::logic_error>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
+            std::source_location::current(), "DinoV2Model: no image has been run with a depth head attached");
+    }
+    std::vector<float> cells(m_impl->depth_cells);
+    m_impl->context->download_shared(0, DepthCells, cells.data(), cells.size() * sizeof(float));
+    return cells;
+}
+
+SharedSlot DinoV2Model::depth_buffer()
+{
+    m_impl->context->ensure_shared_buffer(0, DepthCells, depth_upsample * depth_upsample, GpuBufferBinding::ElementType::FLOAT32,
+        Portal::Graphics::BufferUsageHint::COMPUTE);
+    return m_impl->context->shared_slot(0, DepthCells);
 }
 
 SharedSlot DinoV2Model::token_buffer()

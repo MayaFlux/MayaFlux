@@ -90,6 +90,7 @@ namespace {
     };
 
     struct ClassImagePC {
+        uint64_t scores;
         uint32_t out_w;
         uint32_t out_h;
         uint32_t grid_w;
@@ -98,8 +99,15 @@ namespace {
         uint32_t classes;
     };
 
+    struct PlaneImagePC {
+        uint64_t plane;
+        uint32_t width;
+        uint32_t height;
+        uint32_t out_width;
+        uint32_t out_height;
+    };
+
     constexpr uint32_t k_model_input_binding = 2;
-    constexpr uint32_t k_class_scores_binding = 2;
     constexpr uint32_t k_class_selection_binding = 3;
 
     /**
@@ -191,6 +199,9 @@ namespace {
 
         if (result.images.class_map)
             analysis.class_map = Kakshya::TextureContainer::holding(result.images.class_map);
+
+        if (result.images.depth)
+            analysis.depth = Kakshya::TextureContainer::holding(result.images.depth);
 
         if (result.class_scores)
             analysis.class_scores = result.class_scores;
@@ -782,14 +793,16 @@ bool VisionAnalyzer::run_model_lane(
             }
         }
 
-        const auto [model_w, model_h] = fit_model_size(image->get_width(), image->get_height(), settings.model_side);
-        write_model_input(m_model_input, m_model_recording, image, model_w, model_h);
-        if (!m_model_imported) {
-            m_model->import_input(m_model_input->shared_slot(0, k_model_input_binding));
-            m_model_imported = true;
+        if (step.depth && !m_model->has_depth_head()) {
+            m_model->attach_depth_head(read_weight_file(settings.depth_head_path, "VisionAnalyzer"),
+                settings.min_depth, settings.max_depth);
         }
 
-        if (!m_model->submit_image(model_w, model_h))
+        const auto [model_w, model_h] = fit_model_size(image->get_width(), image->get_height(), settings.model_side);
+        write_model_input(m_model_input, m_model_graphics, image, model_w, model_h);
+        m_model_input->hand_over_shared(0, k_model_input_binding, *m_model->recording());
+
+        if (!m_model->submit_resident(m_model_input->shared_buffer_address(0, k_model_input_binding), model_w, model_h))
             return false;
         m_model_w = model_w;
         m_model_h = model_h;
@@ -802,6 +815,7 @@ bool VisionAnalyzer::run_model_lane(
         std::this_thread::yield();
     static_cast<void>(m_model->finish());
     m_model_pending = false;
+    m_model->hand_over_results(*m_model_graphics);
 
     Kinesis::Vision::VisionResult result;
     result.w = image->get_width();
@@ -828,18 +842,26 @@ bool VisionAnalyzer::run_model_lane(
         result.class_scores = shared_tensor(m_model->score_buffer(vocabulary),
             { Kinesis::Vision::label_count(vocabulary), DinoV2Model::tokens(m_model_w, m_model_h) }, "class_scores");
     }
+    if (step.depth) {
+        result.images.depth = depth_image();
+    }
+    if (step.class_mask || step.depth) {
+        m_model_graphics->wait();
+    } else {
+        static_cast<void>(m_model_graphics->submit());
+    }
     results.push_back(std::move(result));
     return true;
 }
 
 void VisionAnalyzer::ensure_model()
 {
-    if (!m_model_recording)
-        m_model_recording = std::make_shared<GpuDispatchRecorder>(false);
+    if (!m_model_graphics)
+        m_model_graphics = std::make_shared<GpuDispatchRecorder>(false);
     if (!m_model) {
         m_model = std::make_unique<DinoV2Model>(
-            read_weight_file(config<VisionAnalyzerConfig>().weights_path, "VisionAnalyzer"), m_model_recording);
-        m_model_imported = false;
+            read_weight_file(config<VisionAnalyzerConfig>().weights_path, "VisionAnalyzer"));
+        m_model->recording()->set_host_consumed();
     }
 }
 
@@ -971,12 +993,10 @@ std::shared_ptr<Core::VKImage> VisionAnalyzer::class_map_for(const Kinesis::Visi
                 .push_constant_size = sizeof(ClassImagePC) },
             std::vector<GpuBufferBinding> {
                 { .set = 0, .binding = 0, .direction = GpuBufferBinding::Direction::OUTPUT, .element_type = GpuBufferBinding::ElementType::IMAGE_STORAGE },
-                { .set = 0, .binding = k_class_scores_binding, .direction = GpuBufferBinding::Direction::INPUT, .element_type = GpuBufferBinding::ElementType::FLOAT32 },
                 { .set = 0, .binding = k_class_selection_binding, .direction = GpuBufferBinding::Direction::INPUT, .element_type = GpuBufferBinding::ElementType::UINT32 } },
             TextureExecutionContext::OutputMode::IMAGE,
             Portal::Graphics::ImageFormat::RGBA32F);
-        context->set_recording(m_model_recording);
-        context->import_shared(0, k_class_scores_binding, m_model->score_buffer(mask.vocabulary), GpuBufferBinding::ElementType::FLOAT32);
+        context->set_recording(m_model_graphics);
         context->ensure_shared_buffer(0, k_class_selection_binding, classes, GpuBufferBinding::ElementType::UINT32,
             Portal::Graphics::BufferUsageHint::COMPUTE);
     }
@@ -992,6 +1012,7 @@ std::shared_ptr<Core::VKImage> VisionAnalyzer::class_map_for(const Kinesis::Visi
     const uint32_t grid_h = m_model->grid_height();
     context->prepare_output_image(m_model_w, m_model_h);
     context->set_push_constants(ClassImagePC {
+        .scores = m_model->score_buffer(mask.vocabulary).address(),
         .out_w = m_model_w,
         .out_h = m_model_h,
         .grid_w = grid_w,
@@ -1002,9 +1023,38 @@ std::shared_ptr<Core::VKImage> VisionAnalyzer::class_map_for(const Kinesis::Visi
 
     static_cast<void>(context->dispatch_async({}));
     context->clear_output_dimensions();
-    m_model_recording->wait();
 
     return context->get_output_image(0);
+}
+
+std::shared_ptr<Core::VKImage> VisionAnalyzer::depth_image()
+{
+    if (!m_depth_image) {
+        m_depth_image = std::make_shared<TextureExecutionContext>(
+            GpuComputeConfig {
+                .shader_path = "nn_plane_image.comp.spv",
+                .workgroup_size = { 8, 8, 1 },
+                .push_constant_size = sizeof(PlaneImagePC) },
+            std::vector<GpuBufferBinding> {
+                { .set = 0, .binding = 0, .direction = GpuBufferBinding::Direction::OUTPUT, .element_type = GpuBufferBinding::ElementType::IMAGE_STORAGE } },
+            TextureExecutionContext::OutputMode::IMAGE,
+            Portal::Graphics::ImageFormat::R32F);
+        m_depth_image->set_recording(m_model_graphics);
+    }
+
+    m_depth_image->prepare_output_image(m_model_w, m_model_h);
+    m_depth_image->set_push_constants(PlaneImagePC {
+        .plane = m_model->depth_buffer().address(),
+        .width = m_model->grid_width() * DinoV2Model::depth_upsample,
+        .height = m_model->grid_height() * DinoV2Model::depth_upsample,
+        .out_width = m_model_w,
+        .out_height = m_model_h });
+    m_depth_image->set_output_dimensions(m_model_w, m_model_h);
+
+    static_cast<void>(m_depth_image->dispatch_async({}));
+    m_depth_image->clear_output_dimensions();
+
+    return m_depth_image->get_output_image(0);
 }
 
 bool VisionAnalyzer::run_lane(
