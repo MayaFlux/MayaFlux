@@ -23,9 +23,12 @@
  * - "keypoints": points, the response in Vertex::scalar.
  * - "tracks": points with ids, and velocities that are the movement since the previous frame;
  *   tracked, error and age per point.
- * - "person", one per pose, showing "joints": the points of joint_names in order, confidence in
- *   Vertex::scalar, visible per point, id and box (x, y, w, h) once. Its child "bones" is a line
- *   list of the bones whose two ends are visible.
+ * - "person", one per pose, showing "joints": the points of joint_names in order,
+ *   confidence in Vertex::scalar, visible per point, id and box (min x, min y, max x, max y) once.
+ *   Under it are one row per joint, named by joint_name, in the hierarchy of joint_parents and
+ *   listed as a skeleton, and "bones", a line list of the bones whose two ends are visible. The
+ *   joint rows are where the joints were found; the points are what readers and numeric operations
+ *   take.
  *
  * Every reader takes a null assembly and returns nothing.
  */
@@ -120,9 +123,19 @@ MAYAFLUX_API void add_vision_keypoints(Kakshya::MeshAssemblyContainer& assembly,
 MAYAFLUX_API void add_vision_tracks(Kakshya::MeshAssemblyContainer& assembly,
     std::span<const Kinesis::Vision::TrackResult> tracks);
 
-/** @brief Add one person per pose. */
+/**
+ * @brief One person's joints as a points frame, as the layout above says, with id 0 and no box.
+ * @param joints Position x and y in image coordinates, and confidence.
+ * @param min_confidence Least confidence at which a joint is visible.
+ */
+[[nodiscard]] MAYAFLUX_API Kakshya::SpatialData person_data(std::span<const glm::vec3> joints, float min_confidence);
+
+/** @brief Set the id and box of a frame person_data made. */
+MAYAFLUX_API void set_person(Kakshya::SpatialData& person, uint32_t id, const AABB2D& box);
+
+/** @brief Add one person per frame: its points, its joint rows and their skeleton, and its bones. */
 MAYAFLUX_API void add_vision_poses(Kakshya::MeshAssemblyContainer& assembly,
-    std::span<const Kinesis::Vision::Pose> poses);
+    std::span<const Kakshya::SpatialData> people);
 
 /** @brief Whether @p assembly holds a source called @p name, even an empty one. */
 [[nodiscard]] MAYAFLUX_API bool has_vision_source(
@@ -136,8 +149,8 @@ MAYAFLUX_API void add_vision_sources(Kakshya::MeshAssemblyContainer& assembly,
 [[nodiscard]] MAYAFLUX_API std::shared_ptr<Kakshya::MeshAssemblyContainer> without_vision_poses(
     const std::shared_ptr<Kakshya::MeshAssemblyContainer>& assembly);
 
-/** @brief The component boxes, box i with label_id i + 1. */
-[[nodiscard]] MAYAFLUX_API std::vector<Kinesis::Vision::BoundingBox> vision_boxes(
+/** @brief The component boxes, box i being label i + 1. */
+[[nodiscard]] MAYAFLUX_API std::vector<AABB2D> vision_boxes(
     const std::shared_ptr<Kakshya::MeshAssemblyContainer>& assembly);
 
 /** @brief The contours, without the repeated closing point. */
@@ -152,9 +165,22 @@ MAYAFLUX_API void add_vision_sources(Kakshya::MeshAssemblyContainer& assembly,
 [[nodiscard]] MAYAFLUX_API std::vector<Kinesis::Vision::TrackResult> vision_tracks(
     const std::shared_ptr<Kakshya::MeshAssemblyContainer>& assembly);
 
-/** @brief The people, in the order they were added. */
-[[nodiscard]] MAYAFLUX_API std::vector<Kinesis::Vision::Pose> vision_poses(
+/** @brief The joint points of each person, in the order they were added, without a copy. */
+[[nodiscard]] MAYAFLUX_API std::vector<std::shared_ptr<const Kakshya::SpatialData>> vision_poses(
     const std::shared_ptr<Kakshya::MeshAssemblyContainer>& assembly);
+
+/** @brief The values of a frame's attribute @p name, such as "visible" (uint32_t). Empty when it has none of type T. */
+template <typename T>
+[[nodiscard]] std::span<const T> vision_values(const Kakshya::SpatialData& data, std::string_view name)
+{
+    for (const auto& attribute : data.attributes) {
+        if (attribute.name == name) {
+            const auto* values = std::get_if<std::vector<T>>(&attribute.values);
+            return values ? std::span<const T>(*values) : std::span<const T> {};
+        }
+    }
+    return {};
+}
 
 /**
  * @brief One per box value by name, such as "compactness" (float) or "class_id" (uint32_t).

@@ -25,6 +25,19 @@ inline constexpr std::array<std::array<uint8_t, 2>, 19> bones { {
     { 7, 9 }, { 8, 10 }, { 1, 2 }, { 0, 1 }, { 0, 2 }, { 1, 3 }, { 2, 4 }, { 3, 5 }, { 4, 6 }
 } };
 
+/**
+ * @brief The parent of every joint in the hierarchy a person is held as, -1 for the nose, its one root.
+ *
+ * A parent always has a smaller index.
+ */
+inline constexpr std::array<int16_t, joint_count> joint_parents { -1, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 5, 6, 11, 12, 13, 14 };
+
+/** @brief The name of a joint, as joint_names has it. */
+[[nodiscard]] inline std::string joint_name(size_t joint)
+{
+    return std::string(joint_names[joint]);
+}
+
 /** @brief The three joints of every angle, the middle one being where it is measured. */
 inline constexpr std::array<std::array<uint8_t, 3>, angle_count> angle_joints { {
     { 5, 7, 9 }, { 6, 8, 10 }, { 7, 5, 11 }, { 8, 6, 12 }, { 5, 11, 13 }, { 6, 12, 14 }, { 11, 13, 15 }, { 12, 14, 16 }

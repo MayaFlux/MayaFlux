@@ -175,26 +175,6 @@ struct EmbedAnalysis {
     uint32_t grid_h { 0 };
 };
 
-/** @brief One joint of a pose, at its normalised position in the frame. */
-struct Joint {
-    glm::vec2 position {};
-    /** Height of the network's peak for the joint. */
-    float confidence {};
-    /** True when confidence reaches the least the caller asked for. */
-    bool visible {};
-};
-
-/**
- * @brief One person: the box that was read and the joints found in it, in the order of joint_names.
- *
- * id stays the same while the person is followed.
- */
-struct Pose {
-    uint32_t id {};
-    BoundingBox box {};
-    std::array<Joint, joint_count> joints {};
-};
-
 /**
  * @brief How one pose moves. A value is empty when it cannot be measured, as for a joint that is not visible.
  *
@@ -212,7 +192,7 @@ MF_DESCRIBE(PoseMotion)
 
 /**
  * @brief What a pose operation found beside the people themselves, which are in the frame's
- *        assembly. motion runs parallel to them, and is empty unless motion was measured.
+ *        assembly as VisionAssembly.hpp says. motion runs parallel to them, and is empty unless motion was measured.
  */
 struct PoseAnalysis {
     std::vector<PoseMotion> motion;

@@ -342,7 +342,7 @@ if (a.track_objects && a.track_objects->tracked_count > 0) {
 }
 if (const auto boxes = vision_boxes(a.assembly); !boxes.empty()) {
     const auto& box = boxes.front();
-    c.params(3, { box.x + box.w * 0.5F, box.y + box.h * 0.5F, std::max(box.w, box.h), 0.0F });
+    c.params(3, { box.center().x, box.center().y, std::max(box.width(), box.height()), 0.0F });
 }
 ```
 
@@ -477,12 +477,12 @@ The geometry of a frame is in `assembly`, read back with these (declared in `Kin
 
 | Reader | Gives |
 |---|---|
-| `vision_boxes` | One box per component |
+| `vision_boxes` | One `AABB2D` per component, in image coordinates |
 | `vision_box_values` | One value per box, by name: `compactness`, `aspect_ratio`, `neighbor_distance_px`, and for a class mask `class_id` and `class_confidence` |
 | `vision_contours` | The outlines, sorted by area when `max_contours` is set |
 | `vision_keypoints` | The detected points |
 | `vision_tracks` | The tracked points, each with where it was in the previous frame |
-| `vision_poses` | The people a pose operation found |
+| `vision_poses` | The joint points of each person a pose operation found |
 
 The assembly is a `MeshAssemblyContainer`, so writers, drawing and generic operations take it whole. In a chain it is what `VisionAnalyzer` answers.
 
@@ -702,7 +702,7 @@ matrix->create_operation<PoseMotionAnalyzer>("motion");
 
 if (auto analysis = matrix->advance(image); analysis && analysis->pose) {
     for (const auto& person : vision_poses(analysis->assembly))
-        draw(person.joints[9].position);   // the left wrist
+        draw(person->vertices[9].position);   // the left wrist
 }
 ```
 
@@ -710,10 +710,13 @@ if (auto analysis = matrix->advance(image); analysis && analysis->pose) {
 the weights; `analyze` does the same work and waits. The query here is empty, so
 pose runs alone. Any other intents run first, on the same frame.
 
-Each pose has an `id`, the box that was read and 17 joints, named by
-`Kinesis::Vision::joint_names`. A joint has a position in the frame, a confidence
-and `visible`. The joints end at the wrists and ankles: there are no hands, feet
-or face points beyond nose, eyes and ears.
+Each person is held in the assembly as points, in the order of
+`Kinesis::Vision::joint_names`: a position in the frame and a confidence on each
+vertex, `visible` for each point, and the person's `id` and `box` once. Under the
+person is one row per joint, named, each below its parent and listed as a
+skeleton, so a joint can also be looked up by name and the hierarchy is the kind
+an imported rig has. The 17 end at the wrists and ankles: there are no hands, feet or face
+points beyond nose, eyes and ears.
 
 **Where the box of a person comes from**, the first that applies:
 

@@ -2,6 +2,8 @@
 
 #include "VisionContext.hpp"
 
+#include "MayaFlux/Kakshya/NDData/SpatialData.hpp"
+
 /**
  * @file PoseFollow.hpp
  * @brief Where to look for a person in each frame: the box a pose model reads, and following people by their own joints.
@@ -21,7 +23,7 @@ struct CropRect {
  * @param box Normalised box.
  * @param frame Width and height of the frame in pixels.
  */
-[[nodiscard]] MAYAFLUX_API CropRect pose_crop(const BoundingBox& box, glm::uvec2 frame);
+[[nodiscard]] MAYAFLUX_API CropRect pose_crop(const AABB2D& box, glm::uvec2 frame);
 
 /**
  * @brief A joint's normalised position in the frame, from its place on the 48 by 64 heatmap of a crop.
@@ -32,20 +34,17 @@ struct CropRect {
  * @brief Upright 3 by 4 windows of the frame's full height, evenly spaced, that together cover it.
  *        A portrait frame is one window.
  */
-[[nodiscard]] MAYAFLUX_API std::vector<BoundingBox> search_windows(glm::uvec2 frame);
+[[nodiscard]] MAYAFLUX_API std::vector<AABB2D> search_windows(glm::uvec2 frame);
 
 /**
  * @brief The box around the visible joints, grown on every side by @p margin of its own extent.
  * @return Nothing when the visible joints enclose no area.
  */
-[[nodiscard]] MAYAFLUX_API std::optional<BoundingBox> joint_bounds(std::span<const Joint> joints, float margin);
-
-/** @brief Intersection over union of two boxes, 0 when either has no area. */
-[[nodiscard]] MAYAFLUX_API float box_overlap(const BoundingBox& a, const BoundingBox& b);
+[[nodiscard]] MAYAFLUX_API std::optional<AABB2D> joint_bounds(const Kakshya::SpatialData& person, float margin);
 
 /** @brief One box to run a pose model on. id 0 stands for someone not yet known. */
 struct PoseCandidate {
-    BoundingBox box {};
+    AABB2D box {};
     uint32_t id {};
     bool named {};
 };
@@ -70,8 +69,8 @@ public:
      * @param frame Width and height of the frame in pixels. A change forgets everyone followed.
      * @param max_people Most boxes taken from offered or followed.
      */
-    [[nodiscard]] std::vector<PoseCandidate> choose(std::span<const BoundingBox> named,
-        std::span<const BoundingBox> offered, glm::uvec2 frame, uint32_t max_people);
+    [[nodiscard]] std::vector<PoseCandidate> choose(std::span<const AABB2D> named,
+        std::span<const AABB2D> offered, glm::uvec2 frame, uint32_t max_people);
 
     /**
      * @brief The people found in the chosen boxes.
@@ -85,8 +84,8 @@ public:
      * @param min_joints Visible joints a person needs.
      * @param follow_margin Growth of the joints' box for the next frame, as joint_bounds takes it.
      */
-    [[nodiscard]] std::vector<Pose> accept(std::span<const PoseCandidate> candidates,
-        std::span<const std::array<Joint, joint_count>> joints, uint32_t min_joints, float follow_margin);
+    [[nodiscard]] std::vector<Kakshya::SpatialData> accept(std::span<const PoseCandidate> candidates,
+        std::span<const Kakshya::SpatialData> joints, uint32_t min_joints, float follow_margin);
 
     /** @brief Forget everyone, and start ids and the search again. */
     void reset();
@@ -94,8 +93,8 @@ public:
 private:
     struct Remembered {
         uint32_t id {};
-        BoundingBox box {};
-        std::optional<BoundingBox> follow;
+        AABB2D box {};
+        std::optional<AABB2D> follow;
     };
 
     std::vector<Remembered> m_previous;

@@ -9,7 +9,6 @@ namespace MayaFlux::Yantra {
 namespace {
 
     using Kinesis::Vision::angle_count;
-    using Kinesis::Vision::joint_count;
     using Kinesis::Vision::VisionAnalysis;
 
 }
@@ -42,20 +41,26 @@ Kinesis::Vision::VisionAnalysis PoseMotionAnalyzer::analyze_motion(VisionAnalysi
     const auto people = Kinesis::Vision::vision_poses(analysis.assembly);
     pose.motion.assign(people.size(), {});
     for (size_t p = 0; p < people.size(); ++p) {
-        const auto& found = people[p];
+        const auto& found = *people[p];
         auto& motion = pose.motion[p];
 
+        const auto ids = Kinesis::Vision::vision_values<uint32_t>(found, "id");
+        const auto visible = Kinesis::Vision::vision_values<uint32_t>(found, "visible");
+        const uint32_t id = ids.empty() ? 0U : ids.front();
+        const size_t joints = std::min(found.vertices.size(), Kinesis::Vision::joint_count);
+        const auto seen_at = [&](size_t joint) { return joint < visible.size() && visible[joint] != 0U; };
+
         Person person;
-        if (auto known = m_people.extract(found.id)) {
+        if (auto known = m_people.extract(id)) {
             person = std::move(known.mapped());
         }
 
-        std::array<glm::vec2, joint_count> placed {};
-        for (size_t j = 0; j < joint_count; ++j) {
-            const auto& joint = found.joints[j];
+        std::array<glm::vec2, Kinesis::Vision::joint_count> placed {};
+        for (size_t j = 0; j < joints; ++j) {
+            const glm::vec2 position { found.vertices[j].position };
             auto& channel = person.joints[j];
-            placed[j] = joint.position;
-            if (!joint.visible) {
+            placed[j] = position;
+            if (!seen_at(j)) {
                 channel.reset();
                 continue;
             }
@@ -63,11 +68,11 @@ Kinesis::Vision::VisionAnalysis PoseMotionAnalyzer::analyze_motion(VisionAnalysi
                 const size_t window = std::max<uint32_t>(settings.window, 1);
                 channel.emplace(settings.model, window);
                 for (size_t i = 0; i < window; ++i) {
-                    channel->update(joint.position, 1.0);
+                    channel->update(position, 1.0);
                 }
                 continue;
             }
-            channel->update(joint.position, 1.0);
+            channel->update(position, 1.0);
             placed[j] = channel->history()[0];
             motion.velocity[j] = channel->derivative<1>();
         }
@@ -77,7 +82,7 @@ Kinesis::Vision::VisionAnalysis PoseMotionAnalyzer::analyze_motion(VisionAnalysi
             const auto& [first, middle, last] = Kinesis::Vision::angle_joints[a];
             const glm::vec2 u = (placed[first] - placed[middle]) * extent;
             const glm::vec2 v = (placed[last] - placed[middle]) * extent;
-            if (!found.joints[first].visible || !found.joints[middle].visible || !found.joints[last].visible
+            if (!seen_at(first) || !seen_at(middle) || !seen_at(last)
                 || glm::dot(u, u) == 0.0F || glm::dot(v, v) == 0.0F) {
                 person.angles[a].reset();
                 continue;
@@ -90,7 +95,7 @@ Kinesis::Vision::VisionAnalysis PoseMotionAnalyzer::analyze_motion(VisionAnalysi
             person.angles[a] = angle;
         }
 
-        seen.emplace(found.id, std::move(person));
+        seen.emplace(id, std::move(person));
     }
     m_people = std::move(seen);
     return analysis;

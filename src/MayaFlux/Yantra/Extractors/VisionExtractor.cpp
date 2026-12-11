@@ -2,6 +2,7 @@
 
 #include "MayaFlux/Kinesis/Vision/VisionAssembly.hpp"
 #include "MayaFlux/Kinesis/Vision/VisionOverlay.hpp"
+#include "MayaFlux/Kinesis/Morphology.hpp"
 
 #include "MayaFlux/Kakshya/Source/TextureContainer.hpp"
 #include "MayaFlux/Kakshya/Utils/ContainerUtils.hpp"
@@ -211,13 +212,13 @@ namespace {
         };
     }
 
-    [[nodiscard]] std::array<uint32_t, 4> pixel_rect(const Kinesis::Vision::BoundingBox& box, uint32_t w, uint32_t h)
+    [[nodiscard]] std::array<uint32_t, 4> pixel_rect(const Kinesis::AABB2D& box, uint32_t w, uint32_t h)
     {
         return {
-            static_cast<uint32_t>(box.x * static_cast<float>(w)),
-            static_cast<uint32_t>(box.y * static_cast<float>(h)),
-            std::max<uint32_t>(1U, static_cast<uint32_t>(box.w * static_cast<float>(w))),
-            std::max<uint32_t>(1U, static_cast<uint32_t>(box.h * static_cast<float>(h))),
+            static_cast<uint32_t>(box.min.x * static_cast<float>(w)),
+            static_cast<uint32_t>(box.min.y * static_cast<float>(h)),
+            std::max<uint32_t>(1U, static_cast<uint32_t>(box.width() * static_cast<float>(w))),
+            std::max<uint32_t>(1U, static_cast<uint32_t>(box.height() * static_cast<float>(h))),
         };
     }
 
@@ -227,23 +228,22 @@ namespace {
     }
 
     /** The part of a box inside the frame, nothing when none of it is. A pose reaches past the edges. */
-    [[nodiscard]] std::optional<Kinesis::Vision::BoundingBox> within_frame(const Kinesis::Vision::BoundingBox& box)
+    [[nodiscard]] std::optional<Kinesis::AABB2D> within_frame(const Kinesis::AABB2D& box)
     {
-        const float left = std::max(box.x, 0.0F);
-        const float top = std::max(box.y, 0.0F);
-        const float right = std::min(box.x + box.w, 1.0F);
-        const float bottom = std::min(box.y + box.h, 1.0F);
-        if (!(right > left && bottom > top))
-            return std::nullopt;
-        return Kinesis::Vision::BoundingBox { .x = left, .y = top, .w = right - left, .h = bottom - top };
+        const auto inside = box.intersection({ .min = { 0.0F, 0.0F }, .max = { 1.0F, 1.0F } });
+        return inside && inside->area() > 0.0F ? inside : std::nullopt;
     }
 
-    /** The picked indices that name a joint. */
-    [[nodiscard]] std::vector<uint32_t> named_joints(const std::vector<uint32_t>& picked)
+    using People = std::vector<std::shared_ptr<const Kakshya::SpatialData>>;
+
+    /** The picked indices that name a joint of @p poses, of the 17 every pose has when there are none. */
+    [[nodiscard]] std::vector<uint32_t> named_joints(const std::vector<uint32_t>& picked,
+        const People& poses)
     {
+        const size_t count = poses.empty() ? Kinesis::Vision::joint_count : poses.front()->vertices.size();
         std::vector<uint32_t> joints;
         std::ranges::copy_if(picked, std::back_inserter(joints),
-            [](uint32_t joint) { return joint < Kinesis::Vision::joint_count; });
+            [count](uint32_t joint) { return joint < count; });
         return joints;
     }
 
@@ -309,21 +309,22 @@ std::optional<size_t> VisionExtractor::focus_box_index(const Kinesis::Vision::Vi
     return std::nullopt;
 }
 
-std::optional<Kinesis::Vision::BoundingBox> VisionExtractor::region_for_analysis(
+std::optional<Kinesis::AABB2D> VisionExtractor::region_for_analysis(
     const Kinesis::Vision::VisionAnalysis& analysis)
 {
     const auto poses = Kinesis::Vision::vision_poses(analysis.assembly);
 
-    if (const auto joints = named_joints(settings().joints); !joints.empty() && (!poses.empty() || analysis.pose)) {
+    if (const auto joints = named_joints(settings().joints, poses); !joints.empty() && (!poses.empty() || analysis.pose)) {
         if (poses.empty())
             return std::nullopt;
-        std::vector<Kinesis::Vision::Joint> picked;
-        for (const uint32_t joint : joints) {
-            picked.push_back(poses.front().joints[joint]);
-            picked.back().visible = true;
-        }
-        const auto bounds = Kinesis::Vision::joint_bounds(picked, 0.0F);
-        return bounds ? within_frame(*bounds) : std::nullopt;
+        std::vector<glm::vec2> picked;
+        for (const uint32_t joint : joints)
+            picked.emplace_back(poses.front()->vertices[joint].position);
+        const auto bounds = Kinesis::aabb(std::span<const glm::vec2>(picked));
+        const glm::vec2 extent = bounds.max - bounds.min;
+        if (!(extent.x > 0.0F && extent.y > 0.0F))
+            return std::nullopt;
+        return within_frame({ .min = bounds.min, .max = bounds.max });
     }
 
     if (const auto index = focus_box_index(analysis)) {
@@ -334,8 +335,10 @@ std::optional<Kinesis::Vision::BoundingBox> VisionExtractor::region_for_analysis
         return analysis.track_objects->bounds;
     if (analysis.detect_features)
         return analysis.detect_features->bounds;
-    if (!poses.empty())
-        return within_frame(poses.front().box);
+    if (!poses.empty()) {
+        if (const auto box = Kinesis::Vision::vision_values<glm::vec4>(*poses.front(), "box"); !box.empty())
+            return within_frame({ .min = { box.front().x, box.front().y }, .max = { box.front().z, box.front().w } });
+    }
     return std::nullopt;
 }
 
@@ -363,12 +366,13 @@ std::vector<glm::vec2> VisionExtractor::points_for_analysis(
     const Kinesis::Vision::VisionAnalysis& analysis) const
 {
     std::vector<glm::vec2> points;
-    if (const auto joints = named_joints(settings().joints); !joints.empty()) {
+    if (!settings().joints.empty()) {
         const auto poses = Kinesis::Vision::vision_poses(analysis.assembly);
-        if (!poses.empty() || analysis.pose) {
+        const auto joints = named_joints(settings().joints, poses);
+        if (!joints.empty() && (!poses.empty() || analysis.pose)) {
             for (const auto& pose : poses) {
                 for (const uint32_t joint : joints)
-                    points.push_back(pose.joints[joint].position);
+                    points.push_back(joint < pose->vertices.size() ? glm::vec2(pose->vertices[joint].position) : glm::vec2 {});
             }
             return points;
         }
@@ -417,12 +421,12 @@ std::optional<size_t> VisionExtractor::select_element(
     for (size_t i = 0; i < count; ++i) {
         const auto& box = boxes[i];
 
-        metrics.push_back(traced[i] ? area[i] : box.w * box.h);
+        metrics.push_back(traced[i] ? area[i] : box.area());
         metrics.push_back(i < compactness.size() ? compactness[i] : 0.0F);
         metrics.push_back(i < aspect.size() ? aspect[i] : 0.0F);
         metrics.push_back(i < distance.size() ? distance[i] : 0.0F);
-        metrics.push_back(box.x + box.w * 0.5F);
-        metrics.push_back(box.y + box.h * 0.5F);
+        metrics.push_back(box.center().x);
+        metrics.push_back(box.center().y);
         metrics.push_back(i < class_ids.size() ? static_cast<float>(class_ids[i]) : -1.0F);
         metrics.push_back(i < confidence.size() ? confidence[i] : 0.0F);
     }
@@ -462,8 +466,8 @@ std::shared_ptr<Core::VKImage> VisionExtractor::crop(
     if (!sized) {
         if (!source)
             return nullptr;
-        out_w = out_w != 0 ? out_w : region_extent(region->w, source->get_width());
-        out_h = out_h != 0 ? out_h : region_extent(region->h, source->get_height());
+        out_w = out_w != 0 ? out_w : region_extent(region->width(), source->get_width());
+        out_h = out_h != 0 ? out_h : region_extent(region->height(), source->get_height());
         if (out_w == 0 || out_h == 0)
             return nullptr;
     }
@@ -472,7 +476,7 @@ std::shared_ptr<Core::VKImage> VisionExtractor::crop(
     use_shader(ctx, "vision_crop.comp.spv", k_wg_image, sizeof(CropPC));
     ctx.stage_image(source);
     ctx.set_push_constants(CropPC {
-        .src_x = region->x, .src_y = region->y, .src_w = region->w, .src_h = region->h,
+        .src_x = region->min.x, .src_y = region->min.y, .src_w = region->width(), .src_h = region->height(),
         .out_w = out_w, .out_h = out_h });
     if (sized)
         return dispatch_image(ctx, recording(), out_w, out_h);
@@ -507,7 +511,7 @@ std::shared_ptr<Core::VKImage> VisionExtractor::crops(
     std::vector<float> rects;
     rects.reserve(boxes.size() * 4);
     for (const auto& b : boxes)
-        rects.insert(rects.end(), { b.x, b.y, b.w, b.h });
+        rects.insert(rects.end(), { b.min.x, b.min.y, b.width(), b.height() });
 
     auto& ctx = image_context();
     use_shader(ctx, "vision_region_atlas.comp.spv", k_wg_image, sizeof(AtlasPC));
@@ -532,7 +536,7 @@ std::shared_ptr<Core::VKImage> VisionExtractor::mask(
 
 std::shared_ptr<Core::VKImage> VisionExtractor::fill_elements(
     const std::shared_ptr<Core::VKImage>& source,
-    std::span<const Kinesis::Vision::BoundingBox> boxes,
+    std::span<const Kinesis::AABB2D> boxes,
     std::span<const Kinesis::Vision::Contour> contours,
     const std::vector<size_t>& indices,
     uint32_t tile_w, uint32_t tile_h)
@@ -547,7 +551,7 @@ std::shared_ptr<Core::VKImage> VisionExtractor::fill_elements(
 
     for (const auto index : indices) {
         const auto& box = boxes[index];
-        const uint32_t label = box.label_id;
+        const auto label = static_cast<uint32_t>(index + 1U);
 
         const auto first_polygon = static_cast<uint32_t>(polygons.size() / 2);
         uint32_t polygon_count = 0;
@@ -564,10 +568,10 @@ std::shared_ptr<Core::VKImage> VisionExtractor::fill_elements(
         }
 
         table.insert(table.end(), {
-                                      std::bit_cast<uint32_t>(box.x),
-                                      std::bit_cast<uint32_t>(box.y),
-                                      std::bit_cast<uint32_t>(box.w),
-                                      std::bit_cast<uint32_t>(box.h),
+                                      std::bit_cast<uint32_t>(box.min.x),
+                                      std::bit_cast<uint32_t>(box.min.y),
+                                      std::bit_cast<uint32_t>(box.width()),
+                                      std::bit_cast<uint32_t>(box.height()),
                                       first_polygon,
                                       polygon_count,
                                   });

@@ -379,7 +379,7 @@ private:
      *        without boxes.
      */
     [[nodiscard]] MAYAFLUX_API std::vector<Kakshya::SpatialAttribute> compute_shapes(
-        std::span<const Kinesis::Vision::BoundingBox> boxes,
+        std::span<const Kinesis::AABB2D> boxes,
         std::span<const Kinesis::Vision::Contour> contours,
         uint32_t w, uint32_t h);
 

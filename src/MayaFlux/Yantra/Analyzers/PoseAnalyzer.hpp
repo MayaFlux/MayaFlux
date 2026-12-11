@@ -32,7 +32,7 @@ struct PoseAnalyzerConfig : AnalyzerConfig {
     /** Network weights, read on the first run. */
     std::string weights_path { "data/tensors/vitpose_plus_small/vitpose_plus_small.safetensors" };
     /** Boxes to read, normalised, every one of them each frame. */
-    std::vector<Kinesis::Vision::BoundingBox> boxes;
+    std::vector<Kinesis::AABB2D> boxes;
     /** Take boxes from the incoming analysis: find_elements, largest first, else the bounds of track_objects. */
     bool from_analysis { false };
     /** Most people taken from the analysis or followed. Named boxes all run. */

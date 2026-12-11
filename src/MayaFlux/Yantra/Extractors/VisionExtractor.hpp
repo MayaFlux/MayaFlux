@@ -118,7 +118,8 @@ struct VisionExtractorConfig : ExtractorConfig {
     /** Rank elements by shape instead of using a fixed index; empty keeps the index. */
     std::optional<ElementFocus> focus;
     /**
-     * Joints of a pose the methods act on, as indices into Kinesis::Vision::joint_names; 17 or more is ignored.
+     * Joints of a pose the methods act on, as indices into a person's points, the first 17 being those of
+     * Kinesis::Vision::joint_names; an index the poses do not have is ignored.
      * With any set and a pose in the analysis, they come ahead of elements, tracks and keypoints: patches() and
      * sample_points() take them from every pose, pose after pose in the order given here, hidden ones in their
      * place; crop() and sample() take the box around those of the first pose, and nothing when it has no area.
@@ -359,7 +360,7 @@ private:
     /** @brief Box index of the element the single-element methods act on. */
     [[nodiscard]] MAYAFLUX_API std::optional<size_t> focus_box_index(const Kinesis::Vision::VisionAnalysis& analysis);
 
-    [[nodiscard]] MAYAFLUX_API std::optional<Kinesis::Vision::BoundingBox> region_for_analysis(
+    [[nodiscard]] MAYAFLUX_API std::optional<Kinesis::AABB2D> region_for_analysis(
         const Kinesis::Vision::VisionAnalysis& analysis);
 
     [[nodiscard]] MAYAFLUX_API std::optional<uint32_t> label_for_analysis(
@@ -370,7 +371,7 @@ private:
 
     [[nodiscard]] MAYAFLUX_API std::shared_ptr<Core::VKImage> fill_elements(
         const std::shared_ptr<Core::VKImage>& source,
-        std::span<const Kinesis::Vision::BoundingBox> boxes,
+        std::span<const Kinesis::AABB2D> boxes,
         std::span<const Kinesis::Vision::Contour> contours,
         const std::vector<size_t>& indices,
         uint32_t tile_w, uint32_t tile_h);

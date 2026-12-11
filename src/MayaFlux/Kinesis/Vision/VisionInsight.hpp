@@ -37,7 +37,7 @@ namespace MayaFlux::Kinesis::Vision {
  * previous frame's result, a UI selection, another sensor).
  */
 struct TrackObjectsContext {
-    std::optional<BoundingBox> subject_bounds;
+    std::optional<AABB2D> subject_bounds;
     std::optional<uint32_t> subject_track_id;
 };
 
@@ -57,7 +57,7 @@ struct TrackObjectsContext {
  */
 struct VisionAnalysisContext {
     std::optional<TrackObjectsContext> track_objects;
-    std::optional<BoundingBox> detect_features_bounds;
+    std::optional<AABB2D> detect_features_bounds;
 };
 
 /**
@@ -77,7 +77,7 @@ struct VisionAnalysisContext {
 struct TrackObjectsAnalysis {
     glm::vec2 centroid {};
     glm::vec2 velocity {};
-    BoundingBox bounds {};
+    AABB2D bounds {};
 
     float mean_speed_px { 0.0F };
     float mean_age { 0.0F };
@@ -96,7 +96,7 @@ struct TrackObjectsAnalysis {
  */
 struct DetectFeaturesAnalysis {
     glm::vec2 centroid {};
-    BoundingBox bounds {};
+    AABB2D bounds {};
     float mean_response { 0.0F };
 };
 

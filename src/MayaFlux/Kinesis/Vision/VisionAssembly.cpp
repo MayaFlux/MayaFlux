@@ -253,42 +253,82 @@ void add_vision_points(Kakshya::MeshAssemblyContainer& assembly, Kakshya::Spatia
     show_points(assembly, std::move(data), name);
 }
 
+Kakshya::SpatialData person_data(std::span<const glm::vec3> joints, float min_confidence)
+{
+    SpatialData data { .topology = PrimitiveTopology::POINT_LIST };
+    std::vector<uint32_t> visible;
+    data.vertices.reserve(joints.size());
+    visible.reserve(joints.size());
+    for (const auto& joint : joints) {
+        auto vertex = vertex_at(glm::vec2(joint));
+        vertex.scalar = joint.z;
+        data.vertices.push_back(vertex);
+        visible.push_back(joint.z >= min_confidence ? 1U : 0U);
+    }
+    list_scalar(data);
+    data.attributes = {
+        { .name = "visible", .scope = SpatialScope::Varying, .values = std::move(visible) },
+        { .name = "id", .scope = SpatialScope::Constant, .values = std::vector<uint32_t> { 0U } },
+        { .name = "box", .scope = SpatialScope::Constant, .values = std::vector<glm::vec4> { glm::vec4 { 0.0F } } },
+    };
+    return data;
+}
+
+void set_person(Kakshya::SpatialData& person, uint32_t id, const AABB2D& box)
+{
+    for (auto& attribute : person.attributes) {
+        if (attribute.name == "id") {
+            attribute.values = std::vector<uint32_t> { id };
+        } else if (attribute.name == "box") {
+            attribute.values = std::vector<glm::vec4> { { box.min.x, box.min.y, box.max.x, box.max.y } };
+        }
+    }
+}
+
 void add_vision_poses(Kakshya::MeshAssemblyContainer& assembly,
-    std::span<const Kinesis::Vision::Pose> poses)
+    std::span<const Kakshya::SpatialData> people)
 {
     Kakshya::MeshAssemblyInsertion put(assembly);
 
-    for (const auto& pose : poses) {
-        SpatialData joints { .topology = PrimitiveTopology::POINT_LIST };
-        std::vector<uint32_t> visible;
-        for (const auto& joint : pose.joints) {
-            auto vertex = vertex_at(joint.position);
-            vertex.scalar = joint.confidence;
-            joints.vertices.push_back(vertex);
-            visible.push_back(joint.visible ? 1U : 0U);
-        }
-        list_scalar(joints);
-        joints.attributes = {
-            { .name = "visible", .scope = SpatialScope::Varying, .values = std::move(visible) },
-            { .name = "id", .scope = SpatialScope::Constant, .values = std::vector<uint32_t> { pose.id } },
-            { .name = "box", .scope = SpatialScope::Constant, .values = std::vector<glm::vec4> { { pose.box.x, pose.box.y, pose.box.w, pose.box.h } } },
-        };
+    for (const auto& person : people) {
+        const size_t count = std::min(person.vertices.size(), joint_count);
+        const auto visible = vision_values<uint32_t>(person, "visible");
+        const auto seen = [&](size_t joint) { return joint < count && joint < visible.size() && visible[joint] != 0U; };
 
         SpatialData bones { .topology = PrimitiveTopology::LINE_LIST };
-        for (const auto& [from, to] : Kinesis::Vision::bones) {
-            if (!pose.joints[from].visible || !pose.joints[to].visible) {
-                continue;
+        const auto connect = [&](std::span<const std::array<uint8_t, 2>> pairs) {
+            for (const auto& [from, to] : pairs) {
+                if (!seen(from) || !seen(to)) {
+                    continue;
+                }
+                bones.vertices.push_back(vertex_at(flat(person.vertices[from])));
+                bones.vertices.push_back(vertex_at(flat(person.vertices[to])));
+                bones.vertex_counts_per_curve.push_back(2);
             }
-            bones.vertices.push_back(vertex_at(pose.joints[from].position));
-            bones.vertices.push_back(vertex_at(pose.joints[to].position));
-            bones.vertex_counts_per_curve.push_back(2);
+        };
+        connect(Kinesis::Vision::bones);
+
+        const auto joint_source = put.add_points(person, "joints");
+        const auto bone_source = put.add_points(std::move(bones), "bones");
+        const auto row = put.add_instance("person", joint_source, frame_row(assembly));
+        if (!row) {
+            continue;
         }
 
-        const auto joint_source = put.add_points(std::move(joints), "joints");
-        const auto bone_source = put.add_points(std::move(bones), "bones");
-        if (const auto person = put.add_instance("person", joint_source, frame_row(assembly))) {
-            std::ignore = put.add_instance("bones", bone_source, *person);
+        std::vector<uint64_t> joints;
+        joints.reserve(count);
+        for (size_t i = 0; i < count; ++i) {
+            const int parent = joint_parents[i];
+            glm::vec2 offset = flat(person.vertices[i]);
+            if (parent >= 0) {
+                offset -= flat(person.vertices[static_cast<size_t>(parent)]);
+            }
+            const auto node = put.add_node(joint_name(i), parent < 0 ? *row : joints[static_cast<size_t>(parent)],
+                glm::translate(glm::mat4(1.0F), glm::vec3(offset, 0.0F)));
+            joints.push_back(node.value_or(*row));
         }
+        std::ignore = assembly.add_skeleton(std::move(joints));
+        std::ignore = put.add_instance("bones", bone_source, *row);
     }
 }
 
@@ -334,10 +374,10 @@ void add_vision_sources(Kakshya::MeshAssemblyContainer& assembly,
     }
 }
 
-std::vector<Kinesis::Vision::BoundingBox> vision_boxes(
+std::vector<AABB2D> vision_boxes(
     const std::shared_ptr<Kakshya::MeshAssemblyContainer>& assembly)
 {
-    std::vector<Kinesis::Vision::BoundingBox> out;
+    std::vector<AABB2D> out;
     if (!assembly) {
         return out;
     }
@@ -361,13 +401,7 @@ std::vector<Kinesis::Vision::BoundingBox> vision_boxes(
                 low = glm::min(low, glm::vec2((*positions)[first + corner]));
                 high = glm::max(high, glm::vec2((*positions)[first + corner]));
             }
-            out.push_back({
-                .x = low.x,
-                .y = low.y,
-                .w = high.x - low.x,
-                .h = high.y - low.y,
-                .label_id = static_cast<uint32_t>(out.size() + 1),
-            });
+            out.push_back({ .min = low, .max = high });
         }
         break;
     }
@@ -454,34 +488,18 @@ std::vector<Kinesis::Vision::TrackResult> vision_tracks(
     return data ? tracks_of(*data) : std::vector<Kinesis::Vision::TrackResult> {};
 }
 
-std::vector<Kinesis::Vision::Pose> vision_poses(
+std::vector<std::shared_ptr<const Kakshya::SpatialData>> vision_poses(
     const std::shared_ptr<Kakshya::MeshAssemblyContainer>& assembly)
 {
-    std::vector<Kinesis::Vision::Pose> out;
+    std::vector<std::shared_ptr<const SpatialData>> out;
     if (!assembly) {
         return out;
     }
     for (const auto& source : assembly->get_data().sources) {
-        if (source.name != "joints") {
-            continue;
+        const auto* data = source.name == "joints" ? std::get_if<SpatialData>(&source.geometry) : nullptr;
+        if (data) {
+            out.emplace_back(assembly, data);
         }
-        const auto* data = std::get_if<SpatialData>(&source.geometry);
-        if (!data || data->vertices.size() != Kinesis::Vision::joint_count) {
-            continue;
-        }
-        const auto box = value_at<glm::vec4>(*data, "box", 0);
-        Kinesis::Vision::Pose pose {
-            .id = value_at<uint32_t>(*data, "id", 0),
-            .box = { .x = box.x, .y = box.y, .w = box.z, .h = box.w },
-        };
-        for (size_t joint = 0; joint < Kinesis::Vision::joint_count; ++joint) {
-            pose.joints[joint] = {
-                .position = flat(data->vertices[joint]),
-                .confidence = data->vertices[joint].scalar,
-                .visible = value_at<uint32_t>(*data, "visible", joint) != 0U,
-            };
-        }
-        out.push_back(pose);
     }
     return out;
 }

@@ -11,7 +11,7 @@ namespace MayaFlux::Yantra {
 
 namespace {
 
-    using Kinesis::Vision::BoundingBox;
+    using Kinesis::AABB2D;
     using Kinesis::Vision::VisionAnalysis;
 
     struct PoseCropPC {
@@ -25,10 +25,10 @@ namespace {
     constexpr uint32_t k_crop_binding = 2;
     constexpr size_t k_crop_floats = 3ULL * VitPoseModel::input_width * VitPoseModel::input_height;
 
-    [[nodiscard]] std::vector<BoundingBox> offered_boxes(const VisionAnalysis& analysis)
+    [[nodiscard]] std::vector<AABB2D> offered_boxes(const VisionAnalysis& analysis)
     {
         if (auto boxes = Kinesis::Vision::vision_boxes(analysis.assembly); !boxes.empty()) {
-            std::ranges::stable_sort(boxes, std::ranges::greater {}, [](const BoundingBox& box) { return box.w * box.h; });
+            std::ranges::stable_sort(boxes, std::ranges::greater {}, &AABB2D::area);
             return boxes;
         }
         if (analysis.track_objects && !Kinesis::Vision::vision_tracks(analysis.assembly).empty()) {
@@ -77,7 +77,7 @@ void PoseAnalyzer::start(const std::shared_ptr<Core::VKImage>& image, VisionAnal
         m_model->recording()->set_host_consumed();
     }
 
-    const auto offered = run.settings.from_analysis ? offered_boxes(run.analysis) : std::vector<BoundingBox> {};
+    const auto offered = run.settings.from_analysis ? offered_boxes(run.analysis) : std::vector<AABB2D> {};
     run.candidates = m_follower.choose(run.settings.boxes, offered, run.frame, run.settings.max_people);
     const auto people = static_cast<uint32_t>(run.candidates.size());
 
@@ -126,22 +126,19 @@ void PoseAnalyzer::start(const std::shared_ptr<Core::VKImage>& image, VisionAnal
 
 Kinesis::Vision::VisionAnalysis PoseAnalyzer::finish()
 {
-    using Kinesis::Vision::Joint;
-
     const auto read = m_model->collect().value_or(std::vector<VitPoseModel::Joints> {});
     auto run = std::move(*m_pending);
     m_pending.reset();
 
-    std::vector<std::array<Joint, Kinesis::Vision::joint_count>> found(read.size());
+    std::vector<Kakshya::SpatialData> found;
+    found.reserve(read.size());
     for (size_t person = 0; person < read.size() && person < run.crops.size(); ++person) {
-        for (size_t joint = 0; joint < Kinesis::Vision::joint_count; ++joint) {
-            const glm::vec3& value = read[person][joint];
-            found[person][joint] = {
-                .position = Kinesis::Vision::pose_to_frame(run.crops[person], { value.x, value.y }, run.frame),
-                .confidence = value.z,
-                .visible = value.z >= run.settings.min_confidence,
-            };
+        std::vector<glm::vec3> placed;
+        placed.reserve(read[person].size());
+        for (const glm::vec3& value : read[person]) {
+            placed.emplace_back(Kinesis::Vision::pose_to_frame(run.crops[person], { value.x, value.y }, run.frame), value.z);
         }
+        found.push_back(Kinesis::Vision::person_data(placed, run.settings.min_confidence));
     }
 
     const auto people = m_follower.accept(run.candidates, found, run.settings.min_joints, run.settings.follow_margin);

@@ -190,7 +190,7 @@ struct MorphParams {
 struct HarrisParams {
     float k = 0.04F;
     float sigma = 1.0F;
-    std::optional<BoundingBox> region;
+    std::optional<AABB2D> region;
 };
 
 /**
@@ -203,7 +203,7 @@ struct ExtractPeaksParams {
     float threshold;
     uint32_t nms_radius;
     bool export_keypoints { false };
-    std::optional<BoundingBox> region;
+    std::optional<AABB2D> region;
 };
 
 /**
@@ -275,7 +275,7 @@ struct OpticalFlowDenseParams {
  * constant size compare frames of different content.
  */
 struct ConfineParams {
-    BoundingBox bounds;
+    AABB2D bounds {};
     bool resize_to_source { false };
 };
 
@@ -600,15 +600,15 @@ inline void hash_combine(size_t& seed, size_t value)
  * @brief Combine an optional region into a hash: absence and presence hash
  *        differently, presence by its four bounds.
  */
-inline void hash_region(size_t& seed, const std::optional<BoundingBox>& region)
+inline void hash_region(size_t& seed, const std::optional<AABB2D>& region)
 {
     hash_combine(seed, std::hash<bool> {}(region.has_value()));
     if (!region)
         return;
-    hash_combine(seed, std::hash<float> {}(region->x));
-    hash_combine(seed, std::hash<float> {}(region->y));
-    hash_combine(seed, std::hash<float> {}(region->w));
-    hash_combine(seed, std::hash<float> {}(region->h));
+    hash_combine(seed, std::hash<float> {}(region->min.x));
+    hash_combine(seed, std::hash<float> {}(region->min.y));
+    hash_combine(seed, std::hash<float> {}(region->max.x));
+    hash_combine(seed, std::hash<float> {}(region->max.y));
 }
 
 /**
@@ -697,10 +697,7 @@ inline size_t hash_vision_step(VisionOp op, const VisionParams& params)
             hash_combine(seed, std::hash<float> {}(p.visual_range));
             hash_combine(seed, std::hash<float> {}(p.visual_min_motion));
         } else if constexpr (std::is_same_v<T, ConfineParams>) {
-            hash_combine(seed, std::hash<float> {}(p.bounds.x));
-            hash_combine(seed, std::hash<float> {}(p.bounds.y));
-            hash_combine(seed, std::hash<float> {}(p.bounds.w));
-            hash_combine(seed, std::hash<float> {}(p.bounds.h));
+            hash_region(seed, p.bounds);
             hash_combine(seed, std::hash<bool> {}(p.resize_to_source));
         }
     },

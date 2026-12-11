@@ -82,7 +82,7 @@ struct IngestPC {
  *        nothing gives an empty rectangle, which masks everything.
  */
 inline PixelRect region_rect(
-    const std::optional<Kinesis::Vision::BoundingBox>& region, uint32_t w, uint32_t h)
+    const std::optional<Kinesis::AABB2D>& region, uint32_t w, uint32_t h)
 {
     if (!region)
         return { .x0 = 0U, .y0 = 0U, .x1 = w, .y1 = h };
@@ -93,10 +93,10 @@ inline PixelRect region_rect(
         return static_cast<uint32_t>(std::clamp(v, 0.0F, static_cast<float>(hi)));
     };
     return {
-        .x0 = clamp_to(std::floor(region->x * fw), w),
-        .y0 = clamp_to(std::floor(region->y * fh), h),
-        .x1 = clamp_to(std::ceil((region->x + region->w) * fw), w),
-        .y1 = clamp_to(std::ceil((region->y + region->h) * fh), h),
+        .x0 = clamp_to(std::floor(region->min.x * fw), w),
+        .y0 = clamp_to(std::floor(region->min.y * fh), h),
+        .x1 = clamp_to(std::ceil(region->max.x * fw), w),
+        .y1 = clamp_to(std::ceil(region->max.y * fh), h),
     };
 }
 

@@ -35,7 +35,7 @@ MF_DESCRIBE(PoseMotionAnalyzerConfig)
  *
  * Time is the frame: every call is one step of the model, so velocities and angle rates are per frame
  * whatever the source's rate, and a frame's motion does not depend on when the call was made. It follows
- * each Pose::id on its own, so it chains after PoseAnalyzer. A joint
+ * each person's id on its own, so it chains after PoseAnalyzer. A joint
  * that is not visible has no motion and starts again when it returns, as does
  * everyone when the frame size changes. A person's first frame has angles and
  * no velocity. Host math, a few dozen numbers a person.

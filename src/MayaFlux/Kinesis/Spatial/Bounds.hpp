@@ -1,6 +1,7 @@
 #pragma once
 
 #include "HitTest.hpp"
+#include "MayaFlux/Transitive/Reflect/Describe.hpp"
 
 namespace MayaFlux::Kinesis {
 
@@ -213,6 +214,8 @@ struct AABB2D {
         return { .min = ndc_position - half, .max = ndc_position + half };
     }
 };
+
+MF_DESCRIBE(AABB2D)
 
 // =============================================================================
 // BoundingSphere
@@ -998,3 +1001,4 @@ template <HasBounds A>
 }
 
 } // namespace MayaFlux::Kinesis
+#include "Bounds.describe.hpp"

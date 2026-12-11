@@ -124,7 +124,7 @@ struct TrackObjectsParams {
     HarrisParams harris {};
     ExtractPeaksParams peaks {};
     TrackKeypointsParams track {};
-    std::optional<BoundingBox> region;
+    std::optional<AABB2D> region;
     std::optional<AppearanceTrackParams> appearance;
 };
 
@@ -138,7 +138,7 @@ struct TrackObjectsParams {
 struct DetectFeaturesParams {
     HarrisParams harris {};
     ExtractPeaksParams peaks {};
-    std::optional<BoundingBox> region;
+    std::optional<AABB2D> region;
 };
 
 /**

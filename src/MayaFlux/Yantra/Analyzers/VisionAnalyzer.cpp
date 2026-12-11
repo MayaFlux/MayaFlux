@@ -49,12 +49,7 @@ namespace {
         if (moving > 0.0F) {
             result.centroid = { raw[0] / moving, raw[1] / moving };
             result.velocity = { raw[2] / moving, raw[3] / moving };
-            result.bounds = {
-                .x = raw[4],
-                .y = raw[5],
-                .w = raw[6] - raw[4],
-                .h = raw[7] - raw[5],
-            };
+            result.bounds = { .min = { raw[4], raw[5] }, .max = { raw[6], raw[7] } };
             result.mean_speed_px = raw[11] / moving;
         }
         result.mean_age = raw[8] / raw[12];
@@ -74,12 +69,7 @@ namespace {
         const auto count = raw[13];
         result.centroid = { raw[0] / count, raw[1] / count };
         result.mean_response = raw[8] / count;
-        result.bounds = {
-            .x = raw[4],
-            .y = raw[5],
-            .w = raw[6] - raw[4],
-            .h = raw[7] - raw[5],
-        };
+        result.bounds = { .min = { raw[4], raw[5] }, .max = { raw[6], raw[7] } };
         return result;
     }
 
@@ -169,18 +159,12 @@ namespace {
         return shared_tensor(slot, { static_cast<uint64_t>(info->element_count / 4U), 4U }, std::move(name));
     }
 
-    [[nodiscard]] bool inside(const Kinesis::Vision::BoundingBox& box, const glm::vec2& p)
-    {
-        return p.x >= box.x && p.x <= box.x + box.w
-            && p.y >= box.y && p.y <= box.y + box.h;
-    }
-
     /** @brief Route one VisionResult into its matching VisionAnalysis field. */
     void collect_into(
         std::optional<std::vector<Kinesis::Vision::TrackResult>>& raw_tracks,
         std::optional<std::vector<Kinesis::Vision::Keypoint>>& raw_keypoints,
         std::optional<std::vector<Kinesis::Vision::Contour>>& raw_contours,
-        std::vector<Kinesis::Vision::BoundingBox>& raw_boxes,
+        std::vector<Kinesis::AABB2D>& raw_boxes,
         Kinesis::Vision::VisionAnalysis& analysis,
         const Kinesis::Vision::VisionResult& result)
     {
@@ -193,14 +177,7 @@ namespace {
 
             if (Kinesis::Vision::has_vision_source(*found, "contours")) {
                 raw_contours = Kinesis::Vision::vision_contours(*found);
-                raw_boxes.clear();
-                for (const auto& rect : result.component_boxes) {
-                    raw_boxes.push_back({ .x = rect.min.x,
-                        .y = rect.min.y,
-                        .w = rect.width(),
-                        .h = rect.height(),
-                        .label_id = static_cast<uint32_t>(raw_boxes.size() + 1) });
-                }
+                raw_boxes = result.component_boxes;
             }
         }
 
@@ -371,7 +348,7 @@ std::optional<Kinesis::Vision::TrackObjectsAnalysis> VisionAnalyzer::reduce_expo
     } else if (subject && subject->subject_bounds) {
         const auto& box = *subject->subject_bounds;
         mode = 2;
-        bounds = { box.x, box.y, box.x + box.w, box.y + box.h };
+        bounds = { box.min, box.max };
     }
 
     const auto raw = reduce_export(lane, true, mode, id, bounds, w, h);
@@ -383,7 +360,7 @@ std::optional<Kinesis::Vision::TrackObjectsAnalysis> VisionAnalyzer::reduce_expo
 std::optional<Kinesis::Vision::DetectFeaturesAnalysis> VisionAnalyzer::reduce_exported_keypoints(size_t lane)
 {
     const auto& box = config<VisionAnalyzerConfig>().context.detect_features_bounds;
-    const auto raw = reduce_export(lane, false, box ? 2U : 0U, 0, box ? glm::vec4 { box->x, box->y, box->x + box->w, box->y + box->h } : glm::vec4 { 0.0F }, 1U, 1U);
+    const auto raw = reduce_export(lane, false, box ? 2U : 0U, 0, box ? glm::vec4 { box->min, box->max } : glm::vec4 { 0.0F }, 1U, 1U);
     if (raw.size() < 16)
         return std::nullopt;
     return summarize_keypoints(raw);
@@ -430,7 +407,7 @@ Kinesis::Vision::DetectFeaturesAnalysis VisionAnalyzer::reduce_keypoints(
 }
 
 std::vector<Kakshya::SpatialAttribute> VisionAnalyzer::compute_shapes(
-    std::span<const Kinesis::Vision::BoundingBox> boxes,
+    std::span<const Kinesis::AABB2D> boxes,
     std::span<const Kinesis::Vision::Contour> contours,
     uint32_t w, uint32_t h)
 {
@@ -457,18 +434,19 @@ std::vector<Kakshya::SpatialAttribute> VisionAnalyzer::compute_shapes(
     std::vector<float> centroid_data;
     centroid_data.reserve(n * 2);
 
-    for (const auto& b : boxes) {
+    for (size_t i = 0; i < n; ++i) {
+        const auto& b = boxes[i];
         const auto it = std::ranges::find_if(contours,
-            [&](const auto& c) { return c.label_id == b.label_id; });
+            [label = static_cast<uint32_t>(i + 1)](const auto& c) { return c.label_id == label; });
         const float area_px = (it != contours.end()) ? it->area * fw * fh : 0.0F;
         const float perimeter_px = (it != contours.end()) ? it->perimeter : 0.0F;
         element_data.push_back(area_px);
         element_data.push_back(perimeter_px);
-        element_data.push_back(b.w * fw);
-        element_data.push_back(b.h * fh);
+        element_data.push_back(b.width() * fw);
+        element_data.push_back(b.height() * fh);
 
-        centroid_data.push_back((b.x + b.w * 0.5F) * fw);
-        centroid_data.push_back((b.y + b.h * 0.5F) * fh);
+        centroid_data.push_back(b.center().x * fw);
+        centroid_data.push_back(b.center().y * fh);
     }
 
     if (!m_shape_ctx) {
@@ -1080,7 +1058,7 @@ Kinesis::Vision::VisionAnalysis VisionAnalyzer::assemble(
     std::optional<std::vector<Kinesis::Vision::TrackResult>> raw_tracks;
     std::optional<std::vector<Kinesis::Vision::Keypoint>> raw_keypoints;
     std::optional<std::vector<Kinesis::Vision::Contour>> raw_contours;
-    std::vector<Kinesis::Vision::BoundingBox> raw_boxes;
+    std::vector<Kinesis::AABB2D> raw_boxes;
 
     for (size_t lane = 0; lane < results.size(); ++lane) {
         const auto& result = results[lane];
@@ -1149,18 +1127,14 @@ Kinesis::Vision::VisionAnalysis VisionAnalyzer::assemble(
             std::ranges::move(classes, std::back_inserter(values));
         }
 
-        std::vector<Kinesis::AABB2D> rects;
-        rects.reserve(raw_boxes.size());
-        for (const auto& box : raw_boxes)
-            rects.push_back(box.rect());
-        Kinesis::Vision::add_vision_boxes(*analysis.assembly, rects, std::move(values));
+        Kinesis::Vision::add_vision_boxes(*analysis.assembly, raw_boxes, std::move(values));
         Kinesis::Vision::add_vision_sources(*analysis.assembly, latest("contours"));
     }
 
     if (raw_keypoints) {
         if (filtering.detect_features_bounds) {
             const auto& bounds = *filtering.detect_features_bounds;
-            std::erase_if(*raw_keypoints, [&](const auto& k) { return !inside(bounds, k.position); });
+            std::erase_if(*raw_keypoints, [&](const auto& k) { return !bounds.contains(k.position); });
             Kinesis::Vision::add_vision_keypoints(*analysis.assembly, *raw_keypoints);
         } else {
             Kinesis::Vision::add_vision_sources(*analysis.assembly, latest("keypoints"));
@@ -1176,7 +1150,7 @@ Kinesis::Vision::VisionAnalysis VisionAnalyzer::assemble(
             std::erase_if(*raw_tracks, [&](const auto& t) { return t.id != id; });
         } else if (subject) {
             const auto& bounds = *ctx->subject_bounds;
-            std::erase_if(*raw_tracks, [&](const auto& t) { return !inside(bounds, t.position); });
+            std::erase_if(*raw_tracks, [&](const auto& t) { return !bounds.contains(t.position); });
         }
         analysis.track_objects = exported_tracks ? *exported_tracks : reduce_tracks(*raw_tracks, w, h);
         if (subject)

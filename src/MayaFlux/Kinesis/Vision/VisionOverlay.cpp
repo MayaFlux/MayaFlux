@@ -3,6 +3,7 @@
 #include "VisionAssembly.hpp"
 
 #include "MayaFlux/Kakshya/NDData/SpatialData.hpp"
+#include "MayaFlux/Kakshya/Semantic/MeshAssemblyContainer.hpp"
 #include "MayaFlux/Portal/Graphics/GraphicsUtils.hpp"
 
 namespace MayaFlux::Kinesis::Vision {
@@ -24,12 +25,12 @@ namespace {
             m_vertices.push_back({ .position = { b.x, b.y, 0.0F }, .color = color });
         }
 
-        void rect(const BoundingBox& box, const glm::vec4& color)
+        void rect(const AABB2D& box, const glm::vec4& color)
         {
-            const glm::vec2 top_left { box.x, box.y };
-            const glm::vec2 top_right { box.x + box.w, box.y };
-            const glm::vec2 bottom_right { box.x + box.w, box.y + box.h };
-            const glm::vec2 bottom_left { box.x, box.y + box.h };
+            const glm::vec2 top_left = box.min;
+            const glm::vec2 top_right { box.max.x, box.min.y };
+            const glm::vec2 bottom_right = box.max;
+            const glm::vec2 bottom_left { box.min.x, box.max.y };
             line(top_left, top_right, color);
             line(top_right, bottom_right, color);
             line(bottom_right, bottom_left, color);
@@ -88,15 +89,20 @@ std::shared_ptr<Kakshya::SpatialData> vision_overlay(
         }
     }
 
-    for (const auto& pose : vision_poses(analysis.assembly)) {
-        for (const auto& [from, to] : bones) {
-            if (pose.joints[from].visible && pose.joints[to].visible) {
-                segments.line(pose.joints[from].position, pose.joints[to].position, colors.pose);
+    if (analysis.assembly) {
+        for (const auto& source : analysis.assembly->get_data().sources) {
+            const auto* held = source.name == "bones" ? std::get_if<Kakshya::SpatialData>(&source.geometry) : nullptr;
+            for (size_t i = 0; held && i + 1 < held->vertices.size(); i += 2) {
+                segments.line(glm::vec2(held->vertices[i].position), glm::vec2(held->vertices[i + 1].position), colors.pose);
             }
         }
-        for (const auto& joint : pose.joints) {
-            if (joint.visible) {
-                segments.cross(joint.position, colors.pose);
+    }
+
+    for (const auto& person : vision_poses(analysis.assembly)) {
+        const auto visible = vision_values<uint32_t>(*person, "visible");
+        for (size_t i = 0; i < person->vertices.size() && i < visible.size(); ++i) {
+            if (visible[i] != 0U) {
+                segments.cross(glm::vec2(person->vertices[i].position), colors.pose);
             }
         }
     }

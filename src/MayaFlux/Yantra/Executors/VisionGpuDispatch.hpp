@@ -411,7 +411,7 @@ public:
      *
      * @param contexts     The same context set a prior run() populated.
      * @param source       Frame to select pixels from, eShaderReadOnlyOptimal.
-     * @param target_label 1-based label id, matching BoundingBox::label_id /
+     * @param target_label 1-based label id, a box's index plus one and
      *                     Contour::label_id from that same run.
      * @param w            Frame width in pixels.
      * @param h            Frame height in pixels.
