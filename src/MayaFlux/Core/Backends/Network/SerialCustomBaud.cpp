@@ -28,13 +28,26 @@ int set_custom_baud(int fd, uint32_t baud)
 
 #include <IOKit/serial/ioss.h>
 #include <sys/ioctl.h>
+#include <termios.h>
 
 namespace MayaFlux::Core::detail {
 
 int set_custom_baud(int fd, uint32_t baud)
 {
     speed_t speed = baud;
-    return ::ioctl(fd, IOSSIOSPEED, &speed) == 0 ? 0 : errno;
+    if (::ioctl(fd, IOSSIOSPEED, &speed) == 0) {
+        return 0;
+    }
+    if (errno != ENOTTY) {
+        return errno;
+    }
+
+    termios settings {};
+    if (::tcgetattr(fd, &settings) != 0 || ::cfsetspeed(&settings, baud) != 0
+        || ::tcsetattr(fd, TCSANOW, &settings) != 0) {
+        return errno;
+    }
+    return 0;
 }
 
 }

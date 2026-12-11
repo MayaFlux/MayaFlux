@@ -38,8 +38,10 @@ std::string hid_open_failure_hint(uint16_t vendor_id, uint16_t product_id,
 #if defined(MAYAFLUX_PLATFORM_MACOS)
     (void)vendor_id;
     (void)product_id;
-    (void)reason;
     (void)bus;
+    if (reason.find("exclusive access") != std::string::npos) {
+        return "Another handle holds this device exclusively. Close it, or the application that opened it, and try again.";
+    }
     return "Grant Input Monitoring to this application under System Settings, Privacy & Security.";
 #elif defined(MAYAFLUX_PLATFORM_LINUX)
     if (reason.find("Permission denied") == std::string::npos) {

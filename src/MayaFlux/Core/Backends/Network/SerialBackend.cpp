@@ -15,6 +15,24 @@ namespace {
 
     using Port = SerialTransport::Stream;
 
+#if defined(MAYAFLUX_PLATFORM_MACOS)
+    /** asio compiles hardware flow control out on macOS, so RTS/CTS is set on the terminal directly. */
+    asio::error_code enable_hardware_flow(Port& port)
+    {
+        const int fd = port.native_handle();
+        termios settings {};
+        if (::tcgetattr(fd, &settings) != 0) {
+            return { errno, asio::system_category() };
+        }
+        settings.c_iflag &= ~static_cast<tcflag_t>(IXON | IXOFF);
+        settings.c_cflag |= CRTSCTS;
+        if (::tcsetattr(fd, TCSANOW, &settings) != 0) {
+            return { errno, asio::system_category() };
+        }
+        return {};
+    }
+#endif
+
     asio::error_code apply_lines(Port& port, std::optional<bool> dtr, std::optional<bool> rts)
     {
 #if defined(MAYAFLUX_PLATFORM_WINDOWS)
@@ -115,7 +133,15 @@ asio::error_code SerialTransport::open(Stream& port, const EndpointInfo& info)
     if (ec) {
         return fail(ec);
     }
+#if defined(MAYAFLUX_PLATFORM_MACOS)
+    if (line.flow_control == SerialFlowControl::HARDWARE) {
+        ec = enable_hardware_flow(port);
+    } else {
+        port.set_option(asio::serial_port_base::flow_control(flow_control_of(line.flow_control)), ec);
+    }
+#else
     port.set_option(asio::serial_port_base::flow_control(flow_control_of(line.flow_control)), ec);
+#endif
     if (ec) {
         return fail(ec);
     }

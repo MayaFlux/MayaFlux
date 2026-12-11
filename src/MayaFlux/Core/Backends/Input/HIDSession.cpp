@@ -2,11 +2,20 @@
 
 #include <hidapi.h>
 
+#if defined(MAYAFLUX_PLATFORM_MACOS)
+#include <hidapi_darwin.h>
+#endif
+
 namespace MayaFlux::Core {
 
 HIDSession::HIDSession()
     : m_valid(hid_init() == 0)
 {
+#if defined(MAYAFLUX_PLATFORM_MACOS)
+    if (m_valid) {
+        hid_darwin_set_open_exclusive(0);
+    }
+#endif
 }
 
 HIDSession::~HIDSession()
