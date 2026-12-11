@@ -53,14 +53,16 @@ public:
     [[nodiscard]] std::shared_ptr<const void> hold() const;
 
     /**
-     * @brief Reads the current memory from its start into host memory, as download_shared does.
+     * @brief Reads the current memory into host memory, as download_shared does.
      *
      * Each call waits for what was recorded into the buffer. The reader holds the memory, and
      * keeps reading it when the owner later replaces the buffer.
      *
-     * @return Empty when there is no buffer. The reader answers false for more bytes than it holds.
+     * @param byte_offset Where in the buffer the read starts.
+     * @return Empty when there is no buffer. The reader answers false for more bytes than the buffer
+     *         holds past the offset.
      */
-    [[nodiscard]] std::function<bool(std::span<std::byte>)> reader() const;
+    [[nodiscard]] std::function<bool(std::span<std::byte>)> reader(size_t byte_offset = 0) const;
 
 private:
     friend class GpuResourceManager;

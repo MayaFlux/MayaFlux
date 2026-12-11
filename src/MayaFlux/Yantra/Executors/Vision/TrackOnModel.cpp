@@ -4,6 +4,7 @@
 
 #include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Yantra/Executors/InferenceRuntime.hpp"
+#include "MayaFlux/Yantra/Executors/SharedSeries.hpp"
 #include "MayaFlux/Yantra/Executors/TensorKernels/Stages.hpp"
 #include "MayaFlux/Yantra/Executors/TensorKernels/Weights.hpp"
 
@@ -1273,6 +1274,19 @@ std::optional<std::vector<Kinesis::Vision::TrackResult>> TrackOnModel::collect(f
 SharedSlot TrackOnModel::feature_buffer()
 {
     return m_impl->context->shared_slot(0, Features);
+}
+
+std::shared_ptr<Kakshya::TensorContainer> TrackOnModel::feature_plane(uint32_t plane)
+{
+    if (plane >= feature_planes) {
+        error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
+            std::source_location::current(), "TrackOnModel: there are {} feature planes", feature_planes);
+    }
+    if (!m_impl->run) {
+        return nullptr;
+    }
+    const auto& shape = k_planes[plane < k_planes.size() ? plane : 0];
+    return shared_tensor(feature_buffer(), { k_dim, shape.h, shape.w }, "features_" + std::to_string(plane), plane_offset(plane));
 }
 
 std::vector<float> TrackOnModel::features(uint32_t plane)

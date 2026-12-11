@@ -9,6 +9,10 @@
  * @brief The Track-On2 online point tracker run on the GPU over a DINOv2 backbone.
  */
 
+namespace MayaFlux::Kakshya {
+class TensorContainer;
+}
+
 namespace MayaFlux::Yantra {
 
 class DinoV2Model;
@@ -154,6 +158,19 @@ public:
      * by the next frame.
      */
     [[nodiscard]] SharedSlot feature_buffer();
+
+    /**
+     * @brief One feature plane of the latest frame as a tensor held on the device.
+     *
+     * A float32 tensor named "features_" and the plane, of shape [256, rows, columns], so a plane of stride 4 is
+     * 256 channels of the frame's quarter size. The planes are numbered as features() numbers them. It is read when
+     * first used and the next frame overwrites it.
+     *
+     * @param plane 0 to 4.
+     * @throws std::invalid_argument When plane is out of range.
+     * @return Null before a frame has been run.
+     */
+    [[nodiscard]] std::shared_ptr<Kakshya::TensorContainer> feature_plane(uint32_t plane);
 
 private:
     struct Impl;

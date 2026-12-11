@@ -181,6 +181,34 @@ struct VisionAnalysis {
      * Null unless the query set ConnectedComponentsParams::export_label_buffer.
      */
     std::shared_ptr<Kakshya::TensorContainer> label_map;
+    /**
+     * @brief The latest track export, a float32 tensor named "track_export" of shape [rows, 4]: row 0 is a header whose
+     *        x holds the number of tracks as uint32 bits, and each track is then two rows.
+     *
+     * The first row of a track is its position and its previous position, the second its error, whether it is tracked
+     * as 0 or 1, and its id and age as uint32 bits. The shape is that of the buffer, which holds more rows than it has
+     * tracks, so the count in the header says how many are real. Held on the device and read when first used; the
+     * executor writes the other of its two buffers next, so it stays as it is for one more frame. Null unless the
+     * query set TrackKeypointsParams::export_tracks.
+     */
+    std::shared_ptr<Kakshya::TensorContainer> track_export;
+    /**
+     * @brief The latest keypoint export, a float32 tensor named "keypoint_export" of shape [rows, 4]: row 0 is a header
+     *        whose x holds the number of keypoints as uint32 bits, and each keypoint is then one row, its position and
+     *        its response.
+     *
+     * Held on the device and read when first used; the next peak step overwrites it. Null unless the query set
+     * ExtractPeaksParams::export_keypoints.
+     */
+    std::shared_ptr<Kakshya::TensorContainer> keypoint_export;
+    /**
+     * @brief The five feature planes of the appearance tracker's latest frame, each a float32 tensor named
+     *        "features_" and its number, of shape [256, rows, columns]: strides 4, 8, 16 and 32, then the merged
+     *        stride 4 plane the points are described by.
+     *
+     * Held on the device and read when first used; the next frame overwrites them. Empty without the appearance tracker.
+     */
+    std::vector<std::shared_ptr<Kakshya::TensorContainer>> track_features;
 
     /** @brief VisionResult::motion_energy from an active EstimateMotion sequence. */
     std::optional<float> motion_activity;

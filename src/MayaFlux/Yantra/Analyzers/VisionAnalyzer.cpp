@@ -17,6 +17,64 @@ namespace {
         uint32_t count;
     };
 
+    struct ExportReducePC {
+        uint64_t records;
+        uint32_t kind;
+        uint32_t capacity;
+        uint32_t filter_mode;
+        uint32_t filter_id;
+        uint32_t pad0;
+        uint32_t pad1;
+        glm::vec4 filter_bounds;
+    };
+    static_assert(sizeof(ExportReducePC) == 48);
+
+    /** @brief What track_reduce.comp and track_export_reduce.comp leave for @p n records, as a summary. */
+    [[nodiscard]] Kinesis::Vision::TrackObjectsAnalysis summarize_tracks(
+        std::span<const float> raw, size_t n, uint32_t w, uint32_t h)
+    {
+        Kinesis::Vision::TrackObjectsAnalysis result;
+        if (raw.size() < 12 || n == 0)
+            return result;
+
+        const auto count = static_cast<float>(n);
+        result.centroid = { raw[0] / count, raw[1] / count };
+        result.velocity = { raw[2] / count, raw[3] / count };
+        result.bounds = {
+            .x = raw[4],
+            .y = raw[5],
+            .w = raw[6] - raw[4],
+            .h = raw[7] - raw[5],
+        };
+        result.mean_speed_px = glm::length(glm::vec2 {
+            result.velocity.x * static_cast<float>(w),
+            result.velocity.y * static_cast<float>(h) });
+        result.mean_age = raw[8] / count;
+        result.max_age = static_cast<uint32_t>(std::lround(raw[9]));
+        result.tracked_count = static_cast<uint32_t>(std::lround(raw[10]));
+        result.lost_count = static_cast<uint32_t>(n) - result.tracked_count;
+        return result;
+    }
+
+    /** @brief As summarize_tracks, for keypoints. */
+    [[nodiscard]] Kinesis::Vision::DetectFeaturesAnalysis summarize_keypoints(std::span<const float> raw, size_t n)
+    {
+        Kinesis::Vision::DetectFeaturesAnalysis result;
+        if (raw.size() < 12 || n == 0)
+            return result;
+
+        const auto count = static_cast<float>(n);
+        result.centroid = { raw[0] / count, raw[1] / count };
+        result.mean_response = raw[8] / count;
+        result.bounds = {
+            .x = raw[4],
+            .y = raw[5],
+            .w = raw[6] - raw[4],
+            .h = raw[7] - raw[5],
+        };
+        return result;
+    }
+
 
     struct HistogramPC {
         uint32_t width;
@@ -92,6 +150,15 @@ namespace {
                 static_cast<float>(std::exp(static_cast<double>(scores[order[static_cast<size_t>(i)]] - peak)) / total));
         }
         return out;
+    }
+
+    /** @brief An export buffer as a tensor of vec4 rows, held on the device. */
+    [[nodiscard]] std::shared_ptr<Kakshya::TensorContainer> export_tensor(const SharedSlot& slot, std::string name)
+    {
+        const auto info = slot.info();
+        if (!info)
+            return nullptr;
+        return shared_tensor(slot, { static_cast<uint64_t>(info->element_count / 4U), 4U }, std::move(name));
     }
 
     [[nodiscard]] bool inside(const Kinesis::Vision::BoundingBox& box, const glm::vec2& p)
@@ -243,26 +310,75 @@ Kinesis::Vision::TrackObjectsAnalysis VisionAnalyzer::reduce_tracks(
     const auto output = m_track_reducer->execute(Datum<std::vector<Kakshya::DataVariant>> {}, ExecutionContext {});
     const auto raw = ShaderExecutionContext<>::read_output<float>(output, 1);
 
-    if (raw.size() >= 12) {
-        const auto n = static_cast<float>(tracks.size());
-        result.centroid = { raw[0] / n, raw[1] / n };
-        result.velocity = { raw[2] / n, raw[3] / n };
-        result.bounds = {
-            .x = raw[4],
-            .y = raw[5],
-            .w = raw[6] - raw[4],
-            .h = raw[7] - raw[5],
-        };
-        result.mean_speed_px = glm::length(glm::vec2 {
-            result.velocity.x * static_cast<float>(w),
-            result.velocity.y * static_cast<float>(h) });
-        result.mean_age = raw[8] / n;
-        result.max_age = static_cast<uint32_t>(std::lround(raw[9]));
-        result.tracked_count = static_cast<uint32_t>(std::lround(raw[10]));
-        result.lost_count = static_cast<uint32_t>(tracks.size()) - result.tracked_count;
+    return summarize_tracks(raw, tracks.size(), w, h);
+}
+
+std::vector<float> VisionAnalyzer::reduce_export(
+    size_t lane, bool tracks, uint32_t mode, uint32_t id, const glm::vec4& bounds)
+{
+    if (lane >= m_executors.size() || !m_executors[lane])
+        return {};
+    auto& executor = *m_executors[lane];
+    const auto info = (tracks ? executor.track_export() : executor.keypoint_export()).info();
+    if (!info)
+        return {};
+
+    if (!m_export_reducer) {
+        m_reduce_recording = std::make_shared<GpuDispatchRecorder>(true);
+        m_export_reducer = std::make_shared<ShaderExecutionContext<>>(
+            GpuComputeConfig {
+                .shader_path = "track_export_reduce.comp.spv",
+                .workgroup_size = { 256, 1, 1 },
+                .push_constant_size = sizeof(ExportReducePC) });
+        m_export_reducer->set_recording(m_reduce_recording);
     }
 
-    return result;
+    const uint64_t address = tracks
+        ? executor.hand_over_track_export(*m_reduce_recording)
+        : executor.hand_over_keypoint_export(*m_reduce_recording);
+    if (address == 0)
+        return {};
+
+    const size_t rows = info->element_count / 4U;
+    const auto capacity = static_cast<uint32_t>(rows == 0 ? 0 : (tracks ? (rows - 1U) / 2U : rows - 1U));
+
+    const std::vector<uint32_t> one_group(256, 0U);
+    m_export_reducer->input(0, one_group, GpuBufferBinding::ElementType::UINT32)
+        .output(1, 3 * sizeof(glm::vec4))
+        .push(ExportReducePC { .records = address, .kind = tracks ? 0U : 1U, .capacity = capacity, .filter_mode = mode, .filter_id = id, .pad0 = 0, .pad1 = 0, .filter_bounds = bounds });
+
+    const auto output = m_export_reducer->execute(Datum<std::vector<Kakshya::DataVariant>> {}, ExecutionContext {});
+    return ShaderExecutionContext<>::read_output<float>(output, 1);
+}
+
+std::optional<Kinesis::Vision::TrackObjectsAnalysis> VisionAnalyzer::reduce_exported_tracks(size_t lane, uint32_t w, uint32_t h)
+{
+    const auto& subject = config<VisionAnalyzerConfig>().context.track_objects;
+    uint32_t mode = 0;
+    uint32_t id = 0;
+    glm::vec4 bounds { 0.0F };
+    if (subject && subject->subject_track_id) {
+        mode = 1;
+        id = *subject->subject_track_id;
+    } else if (subject && subject->subject_bounds) {
+        const auto& box = *subject->subject_bounds;
+        mode = 2;
+        bounds = { box.x, box.y, box.x + box.w, box.y + box.h };
+    }
+
+    const auto raw = reduce_export(lane, true, mode, id, bounds);
+    if (raw.size() < 12)
+        return std::nullopt;
+    return summarize_tracks(raw, static_cast<size_t>(std::lround(raw[11])), w, h);
+}
+
+std::optional<Kinesis::Vision::DetectFeaturesAnalysis> VisionAnalyzer::reduce_exported_keypoints(size_t lane)
+{
+    const auto& box = config<VisionAnalyzerConfig>().context.detect_features_bounds;
+    const auto raw = reduce_export(lane, false, box ? 2U : 0U, 0, box ? glm::vec4 { box->x, box->y, box->x + box->w, box->y + box->h } : glm::vec4 { 0.0F });
+    if (raw.size() < 12)
+        return std::nullopt;
+    return summarize_keypoints(raw, static_cast<size_t>(std::lround(raw[11])));
 }
 
 Kinesis::Vision::DetectFeaturesAnalysis VisionAnalyzer::reduce_keypoints(
@@ -302,19 +418,7 @@ Kinesis::Vision::DetectFeaturesAnalysis VisionAnalyzer::reduce_keypoints(
     const auto output = m_track_reducer->execute(Datum<std::vector<Kakshya::DataVariant>> {}, ExecutionContext {});
     const auto raw = ShaderExecutionContext<>::read_output<float>(output, 1);
 
-    if (raw.size() >= 12) {
-        const auto n = static_cast<float>(keypoints.size());
-        result.centroid = { raw[0] / n, raw[1] / n };
-        result.mean_response = raw[8] / n;
-        result.bounds = {
-            .x = raw[4],
-            .y = raw[5],
-            .w = raw[6] - raw[4],
-            .h = raw[7] - raw[5],
-        };
-    }
-
-    return result;
+    return summarize_keypoints(raw, keypoints.size());
 }
 
 std::vector<Kakshya::SpatialAttribute> VisionAnalyzer::compute_shapes(
@@ -578,6 +682,7 @@ std::optional<Kinesis::Vision::VisionAnalysis> VisionAnalyzer::advance(
         m_frame = hold_frame(image);
         if (!m_frame)
             return std::nullopt;
+        m_frame_held = Kakshya::TextureContainer::holding(m_frame, std::move(m_frame_held));
 
         m_run.resolved = Kinesis::Vision::resolve(config<VisionAnalyzerConfig>().effective_query());
         for (auto& entry : m_run.resolved) {
@@ -991,6 +1096,29 @@ Kinesis::Vision::VisionAnalysis VisionAnalyzer::assemble(
             { exported.label_extent.y, exported.label_extent.x }, "labels");
     }
 
+    std::optional<Kinesis::Vision::TrackObjectsAnalysis> exported_tracks;
+    std::optional<Kinesis::Vision::DetectFeaturesAnalysis> exported_keypoints;
+    for (size_t lane = 0; lane < results.size() && lane < m_executors.size(); ++lane) {
+        if (resolved[lane].seed_only || !m_executors[lane])
+            continue;
+        const auto& exported = results[lane].buffers;
+        if (exported.tracks) {
+            analysis.track_export = export_tensor(m_executors[lane]->track_export(), "track_export");
+            exported_tracks = reduce_exported_tracks(lane, w, h);
+        }
+        if (exported.keypoints) {
+            analysis.keypoint_export = export_tensor(m_executors[lane]->keypoint_export(), "keypoint_export");
+            exported_keypoints = reduce_exported_keypoints(lane);
+        }
+    }
+
+    if (m_tracker && std::ranges::any_of(resolved, [](const auto& entry) { return entry.model && entry.model->track && !entry.seed_only; })) {
+        for (uint32_t plane = 0; plane < TrackOnModel::feature_planes; ++plane) {
+            if (auto features = m_tracker->feature_plane(plane))
+                analysis.track_features.push_back(std::move(features));
+        }
+    }
+
     const auto& filtering = config<VisionAnalyzerConfig>().context;
 
     const auto latest = [&](std::string_view name) {
@@ -1029,7 +1157,7 @@ Kinesis::Vision::VisionAnalysis VisionAnalyzer::assemble(
         } else {
             Kinesis::Vision::add_vision_sources(*analysis.assembly, latest("keypoints"));
         }
-        analysis.detect_features = reduce_keypoints(*raw_keypoints);
+        analysis.detect_features = exported_keypoints ? *exported_keypoints : reduce_keypoints(*raw_keypoints);
     }
 
     if (raw_tracks) {
@@ -1042,7 +1170,7 @@ Kinesis::Vision::VisionAnalysis VisionAnalyzer::assemble(
             const auto& bounds = *ctx->subject_bounds;
             std::erase_if(*raw_tracks, [&](const auto& t) { return !inside(bounds, t.position); });
         }
-        analysis.track_objects = reduce_tracks(*raw_tracks, w, h);
+        analysis.track_objects = exported_tracks ? *exported_tracks : reduce_tracks(*raw_tracks, w, h);
         if (subject)
             Kinesis::Vision::add_vision_tracks(*analysis.assembly, *raw_tracks);
         else

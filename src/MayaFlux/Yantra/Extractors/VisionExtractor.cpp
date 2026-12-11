@@ -403,14 +403,21 @@ std::optional<size_t> VisionExtractor::select_element(
     const auto confidence = Kinesis::Vision::vision_box_values<float>(analysis.assembly, "class_confidence");
     const auto count = boxes.size();
 
+    std::vector<float> area(count);
+    std::vector<bool> traced(count, false);
+    for (const auto& contour : contours) {
+        if (contour.label_id >= 1 && contour.label_id <= count && !traced[contour.label_id - 1]) {
+            area[contour.label_id - 1] = contour.area;
+            traced[contour.label_id - 1] = true;
+        }
+    }
+
     std::vector<float> metrics;
     metrics.reserve(count * 8);
     for (size_t i = 0; i < count; ++i) {
         const auto& box = boxes[i];
-        const auto contour = std::ranges::find_if(contours,
-            [label = box.label_id](const auto& c) { return c.label_id == label; });
 
-        metrics.push_back(contour != contours.end() ? contour->area : box.w * box.h);
+        metrics.push_back(traced[i] ? area[i] : box.w * box.h);
         metrics.push_back(i < compactness.size() ? compactness[i] : 0.0F);
         metrics.push_back(i < aspect.size() ? aspect[i] : 0.0F);
         metrics.push_back(i < distance.size() ? distance[i] : 0.0F);

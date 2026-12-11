@@ -111,6 +111,7 @@ struct FlowState {
     std::shared_ptr<Portal::Graphics::GpuBufferHandle> export_view[2];
     std::shared_ptr<Portal::Graphics::GpuBufferHandle> last_export;
     uint32_t export_slot { 0 };
+    uint32_t published_slot { 0 };
     bool export_pending { false };
 
     /**
@@ -437,6 +438,39 @@ public:
         const std::shared_ptr<Core::VKImage>& source,
         uint32_t target_label,
         uint32_t w, uint32_t h);
+
+    /**
+     * @brief The device buffer of the latest published track export: a vec4 header whose x holds the record count as
+     *        uint bits, then two vec4 for each track.
+     *
+     * The first of each pair is the position and then the previous position, the second the error, whether it is
+     * tracked as 0 or 1, and the id and the age as uint bits. Empty before a track step has exported. The executor
+     * writes the other of its two buffers next, so this one stays as it is for one more publish.
+     */
+    [[nodiscard]] SharedSlot track_export() const;
+
+    /**
+     * @brief The device buffer of the latest keypoint export: a vec4 header whose x holds the record count as uint bits,
+     *        then one vec4 for each keypoint, its position and its response.
+     *
+     * Empty before a peak step has run, and the header holds the count only when that step exported
+     * (ExtractPeaksParams::export_keypoints). The next peak step overwrites it.
+     */
+    [[nodiscard]] SharedSlot keypoint_export() const;
+
+    /**
+     * @brief Give the latest track export to another recording and answer where it is.
+     *
+     * Waits for the work that wrote it, then crosses as GpuResourceManager::hand_over_shared does, so a dispatch of
+     * @p next may read it by the address answered. The executor finds its old contents undefined once it writes the
+     * buffer again.
+     *
+     * @return The device address, or zero when there is no export.
+     */
+    [[nodiscard]] uint64_t hand_over_track_export(GpuDispatchRecorder& next);
+
+    /** @brief As hand_over_track_export, for the latest keypoint export. */
+    [[nodiscard]] uint64_t hand_over_keypoint_export(GpuDispatchRecorder& next);
 
     /**
      * @brief The device buffer of the latest component labels, one uint32 for each pixel of the image they were found in.

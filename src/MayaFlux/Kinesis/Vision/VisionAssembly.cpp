@@ -79,13 +79,48 @@ namespace {
 
 } // namespace
 
+glm::mat4 vision_image_to_view()
+{
+    return glm::translate(glm::mat4(1.0F), glm::vec3(-1.0F, 1.0F, 0.0F))
+        * glm::scale(glm::mat4(1.0F), glm::vec3(2.0F, -2.0F, 1.0F));
+}
+
 std::shared_ptr<Kakshya::MeshAssemblyContainer> make_vision_assembly()
 {
     auto assembly = std::make_shared<MeshAssemblyContainer>();
-    const auto image_to_view = glm::translate(glm::mat4(1.0F), glm::vec3(-1.0F, 1.0F, 0.0F))
-        * glm::scale(glm::mat4(1.0F), glm::vec3(2.0F, -2.0F, 1.0F));
-    std::ignore = Kakshya::MeshAssemblyInsertion(*assembly).add_node("frame", std::nullopt, image_to_view);
+    std::ignore = Kakshya::MeshAssemblyInsertion(*assembly).add_node("frame", std::nullopt, vision_image_to_view());
     return assembly;
+}
+
+std::shared_ptr<const Kakshya::SpatialData> vision_source(
+    const std::shared_ptr<Kakshya::MeshAssemblyContainer>& assembly, std::string_view name)
+{
+    const auto* data = points_named(assembly, name);
+    return data ? std::shared_ptr<const SpatialData>(assembly, data) : nullptr;
+}
+
+std::shared_ptr<const Kakshya::SpatialData> vision_source(const VisionResult& result, std::string_view name)
+{
+    const auto* found = std::get_if<std::shared_ptr<Kakshya::MeshAssemblyContainer>>(&result.structured);
+    return found ? vision_source(*found, name) : nullptr;
+}
+
+std::vector<Kinesis::Vision::Contour> vision_contours(const VisionResult& result)
+{
+    const auto frame = vision_source(result, "contours");
+    return frame ? contours_of(*frame) : std::vector<Kinesis::Vision::Contour> {};
+}
+
+std::vector<Kinesis::Vision::Keypoint> vision_keypoints(const VisionResult& result)
+{
+    const auto frame = vision_source(result, "keypoints");
+    return frame ? keypoints_of(*frame) : std::vector<Kinesis::Vision::Keypoint> {};
+}
+
+std::vector<Kinesis::Vision::TrackResult> vision_tracks(const VisionResult& result)
+{
+    const auto frame = vision_source(result, "tracks");
+    return frame ? tracks_of(*frame) : std::vector<Kinesis::Vision::TrackResult> {};
 }
 
 void add_vision_boxes(Kakshya::MeshAssemblyContainer& assembly,

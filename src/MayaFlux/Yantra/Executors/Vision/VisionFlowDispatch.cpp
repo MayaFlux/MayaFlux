@@ -175,6 +175,7 @@ namespace {
                 if (!view)
                     view = std::make_shared<Portal::Graphics::GpuBufferHandle>(flow.shared_buffer_handle(slot.set, slot.binding));
                 state.last_export = view;
+                state.published_slot = state.export_slot;
                 state.export_slot ^= 1U;
             }
             contexts.pass.result.buffers.tracks = state.last_export;
@@ -719,6 +720,24 @@ void VisionGpuExecutor::capture_pending_dense(VisionGpuContexts& contexts)
     std::array<uint32_t, 4> meta {};
     contexts.flow.download_shared(1, 3, meta.data(), sizeof(meta));
     pending->meta = meta;
+}
+
+SharedSlot VisionGpuExecutor::track_export() const
+{
+    if (!m_contexts || !m_contexts->flow_state.last_export)
+        return {};
+    const auto& slot = k_flow_export[m_contexts->flow_state.published_slot];
+    return m_contexts->flow.shared_slot(slot.set, slot.binding);
+}
+
+uint64_t VisionGpuExecutor::hand_over_track_export(GpuDispatchRecorder& next)
+{
+    if (!m_contexts || !m_contexts->flow_state.last_export)
+        return 0;
+    const auto& slot = k_flow_export[m_contexts->flow_state.published_slot];
+    m_contexts->recording->wait();
+    m_contexts->flow.hand_over_shared(slot.set, slot.binding, next);
+    return m_contexts->flow.shared_buffer_address(slot.set, slot.binding);
 }
 
 Kakshya::SpatialData VisionGpuExecutor::read_exported_tracks(const Kinesis::Vision::VisionResult& result)

@@ -151,6 +151,20 @@ void VisionGpuExecutor::op_extract_peaks(
     contexts.pass.result.h = 0;
 }
 
+SharedSlot VisionGpuExecutor::keypoint_export() const
+{
+    return m_contexts ? m_contexts->structured.shared_slot(0, 3) : SharedSlot {};
+}
+
+uint64_t VisionGpuExecutor::hand_over_keypoint_export(GpuDispatchRecorder& next)
+{
+    if (!m_contexts || !keypoint_export())
+        return 0;
+    m_contexts->recording->wait();
+    m_contexts->structured.hand_over_shared(0, 3, next);
+    return m_contexts->structured.shared_buffer_address(0, 3);
+}
+
 Kakshya::SpatialData VisionGpuExecutor::read_exported_keypoints(
     const Kinesis::Vision::VisionResult& result)
 {

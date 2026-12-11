@@ -77,13 +77,14 @@ template <typename Owner>
  * for values, and holds the allocation.
  *
  * @param slot  The buffer.
- * @param shape Sizes of the axes, contiguous. Empty for one axis of every element.
+ * @param shape Sizes of the axes, contiguous. Empty for one axis of every element after @p first.
  * @param name  Optional tensor name.
+ * @param first Elements of the buffer to skip, for a tensor that is one part of it.
  * @return Null when the slot is empty, holds a type with no tensor element, or is smaller
- *         than the shape.
+ *         than @p first and the shape.
  */
 [[nodiscard]] inline std::shared_ptr<Kakshya::TensorContainer> shared_tensor(
-    const SharedSlot& slot, std::vector<uint64_t> shape = {}, std::string name = {})
+    const SharedSlot& slot, std::vector<uint64_t> shape = {}, std::string name = {}, size_t first = 0)
 {
     const auto info = slot.info();
     if (!info) {
@@ -91,16 +92,22 @@ template <typename Owner>
     }
 
     Kakshya::TensorDType dtype;
-    size_t count = info->element_count;
+    size_t bytes = 4;
+    if (first > info->element_count) {
+        return nullptr;
+    }
+    size_t count = info->element_count - first;
     switch (info->element_type) {
     case GpuBufferBinding::ElementType::FLOAT32:
         dtype = Kakshya::TensorDType::of<float>();
         break;
     case GpuBufferBinding::ElementType::FLOAT64:
         dtype = Kakshya::TensorDType::of<double>();
+        bytes = 8;
         break;
     case GpuBufferBinding::ElementType::VEC2_U32:
         dtype = Kakshya::TensorDType::of<double>();
+        bytes = 8;
         break;
     case GpuBufferBinding::ElementType::UINT32:
         dtype = Kakshya::TensorDType::of<uint32_t>();
@@ -117,13 +124,13 @@ template <typename Owner>
     }
     auto spec = Kakshya::TensorSpec::contiguous(dtype, std::move(shape), std::move(name));
     const auto wanted = spec.element_count();
-    auto read = slot.reader();
+    auto read = slot.reader(first * bytes);
     if (!wanted || *wanted > count || !read) {
         return nullptr;
     }
 
     return Kakshya::TensorContainer::holding(std::move(spec),
-        { .address = slot.address(), .keep = slot.hold(), .read = std::move(read) });
+        { .address = slot.address() + first * bytes, .keep = slot.hold(), .read = std::move(read) });
 }
 
 /**
@@ -132,9 +139,9 @@ template <typename Owner>
 template <typename Owner>
     requires requires(const Owner& owner) { owner.shared_slot(0U, size_t {}); }
 [[nodiscard]] std::shared_ptr<Kakshya::TensorContainer> shared_tensor(
-    const Owner& owner, uint32_t set, size_t binding, std::vector<uint64_t> shape = {}, std::string name = {})
+    const Owner& owner, uint32_t set, size_t binding, std::vector<uint64_t> shape = {}, std::string name = {}, size_t first = 0)
 {
-    return shared_tensor(owner.shared_slot(set, binding), std::move(shape), std::move(name));
+    return shared_tensor(owner.shared_slot(set, binding), std::move(shape), std::move(name), first);
 }
 
 /**

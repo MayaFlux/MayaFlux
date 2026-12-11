@@ -390,11 +390,11 @@ namespace {
      *
      * With a recording, it is submitted and waited for first.
      */
-    void read_slot(GpuDispatchRecorder* recording, const VulkanBufferSlot& slot, void* dest, size_t byte_size)
+    void read_slot(GpuDispatchRecorder* recording, const VulkanBufferSlot& slot, void* dest, size_t byte_size, size_t byte_offset = 0)
     {
         if (recording)
             recording->wait();
-        std::memcpy(dest, slot.mapped_ptr, byte_size);
+        std::memcpy(dest, static_cast<const std::byte*>(slot.mapped_ptr) + byte_offset, byte_size);
     }
 
 } // anonymous namespace
@@ -477,14 +477,14 @@ std::shared_ptr<const void> SharedSlot::hold() const
     return m_cell->allocation;
 }
 
-std::function<bool(std::span<std::byte>)> SharedSlot::reader() const
+std::function<bool(std::span<std::byte>)> SharedSlot::reader(size_t byte_offset) const
 {
     if (!*this)
         return {};
-    return [allocation = m_cell->allocation, recording = m_cell->recording](std::span<std::byte> destination) {
-        if (destination.size() > allocation->slot.allocated_bytes)
+    return [allocation = m_cell->allocation, recording = m_cell->recording, byte_offset](std::span<std::byte> destination) {
+        if (byte_offset > allocation->slot.allocated_bytes || destination.size() > allocation->slot.allocated_bytes - byte_offset)
             return false;
-        read_slot(recording.get(), allocation->slot, destination.data(), destination.size());
+        read_slot(recording.get(), allocation->slot, destination.data(), destination.size(), byte_offset);
         return true;
     };
 }

@@ -172,7 +172,7 @@ schedule_metro(1.0 / 30.0, [matrix, lines, size]() {
 }, "", Vruta::ProcessingToken::FRAME_ACCURATE);
 ```
 
-`write_frame` may be called from any thread and keeps only the newest frame. The frame row's `world(0)` carries image coordinates to the view, so the lines land on the frame. The buffer draws a frame in a cycle of its own, so this is for something shown, and `Annotate` is the way to get the picture itself. A buffer has one topology and a capacity of vertices, and a frame past it is cut. Anything else the assembly holds goes the same way: `MeshAssemblyAccess::spatial(source)` is the frame of a points or curves source and `mesh(source)` the mesh of a mesh buffer.
+`write_frame` may be called from any thread and keeps only the newest frame. A source of the analysis goes the same way with no copy, `lines->write_frame(vision_source(result, "keypoints"))`, and `vision_image_to_view()` is the placement that carries its image coordinates to the view. The frame row's `world(0)` carries image coordinates to the view, so the lines land on the frame. The buffer draws a frame in a cycle of its own, so this is for something shown, and `Annotate` is the way to get the picture itself. A buffer has one topology and a capacity of vertices, and a frame past it is cut. Anything else the assembly holds goes the same way: `MeshAssemblyAccess::spatial(source)` is the frame of a points or curves source and `mesh(source)` the mesh of a mesh buffer.
 
 Three modes return numbers instead of a picture: `Sample` (mean, min and max over the focused element), `SampleRegions` (the same for every element) and `SamplePoints` (the mean in a small window at every keypoint or track, with flow as the source it is the motion under each point). `SelectElement` gives the index of the element ranked first. A live workflow needs a mode that produces an image.
 
@@ -497,10 +497,13 @@ The rest of an analysis, one field per active intent:
 | `classify` | `top`: the best classes as (class, probability) pairs, most likely first, and `scores`, the head's score of every class as a held tensor |
 | `embed` | `embedding`, a float32 tensor of the frame's vector, `patches`, the patch features as a held tensor of shape `[width, tokens]`, and the patch grid |
 | `class_map`, `class_scores` | The image of a class mask: what the model says of each pixel, held like the others, and the head's scores as a held tensor of shape `[classes, tokens]` |
+| `label_map` | The component of every pixel as a held `[rows, columns]` uint32 tensor, `0xFFFFFFFF` for background and `i + 1` for the i-th box; set when `FindElementsParams::components.export_label_buffer` is |
+| `track_export`, `keypoint_export` | What the GPU exported, held as `[rows, 4]` float tensors whose first row has the count in `x` as uint32 bits; set when `TrackKeypointsParams::export_tracks` or `ExtractPeaksParams::export_keypoints` is |
+| `track_features` | The appearance tracker's five feature planes, each a held `[256, rows, columns]` tensor |
 | `pose` | `motion` per person, and `heatmaps`, a held tensor of shape `[crops, joints, rows, columns]` |
 | `motion_activity` | A single number for how much is moving |
 
-The centroids, bounds and means are GPU reductions, not loops over a downloaded list.
+The centroids, bounds and means are GPU reductions, not loops over a downloaded list. When the query exports its tracks or keypoints the reduction reads the export where it lies on the device, with the subject filter applied there, so nothing is downloaded, repacked or uploaded for it.
 
 A held tensor stays on the device until the host asks for its values, and the model that made it overwrites it on its next run. The summaries are records, so a chain takes them as data: `chain.take(&VisionAnalysis::track_objects)` gives one Composite record, `take(&VisionAnalysis::pose, &PoseAnalysis::motion)` one per person, and `take(&VisionAnalysis::embed, &EmbedAnalysis::patches)` the patch tensor.
 

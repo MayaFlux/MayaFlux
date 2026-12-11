@@ -86,6 +86,9 @@ struct Description<::MayaFlux::Kinesis::Vision::VisionAnalysis> {
             Member<&::MayaFlux::Kinesis::Vision::VisionAnalysis::class_map> { "class_map" },
             Member<&::MayaFlux::Kinesis::Vision::VisionAnalysis::class_scores> { "class_scores" },
             Member<&::MayaFlux::Kinesis::Vision::VisionAnalysis::label_map> { "label_map" },
+            Member<&::MayaFlux::Kinesis::Vision::VisionAnalysis::track_export> { "track_export" },
+            Member<&::MayaFlux::Kinesis::Vision::VisionAnalysis::keypoint_export> { "keypoint_export" },
+            Member<&::MayaFlux::Kinesis::Vision::VisionAnalysis::track_features> { "track_features" },
             Member<&::MayaFlux::Kinesis::Vision::VisionAnalysis::motion_activity> { "motion_activity" },
             Member<&::MayaFlux::Kinesis::Vision::VisionAnalysis::layer> { "layer" },
         };

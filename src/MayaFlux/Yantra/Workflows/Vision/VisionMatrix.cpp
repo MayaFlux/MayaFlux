@@ -1,5 +1,6 @@
 #include "VisionMatrix.hpp"
 
+#include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Kakshya/Source/TextureContainer.hpp"
 #include "MayaFlux/Kakshya/Utils/ContainerUtils.hpp"
 #include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
@@ -111,8 +112,11 @@ void VisionMatrix::extract(const Kinesis::Vision::VisionAnalysis& analysis, cons
         return;
 
     const auto held = Kakshya::TextureContainer::holding(image);
-    if (!held)
+    if (!held) {
+        MF_WARN(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
+            "VisionMatrix::extract: the frame cannot be held as a container, so nothing was extracted");
         return;
+    }
 
     Datum<std::shared_ptr<Kakshya::MeshAssemblyContainer>> input;
     input.data = analysis.assembly;
@@ -213,7 +217,8 @@ std::optional<Kinesis::Vision::VisionAnalysis> VisionMatrix::advance(const std::
     }
 
     if (const auto pose = get_operation<PoseAnalyzer>()) {
-        auto posed = pose->advance(analyzer()->get_frame(), *m_stepped);
+        const auto held = analyzer()->get_frame();
+        auto posed = pose->advance(held ? held->to_image(0) : nullptr, *m_stepped);
         if (!posed)
             return std::nullopt;
         m_stepped = std::move(posed);

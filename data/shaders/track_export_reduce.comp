@@ -1,0 +1,130 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+/// @brief An exported record buffer: a header vec4 whose x holds the record count as uint bits, then the records.
+///        A track is two vec4: (position.xy, previous.xy) and (error, tracked as 0 or 1, id bits, age bits).
+///        A keypoint is one vec4: (position.xy, response, unused).
+layout(buffer_reference, std430) readonly buffer Records {
+    vec4 v[];
+};
+
+/// @brief Gives the host's dispatch one workgroup: it sizes a dispatch by the elements it uploads, and this
+///        reduction reads its records by address, so it uploads 256 words nobody needs.
+layout(set = 0, binding = 0, std430) readonly buffer GroupBuf {
+    uint group_words[];
+};
+
+layout(set = 0, binding = 1, std430) writeonly buffer ReduceOutBuf {
+    vec4 sum_pos_vel;   // xy = sum(position), zw = sum(position - previous)
+    vec4 min_max;       // xy = min(position), zw = max(position)
+    vec4 extra_sum_max; // x = sum(age or response), y = max(age or response), z = sum(tracked), w = records kept
+};
+
+layout(push_constant) uniform PushConstants {
+    Records records;
+    uint kind;        // 0 tracks, 1 keypoints
+    uint capacity;    // records the buffer can hold
+    uint filter_mode; // 0 keeps every record, 1 keeps one track id, 2 keeps positions inside filter_bounds
+    uint filter_id;
+    uint pad0;
+    uint pad1;
+    vec4 filter_bounds; // xy = lowest position kept, zw = highest
+} pc;
+
+shared vec2 s_sum_pos[256];
+shared vec2 s_sum_vel[256];
+shared vec2 s_min[256];
+shared vec2 s_max[256];
+shared float s_sum_extra_x[256];
+shared float s_max_extra_x[256];
+shared float s_sum_extra_y[256];
+shared float s_kept[256];
+
+/**
+ * @brief The reduction track_reduce.comp makes, over an exported record buffer where it lies on the device.
+ *
+ * Each thread scans a strided slice of the records the header counts, and a shared memory tree combines the
+ * 256 partial results. Records the filter drops are not counted, and the number kept goes out in the last
+ * word, since the host cannot know it. The output is the layout track_reduce.comp writes, so one host side
+ * step turns either into a summary.
+ */
+void main()
+{
+    const uint tid = gl_LocalInvocationID.x;
+    const uint count = min(floatBitsToUint(pc.records.v[0].x), pc.capacity);
+    const bool tracks = pc.kind == 0u;
+
+    vec2 sum_pos = vec2(0.0);
+    vec2 sum_vel = vec2(0.0);
+    vec2 mn = vec2(1.0 / 0.0);
+    vec2 mx = vec2(-1.0 / 0.0);
+    float sum_extra_x = 0.0;
+    float max_extra_x = -1.0 / 0.0;
+    float sum_extra_y = 0.0;
+    float kept = 0.0;
+
+    for (uint i = tid; i < count; i += 256u) {
+        vec2 p;
+        vec2 prev;
+        float extra_x;
+        float extra_y = 0.0;
+        if (tracks) {
+            const vec4 pose = pc.records.v[1u + 2u * i];
+            const vec4 status = pc.records.v[2u + 2u * i];
+            if (pc.filter_mode == 1u && floatBitsToUint(status.z) != pc.filter_id)
+                continue;
+            p = pose.xy;
+            prev = pose.zw;
+            extra_x = float(floatBitsToUint(status.w));
+            extra_y = status.y > 0.5 ? 1.0 : 0.0;
+        } else {
+            const vec4 point = pc.records.v[1u + i];
+            p = point.xy;
+            prev = p;
+            extra_x = point.z;
+        }
+        if (pc.filter_mode == 2u && (any(lessThan(p, pc.filter_bounds.xy)) || any(greaterThan(p, pc.filter_bounds.zw))))
+            continue;
+
+        sum_pos += p;
+        sum_vel += (p - prev);
+        mn = min(mn, p);
+        mx = max(mx, p);
+        sum_extra_x += extra_x;
+        max_extra_x = max(max_extra_x, extra_x);
+        sum_extra_y += extra_y;
+        kept += 1.0;
+    }
+
+    s_sum_pos[tid] = sum_pos;
+    s_sum_vel[tid] = sum_vel;
+    s_min[tid] = mn;
+    s_max[tid] = mx;
+    s_sum_extra_x[tid] = sum_extra_x;
+    s_max_extra_x[tid] = max_extra_x;
+    s_sum_extra_y[tid] = sum_extra_y;
+    s_kept[tid] = kept;
+    barrier();
+
+    for (uint stride = 128u; stride > 0u; stride >>= 1u) {
+        if (tid < stride) {
+            s_sum_pos[tid] += s_sum_pos[tid + stride];
+            s_sum_vel[tid] += s_sum_vel[tid + stride];
+            s_min[tid] = min(s_min[tid], s_min[tid + stride]);
+            s_max[tid] = max(s_max[tid], s_max[tid + stride]);
+            s_sum_extra_x[tid] += s_sum_extra_x[tid + stride];
+            s_max_extra_x[tid] = max(s_max_extra_x[tid], s_max_extra_x[tid + stride]);
+            s_sum_extra_y[tid] += s_sum_extra_y[tid + stride];
+            s_kept[tid] += s_kept[tid + stride];
+        }
+        barrier();
+    }
+
+    if (tid == 0u) {
+        sum_pos_vel = vec4(s_sum_pos[0], s_sum_vel[0]);
+        min_max = vec4(s_min[0], s_max[0]);
+        extra_sum_max = vec4(s_sum_extra_x[0], s_max_extra_x[0], s_sum_extra_y[0], s_kept[0] + float(group_words[0]) * 0.0);
+    }
+}

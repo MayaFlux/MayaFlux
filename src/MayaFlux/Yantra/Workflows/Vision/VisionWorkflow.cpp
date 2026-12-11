@@ -189,7 +189,8 @@ namespace {
                     return std::nullopt;
                 *mid_run = false;
 
-                const auto target = apply_to ? *companion : matrix->analyzer()->get_frame();
+                const auto held = matrix->analyzer()->get_frame();
+                const auto target = apply_to ? *companion : (held ? held->to_image(0) : nullptr);
                 if (!target)
                     return std::nullopt;
                 return analyzed_frame(source, *analysis, target);

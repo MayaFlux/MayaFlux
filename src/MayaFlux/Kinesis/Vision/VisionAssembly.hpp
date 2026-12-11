@@ -32,6 +32,42 @@
 
 namespace MayaFlux::Kinesis::Vision {
 
+/**
+ * @brief The transform of the root row "frame": image coordinates, 0 to 1 with y down, to view space, -1 to 1 with y up.
+ *
+ * What a geometry holder is placed by (RecordedGeometryBuffer::set_placement) to draw the assembly's positions on
+ * the frame they were found in.
+ */
+[[nodiscard]] MAYAFLUX_API glm::mat4 vision_image_to_view();
+
+/**
+ * @brief The points or curves source called @p name as a frame any line or point holder takes, without a copy.
+ *
+ * "contours", "keypoints", "tracks", "joints" and "bones" are the names the layout above gives. The frame keeps the
+ * assembly alive, and the assembly is not changed once an analysis has answered it.
+ *
+ * @code
+ * points->write_frame(vision_source(result, "keypoints"));
+ * @endcode
+ *
+ * @return Null for a null assembly, a source that is not points or curves, or no such source.
+ */
+[[nodiscard]] MAYAFLUX_API std::shared_ptr<const Kakshya::SpatialData> vision_source(
+    const std::shared_ptr<Kakshya::MeshAssemblyContainer>& assembly, std::string_view name);
+
+/** @brief As above, for what a step left in @p result. Null when the step did not run. */
+[[nodiscard]] MAYAFLUX_API std::shared_ptr<const Kakshya::SpatialData> vision_source(
+    const VisionResult& result, std::string_view name);
+
+/** @brief The contours a step left in @p result. Empty when it did not run or found none. */
+[[nodiscard]] MAYAFLUX_API std::vector<Kinesis::Vision::Contour> vision_contours(const VisionResult& result);
+
+/** @brief The keypoints a step left in @p result. Empty when it did not run or found none. */
+[[nodiscard]] MAYAFLUX_API std::vector<Kinesis::Vision::Keypoint> vision_keypoints(const VisionResult& result);
+
+/** @brief The tracks a step left in @p result. Empty when it did not run or found none. */
+[[nodiscard]] MAYAFLUX_API std::vector<Kinesis::Vision::TrackResult> vision_tracks(const VisionResult& result);
+
 /** @brief An assembly holding the root row "frame" and nothing else. */
 [[nodiscard]] MAYAFLUX_API std::shared_ptr<Kakshya::MeshAssemblyContainer> make_vision_assembly();
 

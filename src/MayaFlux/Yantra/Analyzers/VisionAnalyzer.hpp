@@ -26,6 +26,7 @@
 namespace MayaFlux::Kakshya {
 class MeshAssemblyContainer;
 class SignalSourceContainer;
+class TextureContainer;
 struct SpatialAttribute;
 }
 
@@ -184,9 +185,11 @@ public:
 
     /**
      * @brief The copy of the frame the current or last advance() run
-     *        analyzes. Replaced when the next run starts.
+     *        analyzes, held where it is in a texture container. Replaced when the next run starts.
+     *
+     * Null before a run, and when the copy's format has no ImageFormat. to_image() of it is the image itself.
      */
-    [[nodiscard]] const std::shared_ptr<Core::VKImage>& get_frame() const { return m_frame; }
+    [[nodiscard]] const std::shared_ptr<Kakshya::TextureContainer>& get_frame() const { return m_frame_held; }
 
     /**
      * @brief The VisionResult of every sequence of the last completed
@@ -351,6 +354,24 @@ private:
         const std::vector<Kinesis::Vision::Keypoint>& keypoints);
 
     /**
+     * @brief The summary of lane @p lane's latest track export, reduced where it lies on the device
+     *        (track_export_reduce.comp), with the subject filter of the config applied there.
+     *
+     * Nothing is downloaded, repacked or uploaded. The lane must have exported its tracks.
+     *
+     * @return Nothing when the lane has no export.
+     */
+    [[nodiscard]] MAYAFLUX_API std::optional<Kinesis::Vision::TrackObjectsAnalysis> reduce_exported_tracks(
+        size_t lane, uint32_t w, uint32_t h);
+
+    /**
+     * @brief The summary of lane @p lane's latest keypoint export, reduced on the device as reduce_exported_tracks does,
+     *        with the keypoint bounds of the config as the filter.
+     * @return Nothing when the lane has no export.
+     */
+    [[nodiscard]] MAYAFLUX_API std::optional<Kinesis::Vision::DetectFeaturesAnalysis> reduce_exported_keypoints(size_t lane);
+
+    /**
      * @brief Shape descriptors (element_shape.comp) and nearest-neighbour
      *        distances (nearest_neighbor.comp) of every box, as the per box
      *        values compactness, aspect_ratio and neighbor_distance_px. Empty
@@ -393,9 +414,19 @@ private:
     /** @brief Dispatch histogram_reduce.comp over an already-computed histogram. */
     [[nodiscard]] MAYAFLUX_API float compute_mean_brightness(const std::array<uint32_t, 256>& histogram);
 
+    /**
+     * @brief Run track_export_reduce.comp over lane @p lane's latest export.
+     * @param tracks True for the track export, false for the keypoint export.
+     * @param mode 0 keeps every record, 1 one track id, 2 the positions inside @p bounds.
+     * @return The twelve floats of the reduction, the number of records kept last, or nothing without an export.
+     */
+    [[nodiscard]] std::vector<float> reduce_export(size_t lane, bool tracks, uint32_t mode, uint32_t id, const glm::vec4& bounds);
+
     std::vector<std::unique_ptr<VisionGpuExecutor>> m_executors;
     size_t m_label_lane { 0 };
     std::shared_ptr<ShaderExecutionContext<>> m_track_reducer;
+    std::shared_ptr<GpuDispatchRecorder> m_reduce_recording;
+    std::shared_ptr<ShaderExecutionContext<>> m_export_reducer;
     std::shared_ptr<ShaderExecutionContext<>> m_brightness_reducer;
     std::shared_ptr<ShaderExecutionContext<>> m_shape_ctx;
     std::shared_ptr<ShaderExecutionContext<>> m_neighbor_ctx;
@@ -428,6 +459,7 @@ private:
     };
     Portal::Graphics::ImageCacheEntry m_frame_cache;
     std::shared_ptr<Core::VKImage> m_frame;
+    std::shared_ptr<Kakshya::TextureContainer> m_frame_held;
 };
 
 } // namespace MayaFlux::Yantra
