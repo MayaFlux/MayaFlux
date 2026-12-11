@@ -30,6 +30,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -43,6 +44,8 @@ SHA256 = re.compile(r'^[A-Fa-f0-9]{64}$')
 COMMIT = re.compile(r'^[a-f0-9]{40}$')
 RELATIVE = re.compile(r'^(?!.*(?:^|/)\.{1,2}(?:/|$))[^/\\:<>"|?*\x00-\x1f\x7f]+(?:/[^/\\:<>"|?*\x00-\x1f\x7f]+)*$')
 CHUNK = 1 << 16
+DOWNLOAD_IDLE_TIMEOUT = 10
+DOWNLOAD_PROGRESS_INTERVAL = 2
 
 
 class AssetError(Exception):
@@ -137,21 +140,28 @@ class HttpsOnly(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def download(url, limit):
+def download(url, limit, report):
     opener = urllib.request.build_opener(HttpsOnly)
     request = urllib.request.Request(url, headers={'User-Agent': 'MayaFlux-fetch-assets'})
     chunks = []
     total = 0
+    next_progress = time.monotonic() + DOWNLOAD_PROGRESS_INTERVAL
     try:
-        with opener.open(request, timeout=60) as response:
+        with opener.open(request, timeout=DOWNLOAD_IDLE_TIMEOUT) as response:
             while True:
-                block = response.read(CHUNK)
+                block = response.read1(CHUNK)
                 if not block:
                     break
                 total += len(block)
                 if total > limit:
                     raise AssetError(f'download exceeds its declared maximum of {limit} bytes: {url}')
                 chunks.append(block)
+                now = time.monotonic()
+                if now >= next_progress:
+                    report(f'received {total:,} bytes')
+                    next_progress = now + DOWNLOAD_PROGRESS_INTERVAL
+    except TimeoutError as error:
+        raise AssetError(f'download stalled after receiving {total:,} bytes: {url}') from error
     except urllib.error.URLError as error:
         raise AssetError(f'could not fetch {url}: {error}') from error
     return b''.join(chunks)
@@ -245,13 +255,15 @@ def fetch_url(asset, wanted, data_root, replace, report):
     name = asset['id']
     if 'archive' not in source:
         for entry in wanted:
-            data = download(entry.get('url', source.get('url')), entry['size_bytes'])
+            report(f'downloading {entry["to"]} ({entry["size_bytes"]:,} bytes)')
+            data = download(entry.get('url', source.get('url')), entry['size_bytes'], report)
             verify(entry, data, name)
             place(data, data_root / entry['to'], data_root)
             report(f'fetched  {entry["to"]}')
         return
     limit = source['max_extracted_size_bytes']
-    archive = download(source['url'], limit)
+    report(f'downloading archive for {name}')
+    archive = download(source['url'], limit, report)
     temporary = tempfile.NamedTemporaryFile(delete=False)
     try:
         temporary.write(archive)
@@ -365,11 +377,14 @@ def main(arguments):
         return 1
 
     ok = True
+    def report(message):
+        print(message, flush=True)
+
     for asset in document['assets']:
         if options.ids and asset['id'] not in options.ids:
             continue
         try:
-            ok = apply(asset, data_root, options.check, options.replace, print) and ok
+            ok = apply(asset, data_root, options.check, options.replace, report) and ok
         except AssetError as error:
             print(f'failed   {asset["id"]}: {error}')
             ok = False
