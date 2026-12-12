@@ -147,6 +147,14 @@ private:
     std::string m_last_error;
 
     bool verify_library_version();
+
+    /**
+     * @brief Removes the last input after it compiled but failed to link.
+     *
+     * Its declarations would otherwise stay taken, and its queued initializer
+     * would fail the next input. The flush input absorbs that initializer.
+     */
+    void roll_back_failed_unit();
     bool setup_compiler_instance();
     bool create_interpreter();
     std::string preprocess_code(const std::string& code);

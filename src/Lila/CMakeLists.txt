@@ -3,6 +3,7 @@
 set(LILA_SOURCES
     Lila.cpp
     ClangInterpreter.cpp
+    JitExceptions.cpp
     Listener.cpp
 )
 
@@ -12,6 +13,7 @@ set(LILA_HEADERS
     Lila.hpp
     Address.hpp
     EvalReport.hpp
+    JitExceptions.hpp
     Listener.hpp
     Result.hpp
 )

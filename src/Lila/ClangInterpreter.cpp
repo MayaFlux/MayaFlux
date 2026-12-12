@@ -1,6 +1,7 @@
 #include "ClangInterpreter.hpp"
 
 #include "Commentator.hpp"
+#include "JitExceptions.hpp"
 
 #include "MayaFlux/Transitive/Platform/HostEnvironment.hpp"
 
@@ -21,6 +22,7 @@
 #include <clang/Frontend/CompilerInstance.h>
 #include <clang/Interpreter/IncrementalExecutor.h>
 #include <clang/Interpreter/Interpreter.h>
+#include <clang/Interpreter/Value.h>
 
 #ifdef MAYAFLUX_PLATFORM_WINDOWS
 #include <llvm/ExecutionEngine/Orc/AbsoluteSymbols.h>
@@ -43,6 +45,10 @@ namespace {
 
     llvm::Error define_runtime_symbols(llvm::orc::LLJIT& jit)
     {
+        if (auto defined = JitExceptions::define_symbols(jit)) {
+            return defined;
+        }
+
         llvm::orc::SymbolMap symbols;
 
         const auto add = [&jit, &symbols](const char* name, auto* address) {
@@ -71,20 +77,31 @@ namespace {
 
         return llvm::Error::success();
     }
-
-    std::unique_ptr<clang::IncrementalExecutorBuilder> make_executor_builder()
-    {
-        auto jit_builder = std::make_unique<llvm::orc::LLJITBuilder>();
-        jit_builder->setNotifyCreatedCallback(define_runtime_symbols);
-
-        auto builder = std::make_unique<clang::IncrementalExecutorBuilder>();
-        builder->JITBuilder = std::move(jit_builder);
-        return builder;
-    }
 }
 #endif
 
 namespace {
+
+    /**
+     * @brief The executor Clang should build, or nullptr for its own default.
+     *
+     * Windows replaces the default, to supply its runtime symbols and what
+     * JitExceptions adds. Linux and macOS are served by the default.
+     */
+    std::unique_ptr<clang::IncrementalExecutorBuilder> make_executor_builder()
+    {
+#ifdef MAYAFLUX_PLATFORM_WINDOWS
+        auto jit_builder = std::make_unique<llvm::orc::LLJITBuilder>();
+        jit_builder->setNotifyCreatedCallback(define_runtime_symbols);
+        JitExceptions::configure(*jit_builder);
+
+        auto builder = std::make_unique<clang::IncrementalExecutorBuilder>();
+        builder->JITBuilder = std::move(jit_builder);
+        return builder;
+#else
+        return nullptr;
+#endif
+    }
 
     /**
      * @brief Whether precompiled headers were built by this compiler from the files as they are now.
@@ -220,11 +237,7 @@ bool ClangInterpreter::initialize(bool skip_host_library_load)
         return false;
     }
 
-#ifdef MAYAFLUX_PLATFORM_WINDOWS
     auto interp = clang::Interpreter::create(std::move(*CI), make_executor_builder());
-#else
-    auto interp = clang::Interpreter::create(std::move(*CI));
-#endif
     if (!interp) {
         m_last_error = "Failed to create interpreter: " + llvm::toString(interp.takeError());
         LILA_ERROR(Emitter::INTERPRETER, m_last_error);
@@ -307,6 +320,20 @@ bool ClangInterpreter::verify_library_version()
     return true;
 }
 
+void ClangInterpreter::roll_back_failed_unit()
+{
+    auto& interpreter = *m_impl->interpreter;
+
+    if (auto undone = interpreter.Undo(1)) {
+        LILA_ERROR(Emitter::INTERPRETER, "Cannot remove the failed input: " + llvm::toString(std::move(undone)));
+        return;
+    }
+
+    const std::string flush = "int lila_flush_" + std::to_string(m_impl->eval_counter) + " = 0;";
+    llvm::consumeError(interpreter.ParseAndExecute(flush));
+    llvm::consumeError(interpreter.Undo(1));
+}
+
 ClangInterpreter::EvalResult ClangInterpreter::eval(const std::string& code)
 {
     EvalResult result;
@@ -320,14 +347,33 @@ ClangInterpreter::EvalResult ClangInterpreter::eval(const std::string& code)
     LILA_DEBUG(Emitter::INTERPRETER, "Evaluating code...");
 
     const auto run = [&] {
-        auto eval_result = m_impl->interpreter->ParseAndExecute(code);
+        try {
+            clang::Value value;
+            auto eval_result = m_impl->interpreter->ParseAndExecute(code, &value);
 
-        if (!eval_result) {
-            result.success = true;
-            LILA_DEBUG(Emitter::INTERPRETER, "Code evaluation succeeded");
-        } else {
-            result.success = false;
-            result.error = "Execution failed: " + llvm::toString(std::move(eval_result));
+            if (!eval_result) {
+                result.success = true;
+                if (value.isValid() && value.hasValue()) {
+                    llvm::raw_string_ostream stream(result.output);
+                    value.print(stream);
+                    value.dump();
+                }
+                LILA_DEBUG(Emitter::INTERPRETER, "Code evaluation succeeded");
+                return;
+            }
+
+            const std::string reason = llvm::toString(std::move(eval_result));
+            result.error = "Execution failed: " + reason;
+            LILA_ERROR(Emitter::INTERPRETER, result.error);
+
+            if (reason != "Parsing failed.") {
+                roll_back_failed_unit();
+            }
+        } catch (const std::exception& e) {
+            result.error = std::string("Execution threw: ") + e.what();
+            LILA_ERROR(Emitter::INTERPRETER, result.error);
+        } catch (...) {
+            result.error = "Execution threw a non standard exception";
             LILA_ERROR(Emitter::INTERPRETER, result.error);
         }
     };
