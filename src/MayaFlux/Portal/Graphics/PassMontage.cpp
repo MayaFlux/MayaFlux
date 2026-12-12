@@ -9,6 +9,12 @@
 
 namespace MayaFlux::Portal::Graphics {
 
+PassMontage& PassMontage::instance()
+{
+    static PassMontage montage;
+    return montage;
+}
+
 namespace {
 
     /** An image's colour or depth, by name. */

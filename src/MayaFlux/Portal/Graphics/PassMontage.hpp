@@ -223,11 +223,7 @@ public:
         std::vector<CommandBufferID> recorded; ///< Made here, for the caller to retire.
     };
 
-    static PassMontage& instance()
-    {
-        static PassMontage montage;
-        return montage;
-    }
+    static PassMontage& instance();
 
     PassMontage(const PassMontage&) = delete;
     PassMontage& operator=(const PassMontage&) = delete;

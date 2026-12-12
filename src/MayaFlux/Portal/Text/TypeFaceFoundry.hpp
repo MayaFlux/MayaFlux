@@ -18,11 +18,7 @@ class GlyphAtlas;
  */
 class MAYAFLUX_API TypeFaceFoundry {
 public:
-    static TypeFaceFoundry& instance()
-    {
-        static TypeFaceFoundry ctx;
-        return ctx;
-    }
+    static TypeFaceFoundry& instance();
 
     TypeFaceFoundry(const TypeFaceFoundry&) = delete;
     TypeFaceFoundry& operator=(const TypeFaceFoundry&) = delete;

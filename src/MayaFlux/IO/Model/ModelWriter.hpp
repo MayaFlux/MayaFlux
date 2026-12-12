@@ -111,5 +111,6 @@ using ModelWriterFactory = WriterFactory<ModelWriter>;
  * during subsystem init.
  */
 using ModelWriterRegistry = WriterRegistry<ModelWriter>;
+extern template MAYAFLUX_API WriterRegistry<ModelWriter>& WriterRegistry<ModelWriter>::instance();
 
 } // namespace MayaFlux::IO

@@ -45,11 +45,7 @@ struct FitPlan {
  */
 class MAYAFLUX_API SamplerForge {
 public:
-    static SamplerForge& instance()
-    {
-        static SamplerForge factory;
-        return factory;
-    }
+    static SamplerForge& instance();
 
     SamplerForge(const SamplerForge&) = delete;
     SamplerForge& operator=(const SamplerForge&) = delete;

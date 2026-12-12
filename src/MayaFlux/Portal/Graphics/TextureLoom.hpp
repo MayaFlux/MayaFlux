@@ -75,11 +75,7 @@ struct LayerBlit {
  */
 class MAYAFLUX_API TextureLoom {
 public:
-    static TextureLoom& instance()
-    {
-        static TextureLoom manager;
-        return manager;
-    }
+    static TextureLoom& instance();
 
     // Non-copyable, movable
     TextureLoom(const TextureLoom&) = delete;

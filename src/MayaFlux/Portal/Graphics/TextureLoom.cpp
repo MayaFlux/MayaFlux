@@ -14,6 +14,12 @@
 
 namespace MayaFlux::Portal::Graphics {
 
+TextureLoom& TextureLoom::instance()
+{
+    static TextureLoom manager;
+    return manager;
+}
+
 bool TextureLoom::s_initialized = false;
 
 bool TextureLoom::initialize(const std::shared_ptr<Core::VulkanBackend>& backend)

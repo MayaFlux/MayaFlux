@@ -184,11 +184,7 @@ private:
     };
 
 public:
-    static ShaderFoundry& instance()
-    {
-        static ShaderFoundry compiler;
-        return compiler;
-    }
+    static ShaderFoundry& instance();
 
     ShaderFoundry(const ShaderFoundry&) = delete;
     ShaderFoundry& operator=(const ShaderFoundry&) = delete;

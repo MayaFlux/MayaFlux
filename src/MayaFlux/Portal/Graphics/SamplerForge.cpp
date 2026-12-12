@@ -7,6 +7,12 @@
 
 namespace MayaFlux::Portal::Graphics {
 
+SamplerForge& SamplerForge::instance()
+{
+    static SamplerForge factory;
+    return factory;
+}
+
 bool SamplerForge::s_initialized = false;
 
 bool SamplerForge::initialize(const std::shared_ptr<Core::VulkanBackend>& backend)

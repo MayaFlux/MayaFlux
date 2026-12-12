@@ -24,11 +24,7 @@ using WriterFactory = std::function<std::unique_ptr<Writer>()>;
 template <typename Writer>
 class WriterRegistry {
 public:
-    static WriterRegistry& instance()
-    {
-        static WriterRegistry registry;
-        return registry;
-    }
+    static WriterRegistry& instance();
 
     void register_writer(
         const std::vector<std::string>& extensions,

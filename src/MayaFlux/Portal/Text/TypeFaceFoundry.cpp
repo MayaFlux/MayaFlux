@@ -9,6 +9,12 @@
 
 namespace MayaFlux::Portal::Text {
 
+TypeFaceFoundry& TypeFaceFoundry::instance()
+{
+    static TypeFaceFoundry ctx;
+    return ctx;
+}
+
 TypeFaceFoundry::TypeFaceFoundry() = default;
 
 TypeFaceFoundry::~TypeFaceFoundry() { shutdown(); }

@@ -20,6 +20,12 @@
 
 namespace MayaFlux::Portal::Graphics {
 
+RenderFlow& RenderFlow::instance()
+{
+    static RenderFlow flow;
+    return flow;
+}
+
 bool RenderFlow::s_initialized = false;
 
 namespace {
