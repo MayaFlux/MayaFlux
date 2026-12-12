@@ -13,6 +13,7 @@
 #include <llvm/ExecutionEngine/Orc/LLJIT.h>
 #include <llvm/ExecutionEngine/Orc/RTDyldObjectLinkingLayer.h>
 #include <llvm/ExecutionEngine/SectionMemoryManager.h>
+#include <llvm/IR/Module.h>
 #include <llvm/Support/Memory.h>
 
 #ifdef MAYAFLUX_COMPILER_MSVC
@@ -165,7 +166,11 @@ namespace {
 
             for (const auto& [memory, size] : m_pending) {
                 auto* table = reinterpret_cast<PRUNTIME_FUNCTION>(memory);
-                if (RtlAddFunctionTable(table, static_cast<DWORD>(size / sizeof(RUNTIME_FUNCTION)), m_base)) {
+                auto count = static_cast<DWORD>(size / sizeof(RUNTIME_FUNCTION));
+                while (count > 0 && table[count - 1].EndAddress == 0) {
+                    --count;
+                }
+                if (count > 0 && RtlAddFunctionTable(table, count, m_base)) {
                     m_registered.push_back(table);
                 }
             }
@@ -188,6 +193,45 @@ namespace {
         std::vector<std::pair<uint8_t*, uintptr_t>> m_pending;
         std::vector<PRUNTIME_FUNCTION> m_registered;
     };
+
+    /**
+     * @brief True for the exception and type data Windows names by 32 bit offset.
+     */
+    bool is_named_by_offset(llvm::StringRef name)
+    {
+        return name.starts_with("??_R") || name.starts_with("_TI")
+            || name.starts_with("_CTA") || name.starts_with("_CT??");
+    }
+
+    /**
+     * @brief Gives a module its own copy of the data it names by offset.
+     *
+     * Such data is often already defined by an earlier input. RuntimeDyld sends
+     * a reference to another object's symbol through a jump stub, which only
+     * works for functions, so the unwinder would read the stub as the data.
+     * Windows matches types by name, so copies are equivalent. The original
+     * definition stays, because the module has promised its symbol.
+     */
+    void keep_offset_data_local(llvm::Module& module)
+    {
+        std::vector<llvm::GlobalVariable*> shared;
+        for (auto& global : module.globals()) {
+            if (!global.isDeclaration() && !global.hasLocalLinkage() && is_named_by_offset(global.getName())) {
+                shared.push_back(&global);
+            }
+        }
+
+        for (auto* original : shared) {
+            auto* local = new llvm::GlobalVariable(module, original->getValueType(), original->isConstant(),
+                llvm::GlobalValue::InternalLinkage, original->getInitializer(), original->getName() + ".local");
+            local->copyAttributesFrom(original);
+            local->setLinkage(llvm::GlobalValue::InternalLinkage);
+            local->setVisibility(llvm::GlobalValue::DefaultVisibility);
+            local->setDSOLocal(true);
+            original->replaceAllUsesWith(local);
+            original->setLinkage(llvm::GlobalValue::WeakODRLinkage);
+        }
+    }
 
     /**
      * @brief _CxxThrowException for JIT code.
@@ -248,6 +292,13 @@ llvm::Error JitExceptions::define_symbols(llvm::orc::LLJIT& jit)
     };
 
     add("_CxxThrowException", &jit_throw);
+
+    jit.getIRTransformLayer().setTransform(
+        [](llvm::orc::ThreadSafeModule module, llvm::orc::MaterializationResponsibility&)
+            -> llvm::Expected<llvm::orc::ThreadSafeModule> {
+            module.withModuleDo(keep_offset_data_local);
+            return std::move(module);
+        });
 
     return jit.getMainJITDylib().define(llvm::orc::absoluteSymbols(std::move(symbols)));
 }
