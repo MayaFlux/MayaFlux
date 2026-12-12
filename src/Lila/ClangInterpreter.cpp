@@ -33,6 +33,16 @@
 #include <typeinfo>
 #endif
 
+#ifdef MAYAFLUX_PLATFORM_LINUX
+#include <llvm/IR/Constants.h>
+#include <llvm/IR/IRBuilder.h>
+#include <llvm/IR/IntrinsicInst.h>
+#include <llvm/IR/Module.h>
+#include <llvm/IR/ReplaceConstant.h>
+
+#include <dlfcn.h>
+#endif
+
 #ifdef MAYAFLUX_COMPILER_MSVC
 #pragma warning(pop)
 #endif
@@ -234,20 +244,102 @@ namespace {
 }
 #endif
 
+#ifdef MAYAFLUX_PLATFORM_LINUX
+namespace {
+
+    /**
+     * @brief Makes thread local variables of the process's own libraries reachable from JIT code.
+     *
+     * The JIT emulates thread local storage, so a variable it only declares is
+     * looked up as emulated, and a library's own variable is a native one. For
+     * every such variable that the process exports, each access asks the
+     * dynamic loader for its address on the calling thread instead. A variable
+     * an earlier input defined is not exported by the process, so it stays as
+     * it is.
+     */
+    void route_external_thread_locals(llvm::Module& module)
+    {
+        std::vector<llvm::GlobalVariable*> external;
+        for (auto& global : module.globals()) {
+            if (global.isThreadLocal() && global.isDeclaration()
+                && dlsym(RTLD_DEFAULT, global.getName().str().c_str())) {
+                external.push_back(&global);
+            }
+        }
+        if (external.empty()) {
+            return;
+        }
+
+        llvm::LLVMContext& context = module.getContext();
+        auto* pointer = llvm::PointerType::getUnqual(context);
+        auto lookup = module.getOrInsertFunction("dlsym", llvm::FunctionType::get(pointer, { pointer, pointer }, false));
+
+        for (auto* global : external) {
+            llvm::convertUsersOfConstantsToInstructions(global);
+
+            auto* text = llvm::ConstantDataArray::getString(context, global->getName());
+            auto* name = new llvm::GlobalVariable(module, text->getType(), true, llvm::GlobalValue::PrivateLinkage, text);
+
+            const auto address_before = [&](llvm::Instruction* position) {
+                llvm::IRBuilder<> builder(position);
+                return builder.CreateCall(lookup, { llvm::ConstantPointerNull::get(pointer), name });
+            };
+
+            std::vector<llvm::Instruction*> users;
+            for (auto* user : global->users()) {
+                if (auto* instruction = llvm::dyn_cast<llvm::Instruction>(user)) {
+                    users.push_back(instruction);
+                }
+            }
+
+            for (auto* user : users) {
+                if (auto* phi = llvm::dyn_cast<llvm::PHINode>(user)) {
+                    for (unsigned i = 0; i < phi->getNumIncomingValues(); ++i) {
+                        if (phi->getIncomingValue(i) == global) {
+                            phi->setIncomingValue(i, address_before(phi->getIncomingBlock(i)->getTerminator()));
+                        }
+                    }
+                } else if (auto* access = llvm::dyn_cast<llvm::IntrinsicInst>(user);
+                    access && access->getIntrinsicID() == llvm::Intrinsic::threadlocal_address) {
+                    access->replaceAllUsesWith(address_before(access));
+                    access->eraseFromParent();
+                } else {
+                    user->replaceUsesOfWith(global, address_before(user));
+                }
+            }
+        }
+    }
+
+    llvm::Error define_runtime_symbols(llvm::orc::LLJIT& jit)
+    {
+        jit.getIRTransformLayer().setTransform(
+            [](llvm::orc::ThreadSafeModule module, llvm::orc::MaterializationResponsibility&)
+                -> llvm::Expected<llvm::orc::ThreadSafeModule> {
+                module.withModuleDo(route_external_thread_locals);
+                return std::move(module);
+            });
+        return llvm::Error::success();
+    }
+}
+#endif
+
 namespace {
 
     /**
      * @brief The executor Clang should build, or nullptr for its own default.
      *
      * Windows replaces the default, to supply its runtime symbols and what
-     * JitExceptions adds. Linux and macOS are served by the default.
+     * JitExceptions adds. Linux replaces it to reach the thread local
+     * variables of the process's libraries. macOS is served by the default.
      */
     std::unique_ptr<clang::IncrementalExecutorBuilder> make_executor_builder()
     {
-#ifdef MAYAFLUX_PLATFORM_WINDOWS
+#if defined(MAYAFLUX_PLATFORM_WINDOWS) || defined(MAYAFLUX_PLATFORM_LINUX)
         auto jit_builder = std::make_unique<llvm::orc::LLJITBuilder>();
         jit_builder->setNotifyCreatedCallback(define_runtime_symbols);
+#ifdef MAYAFLUX_PLATFORM_WINDOWS
         JitExceptions::configure(*jit_builder);
+#endif
 
         auto builder = std::make_unique<clang::IncrementalExecutorBuilder>();
         builder->JITBuilder = std::move(jit_builder);
@@ -630,7 +722,7 @@ void ClangInterpreter::shutdown()
 {
     if (m_impl->interpreter) {
         LILA_INFO(Emitter::INTERPRETER, "Shutting down interpreter");
-#ifdef MAYAFLUX_PLATFORM_MACOS
+#if defined(MAYAFLUX_PLATFORM_MACOS) || defined(MAYAFLUX_PLATFORM_LINUX)
         std::ignore = m_impl->interpreter.release();
 #else
         m_impl->interpreter.reset();
