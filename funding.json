@@ -17,7 +17,7 @@
     {
       "guid": "mayaflux",
       "name": "MayaFlux",
-      "description": "C++20/23 framework for real-time computation across sound, geometry, image, and network as a unified numerical substrate. Audio, visual, and control data share the same processing infrastructure with scheduling annotations determining domain at runtime. Lock-free dispatch, coroutine composition, live coding via embedded Lila JIT (LLVM ORC), and grammar-driven offline compute. Independent Vulkan pipeline with dynamic rendering, multi-window support, and compute shaders. Designed for researchers, artists, educators investigating digital-native paradigms in multimedia. Currently stable at 0.4.0. GPLv3 licensed.",
+      "description": "C++20/23 framework for real-time computation across sound, geometry, image, and network as a unified numerical substrate. Audio, visual, and control data share the same processing infrastructure with scheduling annotations determining domain at runtime. Lock-free dispatch, coroutine composition, live coding via embedded Lila JIT (LLVM ORC), and grammar-driven offline compute. Independent Vulkan pipeline with dynamic rendering, multi-window support, and compute shaders. Designed for researchers, artists, educators investigating digital-native paradigms in multimedia. Currently stable at 0.6.0. Runs model inference on tensors (speech, pitch and vision models), reflects compile time types for use at run time, generates GPU kernels from C++ lambdas, and has a functioning editor substrate of views over the same material. GPLv3 licensed.",
       "webpageUrl": {
         "url": "https://mayaflux.org",
         "wellKnown": ""
@@ -27,7 +27,7 @@
         "wellKnown": ""
       },
       "licenses": ["spdx:GPL-3.0-only"],
-      "tags": ["multimedia", "dsp", "audio", "graphics", "live-coding", "vulkan", "coroutines", "jit", "real-time", "creative-coding"]
+      "tags": ["multimedia", "dsp", "audio", "graphics", "live-coding", "vulkan", "coroutines", "jit", "real-time", "creative-coding", "inference", "reflection"]
     }
   ],
   "funding": {
@@ -94,7 +94,7 @@
         "guid": "open-ended",
         "status": "active",
         "name": "General Support (Any Amount)",
-        "description": "Help sustain MayaFlux development, cover infrastructure costs, and fund highest-impact work as prioritized by community feedback. No strings attached. Direct impact on 0.4 release cycle (agent system expansion, computer vision pipeline, Kinesis analysis namespace).",
+        "description": "Help sustain MayaFlux development, cover infrastructure costs, and fund highest-impact work as prioritized by community feedback. No strings attached. Direct impact on the road to 1.0 (visual editors, live editing of running projects, model backed analysis, tutorials).",
         "amount": 0,
         "currency": "USD",
         "frequency": "one-time",
