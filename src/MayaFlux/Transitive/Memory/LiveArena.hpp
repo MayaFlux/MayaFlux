@@ -4,6 +4,37 @@
 
 namespace MayaFlux {
 
+/**
+ * @brief How a live arena entry holds its object.
+ */
+enum class LiveArenaKind : uint8_t {
+    Arena, ///< Constructed in the arena by make_live
+    Shared, ///< Kept alive by the arena through a shared_ptr, by expose_live
+    Borrowed ///< A raw pointer whose lifetime is the caller's alone, by expose_live
+};
+
+/**
+ * @brief One live arena entry as an enumeration or an observer sees it.
+ *
+ * key stays valid for as long as the entry exists. type is the typeid of a pointer
+ * to the type the entry was exposed as, which is the static type of the pointer
+ * given to make_live or expose_live and never the dynamic type of the object,
+ * with cv-qualifiers dropped. size is the object's size for an Arena entry and 0
+ * for any other.
+ */
+struct LiveArenaView {
+    std::string_view key;
+    const std::type_info* type;
+    LiveArenaKind kind;
+    uint32_t size;
+};
+
+/**
+ * @brief A plain function and the pointer it is handed back, so nothing owned by one side
+ *        of a library boundary is released by the other.
+ */
+using LiveArenaCallback = void (*)(void* user, const LiveArenaView& entry);
+
 namespace internal {
 
     /**
@@ -54,15 +85,27 @@ namespace internal {
      * @brief Single directory entry mapping a string key to a location within the arena.
      *
      * offset == UINT32_MAX indicates an externally owned object whose pointer
-     * is stored in g_live_arena_shared_ptrs at the same index. state is read and
-     * written only through std::atomic_ref.
+     * is stored in g_live_arena_shared_ptrs at the same index. type is the typeid
+     * of a pointer to the type the entry was exposed as, compared by value, never
+     * by address, as live_type does. state
+     * is read and written only through std::atomic_ref. type and kind are written
+     * before the entry is marked Live.
      */
     struct LiveArenaEntry {
+        const std::type_info* type;
         char key[LIVE_ARENA_KEY_MAX];
         uint32_t offset;
         uint32_t size;
         LiveArenaState state;
+        LiveArenaKind kind;
     };
+
+    /**
+     * @brief Tells every observer of live_arena_observe that @p entry was published.
+     *
+     * Called once after an entry is marked Live. An exception from an observer is dropped.
+     */
+    MAYAFLUX_ARENA_API void live_arena_published(const LiveArenaEntry& entry) noexcept;
 
     /**
      * @brief POD header block placed at the start of the arena storage.
@@ -266,10 +309,13 @@ namespace internal {
      * Stores shared_ptr<void> in g_live_arena_shared_ptrs at the entry index.
      * offset is set to UINT32_MAX to distinguish from bump-allocated entries.
      *
+     * @param type The type the object is exposed as.
+     * @param kind Shared, or Borrowed for a pointer the arena does not keep alive.
      * @return true on success, false if @p shared is empty, the key is taken or
      *         does not fit, or the directory is full.
      */
-    inline bool live_arena_expose(const char* key, std::shared_ptr<void> shared) noexcept
+    inline bool live_arena_expose(const char* key, std::shared_ptr<void> shared,
+        const std::type_info& type, LiveArenaKind kind) noexcept
     {
         if (!shared) {
             return false;
@@ -280,10 +326,13 @@ namespace internal {
             return false;
         }
 
+        entry->type = &type;
+        entry->kind = kind;
         entry->offset = UINT32_MAX;
         entry->size = UINT32_MAX;
         g_live_arena_shared_ptrs[entry - live_arena_header()->entries] = std::move(shared);
         live_arena_mark(*entry, LiveArenaState::Live);
+        live_arena_published(*entry);
         return true;
     }
 
@@ -301,6 +350,18 @@ namespace internal {
     constexpr std::string_view live_type_name() noexcept
     {
         return ::MayaFlux::Reflect::short_type_name<T>();
+    }
+
+    /**
+     * @brief The identity an entry records for T: the typeid of a pointer to T without cv-qualifiers.
+     *
+     * A pointer type is complete when T is only declared, which typeid(T) would
+     * not accept, so a factory can expose a type it has not included.
+     */
+    template <typename T>
+    const std::type_info& live_type() noexcept
+    {
+        return typeid(std::remove_cv_t<T>*);
     }
 
     /**
@@ -408,6 +469,9 @@ std::shared_ptr<T> make_live(const char* key, Args&&... args)
         return nullptr;
     }
 
+    entry->type = &internal::live_type<T>();
+    entry->kind = LiveArenaKind::Arena;
+
     T* obj {};
     try {
         obj = ::new (internal::live_arena_object_region() + entry->offset) T(std::forward<Args>(args)...);
@@ -416,6 +480,7 @@ std::shared_ptr<T> make_live(const char* key, Args&&... args)
         throw;
     }
     internal::live_arena_mark(*entry, internal::LiveArenaState::Live);
+    internal::live_arena_published(*entry);
     return std::shared_ptr<T>(obj, [](T*) { });
 }
 
@@ -434,7 +499,7 @@ std::shared_ptr<T> make_live(const char* key, Args&&... args)
 template <typename T>
 bool expose_live(const char* key, const std::shared_ptr<T>& obj) noexcept
 {
-    return internal::live_arena_expose(key, std::static_pointer_cast<void>(obj));
+    return internal::live_arena_expose(key, std::static_pointer_cast<void>(obj), internal::live_type<T>(), LiveArenaKind::Shared);
 }
 
 /**
@@ -453,7 +518,7 @@ bool expose_live(const char* key, const std::shared_ptr<T>& obj) noexcept
 template <typename T>
 bool expose_live(const char* key, T* ptr) noexcept
 {
-    return internal::live_arena_expose(key, std::shared_ptr<void>(ptr, [](void*) { }));
+    return internal::live_arena_expose(key, std::shared_ptr<void>(ptr, [](void*) { }), internal::live_type<T>(), LiveArenaKind::Borrowed);
 }
 
 /**
@@ -478,7 +543,7 @@ bool expose_live_indexed(std::string_view prefix, const std::shared_ptr<T>& obj)
     char key[internal::LIVE_ARENA_KEY_MAX];
     for (uint32_t index = 0; index < internal::LIVE_ARENA_MAX_ENTRIES; ++index) {
         internal::live_format_key(key, prefix, index);
-        if (internal::live_arena_expose(key, std::static_pointer_cast<void>(obj))) {
+        if (internal::live_arena_expose(key, std::static_pointer_cast<void>(obj), internal::live_type<T>(), LiveArenaKind::Shared)) {
             return true;
         }
     }
@@ -486,8 +551,9 @@ bool expose_live_indexed(std::string_view prefix, const std::shared_ptr<T>& obj)
 }
 
 /**
- * @brief Internal implementation for live_cast. Resolves through the export
- *        table so JIT'd code can reach arena globals across DLL boundaries.
+ * @brief Looks up a live-arena object by key without checking its type. Resolves
+ *        through the export table so JIT'd code can reach arena globals across DLL
+ *        boundaries.
  *
  * @param  key Null-terminated arena key.
  * @return Raw pointer to the registered object, or nullptr.
@@ -495,24 +561,66 @@ bool expose_live_indexed(std::string_view prefix, const std::shared_ptr<T>& obj)
 MAYAFLUX_ARENA_API void* live_cast_impl(const char* key) noexcept;
 
 /**
+ * @brief Looks up a live-arena object by key and returns it only if it was exposed as @p type.
+ *
+ * @param  key  Null-terminated arena key.
+ * @param  type The type to compare with, by value.
+ * @return Raw pointer to the registered object, or nullptr for an unknown key or another type.
+ */
+MAYAFLUX_ARENA_API void* live_cast_impl(const char* key, const std::type_info& type) noexcept;
+
+/**
  * @brief Retrieves a live-arena object by key as a shared_ptr<T>.
  *
  * The returned shared_ptr does not own the object. The arena, or the original
- * expose_live caller, manages its lifetime.
+ * expose_live caller, manages its lifetime. T must be exactly the type the entry
+ * was exposed as, whatever its cv-qualifiers. A base or a derived class of it
+ * finds nothing, and so does a type the entry was not exposed as.
  *
- * @tparam T   Expected type of the registered object.
+ * @tparam T   Type the object was registered as.
  * @param  key Null-terminated string used at make_live or expose_live time.
- * @return shared_ptr<T>, or nullptr if the key is not found.
+ * @return shared_ptr<T>, or nullptr if the key is not found or holds another type.
  */
 template <typename T>
 std::shared_ptr<T> live_cast(const char* key) noexcept
 {
-    void* ptr = live_cast_impl(key);
+    void* ptr = live_cast_impl(key, internal::live_type<T>());
     if (!ptr) {
         return nullptr;
     }
     return std::shared_ptr<T>(static_cast<T*>(ptr), [](T*) { });
 }
+
+/**
+ * @brief Calls @p visit for every live entry, in the order the entries were made.
+ *
+ * Entries still being made are not listed. An exception from @p visit passes to the caller.
+ *
+ * @param visit Called with @p user and a view of one entry. Does nothing if null.
+ * @param user  Handed back to @p visit.
+ */
+MAYAFLUX_ARENA_API void live_arena_for_each(LiveArenaCallback visit, void* user);
+
+/**
+ * @brief Registers an observer told of each entry as it becomes live.
+ *
+ * It runs once for each entry on the thread that made it, after the entry can be
+ * looked up, and must not block. An exception that escapes it is dropped. It is not
+ * told of entries that were live before it was registered. An observer may expose
+ * further objects, which it is then told of too.
+ *
+ * @param observer Called with @p user and a view of the new entry.
+ * @param user     Handed back to @p observer.
+ * @return An id for live_arena_unobserve, or 0 when @p observer is null.
+ */
+MAYAFLUX_ARENA_API uint64_t live_arena_observe(LiveArenaCallback observer, void* user);
+
+/**
+ * @brief Removes an observer. An unknown id is ignored.
+ *
+ * Does not wait for a call already running on another thread.
+ */
+MAYAFLUX_ARENA_API void live_arena_unobserve(uint64_t id) noexcept;
 
 /**
  * @brief Dumps all live arena entries to stderr.
