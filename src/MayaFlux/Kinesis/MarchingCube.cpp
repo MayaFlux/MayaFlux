@@ -24,16 +24,11 @@ namespace MayaFlux::Kinesis {
     const float32x4_t hi = vld1q_f32(v + 4);
     const float32x4_t thresh = vdupq_n_f32(iso);
 
-    // vcltq_f32 -> 0xFFFFFFFF per lane where v[i] < iso, 0x00000000 otherwise.
-    // Shift each lane right by (31 - bit_position) to land the set bit at the
-    // correct position in the final scalar, then sum across lanes.
     const uint32x4_t lo_mask = vcltq_f32(lo, thresh);
     const uint32x4_t hi_mask = vcltq_f32(hi, thresh);
 
-    // Isolate bit 0 of each lane (the sign bit after the comparison saturates).
-    // vshrq_n_u32 by 31 collapses each 0xFFFFFFFF to 1 and 0x00000000 to 0.
-    alignas(16) static const uint32_t k_lo_shifts[4] = { 31, 30, 29, 28 };
-    alignas(16) static const uint32_t k_hi_shifts[4] = { 27, 26, 25, 24 };
+    alignas(16) static const uint32_t k_lo_shifts[4] = { 0, 1, 2, 3 };
+    alignas(16) static const uint32_t k_hi_shifts[4] = { 4, 5, 6, 7 };
 
     const uint32x4_t lo_bits = vshlq_u32(vshrq_n_u32(lo_mask, 31),
         vld1q_s32(reinterpret_cast<const int32_t*>(k_lo_shifts)));
