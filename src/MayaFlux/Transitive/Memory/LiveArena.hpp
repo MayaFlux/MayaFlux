@@ -65,6 +65,16 @@ namespace internal {
     inline constexpr std::size_t LIVE_ARENA_KEY_MAX = 64;
 
     /**
+     * @brief Most generations that can be open at once.
+     */
+    inline constexpr std::size_t LIVE_ARENA_MAX_GENERATIONS = 16;
+
+    /**
+     * @brief Bit of LiveArenaHeader::entry_count set while live_arena_begin or live_arena_retire holds the directory.
+     */
+    inline constexpr uint32_t LIVE_ARENA_CLOSED = 0x80000000U;
+
+    /**
      * @brief Default capacity of the live arena in bytes.
      */
     inline constexpr std::size_t LIVE_ARENA_CAPACITY = static_cast<const std::size_t>(16 * 1024 * 1024);
@@ -87,12 +97,13 @@ namespace internal {
      * offset == UINT32_MAX indicates an externally owned object whose pointer
      * is stored in g_live_arena_shared_ptrs at the same index. type is the typeid
      * of a pointer to the type the entry was exposed as, compared by value, never
-     * by address, as live_type does. state
-     * is read and written only through std::atomic_ref. type and kind are written
-     * before the entry is marked Live.
+     * by address, as live_type does. destroy runs the destructor of an Arena entry's
+     * object and is null for any other. state is read and written only through
+     * std::atomic_ref. type, destroy and kind are written before the entry is marked Live.
      */
     struct LiveArenaEntry {
         const std::type_info* type;
+        void (*destroy)(void* object);
         char key[LIVE_ARENA_KEY_MAX];
         uint32_t offset;
         uint32_t size;
@@ -114,6 +125,7 @@ namespace internal {
      * relative to the first byte of object storage that follows this header.
      */
     struct LiveArenaHeader {
+        /** Slots claimed so far, in the low bits. LIVE_ARENA_CLOSED is set while a generation is opened or retired. */
         uint32_t entry_count;
         LiveArenaEntry entries[LIVE_ARENA_MAX_ENTRIES];
     };
@@ -190,7 +202,7 @@ namespace internal {
      */
     inline uint32_t live_arena_count() noexcept
     {
-        return std::atomic_ref(live_arena_header()->entry_count).load(std::memory_order_acquire);
+        return std::atomic_ref(live_arena_header()->entry_count).load(std::memory_order_acquire) & ~LIVE_ARENA_CLOSED;
     }
 
     /**
@@ -228,8 +240,8 @@ namespace internal {
      *
      * Safe from any number of threads: of the claims on one key only the first
      * succeeds. The caller fills the entry, then marks it Live, or Dead to give
-     * the key up. Returns nullptr if the key is taken, does not fit, or the
-     * directory is full.
+     * the key up. Returns nullptr if the key is taken, does not fit, the
+     * directory is full, or a generation is being opened or retired.
      */
     inline LiveArenaEntry* live_arena_claim(const char* key) noexcept
     {
@@ -241,7 +253,7 @@ namespace internal {
         std::atomic_ref count(hdr->entry_count);
         uint32_t index = count.load(std::memory_order_acquire);
         do {
-            if (index >= LIVE_ARENA_MAX_ENTRIES) {
+            if ((index & LIVE_ARENA_CLOSED) != 0 || index >= LIVE_ARENA_MAX_ENTRIES) {
                 return nullptr;
             }
         } while (!count.compare_exchange_weak(index, index + 1, std::memory_order_acq_rel, std::memory_order_acquire));
@@ -327,6 +339,7 @@ namespace internal {
         }
 
         entry->type = &type;
+        entry->destroy = nullptr;
         entry->kind = kind;
         entry->offset = UINT32_MAX;
         entry->size = UINT32_MAX;
@@ -470,6 +483,7 @@ std::shared_ptr<T> make_live(const char* key, Args&&... args)
     }
 
     entry->type = &internal::live_type<T>();
+    entry->destroy = [](void* object) { static_cast<T*>(object)->~T(); };
     entry->kind = LiveArenaKind::Arena;
 
     T* obj {};
@@ -590,6 +604,34 @@ std::shared_ptr<T> live_cast(const char* key) noexcept
     }
     return std::shared_ptr<T>(static_cast<T*>(ptr), [](T*) { });
 }
+
+/**
+ * @brief Opens a generation: every entry made from now until it is retired belongs to it.
+ *
+ * Generations stack. A generation opened while another is open is retired with it. Entries made before
+ * any generation was opened belong to none and are never retired. Exposures are refused for the moment
+ * this call takes.
+ *
+ * @return The generation's id, or 0 when sixteen are already open or another begin or retire is running.
+ */
+MAYAFLUX_ARENA_API uint32_t live_arena_begin() noexcept;
+
+/**
+ * @brief Retires a generation and every generation opened after it.
+ *
+ * Newest entry first, an Arena entry's destructor runs and a Shared entry's reference is dropped, and the
+ * entry stops being found before that happens. Their directory slots and bytes then return, so all their keys
+ * can be claimed again together, and no key is claimed again while its generation is open. Entries of
+ * earlier generations, and entries that belong to none, are not touched. While it runs every exposure is
+ * refused, including one a destructor makes, and entries not yet retired can still be found. A pointer
+ * from live_cast to a retired object must not be used again.
+ *
+ * Do not call it from two threads at once, nor while live_arena_begin runs: a call that finds another running
+ * does nothing. An unknown id, or one already retired, does nothing.
+ *
+ * @param generation An id from live_arena_begin.
+ */
+MAYAFLUX_ARENA_API void live_arena_retire(uint32_t generation) noexcept;
 
 /**
  * @brief Calls @p visit for every live entry, in the order the entries were made.

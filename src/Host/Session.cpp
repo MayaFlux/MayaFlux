@@ -21,6 +21,7 @@ namespace {
         std::shared_ptr<Lila::Lila> instance;
         std::optional<Lila::Address> address;
         bool starting {};
+        uint32_t generation {};
         std::array<std::vector<std::string>, k_stage_count> staged;
         std::set<std::string> libraries;
     };
@@ -267,8 +268,13 @@ Result<void> start_session(const Lila::Address& where)
         instance->add_compile_flag(flag);
     }
 
-    const auto abandon = [&instance](Failure failure) -> Result<void> {
+    uint32_t generation = 0;
+
+    const auto abandon = [&instance, &generation](Failure failure) -> Result<void> {
         instance->stop_listening();
+        if (generation != 0) {
+            MayaFlux::live_arena_retire(generation);
+        }
         g_state.update([](State& state) {
             state.starting = false;
             state.libraries.clear();
@@ -278,6 +284,12 @@ Result<void> start_session(const Lila::Address& where)
 
     if (const auto ready = instance->initialize(true); !ready) {
         return abandon(Failure { .message = "initialization failed: " + std::string(ready.error()), .tried = {} });
+    }
+
+    generation = MayaFlux::live_arena_begin();
+    if (generation == 0) {
+        LILA_WARN(Lila::Emitter::SYSTEM,
+            "start_session: no arena generation could be opened, so what this session exposes is not retired when it stops");
     }
 
     for (const auto& library : staged[index_of(detail::Stage::Library)]) {
@@ -300,6 +312,7 @@ Result<void> start_session(const Lila::Address& where)
     g_state.update([&](State& state) {
         state.instance = instance;
         state.address = bound;
+        state.generation = generation;
         state.starting = false;
     });
 
@@ -311,6 +324,7 @@ void stop_session(bool clear_persistent_store)
 {
     std::shared_ptr<Lila::Lila> instance;
     std::optional<Lila::Address> stopped;
+    uint32_t generation = 0;
 
     g_state.update([&](State& state) {
         if (!state.instance) {
@@ -319,6 +333,7 @@ void stop_session(bool clear_persistent_store)
         }
         instance = std::move(state.instance);
         stopped = std::exchange(state.address, std::nullopt);
+        generation = std::exchange(state.generation, 0);
         state.libraries.clear();
         return true;
     });
@@ -333,6 +348,9 @@ void stop_session(bool clear_persistent_store)
     instance->stop_listening();
 
     if (clear_persistent_store) {
+        if (generation != 0) {
+            MayaFlux::live_arena_retire(generation);
+        }
         MayaFlux::internal::cleanup_persistent_store();
         LILA_DEBUG(Lila::Emitter::SYSTEM, "stop_session: cleared persistent store");
         instance.reset();

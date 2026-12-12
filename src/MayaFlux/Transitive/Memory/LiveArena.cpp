@@ -38,6 +38,47 @@ namespace internal {
 
         std::atomic<uint64_t> g_next_observer { 1 };
 
+        struct Mark {
+            uint32_t generation;
+            uint32_t first_slot;
+            uint32_t bump;
+        };
+
+        std::array<Mark, LIVE_ARENA_MAX_GENERATIONS> g_marks {};
+        size_t g_open {};
+        uint32_t g_next_generation { 1 };
+
+        /**
+         * Takes the directory for a begin or a retire, or says another has it. No claim can
+         * succeed while it is held, so nothing is added and the count stands still.
+         */
+        bool close_directory() noexcept
+        {
+            return (std::atomic_ref(live_arena_header()->entry_count).fetch_or(LIVE_ARENA_CLOSED, std::memory_order_acq_rel) & LIVE_ARENA_CLOSED) == 0;
+        }
+
+        void open_directory() noexcept
+        {
+            std::atomic_ref(live_arena_header()->entry_count).fetch_and(~LIVE_ARENA_CLOSED, std::memory_order_acq_rel);
+        }
+
+        /**
+         * Waits for the claims that began before the directory was closed to be made or given up.
+         */
+        void settle() noexcept
+        {
+            auto* header = live_arena_header();
+            const uint32_t count = live_arena_count();
+            for (uint32_t i = 0; i < count; ++i) {
+                std::atomic_ref state(header->entries[i].state);
+                LiveArenaState now = state.load(std::memory_order_acquire);
+                while (now == LiveArenaState::Empty || now == LiveArenaState::Claimed) {
+                    MF_PAUSE_INSTRUCTION();
+                    now = state.load(std::memory_order_acquire);
+                }
+            }
+        }
+
         LiveArenaView view_of(const LiveArenaEntry& entry) noexcept
         {
             return {
@@ -89,6 +130,82 @@ MAYAFLUX_ARENA_API void* live_cast_impl(const char* key, const std::type_info& t
         return nullptr;
     }
     return internal::object_of(*entry);
+}
+
+MAYAFLUX_ARENA_API uint32_t live_arena_begin() noexcept
+{
+    if (!internal::close_directory()) {
+        return 0;
+    }
+    internal::settle();
+
+    uint32_t generation = 0;
+    if (internal::g_open < internal::g_marks.size()) {
+        generation = internal::g_next_generation++;
+        internal::g_marks[internal::g_open++] = {
+            .generation = generation,
+            .first_slot = internal::live_arena_count(),
+            .bump = std::atomic_ref(internal::g_live_arena_bump).load(std::memory_order_relaxed),
+        };
+    }
+
+    internal::open_directory();
+    return generation;
+}
+
+MAYAFLUX_ARENA_API void live_arena_retire(uint32_t generation) noexcept
+{
+    if (!internal::close_directory()) {
+        return;
+    }
+    internal::settle();
+
+    size_t at = internal::g_open;
+    for (size_t i = 0; i < internal::g_open; ++i) {
+        if (internal::g_marks[i].generation == generation) {
+            at = i;
+            break;
+        }
+    }
+    if (at == internal::g_open) {
+        internal::open_directory();
+        return;
+    }
+
+    const internal::Mark mark = internal::g_marks[at];
+    auto* header = internal::live_arena_header();
+    const uint32_t end = internal::live_arena_count();
+
+    for (uint32_t i = end; i-- > mark.first_slot;) {
+        auto& entry = header->entries[i];
+        std::atomic_ref state(entry.state);
+        const bool made = state.load(std::memory_order_acquire) == internal::LiveArenaState::Live;
+        state.store(internal::LiveArenaState::Dead, std::memory_order_release);
+        if (!made) {
+            continue;
+        }
+        try {
+            if (entry.offset == UINT32_MAX) {
+                internal::g_live_arena_shared_ptrs[i].reset();
+            } else if (entry.destroy) {
+                entry.destroy(internal::live_arena_object_region() + entry.offset);
+            }
+        } catch (...) {
+        }
+    }
+
+    for (uint32_t i = mark.first_slot; i < end; ++i) {
+        auto& entry = header->entries[i];
+        entry.type = nullptr;
+        entry.destroy = nullptr;
+        entry.key[0] = '\0';
+        internal::live_arena_mark(entry, internal::LiveArenaState::Empty);
+    }
+
+    std::atomic_ref(internal::g_live_arena_bump).store(mark.bump, std::memory_order_relaxed);
+    internal::g_open = at;
+    std::atomic_ref(header->entry_count).store(mark.first_slot | internal::LIVE_ARENA_CLOSED, std::memory_order_release);
+    internal::open_directory();
 }
 
 MAYAFLUX_ARENA_API void live_arena_for_each(LiveArenaCallback visit, void* user)
