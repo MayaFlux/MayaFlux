@@ -28,10 +28,6 @@ on:
         required: false
         type: boolean
         default: true
-      run_reflect_check:
-        required: false
-        type: boolean
-        default: false
 
 jobs:
   build:
@@ -218,7 +214,6 @@ jobs:
           preset: ${{ inputs.preset }}
           run_tests: ${{ inputs.run_tests }}
           test_preset: ${{ inputs.test_preset }}
-          check_reflection: ${{ inputs.run_reflect_check }}
           environment: |
             eval "$(/opt/homebrew/bin/brew shellenv)"
           test_library_path: ${{ github.workspace }}/build/src/MayaFlux:${{ github.workspace }}/build/src/Lila

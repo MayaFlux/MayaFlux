@@ -36,7 +36,7 @@ body:
     id: version
     attributes:
       label: MayaFlux version and channel
-      description: For example 0.5.0 stable, or 0.5.0-dev.
+      description: For example 0.6.0 stable, or 0.6.0-dev.
     validations:
       required: true
   - type: dropdown

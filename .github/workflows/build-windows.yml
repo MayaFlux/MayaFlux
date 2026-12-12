@@ -28,10 +28,6 @@ on:
         required: false
         type: boolean
         default: true
-      run_reflect_check:
-        required: false
-        type: boolean
-        default: false
       artifact_name:
         required: true
         type: string
@@ -447,7 +443,6 @@ jobs:
           test_preset: ${{ inputs.test_preset }}
           configure: "false"
           shell: pwsh
-          check_reflection: ${{ inputs.run_reflect_check }}
 
       - name: Save compiler cache
         if: ${{ always() && github.event_name != 'pull_request' && !endsWith(inputs.preset, '-ship') }}

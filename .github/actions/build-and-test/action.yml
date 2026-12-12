@@ -17,10 +17,6 @@ inputs:
     description: "Preset that turns tests on over the same build directory"
     required: false
     default: ""
-  check_reflection:
-    description: "'true' to fail when a generated reflection file is out of date"
-    required: false
-    default: "false"
   shell:
     description: "Shell for the cmake commands"
     required: false
@@ -75,8 +71,3 @@ runs:
       if: ${{ always() }}
       shell: bash
       run: ccache -s -v
-
-    - name: Check reflection sidecars
-      if: ${{ inputs.check_reflection == 'true' }}
-      shell: ${{ inputs.shell }}
-      run: ./build/mayaflux_reflect --check

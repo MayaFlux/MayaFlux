@@ -1,5 +1,5 @@
 Name:           mayaflux
-Version:        0.5.0
+Version:        0.6.0
 Release:        1%{?dist}
 Summary:        Modern C++ framework for real-time graphics and audio with JIT compilation
 
@@ -35,7 +35,6 @@ BuildRequires:  vulkan-validation-layers
 BuildRequires:  ffmpeg-free-devel
 BuildRequires:  assimp-devel
 BuildRequires:  alembic-devel
-BuildRequires:  stb-devel
 BuildRequires:  tbb-devel
 BuildRequires:  gtest-devel
 BuildRequires:  libshaderc-devel
@@ -54,6 +53,9 @@ BuildRequires:  alsa-lib-devel
 BuildRequires:  dbus-devel
 BuildRequires:  git
 BuildRequires:  ccache
+BuildRequires:  pugixml-devel
+BuildRequires:  libzstd-devel
+BuildRequires:  miniz-devel
 
 # Runtime = BuildRequires (all needed for live coding/JIT)
 Requires:       gcc-c++ >= 15
@@ -77,7 +79,6 @@ Requires:       vulkan-validation-layers
 Requires:       ffmpeg-free-devel
 Requires:       assimp-devel
 Requires:       alembic-devel
-Requires:       stb-devel
 Requires:       tbb-devel
 Requires:       gtest-devel
 Requires:       libshaderc-devel
@@ -93,11 +94,15 @@ Requires:       fontconfig-devel
 Requires:       pipewire-devel
 Requires:       alsa-lib-devel
 Requires:       json-devel
+Requires:       pugixml-devel
+Requires:       libzstd-devel
+Requires:       miniz-devel
 
 Provides:       mayaflux = %{version}-%{release}
 Provides:       bundled(tinyvdb)
 Provides:       bundled(tinyexr)
-Provides:       bundled(miniz)
+Provides:       bundled(basis_universal) = 2.50
+Provides:       bundled(dlpack) = 1.4
 Provides:       bundled(magic_enum)
 Conflicts:      mayaflux-dev
 
@@ -125,7 +130,7 @@ and live coding features. This is intentional.
 
 %build
 export CCACHE_SLOPPINESS=pch_defines,time_macros,include_file_mtime,include_file_ctime
-%cmake --preset linux-ship-rel
+%cmake --preset linux-ship
 
 %cmake_build
 
@@ -152,16 +157,19 @@ EOF
 %license LICENSE
 %doc README.md
 %{_bindir}/lila_server
+%{_bindir}/mayaflux_reflect
+%{_bindir}/mayaflux_signatures
+%{_bindir}/mayaflux_precompile
 %{_libdir}/libMayaFluxLib.so*
 %{_libdir}/libMayaFluxHost.so*
 %{_libdir}/libLila.so*
-%{_libdir}/libminiz.a
-%{_libdir}/libtinyvdb.a
+%{_libdir}/MayaFlux/
 %{_includedir}/MayaFlux/
 %{_includedir}/Lila/
 %{_datadir}/MayaFlux/
 %{_libdir}/pkgconfig/*.pc
 %{_libdir}/cmake/MayaFlux/
+%{_prefix}/lib/udev/rules.d/70-mayaflux-hid.rules
 %config(noreplace) %{_sysconfdir}/profile.d/mayaflux.sh
 %config(noreplace) %{_sysconfdir}/security/limits.d/50-mayaflux.conf
 
@@ -179,7 +187,7 @@ if [ $1 -eq 0 ]; then
 fi
 
 %changelog
-* Tue Oct 20 2026 MayaFlux Collective <mayafluxcollective@proton.me> - 0.5.0-1
-- Stable release 0.5.0
+* Sat Dec 12 2026 MayaFlux Collective <mayafluxcollective@proton.me> - 0.6.0-1
+- Stable release 0.6.0
 - Full source build with C++23 support
 - All development dependencies included for JIT/live coding

@@ -7,12 +7,14 @@ usr/lib/*.so*
 # Pkg-config and CMake configuration files
 usr/lib/pkgconfig/*.pc
 usr/lib/cmake/MayaFlux/*
-usr/lib/libminiz.a
-usr/lib/libtinyvdb.a
+usr/lib/MayaFlux/libtinyvdb.a
 
 # Headers (MayaFlux and Lila)
 usr/include/MayaFlux/*
 usr/include/Lila/*
+
+# udev rules granting access to HID devices
+usr/lib/udev/rules.d/*
 
 # Runtime data (Shaders, .version file, and PCH headers)
 usr/share/MayaFlux/*

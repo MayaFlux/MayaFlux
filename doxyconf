@@ -1,8 +1,7 @@
 # Project settings
 PROJECT_NAME           = "MayaFlux"
--PROJECT_BRIEF         = "Audio Engine"
-+PROJECT_BRIEF         = "Digital-First Multimedia Processing Framework"
-PROJECT_NUMBER        = "1.0.0"
+PROJECT_BRIEF         = "Digital-First Multimedia Processing Framework"
+PROJECT_NUMBER        = "0.6.0"
 OUTPUT_DIRECTORY      = docs
 
 # HTML settings for better Pages deployment
