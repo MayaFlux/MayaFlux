@@ -630,7 +630,11 @@ void ClangInterpreter::shutdown()
 {
     if (m_impl->interpreter) {
         LILA_INFO(Emitter::INTERPRETER, "Shutting down interpreter");
+#ifdef MAYAFLUX_PLATFORM_MACOS
+        std::ignore = m_impl->interpreter.release();
+#else
         m_impl->interpreter.reset();
+#endif
     }
 }
 

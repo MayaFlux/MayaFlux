@@ -61,7 +61,12 @@ public:
     bool initialize(bool skip_host_library_load = false);
 
     /**
-     * @brief Shuts down the interpreter and releases resources
+     * @brief Shuts down the interpreter and releases resources.
+     *
+     * Memory the JIT mapped is never unmapped, on Windows and macOS. Objects made by evaluated
+     * code, such as a `shared_ptr` held by the live arena, carry control blocks and deleters in
+     * that memory and are destroyed at process exit, after this runs. On macOS the interpreter
+     * itself is left allocated for this reason.
      */
     void shutdown();
 
