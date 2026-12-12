@@ -584,6 +584,31 @@ if(NOT TARGET MayaFlux::MayaFluxHost)
 endif()
 
 # ============================================================================
+# macOS toolchain: a library built with Homebrew LLVM needs the same clang and
+# libc++ in every project that links it
+# ============================================================================
+if(APPLE AND "@MAYAFLUX_MACOS_LLVM_TOOLCHAIN@")
+    if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+        message(FATAL_ERROR
+            "This MayaFlux was built with Homebrew LLVM and its libc++. "
+            "Configure the project with CXX set to $(brew --prefix llvm)/bin/clang++ "
+            "(found ${CMAKE_CXX_COMPILER_ID}: ${CMAKE_CXX_COMPILER}).")
+    endif()
+    get_filename_component(_mf_llvm_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
+    get_filename_component(_mf_llvm_prefix "${_mf_llvm_bin}" DIRECTORY)
+    set(_mf_libcxx_include "${_mf_llvm_prefix}/include/c++/v1")
+    set(_mf_libcxx_lib "${_mf_llvm_prefix}/lib/c++")
+    foreach(_mf_target MayaFluxArena MayaFluxLib Lila MayaFluxHost)
+        if(TARGET MayaFlux::${_mf_target})
+            target_compile_options(MayaFlux::${_mf_target} INTERFACE
+                -nostdinc++ "SHELL:-isystem ${_mf_libcxx_include}")
+            target_link_options(MayaFlux::${_mf_target} INTERFACE
+                "-L${_mf_libcxx_lib}" "-Wl,-rpath,${_mf_libcxx_lib}")
+        endif()
+    endforeach()
+endif()
+
+# ============================================================================
 # Lila precompiled headers
 # ============================================================================
 

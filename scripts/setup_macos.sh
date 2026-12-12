@@ -52,6 +52,7 @@ cat <<EOF >"$ENV_FILE"
 
 # LLVM
 export PATH="$LLVM_PREFIX/bin:\$PATH"
+export MAYAFLUX_LLVM_PREFIX="$LLVM_PREFIX"
 export LLVM_DIR="$LLVM_PREFIX/lib/cmake/llvm"
 export Clang_DIR="$LLVM_PREFIX/lib/cmake/clang"
 export CMAKE_PREFIX_PATH="$LLVM_PREFIX/lib/cmake:\$CMAKE_PREFIX_PATH"

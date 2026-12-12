@@ -76,6 +76,24 @@
       }
     },
     {
+      "name": "macos-dev",
+      "inherits": "unix-dev",
+      "displayName": "macOS : Development with Homebrew LLVM",
+      "description": "Needs MAYAFLUX_LLVM_PREFIX in the environment, for example the output of brew --prefix llvm. Builds with that clang and its libc++.",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Darwin"
+      },
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "$env{MAYAFLUX_LLVM_PREFIX}/bin/clang",
+        "CMAKE_CXX_COMPILER": "$env{MAYAFLUX_LLVM_PREFIX}/bin/clang++",
+        "CMAKE_AR": "$env{MAYAFLUX_LLVM_PREFIX}/bin/llvm-ar",
+        "CMAKE_RANLIB": "$env{MAYAFLUX_LLVM_PREFIX}/bin/llvm-ranlib",
+        "CMAKE_NM": "$env{MAYAFLUX_LLVM_PREFIX}/bin/llvm-nm"
+      }
+    },
+    {
       "name": "linux-check",
       "inherits": "base-dev",
       "displayName": "Linux : CI build check",
@@ -347,6 +365,7 @@
   ],
   "buildPresets": [
     { "name": "unix-dev",           "configurePreset": "unix-dev", "jobs": 0 },
+    { "name": "macos-dev",          "configurePreset": "macos-dev", "jobs": 0 },
     { "name": "unix-test",          "configurePreset": "unix-test", "jobs": 0 },
     { "name": "linux-check",        "configurePreset": "linux-check", "jobs": 0 },
     { "name": "linux-test",         "configurePreset": "linux-test", "jobs": 0 },
