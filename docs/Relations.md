@@ -1,12 +1,23 @@
 # Relations: Tables That Decide
 
-*A guide to `RelationNetwork`, and five compositions built from it.*
+*A guide to `RelationNetwork`, and six compositions built from it.*
 
 A `RelationNetwork` is a table of numbers and an ordered list of rules that rewrite it once per block. It owns no sound, picture or physics. Other networks, nodes and simulations sit at its edges, and the relation decides what flows between them, in what order, for how long and in what shape.
 
 The document has two halves, and they are different kinds of thing. Part 1 is the starter tutorial: what each piece does, mostly as code, small enough to read in order and try one at a time. Part 2 is not a tutorial. It is five complete pieces, written to be run, listened to and watched, then changed: every number in them is a first guess meant to be tuned by ear and eye. Read Part 1 to learn the parts; open Part 2 to play.
 
 Sources: [RelationNetwork.hpp](../src/MayaFlux/Nodes/Network/RelationNetwork.hpp), [RelationSlot.hpp](../src/MayaFlux/Nodes/Network/RelationSlot.hpp), [RelationOperators.hpp](../src/MayaFlux/Nodes/Network/Operators/RelationOperators.hpp), [WalkOperator.hpp](../src/MayaFlux/Nodes/Network/Operators/WalkOperator.hpp), [RewriteOperator.hpp](../src/MayaFlux/Nodes/Network/Operators/RewriteOperator.hpp).
+
+## Listen and watch
+
+Each of the first six pieces in Part 2 was recorded live from the code in this document. Audio is on SoundCloud and the video is on YouTube, shared by private link or unlisted. Nothing is sampled. The video of 2.6 is trimmed and retimed slightly to keep its picture in step with its sound.
+
+- 2.1 A climb of noise, written as a table: [listen](https://soundcloud.com/grunfeld/mayaflux-relations-2-1-a-climb/s-33gMUcQPUTZ)
+- 2.2 Life as resonance: [listen](https://soundcloud.com/grunfeld/mayaflux-relations-2-2-life-as/s-IthrC6U4yEP)
+- 2.3 Twelve bodies on their own paths: [listen](https://soundcloud.com/grunfeld/mayaflux-relations-2-3-twelve/s-bwaTeFRLTfM)
+- 2.4 A drone written one mode at a time: [listen](https://soundcloud.com/grunfeld/mayaflux-relations-2-4-a-drone/s-Po5GNrZnQH8)
+- 2.5 A plant that is heard: [listen](https://soundcloud.com/grunfeld/mayaflux-relations-2-5-a-plant/s-8rXYhSKoc0E)
+- 2.6 Ink in a tank, turned by a walk: [watch](https://youtu.be/m0Z7G5s7YwA)
 
 ## Where it sits
 
@@ -365,7 +376,7 @@ A network that only computes still needs to be registered (`| Audio[0]` or equiv
 
 These are pieces, not API examples. Each is a complete program that makes something to hear or see, and each is meant to be run first, understood second and then bent: change the gestures, the weights, the maps and the timings, and the piece becomes yours. They assume Part 1 and use it freely, without stopping to explain.
 
-Six pieces. Each takes something built for one thing and uses it for another: a bit-crusher as a climb, a cellular automaton as a spectrum, a resonator with no strike as a drone, a coefficient rule as a fractal, a model of plant growth as a score. The relation is what makes that a decision instead of a hack.
+Six pieces. Each takes something built for one thing and uses it for another: a bit-crusher as a climb, a cellular automaton as a spectrum, a resonator with no strike as a drone, a coefficient rule as a fractal, a model of plant growth as a score, a direction of gravity as a room. The relation is what makes that a decision instead of a hack. The fractal is folded away on purpose, because it is the one piece that does its work on the CPU.
 
 ## 2.1 A climb of noise, written as a table
 
@@ -603,7 +614,7 @@ What the relation decides: how often each body is driven and where it sits, and 
 
 ## 2.4 A drone written one mode at a time
 
-A resonant body that is never struck. A relation of one slot per mode holds the amplitudes of fourteen partials, and a `Step` writes each of them into the body every block with `excite_mode`, so the body sounds for as long as the program runs. The same slots rise and fall at unrelated slow rates, and a slow control sets how fast the upper partials fall off. A second relation of one slot per mode detunes the partials through per-element mapping.
+A resonant body that is never struck. A relation of one slot per mode holds the amplitudes of fourteen partials, and a `Step` writes each of them into the body every block with `excite_mode`, so the body sounds for as long as the program runs. The same slots rise and fall at unrelated slow rates, and a slow control sets how fast the upper partials fall off. A second relation of one slot per mode detunes the partials through per-element mapping. The body is spread over two channels by `route_network` with a time map for each: two triangle waves at unrelated speeds, so how much of the body sits in each ear wanders and never repeats.
 
 ```mermaid
 flowchart LR
@@ -621,6 +632,10 @@ void written_drone()
 
     auto body = vega.ModalNetwork(modes, 73.4, ModalNetwork::Spectrum::INHARMONIC, 3.0) | Audio[0];
     body->set_output_scale(0.4);
+    route_network(body,
+        { { 0, Kinesis::TimeMaps::triangle(0.0, 1.0, 0.040, 1.0) },
+            { 1, Kinesis::TimeMaps::triangle(0.0, 1.0, 0.031, 0.0) } },
+        std::numeric_limits<double>::infinity());
 
     auto control = std::make_shared<RelationNetwork>() | Audio[0];
     const auto tilt = control->add_slot({ .name = "tilt", .node = vega.Sine(0.021, 1.0) });
@@ -661,7 +676,309 @@ What the relation decides: the spectrum of a sustained sound, partial by partial
 
 The contrast: this is a physical model of a resonating object with its excitation removed. The `"amplitude"` mapping is not used on purpose: it multiplies what is already there, so it shapes a decay and cannot hold a sound up.
 
-## 2.5 Fractals from coefficient arrays
+## 2.5 A plant that is heard
+
+Lindenmayer wrote his grammars to describe how algae and plants grow: a word, a replacement for every letter, all letters rewritten at once. Prusinkiewicz drew the words with a turtle and got trees. Here the same grammar is read as music instead of drawn.
+
+The word is a plant. `F` is a stem, `[` and `]` are a fork and the return to it, `+` and `-` bend the climb two steps of a scale up or down. Three stochastic replacements say how a stem grows: with two side shoots, with one on the left, or with one on the right. Three generations grow the plant. Then the replacements are cleared and one with context takes their place, and one more generation ripens it: a stem that is directly followed by `]` is a tip, and a tip becomes a leaf, `L`.
+
+The word is read depth first, one symbol at a time, by a turtle that keeps a height and a stack. A stem strikes the body for its depth, trunk, branch or twig, at its height, and then grows one step of a three octave pentatonic scale higher, so the trunk climbs and wraps. A leaf strikes a separate, higher body. A fork remembers the height, the return restores it, so every branch is heard starting from the note it left. Each launch grows a different plant, because the generator is not seeded.
+
+```mermaid
+flowchart LR
+    AX["axiom F"] --> GROW["3 generations<br/>F: three weighted text replacements"]
+    GROW --> RIPEN["new replacement with context<br/>F right of ]: tip becomes L"]
+    RIPEN --> SUB["submit"]
+    SUB --> TURTLE["Step: turtle<br/>pitch, stack of forks"]
+    TURTLE -->|"F, by depth"| STEMS["trunk, branch, twig bodies"]
+    TURTLE -->|"L"| LEAVES["leaf body"]
+```
+
+```cpp
+void plant_that_is_heard()
+{
+    using Rewrite = RewriteOperator;
+
+    constexpr Rewrite::SymbolId stem = 'F';
+    constexpr Rewrite::SymbolId leaf = 'L';
+    constexpr Rewrite::SymbolId fork = '[';
+    constexpr Rewrite::SymbolId back = ']';
+    constexpr Rewrite::SymbolId rise = '+';
+    constexpr Rewrite::SymbolId fall = '-';
+
+    constexpr std::array<double, 5> scale { 1.0, 9.0 / 8.0, 5.0 / 4.0, 3.0 / 2.0, 5.0 / 3.0 };
+
+    const auto make_body = [](uint32_t channel, double scale_out) {
+        auto body = vega.ModalNetwork(8, 110.0, ModalNetwork::Spectrum::INHARMONIC) | Audio[channel];
+        body->set_output_scale(scale_out);
+        return body;
+    };
+    const std::array bodies { make_body(0, 0.10), make_body(1, 0.08), make_body(0, 0.06) };
+    const auto leaves = make_body(1, 0.05);
+
+    auto n = std::make_shared<RelationNetwork>() | Audio[0];
+    auto plant = n->add<Rewrite>(Rewrite::Config {
+        .axiom = Rewrite::symbols_from_text("F"),
+        .max_word_length = 1024,
+        .max_generations = 5 });
+
+    plant->replace(stem, "F[+F]F[-F]F", 1.0);
+    plant->replace(stem, "F[+F]F", 1.0);
+    plant->replace(stem, "F[-F]F", 1.0);
+    if (plant->rewrite(3) != Rewrite::RewriteResult::REWRITTEN) {
+        return;
+    }
+
+    plant->clear_replacements();
+    plant->replace(Rewrite::Replacement {
+        .predecessor = stem,
+        .right = { back },
+        .successor = Rewrite::text_successor("L") });
+    if (plant->rewrite(1) != Rewrite::RewriteResult::REWRITTEN || plant->submit() != Rewrite::SubmitResult::SUBMITTED) {
+        return;
+    }
+
+    const auto step_frames = static_cast<uint64_t>(Config::get_sample_rate() * 0.11);
+    n->add<StepOperator>([plant, bodies, leaves, scale, step_frames, elapsed = uint64_t {}, cursor = size_t {},
+                             height = 0, depth = size_t {}, forks = std::array<int, 8> {}](
+                             const std::shared_ptr<StepOperator>&, std::span<RelationSlot>, uint32_t frames) mutable {
+        const auto word = plant->active_symbols();
+        if (word.empty()) {
+            return;
+        }
+
+        elapsed += frames;
+        if (elapsed < step_frames) {
+            return;
+        }
+
+        elapsed %= step_frames;
+        if (cursor >= word.size()) {
+            cursor = 0;
+            height = 0;
+            depth = 0;
+        }
+
+        const int span = static_cast<int>(scale.size()) * 3;
+        const auto step = static_cast<size_t>(((height % span) + span) % span);
+        const double pitch = 110.0 * scale[step % scale.size()] * std::ldexp(1.0, static_cast<int>(step / scale.size()));
+        switch (word[cursor++].id) {
+        case stem: {
+            const auto& body = bodies[std::min<size_t>(depth, bodies.size() - 1)];
+            body->set_fundamental(pitch);
+            body->excite(0.6 / (1.0 + 0.5 * static_cast<double>(depth)));
+            ++height;
+            break;
+        }
+        case leaf:
+            leaves->set_fundamental(pitch * 2.0);
+            leaves->excite(0.3);
+            break;
+        case fork:
+            if (depth < forks.size()) {
+                forks[depth] = height;
+            }
+            ++depth;
+            break;
+        case back:
+            if (depth > 0) {
+                --depth;
+                if (depth < forks.size()) {
+                    height = forks[depth];
+                }
+            }
+            break;
+        case rise:
+            height += 2;
+            break;
+        case fall:
+            height -= 2;
+            break;
+        default:
+            break;
+        }
+    });
+}
+```
+
+What the relation decides: what the plant is. The grammar holds the whole piece as a word before the first block, and the network hands it to the audio path in one move, with nothing allocated or freed inside a block. The turtle in the `Step` is the only thing that runs per block, and all it does is read.
+
+The contrast: a grammar made to describe growth, used as a score. Depth is register, because a fork sends the stem to a different body. A branch is heard in its turn, depth first, so a plant that forks three times plays as one long line with its returns. Change the three stem replacements and the plant changes character: a trunk with rare side shoots is a slow melody, an even `F[+F]F[-F]F` is a thicket. The ripening replacement is the only one with context. The length of the line, `0.11`, and the scale are the first numbers to tune.
+
+## 2.6 Ink in a tank, turned by a walk
+
+A closed tank holds a pool of ink. Three bars cross at its centre, a jungle gym the ink has to pour around. Gravity does not stay put: a `Walk` over six slots, one per face of the box, turns it every five seconds, so the pool pours across the bars to a new floor, folds over itself and settles. The whole flow is on the GPU, a 64 by 64 by 64 volume solved every frame, and its surface is extracted and drawn there as a lit mesh. The relation does not touch the fluid. It decides where gravity points, and what the room does about it.
+
+The room is a resonant box. Each turn strikes it at a new pitch, one of six just ratios, so the walk over faces is also a walk over notes. A low body sounds about two seconds later, when the ink has had time to land. For a while after each turn, a few soft drops fall, left or right, and then it is quiet until the next turn. The two lamps swing with gravity, so the light always comes from the new ceiling.
+
+```mermaid
+flowchart LR
+    W["Walk, every 5 s<br/>six faces"] -->|"on_enter"| G["buoyancy direction<br/>ink falls away from the face"]
+    W -->|"on_enter"| L["key and fill lamps"]
+    W -->|"on_enter"| T["tank: pitch from the face, struck"]
+    W -->|"on_enter"| H["weather: energy 1,<br/>arrival timer"]
+    H --> S["Step: the weight lands,<br/>drops fall while energy lasts"]
+    G --> V["VolumeGridBuffer<br/>flow, on the GPU"] --> M["isosurface mesh, lit"]
+```
+
+```cpp
+#include "MayaFlux/Buffers/Shaders/SDFMeshProcessor.hpp"
+#include "MayaFlux/Buffers/State/BuoyancyProcessor.hpp"
+#include "MayaFlux/Nexus/Pheme/InfluenceList.hpp"
+
+void six_faces()
+{
+    using Volume = Buffers::VolumeGridBuffer;
+
+    const std::array<glm::vec3, 6> up {
+        glm::vec3(1, 0, 0), glm::vec3(-1, 0, 0), glm::vec3(0, 1, 0),
+        glm::vec3(0, -1, 0), glm::vec3(0, 0, 1), glm::vec3(0, 0, -1)
+    };
+
+    const Kinesis::Lattice3D lattice {
+        .resolution = glm::uvec3(64U),
+        .bounds = { .min = glm::vec3(-1.0F), .max = glm::vec3(1.0F) }
+    };
+
+    auto window = create_window({ "Six faces", 1280, 720 });
+
+    constexpr std::array<double, 6> walk { 1.0, 9.0 / 8.0, 5.0 / 4.0, 3.0 / 2.0, 5.0 / 3.0, 15.0 / 8.0 };
+
+    auto tank = vega.ModalNetwork(6, 98.0, ModalNetwork::Spectrum::INHARMONIC) | Audio[0];
+    tank->set_output_scale(0.10);
+    auto weight = vega.ModalNetwork(4, 36.7, ModalNetwork::Spectrum::INHARMONIC) | Audio[1];
+    weight->set_output_scale(0.20);
+    auto drops = vega.ModalNetwork(3, 440.0, ModalNetwork::Spectrum::HARMONIC) | Audio[0];
+    drops->set_output_scale(0.05);
+
+    struct Weather {
+        double energy {};
+        int arrives { -1 };
+    };
+    const auto weather = std::make_shared<Weather>();
+    const double blocks_per_second = Config::get_sample_rate() / Config::get_buffer_size();
+
+    auto ink = vega.VolumeGridBuffer(lattice,
+                   std::vector<Volume::FieldDecl> {
+                       { "velocity", sizeof(glm::vec4), true, { .variance = Kinesis::VectorVariance::ContravariantRelative } },
+                       { "velocity_prev", sizeof(glm::vec4), false },
+                       { "divergence", sizeof(float), false },
+                       { "pressure", sizeof(float) },
+                       { "density", sizeof(float) },
+                       { "bars", sizeof(float) } },
+                   Volume::SurfaceConfig { .field_name = "density", .resolution = glm::uvec3(64U), .threshold = 0.4F })
+        | Graphics;
+
+    ink->seed("velocity", Kinesis::VectorField { [](glm::vec3) { return glm::vec3(0.0F); } });
+    ink->seed("pressure", Kinesis::SpatialField { [](glm::vec3) { return 0.0F; } });
+    ink->seed("density", Kinesis::SpatialField { [](glm::vec3 p) { return glm::smoothstep(0.10F, 0.22F, p.y); } });
+    ink->seed("bars", Kinesis::SpatialField { [](glm::vec3 p) {
+        const glm::vec3 a = glm::abs(p);
+        const glm::bvec3 on = glm::lessThan(a, glm::vec3(0.07F));
+        const bool bars = (on.x ? 1 : 0) + (on.y ? 1 : 0) + (on.z ? 1 : 0) >= 2;
+        return bars || std::max({ a.x, a.y, a.z }) > 0.90F ? 1.0F : 0.0F;
+    } });
+
+    const auto flow = ink->setup_flow({
+        .velocity = "velocity",
+        .divergence = "divergence",
+        .pressure = "pressure",
+        .solid = "bars",
+        .scratch = "velocity_prev",
+        .time_step = 1.0F / 30.0F,
+        .viscosity = 0.0004F,
+        .carried = { Volume::FlowConfig::Carried { .field = "density" } },
+        .buoyancy = Volume::FlowConfig::Buoyancy {
+            .temperature = "density",
+            .density = "density",
+            .direction = up[2],
+            .temperature_gain = 0.0F,
+            .density_gain = 3.0F },
+    });
+
+    ink->setup_rendering({ .target_window = window, .fragment_shader = "triangle_lit.frag.spv" });
+    ink->mesh_processor()->set_axis_palette(glm::vec3(0.10F, 0.35F, 0.95F), glm::vec3(0.95F, 0.25F, 0.55F), glm::vec3(0.10F, 0.85F, 0.70F));
+    auto draw = ink->get_render_processor();
+    draw->set_view_transform_source([start = std::chrono::steady_clock::now()] {
+        const float a = 0.12F * std::chrono::duration<float>(std::chrono::steady_clock::now() - start).count();
+        return Kinesis::look_at_perspective(glm::vec3(3.2F * std::sin(a), 1.4F, 3.2F * std::cos(a)),
+            glm::vec3(0.0F), 0.8F, 16.0F / 9.0F, 0.1F, 20.0F);
+    });
+
+    auto lamps = std::make_shared<Nexus::InfluenceList>();
+    lamps->bind(draw);
+    const auto key = lamps->target();
+    const auto fill = lamps->target();
+    const auto shine = [key, fill](const glm::vec3& travel) {
+        Nexus::InfluenceBlock sun;
+        sun.shape = static_cast<uint32_t>(Nexus::SourceShape::Directional);
+        sun.direction = travel;
+        sun.intensity = 3.0F;
+        sun.color = glm::vec3(1.0F, 0.9F, 0.8F);
+        key(sun);
+        sun.direction = -travel;
+        sun.intensity = 1.0F;
+        sun.color = glm::vec3(0.5F, 0.65F, 1.0F);
+        fill(sun);
+    };
+    shine(-up[2]);
+
+    auto n = std::make_shared<RelationNetwork>() | Audio[0];
+    for (size_t i = 0; i < up.size(); ++i) {
+        n->add_slot({ .name = "face" + std::to_string(i), .active = false });
+        n->get_slot(i).on_enter.push_back([=] {
+            flow.buoyancy->set_direction(up[i]);
+            tank->set_fundamental(98.0 * walk[i]);
+            tank->excite(0.8);
+            route_network(tank, { i % 2 == 0 ? 1U : 0U }, 3.0);
+            weather->energy = 1.0;
+            weather->arrives = static_cast<int>(2.2 * blocks_per_second);
+            shine(-up[i]);
+        });
+    }
+
+    n->add<StepOperator>([=](const std::shared_ptr<StepOperator>&, std::span<RelationSlot>, uint32_t) {
+        if (weather->arrives >= 0 && --weather->arrives < 0) {
+            weight->set_fundamental(36.7 * walk[static_cast<size_t>(get_uniform_random(0.0, 5.99))]);
+            weight->excite(0.9);
+        }
+        weather->energy *= 0.9985;
+        if (get_uniform_random() < 0.012 * weather->energy) {
+            drops->set_fundamental(440.0 * walk[static_cast<size_t>(get_uniform_random(0.0, 5.99))]);
+            drops->excite(get_uniform_random(0.1, 0.3));
+            route_network(drops, { get_uniform_random() < 0.5 ? 0U : 1U }, 1.5);
+        }
+    });
+
+    auto table = std::make_shared<Kinesis::Stochastic::Weights>(up.size(), up.size());
+    table->uniform_excluding_self();
+    n->add<WalkOperator>(table, WalkOperator::Pick {},
+        static_cast<uint32_t>(5.0 * Config::get_sample_rate() / Config::get_buffer_size()));
+
+    schedule_metro(1.0 / 60.0, [ink] { ink->mesh_processor()->set_dirty(); }, "reextract", Vruta::ProcessingToken::FRAME_ACCURATE);
+
+    window->show();
+}
+```
+
+What the relation decides: the direction of gravity, from a table, with the light and the notes following it. Nothing in the fluid is written by hand. The flow stages are built once by `setup_flow`, and a turn is one call to `set_direction` on the buoyancy stage it returned.
+
+The contrast: buoyancy was made to lift smoke, and here a single field is both the temperature and the density with the temperature gain at zero, so it only ever sinks, and a `Walk` over faces turns the direction. A relation made to hold numbers decides which way a fluid falls.
+
+Four things in this piece decide whether it draws at all:
+
+- `setup_flow` returns stages and `mesh_processor()` returns the mesh stage, but both types are only declared in `VolumeGridBuffer.hpp`. Include `BuoyancyProcessor.hpp` and `SDFMeshProcessor.hpp` to call anything on them.
+- The surface is extracted when the mesh stage is dirty and not again. A simulation changes its field every frame, so the `schedule_metro` on the frame token marks the stage dirty each frame. Without it the first surface is all you see.
+- A lit shader shows nothing without a light. The key lamp travels from the ceiling and a fainter fill travels the other way, because a surface lit only from one side goes black where its normal faces away. A directional lamp's `direction` is the way the light travels.
+- The tank is closed by the solid field: a shell a few cells thick, along with the bars. Ink never reaches the border of the lattice, so the surface closes. A pool that touches the border is cut flat there and reads as a hole.
+
+The numbers to tune first: the five seconds between turns (the `Walk` rate), `density_gain` (how fast the ink falls), `viscosity` (how thick it looks), the six ratios in `walk`, and the lamp colours. Extraction at 64 cubed reserves about 225 MB of vertex storage for the worst case. `time_step` is one thirtieth of a second per frame, so the piece runs at its written speed on a display that keeps thirty frames a second or more.
+
+<details>
+<summary><b>2.7 Fractals from coefficient arrays</b>: deliberately CPU side, and not the fast way to draw a fractal</summary>
+
+> **Read this first.** This piece throws forty-eight thousand points a second on the CPU and puts them on a canvas that is uploaded as a texture every frame. It is slow on purpose, to show that a coefficient rule can hold a picture. The frame rate drops as the window grows. MayaFlux draws this kind of thing far faster on the GPU, and 2.6 is a better guide to what the framework is built for.
+
 
 An iterated function system is a handful of affine maps and the odds of picking each. A fractal is the pattern a point leaves when it is thrown through a randomly chosen map, over and over. That is a coefficient rule: the maps are the array, the point is a recurrence kept in the same array, and a node-less random slot picks which map this frame. The rule runs once per frame, so it throws forty-eight thousand points a second. A `Step` drops them on a canvas and a procedural texture shows the canvas on the GPU.
 
@@ -801,142 +1118,16 @@ The contrast: a coefficient rule was built to hold a filter's numbers or a seque
 
 The array layout: `[x, y, window left, right, bottom, top, canvas width, height, six numbers for each of four maps, four cumulative odds]`. The window and canvas size are part of the array on purpose, so they morph too. The windows and the fade and increment on the canvas (0.992 and 0.06) are set by eye and are the first things to tune. The canvas is plain floats written on the audio thread and read on the graphics side, so a pixel can be seen half updated, and it is not visible.
 
-## 2.6 A plant that is heard
+</details>
 
-Lindenmayer wrote his grammars to describe how algae and plants grow: a word, a replacement for every letter, all letters rewritten at once. Prusinkiewicz drew the words with a turtle and got trees. Here the same grammar is read as music instead of drawn.
-
-The word is a plant. `F` is a stem, `[` and `]` are a fork and the return to it, `+` and `-` bend the climb two steps of a scale up or down. Three stochastic replacements say how a stem grows: with two side shoots, with one on the left, or with one on the right. Three generations grow the plant. Then the replacements are cleared and one with context takes their place, and one more generation ripens it: a stem that is directly followed by `]` is a tip, and a tip becomes a leaf, `L`.
-
-The word is read depth first, one symbol at a time, by a turtle that keeps a height and a stack. A stem strikes the body for its depth, trunk, branch or twig, at its height, and then grows one step of a three octave pentatonic scale higher, so the trunk climbs and wraps. A leaf strikes a separate, higher body. A fork remembers the height, the return restores it, so every branch is heard starting from the note it left. Each launch grows a different plant, because the generator is not seeded.
-
-```mermaid
-flowchart LR
-    AX["axiom F"] --> GROW["3 generations<br/>F: three weighted text replacements"]
-    GROW --> RIPEN["new replacement with context<br/>F right of ]: tip becomes L"]
-    RIPEN --> SUB["submit"]
-    SUB --> TURTLE["Step: turtle<br/>pitch, stack of forks"]
-    TURTLE -->|"F, by depth"| STEMS["trunk, branch, twig bodies"]
-    TURTLE -->|"L"| LEAVES["leaf body"]
-```
-
-```cpp
-void plant_that_is_heard()
-{
-    using Rewrite = RewriteOperator;
-
-    constexpr Rewrite::SymbolId stem = 'F';
-    constexpr Rewrite::SymbolId leaf = 'L';
-    constexpr Rewrite::SymbolId fork = '[';
-    constexpr Rewrite::SymbolId back = ']';
-    constexpr Rewrite::SymbolId rise = '+';
-    constexpr Rewrite::SymbolId fall = '-';
-
-    constexpr std::array<double, 5> scale { 1.0, 9.0 / 8.0, 5.0 / 4.0, 3.0 / 2.0, 5.0 / 3.0 };
-
-    const auto make_body = [](uint32_t channel, double scale_out) {
-        auto body = vega.ModalNetwork(8, 110.0, ModalNetwork::Spectrum::INHARMONIC) | Audio[channel];
-        body->set_output_scale(scale_out);
-        return body;
-    };
-    const std::array bodies { make_body(0, 0.10), make_body(1, 0.08), make_body(0, 0.06) };
-    const auto leaves = make_body(1, 0.05);
-
-    auto n = std::make_shared<RelationNetwork>() | Audio[0];
-    auto plant = n->add<Rewrite>(Rewrite::Config {
-        .axiom = Rewrite::symbols_from_text("F"),
-        .max_word_length = 1024,
-        .max_generations = 5 });
-
-    plant->replace(stem, "F[+F]F[-F]F", 1.0);
-    plant->replace(stem, "F[+F]F", 1.0);
-    plant->replace(stem, "F[-F]F", 1.0);
-    if (plant->rewrite(3) != Rewrite::RewriteResult::REWRITTEN) {
-        return;
-    }
-
-    plant->clear_replacements();
-    plant->replace(Rewrite::Replacement {
-        .predecessor = stem,
-        .right = { back },
-        .successor = Rewrite::text_successor("L") });
-    if (plant->rewrite(1) != Rewrite::RewriteResult::REWRITTEN || plant->submit() != Rewrite::SubmitResult::SUBMITTED) {
-        return;
-    }
-
-    const auto step_frames = static_cast<uint64_t>(Config::get_sample_rate() * 0.11);
-    n->add<StepOperator>([plant, bodies, leaves, scale, step_frames, elapsed = uint64_t {}, cursor = size_t {},
-                             height = 0, depth = size_t {}, forks = std::array<int, 8> {}](
-                             const std::shared_ptr<StepOperator>&, std::span<RelationSlot>, uint32_t frames) mutable {
-        const auto word = plant->active_symbols();
-        if (word.empty()) {
-            return;
-        }
-
-        elapsed += frames;
-        if (elapsed < step_frames) {
-            return;
-        }
-
-        elapsed %= step_frames;
-        if (cursor >= word.size()) {
-            cursor = 0;
-            height = 0;
-            depth = 0;
-        }
-
-        const int span = static_cast<int>(scale.size()) * 3;
-        const auto step = static_cast<size_t>(((height % span) + span) % span);
-        const double pitch = 110.0 * scale[step % scale.size()] * std::ldexp(1.0, static_cast<int>(step / scale.size()));
-        switch (word[cursor++].id) {
-        case stem: {
-            const auto& body = bodies[std::min<size_t>(depth, bodies.size() - 1)];
-            body->set_fundamental(pitch);
-            body->excite(0.6 / (1.0 + 0.5 * static_cast<double>(depth)));
-            ++height;
-            break;
-        }
-        case leaf:
-            leaves->set_fundamental(pitch * 2.0);
-            leaves->excite(0.3);
-            break;
-        case fork:
-            if (depth < forks.size()) {
-                forks[depth] = height;
-            }
-            ++depth;
-            break;
-        case back:
-            if (depth > 0) {
-                --depth;
-                if (depth < forks.size()) {
-                    height = forks[depth];
-                }
-            }
-            break;
-        case rise:
-            height += 2;
-            break;
-        case fall:
-            height -= 2;
-            break;
-        default:
-            break;
-        }
-    });
-}
-```
-
-What the relation decides: what the plant is. The grammar holds the whole piece as a word before the first block, and the network hands it to the audio path in one move, with nothing allocated or freed inside a block. The turtle in the `Step` is the only thing that runs per block, and all it does is read.
-
-The contrast: a grammar made to describe growth, used as a score. Depth is register, because a fork sends the stem to a different body. A branch is heard in its turn, depth first, so a plant that forks three times plays as one long line with its returns. Change the three stem replacements and the plant changes character: a trunk with rare side shoots is a slow melody, an even `F[+F]F[-F]F` is a thicket. The ripening replacement is the only one with context. The length of the line, `0.11`, and the scale are the first numbers to tune.
-
-## 2.7 Which interaction points each piece uses
+## 2.8 Which interaction points each piece uses
 
 | Piece | Decision | Interaction points |
 |---|---|---|
 | 2.1 noise climb | where a written climb goes next, with wear | `Walk` on a table built from edge lists, `on_enter` reconfiguring a noise source, a key and two `LogicProcessor`s, moving both buffers with `route_buffer`, and wearing the shared table |
 | 2.2 life as resonance | state per cell from its neighbours | `Step` writing activity, `on_enter` and `on_leave` both used, a body reconfigured by its slot |
 | 2.3 cloud | flow and overlap | gates driving `excite` and `route_network`, one-input truth table as a sign detector |
-| 2.4 written drone | spectrum of a sustained sound | one slot per mode, `Step` calling `excite_mode`, ONE_TO_ONE detune, three relations talking through `Source` |
-| 2.5 fractals | which fractal, and its every number | per-frame coefficient rule with state in the array, `Walk` choosing a target, `set_coefficients` easing as a morph, canvas into a `ProceduralTextureNode` |
-| 2.6 plant | what the plant is, symbol by symbol | `Rewrite` with weighted text replacements and a context replacement, `submit` to the block boundary, a `Step` turtle with a fork stack over three bodies |
+| 2.4 written drone | spectrum of a sustained sound | one slot per mode, `Step` calling `excite_mode`, ONE_TO_ONE detune, three relations talking through `Source`, `route_network` with a `TimeMap` per channel |
+| 2.5 plant | what the plant is, symbol by symbol | `Rewrite` with weighted text replacements and a context replacement, `submit` to the block boundary, a `Step` turtle with a fork stack over three bodies |
+| 2.6 ink in a tank | where gravity points, and what the room does about it | `Walk` over six faces, `on_enter` steering a GPU flow stage and two lamps and striking a resonant box, a `Step` timing an arrival and sparse drops from state the callbacks set, the flow and its mesh left entirely to the GPU |
+| 2.7 fractals (folded, CPU side) | which fractal, and its every number | per-frame coefficient rule with state in the array, `Walk` choosing a target, `set_coefficients` easing as a morph, canvas into a `ProceduralTextureNode` |
