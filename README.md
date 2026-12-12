@@ -1,8 +1,8 @@
 # MayaFlux
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
-[![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?logo=cplusplus)](https://en.cppreference.com/w/cpp/20)
-[![CMake](https://img.shields.io/badge/CMake-3.20+-064F8C?logo=cmake)](https://cmake.org/)
+[![C++23](https://img.shields.io/badge/C%2B%2B-23-00599C?logo=cplusplus)](https://en.cppreference.com/w/cpp/23)
+[![CMake](https://img.shields.io/badge/CMake-4.0+-064F8C?logo=cmake)](https://cmake.org/)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)]()
 
 > **A C++20/23 framework for real-time computation across sound, geometry, image, and network: unified at the substrate level, not bridged at the API level.**
@@ -125,7 +125,7 @@ Live coding is an option, not a separate language or a requirement.
 
 MayaFlux is built around a simple premise: the separation of audio, visual, spatial, and control processing should not be imposed where the underlying computation does not require it.
 
-The architecture includes real-time node and buffer processing, coroutine scheduling across audio and graphics clocks, multidimensional data containers, Vulkan rendering and compute, typed CPU/GPU operations, spatial simulation, media I/O, and systems for constructing interactive surfaces.
+The architecture includes real-time node and buffer processing, coroutine scheduling across audio and graphics clocks, multidimensional data containers and tensors, Vulkan rendering and compute, typed CPU/GPU operations with native speech and vision models, spatial simulation and scenes, media, model and device I/O (video, meshes, volumes, HID, serial, sockets), and systems for constructing interactive surfaces.
 
 The data and its transformations are not assigned a sensory identity by these mechanisms. Processing domains describe execution requirements: timing, device, and concurrency. A structure is realized as sound, image, geometry, or another output when a consuming context requires it.
 
@@ -135,7 +135,7 @@ MayaFlux targets Linux, Windows, and Apple Silicon macOS, using native platform 
 
 For the implementation, its design boundaries, and the responsibilities of its different systems, read **[Digital Architecture](docs/Digital_Architecture.md)**.
 
-Documentation is being consolidated on the [website](https://mayaflux.org). The repository keeps the technical guides next to the code: [live vision analysis](docs/Vision.md), the [GPGPU guide](docs/GPGPU-Guide.md), and the [CPU-GPU IO map](docs/GPU-CPU-IO-Map.md). For individual APIs, consult the [reference documentation](https://mayaflux.github.io/MayaFlux/).
+Documentation is being consolidated on the [website](https://mayaflux.org). The repository keeps the technical guides next to the code: [Vision](docs/Vision.md), the [GPGPU guide](docs/GPGPU-Guide.md), the [CPU-GPU IO map](docs/GPU-CPU-IO-Map.md), the [IO guide](docs/IO-Guide.md), [Forma](docs/Forma.md) ([Bridge](docs/Forma-Bridge.md), [Plot](docs/Forma-Plot.md)), the [Granular guide](docs/Granular-Guide.md), and [Matrix, Mesh and Radiance](docs/Matrix-Mesh-Radiance.md). For individual APIs, consult the [reference documentation](https://mayaflux.github.io/MayaFlux/).
 
 ---
 
@@ -155,9 +155,9 @@ The project is under active development. Published releases provide a starting p
 
 ## Looking ahead
 
-MayaFlux 0.5.0 marks the completion of a substantial period of architectural development. The focus now shifts toward using the framework: performances, compositions, experiments, tutorials, and the refinement that follows from them.
+MayaFlux 0.6.0 is the feature cutoff on the way to 1.0. It was built on three things: hardening the existing systems across the board, using the full capacity of the libraries and formats already supported, and extending existing systems so they meet each other instead of adding parallel new ones. The [release notes](https://github.com/MayaFlux/MayaFlux/releases) describe each.
 
-This release is meant to be used and reported on. Bugs found in practice shape what comes next, and development will continue through bug fixes, testing, documentation, and improvements informed by actual use. Rather than pursuing another large expansion of capabilities, the path toward MayaFlux 1.0 will concentrate on making the existing systems more dependable, accessible, and expressive.
+This release is meant to be used and reported on. Bugs found in practice shape what comes next, and the path toward MayaFlux 1.0 will concentrate on making the existing systems more dependable, accessible, and expressive: tests, tutorials, documentation, and the refinement that follows from actual use.
 
 ## Authorship
 
