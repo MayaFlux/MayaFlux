@@ -17,12 +17,17 @@
 #include <llvm/Support/TargetSelect.h>
 #include <llvm/TargetParser/Host.h>
 
+#include <clang/AST/ASTConsumer.h>
+#include <clang/AST/ASTMutationListener.h>
+#include <clang/AST/DeclTemplate.h>
+#include <clang/AST/RecursiveASTVisitor.h>
 #include <clang/AST/Type.h>
 #include <clang/Basic/Version.h>
 #include <clang/Frontend/CompilerInstance.h>
 #include <clang/Interpreter/IncrementalExecutor.h>
 #include <clang/Interpreter/Interpreter.h>
 #include <clang/Interpreter/Value.h>
+#include <clang/Sema/Sema.h>
 
 #ifdef MAYAFLUX_PLATFORM_WINDOWS
 #include <llvm/ExecutionEngine/Orc/AbsoluteSymbols.h>
@@ -389,6 +394,41 @@ namespace {
 }
 
 struct ClangInterpreter::Impl {
+    /** @brief The template specializations Clang made since the lists were last cleared. */
+    struct Instantiations final : clang::ASTMutationListener {
+        std::vector<clang::FunctionDecl*> functions;
+        std::vector<clang::CXXRecordDecl*> classes;
+        std::vector<clang::VarDecl*> variables;
+
+        void VariableDefinitionInstantiated(const clang::VarDecl* variable) override
+        {
+            variables.push_back(const_cast<clang::VarDecl*>(variable));
+        }
+
+        void AddedCXXTemplateSpecialization(const clang::ClassTemplateDecl*, const clang::ClassTemplateSpecializationDecl* made) override
+        {
+            classes.push_back(const_cast<clang::ClassTemplateSpecializationDecl*>(made));
+        }
+
+        void AddedCXXTemplateSpecialization(const clang::FunctionTemplateDecl*, const clang::FunctionDecl* made) override
+        {
+            functions.push_back(const_cast<clang::FunctionDecl*>(made));
+        }
+
+        void FunctionDefinitionInstantiated(const clang::FunctionDecl* function) override
+        {
+            functions.push_back(const_cast<clang::FunctionDecl*>(function));
+        }
+
+        void InstantiationRequested(const clang::ValueDecl* value) override
+        {
+            if (const auto* function = llvm::dyn_cast<clang::FunctionDecl>(value)) {
+                functions.push_back(const_cast<clang::FunctionDecl*>(function));
+            }
+        }
+    };
+
+    Instantiations instantiated;
     std::unique_ptr<clang::Interpreter> interpreter;
 
     std::vector<std::string> include_paths;
@@ -398,6 +438,7 @@ struct ClangInterpreter::Impl {
 
     std::unordered_map<std::string, void*> symbol_table;
     int eval_counter = 0;
+    bool has_failed_input = false;
 };
 
 ClangInterpreter::ClangInterpreter()
@@ -492,6 +533,13 @@ bool ClangInterpreter::initialize(bool skip_host_library_load)
 
     m_impl->interpreter = std::move(*interp);
 
+    auto& context = m_impl->interpreter->getCompilerInstance()->getASTContext();
+    if (context.getASTMutationListener()) {
+        LILA_WARN(Emitter::INTERPRETER, "Clang already has an AST listener, so a failed input may leave templates unlinkable");
+    } else {
+        context.setASTMutationListener(&m_impl->instantiated);
+    }
+
     LILA_INFO(Emitter::INTERPRETER, "Clang interpreter created successfully");
 
     if (skip_host_library_load) {
@@ -566,6 +614,90 @@ bool ClangInterpreter::verify_library_version()
     return true;
 }
 
+void ClangInterpreter::hand_over_instantiations()
+{
+    auto& compiler = *m_impl->interpreter->getCompilerInstance();
+    auto& sema = compiler.getSema();
+    auto& diagnostics = compiler.getDiagnostics();
+    const bool suppressed = diagnostics.getSuppressAllDiagnostics();
+    diagnostics.setSuppressAllDiagnostics(true);
+    diagnostics.Reset(true);
+
+    std::vector<clang::FunctionDecl*> functions;
+    std::vector<clang::VarDecl*> variables;
+    std::unordered_set<clang::FunctionDecl*> attempted;
+
+    for (bool more = true; more;) {
+        const size_t first = functions.size();
+        std::ranges::move(std::exchange(m_impl->instantiated.functions, {}), std::back_inserter(functions));
+        std::ranges::move(std::exchange(m_impl->instantiated.variables, {}), std::back_inserter(variables));
+        for (auto* record : std::exchange(m_impl->instantiated.classes, {})) {
+            for (auto* member : record->decls()) {
+                if (auto* method = llvm::dyn_cast<clang::FunctionDecl>(member)) {
+                    functions.push_back(method);
+                } else if (auto* variable = llvm::dyn_cast<clang::VarDecl>(member); variable && variable->isStaticDataMember()) {
+                    variables.push_back(variable);
+                }
+            }
+        }
+
+        for (size_t i = first; i < functions.size(); ++i) {
+            auto* function = functions[i];
+            if (!function->isDefined() && function->isImplicitlyInstantiable() && function->isReferenced()
+                && attempted.insert(function).second) {
+                sema.InstantiateFunctionDefinition(function->getPointOfInstantiation(), function, true, false, true);
+            }
+        }
+        sema.PerformPendingInstantiations();
+
+        more = !m_impl->instantiated.functions.empty() || !m_impl->instantiated.classes.empty()
+            || !m_impl->instantiated.variables.empty();
+    }
+
+    auto& consumer = compiler.getASTConsumer();
+    for (auto* function : functions) {
+        if (auto* definition = function->getDefinition(); definition && !definition->isDependentContext()) {
+            consumer.HandleTopLevelDecl(clang::DeclGroupRef(definition));
+        }
+    }
+    for (auto* variable : variables) {
+        if (auto* definition = variable->getDefinition(); definition && !definition->getDeclContext()->isDependentContext()) {
+            consumer.HandleTopLevelDecl(clang::DeclGroupRef(definition));
+        }
+    }
+
+    diagnostics.Reset(true);
+    diagnostics.setSuppressAllDiagnostics(suppressed);
+}
+
+void ClangInterpreter::hand_over_every_instantiation()
+{
+    struct Collector : clang::RecursiveASTVisitor<Collector> {
+        std::vector<clang::FunctionDecl*> found;
+
+        bool shouldVisitTemplateInstantiations() const { return true; }
+        bool shouldVisitImplicitCode() const { return true; }
+
+        bool VisitFunctionDecl(clang::FunctionDecl* function)
+        {
+            if (function->isThisDeclarationADefinition() && !function->isDependentContext()
+                && function->getTemplateSpecializationKind() == clang::TSK_ImplicitInstantiation) {
+                found.push_back(function);
+            }
+            return true;
+        }
+    };
+
+    auto& compiler = *m_impl->interpreter->getCompilerInstance();
+    Collector collector;
+    for (auto* unit : compiler.getASTContext().getTranslationUnitDecl()->redecls()) {
+        collector.TraverseDecl(unit);
+    }
+    for (auto* function : collector.found) {
+        compiler.getASTConsumer().HandleTopLevelDecl(clang::DeclGroupRef(function));
+    }
+}
+
 void ClangInterpreter::roll_back_failed_unit()
 {
     auto& interpreter = *m_impl->interpreter;
@@ -592,9 +724,12 @@ ClangInterpreter::EvalResult ClangInterpreter::eval(const std::string& code)
 
     LILA_DEBUG(Emitter::INTERPRETER, "Evaluating code...");
 
-    const auto run = [&] {
+    const auto attempt = [&](bool may_retry) -> bool {
         try {
             clang::Value value;
+            m_impl->instantiated.functions.clear();
+            m_impl->instantiated.classes.clear();
+            m_impl->instantiated.variables.clear();
             auto eval_result = m_impl->interpreter->ParseAndExecute(code, &value);
 
             if (!eval_result) {
@@ -605,22 +740,42 @@ ClangInterpreter::EvalResult ClangInterpreter::eval(const std::string& code)
                     value.dump();
                 }
                 LILA_DEBUG(Emitter::INTERPRETER, "Code evaluation succeeded");
-                return;
+                return false;
             }
 
             const std::string reason = llvm::toString(std::move(eval_result));
-            result.error = "Execution failed: " + reason;
-            LILA_ERROR(Emitter::INTERPRETER, result.error);
 
+            auto functions = std::exchange(m_impl->instantiated.functions, {});
+            auto classes = std::exchange(m_impl->instantiated.classes, {});
+            auto variables = std::exchange(m_impl->instantiated.variables, {});
             if (reason != "Parsing failed.") {
                 roll_back_failed_unit();
             }
+            m_impl->instantiated.functions = std::move(functions);
+            m_impl->instantiated.classes = std::move(classes);
+            m_impl->instantiated.variables = std::move(variables);
+            hand_over_instantiations();
+
+            if (reason != "Parsing failed." && may_retry && m_impl->has_failed_input) {
+                hand_over_every_instantiation();
+                return true;
+            }
+            m_impl->has_failed_input = true;
+            result.error = "Execution failed: " + reason;
+            LILA_ERROR(Emitter::INTERPRETER, result.error);
         } catch (const std::exception& e) {
             result.error = std::string("Execution threw: ") + e.what();
             LILA_ERROR(Emitter::INTERPRETER, result.error);
         } catch (...) {
             result.error = "Execution threw a non standard exception";
             LILA_ERROR(Emitter::INTERPRETER, result.error);
+        }
+        return false;
+    };
+
+    const auto run = [&] {
+        if (attempt(true)) {
+            attempt(false);
         }
     };
 
