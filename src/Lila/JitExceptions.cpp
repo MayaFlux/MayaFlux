@@ -66,11 +66,14 @@ namespace {
             return llvm::sys::Memory::protectMappedMemory(block, flags);
         }
 
+        /**
+         * @brief Leaves the memory mapped.
+         *
+         * Objects made by live code can outlive their interpreter, in the arena
+         * or in the host, and their destructors are in this memory.
+         */
         std::error_code releaseMappedMemory(llvm::sys::MemoryBlock& block) override
         {
-            if (block.base() && !VirtualFree(block.base(), block.allocatedSize(), MEM_DECOMMIT)) {
-                return { static_cast<int>(GetLastError()), std::system_category() };
-            }
             block = {};
             return {};
         }
@@ -281,6 +284,11 @@ void JitExceptions::configure(llvm::orc::LLJITBuilder& builder)
         });
 }
 
+void JitExceptions::prepare_module(llvm::Module& module)
+{
+    keep_offset_data_local(module);
+}
+
 llvm::Error JitExceptions::define_symbols(llvm::orc::LLJIT& jit)
 {
     llvm::orc::SymbolMap symbols;
@@ -292,13 +300,6 @@ llvm::Error JitExceptions::define_symbols(llvm::orc::LLJIT& jit)
     };
 
     add("_CxxThrowException", &jit_throw);
-
-    jit.getIRTransformLayer().setTransform(
-        [](llvm::orc::ThreadSafeModule module, llvm::orc::MaterializationResponsibility&)
-            -> llvm::Expected<llvm::orc::ThreadSafeModule> {
-            module.withModuleDo(keep_offset_data_local);
-            return std::move(module);
-        });
 
     return jit.getMainJITDylib().define(llvm::orc::absoluteSymbols(std::move(symbols)));
 }

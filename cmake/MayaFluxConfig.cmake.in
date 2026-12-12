@@ -633,6 +633,32 @@ endfunction()
 cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL _mayaflux_precompile_hook)
 
 # ============================================================================
+# Host symbols visible to live code
+# ============================================================================
+
+option(MAYAFLUX_LIVE_EXPORTS "Export the symbols of executables that link MayaFluxHost, so live code can call them" ON)
+
+function(_mayaflux_live_exports_hook)
+    if(NOT MAYAFLUX_LIVE_EXPORTS)
+        return()
+    endif()
+
+    get_property(_targets DIRECTORY "${CMAKE_SOURCE_DIR}" PROPERTY BUILDSYSTEM_TARGETS)
+    foreach(_target IN LISTS _targets)
+        get_target_property(_type ${_target} TYPE)
+        get_target_property(_libraries ${_target} LINK_LIBRARIES)
+        if(_type STREQUAL "EXECUTABLE" AND _libraries AND "MayaFlux::MayaFluxHost" IN_LIST _libraries)
+            set_target_properties(${_target} PROPERTIES
+                ENABLE_EXPORTS ON
+                WINDOWS_EXPORT_ALL_SYMBOLS ON
+            )
+        endif()
+    endforeach()
+endfunction()
+
+cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL _mayaflux_live_exports_hook)
+
+# ============================================================================
 # Package Variables
 # ============================================================================
 

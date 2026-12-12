@@ -85,10 +85,14 @@ enum class Emitter : uint8_t {
  */
 class LILA_API Commentator {
 public:
+    /**
+     * @brief The process wide logger. It is never destroyed, so it can be used
+     *        by anything torn down at exit.
+     */
     static Commentator& instance()
     {
-        static Commentator commentary;
-        return commentary;
+        static auto* commentary = new Commentator();
+        return *commentary;
     }
 
     void set_level(LogLevel level)

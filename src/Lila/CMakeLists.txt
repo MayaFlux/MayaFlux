@@ -21,7 +21,16 @@ set(LILA_HEADERS
 add_library(Lila SHARED ${LILA_SOURCES} ${LILA_HEADERS})
 
 if(WIN32)
+    include(${CMAKE_SOURCE_DIR}/cmake/jit_crt_exports.cmake)
+    file(GLOB _jit_builtins "${LLVM_DIR}/../../clang/*/lib/windows/clang_rt.builtins-x86_64.lib")
+    list(GET _jit_builtins 0 _jit_builtins)
+
+    mayaflux_write_jit_crt_exports(${CMAKE_CURRENT_BINARY_DIR}/lila_crt_exports.def "${_jit_builtins}")
+
+    target_link_libraries(Lila PRIVATE "${_jit_builtins}")
+    target_sources(Lila PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/lila_crt_exports.def)
     target_compile_definitions(Lila PRIVATE LILA_EXPORTS MAYAFLUX_EXPORTS)
+
     set_target_properties(Lila PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
         MSVC_RUNTIME_LIBRARY MultiThreaded

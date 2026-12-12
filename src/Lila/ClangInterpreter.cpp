@@ -27,6 +27,9 @@
 #ifdef MAYAFLUX_PLATFORM_WINDOWS
 #include <llvm/ExecutionEngine/Orc/AbsoluteSymbols.h>
 #include <llvm/ExecutionEngine/Orc/ExecutionUtils.h>
+#include <llvm/IR/IRBuilder.h>
+#include <llvm/IR/IntrinsicInst.h>
+#include <llvm/IR/Module.h>
 #include <typeinfo>
 #endif
 
@@ -41,7 +44,130 @@
 namespace Lila {
 
 #ifdef MAYAFLUX_PLATFORM_WINDOWS
+extern "C" extern __declspec(thread) int _Init_thread_epoch;
+
 namespace {
+
+    /**
+     * @brief The calling thread's static initialization epoch, for JIT code.
+     */
+    int current_init_thread_epoch()
+    {
+        return _Init_thread_epoch;
+    }
+
+    /**
+     * @brief Makes function local statics read the runtime's own epoch.
+     *
+     * The JIT emulates thread local storage, so it would give the module a copy
+     * of the epoch that the runtime never advances.
+     */
+    void read_runtime_init_epoch(llvm::Module& module)
+    {
+        auto* epoch = module.getNamedGlobal("_Init_thread_epoch");
+        if (!epoch) {
+            return;
+        }
+
+        std::vector<llvm::LoadInst*> loads;
+        for (auto& function : module) {
+            for (auto& block : function) {
+                for (auto& instruction : block) {
+                    auto* load = llvm::dyn_cast<llvm::LoadInst>(&instruction);
+                    if (!load) {
+                        continue;
+                    }
+                    llvm::Value* source = load->getPointerOperand();
+                    if (auto* address = llvm::dyn_cast<llvm::IntrinsicInst>(source);
+                        address && address->getIntrinsicID() == llvm::Intrinsic::threadlocal_address) {
+                        source = address->getArgOperand(0);
+                    }
+                    if (source == epoch) {
+                        loads.push_back(load);
+                    }
+                }
+            }
+        }
+
+        auto read = module.getOrInsertFunction("lila_init_thread_epoch",
+            llvm::Type::getInt32Ty(module.getContext()));
+
+        for (auto* load : loads) {
+            llvm::IRBuilder<> builder(load);
+            auto* address = llvm::dyn_cast<llvm::IntrinsicInst>(load->getPointerOperand());
+            load->replaceAllUsesWith(builder.CreateCall(read));
+            load->eraseFromParent();
+            if (address && address->use_empty()) {
+                address->eraseFromParent();
+            }
+        }
+
+        if (epoch->use_empty()) {
+            epoch->eraseFromParent();
+        }
+    }
+
+    /**
+     * @brief The allocator the rest of the process uses, for JIT code's operator new and delete.
+     *
+     * LLVM's libraries replace malloc inside this DLL with their own, so this
+     * DLL's operators would hand out memory the host cannot free, and free the
+     * host's memory as their own. Everything built against the dynamic runtime
+     * shares ucrtbase's heap.
+     */
+    struct ProcessHeap {
+        void* (*allocate)(std::size_t) {};
+        void (*release)(void*) {};
+        void* (*allocate_aligned)(std::size_t, std::size_t) {};
+        void (*release_aligned)(void*) {};
+    };
+
+    const ProcessHeap& process_heap()
+    {
+        static const ProcessHeap heap = [] {
+            const HMODULE runtime = LoadLibraryW(L"ucrtbase.dll");
+            ProcessHeap found;
+            found.allocate = reinterpret_cast<decltype(found.allocate)>(GetProcAddress(runtime, "malloc"));
+            found.release = reinterpret_cast<decltype(found.release)>(GetProcAddress(runtime, "free"));
+            found.allocate_aligned = reinterpret_cast<decltype(found.allocate_aligned)>(GetProcAddress(runtime, "_aligned_malloc"));
+            found.release_aligned = reinterpret_cast<decltype(found.release_aligned)>(GetProcAddress(runtime, "_aligned_free"));
+            return found;
+        }();
+        return heap;
+    }
+
+    void* jit_new(std::size_t size)
+    {
+        if (void* memory = process_heap().allocate(size ? size : 1)) {
+            return memory;
+        }
+        throw std::bad_alloc();
+    }
+
+    void* jit_new_nothrow(std::size_t size, const std::nothrow_t&) noexcept
+    {
+        return process_heap().allocate(size ? size : 1);
+    }
+
+    void* jit_new_aligned(std::size_t size, std::align_val_t alignment)
+    {
+        if (void* memory = process_heap().allocate_aligned(size ? size : 1, static_cast<std::size_t>(alignment))) {
+            return memory;
+        }
+        throw std::bad_alloc();
+    }
+
+    void* jit_new_aligned_nothrow(std::size_t size, std::align_val_t alignment, const std::nothrow_t&) noexcept
+    {
+        return process_heap().allocate_aligned(size ? size : 1, static_cast<std::size_t>(alignment));
+    }
+
+    void jit_delete(void* memory) noexcept { process_heap().release(memory); }
+    void jit_delete_sized(void* memory, std::size_t) noexcept { process_heap().release(memory); }
+    void jit_delete_nothrow(void* memory, const std::nothrow_t&) noexcept { process_heap().release(memory); }
+    void jit_delete_aligned(void* memory, std::align_val_t) noexcept { process_heap().release_aligned(memory); }
+    void jit_delete_aligned_sized(void* memory, std::size_t, std::align_val_t) noexcept { process_heap().release_aligned(memory); }
+    void jit_delete_aligned_nothrow(void* memory, std::align_val_t, const std::nothrow_t&) noexcept { process_heap().release_aligned(memory); }
 
     llvm::Error define_runtime_symbols(llvm::orc::LLJIT& jit)
     {
@@ -58,10 +184,38 @@ namespace {
 
         void* type_info_vftable = *reinterpret_cast<void* const*>(&typeid(int));
 
+        jit.getIRTransformLayer().setTransform(
+            [](llvm::orc::ThreadSafeModule module, llvm::orc::MaterializationResponsibility&)
+                -> llvm::Expected<llvm::orc::ThreadSafeModule> {
+                module.withModuleDo([](llvm::Module& contents) {
+                    JitExceptions::prepare_module(contents);
+                    read_runtime_init_epoch(contents);
+                });
+                return std::move(module);
+            });
+
+        add("lila_init_thread_epoch", &current_init_thread_epoch);
         add("??_7type_info@@6B@", type_info_vftable);
-        add("??2@YAPEAX_K@Z", static_cast<void* (*)(std::size_t)>(&::operator new));
-        add("??3@YAXPEAX@Z", static_cast<void (*)(void*) noexcept>(&::operator delete));
-        add("??3@YAXPEAX_K@Z", static_cast<void (*)(void*, std::size_t) noexcept>(&::operator delete));
+        add("??2@YAPEAX_K@Z", &jit_new);
+        add("??_U@YAPEAX_K@Z", &jit_new);
+        add("??2@YAPEAX_KAEBUnothrow_t@std@@@Z", &jit_new_nothrow);
+        add("??_U@YAPEAX_KAEBUnothrow_t@std@@@Z", &jit_new_nothrow);
+        add("??2@YAPEAX_KW4align_val_t@std@@@Z", &jit_new_aligned);
+        add("??_U@YAPEAX_KW4align_val_t@std@@@Z", &jit_new_aligned);
+        add("??2@YAPEAX_KW4align_val_t@std@@AEBUnothrow_t@1@@Z", &jit_new_aligned_nothrow);
+        add("??_U@YAPEAX_KW4align_val_t@std@@AEBUnothrow_t@1@@Z", &jit_new_aligned_nothrow);
+        add("??3@YAXPEAX@Z", &jit_delete);
+        add("??_V@YAXPEAX@Z", &jit_delete);
+        add("??3@YAXPEAX_K@Z", &jit_delete_sized);
+        add("??_V@YAXPEAX_K@Z", &jit_delete_sized);
+        add("??3@YAXPEAXAEBUnothrow_t@std@@@Z", &jit_delete_nothrow);
+        add("??_V@YAXPEAXAEBUnothrow_t@std@@@Z", &jit_delete_nothrow);
+        add("??3@YAXPEAXW4align_val_t@std@@@Z", &jit_delete_aligned);
+        add("??_V@YAXPEAXW4align_val_t@std@@@Z", &jit_delete_aligned);
+        add("??3@YAXPEAX_KW4align_val_t@std@@@Z", &jit_delete_aligned_sized);
+        add("??_V@YAXPEAX_KW4align_val_t@std@@@Z", &jit_delete_aligned_sized);
+        add("??3@YAXPEAXW4align_val_t@std@@AEBUnothrow_t@1@@Z", &jit_delete_aligned_nothrow);
+        add("??_V@YAXPEAXW4align_val_t@std@@AEBUnothrow_t@1@@Z", &jit_delete_aligned_nothrow);
         add("?_Facet_Register@std@@YAXPEAV_Facet_base@1@@Z", &std::_Facet_Register);
 
         if (auto defined = jit.getMainJITDylib().define(llvm::orc::absoluteSymbols(std::move(symbols)))) {

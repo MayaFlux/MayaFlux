@@ -4,6 +4,7 @@
 
 namespace llvm {
 class Error;
+class Module;
 namespace orc {
     class LLJIT;
     class LLJITBuilder;
@@ -25,7 +26,7 @@ namespace Lila {
  * jumps are made executable and a throw entry point that knows their base is
  * supplied.
  *
- * Both calls are needed, on the builder of every Windows interpreter.
+ * All three calls are needed, for every Windows interpreter.
  */
 class JitExceptions {
 public:
@@ -40,6 +41,11 @@ public:
      * Call once the LLJIT exists and before anything is looked up in it.
      */
     [[nodiscard]] static llvm::Error define_symbols(llvm::orc::LLJIT& jit);
+
+    /**
+     * @brief Adjusts a module before it is compiled. Run on every module.
+     */
+    static void prepare_module(llvm::Module& module);
 };
 
 } // namespace Lila
