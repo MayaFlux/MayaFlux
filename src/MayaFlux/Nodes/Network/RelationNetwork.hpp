@@ -5,6 +5,7 @@
 
 #include "Operators/RelationOperators.hpp"
 #include "Operators/RewriteOperator.hpp"
+#include "Operators/WalkOperator.hpp"
 
 namespace MayaFlux::Nodes::Network {
 
