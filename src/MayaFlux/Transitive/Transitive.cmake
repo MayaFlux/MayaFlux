@@ -50,19 +50,22 @@ target_sources(Transitive_Free INTERFACE
 
 target_precompile_headers(Transitive_Free INTERFACE ${CMAKE_SOURCE_DIR}/cmake/pch_minimal.h)
 
-add_library(Transitive_Live OBJECT
+add_library(MayaFluxArena SHARED
     ${CMAKE_CURRENT_LIST_DIR}/Memory/LiveArena.cpp
     ${CMAKE_CURRENT_LIST_DIR}/Memory/LiveArena.hpp
+    ${CMAKE_CURRENT_LIST_DIR}/Memory/Persist.cpp
     ${CMAKE_CURRENT_LIST_DIR}/Memory/Persist.hpp
 )
 
-set_target_properties(Transitive_Live PROPERTIES
-    POSITION_INDEPENDENT_CODE ON
+set_target_properties(MayaFluxArena PROPERTIES
+    VERSION ${PROJECT_VERSION}
+    SOVERSION ${PROJECT_VERSION_MAJOR}
+    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}
 )
 
-target_link_libraries(Transitive_Live PUBLIC Transitive_Free)
+target_link_libraries(MayaFluxArena PUBLIC Transitive_Free)
 
 if(WIN32)
-    target_compile_options(Transitive_Live PRIVATE /MD)
-    target_compile_definitions(Transitive_Live PRIVATE MAYAFLUX_EXPORTS)
+    target_compile_options(MayaFluxArena PRIVATE /MD)
+    target_compile_definitions(MayaFluxArena PRIVATE MAYAFLUX_ARENA_EXPORTS)
 endif()

@@ -164,6 +164,7 @@ EOF
 %{_bindir}/mayaflux_signatures
 %{_bindir}/mayaflux_precompile
 %{_libdir}/libMayaFluxLib.so*
+%{_libdir}/libMayaFluxArena.so*
 %{_libdir}/libMayaFluxHost.so*
 %{_libdir}/libLila.so*
 %{_libdir}/MayaFlux/

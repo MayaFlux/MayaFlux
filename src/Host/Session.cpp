@@ -74,6 +74,18 @@ namespace {
         return "socket " + std::get<Lila::UnixAddress>(*address).path.value_or(std::filesystem::path {}).string();
     }
 
+    /**
+     * @brief Hold a stopped interpreter for the rest of the process.
+     *
+     * The persistent store can hold objects whose destructors are JIT code, so
+     * that code must stay loaded as long as they are. The list is never destroyed.
+     */
+    void retire(std::shared_ptr<Lila::Lila> instance)
+    {
+        static auto* s_retired = new Memory::SnapshotCell<std::vector<std::shared_ptr<Lila::Lila>>>();
+        s_retired->update([&instance](auto& retired) { retired.push_back(instance); });
+    }
+
     std::shared_ptr<Lila::Lila> running_instance()
     {
         auto view = g_state.read();
@@ -319,11 +331,13 @@ void stop_session(bool clear_persistent_store)
         "stop_session: stopping on " + where_text(stopped));
 
     instance->stop_listening();
-    instance.reset();
 
     if (clear_persistent_store) {
         MayaFlux::internal::cleanup_persistent_store();
         LILA_DEBUG(Lila::Emitter::SYSTEM, "stop_session: cleared persistent store");
+        instance.reset();
+    } else {
+        retire(std::move(instance));
     }
 }
 

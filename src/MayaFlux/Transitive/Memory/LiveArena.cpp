@@ -22,7 +22,7 @@ namespace internal {
 
 } // namespace internal
 
-MAYAFLUX_API void* live_cast_impl(const char* key) noexcept
+MAYAFLUX_ARENA_API void* live_cast_impl(const char* key) noexcept
 {
     auto* hdr = internal::live_arena_header();
     for (uint32_t i = 0; i < hdr->entry_count; ++i) {
@@ -41,7 +41,7 @@ MAYAFLUX_API void* live_cast_impl(const char* key) noexcept
     return nullptr;
 }
 
-MAYAFLUX_API void live_arena_dump() noexcept
+MAYAFLUX_ARENA_API void live_arena_dump() noexcept
 {
     auto* hdr = internal::live_arena_header();
     for (uint32_t i = 0; i < hdr->entry_count; ++i) {

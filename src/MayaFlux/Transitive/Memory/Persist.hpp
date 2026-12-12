@@ -5,16 +5,21 @@
 namespace MayaFlux {
 
 namespace internal {
-    inline std::vector<std::shared_ptr<void>>& persistent_store()
-    {
-        static std::vector<std::shared_ptr<void>> s_store;
-        return s_store;
-    }
+    /**
+     * @brief Hand one reference to the persistent store, which the arena library owns.
+     *
+     * Every store() and make_persistent() call lands here, so the storage is only
+     * ever grown by the library that holds it, whichever module made the object.
+     */
+    MAYAFLUX_ARENA_API void retain_persistent(std::shared_ptr<void> obj);
 
-    inline void cleanup_persistent_store()
-    {
-        persistent_store().clear();
-    }
+    /**
+     * @brief Release every reference the persistent store holds.
+     *
+     * Destructors run here, so call it while the code that made the objects,
+     * including JIT code, is still loaded.
+     */
+    MAYAFLUX_ARENA_API void cleanup_persistent_store();
 
 } // namespace MayaFlux::internal
 
@@ -27,7 +32,7 @@ namespace internal {
 template <typename T>
 std::shared_ptr<T> store(std::shared_ptr<T> obj)
 {
-    internal::persistent_store().push_back(std::static_pointer_cast<void>(obj));
+    internal::retain_persistent(obj);
     return obj;
 }
 
@@ -48,7 +53,7 @@ template <typename T>
 std::shared_ptr<T> store(std::string_view key, std::shared_ptr<T> obj)
 {
     MF_LIVE_EXPOSE(key.data(), obj);
-    internal::persistent_store().push_back(std::static_pointer_cast<void>(obj));
+    internal::retain_persistent(obj);
     return obj;
 }
 
@@ -60,8 +65,7 @@ std::shared_ptr<T> store(std::string_view key, std::shared_ptr<T> obj)
 template <typename T>
 void store(T obj)
 {
-    internal::persistent_store().push_back(
-        std::make_shared<T>(std::move(obj)));
+    internal::retain_persistent(std::make_shared<T>(std::move(obj)));
 }
 
 /**
@@ -103,7 +107,7 @@ std::decay_t<T>& make_persistent(T&& val)
 {
     auto ptr = std::make_shared<std::decay_t<T>>(std::forward<T>(val));
     auto& ref = *ptr;
-    internal::persistent_store().push_back(std::static_pointer_cast<void>(std::move(ptr)));
+    internal::retain_persistent(std::move(ptr));
     return ref;
 }
 

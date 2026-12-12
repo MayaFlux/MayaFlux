@@ -71,7 +71,7 @@ function(mayaflux_library_requirements target)
         target_include_directories(${target} PRIVATE ${DBUS_INCLUDE_DIRS})
     endif()
 
-    target_link_libraries(${target} PUBLIC Transitive Transitive_Live)
+    target_link_libraries(${target} PUBLIC Transitive MayaFluxArena)
 
     if(WIN32)
         if(TARGET Vulkan::shaderc_combined)

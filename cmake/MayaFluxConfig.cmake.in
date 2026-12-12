@@ -283,11 +283,32 @@ if(NOT TARGET dlpack)
 endif()
 
 # ============================================================================
+# MayaFluxArena Target (Shared Library)
+# ============================================================================
+
+if(NOT TARGET MayaFlux::MayaFluxArena)
+    add_library(MayaFlux::MayaFluxArena SHARED IMPORTED)
+
+    if(WIN32)
+        set_target_properties(MayaFlux::MayaFluxArena PROPERTIES
+            IMPORTED_LOCATION "${PACKAGE_PREFIX_DIR}/bin/MayaFluxArena.dll"
+            IMPORTED_IMPLIB   "${_MAYAFLUX_LIBDIR}/MayaFluxArena.lib"
+        )
+    else()
+        set_target_properties(MayaFlux::MayaFluxArena PROPERTIES
+            IMPORTED_LOCATION "${_MAYAFLUX_LIBDIR}/${CMAKE_SHARED_LIBRARY_PREFIX}MayaFluxArena${CMAKE_SHARED_LIBRARY_SUFFIX}"
+        )
+    endif()
+endif()
+
+# ============================================================================
 # MayaFluxLib Target (Shared Library)
 # ============================================================================
 
 if(NOT TARGET MayaFlux::MayaFluxLib)
     add_library(MayaFlux::MayaFluxLib SHARED IMPORTED)
+
+    target_link_libraries(MayaFlux::MayaFluxLib INTERFACE MayaFlux::MayaFluxArena)
 
     set_target_properties(MayaFlux::MayaFluxLib PROPERTIES
         INTERFACE_INCLUDE_DIRECTORIES "${PACKAGE_PREFIX_DIR}/include;${PACKAGE_PREFIX_DIR}/share/MayaFlux/runtime"
@@ -558,6 +579,7 @@ if(NOT TARGET MayaFlux::MayaFluxHost)
 
     target_link_libraries(MayaFlux::MayaFluxHost INTERFACE
         MayaFlux::Lila
+        MayaFlux::MayaFluxArena
     )
 endif()
 

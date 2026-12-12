@@ -51,7 +51,10 @@ MAYAFLUX_HOST_API Result<void> start_session(const Lila::Address& where = Lila::
  * Function pointers obtained through the session become invalid. Libraries
  * loaded through Host are forgotten, so a later session loads them again.
  *
- * @param clear_persistent_store If true, also empties the persistent store.
+ * @param clear_persistent_store If true, also empties the persistent store and
+ *        frees the interpreter. If false, the store is kept, and so is the
+ *        interpreter until the process exits, because stored objects may run
+ *        code it compiled.
  */
 MAYAFLUX_HOST_API void stop_session(bool clear_persistent_store = false);
 

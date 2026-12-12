@@ -13,7 +13,7 @@ namespace internal {
      * Library code such as the Creator factories cannot see the caller's define,
      * so they consult this flag instead. There is no way to turn it off again.
      */
-    MAYAFLUX_API void enable_live_exposure() noexcept;
+    MAYAFLUX_ARENA_API void enable_live_exposure() noexcept;
 
     /**
      * @brief Reports whether live exposure has been enabled.
@@ -21,7 +21,7 @@ namespace internal {
      * @return true once any translation unit compiled with MAYAFLUX_LIVE has
      *         loaded, false otherwise.
      */
-    MAYAFLUX_API bool live_exposure_enabled() noexcept;
+    MAYAFLUX_ARENA_API bool live_exposure_enabled() noexcept;
 
     /**
      * @brief Maximum number of objects that can be registered in the live arena.
@@ -73,12 +73,12 @@ namespace internal {
      * The first sizeof(LiveArenaHeader) bytes are the directory.
      * Object storage begins immediately after.
      */
-    alignas(std::max_align_t) extern MAYAFLUX_API unsigned char g_live_arena_storage[LIVE_ARENA_CAPACITY];
+    alignas(std::max_align_t) extern MAYAFLUX_ARENA_API unsigned char g_live_arena_storage[LIVE_ARENA_CAPACITY];
 
     /**
      * @brief Byte offset of the bump pointer from the start of the object region.
      */
-    extern MAYAFLUX_API uint32_t g_live_arena_bump;
+    extern MAYAFLUX_ARENA_API uint32_t g_live_arena_bump;
 
     /**
      * @brief Shared ownership table for objects registered via expose_live.
@@ -86,14 +86,14 @@ namespace internal {
      * Stores shared_ptr<void> so live_cast can reconstruct a typed shared_ptr<T>
      * via static_pointer_cast. Null for bump-allocated entries.
      */
-    extern MAYAFLUX_API std::shared_ptr<void> g_live_arena_shared_ptrs[LIVE_ARENA_MAX_ENTRIES];
+    extern MAYAFLUX_ARENA_API std::shared_ptr<void> g_live_arena_shared_ptrs[LIVE_ARENA_MAX_ENTRIES];
 
     /**
      * @brief Whether the MF_LIVE_EXPOSE macros publish objects to the arena.
      *
      * Set through enable_live_exposure() and read through live_exposure_enabled().
      */
-    extern MAYAFLUX_API std::atomic<bool> g_live_exposure_enabled;
+    extern MAYAFLUX_ARENA_API std::atomic<bool> g_live_exposure_enabled;
 
     // =========================================================================
 
@@ -408,7 +408,7 @@ bool expose_live_indexed(std::string_view prefix, const std::shared_ptr<T>& obj)
  * @param  key Null-terminated arena key.
  * @return Raw pointer to the registered object, or nullptr.
  */
-MAYAFLUX_API void* live_cast_impl(const char* key) noexcept;
+MAYAFLUX_ARENA_API void* live_cast_impl(const char* key) noexcept;
 
 /**
  * @brief Retrieves a live-arena object by key as a shared_ptr<T>.
@@ -437,6 +437,6 @@ std::shared_ptr<T> live_cast(const char* key) noexcept
  * the total entry count and bump pointer value. Intended for diagnostic
  * use during development; output goes to stderr unconditionally.
  */
-MAYAFLUX_API void live_arena_dump() noexcept;
+MAYAFLUX_ARENA_API void live_arena_dump() noexcept;
 
 } // namespace MayaFlux
