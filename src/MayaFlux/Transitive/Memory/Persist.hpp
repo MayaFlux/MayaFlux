@@ -42,7 +42,9 @@ std::shared_ptr<T> store(std::shared_ptr<T> obj)
  *
  * The persistent store retains the object for process lifetime. The live arena
  * entry allows JIT'd code to reach the object via live_cast<T>(key).
- * No-op on the arena side when live exposure is disabled.
+ * No-op on the arena side when live exposure is disabled. The object is retained
+ * but not exposed if the key is empty, taken, longer than the arena holds, or has
+ * a null character in it.
  *
  * @tparam T   Any type managed by shared_ptr.
  * @param  key Arena key used to locate the object from JIT'd code.
@@ -52,7 +54,9 @@ std::shared_ptr<T> store(std::shared_ptr<T> obj)
 template <typename T>
 std::shared_ptr<T> store(std::string_view key, std::shared_ptr<T> obj)
 {
-    MF_LIVE_EXPOSE(key.data(), obj);
+    if (!key.empty() && !std::memchr(key.data(), '\0', key.size())) {
+        MF_LIVE_EXPOSE(std::string(key).c_str(), obj);
+    }
     internal::retain_persistent(obj);
     return obj;
 }

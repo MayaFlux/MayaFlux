@@ -41,16 +41,27 @@ namespace internal {
     // =========================================================================
 
     /**
+     * @brief Where a directory entry is in its life. Only Live entries can be looked up.
+     */
+    enum class LiveArenaState : uint8_t {
+        Empty,
+        Claimed,
+        Live,
+        Dead
+    };
+
+    /**
      * @brief Single directory entry mapping a string key to a location within the arena.
      *
      * offset == UINT32_MAX indicates an externally owned object whose pointer
-     * is stored in g_live_arena_shared_ptrs at the same index.
+     * is stored in g_live_arena_shared_ptrs at the same index. state is read and
+     * written only through std::atomic_ref.
      */
     struct LiveArenaEntry {
         char key[LIVE_ARENA_KEY_MAX];
         uint32_t offset;
         uint32_t size;
-        bool occupied;
+        LiveArenaState state;
     };
 
     /**
@@ -122,59 +133,131 @@ namespace internal {
     }
 
     /**
-     * @brief Locates an existing directory entry by key.
+     * @brief True if @p key is a non empty string the directory can hold whole.
+     *
+     * Longer keys are refused, never truncated, so two keys cannot alias.
+     */
+    inline bool live_key_fits(const char* key) noexcept
+    {
+        return key && *key != '\0' && std::memchr(key, '\0', LIVE_ARENA_KEY_MAX) != nullptr;
+    }
+
+    /**
+     * @brief Number of directory slots claimed so far, live or not.
+     */
+    inline uint32_t live_arena_count() noexcept
+    {
+        return std::atomic_ref(live_arena_header()->entry_count).load(std::memory_order_acquire);
+    }
+
+    /**
+     * @brief Sets the state of @p entry, publishing everything written to it before.
+     */
+    inline void live_arena_mark(LiveArenaEntry& entry, LiveArenaState state) noexcept
+    {
+        std::atomic_ref(entry.state).store(state, std::memory_order_release);
+    }
+
+    /**
+     * @brief Locates a live directory entry by key.
      * @return Pointer to the matching entry, or nullptr if not found.
      */
     inline LiveArenaEntry* live_arena_find(const char* key) noexcept
     {
+        if (!live_key_fits(key)) {
+            return nullptr;
+        }
+
         auto* hdr = live_arena_header();
-        for (uint32_t i = 0; i < hdr->entry_count; ++i) {
-            if (hdr->entries[i].occupied
-                && std::strncmp(hdr->entries[i].key, key, LIVE_ARENA_KEY_MAX) == 0) {
-                return &hdr->entries[i];
+        const uint32_t count = live_arena_count();
+        for (uint32_t i = 0; i < count; ++i) {
+            auto& entry = hdr->entries[i];
+            if (std::atomic_ref(entry.state).load(std::memory_order_acquire) == LiveArenaState::Live
+                && std::strncmp(entry.key, key, LIVE_ARENA_KEY_MAX) == 0) {
+                return &entry;
             }
         }
         return nullptr;
     }
 
     /**
-     * @brief Allocates @p size bytes from the arena with @p alignment.
+     * @brief Takes a directory slot for @p key without making it visible.
      *
-     * Writes a directory entry under @p key. Returns nullptr if the arena
-     * is full, the key is already registered, or capacity is exceeded.
+     * Safe from any number of threads: of the claims on one key only the first
+     * succeeds. The caller fills the entry, then marks it Live, or Dead to give
+     * the key up. Returns nullptr if the key is taken, does not fit, or the
+     * directory is full.
      */
-    inline void* live_arena_alloc(const char* key, uint32_t size, uint32_t alignment) noexcept
+    inline LiveArenaEntry* live_arena_claim(const char* key) noexcept
     {
+        if (!live_key_fits(key) || live_arena_find(key)) {
+            return nullptr;
+        }
+
         auto* hdr = live_arena_header();
+        std::atomic_ref count(hdr->entry_count);
+        uint32_t index = count.load(std::memory_order_acquire);
+        do {
+            if (index >= LIVE_ARENA_MAX_ENTRIES) {
+                return nullptr;
+            }
+        } while (!count.compare_exchange_weak(index, index + 1, std::memory_order_acq_rel, std::memory_order_acquire));
 
-        if (hdr->entry_count >= LIVE_ARENA_MAX_ENTRIES) {
-            return nullptr;
-        }
-
-        if (live_arena_find(key)) {
-            return nullptr;
-        }
-
-        const auto object_region_capacity = static_cast<uint32_t>(LIVE_ARENA_CAPACITY - sizeof(LiveArenaHeader));
-
-        const uint32_t aligned_bump = align_up(g_live_arena_bump, alignment);
-
-        if (aligned_bump + size > object_region_capacity) {
-            return nullptr;
-        }
-
-        const uint32_t idx = hdr->entry_count;
-        auto& entry = hdr->entries[idx];
+        auto& entry = hdr->entries[index];
         std::strncpy(entry.key, key, LIVE_ARENA_KEY_MAX - 1);
         entry.key[LIVE_ARENA_KEY_MAX - 1] = '\0';
-        entry.offset = aligned_bump;
-        entry.size = size;
-        entry.occupied = true;
+        live_arena_mark(entry, LiveArenaState::Claimed);
 
-        g_live_arena_bump = aligned_bump + size;
-        ++hdr->entry_count;
+        for (uint32_t i = 0; i < index; ++i) {
+            auto& earlier = hdr->entries[i];
+            std::atomic_ref earlier_state(earlier.state);
+            LiveArenaState state = earlier_state.load(std::memory_order_acquire);
+            while (state == LiveArenaState::Empty) {
+                MF_PAUSE_INSTRUCTION();
+                state = earlier_state.load(std::memory_order_acquire);
+            }
+            if (state != LiveArenaState::Dead && std::strncmp(earlier.key, key, LIVE_ARENA_KEY_MAX) == 0) {
+                live_arena_mark(entry, LiveArenaState::Dead);
+                return nullptr;
+            }
+        }
+        return &entry;
+    }
 
-        return live_arena_object_region() + aligned_bump;
+    /**
+     * @brief Claims @p key and @p size bytes of the arena aligned to @p alignment.
+     *
+     * The entry is not visible until the caller has constructed the object and
+     * marked it Live. Returns nullptr if the arena is full or the claim fails.
+     */
+    inline LiveArenaEntry* live_arena_alloc(const char* key, uint32_t size, uint32_t alignment) noexcept
+    {
+        constexpr auto capacity = static_cast<uint32_t>(LIVE_ARENA_CAPACITY - sizeof(LiveArenaHeader));
+        if (size > capacity) {
+            return nullptr;
+        }
+
+        auto* entry = live_arena_claim(key);
+        if (!entry) {
+            return nullptr;
+        }
+
+        const auto base = reinterpret_cast<std::uintptr_t>(live_arena_object_region());
+        std::atomic_ref bump(g_live_arena_bump);
+        uint32_t used = bump.load(std::memory_order_relaxed);
+        uint32_t offset {};
+        do {
+            const std::uintptr_t aligned = (base + used + alignment - 1U) & ~static_cast<std::uintptr_t>(alignment - 1U);
+            offset = static_cast<uint32_t>(aligned - base);
+            if (offset > capacity || size > capacity - offset) {
+                live_arena_mark(*entry, LiveArenaState::Dead);
+                return nullptr;
+            }
+        } while (!bump.compare_exchange_weak(used, offset + size, std::memory_order_relaxed));
+
+        entry->offset = offset;
+        entry->size = size;
+        return entry;
     }
 
     /**
@@ -183,32 +266,24 @@ namespace internal {
      * Stores shared_ptr<void> in g_live_arena_shared_ptrs at the entry index.
      * offset is set to UINT32_MAX to distinguish from bump-allocated entries.
      *
-     * @return true on success, false if the key is already registered or
-     *         the directory is full.
+     * @return true on success, false if @p shared is empty, the key is taken or
+     *         does not fit, or the directory is full.
      */
     inline bool live_arena_expose(const char* key, std::shared_ptr<void> shared) noexcept
     {
-        auto* hdr = live_arena_header();
-
-        if (hdr->entry_count >= LIVE_ARENA_MAX_ENTRIES) {
+        if (!shared) {
             return false;
         }
 
-        if (live_arena_find(key)) {
+        auto* entry = live_arena_claim(key);
+        if (!entry) {
             return false;
         }
 
-        const uint32_t idx = hdr->entry_count;
-        auto& entry = hdr->entries[idx];
-        std::strncpy(entry.key, key, LIVE_ARENA_KEY_MAX - 1);
-        entry.key[LIVE_ARENA_KEY_MAX - 1] = '\0';
-        entry.offset = UINT32_MAX;
-        entry.size = UINT32_MAX;
-        entry.occupied = true;
-
-        g_live_arena_shared_ptrs[idx] = std::move(shared);
-
-        ++hdr->entry_count;
+        entry->offset = UINT32_MAX;
+        entry->size = UINT32_MAX;
+        g_live_arena_shared_ptrs[entry - live_arena_header()->entries] = std::move(shared);
+        live_arena_mark(*entry, LiveArenaState::Live);
         return true;
     }
 
@@ -237,8 +312,10 @@ namespace internal {
      */
     inline void live_format_key(char* buf, std::string_view name, uint32_t count) noexcept
     {
+        const int suffix = std::snprintf(nullptr, 0, "_%u", count);
+        const size_t room = LIVE_ARENA_KEY_MAX - 1 - static_cast<size_t>(suffix);
         std::snprintf(buf, LIVE_ARENA_KEY_MAX, "%.*s_%u",
-            static_cast<int>(name.size()), name.data(), count);
+            static_cast<int>(std::min(name.size(), room)), name.data(), count);
     }
 
 } // namespace MayaFlux::internal
@@ -317,21 +394,28 @@ namespace internal {
  *              Must be unique within the arena.
  * @param  args Arguments forwarded to T's constructor.
  * @return shared_ptr to the constructed object, or nullptr if the arena is
- *         full or @p key is already registered.
+ *         full, or @p key is already registered, null, empty or too long.
  */
 template <typename T, typename... Args>
 std::shared_ptr<T> make_live(const char* key, Args&&... args)
 {
-    void* mem = internal::live_arena_alloc(
+    auto* entry = internal::live_arena_alloc(
         key,
         static_cast<uint32_t>(sizeof(T)),
         static_cast<uint32_t>(alignof(T)));
 
-    if (!mem) {
+    if (!entry) {
         return nullptr;
     }
 
-    T* obj = ::new (mem) T(std::forward<Args>(args)...);
+    T* obj {};
+    try {
+        obj = ::new (internal::live_arena_object_region() + entry->offset) T(std::forward<Args>(args)...);
+    } catch (...) {
+        internal::live_arena_mark(*entry, internal::LiveArenaState::Dead);
+        throw;
+    }
+    internal::live_arena_mark(*entry, internal::LiveArenaState::Live);
     return std::shared_ptr<T>(obj, [](T*) { });
 }
 
@@ -387,7 +471,7 @@ bool expose_live(const char* key, T* ptr) noexcept
 template <typename T>
 bool expose_live_indexed(std::string_view prefix, const std::shared_ptr<T>& obj) noexcept
 {
-    if (internal::live_arena_header()->entry_count >= internal::LIVE_ARENA_MAX_ENTRIES) {
+    if (!obj || internal::live_arena_count() >= internal::LIVE_ARENA_MAX_ENTRIES) {
         return false;
     }
 
