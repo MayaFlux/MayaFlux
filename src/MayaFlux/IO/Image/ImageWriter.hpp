@@ -77,5 +77,6 @@ using ImageWriterFactory = WriterFactory<ImageWriter>;
  * static initialization.
  */
 using ImageWriterRegistry = WriterRegistry<ImageWriter>;
+extern template MAYAFLUX_API WriterRegistry<ImageWriter>& WriterRegistry<ImageWriter>::instance();
 
 } // namespace MayaFlux::IO

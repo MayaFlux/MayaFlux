@@ -12,6 +12,12 @@
 
 namespace MayaFlux::Portal::Graphics {
 
+ShaderFoundry& ShaderFoundry::instance()
+{
+    static ShaderFoundry compiler;
+    return compiler;
+}
+
 bool ShaderFoundry::s_initialized = false;
 
 namespace {

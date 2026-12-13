@@ -61,9 +61,23 @@ public:
     bool initialize(bool skip_host_library_load = false);
 
     /**
-     * @brief Shuts down the interpreter and releases resources
+     * @brief Shuts down the interpreter and releases resources.
+     *
+     * Memory the JIT mapped is never unmapped, on Windows and macOS. Objects made by evaluated
+     * code, such as a `shared_ptr` held by the live arena, carry control blocks and deleters in
+     * that memory and are destroyed at process exit, after this runs. On macOS the interpreter
+     * itself is left allocated for this reason.
      */
     void shutdown();
+
+    /**
+     * @brief Runs the static destructors of evaluated code.
+     *
+     * Call it while the process is running normally and before the interpreter is released. The code that holds
+     * them is still mapped afterwards. It does nothing a second time. It must not run from
+     * a static destructor, since running a destructor can need the JIT to compile.
+     */
+    void finalize();
 
     /**
      * @struct EvalResult
@@ -147,6 +161,31 @@ private:
     std::string m_last_error;
 
     bool verify_library_version();
+
+    /**
+     * @brief Removes the last input after it compiled but failed to link.
+     *
+     * Its declarations would otherwise stay taken, and its queued initializer
+     * would fail the next input. The flush input absorbs that initializer.
+     */
+    void roll_back_failed_unit();
+
+    /**
+     * @brief Gives code generation the instantiations of the input that just failed.
+     *
+     * The frontend keeps them as defined, but their code was discarded with the
+     * input, so later inputs that use them would not link.
+     */
+    void hand_over_instantiations();
+
+    /**
+     * @brief Gives code generation every instantiation there is.
+     *
+     * For what the frontend instantiated without reporting it. It reads the
+     * whole precompiled header, which takes seconds the first time, so it runs
+     * only when a link fails after an earlier input has failed.
+     */
+    void hand_over_every_instantiation();
     bool setup_compiler_instance();
     bool create_interpreter();
     std::string preprocess_code(const std::string& code);

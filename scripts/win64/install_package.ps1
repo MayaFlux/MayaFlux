@@ -76,6 +76,13 @@ function Invoke-WithRetry($action, $maxRetries = 3) {
     }
 }
 
+function Invoke-SevenZip($sevenZip, $arguments) {
+    $process = Start-Process -FilePath $sevenZip -ArgumentList $arguments -NoNewWindow -Wait -PassThru
+    if ($process.ExitCode -gt 1) {
+        throw "7-Zip failed with exit code $($process.ExitCode); the archive is incomplete or corrupt"
+    }
+}
+
 function Expand-ArchiveSafe($archivePath, $destination) {
     $sevenZip = "${env:ProgramFiles}\7-Zip\7z.exe"
     if (-not (Test-Path $sevenZip)) { 
@@ -105,7 +112,7 @@ function Expand-ArchiveSafe($archivePath, $destination) {
         Write-Host "  [EXTRACT] Step 1/2: Decompressing outer layer..." -ForegroundColor Yellow
         $tarFile = Join-Path $tempDir ([System.IO.Path]::GetFileNameWithoutExtension($archivePath))
         
-        Start-Process -FilePath $sevenZip -ArgumentList "x `"$archivePath`" `"-o$tempDir`" -y -mmt=on" -NoNewWindow -Wait
+        Invoke-SevenZip $sevenZip "x `"$archivePath`" `"-o$tempDir`" -y -mmt=on"
         
         if (-not (Test-Path $tarFile)) {
             Remove-Item $tempDir -Recurse -Force -ErrorAction SilentlyContinue
@@ -114,14 +121,14 @@ function Expand-ArchiveSafe($archivePath, $destination) {
         
         Write-Host "  [EXTRACT] Step 2/2: Extracting tar archive..." -ForegroundColor Yellow
         
-        Start-Process -FilePath $sevenZip -ArgumentList "x `"$tarFile`" `"-o$destination`" -y -mmt=on" -NoNewWindow -Wait
+        Invoke-SevenZip $sevenZip "x `"$tarFile`" `"-o$destination`" -y -mmt=on"
         
         Remove-Item $tempDir -Recurse -Force -ErrorAction SilentlyContinue
         
     } else {
         Write-Host "  [EXTRACT] Extracting with 7-Zip..." -ForegroundColor Yellow
         
-        Start-Process -FilePath $sevenZip -ArgumentList "x `"$archivePath`" `"-o$destination`" -y -mmt=on" -NoNewWindow -Wait
+        Invoke-SevenZip $sevenZip "x `"$archivePath`" `"-o$destination`" -y -mmt=on"
     }
     
     $extractedFiles = Get-ChildItem $destination -Recurse -File -ErrorAction SilentlyContinue
@@ -161,6 +168,7 @@ function Invoke-FastDownload {
     $lastUpdate = Get-Date
     $lastBytes = 0
     
+    $totalBytes = -1
     $request = [System.Net.HttpWebRequest]::Create($Url)
     $request.Method = "GET"
     $request.UserAgent = "PowerShell"
@@ -231,6 +239,11 @@ try {
         throw "Download failed - file is empty (0 bytes)"
     }
     
+    if ($totalBytes -gt 0 -and $fileSize -ne $totalBytes) {
+        Remove-Item $OutFile -Force
+        throw "Download incomplete: $fileSize of $totalBytes bytes"
+    }
+
     $fileSizeMB = [math]::Round($fileSize / 1MB, 2)
     Write-Host "  [OK] Verified: $fileSizeMB MB" -ForegroundColor Green
 }
@@ -512,10 +525,17 @@ function Install-BinaryPackage($name, $config) {
         Write-Host "  Extracting..." -ForegroundColor Yellow
         $extractDir = Join-Path $env:TEMP "MayaFlux-extract\$name-$(Get-Random)"
         
-        Expand-ArchiveSafe -archivePath $downloadFile -destination $extractDir
+        try {
+            Expand-ArchiveSafe -archivePath $downloadFile -destination $extractDir
+        }
+        catch {
+            Remove-Item $downloadFile, $extractDir -Recurse -Force -ErrorAction SilentlyContinue
+            throw
+        }
 
-        # Remove the archive file to avoid interfering with content detection
-        Remove-Item $downloadFile -Force -ErrorAction SilentlyContinue
+        if ($config.Version) {
+            Get-ChildItem $config.InstallRoot -Force | Remove-Item -Recurse -Force
+        }
 
         # === INTELLIGENT CONTENT MOVE (our wrapper handling) ===
         Write-Host "  Organizing extracted files..." -ForegroundColor Yellow

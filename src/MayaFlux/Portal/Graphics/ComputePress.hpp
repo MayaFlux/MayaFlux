@@ -76,11 +76,7 @@ struct ComputeStage {
  */
 class MAYAFLUX_API ComputePress {
 public:
-    static ComputePress& instance()
-    {
-        static ComputePress press;
-        return press;
-    }
+    static ComputePress& instance();
 
     ComputePress(const ComputePress&) = delete;
     ComputePress& operator=(const ComputePress&) = delete;

@@ -225,6 +225,11 @@ void Lila::await_shutdown(const std::atomic<bool>* external_flag)
     LILA_INFO(Emitter::SYSTEM, "Exiting main event loop");
 }
 
+void Lila::finalize()
+{
+    m_interpreter->finalize();
+}
+
 void Lila::request_shutdown()
 {
     m_shutdown_requested.store(true, std::memory_order_release);

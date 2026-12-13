@@ -1,11 +1,13 @@
 #pragma once
 
 #include "MayaFlux/Transitive/Memory/FlatMap.hpp"
+#include "MayaFlux/Transitive/Memory/Identity.hpp"
 #include "MayaFlux/Transitive/Reflect/Describe.hpp"
 
 namespace MayaFlux {
 
 namespace detail {
+    /** @brief The object whose address is the identity of one Facet key. */
     struct FacetToken {
     };
 }
@@ -62,11 +64,26 @@ namespace detail {
         using value_type = T;
     };
 
+    /**
+     * @brief The type that stands for one member.
+     *
+     * Its identity, not any address of its own, is what names the member.
+     */
+    template <auto Member>
+    struct MemberTag {
+    };
+
+    /**
+     * @brief The one address every image uses as the key of a member.
+     *
+     * A library, an executable and live code each compile their own copy of this function, and all of
+     * them are handed the same address, because it comes from the type of MemberTag<Member>.
+     */
     template <auto Member>
     const void* member_identity() noexcept
     {
-        static constexpr char tag = 0;
-        return &tag;
+        static const void* const identity = internal::canonical_identity(typeid(MemberTag<Member>));
+        return identity;
     }
 }
 

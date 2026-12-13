@@ -32,10 +32,10 @@
 
     BinaryPackages = @{
         LLVM = @{
-            Version      = "22.1.6"
-            InstallRoot  = "C:\Program Files\LLVM_Libs\22.1.6"
-            Url          = "https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.6/clang+llvm-22.1.6-x86_64-pc-windows-msvc.tar.xz"
-            Verify       = "C:\Program Files\LLVM_Libs\22.1.6\lib\LLVMCore.lib"
+            Version      = "23.1.7"
+            InstallRoot  = "C:\Program Files\LLVM_Libs\23.1.7"
+            Url          = "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/clang+llvm-23.1.7-x86_64-pc-windows-msvc.tar.xz"
+            Verify       = "C:\Program Files\LLVM_Libs\23.1.7\lib\LLVMCore.lib"
         }
     }
 

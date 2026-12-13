@@ -21,6 +21,7 @@ namespace {
         std::shared_ptr<Lila::Lila> instance;
         std::optional<Lila::Address> address;
         bool starting {};
+        uint32_t generation {};
         std::array<std::vector<std::string>, k_stage_count> staged;
         std::set<std::string> libraries;
     };
@@ -74,6 +75,18 @@ namespace {
         return "socket " + std::get<Lila::UnixAddress>(*address).path.value_or(std::filesystem::path {}).string();
     }
 
+    /**
+     * @brief Hold a stopped interpreter for the rest of the process.
+     *
+     * The persistent store can hold objects whose destructors are JIT code, so
+     * that code must stay loaded as long as they are. The list is never destroyed.
+     */
+    void retire(std::shared_ptr<Lila::Lila> instance)
+    {
+        static auto* s_retired = new Memory::SnapshotCell<std::vector<std::shared_ptr<Lila::Lila>>>();
+        s_retired->update([&instance](auto& retired) { retired.push_back(instance); });
+    }
+
     std::shared_ptr<Lila::Lila> running_instance()
     {
         auto view = g_state.read();
@@ -90,6 +103,29 @@ namespace {
     {
         if (auto evaluated = lila.eval(code); !evaluated) {
             return refuse(std::string(evaluated.error()));
+        }
+        return {};
+    }
+
+    /**
+     * @brief Whether the headers the interpreter loaded and the MayaFluxArena that is loaded agree on the arena layout.
+     *
+     * Live code compiles the arena's inline helpers from the installed headers, so headers and library from different builds
+     * would read and write the directory differently. The interpreter evaluates the header side, so Lila need not know the arena.
+     */
+    Result<void> verify_arena_layout(Lila::Lila& lila)
+    {
+        if (const auto declared = lila.eval(R"(extern "C" unsigned long long host_header_arena_layout() { return MayaFlux::internal::live_arena_layout(); })"); !declared) {
+            return refuse("the interpreter's headers do not declare the live arena layout, so they are missing or older than the loaded MayaFluxArena: " + std::string(declared.error()));
+        }
+
+        const auto header_layout = reinterpret_cast<unsigned long long (*)()>(lila.get_symbol_address("host_header_arena_layout"));
+        if (!header_layout) {
+            return refuse("cannot find the layout function the interpreter just defined for the headers");
+        }
+
+        if (header_layout() != MayaFlux::internal::live_arena_loaded_layout()) {
+            return refuse("the live arena layout of the loaded MayaFluxArena differs from the one the interpreter's headers declare, so they are from different builds");
         }
         return {};
     }
@@ -246,7 +282,6 @@ Result<void> start_session(const Lila::Address& where)
     }
 
     auto instance = std::make_shared<Lila::Lila>();
-    instance->add_eval_observer(&dispatch_eval, nullptr);
 
     for (const auto& path : staged[index_of(detail::Stage::IncludePath)]) {
         instance->add_include_path(path);
@@ -255,8 +290,13 @@ Result<void> start_session(const Lila::Address& where)
         instance->add_compile_flag(flag);
     }
 
-    const auto abandon = [&instance](Failure failure) -> Result<void> {
+    uint32_t generation = 0;
+
+    const auto abandon = [&instance, &generation](Failure failure) -> Result<void> {
         instance->stop_listening();
+        if (generation != 0) {
+            MayaFlux::live_arena_retire(generation);
+        }
         g_state.update([](State& state) {
             state.starting = false;
             state.libraries.clear();
@@ -266,6 +306,17 @@ Result<void> start_session(const Lila::Address& where)
 
     if (const auto ready = instance->initialize(true); !ready) {
         return abandon(Failure { .message = "initialization failed: " + std::string(ready.error()), .tried = {} });
+    }
+
+    if (auto agreed = verify_arena_layout(*instance); !agreed) {
+        return abandon(std::move(agreed.error()));
+    }
+    instance->add_eval_observer(&dispatch_eval, nullptr);
+
+    generation = MayaFlux::live_arena_begin();
+    if (generation == 0) {
+        LILA_WARN(Lila::Emitter::SYSTEM,
+            "start_session: no arena generation could be opened, so what this session exposes is not retired when it stops");
     }
 
     for (const auto& library : staged[index_of(detail::Stage::Library)]) {
@@ -288,6 +339,7 @@ Result<void> start_session(const Lila::Address& where)
     g_state.update([&](State& state) {
         state.instance = instance;
         state.address = bound;
+        state.generation = generation;
         state.starting = false;
     });
 
@@ -299,6 +351,7 @@ void stop_session(bool clear_persistent_store)
 {
     std::shared_ptr<Lila::Lila> instance;
     std::optional<Lila::Address> stopped;
+    uint32_t generation = 0;
 
     g_state.update([&](State& state) {
         if (!state.instance) {
@@ -307,6 +360,7 @@ void stop_session(bool clear_persistent_store)
         }
         instance = std::move(state.instance);
         stopped = std::exchange(state.address, std::nullopt);
+        generation = std::exchange(state.generation, 0);
         state.libraries.clear();
         return true;
     });
@@ -319,11 +373,17 @@ void stop_session(bool clear_persistent_store)
         "stop_session: stopping on " + where_text(stopped));
 
     instance->stop_listening();
-    instance.reset();
 
     if (clear_persistent_store) {
+        if (generation != 0) {
+            MayaFlux::live_arena_retire(generation);
+        }
         MayaFlux::internal::cleanup_persistent_store();
         LILA_DEBUG(Lila::Emitter::SYSTEM, "stop_session: cleared persistent store");
+        instance->finalize();
+        instance.reset();
+    } else {
+        retire(std::move(instance));
     }
 }
 

@@ -178,7 +178,7 @@ int main(int argc, char** argv)
         return fail(error + "\n" + std::string(k_usage));
     }
 
-    auto assembled = MayaFlux::Platform::SystemConfig::interpreter_flags(options->include_paths);
+    auto assembled = MayaFlux::Platform::SystemConfig::interpreter_flags(options->include_paths, CLANG_VERSION_MAJOR);
     if (!assembled) {
         std::string message = "cannot find pch.h";
         for (const auto& path : assembled.error().tried) {

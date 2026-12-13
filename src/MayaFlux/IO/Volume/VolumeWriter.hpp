@@ -119,5 +119,6 @@ using VolumeWriterFactory = WriterFactory<VolumeWriter>;
  * during subsystem init.
  */
 using VolumeWriterRegistry = WriterRegistry<VolumeWriter>;
+extern template MAYAFLUX_API WriterRegistry<VolumeWriter>& WriterRegistry<VolumeWriter>::instance();
 
 } // namespace MayaFlux::IO

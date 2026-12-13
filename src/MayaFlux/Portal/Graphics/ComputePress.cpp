@@ -6,6 +6,12 @@
 
 namespace MayaFlux::Portal::Graphics {
 
+ComputePress& ComputePress::instance()
+{
+    static ComputePress press;
+    return press;
+}
+
 bool ComputePress::s_initialized = false;
 
 bool ComputePress::initialize()

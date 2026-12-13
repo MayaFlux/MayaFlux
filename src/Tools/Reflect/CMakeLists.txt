@@ -125,6 +125,28 @@ add_executable(mayaflux_signatures
 )
 mayaflux_clang_tool(mayaflux_signatures)
 
+add_executable(mayaflux_exports EXCLUDE_FROM_ALL
+    MayaFluxExports.cpp
+    Build.cpp
+    Collector.cpp
+    ExportCollector.cpp
+    Scan.cpp
+    Sidecar.cpp
+    SymbolTable.cpp
+)
+mayaflux_clang_tool(mayaflux_exports)
+if(UNIX)
+    execute_process(
+        COMMAND llvm-config --libs object
+        OUTPUT_VARIABLE MAYAFLUX_EXPORTS_LLVM_LIBS
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+    )
+    separate_arguments(MAYAFLUX_EXPORTS_LLVM_LIBS UNIX_COMMAND "${MAYAFLUX_EXPORTS_LLVM_LIBS}")
+else()
+    llvm_map_components_to_libnames(MAYAFLUX_EXPORTS_LLVM_LIBS object)
+endif()
+target_link_libraries(mayaflux_exports PRIVATE ${MAYAFLUX_EXPORTS_LLVM_LIBS})
+
 add_executable(mayaflux_precompile MayaFluxPrecompile.cpp)
 mayaflux_clang_tool(mayaflux_precompile)
 target_link_libraries(mayaflux_precompile PRIVATE Transitive_Free)

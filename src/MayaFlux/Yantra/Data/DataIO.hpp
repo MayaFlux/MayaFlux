@@ -56,6 +56,23 @@ using container_family_t = std::conditional_t<std::derived_from<C, Kakshya::Sign
  */
 [[nodiscard]] MAYAFLUX_API const Facet<std::vector<std::pair<uint64_t, uint64_t>>>& connected_to();
 
+namespace detail {
+
+    /**
+     * @brief The exported definition behind container_key().
+     *
+     * It carries no constraint, because compilers mangle a constrained template
+     * differently and live code resolves this symbol from the library.
+     */
+    template <typename F>
+    [[nodiscard]] const Facet<std::shared_ptr<F>>& container_key_storage();
+
+    extern template MAYAFLUX_API const Facet<std::shared_ptr<Kakshya::SignalSourceContainer>>& container_key_storage<Kakshya::SignalSourceContainer>();
+    extern template MAYAFLUX_API const Facet<std::shared_ptr<Kakshya::CompositeContainer>>& container_key_storage<Kakshya::CompositeContainer>();
+    extern template MAYAFLUX_API const Facet<std::shared_ptr<Kakshya::TensorContainer>>& container_key_storage<Kakshya::TensorContainer>();
+    extern template MAYAFLUX_API const Facet<std::shared_ptr<Kakshya::MeshAssemblyContainer>>& container_key_storage<Kakshya::MeshAssemblyContainer>();
+}
+
 /**
  * @brief Facet key under which a Datum carries a container of family @p F.
  *
@@ -63,12 +80,10 @@ using container_family_t = std::conditional_t<std::derived_from<C, Kakshya::Sign
  */
 template <SourceContainer F>
     requires std::same_as<F, container_family_t<F>>
-[[nodiscard]] const Facet<std::shared_ptr<F>>& container_key();
-
-extern template MAYAFLUX_API const Facet<std::shared_ptr<Kakshya::SignalSourceContainer>>& container_key<Kakshya::SignalSourceContainer>();
-extern template MAYAFLUX_API const Facet<std::shared_ptr<Kakshya::CompositeContainer>>& container_key<Kakshya::CompositeContainer>();
-extern template MAYAFLUX_API const Facet<std::shared_ptr<Kakshya::TensorContainer>>& container_key<Kakshya::TensorContainer>();
-extern template MAYAFLUX_API const Facet<std::shared_ptr<Kakshya::MeshAssemblyContainer>>& container_key<Kakshya::MeshAssemblyContainer>();
+[[nodiscard]] const Facet<std::shared_ptr<F>>& container_key()
+{
+    return detail::container_key_storage<F>();
+}
 
 /**
  * @struct Datum

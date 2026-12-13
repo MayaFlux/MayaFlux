@@ -138,6 +138,11 @@ public:
      */
     void request_shutdown();
 
+    /**
+     * @brief Runs the static destructors of evaluated code, before the interpreter is released.
+     */
+    void finalize();
+
 private:
     struct Observers;
 

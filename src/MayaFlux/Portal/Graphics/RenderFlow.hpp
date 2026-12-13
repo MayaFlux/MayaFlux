@@ -71,11 +71,7 @@ const std::array<float, 4> default_color { 0.0F, 0.0F, 0.0F, 1.0F };
  */
 class MAYAFLUX_API RenderFlow {
 public:
-    static RenderFlow& instance()
-    {
-        static RenderFlow flow;
-        return flow;
-    }
+    static RenderFlow& instance();
 
     RenderFlow(const RenderFlow&) = delete;
     RenderFlow& operator=(const RenderFlow&) = delete;

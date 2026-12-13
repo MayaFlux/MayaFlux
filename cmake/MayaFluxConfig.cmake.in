@@ -283,11 +283,32 @@ if(NOT TARGET dlpack)
 endif()
 
 # ============================================================================
+# MayaFluxArena Target (Shared Library)
+# ============================================================================
+
+if(NOT TARGET MayaFlux::MayaFluxArena)
+    add_library(MayaFlux::MayaFluxArena SHARED IMPORTED)
+
+    if(WIN32)
+        set_target_properties(MayaFlux::MayaFluxArena PROPERTIES
+            IMPORTED_LOCATION "${PACKAGE_PREFIX_DIR}/bin/MayaFluxArena.dll"
+            IMPORTED_IMPLIB   "${_MAYAFLUX_LIBDIR}/MayaFluxArena.lib"
+        )
+    else()
+        set_target_properties(MayaFlux::MayaFluxArena PROPERTIES
+            IMPORTED_LOCATION "${_MAYAFLUX_LIBDIR}/${CMAKE_SHARED_LIBRARY_PREFIX}MayaFluxArena${CMAKE_SHARED_LIBRARY_SUFFIX}"
+        )
+    endif()
+endif()
+
+# ============================================================================
 # MayaFluxLib Target (Shared Library)
 # ============================================================================
 
 if(NOT TARGET MayaFlux::MayaFluxLib)
     add_library(MayaFlux::MayaFluxLib SHARED IMPORTED)
+
+    target_link_libraries(MayaFlux::MayaFluxLib INTERFACE MayaFlux::MayaFluxArena)
 
     set_target_properties(MayaFlux::MayaFluxLib PROPERTIES
         INTERFACE_INCLUDE_DIRECTORIES "${PACKAGE_PREFIX_DIR}/include;${PACKAGE_PREFIX_DIR}/share/MayaFlux/runtime"
@@ -558,6 +579,7 @@ if(NOT TARGET MayaFlux::MayaFluxHost)
 
     target_link_libraries(MayaFlux::MayaFluxHost INTERFACE
         MayaFlux::Lila
+        MayaFlux::MayaFluxArena
     )
 endif()
 
@@ -609,6 +631,32 @@ function(_mayaflux_precompile_hook)
 endfunction()
 
 cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL _mayaflux_precompile_hook)
+
+# ============================================================================
+# Host symbols visible to live code
+# ============================================================================
+
+option(MAYAFLUX_LIVE_EXPORTS "Export the symbols of executables that link MayaFluxHost, so live code can call them" ON)
+
+function(_mayaflux_live_exports_hook)
+    if(NOT MAYAFLUX_LIVE_EXPORTS)
+        return()
+    endif()
+
+    get_property(_targets DIRECTORY "${CMAKE_SOURCE_DIR}" PROPERTY BUILDSYSTEM_TARGETS)
+    foreach(_target IN LISTS _targets)
+        get_target_property(_type ${_target} TYPE)
+        get_target_property(_libraries ${_target} LINK_LIBRARIES)
+        if(_type STREQUAL "EXECUTABLE" AND _libraries AND "MayaFlux::MayaFluxHost" IN_LIST _libraries)
+            set_target_properties(${_target} PROPERTIES
+                ENABLE_EXPORTS ON
+                WINDOWS_EXPORT_ALL_SYMBOLS ON
+            )
+        endif()
+    endforeach()
+endfunction()
+
+cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL _mayaflux_live_exports_hook)
 
 # ============================================================================
 # Package Variables

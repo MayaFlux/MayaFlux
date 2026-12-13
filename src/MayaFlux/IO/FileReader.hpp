@@ -322,11 +322,7 @@ public:
     /**
      * @brief Get the singleton instance of the registry.
      */
-    static FileReaderRegistry& instance()
-    {
-        static FileReaderRegistry registry;
-        return registry;
-    }
+    MAYAFLUX_API static FileReaderRegistry& instance();
 
     /**
      * @brief Register a file reader factory for one or more extensions.

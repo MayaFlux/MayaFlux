@@ -118,6 +118,16 @@
 #define MAYAFLUX_HOST_API
 #endif
 
+#ifdef MAYAFLUX_PLATFORM_WINDOWS
+#if defined(MAYAFLUX_ARENA_EXPORTS)
+#define MAYAFLUX_ARENA_API __declspec(dllexport)
+#else
+#define MAYAFLUX_ARENA_API __declspec(dllimport)
+#endif
+#else
+#define MAYAFLUX_ARENA_API
+#endif
+
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
 
     #if defined(_MSC_VER)

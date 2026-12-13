@@ -104,23 +104,9 @@ if (Test-Path $vswhere) {
     foreach ($vs in $vsInstalls) {
         $diaPath = Join-Path $vs.installationPath "DIA SDK"
         if (Test-Path "$diaPath\lib\amd64\diaguids.lib") {
-            [Environment]::SetEnvironmentVariable("DIA_SDK_PATH", $diaPath, "Machine")
-            Write-Host "[DIA SDK] Found: $diaPath" -ForegroundColor Green
-            $diaLib = Join-Path $diaPath "lib\amd64"
-            [Environment]::SetEnvironmentVariable("LIB", "$diaLib;$([Environment]::GetEnvironmentVariable('LIB', 'Machine'))", "Machine")
-            Write-Host "[DIA SDK] Added to LIB: $diaLib" -ForegroundColor Green
+            [Environment]::SetEnvironmentVariable("VSINSTALLDIR", "$($vs.installationPath)\", "Machine")
+            Write-Host "[DIA SDK] VSINSTALLDIR: $($vs.installationPath)\" -ForegroundColor Green
             $diaFound = $true
-
-            $enterpriseDia = "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\DIA SDK"
-            if (-not (Test-Path $enterpriseDia)) {
-                $enterpriseParent = Split-Path $enterpriseDia -Parent
-                if (-not (Test-Path $enterpriseParent)) {
-                    New-Item -ItemType Directory -Path $enterpriseParent -Force | Out-Null
-                }
-                New-Item -ItemType Junction -Path $enterpriseDia -Target $diaPath -Force | Out-Null
-                Write-Host "[DIA SDK] Created Enterprise symlink -> $diaPath" -ForegroundColor Green
-            }
-
             break
         }
     }
@@ -169,7 +155,7 @@ Add-EnvPath -Name "PATH" -Value (Join-Path $sdkRoot "bin\$sdkVersion\x64")
 Write-Host "[Windows SDK] Configured x64 SDK: $sdkVersion" -ForegroundColor Green
 
 # LLVM/Clang
-$llvmVersion = "22.1.6"
+$llvmVersion = "23.1.7"
 $llvmRoot = "C:\Program Files\LLVM_Libs\$llvmVersion"
 
 if (Test-Path $llvmRoot) {
@@ -177,6 +163,13 @@ if (Test-Path $llvmRoot) {
     [Environment]::SetEnvironmentVariable("LLVM_DEV_DIR", "$llvmRoot\lib\cmake\llvm", "Machine")
     [Environment]::SetEnvironmentVariable("Clang_DEV_DIR", "$llvmRoot\lib\cmake\clang", "Machine")
     Write-Host "[LLVM] Environment configured (v$llvmVersion)" -ForegroundColor Green
+    & (Join-Path $PSScriptRoot "patch_llvm_headers.ps1") -LlvmRoot $llvmRoot
+
+    $llvmMajor = $llvmVersion.Split('.')[0]
+    $pathClang = Get-Command clang -ErrorAction SilentlyContinue
+    if (-not $pathClang -or (& $pathClang.Source -dumpversion).Split('.')[0] -ne $llvmMajor) {
+        Write-Warning "[LLVM] Live code reads the builtin headers of the clang on PATH, which must be clang $llvmMajor. Install it with: winget install LLVM.LLVM --version $llvmVersion"
+    }
 } else {
     Write-Warning "LLVM v$llvmVersion not found at $llvmRoot"
 }
