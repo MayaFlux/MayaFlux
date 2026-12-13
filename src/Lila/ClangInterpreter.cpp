@@ -49,6 +49,13 @@
 #include <link.h>
 #endif
 
+#ifdef MAYAFLUX_PLATFORM_MACOS
+#include <llvm/IR/Constants.h>
+#include <llvm/IR/Module.h>
+
+#include <dlfcn.h>
+#endif
+
 #ifdef MAYAFLUX_COMPILER_MSVC
 #pragma warning(pop)
 #endif
@@ -250,9 +257,10 @@ namespace {
 }
 #endif
 
-#ifdef MAYAFLUX_PLATFORM_LINUX
+#if defined(MAYAFLUX_PLATFORM_LINUX) || defined(MAYAFLUX_PLATFORM_MACOS)
 namespace {
 
+#ifdef MAYAFLUX_PLATFORM_LINUX
     /**
      * @brief Where a thread local variable lives, as the dynamic loader's `tls_index`.
      */
@@ -384,6 +392,8 @@ namespace {
         }
     }
 
+#endif
+
     /**
      * @brief Binds the variables an inline function or template defines to the process's copy of them.
      *
@@ -396,8 +406,8 @@ namespace {
      * the module is transformed, so the definition stays and nothing uses it.
      * A static local's guard variable is a definition of the same kind and is
      * bound the same way, so the two stay together. A name the process does
-     * not export keeps its uses. Thread local variables are left to
-     * route_external_thread_locals.
+     * not export keeps its uses. Thread local variables are left alone;
+     * Linux routes them with route_external_thread_locals.
      */
     void reuse_process_variables(llvm::Module& module)
     {
@@ -422,6 +432,7 @@ namespace {
         }
     }
 
+#ifdef MAYAFLUX_PLATFORM_LINUX
     /**
      * @brief Makes the initializer of an inline variable run before the module's own initializer.
      *
@@ -464,6 +475,8 @@ namespace {
         }
     }
 
+#endif
+
     llvm::Error define_runtime_symbols(llvm::orc::LLJIT& jit)
     {
         jit.getIRTransformLayer().setTransform(
@@ -471,8 +484,10 @@ namespace {
                 -> llvm::Expected<llvm::orc::ThreadSafeModule> {
                 module.withModuleDo([](llvm::Module& contents) {
                     reuse_process_variables(contents);
+#ifdef MAYAFLUX_PLATFORM_LINUX
                     route_external_thread_locals(contents);
                     order_inline_initializers(contents);
+#endif
                 });
                 return std::move(module);
             });
@@ -488,8 +503,9 @@ namespace {
      *
      * Windows replaces Clang's default, to supply its runtime symbols and what
      * JitExceptions adds. Linux replaces it to reach the thread local
-     * variables of the process's libraries. Linux and macOS replace it to set
-     * up the ORC runtime's platform. All three keep the JIT it makes, to run
+     * variables of the process's libraries. Linux and macOS replace it to bind
+     * the variables of inline functions to the process's copy, and to set up
+     * the ORC runtime's platform. All three keep the JIT it makes, to run
      * the destructors of evaluated code.
      *
      * @param created Receives the JIT once Clang has made it, so that the
@@ -500,11 +516,7 @@ namespace {
         auto jit_builder = std::make_unique<llvm::orc::LLJITBuilder>();
         jit_builder->setNotifyCreatedCallback([&created](llvm::orc::LLJIT& jit) {
             created = &jit;
-#if defined(MAYAFLUX_PLATFORM_WINDOWS) || defined(MAYAFLUX_PLATFORM_LINUX)
             return define_runtime_symbols(jit);
-#else
-            return llvm::Error::success();
-#endif
         });
 #ifdef MAYAFLUX_PLATFORM_WINDOWS
         JitExceptions::configure(*jit_builder);
