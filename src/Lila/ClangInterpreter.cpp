@@ -474,8 +474,6 @@ bool ClangInterpreter::initialize(bool skip_host_library_load)
 
 #ifdef MAYAFLUX_PLATFORM_WINDOWS
     llvm::sys::DynamicLibrary::LoadLibraryPermanently("msvcp140.dll");
-    llvm::sys::DynamicLibrary::LoadLibraryPermanently("vcruntime140.dll");
-    llvm::sys::DynamicLibrary::LoadLibraryPermanently("ucrtbase.dll");
 #endif
 
     llvm::InitializeNativeTarget();
