@@ -70,7 +70,7 @@ namespace internal {
     inline constexpr std::size_t LIVE_ARENA_MAX_GENERATIONS = 16;
 
     /**
-     * @brief Bit of LiveArenaHeader::entry_count set while live_arena_begin or live_arena_retire holds the directory.
+     * @brief Bit of LiveArenaHeader::entry_count set while live_arena_begin, live_arena_retire or live_arena_remove holds the directory.
      */
     inline constexpr uint32_t LIVE_ARENA_CLOSED = 0x80000000U;
 
@@ -621,17 +621,35 @@ MAYAFLUX_ARENA_API uint32_t live_arena_begin() noexcept;
  *
  * Newest entry first, an Arena entry's destructor runs and a Shared entry's reference is dropped, and the
  * entry stops being found before that happens. Their directory slots and bytes then return, so all their keys
- * can be claimed again together, and no key is claimed again while its generation is open. Entries of
- * earlier generations, and entries that belong to none, are not touched. While it runs every exposure is
- * refused, including one a destructor makes, and entries not yet retired can still be found. A pointer
- * from live_cast to a retired object must not be used again.
+ * can be claimed again together, and no key is claimed again while its generation is open, except one
+ * given up through live_arena_remove. Entries of earlier generations, and entries that belong to none,
+ * are not touched. While it runs every exposure is refused, including one a destructor makes, and entries
+ * not yet retired can still be found. A pointer from live_cast to a retired object must not be used again.
  *
- * Do not call it from two threads at once, nor while live_arena_begin runs: a call that finds another running
- * does nothing. An unknown id, or one already retired, does nothing.
+ * Do not call it from two threads at once, nor while live_arena_begin or live_arena_remove runs: a call that
+ * finds another running does nothing. An unknown id, or one already retired, does nothing.
  *
  * @param generation An id from live_arena_begin.
  */
 MAYAFLUX_ARENA_API void live_arena_retire(uint32_t generation) noexcept;
+
+/**
+ * @brief Removes the live entry under @p key and drops what it holds.
+ *
+ * The entry stops being found first, so the key can be exposed again at once, by the same object or another.
+ * A Shared or Borrowed entry's reference is released and an Arena entry's destructor runs. The entry's slot,
+ * and an Arena entry's bytes, come back only when the generation it was made in retires, which then does not
+ * destroy it a second time. Any key can be removed, whoever exposed it. A pointer from live_cast to the
+ * removed object must not be used again, and the key must not be looked up on another thread while this runs.
+ *
+ * While it runs every exposure is refused, including one a destructor makes. Do not call it from two threads
+ * at once, nor while live_arena_begin or live_arena_retire runs: a call that finds another running does nothing.
+ *
+ * @param key Null-terminated arena key.
+ * @return true if an entry was removed, false for a key that is empty, too long, unknown or not yet live, or
+ *         when another begin, retire or remove is running.
+ */
+MAYAFLUX_ARENA_API bool live_arena_remove(const char* key) noexcept;
 
 /**
  * @brief Calls @p visit for every live entry, in the order the entries were made.

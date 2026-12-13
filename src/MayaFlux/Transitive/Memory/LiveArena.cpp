@@ -97,6 +97,23 @@ namespace internal {
             return live_arena_object_region() + entry.offset;
         }
 
+        /**
+         * Releases an entry's reference or runs its destructor. The entry is already not Live, and an
+         * exception from the object is dropped.
+         */
+        void drop_object(uint32_t index) noexcept
+        {
+            const auto& entry = live_arena_header()->entries[index];
+            try {
+                if (entry.offset == UINT32_MAX) {
+                    g_live_arena_shared_ptrs[index].reset();
+                } else if (entry.destroy) {
+                    entry.destroy(live_arena_object_region() + entry.offset);
+                }
+            } catch (...) {
+            }
+        }
+
     } // namespace
 
     void live_arena_published(const LiveArenaEntry& entry) noexcept
@@ -181,16 +198,8 @@ MAYAFLUX_ARENA_API void live_arena_retire(uint32_t generation) noexcept
         std::atomic_ref state(entry.state);
         const bool made = state.load(std::memory_order_acquire) == internal::LiveArenaState::Live;
         state.store(internal::LiveArenaState::Dead, std::memory_order_release);
-        if (!made) {
-            continue;
-        }
-        try {
-            if (entry.offset == UINT32_MAX) {
-                internal::g_live_arena_shared_ptrs[i].reset();
-            } else if (entry.destroy) {
-                entry.destroy(internal::live_arena_object_region() + entry.offset);
-            }
-        } catch (...) {
+        if (made) {
+            internal::drop_object(i);
         }
     }
 
@@ -206,6 +215,23 @@ MAYAFLUX_ARENA_API void live_arena_retire(uint32_t generation) noexcept
     internal::g_open = at;
     std::atomic_ref(header->entry_count).store(mark.first_slot | internal::LIVE_ARENA_CLOSED, std::memory_order_release);
     internal::open_directory();
+}
+
+MAYAFLUX_ARENA_API bool live_arena_remove(const char* key) noexcept
+{
+    if (!internal::live_key_fits(key) || !internal::close_directory()) {
+        return false;
+    }
+
+    bool removed = false;
+    if (auto* entry = internal::live_arena_find(key)) {
+        internal::live_arena_mark(*entry, internal::LiveArenaState::Dead);
+        internal::drop_object(static_cast<uint32_t>(entry - internal::live_arena_header()->entries));
+        removed = true;
+    }
+
+    internal::open_directory();
+    return removed;
 }
 
 MAYAFLUX_ARENA_API void live_arena_for_each(LiveArenaCallback visit, void* user)
