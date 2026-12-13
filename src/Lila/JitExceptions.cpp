@@ -275,7 +275,7 @@ namespace {
 void JitExceptions::configure(llvm::orc::LLJITBuilder& builder)
 {
     builder.setObjectLinkingLayerCreator(
-        [](llvm::orc::ExecutionSession& session) -> llvm::Expected<std::unique_ptr<llvm::orc::ObjectLayer>> {
+        [](llvm::orc::ExecutionSession& session, auto&&...) -> llvm::Expected<std::unique_ptr<llvm::orc::ObjectLayer>> {
             auto layer = std::make_unique<llvm::orc::RTDyldObjectLinkingLayer>(session,
                 [](const llvm::MemoryBuffer&) { return std::make_unique<UnwindMemoryManager>(); });
             layer->setOverrideObjectFlagsWithResponsibilityFlags(true);

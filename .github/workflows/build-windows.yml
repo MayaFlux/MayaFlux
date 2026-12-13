@@ -139,36 +139,6 @@ jobs:
 
           Write-Host "✓ Build optimizations applied" -ForegroundColor Green
 
-      - name: Create DIA SDK symlink for LLVM compatibility
-        shell: pwsh
-        run: |
-          Write-Host "Creating DIA SDK symlink for LLVM..." -ForegroundColor Yellow
-
-          $targetPath = "C:\Program Files\Microsoft Visual Studio\18\Enterprise\DIA SDK"
-          $linkPath = "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\DIA SDK"
-
-          # Create parent directories if they don't exist
-          $linkParent = Split-Path $linkPath -Parent
-          if (-not (Test-Path $linkParent)) {
-            New-Item -ItemType Directory -Path $linkParent -Force | Out-Null
-          }
-
-          # Create directory junction (symlink)
-          if (-not (Test-Path $linkPath)) {
-            New-Item -ItemType Junction -Path $linkPath -Target $targetPath -Force
-            Write-Host "✓ Created symlink: $linkPath -> $targetPath" -ForegroundColor Green
-          } else {
-            Write-Host "✓ Symlink already exists" -ForegroundColor Green
-          }
-
-          # Verify
-          if (Test-Path "$linkPath\lib\amd64\diaguids.lib") {
-            Write-Host "✓ DIA SDK accessible via symlink" -ForegroundColor Green
-          } else {
-            Write-Host "✗ DIA SDK verification failed" -ForegroundColor Red
-            exit 1
-          }
-
       # ============================================
       # PHASE 2: Dependency Management (Parallelizable)
       # ============================================
@@ -177,7 +147,7 @@ jobs:
         id: llvm-cache
         with:
           path: ${{ env.LLVM_ROOT }}
-          key: llvm-22.1.6-windows-x64
+          key: llvm-23.1.7-windows-x64
 
       - name: Restore FFmpeg cache
         uses: actions/cache/restore@v4
@@ -227,16 +197,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Write-Host "vcpkg setup complete" -ForegroundColor Green
 
-      - name: Install LLVM 22 (Lila JIT)
+      - name: Install LLVM 23 (Lila JIT)
         id: install-llvm
         if: steps.llvm-cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
-          Write-Host "=== Installing LLVM 22 (Lila JIT Requirement) ===" -ForegroundColor Magenta
+          Write-Host "=== Installing LLVM 23 (Lila JIT Requirement) ===" -ForegroundColor Magenta
 
           $tempDir = Join-Path $env:TEMP "llvm_ci_download"
-          $downloadFile = Join-Path $tempDir "llvm-22.1.6.tar.xz"
-          $llvmUrl = "https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.6/clang+llvm-22.1.6-x86_64-pc-windows-msvc.tar.xz"
+          $downloadFile = Join-Path $tempDir "llvm-23.1.7.tar.xz"
+          $llvmUrl = "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/clang+llvm-23.1.7-x86_64-pc-windows-msvc.tar.xz"
 
           New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
           New-Item -ItemType Directory -Path ${{ env.LLVM_ROOT }} -Force | Out-Null
@@ -254,7 +224,7 @@ jobs:
           Copy-Item -Path "$($extracted.FullName)\*" -Destination ${{ env.LLVM_ROOT }} -Recurse -Force
           # Verify
           if (Test-Path "${{ env.LLVM_ROOT }}\lib\LLVMCore.lib") {
-            Write-Host "✓ LLVM 22 installed" -ForegroundColor Green
+            Write-Host "✓ LLVM 23 installed" -ForegroundColor Green
           } else {
             Write-Host "✗ LLVM installation verification failed" -ForegroundColor Red
             exit 1
@@ -271,33 +241,7 @@ jobs:
 
       - name: Patch clang Diagnostic.h for MSVC 14.52
         shell: pwsh
-        run: |
-          $header = "${{ env.LLVM_ROOT }}/include/clang/Basic/Diagnostic.h"
-          $text = [System.IO.File]::ReadAllText($header)
-          $inline = '  std::unique_ptr<DiagnosticConsumer> takeClient() { return std::move(Owner); }'
-          $declaration = '  std::unique_ptr<DiagnosticConsumer> takeClient();'
-          $closing = '} // namespace clang'
-          $definition = "inline std::unique_ptr<DiagnosticConsumer> DiagnosticsEngine::takeClient() {`n  return std::move(Owner);`n}`n`n"
-
-          if ($text.Contains('DiagnosticsEngine::takeClient()')) {
-            Write-Host "Diagnostic.h already patched"
-            exit 0
-          }
-          if (-not $text.Contains($inline) -or $text.IndexOf($closing) -lt 0) {
-            Write-Host "Diagnostic.h no longer has the inline takeClient(); remove this step" -ForegroundColor Red
-            exit 1
-          }
-
-          $text = $text.Replace($inline, $declaration)
-          $last = $text.LastIndexOf($closing)
-          $text = $text.Insert($last, $definition)
-          [System.IO.File]::WriteAllText($header, $text, (New-Object System.Text.UTF8Encoding($false)))
-
-          if (-not (Select-String -Path $header -SimpleMatch 'DiagnosticsEngine::takeClient()' -Quiet)) {
-            Write-Host "Diagnostic.h patch verification failed" -ForegroundColor Red
-            exit 1
-          }
-          Write-Host "Diagnostic.h patched"
+        run: ./scripts/win64/patch_llvm_headers.ps1 -LlvmRoot "${{ env.LLVM_ROOT }}"
 
       - name: Install FFmpeg
         id: install-ffmpeg
@@ -603,7 +547,7 @@ jobs:
 
           Write-Host "`nDependencies:" -ForegroundColor Yellow
           Write-Host "  [Tier 1 - Dedicated Routes]" -ForegroundColor Cyan
-          Write-Host "  ✓ LLVM 22.1.6 (Lila JIT - manual download + cache)" -ForegroundColor Green
+          Write-Host "  ✓ LLVM 23.1.7 (Lila JIT - manual download + cache)" -ForegroundColor Green
           Write-Host "  ✓ Vulkan SDK (GitHub Action - auto-detected)" -ForegroundColor Green
           Write-Host "  [Tier 2 - vcpkg Package Manager]" -ForegroundColor Cyan
           Write-Host "  ✓ HidApi 0.15.0 (via vcpkg.json)" -ForegroundColor Green
