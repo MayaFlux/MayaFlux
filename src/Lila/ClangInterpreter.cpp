@@ -336,7 +336,8 @@ namespace {
      * Windows replaces Clang's default, to supply its runtime symbols and what
      * JitExceptions adds. Linux replaces it to reach the thread local
      * variables of the process's libraries. Linux and macOS replace it to set
-     * up the ORC runtime's platform and to reach the JIT at shutdown.
+     * up the ORC runtime's platform. All three keep the JIT it makes, to run
+     * the destructors of evaluated code.
      *
      * @param created Receives the JIT once Clang has made it, so that the
      *        destructors of evaluated code can be run at shutdown.
@@ -930,7 +931,6 @@ void ClangInterpreter::reset()
 
 void ClangInterpreter::finalize()
 {
-#if defined(MAYAFLUX_PLATFORM_LINUX) || defined(MAYAFLUX_PLATFORM_MACOS)
     llvm::orc::LLJIT* jit = std::exchange(m_impl->jit, nullptr);
     if (jit == nullptr) {
         return;
@@ -949,7 +949,6 @@ void ClangInterpreter::finalize()
         }
     };
     MayaFlux::Parallel::dispatch_main_sync(run_destructors);
-#endif
 }
 
 void ClangInterpreter::shutdown()
