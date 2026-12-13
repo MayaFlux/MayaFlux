@@ -315,6 +315,42 @@ namespace {
         }
     }
 
+    /**
+     * @brief An ORC runtime for the host's target under the clang resource directory the flags name, or empty.
+     *
+     * Clang's own lookup (IncrementalExecutorBuilder::UpdateOrcRuntimePathCB) reports success and no path for an
+     * in process executor, so the runtime is looked for here: compiler-rt installs it as lib/<triple>/liborc_rt.a,
+     * or as lib/linux/liborc_rt-<arch>.a in the older layout.
+     */
+    std::string find_orc_runtime(const std::vector<std::string>& flags)
+    {
+        constexpr std::string_view option = "-resource-dir=";
+        std::filesystem::path resource;
+        for (const auto& flag : flags) {
+            if (flag.starts_with(option)) {
+                resource = flag.substr(option.size());
+            }
+        }
+        if (resource.empty()) {
+            return {};
+        }
+
+        const std::string triple = llvm::sys::getDefaultTargetTriple();
+        const std::string arch = llvm::Triple(triple).getArchName().str();
+        const std::array<std::filesystem::path, 2> candidates {
+            resource / "lib" / triple / "liborc_rt.a",
+            resource / "lib" / "linux" / ("liborc_rt-" + arch + ".a"),
+        };
+
+        std::error_code code;
+        for (const auto& candidate : candidates) {
+            if (std::filesystem::exists(candidate, code)) {
+                return candidate.string();
+            }
+        }
+        return {};
+    }
+
     llvm::Error define_runtime_symbols(llvm::orc::LLJIT& jit)
     {
         jit.getIRTransformLayer().setTransform(
@@ -335,13 +371,20 @@ namespace {
      *
      * Windows replaces the default, to supply its runtime symbols and what
      * JitExceptions adds. Linux replaces it to reach the thread local
-     * variables of the process's libraries. macOS is served by the default.
+     * variables of the process's libraries and to set up the ORC runtime's
+     * platform. macOS is served by the default.
+     *
+     * @param created Receives the JIT once Clang has made it, so that the
+     *        destructors of evaluated code can be run at shutdown.
      */
-    std::unique_ptr<clang::IncrementalExecutorBuilder> make_executor_builder()
+    std::unique_ptr<clang::IncrementalExecutorBuilder> make_executor_builder(llvm::orc::LLJIT*& created)
     {
 #if defined(MAYAFLUX_PLATFORM_WINDOWS) || defined(MAYAFLUX_PLATFORM_LINUX)
         auto jit_builder = std::make_unique<llvm::orc::LLJITBuilder>();
-        jit_builder->setNotifyCreatedCallback(define_runtime_symbols);
+        jit_builder->setNotifyCreatedCallback([&created](llvm::orc::LLJIT& jit) {
+            created = &jit;
+            return define_runtime_symbols(jit);
+        });
 #ifdef MAYAFLUX_PLATFORM_WINDOWS
         JitExceptions::configure(*jit_builder);
 #endif
@@ -350,6 +393,7 @@ namespace {
         builder->JITBuilder = std::move(jit_builder);
         return builder;
 #else
+        static_cast<void>(created);
         return nullptr;
 #endif
     }
@@ -430,6 +474,11 @@ struct ClangInterpreter::Impl {
 
     Instantiations instantiated;
     std::unique_ptr<clang::Interpreter> interpreter;
+
+    /** @brief The JIT inside the interpreter, which lives as long as the interpreter does. */
+    llvm::orc::LLJIT* jit {};
+    /** @brief The ORC runtime the JIT's platform was set up with, empty when it has none. */
+    std::string orc_runtime;
 
     std::vector<std::string> include_paths;
     std::vector<std::string> compile_flags;
@@ -514,21 +563,49 @@ bool ClangInterpreter::initialize(bool skip_host_library_load)
         args.push_back(flag.c_str());
     }
 
-    clang::IncrementalCompilerBuilder ICB;
-    ICB.SetCompilerArgs(args);
+    const auto create = [&](bool with_runtime) -> llvm::Expected<std::unique_ptr<clang::Interpreter>> {
+        m_impl->jit = nullptr;
+        m_impl->orc_runtime.clear();
+        auto executor = make_executor_builder(m_impl->jit);
 
-    auto CI = ICB.CreateCpp();
-    if (!CI) {
-        m_last_error = "Failed to create CompilerInstance: " + llvm::toString(CI.takeError());
-        LILA_ERROR(Emitter::INTERPRETER, m_last_error);
-        return false;
+        clang::IncrementalCompilerBuilder ICB;
+        ICB.SetCompilerArgs(args);
+#ifndef MAYAFLUX_PLATFORM_LINUX
+        static_cast<void>(with_runtime);
+#endif
+
+        auto CI = ICB.CreateCpp();
+        if (!CI) {
+            return CI.takeError();
+        }
+
+#ifdef MAYAFLUX_PLATFORM_LINUX
+        if (with_runtime && executor->JITBuilder) {
+            m_impl->orc_runtime = find_orc_runtime(m_impl->compile_flags);
+            if (m_impl->orc_runtime.empty()) {
+                LILA_INFO(Emitter::INTERPRETER, "No ORC runtime under the clang resource directory, so the JIT keeps its generic platform");
+            } else {
+                executor->JITBuilder->setPlatformSetUp(llvm::orc::ExecutorNativePlatform(m_impl->orc_runtime));
+            }
+        }
+#endif
+        return clang::Interpreter::create(std::move(*CI), std::move(executor));
+    };
+
+    auto interp = create(true);
+    if (!interp && !m_impl->orc_runtime.empty()) {
+        LILA_WARN(Emitter::INTERPRETER, "The interpreter could not start with the ORC runtime, so it starts without it: "
+                + llvm::toString(interp.takeError()));
+        interp = create(false);
     }
-
-    auto interp = clang::Interpreter::create(std::move(*CI), make_executor_builder());
     if (!interp) {
         m_last_error = "Failed to create interpreter: " + llvm::toString(interp.takeError());
         LILA_ERROR(Emitter::INTERPRETER, m_last_error);
         return false;
+    }
+
+    if (!m_impl->orc_runtime.empty()) {
+        LILA_INFO(Emitter::INTERPRETER, "Using the ORC runtime " + m_impl->orc_runtime);
     }
 
     m_impl->interpreter = std::move(*interp);
@@ -871,6 +948,30 @@ void ClangInterpreter::reset()
     LILA_INFO(Emitter::INTERPRETER, "Resetting interpreter");
     shutdown();
     m_impl = std::make_unique<Impl>();
+}
+
+void ClangInterpreter::finalize()
+{
+#ifdef MAYAFLUX_PLATFORM_LINUX
+    llvm::orc::LLJIT* jit = std::exchange(m_impl->jit, nullptr);
+    if (jit == nullptr) {
+        return;
+    }
+
+    const auto run_destructors = [jit] {
+        try {
+            if (auto failure = jit->deinitialize(jit->getMainJITDylib())) {
+                LILA_WARN(Emitter::INTERPRETER, "Static destructors of evaluated code did not all run: "
+                        + llvm::toString(std::move(failure)));
+            }
+        } catch (const std::exception& e) {
+            LILA_WARN(Emitter::INTERPRETER, std::string("A static destructor of evaluated code threw: ") + e.what());
+        } catch (...) {
+            LILA_WARN(Emitter::INTERPRETER, "A static destructor of evaluated code threw");
+        }
+    };
+    MayaFlux::Parallel::dispatch_main_sync(run_destructors);
+#endif
 }
 
 void ClangInterpreter::shutdown()

@@ -53,7 +53,8 @@ MAYAFLUX_HOST_API Result<void> start_session(const Lila::Address& where = Lila::
  *
  * Every object the session exposed to the live arena is retired with it when
  * @p clear_persistent_store is true: destructors run while the code that made
- * them is still loaded, and the arena's slots and keys come back.
+ * them is still loaded, and the arena's slots and keys come back. On Linux the
+ * static destructors of evaluated code run then too.
  *
  * @param clear_persistent_store If true, also retires what the session exposed to
  *        the live arena, empties the persistent store and frees the interpreter.

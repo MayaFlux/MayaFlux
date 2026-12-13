@@ -71,6 +71,15 @@ public:
     void shutdown();
 
     /**
+     * @brief Runs the static destructors of evaluated code, on Linux.
+     *
+     * Call it while the process is running normally and before the interpreter is released. The code that holds
+     * them is still mapped afterwards. It does nothing elsewhere, and nothing a second time. It must not run from
+     * a static destructor, since running a destructor can need the JIT to compile.
+     */
+    void finalize();
+
+    /**
      * @struct EvalResult
      * @brief Result of code evaluation
      *

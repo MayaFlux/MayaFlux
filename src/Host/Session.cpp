@@ -353,6 +353,7 @@ void stop_session(bool clear_persistent_store)
         }
         MayaFlux::internal::cleanup_persistent_store();
         LILA_DEBUG(Lila::Emitter::SYSTEM, "stop_session: cleared persistent store");
+        instance->finalize();
         instance.reset();
     } else {
         retire(std::move(instance));
