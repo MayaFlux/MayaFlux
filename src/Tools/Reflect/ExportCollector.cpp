@@ -64,7 +64,9 @@ namespace {
                     symbol.names.push_back(mangle(clang::GlobalDecl(constructor, clang::Ctor_Base)));
                 }
             } else if (const auto* destructor = llvm::dyn_cast<clang::CXXDestructorDecl>(function)) {
-                symbol.names.push_back(mangle(clang::GlobalDecl(destructor, clang::Dtor_Complete)));
+                const bool separate_complete = !m_microsoft || destructor->getParent()->getNumVBases() != 0;
+                symbol.names.push_back(mangle(clang::GlobalDecl(destructor,
+                    separate_complete ? clang::Dtor_Complete : clang::Dtor_Base)));
                 if (!m_microsoft) {
                     symbol.names.push_back(mangle(clang::GlobalDecl(destructor, clang::Dtor_Base)));
                 }
