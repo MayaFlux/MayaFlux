@@ -62,11 +62,22 @@ namespace detail {
         using value_type = T;
     };
 
+    /**
+     * @brief The object whose address is the key of one member.
+     *
+     * A static data member of a class template, because GCC and Clang mangle
+     * it alike, which a function template's static local is not. The library
+     * and live code can then share one tag per member.
+     */
+    template <auto Member>
+    struct MemberTag {
+        static constexpr char tag = 0;
+    };
+
     template <auto Member>
     const void* member_identity() noexcept
     {
-        static constexpr char tag = 0;
-        return &tag;
+        return &MemberTag<Member>::tag;
     }
 }
 
