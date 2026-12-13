@@ -79,16 +79,6 @@ namespace internal {
             }
         }
 
-        LiveArenaView view_of(const LiveArenaEntry& entry) noexcept
-        {
-            return {
-                .key = std::string_view(entry.key),
-                .type = entry.type,
-                .kind = entry.kind,
-                .size = entry.kind == LiveArenaKind::Arena ? entry.size : 0U,
-            };
-        }
-
         void* object_of(const LiveArenaEntry& entry) noexcept
         {
             if (entry.offset == UINT32_MAX) {
@@ -114,16 +104,132 @@ namespace internal {
             }
         }
 
+        /**
+         * Marks that the slot is being given to another entry. A reader that began before sees the
+         * sequence differ when it checks again, and drops what it read.
+         */
+        void change_sequence(LiveArenaEntry& entry) noexcept
+        {
+            std::atomic_ref(entry.sequence).fetch_add(2, std::memory_order_relaxed);
+            std::atomic_thread_fence(std::memory_order_release);
+        }
+
+        /**
+         * An entry as one reader saw it, copied so that a slot given to another entry meanwhile cannot change it.
+         */
+        struct Snapshot {
+            char key[LIVE_ARENA_KEY_MAX];
+            const std::type_info* type;
+            LiveArenaKind kind;
+            uint32_t size;
+            void* object;
+
+            [[nodiscard]] LiveArenaView view() const noexcept
+            {
+                return { .key = std::string_view(key), .type = type, .kind = kind, .size = size };
+            }
+        };
+
+        /**
+         * Copies a Live entry. False if it is not Live, or its slot was given to another entry while it was read.
+         */
+        bool snapshot_of(LiveArenaEntry& entry, Snapshot& out) noexcept
+        {
+            const uint32_t seen = std::atomic_ref(entry.sequence).load(std::memory_order_acquire);
+            if (std::atomic_ref(entry.state).load(std::memory_order_acquire) != LiveArenaState::Live) {
+                return false;
+            }
+
+            std::memcpy(out.key, entry.key, LIVE_ARENA_KEY_MAX);
+            out.key[LIVE_ARENA_KEY_MAX - 1] = '\0';
+            out.type = entry.type;
+            out.kind = entry.kind;
+            out.size = entry.kind == LiveArenaKind::Arena ? entry.size : 0U;
+            out.object = object_of(entry);
+
+            std::atomic_thread_fence(std::memory_order_acquire);
+            return std::atomic_ref(entry.sequence).load(std::memory_order_relaxed) == seen;
+        }
+
+        /**
+         * The Live entry under @p key, copied. A slot being given to another entry as it is read is skipped.
+         */
+        bool lookup(const char* key, Snapshot& found) noexcept
+        {
+            if (!live_key_fits(key)) {
+                return false;
+            }
+
+            auto* header = live_arena_header();
+            const uint32_t count = live_arena_count();
+            for (uint32_t i = 0; i < count; ++i) {
+                auto& entry = header->entries[i];
+                if (std::atomic_ref(entry.state).load(std::memory_order_acquire) == LiveArenaState::Live
+                    && std::strncmp(entry.key, key, LIVE_ARENA_KEY_MAX) == 0
+                    && snapshot_of(entry, found)
+                    && std::strncmp(found.key, key, LIVE_ARENA_KEY_MAX) == 0) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
     } // namespace
 
-    void live_arena_published(const LiveArenaEntry& entry) noexcept
+    LiveArenaEntry* live_arena_reclaim(const char* key) noexcept
+    {
+        if (!live_key_fits(key) || !close_directory()) {
+            return nullptr;
+        }
+
+        auto* header = live_arena_header();
+        const uint32_t count = live_arena_count();
+
+        bool occupied = false;
+        for (uint32_t i = 0; i < count && !occupied; ++i) {
+            auto& entry = header->entries[i];
+            std::atomic_ref state(entry.state);
+            LiveArenaState now = state.load(std::memory_order_acquire);
+            while (now == LiveArenaState::Empty) {
+                MF_PAUSE_INSTRUCTION();
+                now = state.load(std::memory_order_acquire);
+            }
+            occupied = now != LiveArenaState::Dead && std::strncmp(entry.key, key, LIVE_ARENA_KEY_MAX) == 0;
+        }
+
+        LiveArenaEntry* taken = nullptr;
+        if (!occupied) {
+            const uint32_t first = g_open == 0 ? 0U : g_marks[g_open - 1].first_slot;
+            for (uint32_t i = first; i < count && !taken; ++i) {
+                auto& entry = header->entries[i];
+                if (std::atomic_ref(entry.state).load(std::memory_order_acquire) != LiveArenaState::Dead) {
+                    continue;
+                }
+                change_sequence(entry);
+                std::strncpy(entry.key, key, LIVE_ARENA_KEY_MAX - 1);
+                entry.key[LIVE_ARENA_KEY_MAX - 1] = '\0';
+                live_arena_mark(entry, LiveArenaState::Claimed);
+                taken = &entry;
+            }
+        }
+
+        open_directory();
+        return taken;
+    }
+
+    void live_arena_published(LiveArenaEntry& entry) noexcept
     {
         const auto held = observers().read();
         if (!held) {
             return;
         }
 
-        const LiveArenaView view = view_of(entry);
+        Snapshot snapshot;
+        if (!snapshot_of(entry, snapshot)) {
+            return;
+        }
+
+        const LiveArenaView view = snapshot.view();
         for (const Observer& observer : *held) {
             try {
                 observer.call(observer.user, view);
@@ -136,17 +242,17 @@ namespace internal {
 
 MAYAFLUX_ARENA_API void* live_cast_impl(const char* key) noexcept
 {
-    const auto* entry = internal::live_arena_find(key);
-    return entry ? internal::object_of(*entry) : nullptr;
+    internal::Snapshot found;
+    return internal::lookup(key, found) ? found.object : nullptr;
 }
 
 MAYAFLUX_ARENA_API void* live_cast_impl(const char* key, const std::type_info& type) noexcept
 {
-    const auto* entry = internal::live_arena_find(key);
-    if (!entry || !entry->type || *entry->type != type) {
+    internal::Snapshot found;
+    if (!internal::lookup(key, found) || !found.type || *found.type != type) {
         return nullptr;
     }
-    return internal::object_of(*entry);
+    return found.object;
 }
 
 MAYAFLUX_ARENA_API uint32_t live_arena_begin() noexcept
@@ -205,6 +311,7 @@ MAYAFLUX_ARENA_API void live_arena_retire(uint32_t generation) noexcept
 
     for (uint32_t i = mark.first_slot; i < end; ++i) {
         auto& entry = header->entries[i];
+        internal::change_sequence(entry);
         entry.type = nullptr;
         entry.destroy = nullptr;
         entry.key[0] = '\0';
@@ -243,9 +350,9 @@ MAYAFLUX_ARENA_API void live_arena_for_each(LiveArenaCallback visit, void* user)
     auto* hdr = internal::live_arena_header();
     const uint32_t count = internal::live_arena_count();
     for (uint32_t i = 0; i < count; ++i) {
-        auto& entry = hdr->entries[i];
-        if (std::atomic_ref(entry.state).load(std::memory_order_acquire) == internal::LiveArenaState::Live) {
-            visit(user, internal::view_of(entry));
+        internal::Snapshot snapshot;
+        if (internal::snapshot_of(hdr->entries[i], snapshot)) {
+            visit(user, snapshot.view());
         }
     }
 }

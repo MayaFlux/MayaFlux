@@ -99,7 +99,8 @@ namespace internal {
      * of a pointer to the type the entry was exposed as, compared by value, never
      * by address, as live_type does. destroy runs the destructor of an Arena entry's
      * object and is null for any other. state is read and written only through
-     * std::atomic_ref. type, destroy and kind are written before the entry is marked Live.
+     * std::atomic_ref. type, destroy and kind are written before the entry is marked Live. sequence changes by two
+     * whenever the slot is given to another entry, so a reader that began before can tell its copy is stale.
      */
     struct LiveArenaEntry {
         const std::type_info* type;
@@ -109,14 +110,17 @@ namespace internal {
         uint32_t size;
         LiveArenaState state;
         LiveArenaKind kind;
+        uint32_t sequence;
     };
+
+    static_assert(sizeof(LiveArenaEntry) == 96, "the entry layout is compiled into live code");
 
     /**
      * @brief Tells every observer of live_arena_observe that @p entry was published.
      *
      * Called once after an entry is marked Live. An exception from an observer is dropped.
      */
-    MAYAFLUX_ARENA_API void live_arena_published(const LiveArenaEntry& entry) noexcept;
+    MAYAFLUX_ARENA_API void live_arena_published(LiveArenaEntry& entry) noexcept;
 
     /**
      * @brief POD header block placed at the start of the arena storage.
@@ -236,12 +240,24 @@ namespace internal {
     }
 
     /**
+     * @brief Gives @p key a removed slot of the newest open generation, once every slot has been claimed.
+     *
+     * Called by live_arena_claim when the directory is full. It takes the directory as live_arena_begin does,
+     * so it is refused while that, a retire, a removal or another reclaim is running, and it is refused when the
+     * key is taken or no removed slot lies in the newest open generation (or, with none open, anywhere). The
+     * slot comes back Claimed with its key written, as a claim does, and its sequence changed.
+     */
+    MAYAFLUX_ARENA_API LiveArenaEntry* live_arena_reclaim(const char* key) noexcept;
+
+    /**
      * @brief Takes a directory slot for @p key without making it visible.
      *
      * Safe from any number of threads: of the claims on one key only the first
      * succeeds. The caller fills the entry, then marks it Live, or Dead to give
-     * the key up. Returns nullptr if the key is taken, does not fit, the
-     * directory is full, or a generation is being opened or retired.
+     * the key up. Once every slot has been claimed, a removed slot is reused if
+     * live_arena_reclaim finds one. Returns nullptr if the key is taken, does not
+     * fit, the directory is full with nothing to reuse, or a generation is being
+     * opened or retired.
      */
     inline LiveArenaEntry* live_arena_claim(const char* key) noexcept
     {
@@ -253,8 +269,11 @@ namespace internal {
         std::atomic_ref count(hdr->entry_count);
         uint32_t index = count.load(std::memory_order_acquire);
         do {
-            if ((index & LIVE_ARENA_CLOSED) != 0 || index >= LIVE_ARENA_MAX_ENTRIES) {
+            if ((index & LIVE_ARENA_CLOSED) != 0) {
                 return nullptr;
+            }
+            if (index >= LIVE_ARENA_MAX_ENTRIES) {
+                return live_arena_reclaim(key);
             }
         } while (!count.compare_exchange_weak(index, index + 1, std::memory_order_acq_rel, std::memory_order_acquire));
 
@@ -550,7 +569,7 @@ bool expose_live(const char* key, T* ptr) noexcept
 template <typename T>
 bool expose_live_indexed(std::string_view prefix, const std::shared_ptr<T>& obj) noexcept
 {
-    if (!obj || internal::live_arena_count() >= internal::LIVE_ARENA_MAX_ENTRIES) {
+    if (!obj) {
         return false;
     }
 
@@ -619,7 +638,8 @@ MAYAFLUX_ARENA_API uint32_t live_arena_begin() noexcept;
 /**
  * @brief Retires a generation and every generation opened after it.
  *
- * Newest entry first, an Arena entry's destructor runs and a Shared entry's reference is dropped, and the
+ * Highest slot first, which is newest first until a removed slot has been reused, an Arena entry's destructor
+ * runs and a Shared entry's reference is dropped, and the
  * entry stops being found before that happens. Their directory slots and bytes then return, so all their keys
  * can be claimed again together, and no key is claimed again while its generation is open, except one
  * given up through live_arena_remove. Entries of earlier generations, and entries that belong to none,
@@ -637,9 +657,10 @@ MAYAFLUX_ARENA_API void live_arena_retire(uint32_t generation) noexcept;
  * @brief Removes the live entry under @p key and drops what it holds.
  *
  * The entry stops being found first, so the key can be exposed again at once, by the same object or another.
- * A Shared or Borrowed entry's reference is released and an Arena entry's destructor runs. The entry's slot,
- * and an Arena entry's bytes, come back only when the generation it was made in retires, which then does not
- * destroy it a second time. Any key can be removed, whoever exposed it. A pointer from live_cast to the
+ * A Shared or Borrowed entry's reference is released and an Arena entry's destructor runs. An Arena entry's bytes
+ * come back only when the generation it was made in retires, which then does not destroy it a second time. The
+ * slot is given to a later exposure once every slot has been claimed, provided the entry was made in the newest
+ * open generation, or in none while none is open. Otherwise it comes back when its generation retires. Any key can be removed, whoever exposed it. A pointer from live_cast to the
  * removed object must not be used again, and the key must not be looked up on another thread while this runs.
  *
  * While it runs every exposure is refused, including one a destructor makes. Do not call it from two threads
@@ -652,7 +673,7 @@ MAYAFLUX_ARENA_API void live_arena_retire(uint32_t generation) noexcept;
 MAYAFLUX_ARENA_API bool live_arena_remove(const char* key) noexcept;
 
 /**
- * @brief Calls @p visit for every live entry, in the order the entries were made.
+ * @brief Calls @p visit for every live entry, in slot order, which is the order they were made until a removed slot has been reused.
  *
  * Entries still being made are not listed. An exception from @p visit passes to the caller.
  *
