@@ -134,6 +134,64 @@ namespace internal {
         LiveArenaEntry entries[LIVE_ARENA_MAX_ENTRIES];
     };
 
+    /**
+     * @brief Raise by one whenever the rules around the arena change in a way the sizes and offsets do not show.
+     *
+     * For example what a bit of entry_count means, or the order a generation retires its entries in. Part of
+     * live_arena_layout.
+     */
+    inline constexpr uint64_t LIVE_ARENA_REVISION = 1;
+
+    /**
+     * @brief A number that differs whenever live code compiled from one set of headers cannot work with another build of the library.
+     *
+     * Computed from the size, alignment and offsets of the entry, the limits, the flag bits, the enumerator values and
+     * LIVE_ARENA_REVISION, so a change to any of them changes it with no version bump. Live code compiles the arena's inline
+     * helpers from the installed headers, so the loaded MayaFluxArena must report the same number, through
+     * live_arena_loaded_layout, which Host compares with the headers the interpreter loaded when a session starts.
+     */
+    constexpr uint64_t live_arena_layout() noexcept
+    {
+        uint64_t hash = 0xcbf29ce484222325ULL;
+        const auto mix = [&hash](uint64_t value) {
+            for (unsigned shift = 0; shift < 64; shift += 8) {
+                hash ^= (value >> shift) & 0xffU;
+                hash *= 0x100000001b3ULL;
+            }
+        };
+
+        mix(LIVE_ARENA_REVISION);
+        mix(sizeof(LiveArenaEntry));
+        mix(alignof(LiveArenaEntry));
+        mix(offsetof(LiveArenaEntry, type));
+        mix(offsetof(LiveArenaEntry, destroy));
+        mix(offsetof(LiveArenaEntry, key));
+        mix(offsetof(LiveArenaEntry, offset));
+        mix(offsetof(LiveArenaEntry, size));
+        mix(offsetof(LiveArenaEntry, state));
+        mix(offsetof(LiveArenaEntry, kind));
+        mix(offsetof(LiveArenaEntry, sequence));
+        mix(sizeof(LiveArenaHeader));
+        mix(LIVE_ARENA_MAX_ENTRIES);
+        mix(LIVE_ARENA_KEY_MAX);
+        mix(LIVE_ARENA_MAX_GENERATIONS);
+        mix(LIVE_ARENA_CLOSED);
+        mix(LIVE_ARENA_CAPACITY);
+        mix(static_cast<uint64_t>(LiveArenaState::Empty));
+        mix(static_cast<uint64_t>(LiveArenaState::Claimed));
+        mix(static_cast<uint64_t>(LiveArenaState::Live));
+        mix(static_cast<uint64_t>(LiveArenaState::Dead));
+        mix(static_cast<uint64_t>(LiveArenaKind::Arena));
+        mix(static_cast<uint64_t>(LiveArenaKind::Shared));
+        mix(static_cast<uint64_t>(LiveArenaKind::Borrowed));
+        return hash;
+    }
+
+    /**
+     * @brief The layout the loaded MayaFluxArena binary was built with, which live_arena_layout gives for the headers it was built from.
+     */
+    MAYAFLUX_ARENA_API uint64_t live_arena_loaded_layout() noexcept;
+
     // =========================================================================
 
     /**

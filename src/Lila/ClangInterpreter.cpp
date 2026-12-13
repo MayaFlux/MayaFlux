@@ -422,6 +422,48 @@ namespace {
         }
     }
 
+    /**
+     * @brief Makes the initializer of an inline variable run before the module's own initializer.
+     *
+     * Clang registers the dynamic initializer of an inline variable or a template static data member as
+     * its own static constructor, tied to the variable, at the default priority. The module's own
+     * constructor, which runs its top level statements, has the same priority, and the ORC runtime runs
+     * equal priorities in no fixed order. So a statement could read the variable before it was
+     * initialized. Giving the tied constructors the priority just before the default runs them first.
+     */
+    void order_inline_initializers(llvm::Module& module)
+    {
+        constexpr uint64_t default_priority = 65535;
+
+        auto* constructors = module.getGlobalVariable("llvm.global_ctors");
+        if (!constructors || !constructors->hasInitializer()) {
+            return;
+        }
+        auto* list = llvm::dyn_cast<llvm::ConstantArray>(constructors->getInitializer());
+        if (!list) {
+            return;
+        }
+
+        std::vector<llvm::Constant*> entries;
+        bool changed = false;
+        for (llvm::Value* operand : list->operands()) {
+            auto* entry = llvm::cast<llvm::ConstantStruct>(operand);
+            auto* priority = llvm::cast<llvm::ConstantInt>(entry->getOperand(0));
+            llvm::Constant* data = entry->getOperand(2);
+            if (!data->isNullValue() && priority->getZExtValue() == default_priority) {
+                entries.push_back(llvm::ConstantStruct::get(entry->getType(),
+                    { llvm::ConstantInt::get(priority->getType(), default_priority - 1), entry->getOperand(1), data }));
+                changed = true;
+            } else {
+                entries.push_back(entry);
+            }
+        }
+
+        if (changed) {
+            constructors->setInitializer(llvm::ConstantArray::get(list->getType(), entries));
+        }
+    }
+
     llvm::Error define_runtime_symbols(llvm::orc::LLJIT& jit)
     {
         jit.getIRTransformLayer().setTransform(
@@ -430,6 +472,7 @@ namespace {
                 module.withModuleDo([](llvm::Module& contents) {
                     reuse_process_variables(contents);
                     route_external_thread_locals(contents);
+                    order_inline_initializers(contents);
                 });
                 return std::move(module);
             });
@@ -775,6 +818,7 @@ bool ClangInterpreter::verify_library_version()
     }
 
     LILA_INFO(Emitter::INTERPRETER, "MayaFluxLib and interpreter headers agree on version " + std::string(library));
+
     return true;
 }
 

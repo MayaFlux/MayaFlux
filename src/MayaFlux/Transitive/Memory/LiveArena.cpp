@@ -18,6 +18,11 @@ namespace internal {
         return g_live_exposure_enabled.load(std::memory_order_relaxed);
     }
 
+    uint64_t live_arena_loaded_layout() noexcept
+    {
+        return live_arena_layout();
+    }
+
     alignas(std::max_align_t) unsigned char g_live_arena_storage[LIVE_ARENA_CAPACITY] {};
     uint32_t g_live_arena_bump {};
     std::shared_ptr<void> g_live_arena_shared_ptrs[LIVE_ARENA_MAX_ENTRIES] {};

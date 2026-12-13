@@ -107,6 +107,29 @@ namespace {
         return {};
     }
 
+    /**
+     * @brief Whether the headers the interpreter loaded and the MayaFluxArena that is loaded agree on the arena layout.
+     *
+     * Live code compiles the arena's inline helpers from the installed headers, so headers and library from different builds
+     * would read and write the directory differently. The interpreter evaluates the header side, so Lila need not know the arena.
+     */
+    Result<void> verify_arena_layout(Lila::Lila& lila)
+    {
+        if (const auto declared = lila.eval(R"(extern "C" unsigned long long host_header_arena_layout() { return MayaFlux::internal::live_arena_layout(); })"); !declared) {
+            return refuse("the interpreter's headers do not declare the live arena layout, so they are missing or older than the loaded MayaFluxArena: " + std::string(declared.error()));
+        }
+
+        const auto header_layout = reinterpret_cast<unsigned long long (*)()>(lila.get_symbol_address("host_header_arena_layout"));
+        if (!header_layout) {
+            return refuse("cannot find the layout function the interpreter just defined for the headers");
+        }
+
+        if (header_layout() != MayaFlux::internal::live_arena_loaded_layout()) {
+            return refuse("the live arena layout of the loaded MayaFluxArena differs from the one the interpreter's headers declare, so they are from different builds");
+        }
+        return {};
+    }
+
     Result<void> run_load(Lila::Lila& lila, const std::string& path)
     {
         if (auto loaded = lila.load_library(path); !loaded) {
@@ -259,7 +282,6 @@ Result<void> start_session(const Lila::Address& where)
     }
 
     auto instance = std::make_shared<Lila::Lila>();
-    instance->add_eval_observer(&dispatch_eval, nullptr);
 
     for (const auto& path : staged[index_of(detail::Stage::IncludePath)]) {
         instance->add_include_path(path);
@@ -285,6 +307,11 @@ Result<void> start_session(const Lila::Address& where)
     if (const auto ready = instance->initialize(true); !ready) {
         return abandon(Failure { .message = "initialization failed: " + std::string(ready.error()), .tried = {} });
     }
+
+    if (auto agreed = verify_arena_layout(*instance); !agreed) {
+        return abandon(std::move(agreed.error()));
+    }
+    instance->add_eval_observer(&dispatch_eval, nullptr);
 
     generation = MayaFlux::live_arena_begin();
     if (generation == 0) {
