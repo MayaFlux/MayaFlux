@@ -46,6 +46,7 @@
 #include <llvm/IR/ReplaceConstant.h>
 
 #include <dlfcn.h>
+#include <link.h>
 #endif
 
 #ifdef MAYAFLUX_COMPILER_MSVC
@@ -253,41 +254,109 @@ namespace {
 namespace {
 
     /**
+     * @brief Where a thread local variable lives, as the dynamic loader's `tls_index`.
+     */
+    struct ThreadLocalIndex {
+        std::size_t module {};
+        std::size_t offset {};
+    };
+
+    /**
+     * @brief Finds the module and the offset inside its thread local block of a variable the process exports.
+     *
+     * Asks the loader once, on the calling thread. The address it returns is
+     * this thread's copy, so it is matched against each module's block for
+     * this thread to get the pair that names the variable on every thread.
+     *
+     * @return The index, or nothing when the process does not export the
+     *         variable or no module's block holds the address.
+     */
+    std::optional<ThreadLocalIndex> locate_thread_local(const std::string& name)
+    {
+        const void* address = dlsym(RTLD_DEFAULT, name.c_str());
+        if (!address) {
+            return std::nullopt;
+        }
+
+        struct Search {
+            const char* address {};
+            std::optional<ThreadLocalIndex> found;
+        } search { static_cast<const char*>(address), std::nullopt };
+
+        dl_iterate_phdr(
+            [](dl_phdr_info* info, std::size_t, void* data) -> int {
+                auto& search = *static_cast<Search*>(data);
+                if (info->dlpi_tls_modid == 0 || !info->dlpi_tls_data) {
+                    return 0;
+                }
+                std::size_t size = 0;
+                for (int i = 0; i < info->dlpi_phnum; ++i) {
+                    if (info->dlpi_phdr[i].p_type == PT_TLS) {
+                        size = info->dlpi_phdr[i].p_memsz;
+                    }
+                }
+                const auto* begin = static_cast<const char*>(info->dlpi_tls_data);
+                if (search.address >= begin && search.address < begin + size) {
+                    search.found = ThreadLocalIndex { info->dlpi_tls_modid, static_cast<std::size_t>(search.address - begin) };
+                    return 1;
+                }
+                return 0;
+            },
+            &search);
+
+        return search.found;
+    }
+
+    /**
      * @brief Makes thread local variables of the process's own libraries reachable from JIT code.
      *
      * The JIT emulates thread local storage, so a variable it only declares is
      * looked up as emulated, and a library's own variable is a native one. For
-     * every such variable that the process exports, each access asks the
-     * dynamic loader for its address on the calling thread instead. A variable
-     * an earlier input defined is not exported by the process, so it stays as
-     * it is.
+     * every such variable that the process exports, the loader is asked once,
+     * here, which module holds it and where, and each access in the JIT code
+     * is a call to the loader's `__tls_get_addr` with that pair. The call is
+     * made by address, because the name belongs to the ORC runtime inside the
+     * JIT. No access takes the
+     * loader's lock, so one on the audio thread never waits for a library
+     * being loaded. A variable an earlier input defined is not exported by
+     * the process, so it stays as it is.
      */
     void route_external_thread_locals(llvm::Module& module)
     {
-        std::vector<llvm::GlobalVariable*> external;
+        std::vector<std::pair<llvm::GlobalVariable*, ThreadLocalIndex>> external;
         for (auto& global : module.globals()) {
-            if (global.isThreadLocal() && global.isDeclaration()
-                && dlsym(RTLD_DEFAULT, global.getName().str().c_str())) {
-                external.push_back(&global);
+            if (global.isThreadLocal() && global.isDeclaration()) {
+                if (const auto index = locate_thread_local(global.getName().str())) {
+                    external.emplace_back(&global, *index);
+                }
             }
         }
         if (external.empty()) {
             return;
         }
 
+        void* tls_get_addr = dlsym(RTLD_DEFAULT, "__tls_get_addr");
+        if (!tls_get_addr) {
+            return;
+        }
+
         llvm::LLVMContext& context = module.getContext();
         auto* pointer = llvm::PointerType::getUnqual(context);
-        auto lookup = module.getOrInsertFunction("dlsym", llvm::FunctionType::get(pointer, { pointer, pointer }, false));
+        auto* word = module.getDataLayout().getIntPtrType(context);
+        auto* index_type = llvm::StructType::get(context, { word, word });
+        auto* lookup_type = llvm::FunctionType::get(pointer, { pointer }, false);
+        auto* lookup = llvm::ConstantExpr::getIntToPtr(
+            llvm::ConstantInt::get(word, reinterpret_cast<std::uintptr_t>(tls_get_addr)), pointer);
 
-        for (auto* global : external) {
+        for (const auto& [global, where] : external) {
             llvm::convertUsersOfConstantsToInstructions(global);
 
-            auto* text = llvm::ConstantDataArray::getString(context, global->getName());
-            auto* name = new llvm::GlobalVariable(module, text->getType(), true, llvm::GlobalValue::PrivateLinkage, text);
+            auto* index = new llvm::GlobalVariable(module, index_type, true, llvm::GlobalValue::PrivateLinkage,
+                llvm::ConstantStruct::get(index_type, { llvm::ConstantInt::get(word, where.module), llvm::ConstantInt::get(word, where.offset) }));
 
             const auto address_before = [&](llvm::Instruction* position) {
                 llvm::IRBuilder<> builder(position);
-                return builder.CreateCall(lookup, { llvm::ConstantPointerNull::get(pointer), name });
+                return builder.CreateCall(lookup_type, lookup, { index });
             };
 
             std::vector<llvm::Instruction*> users;
@@ -315,12 +384,53 @@ namespace {
         }
     }
 
+    /**
+     * @brief Binds the variables an inline function or template defines to the process's copy of them.
+     *
+     * Every image that compiles an inline function with a static local, or an
+     * inline variable, emits its own copy, and the JIT does not unify its
+     * copy with one the process already exports. So live code would see a
+     * second, separate object where the library has one. Every use of such a
+     * definition whose name the process exports is pointed at the process's
+     * variable. The JIT has already claimed the module's symbols by the time
+     * the module is transformed, so the definition stays and nothing uses it.
+     * A static local's guard variable is a definition of the same kind and is
+     * bound the same way, so the two stay together. A name the process does
+     * not export keeps its uses. Thread local variables are left to
+     * route_external_thread_locals.
+     */
+    void reuse_process_variables(llvm::Module& module)
+    {
+        auto* word = module.getDataLayout().getIntPtrType(module.getContext());
+
+        std::vector<std::pair<llvm::GlobalVariable*, void*>> shared;
+        for (auto& global : module.globals()) {
+            if (global.isDeclaration() || global.isThreadLocal() || !global.hasName() || global.getName().starts_with("llvm.")) {
+                continue;
+            }
+            if (!global.hasLinkOnceODRLinkage() && !global.hasWeakODRLinkage()) {
+                continue;
+            }
+            if (void* address = dlsym(RTLD_DEFAULT, global.getName().str().c_str())) {
+                shared.emplace_back(&global, address);
+            }
+        }
+
+        for (const auto& [global, address] : shared) {
+            global->replaceAllUsesWith(llvm::ConstantExpr::getIntToPtr(
+                llvm::ConstantInt::get(word, reinterpret_cast<std::uintptr_t>(address)), global->getType()));
+        }
+    }
+
     llvm::Error define_runtime_symbols(llvm::orc::LLJIT& jit)
     {
         jit.getIRTransformLayer().setTransform(
             [](llvm::orc::ThreadSafeModule module, llvm::orc::MaterializationResponsibility&)
                 -> llvm::Expected<llvm::orc::ThreadSafeModule> {
-                module.withModuleDo(route_external_thread_locals);
+                module.withModuleDo([](llvm::Module& contents) {
+                    reuse_process_variables(contents);
+                    route_external_thread_locals(contents);
+                });
                 return std::move(module);
             });
         return llvm::Error::success();
