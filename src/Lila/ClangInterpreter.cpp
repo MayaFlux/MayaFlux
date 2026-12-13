@@ -315,42 +315,6 @@ namespace {
         }
     }
 
-    /**
-     * @brief An ORC runtime for the host's target under the clang resource directory the flags name, or empty.
-     *
-     * Clang's own lookup (IncrementalExecutorBuilder::UpdateOrcRuntimePathCB) reports success and no path for an
-     * in process executor, so the runtime is looked for here: compiler-rt installs it as lib/<triple>/liborc_rt.a,
-     * or as lib/linux/liborc_rt-<arch>.a in the older layout.
-     */
-    std::string find_orc_runtime(const std::vector<std::string>& flags)
-    {
-        constexpr std::string_view option = "-resource-dir=";
-        std::filesystem::path resource;
-        for (const auto& flag : flags) {
-            if (flag.starts_with(option)) {
-                resource = flag.substr(option.size());
-            }
-        }
-        if (resource.empty()) {
-            return {};
-        }
-
-        const std::string triple = llvm::sys::getDefaultTargetTriple();
-        const std::string arch = llvm::Triple(triple).getArchName().str();
-        const std::array<std::filesystem::path, 2> candidates {
-            resource / "lib" / triple / "liborc_rt.a",
-            resource / "lib" / "linux" / ("liborc_rt-" + arch + ".a"),
-        };
-
-        std::error_code code;
-        for (const auto& candidate : candidates) {
-            if (std::filesystem::exists(candidate, code)) {
-                return candidate.string();
-            }
-        }
-        return {};
-    }
-
     llvm::Error define_runtime_symbols(llvm::orc::LLJIT& jit)
     {
         jit.getIRTransformLayer().setTransform(
@@ -367,23 +331,26 @@ namespace {
 namespace {
 
     /**
-     * @brief The executor Clang should build, or nullptr for its own default.
+     * @brief The executor Clang should build.
      *
-     * Windows replaces the default, to supply its runtime symbols and what
+     * Windows replaces Clang's default, to supply its runtime symbols and what
      * JitExceptions adds. Linux replaces it to reach the thread local
-     * variables of the process's libraries and to set up the ORC runtime's
-     * platform. macOS is served by the default.
+     * variables of the process's libraries. Linux and macOS replace it to set
+     * up the ORC runtime's platform and to reach the JIT at shutdown.
      *
      * @param created Receives the JIT once Clang has made it, so that the
      *        destructors of evaluated code can be run at shutdown.
      */
     std::unique_ptr<clang::IncrementalExecutorBuilder> make_executor_builder(llvm::orc::LLJIT*& created)
     {
-#if defined(MAYAFLUX_PLATFORM_WINDOWS) || defined(MAYAFLUX_PLATFORM_LINUX)
         auto jit_builder = std::make_unique<llvm::orc::LLJITBuilder>();
         jit_builder->setNotifyCreatedCallback([&created](llvm::orc::LLJIT& jit) {
             created = &jit;
+#if defined(MAYAFLUX_PLATFORM_WINDOWS) || defined(MAYAFLUX_PLATFORM_LINUX)
             return define_runtime_symbols(jit);
+#else
+            return llvm::Error::success();
+#endif
         });
 #ifdef MAYAFLUX_PLATFORM_WINDOWS
         JitExceptions::configure(*jit_builder);
@@ -392,10 +359,6 @@ namespace {
         auto builder = std::make_unique<clang::IncrementalExecutorBuilder>();
         builder->JITBuilder = std::move(jit_builder);
         return builder;
-#else
-        static_cast<void>(created);
-        return nullptr;
-#endif
     }
 
     /**
@@ -518,7 +481,7 @@ bool ClangInterpreter::initialize(bool skip_host_library_load)
     llvm::InitializeNativeTargetAsmPrinter();
     llvm::InitializeNativeTargetAsmParser();
 
-    auto assembled = MayaFlux::Platform::SystemConfig::interpreter_flags(m_impl->include_paths);
+    auto assembled = MayaFlux::Platform::SystemConfig::interpreter_flags(m_impl->include_paths, CLANG_VERSION_MAJOR);
     if (!assembled) {
         m_last_error = "Cannot find pch.h in runtime or source locations";
         std::string separator = " (tried: ";
@@ -542,6 +505,7 @@ bool ClangInterpreter::initialize(bool skip_host_library_load)
     }
 
     m_impl->compile_flags = std::move(assembled->flags);
+    const std::filesystem::path resource_dir = assembled->resource_dir;
 
     if (const auto pch = MayaFlux::Platform::SystemConfig::find_interpreter_pch()) {
         if (!m_impl->staged_flags.empty()) {
@@ -570,7 +534,7 @@ bool ClangInterpreter::initialize(bool skip_host_library_load)
 
         clang::IncrementalCompilerBuilder ICB;
         ICB.SetCompilerArgs(args);
-#ifndef MAYAFLUX_PLATFORM_LINUX
+#ifdef MAYAFLUX_PLATFORM_WINDOWS
         static_cast<void>(with_runtime);
 #endif
 
@@ -579,13 +543,27 @@ bool ClangInterpreter::initialize(bool skip_host_library_load)
             return CI.takeError();
         }
 
-#ifdef MAYAFLUX_PLATFORM_LINUX
-        if (with_runtime && executor->JITBuilder) {
-            m_impl->orc_runtime = find_orc_runtime(m_impl->compile_flags);
-            if (m_impl->orc_runtime.empty()) {
-                LILA_INFO(Emitter::INTERPRETER, "No ORC runtime under the clang resource directory, so the JIT keeps its generic platform");
+#if defined(MAYAFLUX_PLATFORM_LINUX) || defined(MAYAFLUX_PLATFORM_MACOS)
+        if (with_runtime) {
+            const auto runtime = MayaFlux::Platform::SystemConfig::find_orc_runtime(resource_dir, llvm::sys::getDefaultTargetTriple());
+            if (!runtime) {
+                LILA_INFO(Emitter::INTERPRETER, resource_dir.empty()
+                        ? "No clang resource directory belongs to this interpreter's clang, so the JIT keeps its generic platform"
+                        : "No ORC runtime under the clang resource directory, so the JIT keeps its generic platform");
+                for (const auto& path : runtime.error().tried) {
+                    LILA_DEBUG(Emitter::INTERPRETER, "Tried " + path.string());
+                }
             } else {
+                m_impl->orc_runtime = runtime->string();
                 executor->JITBuilder->setPlatformSetUp(llvm::orc::ExecutorNativePlatform(m_impl->orc_runtime));
+#ifdef MAYAFLUX_PLATFORM_MACOS
+                auto host = llvm::orc::JITTargetMachineBuilder::detectHost();
+                if (!host) {
+                    return host.takeError();
+                }
+                host->getOptions().EmulatedTLS = false;
+                executor->JITBuilder->setJITTargetMachineBuilder(std::move(*host));
+#endif
             }
         }
 #endif
@@ -952,7 +930,7 @@ void ClangInterpreter::reset()
 
 void ClangInterpreter::finalize()
 {
-#ifdef MAYAFLUX_PLATFORM_LINUX
+#if defined(MAYAFLUX_PLATFORM_LINUX) || defined(MAYAFLUX_PLATFORM_MACOS)
     llvm::orc::LLJIT* jit = std::exchange(m_impl->jit, nullptr);
     if (jit == nullptr) {
         return;

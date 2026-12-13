@@ -10,6 +10,10 @@
 #include <mach-o/dyld.h>
 #endif
 
+#ifdef MAYAFLUX_PLATFORM_LINUX
+#include <link.h>
+#endif
+
 namespace MayaFlux::Platform {
 
 namespace fs = std::filesystem;
@@ -180,6 +184,8 @@ struct InterpreterFlagNote {
 struct InterpreterFlags {
     std::vector<std::string> flags;
     std::vector<InterpreterFlagNote> notes;
+    /** @brief The resource directory the flags name, empty when none belongs to the interpreter's clang. */
+    std::filesystem::path resource_dir;
 };
 
 /**
@@ -221,10 +227,29 @@ public:
      * rest are found on this machine: the clang resource directory, the system and dependency include
      * directories and, on macOS, the SDK.
      *
+     * The resource directory is find_interpreter_resource_dir(). When none belongs to @p clang_major, the one of the
+     * `clang` on PATH is used with a warning, and resource_dir stays empty. The builtin headers of a `clang` on PATH
+     * that is not the interpreter's are left out of the system include directories.
+     *
      * @param include_paths Extra include directories, added after the discovered ones.
+     * @param clang_major CLANG_VERSION_MAJOR of the clang the caller was compiled against.
      * @return The flags in order with what was found while building them, or why pch.h could not be found.
      */
-    static Acquired<InterpreterFlags> interpreter_flags(const std::vector<std::string>& include_paths);
+    static Acquired<InterpreterFlags> interpreter_flags(const std::vector<std::string>& include_paths, unsigned clang_major);
+
+    /**
+     * @brief The resource directory of the clang that runs the interpreter in this process.
+     *
+     * Found at run time in the running process, never taken from the machine that built it. First beside the
+     * libclang-cpp image this process has loaded: clang/<major>, ../lib/clang/<major> or ../lib64/clang/<major>
+     * under its directory. Then the resource directory of the `clang` on PATH, only when its major is
+     * @p clang_major. A candidate counts only when it holds include/stddef.h. Windows links clang statically, so
+     * there only the `clang` on PATH is tried.
+     *
+     * @param clang_major CLANG_VERSION_MAJOR of the clang the caller was compiled against.
+     * @return The directory, or the reason none matched with every path tried.
+     */
+    static Acquired<std::filesystem::path> find_interpreter_resource_dir(unsigned clang_major);
 
     /** @brief The directory of the running executable, or empty when it cannot be found. */
     static std::filesystem::path executable_directory();
@@ -239,6 +264,20 @@ public:
      */
     static std::optional<std::filesystem::path> find_interpreter_pch();
 
+#ifndef MAYAFLUX_PLATFORM_WINDOWS
+    /**
+     * @brief The ORC runtime archive for a target, under the clang resource directory.
+     *
+     * compiler-rt installs it as lib/<triple>/liborc_rt.a, or in the older layout as
+     * lib/linux/liborc_rt-<arch>.a or lib/darwin/liborc_rt_osx.a.
+     *
+     * @param resource_dir The interpreter's resource directory, InterpreterFlags::resource_dir.
+     * @param target_triple The triple the JIT compiles for.
+     * @return The archive, or the reason it was not found with every path tried.
+     */
+    static Acquired<std::filesystem::path> find_orc_runtime(const std::filesystem::path& resource_dir, std::string_view target_triple);
+#endif // MAYAFLUX_PLATFORM_WINDOWS
+
     static std::string resolve_dependency_include(const DependencyHint& hint);
 
 #ifdef MAYAFLUX_PLATFORM_MACOS
@@ -247,6 +286,9 @@ public:
 
 private:
     static std::vector<std::string> get_clang_includes();
+
+    /** @brief The directory of the libclang-cpp image loaded into this process, or nothing. */
+    static std::optional<std::filesystem::path> loaded_clang_library_directory();
 
     static std::vector<std::string> parse_clang_search_paths(const std::string& output);
 
@@ -431,7 +473,7 @@ inline std::string SystemConfig::resolve_dependency_include(const DependencyHint
     return {};
 }
 
-inline Acquired<InterpreterFlags> SystemConfig::interpreter_flags(const std::vector<std::string>& include_paths)
+inline Acquired<InterpreterFlags> SystemConfig::interpreter_flags(const std::vector<std::string>& include_paths, unsigned clang_major)
 {
     using Level = InterpreterFlagNote::Level;
 
@@ -465,16 +507,33 @@ inline Acquired<InterpreterFlags> SystemConfig::interpreter_flags(const std::vec
 
     result.flags.push_back("-I" + pch_dir);
 
-    const std::string resource_dir = get_clang_resource_dir();
-    if (!resource_dir.empty()) {
-        result.flags.push_back("-resource-dir=" + resource_dir);
-        note(Level::Debug, std::string("Using clang resource dir: ") + resource_dir);
+    const std::string path_resource_dir = get_clang_resource_dir();
+    std::string foreign_builtins;
+    if (const auto resource = find_interpreter_resource_dir(clang_major)) {
+        result.resource_dir = *resource;
+        result.flags.push_back("-resource-dir=" + resource->string());
+        note(Level::Debug, "Using clang resource dir: " + resource->string());
+        if (!path_resource_dir.empty() && fs::path(path_resource_dir).lexically_normal() != *resource) {
+            foreign_builtins = (fs::path(path_resource_dir) / "include").lexically_normal().string();
+        }
     } else {
-        result.flags.emplace_back("-resource-dir=/usr/lib/clang/22");
-        note(Level::Warn, "Using default clang resource dir: /usr/lib/clang/22");
+        std::string tried;
+        for (const auto& path : resource.error().tried) {
+            tried += (tried.empty() ? "" : ", ") + path.string();
+        }
+        note(Level::Warn, "No clang resource directory belongs to clang " + std::to_string(clang_major)
+                + (tried.empty() ? std::string {} : " (tried: " + tried + ")"));
+        if (!path_resource_dir.empty()) {
+            result.flags.push_back("-resource-dir=" + path_resource_dir);
+            note(Level::Warn, "Using the resource directory of the clang on PATH, which is another clang: " + path_resource_dir);
+        }
     }
 
     for (const auto& include : get_system_includes()) {
+        if (!foreign_builtins.empty() && fs::path(include).lexically_normal().string() == foreign_builtins) {
+            note(Level::Debug, "Left out the builtin headers of the clang on PATH: " + include);
+            continue;
+        }
         result.flags.push_back("-isystem" + include);
     }
 
@@ -564,6 +623,98 @@ inline std::optional<std::filesystem::path> SystemConfig::find_interpreter_pch()
     }
     return candidate;
 }
+
+inline std::optional<std::filesystem::path> SystemConfig::loaded_clang_library_directory()
+{
+    const auto is_clang_library = [](const fs::path& image) {
+        return image.filename().string().starts_with("libclang-cpp");
+    };
+#if defined(MAYAFLUX_PLATFORM_MACOS)
+    for (uint32_t index = 0, count = _dyld_image_count(); index < count; ++index) {
+        const char* name = _dyld_get_image_name(index);
+        if (name != nullptr && is_clang_library(name)) {
+            return fs::path(name).parent_path();
+        }
+    }
+    return std::nullopt;
+#elif defined(MAYAFLUX_PLATFORM_LINUX)
+    struct Search {
+        decltype(is_clang_library)& matches;
+        std::optional<fs::path> found;
+    } search { .matches = is_clang_library, .found = std::nullopt };
+    dl_iterate_phdr(
+        [](dl_phdr_info* info, size_t, void* data) -> int {
+            auto& state = *static_cast<Search*>(data);
+            if (info->dlpi_name != nullptr && *info->dlpi_name != '\0' && state.matches(info->dlpi_name)) {
+                state.found = fs::path(info->dlpi_name).parent_path();
+                return 1;
+            }
+            return 0;
+        },
+        &search);
+    return search.found;
+#else
+    static_cast<void>(is_clang_library);
+    return std::nullopt;
+#endif
+}
+
+inline Acquired<std::filesystem::path> SystemConfig::find_interpreter_resource_dir(unsigned clang_major)
+{
+    const std::string major = std::to_string(clang_major);
+    const auto holds_builtins = [](const fs::path& directory) {
+        return detail::path_is_regular_file(directory / "include" / "stddef.h");
+    };
+
+    std::vector<fs::path> tried;
+    if (const auto library = loaded_clang_library_directory()) {
+        for (const auto& candidate : { *library / "clang" / major, *library / ".." / "lib" / "clang" / major,
+                 *library / ".." / "lib64" / "clang" / major }) {
+            auto normal = candidate.lexically_normal();
+            if (holds_builtins(normal)) {
+                return normal;
+            }
+            tried.push_back(std::move(normal));
+        }
+    }
+
+    if (const std::string from_path = get_clang_resource_dir(); !from_path.empty()) {
+        const fs::path directory = fs::path(from_path).lexically_normal();
+        const std::string name = directory.filename().string();
+        if (name.substr(0, name.find_first_not_of("0123456789")) == major && holds_builtins(directory)) {
+            return directory;
+        }
+        tried.push_back(directory);
+    }
+
+    return std::unexpected(detail::make_failure(AcquireFailure::Reason::Missing,
+        "clang " + major + " resource directory", std::move(tried)));
+}
+
+#ifndef MAYAFLUX_PLATFORM_WINDOWS
+inline Acquired<std::filesystem::path> SystemConfig::find_orc_runtime(const std::filesystem::path& resource_dir, std::string_view target_triple)
+{
+    if (resource_dir.empty() || target_triple.empty()) {
+        return std::unexpected(detail::make_failure(AcquireFailure::Reason::EmptyRequest, "liborc_rt"));
+    }
+
+    const fs::path lib = resource_dir / "lib";
+#ifdef MAYAFLUX_PLATFORM_MACOS
+    fs::path legacy = lib / "darwin" / "liborc_rt_osx.a";
+#else
+    const std::string arch(target_triple.substr(0, target_triple.find('-')));
+    fs::path legacy = lib / "linux" / ("liborc_rt-" + arch + ".a");
+#endif // MAYAFLUX_PLATFORM_MACOS
+
+    std::vector<fs::path> tried { lib / std::string(target_triple) / "liborc_rt.a", std::move(legacy) };
+    for (const auto& candidate : tried) {
+        if (detail::path_is_regular_file(candidate)) {
+            return candidate;
+        }
+    }
+    return std::unexpected(detail::make_failure(AcquireFailure::Reason::Missing, "liborc_rt", std::move(tried)));
+}
+#endif // MAYAFLUX_PLATFORM_WINDOWS
 
 inline std::vector<std::string> SystemConfig::get_clang_includes()
 {

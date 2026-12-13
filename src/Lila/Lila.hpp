@@ -139,7 +139,7 @@ public:
     void request_shutdown();
 
     /**
-     * @brief Runs the static destructors of evaluated code, on Linux, before the interpreter is released.
+     * @brief Runs the static destructors of evaluated code, on Linux and macOS, before the interpreter is released.
      */
     void finalize();
 

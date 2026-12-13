@@ -71,7 +71,7 @@ public:
     void shutdown();
 
     /**
-     * @brief Runs the static destructors of evaluated code, on Linux.
+     * @brief Runs the static destructors of evaluated code, on Linux and macOS.
      *
      * Call it while the process is running normally and before the interpreter is released. The code that holds
      * them is still mapped afterwards. It does nothing elsewhere, and nothing a second time. It must not run from
