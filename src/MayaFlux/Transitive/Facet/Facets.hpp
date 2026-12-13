@@ -1,11 +1,13 @@
 #pragma once
 
 #include "MayaFlux/Transitive/Memory/FlatMap.hpp"
+#include "MayaFlux/Transitive/Memory/Identity.hpp"
 #include "MayaFlux/Transitive/Reflect/Describe.hpp"
 
 namespace MayaFlux {
 
 namespace detail {
+    /** @brief The object whose address is the identity of one Facet key. */
     struct FacetToken {
     };
 }
@@ -63,21 +65,25 @@ namespace detail {
     };
 
     /**
-     * @brief The object whose address is the key of one member.
+     * @brief The type that stands for one member.
      *
-     * A static data member of a class template, because GCC and Clang mangle
-     * it alike, which a function template's static local is not. The library
-     * and live code can then share one tag per member.
+     * Its identity, not any address of its own, is what names the member.
      */
     template <auto Member>
     struct MemberTag {
-        static constexpr char tag = 0;
     };
 
+    /**
+     * @brief The one address every image uses as the key of a member.
+     *
+     * A library, an executable and live code each compile their own copy of this function, and all of
+     * them are handed the same address, because it comes from the type of MemberTag<Member>.
+     */
     template <auto Member>
     const void* member_identity() noexcept
     {
-        return &MemberTag<Member>::tag;
+        static const void* const identity = internal::canonical_identity(typeid(MemberTag<Member>));
+        return identity;
     }
 }
 

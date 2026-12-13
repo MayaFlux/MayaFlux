@@ -53,6 +53,8 @@ target_precompile_headers(Transitive_Free INTERFACE ${CMAKE_SOURCE_DIR}/cmake/pc
 add_library(MayaFluxArena SHARED
     ${CMAKE_CURRENT_LIST_DIR}/Memory/LiveArena.cpp
     ${CMAKE_CURRENT_LIST_DIR}/Memory/LiveArena.hpp
+    ${CMAKE_CURRENT_LIST_DIR}/Memory/Identity.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/Memory/Identity.hpp
     ${CMAKE_CURRENT_LIST_DIR}/Memory/Persist.cpp
     ${CMAKE_CURRENT_LIST_DIR}/Memory/Persist.hpp
 )
