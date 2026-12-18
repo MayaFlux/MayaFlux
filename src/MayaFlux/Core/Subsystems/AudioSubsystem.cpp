@@ -130,6 +130,10 @@ int AudioSubsystem::process_output(double* output_buffer, unsigned int num_frame
             ? std::min(m_parallel_buffers->channel_count(), num_channels)
             : 0U;
 
+        if (parallel_channels > 0 && !m_parallel_open) {
+            m_parallel_open = m_parallel_buffers->parallel_has_landed(m_parallel_position, parallel_channels);
+        }
+
         for (uint32_t channel = 0; channel < num_channels; channel++) {
             m_handle->buffers.process_channel(channel, num_frames);
             all_network_outputs[channel] = m_handle->nodes.process_audio_networks(num_frames, channel);
@@ -146,9 +150,13 @@ int AudioSubsystem::process_output(double* output_buffer, unsigned int num_frame
                 buffer_data[channel] = channel_data;
             }
 
-            if (channel < parallel_channels) {
-                parallel_data[channel] = m_parallel_buffers->read_channel_block(channel);
+            if (m_parallel_open && channel < parallel_channels) {
+                parallel_data[channel] = m_parallel_buffers->read_channel_block_at(channel, m_parallel_position, num_frames);
             }
+        }
+
+        if (m_parallel_open && parallel_channels > 0) {
+            m_parallel_position += num_frames;
         }
 
         for (size_t i = 0; i < num_frames; ++i) {

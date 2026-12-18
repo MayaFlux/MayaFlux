@@ -297,7 +297,10 @@ void GraphicsSubsystem::process()
     m_handle->buffers.process(1);
 
     if (m_parallel_buffers) {
-        m_parallel_buffers->process(1);
+        const uint32_t most = m_parallel_buffers->parallel_lead_blocks();
+        for (uint32_t made = 0; made < most && m_parallel_buffers->parallel_wants_block(); ++made) {
+            m_parallel_buffers->process(1);
+        }
     }
 
     register_windows_for_processing();
