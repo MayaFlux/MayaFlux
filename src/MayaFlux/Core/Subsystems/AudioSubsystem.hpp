@@ -144,6 +144,8 @@ private:
     SubsystemTokens m_subsystem_tokens; ///< Processing token configuration
     SubsystemProcessingHandle* m_handle; ///< Reference to processing handle
     std::optional<BufferProcessingHandle> m_parallel_buffers; ///< Handle for the accepted AUDIO_PARALLEL token
+    bool m_parallel_open {}; ///< Whether the AUDIO_PARALLEL unit has landed its lead and is heard (audio thread only)
+    uint64_t m_parallel_position {}; ///< Sample position of the AUDIO_PARALLEL unit read next (audio thread only)
 
     bool m_is_ready {}; ///< Subsystem ready state
     bool m_is_paused {}; ///< Subsystem paused state

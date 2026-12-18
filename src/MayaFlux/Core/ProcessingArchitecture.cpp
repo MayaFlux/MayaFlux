@@ -4,6 +4,7 @@
 #include "MayaFlux/Journal/Archivist.hpp"
 
 #include "MayaFlux/Buffers/BufferManager.hpp"
+#include "MayaFlux/Buffers/Root/RootParallelAudioBuffer.hpp"
 #include "MayaFlux/Nodes/NodeGraphManager.hpp"
 
 #include "MayaFlux/Vruta/Scheduler.hpp"
@@ -91,6 +92,71 @@ std::span<const double> BufferProcessingHandle::read_channel_block(uint32_t chan
 {
     ensure_valid();
     return m_manager->get_root_audio_buffer(m_token, channel)->read_block();
+}
+
+std::span<const double> BufferProcessingHandle::read_channel_block_at(uint32_t channel, uint64_t position, uint32_t frames) const
+{
+    ensure_valid();
+    auto root = m_manager->get_root_audio_buffer(m_token, channel);
+    if (auto parallel = std::dynamic_pointer_cast<Buffers::RootParallelAudioBuffer>(root)) {
+        return parallel->read_at(position, frames);
+    }
+    return root->read_block();
+}
+
+bool BufferProcessingHandle::parallel_has_landed(uint64_t position, uint32_t channels) const
+{
+    ensure_valid();
+    if (m_token != Buffers::ProcessingToken::AUDIO_PARALLEL || channels == 0) {
+        return false;
+    }
+
+    const uint64_t lead = static_cast<uint64_t>(m_manager->get_parallel_lead_blocks()) * m_manager->get_buffer_size(m_token);
+
+    for (uint32_t channel = 0; channel < channels; ++channel) {
+        auto parallel = std::dynamic_pointer_cast<Buffers::RootParallelAudioBuffer>(
+            m_manager->get_root_audio_buffer(m_token, channel));
+        if (!parallel || parallel->landed_end() < position + lead) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool BufferProcessingHandle::parallel_wants_block() const
+{
+    ensure_valid();
+    if (m_token != Buffers::ProcessingToken::AUDIO_PARALLEL) {
+        return false;
+    }
+
+    const uint32_t channels = m_manager->get_num_channels(m_token);
+    if (channels == 0) {
+        return false;
+    }
+
+    const uint64_t lead = static_cast<uint64_t>(m_manager->get_parallel_lead_blocks()) * m_manager->get_buffer_size(m_token);
+
+    for (uint32_t channel = 0; channel < channels; ++channel) {
+        auto parallel = std::dynamic_pointer_cast<Buffers::RootParallelAudioBuffer>(
+            m_manager->get_root_audio_buffer(m_token, channel));
+        if (!parallel) {
+            continue;
+        }
+        const uint64_t landed = parallel->landed_end();
+        const uint64_t playhead = parallel->playhead();
+        const uint64_t ahead = landed > playhead ? landed - playhead : 0;
+        if (ahead < lead) {
+            return true;
+        }
+    }
+    return false;
+}
+
+uint32_t BufferProcessingHandle::parallel_lead_blocks() const
+{
+    ensure_valid();
+    return m_manager->get_parallel_lead_blocks();
 }
 
 std::span<double> BufferProcessingHandle::write_channel_data(uint32_t channel)
