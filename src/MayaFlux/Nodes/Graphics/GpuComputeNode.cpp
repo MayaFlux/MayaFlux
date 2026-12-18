@@ -33,6 +33,7 @@ void GpuComputeNode::compute_frame()
 
         const auto result = m_executor->collect_result();
 
+        foundry.release_fence(m_pending_fence);
         m_pending_fence = Portal::Graphics::INVALID_FENCE;
         m_ready = true;
 
