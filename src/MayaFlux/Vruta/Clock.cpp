@@ -51,6 +51,7 @@ FrameClock::FrameClock(uint32_t target_fps)
     , m_start_time(std::chrono::steady_clock::now())
     , m_last_tick_time(std::chrono::steady_clock::now())
     , m_next_frame_time(std::chrono::steady_clock::now())
+    , m_last_measured_time(m_last_tick_time)
     , m_measured_fps(static_cast<double>(target_fps))
 {
     recalculate_frame_duration();
@@ -60,13 +61,20 @@ void FrameClock::tick(uint64_t forced_frames)
 {
     auto now = std::chrono::steady_clock::now();
 
-    uint64_t frames_to_advance = forced_frames > 0 ? forced_frames : calculate_elapsed_frames(now);
-
-    if (frames_to_advance > 0) {
-        m_current_frame.fetch_add(frames_to_advance, std::memory_order_release);
+    if (forced_frames > 0) {
+        m_current_frame.fetch_add(forced_frames, std::memory_order_release);
         update_fps_measurement(now);
         m_last_tick_time = now;
         m_next_frame_time = now + m_frame_duration;
+        return;
+    }
+
+    const uint64_t frames_to_advance = calculate_elapsed_frames(now);
+    if (frames_to_advance > 0) {
+        m_current_frame.fetch_add(frames_to_advance, std::memory_order_release);
+        update_fps_measurement(now);
+        m_last_tick_time += m_frame_duration * static_cast<int64_t>(frames_to_advance);
+        m_next_frame_time = m_last_tick_time + m_frame_duration;
     }
 }
 
@@ -127,6 +135,7 @@ void FrameClock::reset()
     m_start_time = std::chrono::steady_clock::now();
     m_last_tick_time = m_start_time;
     m_next_frame_time = m_start_time;
+    m_last_measured_time = m_start_time;
     m_measured_fps.store(static_cast<double>(m_target_fps), std::memory_order_release);
 }
 
@@ -154,7 +163,7 @@ void FrameClock::set_target_fps(uint32_t new_fps)
 
 void FrameClock::update_fps_measurement(std::chrono::steady_clock::time_point now)
 {
-    auto dt = std::chrono::duration<double>(now - m_last_tick_time).count();
+    auto dt = std::chrono::duration<double>(now - m_last_measured_time).count();
 
     if (dt > 0.0 && dt <= 1.0) {
         double instantaneous_fps = 1.0 / dt;
@@ -164,12 +173,16 @@ void FrameClock::update_fps_measurement(std::chrono::steady_clock::time_point no
 
         m_measured_fps.store(new_measured, std::memory_order_release);
     }
+
+    m_last_measured_time = now;
 }
 
 uint64_t FrameClock::calculate_elapsed_frames(std::chrono::steady_clock::time_point now) const
 {
-    auto time_since_last_tick = now - m_last_tick_time;
-    return static_cast<uint64_t>(time_since_last_tick / m_frame_duration);
+    if (now <= m_last_tick_time) {
+        return 0;
+    }
+    return static_cast<uint64_t>((now - m_last_tick_time) / m_frame_duration);
 }
 
 void FrameClock::recalculate_frame_duration()
