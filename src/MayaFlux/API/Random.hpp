@@ -16,7 +16,9 @@ namespace Kinesis::Stochastic {
  * @param end Upper bound (exclusive)
  * @return Random number with uniform distribution
  *
- * Uses the random number generator from the default engine.
+ * Draws from a generator the calling thread owns, so concurrent callers never
+ * share state and no other helper changes the distribution. Entropy seeded;
+ * get_random_engine() does not seed it.
  */
 MAYAFLUX_API double get_uniform_random(double start = 0, double end = 1);
 
@@ -26,7 +28,7 @@ MAYAFLUX_API double get_uniform_random(double start = 0, double end = 1);
  * @param end Upper bound for scaling
  * @return Random number with gaussian distribution
  *
- * Uses the random number generator from the default engine.
+ * Draws from a generator the calling thread owns, as get_uniform_random does.
  */
 MAYAFLUX_API double get_gaussian_random(double start = 0, double end = 1);
 
@@ -36,7 +38,7 @@ MAYAFLUX_API double get_gaussian_random(double start = 0, double end = 1);
  * @param end Upper bound for scaling
  * @return Random number with exponential distribution
  *
- * Uses the random number generator from the default engine.
+ * Draws from a generator the calling thread owns, as get_uniform_random does.
  */
 MAYAFLUX_API double get_exponential_random(double start = 0, double end = 1);
 
@@ -46,7 +48,7 @@ MAYAFLUX_API double get_exponential_random(double start = 0, double end = 1);
  * @param end Upper bound for scaling
  * @return Random number with poisson distribution
  *
- * Uses the random number generator from the default engine.
+ * Draws from a generator the calling thread owns, as get_uniform_random does.
  */
 MAYAFLUX_API double get_poisson_random(double start = 0, double end = 1);
 
@@ -55,6 +57,7 @@ MAYAFLUX_API double get_poisson_random(double start = 0, double end = 1);
  * @return Reference to the Stochastic engine instance
  *
  * Provides access to the default random engine for advanced usage and configuration.
+ * The get_*_random helpers do not draw from it, so its seed and algorithm are its own.
  */
 MAYAFLUX_API Kinesis::Stochastic::Stochastic& get_random_engine();
 
@@ -64,11 +67,9 @@ MAYAFLUX_API Kinesis::Stochastic::Stochastic& get_random_engine();
  * @param end Upper bound for scaling
  * @return Next value in the Brownian motion sequence
  *
- * Uses the random number generator from the default engine configured for Brownian motion.
- * Successive calls will evolve the internal state of the Brownian motion generator, creating a random walk effect.
- * The "start" parameter can be used to set the initial position of the Brownian motion,
- * while the "end" parameter can be used to scale the output range.
- * The generator will maintain its state across calls, allowing for continuous evolution of the Brownian motion sequence.
+ * Draws from a Brownian generator the calling thread owns. Successive calls on a thread
+ * continue one random walk, whatever other helpers are called between them, reflected at
+ * start and end: the walk begins halfway between them and takes steps of up to 1% of the range.
  */
 MAYAFLUX_API double get_brownian_motion(double start, double end);
 
