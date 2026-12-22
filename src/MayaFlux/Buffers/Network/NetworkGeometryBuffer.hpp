@@ -132,6 +132,9 @@ public:
      * Each processor added here gets its own spans through
      * update_chain_render_range, so one that triangulates mills only its own
      * operator's slice.
+     *
+     * Unlike setup_rendering, this does not take unit_extents from the network:
+     * set it in config when the vertex widths are in position units.
      */
     void add_chain_operator_rendering(const RenderConfig& config);
 
