@@ -37,6 +37,46 @@ namespace {
         }
     }
 
+    std::vector<std::string> user_shader_directories()
+    {
+        std::vector<std::string> directories;
+
+#ifdef MAYAFLUX_PROJECT_SHADER_DIR
+        directories.emplace_back(MAYAFLUX_PROJECT_SHADER_DIR);
+#endif
+
+        directories.insert(directories.end(),
+            { "./shaders", "./data/shaders", "../shaders", "../data/shaders", "data/shaders" });
+
+        if (std::string_view(Config::SHADER_EXAMPLE_DIR).length() > 0) {
+            directories.emplace_back(Config::SHADER_EXAMPLE_DIR);
+        }
+
+        return directories;
+    }
+
+    std::vector<std::string> library_shader_directories()
+    {
+        return {
+            Config::SHADER_BUILD_OUTPUT_DIR,
+            Config::SHADER_INSTALL_DIR,
+            Config::SHADER_SOURCE_DIR
+        };
+    }
+
+    bool names_shader_file(const std::string& content)
+    {
+        if (content.find('\n') != std::string::npos) {
+            return false;
+        }
+
+        std::string extension = std::filesystem::path(content).extension().string();
+        std::ranges::transform(extension, extension.begin(), ::tolower);
+
+        return extension == ".spv"
+            || Core::VKShaderModule::detect_stage_from_extension(content).has_value();
+    }
+
 }
 
 bool ShaderFoundry::initialize(
@@ -461,6 +501,18 @@ ShaderID ShaderFoundry::load_shader(
 
     DetectedSourceType source_type = detect_source_type(content);
 
+    if (source_type == DetectedSourceType::SOURCE_STRING && names_shader_file(content)) {
+        MF_ERROR(Journal::Component::Portal, Journal::Context::ShaderCompilation,
+            "Shader file not found: '{}'", content);
+        for (const auto& directories : { user_shader_directories(), library_shader_directories() }) {
+            for (const auto& directory : directories) {
+                MF_ERROR(Journal::Component::Portal, Journal::Context::ShaderCompilation,
+                    "  searched: {}", directory);
+            }
+        }
+        return INVALID_SHADER;
+    }
+
     std::string cache_key;
     if (source_type == DetectedSourceType::FILE_GLSL || source_type == DetectedSourceType::FILE_SPIRV) {
         cache_key = content;
@@ -643,24 +695,8 @@ std::optional<std::filesystem::path> ShaderFoundry::resolve_shader_path(const st
         return path;
     }
 
-    std::vector<std::string> user_paths;
-
-#ifdef MAYAFLUX_PROJECT_SHADER_DIR
-    user_paths.emplace_back(MAYAFLUX_PROJECT_SHADER_DIR);
-#endif
-
-    user_paths.insert(user_paths.end(),
-        { "./shaders", "./data/shaders", "../shaders", "../data/shaders", "data/shaders" });
-
-    if (std::string_view(Config::SHADER_EXAMPLE_DIR).length() > 0) {
-        user_paths.emplace_back(Config::SHADER_EXAMPLE_DIR);
-    }
-
-    const std::vector<std::string> library_paths = {
-        Config::SHADER_BUILD_OUTPUT_DIR,
-        Config::SHADER_INSTALL_DIR,
-        Config::SHADER_SOURCE_DIR
-    };
+    const auto user_paths = user_shader_directories();
+    const auto library_paths = library_shader_directories();
 
     for (const auto& search_path : user_paths) {
         fs::path full_path = fs::path(search_path) / filepath;
