@@ -174,6 +174,7 @@ void NetworkGeometryBuffer::add_chain_operator_rendering(const RenderConfig& con
 
     std::shared_ptr<RenderProcessor> render;
     apply_render_config(render, resolved_config, ShaderConfig { resolved_config.vertex_shader });
+    tune_mill(render, resolved_config);
 
     get_processing_chain()->add_processor(render, shared_from_this());
     render->set_buffer_vertex_layout(self, Kakshya::VertexLayout::for_lines());
