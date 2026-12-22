@@ -92,7 +92,7 @@ vk::SurfaceKHR VKContext::create_surface(std::shared_ptr<Window> window)
             return nullptr;
         }
 
-        const void* layer = cocoa_window->get_metal_layer();
+        void* layer = cocoa_window->get_metal_layer();
         if (!layer) {
             MF_ERROR(Journal::Component::Core, Journal::Context::GraphicsBackend,
                 "Cannot create surface: null CAMetalLayer");
@@ -110,7 +110,7 @@ vk::SurfaceKHR VKContext::create_surface(std::shared_ptr<Window> window)
 
         VkMetalSurfaceCreateInfoEXT info {};
         info.sType = VK_STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT;
-        info.pLayer = static_cast<const CAMetalLayer*>(layer);
+        info.pLayer = layer;
 
         VkSurfaceKHR c_surface {};
         VkResult result = Parallel::dispatch_main_sync([&]() {
