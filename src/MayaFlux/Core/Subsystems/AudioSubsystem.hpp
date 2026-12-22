@@ -3,6 +3,7 @@
 #include "Subsystem.hpp"
 
 #include "MayaFlux/Core/Backends/Audio/AudioBackend.hpp"
+#include "MayaFlux/Transitive/Memory/SnapshotCell.hpp"
 
 namespace MayaFlux::Registry::Service {
 struct AudioBackendService;
@@ -153,7 +154,7 @@ private:
     std::atomic<bool> m_is_running { false }; ///< Subsystem running state
     std::atomic<int> m_callback_active { 0 }; ///< Active callback counter
 
-    std::atomic<uint32_t> m_next_observer_id { 1 };
+    static inline std::atomic<uint32_t> s_next_observer_id { 1 }; ///< Shared by every instance, so an id is never issued twice
     std::atomic<bool> m_notify_running { false };
 
     alignas(64) std::atomic<const double*> m_snapshot_ptr { nullptr };
@@ -163,23 +164,7 @@ private:
 
     std::thread m_notify_thread;
 
-#ifdef MAYAFLUX_PLATFORM_MACOS
-    // Apple Clang lacks std::atomic<std::shared_ptr<T>> - raw pointer + hazard
-    std::atomic<const ObserverMap*> m_observers_ptr { nullptr };
-
-    static constexpr size_t MAX_OBSERVER_READERS = 8;
-    mutable std::array<std::atomic<const ObserverMap*>, MAX_OBSERVER_READERS> m_obs_hazard_ptrs {};
-    mutable std::atomic<size_t> m_obs_hazard_counter { 0 };
-
-    std::pair<const ObserverMap*, size_t> acquire_observers() const;
-    void release_observers(size_t slot) const;
-    void retire_observers(const ObserverMap* old);
-    std::vector<const ObserverMap*> m_obs_retired;
-#else
-    std::atomic<std::shared_ptr<ObserverMap>> m_observers {
-        std::make_shared<ObserverMap>()
-    };
-#endif
+    Memory::SnapshotCell<ObserverMap> m_observers;
 
     static const SubsystemType m_type = SubsystemType::AUDIO;
 };
