@@ -258,6 +258,9 @@ public:
      *   load_shader("shaders/kernel.comp");              // File
      *   load_shader("shaders/kernel.spv", COMPUTE);      // SPIR-V
      *   load_shader("#version 460\nvoid main(){}", COMPUTE); // Source
+     *
+     * A single line ending in .spv or a stage extension is a file name, never
+     * source. If no such file is found the directories searched are logged.
      */
     ShaderID load_shader(
         const std::string& content,
