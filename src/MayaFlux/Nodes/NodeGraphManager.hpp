@@ -3,6 +3,8 @@
 #include "NodeSpec.hpp"
 #include "RootNode.hpp"
 
+#include "MayaFlux/Transitive/Memory/SnapshotCell.hpp"
+
 namespace MayaFlux::Nodes {
 
 using TokenChannelProcessor = std::function<std::vector<double>(RootNode*, uint32_t)>;
@@ -496,18 +498,19 @@ private:
     std::unordered_set<std::shared_ptr<Network::NodeNetwork>> m_network_registry;
 
     /**
-     * @brief Audio-sink networks
-     * Only populated for networks with OutputMode::AUDIO_SINK
+     * @brief Audio networks, for OutputMode::AUDIO_SINK and AUDIO_COMPUTE
+     *
+     * Walked by the audio thread while other threads add and remove, so every
+     * change publishes a new snapshot and a walk finishes on the one it began with.
      */
-    std::unordered_map<ProcessingToken,
-        std::vector<std::shared_ptr<Network::NodeNetwork>>>
+    Memory::SnapshotCell<std::unordered_map<ProcessingToken, std::vector<std::shared_ptr<Network::NodeNetwork>>>>
         m_audio_networks;
 
     /**
      * @brief Non-audio networks (token-level processing)
-     * For NONE, GRAPHICS_BIND, CUSTOM output modes
+     * For NONE, GRAPHICS_BIND, CUSTOM output modes. Held as m_audio_networks is.
      */
-    std::unordered_map<ProcessingToken, std::vector<std::shared_ptr<Network::NodeNetwork>>>
+    Memory::SnapshotCell<std::unordered_map<ProcessingToken, std::vector<std::shared_ptr<Network::NodeNetwork>>>>
         m_token_networks;
 
     /**
