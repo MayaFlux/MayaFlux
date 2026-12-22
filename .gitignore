@@ -30,7 +30,7 @@ compile_commands.json
 # User resources (not tracked)
 res/
 mayaflux.json
-planning/
+planning
 requests/
 data/out/
 data/log/

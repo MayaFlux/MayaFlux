@@ -777,9 +777,17 @@ void BackendWindowHandler::capture_frame(WindowRenderContext& ctx)
         auto req = dev.getImageMemoryRequirements(slot.image);
         vk::MemoryAllocateInfo mai {};
         mai.allocationSize = req.size;
-        mai.memoryTypeIndex = m_resource_manager->find_memory_type(
-            req.memoryTypeBits,
-            vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
+
+        vk::MemoryPropertyFlags wanted = vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent;
+        const auto cached = wanted | vk::MemoryPropertyFlagBits::eHostCached;
+        const auto memory = m_context.get_physical_device().getMemoryProperties();
+        for (uint32_t i = 0; i < memory.memoryTypeCount; ++i) {
+            if ((req.memoryTypeBits & (1U << i)) && (memory.memoryTypes[i].propertyFlags & cached) == cached) {
+                wanted = cached;
+                break;
+            }
+        }
+        mai.memoryTypeIndex = m_resource_manager->find_memory_type(req.memoryTypeBits, wanted);
 
         slot.mem = dev.allocateMemory(mai);
         dev.bindImageMemory(slot.image, slot.mem, 0);

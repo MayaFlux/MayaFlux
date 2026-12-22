@@ -246,6 +246,8 @@ struct MAYAFLUX_API DisplayService {
      * frame, receiving the published frame buffer, its width and height, and
      * the swapchain format as uint32_t. Fires only for capture-enabled
      * windows. The observer must not block; post to a queue for further work.
+     * The buffer is shared with the other observers and with a recording, so an
+     * observer must not modify it.
      *
      * Requires the window's capture state to exist, which it does once the
      * window has completed its first captured frame. Returns 0 if capture is

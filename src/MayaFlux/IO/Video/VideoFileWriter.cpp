@@ -152,7 +152,7 @@ bool VideoFileWriter::record(const std::shared_ptr<Core::Window>& window,
                 return;
 
             post(RawFrame {
-                .pixels = std::vector<uint8_t>(buf->begin(), buf->end()),
+                .pixels = buf,
                 .width = w,
                 .height = h });
         });
@@ -259,7 +259,7 @@ void VideoFileWriter::write(const uint8_t* pixels, size_t size)
     if (!m_open.load(std::memory_order_acquire) || !pixels || size == 0)
         return;
     post(RawFrame {
-        .pixels = std::vector<uint8_t>(pixels, pixels + size),
+        .pixels = std::make_shared<std::vector<uint8_t>>(pixels, pixels + size),
         .width = m_width,
         .height = m_height });
 }
@@ -269,7 +269,7 @@ void VideoFileWriter::write(std::span<const uint8_t> pixels)
     if (!m_open.load(std::memory_order_acquire) || pixels.empty())
         return;
     post(RawFrame {
-        .pixels = std::vector<uint8_t>(pixels.begin(), pixels.end()),
+        .pixels = std::make_shared<std::vector<uint8_t>>(pixels.begin(), pixels.end()),
         .width = m_width,
         .height = m_height });
 }
@@ -293,7 +293,7 @@ void VideoFileWriter::write(const std::shared_ptr<Kakshya::TextureContainer>& co
     }
 
     post(RawFrame {
-        .pixels = std::vector<uint8_t>(span.begin(), span.end()),
+        .pixels = std::make_shared<std::vector<uint8_t>>(span.begin(), span.end()),
         .width = container->get_width(),
         .height = container->get_height() });
 }
@@ -317,7 +317,7 @@ void VideoFileWriter::write(const std::shared_ptr<Kakshya::VideoStreamContainer>
     }
 
     post(RawFrame {
-        .pixels = std::vector<uint8_t>(span.begin(), span.end()),
+        .pixels = std::make_shared<std::vector<uint8_t>>(span.begin(), span.end()),
         .width = container->get_width(),
         .height = container->get_height() });
 }
@@ -413,7 +413,7 @@ void VideoFileWriter::worker_loop(const std::string& filepath,
             using T = std::decay_t<decltype(cmd)>;
 
             if constexpr (std::is_same_v<T, RawFrame>) {
-                if (!enc.encode_frame(cmd.pixels.data(), cmd.pixels.size(),
+                if (!enc.encode_frame(cmd.pixels->data(), cmd.pixels->size(),
                         cmd.width, cmd.height, mux)) {
                     set_error(enc.last_error());
                     frames_ok = false;
