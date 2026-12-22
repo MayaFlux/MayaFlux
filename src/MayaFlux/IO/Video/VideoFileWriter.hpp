@@ -116,7 +116,7 @@ public:
 
 private:
     struct RawFrame {
-        std::vector<uint8_t> pixels;
+        std::shared_ptr<const std::vector<uint8_t>> pixels;
         uint32_t width {};
         uint32_t height {};
     };
