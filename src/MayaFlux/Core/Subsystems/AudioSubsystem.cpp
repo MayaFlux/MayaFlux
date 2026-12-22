@@ -46,10 +46,6 @@ void AudioSubsystem::initialize(SubsystemProcessingHandle& handle)
     register_backend_service();
     m_notify_running.store(true, std::memory_order_release);
 
-#ifdef MAYAFLUX_PLATFORM_MACOS
-    m_observers_ptr.store(new ObserverMap(), std::memory_order_release);
-#endif
-
     m_notify_thread = std::thread(&AudioSubsystem::notify_loop, this);
     m_is_ready = true;
 }
@@ -269,53 +265,13 @@ void AudioSubsystem::register_backend_service()
 
     svc->register_output_observer = [this](
                                         std::function<void(const double*, uint32_t)> cb) -> uint32_t {
-        uint32_t id = m_next_observer_id.fetch_add(1, std::memory_order_relaxed);
-#ifdef MAYAFLUX_PLATFORM_MACOS
-        const ObserverMap* current = m_observers_ptr.load(std::memory_order_acquire);
-        const ObserverMap* next;
-        do {
-            auto* copy = new ObserverMap(*current);
-            (*copy)[id] = cb;
-            next = copy;
-        } while (!m_observers_ptr.compare_exchange_weak(
-            current, next,
-            std::memory_order_release, std::memory_order_acquire));
-        retire_observers(current);
-#else
-        auto current = m_observers.load(std::memory_order_acquire);
-        std::shared_ptr<ObserverMap> next;
-        do {
-            next = std::make_shared<ObserverMap>(*current);
-            (*next)[id] = cb;
-        } while (!m_observers.compare_exchange_weak(
-            current, next,
-            std::memory_order_release, std::memory_order_acquire));
-#endif
+        const uint32_t id = s_next_observer_id.fetch_add(1, std::memory_order_relaxed);
+        m_observers.update([id, &cb](ObserverMap& map) { map[id] = cb; });
         return id;
     };
 
     svc->unregister_output_observer = [this](uint32_t id) {
-#ifdef MAYAFLUX_PLATFORM_MACOS
-        const ObserverMap* current = m_observers_ptr.load(std::memory_order_acquire);
-        const ObserverMap* next;
-        do {
-            auto* copy = new ObserverMap(*current);
-            copy->erase(id);
-            next = copy;
-        } while (!m_observers_ptr.compare_exchange_weak(
-            current, next,
-            std::memory_order_release, std::memory_order_acquire));
-        retire_observers(current);
-#else
-        auto current = m_observers.load(std::memory_order_acquire);
-        std::shared_ptr<ObserverMap> next;
-        do {
-            next = std::make_shared<ObserverMap>(*current);
-            next->erase(id);
-        } while (!m_observers.compare_exchange_weak(
-            current, next,
-            std::memory_order_release, std::memory_order_acquire));
-#endif
+        m_observers.update([id](ObserverMap& map) { return map.erase(id) > 0; });
     };
 
     m_audio_backend_service = svc;
@@ -342,61 +298,12 @@ void AudioSubsystem::notify_loop()
         if (!ptr || sz == 0)
             continue;
 
-#ifdef MAYAFLUX_PLATFORM_MACOS
-        auto [obs, slot] = acquire_observers();
-        if (obs) {
-            for (auto& [id, cb] : *obs)
+        if (const auto observers = m_observers.read()) {
+            for (const auto& [id, cb] : *observers)
                 cb(ptr, sz);
         }
-        release_observers(slot);
-#else
-        auto obs = m_observers.load(std::memory_order_acquire);
-        for (auto& [id, cb] : *obs)
-            cb(ptr, sz);
-#endif
     }
 }
-
-#ifdef MAYAFLUX_PLATFORM_MACOS
-std::pair<const AudioSubsystem::ObserverMap*, size_t>
-AudioSubsystem::acquire_observers() const
-{
-    size_t slot = m_obs_hazard_counter.fetch_add(1, std::memory_order_relaxed)
-        % MAX_OBSERVER_READERS;
-    const ObserverMap* current;
-    do {
-        current = m_observers_ptr.load(std::memory_order_acquire);
-        m_obs_hazard_ptrs[slot].store(current, std::memory_order_release);
-    } while (current != m_observers_ptr.load(std::memory_order_acquire));
-    return { current, slot };
-}
-
-void AudioSubsystem::release_observers(size_t slot) const
-{
-    m_obs_hazard_ptrs[slot].store(nullptr, std::memory_order_release);
-}
-
-void AudioSubsystem::retire_observers(const ObserverMap* old)
-{
-    m_obs_retired.push_back(old);
-    auto it = m_obs_retired.begin();
-    while (it != m_obs_retired.end()) {
-        bool referenced = false;
-        for (size_t i = 0; i < MAX_OBSERVER_READERS; ++i) {
-            if (m_obs_hazard_ptrs[i].load(std::memory_order_acquire) == *it) {
-                referenced = true;
-                break;
-            }
-        }
-        if (!referenced) {
-            delete *it;
-            it = m_obs_retired.erase(it);
-        } else {
-            ++it;
-        }
-    }
-}
-#endif
 
 void AudioSubsystem::start()
 {
@@ -490,9 +397,7 @@ void AudioSubsystem::shutdown()
 
     m_audio_backend_service.reset();
 
-#ifdef MAYAFLUX_PLATFORM_MACOS
-    delete m_observers_ptr.exchange(nullptr, std::memory_order_acq_rel);
-#endif
+    m_observers.reset();
 
     m_is_ready = false;
 }
