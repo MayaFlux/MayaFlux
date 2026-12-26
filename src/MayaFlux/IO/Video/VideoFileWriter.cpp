@@ -2,6 +2,7 @@
 
 #include "MayaFlux/IO/CodecContext/FFmpegMuxContext.hpp"
 #include "MayaFlux/IO/CodecContext/VideoEncodeContext.hpp"
+#include "MayaFlux/IO/FileWriter.hpp"
 
 #include "MayaFlux/Buffers/Textures/TextureBuffer.hpp"
 
@@ -19,6 +20,7 @@
 #include "MayaFlux/Journal/Archivist.hpp"
 
 extern "C" {
+#include <libavformat/avformat.h>
 #include <libavutil/pixfmt.h>
 }
 
@@ -71,25 +73,14 @@ namespace {
 // =========================================================================
 
 VideoFileWriter::VideoFileWriter()
-    : m_queue(std::make_unique<Memory::LockFreeQueue<WorkItem, k_queue_capacity>>())
+    : m_state(std::make_shared<State>())
 {
 }
 
 VideoFileWriter::~VideoFileWriter()
 {
-    if (m_observer_id.load(std::memory_order_acquire) != 0) {
-        stop_recording().get();
-    } else if (m_open.load(std::memory_order_acquire) && !m_closing.load(std::memory_order_acquire)) {
-        auto fut = close();
-        if (fut.wait_for(std::chrono::seconds(5)) == std::future_status::timeout) {
-            MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
-                "VideoFileWriter destructor timed out; worker detached, file may be incomplete");
-            m_worker.detach();
-            return;
-        }
-    }
-    if (m_worker.joinable())
-        m_worker.join();
+    detach_capture();
+    m_state->closing.store(true, std::memory_order_release);
 }
 
 // =========================================================================
@@ -114,7 +105,11 @@ bool VideoFileWriter::record(const std::shared_ptr<Core::Window>& window,
     }
 
     if (m_observer_id.load(std::memory_order_acquire) != 0)
-        stop_recording().get();
+        stop_recording();
+
+    if (m_state->used && (!is_open() || m_state->closing.load(std::memory_order_acquire))) {
+        m_state = std::make_shared<State>();
+    }
 
     m_capture_filepath = filepath;
     m_capture_frame_rate = frame_rate;
@@ -180,7 +175,7 @@ void VideoFileWriter::on_captured_frame(const std::shared_ptr<std::vector<uint8_
         }
     }
 
-    if (!m_open.load(std::memory_order_acquire))
+    if (!is_open())
         return;
 
     post(RawFrame {
@@ -232,49 +227,56 @@ bool VideoFileWriter::open(const std::string& filepath,
     AVPixelFormat src_pixel_format,
     AVCodecID explicit_codec)
 {
-    if (m_open.load(std::memory_order_acquire)) {
+    if (is_open() && !m_state->closing.load(std::memory_order_acquire)) {
         set_error("open() called while already open");
         return false;
     }
 
-    if (m_worker.joinable())
-        m_worker.join();
-    while (m_queue->pop()) { }
+    if (width == 0 || height == 0 || frame_rate <= 0.0) {
+        set_error("open: no size or no frame rate");
+        return false;
+    }
 
+    const auto resolved = resolve_write_path(filepath);
+    if (!av_guess_format(nullptr, resolved.c_str(), nullptr)) {
+        set_error("open: no format for '" + resolved + "'");
+        return false;
+    }
+
+    std::error_code ec;
+    const auto folder = std::filesystem::path(resolved).parent_path();
+    if (!folder.empty() && !std::filesystem::is_directory(folder, ec)) {
+        set_error("open: no folder for '" + resolved + "'");
+        return false;
+    }
+
+    if (m_state->used) {
+        m_state = std::make_shared<State>();
+    }
     m_width = width;
     m_height = height;
     m_src_fmt = src_pixel_format;
-    m_close_promise = std::promise<bool> {};
-    m_closing.store(false, std::memory_order_release);
+    m_state->used = true;
+    m_state->open.store(true, std::memory_order_release);
 
-    m_worker = std::thread(&VideoFileWriter::worker_loop, this,
-        filepath, width, height, frame_rate, src_pixel_format, explicit_codec);
+    std::thread(&VideoFileWriter::worker_loop, m_state,
+        resolved, width, height, frame_rate, src_pixel_format, explicit_codec)
+        .detach();
 
-    constexpr int k_spin_ms = 500;
-    constexpr int k_sleep_us = 500;
-    for (int i = 0; i < (k_spin_ms * 1000 / k_sleep_us); ++i) {
-        if (m_open.load(std::memory_order_acquire))
-            return true;
-        std::this_thread::sleep_for(std::chrono::microseconds(k_sleep_us));
-    }
-
-    m_closing.store(true, std::memory_order_release);
-    if (m_worker.joinable())
-        m_worker.join();
-    return false;
+    return true;
 }
 
 std::future<bool> VideoFileWriter::close()
 {
     detach_capture();
 
-    if (!m_worker.joinable() || m_closing.exchange(true, std::memory_order_acq_rel)) {
+    if (!m_state->used || m_state->closing.exchange(true, std::memory_order_acq_rel)) {
         std::promise<bool> refused;
         refused.set_value(false);
         return refused.get_future();
     }
 
-    return m_close_promise.get_future();
+    return m_state->answer.get_future();
 }
 
 // =========================================================================
@@ -283,7 +285,7 @@ std::future<bool> VideoFileWriter::close()
 
 void VideoFileWriter::write(const uint8_t* pixels, size_t size)
 {
-    if (!m_open.load(std::memory_order_acquire) || !pixels || size == 0)
+    if (!is_open() || !pixels || size == 0)
         return;
     post(RawFrame {
         .pixels = std::make_shared<std::vector<uint8_t>>(pixels, pixels + size),
@@ -293,7 +295,7 @@ void VideoFileWriter::write(const uint8_t* pixels, size_t size)
 
 void VideoFileWriter::write(std::span<const uint8_t> pixels)
 {
-    if (!m_open.load(std::memory_order_acquire) || pixels.empty())
+    if (!is_open() || pixels.empty())
         return;
     post(RawFrame {
         .pixels = std::make_shared<std::vector<uint8_t>>(pixels.begin(), pixels.end()),
@@ -308,7 +310,7 @@ void VideoFileWriter::write(std::span<const uint8_t> pixels)
 void VideoFileWriter::write(const std::shared_ptr<Kakshya::TextureContainer>& container,
     uint32_t layer)
 {
-    if (!m_open.load(std::memory_order_acquire) || !container)
+    if (!is_open() || !container)
         return;
 
     auto span = container->pixel_bytes(layer);
@@ -332,7 +334,7 @@ void VideoFileWriter::write(const std::shared_ptr<Kakshya::TextureContainer>& co
 void VideoFileWriter::write(const std::shared_ptr<Kakshya::VideoStreamContainer>& container,
     uint64_t frame_index)
 {
-    if (!m_open.load(std::memory_order_acquire) || !container)
+    if (!is_open() || !container)
         return;
 
     auto span = container->get_frame_pixels(frame_index);
@@ -355,7 +357,7 @@ void VideoFileWriter::write(const std::shared_ptr<Kakshya::VideoStreamContainer>
 
 void VideoFileWriter::write(const std::shared_ptr<Buffers::TextureBuffer>& buffer)
 {
-    if (!m_open.load(std::memory_order_acquire) || !buffer)
+    if (!is_open() || !buffer)
         return;
 
     if (buffer->get_pixel_data().empty() && !buffer->has_texture()) {
@@ -373,26 +375,27 @@ void VideoFileWriter::write(const std::shared_ptr<Buffers::TextureBuffer>& buffe
 
 std::string VideoFileWriter::last_error() const
 {
-    std::lock_guard lock(m_error_mutex);
-    return m_last_error;
+    std::lock_guard lock(m_state->error_mutex);
+    return m_state->error;
 }
 
 void VideoFileWriter::set_error(std::string msg)
 {
-    std::lock_guard lock(m_error_mutex);
-    m_last_error = std::move(msg);
+    std::lock_guard lock(m_state->error_mutex);
+    m_state->error = std::move(msg);
 }
 
 bool VideoFileWriter::post(const WorkItem& item)
 {
-    return !m_closing.load(std::memory_order_acquire) && m_queue->push(item);
+    return !m_state->closing.load(std::memory_order_acquire) && m_state->queue->push(item);
 }
 
 // =========================================================================
 // Worker loop
 // =========================================================================
 
-void VideoFileWriter::worker_loop(const std::string& filepath,
+void VideoFileWriter::worker_loop(const std::shared_ptr<State>& state,
+    const std::string& filepath,
     uint32_t width,
     uint32_t height,
     double frame_rate,
@@ -402,10 +405,21 @@ void VideoFileWriter::worker_loop(const std::string& filepath,
     FFmpegMuxContext mux;
     VideoEncodeContext enc;
 
-    auto fail = [&](std::string msg) {
-        set_error(std::move(msg));
-        m_open.store(false, std::memory_order_release);
-        m_close_promise.set_value(false);
+    const auto set_error = [&state](std::string msg) {
+        std::lock_guard lock(state->error_mutex);
+        state->error = std::move(msg);
+    };
+
+    const auto finish = [&state](bool ok) {
+        state->open.store(false, std::memory_order_release);
+        state->answer.set_value(ok);
+    };
+
+    const auto fail = [&](const std::string& msg) {
+        set_error(msg);
+        MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
+            "[VideoFileWriter] '{}': {}", filepath, msg);
+        finish(false);
     };
 
     if (!mux.open(filepath)) {
@@ -421,8 +435,6 @@ void VideoFileWriter::worker_loop(const std::string& filepath,
         return;
     }
 
-    m_open.store(true, std::memory_order_release);
-
     MF_INFO(Journal::Component::IO, Journal::Context::FileIO,
         "[VideoFileWriter] worker started: '{}' {}x{} @{:.3f}fps",
         filepath, width, height, frame_rate);
@@ -430,8 +442,8 @@ void VideoFileWriter::worker_loop(const std::string& filepath,
     bool frames_ok = true;
 
     while (true) {
-        const bool closing = m_closing.load(std::memory_order_acquire);
-        auto item_opt = m_queue->pop();
+        const bool closing = state->closing.load(std::memory_order_acquire);
+        auto item_opt = state->queue->pop();
         if (!item_opt) {
             if (closing)
                 break;
@@ -514,8 +526,7 @@ void VideoFileWriter::worker_loop(const std::string& filepath,
     const bool ok = frames_ok && drained;
 
     mux.close();
-    m_open.store(false, std::memory_order_release);
-    m_close_promise.set_value(ok);
+    finish(ok);
 
     MF_INFO(Journal::Component::IO, Journal::Context::FileIO,
         "[VideoFileWriter] worker finished: '{}' status={}",
