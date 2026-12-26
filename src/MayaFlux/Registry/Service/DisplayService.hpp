@@ -243,7 +243,7 @@ struct MAYAFLUX_API DisplayService {
      * @brief Register a per-frame observer for a window's captured frames.
      *
      * The observer fires on the window's readback thread once per captured
-     * frame, receiving the published frame buffer, its width and height, and
+     * frame, in the order the frames were presented, receiving the published frame buffer, its width and height, and
      * the swapchain format as uint32_t. Fires only for capture-enabled
      * windows. The observer must not block; post to a queue for further work.
      * The buffer is shared with the other observers and with a recording, so an
