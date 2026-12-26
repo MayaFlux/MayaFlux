@@ -101,17 +101,19 @@ void BufferManager::process_channel(
         root_buffer->set_node_output(node_output_data);
     }
 
+    const auto channel_chain = unit.get_chain(channel);
     for (auto& child : root_buffer->get_child_buffers()) {
         if (child->needs_default_processing()) {
             child->process_default();
         }
 
-        if (auto processing_chain = child->get_processing_chain()) {
-            if (child->has_data_for_cycle()) {
-                processing_chain->process_complete(child);
-            }
+        const auto own_chain = child->get_processing_chain();
+        if (own_chain && child->has_data_for_cycle()) {
+            own_chain->process_complete(child);
         }
-        unit.get_chain(channel)->process_complete(child);
+        if (own_chain != channel_chain) {
+            channel_chain->process_complete(child);
+        }
     }
 
     root_buffer->process_default();
