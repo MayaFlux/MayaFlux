@@ -318,6 +318,11 @@ struct ConnectedComponentsParams {
  * max_points_per_contour bounds each trace; zero imposes no caller point
  * limit. The GPU additionally applies its storage capacities.
  *
+ * On the GPU max_points_per_contour is also the room each traced contour takes
+ * among the point records, those min_area then drops included, and the step waits
+ * for the device. export_contours_buffer adds buffer handles to the result; the
+ * contours are downloaded either way.
+ *
  * as_image replaces structured contours with white closed boundaries on an
  * opaque black background. CPU returns host RGBA pixels in pixel_image with
  * their dimensions; GPU returns a device image in

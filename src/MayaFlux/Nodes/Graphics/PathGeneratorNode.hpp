@@ -14,6 +14,8 @@ namespace MayaFlux::Nodes::GpuSync {
  * 2. Incremental freehand drawing (append-only strokes with smoothing on completion)
  *
  * Both modes use Catmull-Rom or other interpolation methods to generate smooth curves.
+ * A spline mode needs four control points and draws from the second to the second
+ * last; LINEAR draws every one.
  * Produces LINE_STRIP topology output.
  *
  * Philosophy:
@@ -129,10 +131,11 @@ public:
 
     /**
      * @brief Set all control points with full LineVertex data
-     * @param vertices Vector of LineVertex data (ordered newest to oldest)
+     * @param vertices Control points, oldest first.
      *
-     * Clears existing history and fills buffer with new vertices.
-     * If vertices.size() > capacity, only most recent vertices kept.
+     * Clears existing history and fills buffer with new vertices. Over
+     * max_control_points only the last ones given are kept, and each such call
+     * logs a warning.
      */
     void set_control_points(const std::vector<LineVertex>& vertices);
 

@@ -25,17 +25,17 @@ struct MAYAFLUX_API GraphicsBackendInfo {
     bool enable_validation = false;
 #endif
 
-    /** @brief Enable GPU debug markers (for profiling tools) */
+    /** @brief Enable GPU debug markers (for profiling tools). Has no effect. */
     bool enable_debug_markers = false;
 
     /** @brief Device features a Vulkan device must provide */
     struct RequiredFeatures {
-        bool compute_shaders = true;
+        bool compute_shaders = true; ///< Has no effect.
         bool geometry_shaders = false;
         bool tessellation_shaders = false;
         bool multi_viewport = false;
         bool sampler_anisotropy = true;
-        bool fill_mode_non_solid = false;
+        bool fill_mode_non_solid = false; ///< Has no effect.
     };
 
     /** @brief Required device features (Vulkan-specific) */
@@ -79,14 +79,14 @@ struct MAYAFLUX_API GraphicsBackendInfo {
     /** @brief Treat an unmatched selector as fatal rather than falling back to scoring. */
     bool strict_device_selection = false;
 
-    /** @brief Memory allocation strategy */
+    /** @brief Memory allocation strategy. Has no effect. */
     enum class MemoryStrategy : uint8_t {
         CONSERVATIVE, ///< Minimize allocations
         BALANCED, ///< Balance speed and memory
         AGGRESSIVE ///< Maximize performance
     } memory_strategy = MemoryStrategy::BALANCED;
 
-    /** @brief Command buffer pooling strategy */
+    /** @brief Command buffer pooling strategy. Has no effect. */
     enum class CommandPooling : uint8_t {
         PER_THREAD, ///< One pool per thread
         SHARED, ///< Shared pool
@@ -99,7 +99,7 @@ struct MAYAFLUX_API GraphicsBackendInfo {
     /** @brief Enable transfer queue (separate from graphics) */
     bool enable_transfer_queue = false;
 
-    /** @brief Shader compilation strategy */
+    /** @brief Shader compilation strategy. Has no effect. */
     enum class ShaderCompilation : uint8_t {
         RUNTIME, ///< Compile at runtime
         PRECOMPILED, ///< Use pre-compiled SPIR-V
@@ -121,7 +121,7 @@ MF_DESCRIBE(GraphicsBackendInfo)
  * @struct GraphicsResourceLimits
  * @brief Resource limits and budgets for graphics subsystem
  *
- * Prevents runaway resource usage, similar to audio buffer limits.
+ * No setting in it has an effect.
  */
 struct MAYAFLUX_API GraphicsResourceLimits {
     /** @brief Maximum number of concurrent windows */
@@ -208,16 +208,16 @@ struct MAYAFLUX_API GraphicsSurfaceInfo {
     /** @brief Default number of swapchain images (double/triple buffering) */
     uint32_t image_count = 3;
 
-    /** @brief Enable region-based processing by default */
+    /** @brief Enable region-based processing by default. Has no effect. */
     bool enable_regions = true;
 
-    /** @brief Maximum regions per window container */
+    /** @brief Maximum regions per window container. Has no effect. */
     uint32_t max_regions_per_window = 256;
 
     /** @brief Enable HDR output if available */
     bool enable_hdr {};
 
-    /** @brief Measure and report actual frame times */
+    /** @brief Measure and report actual frame times. Has no effect. */
     bool measure_frame_time {};
 
     /** @brief Backend-specific configuration parameters */

@@ -316,6 +316,9 @@ public:
      * render processor is not yet created, the texture will be bound on
      * creation if the default_texture_binding matches. The buffer holds the
      * image until it is replaced or the buffer ends.
+     *
+     * With the library's textured shaders, triangles show the image's colour and
+     * not the vertex colour; points and lines are tinted by the vertex colour.
      */
     void bind_diffuse_texture(
         std::shared_ptr<Core::VKImage> image,

@@ -183,7 +183,8 @@ public:
      * @brief Replace every control point, in extract_vertices() order, keeping the paths.
      * @param vertices One vertex per control point across all paths.
      *
-     * When the count differs from the current total this falls back to initialize().
+     * When the count differs from the current total this falls back to
+     * initialize(), which clears every path and makes one from @p vertices.
      */
     void set_vertices(const std::vector<LineVertex>& vertices);
 

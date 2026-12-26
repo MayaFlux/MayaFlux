@@ -37,9 +37,9 @@ struct TextureCollectionSpec {
  * In circular mode append i is written to layer i % ring_layers, replacing
  * the oldest; get_write_head() keeps counting past the ring size.
  *
- * Every layer is a GPU image that stays allocated for the life of the
- * process, even after the collection is destroyed. Appending is not safe
- * while another thread reads the collection.
+ * The layers are released with the collection; TextureLoom::retain_image()
+ * keeps one past it. Appending is not safe while another thread reads the
+ * collection.
  */
 class MAYAFLUX_API TextureCollection : public TextureContainer {
 public:

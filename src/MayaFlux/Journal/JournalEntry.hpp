@@ -161,9 +161,9 @@ enum class Context : uint8_t {
  * to Severity, Component and Context by whoever applies the settings.
  */
 struct Settings {
-    std::string severity; ///< Severity enumerator name, empty to leave it unchanged
+    std::string severity; ///< Severity enumerator name, empty to leave it unchanged; a log_file sets TRACE over it
     bool sink_to_console { false };
-    std::string log_file; ///< Empty for no file sink
+    std::string log_file; ///< Empty for no file sink; a file sink sets the severity to TRACE
     std::vector<std::string> disable_components; ///< Component enumerator names to silence
     std::vector<std::string> disable_contexts; ///< Context enumerator names to silence
     std::vector<std::string> include_components; ///< Component enumerator names to keep, others are dropped
