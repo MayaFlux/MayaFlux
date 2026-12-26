@@ -125,6 +125,14 @@ ComputePipelineID ComputePress::create_pipeline(
         push_constant_size = std::max(push_constant_size, static_cast<size_t>(range.offset) + range.size);
     }
 
+    const size_t push_limit = m_shader_foundry->get_physical_device().getProperties().limits.maxPushConstantsSize;
+    if (push_constant_size > push_limit) {
+        MF_ERROR(Journal::Component::Portal, Journal::Context::GPUCompute,
+            "{} bytes of push constants exceed the device limit of {}",
+            push_constant_size, push_limit);
+        return INVALID_COMPUTE_PIPELINE;
+    }
+
     auto state = std::make_shared<PipelineState>();
     state->shader_id = shader_id;
     state->push_set = push_set;

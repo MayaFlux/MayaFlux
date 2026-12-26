@@ -614,6 +614,25 @@ RenderPipelineID RenderFlow::create_pipeline(
         return shared_id;
     }
 
+    size_t push_bytes = config.push_constant_size;
+    for (const ShaderID shader : { config.vertex_shader, config.fragment_shader, config.geometry_shader,
+             config.tess_control_shader, config.tess_eval_shader, config.mesh_shader, config.task_shader }) {
+        if (shader == INVALID_SHADER) {
+            continue;
+        }
+        for (const auto& range : m_shader_foundry->get_shader_reflection(shader).push_constant_ranges) {
+            push_bytes = std::max(push_bytes, static_cast<size_t>(range.offset) + range.size);
+        }
+    }
+
+    const size_t push_limit = m_shader_foundry->get_physical_device().getProperties().limits.maxPushConstantsSize;
+    if (push_bytes > push_limit) {
+        MF_ERROR(Journal::Component::Portal, Journal::Context::Rendering,
+            "{} bytes of push constants exceed the device limit of {}",
+            push_bytes, push_limit);
+        return INVALID_RENDER_PIPELINE;
+    }
+
     auto device = m_shader_foundry->get_device();
 
     std::vector<vk::DescriptorSetLayout> layouts;
