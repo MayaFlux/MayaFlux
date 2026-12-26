@@ -280,6 +280,28 @@ private:
      */
     uint64_t decode_batch(Kakshya::VideoFileContainer& vc, uint64_t batch_size);
 
+    /**
+     * @brief Decode frames [first, first + count) into the ring, seeking when
+     *        the codec is past @p first or more than a ring behind it.
+     *        Returns the number of frames written.
+     */
+    uint64_t decode_batch(Kakshya::VideoFileContainer& vc, uint64_t first, uint64_t count);
+
+    /**
+     * @brief The first run of consecutive frames the reader of @p vc will ask
+     *        for that the ring does not hold, in playback order and at most one
+     *        batch long. A count of zero means nothing is wanted.
+     * @param end Frames from here on do not exist.
+     */
+    [[nodiscard]] std::pair<uint64_t, uint64_t> wanted_run(
+        const Kakshya::VideoFileContainer& vc, uint64_t end) const;
+
+    uint64_t m_codec_next { 0 }; ///< Frame the codec yields next, unless m_resync.
+    bool m_resync { false }; ///< Set by a seek: frames are placed by timestamp until m_decode_head.
+    bool m_from_start { true }; ///< Frames are counted from the first one, so their timestamps are measured.
+    int64_t m_stamp_origin { 0 }; ///< Timestamp of frame 0.
+    double m_stamp_step { 0.0 }; ///< Timestamp ticks per frame, 0 until measured.
+
     // =========================================================================
     // Shared helpers
     // =========================================================================
