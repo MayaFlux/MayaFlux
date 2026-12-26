@@ -639,7 +639,8 @@ std::optional<Portal::Graphics::ShaderSpec> GpuFieldOperator::build_spec() const
         + "], vertices[b + " + word(pw + 2) + "], 1.0f)).xyz;\n";
 
     if (needs_cluster) {
-        body += "    uint my_cluster = cluster_id[first_vertex + i];\n";
+        body += "    uint my_cluster = (first_vertex + i) < uint(cluster_id.length())"
+                " ? cluster_id[first_vertex + i] : 0xFFFFFFFFu;\n";
     }
 
     for (Kinesis::FieldTarget t : Kinesis::k_field_targets) {

@@ -439,9 +439,9 @@ private:
  * hash_cluster_id is single-slot and, unlike destroy-on-absorption, this
  * write is not undone by anything: NetworkGeometryProcessor re-uploads the
  * vertex record every cycle but never touches state fields, and
- * ensure_cluster_ids()/build_cluster_ids() only run once at wiring time. So a
- * hop persists with no per-cycle re-assertion, and accumulated hops are
- * discarded only on a full reseed.
+ * ensure_cluster_ids() uploads them again only when the operator's clusters
+ * change. So a hop persists with no per-cycle re-assertion, and accumulated hops
+ * are discarded on a full reseed or such a change.
  *
  * No live tuning: whether this processor exists at all is
  * SpatialFieldConfig::transfer_on_claim, fixed at construction.

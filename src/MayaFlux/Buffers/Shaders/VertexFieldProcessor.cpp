@@ -185,7 +185,7 @@ bool VertexFieldProcessor::on_before_execute(
     if (!buffer)
         return false;
 
-    if (!sync_revision())
+    if (!sync_revision() || !ensure_cluster_binding())
         return false;
 
     const uint32_t capacity = buffer_capacity(buffer);
