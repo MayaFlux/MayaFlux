@@ -29,10 +29,10 @@ namespace MayaFlux::IO {
  * @brief Asynchronous video file encoder with a lock-free work queue.
  *
  * Accepts pixel data from multiple source types and encodes it to a file on a
- * dedicated worker thread. The public API is fully non-blocking: every write
- * call copies the pixel data, posts a work item to an SPSC queue, and returns
- * immediately. The worker thread owns all FFmpeg state and is the only thread
- * that touches it.
+ * dedicated worker thread. Every write call copies the pixel data, posts a work
+ * item to a single producer queue, and returns immediately, so write from one
+ * thread at a time and not while recording. The worker thread owns all FFmpeg
+ * state and is the only thread that touches it.
  *
  * Supported input paths:
  * - record() / stop_recording(): swapchain readback via DisplayService frame
@@ -48,7 +48,7 @@ namespace MayaFlux::IO {
  * pixel layout for all write() calls on that instance.
  *
  * close() returns future<bool>; caller must .get() before process exit or the
- * container trailer will not be written.
+ * container trailer will not be written. A writer can be opened again after it.
  */
 class MAYAFLUX_API VideoFileWriter {
 public:
@@ -71,6 +71,12 @@ public:
         AVPixelFormat src_pixel_format,
         AVCodecID explicit_codec = AV_CODEC_ID_NONE);
 
+    /**
+     * @brief Stop accepting frames, encode what is queued and finish the file.
+     *
+     * Ends a recording first. Only the first call reports how the file finished:
+     * a later call, or a call on a writer that is not open, answers false at once.
+     */
     std::future<bool> close();
 
     [[nodiscard]] bool is_open() const { return m_open.load(std::memory_order_acquire); }
@@ -84,6 +90,11 @@ public:
         double frame_rate,
         AVCodecID codec_id = AV_CODEC_ID_NONE);
 
+    /**
+     * @brief Detach from the window and close the file.
+     *
+     * No frame of the recording is taken once this returns.
+     */
     std::future<bool> stop_recording();
 
     [[nodiscard]] bool is_recording() const
@@ -125,9 +136,13 @@ private:
         std::shared_ptr<Buffers::TextureBuffer> buffer;
     };
 
-    struct CloseCmd { };
+    /** @brief Lets the end of a recording wait out a frame observer already running. */
+    struct CaptureGate {
+        std::atomic<bool> shut { false };
+        std::atomic<uint32_t> inside { 0 };
+    };
 
-    using WorkItem = std::variant<RawFrame, DownloadCmd, CloseCmd>;
+    using WorkItem = std::variant<RawFrame, DownloadCmd>;
 
     static constexpr size_t k_queue_capacity = 512;
     std::unique_ptr<Memory::LockFreeQueue<WorkItem, k_queue_capacity>> m_queue;
@@ -143,6 +158,8 @@ private:
     uint32_t m_width {};
     uint32_t m_height {};
     AVPixelFormat m_src_fmt { AV_PIX_FMT_BGRA };
+
+    std::shared_ptr<CaptureGate> m_gate;
 
     std::shared_ptr<Core::Window> m_capture_window;
     std::atomic<uint32_t> m_observer_id { 0 };
@@ -161,6 +178,11 @@ private:
 
     void set_error(std::string msg);
     bool post(const WorkItem& item);
+
+    void on_captured_frame(const std::shared_ptr<std::vector<uint8_t>>& pixels,
+        uint32_t width, uint32_t height, uint32_t vk_format);
+
+    void detach_capture();
 };
 
 } // namespace MayaFlux::IO

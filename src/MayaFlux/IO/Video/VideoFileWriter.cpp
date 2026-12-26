@@ -93,7 +93,7 @@ VideoFileWriter::~VideoFileWriter()
 }
 
 // =========================================================================
-// Screen capture — untouched, works
+// Screen capture
 // =========================================================================
 
 bool VideoFileWriter::record(const std::shared_ptr<Core::Window>& window,
@@ -121,6 +121,7 @@ bool VideoFileWriter::record(const std::shared_ptr<Core::Window>& window,
     m_capture_codec_id = codec_id;
     m_capture_window = window;
     m_capture_opened.store(false, std::memory_order_release);
+    m_gate = std::make_shared<CaptureGate>();
 
     if (!window->is_capture_enabled()) {
         window->set_capture_enabled(true);
@@ -130,31 +131,15 @@ bool VideoFileWriter::record(const std::shared_ptr<Core::Window>& window,
     auto handle = std::static_pointer_cast<void>(window);
 
     uint32_t obs_id = svc->register_frame_observer(handle,
-        [this](const std::shared_ptr<std::vector<uint8_t>>& buf,
+        [this, gate = m_gate](
+            const std::shared_ptr<std::vector<uint8_t>>& buf,
             uint32_t w, uint32_t h, uint32_t vk_fmt) {
-            if (!buf || buf->empty())
-                return;
-
-            if (!m_capture_opened.exchange(true, std::memory_order_acq_rel)) {
-                const AVPixelFormat av_fmt = vk_format_to_avpixfmt(vk_fmt);
-                if (!open(m_capture_filepath, w, h,
-                        m_capture_frame_rate, av_fmt, m_capture_codec_id)) {
-                    MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
-                        "[VideoFileWriter] record: failed to open encoder for "
-                        "'{}': {}",
-                        m_capture_filepath, last_error());
-                    m_capture_opened.store(false, std::memory_order_release);
-                    return;
-                }
+            gate->inside.fetch_add(1);
+            if (!gate->shut.load()) {
+                on_captured_frame(buf, w, h, vk_fmt);
             }
-
-            if (!m_open.load(std::memory_order_acquire))
-                return;
-
-            post(RawFrame {
-                .pixels = buf,
-                .width = w,
-                .height = h });
+            gate->inside.fetch_sub(1);
+            gate->inside.notify_all();
         });
 
     if (obs_id == 0) {
@@ -177,32 +162,63 @@ bool VideoFileWriter::record(const std::shared_ptr<Core::Window>& window,
     return true;
 }
 
-std::future<bool> VideoFileWriter::stop_recording()
+void VideoFileWriter::on_captured_frame(const std::shared_ptr<std::vector<uint8_t>>& pixels,
+    uint32_t width, uint32_t height, uint32_t vk_format)
 {
-    const uint32_t obs_id = m_observer_id.exchange(0, std::memory_order_acq_rel);
+    if (!pixels || pixels->empty())
+        return;
 
-    if (obs_id != 0) {
-        auto* svc = Registry::BackendRegistry::instance()
-                        .get_service<Registry::Service::DisplayService>();
-        if (svc && svc->unregister_frame_observer && m_capture_window) {
-            svc->unregister_frame_observer(
-                std::static_pointer_cast<void>(m_capture_window), obs_id);
+    if (!m_capture_opened.exchange(true, std::memory_order_acq_rel)) {
+        const AVPixelFormat av_fmt = vk_format_to_avpixfmt(vk_format);
+        if (!open(m_capture_filepath, width, height,
+                m_capture_frame_rate, av_fmt, m_capture_codec_id)) {
+            MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
+                "[VideoFileWriter] record: failed to open encoder for '{}': {}",
+                m_capture_filepath, last_error());
+            m_capture_opened.store(false, std::memory_order_release);
+            return;
         }
-
-        if (m_capture_did_enable && m_capture_window) {
-            m_capture_window->set_capture_enabled(false);
-            m_capture_did_enable = false;
-        }
-
-        m_capture_window.reset();
     }
 
-    if (m_open.load(std::memory_order_acquire))
-        return close();
+    if (!m_open.load(std::memory_order_acquire))
+        return;
 
-    std::promise<bool> p;
-    p.set_value(false);
-    return p.get_future();
+    post(RawFrame {
+        .pixels = pixels,
+        .width = width,
+        .height = height });
+}
+
+void VideoFileWriter::detach_capture()
+{
+    const uint32_t obs_id = m_observer_id.exchange(0, std::memory_order_acq_rel);
+    if (obs_id == 0)
+        return;
+
+    auto* svc = Registry::BackendRegistry::instance()
+                    .get_service<Registry::Service::DisplayService>();
+    if (svc && svc->unregister_frame_observer && m_capture_window) {
+        svc->unregister_frame_observer(
+            std::static_pointer_cast<void>(m_capture_window), obs_id);
+    }
+
+    m_gate->shut.store(true);
+    for (auto running = m_gate->inside.load(); running != 0; running = m_gate->inside.load()) {
+        m_gate->inside.wait(running);
+    }
+
+    if (m_capture_did_enable && m_capture_window) {
+        m_capture_window->set_capture_enabled(false);
+        m_capture_did_enable = false;
+    }
+
+    m_capture_window.reset();
+}
+
+std::future<bool> VideoFileWriter::stop_recording()
+{
+    detach_capture();
+    return close();
 }
 
 // =========================================================================
@@ -221,6 +237,10 @@ bool VideoFileWriter::open(const std::string& filepath,
         return false;
     }
 
+    if (m_worker.joinable())
+        m_worker.join();
+    while (m_queue->pop()) { }
+
     m_width = width;
     m_height = height;
     m_src_fmt = src_pixel_format;
@@ -238,6 +258,7 @@ bool VideoFileWriter::open(const std::string& filepath,
         std::this_thread::sleep_for(std::chrono::microseconds(k_sleep_us));
     }
 
+    m_closing.store(true, std::memory_order_release);
     if (m_worker.joinable())
         m_worker.join();
     return false;
@@ -245,8 +266,14 @@ bool VideoFileWriter::open(const std::string& filepath,
 
 std::future<bool> VideoFileWriter::close()
 {
-    if (!m_closing.exchange(true))
-        post(CloseCmd {});
+    detach_capture();
+
+    if (!m_worker.joinable() || m_closing.exchange(true, std::memory_order_acq_rel)) {
+        std::promise<bool> refused;
+        refused.set_value(false);
+        return refused.get_future();
+    }
+
     return m_close_promise.get_future();
 }
 
@@ -358,7 +385,7 @@ void VideoFileWriter::set_error(std::string msg)
 
 bool VideoFileWriter::post(const WorkItem& item)
 {
-    return m_queue->push(item);
+    return !m_closing.load(std::memory_order_acquire) && m_queue->push(item);
 }
 
 // =========================================================================
@@ -403,13 +430,16 @@ void VideoFileWriter::worker_loop(const std::string& filepath,
     bool frames_ok = true;
 
     while (true) {
+        const bool closing = m_closing.load(std::memory_order_acquire);
         auto item_opt = m_queue->pop();
         if (!item_opt) {
+            if (closing)
+                break;
             std::this_thread::sleep_for(std::chrono::microseconds(100));
             continue;
         }
 
-        bool done = std::visit([&](auto& cmd) -> bool {
+        std::visit([&](auto& cmd) {
             using T = std::decay_t<decltype(cmd)>;
 
             if constexpr (std::is_same_v<T, RawFrame>) {
@@ -420,17 +450,16 @@ void VideoFileWriter::worker_loop(const std::string& filepath,
                     MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
                         "[VideoFileWriter] encode_frame failed: {}", enc.last_error());
                 }
-                return false;
             }
 
-            if constexpr (std::is_same_v<T, DownloadCmd>) {
+            else if constexpr (std::is_same_v<T, DownloadCmd>) {
                 const auto img_fmt = cmd.buffer->get_format();
                 const AVPixelFormat av_fmt = image_format_to_avpixfmt(img_fmt);
                 if (av_fmt == AV_PIX_FMT_NONE) {
                     MF_WARN(Journal::Component::IO, Journal::Context::FileIO,
                         "[VideoFileWriter] DownloadCmd: unsupported ImageFormat {}",
                         static_cast<int>(img_fmt));
-                    return false;
+                    return;
                 }
 
                 const auto& cpu = cmd.buffer->get_pixel_data();
@@ -442,14 +471,14 @@ void VideoFileWriter::worker_loop(const std::string& filepath,
                         MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
                             "[VideoFileWriter] encode_frame (cpu) failed: {}", enc.last_error());
                     }
-                    return false;
+                    return;
                 }
 
                 auto tex = cmd.buffer->get_texture();
                 if (!tex) {
                     MF_WARN(Journal::Component::IO, Journal::Context::FileIO,
                         "[VideoFileWriter] DownloadCmd: no CPU pixels and no GPU texture");
-                    return false;
+                    return;
                 }
 
                 using Portal::Graphics::TextureLoom;
@@ -458,7 +487,7 @@ void VideoFileWriter::worker_loop(const std::string& filepath,
                     * TextureLoom::get_bytes_per_pixel(img_fmt);
 
                 if (mip0_bytes == 0)
-                    return false;
+                    return;
 
                 std::vector<uint8_t> pixels(mip0_bytes);
 
@@ -471,15 +500,9 @@ void VideoFileWriter::worker_loop(const std::string& filepath,
                     MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
                         "[VideoFileWriter] encode_frame (gpu) failed: {}", enc.last_error());
                 }
-                return false;
             }
-
-            return static_cast<bool>(std::is_same_v<T, CloseCmd>);
         },
             *item_opt);
-
-        if (done)
-            break;
     }
 
     const bool drained = enc.drain(mux);
