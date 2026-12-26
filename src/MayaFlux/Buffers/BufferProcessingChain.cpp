@@ -12,6 +12,10 @@ bool BufferProcessingChain::add_processor(const std::shared_ptr<BufferProcessor>
         return queue_pending_processor_op(processor, buffer, true, false, rejection_reason);
     }
 
+    if (m_pending_ops.has_pending()) {
+        process_pending_processor_operations();
+    }
+
     return add_processor_direct(processor, buffer, rejection_reason);
 }
 
@@ -83,6 +87,10 @@ void BufferProcessingChain::remove_processor_internal(
     if (m_is_processing.load(std::memory_order_acquire)) {
         queue_pending_processor_op(processor, buffer, false, search_all_slots);
         return;
+    }
+
+    if (m_pending_ops.has_pending()) {
+        process_pending_processor_operations();
     }
 
     if (search_all_slots) {

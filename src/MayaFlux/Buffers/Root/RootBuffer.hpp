@@ -33,6 +33,9 @@ public:
             static_cast<void>(m_pending_ops.push({ buffer, true }));
             return;
         }
+        if (this->has_pending_operations()) {
+            this->process_pending_buffer_operations();
+        }
         add_child_buffer_direct(buffer);
     }
 
@@ -66,6 +69,9 @@ public:
             return;
         }
 
+        if (this->has_pending_operations()) {
+            this->process_pending_buffer_operations();
+        }
         remove_child_buffer_direct(buffer);
     }
 
