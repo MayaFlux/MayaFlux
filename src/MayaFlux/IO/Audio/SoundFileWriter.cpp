@@ -2,6 +2,7 @@
 
 #include "MayaFlux/IO/CodecContext/AudioEncodeContext.hpp"
 #include "MayaFlux/IO/CodecContext/FFmpegMuxContext.hpp"
+#include "MayaFlux/IO/FileWriter.hpp"
 
 #include "MayaFlux/Buffers/AudioBuffer.hpp"
 #include "MayaFlux/Journal/Archivist.hpp"
@@ -24,23 +25,13 @@ namespace MayaFlux::IO {
 // =========================================================================
 
 SoundFileWriter::SoundFileWriter()
-    : m_queue(std::make_unique<Memory::LockFreeQueue<WorkItem, k_queue_capacity>>())
+    : m_state(std::make_shared<State>())
 {
 }
 
 SoundFileWriter::~SoundFileWriter()
 {
-    if (m_open.load(std::memory_order_acquire) && !m_closing.load(std::memory_order_acquire)) {
-        close();
-        if (m_close_future.wait_for(std::chrono::seconds(5)) == std::future_status::timeout) {
-            MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
-                "SoundFileWriter destructor timed out; worker detached, file may be incomplete");
-            m_worker.detach();
-            return;
-        }
-    }
-    if (m_worker.joinable())
-        m_worker.join();
+    m_state->closing.store(true, std::memory_order_release);
 }
 
 // =========================================================================
@@ -53,39 +44,60 @@ bool SoundFileWriter::open(const std::string& filepath,
     AVCodecID explicit_codec,
     const SoundWriteOptions& options)
 {
-    if (m_open.load(std::memory_order_acquire)) {
+    if (is_open() && !m_state->closing.load(std::memory_order_acquire)) {
         set_error("open() called while already open");
         return false;
     }
 
-    m_channels = channels;
-    m_close_promise = std::promise<bool> {};
-    m_close_future = m_close_promise.get_future().share();
-    m_closing.store(false, std::memory_order_release);
-
-    m_worker = std::thread(&SoundFileWriter::worker_loop, this,
-        filepath, channels, sample_rate, explicit_codec, options);
-
-    constexpr int k_spin_ms = 500;
-    constexpr int k_sleep_us = 500;
-    for (int i = 0; i < (k_spin_ms * 1000 / k_sleep_us); ++i) {
-        if (m_open.load(std::memory_order_acquire))
-            return true;
-        std::this_thread::sleep_for(std::chrono::microseconds(k_sleep_us));
+    if (channels == 0 || sample_rate == 0) {
+        set_error("open: no channels or no sample rate");
+        return false;
     }
 
-    if (m_worker.joinable())
-        m_worker.join();
-    return false;
+    const auto resolved = resolve_write_path(filepath);
+    if (!av_guess_format(nullptr, resolved.c_str(), nullptr)) {
+        set_error("open: no format for '" + resolved + "'");
+        return false;
+    }
+
+    std::error_code ec;
+    const auto folder = std::filesystem::path(resolved).parent_path();
+    if (!folder.empty() && !std::filesystem::is_directory(folder, ec)) {
+        set_error("open: no folder for '" + resolved + "'");
+        return false;
+    }
+
+    if (m_state->used) {
+        m_state = std::make_shared<State>();
+    }
+    m_channels = channels;
+    m_state->used = true;
+    m_state->result = m_state->settled.get_future().share();
+    m_state->open.store(true, std::memory_order_release);
+
+    std::thread(&SoundFileWriter::worker_loop, m_state,
+        resolved, channels, sample_rate, explicit_codec, options)
+        .detach();
+
+    return true;
 }
 
 std::future<bool> SoundFileWriter::close()
 {
-    if (!m_closing.exchange(true)) {
-        post(CloseCmd {});
+    State& state = *m_state;
+
+    if (!state.used) {
+        std::promise<bool> refused;
+        refused.set_value(false);
+        return refused.get_future();
     }
+
+    if (!state.closing.exchange(true, std::memory_order_acq_rel)) {
+        return state.answer.get_future();
+    }
+
     return std::async(std::launch::deferred,
-        [f = m_close_future]() { return f.get(); });
+        [result = state.result]() { return result.get(); });
 }
 
 // =========================================================================
@@ -94,7 +106,7 @@ std::future<bool> SoundFileWriter::close()
 
 void SoundFileWriter::write(std::span<const double> interleaved, uint32_t num_frames)
 {
-    if (!m_open.load(std::memory_order_acquire) || interleaved.empty())
+    if (!is_open() || interleaved.empty())
         return;
 
     uint32_t frames = num_frames > 0
@@ -108,7 +120,7 @@ void SoundFileWriter::write(std::span<const double> interleaved, uint32_t num_fr
 
 void SoundFileWriter::write(const std::vector<Kakshya::DataVariant>& planar)
 {
-    if (!m_open.load(std::memory_order_acquire) || planar.empty())
+    if (!is_open() || planar.empty())
         return;
 
     const auto& ch0 = std::get<std::vector<double>>(planar[0]);
@@ -127,7 +139,7 @@ void SoundFileWriter::write(const std::vector<Kakshya::DataVariant>& planar)
 
 void SoundFileWriter::write(const std::shared_ptr<Buffers::AudioBuffer>& buffer)
 {
-    if (!m_open.load(std::memory_order_acquire) || !buffer)
+    if (!is_open() || !buffer)
         return;
 
     const auto& data = buffer->get_data();
@@ -139,7 +151,7 @@ void SoundFileWriter::write(const std::shared_ptr<Buffers::AudioBuffer>& buffer)
 
 void SoundFileWriter::write(const std::shared_ptr<Kakshya::SoundStreamContainer>& container)
 {
-    if (!m_open.load(std::memory_order_acquire) || !container)
+    if (!is_open() || !container)
         return;
 
     const auto& data = container->get_data();
@@ -164,14 +176,14 @@ void SoundFileWriter::write(const std::shared_ptr<Kakshya::SoundStreamContainer>
 
 std::string SoundFileWriter::last_error() const
 {
-    std::lock_guard lock(m_error_mutex);
-    return m_last_error;
+    std::lock_guard lock(m_state->error_mutex);
+    return m_state->error;
 }
 
 void SoundFileWriter::set_error(std::string msg)
 {
-    std::lock_guard lock(m_error_mutex);
-    m_last_error = std::move(msg);
+    std::lock_guard lock(m_state->error_mutex);
+    m_state->error = std::move(msg);
 }
 
 // =========================================================================
@@ -180,26 +192,41 @@ void SoundFileWriter::set_error(std::string msg)
 
 bool SoundFileWriter::post(const WorkItem& item)
 {
-    return m_queue->push(item);
+    return !m_state->closing.load(std::memory_order_acquire) && m_state->queue->push(item);
 }
 
 // =========================================================================
 // Worker loop
 // =========================================================================
 
-void SoundFileWriter::worker_loop(const std::string& filepath,
+void SoundFileWriter::worker_loop(const std::shared_ptr<State>& state,
+    const std::string& filepath,
     uint32_t channels,
     uint32_t sample_rate,
     AVCodecID codec_id,
-    SoundWriteOptions options)
+    const SoundWriteOptions& options)
 {
     FFmpegMuxContext mux;
     AudioEncodeContext enc;
 
-    auto fail = [&](std::string msg) {
-        set_error(std::move(msg));
-        m_open.store(false, std::memory_order_release);
-        m_close_promise.set_value(false);
+    const auto report = [&state, &filepath](const std::string& msg) {
+        {
+            std::lock_guard lock(state->error_mutex);
+            state->error = msg;
+        }
+        MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
+            "SoundFileWriter '{}': {}", filepath, msg);
+    };
+
+    const auto finish = [&state](bool ok) {
+        state->open.store(false, std::memory_order_release);
+        state->answer.set_value(ok);
+        state->settled.set_value(ok);
+    };
+
+    const auto fail = [&report, &finish](const std::string& msg) {
+        report(msg);
+        finish(false);
     };
 
     if (!mux.open(filepath)) {
@@ -221,13 +248,14 @@ void SoundFileWriter::worker_loop(const std::string& filepath,
         return;
     }
 
-    m_open.store(true, std::memory_order_release);
-
     bool ok = true;
 
     while (true) {
-        auto item = m_queue->pop();
+        const bool closing = state->closing.load(std::memory_order_acquire);
+        auto item = state->queue->pop();
         if (!item) {
+            if (closing)
+                break;
             std::this_thread::yield();
             continue;
         }
@@ -235,10 +263,10 @@ void SoundFileWriter::worker_loop(const std::string& filepath,
         if (std::holds_alternative<FrameChunk>(*item)) {
             auto& fc = std::get<FrameChunk>(*item);
             if (!enc.encode_frames(std::span<const double>(fc.samples), fc.num_frames, mux)) {
-                set_error(enc.last_error());
+                report(enc.last_error());
                 ok = false;
             }
-        } else if (std::holds_alternative<PlanarChunk>(*item)) {
+        } else {
             auto& pc = std::get<PlanarChunk>(*item);
             const auto ch = static_cast<uint32_t>(pc.channels.size());
             std::vector<double> interleaved(static_cast<size_t>(pc.num_frames) * ch);
@@ -249,20 +277,18 @@ void SoundFileWriter::worker_loop(const std::string& filepath,
             }
 
             if (!enc.encode_frames(interleaved, pc.num_frames, mux)) {
-                set_error(enc.last_error());
+                report(enc.last_error());
                 ok = false;
             }
-        } else {
-            if (ok && !enc.drain(mux)) {
-                set_error(enc.last_error());
-                ok = false;
-            }
-            mux.close();
-            m_open.store(false, std::memory_order_release);
-            m_close_promise.set_value(ok);
-            return;
         }
     }
+
+    if (ok && !enc.drain(mux)) {
+        report(enc.last_error());
+        ok = false;
+    }
+    mux.close();
+    finish(ok);
 }
 
 } // namespace MayaFlux::IO
