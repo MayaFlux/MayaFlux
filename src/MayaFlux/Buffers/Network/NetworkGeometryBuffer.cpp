@@ -334,7 +334,7 @@ bool NetworkGeometryBuffer::ensure_cluster_ids()
         fresh = true;
     } else if (vertex_count > get_state_bytes("hash_cluster_id") / sizeof(uint32_t)) {
         const size_t stride = graphics_op->get_vertex_layout().stride_bytes;
-        const size_t room = std::max(vertex_count, stride > 0 ? get_size_bytes() / stride : 0);
+        const size_t room = std::max<size_t>(vertex_count, stride > 0 ? get_size_bytes() / stride : 0);
         fresh = grow_state("hash_cluster_id", room);
     }
 
