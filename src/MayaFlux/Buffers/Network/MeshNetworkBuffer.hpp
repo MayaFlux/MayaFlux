@@ -107,7 +107,8 @@ public:
      * the descriptor slot. Calling after setup_rendering() updates the binding
      * on the existing RenderProcessor but will warn if the pipeline was
      * compiled without the binding. The buffer holds the image until it is
-     * replaced or the buffer ends.
+     * replaced or the buffer ends. With the library's textured shaders, triangles
+     * show the image's colour and not the vertex colour.
      */
     void bind_diffuse_texture(
         std::shared_ptr<Core::VKImage> image,
@@ -141,6 +142,10 @@ public:
      * diffuse texture. With a vertex or fragment shader of the caller's, or a texture
      * binding named in the config, each slot is instead given its entry's colour image
      * as its diffuse texture.
+     *
+     * One blending entry anywhere in the table draws the whole buffer through the
+     * transparency pass, its solid slots included. Where that matters, keep solid
+     * and blended slots in separate buffers.
      */
     void set_layer_table(const std::shared_ptr<LayerTable>& table);
 

@@ -39,7 +39,8 @@ class BufferOperation;
  * declaration order, enter after their own delay, and refresh every frame or every
  * few. Copies share the same layers, and the set stops when the last copy goes.
  *
- * A lagged layer stays at least two frames behind the frame being written. A layer
+ * A lagged ring layer stays at least two frames behind the frame being written,
+ * and a collection layer at least one. A layer
  * whose position falls outside what the ring still holds keeps its last frame and
  * reports once. stop() holds every layer on its last frame.
  *
@@ -90,7 +91,8 @@ public:
      * on from the new moment. Layers fed by an image ignore it.
      *
      * @param layer   Layer index.
-     * @param seconds Distance behind the write head, at least two frames.
+     * @param seconds Distance behind the write head, at least two frames for a
+     *                ring and one for a collection.
      */
     void cut(size_t layer, double seconds);
 
@@ -283,7 +285,10 @@ public:
     /** @brief Seconds after start() before the layer begins to be fed. */
     ChimeraBuilder& enters_after(double seconds);
 
-    /** @brief Read the ring this many seconds behind its write head, at least two frames. */
+    /**
+     * @brief Read a ring or collection this many seconds behind its write head,
+     *        at least two frames for a ring and one for a collection.
+     */
     ChimeraBuilder& lag(double seconds);
 
     /** @brief Read the ring behind its write head by a lag that varies with time, in seconds since the layer entered. */

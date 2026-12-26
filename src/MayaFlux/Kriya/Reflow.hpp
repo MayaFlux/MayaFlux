@@ -443,6 +443,11 @@ public:
 
     /**
      * @brief Build and run once per frame on the scheduler's frame clock.
+     *
+     * The clock counts whole frames, so the interval between cycles is cut to
+     * them while each cycle still steps 1 / cycle_rate: 24 on a 60 fps clock runs
+     * 30 cycles a second. build() with your own advance() gives any cadence.
+     *
      * @return As build(), and nullptr when no scheduler was given.
      */
     [[nodiscard]] std::shared_ptr<Reflow<Frame>> start();

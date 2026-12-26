@@ -184,9 +184,9 @@ struct MAYAFLUX_API OSCConfigInfo {
     uint16_t receive_port { 8000 }; ///< UDP port to listen on
     uint16_t send_port { 9000 }; ///< Default UDP port to send to
     std::string send_address { "127.0.0.1" }; ///< Default send address
-    bool enable_multicast { false }; ///< Enable multicast reception
-    std::string multicast_group; ///< Multicast group address
-    size_t receive_buffer_size { 65536 }; ///< UDP receive buffer size
+    bool enable_multicast { false }; ///< Enable multicast reception. Has no effect.
+    std::string multicast_group; ///< Multicast group address. Has no effect.
+    size_t receive_buffer_size { 65536 }; ///< UDP receive buffer size. Has no effect.
 
 };
 
@@ -337,6 +337,10 @@ struct MAYAFLUX_API GlobalInputConfig {
 
     /**
      * @brief Create config with OSC enabled
+     *
+     * The bridge also needs GlobalNetworkConfig::udp enabled, which
+     * GlobalNetworkConfig::with_osc() does.
+     *
      * @param port UDP port to listen on
      */
     static GlobalInputConfig with_osc(uint16_t port = 8000)

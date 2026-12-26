@@ -63,6 +63,9 @@ public:
 
     /**
      * @brief Initialize the buffer and its processors
+     *
+     * A GpuFieldOperator gets its field pass here, so it has to be in the
+     * network's operator chain with its fields bound by now.
      */
     void setup_processors(ProcessingToken token) override;
 

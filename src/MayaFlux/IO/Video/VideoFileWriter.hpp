@@ -91,6 +91,12 @@ public:
     // Screen capture
     // =========================================================================
 
+    /**
+     * @brief Record what a window presents.
+     *
+     * Each presented frame is one frame of the video at @p frame_rate, however
+     * long it took to present.
+     */
     bool record(const std::shared_ptr<Core::Window>& window,
         const std::string& filepath,
         double frame_rate,

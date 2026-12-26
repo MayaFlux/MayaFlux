@@ -59,6 +59,9 @@ struct SegmentationParams {
 
 /**
  * @brief Parameters for VisionIntent::FindElements.
+ *
+ * The chain always ends in FindContours, so what FindContoursParams says of its
+ * cost and limits applies.
  */
 struct FindElementsParams {
     ConnectedComponentsParams components {};
@@ -100,7 +103,8 @@ struct AppearanceTrackParams {
     /**
      * Side of the grid of support points, up to 20, which the network was
      * published with. Each costs the time of a point: 12 adds 144, about half
-     * as much again as a frame of a few points. 0 adds none.
+     * as much again as a frame of a few points. 0 adds none. Changing it while
+     * points are held starts tracking again.
      */
     uint32_t support_grid { 12 };
 };

@@ -536,7 +536,8 @@ public:
      * Delegates to VideoFileWriter::record(). The encoder is opened lazily on
      * the first delivered frame so pixel format and dimensions come from the
      * live swapchain. Returns an opaque capture id for use with
-     * stop_video_capture().
+     * stop_video_capture(). Each presented frame is one frame of the video at
+     * frame_rate, however long it took to present.
      *
      * Returns 0 if the window is null or record() fails.
      *

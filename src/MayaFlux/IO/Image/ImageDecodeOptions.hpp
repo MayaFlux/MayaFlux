@@ -37,7 +37,8 @@ enum class ColorEncoding : uint8_t {
  *
  * ## Encoding
  *
- * - Linear stores the decoded samples unchanged.
+ * - Linear, the default, stores the decoded samples unchanged. Photographs and
+ *   most other image files are sRGB and want Srgb.
  * - Srgb decodes the colour samples to linear light. 8-bit RGBA stays
  *   sRGB-encoded in the storage (format RGBA8_SRGB) so the GPU sampler decodes it.
  *   Every other sRGB source is decoded on the CPU into float storage with
