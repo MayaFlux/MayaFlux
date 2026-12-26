@@ -1392,6 +1392,10 @@ Core::TimelinePoint ShaderFoundry::flush_deferred()
 
 void ShaderFoundry::release_after_submit(std::function<void()> release)
 {
+    if (!is_initialized()) {
+        return;
+    }
+
     auto& cmd_manager = m_backend->get_command_manager();
     cmd_manager.retire_resource(std::move(release), cmd_manager.submitted());
 }
