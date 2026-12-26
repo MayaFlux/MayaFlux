@@ -7,6 +7,7 @@
 
 #include "MayaFlux/Transitive/Memory/RingBuffer.hpp"
 #include "MayaFlux/Transitive/Memory/SeqLock.hpp"
+#include "MayaFlux/Transitive/Memory/SnapshotCell.hpp"
 
 namespace MayaFlux::Registry::Service {
 struct IOService;
@@ -398,7 +399,7 @@ protected:
     std::unordered_map<std::string, RegionGroup> m_region_groups;
 
     std::atomic<uint64_t> m_read_position { 0 };
-    bool m_looping_enabled {};
+    std::atomic<bool> m_looping_enabled {};
     Region m_loop_region;
 
     std::atomic<uint32_t> m_registered_readers { 0 };
@@ -474,6 +475,8 @@ private:
 
     mutable std::vector<std::vector<float>> m_float_frame_cache;
     mutable std::vector<std::atomic<bool>> m_float_frame_dirty;
+
+    Memory::SnapshotCell<Region> m_published_region; ///< m_loop_region as other threads read it.
 
     void reset_float_frame_cache();
 };
