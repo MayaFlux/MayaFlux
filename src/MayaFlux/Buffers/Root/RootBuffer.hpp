@@ -3,6 +3,7 @@
 #include "MayaFlux/Buffers/BufferUtils.hpp"
 
 #include "MayaFlux/Transitive/Memory/PendingQueue.hpp"
+#include "MayaFlux/Transitive/Memory/SnapshotCell.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
 
@@ -12,6 +13,9 @@ template <typename BufferType>
 class MAYAFLUX_API RootBuffer : public BufferType {
 public:
     using BufferType::BufferType;
+
+    using Children = std::vector<std::shared_ptr<BufferType>>;
+    using PinnedChildren = typename Memory::SnapshotCell<Children>::Guard;
 
     /**
      * @brief Adds a tributary buffer to this root buffer
@@ -69,16 +73,19 @@ public:
      * @brief Gets the number of tributary buffers in the aggregation hierarchy
      * @return Number of tributary buffers
      */
-    [[nodiscard]] size_t get_num_children() const { return m_child_buffers.size(); }
+    [[nodiscard]] size_t get_num_children() const { return m_child_buffers.read()->size(); }
 
     /**
      * @brief Gets all tributary buffers in the aggregation hierarchy
-     * @return Constant reference to the vector of tributary buffers
+     * @return A copy of the list as it is now. Later adds and removes do not change it.
      */
-    const std::vector<std::shared_ptr<BufferType>>& get_child_buffers() const
-    {
-        return m_child_buffers;
-    }
+    [[nodiscard]] Children get_child_buffers() const { return *m_child_buffers.read(); }
+
+    /**
+     * @brief The tributary buffers without copying them, for a processing pass.
+     * @return A guard over the list as it is now, unchanged while the guard lives. Do not keep it past the pass.
+     */
+    [[nodiscard]] PinnedChildren pin_children() const { return m_child_buffers.read(); }
 
     /**
      * @brief Resets all data values in this buffer and its tributaries
@@ -89,7 +96,8 @@ public:
     void clear() override
     {
         BufferType::clear();
-        for (auto& child : m_child_buffers) {
+        const auto children = pin_children();
+        for (const auto& child : *children) {
             child->clear();
         }
     }
@@ -214,19 +222,23 @@ protected:
             error<std::runtime_error>(Journal::Component::Buffers, Journal::Context::BufferManagement, std::source_location::current(), "Cannot add child buffer: {}", rejection_reason);
         }
 
-        m_child_buffers.push_back(buffer);
-
         if (!buffer->get_processing_chain() && this->get_processing_chain()) {
             buffer->set_processing_chain(this->get_processing_chain());
         }
+
+        m_child_buffers.update([&buffer](Children& children) { children.push_back(buffer); });
     }
 
     void remove_child_buffer_direct(const std::shared_ptr<BufferType>& buffer)
     {
-        auto it = std::find(m_child_buffers.begin(), m_child_buffers.end(), buffer);
-        if (it != m_child_buffers.end()) {
-            m_child_buffers.erase(it);
-        }
+        m_child_buffers.update([&buffer](Children& children) {
+            const auto it = std::ranges::find(children, buffer);
+            if (it == children.end()) {
+                return false;
+            }
+            children.erase(it);
+            return true;
+        });
     }
 
     /**
@@ -244,9 +256,9 @@ protected:
     }
 
     /**
-     * @brief Vector of tributary buffers that contribute to this root buffer
+     * @brief The tributary buffers, published as a whole so a pass walks one list while another thread changes it
      */
-    std::vector<std::shared_ptr<BufferType>> m_child_buffers;
+    Memory::SnapshotCell<Children> m_child_buffers { Children {} };
 
     /**
      * @brief Processing rate hint for this buffer

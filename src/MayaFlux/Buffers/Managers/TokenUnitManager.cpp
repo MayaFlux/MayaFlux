@@ -198,7 +198,7 @@ std::vector<ProcessingToken> TokenUnitManager::get_active_graphics_tokens() cons
 {
     std::vector<ProcessingToken> tokens;
     for (const auto& [token, unit] : m_graphics_units) {
-        if (unit.get_buffer() && !unit.get_buffer()->get_child_buffers().empty()) {
+        if (unit.get_buffer() && unit.get_buffer()->get_num_children() > 0) {
             tokens.push_back(token);
         }
     }

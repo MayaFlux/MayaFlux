@@ -39,33 +39,27 @@ bool BufferProcessingChain::add_processor_direct(const std::shared_ptr<BufferPro
         break;
 
     case TokenEnforcementStrategy::OVERRIDE_SKIP:
-        if (!are_tokens_compatible(m_token_filter_mask, processor_token)) {
-            m_conditional_processors[buffer].insert(processor);
-        }
-        break;
-
     case TokenEnforcementStrategy::OVERRIDE_REJECT:
-        if (!are_tokens_compatible(m_token_filter_mask, processor_token)) {
-            m_pending_removal[buffer].insert(processor);
-        }
-        break;
-
     case TokenEnforcementStrategy::IGNORE:
         break;
     }
 
-    auto& processors = m_buffer_processors[buffer];
+    const bool listed = m_buffer_processors.update([&](ProcessorLists& lists) {
+        auto& processors = lists[buffer];
+        if (std::ranges::find(processors, processor) != processors.end()) {
+            return false;
+        }
+        processors.push_back(processor);
+        return true;
+    });
 
-    auto it = std::ranges::find(processors, processor);
-
-    if (it != processors.end()) {
+    if (!listed) {
         if (rejection_reason) {
             *rejection_reason = "Processor already exists in chain for this buffer";
         }
         return false;
     }
 
-    processors.push_back(processor);
     processor->on_attach(buffer);
 
     return true;
@@ -100,45 +94,38 @@ void BufferProcessingChain::remove_processor_internal(
 
 void BufferProcessingChain::remove_processor_direct(const std::shared_ptr<BufferProcessor>& processor, const std::shared_ptr<Buffer>& buffer)
 {
-    auto& processors = m_buffer_processors[buffer];
-    auto it = std::ranges::find(processors, processor);
-
-    if (it != processors.end()) {
-        processor->on_detach(buffer);
-        processors.erase(it);
-
-        m_conditional_processors[buffer].erase(processor);
-        m_pending_removal[buffer].erase(processor);
+    const auto listed = get_processors(buffer);
+    if (std::ranges::find(listed, processor) == listed.end()) {
+        return;
     }
+
+    processor->on_detach(buffer);
+    m_buffer_processors.update([&](ProcessorLists& lists) {
+        const auto slot = lists.find(buffer);
+        return slot != lists.end() && std::erase(slot->second, processor) > 0;
+    });
 }
 
 void BufferProcessingChain::remove_processor_anywhere_direct(const std::shared_ptr<BufferProcessor>& processor, const std::shared_ptr<Buffer>& buffer)
 {
-    auto regular_it = m_buffer_processors.find(buffer);
-    if (regular_it != m_buffer_processors.end()) {
-        auto processor_it = std::ranges::find(regular_it->second, processor);
-        if (processor_it != regular_it->second.end()) {
-            processor->on_detach(buffer);
-            regular_it->second.erase(processor_it);
-            m_conditional_processors[buffer].erase(processor);
-            m_pending_removal[buffer].erase(processor);
-            return;
-        }
+    const auto listed = get_processors(buffer);
+    if (std::ranges::find(listed, processor) != listed.end()) {
+        remove_processor_direct(processor, buffer);
+        return;
     }
 
-    auto remove_slot = [&processor, &buffer](auto& slots, const auto& key) {
-        auto it = slots.find(key);
-        if (it == slots.end() || it->second != processor)
+    const auto remove_slot = [&processor, &buffer](Memory::SnapshotCell<SlotProcessors>& slots) {
+        if (Memory::find_in(slots, buffer) != processor) {
             return false;
-
-        it->second->on_detach(buffer);
-        slots.erase(it);
+        }
+        processor->on_detach(buffer);
+        slots.update([&buffer](SlotProcessors& held) { held.erase(buffer); });
         return true;
     };
 
-    if (remove_slot(m_preprocessors, buffer)
-        || remove_slot(m_postprocessors, buffer)
-        || remove_slot(m_final_processors, buffer)) {
+    if (remove_slot(m_preprocessors)
+        || remove_slot(m_postprocessors)
+        || remove_slot(m_final_processors)) {
         return;
     }
 }
@@ -149,12 +136,13 @@ void BufferProcessingChain::process_non_owning(const std::shared_ptr<Buffer>& bu
         process_pending_processor_operations();
     }
 
-    auto it = m_buffer_processors.find(buffer);
-    if (it == m_buffer_processors.end() || it->second.empty()) {
+    const auto lists = m_buffer_processors.read();
+    const auto it = lists->find(buffer);
+    if (it == lists->end() || it->second.empty()) {
         return;
     }
 
-    for (auto& processor : it->second) {
+    for (const auto& processor : it->second) {
         bool should_process = true;
 
         if (m_enforcement_strategy == TokenEnforcementStrategy::OVERRIDE_SKIP) {
@@ -184,13 +172,14 @@ void BufferProcessingChain::process(const std::shared_ptr<Buffer>& buffer)
         process_pending_processor_operations();
     }
 
-    auto it = m_buffer_processors.find(buffer);
-    if (it == m_buffer_processors.end() || it->second.empty()) {
+    const auto lists = m_buffer_processors.read();
+    const auto it = lists->find(buffer);
+    if (it == lists->end() || it->second.empty()) {
         m_is_processing.store(false, std::memory_order_release);
         return;
     }
 
-    for (auto& processor : it->second) {
+    for (const auto& processor : it->second) {
         bool should_process = true;
 
         if (m_enforcement_strategy == TokenEnforcementStrategy::OVERRIDE_SKIP) {
@@ -234,147 +223,145 @@ void BufferProcessingChain::process_pending_processor_operations()
 void BufferProcessingChain::add_preprocessor(const std::shared_ptr<BufferProcessor>& processor, const std::shared_ptr<Buffer>& buffer)
 {
     processor->on_attach(buffer);
-    m_preprocessors[buffer] = processor;
+    Memory::put_in(m_preprocessors, buffer, processor);
 }
 
 void BufferProcessingChain::add_postprocessor(const std::shared_ptr<BufferProcessor>& processor, const std::shared_ptr<Buffer>& buffer)
 {
     processor->on_attach(buffer);
-    m_postprocessors[buffer] = processor;
+    Memory::put_in(m_postprocessors, buffer, processor);
 }
 
 void BufferProcessingChain::add_final_processor(const std::shared_ptr<BufferProcessor>& processor, const std::shared_ptr<Buffer>& buffer)
 {
     processor->on_attach(buffer);
-    m_final_processors[buffer] = processor;
+    Memory::put_in(m_final_processors, buffer, processor);
 }
 
 bool BufferProcessingChain::has_processors(const std::shared_ptr<Buffer>& buffer) const
 {
-    auto it = m_buffer_processors.find(buffer);
-    return it != m_buffer_processors.end() && !it->second.empty();
+    const auto lists = m_buffer_processors.read();
+    const auto it = lists->find(buffer);
+    return it != lists->end() && !it->second.empty();
 }
 
-const std::vector<std::shared_ptr<BufferProcessor>>& BufferProcessingChain::get_processors(const std::shared_ptr<Buffer>& buffer) const
+std::vector<std::shared_ptr<BufferProcessor>> BufferProcessingChain::get_processors(const std::shared_ptr<Buffer>& buffer) const
 {
-    static const std::vector<std::shared_ptr<BufferProcessor>> empty_vector;
-
-    auto it = m_buffer_processors.find(buffer);
-    if (it != m_buffer_processors.end()) {
-        return it->second;
-    }
-
-    return empty_vector;
+    return Memory::find_in(m_buffer_processors, buffer).value_or(std::vector<std::shared_ptr<BufferProcessor>> {});
 }
 
 std::shared_ptr<BufferProcessor>
 BufferProcessingChain::get_preprocessor(const std::shared_ptr<Buffer>& buffer) const
 {
-    auto it = m_preprocessors.find(buffer);
-    return it != m_preprocessors.end() ? it->second : nullptr;
+    return Memory::find_in(m_preprocessors, buffer).value_or(nullptr);
 }
 
 std::shared_ptr<BufferProcessor>
 BufferProcessingChain::get_postprocessor(const std::shared_ptr<Buffer>& buffer) const
 {
-    auto it = m_postprocessors.find(buffer);
-    return it != m_postprocessors.end() ? it->second : nullptr;
+    return Memory::find_in(m_postprocessors, buffer).value_or(nullptr);
 }
 
 std::shared_ptr<BufferProcessor>
 BufferProcessingChain::get_final_processor(const std::shared_ptr<Buffer>& buffer) const
 {
-    auto it = m_final_processors.find(buffer);
-    return it != m_final_processors.end() ? it->second : nullptr;
+    return Memory::find_in(m_final_processors, buffer).value_or(nullptr);
 }
 
 void BufferProcessingChain::preprocess(const std::shared_ptr<Buffer>& buffer)
 {
-    auto pre_it = m_preprocessors.find(buffer);
-    if (pre_it != m_preprocessors.end()) {
-        pre_it->second->process(buffer);
+    if (const auto processor = get_preprocessor(buffer)) {
+        processor->process(buffer);
     }
 }
 
 void BufferProcessingChain::postprocess(const std::shared_ptr<Buffer>& buffer)
 {
-    auto post_it = m_postprocessors.find(buffer);
-    if (post_it != m_postprocessors.end()) {
-        post_it->second->process(buffer);
+    if (const auto processor = get_postprocessor(buffer)) {
+        processor->process(buffer);
     }
 }
 
 void BufferProcessingChain::process_final(const std::shared_ptr<Buffer>& buffer)
 {
-    auto final_it = m_final_processors.find(buffer);
-    if (final_it != m_final_processors.end()) {
-        final_it->second->process(buffer);
+    if (const auto processor = get_final_processor(buffer)) {
+        processor->process(buffer);
     }
 }
 
 void BufferProcessingChain::merge_chain(const std::shared_ptr<BufferProcessingChain>& other)
 {
-    for (const auto& [buffer, processors] : other->get_chain()) {
-        if (!m_buffer_processors.count(buffer)) {
-            m_buffer_processors.try_emplace(buffer, processors);
-        } else {
-            auto& target_processors = m_buffer_processors[buffer];
-            target_processors.reserve(target_processors.size() + processors.size());
+    const auto incoming = other->get_chain();
+
+    m_buffer_processors.update([&incoming](ProcessorLists& lists) {
+        for (const auto& [buffer, processors] : incoming) {
+            auto& target = lists[buffer];
+            target.reserve(target.size() + processors.size());
 
             for (const auto& processor : processors) {
-                if (std::ranges::find(target_processors, processor) == target_processors.end()) {
-                    target_processors.push_back(processor);
+                if (std::ranges::find(target, processor) == target.end()) {
+                    target.push_back(processor);
                 }
             }
         }
-    }
+    });
 }
 
 void BufferProcessingChain::optimize_for_tokens(const std::shared_ptr<Buffer>& buffer)
 {
-    auto& processors = m_buffer_processors[buffer];
-    if (processors.empty()) {
-        return;
-    }
-
-    std::vector<std::shared_ptr<BufferProcessor>> compatible_processors;
-    std::vector<std::shared_ptr<BufferProcessor>> incompatible_processors;
-
-    for (auto& processor : processors) {
-        auto processor_token = processor->get_processing_token();
-        if (are_tokens_compatible(m_token_filter_mask, processor_token)) {
-            compatible_processors.push_back(processor);
-        } else {
-            incompatible_processors.push_back(processor);
+    m_buffer_processors.update([this, &buffer](ProcessorLists& lists) {
+        const auto slot = lists.find(buffer);
+        if (slot == lists.end() || slot->second.empty()) {
+            return false;
         }
-    }
+        auto& processors = slot->second;
 
-    processors.clear();
+        std::vector<std::shared_ptr<BufferProcessor>> compatible_processors;
+        std::vector<std::shared_ptr<BufferProcessor>> incompatible_processors;
 
-    processors.insert(processors.end(), compatible_processors.begin(), compatible_processors.end());
+        for (auto& processor : processors) {
+            auto processor_token = processor->get_processing_token();
+            if (are_tokens_compatible(m_token_filter_mask, processor_token)) {
+                compatible_processors.push_back(processor);
+            } else {
+                incompatible_processors.push_back(processor);
+            }
+        }
 
-    if (m_enforcement_strategy != TokenEnforcementStrategy::STRICT && m_enforcement_strategy != TokenEnforcementStrategy::FILTERED) {
-        processors.insert(processors.end(), incompatible_processors.begin(), incompatible_processors.end());
-    }
+        processors.clear();
+
+        processors.insert(processors.end(), compatible_processors.begin(), compatible_processors.end());
+
+        if (m_enforcement_strategy != TokenEnforcementStrategy::STRICT && m_enforcement_strategy != TokenEnforcementStrategy::FILTERED) {
+            processors.insert(processors.end(), incompatible_processors.begin(), incompatible_processors.end());
+        }
+        return true;
+    });
 }
 
 void BufferProcessingChain::cleanup_rejected_processors(const std::shared_ptr<Buffer>& buffer)
 {
-    auto& processors = m_buffer_processors[buffer];
+    const auto rejected = [this](const std::shared_ptr<BufferProcessor>& processor) {
+        return !are_tokens_compatible(m_token_filter_mask, processor->get_processing_token());
+    };
 
-    std::erase_if(processors, [this](const std::shared_ptr<BufferProcessor>& processor) {
-        auto processor_token = processor->get_processing_token();
-        return !are_tokens_compatible(m_token_filter_mask, processor_token);
+    if (std::ranges::none_of(get_processors(buffer), rejected)) {
+        return;
+    }
+
+    m_buffer_processors.update([&buffer, &rejected](ProcessorLists& lists) {
+        const auto slot = lists.find(buffer);
+        return slot != lists.end() && std::erase_if(slot->second, rejected) > 0;
     });
-
-    m_pending_removal[buffer].clear();
 }
 
 std::vector<TokenCompatibilityReport> BufferProcessingChain::analyze_token_compatibility() const
 {
     std::vector<TokenCompatibilityReport> reports;
 
-    for (const auto& [buffer, processors] : m_buffer_processors) {
+    const auto lists = m_buffer_processors.read();
+
+    for (const auto& [buffer, processors] : *lists) {
         TokenCompatibilityReport report;
         report.buffer = buffer;
         report.chain_preferred_token = m_token_filter_mask;
@@ -401,7 +388,9 @@ bool BufferProcessingChain::validate_all_processors(std::vector<std::string>* in
 {
     bool all_compatible = true;
 
-    for (const auto& [buffer, processors] : m_buffer_processors) {
+    const auto lists = m_buffer_processors.read();
+
+    for (const auto& [buffer, processors] : *lists) {
         for (const auto& processor : processors) {
             auto processor_token = processor->get_processing_token();
             if (!are_tokens_compatible(m_token_filter_mask, processor_token)) {
@@ -419,8 +408,10 @@ bool BufferProcessingChain::validate_all_processors(std::vector<std::string>* in
 
 void BufferProcessingChain::enforce_chain_token_on_processors()
 {
-    for (const auto& [buffer, processors] : m_buffer_processors) {
-        for (auto& processor : processors) {
+    const auto lists = m_buffer_processors.read();
+
+    for (const auto& [buffer, processors] : *lists) {
+        for (const auto& processor : processors) {
             auto processor_token = processor->get_processing_token();
             if (processor_token != m_token_filter_mask && are_tokens_compatible(m_token_filter_mask, processor_token)) {
 

@@ -197,8 +197,8 @@ uint32_t BufferSupplyMixing::channels_of(const std::shared_ptr<AudioBuffer>& buf
         if (!root) {
             continue;
         }
-        const auto& children = root->get_child_buffers();
-        if (std::ranges::find(children, buffer) != children.end()) {
+        const auto children = root->pin_children();
+        if (std::ranges::find(*children, buffer) != children->end()) {
             channels |= 1U << ch;
             continue;
         }
@@ -220,7 +220,8 @@ void BufferSupplyMixing::each_routed(ProcessingToken token, Visit&& visit)
         if (!root) {
             continue;
         }
-        for (auto& child : root->get_child_buffers()) {
+        const auto children = root->pin_children();
+        for (const auto& child : *children) {
             if (child->needs_routing()) {
                 visit(child);
             }
@@ -356,7 +357,11 @@ void BufferSupplyMixing::cleanup_completed_routing(ProcessingToken token)
     for (auto& [buffer, left] : settled) {
         const uint32_t owner = buffer->get_channel_id();
         auto owner_root = owner < unit.channel_count ? unit.get_buffer(owner) : nullptr;
-        const bool owned = owner_root && std::ranges::find(owner_root->get_child_buffers(), buffer) != owner_root->get_child_buffers().end();
+        bool owned = false;
+        if (owner_root) {
+            const auto held = owner_root->pin_children();
+            owned = std::ranges::find(*held, buffer) != held->end();
+        }
         const uint32_t present = channels_of(buffer, token);
 
         for (uint32_t ch = 0; ch < Nodes::MAX_CHANNEL_COUNT; ++ch) {

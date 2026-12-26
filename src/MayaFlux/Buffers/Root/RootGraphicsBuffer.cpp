@@ -304,7 +304,8 @@ void GraphicsBatchProcessor::processing_function(const std::shared_ptr<Buffer>& 
     root_buf->clear_renderable_buffers();
     root_buf->cleanup_marked_buffers();
 
-    for (const auto& child : root_buf->get_child_buffers()) {
+    const auto children = root_buf->pin_children();
+    for (const auto& child : *children) {
         if (!child)
             continue;
         child->clear_pipeline_commands();
@@ -354,7 +355,8 @@ void GraphicsBatchProcessor::processing_function(const std::shared_ptr<Buffer>& 
             return refreshes.contains(info.target_window);
         });
 
-        for (const auto& child : root_buf->get_child_buffers()) {
+        const auto retained = root_buf->pin_children();
+        for (const auto& child : *retained) {
             if (!child || child->needs_removal())
                 continue;
 
@@ -390,7 +392,7 @@ void GraphicsBatchProcessor::processing_function(const std::shared_ptr<Buffer>& 
         }
     }
 
-    for (const auto& info : record_image_targets(root_buf->get_child_buffers()))
+    for (const auto& info : record_image_targets(*root_buf->pin_children()))
         root_buf->add_renderable_buffer(info);
 
     root_buf->sort_renderable_buffers();
@@ -741,7 +743,7 @@ RootGraphicsBuffer::RootGraphicsBuffer()
 RootGraphicsBuffer::~RootGraphicsBuffer()
 {
     cleanup_marked_buffers();
-    m_child_buffers.clear();
+    m_child_buffers.publish({});
 }
 
 void RootGraphicsBuffer::initialize()
@@ -763,32 +765,38 @@ void RootGraphicsBuffer::process_default()
 
 void RootGraphicsBuffer::cleanup_marked_buffers()
 {
-    auto it = std::remove_if(
-        m_child_buffers.begin(),
-        m_child_buffers.end(),
-        [this](const std::shared_ptr<VKBuffer>& buf) {
-            if (!buf || !buf->needs_removal())
-                return false;
-            for (const auto& [id, window] : buf->get_render_pipelines())
-                request_presentation_refresh(window);
-            for (const auto& [id, image] : buf->get_image_pipelines()) {
-                if (image)
-                    image->request_clear();
-            }
-            for (const auto& window : buf->take_presentation_refreshes())
-                request_presentation_refresh(window);
-            return true;
-        });
-
-    size_t removed_count = std::distance(it, m_child_buffers.end());
-
-    if (removed_count > 0) {
-        m_child_buffers.erase(it, m_child_buffers.end());
-
-        MF_INFO(Journal::Component::Core, Journal::Context::BufferManagement,
-            "Cleaned up {} graphics buffers (remaining: {})",
-            removed_count, m_child_buffers.size());
+    Children doomed;
+    {
+        const auto children = pin_children();
+        for (const auto& buf : *children) {
+            if (buf && buf->needs_removal())
+                doomed.push_back(buf);
+        }
     }
+
+    if (doomed.empty())
+        return;
+
+    for (const auto& buf : doomed) {
+        for (const auto& [id, window] : buf->get_render_pipelines())
+            request_presentation_refresh(window);
+        for (const auto& [id, image] : buf->get_image_pipelines()) {
+            if (image)
+                image->request_clear();
+        }
+        for (const auto& window : buf->take_presentation_refreshes())
+            request_presentation_refresh(window);
+    }
+
+    m_child_buffers.update([&doomed](Children& children) {
+        std::erase_if(children, [&doomed](const std::shared_ptr<VKBuffer>& buf) {
+            return std::ranges::find(doomed, buf) != doomed.end();
+        });
+    });
+
+    MF_INFO(Journal::Component::Core, Journal::Context::BufferManagement,
+        "Cleaned up {} graphics buffers (remaining: {})",
+        doomed.size(), get_num_children());
 }
 
 void RootGraphicsBuffer::set_final_processor(std::shared_ptr<BufferProcessor> processor)
@@ -803,14 +811,16 @@ std::shared_ptr<BufferProcessor> RootGraphicsBuffer::get_final_processor() const
 
 bool RootGraphicsBuffer::has_buffer(const std::shared_ptr<VKBuffer>& buffer) const
 {
-    return std::ranges::find(m_child_buffers, buffer) != m_child_buffers.end();
+    const auto children = pin_children();
+    return std::ranges::find(*children, buffer) != children->end();
 }
 
 std::vector<std::shared_ptr<VKBuffer>> RootGraphicsBuffer::get_buffers_by_usage(VKBuffer::Usage usage) const
 {
     std::vector<std::shared_ptr<VKBuffer>> filtered_buffers;
 
-    for (const auto& buffer : m_child_buffers) {
+    const auto children = pin_children();
+    for (const auto& buffer : *children) {
         if (buffer && buffer->get_usage() == usage) {
             filtered_buffers.push_back(buffer);
         }
@@ -828,7 +838,8 @@ void RootGraphicsBuffer::detach_window(const std::shared_ptr<Core::Window>& wind
         return info.target_window == window;
     });
 
-    for (const auto& buffer : m_child_buffers) {
+    const auto children = pin_children();
+    for (const auto& buffer : *children) {
         if (!buffer)
             continue;
 

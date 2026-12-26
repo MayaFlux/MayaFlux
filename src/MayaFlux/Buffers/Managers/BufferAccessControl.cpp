@@ -190,7 +190,7 @@ void BufferAccessControl::remove_audio_buffer(
     unit.get_buffer(channel)->remove_child_buffer(buffer);
 }
 
-const std::vector<std::shared_ptr<AudioBuffer>>& BufferAccessControl::get_audio_buffers(
+std::vector<std::shared_ptr<AudioBuffer>> BufferAccessControl::get_audio_buffers(
     ProcessingToken token,
     uint32_t channel) const
 {
@@ -309,7 +309,7 @@ void BufferAccessControl::remove_graphics_buffer(
     }
 }
 
-const std::vector<std::shared_ptr<VKBuffer>>& BufferAccessControl::get_graphics_buffers(
+std::vector<std::shared_ptr<VKBuffer>> BufferAccessControl::get_graphics_buffers(
     ProcessingToken token) const
 {
     const auto& unit = m_unit_manager.get_graphics_unit(token);

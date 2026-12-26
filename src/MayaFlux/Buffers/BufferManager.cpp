@@ -101,7 +101,8 @@ void BufferManager::process_channel(
         root_buffer->set_node_output(node_output_data);
     }
 
-    for (auto& child : root_buffer->get_child_buffers()) {
+    const auto children = root_buffer->pin_children();
+    for (const auto& child : *children) {
         if (child->needs_default_processing()) {
             child->process_default();
         }
@@ -248,12 +249,12 @@ void BufferManager::remove_buffer(
     m_access_control->remove_buffer(buffer, token, channel);
 }
 
-const std::vector<std::shared_ptr<AudioBuffer>>& BufferManager::get_buffers(ProcessingToken token, uint32_t channel) const
+std::vector<std::shared_ptr<AudioBuffer>> BufferManager::get_buffers(ProcessingToken token, uint32_t channel) const
 {
     return m_access_control->get_audio_buffers(token, channel);
 }
 
-const std::vector<std::shared_ptr<VKBuffer>>& BufferManager::get_graphics_buffers(ProcessingToken token) const
+std::vector<std::shared_ptr<VKBuffer>> BufferManager::get_graphics_buffers(ProcessingToken token) const
 {
     return m_access_control->get_graphics_buffers(token);
 }

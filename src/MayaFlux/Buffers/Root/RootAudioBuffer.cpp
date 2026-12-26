@@ -32,15 +32,17 @@ void ChannelProcessor::processing_function(const std::shared_ptr<Buffer>& buffer
         }
     }
 
+    const auto children = m_root_buffer->pin_children();
+
     std::vector<std::shared_ptr<AudioBuffer>> buffers_to_remove;
-    for (auto& child : m_root_buffer->get_child_buffers()) {
+    for (const auto& child : *children) {
         if (child->needs_removal()) {
             buffers_to_remove.push_back(child);
         }
     }
 
     uint32_t active_buffers = 0;
-    for (auto& child : m_root_buffer->get_child_buffers()) {
+    for (const auto& child : *children) {
         if (child->has_data_for_cycle() && !child->needs_removal() && !child->is_internal_only()) {
             active_buffers++;
         }
@@ -50,7 +52,7 @@ void ChannelProcessor::processing_function(const std::shared_ptr<Buffer>& buffer
         const double divisor = m_root_buffer->is_mix_normalized() ? active_buffers : 1.0;
 
         const uint32_t channel = m_root_buffer->get_channel_id();
-        for (auto& child : m_root_buffer->get_child_buffers()) {
+        for (const auto& child : *children) {
             if (child->has_data_for_cycle() && !child->needs_removal() && !child->is_internal_only()) {
                 const auto& child_data = child->get_data();
                 const size_t count = std::min(child_data.size(), output_data.size());
@@ -135,7 +137,8 @@ void RootAudioBuffer::resize(uint32_t num_samples)
 
     m_node_output.resize(num_samples, 0.0);
 
-    for (auto& child : m_child_buffers) {
+    const auto children = pin_children();
+    for (const auto& child : *children) {
         if (child) {
             child->resize(num_samples);
         }
