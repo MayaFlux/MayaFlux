@@ -74,7 +74,8 @@ void WindowRenderContext::cleanup(VKContext& context, BackendResourceManager& re
 
         for (auto& slot : capture->slots) {
             if (slot->fence) {
-                (void)device.waitForFences(1, &slot->fence, VK_TRUE, UINT64_MAX);
+                if (slot->pending.load(std::memory_order_acquire))
+                    (void)device.waitForFences(1, &slot->fence, VK_TRUE, UINT64_MAX);
                 device.destroyFence(slot->fence);
             }
             if (slot->image)
