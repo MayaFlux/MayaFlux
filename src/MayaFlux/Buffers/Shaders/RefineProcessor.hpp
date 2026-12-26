@@ -47,6 +47,12 @@ protected:
         Portal::Graphics::CommandBufferID cmd_id,
         const std::shared_ptr<VKBuffer>& buffer) override;
 
+    void on_commands_begin(
+        Portal::Graphics::CommandBufferID cmd_id,
+        const std::shared_ptr<VKBuffer>& buffer) override;
+
+    [[nodiscard]] bool waits_on_submit() const override { return false; }
+
     std::array<uint32_t, 3> calculate_dispatch_size(const std::shared_ptr<VKBuffer>& buffer) override;
 
     void collect_push_writes(
@@ -131,6 +137,12 @@ protected:
         Portal::Graphics::CommandBufferID cmd_id,
         const std::shared_ptr<VKBuffer>& buffer) override;
 
+    void on_commands_begin(
+        Portal::Graphics::CommandBufferID cmd_id,
+        const std::shared_ptr<VKBuffer>& buffer) override;
+
+    [[nodiscard]] bool waits_on_submit() const override { return false; }
+
     std::array<uint32_t, 3> calculate_dispatch_size(const std::shared_ptr<VKBuffer>& buffer) override;
 
     void collect_push_writes(
@@ -214,6 +226,12 @@ protected:
     bool on_before_execute(
         Portal::Graphics::CommandBufferID cmd_id,
         const std::shared_ptr<VKBuffer>& buffer) override;
+
+    void on_commands_begin(
+        Portal::Graphics::CommandBufferID cmd_id,
+        const std::shared_ptr<VKBuffer>& buffer) override;
+
+    [[nodiscard]] bool waits_on_submit() const override { return false; }
 
     std::array<uint32_t, 3> calculate_dispatch_size(const std::shared_ptr<VKBuffer>& buffer) override;
 
