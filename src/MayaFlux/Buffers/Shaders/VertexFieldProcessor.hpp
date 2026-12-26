@@ -87,6 +87,10 @@ class StateFieldBuffer;
  * never uses cluster-scoped bind() pays none of this: needs_cluster_id() is
  * false, nothing here runs, and build_spec()
  * emits exactly the shader it always has.
+ *
+ * ensure_cluster_ids() is asked again every cycle so ids follow the operator's
+ * clusters. A record with no id takes the unscoped bindings and no
+ * cluster-scoped one.
  */
 class MAYAFLUX_API VertexFieldProcessor : public ComputeProcessor {
 public:
@@ -221,10 +225,9 @@ private:
      *         false: nothing to do.
      *
      * Delegates the actual declare/derive/upload to
-     * StateFieldBuffer::ensure_cluster_ids(), which is itself
-     * has_state-guarded, so calling this again after a revision rebuild is
-     * cheap and whichever caller (this processor, or NetworkGeometryBuffer's
-     * own hash wiring) reaches it first does the real work.
+     * StateFieldBuffer::ensure_cluster_ids(). The field is declared once, by
+     * whichever caller reaches it first, and a buffer that derives ids
+     * uploads them again only when they change.
      */
     bool ensure_cluster_binding();
 };

@@ -92,6 +92,7 @@ void NetworkGeometryBuffer::wire_field_operators()
     std::vector<uint32_t> cluster_ids;
     if (hash_config.has_value() && graphics_op) {
         cluster_ids = graphics_op->build_cluster_ids();
+        m_cluster_ids = cluster_ids;
     }
 
     wire_field_stages(self, field_op, hash_config, cluster_ids, physics);

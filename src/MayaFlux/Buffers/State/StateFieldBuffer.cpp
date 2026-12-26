@@ -1,5 +1,7 @@
 #include "StateFieldBuffer.hpp"
 
+#include "MayaFlux/Buffers/Staging/StagingUtils.hpp"
+
 #include "MayaFlux/Registry/BackendRegistry.hpp"
 #include "MayaFlux/Registry/Service/BufferService.hpp"
 
@@ -35,6 +37,35 @@ bool StateFieldBuffer::declare_state(
         return false;
     }
 
+    auto& resources = get_buffer_resources();
+    const size_t field_bytes = element_count * stride_bytes;
+    const uint32_t slot_count = double_buffered ? 2 : 1;
+
+    StateField field {
+        .element_count = element_count,
+        .stride_bytes = stride_bytes,
+        .slot_a = static_cast<uint32_t>(resources.back_buffers.size()),
+        .slot_b = 0,
+        .read_is_a = true,
+    };
+
+    for (uint32_t i = 0; i < slot_count; ++i) {
+        resources.back_buffers.push_back(allocate_state_slot(field_bytes));
+    }
+
+    field.slot_b = double_buffered ? field.slot_a + 1 : field.slot_a;
+
+    m_state_fields.emplace(name, field);
+
+    MF_DEBUG(Journal::Component::Buffers, Journal::Context::Init,
+        "StateFieldBuffer: state field '{}', {} elements, stride {}, {} slot(s), {} bytes",
+        name, element_count, stride_bytes, slot_count, field_bytes * slot_count);
+
+    return true;
+}
+
+VKBufferResources::GenerationSlot StateFieldBuffer::allocate_state_slot(size_t bytes)
+{
     auto buffer_service = Registry::BackendRegistry::instance()
                               .get_service<Registry::Service::BufferService>();
 
@@ -55,43 +86,34 @@ bool StateFieldBuffer::declare_state(
     const auto memory_flags = static_cast<uint32_t>(
         static_cast<VkMemoryPropertyFlags>(vk::MemoryPropertyFlagBits::eDeviceLocal));
 
-    auto& resources = get_buffer_resources();
-    const size_t field_bytes = element_count * stride_bytes;
-    const uint32_t slot_count = double_buffered ? 2 : 1;
+    void* out_buffer = nullptr;
+    void* out_memory = nullptr;
+    void* out_mapped = nullptr;
 
-    StateField field {
-        .element_count = element_count,
-        .stride_bytes = stride_bytes,
-        .slot_a = static_cast<uint32_t>(resources.back_buffers.size()),
-        .slot_b = 0,
-        .read_is_a = true,
-    };
+    buffer_service->allocate_raw_buffer(
+        bytes, usage_flags, memory_flags, false,
+        out_buffer, out_memory, out_mapped);
 
-    for (uint32_t i = 0; i < slot_count; ++i) {
-        void* out_buffer = nullptr;
-        void* out_memory = nullptr;
-        void* out_mapped = nullptr;
+    VKBufferResources::GenerationSlot slot;
+    slot.buffer = static_cast<vk::Buffer>(static_cast<VkBuffer>(out_buffer));
+    slot.memory = static_cast<vk::DeviceMemory>(static_cast<VkDeviceMemory>(out_memory));
+    slot.mapped_ptr = out_mapped;
+    return slot;
+}
 
-        buffer_service->allocate_raw_buffer(
-            field_bytes, usage_flags, memory_flags, false,
-            out_buffer, out_memory, out_mapped);
-
-        VKBufferResources::GenerationSlot slot;
-        slot.buffer = static_cast<vk::Buffer>(static_cast<VkBuffer>(out_buffer));
-        slot.memory = static_cast<vk::DeviceMemory>(static_cast<VkDeviceMemory>(out_memory));
-        slot.mapped_ptr = out_mapped;
-
-        resources.back_buffers.push_back(slot);
+bool StateFieldBuffer::grow_state(const std::string& name, size_t element_count)
+{
+    const auto it = m_state_fields.find(name);
+    if (it == m_state_fields.end() || it->second.slot_a != it->second.slot_b
+        || element_count <= it->second.element_count) {
+        return false;
     }
 
-    field.slot_b = double_buffered ? field.slot_a + 1 : field.slot_a;
-
-    m_state_fields.emplace(name, field);
-
-    MF_DEBUG(Journal::Component::Buffers, Journal::Context::Init,
-        "StateFieldBuffer: state field '{}', {} elements, stride {}, {} slot(s), {} bytes",
-        name, element_count, stride_bytes, slot_count, field_bytes * slot_count);
-
+    auto& slot = get_buffer_resources().back_buffers[it->second.slot_a];
+    const auto grown = allocate_state_slot(element_count * it->second.stride_bytes);
+    retire_slot(slot);
+    slot = grown;
+    it->second.element_count = element_count;
     return true;
 }
 

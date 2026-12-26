@@ -11,6 +11,8 @@
 #include "MayaFlux/Nodes/Network/PointCloudNetwork.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
+#include "MayaFlux/Registry/BackendRegistry.hpp"
+#include "MayaFlux/Registry/Service/BufferService.hpp"
 #include "MayaFlux/Portal/Graphics/GraphicsUtils.hpp"
 
 namespace MayaFlux::Buffers {
@@ -113,6 +115,73 @@ uint32_t NetworkGeometryBuffer::get_vertex_count() const
 
     return static_cast<uint32_t>(m_network->get_node_count());
 }
+
+namespace {
+
+    /** @brief Whether two id lists agree when the shorter one is read as ending in zeros. */
+    bool same_ids(const std::vector<uint32_t>& a, const std::vector<uint32_t>& b)
+    {
+        const size_t common = std::min(a.size(), b.size());
+        const auto zero = [](uint32_t id) { return id == 0U; };
+
+        return std::equal(a.begin(), a.begin() + static_cast<std::ptrdiff_t>(common), b.begin())
+            && std::all_of(a.begin() + static_cast<std::ptrdiff_t>(common), a.end(), zero)
+            && std::all_of(b.begin() + static_cast<std::ptrdiff_t>(common), b.end(), zero);
+    }
+
+    /**
+     * @brief Copy @p ids into a device local slot in queue order, without waiting.
+     *
+     * The copy follows earlier compute work and later dispatches see it.
+     */
+    void copy_in_queue_order(
+        const VKBufferResources::GenerationSlot& slot,
+        const std::vector<uint32_t>& ids,
+        std::shared_ptr<VKBuffer>& staging)
+    {
+        auto* service = Registry::BackendRegistry::instance()
+                            .get_service<Registry::Service::BufferService>();
+        if (!service || !service->execute_async || !service->flush_range) {
+            error<std::runtime_error>(
+                Journal::Component::Buffers,
+                Journal::Context::BufferProcessing,
+                std::source_location::current(),
+                "NetworkGeometryBuffer requires a valid buffer service");
+        }
+
+        const size_t bytes = ids.size() * sizeof(uint32_t);
+        if (!staging || staging->get_size_bytes() < bytes) {
+            staging = create_staging_buffer(bytes);
+        }
+
+        staging->await_use();
+        std::memcpy(staging->get_mapped_ptr(), ids.data(), bytes);
+        service->flush_range(staging->get_buffer_resources().memory, 0, bytes);
+
+        const vk::Buffer source = staging->get_buffer();
+        const vk::Buffer destination = slot.buffer;
+        const auto [timeline, value] = service->execute_async(
+            [source, destination, bytes](void* handle) {
+                vk::CommandBuffer cmd(static_cast<VkCommandBuffer>(handle));
+                const vk::BufferCopy region { 0, 0, static_cast<vk::DeviceSize>(bytes) };
+                cmd.copyBuffer(source, destination, 1, &region);
+
+                const vk::MemoryBarrier2 barrier {
+                    vk::PipelineStageFlagBits2::eTransfer,
+                    vk::AccessFlagBits2::eTransferWrite,
+                    vk::PipelineStageFlagBits2::eAllCommands,
+                    vk::AccessFlagBits2::eMemoryRead | vk::AccessFlagBits2::eMemoryWrite
+                };
+                vk::DependencyInfo dependency {};
+                dependency.memoryBarrierCount = 1;
+                dependency.pMemoryBarriers = &barrier;
+                cmd.pipelineBarrier2(dependency);
+            },
+            { staging });
+        staging->note_use(timeline, value);
+    }
+
+} // namespace
 
 size_t NetworkGeometryBuffer::calculate_buffer_size(
     const std::shared_ptr<Nodes::Network::NodeNetwork>& network,
@@ -236,23 +305,19 @@ void NetworkGeometryBuffer::update_render_runs(std::vector<Portal::Graphics::Dra
 
 bool NetworkGeometryBuffer::ensure_cluster_ids()
 {
-    if (has_state("hash_cluster_id")) {
-        return true;
-    }
-
     auto* graphics_op = m_network
         ? dynamic_cast<Nodes::Network::GraphicsOperator*>(m_network->get_operator())
         : nullptr;
     if (!graphics_op) {
-        return false;
+        return has_state("hash_cluster_id");
     }
 
     const size_t vertex_count = graphics_op->get_vertex_count();
-    if (vertex_count == 0) {
-        return false;
+    const bool declared = has_state("hash_cluster_id");
+    if (declared && !m_cluster_ids) {
+        return true;
     }
-
-    if (!declare_state("hash_cluster_id", vertex_count, sizeof(uint32_t), false)) {
+    if (!declared && vertex_count == 0) {
         return false;
     }
 
@@ -261,12 +326,32 @@ bool NetworkGeometryBuffer::ensure_cluster_ids()
         cluster_ids.assign(vertex_count, 0U);
     }
 
-    std::shared_ptr<VKBuffer> staging;
-    upload_back_buffer(
-        write_state_slot("hash_cluster_id"),
-        cluster_ids.data(),
-        cluster_ids.size() * sizeof(uint32_t),
-        staging);
+    bool fresh = false;
+    if (!declared) {
+        if (!declare_state("hash_cluster_id", vertex_count, sizeof(uint32_t), false)) {
+            return false;
+        }
+        fresh = true;
+    } else if (vertex_count > get_state_bytes("hash_cluster_id") / sizeof(uint32_t)) {
+        const size_t stride = graphics_op->get_vertex_layout().stride_bytes;
+        const size_t room = std::max(vertex_count, stride > 0 ? get_size_bytes() / stride : 0);
+        fresh = grow_state("hash_cluster_id", room);
+    }
+
+    if (!fresh && same_ids(cluster_ids, *m_cluster_ids)) {
+        m_cluster_ids = std::move(cluster_ids);
+        return true;
+    }
+
+    const size_t entries = get_state_bytes("hash_cluster_id") / sizeof(uint32_t);
+    const size_t written = fresh
+        ? entries
+        : std::min(entries, std::max(cluster_ids.size(), m_cluster_ids->size()));
+    m_cluster_ids = std::move(cluster_ids);
+
+    std::vector<uint32_t> upload = *m_cluster_ids;
+    upload.resize(written, 0U);
+    copy_in_queue_order(write_state_slot("hash_cluster_id"), upload, m_cluster_staging);
 
     return true;
 }

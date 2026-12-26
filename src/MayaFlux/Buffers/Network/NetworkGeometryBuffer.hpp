@@ -195,22 +195,13 @@ public:
      *         primary GraphicsOperator to size it from, or it reports zero
      *         vertices.
      *
-     * Sized to get_vertex_count(), not get_point_count(): a GPU consumer
-     * indexes this field in lockstep with the vertex buffer itself, and for
-     * an operator whose rendered vertex count differs from its source point
-     * count (TopologyOperator/PathOperator after interpolation) those are
-     * two different numbers. Coincide for PhysicsOperator's point-sprite
-     * geometry, so this changes nothing for the particle path.
-     *
-     * has_state-guarded, so whichever caller reaches this first (a
-     * this buffer's own field-operator wiring, or a VertexFieldProcessor
-     * attaching with a cluster-scoped GpuFieldOperator binding) does the
-     * real work and the other finds it already done. Values come from
-     * GraphicsOperator::build_cluster_ids(): every entry 0 for any operator
-     * that has never overridden it, which is every one except PhysicsOperator
-     * today, so calling this against a PointCloudNetwork or plain
-     * FieldOperator-driven network is safe and simply declares a field
-     * whose only value is 0.
+     * Ids come from GraphicsOperator::build_cluster_ids(), one for each of
+     * get_vertex_count() vertices, so an interpolating operator's rendered
+     * vertices are covered and not only its source points. When the operator
+     * outgrows the field, it is given room for every record the buffer can
+     * hold, the rest zero. Calling again uploads the ids only when they differ from what it holds,
+     * and never waits for the GPU. A field another caller declared is left as
+     * it is.
      */
     bool ensure_cluster_ids() override;
 
@@ -220,6 +211,9 @@ protected:
     std::string m_binding_name;
 
 private:
+    std::optional<std::vector<uint32_t>> m_cluster_ids; ///< What was last derived; unset when another caller filled the field.
+    std::shared_ptr<VKBuffer> m_cluster_staging;
+
     struct ChainRenderEntry {
         std::shared_ptr<RenderProcessor> render_processor;
         uint32_t vertex_offset {};
