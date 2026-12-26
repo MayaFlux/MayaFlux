@@ -74,7 +74,8 @@ void AudioOutputAccessProcessor::process(
     }
 
     const auto snap = m_backend_service->get_output_snapshot();
-    if (snap.empty()) {
+    const size_t frames = m_channel_count == 0 ? 0 : snap.size() / m_channel_count;
+    if (frames == 0) {
         MF_RT_WARN(Journal::Component::Kakshya, Journal::Context::ContainerProcessing,
             "AudioOutputAccessProcessor: snapshot empty, no cycle completed yet");
         m_is_processing.store(false, std::memory_order_release);
@@ -87,16 +88,17 @@ void AudioOutputAccessProcessor::process(
 
     tl_channels.resize(m_channel_count);
     for (auto& ch : tl_channels)
-        ch.resize(m_buffer_size);
+        ch.resize(frames);
 
     if (m_organization == OrganizationStrategy::PLANAR) {
         for (uint32_t ch = 0; ch < m_channel_count; ++ch) {
-            for (uint32_t f = 0; f < m_buffer_size; ++f) {
+            for (size_t f = 0; f < frames; ++f) {
                 tl_channels[ch][f] = snap[f * m_channel_count + ch];
             }
         }
     } else {
-        tl_channels[0].assign(snap.begin(), snap.end());
+        const auto whole = snap.first(frames * m_channel_count);
+        tl_channels[0].assign(whole.begin(), whole.end());
     }
 
     {
@@ -129,7 +131,7 @@ void AudioOutputAccessProcessor::process(
             auto& vec = std::get<std::vector<double>>(ac->m_data[0]);
             vec.insert(vec.end(), tl_channels[0].begin(), tl_channels[0].end());
         }
-        ac->m_num_frames += m_buffer_size;
+        ac->m_num_frames += frames;
         ac->setup_dimensions();
         ac->invalidate_span_cache();
         ac->m_double_extraction_dirty.store(true, std::memory_order_release);
