@@ -8,6 +8,7 @@
 #include "MayaFlux/Buffers/Shaders/SkinProcessor.hpp"
 #include "MayaFlux/Kakshya/NDData/MeshAssemblyData.hpp"
 #include "MayaFlux/Kinesis/Polyhedral/AffineBlend.hpp"
+#include "MayaFlux/Nodes/Graphics/MeshWriterNode.hpp"
 #include "MayaFlux/Nodes/Network/InstanceNetwork.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
@@ -51,6 +52,13 @@ void InstanceSSBOProcessor::on_attach(const std::shared_ptr<Buffer>& buffer)
 
     m_payload_arena = std::make_shared<Portal::Graphics::SlotArena>();
     m_payload_arena->initialize(slot_count * sizeof(InstancePayload), Portal::Graphics::BufferUsageHint::HOST_STORAGE, 3);
+
+    if (const auto& node = m_network->slots()[0].node) {
+        const auto mesh = std::dynamic_pointer_cast<Nodes::GpuSync::MeshWriterNode>(node);
+        if (!mesh || !mesh->get_mesh_vertices().empty()) {
+            node->compute_frame();
+        }
+    }
 
     upload_template(vk_buf);
     upload_deformation_template();
