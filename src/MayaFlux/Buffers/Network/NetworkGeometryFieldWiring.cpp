@@ -73,7 +73,7 @@ void NetworkGeometryBuffer::wire_field_operators()
     if (wants_spatial_stages(pconfig)) {
         std::optional<float> cell_size = pconfig.cell_size;
         if (!cell_size.has_value() && physics) {
-            cell_size = physics->get_interaction_radius();
+            cell_size = static_cast<float>(physics->get().interaction_radius.value());
         }
 
         if (!cell_size.has_value()) {

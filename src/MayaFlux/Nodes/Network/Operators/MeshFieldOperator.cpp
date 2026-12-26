@@ -111,7 +111,7 @@ void MeshFieldOperator::set_mode(uint32_t slot_index, FieldMode mode)
 {
     auto it = m_field_ops.find(slot_index);
     if (it != m_field_ops.end())
-        it->second->set_mode(mode);
+        it->second->set({ .mode = mode });
 }
 
 void MeshFieldOperator::set_gpu_executor(
