@@ -15,21 +15,28 @@ namespace MayaFlux::Core {
  * and blocks the calling thread until the user completes or dismisses.
  * The result is delivered via callback before returning to the caller.
  *
+ * Messages arrive through dispatch signal sources on a queue of their own, so
+ * no run loop is needed to deliver them.
+ *
  * Implementation lives in NSBackend.mm (Objective-C++) to access AppKit.
  */
 class MAYAFLUX_API NSBackend final : public SystemBackend {
 public:
-    NSBackend() = default;
-    ~NSBackend() override = default;
+    NSBackend();
+    ~NSBackend() override;
 
     NSBackend(const NSBackend&) = delete;
     NSBackend& operator=(const NSBackend&) = delete;
-    NSBackend(NSBackend&&) noexcept = default;
-    NSBackend& operator=(NSBackend&&) noexcept = default;
+    NSBackend(NSBackend&&) noexcept;
+    NSBackend& operator=(NSBackend&&) noexcept;
 
     [[nodiscard]] bool initialize() override;
     void shutdown() override;
     [[nodiscard]] bool is_initialized() const override { return m_initialized; }
+
+    bool watch(SystemMessage message, std::function<void()> on_message) override;
+
+    void unwatch(SystemMessage message) override;
 
     void open_file(
         FileDialogCallback callback,
@@ -43,6 +50,9 @@ public:
         std::filesystem::path start_dir) override;
 
 private:
+    struct Listener;
+
+    std::unordered_map<SystemMessage, std::unique_ptr<Listener>> m_listeners;
     bool m_initialized { false };
 };
 

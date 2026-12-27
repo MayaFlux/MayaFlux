@@ -3,6 +3,7 @@
 #include "COMBackend.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
+#include "MayaFlux/Transitive/Reflect/EnumReflect.hpp"
 
 #include <windows.h>
 #include <shobjidl_core.h>
@@ -14,6 +15,46 @@
 namespace MayaFlux::Core {
 
 namespace {
+
+    constexpr std::array<std::pair<DWORD, SystemMessage>, 3> k_console_messages { {
+        { CTRL_C_EVENT, SystemMessage::QUIT },
+        { CTRL_BREAK_EVENT, SystemMessage::QUIT },
+        { CTRL_CLOSE_EVENT, SystemMessage::QUIT },
+    } };
+
+    /**
+     * @brief For each message, the callback of whoever listens. The console
+     *        handler is given nothing else to find it by.
+     */
+    std::array<std::atomic<const std::function<void()>*>, Reflect::enum_count<SystemMessage>()> s_listening {};
+    std::atomic<uint32_t> s_console_callers { 0 };
+
+    /**
+     * @brief Console control handler. It does not return from a close event,
+     *        which would end the process before shutdown could run.
+     */
+    BOOL WINAPI report_console_event(DWORD type)
+    {
+        bool handled {};
+        for (const auto& [event, message] : k_console_messages) {
+            if (event != type) {
+                continue;
+            }
+            s_console_callers.fetch_add(1);
+            const auto* on_message = s_listening[static_cast<size_t>(message)].load();
+            if (on_message) {
+                (*on_message)();
+                handled = true;
+            }
+            s_console_callers.fetch_sub(1);
+            s_console_callers.notify_all();
+        }
+
+        if (handled && type == CTRL_CLOSE_EVENT) {
+            Sleep(INFINITE);
+        }
+        return handled ? TRUE : FALSE;
+    }
 
     /**
      * @brief Convert a UTF-8 std::string to a UTF-16 std::wstring.
@@ -183,6 +224,66 @@ namespace {
 // =============================================================================
 // Lifecycle
 // =============================================================================
+
+struct COMBackend::Listener {
+    SystemMessage message;
+    std::function<void()> on_message;
+
+    Listener(SystemMessage listened_for, std::function<void()> callback)
+        : message(listened_for)
+        , on_message(std::move(callback))
+    {
+    }
+
+    Listener(const Listener&) = delete;
+    Listener& operator=(const Listener&) = delete;
+
+    ~Listener()
+    {
+        const std::function<void()>* mine = &on_message;
+        if (!s_listening[static_cast<size_t>(message)].compare_exchange_strong(mine, nullptr)) {
+            return;
+        }
+        SetConsoleCtrlHandler(report_console_event, FALSE);
+        for (auto inside = s_console_callers.load(); inside != 0; inside = s_console_callers.load()) {
+            s_console_callers.wait(inside);
+        }
+    }
+};
+
+COMBackend::COMBackend() = default;
+COMBackend::COMBackend(COMBackend&&) noexcept = default;
+COMBackend& COMBackend::operator=(COMBackend&&) noexcept = default;
+
+COMBackend::~COMBackend()
+{
+    m_listeners.clear();
+}
+
+bool COMBackend::watch(SystemMessage message, std::function<void()> on_message)
+{
+    unwatch(message);
+
+    auto listener = std::make_unique<Listener>(message, std::move(on_message));
+
+    const std::function<void()>* nobody { nullptr };
+    if (!s_listening[static_cast<size_t>(message)].compare_exchange_strong(nobody, &listener->on_message)) {
+        return false;
+    }
+    if (!SetConsoleCtrlHandler(report_console_event, TRUE)) {
+        MF_ERROR(Journal::Component::Core, Journal::Context::API,
+            "COMBackend: SetConsoleCtrlHandler failed, error {}", GetLastError());
+        return false;
+    }
+
+    m_listeners[message] = std::move(listener);
+    return true;
+}
+
+void COMBackend::unwatch(SystemMessage message)
+{
+    m_listeners.erase(message);
+}
 
 bool COMBackend::initialize()
 {

@@ -3,6 +3,12 @@
 #include "DBusBackend.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
+#include "MayaFlux/Transitive/Reflect/EnumReflect.hpp"
+
+#include <csignal>
+#include <poll.h>
+#include <sys/eventfd.h>
+#include <unistd.h>
 
 #if __has_include(<dbus/dbus.h>)
 #include <dbus/dbus.h>
@@ -21,6 +27,42 @@ namespace {
     constexpr const char* k_portal_iface = "org.freedesktop.portal.FileChooser";
     constexpr const char* k_request_iface = "org.freedesktop.portal.Request";
     constexpr const char* k_signal_response = "Response";
+
+    constexpr std::array<std::pair<int, SystemMessage>, 3> k_signal_messages { {
+        { SIGINT, SystemMessage::QUIT },
+        { SIGTERM, SystemMessage::QUIT },
+        { SIGHUP, SystemMessage::QUIT },
+    } };
+
+    /**
+     * @brief For each message, one more than the descriptor the signal handler
+     *        reports to, or 0 when nobody listens. A handler is given nothing
+     *        else to find its listener by.
+     */
+    std::array<std::atomic<int>, Reflect::enum_count<SystemMessage>()> s_listening {};
+    std::atomic<uint32_t> s_handlers_running { 0 };
+
+    void count_up(int fd)
+    {
+        const uint64_t one { 1 };
+        [[maybe_unused]] const auto written = ::write(fd, &one, sizeof(one));
+    }
+
+    void report_signal(int signal_number)
+    {
+        const int saved_errno = errno;
+        s_handlers_running.fetch_add(1);
+        for (const auto& [number, message] : k_signal_messages) {
+            if (number != signal_number) {
+                continue;
+            }
+            if (const int held = s_listening[static_cast<size_t>(message)].load(); held != 0) {
+                count_up(held - 1);
+            }
+        }
+        s_handlers_running.fetch_sub(1);
+        errno = saved_errno;
+    }
 
     void append_string_variant(DBusMessageIter& arr, const char* key, const char* value)
     {
@@ -228,9 +270,128 @@ namespace {
 // Lifecycle
 // =============================================================================
 
+struct DBusBackend::Listener {
+    SystemMessage message;
+    int fd;
+    std::array<std::optional<struct sigaction>, k_signal_messages.size()> previous_actions;
+    std::jthread thread;
+
+    Listener(SystemMessage listened_for, int listening_fd)
+        : message(listened_for)
+        , fd(listening_fd)
+    {
+    }
+
+    Listener(const Listener&) = delete;
+    Listener& operator=(const Listener&) = delete;
+
+    ~Listener()
+    {
+        for (size_t i = 0; i < k_signal_messages.size(); ++i) {
+            if (previous_actions[i]) {
+                sigaction(k_signal_messages[i].first, &*previous_actions[i], nullptr);
+            }
+        }
+        s_listening[static_cast<size_t>(message)].store(0);
+        while (s_handlers_running.load() != 0) {
+            std::this_thread::yield();
+        }
+        thread = {};
+        ::close(fd);
+    }
+};
+
+DBusBackend::DBusBackend() = default;
+
+DBusBackend::DBusBackend(DBusBackend&& other) noexcept
+    : m_listeners(std::move(other.m_listeners))
+    , m_conn(std::exchange(other.m_conn, nullptr))
+    , m_initialized(std::exchange(other.m_initialized, false))
+{
+}
+
+DBusBackend& DBusBackend::operator=(DBusBackend&& other) noexcept
+{
+    if (this != &other) {
+        shutdown();
+        m_listeners = std::move(other.m_listeners);
+        m_conn = std::exchange(other.m_conn, nullptr);
+        m_initialized = std::exchange(other.m_initialized, false);
+    }
+    return *this;
+}
+
 DBusBackend::~DBusBackend()
 {
+    m_listeners.clear();
     shutdown();
+}
+
+bool DBusBackend::watch(SystemMessage message, std::function<void()> on_message)
+{
+    unwatch(message);
+
+    const int fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    if (fd < 0) {
+        MF_ERROR(Journal::Component::Core, Journal::Context::API,
+            "DBusBackend: eventfd failed, errno {}", errno);
+        return false;
+    }
+
+    int nobody { 0 };
+    if (!s_listening[static_cast<size_t>(message)].compare_exchange_strong(nobody, fd + 1)) {
+        ::close(fd);
+        return false;
+    }
+
+    auto listener = std::make_unique<Listener>(message, fd);
+
+    listener->thread = std::jthread([fd, on_message = std::move(on_message)](const std::stop_token& stop) {
+        const std::stop_callback wake(stop, [fd] { count_up(fd); });
+        pollfd waited { .fd = fd, .events = POLLIN, .revents = 0 };
+
+        while (!stop.stop_requested()) {
+            if (::poll(&waited, 1, -1) < 0) {
+                if (errno == EINTR) {
+                    continue;
+                }
+                break;
+            }
+            uint64_t count {};
+            if (::read(fd, &count, sizeof(count)) == sizeof(count) && !stop.stop_requested()) {
+                on_message();
+            }
+        }
+    });
+
+    struct sigaction action {};
+    sigemptyset(&action.sa_mask);
+    action.sa_handler = report_signal;
+    action.sa_flags = SA_RESTART;
+
+    bool heard {};
+    for (size_t i = 0; i < k_signal_messages.size(); ++i) {
+        const auto [signal_number, carried] = k_signal_messages[i];
+        struct sigaction previous {};
+        if (carried != message || sigaction(signal_number, nullptr, &previous) != 0
+            || previous.sa_handler == SIG_IGN) {
+            continue;
+        }
+        if (sigaction(signal_number, &action, nullptr) == 0) {
+            listener->previous_actions[i] = previous;
+            heard = true;
+        }
+    }
+
+    if (heard) {
+        m_listeners[message] = std::move(listener);
+    }
+    return heard;
+}
+
+void DBusBackend::unwatch(SystemMessage message)
+{
+    m_listeners.erase(message);
 }
 
 bool DBusBackend::initialize()

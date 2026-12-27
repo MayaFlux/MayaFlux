@@ -7,9 +7,17 @@
 
 #import <AppKit/AppKit.h>
 
+#include <csignal>
+
 namespace MayaFlux::Core {
 
 namespace {
+
+    constexpr std::array<std::pair<int, SystemMessage>, 3> k_signal_messages { {
+        { SIGINT, SystemMessage::QUIT },
+        { SIGTERM, SystemMessage::QUIT },
+        { SIGHUP, SystemMessage::QUIT },
+    } };
 
     /**
      * @brief Build an NSArray of NSString extension entries from SystemFileFilter list.
@@ -166,6 +174,96 @@ namespace {
 // =============================================================================
 // Lifecycle
 // =============================================================================
+
+struct NSBackend::Listener {
+    dispatch_queue_t queue { dispatch_queue_create("mayaflux.system", DISPATCH_QUEUE_SERIAL) };
+    std::array<dispatch_source_t, k_signal_messages.size()> sources {};
+    std::array<struct sigaction, k_signal_messages.size()> previous_actions {};
+
+    Listener() = default;
+    Listener(const Listener&) = delete;
+    Listener& operator=(const Listener&) = delete;
+
+    ~Listener()
+    {
+        for (size_t i = 0; i < k_signal_messages.size(); ++i) {
+            if (sources[i]) {
+                dispatch_source_cancel(sources[i]);
+                sigaction(k_signal_messages[i].first, &previous_actions[i], nullptr);
+            }
+        }
+
+        dispatch_sync(queue, ^{
+        });
+
+        for (auto source : sources) {
+            if (source) {
+                dispatch_release(source);
+            }
+        }
+        dispatch_release(queue);
+    }
+};
+
+NSBackend::NSBackend() = default;
+NSBackend::NSBackend(NSBackend&&) noexcept = default;
+NSBackend& NSBackend::operator=(NSBackend&&) noexcept = default;
+
+NSBackend::~NSBackend()
+{
+    m_listeners.clear();
+}
+
+bool NSBackend::watch(SystemMessage message, std::function<void()> on_message)
+{
+    unwatch(message);
+
+    auto listener = std::make_unique<Listener>();
+
+    struct sigaction ignore {};
+    sigemptyset(&ignore.sa_mask);
+    ignore.sa_handler = SIG_IGN;
+
+    bool heard {};
+    for (size_t i = 0; i < k_signal_messages.size(); ++i) {
+        const auto [signal_number, carried] = k_signal_messages[i];
+        auto& previous = listener->previous_actions[i];
+        if (carried != message || sigaction(signal_number, nullptr, &previous) != 0
+            || previous.sa_handler == SIG_IGN) {
+            continue;
+        }
+
+        dispatch_source_t source = dispatch_source_create(
+            DISPATCH_SOURCE_TYPE_SIGNAL, signal_number, 0, listener->queue);
+        if (!source) {
+            continue;
+        }
+
+        sigaction(signal_number, &ignore, nullptr);
+        dispatch_source_set_event_handler(source, ^{
+            on_message();
+        });
+        dispatch_semaphore_t registered = dispatch_semaphore_create(0);
+        dispatch_source_set_registration_handler(source, ^{
+            dispatch_semaphore_signal(registered);
+        });
+        dispatch_resume(source);
+        dispatch_semaphore_wait(registered, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC));
+        dispatch_release(registered);
+        listener->sources[i] = source;
+        heard = true;
+    }
+
+    if (heard) {
+        m_listeners[message] = std::move(listener);
+    }
+    return heard;
+}
+
+void NSBackend::unwatch(SystemMessage message)
+{
+    m_listeners.erase(message);
+}
 
 bool NSBackend::initialize()
 {

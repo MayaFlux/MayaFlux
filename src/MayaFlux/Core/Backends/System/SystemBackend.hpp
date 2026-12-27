@@ -15,6 +15,14 @@ enum class SystemDialogError : uint8_t {
 };
 
 /**
+ * @enum SystemMessage
+ * @brief What the OS tells a process that carries nothing and expects no answer.
+ */
+enum class SystemMessage : uint8_t {
+    QUIT, ///< Asked to end: SIGINT, SIGTERM and SIGHUP; on Windows Ctrl-C, Ctrl-Break and console close.
+};
+
+/**
  * @struct SystemFileFilter
  * @brief A named group of accepted file extensions for dialog filters.
  */
@@ -43,8 +51,8 @@ using FileDialogCallback = std::function<void(FileDialogResult)>;
  *
  * Lifecycle is minimal: initialize() acquires any persistent platform
  * resource (e.g. a D-Bus session connection); shutdown() releases it.
- * There is no start()/stop() because no continuous thread is driven
- * at this level - each operation is self-contained.
+ * Dialog operations are self-contained. Listening for a SystemMessage is
+ * what lasts, from watch() to unwatch(), and needs no initialize().
  *
  * All dialog operations are non-blocking at the interface level.
  * The callback is invoked exactly once per call, on whichever thread
@@ -76,6 +84,31 @@ public:
      * @brief Return true if initialize() has completed successfully.
      */
     [[nodiscard]] virtual bool is_initialized() const = 0;
+
+    /**
+     * @brief Call @p on_message each time the OS sends @p message.
+     *
+     * Calling again for the same message replaces this backend's callback. A
+     * message is heard by one listener per process, so this fails while another
+     * backend has it. A signal the process already ignores is left ignored.
+     *
+     * Signals that arrive together may be reported once. watch() and unwatch()
+     * of one backend are not to be called from two threads at once.
+     *
+     * @param message    What to listen for.
+     * @param on_message Runs on a thread of the backend's choosing. It must not
+     *                   block or throw, and must not call watch() or unwatch().
+     * @return True if the OS will now be heard.
+     */
+    virtual bool watch(SystemMessage message, std::function<void()> on_message) = 0;
+
+    /**
+     * @brief Stop listening for @p message and put back what handled it before.
+     *
+     * Once this returns the callback is neither running nor called again.
+     * Does nothing when not watching.
+     */
+    virtual void unwatch(SystemMessage message) = 0;
 
     /**
      * @brief Present a native open-file dialog.

@@ -15,22 +15,30 @@ namespace MayaFlux::Core {
  * dialog is modal and blocks until the user completes or dismisses it.
  * The result is delivered via callback before the thread exits.
  *
+ * Messages arrive as console control events. Windows ends the
+ * process when a console close handler returns, so after reporting one the
+ * handler stays put until the program exits, for as long as Windows allows.
+ *
  * initialize() / shutdown() manage nothing persistent - COM is initialised
  * per-call on the dispatch thread. They exist to satisfy SystemBackend.
  */
 class MAYAFLUX_API COMBackend final : public SystemBackend {
 public:
-    COMBackend() = default;
-    ~COMBackend() override = default;
+    COMBackend();
+    ~COMBackend() override;
 
     COMBackend(const COMBackend&) = delete;
     COMBackend& operator=(const COMBackend&) = delete;
-    COMBackend(COMBackend&&) noexcept = default;
-    COMBackend& operator=(COMBackend&&) noexcept = default;
+    COMBackend(COMBackend&&) noexcept;
+    COMBackend& operator=(COMBackend&&) noexcept;
 
     [[nodiscard]] bool initialize() override;
     void shutdown() override;
     [[nodiscard]] bool is_initialized() const override { return m_initialized; }
+
+    bool watch(SystemMessage message, std::function<void()> on_message) override;
+
+    void unwatch(SystemMessage message) override;
 
     void open_file(
         FileDialogCallback callback,
@@ -44,6 +52,9 @@ public:
         std::filesystem::path start_dir) override;
 
 private:
+    struct Listener;
+
+    std::unordered_map<SystemMessage, std::unique_ptr<Listener>> m_listeners;
     bool m_initialized { false };
 
     void invoke_dialog(

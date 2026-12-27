@@ -26,6 +26,7 @@ namespace MayaFlux::Core {
 
 class WindowManager;
 class InputManager;
+class SystemBackend;
 
 /**
  * @struct ConfigFileSchema
@@ -371,21 +372,19 @@ public:
     }
 
     /**
-     * @brief Blocks until shutdown is requested (main thread event loop)
+     * @brief Blocks until a shutdown is requested after the call began
      *
-     * Pumps platform-specific events on the main thread and waits for shutdown.
-     * On macOS: Runs CFRunLoop to service the main dispatch queue (required for AppKit)
-     * On other platforms: Simple blocking wait for user input
-     *
-     * Should be called on the main thread after Start().
+     * While it blocks it also listens for the OS asking the process to quit,
+     * through the engine's system backend. On macOS it runs the CFRunLoop,
+     * which AppKit needs, and should be called on the main thread.
      */
     void await_shutdown();
 
     /**
      * @brief Request shutdown from any thread
      *
-     * Signals the event loop to exit. Thread-safe.
-     * Call this to gracefully terminate await_shutdown().
+     * Releases an await_shutdown() that is waiting. Thread-safe. A request made
+     * before a wait began does not end that wait.
      */
     void request_shutdown();
 
@@ -410,6 +409,8 @@ private:
     bool m_is_initialized {};
 
     std::atomic<bool> m_should_shutdown { false };
+    std::atomic<bool> m_listening { false }; ///< Held by the one await_shutdown() that listens for QUIT
+    std::atomic<uint64_t> m_shutdown_requests { 0 }; ///< Calls to request_shutdown(); await_shutdown() waits for it to move
 
     //-------------------------------------------------------------------------
     // Core Components
@@ -424,6 +425,7 @@ private:
     std::shared_ptr<InputManager> m_input_manager; ///< Input manager (HID/MIDI/etc.)
     std::shared_ptr<IO::IOManager> m_io_manager; ///< IO manager for video/audio loading and dispatch
     std::unique_ptr<Kinesis::Stochastic::Stochastic> m_stochastic_engine; ///< Core stochastic engine for random generation
+    std::shared_ptr<SystemBackend> m_system_backend; ///< Hears quit requests; shared with Portal::System once started
 
     /**
      * @brief Stops subsystems while servicing required main thread work on macOS.
@@ -431,7 +433,7 @@ private:
     void stop_subsystems();
 
 #ifdef MAYAFLUX_PLATFORM_MACOS
-    void run_macos_event_loop();
+    void run_macos_event_loop(uint64_t seen);
 #endif
 };
 

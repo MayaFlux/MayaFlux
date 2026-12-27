@@ -15,6 +15,11 @@ namespace MayaFlux::Portal::System {
 MAYAFLUX_API Core::SystemBackend* get_backend();
 
 /**
+ * @brief A new backend for this platform, not yet initialized.
+ */
+MAYAFLUX_API std::shared_ptr<Core::SystemBackend> create_backend();
+
+/**
  * @brief Initialize Portal::System.
  *
  * Must be called before any Portal::System free functions are used.
@@ -24,9 +29,11 @@ MAYAFLUX_API Core::SystemBackend* get_backend();
  * Initializes, in order:
  *   - Portal::System::Dialog (file chooser, save, folder picker)
  *
+ * @param backend The backend to use, shared with the caller. One is created
+ *                when null.
  * @return True if initialization succeeded.
  */
-MAYAFLUX_API bool initialize();
+MAYAFLUX_API bool initialize(std::shared_ptr<Core::SystemBackend> backend = nullptr);
 
 /**
  * @brief Stop active Portal::System operations.

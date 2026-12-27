@@ -16,6 +16,9 @@ namespace MayaFlux::Core {
  * The portal works correctly inside Flatpak sandboxes and across all
  * desktop environments that ship a portal implementation (GNOME, KDE, etc.).
  *
+ * Messages arrive as signals. The handler only writes to an eventfd, one for
+ * each message watched, which a thread reads and reports.
+ *
  * A private session bus connection is opened during initialize() and held
  * for the lifetime of the backend. Each dialog operation spawns a short-lived
  * thread that blocks on dbus_connection_read_write() until the portal's
@@ -23,17 +26,21 @@ namespace MayaFlux::Core {
  */
 class MAYAFLUX_API DBusBackend final : public SystemBackend {
 public:
-    DBusBackend() = default;
+    DBusBackend();
     ~DBusBackend() override;
 
     DBusBackend(const DBusBackend&) = delete;
     DBusBackend& operator=(const DBusBackend&) = delete;
-    DBusBackend(DBusBackend&&) noexcept = default;
-    DBusBackend& operator=(DBusBackend&&) noexcept = default;
+    DBusBackend(DBusBackend&&) noexcept;
+    DBusBackend& operator=(DBusBackend&&) noexcept;
 
     [[nodiscard]] bool initialize() override;
     void shutdown() override;
     [[nodiscard]] bool is_initialized() const override { return m_initialized; }
+
+    bool watch(SystemMessage message, std::function<void()> on_message) override;
+
+    void unwatch(SystemMessage message) override;
 
     void open_file(
         FileDialogCallback callback,
@@ -47,6 +54,9 @@ public:
         std::filesystem::path start_dir) override;
 
 private:
+    struct Listener;
+
+    std::unordered_map<SystemMessage, std::unique_ptr<Listener>> m_listeners;
     DBusConnection* m_conn { nullptr };
     bool m_initialized { false };
 

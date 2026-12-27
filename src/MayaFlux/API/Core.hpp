@@ -104,10 +104,11 @@ MAYAFLUX_API void Pause();
 MAYAFLUX_API void Resume();
 
 /**
- * @brief Blocks the calling thread until Ctrl-C or Unblock() ends the wait
+ * @brief Blocks the calling thread until a quit request or Unblock() ends the wait
  *
- * Returns on Ctrl-C, SIGINT or SIGTERM, on closing the console on Windows,
- * or after Unblock() is called. Other threads keep running. Never reads
+ * Returns on Ctrl-C, on SIGINT, SIGTERM or SIGHUP (a closed terminal), on
+ * Ctrl-Break or a closed console on Windows, or when Unblock() is called
+ * during the wait. Other threads keep running. Never reads
  * stdin, so stdin-driven backends remain free to use it while this call blocks.
  *
  * Usage (optional):
