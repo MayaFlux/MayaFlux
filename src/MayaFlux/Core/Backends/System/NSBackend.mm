@@ -3,6 +3,7 @@
 #include "NSBackend.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
+#include "MayaFlux/Transitive/Reflect/EnumReflect.hpp"
 #include "MayaFlux/Transitive/Parallel/Dispatch.hpp"
 
 #import <AppKit/AppKit.h>
@@ -21,6 +22,9 @@ namespace {
         { SIGUSR2, SystemMessage::USER2 },
         { SIGCONT, SystemMessage::RESUMED },
     } };
+
+    /** @brief For each message, the signal last heard, or 0. Read by pass_on(). */
+    std::array<std::atomic<int>, Reflect::enum_count<SystemMessage>()> s_last_heard {};
 
     void absorb_broken_pipe(int /*signal_number*/) { }
 
@@ -269,6 +273,7 @@ bool NSBackend::watch(SystemMessage message, std::function<void()> on_message)
 {
     unwatch(message);
 
+    s_last_heard[static_cast<size_t>(message)].store(0);
     auto listener = std::make_unique<Listener>();
 
     struct sigaction ignore {};
@@ -291,7 +296,10 @@ bool NSBackend::watch(SystemMessage message, std::function<void()> on_message)
         }
 
         sigaction(signal_number, &ignore, nullptr);
+        const int heard_number = signal_number;
+        const SystemMessage carried_message = message;
         dispatch_source_set_event_handler(source, ^{
+            s_last_heard[static_cast<size_t>(carried_message)].store(heard_number);
             on_message();
         });
         dispatch_semaphore_t registered = dispatch_semaphore_create(0);
@@ -314,6 +322,15 @@ bool NSBackend::watch(SystemMessage message, std::function<void()> on_message)
 void NSBackend::unwatch(SystemMessage message)
 {
     m_listeners.erase(message);
+}
+
+void NSBackend::pass_on(SystemMessage message)
+{
+    const int heard = s_last_heard[static_cast<size_t>(message)].exchange(0);
+    unwatch(message);
+    if (heard != 0) {
+        ::raise(heard);
+    }
 }
 
 bool NSBackend::initialize()

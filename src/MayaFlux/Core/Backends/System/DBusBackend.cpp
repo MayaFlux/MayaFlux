@@ -77,6 +77,9 @@ namespace {
     std::array<std::atomic<int>, Reflect::enum_count<SystemMessage>()> s_listening {};
     std::atomic<uint32_t> s_handlers_running { 0 };
 
+    /** @brief For each message, the signal last heard, or 0. Read by pass_on(). */
+    std::array<std::atomic<int>, Reflect::enum_count<SystemMessage>()> s_last_heard {};
+
     void count_up(int fd)
     {
         const uint64_t one { 1 };
@@ -92,6 +95,7 @@ namespace {
                 continue;
             }
             if (const int held = s_listening[static_cast<size_t>(message)].load(); held != 0) {
+                s_last_heard[static_cast<size_t>(message)].store(signal_number);
                 count_up(held - 1);
             }
         }
@@ -381,6 +385,7 @@ bool DBusBackend::watch(SystemMessage message, std::function<void()> on_message)
         return false;
     }
 
+    s_last_heard[static_cast<size_t>(message)].store(0);
     auto listener = std::make_unique<Listener>(message, fd);
 
     listener->thread = std::jthread([fd, on_message = std::move(on_message)](const std::stop_token& stop) {
@@ -429,6 +434,15 @@ bool DBusBackend::watch(SystemMessage message, std::function<void()> on_message)
 void DBusBackend::unwatch(SystemMessage message)
 {
     m_listeners.erase(message);
+}
+
+void DBusBackend::pass_on(SystemMessage message)
+{
+    const int heard = s_last_heard[static_cast<size_t>(message)].exchange(0);
+    unwatch(message);
+    if (heard != 0) {
+        ::raise(heard);
+    }
 }
 
 bool DBusBackend::initialize()

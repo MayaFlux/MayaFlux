@@ -14,6 +14,7 @@
 #include "MayaFlux/Portal/System/System.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
+#include "MayaFlux/Transitive/Memory/Persist.hpp"
 
 #ifdef MAYAFLUX_PLATFORM_MACOS
 #include <CoreFoundation/CoreFoundation.h>
@@ -54,6 +55,9 @@ Engine::Engine(Engine&& other) noexcept
     , m_stochastic_engine(std::move(other.m_stochastic_engine))
     , m_system_backend(std::move(other.m_system_backend))
 {
+    if (m_system_backend) {
+        m_system_backend->unwatch(SystemMessage::QUIT);
+    }
     other.m_is_initialized = false;
     other.m_is_paused = false;
 }
@@ -76,6 +80,9 @@ Engine& Engine::operator=(Engine&& other) noexcept
         m_io_manager = std::move(other.m_io_manager);
         m_stochastic_engine = std::move(other.m_stochastic_engine);
         m_system_backend = std::move(other.m_system_backend);
+        if (m_system_backend) {
+            m_system_backend->unwatch(SystemMessage::QUIT);
+        }
 
         m_is_initialized = other.m_is_initialized;
         m_is_paused = other.m_is_paused;
@@ -156,6 +163,8 @@ void Engine::Start()
     m_subsystem_manager->start_all_subsystems();
     Portal::Forma::initialize(m_node_graph_manager, m_buffer_manager, m_scheduler, m_event_manager, m_window_manager);
     Portal::System::initialize(m_system_backend);
+    m_quitting.store(false, std::memory_order_release);
+    watch_quit();
 }
 
 void Engine::Pause()
@@ -196,14 +205,37 @@ bool Engine::is_running() const
     return false;
 }
 
+bool Engine::watch_quit()
+{
+    return m_system_backend
+        && m_system_backend->watch(SystemMessage::QUIT, [this] { on_quit(); });
+}
+
+void Engine::on_quit()
+{
+    if (m_awaiting.load(std::memory_order_acquire) > 0) {
+        request_shutdown();
+        return;
+    }
+    if (m_quitting.exchange(true, std::memory_order_acq_rel)) {
+        return;
+    }
+
+    m_quit_thread = std::jthread([this] {
+        End();
+        Journal::Archivist::shutdown();
+        MayaFlux::internal::cleanup_persistent_store();
+        m_system_backend->pass_on(SystemMessage::QUIT);
+    });
+}
+
 void Engine::await_shutdown()
 {
     const uint64_t seen = m_shutdown_requests.load(std::memory_order_acquire);
-
+    m_awaiting.fetch_add(1, std::memory_order_acq_rel);
     const bool listens = !m_listening.exchange(true, std::memory_order_acq_rel);
 
-    if (listens
-        && (!m_system_backend || !m_system_backend->watch(SystemMessage::QUIT, [this] { request_shutdown(); }))) {
+    if (listens && !watch_quit()) {
         MF_WARN(Journal::Component::Core, Journal::Context::Runtime,
             "Quit requests from the OS will not be heard; request_shutdown() still ends the wait");
     }
@@ -220,6 +252,7 @@ void Engine::await_shutdown()
         }
         m_listening.store(false, std::memory_order_release);
     }
+    m_awaiting.fetch_sub(1, std::memory_order_acq_rel);
 
     MF_LOG(Journal::Component::Core, Journal::Context::Runtime,
         "Shutdown requested, awaiting all subsystem termination ......");
@@ -283,8 +316,30 @@ void Engine::stop_subsystems()
 
 void Engine::End()
 {
+    const auto caller = std::this_thread::get_id();
+    if (m_ender.load(std::memory_order_acquire) == caller) {
+        return;
+    }
+    while (m_ending.exchange(true, std::memory_order_acq_rel)) {
+        m_ending.wait(true, std::memory_order_acquire);
+    }
+    m_ender.store(caller, std::memory_order_release);
+
+    teardown();
+
+    m_ender.store(std::thread::id {}, std::memory_order_release);
+    m_ending.store(false, std::memory_order_release);
+    m_ending.notify_all();
+}
+
+void Engine::teardown()
+{
     if (!m_is_initialized)
         return;
+
+    if (m_system_backend) {
+        m_system_backend->unwatch(SystemMessage::QUIT);
+    }
 
     Portal::Forma::shutdown();
 

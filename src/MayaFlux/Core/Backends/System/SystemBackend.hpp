@@ -114,6 +114,16 @@ public:
     virtual void unwatch(SystemMessage message) = 0;
 
     /**
+     * @brief Stop listening for @p message and let the last one heard take
+     *        effect as if nobody had listened.
+     *
+     * It goes to whatever handled it before, which for QUIT by default ends the
+     * process. Does nothing when none was heard. Not to be called from the
+     * message's own callback.
+     */
+    virtual void pass_on(SystemMessage message) = 0;
+
+    /**
      * @brief Present a native open-file dialog.
      *
      * @param callback    Invoked with the chosen path or a SystemDialogError.

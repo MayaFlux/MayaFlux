@@ -86,6 +86,9 @@ MAYAFLUX_API void Init(Core::GlobalStreamInfo stream_info, Core::GlobalGraphicsC
  * @brief Starts audio processing on the default engine
  *
  * Convenience wrapper for Engine::Start() on the default engine.
+ *
+ * A quit request from the OS while nothing is waiting in Await() ends the
+ * engine and then takes its course, which by default ends the process.
  */
 MAYAFLUX_API void Start();
 

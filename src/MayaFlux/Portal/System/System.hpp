@@ -21,16 +21,18 @@ MAYAFLUX_API std::shared_ptr<Core::SystemBackend> create_backend();
  * @brief Call @p on_message each time the OS sends @p message.
  *
  * Needs initialize(), which Engine::Start() does, and lasts until unwatch() or
- * shutdown(). Calling again for the same message replaces the callback. Await()
- * listens for QUIT itself, so while it blocks it takes QUIT over from a
- * callback given here.
+ * shutdown(). Calling again for the same message replaces the callback. The
+ * engine listens for QUIT from Start() and Await() listens again while it
+ * blocks, so a QUIT callback given here after Start() replaces the engine's
+ * until Await() takes it back.
  *
  * @code
  * Portal::System::watch(Core::SystemMessage::USER1, [] { });
  * @endcode
  *
  * @param on_message Runs on a thread of the backend's choosing. It must not
- *                   block or throw, and must not call watch() or unwatch().
+ *                   block or throw, and must not call watch(), unwatch() or
+ *                   End().
  * @return True if the OS will now be heard. False before initialize(), for a
  *         signal the process ignores, and where the platform has no such message.
  */

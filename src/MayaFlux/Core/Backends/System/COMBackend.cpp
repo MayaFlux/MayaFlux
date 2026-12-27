@@ -29,6 +29,9 @@ namespace {
     std::array<std::atomic<const std::function<void()>*>, Reflect::enum_count<SystemMessage>()> s_listening {};
     std::atomic<uint32_t> s_console_callers { 0 };
 
+    /** @brief For each message, whether a console event has carried it. Read by pass_on(). */
+    std::array<std::atomic<bool>, Reflect::enum_count<SystemMessage>()> s_heard {};
+
     /**
      * @brief Console control handler. It does not return from a close event,
      *        which would end the process before shutdown could run.
@@ -43,6 +46,7 @@ namespace {
             s_console_callers.fetch_add(1);
             const auto* on_message = s_listening[static_cast<size_t>(message)].load();
             if (on_message) {
+                s_heard[static_cast<size_t>(message)].store(true);
                 (*on_message)();
                 handled = true;
             }
@@ -268,6 +272,7 @@ bool COMBackend::watch(SystemMessage message, std::function<void()> on_message)
         return false;
     }
 
+    s_heard[static_cast<size_t>(message)].store(false);
     auto listener = std::make_unique<Listener>(message, std::move(on_message));
 
     const std::function<void()>* nobody { nullptr };
@@ -287,6 +292,15 @@ bool COMBackend::watch(SystemMessage message, std::function<void()> on_message)
 void COMBackend::unwatch(SystemMessage message)
 {
     m_listeners.erase(message);
+}
+
+void COMBackend::pass_on(SystemMessage message)
+{
+    const bool heard = s_heard[static_cast<size_t>(message)].exchange(false);
+    unwatch(message);
+    if (heard && message == SystemMessage::QUIT) {
+        ExitProcess(static_cast<UINT>(STATUS_CONTROL_C_EXIT));
+    }
 }
 
 bool COMBackend::initialize()

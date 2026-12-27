@@ -40,6 +40,8 @@ public:
 
     void unwatch(SystemMessage message) override;
 
+    void pass_on(SystemMessage message) override;
+
     void open_file(
         FileDialogCallback callback,
         std::vector<SystemFileFilter> filters,
