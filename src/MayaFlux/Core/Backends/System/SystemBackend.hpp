@@ -45,6 +45,17 @@ using FileDialogResult = std::expected<std::filesystem::path, SystemDialogError>
 using FileDialogCallback = std::function<void(FileDialogResult)>;
 
 /**
+ * @brief Result of a dialog that takes several files. On success it holds at
+ *        least one path, in the order the dialog gave them.
+ */
+using FilesDialogResult = std::expected<std::vector<std::filesystem::path>, SystemDialogError>;
+
+/**
+ * @brief Callback type for dialogs that take several files.
+ */
+using FilesDialogCallback = std::function<void(FilesDialogResult)>;
+
+/**
  * @class SystemBackend
  * @brief Abstract interface for native OS service backends.
  *
@@ -136,6 +147,28 @@ public:
         std::filesystem::path start_dir) = 0;
 
     /**
+     * @brief Present a native open-file dialog that takes several files.
+     *
+     * @param callback    Invoked with the chosen paths or a SystemDialogError.
+     * @param filters     Extension filter groups shown in the dialog.
+     * @param start_dir   Directory the dialog opens in. Platform default if empty.
+     */
+    virtual void open_files(
+        FilesDialogCallback callback,
+        std::vector<SystemFileFilter> filters,
+        std::filesystem::path start_dir) = 0;
+
+    /**
+     * @brief Present a native dialog that takes one directory.
+     *
+     * @param callback    Invoked with the chosen directory or a SystemDialogError.
+     * @param start_dir   Directory the dialog opens in. Platform default if empty.
+     */
+    virtual void open_folder(
+        FileDialogCallback callback,
+        std::filesystem::path start_dir) = 0;
+
+    /**
      * @brief Present a native save-file dialog.
      *
      * @param callback        Invoked with the chosen path or a SystemDialogError.
@@ -148,6 +181,19 @@ public:
         std::string suggested_name,
         std::vector<SystemFileFilter> filters,
         std::filesystem::path start_dir) = 0;
+
+protected:
+    /** @brief A several path callback that hands @p callback the first one. */
+    [[nodiscard]] static FilesDialogCallback first_of(FileDialogCallback callback)
+    {
+        return [callback = std::move(callback)](FilesDialogResult result) {
+            if (result) {
+                callback(std::move(result->front()));
+            } else {
+                callback(std::unexpected(result.error()));
+            }
+        };
+    }
 };
 
 } // namespace MayaFlux::Core

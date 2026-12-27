@@ -50,6 +50,15 @@ public:
         std::vector<SystemFileFilter> filters,
         std::filesystem::path start_dir) override;
 
+    void open_files(
+        FilesDialogCallback callback,
+        std::vector<SystemFileFilter> filters,
+        std::filesystem::path start_dir) override;
+
+    void open_folder(
+        FileDialogCallback callback,
+        std::filesystem::path start_dir) override;
+
     void save_file(
         FileDialogCallback callback,
         std::string suggested_name,
@@ -66,7 +75,9 @@ private:
 
     void invoke_portal(
         const char* method,
-        FileDialogCallback callback,
+        const char* title,
+        const char* option,
+        FilesDialogCallback callback,
         const std::vector<SystemFileFilter>& filters,
         const std::filesystem::path& start_dir,
         const std::string& suggested) const;

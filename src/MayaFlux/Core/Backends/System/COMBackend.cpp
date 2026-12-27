@@ -194,6 +194,59 @@ namespace {
         }
     }
 
+    std::optional<std::filesystem::path> path_of(IShellItem* item)
+    {
+        PWSTR raw = nullptr;
+        if (FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &raw)) || !raw) {
+            return std::nullopt;
+        }
+        std::filesystem::path path(raw);
+        CoTaskMemFree(raw);
+        return path;
+    }
+
+    /**
+     * @brief What a shown dialog chose. Empty if any choice has no file system path.
+     */
+    std::vector<std::filesystem::path> chosen_paths(IFileDialog* dialog, bool multiple)
+    {
+        std::vector<std::filesystem::path> chosen;
+
+        if (!multiple) {
+            IShellItem* item = nullptr;
+            if (SUCCEEDED(dialog->GetResult(&item)) && item) {
+                if (auto path = path_of(item)) {
+                    chosen.push_back(std::move(*path));
+                }
+                item->Release();
+            }
+            return chosen;
+        }
+
+        IShellItemArray* items = nullptr;
+        if (FAILED(static_cast<IFileOpenDialog*>(dialog)->GetResults(&items)) || !items) {
+            return chosen;
+        }
+
+        DWORD count = 0;
+        items->GetCount(&count);
+        for (DWORD i = 0; i < count; ++i) {
+            IShellItem* item = nullptr;
+            std::optional<std::filesystem::path> path;
+            if (SUCCEEDED(items->GetItemAt(i, &item)) && item) {
+                path = path_of(item);
+                item->Release();
+            }
+            if (!path) {
+                chosen.clear();
+                break;
+            }
+            chosen.push_back(std::move(*path));
+        }
+        items->Release();
+        return chosen;
+    }
+
     /**
      * @brief Run one COM file dialog on the calling thread.
      *
@@ -202,7 +255,8 @@ namespace {
      */
     void run_dialog(
         bool is_save,
-        FileDialogCallback callback,
+        FILEOPENDIALOGOPTIONS options,
+        FilesDialogCallback callback,
         const std::vector<SystemFileFilter>& filters,
         const std::filesystem::path& start_dir,
         const std::string& suggested_name)
@@ -228,6 +282,12 @@ namespace {
             CoUninitialize();
             callback(std::unexpected(SystemDialogError::BackendError));
             return;
+        }
+
+        if (options != 0) {
+            FILEOPENDIALOGOPTIONS current {};
+            dialog->GetOptions(&current);
+            dialog->SetOptions(current | options);
         }
 
         std::vector<std::wstring> names, pattern_strings;
@@ -269,32 +329,15 @@ namespace {
             return;
         }
 
-        IShellItem* result = nullptr;
-        hr = dialog->GetResult(&result);
-
-        if (FAILED(hr) || !result) {
-            dialog->Release();
-            CoUninitialize();
-            callback(std::unexpected(SystemDialogError::BackendError));
-            return;
-        }
-
-        PWSTR path_raw = nullptr;
-        hr = result->GetDisplayName(SIGDN_FILESYSPATH, &path_raw);
-        result->Release();
+        auto chosen = chosen_paths(dialog, (options & FOS_ALLOWMULTISELECT) != 0);
         dialog->Release();
-
-        if (FAILED(hr) || !path_raw) {
-            CoUninitialize();
-            callback(std::unexpected(SystemDialogError::BackendError));
-            return;
-        }
-
-        std::filesystem::path chosen_path(path_raw);
-        CoTaskMemFree(path_raw);
         CoUninitialize();
 
-        callback(std::move(chosen_path));
+        if (chosen.empty()) {
+            callback(std::unexpected(SystemDialogError::BackendError));
+        } else {
+            callback(std::move(chosen));
+        }
     }
 
 } // namespace
@@ -411,7 +454,22 @@ void COMBackend::open_file(
     std::vector<SystemFileFilter> filters,
     std::filesystem::path start_dir)
 {
-    invoke_dialog(false, std::move(callback), filters, start_dir, {});
+    invoke_dialog(false, 0, first_of(std::move(callback)), filters, start_dir, {});
+}
+
+void COMBackend::open_files(
+    FilesDialogCallback callback,
+    std::vector<SystemFileFilter> filters,
+    std::filesystem::path start_dir)
+{
+    invoke_dialog(false, FOS_ALLOWMULTISELECT, std::move(callback), filters, start_dir, {});
+}
+
+void COMBackend::open_folder(
+    FileDialogCallback callback,
+    std::filesystem::path start_dir)
+{
+    invoke_dialog(false, FOS_PICKFOLDERS, first_of(std::move(callback)), {}, start_dir, {});
 }
 
 void COMBackend::save_file(
@@ -420,12 +478,13 @@ void COMBackend::save_file(
     std::vector<SystemFileFilter> filters,
     std::filesystem::path start_dir)
 {
-    invoke_dialog(true, std::move(callback), filters, start_dir, suggested_name);
+    invoke_dialog(true, 0, first_of(std::move(callback)), filters, start_dir, suggested_name);
 }
 
 void COMBackend::invoke_dialog(
     bool is_save,
-    FileDialogCallback callback,
+    unsigned long options,
+    FilesDialogCallback callback,
     const std::vector<SystemFileFilter>& filters,
     const std::filesystem::path& start_dir,
     const std::string& suggested_name)
@@ -435,7 +494,7 @@ void COMBackend::invoke_dialog(
         return;
     }
 
-    std::thread(run_dialog, is_save, std::move(callback), filters, start_dir, suggested_name).detach();
+    std::thread(run_dialog, is_save, options, std::move(callback), filters, start_dir, suggested_name).detach();
 }
 
 } // namespace MayaFlux::Core

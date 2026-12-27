@@ -17,6 +17,16 @@ using ChooserResult = Core::FileDialogResult;
 using ChooserCallback = Core::FileDialogCallback;
 
 /**
+ * @brief Result type for dialogs that take several files.
+ */
+using ChooserFilesResult = Core::FilesDialogResult;
+
+/**
+ * @brief Callback type for dialogs that take several files.
+ */
+using ChooserFilesCallback = Core::FilesDialogCallback;
+
+/**
  * @brief A named group of accepted file extensions.
  *
  * @code
@@ -95,6 +105,121 @@ T open_file(
             }
         },
         std::move(filters),
+        std::move(start_dir));
+
+    return future.get();
+}
+
+// =============================================================================
+// open_files
+// =============================================================================
+
+/**
+ * @brief Present a native open-file dialog that takes several files.
+ *
+ * Primitive overload. Behaves as open_file() does.
+ *
+ * @code
+ * open_files([](ChooserFilesResult chosen) {
+ *     if (chosen) {
+ *         for (const auto& path : *chosen) { }
+ *     }
+ * });
+ * @endcode
+ *
+ * @param callback  Invoked with the chosen paths or a SystemDialogError.
+ * @param filters   Extension filter groups shown in the dialog.
+ * @param start_dir Directory the dialog opens in. Platform default if empty.
+ */
+MAYAFLUX_API void open_files(
+    ChooserFilesCallback callback,
+    std::vector<ChooserFilter> filters = {},
+    std::filesystem::path start_dir = {});
+
+/**
+ * @brief Present a native open-file dialog that takes several files, returning
+ *        @p T produced by @p on_success.
+ *
+ * Blocks until the user completes or dismisses the dialog.
+ *
+ * @tparam T          Return type of @p on_success.
+ * @param on_success  Called with the chosen paths on success. Must return T.
+ * @param on_error    Called with the error on cancellation or failure.
+ * @param filters     Extension filter groups shown in the dialog.
+ * @param start_dir   Directory the dialog opens in. Platform default if empty.
+ * @return            The value returned by @p on_success, or a default T on error.
+ */
+template <typename T>
+T open_files(
+    std::function<T(std::vector<std::filesystem::path>)> on_success,
+    std::function<void(Core::SystemDialogError)> on_error,
+    std::vector<ChooserFilter> filters = {},
+    std::filesystem::path start_dir = {})
+{
+    std::promise<T> promise;
+    auto future = promise.get_future();
+
+    open_files(
+        [&promise, on_success = std::move(on_success), on_error = std::move(on_error)](ChooserFilesResult result) {
+            if (result) {
+                promise.set_value(on_success(std::move(*result)));
+            } else {
+                on_error(result.error());
+                promise.set_value(T {});
+            }
+        },
+        std::move(filters),
+        std::move(start_dir));
+
+    return future.get();
+}
+
+// =============================================================================
+// open_folder
+// =============================================================================
+
+/**
+ * @brief Present a native dialog that takes one directory.
+ *
+ * Primitive overload. Behaves as open_file() does.
+ *
+ * @param callback  Invoked with the chosen directory or a SystemDialogError.
+ * @param start_dir Directory the dialog opens in. Platform default if empty.
+ */
+MAYAFLUX_API void open_folder(
+    ChooserCallback callback,
+    std::filesystem::path start_dir = {});
+
+/**
+ * @brief Present a native dialog that takes one directory, returning @p T
+ *        produced by @p on_success.
+ *
+ * Blocks until the user completes or dismisses the dialog.
+ *
+ * @tparam T          Return type of @p on_success.
+ * @param on_success  Called with the chosen directory on success. Must return T.
+ * @param on_error    Called with the error on cancellation or failure.
+ * @param start_dir   Directory the dialog opens in. Platform default if empty.
+ * @return            The value returned by @p on_success, or a default T on error.
+ */
+template <typename T>
+T open_folder(
+    std::function<T(std::filesystem::path)> on_success,
+    std::function<void(Core::SystemDialogError)> on_error,
+    std::filesystem::path start_dir = {})
+{
+    std::promise<T> promise;
+    auto future = promise.get_future();
+
+    open_folder(
+        [&promise, on_success = std::move(on_success), on_error = std::move(on_error)](ChooserResult result) {
+            if (result) {
+                promise.set_value(on_success(std::move(*result)));
+            } else {
+                on_error(result.error());
+                promise.set_value(T {});
+            }
+        },
         std::move(start_dir));
 
     return future.get();

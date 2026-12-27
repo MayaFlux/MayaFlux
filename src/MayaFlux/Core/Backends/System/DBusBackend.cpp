@@ -131,6 +131,18 @@ namespace {
         dbus_message_iter_close_container(&arr, &entry);
     }
 
+    void append_true_variant(DBusMessageIter& arr, const char* key)
+    {
+        DBusMessageIter entry, variant;
+        const dbus_bool_t value = TRUE;
+        dbus_message_iter_open_container(&arr, DBUS_TYPE_DICT_ENTRY, nullptr, &entry);
+        dbus_message_iter_append_basic(&entry, DBUS_TYPE_STRING, static_cast<const void*>(&key));
+        dbus_message_iter_open_container(&entry, DBUS_TYPE_VARIANT, "b", &variant);
+        dbus_message_iter_append_basic(&variant, DBUS_TYPE_BOOLEAN, &value);
+        dbus_message_iter_close_container(&entry, &variant);
+        dbus_message_iter_close_container(&arr, &entry);
+    }
+
     /**
      * @brief Append the filters option as a(sa(us)) to an open options dict iter.
      *
@@ -216,7 +228,7 @@ namespace {
      * Runs on a dedicated thread. Does not touch the backend's m_conn;
      * receives its own private connection pointer allocated per-call.
      */
-    void dispatch_loop(DBusConnection* conn, std::string request_path, FileDialogCallback callback)
+    void dispatch_loop(DBusConnection* conn, std::string request_path, FilesDialogCallback callback)
     {
         while (true) {
             const bool connected = dbus_connection_read_write(conn, 100);
@@ -256,7 +268,7 @@ namespace {
                 DBusMessageIter results;
                 dbus_message_iter_recurse(&iter, &results);
 
-                std::string chosen_path;
+                std::vector<std::filesystem::path> chosen;
 
                 while (dbus_message_iter_get_arg_type(&results) == DBUS_TYPE_DICT_ENTRY) {
                     DBusMessageIter kv;
@@ -271,7 +283,7 @@ namespace {
                         dbus_message_iter_recurse(&kv, &variant);
                         dbus_message_iter_recurse(&variant, &arr);
 
-                        if (dbus_message_iter_get_arg_type(&arr) == DBUS_TYPE_STRING) {
+                        while (dbus_message_iter_get_arg_type(&arr) == DBUS_TYPE_STRING) {
                             const char* uri = nullptr;
                             dbus_message_iter_get_basic(&arr, static_cast<void*>(&uri));
                             if (uri) {
@@ -279,8 +291,11 @@ namespace {
                                 if (sv.starts_with("file://")) {
                                     sv.remove_prefix(7);
                                 }
-                                chosen_path = percent_decode(sv);
+                                if (auto path = percent_decode(sv); !path.empty()) {
+                                    chosen.emplace_back(std::move(path));
+                                }
                             }
+                            dbus_message_iter_next(&arr);
                         }
                         break;
                     }
@@ -291,10 +306,10 @@ namespace {
                 dbus_connection_close(conn);
                 dbus_connection_unref(conn);
 
-                if (chosen_path.empty()) {
+                if (chosen.empty()) {
                     callback(std::unexpected(SystemDialogError::BackendError));
                 } else {
-                    callback(std::filesystem::path(chosen_path));
+                    callback(std::move(chosen));
                 }
                 return;
             }
@@ -504,7 +519,22 @@ void DBusBackend::open_file(
     std::vector<SystemFileFilter> filters,
     std::filesystem::path start_dir)
 {
-    invoke_portal("OpenFile", std::move(callback), filters, start_dir, {});
+    invoke_portal("OpenFile", "Open File", nullptr, first_of(std::move(callback)), filters, start_dir, {});
+}
+
+void DBusBackend::open_files(
+    FilesDialogCallback callback,
+    std::vector<SystemFileFilter> filters,
+    std::filesystem::path start_dir)
+{
+    invoke_portal("OpenFile", "Open Files", "multiple", std::move(callback), filters, start_dir, {});
+}
+
+void DBusBackend::open_folder(
+    FileDialogCallback callback,
+    std::filesystem::path start_dir)
+{
+    invoke_portal("OpenFile", "Open Folder", "directory", first_of(std::move(callback)), {}, start_dir, {});
 }
 
 void DBusBackend::save_file(
@@ -513,12 +543,14 @@ void DBusBackend::save_file(
     std::vector<SystemFileFilter> filters,
     std::filesystem::path start_dir)
 {
-    invoke_portal("SaveFile", std::move(callback), filters, start_dir, suggested_name);
+    invoke_portal("SaveFile", "Save File", nullptr, first_of(std::move(callback)), filters, start_dir, suggested_name);
 }
 
 void DBusBackend::invoke_portal(
     const char* method,
-    FileDialogCallback callback,
+    const char* title,
+    const char* option,
+    FilesDialogCallback callback,
     const std::vector<SystemFileFilter>& filters,
     const std::filesystem::path& start_dir,
     const std::string& suggested) const
@@ -569,7 +601,6 @@ void DBusBackend::invoke_portal(
     }
 
     const char* parent = "";
-    const char* title = (std::string_view(method) == "SaveFile") ? "Save File" : "Open File";
 
     DBusMessageIter args, opts;
     dbus_message_iter_init_append(call_msg, &args);
@@ -582,6 +613,10 @@ void DBusBackend::invoke_portal(
     }
     if (!suggested.empty()) {
         append_string_variant(opts, "current_name", suggested.c_str());
+    }
+
+    if (option) {
+        append_true_variant(opts, option);
     }
 
     append_filters(opts, filters);

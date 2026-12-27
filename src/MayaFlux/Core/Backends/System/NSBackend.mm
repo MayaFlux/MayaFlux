@@ -156,9 +156,11 @@ namespace {
      * @brief Run NSOpenPanel on the main thread and deliver result via @p callback.
      */
     void run_open_panel(
-        FileDialogCallback callback,
+        FilesDialogCallback callback,
         const std::vector<SystemFileFilter>& filters,
-        const std::filesystem::path& start_dir)
+        const std::filesystem::path& start_dir,
+        bool directories,
+        bool multiple)
     {
         [NSApplication sharedApplication];
         if (NSApp.activationPolicy == NSApplicationActivationPolicyProhibited) {
@@ -167,9 +169,9 @@ namespace {
         }
         auto work = [&] {
             NSOpenPanel* panel = [NSOpenPanel openPanel];
-            panel.canChooseFiles = YES;
-            panel.canChooseDirectories = NO;
-            panel.allowsMultipleSelection = NO;
+            panel.canChooseFiles = !directories;
+            panel.canChooseDirectories = directories;
+            panel.allowsMultipleSelection = multiple;
 
             NSArray<NSString*>* types = build_allowed_types(filters);
             if (types) {
@@ -201,13 +203,17 @@ namespace {
                 return;
             }
 
-            NSURL* url = panel.URL;
-            if (!url) {
+            std::vector<std::filesystem::path> chosen;
+            for (NSURL* url in panel.URLs) {
+                chosen.emplace_back(url.fileSystemRepresentation);
+            }
+
+            if (chosen.empty()) {
                 callback(std::unexpected(SystemDialogError::BackendError));
                 return;
             }
 
-            callback(std::filesystem::path(url.fileSystemRepresentation));
+            callback(std::move(chosen));
         };
         if ([NSThread isMainThread]) {
            work();
@@ -486,7 +492,30 @@ void NSBackend::open_file(
         callback(std::unexpected(SystemDialogError::BackendError));
         return;
     }
-    run_open_panel(std::move(callback), filters, start_dir);
+    run_open_panel(first_of(std::move(callback)), filters, start_dir, false, false);
+}
+
+void NSBackend::open_files(
+    FilesDialogCallback callback,
+    std::vector<SystemFileFilter> filters,
+    std::filesystem::path start_dir)
+{
+    if (!m_initialized) {
+        callback(std::unexpected(SystemDialogError::BackendError));
+        return;
+    }
+    run_open_panel(std::move(callback), filters, start_dir, false, true);
+}
+
+void NSBackend::open_folder(
+    FileDialogCallback callback,
+    std::filesystem::path start_dir)
+{
+    if (!m_initialized) {
+        callback(std::unexpected(SystemDialogError::BackendError));
+        return;
+    }
+    run_open_panel(first_of(std::move(callback)), {}, start_dir, true, false);
 }
 
 void NSBackend::save_file(
