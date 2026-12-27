@@ -264,6 +264,10 @@ bool COMBackend::watch(SystemMessage message, std::function<void()> on_message)
 {
     unwatch(message);
 
+    if (std::ranges::none_of(k_console_messages, [message](const auto& row) { return row.second == message; })) {
+        return false;
+    }
+
     auto listener = std::make_unique<Listener>(message, std::move(on_message));
 
     const std::function<void()>* nobody { nullptr };

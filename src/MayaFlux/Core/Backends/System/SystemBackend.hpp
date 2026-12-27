@@ -20,6 +20,9 @@ enum class SystemDialogError : uint8_t {
  */
 enum class SystemMessage : uint8_t {
     QUIT, ///< Asked to end: SIGINT, SIGTERM and SIGHUP; on Windows Ctrl-C, Ctrl-Break and console close.
+    USER1, ///< SIGUSR1, for the program's own use. Not on Windows.
+    USER2, ///< SIGUSR2, for the program's own use. Not on Windows.
+    RESUMED, ///< SIGCONT: the process was stopped and runs again. Not on Windows.
 };
 
 /**

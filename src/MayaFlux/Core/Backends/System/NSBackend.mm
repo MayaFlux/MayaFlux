@@ -13,11 +13,46 @@ namespace MayaFlux::Core {
 
 namespace {
 
-    constexpr std::array<std::pair<int, SystemMessage>, 3> k_signal_messages { {
+    constexpr std::array<std::pair<int, SystemMessage>, 6> k_signal_messages { {
         { SIGINT, SystemMessage::QUIT },
         { SIGTERM, SystemMessage::QUIT },
         { SIGHUP, SystemMessage::QUIT },
+        { SIGUSR1, SystemMessage::USER1 },
+        { SIGUSR2, SystemMessage::USER2 },
+        { SIGCONT, SystemMessage::RESUMED },
     } };
+
+    void absorb_broken_pipe(int /*signal_number*/) { }
+
+    /**
+     * @brief Catch SIGPIPE where nothing else handles it, so a write to a closed
+     *        pipe fails with EPIPE. Caught and not ignored, so that a program
+     *        started from this one gets the default back.
+     * @return True if this call installed the handler.
+     */
+    bool take_broken_pipe()
+    {
+        struct sigaction current {};
+        if (sigaction(SIGPIPE, nullptr, &current) != 0 || current.sa_handler != SIG_DFL) {
+            return false;
+        }
+        struct sigaction action {};
+        sigemptyset(&action.sa_mask);
+        action.sa_handler = absorb_broken_pipe;
+        action.sa_flags = SA_RESTART;
+        return sigaction(SIGPIPE, &action, nullptr) == 0;
+    }
+
+    void return_broken_pipe()
+    {
+        struct sigaction current {};
+        if (sigaction(SIGPIPE, nullptr, &current) == 0 && current.sa_handler == absorb_broken_pipe) {
+            struct sigaction original {};
+            sigemptyset(&original.sa_mask);
+            original.sa_handler = SIG_DFL;
+            sigaction(SIGPIPE, &original, nullptr);
+        }
+    }
 
     /**
      * @brief Build an NSArray of NSString extension entries from SystemFileFilter list.
@@ -206,12 +241,28 @@ struct NSBackend::Listener {
 };
 
 NSBackend::NSBackend() = default;
-NSBackend::NSBackend(NSBackend&&) noexcept = default;
-NSBackend& NSBackend::operator=(NSBackend&&) noexcept = default;
+NSBackend::NSBackend(NSBackend&& other) noexcept
+    : m_listeners(std::move(other.m_listeners))
+    , m_initialized(std::exchange(other.m_initialized, false))
+    , m_takes_broken_pipe(std::exchange(other.m_takes_broken_pipe, false))
+{
+}
+
+NSBackend& NSBackend::operator=(NSBackend&& other) noexcept
+{
+    if (this != &other) {
+        shutdown();
+        m_listeners = std::move(other.m_listeners);
+        m_initialized = std::exchange(other.m_initialized, false);
+        m_takes_broken_pipe = std::exchange(other.m_takes_broken_pipe, false);
+    }
+    return *this;
+}
 
 NSBackend::~NSBackend()
 {
     m_listeners.clear();
+    shutdown();
 }
 
 bool NSBackend::watch(SystemMessage message, std::function<void()> on_message)
@@ -270,6 +321,7 @@ bool NSBackend::initialize()
     if (m_initialized) {
         return true;
     }
+    m_takes_broken_pipe = take_broken_pipe();
     m_initialized = true;
     MF_INFO(Journal::Component::Core, Journal::Context::API,
         "NSBackend initialized");
@@ -278,6 +330,10 @@ bool NSBackend::initialize()
 
 void NSBackend::shutdown()
 {
+    if (std::exchange(m_takes_broken_pipe, false)) {
+        return_broken_pipe();
+    }
+
     if (!m_initialized) {
         return;
     }

@@ -28,11 +28,46 @@ namespace {
     constexpr const char* k_request_iface = "org.freedesktop.portal.Request";
     constexpr const char* k_signal_response = "Response";
 
-    constexpr std::array<std::pair<int, SystemMessage>, 3> k_signal_messages { {
+    constexpr std::array<std::pair<int, SystemMessage>, 6> k_signal_messages { {
         { SIGINT, SystemMessage::QUIT },
         { SIGTERM, SystemMessage::QUIT },
         { SIGHUP, SystemMessage::QUIT },
+        { SIGUSR1, SystemMessage::USER1 },
+        { SIGUSR2, SystemMessage::USER2 },
+        { SIGCONT, SystemMessage::RESUMED },
     } };
+
+    void absorb_broken_pipe(int /*signal_number*/) { }
+
+    /**
+     * @brief Catch SIGPIPE where nothing else handles it, so a write to a closed
+     *        pipe fails with EPIPE. Caught and not ignored, so that a program
+     *        started from this one gets the default back.
+     * @return True if this call installed the handler.
+     */
+    bool take_broken_pipe()
+    {
+        struct sigaction current {};
+        if (sigaction(SIGPIPE, nullptr, &current) != 0 || current.sa_handler != SIG_DFL) {
+            return false;
+        }
+        struct sigaction action {};
+        sigemptyset(&action.sa_mask);
+        action.sa_handler = absorb_broken_pipe;
+        action.sa_flags = SA_RESTART;
+        return sigaction(SIGPIPE, &action, nullptr) == 0;
+    }
+
+    void return_broken_pipe()
+    {
+        struct sigaction current {};
+        if (sigaction(SIGPIPE, nullptr, &current) == 0 && current.sa_handler == absorb_broken_pipe) {
+            struct sigaction original {};
+            sigemptyset(&original.sa_mask);
+            original.sa_handler = SIG_DFL;
+            sigaction(SIGPIPE, &original, nullptr);
+        }
+    }
 
     /**
      * @brief For each message, one more than the descriptor the signal handler
@@ -307,6 +342,7 @@ DBusBackend::DBusBackend(DBusBackend&& other) noexcept
     : m_listeners(std::move(other.m_listeners))
     , m_conn(std::exchange(other.m_conn, nullptr))
     , m_initialized(std::exchange(other.m_initialized, false))
+    , m_takes_broken_pipe(std::exchange(other.m_takes_broken_pipe, false))
 {
 }
 
@@ -317,6 +353,7 @@ DBusBackend& DBusBackend::operator=(DBusBackend&& other) noexcept
         m_listeners = std::move(other.m_listeners);
         m_conn = std::exchange(other.m_conn, nullptr);
         m_initialized = std::exchange(other.m_initialized, false);
+        m_takes_broken_pipe = std::exchange(other.m_takes_broken_pipe, false);
     }
     return *this;
 }
@@ -400,6 +437,10 @@ bool DBusBackend::initialize()
         return true;
     }
 
+    if (!m_takes_broken_pipe) {
+        m_takes_broken_pipe = take_broken_pipe();
+    }
+
     DBusError err;
     dbus_error_init(&err);
 
@@ -423,6 +464,10 @@ bool DBusBackend::initialize()
 
 void DBusBackend::shutdown()
 {
+    if (std::exchange(m_takes_broken_pipe, false)) {
+        return_broken_pipe();
+    }
+
     if (!m_initialized) {
         return;
     }

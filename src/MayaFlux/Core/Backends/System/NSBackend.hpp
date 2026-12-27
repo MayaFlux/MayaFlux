@@ -16,7 +16,8 @@ namespace MayaFlux::Core {
  * The result is delivered via callback before returning to the caller.
  *
  * Messages arrive through dispatch signal sources on a queue of their own, so
- * no run loop is needed to deliver them.
+ * no run loop is needed to deliver them. From initialize() to shutdown() a
+ * SIGPIPE left at its default is caught.
  *
  * Implementation lives in NSBackend.mm (Objective-C++) to access AppKit.
  */
@@ -54,6 +55,7 @@ private:
 
     std::unordered_map<SystemMessage, std::unique_ptr<Listener>> m_listeners;
     bool m_initialized { false };
+    bool m_takes_broken_pipe { false }; ///< Whether this backend installed the SIGPIPE handler
 };
 
 } // namespace MayaFlux::Core

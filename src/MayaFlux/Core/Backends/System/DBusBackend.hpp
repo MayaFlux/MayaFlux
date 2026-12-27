@@ -18,6 +18,7 @@ namespace MayaFlux::Core {
  *
  * Messages arrive as signals. The handler only writes to an eventfd, one for
  * each message watched, which a thread reads and reports.
+ * From initialize() to shutdown() a SIGPIPE left at its default is caught.
  *
  * A private session bus connection is opened during initialize() and held
  * for the lifetime of the backend. Each dialog operation spawns a short-lived
@@ -59,6 +60,7 @@ private:
     std::unordered_map<SystemMessage, std::unique_ptr<Listener>> m_listeners;
     DBusConnection* m_conn { nullptr };
     bool m_initialized { false };
+    bool m_takes_broken_pipe { false }; ///< Whether this backend installed the SIGPIPE handler
 
     void invoke_portal(
         const char* method,

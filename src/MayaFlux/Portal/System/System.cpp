@@ -17,6 +17,29 @@ namespace MayaFlux::Portal::System {
 namespace {
     bool g_initialized {};
     std::shared_ptr<Core::SystemBackend> g_backend;
+    std::set<Core::SystemMessage> g_watched;
+}
+
+bool watch(Core::SystemMessage message, std::function<void()> on_message)
+{
+    if (!g_backend) {
+        MF_ERROR(Journal::Component::Portal, Journal::Context::API,
+            "Portal::System::watch: not initialized");
+        return false;
+    }
+    if (!g_backend->watch(message, std::move(on_message))) {
+        g_watched.erase(message);
+        return false;
+    }
+    g_watched.insert(message);
+    return true;
+}
+
+void unwatch(Core::SystemMessage message)
+{
+    if (g_backend && g_watched.erase(message) > 0) {
+        g_backend->unwatch(message);
+    }
 }
 
 Core::SystemBackend* get_backend()
@@ -78,6 +101,11 @@ void shutdown()
     if (!g_initialized) {
         return;
     }
+
+    for (const auto message : g_watched) {
+        g_backend->unwatch(message);
+    }
+    g_watched.clear();
 
     g_backend->shutdown();
     g_backend.reset();
