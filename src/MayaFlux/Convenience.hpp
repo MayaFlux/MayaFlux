@@ -90,6 +90,7 @@
 #include "Buffers/Shaders/SDFFieldProcessor.hpp"
 #include "Buffers/Staging/AudioWriteProcessor.hpp"
 #include "Buffers/Staging/DataWriteProcessor.hpp"
+#include "Buffers/Textures/LayerTable.hpp"
 #include "Buffers/Textures/NodeTextureBuffer.hpp"
 #include "Buffers/Textures/TextureArrayBuffer.hpp"
 #include "Buffers/Textures/TextureBuffer.hpp"
@@ -115,6 +116,7 @@
 #include "Kakshya/Source/CameraContainer.hpp"
 #include "Kakshya/Source/DynamicSoundStream.hpp"
 #include "Kakshya/Source/SoundFileContainer.hpp"
+#include "Kakshya/Source/TextureCollection.hpp"
 #include "Kakshya/Source/VideoFileContainer.hpp"
 #include "Kakshya/Source/WindowContainer.hpp"
 
@@ -124,6 +126,8 @@
 #include "Kinesis/GeometryPrimitives.hpp"
 #include "MayaFlux/Kinesis/Discrete/Series.hpp"
 #include "MayaFlux/Kinesis/Scalar.hpp"
+#include "MayaFlux/Kinesis/Stochastic/Directions.hpp"
+#include "MayaFlux/Kinesis/Stochastic/Sequences.hpp"
 
 #include "Journal/Archivist.hpp"
 
@@ -162,6 +166,7 @@
 #include "IO/Image/ImageReader.hpp"
 #include "IO/Video/VideoFileWriter.hpp"
 
+#include "Nexus/Pheme/InfluenceList.hpp"
 #include "Nexus/Tapestry.hpp"
 
 using namespace MayaFlux::Kakshya;

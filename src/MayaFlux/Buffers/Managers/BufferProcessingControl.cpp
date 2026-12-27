@@ -128,9 +128,10 @@ void BufferProcessingControl::add_audio_processor(
     for (const auto& token : m_unit_manager.get_active_audio_tokens()) {
         const auto& unit = m_unit_manager.get_audio_unit(token);
         if (channel_id < unit.channel_count) {
-            auto processing_chain = unit.get_chain(channel_id);
-            processing_chain->add_processor(processor, buffer);
-            buffer->set_processing_chain(processing_chain);
+            if (!buffer->get_processing_chain()) {
+                buffer->set_processing_chain(unit.get_chain(channel_id));
+            }
+            buffer->get_processing_chain()->add_processor(processor, buffer);
             return;
         }
     }

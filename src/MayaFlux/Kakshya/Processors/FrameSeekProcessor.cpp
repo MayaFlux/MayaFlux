@@ -108,6 +108,8 @@ void FrameSeekProcessor::process(const std::shared_ptr<SignalSourceContainer>& c
 
     m_is_processing = true;
 
+    refresh_loop(*video);
+
     auto lo = 0.0;
     auto hi = static_cast<double>(m_total_frames);
 

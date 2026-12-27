@@ -334,10 +334,7 @@ bool VisionGpuExecutor::op_find_contours(
     }
     uint32_t points_written = 0;
     component_contours.download_shared(1, 9, &points_written, sizeof(uint32_t));
-    std::vector<glm::vec2> flat_points_full(points_written);
-
-    if (points_written > 0)
-        component_contours.download_shared(1, 8, flat_points_full.data(), static_cast<size_t>(points_written) * sizeof(glm::vec2));
+    const auto* traced = static_cast<const glm::vec2*>(component_contours.shared_buffer_handle(1, 8).mapped_ptr);
 
     if (p.export_contours_buffer) {
         contexts.pass.result.buffers.contours = Kinesis::Vision::ContoursBufferView {
@@ -375,9 +372,7 @@ bool VisionGpuExecutor::op_find_contours(
         if (m.x > points_written || m.y > points_written - m.x)
             continue;
 
-        std::vector<glm::vec2> pts(
-            flat_points_full.begin() + m.x,
-            flat_points_full.begin() + m.x + m.y);
+        std::vector<glm::vec2> pts(traced + m.x, traced + m.x + m.y);
         const glm::vec2 ap = area_perim[idx];
         out_contours.push_back({ .points = std::move(pts), .area = ap.x, .perimeter = ap.y, .parent_label = m.z, .label_id = m.w });
     }

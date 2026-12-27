@@ -49,7 +49,7 @@ namespace {
 
         const auto color_offset = layout.find_word_offset(Kakshya::DataModality::VERTEX_COLORS_RGBA).has_value() ? layout.find_word_offset(Kakshya::DataModality::VERTEX_COLORS_RGBA) : layout.find_word_offset(Kakshya::DataModality::VERTEX_COLORS_RGB);
         const auto size_attr = std::ranges::find_if(layout.attributes,
-            [](const auto& attr) { return attr.name == "size"; });
+            [](const auto& attr) { return attr.name == "size" || attr.name == "thickness"; });
         const bool have_size = size_attr != layout.attributes.end() && size_attr->offset_in_vertex % 4 == 0;
 
         if (!color_offset.has_value() || !have_size) {
@@ -58,7 +58,7 @@ namespace {
                 Journal::Context::BufferProcessing,
                 std::source_location::current(),
                 "require_color_and_size_offset: vertex layout is missing a colour or "
-                "word-aligned size attribute");
+                "word-aligned size or thickness attribute");
         }
 
         return { *color_offset, size_attr->offset_in_vertex / 4 };

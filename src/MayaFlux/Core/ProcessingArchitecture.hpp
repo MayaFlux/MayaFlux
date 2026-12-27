@@ -138,10 +138,34 @@ public:
     /**
      * @brief Read the block a reader on another thread should consume
      *
-     * For an AUDIO_PARALLEL token this is the latest complete block of the
-     * channel's root. The span is valid until the next call for that channel.
+     * For an AUDIO_PARALLEL token this is the next block at the channel root's
+     * own playhead (read_channel_block_at() reads at a given position). The span
+     * is valid until the next read of that channel.
      */
     [[nodiscard]] std::span<const double> read_channel_block(uint32_t channel) const;
+
+    /**
+     * @brief The channel's samples from @p position, for an AUDIO_PARALLEL token
+     *
+     * Silent where the channel's block has not landed. The span is valid until
+     * the next read of that channel. Another token reads its root's data.
+     */
+    [[nodiscard]] std::span<const double> read_channel_block_at(uint32_t channel, uint64_t position, uint32_t frames) const;
+
+    /**
+     * @brief Whether the first @p channels channels have each landed the parallel lead past @p position
+     *
+     * False for a token that is not AUDIO_PARALLEL or with no channels.
+     */
+    [[nodiscard]] bool parallel_has_landed(uint64_t position, uint32_t channels) const;
+
+    /**
+     * @brief Whether some channel of the AUDIO_PARALLEL unit is less than the lead ahead of its reader
+     */
+    [[nodiscard]] bool parallel_wants_block() const;
+
+    /** @brief The buffer manager's parallel lead in blocks */
+    [[nodiscard]] uint32_t parallel_lead_blocks() const;
 
     /** @brief Get write access to channel data with automatic locking */
     std::span<double> write_channel_data(uint32_t channel);

@@ -591,7 +591,10 @@ MAYAFLUX_API std::vector<std::shared_ptr<Buffers::AudioBuffer>> clone_buffer_to_
  * @param channel Target channel index
  * @param mix Mix level (default: 1.0)
  *
- * Convenience wrapper for single-channel buffer supply operations.
+ * Convenience wrapper for single-channel buffer supply operations. With mix
+ * normalisation on, as it is by default, the channel, its own content included,
+ * is divided by the number of sources supplied to it. See
+ * set_mix_normalization_for_channel.
  */
 MAYAFLUX_API void supply_buffer_to_channel(const std::shared_ptr<Buffers::AudioBuffer>& buffer,
     uint32_t channel,
@@ -605,7 +608,8 @@ MAYAFLUX_API void supply_buffer_to_channel(const std::shared_ptr<Buffers::AudioB
  *
  * Efficiently routes a single buffer's output to multiple channels using
  * the MixProcessor system. This is ideal for sending the same signal to
- * multiple outputs without duplicating processing.
+ * multiple outputs without duplicating processing. See supply_buffer_to_channel
+ * for how a source changes a channel's level.
  */
 MAYAFLUX_API void supply_buffer_to_channels(const std::shared_ptr<Buffers::AudioBuffer>& buffer,
     const std::vector<uint32_t>& channels,

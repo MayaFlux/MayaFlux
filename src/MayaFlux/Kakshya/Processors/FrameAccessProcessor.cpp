@@ -157,16 +157,23 @@ void FrameAccessProcessor::process(const std::shared_ptr<SignalSourceContainer>&
     m_is_processing = true;
     m_last_process_time = std::chrono::steady_clock::now();
 
+    const auto video_container = std::dynamic_pointer_cast<VideoStreamContainer>(source_container);
+    if (video_container) {
+        refresh_loop(*video_container);
+    }
+
     try {
+        uint64_t boundary = m_total_frames;
+        if (m_looping_enabled && m_total_frames > 0 && m_current_frame <= loop_bounds().second) {
+            boundary = loop_bounds().second + 1;
+        }
+
         uint64_t frames_to_extract = std::min(m_frames_per_batch,
-            m_total_frames > m_current_frame ? m_total_frames - m_current_frame : 0UL);
+            boundary > m_current_frame ? boundary - m_current_frame : 0UL);
 
         if (frames_to_extract == 0 && m_looping_enabled && m_total_frames > 0) {
-            m_current_frame = 0;
-            if (!m_loop_region.start_coordinates.empty()) {
-                m_current_frame = m_loop_region.start_coordinates[0];
-            }
-            frames_to_extract = std::min(m_frames_per_batch, m_total_frames - m_current_frame);
+            m_current_frame = loop_bounds().first;
+            frames_to_extract = std::min(m_frames_per_batch, loop_bounds().second + 1 - m_current_frame);
         }
 
         if (frames_to_extract == 0) {
@@ -174,7 +181,6 @@ void FrameAccessProcessor::process(const std::shared_ptr<SignalSourceContainer>&
             return;
         }
 
-        auto video_container = std::dynamic_pointer_cast<VideoStreamContainer>(source_container);
         if (!video_container) {
             MF_RT_ERROR(Journal::Component::Kakshya, Journal::Context::ContainerProcessing,
                 "FrameAccessProcessor: container is not a VideoStreamContainer");
@@ -258,32 +264,37 @@ void FrameAccessProcessor::set_frames_per_batch(uint64_t count)
 // Frame advancement
 // =========================================================================
 
+void FrameAccessProcessor::refresh_loop(const VideoStreamContainer& video)
+{
+    m_looping_enabled = video.is_looping();
+    if (m_looping_enabled) {
+        m_loop_region = video.get_loop_region();
+    }
+}
+
+std::pair<uint64_t, uint64_t> FrameAccessProcessor::loop_bounds() const
+{
+    const uint64_t end = m_total_frames > 0 ? m_total_frames - 1 : 0;
+    const uint64_t first = m_loop_region.start_coordinates.empty()
+        ? 0
+        : std::min<uint64_t>(m_loop_region.start_coordinates[0], end);
+    const uint64_t last = m_loop_region.end_coordinates.empty()
+        ? end
+        : std::clamp<uint64_t>(m_loop_region.end_coordinates[0], first, end);
+    return { first, last };
+}
+
 void FrameAccessProcessor::advance_frame(uint64_t frames_to_advance)
 {
     uint64_t new_frame = m_current_frame + frames_to_advance;
 
-    if (new_frame >= m_total_frames) {
-        if (m_looping_enabled) {
-            uint64_t loop_start = 0;
-            uint64_t loop_end = m_total_frames - 1;
-
-            if (!m_loop_region.start_coordinates.empty()) {
-                loop_start = m_loop_region.start_coordinates[0];
-            }
-            if (!m_loop_region.end_coordinates.empty()) {
-                loop_end = m_loop_region.end_coordinates[0];
-            }
-
-            if (loop_end > loop_start) {
-                uint64_t loop_length = loop_end - loop_start + 1;
-                uint64_t overflow = new_frame - m_total_frames;
-                new_frame = loop_start + (overflow % loop_length);
-            } else {
-                new_frame = loop_start;
-            }
-        } else {
-            new_frame = m_total_frames > 0 ? m_total_frames - 1 : 0;
+    if (m_looping_enabled && m_total_frames > 0) {
+        const auto [first, last] = loop_bounds();
+        if (new_frame > last) {
+            new_frame = first + (new_frame - last - 1) % (last - first + 1);
         }
+    } else if (new_frame >= m_total_frames) {
+        new_frame = m_total_frames > 0 ? m_total_frames - 1 : 0;
     }
 
     m_current_frame = new_frame;

@@ -27,6 +27,13 @@ class AudioBuffer;
  * primary output back at the same size. A stage function replaces it when the
  * shader takes other inputs.
  *
+ * The graphics subsystem makes AUDIO_PARALLEL blocks until each channel is the
+ * buffer manager's parallel lead ahead of the audio output, so one graphics
+ * frame may call this several times, and every call is the next block. A slot
+ * is collected only when its job has finished, so depth should exceed the
+ * blocks one frame makes (BufferManager::get_parallel_lead_blocks() bounds it),
+ * or calls in the same frame find their slot busy and are silent.
+ *
  * Usage:
  *   auto proc = std::make_shared<AudioContextProcessor>(make_context, 2);
  *   child->set_default_processor(proc);
@@ -37,6 +44,15 @@ public:
 
     /**
      * @brief Fills a context for one job from the child's samples and the call's sequence number.
+     *
+     * The sequence counts blocks from 0, one per call. Under AUDIO_PARALLEL each
+     * call is the next block, so sequence times the block size is the block's own
+     * sample position, with no gap and no repeat; read it rather than a clock. The
+     * result is heard depth blocks after that position, plus the parallel lead.
+     * This holds while the root has neither skipped a position the audio output
+     * had already passed nor dropped a cycle on a full ring
+     * (RootParallelAudioBuffer::skipped_blocks, dropped_blocks); after either,
+     * the content continues from the sequence and time continues from the output.
      */
     using StageFunction = std::function<void(Yantra::WordPairExecutionContext&, std::span<const double>, uint64_t)>;
 

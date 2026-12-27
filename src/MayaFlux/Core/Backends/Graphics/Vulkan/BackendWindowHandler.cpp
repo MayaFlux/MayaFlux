@@ -1,5 +1,7 @@
 #include "BackendWindowHandler.hpp"
 
+#include "MayaFlux/Transitive/Memory/RingBuffer.hpp"
+
 #include "BackendResoureManager.hpp"
 #include "VKCommandManager.hpp"
 #include "VKEnumUtils.hpp"
@@ -17,6 +19,42 @@ namespace {
     const vk::ImageSubresourceRange k_color_range { vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1 };
 
 }
+
+namespace {
+
+    /** @brief Readback buffers that every holder has let go of, kept for the next frame. */
+    struct FramePool {
+        Memory::MPSCQueue<std::vector<uint8_t>*, 8> returned;
+
+        FramePool() = default;
+        FramePool(const FramePool&) = delete;
+        FramePool& operator=(const FramePool&) = delete;
+        FramePool(FramePool&&) = delete;
+        FramePool& operator=(FramePool&&) = delete;
+
+        ~FramePool()
+        {
+            while (auto buffer = returned.pop()) {
+                delete *buffer;
+            }
+        }
+    };
+
+    /** @brief Called only by the readback thread that owns the pool. */
+    CaptureState::FrameBuffer acquire_frame(const std::shared_ptr<FramePool>& pool, size_t bytes)
+    {
+        const auto recycled = pool->returned.pop();
+        std::unique_ptr<std::vector<uint8_t>> buffer(recycled ? *recycled : new std::vector<uint8_t>());
+        buffer->resize(bytes);
+
+        return { buffer.release(), [pool](std::vector<uint8_t>* released) {
+                    if (!pool->returned.push(released)) {
+                        delete released;
+                    }
+                } };
+    }
+
+} // namespace
 
 WindowRenderContext::WindowRenderContext() = default;
 WindowRenderContext::~WindowRenderContext() = default;
@@ -36,7 +74,8 @@ void WindowRenderContext::cleanup(VKContext& context, BackendResourceManager& re
 
         for (auto& slot : capture->slots) {
             if (slot->fence) {
-                (void)device.waitForFences(1, &slot->fence, VK_TRUE, UINT64_MAX);
+                if (slot->pending.load(std::memory_order_acquire))
+                    (void)device.waitForFences(1, &slot->fence, VK_TRUE, UINT64_MAX);
                 device.destroyFence(slot->fence);
             }
             if (slot->image)
@@ -777,9 +816,17 @@ void BackendWindowHandler::capture_frame(WindowRenderContext& ctx)
         auto req = dev.getImageMemoryRequirements(slot.image);
         vk::MemoryAllocateInfo mai {};
         mai.allocationSize = req.size;
-        mai.memoryTypeIndex = m_resource_manager->find_memory_type(
-            req.memoryTypeBits,
-            vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
+
+        vk::MemoryPropertyFlags wanted = vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent;
+        const auto cached = wanted | vk::MemoryPropertyFlagBits::eHostCached;
+        const auto memory = m_context.get_physical_device().getMemoryProperties();
+        for (uint32_t i = 0; i < memory.memoryTypeCount; ++i) {
+            if ((req.memoryTypeBits & (1U << i)) && (memory.memoryTypes[i].propertyFlags & cached) == cached) {
+                wanted = cached;
+                break;
+            }
+        }
+        mai.memoryTypeIndex = m_resource_manager->find_memory_type(req.memoryTypeBits, wanted);
 
         slot.mem = dev.allocateMemory(mai);
         dev.bindImageMemory(slot.image, slot.mem, 0);
@@ -833,53 +880,49 @@ void BackendWindowHandler::start_readback_thread(CaptureState& state, vk::Device
     state.readback_running.store(true, std::memory_order_release);
 
     state.readback_thread = std::thread([&state, dev]() {
+        const auto pool = std::make_shared<FramePool>();
+        size_t next = 0;
+
         while (state.readback_running.load(std::memory_order_acquire)) {
-            bool any = false;
+            auto& slot = *state.slots[next];
 
-            for (auto& slot_ptr : state.slots) {
-                auto& slot = *slot_ptr;
-
-                if (!slot.pending.load(std::memory_order_acquire))
-                    continue;
-
-                if (dev.getFenceStatus(slot.fence) != vk::Result::eSuccess)
-                    continue;
-
-                const size_t nb = static_cast<size_t>(slot.extent.width)
-                    * slot.extent.height * state.bpp;
-
-                vk::SubresourceLayout layout = dev.getImageSubresourceLayout(
-                    slot.image, { vk::ImageAspectFlagBits::eColor, 0, 0 });
-
-                const auto* mapped = static_cast<const uint8_t*>(
-                    dev.mapMemory(slot.mem, 0, VK_WHOLE_SIZE));
-                mapped += layout.offset;
-
-                auto buf = std::make_shared<std::vector<uint8_t>>(nb);
-                const uint32_t row_bytes = slot.extent.width * state.bpp;
-                for (uint32_t y = 0; y < slot.extent.height; ++y) {
-                    std::memcpy(buf->data() + static_cast<size_t>(y * row_bytes),
-                        mapped + y * layout.rowPitch,
-                        row_bytes);
-                }
-
-                dev.unmapMemory(slot.mem);
-
-                state.last_frame.publish(buf);
-
-                if (const auto observers = state.observers.read()) {
-                    for (const auto& [id, cb] : *observers) {
-                        cb(buf, slot.extent.width, slot.extent.height,
-                            static_cast<uint32_t>(state.format));
-                    }
-                }
-
-                slot.pending.store(false, std::memory_order_release);
-                any = true;
+            if (!slot.pending.load(std::memory_order_acquire)
+                || dev.getFenceStatus(slot.fence) != vk::Result::eSuccess) {
+                std::this_thread::sleep_for(std::chrono::microseconds(200));
+                continue;
             }
 
-            if (!any)
-                std::this_thread::sleep_for(std::chrono::microseconds(200));
+            const size_t nb = static_cast<size_t>(slot.extent.width)
+                * slot.extent.height * state.bpp;
+
+            vk::SubresourceLayout layout = dev.getImageSubresourceLayout(
+                slot.image, { vk::ImageAspectFlagBits::eColor, 0, 0 });
+
+            const auto* mapped = static_cast<const uint8_t*>(
+                dev.mapMemory(slot.mem, 0, VK_WHOLE_SIZE));
+            mapped += layout.offset;
+
+            const auto buf = acquire_frame(pool, nb);
+            const uint32_t row_bytes = slot.extent.width * state.bpp;
+            for (uint32_t y = 0; y < slot.extent.height; ++y) {
+                std::memcpy(buf->data() + static_cast<size_t>(y) * row_bytes,
+                    mapped + y * layout.rowPitch,
+                    row_bytes);
+            }
+
+            dev.unmapMemory(slot.mem);
+
+            state.last_frame.publish(buf);
+
+            if (const auto observers = state.observers.read()) {
+                for (const auto& [id, cb] : *observers) {
+                    cb(buf, slot.extent.width, slot.extent.height,
+                        static_cast<uint32_t>(state.format));
+                }
+            }
+
+            slot.pending.store(false, std::memory_order_release);
+            next = (next + 1) % state.slots.size();
         }
     });
 }

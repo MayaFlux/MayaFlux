@@ -7,6 +7,7 @@
 
 #include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Kakshya/NDData/VertexFormats.hpp"
+#include "MayaFlux/Portal/Graphics/ShaderFoundry.hpp"
 
 namespace MayaFlux::Buffers {
 
@@ -19,6 +20,19 @@ namespace {
     constexpr std::array<std::string_view, 3> k_normal_names { "ranges", "ring", "vertices" };
 
     constexpr std::array<std::string_view, 5> k_displace_names { "source", "ranges", "ring", "heights", "vertices" };
+
+    /** @brief Orders this pass's reads and writes after what earlier submissions wrote. */
+    void follow_earlier_writes(Portal::Graphics::CommandBufferID cmd_id)
+    {
+        using Access = vk::AccessFlagBits2;
+        using Stage = vk::PipelineStageFlagBits2;
+
+        Portal::Graphics::get_shader_foundry().memory_barrier(cmd_id,
+            Access::eShaderWrite,
+            Access::eShaderRead | Access::eShaderWrite,
+            Stage::eComputeShader | Stage::eVertexInput | Stage::eVertexShader | Stage::eFragmentShader,
+            Stage::eComputeShader);
+    }
 
     Portal::Graphics::ShaderSpec displace_spec()
     {
@@ -183,6 +197,13 @@ bool RefineProcessor::on_before_execute(
     return true;
 }
 
+void RefineProcessor::on_commands_begin(
+    Portal::Graphics::CommandBufferID cmd_id,
+    const std::shared_ptr<VKBuffer>& /*buffer*/)
+{
+    follow_earlier_writes(cmd_id);
+}
+
 std::array<uint32_t, 3> RefineProcessor::calculate_dispatch_size(const std::shared_ptr<VKBuffer>& /*buffer*/)
 {
     const uint32_t local = std::max(1U, get_dispatch_config().workgroup_x);
@@ -317,6 +338,7 @@ bool DisplaceProcessor::on_before_execute(
     m_from_deformed = m_deformer && m_deformer->is_active();
 
     if (m_rest_pending) {
+        await_dispatches();
         upload_back_buffer(m_state_buffer->write_state_slot(field_name("rest")),
             m_rest.data(), m_rest.size(), m_staging);
         m_rest_pending = false;
@@ -342,6 +364,13 @@ bool DisplaceProcessor::on_before_execute(
     set_push_constant_data(m_params);
     m_active = true;
     return true;
+}
+
+void DisplaceProcessor::on_commands_begin(
+    Portal::Graphics::CommandBufferID cmd_id,
+    const std::shared_ptr<VKBuffer>& /*buffer*/)
+{
+    follow_earlier_writes(cmd_id);
 }
 
 std::array<uint32_t, 3> DisplaceProcessor::calculate_dispatch_size(const std::shared_ptr<VKBuffer>& /*buffer*/)
@@ -492,6 +521,13 @@ bool SurfaceNormalProcessor::on_before_execute(
 
     set_push_constant_data(m_params);
     return true;
+}
+
+void SurfaceNormalProcessor::on_commands_begin(
+    Portal::Graphics::CommandBufferID cmd_id,
+    const std::shared_ptr<VKBuffer>& /*buffer*/)
+{
+    follow_earlier_writes(cmd_id);
 }
 
 std::array<uint32_t, 3> SurfaceNormalProcessor::calculate_dispatch_size(const std::shared_ptr<VKBuffer>& /*buffer*/)

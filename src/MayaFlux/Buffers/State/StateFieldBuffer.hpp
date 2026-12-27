@@ -98,6 +98,17 @@ public:
     virtual bool ensure_cluster_ids();
 
 protected:
+    /**
+     * @brief Give a single-slot field room for more elements.
+     * @param name A field declared with one slot.
+     * @param element_count The new count, above the present one.
+     * @return True if the field now holds element_count elements.
+     *
+     * The contents are not carried over. The old memory is released once the
+     * submissions made so far have finished with it.
+     */
+    bool grow_state(const std::string& name, size_t element_count);
+
     /** @brief As VKBuffer's constructor. */
     StateFieldBuffer(size_t size_bytes, Usage usage, Kakshya::DataModality modality)
         : VKBuffer(size_bytes, usage, modality)
@@ -120,6 +131,9 @@ private:
      * @return Pointer to the field, or nullptr with an error logged.
      */
     [[nodiscard]] const StateField* find_state_field(const std::string& name, const char* context) const;
+
+    /** @brief A device local storage slot of the given size. */
+    [[nodiscard]] static VKBufferResources::GenerationSlot allocate_state_slot(size_t bytes);
 };
 
 } // namespace MayaFlux::Buffers

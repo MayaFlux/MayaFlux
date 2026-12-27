@@ -110,6 +110,12 @@ bool VideoFileReader::open(const std::string& filepath, FileReadOptions options)
         m_audio = std::move(audio);
     }
 
+    m_codec_next = 0;
+    m_resync = false;
+    m_from_start = true;
+    m_stamp_origin = 0;
+    m_stamp_step = 0.0;
+
     if ((m_options & FileReadOptions::EXTRACT_METADATA) != FileReadOptions::NONE)
         build_metadata(m_demux, m_video);
     if ((m_options & FileReadOptions::EXTRACT_REGIONS) != FileReadOptions::NONE)
@@ -380,6 +386,18 @@ bool VideoFileReader::load_into_container(
             demux->seek(video->stream_index, 0);
             video->flush_codec();
         }
+        m_codec_next = 0;
+        m_resync = false;
+        m_from_start = true;
+    }
+
+    if (m_codec_next != 0 || m_resync) {
+        std::unique_lock lock(m_context_mutex);
+        demux->seek(video->stream_index, 0);
+        video->flush_codec();
+        m_codec_next = 0;
+        m_resync = false;
+        m_from_start = true;
     }
 
     m_decode_head.store(0);
@@ -422,6 +440,12 @@ bool VideoFileReader::load_into_container(
 uint64_t VideoFileReader::decode_batch(
     Kakshya::VideoFileContainer& vc, uint64_t batch_size)
 {
+    return decode_batch(vc, m_decode_head.load(), batch_size);
+}
+
+uint64_t VideoFileReader::decode_batch(
+    Kakshya::VideoFileContainer& vc, uint64_t first, uint64_t count)
+{
     std::shared_lock ctx_lock(m_context_mutex);
     if (!m_demux || !m_video || !m_video->is_valid())
         return 0;
@@ -444,10 +468,52 @@ uint64_t VideoFileReader::decode_batch(
         return 0;
     }
 
+    const uint64_t at = m_resync ? m_decode_head.load() : m_codec_next;
+    const bool reachable = m_resync
+        ? first == at
+        : first >= at && first - at <= vc.get_ring_capacity();
+    if (!reachable && !seek_internal(m_demux, m_video, first)) {
+        av_packet_free(&pkt);
+        av_frame_free(&frame);
+        return 0;
+    }
+    m_decode_head.store(first);
+
+    const AVStream* stream = m_demux->get_stream(m_video->stream_index);
+    const auto index_of = [&]() -> uint64_t {
+        const int64_t stamp = frame->best_effort_timestamp;
+        if (!stream || stamp == AV_NOPTS_VALUE)
+            return m_decode_head.load();
+        const bool measured = m_stamp_step > 0.0;
+        const int64_t origin = measured ? m_stamp_origin
+            : stream->start_time == AV_NOPTS_VALUE ? 0
+                                                   : stream->start_time;
+        const double step = measured ? m_stamp_step
+                                     : 1.0 / (m_video->frame_rate * av_q2d(stream->time_base));
+        return static_cast<uint64_t>(std::max<long long>(
+            std::llround(static_cast<double>(stamp - origin) / step), 0));
+    };
+
     uint8_t* sws_dst[1] = { m_sws_buf.data() };
     int sws_stride[1] = { m_video->out_linesize };
 
     auto write_frame_to_ring = [&]() -> bool {
+        const uint64_t position = m_resync ? index_of() : m_codec_next;
+        m_codec_next = position + 1;
+        if (m_from_start && frame->best_effort_timestamp != AV_NOPTS_VALUE) {
+            if (position == 0) {
+                m_stamp_origin = frame->best_effort_timestamp;
+            } else {
+                m_stamp_step = static_cast<double>(frame->best_effort_timestamp - m_stamp_origin)
+                    / static_cast<double>(position);
+            }
+        }
+        if (position < m_decode_head.load()) {
+            av_frame_unref(frame);
+            return true;
+        }
+        m_resync = false;
+
         uint64_t idx = m_decode_head.load();
         if (idx >= vc.get_total_source_frames())
             return false;
@@ -485,45 +551,31 @@ uint64_t VideoFileReader::decode_batch(
         return true;
     };
 
-    while (decoded < batch_size) {
-        int ret = av_read_frame(m_demux->format_context, pkt);
+    bool flushed = false;
 
-        if (ret < 0) {
-            if (ret == AVERROR_EOF) {
-                avcodec_send_packet(m_video->codec_context, nullptr);
-            } else {
-                break;
-            }
-        } else if (pkt->stream_index != m_video->stream_index) {
-            av_packet_unref(pkt);
-            continue;
-        } else {
-            ret = avcodec_send_packet(m_video->codec_context, pkt);
-            av_packet_unref(pkt);
-            if (ret < 0 && ret != AVERROR(EAGAIN))
-                continue;
-        }
-
-        while (decoded < batch_size) {
-            ret = avcodec_receive_frame(m_video->codec_context, frame);
-            if (ret == AVERROR(EAGAIN))
-                break;
-            if (ret == AVERROR_EOF)
-                goto done;
-            if (ret < 0) {
-                av_frame_unref(frame);
-                break;
-            }
-
+    while (decoded < count) {
+        int ret = avcodec_receive_frame(m_video->codec_context, frame);
+        if (ret == 0) {
             if (!write_frame_to_ring())
-                goto done;
+                break;
+            continue;
         }
-
-        if (ret == AVERROR_EOF)
+        if (ret == AVERROR_EOF || flushed)
             break;
+
+        ret = av_read_frame(m_demux->format_context, pkt);
+        if (ret == AVERROR_EOF) {
+            avcodec_send_packet(m_video->codec_context, nullptr);
+            flushed = true;
+        } else if (ret < 0) {
+            break;
+        } else {
+            if (pkt->stream_index == m_video->stream_index)
+                avcodec_send_packet(m_video->codec_context, pkt);
+            av_packet_unref(pkt);
+        }
     }
 
-done:
     av_packet_free(&pkt);
     av_frame_free(&frame);
     return decoded;
@@ -553,6 +605,55 @@ void VideoFileReader::stop_decode_thread()
     m_decode_active.store(false);
 }
 
+std::pair<uint64_t, uint64_t> VideoFileReader::wanted_run(
+    const Kakshya::VideoFileContainer& vc, uint64_t end) const
+{
+    const uint64_t total = vc.get_total_source_frames();
+    const uint32_t slots = vc.get_ring_capacity();
+    const bool looping = vc.is_looping();
+
+    uint64_t loop_first = 0;
+    uint64_t loop_last = total - 1;
+    if (looping) {
+        const auto region = vc.get_loop_region();
+        if (!region.start_coordinates.empty())
+            loop_first = std::min<uint64_t>(region.start_coordinates[0], total - 1);
+        if (!region.end_coordinates.empty())
+            loop_last = std::clamp<uint64_t>(region.end_coordinates[0], loop_first, total - 1);
+    }
+
+    std::vector<bool> claimed(slots);
+    uint64_t frame = vc.get_read_position()[0];
+    uint64_t first = 0;
+    uint64_t count = 0;
+
+    for (uint32_t step = 0; step < slots; ++step) {
+        if (frame >= end) {
+            if (!looping || loop_first >= end)
+                break;
+            frame = loop_first;
+        }
+        if (claimed[frame % slots])
+            break;
+        claimed[frame % slots] = true;
+
+        if (!vc.is_frame_available(frame)) {
+            if (count == 0)
+                first = frame;
+            else if (frame != first + count)
+                break;
+            if (++count == m_decode_batch_size)
+                break;
+        } else if (count != 0) {
+            break;
+        }
+
+        frame = (looping && frame >= loop_last) ? loop_first : frame + 1;
+    }
+
+    return { first, count };
+}
+
 void VideoFileReader::decode_thread_func()
 {
     auto vc = m_container_ref.lock();
@@ -563,43 +664,19 @@ void VideoFileReader::decode_thread_func()
         return;
     }
 
-    const uint64_t total = vc->get_total_source_frames();
-    const uint32_t ring_cap = vc->get_ring_capacity();
-    const uint32_t threshold = (m_refill_threshold > 0)
-        ? m_refill_threshold
-        : ring_cap / 4;
+    uint64_t end = vc->get_total_source_frames();
 
     while (!m_decode_stop.load()) {
-        uint64_t head = m_decode_head.load();
-        const uint64_t read_pos = vc->get_read_position()[0];
+        const auto [first, count] = wanted_run(*vc, end);
 
-        if (head >= total)
-            break;
-
-        const uint64_t buffered = (head > read_pos) ? (head - read_pos) : 0;
-
-        if (buffered >= static_cast<uint64_t>(ring_cap)) {
+        if (count == 0) {
             std::unique_lock lock(m_decode_mutex);
-            m_decode_cv.wait_for(lock, std::chrono::milliseconds(50), [&] {
-                if (m_decode_stop.load())
-                    return true;
-                const uint64_t h = m_decode_head.load(std::memory_order_acquire);
-                const uint64_t rp = vc->get_read_position()[0];
-                const uint64_t ahead = (h > rp) ? (h - rp) : 0;
-                return ahead <= static_cast<uint64_t>(ring_cap - threshold);
-            });
+            m_decode_cv.wait_for(lock, std::chrono::milliseconds(50));
             continue;
         }
 
-        const uint64_t want = static_cast<uint64_t>(ring_cap) - buffered;
-        const uint64_t capped = std::min(want, total - head);
-        const uint64_t batch = std::min(capped,
-            static_cast<uint64_t>(m_decode_batch_size));
-
-        uint64_t decoded = decode_batch(*vc, batch);
-
-        if (decoded == 0)
-            break;
+        if (decode_batch(*vc, first, count) == 0)
+            end = first;
     }
 
     m_decode_active.store(false);
@@ -654,8 +731,7 @@ bool VideoFileReader::seek(const std::vector<uint64_t>& position)
 
     decode_batch(*vc, batch);
 
-    if (m_decode_head.load() < total)
-        start_decode_thread();
+    start_decode_thread();
 
     return true;
 }
@@ -680,7 +756,14 @@ bool VideoFileReader::seek_internal(
     }
 
     double target_seconds = static_cast<double>(frame_position) / video->frame_rate;
-    auto ts = static_cast<int64_t>(target_seconds / av_q2d(stream->time_base));
+    const int64_t origin = stream->start_time == AV_NOPTS_VALUE ? 0 : stream->start_time;
+    auto ts = origin + static_cast<int64_t>(std::llround(target_seconds / av_q2d(stream->time_base)));
+
+    if (m_stamp_step > 0.0) {
+        const auto reorder = static_cast<uint64_t>(std::max(video->codec_context->has_b_frames, 0));
+        const uint64_t aim = frame_position > reorder ? frame_position - reorder : 0;
+        ts = m_stamp_origin + std::llround(m_stamp_step * static_cast<double>(aim));
+    }
 
     if (!demux->seek(video->stream_index, ts)) {
         set_error(demux->last_error());
@@ -688,6 +771,8 @@ bool VideoFileReader::seek_internal(
     }
 
     video->flush_codec();
+    m_resync = true;
+    m_from_start = false;
     return true;
 }
 

@@ -6,6 +6,7 @@
 #include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Kakshya/NDData/VertexFormats.hpp"
 #include "MayaFlux/Kinesis/Polyhedral/AffineBlend.hpp"
+#include "MayaFlux/Portal/Graphics/ShaderFoundry.hpp"
 
 namespace MayaFlux::Buffers {
 
@@ -13,6 +14,17 @@ namespace {
 
     constexpr uint32_t k_rest_words = 10;
     constexpr uint32_t k_mesh_vertex_words = sizeof(Kakshya::MeshVertex) / sizeof(float);
+
+    /** The most vkCmdUpdateBuffer writes in one call. */
+    constexpr size_t k_update_bytes = 65536;
+
+    void record_update(vk::CommandBuffer cmd, vk::Buffer target, const void* data, size_t size)
+    {
+        const auto* bytes = static_cast<const uint8_t*>(data);
+        for (size_t at = 0; at < size; at += k_update_bytes) {
+            cmd.updateBuffer(target, at, std::min(k_update_bytes, size - at), bytes + at);
+        }
+    }
 
     constexpr std::array<std::string_view, 9> k_names { "rest", "joints", "weights", "palette", "vertices", "deltas", "morph_weights", "ranges", "shares" };
 
@@ -308,6 +320,7 @@ bool SkinProcessor::on_before_execute(
     }
 
     if (m_rest_pending) {
+        await_dispatches();
         upload_back_buffer(m_state_buffer->write_state_slot(field_name("rest")),
             m_rest.data(), m_rest.size() * sizeof(float), m_staging);
         m_rest_pending = false;
@@ -318,13 +331,11 @@ bool SkinProcessor::on_before_execute(
         if (!held || held->size() != joint_count()) {
             return false;
         }
-        std::vector<glm::mat4> sent = m_params.dual_quaternion == 1U ? std::vector<glm::mat4> {} : *held;
+        m_staged_palette = m_params.dual_quaternion == 1U ? std::vector<glm::mat4> {} : *held;
         if (m_params.dual_quaternion != 0) {
             const auto packed = Kinesis::rotation_stretch_factors(*held);
-            sent.insert(sent.end(), packed.begin(), packed.end());
+            m_staged_palette.insert(m_staged_palette.end(), packed.begin(), packed.end());
         }
-        upload_back_buffer(m_state_buffer->write_state_slot(field_name("palette")),
-            sent.data(), sent.size() * sizeof(glm::mat4), m_staging);
         m_uploaded_revision = revision;
     }
 
@@ -334,8 +345,7 @@ bool SkinProcessor::on_before_execute(
         if (!held || held->size() != target_count()) {
             return false;
         }
-        upload_back_buffer(m_state_buffer->write_state_slot(field_name("morph_weights")),
-            held->data(), held->size() * sizeof(float), m_staging);
+        m_staged_weights = *held;
         m_uploaded_weight_revision = weight_revision;
     }
 
@@ -363,6 +373,43 @@ bool SkinProcessor::on_before_execute(
     set_push_constant_data(m_params);
     m_active = true;
     return true;
+}
+
+void SkinProcessor::on_commands_begin(
+    Portal::Graphics::CommandBufferID cmd_id,
+    const std::shared_ptr<VKBuffer>& /*buffer*/)
+{
+    using Access = vk::AccessFlagBits2;
+    using Stage = vk::PipelineStageFlagBits2;
+
+    auto& foundry = Portal::Graphics::get_shader_foundry();
+    foundry.memory_barrier(cmd_id,
+        Access::eShaderWrite,
+        Access::eShaderWrite | Access::eTransferWrite,
+        Stage::eComputeShader | Stage::eVertexInput | Stage::eVertexShader | Stage::eFragmentShader,
+        Stage::eComputeShader | Stage::eTransfer);
+
+    if (!m_state_buffer || (m_staged_palette.empty() && m_staged_weights.empty())) {
+        return;
+    }
+
+    const auto cmd = foundry.get_command_buffer(cmd_id);
+    if (!m_staged_palette.empty()) {
+        record_update(cmd, m_state_buffer->write_state_slot(field_name("palette")).buffer,
+            m_staged_palette.data(), m_staged_palette.size() * sizeof(glm::mat4));
+        m_staged_palette.clear();
+    }
+    if (!m_staged_weights.empty()) {
+        record_update(cmd, m_state_buffer->write_state_slot(field_name("morph_weights")).buffer,
+            m_staged_weights.data(), m_staged_weights.size() * sizeof(float));
+        m_staged_weights.clear();
+    }
+
+    foundry.memory_barrier(cmd_id,
+        Access::eTransferWrite,
+        Access::eShaderRead,
+        Stage::eTransfer,
+        Stage::eComputeShader);
 }
 
 std::array<uint32_t, 3> SkinProcessor::calculate_dispatch_size(const std::shared_ptr<VKBuffer>& /*buffer*/)

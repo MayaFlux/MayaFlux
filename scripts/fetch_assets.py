@@ -14,7 +14,9 @@ exists, because the pinned commit already fixes what a fetch would give.
 
 Sources: files at https URLs, either one URL for the source (a single file or a
 zip archive) or one URL per file, so an asset may draw from several hosts; or a
-git repository at a full commit. Git needs the git executable. Only the Python
+git repository at a full commit. An asset's licence is a licence file among its
+files (notice), the https page that states it (url), or both. Git needs the git
+executable. Only the Python
 standard library is used. When the jsonschema module is installed the list is
 also checked against data/schema/assets.schema.json.
 
@@ -113,8 +115,14 @@ def check_rules(document):
                 raise AssetError(f'{name}: {target} needs sha256 and size_bytes')
             if 'url' in entry and (kind != 'url' or 'archive' in source or 'url' in source):
                 raise AssetError(f'{name}: {target} may name its own url only in a url source with no source url')
-        notice = asset.get('license', {}).get('notice')
-        if notice not in {entry['to'] for entry in files}:
+        license_info = asset.get('license', {})
+        notice = license_info.get('notice')
+        page = license_info.get('url')
+        if notice is None and page is None:
+            raise AssetError(f'{name}: license needs a notice among the files or a url')
+        if page is not None:
+            https_url(page, f'{name}: license url')
+        if notice is not None and notice not in {entry['to'] for entry in files}:
             raise AssetError(f'{name}: license notice {notice!r} is not one of the files')
 
 
@@ -318,7 +326,8 @@ def apply(asset, data_root, check, replace, report):
         return True
     license_info = asset['license']
     source = asset['source']
-    report(f'{name}: {asset["description"]} ({license_info["spdx"]}, from {origins(asset)})')
+    stated = f', stated at {license_info["url"]}' if 'url' in license_info else ''
+    report(f'{name}: {asset["description"]} ({license_info["spdx"]}{stated}, from {origins(asset)})')
 
     wanted = []
     complete = True

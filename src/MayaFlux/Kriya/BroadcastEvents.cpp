@@ -17,20 +17,21 @@ std::shared_ptr<Vruta::BroadcastSource<bool>> audio_output_tick()
 
     struct State {
         Vruta::BroadcastSource<bool> source;
-        Registry::Service::AudioBackendService* svc { nullptr };
         uint32_t observer_id { 0 };
         ~State()
         {
-            if (svc)
-                svc->unregister_output_observer(observer_id);
+            auto* service = Registry::BackendRegistry::instance()
+                                .get_service<Registry::Service::AudioBackendService>();
+            if (service)
+                service->unregister_output_observer(observer_id);
         }
     };
 
     auto state = std::make_shared<State>();
-    state->svc = svc;
     state->observer_id = svc->register_output_observer(
-        [s = state.get()](const double*, uint32_t) {
-            s->source.signal(true);
+        [weak = std::weak_ptr<State>(state)](const double*, uint32_t) {
+            if (auto s = weak.lock())
+                s->source.signal(true);
         });
 
     return { state, &state->source };
@@ -47,21 +48,21 @@ std::shared_ptr<Vruta::BroadcastSource<WindowFrame>> window_frame_tick(
 
     struct State {
         Vruta::BroadcastSource<WindowFrame> source;
-        Registry::Service::DisplayService* svc { nullptr };
         std::shared_ptr<Core::Window> window;
         uint32_t observer_id { 0 };
 
         ~State()
         {
-            if (svc && observer_id) {
-                svc->unregister_frame_observer(
+            auto* service = Registry::BackendRegistry::instance()
+                                .get_service<Registry::Service::DisplayService>();
+            if (service && observer_id) {
+                service->unregister_frame_observer(
                     std::static_pointer_cast<void>(window), observer_id);
             }
         }
     };
 
     auto state = std::make_shared<State>();
-    state->svc = svc;
     state->window = window;
 
     state->observer_id = svc->register_frame_observer(

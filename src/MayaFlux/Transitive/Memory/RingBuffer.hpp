@@ -6,8 +6,7 @@ namespace MayaFlux::Memory {
  * @concept TriviallyCopyable
  * @brief Constraint for types that can be safely copied bitwise
  *
- * Required for lock-free ring buffers to ensure atomic operations
- * don't invoke copy constructors during concurrent access.
+ * For callers that need it. None of the ring buffer policies require it.
  */
 template <typename T>
 concept TriviallyCopyable = std::is_trivially_copyable_v<T>;
@@ -139,10 +138,11 @@ struct SingleThreadedPolicy {
     struct State {
         size_t write_index { 0 };
         size_t read_index { 0 };
+        size_t count { 0 }; ///< Held elements, kept by history access only
 
         static constexpr size_t increment(size_t index, size_t capacity) noexcept
         {
-            return (index + 1) % capacity;
+            return capacity == 0 ? 0 : (index + 1) % capacity;
         }
     };
 };
@@ -169,9 +169,10 @@ static constexpr bool policy_is_mpsc<Policy> = Policy::is_mpsc;
  * @struct MPSCPolicy
  * @brief Lock-free MPSC (multi-producer, single-consumer) concurrency.
  *
- * Producers claim a slot with fetch_add, write it, then set its ready flag.
- * The consumer waits on the ready flag of its current slot, which is only
- * unset while a producer is mid-write.
+ * Producers claim a slot with a compare and swap, only while there is room,
+ * write it, then set its ready flag. A refused push claims nothing. The
+ * consumer waits on the ready flag of its current slot, which is only unset
+ * while a producer is mid-write. The claim and read counters only ever grow.
  *
  * **Requirements:**
  * - Storage must be FixedStorage (power of 2 capacity)
@@ -202,11 +203,6 @@ struct MPSCPolicy {
         {
             for (auto& f : ready_flags)
                 f.store(false, std::memory_order_relaxed);
-        }
-
-        static constexpr size_t increment(size_t index, size_t capacity) noexcept
-        {
-            return (index + 1) & (capacity - 1);
         }
     };
 };
@@ -363,7 +359,7 @@ public:
 
     /**
      * @brief Get newest element (same as [0])
-     * @return Reference to most recent sample
+     * @return Reference to most recent sample; needs a capacity above zero
      */
     reference newest()
     {
@@ -404,7 +400,7 @@ public:
     }
 
     /**
-     * @brief Get mutable linearized view of entire history
+     * @brief Get a linearized copy of the entire history
      * @return Mutable span ordered [newest → oldest], size = capacity
      *
      * **Always returns full-size span** (size = capacity), even if fewer
@@ -636,11 +632,11 @@ public:
     /**
      * @brief Push element into buffer
      * @param value Element to insert
-     * @return true if successful, false if buffer full
+     * @return true if successful, false if a queue is full or the capacity is zero
      *
      * **Behavior by AccessPattern:**
-     * - QueueAccess: Adds to back of queue (oldest at front)
-     * - HistoryBufferAccess: Adds to front (becomes newest element)
+     * - QueueAccess: Adds to back of queue (oldest at front), refused when full
+     * - HistoryBufferAccess: Becomes the newest element, dropping the oldest when full
      *
      * **Thread Safety:**
      * - LockFreePolicy: Wait-free for single producer
@@ -670,7 +666,9 @@ public:
      *
      * **Behavior by AccessPattern:**
      * - QueueAccess: Removes from front (oldest element)
-     * - HistoryBufferAccess: Not typically used (use peek_oldest instead)
+     * - HistoryBufferAccess: Removes the oldest element
+     *
+     * The slot gives up the element, so it keeps nothing alive.
      *
      * **Thread Safety:**
      * - LockFreePolicy: Lock-free for single consumer
@@ -778,6 +776,10 @@ public:
         const size_t cap = m_storage.capacity();
         const size_t count = size();
 
+        if (m_linearized.size() < cap) {
+            m_linearized.resize(cap);
+        }
+
         if constexpr (AccessPattern::push_front) {
             for (size_t i = 0; i < count; ++i) {
                 size_t idx = (m_state.write_index + cap - i) % cap;
@@ -794,11 +796,11 @@ public:
     }
 
     /**
-     * @brief Get mutable linearized view for modification
+     * @brief Get a linearized copy that can be modified
      * @return Mutable span ordered by AccessPattern
      *
-     * Same as linearized_view() but returns mutable references.
-     * Changes to span elements affect underlying buffer.
+     * Same as linearized_view(). The span is a copy: changes to it do not reach
+     * the buffer.
      *
      * @code{.cpp}
      * auto history = delay.linearized_view_mut();
@@ -812,6 +814,10 @@ public:
     {
         const size_t cap = m_storage.capacity();
         const size_t count = size();
+
+        if (m_linearized.size() < cap) {
+            m_linearized.resize(cap);
+        }
 
         if constexpr (AccessPattern::push_front) {
             for (size_t i = 0; i < count; ++i) {
@@ -832,8 +838,8 @@ public:
      * @brief Thread-safe snapshot of buffer contents
      * @return Vector copy ordered by AccessPattern
      *
-     * Safe for lock-free contexts but allocates memory.
-     * For LockFreePolicy, provides consistent view despite concurrent access.
+     * For LockFreePolicy, call it from the consumer thread, where it is
+     * consistent while the producer pushes.
      *
      * **Not Real-time Safe**: Allocates std::vector.
      *
@@ -841,9 +847,9 @@ public:
      * a slot-by-slot index walk is not safe while producers are active.
      *
      * @code{.cpp}
-     * // Lock-free queue
+     * // Lock-free queue, on the consumer thread
      * LockFreeQueue<Event, 1024> queue;
-     * auto events = queue.snapshot();  // Safe despite concurrent push
+     * auto events = queue.snapshot();
      *
      * for (const auto& event : events) {
      *     write_to_disk(event);  // Can block safely
@@ -881,11 +887,13 @@ public:
     [[nodiscard]] bool empty() const noexcept
     {
         if constexpr (is_mpsc) {
-            return m_state.read_index.load(std::memory_order_acquire)
-                == m_state.claim_index.load(std::memory_order_acquire);
+            const auto read = m_state.read_index.load(std::memory_order_acquire);
+            return read == m_state.claim_index.load(std::memory_order_acquire);
         } else if constexpr (is_lock_free) {
             return m_state.read_index.load(std::memory_order_acquire)
                 == m_state.write_index.load(std::memory_order_acquire);
+        } else if constexpr (AccessPattern::push_front) {
+            return m_state.count == 0;
         } else {
             return m_state.read_index == m_state.write_index;
         }
@@ -903,13 +911,15 @@ public:
         const size_t cap = m_storage.capacity();
 
         if constexpr (is_mpsc) {
+            auto read = m_state.read_index.load(std::memory_order_acquire);
             auto claim = m_state.claim_index.load(std::memory_order_acquire);
-            auto read = m_state.read_index.load(std::memory_order_acquire);
-            return (claim - read) & (cap - 1);
+            return std::min(claim - read, cap);
         } else if constexpr (is_lock_free) {
-            auto write = m_state.write_index.load(std::memory_order_acquire);
             auto read = m_state.read_index.load(std::memory_order_acquire);
+            auto write = m_state.write_index.load(std::memory_order_acquire);
             return (write >= read) ? (write - read) : (cap - read + write);
+        } else if constexpr (AccessPattern::push_front) {
+            return m_state.count;
         } else {
             return (m_state.write_index >= m_state.read_index)
                 ? (m_state.write_index - m_state.read_index)
@@ -919,7 +929,8 @@ public:
 
     /**
      * @brief Get buffer capacity
-     * @return Maximum number of elements buffer can hold
+     * @return Slots of storage. LockFreePolicy and single threaded queues hold
+     *         one element fewer; MPSCPolicy and history access hold this many.
      */
     [[nodiscard]] size_t capacity() const noexcept
     {
@@ -930,7 +941,8 @@ public:
      * @brief Resize buffer capacity (DynamicStorage only)
      * @param new_capacity New maximum element count
      *
-     * Preserves existing data ordered by AccessPattern.
+     * Preserves existing data ordered by AccessPattern. When it no longer all
+     * fits, a queue keeps the oldest elements and history access the newest.
      * **Not Real-time Safe**: May trigger heap allocation.
      */
     void resize(size_t new_capacity)
@@ -944,18 +956,21 @@ public:
         m_storage.resize(new_capacity);
         m_linearized.resize(new_capacity);
 
-        m_state.write_index = 0;
         m_state.read_index = 0;
 
-        size_t to_copy = std::min(current_data.size(), new_capacity);
-        for (size_t i = 0; i < to_copy; ++i) {
-            m_storage.buffer[i] = current_data[i];
-        }
-
         if constexpr (AccessPattern::push_front) {
-            m_state.write_index = (to_copy > 0) ? to_copy - 1 : 0;
+            const size_t kept = std::min(current_data.size(), new_capacity);
+            for (size_t i = 0; i < kept; ++i) {
+                m_storage.buffer[kept - 1 - i] = current_data[i];
+            }
+            m_state.write_index = (kept > 0) ? kept - 1 : 0;
+            m_state.count = kept;
         } else {
-            m_state.write_index = to_copy;
+            const size_t kept = std::min(current_data.size(), new_capacity > 0 ? new_capacity - 1 : 0);
+            for (size_t i = 0; i < kept; ++i) {
+                m_storage.buffer[i] = current_data[i];
+            }
+            m_state.write_index = kept;
         }
     }
 
@@ -977,6 +992,7 @@ public:
         } else {
             m_state.write_index = 0;
             m_state.read_index = 0;
+            m_state.count = 0;
         }
     }
 
@@ -1005,7 +1021,7 @@ private:
             return std::nullopt;
         }
 
-        T value = m_storage.buffer[read];
+        T value = std::move(m_storage.buffer[read]);
         m_state.read_index.store(
             State::increment(read, m_storage.capacity()),
             std::memory_order_release);
@@ -1016,18 +1032,19 @@ private:
     [[nodiscard]] bool push_singlethread(const T& value) noexcept
     {
         const size_t cap = m_storage.capacity();
-        auto next_write = State::increment(m_state.write_index, cap);
-
-        if (next_write == m_state.read_index) {
-            return false;
-        }
 
         if constexpr (AccessPattern::push_front) {
-            m_state.write_index = (m_state.write_index == 0)
-                ? cap - 1
-                : m_state.write_index - 1;
+            if (cap == 0) {
+                return false;
+            }
+            m_state.write_index = State::increment(m_state.write_index, cap);
             m_storage.buffer[m_state.write_index] = value;
+            m_state.count = std::min(m_state.count + 1, cap);
         } else {
+            auto next_write = State::increment(m_state.write_index, cap);
+            if (next_write == m_state.read_index) {
+                return false;
+            }
             m_storage.buffer[m_state.write_index] = value;
             m_state.write_index = next_write;
         }
@@ -1037,43 +1054,60 @@ private:
 
     [[nodiscard]] std::optional<T> pop_singlethread() noexcept
     {
-        if (m_state.read_index == m_state.write_index) {
-            return std::nullopt;
+        if constexpr (AccessPattern::push_front) {
+            if (m_state.count == 0) {
+                return std::nullopt;
+            }
+            const size_t cap = m_storage.capacity();
+            const size_t oldest = (m_state.write_index + cap - m_state.count + 1) % cap;
+            --m_state.count;
+            return std::move(m_storage.buffer[oldest]);
+        } else {
+            if (m_state.read_index == m_state.write_index) {
+                return std::nullopt;
+            }
+
+            T value = std::move(m_storage.buffer[m_state.read_index]);
+            m_state.read_index = State::increment(m_state.read_index, m_storage.capacity());
+
+            return value;
         }
-
-        T value = m_storage.buffer[m_state.read_index];
-        m_state.read_index = State::increment(m_state.read_index, m_storage.capacity());
-
-        return value;
     }
 
     [[nodiscard]] bool push_mpsc(const T& value) noexcept
     {
         const size_t cap = m_storage.capacity();
 
-        size_t slot = m_state.claim_index.fetch_add(1, std::memory_order_relaxed) & (cap - 1);
+        for (;;) {
+            const size_t read = m_state.read_index.load(std::memory_order_acquire);
+            size_t claim = m_state.claim_index.load(std::memory_order_relaxed);
 
-        if (m_state.ready_flags[slot].load(std::memory_order_acquire))
-            return false;
+            if (claim - read >= cap)
+                return false;
 
-        m_storage.buffer[slot] = value;
-        m_state.ready_flags[slot].store(true, std::memory_order_release);
+            if (!m_state.claim_index.compare_exchange_weak(claim, claim + 1, std::memory_order_relaxed))
+                continue;
 
-        return true;
+            const size_t slot = claim & (cap - 1);
+            m_storage.buffer[slot] = value;
+            m_state.ready_flags[slot].store(true, std::memory_order_release);
+
+            return true;
+        }
     }
 
     [[nodiscard]] std::optional<T> pop_mpsc() noexcept
     {
-        const size_t cap = m_storage.capacity();
-        const size_t slot = m_state.read_index.load(std::memory_order_relaxed);
+        const size_t read = m_state.read_index.load(std::memory_order_relaxed);
+        const size_t slot = read & (m_storage.capacity() - 1);
 
         if (!m_state.ready_flags[slot].load(std::memory_order_acquire))
             return std::nullopt;
 
-        T value = m_storage.buffer[slot];
+        T value = std::move(m_storage.buffer[slot]);
 
         m_state.ready_flags[slot].store(false, std::memory_order_release);
-        m_state.read_index.store(State::increment(slot, cap), std::memory_order_release);
+        m_state.read_index.store(read + 1, std::memory_order_release);
 
         return value;
     }

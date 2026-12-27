@@ -51,10 +51,10 @@ struct GlobalStreamInfo {
 #error "Unknown or unsupport audio backend"
 #endif
 
-    /** @brief Sample data format for stream processing */
+    /** @brief Sample data format. Has no effect: the audio path is 64 bit float whatever this says. */
     AudioFormat format = AudioFormat::FLOAT64;
 
-    /** @brief Channel organization mode (true: planar, false: interleaved) */
+    /** @brief Channel organization mode (true: planar, false: interleaved). Has no effect. */
     bool non_interleaved = false;
 
     /**
@@ -65,13 +65,13 @@ struct GlobalStreamInfo {
      * capture input signals or render output signals.
      */
     struct ChannelConfig {
-        /** @brief Whether this channel set is active in the stream */
+        /** @brief Whether this channel set is active. Read for input; has no effect on output. */
         bool enabled = true;
 
         /** @brief Number of discrete channels in this set */
         uint32_t channels = 2;
 
-        /** @brief System identifier for the associated device (-1 for default) */
+        /** @brief System identifier for the associated device (-1 for default). Has no effect. */
         int device_id = -1;
 
         /** @brief Human-readable identifier for the associated device */
@@ -101,19 +101,19 @@ struct GlobalStreamInfo {
     /** @brief System resource priority for audio processing */
     StreamPriority priority = StreamPriority::REALTIME;
 
-    /** @brief Number of buffers in the processing queue (0 for system default) */
+    /** @brief Number of buffers in the processing queue (0 for system default). Has no effect. */
     double buffer_count = 0.F;
 
-    /** @brief Whether to automatically convert between sample formats */
+    /** @brief Whether to automatically convert between sample formats. Has no effect. */
     bool auto_convert_format = true;
 
     /** @brief Whether to handle buffer underrun/overrun conditions */
     bool handle_xruns = true;
 
-    /** @brief Whether to use callback-based processing (vs. blocking I/O) */
+    /** @brief Whether to use callback-based processing (vs. blocking I/O). Has no effect. */
     bool use_callback = true;
 
-    /** @brief Target latency for stream processing in milliseconds */
+    /** @brief Target latency for stream processing in milliseconds. Has no effect. */
     double stream_latency_ms = 0.0;
 
     /**
@@ -131,13 +131,13 @@ struct GlobalStreamInfo {
         SHAPED ///< Psychoacoustically optimized noise shaping
     };
 
-    /** @brief Dithering algorithm for format conversions */
+    /** @brief Dithering algorithm for format conversions. Has no effect. */
     DitherMethod dither = DitherMethod::NONE;
 
-    /** @brief Whether to measure and report actual stream latency */
+    /** @brief Whether to measure and report actual stream latency. Has no effect. */
     bool measure_latency = false;
 
-    /** @brief Whether to output detailed diagnostic information */
+    /** @brief Whether to output detailed diagnostic information. Has no effect. */
     bool verbose_logging = false;
 
     /** @brief Backend-specific configuration parameters */

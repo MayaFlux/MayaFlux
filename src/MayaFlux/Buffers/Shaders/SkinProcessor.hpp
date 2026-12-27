@@ -51,6 +51,11 @@ class StateFieldBuffer;
  * network's concatenated vertices, is chosen with set_first_vertex.
  *
  * A buffer that carries several of these gives each a tag, which names its state fields.
+ *
+ * The host never waits on the pass. A new palette or set of morph weights is written into the
+ * dispatch's own command buffer, between barriers against the previous cycle's draw and dispatch,
+ * and the dispatch is submitted without waiting. Its closing barrier orders the deformed records
+ * before every later read on the queue.
  */
 class MAYAFLUX_API SkinProcessor : public ComputeProcessor {
 public:
@@ -147,6 +152,12 @@ protected:
         Portal::Graphics::CommandBufferID cmd_id,
         const std::shared_ptr<VKBuffer>& buffer) override;
 
+    void on_commands_begin(
+        Portal::Graphics::CommandBufferID cmd_id,
+        const std::shared_ptr<VKBuffer>& buffer) override;
+
+    [[nodiscard]] bool waits_on_submit() const override { return false; }
+
     std::array<uint32_t, 3> calculate_dispatch_size(const std::shared_ptr<VKBuffer>& buffer) override;
 
     void collect_push_writes(
@@ -184,6 +195,9 @@ private:
     Memory::SnapshotCell<std::vector<float>> m_morph_weights;
     std::atomic<uint64_t> m_weight_revision { 0 };
     uint64_t m_uploaded_weight_revision { 0 };
+
+    std::vector<glm::mat4> m_staged_palette; ///< Written into the next command buffer, then cleared.
+    std::vector<float> m_staged_weights; ///< Written into the next command buffer, then cleared.
 
     std::shared_ptr<StateFieldBuffer> m_state_buffer;
     std::shared_ptr<VKBuffer> m_staging;

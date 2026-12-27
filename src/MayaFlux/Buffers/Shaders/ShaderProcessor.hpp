@@ -367,7 +367,9 @@ public:
      * @param constant_id Specialization constant ID
      * @param value Value to set
      *
-     * Requires pipeline recreation to take effect.
+     * Requires pipeline recreation to take effect. On a RenderProcessor ids 0
+     * and 1 belong to primitive milling and are overwritten when the pipeline is
+     * built.
      */
     void set_specialization_constant(uint32_t constant_id, uint32_t value);
 

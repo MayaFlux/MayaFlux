@@ -16,12 +16,13 @@ namespace MayaFlux::Kakshya {
  * Each process() call performs two writes:
  *
  *   1. m_processed_data — deinterleaved snapshot for the current cycle only.
- *      PLANAR:      processed_data[ch] = vector<double>(buffer_size)
- *      INTERLEAVED: processed_data[0]  = vector<double>(buffer_size * channels)
+ *      PLANAR:      processed_data[ch] = vector<double>(frames)
+ *      INTERLEAVED: processed_data[0]  = vector<double>(frames * channels)
+ *      where frames is what the cycle's snapshot holds.
  *
  *   2. m_data (history) — the same deinterleaved per-channel data is appended
  *      to the container's growing corpus via write_frames(). The write head
- *      (get_num_frames()) advances by buffer_size each cycle, enabling
+ *      (get_num_frames()) advances by those frames each cycle, enabling
  *      CursorAccessProcessor readers to chase it independently.
  *
  * The snapshot pointer from AudioBackendService::get_output_snapshot is
@@ -34,8 +35,8 @@ namespace MayaFlux::Kakshya {
 class MAYAFLUX_API AudioOutputAccessProcessor : public DataProcessor {
 public:
     /**
-     * @brief Construct with the fixed output block size.
-     * @param buffer_size Frames per cycle, must match GlobalStreamInfo::buffer_size.
+     * @brief Construct with the configured output block size.
+     * @param buffer_size Frames per cycle expected from the engine.
      */
     explicit AudioOutputAccessProcessor(uint32_t buffer_size);
 
@@ -55,7 +56,9 @@ public:
     /**
      * @brief Pull engine snapshot, write m_processed_data, append to m_data.
      *
-     * No-op if the backend service is unavailable or the snapshot is empty.
+     * No-op if the backend service is unavailable or the snapshot holds no
+     * whole frame. Every whole frame of the snapshot is taken, however many the
+     * engine delivered.
      * Logs a trace-level message in those cases rather than erroring, since
      * the first few calls during engine startup may arrive before any cycle
      * has completed.

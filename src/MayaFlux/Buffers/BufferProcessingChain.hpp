@@ -3,6 +3,7 @@
 #include "BufferProcessor.hpp"
 
 #include "MayaFlux/Transitive/Memory/PendingQueue.hpp"
+#include "MayaFlux/Transitive/Memory/SnapshotCell.hpp"
 
 namespace MayaFlux::Buffers {
 
@@ -169,13 +170,13 @@ public:
     /**
      * @brief Gets all processors in a buffer's transformation pipeline
      * @param buffer Buffer to get processors for
-     * @return Constant reference to the vector of processors
+     * @return A copy of the list as it is now
      *
      * Returns an empty vector if the buffer has no processors. This provides
      * access to the processor sequence for analysis, optimization, or debugging
      * purposes while maintaining the integrity of the processing pipeline.
      */
-    const std::vector<std::shared_ptr<BufferProcessor>>& get_processors(const std::shared_ptr<Buffer>& buffer) const;
+    [[nodiscard]] std::vector<std::shared_ptr<BufferProcessor>> get_processors(const std::shared_ptr<Buffer>& buffer) const;
 
     /**
      * @brief Returns the preprocessor for a buffer, or nullptr if none is set.
@@ -206,7 +207,7 @@ public:
      * buffer to its sequence of transformation processors. Essential for pipeline
      * analysis, optimization planning, and system introspection capabilities.
      */
-    inline std::unordered_map<std::shared_ptr<Buffer>, std::vector<std::shared_ptr<BufferProcessor>>> get_chain() const { return m_buffer_processors; }
+    inline std::unordered_map<std::shared_ptr<Buffer>, std::vector<std::shared_ptr<BufferProcessor>>> get_chain() const { return *m_buffer_processors.read(); }
 
     /**
      * @brief Combines another processing pipeline into this one with optimization
@@ -421,50 +422,17 @@ private:
      * the buffer is processed. The sequence may be optimized for performance while
      * maintaining the logical order of transformations.
      */
-    std::unordered_map<std::shared_ptr<Buffer>, std::vector<std::shared_ptr<BufferProcessor>>> m_buffer_processors;
+    using ProcessorLists = std::unordered_map<std::shared_ptr<Buffer>, std::vector<std::shared_ptr<BufferProcessor>>>;
+    using SlotProcessors = std::unordered_map<std::shared_ptr<Buffer>, std::shared_ptr<BufferProcessor>>;
 
-    /**
-     * @brief Map of buffers to processors that are conditionally applied
-     */
-    std::unordered_map<std::shared_ptr<Buffer>, std::unordered_set<std::shared_ptr<BufferProcessor>>> m_conditional_processors;
+    Memory::SnapshotCell<ProcessorLists> m_buffer_processors { ProcessorLists {} };
 
-    /**
-     * @brief Map of buffers to processors pending removal
-     */
-    std::unordered_map<std::shared_ptr<Buffer>, std::unordered_set<std::shared_ptr<BufferProcessor>>> m_pending_removal;
+    Memory::SnapshotCell<SlotProcessors> m_preprocessors { SlotProcessors {} };
 
-    /**
-     * @brief Map of buffers to their preprocessors
-     *
-     * Each buffer can have one preprocessor that is applied before the main
-     * processing sequence to prepare the data.
-     */
-    std::unordered_map<std::shared_ptr<Buffer>, std::shared_ptr<BufferProcessor>> m_preprocessors;
+    Memory::SnapshotCell<SlotProcessors> m_postprocessors { SlotProcessors {} };
 
-    /**
-     * @brief Map of buffers to their postprocessors
-     *
-     * Each buffer can have one postprocessor that is applied after the main
-     * processing sequence to finalize the data.
-     */
-    std::unordered_map<std::shared_ptr<Buffer>, std::shared_ptr<BufferProcessor>> m_postprocessors;
+    Memory::SnapshotCell<SlotProcessors> m_final_processors { SlotProcessors {} };
 
-    /**
-     * @brief Map of buffers to their final processors
-     *
-     * Each buffer can have one final processor that is applied after the main
-     * processing sequence with guaranteed execution, regardless of optimization strategies.
-     */
-    std::unordered_map<std::shared_ptr<Buffer>, std::shared_ptr<BufferProcessor>> m_final_processors;
-
-    /**
-     * @brief Preferred processing token for this chain
-     *
-     * This token represents the preferred processing domain that influences how processors
-     * are executed, including backend selection and execution strategy. It can be used to
-     * optimize the entire pipeline based on the expected data type, processing requirements,
-     * and available hardware resources.
-     */
     mutable ProcessingToken m_token_filter_mask { ProcessingToken::AUDIO_BACKEND };
 
     /**

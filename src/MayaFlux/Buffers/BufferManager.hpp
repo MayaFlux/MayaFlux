@@ -156,6 +156,26 @@ public:
     [[nodiscard]] uint64_t get_sample_rate() const { return s_registered_sample_rate; }
 
     /**
+     * @brief How many blocks the AUDIO_PARALLEL unit keeps ready ahead of the audio output
+     * @param blocks Lead in blocks of the unit's buffer size; 0 derives it from the rates
+     *
+     * The unit's output starts only once every channel has landed this many
+     * blocks, and from then on is heard that many blocks after it is made. The
+     * graphics subsystem makes blocks until each channel is this far ahead, so a
+     * longer lead survives longer frames and costs latency. Set it before the
+     * audio stream starts.
+     */
+    void set_parallel_lead_blocks(uint32_t blocks);
+
+    /**
+     * @brief The lead in effect, at least 2 and below RootParallelAudioBuffer::k_capacity_blocks
+     *
+     * When none was set: twice the blocks one graphics frame at the preferred
+     * frame rate spans, rounded up, plus 2.
+     */
+    [[nodiscard]] uint32_t get_parallel_lead_blocks() const;
+
+    /**
      * @brief Resizes buffers for a token
      * @param token Processing domain
      * @param buffer_size New buffer size
@@ -228,16 +248,16 @@ public:
      * @brief Gets buffers for a token (audio-specific due to channels)
      * @param token Processing domain
      * @param channel Channel index
-     * @return Const reference to vector of buffers
+     * @return A copy of the list as it is now
      */
-    [[nodiscard]] const std::vector<std::shared_ptr<AudioBuffer>>& get_buffers(ProcessingToken token, uint32_t channel) const;
+    [[nodiscard]] std::vector<std::shared_ptr<AudioBuffer>> get_buffers(ProcessingToken token, uint32_t channel) const;
 
     /**
      * @brief Gets graphics buffers for a token
      * @param token Processing domain
-     * @return Const reference to vector of VKBuffers
+     * @return A copy of the list as it is now
      */
-    [[nodiscard]] const std::vector<std::shared_ptr<VKBuffer>>& get_graphics_buffers(ProcessingToken token) const;
+    [[nodiscard]] std::vector<std::shared_ptr<VKBuffer>> get_graphics_buffers(ProcessingToken token) const;
 
     /**
      * @brief Gets graphics buffers filtered by usage
@@ -506,6 +526,9 @@ private:
 
     /// Global processing chain applied to all tokens
     std::shared_ptr<BufferProcessingChain> m_global_processing_chain;
+
+    /// Lead of the AUDIO_PARALLEL unit in blocks, 0 to derive it
+    std::atomic<uint32_t> m_parallel_lead_blocks { 0 };
 };
 
 } // namespace MayaFlux::Buffers

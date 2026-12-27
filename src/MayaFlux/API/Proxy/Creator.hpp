@@ -77,7 +77,12 @@ struct DomainSpec {
         return { value, ch };
     }
 
-    /** @brief Bind multiple channels to this domain. */
+    /**
+     * @brief Bind multiple channels to this domain.
+     *
+     * An empty list registers no node or buffer. An audio network given one
+     * goes to channel 0.
+     */
     [[nodiscard]] CreationContext operator[](std::initializer_list<uint32_t> chs) const
     {
         return { value, std::vector<uint32_t>(chs) };

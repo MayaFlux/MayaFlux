@@ -87,6 +87,14 @@ std::shared_ptr<VKComputePipeline> BackendPipelineManager::create_compute_pipeli
     const std::vector<vk::DescriptorSetLayout>& layouts,
     uint32_t push_constant_size)
 {
+    const uint32_t push_limit = m_context.get_physical_device().getProperties().limits.maxPushConstantsSize;
+    if (push_constant_size > push_limit) {
+        MF_ERROR(Journal::Component::Core, Journal::Context::GraphicsBackend,
+            "{} bytes of push constants exceed the device limit of {}",
+            push_constant_size, push_limit);
+        return nullptr;
+    }
+
     auto pipeline = std::make_shared<VKComputePipeline>();
     ComputePipelineConfig config;
     config.shader = shader;

@@ -190,8 +190,10 @@ public:
     /**
      * @brief Advance clock by computing elapsed frames since last tick
      *
-     * Self-driven advancement: Calculates how much time has passed
-     * since last tick and advances frame count accordingly.
+     * Self-driven advancement: advances by the whole frames of wall time since
+     * the last frame boundary and keeps the part of a frame left over, so the
+     * position stays the whole frames since reset() however irregular the ticks
+     * are, and a late tick catches up. The next frame time is the next boundary.
      *
      * This is fundamentally different from SampleClock::tick(samples)
      * which receives the sample count from external audio callback.
@@ -199,7 +201,8 @@ public:
      * Called from graphics thread loop. Thread-safe for single writer.
      *
      * @param forced_frames If non-zero, advances by this many frames
-     *                      instead of calculating from elapsed time.
+     *                      instead of calculating from elapsed time, and
+     *                      counts wall time from now on.
      *                      Used for testing or special cases.
      */
     void tick(uint64_t forced_frames = 0) override;
@@ -282,6 +285,7 @@ private:
     std::chrono::steady_clock::time_point m_start_time;
     std::chrono::steady_clock::time_point m_last_tick_time;
     std::chrono::steady_clock::time_point m_next_frame_time;
+    std::chrono::steady_clock::time_point m_last_measured_time;
 
     // Measured FPS (smoothed, for diagnostics)
     std::atomic<double> m_measured_fps;

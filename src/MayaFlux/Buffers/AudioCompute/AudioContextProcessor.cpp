@@ -62,6 +62,7 @@ void AudioContextProcessor::drain()
             continue;
         }
         foundry.wait_for_fence(slot.fence);
+        foundry.release_fence(slot.fence);
         slot.fence = Portal::Graphics::INVALID_FENCE;
     }
 }
@@ -108,8 +109,10 @@ void AudioContextProcessor::processing_function(const std::shared_ptr<Buffer>& b
     bool busy = false;
 
     if (slot.fence != Portal::Graphics::INVALID_FENCE) {
-        if (Portal::Graphics::get_shader_foundry().is_fence_signaled(slot.fence)) {
+        auto& foundry = Portal::Graphics::get_shader_foundry();
+        if (foundry.is_fence_signaled(slot.fence)) {
             const auto result = slot.context->collect_result();
+            foundry.release_fence(slot.fence);
             slot.fence = Portal::Graphics::INVALID_FENCE;
             if (due && slot.sequence == expected) {
                 delivered = slot.context->decode_primary(result);

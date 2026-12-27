@@ -192,12 +192,12 @@ struct NetworkMessage {
 struct MAYAFLUX_API UDPBackendInfo {
     bool enabled { false };
     uint16_t default_receive_port { 8000 };
-    uint16_t default_send_port { 9000 };
-    std::string default_send_address { "127.0.0.1" };
+    uint16_t default_send_port { 9000 }; ///< Has no effect.
+    std::string default_send_address { "127.0.0.1" }; ///< Has no effect.
     size_t receive_buffer_size { 65536 };
-    bool enable_broadcast { false };
-    bool enable_multicast { false };
-    std::string multicast_group;
+    bool enable_broadcast { false }; ///< Has no effect.
+    bool enable_multicast { false }; ///< Has no effect.
+    std::string multicast_group; ///< Has no effect.
 
 };
 
@@ -213,7 +213,7 @@ MF_DESCRIBE(UDPBackendInfo)
  */
 struct MAYAFLUX_API TCPBackendInfo {
     bool enabled { false };
-    uint16_t listen_port { 0 };
+    uint16_t listen_port { 0 }; ///< Has no effect.
     size_t receive_buffer_size { 1048576 };
     bool auto_reconnect { true };
     uint32_t reconnect_interval_ms { 2000 };

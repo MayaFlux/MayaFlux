@@ -26,6 +26,15 @@ namespace {
             || (binding == GpuBufferBinding::ElementType::FLOAT64 && native == Kakshya::GpuDataFormat::FLOAT64);
     }
 
+    template <typename Word>
+    std::vector<Word> to_integer_words(const std::vector<double>& values)
+    {
+        std::vector<Word> words(values.size());
+        std::ranges::transform(values, words.begin(),
+            [](double value) { return saturate_cast<Word>(value); });
+        return words;
+    }
+
 } // namespace
 
 GpuDispatchCore::~GpuDispatchCore()
@@ -235,14 +244,17 @@ void GpuDispatchCore::prepare_gpu_inputs(
                 break;
             }
             if (!channels.empty()) {
-                const size_t raw_bytes = channels[0].size()
-                    * (b.element_type == GpuBufferBinding::ElementType::UINT32
-                            ? sizeof(uint32_t)
-                            : sizeof(int32_t));
-                m_resources.ensure_buffer(key, idx, raw_bytes);
-                m_resources.upload_raw(key, idx,
-                    reinterpret_cast<const uint8_t*>(channels[0].data()),
-                    raw_bytes);
+                const auto upload_words = [&](const auto& words) {
+                    const size_t byte_size = words.size() * sizeof(words[0]);
+                    m_resources.ensure_buffer(key, idx, byte_size);
+                    m_resources.upload_raw(key, idx,
+                        reinterpret_cast<const uint8_t*>(words.data()), byte_size);
+                };
+                if (b.element_type == GpuBufferBinding::ElementType::UINT32) {
+                    upload_words(to_integer_words<uint32_t>(channels[0]));
+                } else {
+                    upload_words(to_integer_words<int32_t>(channels[0]));
+                }
             }
             break;
 

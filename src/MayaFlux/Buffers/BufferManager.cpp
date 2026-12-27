@@ -9,6 +9,7 @@
 
 #include "MayaFlux/Buffers/AudioBuffer.hpp"
 #include "MayaFlux/Buffers/Buffer.hpp"
+#include "MayaFlux/Buffers/Root/RootParallelAudioBuffer.hpp"
 #include "MayaFlux/Buffers/VKBuffer.hpp"
 #include "MayaFlux/Nodes/Node.hpp"
 
@@ -100,17 +101,20 @@ void BufferManager::process_channel(
         root_buffer->set_node_output(node_output_data);
     }
 
-    for (auto& child : root_buffer->get_child_buffers()) {
+    const auto channel_chain = unit.get_chain(channel);
+    const auto children = root_buffer->pin_children();
+    for (const auto& child : *children) {
         if (child->needs_default_processing()) {
             child->process_default();
         }
 
-        if (auto processing_chain = child->get_processing_chain()) {
-            if (child->has_data_for_cycle()) {
-                processing_chain->process_complete(child);
-            }
+        const auto own_chain = child->get_processing_chain();
+        if (own_chain && child->has_data_for_cycle()) {
+            own_chain->process_complete(child);
         }
-        unit.get_chain(channel)->process_complete(child);
+        if (own_chain != channel_chain) {
+            channel_chain->process_complete(child);
+        }
     }
 
     root_buffer->process_default();
@@ -183,6 +187,27 @@ uint32_t BufferManager::get_buffer_size(ProcessingToken token) const
     return m_access_control->get_audio_buffer_size(token);
 }
 
+void BufferManager::set_parallel_lead_blocks(uint32_t blocks)
+{
+    m_parallel_lead_blocks.store(blocks, std::memory_order_relaxed);
+}
+
+uint32_t BufferManager::get_parallel_lead_blocks() const
+{
+    constexpr uint32_t least = 2;
+    constexpr uint32_t most = RootParallelAudioBuffer::k_capacity_blocks - 1;
+
+    uint32_t lead = m_parallel_lead_blocks.load(std::memory_order_relaxed);
+    if (lead == 0) {
+        const uint64_t block = std::max<uint32_t>(get_buffer_size(ProcessingToken::AUDIO_PARALLEL), 1U);
+        const uint64_t frame_rate = std::max<uint32_t>(s_preferred_frame_rate, 1U);
+        const uint64_t per_frame = (s_registered_sample_rate + frame_rate * block - 1) / (frame_rate * block);
+        lead = static_cast<uint32_t>(std::min<uint64_t>(2 * per_frame + 2, most));
+    }
+
+    return std::clamp(lead, least, most);
+}
+
 void BufferManager::resize_buffers(ProcessingToken token, uint32_t buffer_size)
 {
     if (token != ProcessingToken::AUDIO_BACKEND && token != ProcessingToken::AUDIO_PARALLEL) {
@@ -226,12 +251,12 @@ void BufferManager::remove_buffer(
     m_access_control->remove_buffer(buffer, token, channel);
 }
 
-const std::vector<std::shared_ptr<AudioBuffer>>& BufferManager::get_buffers(ProcessingToken token, uint32_t channel) const
+std::vector<std::shared_ptr<AudioBuffer>> BufferManager::get_buffers(ProcessingToken token, uint32_t channel) const
 {
     return m_access_control->get_audio_buffers(token, channel);
 }
 
-const std::vector<std::shared_ptr<VKBuffer>>& BufferManager::get_graphics_buffers(ProcessingToken token) const
+std::vector<std::shared_ptr<VKBuffer>> BufferManager::get_graphics_buffers(ProcessingToken token) const
 {
     return m_access_control->get_graphics_buffers(token);
 }

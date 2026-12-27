@@ -429,7 +429,7 @@ void VideoStreamContainer::update_read_position_for_channel(size_t /*channel*/, 
     const uint64_t head = m_cache_head.load(std::memory_order_acquire);
     const uint64_t buffered = (head > frame) ? (head - frame) : 0;
 
-    if (buffered < m_refill_threshold && m_io_service->request_decode)
+    if ((buffered < m_refill_threshold || !is_frame_available(frame)) && m_io_service->request_decode)
         m_io_service->request_decode(m_io_reader_id);
 }
 
@@ -480,8 +480,18 @@ double VideoStreamContainer::position_to_time(uint64_t position) const
 }
 
 void VideoStreamContainer::set_looping(bool enable) { m_looping_enabled = enable; }
-void VideoStreamContainer::set_loop_region(const Region& region) { m_loop_region = region; }
-Region VideoStreamContainer::get_loop_region() const { return m_loop_region; }
+
+void VideoStreamContainer::set_loop_region(const Region& region)
+{
+    m_loop_region = region;
+    m_published_region.publish(region);
+}
+
+Region VideoStreamContainer::get_loop_region() const
+{
+    const auto region = m_published_region.read();
+    return region ? *region : Region {};
+}
 
 bool VideoStreamContainer::is_ready() const
 {

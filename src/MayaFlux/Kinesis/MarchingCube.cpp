@@ -108,8 +108,8 @@ Kakshya::MeshData generate_sdf_mesh(
 
     std::vector<Kakshya::MeshVertex> verts;
     std::vector<uint32_t> indices;
-    verts.reserve(static_cast<size_t>(res_x * res_y * res_z) * 3);
-    indices.reserve(static_cast<size_t>(res_x * res_y * res_z) * 3);
+    verts.reserve(static_cast<size_t>(res_x) * res_y * res_z * 3);
+    indices.reserve(static_cast<size_t>(res_x) * res_y * res_z * 3);
 
     auto grad_at = [&](size_t ptr) -> glm::vec3 {
         glm::vec3 n {

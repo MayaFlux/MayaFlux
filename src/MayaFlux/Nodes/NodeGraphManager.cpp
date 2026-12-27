@@ -10,6 +10,29 @@ namespace MayaFlux::Nodes {
 
 namespace {
     const std::vector<std::shared_ptr<Node>> empty {};
+
+    using NetworkListsCell = Memory::SnapshotCell<std::unordered_map<ProcessingToken, std::vector<std::shared_ptr<Network::NodeNetwork>>>>;
+
+    void add_once(NetworkListsCell& cell, ProcessingToken token, const std::shared_ptr<Network::NodeNetwork>& network)
+    {
+        cell.update([&](auto& lists) {
+            auto& list = lists[token];
+            if (std::ranges::find(list, network) != list.end()) {
+                return false;
+            }
+            list.push_back(network);
+            return true;
+        });
+    }
+
+    void drop(NetworkListsCell& cell, ProcessingToken token, const std::shared_ptr<Network::NodeNetwork>& network)
+    {
+        cell.update([&](auto& lists) {
+            const auto it = lists.find(token);
+            return it != lists.end()
+                && std::erase_if(it->second, [&](const auto& n) { return n == network; }) > 0;
+        });
+    }
 }
 
 NodeGraphManager::NodeGraphManager(uint32_t sample_rate, uint32_t block_size, uint32_t frame_rate)
@@ -125,18 +148,19 @@ void NodeGraphManager::process_token(ProcessingToken token, unsigned int num_sam
         return;
     }
 
-    auto it = m_token_networks.find(token);
-    if (it != m_token_networks.end()) {
-        for (auto& network : it->second) {
-            if (!network || !network->is_enabled()) {
-                continue;
-            }
+    if (const auto lists = m_token_networks.read()) {
+        if (const auto it = lists->find(token); it != lists->end()) {
+            for (const auto& network : it->second) {
+                if (!network || !network->is_enabled()) {
+                    continue;
+                }
 
-            if (!network->is_processed_this_cycle()) {
-                network->mark_processing(true);
-                network->process_batch(num_samples);
-                network->mark_processing(false);
-                network->mark_processed(true);
+                if (!network->is_processed_this_cycle()) {
+                    network->mark_processing(true);
+                    network->process_batch(num_samples);
+                    network->mark_processing(false);
+                    network->mark_processed(true);
+                }
             }
         }
     }
@@ -162,44 +186,45 @@ std::vector<std::vector<double>> NodeGraphManager::process_audio_networks(Proces
 
     std::vector<std::vector<double>> all_network_outputs;
 
-    auto audio_it = m_audio_networks.find(token);
-    if (audio_it != m_audio_networks.end()) {
-        for (auto& network : audio_it->second) {
-            if (!network || !network->is_enabled()) {
-                continue;
-            }
+    if (const auto lists = m_audio_networks.read()) {
+        if (const auto audio_it = lists->find(token); audio_it != lists->end()) {
+            for (const auto& network : audio_it->second) {
+                if (!network || !network->is_enabled()) {
+                    continue;
+                }
 
-            if (!network->is_registered_on_channel(channel)) {
-                continue;
-            }
+                if (!network->is_registered_on_channel(channel)) {
+                    continue;
+                }
 
-            if (!network->is_processed_this_cycle()) {
-                network->mark_processing(true);
-                network->process_batch(num_samples);
-                network->mark_processing(false);
-                network->mark_processed(true);
-            }
+                if (!network->is_processed_this_cycle()) {
+                    network->mark_processing(true);
+                    network->process_batch(num_samples);
+                    network->mark_processing(false);
+                    network->mark_processed(true);
+                }
 
-            const auto& net_buffer = network->get_audio_buffer();
-            if (net_buffer && network->get_output_mode() == Network::OutputMode::AUDIO_SINK) {
-                if (network->needs_channel_routing()) {
-                    const auto& routing = network->get_routing_state();
-                    const bool steady = !routing.every_sample && (channel >= MAX_CHANNEL_COUNT || routing.step[channel] == 0.0);
-                    const double first = routing.weight_at(channel, 0);
-                    if (steady && first == 0.0)
-                        continue;
+                const auto& net_buffer = network->get_audio_buffer();
+                if (net_buffer && network->get_output_mode() == Network::OutputMode::AUDIO_SINK) {
+                    if (network->needs_channel_routing()) {
+                        const auto& routing = network->get_routing_state();
+                        const bool steady = !routing.every_sample && (channel >= MAX_CHANNEL_COUNT || routing.step[channel] == 0.0);
+                        const double first = routing.weight_at(channel, 0);
+                        if (steady && first == 0.0)
+                            continue;
 
-                    if (steady && first == 1.0) {
-                        all_network_outputs.push_back(*net_buffer);
+                        if (steady && first == 1.0) {
+                            all_network_outputs.push_back(*net_buffer);
+                        } else {
+                            std::vector<double> scaled_buffer = *net_buffer;
+                            for (size_t i = 0; i < scaled_buffer.size(); ++i)
+                                scaled_buffer[i] *= routing.weight_at(channel, i);
+
+                            all_network_outputs.push_back(std::move(scaled_buffer));
+                        }
                     } else {
-                        std::vector<double> scaled_buffer = *net_buffer;
-                        for (size_t i = 0; i < scaled_buffer.size(); ++i)
-                            scaled_buffer[i] *= routing.weight_at(channel, i);
-
-                        all_network_outputs.push_back(std::move(scaled_buffer));
+                        all_network_outputs.push_back(*net_buffer);
                     }
-                } else {
-                    all_network_outputs.push_back(*net_buffer);
                 }
             }
         }
@@ -214,10 +239,12 @@ void NodeGraphManager::postprocess_networks(ProcessingToken token, std::optional
     if (token == ProcessingToken::AUDIO_RATE && channel.has_value()) {
         auto ch = channel.value_or(0U);
         reset_audio_network_state(token, ch);
-    } else if (auto it = m_token_networks.find(token); it != m_token_networks.end()) {
-        for (auto& network : it->second) {
-            if (network && network->is_enabled()) {
-                network->mark_processed(false);
+    } else if (const auto lists = m_token_networks.read()) {
+        if (const auto it = lists->find(token); it != lists->end()) {
+            for (const auto& network : it->second) {
+                if (network && network->is_enabled()) {
+                    network->mark_processed(false);
+                }
             }
         }
     }
@@ -229,11 +256,10 @@ void NodeGraphManager::postprocess_networks(ProcessingToken token, std::optional
 
 void NodeGraphManager::reset_audio_network_state(ProcessingToken token, uint32_t channel)
 {
-    auto audio_it = m_audio_networks.find(token);
-    if (audio_it != m_audio_networks.end()) {
-        for (auto& network : audio_it->second) {
-            if (network) {
-                if (network->is_registered_on_channel(channel)) {
+    if (const auto lists = m_audio_networks.read()) {
+        if (const auto audio_it = lists->find(token); audio_it != lists->end()) {
+            for (const auto& network : audio_it->second) {
+                if (network && network->is_registered_on_channel(channel)) {
                     network->request_reset_from_channel(channel);
                 }
             }
@@ -459,13 +485,7 @@ void NodeGraphManager::add_network(const std::shared_ptr<Network::NodeNetwork>& 
             network->add_channel_usage(0);
         }
 
-        auto channels = network->get_registered_channels();
-        auto& audio = m_audio_networks[token];
-        if (std::ranges::find(audio, network) == audio.end()) {
-            audio.push_back(network);
-        }
-
-        for (auto ch : channels) {
+        for (auto ch : network->get_registered_channels()) {
             ensure_root_exists(token, ch);
             MF_INFO(Journal::Component::Nodes,
                 Journal::Context::NodeProcessing,
@@ -473,11 +493,10 @@ void NodeGraphManager::add_network(const std::shared_ptr<Network::NodeNetwork>& 
                 static_cast<int>(token), ch, network->get_node_count());
         }
 
+        add_once(m_audio_networks, token, network);
+
     } else {
-        auto& others = m_token_networks[token];
-        if (std::ranges::find(others, network) == others.end()) {
-            others.push_back(network);
-        }
+        add_once(m_token_networks, token, network);
 
         MF_INFO(Journal::Component::Nodes,
             Journal::Context::NodeProcessing,
@@ -495,13 +514,8 @@ void NodeGraphManager::remove_network(const std::shared_ptr<Network::NodeNetwork
         return;
     }
 
-    if (auto it = m_audio_networks.find(token); it != m_audio_networks.end()) {
-        std::erase_if(it->second, [&](const auto& n) { return n == network; });
-    }
-
-    if (auto it = m_token_networks.find(token); it != m_token_networks.end()) {
-        std::erase_if(it->second, [&](const auto& n) { return n == network; });
-    }
+    drop(m_audio_networks, token, network);
+    drop(m_token_networks, token, network);
 
     unregister_network_global(network);
 }
@@ -509,24 +523,25 @@ void NodeGraphManager::remove_network(const std::shared_ptr<Network::NodeNetwork
 std::vector<std::shared_ptr<Network::NodeNetwork>>
 NodeGraphManager::get_networks(ProcessingToken token, uint32_t channel) const
 {
-    if (token == ProcessingToken::AUDIO_RATE) {
-        auto it = m_audio_networks.find(token);
-        if (it == m_audio_networks.end())
-            return {};
-
-        std::vector<std::shared_ptr<Network::NodeNetwork>> result;
-
-        for (const auto& n : it->second) {
-            if (n && n->is_registered_on_channel(channel))
-                result.push_back(n);
-        }
-        return result;
-    }
-
-    auto it = m_token_networks.find(token);
-    if (it == m_token_networks.end())
+    const bool audio = token == ProcessingToken::AUDIO_RATE;
+    const auto lists = (audio ? m_audio_networks : m_token_networks).read();
+    if (!lists)
         return {};
-    return it->second;
+
+    const auto it = lists->find(token);
+    if (it == lists->end())
+        return {};
+
+    if (!audio)
+        return it->second;
+
+    std::vector<std::shared_ptr<Network::NodeNetwork>> result;
+
+    for (const auto& n : it->second) {
+        if (n && n->is_registered_on_channel(channel))
+            result.push_back(n);
+    }
+    return result;
 }
 
 std::vector<std::shared_ptr<Network::NodeNetwork>>
@@ -534,18 +549,12 @@ NodeGraphManager::get_all_networks(ProcessingToken token) const
 {
     std::vector<std::shared_ptr<Network::NodeNetwork>> all_networks;
 
-    auto audio_it = m_audio_networks.find(token);
-    if (audio_it != m_audio_networks.end()) {
-        all_networks.insert(all_networks.end(),
-            audio_it->second.begin(),
-            audio_it->second.end());
-    }
-
-    auto token_it = m_token_networks.find(token);
-    if (token_it != m_token_networks.end()) {
-        all_networks.insert(all_networks.end(),
-            token_it->second.begin(),
-            token_it->second.end());
+    for (const auto* cell : { &m_audio_networks, &m_token_networks }) {
+        if (const auto lists = cell->read()) {
+            if (const auto it = lists->find(token); it != lists->end()) {
+                all_networks.insert(all_networks.end(), it->second.begin(), it->second.end());
+            }
+        }
     }
 
     return all_networks;
@@ -567,25 +576,14 @@ bool NodeGraphManager::is_network_registered(const std::shared_ptr<Network::Node
 
 size_t NodeGraphManager::get_network_count(ProcessingToken token) const
 {
-    size_t count = 0;
-
-    auto audio_it = m_audio_networks.find(token);
-    if (audio_it != m_audio_networks.end()) {
-        count += audio_it->second.size();
-    }
-
-    auto token_it = m_token_networks.find(token);
-    if (token_it != m_token_networks.end()) {
-        count += token_it->second.size();
-    }
-
-    return count;
+    return get_all_networks(token).size();
 }
 
 void NodeGraphManager::clear_networks(ProcessingToken token)
 {
-    m_audio_networks.erase(token);
-    m_token_networks.erase(token);
+    for (auto* cell : { &m_audio_networks, &m_token_networks }) {
+        cell->update([token](auto& lists) { return lists.erase(token) > 0; });
+    }
 }
 
 void NodeGraphManager::register_network_global(const std::shared_ptr<Network::NodeNetwork>& network)
@@ -607,18 +605,14 @@ void NodeGraphManager::terminate_active_processing()
     if (m_terminate_requested.load())
         return;
 
-    for (auto& [token, networks] : m_audio_networks) {
-        for (auto& network : networks) {
-            if (network) {
-                unregister_network_global(network);
-            }
-        }
-    }
-
-    for (auto& [token, networks] : m_token_networks) {
-        for (auto& network : networks) {
-            if (network) {
-                unregister_network_global(network);
+    for (const auto* cell : { &m_audio_networks, &m_token_networks }) {
+        if (const auto lists = cell->read()) {
+            for (const auto& [token, networks] : *lists) {
+                for (const auto& network : networks) {
+                    if (network) {
+                        unregister_network_global(network);
+                    }
+                }
             }
         }
     }
@@ -637,8 +631,8 @@ NodeGraphManager::~NodeGraphManager()
 {
     terminate_active_processing();
     m_token_roots.clear();
-    m_audio_networks.clear();
-    m_token_networks.clear();
+    m_audio_networks.reset();
+    m_token_networks.reset();
 
     m_node_registry.clear();
     m_network_registry.clear();
@@ -738,11 +732,6 @@ void NodeGraphManager::route_network_to_channels(
     register_network_global(network);
     network->set_enabled(true);
 
-    auto& networks = m_audio_networks[token];
-    if (std::ranges::find(networks, network) == networks.end()) {
-        networks.push_back(network);
-    }
-
     const uint32_t current = network->get_channel_mask();
     uint32_t named = 0;
     for (const auto& [channel, map] : weights) {
@@ -760,6 +749,8 @@ void NodeGraphManager::route_network_to_channels(
             ensure_root_exists(token, ch);
         }
     }
+
+    add_once(m_audio_networks, token, network);
 }
 
 void NodeGraphManager::route_network_to_channels(
@@ -828,8 +819,7 @@ void NodeGraphManager::cleanup_completed_routing(ProcessingToken token)
         network->remove_channel_usage(channel);
 
         if (network->get_channel_mask() == 0) {
-            auto& networks = m_audio_networks[token];
-            std::erase_if(networks, [&](const auto& n) { return n == network; });
+            drop(m_audio_networks, token, network);
             unregister_network_global(network);
         }
     }

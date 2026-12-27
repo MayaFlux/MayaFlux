@@ -117,9 +117,11 @@
       }
     },
     "license": {
+      "description": "The licence of the files: a licence file among them, the page that states it, or both.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["spdx", "notice"],
+      "required": ["spdx"],
+      "anyOf": [{ "required": ["notice"] }, { "required": ["url"] }],
       "properties": {
         "spdx": {
           "description": "SPDX identifier of the licence of the files.",
@@ -128,6 +130,10 @@
         "notice": {
           "description": "The destination of the licence file, which must be one of the entry's files so the notice accompanies every copy.",
           "$ref": "#/$defs/relative_path"
+        },
+        "url": {
+          "description": "The https page that states the licence of the files, for a source that publishes its licence on a page and ships no licence file, such as a museum's open access record or a texture library's licence page.",
+          "$ref": "#/$defs/https_url"
         }
       }
     },

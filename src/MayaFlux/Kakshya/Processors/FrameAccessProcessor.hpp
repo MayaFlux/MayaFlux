@@ -37,6 +37,8 @@
  */
 namespace MayaFlux::Kakshya {
 
+class VideoStreamContainer;
+
 class MAYAFLUX_API FrameAccessProcessor : public DataProcessor {
 public:
     FrameAccessProcessor() = default;
@@ -152,6 +154,12 @@ protected:
 
     bool m_looping_enabled {};
     Region m_loop_region;
+
+    /** @brief Take the loop flag and region the container holds now. */
+    void refresh_loop(const VideoStreamContainer& video);
+
+    /** @brief First and last frame of the loop, the whole film when no region is set. */
+    [[nodiscard]] std::pair<uint64_t, uint64_t> loop_bounds() const;
 
     std::chrono::steady_clock::time_point m_last_process_time {};
 

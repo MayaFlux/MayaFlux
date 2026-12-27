@@ -73,7 +73,7 @@ void NetworkGeometryBuffer::wire_field_operators()
     if (wants_spatial_stages(pconfig)) {
         std::optional<float> cell_size = pconfig.cell_size;
         if (!cell_size.has_value() && physics) {
-            cell_size = physics->get_interaction_radius();
+            cell_size = static_cast<float>(physics->get().interaction_radius.value());
         }
 
         if (!cell_size.has_value()) {
@@ -92,6 +92,7 @@ void NetworkGeometryBuffer::wire_field_operators()
     std::vector<uint32_t> cluster_ids;
     if (hash_config.has_value() && graphics_op) {
         cluster_ids = graphics_op->build_cluster_ids();
+        m_cluster_ids = cluster_ids;
     }
 
     wire_field_stages(self, field_op, hash_config, cluster_ids, physics);

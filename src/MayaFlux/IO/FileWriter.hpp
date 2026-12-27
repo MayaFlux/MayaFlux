@@ -27,6 +27,9 @@ inline FileWriteOptions operator&(FileWriteOptions a, FileWriteOptions b)
  *
  * Absolute paths are returned unchanged. A bare filename uses the default
  * directory. Relative paths with a parent directory use the project root.
+ * A directory given here or to Config::set_project_root() is used as given.
+ * The build's own directories, which an installed package does not have, give
+ * way to the working directory.
  *
  * @param filepath Path as supplied by the caller.
  * @param default_directory Destination for a bare filename.
@@ -43,10 +46,17 @@ inline FileWriteOptions operator&(FileWriteOptions a, FileWriteOptions b)
     if (fs::path(normalized).is_absolute())
         return normalized;
 
-    if (!fs::path(normalized).has_parent_path())
-        return (fs::path(default_directory) / normalized).string();
+    const std::string root = fs::path(normalized).has_parent_path()
+        ? Config::project_root()
+        : std::string(default_directory);
+    const bool from_the_build = root == Config::SOURCE_DIR
+        || root == Config::OUT_DIR || root == Config::LOG_DIR;
 
-    return (fs::path(Config::project_root()) / normalized).string();
+    std::error_code ec;
+    if (from_the_build && !fs::exists(root, ec))
+        return (fs::current_path() / normalized).string();
+
+    return (fs::path(root) / normalized).string();
 }
 
 /**

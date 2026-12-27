@@ -6,6 +6,7 @@
 #include "MayaFlux/API/Input.hpp"
 
 #include "MayaFlux/Buffers/AudioBuffer.hpp"
+#include "MayaFlux/Buffers/BufferManager.hpp"
 #include "MayaFlux/Buffers/Container/VideoContainerBuffer.hpp"
 #include "MayaFlux/Buffers/Geometry/MeshBuffer.hpp"
 #include "MayaFlux/Buffers/VKBuffer.hpp"
@@ -93,9 +94,14 @@ void register_buffer(const std::shared_ptr<Buffers::Buffer>& buffer, const Creat
         if (ctx.channel.has_value()) {
             register_audio_buffer(audio_buffer, ctx.channel.value(), audio_token);
         } else if (ctx.channels.has_value()) {
-            register_audio_buffer(audio_buffer, ctx.channels.value()[0], audio_token);
-            for (size_t i = 1; i < ctx.channels.value().size(); ++i) {
-                clone_buffer_to_channels(audio_buffer, { static_cast<uint32_t>(i) }, token);
+            const auto& channels = ctx.channels.value();
+            if (channels.empty()) {
+                return;
+            }
+            register_audio_buffer(audio_buffer, channels[0], audio_token);
+            for (size_t i = 1; i < channels.size(); ++i) {
+                get_buffer_manager()->ensure_channels(audio_token, channels[i] + 1);
+                clone_buffer_to_channels(audio_buffer, { channels[i] }, audio_token);
             }
         } else {
             register_audio_buffer(audio_buffer, audio_buffer->get_channel_id(), audio_token);

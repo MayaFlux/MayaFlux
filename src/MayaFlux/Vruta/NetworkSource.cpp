@@ -76,12 +76,12 @@ Kriya::NetworkAwaiter NetworkSource::next_message()
 
 bool NetworkSource::has_pending() const
 {
-    return !m_queue.snapshot().empty();
+    return !m_queue.empty();
 }
 
 size_t NetworkSource::pending_count() const
 {
-    return m_queue.snapshot().size();
+    return m_queue.size();
 }
 
 void NetworkSource::clear()

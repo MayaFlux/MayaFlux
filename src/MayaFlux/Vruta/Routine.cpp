@@ -438,11 +438,6 @@ bool CrossRoutine::initialize_state(uint64_t current_context)
 
 uint64_t CrossRoutine::next_execution() const
 {
-    MF_PRINT("CrossRoutine next_execution called. is_active: {}, next_sample: {}, next_frame: {}",
-        is_active(),
-        is_active() ? m_handle.promise().next_sample.load(std::memory_order_acquire) : UINT64_MAX,
-        is_active() ? m_handle.promise().next_frame.load(std::memory_order_acquire) : UINT64_MAX);
-
     return is_active()
         ? m_handle.promise().next_sample.load(std::memory_order_acquire)
         : UINT64_MAX;

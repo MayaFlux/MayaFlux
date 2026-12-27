@@ -56,25 +56,25 @@ namespace Config {
 
     /**
      * @brief Gets the stream configuration from the default engine
-     * @return Copy of the GlobalStreamInfo struct
+     * @return The engine's own GlobalStreamInfo, by reference
      */
     MAYAFLUX_API Core::GlobalStreamInfo& get_global_stream_info();
 
     /**
      * @brief Gets the graphics configuration from the default engine
-     * @return Copy of the GlobalGraphicsConfig struct
+     * @return The engine's own GlobalGraphicsConfig, by reference
      */
     MAYAFLUX_API Core::GlobalGraphicsConfig& get_global_graphics_config();
 
     /**
      * @brief Gets the input configuration from the default engine
-     * @return Copy of the GlobalInputConfig struct
+     * @return The engine's own GlobalInputConfig, by reference
      */
     MAYAFLUX_API Core::GlobalInputConfig& get_global_input_config();
 
     /**
      * @brief Gets the network configuration from the default engine
-     * @return Copy of the GlobalNetworkConfig struct
+     * @return The engine's own GlobalNetworkConfig, by reference
      */
     MAYAFLUX_API Core::GlobalNetworkConfig& get_global_network_config();
 
@@ -106,6 +106,9 @@ namespace Config {
 
     /**
      * @brief Stores journal entries to a file by adding a FileSink to the Archivist
+     *
+     * Also sets the minimum severity to TRACE.
+     *
      * @param file_name Path to the log file
      */
     MAYAFLUX_API void store_journal_entries(const std::string& file_name);

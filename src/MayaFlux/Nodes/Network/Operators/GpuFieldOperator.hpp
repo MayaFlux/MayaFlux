@@ -47,7 +47,8 @@ struct SpatialFieldConfig {
      * get_interaction_radius()); any other primary operator has no
      * equivalent concept and must set this explicitly. Only consulted when
      * absorb_radius or density_color below actually needs the hash built.
-     * Structural: fixed at construction.
+     * One shader invocation scans every cell, so that step's cost grows with
+     * their number. Structural: fixed at construction.
      */
     std::optional<float> cell_size;
 
@@ -92,6 +93,12 @@ struct SpatialFieldConfig {
      * Whether ClaimSwallowProcessor's cosmetic pass (position snap onto
      * root, size/colour from this cycle's swallow_count) is added to the
      * chain. Default true: existing absorb_radius behaviour is unchanged.
+     *
+     * The pass writes the colour and size of every vertex: an unclaimed one takes
+     * the darkest colour at swallow_base_size, and a claimed one moves onto its
+     * claimant. Sizes are in the vertex's own scalar, which for a line is its
+     * width. With a spawn reserve, or on a RecordedGeometryBuffer, a claimed
+     * vertex also gets size 0 and is marked dead, with this off too.
      *
      * Set false when a caller wants claim resolution purely for its CPU
      * side effect, PhysicsOperator::sync_bonds_from_claims (bond force and
@@ -257,6 +264,9 @@ MF_DESCRIBE(GpuFieldControls)
  * @class GpuFieldOperator
  * @brief Chain operator that declares Tendency field deformation as a compute
  *        shader rather than evaluating it on the CPU.
+ *
+ * Put it in the network's operator chain and bind its fields before the geometry
+ * buffer's setup_processors(), which adds the field pass only then.
  *
  * Holds no vertex data and no Vulkan objects. It owns bindings and emits a
  * ShaderSpec; a ComputeProcessor in the buffer chain owns the dispatch. This is

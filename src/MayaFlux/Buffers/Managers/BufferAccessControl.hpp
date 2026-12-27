@@ -182,9 +182,9 @@ public:
      * @brief Gets all audio buffers for a token and channel
      * @param token Processing domain
      * @param channel Channel index
-     * @return Const reference to vector of audio buffers
+     * @return A copy of the list as it is now
      */
-    [[nodiscard]] const std::vector<std::shared_ptr<AudioBuffer>>& get_audio_buffers(
+    [[nodiscard]] std::vector<std::shared_ptr<AudioBuffer>> get_audio_buffers(
         ProcessingToken token,
         uint32_t channel) const;
 
@@ -209,9 +209,9 @@ public:
     /**
      * @brief Gets all graphics buffers for a token
      * @param token Processing domain
-     * @return Const reference to vector of graphics buffers
+     * @return A copy of the list as it is now
      */
-    [[nodiscard]] const std::vector<std::shared_ptr<VKBuffer>>& get_graphics_buffers(ProcessingToken token) const;
+    [[nodiscard]] std::vector<std::shared_ptr<VKBuffer>> get_graphics_buffers(ProcessingToken token) const;
 
     /**
      * @brief Gets graphics buffers filtered by usage type

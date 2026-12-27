@@ -90,15 +90,6 @@ public:
     void process_default() override;
 
     /**
-     * @brief Gets all child buffers managed by this root
-     * @return Constant reference to vector of child buffers
-     */
-    inline const std::vector<std::shared_ptr<VKBuffer>>& get_child_buffers() const
-    {
-        return m_child_buffers;
-    }
-
-    /**
      * @brief Sets an optional final processor
      * @param processor Processor to execute after all child buffers are processed
      *
@@ -141,7 +132,7 @@ public:
      * @brief Gets the number of child buffers
      * @return Number of buffers currently managed
      */
-    size_t get_buffer_count() const { return m_child_buffers.size(); }
+    size_t get_buffer_count() const { return get_num_children(); }
 
     /**
      * @brief Checks if a specific buffer is registered

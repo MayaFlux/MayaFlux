@@ -33,7 +33,7 @@ namespace MayaFlux::Kriya {
  * Example usage:
  * ```cpp
  * // Create a timer
- * Timer timer(*scheduler);
+ * Timer timer(scheduler);
  *
  * // Schedule a callback to execute after 2 seconds
  * timer.schedule(2.0, []() {
@@ -147,7 +147,7 @@ private:
  * Example usage:
  * ```cpp
  * // Create a timed action
- * TimedAction action(*scheduler);
+ * TimedAction action(scheduler);
  *
  * // Execute an action that lasts for 3 seconds
  * action.execute(
@@ -250,7 +250,7 @@ private:
  * Usage example:
  * ```cpp
  * // Create a temporal activation
- * TemporalActivation activation(*scheduler, node_graph_manager, buffer_manager);
+ * TemporalActivation activation(scheduler, node_graph_manager, buffer_manager);
  *
  * // Activate a node for 5 seconds on channels 0 and 1
  * activation.activate_node(my_node, my_token, 5.0, {0, 1});

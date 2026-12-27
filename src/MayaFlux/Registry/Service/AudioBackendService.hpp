@@ -66,7 +66,10 @@ struct MAYAFLUX_API AudioBackendService {
      * @brief Unregister a previously registered observer.
      *
      * Safe to call from any thread at any time, including from within
-     * the observer callback itself.
+     * the observer callback itself. It does not wait for a callback already
+     * running. What the observer captured is released at once when no
+     * notification is in progress, and otherwise by a later registration
+     * change or by shutdown.
      *
      * @param id Id returned by register_output_observer.
      */

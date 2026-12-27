@@ -14,7 +14,7 @@ SDFNode::SDFNode(
     uint32_t res_y,
     uint32_t res_z,
     float iso_level)
-    : MeshWriterNode(static_cast<size_t>(res_x * res_y * res_z) * 3)
+    : MeshWriterNode(static_cast<size_t>(res_x) * res_y * res_z * 3)
     , m_field(std::move(field))
     , m_bounds_min(bounds_min)
     , m_bounds_max(bounds_max)
@@ -70,6 +70,7 @@ void SDFNode::rebuild()
         MF_WARN(Journal::Component::Nodes, Journal::Context::NodeProcessing,
             "SDFNode: no isosurface crossings at iso_level={}", m_iso_level);
         clear_mesh();
+        MeshWriterNode::compute_frame();
         m_dirty = false;
         return;
     }

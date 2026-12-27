@@ -148,16 +148,11 @@ void BufferAccessControl::add_audio_buffer(
     ensure_audio_channels(token, channel + 1);
 
     auto& unit = m_unit_manager.get_or_create_audio_unit(token);
-    auto processing_chain = unit.get_chain(channel);
     buffer->set_channel_id(channel);
     buffer->setup_processors(token);
 
-    if (auto buf_chain = buffer->get_processing_chain()) {
-        if (buf_chain != processing_chain) {
-            processing_chain->merge_chain(buf_chain);
-        }
-    } else {
-        buffer->set_processing_chain(processing_chain);
+    if (!buffer->get_processing_chain()) {
+        buffer->set_processing_chain(unit.get_chain(channel));
     }
 
     {
@@ -190,7 +185,7 @@ void BufferAccessControl::remove_audio_buffer(
     unit.get_buffer(channel)->remove_child_buffer(buffer);
 }
 
-const std::vector<std::shared_ptr<AudioBuffer>>& BufferAccessControl::get_audio_buffers(
+std::vector<std::shared_ptr<AudioBuffer>> BufferAccessControl::get_audio_buffers(
     ProcessingToken token,
     uint32_t channel) const
 {
@@ -309,7 +304,7 @@ void BufferAccessControl::remove_graphics_buffer(
     }
 }
 
-const std::vector<std::shared_ptr<VKBuffer>>& BufferAccessControl::get_graphics_buffers(
+std::vector<std::shared_ptr<VKBuffer>> BufferAccessControl::get_graphics_buffers(
     ProcessingToken token) const
 {
     const auto& unit = m_unit_manager.get_graphics_unit(token);
