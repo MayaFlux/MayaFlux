@@ -111,6 +111,7 @@ private:
     mutable std::mutex m_devices_mutex;
     std::unordered_map<uint32_t, MIDIPortInfo> m_enumerated_devices;
     std::unordered_map<uint32_t, std::shared_ptr<MIDIPortState>> m_open_devices;
+    std::vector<uint32_t> m_closed_by_stop; ///< Ports stop() closed, reopened by start()
     uint32_t m_next_device_id { 1 };
     uint32_t m_virtual_device_id { 0 };
 

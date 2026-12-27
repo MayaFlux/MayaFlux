@@ -213,12 +213,16 @@ public:
     void cancel_post(uint64_t token);
 
 private:
+    /** @brief Stop the io thread, leaving what is queued on the context for the next one. */
+    void halt_io();
+
     GlobalNetworkConfig m_config;
     SubsystemProcessingHandle* m_handle { nullptr };
     SubsystemTokens m_tokens;
 
     std::atomic<bool> m_ready { false };
     std::atomic<bool> m_running { false };
+    std::atomic<bool> m_paused { false }; ///< Delivery held, endpoints still open
 
     // ─── Asio event loop ────────────────────────────────────────────────────
     //

@@ -110,6 +110,15 @@ void CoreMidiBackend::start()
         }
     }
 
+    std::vector<uint32_t> reopen;
+    {
+        std::lock_guard lock(m_devices_mutex);
+        reopen.swap(m_closed_by_stop);
+    }
+    for (uint32_t id : reopen) {
+        open_device(id);
+    }
+
     m_running.store(true);
 
     MF_INFO(C, X,
@@ -136,6 +145,11 @@ void CoreMidiBackend::stop()
         close_device(id);
     }
 
+    {
+        std::lock_guard lock(m_devices_mutex);
+        m_closed_by_stop = std::move(to_close);
+    }
+
     m_running.store(false);
 
     MF_INFO(C, X, "CoreMidiBackend stopped");
@@ -157,6 +171,7 @@ void CoreMidiBackend::shutdown()
         std::lock_guard lock(m_devices_mutex);
         m_open_devices.clear();
         m_enumerated_devices.clear();
+        m_closed_by_stop.clear();
     }
 
     if (m_client) {
@@ -337,6 +352,8 @@ void CoreMidiBackend::close_device(uint32_t device_id)
 
     {
         std::lock_guard lock(m_devices_mutex);
+
+        std::erase(m_closed_by_stop, device_id);
 
         auto it = m_open_devices.find(device_id);
 

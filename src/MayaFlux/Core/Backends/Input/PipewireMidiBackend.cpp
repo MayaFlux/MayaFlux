@@ -170,6 +170,15 @@ void PipewireMidiBackend::start()
 
     m_running.store(true);
 
+    std::vector<uint32_t> reopen;
+    {
+        std::lock_guard lock(m_devices_mutex);
+        reopen.swap(m_closed_by_stop);
+    }
+    for (uint32_t id : reopen) {
+        open_device(id);
+    }
+
     MF_INFO(C, X, "PipewireMidiBackend started with {} open port(s)",
         get_open_devices().size());
 }
@@ -192,6 +201,11 @@ void PipewireMidiBackend::stop()
 
     for (uint32_t id : to_close)
         close_device(id);
+
+    {
+        std::lock_guard lock(m_devices_mutex);
+        m_closed_by_stop = std::move(to_close);
+    }
 
     MF_INFO(C, X, "PipewireMidiBackend stopped");
 }
@@ -224,6 +238,7 @@ void PipewireMidiBackend::shutdown()
         std::lock_guard lock(m_devices_mutex);
         m_open_devices.clear();
         m_enumerated_devices.clear();
+        m_closed_by_stop.clear();
     }
 
     if (m_core) {
@@ -444,6 +459,7 @@ void PipewireMidiBackend::close_device(uint32_t device_id)
     std::shared_ptr<MIDIPortState> state;
     {
         std::lock_guard lock(m_devices_mutex);
+        std::erase(m_closed_by_stop, device_id);
         auto it = m_open_devices.find(device_id);
         if (it == m_open_devices.end())
             return;

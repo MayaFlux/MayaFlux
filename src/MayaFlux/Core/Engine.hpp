@@ -194,6 +194,8 @@ public:
      * Temporarily halts processing activities:
      * - Pauses the audio stream
      * - Suspends task scheduler execution
+     * - Holds network delivery, leaving connections and listeners open
+     * - Closes MIDI input ports until Resume()
      * - Maintains all component state for later resumption
      */
     void Pause();
@@ -204,6 +206,8 @@ public:
      * Restarts all processing activities:
      * - Resumes the audio stream
      * - Reactivates task scheduler
+     * - Hands over the network data that arrived meanwhile
+     * - Reopens the MIDI ports Pause() closed
      * - Continues from the exact state when paused
      */
     void Resume();
