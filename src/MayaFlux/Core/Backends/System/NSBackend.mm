@@ -9,6 +9,7 @@
 #import <AppKit/AppKit.h>
 
 #include <csignal>
+#include <unistd.h>
 
 namespace {
 
@@ -442,7 +443,7 @@ void NSBackend::pass_on(SystemMessage message)
             [NSApp terminate:nil];
         });
     } else if (heard != 0) {
-        ::raise(heard);
+        ::kill(::getpid(), heard);
     }
 }
 
