@@ -42,6 +42,23 @@ void unwatch(Core::SystemMessage message)
     }
 }
 
+bool keep_awake(const std::string& reason)
+{
+    if (!g_backend) {
+        MF_ERROR(Journal::Component::Portal, Journal::Context::API,
+            "Portal::System::keep_awake: not initialized");
+        return false;
+    }
+    return g_backend->keep_awake(reason);
+}
+
+void allow_sleep()
+{
+    if (g_backend) {
+        g_backend->allow_sleep();
+    }
+}
+
 Core::SystemBackend* get_backend()
 {
     return g_backend.get();

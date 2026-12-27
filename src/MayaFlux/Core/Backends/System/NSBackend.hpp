@@ -44,6 +44,10 @@ public:
 
     void pass_on(SystemMessage message) override;
 
+    bool keep_awake(const std::string& reason) override;
+
+    void allow_sleep() override;
+
     void open_file(
         FileDialogCallback callback,
         std::vector<SystemFileFilter> filters,
@@ -66,8 +70,10 @@ public:
 
 private:
     struct Listener;
+    struct Awake;
 
     std::unordered_map<SystemMessage, std::unique_ptr<Listener>> m_listeners;
+    std::unique_ptr<Awake> m_awake; ///< Held from keep_awake() to allow_sleep()
     bool m_initialized { false };
     bool m_takes_broken_pipe { false }; ///< Whether this backend installed the SIGPIPE handler
 };

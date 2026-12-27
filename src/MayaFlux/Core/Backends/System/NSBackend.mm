@@ -334,9 +334,28 @@ struct NSBackend::Listener {
     }
 };
 
+struct NSBackend::Awake {
+    id<NSObject> activity;
+
+    explicit Awake(id<NSObject> held)
+        : activity([held retain])
+    {
+    }
+
+    Awake(const Awake&) = delete;
+    Awake& operator=(const Awake&) = delete;
+
+    ~Awake()
+    {
+        [[NSProcessInfo processInfo] endActivity:activity];
+        [activity release];
+    }
+};
+
 NSBackend::NSBackend() = default;
 NSBackend::NSBackend(NSBackend&& other) noexcept
     : m_listeners(std::move(other.m_listeners))
+    , m_awake(std::move(other.m_awake))
     , m_initialized(std::exchange(other.m_initialized, false))
     , m_takes_broken_pipe(std::exchange(other.m_takes_broken_pipe, false))
 {
@@ -347,6 +366,7 @@ NSBackend& NSBackend::operator=(NSBackend&& other) noexcept
     if (this != &other) {
         shutdown();
         m_listeners = std::move(other.m_listeners);
+        m_awake = std::move(other.m_awake);
         m_initialized = std::exchange(other.m_initialized, false);
         m_takes_broken_pipe = std::exchange(other.m_takes_broken_pipe, false);
     }
@@ -474,9 +494,39 @@ void NSBackend::shutdown()
     if (!m_initialized) {
         return;
     }
+    m_awake.reset();
     m_initialized = false;
     MF_INFO(Journal::Component::Core, Journal::Context::API,
         "NSBackend shutdown");
+}
+
+// =============================================================================
+// Staying awake
+// =============================================================================
+
+bool NSBackend::keep_awake(const std::string& reason)
+{
+    if (!m_initialized) {
+        return false;
+    }
+    if (m_awake) {
+        return true;
+    }
+
+    @autoreleasepool {
+        id<NSObject> activity = [[NSProcessInfo processInfo]
+            beginActivityWithOptions:NSActivityUserInitiated | NSActivityIdleDisplaySleepDisabled
+                              reason:[NSString stringWithUTF8String:reason.c_str()]];
+        if (activity) {
+            m_awake = std::make_unique<Awake>(activity);
+        }
+    }
+    return m_awake != nullptr;
+}
+
+void NSBackend::allow_sleep()
+{
+    m_awake.reset();
 }
 
 // =============================================================================

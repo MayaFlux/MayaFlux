@@ -27,6 +27,8 @@ namespace {
     constexpr const char* k_portal_iface = "org.freedesktop.portal.FileChooser";
     constexpr const char* k_request_iface = "org.freedesktop.portal.Request";
     constexpr const char* k_signal_response = "Response";
+    constexpr const char* k_inhibit_iface = "org.freedesktop.portal.Inhibit";
+    constexpr dbus_uint32_t k_inhibit_idle = 8;
 
     constexpr std::array<std::pair<int, SystemMessage>, 6> k_signal_messages { {
         { SIGINT, SystemMessage::QUIT },
@@ -355,10 +357,38 @@ struct DBusBackend::Listener {
     }
 };
 
+struct DBusBackend::Awake {
+    DBusConnection* connection;
+    std::string request;
+
+    Awake(DBusConnection* held_by, std::string request_path)
+        : connection(held_by)
+        , request(std::move(request_path))
+    {
+    }
+
+    Awake(const Awake&) = delete;
+    Awake& operator=(const Awake&) = delete;
+
+    ~Awake()
+    {
+        DBusMessage* close = dbus_message_new_method_call(
+            k_portal_service, request.c_str(), k_request_iface, "Close");
+        if (!close) {
+            return;
+        }
+        dbus_message_set_no_reply(close, TRUE);
+        dbus_connection_send(connection, close, nullptr);
+        dbus_connection_flush(connection);
+        dbus_message_unref(close);
+    }
+};
+
 DBusBackend::DBusBackend() = default;
 
 DBusBackend::DBusBackend(DBusBackend&& other) noexcept
     : m_listeners(std::move(other.m_listeners))
+    , m_awake(std::move(other.m_awake))
     , m_conn(std::exchange(other.m_conn, nullptr))
     , m_initialized(std::exchange(other.m_initialized, false))
     , m_takes_broken_pipe(std::exchange(other.m_takes_broken_pipe, false))
@@ -370,6 +400,7 @@ DBusBackend& DBusBackend::operator=(DBusBackend&& other) noexcept
     if (this != &other) {
         shutdown();
         m_listeners = std::move(other.m_listeners);
+        m_awake = std::move(other.m_awake);
         m_conn = std::exchange(other.m_conn, nullptr);
         m_initialized = std::exchange(other.m_initialized, false);
         m_takes_broken_pipe = std::exchange(other.m_takes_broken_pipe, false);
@@ -501,6 +532,7 @@ void DBusBackend::shutdown()
         return;
     }
 
+    m_awake.reset();
     dbus_connection_close(m_conn);
     dbus_connection_unref(m_conn);
     m_conn = nullptr;
@@ -508,6 +540,63 @@ void DBusBackend::shutdown()
 
     MF_INFO(Journal::Component::Core, Journal::Context::API,
         "DBusBackend shutdown");
+}
+
+// =============================================================================
+// Staying awake
+// =============================================================================
+
+bool DBusBackend::keep_awake(const std::string& reason)
+{
+    if (!m_initialized) {
+        return false;
+    }
+    if (m_awake) {
+        return true;
+    }
+
+    DBusMessage* call = dbus_message_new_method_call(
+        k_portal_service, k_portal_path, k_inhibit_iface, "Inhibit");
+    if (!call) {
+        return false;
+    }
+
+    const char* parent = "";
+    DBusMessageIter args, opts;
+    dbus_message_iter_init_append(call, &args);
+    dbus_message_iter_append_basic(&args, DBUS_TYPE_STRING, static_cast<const void*>(&parent));
+    dbus_message_iter_append_basic(&args, DBUS_TYPE_UINT32, &k_inhibit_idle);
+    dbus_message_iter_open_container(&args, DBUS_TYPE_ARRAY, "{sv}", &opts);
+    append_string_variant(opts, "reason", reason.c_str());
+    dbus_message_iter_close_container(&args, &opts);
+
+    DBusError err;
+    dbus_error_init(&err);
+    DBusMessage* reply = dbus_connection_send_with_reply_and_block(m_conn, call, 5000, &err);
+    dbus_message_unref(call);
+
+    if (!reply) {
+        MF_ERROR(Journal::Component::Core, Journal::Context::API,
+            "DBusBackend: portal inhibit failed: {}",
+            dbus_error_is_set(&err) ? err.message : "no reply");
+        dbus_error_free(&err);
+        return false;
+    }
+
+    DBusMessageIter result;
+    if (dbus_message_iter_init(reply, &result)
+        && dbus_message_iter_get_arg_type(&result) == DBUS_TYPE_OBJECT_PATH) {
+        const char* request_path = nullptr;
+        dbus_message_iter_get_basic(&result, static_cast<void*>(&request_path));
+        m_awake = std::make_unique<Awake>(m_conn, request_path);
+    }
+    dbus_message_unref(reply);
+    return m_awake != nullptr;
+}
+
+void DBusBackend::allow_sleep()
+{
+    m_awake.reset();
 }
 
 // =============================================================================

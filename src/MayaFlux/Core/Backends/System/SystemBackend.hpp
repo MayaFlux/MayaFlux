@@ -65,8 +65,9 @@ using FilesDialogCallback = std::function<void(FilesDialogResult)>;
  *
  * Lifecycle is minimal: initialize() acquires any persistent platform
  * resource (e.g. a D-Bus session connection); shutdown() releases it.
- * Dialog operations are self-contained. Listening for a SystemMessage is
- * what lasts, from watch() to unwatch(), and needs no initialize().
+ * Dialog operations are self-contained. Two things last: listening for a
+ * SystemMessage, from watch() to unwatch(), which needs no initialize(), and
+ * staying awake, from keep_awake() to allow_sleep() or shutdown().
  *
  * All dialog operations are non-blocking at the interface level.
  * The callback is invoked exactly once per call, on whichever thread
@@ -133,6 +134,25 @@ public:
      * message's own callback.
      */
     virtual void pass_on(SystemMessage message) = 0;
+
+    /**
+     * @brief Ask the OS not to put the machine or its screen to sleep for being
+     *        idle, until allow_sleep().
+     *
+     * A sleep the user asks for is not held off. A hold already taken is kept
+     * with its first reason. Not to be called while allow_sleep() runs.
+     *
+     * @param reason A short line saying why, shown where the OS lists what
+     *               keeps it awake.
+     * @return True if the OS took the request. False before initialize() and
+     *         where the desktop has no way to ask.
+     */
+    virtual bool keep_awake(const std::string& reason) = 0;
+
+    /**
+     * @brief Give up what keep_awake() took. Does nothing when nothing is held.
+     */
+    virtual void allow_sleep() = 0;
 
     /**
      * @brief Present a native open-file dialog.

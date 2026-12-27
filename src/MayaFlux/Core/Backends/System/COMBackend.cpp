@@ -372,6 +372,25 @@ struct COMBackend::Listener {
     }
 };
 
+struct COMBackend::Awake {
+    HANDLE request;
+
+    explicit Awake(HANDLE held)
+        : request(held)
+    {
+    }
+
+    Awake(const Awake&) = delete;
+    Awake& operator=(const Awake&) = delete;
+
+    ~Awake()
+    {
+        PowerClearRequest(request, PowerRequestDisplayRequired);
+        PowerClearRequest(request, PowerRequestSystemRequired);
+        CloseHandle(request);
+    }
+};
+
 COMBackend::COMBackend() = default;
 COMBackend::COMBackend(COMBackend&&) noexcept = default;
 COMBackend& COMBackend::operator=(COMBackend&&) noexcept = default;
@@ -440,9 +459,52 @@ void COMBackend::shutdown()
     if (!m_initialized) {
         return;
     }
+    m_awake.reset();
     m_initialized = false;
     MF_INFO(Journal::Component::Core, Journal::Context::API,
         "COMBackend shutdown");
+}
+
+// =============================================================================
+// Staying awake
+// =============================================================================
+
+bool COMBackend::keep_awake(const std::string& reason)
+{
+    if (!m_initialized) {
+        return false;
+    }
+    if (m_awake) {
+        return true;
+    }
+
+    std::wstring why = to_wide(reason);
+    REASON_CONTEXT context {};
+    context.Version = POWER_REQUEST_CONTEXT_VERSION;
+    context.Flags = POWER_REQUEST_CONTEXT_SIMPLE_STRING;
+    context.Reason.SimpleReasonString = why.data();
+
+    const HANDLE request = PowerCreateRequest(&context);
+    if (request == INVALID_HANDLE_VALUE) {
+        MF_ERROR(Journal::Component::Core, Journal::Context::API,
+            "COMBackend: PowerCreateRequest failed: {}", GetLastError());
+        return false;
+    }
+
+    m_awake = std::make_unique<Awake>(request);
+    if (!PowerSetRequest(request, PowerRequestSystemRequired)
+        || !PowerSetRequest(request, PowerRequestDisplayRequired)) {
+        MF_ERROR(Journal::Component::Core, Journal::Context::API,
+            "COMBackend: PowerSetRequest failed: {}", GetLastError());
+        m_awake.reset();
+        return false;
+    }
+    return true;
+}
+
+void COMBackend::allow_sleep()
+{
+    m_awake.reset();
 }
 
 // =============================================================================

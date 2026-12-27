@@ -46,6 +46,31 @@ MAYAFLUX_API bool watch(Core::SystemMessage message, std::function<void()> on_me
 MAYAFLUX_API void unwatch(Core::SystemMessage message);
 
 /**
+ * @brief Ask the OS not to put the machine or its screen to sleep for being
+ *        idle, until allow_sleep() or shutdown().
+ *
+ * For a long recording or a show nobody touches. A sleep the user asks for,
+ * by closing the lid or choosing Sleep, still happens. Needs initialize(),
+ * which Engine::Start() does. A second call keeps the first hold. Not to be
+ * called while allow_sleep() runs.
+ *
+ * @code
+ * Portal::System::keep_awake("Recording");
+ * @endcode
+ *
+ * @param reason A short line saying why, shown where the OS lists what keeps
+ *               it awake.
+ * @return True if the OS took the request. False before initialize() and
+ *         where the desktop has no way to ask.
+ */
+MAYAFLUX_API bool keep_awake(const std::string& reason);
+
+/**
+ * @brief Give up what keep_awake() took. Does nothing when nothing is held.
+ */
+MAYAFLUX_API void allow_sleep();
+
+/**
  * @brief Initialize Portal::System.
  *
  * Must be called before any Portal::System free functions are used.
