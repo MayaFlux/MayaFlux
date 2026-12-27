@@ -18,7 +18,7 @@ foreach(file ${CRITICAL_CMAKE_FILES})
     endif()
 endforeach()
 
-project(MayaFlux VERSION 0.6.0)
+project(MayaFlux VERSION 0.6.1)
 
 include(compiler_config)
 include(defines)

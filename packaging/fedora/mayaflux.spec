@@ -1,5 +1,5 @@
 Name:           mayaflux
-Version:        0.6.0
+Version:        0.6.1
 Release:        1%{?dist}
 Summary:        Modern C++ framework for real-time graphics and audio with JIT compilation
 
@@ -187,6 +187,9 @@ if [ $1 -eq 0 ]; then
 fi
 
 %changelog
+* Sun Dec 27 2026 MayaFlux Collective <mayafluxcollective@proton.me> - 0.6.1-1
+- Patch release 0.6.1
+
 * Sat Dec 12 2026 MayaFlux Collective <mayafluxcollective@proton.me> - 0.6.0-1
 - Stable release 0.6.0
 - Full source build with C++23 support

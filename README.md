@@ -155,7 +155,7 @@ The project is under active development. Published releases provide a starting p
 
 ## Looking ahead
 
-MayaFlux 0.6.0 is the feature cutoff on the way to 1.0. It was built on three things: hardening the existing systems across the board, using the full capacity of the libraries and formats already supported, and extending existing systems so they meet each other instead of adding parallel new ones. The [release notes](https://github.com/MayaFlux/MayaFlux/releases) describe each.
+MayaFlux 0.6.0 is the feature cutoff on the way to 1.0. It was built on three things: hardening the existing systems across the board, using the full capacity of the libraries and formats already supported, and extending existing systems so they meet each other instead of adding parallel new ones. The [release notes](https://github.com/MayaFlux/MayaFlux/releases) describe each. 0.6.1 is its patch release.
 
 This release is meant to be used and reported on. Bugs found in practice shape what comes next, and the path toward MayaFlux 1.0 will concentrate on making the existing systems more dependable, accessible, and expressive: tests, tutorials, documentation, and the refinement that follows from actual use.
 
