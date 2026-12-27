@@ -10,6 +10,42 @@
 
 #include <csignal>
 
+namespace {
+
+dispatch_queue_t terminate_queue()
+{
+    static dispatch_queue_t queue = dispatch_queue_create("mayaflux.terminate", DISPATCH_QUEUE_SERIAL);
+    return queue;
+}
+
+/** @brief Who hears a termination request. Touched only on terminate_queue(). */
+std::function<void()> s_on_terminate;
+const void* s_terminate_owner { nullptr };
+
+}
+
+/**
+ * @brief Answers Cmd-Q, Dock quit and logout where the program has no delegate
+ *        of its own. With a listener the request is cancelled and reported, so
+ *        that the engine can end before the process does.
+ */
+@interface MFTerminationDelegate : NSObject <NSApplicationDelegate>
+@end
+
+@implementation MFTerminationDelegate
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication*)sender
+{
+    __block BOOL heard = NO;
+    dispatch_sync(terminate_queue(), ^{
+        if (s_on_terminate) {
+            heard = YES;
+            s_on_terminate();
+        }
+    });
+    return heard ? NSTerminateCancel : NSTerminateNow;
+}
+@end
+
 namespace MayaFlux::Core {
 
 namespace {
@@ -25,6 +61,43 @@ namespace {
 
     /** @brief For each message, the signal last heard, or 0. Read by pass_on(). */
     std::array<std::atomic<int>, Reflect::enum_count<SystemMessage>()> s_last_heard {};
+
+    /** @brief Whether a termination request has been heard. Read by pass_on(). */
+    std::atomic<bool> s_terminate_heard { false };
+
+    /**
+     * @brief Give the application the delegate that answers termination and,
+     *        where it has no menu, one whose Quit item makes Cmd-Q do anything.
+     *        What the program already set is left alone.
+     */
+    void install_termination_hooks()
+    {
+        static MFTerminationDelegate* const delegate = [[MFTerminationDelegate alloc] init];
+
+        auto install = ^{
+            @autoreleasepool {
+                NSApplication* app = [NSApplication sharedApplication];
+                if (!app.delegate) {
+                    app.delegate = delegate;
+                }
+                if (!app.mainMenu) {
+                    NSMenu* bar = [[[NSMenu alloc] init] autorelease];
+                    NSMenuItem* entry = [[[NSMenuItem alloc] init] autorelease];
+                    NSMenu* menu = [[[NSMenu alloc] init] autorelease];
+                    [menu addItemWithTitle:@"Quit" action:@selector(terminate:) keyEquivalent:@"q"];
+                    entry.submenu = menu;
+                    [bar addItem:entry];
+                    app.mainMenu = bar;
+                }
+            }
+        };
+
+        if ([NSThread isMainThread]) {
+            install();
+        } else {
+            dispatch_async(dispatch_get_main_queue(), install);
+        }
+    }
 
     void absorb_broken_pipe(int /*signal_number*/) { }
 
@@ -86,8 +159,8 @@ namespace {
         const std::vector<SystemFileFilter>& filters,
         const std::filesystem::path& start_dir)
     {
-        if (!NSApp) {
-            [NSApplication sharedApplication];
+        [NSApplication sharedApplication];
+        if (NSApp.activationPolicy == NSApplicationActivationPolicyProhibited) {
             [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
             [NSApp finishLaunching];
         }
@@ -151,8 +224,8 @@ namespace {
         const std::vector<SystemFileFilter>& filters,
         const std::filesystem::path& start_dir)
     {
-        if (!NSApp) {
-            [NSApplication sharedApplication];
+        [NSApplication sharedApplication];
+        if (NSApp.activationPolicy == NSApplicationActivationPolicyProhibited) {
             [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
             [NSApp finishLaunching];
         }
@@ -218,6 +291,7 @@ struct NSBackend::Listener {
     dispatch_queue_t queue { dispatch_queue_create("mayaflux.system", DISPATCH_QUEUE_SERIAL) };
     std::array<dispatch_source_t, k_signal_messages.size()> sources {};
     std::array<struct sigaction, k_signal_messages.size()> previous_actions {};
+    bool owns_termination {};
 
     Listener() = default;
     Listener(const Listener&) = delete;
@@ -225,6 +299,15 @@ struct NSBackend::Listener {
 
     ~Listener()
     {
+        if (owns_termination) {
+            dispatch_sync(terminate_queue(), ^{
+                if (s_terminate_owner == this) {
+                    s_on_terminate = nullptr;
+                    s_terminate_owner = nullptr;
+                }
+            });
+        }
+
         for (size_t i = 0; i < k_signal_messages.size(); ++i) {
             if (sources[i]) {
                 dispatch_source_cancel(sources[i]);
@@ -313,6 +396,30 @@ bool NSBackend::watch(SystemMessage message, std::function<void()> on_message)
         heard = true;
     }
 
+    if (message == SystemMessage::QUIT) {
+        const void* owner = listener.get();
+        __block bool claimed = false;
+
+        dispatch_sync(terminate_queue(), ^{
+            if (s_terminate_owner) {
+                return;
+            }
+            s_terminate_heard.store(false);
+            s_terminate_owner = owner;
+            s_on_terminate = [on_message] {
+                s_terminate_heard.store(true);
+                on_message();
+            };
+            claimed = true;
+        });
+
+        if (claimed) {
+            listener->owns_termination = true;
+            install_termination_hooks();
+            heard = true;
+        }
+    }
+
     if (heard) {
         m_listeners[message] = std::move(listener);
     }
@@ -327,8 +434,14 @@ void NSBackend::unwatch(SystemMessage message)
 void NSBackend::pass_on(SystemMessage message)
 {
     const int heard = s_last_heard[static_cast<size_t>(message)].exchange(0);
+    const bool terminating = message == SystemMessage::QUIT && s_terminate_heard.exchange(false);
     unwatch(message);
-    if (heard != 0) {
+
+    if (terminating) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [NSApp terminate:nil];
+        });
+    } else if (heard != 0) {
         ::raise(heard);
     }
 }

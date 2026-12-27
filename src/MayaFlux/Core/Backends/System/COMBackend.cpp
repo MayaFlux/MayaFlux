@@ -8,6 +8,8 @@
 #include <windows.h>
 #include <shobjidl_core.h>
 
+#include <future>
+
 #ifdef ERROR
 #undef ERROR
 #endif
@@ -27,10 +29,27 @@ namespace {
      *        handler is given nothing else to find it by.
      */
     std::array<std::atomic<const std::function<void()>*>, Reflect::enum_count<SystemMessage>()> s_listening {};
-    std::atomic<uint32_t> s_console_callers { 0 };
+    std::atomic<uint32_t> s_callers { 0 };
 
     /** @brief For each message, whether a console event has carried it. Read by pass_on(). */
     std::array<std::atomic<bool>, Reflect::enum_count<SystemMessage>()> s_heard {};
+
+    /**
+     * @brief Call whoever listens for @p message.
+     * @return True if someone does.
+     */
+    bool report(SystemMessage message)
+    {
+        s_callers.fetch_add(1);
+        const auto* on_message = s_listening[static_cast<size_t>(message)].load();
+        if (on_message) {
+            s_heard[static_cast<size_t>(message)].store(true);
+            (*on_message)();
+        }
+        s_callers.fetch_sub(1);
+        s_callers.notify_all();
+        return on_message != nullptr;
+    }
 
     /**
      * @brief Console control handler. It does not return from a close event,
@@ -40,24 +59,79 @@ namespace {
     {
         bool handled {};
         for (const auto& [event, message] : k_console_messages) {
-            if (event != type) {
-                continue;
+            if (event == type) {
+                handled = report(message) || handled;
             }
-            s_console_callers.fetch_add(1);
-            const auto* on_message = s_listening[static_cast<size_t>(message)].load();
-            if (on_message) {
-                s_heard[static_cast<size_t>(message)].store(true);
-                (*on_message)();
-                handled = true;
-            }
-            s_console_callers.fetch_sub(1);
-            s_console_callers.notify_all();
         }
 
         if (handled && type == CTRL_CLOSE_EVENT) {
             Sleep(INFINITE);
         }
         return handled ? TRUE : FALSE;
+    }
+
+    constexpr const wchar_t* k_session_window_class = L"MayaFluxSessionWindow";
+
+    /**
+     * @brief Hears logoff and shutdown. As with a console close, it does not
+     *        return from an end it has reported, or the process would go first.
+     */
+    LRESULT CALLBACK session_window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+    {
+        if (message == WM_QUERYENDSESSION) {
+            return TRUE;
+        }
+        if (message == WM_ENDSESSION) {
+            if (wparam && report(SystemMessage::QUIT)) {
+                Sleep(INFINITE);
+            }
+            return 0;
+        }
+        return DefWindowProcW(window, message, wparam, lparam);
+    }
+
+    /**
+     * @brief Make the one hidden window that hears the session end, on a thread
+     *        of its own. A process with user32 loaded gets no console logoff or
+     *        shutdown event, and a message only window gets no broadcast, so it
+     *        is a top level window. It lasts as long as the process.
+     */
+    void open_session_window()
+    {
+        static const bool opened = [] {
+            std::promise<void> ready;
+            auto waited = ready.get_future();
+
+            std::thread([ready = std::move(ready)]() mutable {
+                WNDCLASSEXW description {};
+                description.cbSize = sizeof(description);
+                description.lpfnWndProc = session_window_proc;
+                description.hInstance = GetModuleHandleW(nullptr);
+                description.lpszClassName = k_session_window_class;
+                RegisterClassExW(&description);
+
+                const HWND window = CreateWindowExW(0, k_session_window_class, L"", WS_OVERLAPPED,
+                    0, 0, 0, 0, nullptr, nullptr, description.hInstance, nullptr);
+                ready.set_value();
+                if (!window) {
+                    MF_ERROR(Journal::Component::Core, Journal::Context::API,
+                        "COMBackend: no session window, error {}", GetLastError());
+                    return;
+                }
+
+                MSG message {};
+                while (GetMessageW(&message, nullptr, 0, 0) > 0) {
+                    DispatchMessageW(&message);
+                }
+            }).detach();
+
+            return waited.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+        }();
+
+        if (!opened) {
+            MF_WARN(Journal::Component::Core, Journal::Context::API,
+                "COMBackend: the session window is slow to open");
+        }
     }
 
     /**
@@ -249,8 +323,8 @@ struct COMBackend::Listener {
             return;
         }
         SetConsoleCtrlHandler(report_console_event, FALSE);
-        for (auto inside = s_console_callers.load(); inside != 0; inside = s_console_callers.load()) {
-            s_console_callers.wait(inside);
+        for (auto inside = s_callers.load(); inside != 0; inside = s_callers.load()) {
+            s_callers.wait(inside);
         }
     }
 };
@@ -283,6 +357,10 @@ bool COMBackend::watch(SystemMessage message, std::function<void()> on_message)
         MF_ERROR(Journal::Component::Core, Journal::Context::API,
             "COMBackend: SetConsoleCtrlHandler failed, error {}", GetLastError());
         return false;
+    }
+
+    if (message == SystemMessage::QUIT) {
+        open_session_window();
     }
 
     m_listeners[message] = std::move(listener);

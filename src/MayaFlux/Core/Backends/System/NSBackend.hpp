@@ -16,7 +16,10 @@ namespace MayaFlux::Core {
  * The result is delivered via callback before returning to the caller.
  *
  * Messages arrive through dispatch signal sources on a queue of their own, so
- * no run loop is needed to deliver them. From initialize() to shutdown() a
+ * no run loop is needed to deliver them. Listening for QUIT also answers
+ * Cmd-Q, Dock quit and logout, as the application delegate, when the program
+ * has set none. Such a request is cancelled, so a logout stops until the
+ * program has ended. From initialize() to shutdown() a
  * SIGPIPE left at its default is caught.
  *
  * Implementation lives in NSBackend.mm (Objective-C++) to access AppKit.

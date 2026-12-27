@@ -15,7 +15,8 @@ namespace MayaFlux::Core {
  * dialog is modal and blocks until the user completes or dismisses it.
  * The result is delivered via callback before the thread exits.
  *
- * Messages arrive as console control events. Windows ends the
+ * Messages arrive as console control events, and logoff and shutdown through a
+ * hidden window on a thread of its own. Windows ends the
  * process when a console close handler returns, so after reporting one the
  * handler stays put until the program exits, for as long as Windows allows.
  *

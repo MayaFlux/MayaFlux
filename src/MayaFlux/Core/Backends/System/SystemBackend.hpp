@@ -19,7 +19,7 @@ enum class SystemDialogError : uint8_t {
  * @brief What the OS tells a process that carries nothing and expects no answer.
  */
 enum class SystemMessage : uint8_t {
-    QUIT, ///< Asked to end: SIGINT, SIGTERM and SIGHUP; on Windows Ctrl-C, Ctrl-Break and console close.
+    QUIT, ///< Asked to end: SIGINT, SIGTERM and SIGHUP; on macOS also Cmd-Q, Dock quit and logout; on Windows Ctrl-C, Ctrl-Break, console close, logoff and shutdown.
     USER1, ///< SIGUSR1, for the program's own use. Not on Windows.
     USER2, ///< SIGUSR2, for the program's own use. Not on Windows.
     RESUMED, ///< SIGCONT: the process was stopped and runs again. Not on Windows.
