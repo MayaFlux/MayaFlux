@@ -214,6 +214,7 @@ bool Engine::watch_quit()
 void Engine::on_quit()
 {
     if (m_awaiting.load(std::memory_order_acquire) > 0) {
+        m_released_by_quit.store(true, std::memory_order_release);
         request_shutdown();
         return;
     }
@@ -247,7 +248,8 @@ void Engine::await_shutdown()
 #endif
 
     if (listens) {
-        if (m_system_backend) {
+        const bool by_quit = m_released_by_quit.exchange(false, std::memory_order_acq_rel);
+        if (m_system_backend && (by_quit || !m_is_initialized)) {
             m_system_backend->unwatch(SystemMessage::QUIT);
         }
         m_listening.store(false, std::memory_order_release);

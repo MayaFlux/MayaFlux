@@ -181,8 +181,9 @@ public:
      *
      * Init() must be called first to prepare all components.
      *
-     * From here to End() the engine hears the OS asking the process to quit.
-     * While a thread is in await_shutdown() that releases it. With none, the
+     * From here to End() the engine hears the OS asking the process to quit,
+     * until such a request has ended a wait in await_shutdown().
+     * While a thread is in await_shutdown() a request releases it. With none, the
      * engine is ended, the persistent store released and the journal shut down,
      * and the request then takes the course it would have taken unheard.
      */
@@ -390,6 +391,10 @@ public:
      * While it blocks it also listens for the OS asking the process to quit,
      * through the engine's system backend. On macOS it runs the CFRunLoop,
      * which AppKit needs, and should be called on the main thread.
+     *
+     * A wait the OS ended stops listening, so a second request takes its own
+     * course and can end a slow shutdown. A wait ended by request_shutdown()
+     * leaves a started engine listening until End().
      */
     void await_shutdown();
 
@@ -424,6 +429,7 @@ private:
     std::atomic<bool> m_should_shutdown { false };
     std::atomic<bool> m_listening { false }; ///< Held by the one await_shutdown() that listens for QUIT
     std::atomic<uint32_t> m_awaiting { 0 }; ///< Threads inside await_shutdown()
+    std::atomic<bool> m_released_by_quit { false }; ///< The OS, not the program, ended the wait in progress
     std::atomic<bool> m_quitting { false }; ///< A quit with no waiter is being carried out
     std::atomic<bool> m_ending { false }; ///< Held by the thread inside End()
     std::atomic<std::thread::id> m_ender {}; ///< Which thread that is
