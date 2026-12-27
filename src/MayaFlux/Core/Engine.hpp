@@ -26,6 +26,7 @@ namespace MayaFlux::Core {
 
 class WindowManager;
 class InputManager;
+class SystemBackend;
 
 /**
  * @struct ConfigFileSchema
@@ -179,6 +180,12 @@ public:
      * - Enabling real-time audio I/O
      *
      * Init() must be called first to prepare all components.
+     *
+     * From here to End() the engine hears the OS asking the process to quit,
+     * until such a request has ended a wait in await_shutdown().
+     * While a thread is in await_shutdown() a request releases it. With none, the
+     * engine is ended, the persistent store released and the journal shut down,
+     * and the request then takes the course it would have taken unheard.
      */
     void Start();
 
@@ -188,6 +195,8 @@ public:
      * Temporarily halts processing activities:
      * - Pauses the audio stream
      * - Suspends task scheduler execution
+     * - Holds network delivery, leaving connections and listeners open
+     * - Closes MIDI input ports until Resume()
      * - Maintains all component state for later resumption
      */
     void Pause();
@@ -198,6 +207,8 @@ public:
      * Restarts all processing activities:
      * - Resumes the audio stream
      * - Reactivates task scheduler
+     * - Hands over the network data that arrived meanwhile
+     * - Reopens the MIDI ports Pause() closed
      * - Continues from the exact state when paused
      */
     void Resume();
@@ -210,6 +221,10 @@ public:
      * - Stops and closes audio streams
      * - Releases all resources and buffers
      * - Resets components to uninitialized state
+     *
+     * A call from another thread while one is running waits for it to finish, so
+     * it must not come from a thread End() itself waits on, such as one running a
+     * subsystem's stop(). A repeated call on the same thread returns at once.
      */
     void End();
 
@@ -371,21 +386,23 @@ public:
     }
 
     /**
-     * @brief Blocks until shutdown is requested (main thread event loop)
+     * @brief Blocks until a shutdown is requested after the call began
      *
-     * Pumps platform-specific events on the main thread and waits for shutdown.
-     * On macOS: Runs CFRunLoop to service the main dispatch queue (required for AppKit)
-     * On other platforms: Simple blocking wait for user input
+     * While it blocks it also listens for the OS asking the process to quit,
+     * through the engine's system backend. On macOS it runs the CFRunLoop,
+     * which AppKit needs, and should be called on the main thread.
      *
-     * Should be called on the main thread after Start().
+     * A wait the OS ended stops listening, so a second request takes its own
+     * course and can end a slow shutdown. A wait ended by request_shutdown()
+     * leaves a started engine listening until End().
      */
     void await_shutdown();
 
     /**
      * @brief Request shutdown from any thread
      *
-     * Signals the event loop to exit. Thread-safe.
-     * Call this to gracefully terminate await_shutdown().
+     * Releases an await_shutdown() that is waiting. Thread-safe. A request made
+     * before a wait began does not end that wait.
      */
     void request_shutdown();
 
@@ -410,6 +427,13 @@ private:
     bool m_is_initialized {};
 
     std::atomic<bool> m_should_shutdown { false };
+    std::atomic<bool> m_listening { false }; ///< Held by the one await_shutdown() that listens for QUIT
+    std::atomic<uint32_t> m_awaiting { 0 }; ///< Threads inside await_shutdown()
+    std::atomic<bool> m_released_by_quit { false }; ///< The OS, not the program, ended the wait in progress
+    std::atomic<bool> m_quitting { false }; ///< A quit with no waiter is being carried out
+    std::atomic<bool> m_ending { false }; ///< Held by the thread inside End()
+    std::atomic<std::thread::id> m_ender {}; ///< Which thread that is
+    std::atomic<uint64_t> m_shutdown_requests { 0 }; ///< Calls to request_shutdown(); await_shutdown() waits for it to move
 
     //-------------------------------------------------------------------------
     // Core Components
@@ -424,15 +448,27 @@ private:
     std::shared_ptr<InputManager> m_input_manager; ///< Input manager (HID/MIDI/etc.)
     std::shared_ptr<IO::IOManager> m_io_manager; ///< IO manager for video/audio loading and dispatch
     std::unique_ptr<Kinesis::Stochastic::Stochastic> m_stochastic_engine; ///< Core stochastic engine for random generation
+    std::shared_ptr<SystemBackend> m_system_backend; ///< Hears quit requests; shared with Portal::System once started
 
     /**
      * @brief Stops subsystems while servicing required main thread work on macOS.
      */
     void stop_subsystems();
 
+    /** @brief The body of End(), run by one thread at a time. */
+    void teardown();
+
+    /** @brief Listen for QUIT, replacing any callback the backend held for it. */
+    bool watch_quit();
+
+    /** @brief Release the waiter, or with none, carry the quit out. */
+    void on_quit();
+
 #ifdef MAYAFLUX_PLATFORM_MACOS
-    void run_macos_event_loop();
+    void run_macos_event_loop(uint64_t seen);
 #endif
+
+    std::jthread m_quit_thread; ///< Carries out a quit nobody waits for; last, so it is joined first
 };
 
 } // namespace MayaFlux::Core

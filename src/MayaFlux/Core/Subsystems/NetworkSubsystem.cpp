@@ -121,6 +121,7 @@ void NetworkSubsystem::start()
     });
 
     m_running.store(true);
+    m_paused.store(false);
 
     MF_INFO(Journal::Component::Core, Journal::Context::Init,
         "Network Subsystem started");
@@ -128,7 +129,13 @@ void NetworkSubsystem::start()
 
 void NetworkSubsystem::pause()
 {
-    stop();
+    if (!m_running.load()) {
+        return;
+    }
+
+    m_running.store(false);
+    m_paused.store(true);
+    halt_io();
 }
 
 void NetworkSubsystem::resume()
@@ -138,11 +145,12 @@ void NetworkSubsystem::resume()
 
 void NetworkSubsystem::stop()
 {
-    if (!m_running.load()) {
+    if (!m_running.load() && !m_paused.load()) {
         return;
     }
 
     m_running.store(false);
+    m_paused.store(false);
 
     {
         std::shared_lock lock(m_backends_mutex);
@@ -155,6 +163,14 @@ void NetworkSubsystem::stop()
         Portal::Network::stop();
     }
 
+    halt_io();
+
+    MF_INFO(Journal::Component::Core, Journal::Context::Shutdown,
+        "Network Subsystem stopped");
+}
+
+void NetworkSubsystem::halt_io()
+{
     m_work_guard.reset();
     m_io_context->stop();
 
@@ -164,9 +180,6 @@ void NetworkSubsystem::stop()
     }
 
     m_io_context->restart();
-
-    MF_INFO(Journal::Component::Core, Journal::Context::Shutdown,
-        "Network Subsystem stopped");
 }
 
 void NetworkSubsystem::shutdown()

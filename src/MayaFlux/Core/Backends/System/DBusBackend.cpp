@@ -3,6 +3,12 @@
 #include "DBusBackend.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
+#include "MayaFlux/Transitive/Reflect/EnumReflect.hpp"
+
+#include <csignal>
+#include <poll.h>
+#include <sys/eventfd.h>
+#include <unistd.h>
 
 #if __has_include(<dbus/dbus.h>)
 #include <dbus/dbus.h>
@@ -21,6 +27,83 @@ namespace {
     constexpr const char* k_portal_iface = "org.freedesktop.portal.FileChooser";
     constexpr const char* k_request_iface = "org.freedesktop.portal.Request";
     constexpr const char* k_signal_response = "Response";
+    constexpr const char* k_inhibit_iface = "org.freedesktop.portal.Inhibit";
+    constexpr dbus_uint32_t k_inhibit_idle = 8;
+
+    constexpr std::array<std::pair<int, SystemMessage>, 6> k_signal_messages { {
+        { SIGINT, SystemMessage::QUIT },
+        { SIGTERM, SystemMessage::QUIT },
+        { SIGHUP, SystemMessage::QUIT },
+        { SIGUSR1, SystemMessage::USER1 },
+        { SIGUSR2, SystemMessage::USER2 },
+        { SIGCONT, SystemMessage::RESUMED },
+    } };
+
+    void absorb_broken_pipe(int /*signal_number*/) { }
+
+    /**
+     * @brief Catch SIGPIPE where nothing else handles it, so a write to a closed
+     *        pipe fails with EPIPE. Caught and not ignored, so that a program
+     *        started from this one gets the default back.
+     * @return True if this call installed the handler.
+     */
+    bool take_broken_pipe()
+    {
+        struct sigaction current {};
+        if (sigaction(SIGPIPE, nullptr, &current) != 0 || current.sa_handler != SIG_DFL) {
+            return false;
+        }
+        struct sigaction action {};
+        sigemptyset(&action.sa_mask);
+        action.sa_handler = absorb_broken_pipe;
+        action.sa_flags = SA_RESTART;
+        return sigaction(SIGPIPE, &action, nullptr) == 0;
+    }
+
+    void return_broken_pipe()
+    {
+        struct sigaction current {};
+        if (sigaction(SIGPIPE, nullptr, &current) == 0 && current.sa_handler == absorb_broken_pipe) {
+            struct sigaction original {};
+            sigemptyset(&original.sa_mask);
+            original.sa_handler = SIG_DFL;
+            sigaction(SIGPIPE, &original, nullptr);
+        }
+    }
+
+    /**
+     * @brief For each message, one more than the descriptor the signal handler
+     *        reports to, or 0 when nobody listens. A handler is given nothing
+     *        else to find its listener by.
+     */
+    std::array<std::atomic<int>, Reflect::enum_count<SystemMessage>()> s_listening {};
+    std::atomic<uint32_t> s_handlers_running { 0 };
+
+    /** @brief For each message, the signal last heard, or 0. Read by pass_on(). */
+    std::array<std::atomic<int>, Reflect::enum_count<SystemMessage>()> s_last_heard {};
+
+    void count_up(int fd)
+    {
+        const uint64_t one { 1 };
+        [[maybe_unused]] const auto written = ::write(fd, &one, sizeof(one));
+    }
+
+    void report_signal(int signal_number)
+    {
+        const int saved_errno = errno;
+        s_handlers_running.fetch_add(1);
+        for (const auto& [number, message] : k_signal_messages) {
+            if (number != signal_number) {
+                continue;
+            }
+            if (const int held = s_listening[static_cast<size_t>(message)].load(); held != 0) {
+                s_last_heard[static_cast<size_t>(message)].store(signal_number);
+                count_up(held - 1);
+            }
+        }
+        s_handlers_running.fetch_sub(1);
+        errno = saved_errno;
+    }
 
     void append_string_variant(DBusMessageIter& arr, const char* key, const char* value)
     {
@@ -46,6 +129,18 @@ namespace {
         const char* data = path.c_str();
         dbus_message_iter_append_fixed_array(&bytes, DBUS_TYPE_BYTE, &data, static_cast<int>(path.size() + 1));
         dbus_message_iter_close_container(&variant, &bytes);
+        dbus_message_iter_close_container(&entry, &variant);
+        dbus_message_iter_close_container(&arr, &entry);
+    }
+
+    void append_true_variant(DBusMessageIter& arr, const char* key)
+    {
+        DBusMessageIter entry, variant;
+        const dbus_bool_t value = TRUE;
+        dbus_message_iter_open_container(&arr, DBUS_TYPE_DICT_ENTRY, nullptr, &entry);
+        dbus_message_iter_append_basic(&entry, DBUS_TYPE_STRING, static_cast<const void*>(&key));
+        dbus_message_iter_open_container(&entry, DBUS_TYPE_VARIANT, "b", &variant);
+        dbus_message_iter_append_basic(&variant, DBUS_TYPE_BOOLEAN, &value);
         dbus_message_iter_close_container(&entry, &variant);
         dbus_message_iter_close_container(&arr, &entry);
     }
@@ -135,7 +230,7 @@ namespace {
      * Runs on a dedicated thread. Does not touch the backend's m_conn;
      * receives its own private connection pointer allocated per-call.
      */
-    void dispatch_loop(DBusConnection* conn, std::string request_path, FileDialogCallback callback)
+    void dispatch_loop(DBusConnection* conn, std::string request_path, FilesDialogCallback callback)
     {
         while (true) {
             const bool connected = dbus_connection_read_write(conn, 100);
@@ -175,7 +270,7 @@ namespace {
                 DBusMessageIter results;
                 dbus_message_iter_recurse(&iter, &results);
 
-                std::string chosen_path;
+                std::vector<std::filesystem::path> chosen;
 
                 while (dbus_message_iter_get_arg_type(&results) == DBUS_TYPE_DICT_ENTRY) {
                     DBusMessageIter kv;
@@ -190,7 +285,7 @@ namespace {
                         dbus_message_iter_recurse(&kv, &variant);
                         dbus_message_iter_recurse(&variant, &arr);
 
-                        if (dbus_message_iter_get_arg_type(&arr) == DBUS_TYPE_STRING) {
+                        while (dbus_message_iter_get_arg_type(&arr) == DBUS_TYPE_STRING) {
                             const char* uri = nullptr;
                             dbus_message_iter_get_basic(&arr, static_cast<void*>(&uri));
                             if (uri) {
@@ -198,8 +293,11 @@ namespace {
                                 if (sv.starts_with("file://")) {
                                     sv.remove_prefix(7);
                                 }
-                                chosen_path = percent_decode(sv);
+                                if (auto path = percent_decode(sv); !path.empty()) {
+                                    chosen.emplace_back(std::move(path));
+                                }
                             }
+                            dbus_message_iter_next(&arr);
                         }
                         break;
                     }
@@ -210,10 +308,10 @@ namespace {
                 dbus_connection_close(conn);
                 dbus_connection_unref(conn);
 
-                if (chosen_path.empty()) {
+                if (chosen.empty()) {
                     callback(std::unexpected(SystemDialogError::BackendError));
                 } else {
-                    callback(std::filesystem::path(chosen_path));
+                    callback(std::move(chosen));
                 }
                 return;
             }
@@ -228,15 +326,179 @@ namespace {
 // Lifecycle
 // =============================================================================
 
+struct DBusBackend::Listener {
+    SystemMessage message;
+    int fd;
+    std::array<std::optional<struct sigaction>, k_signal_messages.size()> previous_actions;
+    std::jthread thread;
+
+    Listener(SystemMessage listened_for, int listening_fd)
+        : message(listened_for)
+        , fd(listening_fd)
+    {
+    }
+
+    Listener(const Listener&) = delete;
+    Listener& operator=(const Listener&) = delete;
+
+    ~Listener()
+    {
+        for (size_t i = 0; i < k_signal_messages.size(); ++i) {
+            if (previous_actions[i]) {
+                sigaction(k_signal_messages[i].first, &*previous_actions[i], nullptr);
+            }
+        }
+        s_listening[static_cast<size_t>(message)].store(0);
+        while (s_handlers_running.load() != 0) {
+            std::this_thread::yield();
+        }
+        thread = {};
+        ::close(fd);
+    }
+};
+
+struct DBusBackend::Awake {
+    DBusConnection* connection;
+    std::string request;
+
+    Awake(DBusConnection* held_by, std::string request_path)
+        : connection(held_by)
+        , request(std::move(request_path))
+    {
+    }
+
+    Awake(const Awake&) = delete;
+    Awake& operator=(const Awake&) = delete;
+
+    ~Awake()
+    {
+        DBusMessage* close = dbus_message_new_method_call(
+            k_portal_service, request.c_str(), k_request_iface, "Close");
+        if (!close) {
+            return;
+        }
+        dbus_message_set_no_reply(close, TRUE);
+        dbus_connection_send(connection, close, nullptr);
+        dbus_connection_flush(connection);
+        dbus_message_unref(close);
+    }
+};
+
+DBusBackend::DBusBackend() = default;
+
+DBusBackend::DBusBackend(DBusBackend&& other) noexcept
+    : m_listeners(std::move(other.m_listeners))
+    , m_awake(std::move(other.m_awake))
+    , m_conn(std::exchange(other.m_conn, nullptr))
+    , m_initialized(std::exchange(other.m_initialized, false))
+    , m_takes_broken_pipe(std::exchange(other.m_takes_broken_pipe, false))
+{
+}
+
+DBusBackend& DBusBackend::operator=(DBusBackend&& other) noexcept
+{
+    if (this != &other) {
+        shutdown();
+        m_listeners = std::move(other.m_listeners);
+        m_awake = std::move(other.m_awake);
+        m_conn = std::exchange(other.m_conn, nullptr);
+        m_initialized = std::exchange(other.m_initialized, false);
+        m_takes_broken_pipe = std::exchange(other.m_takes_broken_pipe, false);
+    }
+    return *this;
+}
+
 DBusBackend::~DBusBackend()
 {
+    m_listeners.clear();
     shutdown();
+}
+
+bool DBusBackend::watch(SystemMessage message, std::function<void()> on_message)
+{
+    unwatch(message);
+
+    const int fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    if (fd < 0) {
+        MF_ERROR(Journal::Component::Core, Journal::Context::API,
+            "DBusBackend: eventfd failed, errno {}", errno);
+        return false;
+    }
+
+    int nobody { 0 };
+    if (!s_listening[static_cast<size_t>(message)].compare_exchange_strong(nobody, fd + 1)) {
+        ::close(fd);
+        return false;
+    }
+
+    s_last_heard[static_cast<size_t>(message)].store(0);
+    auto listener = std::make_unique<Listener>(message, fd);
+
+    listener->thread = std::jthread([fd, on_message = std::move(on_message)](const std::stop_token& stop) {
+        const std::stop_callback wake(stop, [fd] { count_up(fd); });
+        pollfd waited { .fd = fd, .events = POLLIN, .revents = 0 };
+
+        while (!stop.stop_requested()) {
+            if (::poll(&waited, 1, -1) < 0) {
+                if (errno == EINTR) {
+                    continue;
+                }
+                break;
+            }
+            uint64_t count {};
+            if (::read(fd, &count, sizeof(count)) == sizeof(count) && !stop.stop_requested()) {
+                on_message();
+            }
+        }
+    });
+
+    struct sigaction action {};
+    sigemptyset(&action.sa_mask);
+    action.sa_handler = report_signal;
+    action.sa_flags = SA_RESTART;
+
+    bool heard {};
+    for (size_t i = 0; i < k_signal_messages.size(); ++i) {
+        const auto [signal_number, carried] = k_signal_messages[i];
+        struct sigaction previous {};
+        if (carried != message || sigaction(signal_number, nullptr, &previous) != 0
+            || previous.sa_handler == SIG_IGN) {
+            continue;
+        }
+        if (sigaction(signal_number, &action, nullptr) == 0) {
+            listener->previous_actions[i] = previous;
+            heard = true;
+        }
+    }
+
+    if (heard) {
+        m_listeners[message] = std::move(listener);
+    }
+    return heard;
+}
+
+void DBusBackend::unwatch(SystemMessage message)
+{
+    m_listeners.erase(message);
+}
+
+void DBusBackend::pass_on(SystemMessage message)
+{
+    const int heard = s_last_heard[static_cast<size_t>(message)].exchange(0);
+    unwatch(message);
+    if (heard != 0) {
+        ::raise(heard);
+    }
 }
 
 bool DBusBackend::initialize()
 {
     if (m_initialized) {
         return true;
+    }
+
+    if (!m_takes_broken_pipe) {
+        m_takes_broken_pipe = take_broken_pipe();
     }
 
     DBusError err;
@@ -262,10 +524,15 @@ bool DBusBackend::initialize()
 
 void DBusBackend::shutdown()
 {
+    if (std::exchange(m_takes_broken_pipe, false)) {
+        return_broken_pipe();
+    }
+
     if (!m_initialized) {
         return;
     }
 
+    m_awake.reset();
     dbus_connection_close(m_conn);
     dbus_connection_unref(m_conn);
     m_conn = nullptr;
@@ -273,6 +540,63 @@ void DBusBackend::shutdown()
 
     MF_INFO(Journal::Component::Core, Journal::Context::API,
         "DBusBackend shutdown");
+}
+
+// =============================================================================
+// Staying awake
+// =============================================================================
+
+bool DBusBackend::keep_awake(const std::string& reason)
+{
+    if (!m_initialized) {
+        return false;
+    }
+    if (m_awake) {
+        return true;
+    }
+
+    DBusMessage* call = dbus_message_new_method_call(
+        k_portal_service, k_portal_path, k_inhibit_iface, "Inhibit");
+    if (!call) {
+        return false;
+    }
+
+    const char* parent = "";
+    DBusMessageIter args, opts;
+    dbus_message_iter_init_append(call, &args);
+    dbus_message_iter_append_basic(&args, DBUS_TYPE_STRING, static_cast<const void*>(&parent));
+    dbus_message_iter_append_basic(&args, DBUS_TYPE_UINT32, &k_inhibit_idle);
+    dbus_message_iter_open_container(&args, DBUS_TYPE_ARRAY, "{sv}", &opts);
+    append_string_variant(opts, "reason", reason.c_str());
+    dbus_message_iter_close_container(&args, &opts);
+
+    DBusError err;
+    dbus_error_init(&err);
+    DBusMessage* reply = dbus_connection_send_with_reply_and_block(m_conn, call, 5000, &err);
+    dbus_message_unref(call);
+
+    if (!reply) {
+        MF_ERROR(Journal::Component::Core, Journal::Context::API,
+            "DBusBackend: portal inhibit failed: {}",
+            dbus_error_is_set(&err) ? err.message : "no reply");
+        dbus_error_free(&err);
+        return false;
+    }
+
+    DBusMessageIter result;
+    if (dbus_message_iter_init(reply, &result)
+        && dbus_message_iter_get_arg_type(&result) == DBUS_TYPE_OBJECT_PATH) {
+        const char* request_path = nullptr;
+        dbus_message_iter_get_basic(&result, static_cast<void*>(&request_path));
+        m_awake = std::make_unique<Awake>(m_conn, request_path);
+    }
+    dbus_message_unref(reply);
+    return m_awake != nullptr;
+}
+
+void DBusBackend::allow_sleep()
+{
+    m_awake.reset();
 }
 
 // =============================================================================
@@ -284,7 +608,22 @@ void DBusBackend::open_file(
     std::vector<SystemFileFilter> filters,
     std::filesystem::path start_dir)
 {
-    invoke_portal("OpenFile", std::move(callback), filters, start_dir, {});
+    invoke_portal("OpenFile", "Open File", nullptr, first_of(std::move(callback)), filters, start_dir, {});
+}
+
+void DBusBackend::open_files(
+    FilesDialogCallback callback,
+    std::vector<SystemFileFilter> filters,
+    std::filesystem::path start_dir)
+{
+    invoke_portal("OpenFile", "Open Files", "multiple", std::move(callback), filters, start_dir, {});
+}
+
+void DBusBackend::open_folder(
+    FileDialogCallback callback,
+    std::filesystem::path start_dir)
+{
+    invoke_portal("OpenFile", "Open Folder", "directory", first_of(std::move(callback)), {}, start_dir, {});
 }
 
 void DBusBackend::save_file(
@@ -293,12 +632,14 @@ void DBusBackend::save_file(
     std::vector<SystemFileFilter> filters,
     std::filesystem::path start_dir)
 {
-    invoke_portal("SaveFile", std::move(callback), filters, start_dir, suggested_name);
+    invoke_portal("SaveFile", "Save File", nullptr, first_of(std::move(callback)), filters, start_dir, suggested_name);
 }
 
 void DBusBackend::invoke_portal(
     const char* method,
-    FileDialogCallback callback,
+    const char* title,
+    const char* option,
+    FilesDialogCallback callback,
     const std::vector<SystemFileFilter>& filters,
     const std::filesystem::path& start_dir,
     const std::string& suggested) const
@@ -349,7 +690,6 @@ void DBusBackend::invoke_portal(
     }
 
     const char* parent = "";
-    const char* title = (std::string_view(method) == "SaveFile") ? "Save File" : "Open File";
 
     DBusMessageIter args, opts;
     dbus_message_iter_init_append(call_msg, &args);
@@ -362,6 +702,10 @@ void DBusBackend::invoke_portal(
     }
     if (!suggested.empty()) {
         append_string_variant(opts, "current_name", suggested.c_str());
+    }
+
+    if (option) {
+        append_true_variant(opts, option);
     }
 
     append_filters(opts, filters);

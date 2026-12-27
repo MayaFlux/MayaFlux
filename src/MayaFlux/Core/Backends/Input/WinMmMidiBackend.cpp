@@ -70,6 +70,16 @@ void WinMmMidiBackend::start()
             open_device(id);
     }
 
+    std::vector<uint32_t> reopen;
+    {
+        std::lock_guard lock(m_devices_mutex);
+        reopen.swap(m_closed_by_stop);
+    }
+    for (uint32_t id : reopen) {
+        if (!is_device_open(id))
+            open_device(id);
+    }
+
     m_running.store(true);
     MF_INFO(C, X, "WinMmMidiBackend started with {} open port(s)",
         get_open_devices().size());
@@ -89,6 +99,11 @@ void WinMmMidiBackend::stop()
     for (uint32_t id : to_close)
         close_device(id);
 
+    {
+        std::lock_guard lock(m_devices_mutex);
+        m_closed_by_stop = std::move(to_close);
+    }
+
     m_running.store(false);
     MF_INFO(C, X, "WinMmMidiBackend stopped");
 }
@@ -103,6 +118,7 @@ void WinMmMidiBackend::shutdown()
     {
         std::lock_guard lock(m_devices_mutex);
         m_enumerated_devices.clear();
+        m_closed_by_stop.clear();
     }
 
     m_initialized.store(false);
@@ -220,6 +236,7 @@ void WinMmMidiBackend::close_device(uint32_t device_id)
     std::shared_ptr<MIDIPortState> state;
     {
         std::lock_guard lock(m_devices_mutex);
+        std::erase(m_closed_by_stop, device_id);
         auto it = m_open_devices.find(device_id);
         if (it == m_open_devices.end())
             return;

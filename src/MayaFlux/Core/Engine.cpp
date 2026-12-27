@@ -1,6 +1,7 @@
 #include "Engine.hpp"
 
 #include "MayaFlux/Buffers/BufferManager.hpp"
+#include "MayaFlux/Core/Backends/System/SystemBackend.hpp"
 #include "MayaFlux/Core/Input/InputManager.hpp"
 #include "MayaFlux/Core/Windowing/WindowManager.hpp"
 #include "MayaFlux/IO/IOManager.hpp"
@@ -13,32 +14,14 @@
 #include "MayaFlux/Portal/System/System.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
+#include "MayaFlux/Transitive/Memory/Persist.hpp"
 
 #ifdef MAYAFLUX_PLATFORM_MACOS
 #include <CoreFoundation/CoreFoundation.h>
-#include <csignal>
 #include <future>
-#include <unistd.h>
-#endif
-
-#ifdef MAYAFLUX_PLATFORM_WINDOWS
-#include "MayaFlux/Transitive/Parallel/Dispatch.hpp"
-#endif
-
-#ifdef MAYAFLUX_PLATFORM_LINUX
-#include <csignal>
-#include <pthread.h>
 #endif
 
 namespace MayaFlux::Core {
-
-namespace {
-#ifdef MAYAFLUX_PLATFORM_WINDOWS
-    HANDLE s_shutdown_event { nullptr };
-#elif !defined(MAYAFLUX_PLATFORM_MACOS)
-    std::atomic<pthread_t> s_await_thread { 0 };
-#endif
-}
 
 //-------------------------------------------------------------------------
 // Initialization and Lifecycle
@@ -46,6 +29,7 @@ namespace {
 
 Engine::Engine()
     : m_stochastic_engine(new Kinesis::Stochastic::Stochastic(Kinesis::Stochastic::Algorithm::UNIFORM))
+    , m_system_backend(Portal::System::create_backend())
 {
 }
 
@@ -69,7 +53,11 @@ Engine::Engine(Engine&& other) noexcept
     , m_input_manager(std::move(other.m_input_manager))
     , m_io_manager(std::move(other.m_io_manager))
     , m_stochastic_engine(std::move(other.m_stochastic_engine))
+    , m_system_backend(std::move(other.m_system_backend))
 {
+    if (m_system_backend) {
+        m_system_backend->unwatch(SystemMessage::QUIT);
+    }
     other.m_is_initialized = false;
     other.m_is_paused = false;
 }
@@ -91,6 +79,10 @@ Engine& Engine::operator=(Engine&& other) noexcept
         m_input_manager = std::move(other.m_input_manager);
         m_io_manager = std::move(other.m_io_manager);
         m_stochastic_engine = std::move(other.m_stochastic_engine);
+        m_system_backend = std::move(other.m_system_backend);
+        if (m_system_backend) {
+            m_system_backend->unwatch(SystemMessage::QUIT);
+        }
 
         m_is_initialized = other.m_is_initialized;
         m_is_paused = other.m_is_paused;
@@ -170,7 +162,9 @@ void Engine::Start()
     }
     m_subsystem_manager->start_all_subsystems();
     Portal::Forma::initialize(m_node_graph_manager, m_buffer_manager, m_scheduler, m_event_manager, m_window_manager);
-    Portal::System::initialize();
+    Portal::System::initialize(m_system_backend);
+    m_quitting.store(false, std::memory_order_release);
+    watch_quit();
 }
 
 void Engine::Pause()
@@ -211,58 +205,56 @@ bool Engine::is_running() const
     return false;
 }
 
-void Engine::await_shutdown()
+bool Engine::watch_quit()
 {
-#ifdef MAYAFLUX_PLATFORM_MACOS
-    run_macos_event_loop();
-#elif defined(MAYAFLUX_PLATFORM_WINDOWS)
-    if (!s_shutdown_event) {
-        s_shutdown_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    }
-    if (!s_shutdown_event) {
-        MF_ERROR(Journal::Component::Core, Journal::Context::Runtime,
-            "Failed to create shutdown event (GetLastError={}), cannot await Ctrl-C", GetLastError());
+    return m_system_backend
+        && m_system_backend->watch(SystemMessage::QUIT, [this] { on_quit(); });
+}
+
+void Engine::on_quit()
+{
+    if (m_awaiting.load(std::memory_order_acquire) > 0) {
+        m_released_by_quit.store(true, std::memory_order_release);
+        request_shutdown();
         return;
     }
-    ResetEvent(s_shutdown_event);
-
-    SetConsoleCtrlHandler([](DWORD type) -> BOOL {
-        if (type == CTRL_C_EVENT || type == CTRL_BREAK_EVENT || type == CTRL_CLOSE_EVENT) {
-            SetEvent(s_shutdown_event);
-            return TRUE;
-        }
-        return FALSE;
-    },
-        TRUE);
-
-    WaitForSingleObject(s_shutdown_event, INFINITE);
-#else
-    static std::atomic<bool> s_signal_received { false };
-    s_signal_received.store(false, std::memory_order_relaxed);
-
-    sigset_t block_mask, orig_mask;
-    sigemptyset(&block_mask);
-    sigaddset(&block_mask, SIGINT);
-    sigaddset(&block_mask, SIGTERM);
-    pthread_sigmask(SIG_BLOCK, &block_mask, &orig_mask);
-
-    struct sigaction sa {};
-    sigemptyset(&sa.sa_mask);
-    sa.sa_handler = [](int) { s_signal_received.store(true, std::memory_order_release); };
-    sigaction(SIGINT, &sa, nullptr);
-    sigaction(SIGTERM, &sa, nullptr);
-
-    s_await_thread.store(pthread_self(), std::memory_order_release);
-
-    while (!s_signal_received.load(std::memory_order_acquire)) {
-        sigsuspend(&orig_mask);
+    if (m_quitting.exchange(true, std::memory_order_acq_rel)) {
+        return;
     }
 
-    s_await_thread.store(0, std::memory_order_release);
-    pthread_sigmask(SIG_SETMASK, &orig_mask, nullptr);
+    m_quit_thread = std::jthread([this] {
+        End();
+        Journal::Archivist::shutdown();
+        MayaFlux::internal::cleanup_persistent_store();
+        m_system_backend->pass_on(SystemMessage::QUIT);
+    });
+}
+
+void Engine::await_shutdown()
+{
+    const uint64_t seen = m_shutdown_requests.load(std::memory_order_acquire);
+    m_awaiting.fetch_add(1, std::memory_order_acq_rel);
+    const bool listens = !m_listening.exchange(true, std::memory_order_acq_rel);
+
+    if (listens && !watch_quit()) {
+        MF_WARN(Journal::Component::Core, Journal::Context::Runtime,
+            "Quit requests from the OS will not be heard; request_shutdown() still ends the wait");
+    }
+
+#ifdef MAYAFLUX_PLATFORM_MACOS
+    run_macos_event_loop(seen);
+#else
+    m_shutdown_requests.wait(seen, std::memory_order_acquire);
 #endif
 
-    m_should_shutdown.store(true, std::memory_order_release);
+    if (listens) {
+        const bool by_quit = m_released_by_quit.exchange(false, std::memory_order_acq_rel);
+        if (m_system_backend && (by_quit || !m_is_initialized)) {
+            m_system_backend->unwatch(SystemMessage::QUIT);
+        }
+        m_listening.store(false, std::memory_order_release);
+    }
+    m_awaiting.fetch_sub(1, std::memory_order_acq_rel);
 
     MF_LOG(Journal::Component::Core, Journal::Context::Runtime,
         "Shutdown requested, awaiting all subsystem termination ......");
@@ -271,17 +263,11 @@ void Engine::await_shutdown()
 void Engine::request_shutdown()
 {
     m_should_shutdown.store(true, std::memory_order_release);
+    m_shutdown_requests.fetch_add(1, std::memory_order_acq_rel);
+    m_shutdown_requests.notify_all();
 
 #ifdef MAYAFLUX_PLATFORM_MACOS
     CFRunLoopStop(CFRunLoopGetMain());
-#elif defined(MAYAFLUX_PLATFORM_WINDOWS)
-    if (s_shutdown_event) {
-        SetEvent(s_shutdown_event);
-    }
-#else
-    if (pthread_t waiter = s_await_thread.load(std::memory_order_acquire); waiter) {
-        pthread_kill(waiter, SIGTERM);
-    }
 #endif
 }
 
@@ -291,50 +277,17 @@ bool Engine::is_shutdown_requested() const
 }
 
 #ifdef MAYAFLUX_PLATFORM_MACOS
-void Engine::run_macos_event_loop()
+void Engine::run_macos_event_loop(uint64_t seen)
 {
-    CFRunLoopRef runLoop = CFRunLoopGetMain();
-
-    signal(SIGINT, SIG_IGN);
-    signal(SIGTERM, SIG_IGN);
-
-    dispatch_source_t sigintSource = dispatch_source_create(
-        DISPATCH_SOURCE_TYPE_SIGNAL,
-        SIGINT,
-        0,
-        dispatch_get_main_queue());
-
-    dispatch_source_t sigtermSource = dispatch_source_create(
-        DISPATCH_SOURCE_TYPE_SIGNAL,
-        SIGTERM,
-        0,
-        dispatch_get_main_queue());
-
-    dispatch_source_set_event_handler(sigintSource, ^{
-        request_shutdown();
-    });
-
-    dispatch_source_set_event_handler(sigtermSource, ^{
-        request_shutdown();
-    });
-
-    dispatch_resume(sigintSource);
-    dispatch_resume(sigtermSource);
-
     double timeout_seconds = 1.0 / static_cast<double>(m_graphics_config.target_frame_rate);
 
     MF_INFO(Journal::Component::Core, Journal::Context::Runtime,
         "Main thread event loop running (polling at {}fps)",
         m_graphics_config.target_frame_rate);
 
-    while (!is_shutdown_requested()) {
+    while (m_shutdown_requests.load(std::memory_order_acquire) == seen) {
         CFRunLoopRunInMode(kCFRunLoopDefaultMode, timeout_seconds, false);
     }
-
-    dispatch_source_cancel(sigintSource);
-    dispatch_release(sigintSource);
-    dispatch_source_cancel(sigtermSource);
-    dispatch_release(sigtermSource);
 
     MF_INFO(Journal::Component::Core, Journal::Context::Runtime,
         "Main thread event loop exiting");
@@ -365,8 +318,30 @@ void Engine::stop_subsystems()
 
 void Engine::End()
 {
+    const auto caller = std::this_thread::get_id();
+    if (m_ender.load(std::memory_order_acquire) == caller) {
+        return;
+    }
+    while (m_ending.exchange(true, std::memory_order_acq_rel)) {
+        m_ending.wait(true, std::memory_order_acquire);
+    }
+    m_ender.store(caller, std::memory_order_release);
+
+    teardown();
+
+    m_ender.store(std::thread::id {}, std::memory_order_release);
+    m_ending.store(false, std::memory_order_release);
+    m_ending.notify_all();
+}
+
+void Engine::teardown()
+{
     if (!m_is_initialized)
         return;
+
+    if (m_system_backend) {
+        m_system_backend->unwatch(SystemMessage::QUIT);
+    }
 
     Portal::Forma::shutdown();
 
