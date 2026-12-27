@@ -19,6 +19,8 @@ namespace MayaFlux::Core {
  * hidden window on a thread of its own. Windows ends the
  * process when a console close handler returns, so after reporting one the
  * handler stays put until the program exits, for as long as Windows allows.
+ * Passing a quit on, or a second one once nobody listens, ends the process
+ * without running destructors, the program's own included.
  *
  * initialize() / shutdown() manage nothing persistent - COM is initialised
  * per-call on the dispatch thread. They exist to satisfy SystemBackend.

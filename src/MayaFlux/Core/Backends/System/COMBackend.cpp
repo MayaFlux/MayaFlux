@@ -52,15 +52,33 @@ namespace {
     }
 
     /**
+     * @brief End the process as a quit nobody heard does, without running any
+     *        destructor, which is how the unhandled signal ends it elsewhere.
+     *        ExitProcess would run them after stopping every other thread, with
+     *        the engine they belong to possibly still live.
+     */
+    void end_process()
+    {
+        TerminateProcess(GetCurrentProcess(), static_cast<UINT>(STATUS_CONTROL_C_EXIT));
+    }
+
+    /**
      * @brief Console control handler. It does not return from a close event,
-     *        which would end the process before shutdown could run.
+     *        which would end the process before shutdown could run. A quit that
+     *        follows a heard one, with nobody listening any more, ends the
+     *        process at once.
      */
     BOOL WINAPI report_console_event(DWORD type)
     {
         bool handled {};
         for (const auto& [event, message] : k_console_messages) {
-            if (event == type) {
-                handled = report(message) || handled;
+            if (event != type) {
+                continue;
+            }
+            if (report(message)) {
+                handled = true;
+            } else if (s_heard[static_cast<size_t>(message)].load()) {
+                end_process();
             }
         }
 
@@ -68,6 +86,19 @@ namespace {
             Sleep(INFINITE);
         }
         return handled ? TRUE : FALSE;
+    }
+
+    /**
+     * @brief Install report_console_event, once per process, and never remove
+     *        it. Windows holds the handler list while a handler runs, and a close
+     *        is never returned from, so changing the list then would not return
+     *        either. With nobody listening it passes every event on.
+     * @return True if it is installed.
+     */
+    bool add_console_handler()
+    {
+        static const bool added = SetConsoleCtrlHandler(report_console_event, TRUE) != 0;
+        return added;
     }
 
     constexpr const wchar_t* k_session_window_class = L"MayaFluxSessionWindow";
@@ -365,7 +396,6 @@ struct COMBackend::Listener {
         if (!s_listening[static_cast<size_t>(message)].compare_exchange_strong(mine, nullptr)) {
             return;
         }
-        SetConsoleCtrlHandler(report_console_event, FALSE);
         for (auto inside = s_callers.load(); inside != 0; inside = s_callers.load()) {
             s_callers.wait(inside);
         }
@@ -415,7 +445,7 @@ bool COMBackend::watch(SystemMessage message, std::function<void()> on_message)
     if (!s_listening[static_cast<size_t>(message)].compare_exchange_strong(nobody, &listener->on_message)) {
         return false;
     }
-    if (!SetConsoleCtrlHandler(report_console_event, TRUE)) {
+    if (!add_console_handler()) {
         MF_ERROR(Journal::Component::Core, Journal::Context::API,
             "COMBackend: SetConsoleCtrlHandler failed, error {}", GetLastError());
         return false;
@@ -439,7 +469,8 @@ void COMBackend::pass_on(SystemMessage message)
     const bool heard = s_heard[static_cast<size_t>(message)].exchange(false);
     unwatch(message);
     if (heard && message == SystemMessage::QUIT) {
-        ExitProcess(static_cast<UINT>(STATUS_CONTROL_C_EXIT));
+        std::fflush(nullptr);
+        end_process();
     }
 }
 
