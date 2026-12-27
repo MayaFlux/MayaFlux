@@ -19,6 +19,28 @@
 #ifdef ERROR
 #undef ERROR
 #endif
+#ifdef STRICT
+#undef STRICT
+#endif
+#ifdef IGNORE
+#undef IGNORE
+#endif
+#ifdef PASSTHROUGH
+#undef PASSTHROUGH
+#endif
+#ifdef ABSOLUTE
+#undef ABSOLUTE
+#endif
+#ifdef near
+#undef near
+#undef NEAR
+#define NEAR
+#endif
+#ifdef far
+#undef far
+#undef FAR
+#define FAR
+#endif
 #endif
 
 namespace MayaFlux::Core {
