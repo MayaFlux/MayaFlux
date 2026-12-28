@@ -749,6 +749,13 @@ State::WiringRecord StateEncoder::build_wiring(const Fabric& fabric, uint32_t id
                 } else {
                     rec.triggers.push_back(std::move(record));
                 }
+            } else if constexpr (std::is_same_v<T, Wiring::ConditionTrigger>) {
+                record.kind = State::TriggerKind::Condition;
+                record.token = trigger.token;
+                record.callback = keep(trigger.call, true, "a condition");
+                if (!record.callback.name.empty()) {
+                    rec.triggers.push_back(std::move(record));
+                }
             } else if constexpr (std::is_same_v<T, Wiring::BroadcastTrigger>) {
                 record.kind = State::TriggerKind::Course;
                 if (m_bindings) {

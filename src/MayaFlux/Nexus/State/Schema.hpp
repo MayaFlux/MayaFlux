@@ -39,6 +39,7 @@ namespace MayaFlux::Nexus::State {
  *       in 0.6.0.
  *   8 - an attachment may name another entity as its holder in place of a buffer, and says
  *       whether it turns its buffer. A wiring may hold a FreeRoutine factory
+ *       and condition triggers with their token
  */
 inline constexpr uint32_t k_schema_version = 8;
 
@@ -96,12 +97,13 @@ enum class TriggerKind : uint8_t {
     Network,
     WindowEvent,
     Course,
+    Condition,
 };
 
 /**
  * @brief One trigger. @p source is the bound name of its window or network source.
  *        @p callback is the release callback of a key or mouse trigger, or the
- *        function of a scroll trigger.
+ *        function of a scroll trigger, or the condition of a condition trigger.
  */
 struct TriggerRecord {
     TriggerKind kind { TriggerKind::Key };
@@ -113,6 +115,7 @@ struct TriggerRecord {
     bool held {};
     CallRecord callback;
     std::optional<Kriya::CourseEventKind> course_event; ///< Of the course @p source names.
+    std::optional<Vruta::ProcessingToken> token; ///< Clock a condition is checked on.
 
     bool operator==(const TriggerRecord&) const = default;
 };

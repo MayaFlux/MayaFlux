@@ -210,6 +210,16 @@ namespace {
             return true;
         }
 
+        if (rec.kind == State::TriggerKind::Condition) {
+            auto condition = made<std::function<bool()>>(load, rec.callback, label + " condition");
+            if (!condition) {
+                return false;
+            }
+            wiring.when(call_of(rec.callback), std::move(*condition),
+                rec.token.value_or(Vruta::ProcessingToken::FRAME_ACCURATE));
+            return true;
+        }
+
         const auto window = bound_window(load, rec.source);
         if (!window) {
             load.warnings.push_back(label + ": window '" + rec.source + "' is not bound");
@@ -265,6 +275,7 @@ namespace {
         }
         case State::TriggerKind::Network:
         case State::TriggerKind::Course:
+        case State::TriggerKind::Condition:
             break;
         }
         return false;

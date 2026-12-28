@@ -118,6 +118,9 @@ Fabric::Visit::~Visit()
 
 void Fabric::settle(Registration& reg, Buffers::BufferManager& buffers)
 {
+    if (reg.settled.exchange(true)) {
+        return;
+    }
     std::visit([&reg, &buffers](const auto& ptr) {
         using T = std::decay_t<decltype(*ptr)>;
         if constexpr (std::is_same_v<T, Emitter> || std::is_same_v<T, Agent>) {
@@ -137,9 +140,8 @@ void Fabric::withdraw(Registration& reg)
         reg.ending->closed = true;
         reg.ending->withdrawn = true;
     }
-    if (!reg.task_name.empty()) {
-        m_scheduler->cancel_task(reg.task_name);
-        reg.task_name.clear();
+    for (const auto& name : std::exchange(reg.task_names, {})) {
+        m_scheduler->cancel_task(name);
     }
     if (!reg.chain_name.empty()) {
         m_scheduler->cancel_task(reg.chain_name);
@@ -603,7 +605,12 @@ void Fabric::fire(uint32_t id, std::optional<glm::vec2> cursor, const Core::Wind
             "Fabric::fire: id {} not registered", id);
         return;
     }
-    const auto reg = it->second;
+    place_and_fire(it->second, cursor, input);
+}
+
+void Fabric::place_and_fire(const std::shared_ptr<Registration>& held, std::optional<glm::vec2> cursor, const Core::WindowEvent* input)
+{
+    const auto reg = held;
     const Visit visit(*this, reg);
     apply_placement(*reg);
     if (!reg->removed) {

@@ -378,6 +378,7 @@ struct Description<::MayaFlux::Nexus::State::TriggerRecord> {
             Member<&::MayaFlux::Nexus::State::TriggerRecord::held> { "held" },
             Member<&::MayaFlux::Nexus::State::TriggerRecord::callback> { "callback" },
             Member<&::MayaFlux::Nexus::State::TriggerRecord::course_event> { "course_event" },
+            Member<&::MayaFlux::Nexus::State::TriggerRecord::token> { "token" },
         };
     }
 };

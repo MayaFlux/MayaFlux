@@ -475,7 +475,7 @@ private:
 
     struct Registration {
         Member member;
-        std::string task_name;
+        std::vector<std::string> task_names;
         std::vector<std::string> event_names;
         std::string chain_name;
         bool commit_driven { false };
@@ -484,8 +484,9 @@ private:
         Wiring::PlacementFn placement;
         std::shared_ptr<WiringEnding> ending;
         uint32_t id {};
-        uint32_t running {}; ///< Callbacks of this registration now on the stack.
-        bool removed {};
+        std::atomic<uint32_t> running {}; ///< Callbacks of this registration now on the stack of any thread.
+        std::atomic<bool> removed {};
+        std::atomic<bool> settled {};
         bool foreign_events {}; ///< Has events whose callbacks are not all counted.
         std::shared_ptr<Kriya::Timer> duration; ///< Ends the wiring after for_duration().
     };
@@ -513,6 +514,8 @@ private:
     static uint32_t allocate_id();
     uint32_t assign_id(Member& m);
     void fire(const std::shared_ptr<Registration>& reg, std::optional<glm::vec2> cursor, const Core::WindowEvent* input);
+    /** Applies the placement source, then fires, unless that removed the entity. */
+    void place_and_fire(const std::shared_ptr<Registration>& reg, std::optional<glm::vec2> cursor, const Core::WindowEvent* input);
     static void apply_placement(const Registration& reg);
     void track(uint32_t id, Registration& reg, const glm::vec3& position);
     void untrack(Registration& reg);

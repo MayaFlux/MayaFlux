@@ -33,20 +33,22 @@ class StateEncoder;
 /**
  * @struct WiringEnding
  * @brief The completion and detach callbacks of one finalised wiring, each run at most once.
+ *
+ * A wiring may be cancelled on one thread while a firing on another ends it.
  */
 struct WiringEnding {
     std::function<void()> complete;
     std::function<void()> detach;
-    bool closed {};
-    bool withdrawn {}; ///< Taken away, so none of its callbacks may run again.
+    std::atomic<bool> closed {};
+    std::atomic<bool> withdrawn {}; ///< Taken away, so none of its callbacks may run again.
+    std::atomic<bool> released {};
 
     /** @brief The wiring ran out by itself: complete, then detach. Ignored once closed. */
     void finish()
     {
-        if (closed) {
+        if (closed.exchange(true)) {
             return;
         }
-        closed = true;
         if (auto fn = std::exchange(complete, nullptr)) {
             fn();
         }
@@ -57,6 +59,9 @@ struct WiringEnding {
     void release()
     {
         closed = true;
+        if (released.exchange(true)) {
+            return;
+        }
         if (auto fn = std::exchange(detach, nullptr)) {
             fn();
         }
@@ -72,10 +77,10 @@ struct WiringEnding {
  *
  * No coroutine is created unless a scheduling modifier is set. @c bind()
  * performs an immediate single call with no coroutine. Any scheduling
- * modifier (@c every, @c on, @c move_to, @c use) creates and registers a
+ * modifier (@c every, @c on, @c when, @c move_to, @c use) creates and registers a
  * coroutine owned by Fabric. A wiring with none of these is fired by commit.
  *
- * @c on and @c on_scroll add a trigger, so one wiring may hold any number of them:
+ * @c on, @c on_scroll and @c when add a trigger, so one wiring may hold any number of them:
  * every key, button and window event an entity answers to goes through one wiring.
  * The triggers share @c times, and a firing a window event caused carries that event
  * in @c InfluenceContext::input, so the entity can tell which trigger fired.
@@ -300,6 +305,29 @@ public:
     /** @brief on_scroll with the call that made the function, so it can be made again. */
     Wiring& on_scroll(std::shared_ptr<Core::Window> window,
         Reflect::FunctionCall call, std::function<void(double, double)> fn);
+
+    /**
+     * @brief Fire the entity each time a condition turns true.
+     *
+     * It fires once when the condition becomes true, at the first check included, and
+     * again only after a check that found it false.
+     * @param condition Checked once per cycle of the token, on that token's thread.
+     * @param token     Clock that checks and fires. CONDITIONAL checks once a millisecond on a
+     *                  worker, so the entity can react between frames; its function, its
+     *                  placement source and the endings then run on the worker too.
+     *
+     * @code
+     * fabric->wire(emitter)
+     *     .when([level] { return level->load() > 0.5; }, Vruta::ProcessingToken::CONDITIONAL)
+     *     .finalise();
+     * @endcode
+     */
+    Wiring& when(std::function<bool()> condition,
+        Vruta::ProcessingToken token = Vruta::ProcessingToken::FRAME_ACCURATE);
+
+    /** @brief when with the call that made the condition, so it can be made again. */
+    Wiring& when(Reflect::FunctionCall call, std::function<bool()> condition,
+        Vruta::ProcessingToken token = Vruta::ProcessingToken::FRAME_ACCURATE);
 
     /**
      * @brief Choreograph a position move as an EventChain step.
@@ -539,6 +567,12 @@ private:
         bool receives {}; ///< A receive function was given, which cannot be saved.
     };
 
+    struct ConditionTrigger {
+        std::function<bool()> condition;
+        Vruta::ProcessingToken token { Vruta::ProcessingToken::FRAME_ACCURATE };
+        Reflect::FunctionCall call;
+    };
+
     using Trigger = std::variant<
         std::monostate,
         KeyTrigger,
@@ -546,7 +580,8 @@ private:
         NetworkTrigger,
         WindowEventTrigger,
         ScrollTrigger,
-        BroadcastTrigger>;
+        BroadcastTrigger,
+        ConditionTrigger>;
     using Factory = std::variant<std::monostate, SoundFactory, GraphicsFactory, CrossFactory, FreeFactory>;
     using EFactory = std::optional<EventFactory>;
 
@@ -619,7 +654,7 @@ public:
         return std::ranges::any_of(m_triggers, [](const Trigger& t) { return std::holds_alternative<ScrollTrigger>(t); });
     }
 
-    /** @brief Triggers added by @c on and @c on_scroll, in the order they were added. */
+    /** @brief Triggers added by @c on, @c on_scroll and @c when, in the order they were added. */
     [[nodiscard]] const std::vector<Trigger>& triggers() const { return m_triggers; }
 
     /** @brief Active factory variant set by @c use for non-Event factories. */
