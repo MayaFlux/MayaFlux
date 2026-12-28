@@ -278,6 +278,7 @@ private:
         uint32_t every { 1 };
         std::optional<FrameSelection> selection;
         std::shared_ptr<const Frame> last_written;
+        std::vector<std::shared_ptr<const Frame>> held; ///< The last picks, so a source that shares frames in use need not read them again.
         Memory::SnapshotCell<std::shared_ptr<const Frame>> shown;
 
         Lane()

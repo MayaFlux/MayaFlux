@@ -274,12 +274,22 @@ bool Reflow<Frame>::read_lane(Lane& lane, const FrameContext& context, const Cou
         return false;
     }
     const Input& input = *pinned;
+    const size_t before = into.size();
+
+    const auto hold_picks = [&lane, &into, before] {
+        std::vector<std::shared_ptr<const Frame>> held;
+        held.reserve(into.size() - before);
+        for (size_t i = before; i < into.size(); ++i) {
+            held.push_back(into[i].frame);
+        }
+        lane.held = std::move(held);
+    };
 
     if (input.selector) {
         if (!(weight > 0.0)) {
+            lane.held.clear();
             return false;
         }
-        const size_t before = into.size();
         input.selector(context, into);
 
         auto kept = into.begin() + static_cast<std::ptrdiff_t>(before);
@@ -293,6 +303,7 @@ bool Reflow<Frame>::read_lane(Lane& lane, const FrameContext& context, const Cou
             }
         }
         into.erase(kept, into.end());
+        hold_picks();
 
         if (into.size() == before) {
             lane.course->report_miss(0);
@@ -307,6 +318,7 @@ bool Reflow<Frame>::read_lane(Lane& lane, const FrameContext& context, const Cou
     const double time = step.time;
 
     if (input.sampled) {
+        lane.held.clear();
         if (!(weight > 0.0)) {
             return false;
         }
@@ -340,6 +352,7 @@ bool Reflow<Frame>::read_lane(Lane& lane, const FrameContext& context, const Cou
         into.push_back({ .frame = std::move(frame), .weight = pick.weight, .index = pick.index });
         read_any = true;
     }
+    hold_picks();
     if (read_any) {
         lane.course->report_frame(Detail::nearest_frame(*location));
     }
