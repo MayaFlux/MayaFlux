@@ -42,6 +42,51 @@ namespace {
         std::unordered_map<std::string, GeomParamVariant> geom_params;
     };
 
+    Alembic::AbcCoreAbstract::TimeSamplingPtr to_alembic(const Kinesis::TimeSampling& times)
+    {
+        using Alembic::AbcCoreAbstract::TimeSampling;
+        using Alembic::AbcCoreAbstract::TimeSamplingPtr;
+        using Alembic::AbcCoreAbstract::TimeSamplingType;
+
+        switch (times.kind()) {
+        case Kinesis::TimeSampling::Kind::Cyclic:
+            return TimeSamplingPtr(new TimeSampling(
+                TimeSamplingType(static_cast<uint32_t>(times.stored_times().size()), times.time_per_cycle()),
+                times.stored_times()));
+        case Kinesis::TimeSampling::Kind::Acyclic:
+            return TimeSamplingPtr(new TimeSampling(
+                TimeSamplingType(TimeSamplingType::kAcyclic), times.stored_times()));
+        default:
+            return TimeSamplingPtr(new TimeSampling(times.step(), times.time(0).value_or(0.0)));
+        }
+    }
+
+    /** @brief set_attribute(), with a new attribute timed as its stream is. */
+    bool set_timed_attribute(
+        std::unordered_map<std::string, GeomParamVariant>& params,
+        const OCompoundProperty& arb_params,
+        const Kakshya::SpatialAttribute& attribute,
+        size_t expected_count,
+        const std::optional<Kinesis::TimeSampling>& times)
+    {
+        const bool fresh = !params.contains(attribute.name);
+        if (!set_attribute(params, arb_params, attribute.name, attribute.values,
+                to_alembic_scope(attribute.scope), expected_count, attribute.name == "color")) {
+            return false;
+        }
+        if (fresh && times) {
+            std::visit([&times](auto& param) {
+                if constexpr (requires { param.param; }) {
+                    param.param.setTimeSampling(to_alembic(*times));
+                } else {
+                    param.setTimeSampling(to_alembic(*times));
+                }
+            },
+                params.at(attribute.name));
+        }
+        return true;
+    }
+
     size_t vertex_attribute_count(Kakshya::SpatialScope scope, size_t point_count)
     {
         return scope == Kakshya::SpatialScope::Constant || scope == Kakshya::SpatialScope::Uniform
@@ -69,6 +114,13 @@ struct SpatialCache::Impl {
     std::unordered_map<std::string, std::unique_ptr<VertexStream>> vertex_streams;
     std::unordered_map<std::string, std::unique_ptr<CurvesStream>> curves_streams;
     std::unordered_map<std::string, MetaData> pending_metadata;
+    std::unordered_map<std::string, Kinesis::TimeSampling> times;
+
+    [[nodiscard]] std::optional<Kinesis::TimeSampling> times_of(const std::string& stream_name) const
+    {
+        const auto it = times.find(stream_name);
+        return it != times.end() ? std::optional(it->second) : std::nullopt;
+    }
 
     /**
      * @brief Guards the members above: write() and close() can run on
@@ -121,6 +173,7 @@ bool SpatialCache::open(const std::string& filepath)
 
 bool SpatialCache::write_vertex_sample(const std::string& stream_name, const SpatialSample& sample)
 {
+    const auto times = m_impl->times_of(stream_name);
     auto it = m_impl->vertex_streams.find(stream_name);
     if (it == m_impl->vertex_streams.end()) {
         MetaData md;
@@ -131,6 +184,9 @@ bool SpatialCache::write_vertex_sample(const std::string& stream_name, const Spa
         }
         auto stream = std::make_unique<VertexStream>();
         stream->object = OPoints(m_impl->archive->getTop(), stream_name, md);
+        if (times) {
+            stream->object.getSchema().setTimeSampling(to_alembic(*times));
+        }
         it = m_impl->vertex_streams.emplace(stream_name, std::move(stream)).first;
     }
     auto& stream = *it->second;
@@ -151,8 +207,7 @@ bool SpatialCache::write_vertex_sample(const std::string& stream_name, const Spa
 
     for (const auto& attr : sample.attributes) {
         const size_t expected = vertex_attribute_count(attr.scope, sample.positions.size());
-        if (!set_attribute(stream.geom_params, schema.getArbGeomParams(), attr.name, attr.values,
-                to_alembic_scope(attr.scope), expected, attr.name == "color")) {
+        if (!set_timed_attribute(stream.geom_params, schema.getArbGeomParams(), attr, expected, times)) {
             set_error("write: attribute '" + attr.name + "' has an unsupported type, wrong "
                 + "element count, or was redeclared with a different type");
             MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
@@ -176,6 +231,7 @@ bool SpatialCache::write_curves_sample(const std::string& stream_name, const Spa
         return false;
     }
 
+    const auto times = m_impl->times_of(stream_name);
     auto it = m_impl->curves_streams.find(stream_name);
     if (it == m_impl->curves_streams.end()) {
         MetaData md;
@@ -186,6 +242,9 @@ bool SpatialCache::write_curves_sample(const std::string& stream_name, const Spa
         }
         auto stream = std::make_unique<CurvesStream>();
         stream->object = OCurves(m_impl->archive->getTop(), stream_name, md);
+        if (times) {
+            stream->object.getSchema().setTimeSampling(to_alembic(*times));
+        }
         it = m_impl->curves_streams.emplace(stream_name, std::move(stream)).first;
     }
     auto& stream = *it->second;
@@ -201,8 +260,7 @@ bool SpatialCache::write_curves_sample(const std::string& stream_name, const Spa
     for (const auto& attr : sample.attributes) {
         const size_t expected = curves_attribute_count(
             attr.scope, sample.positions.size(), sample.vertex_counts_per_curve.size());
-        if (!set_attribute(stream.geom_params, schema.getArbGeomParams(), attr.name, attr.values,
-                to_alembic_scope(attr.scope), expected, attr.name == "color")) {
+        if (!set_timed_attribute(stream.geom_params, schema.getArbGeomParams(), attr, expected, times)) {
             set_error("write: attribute '" + attr.name + "' has an unsupported type, wrong "
                 + "element count, or was redeclared with a different type");
             MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
@@ -225,6 +283,19 @@ bool SpatialCache::write(const std::string& stream_name, const SpatialSample& sa
     if (sample.positions.empty()) {
         set_error("write: no positions");
         return false;
+    }
+    if (const auto times = m_impl->times_of(stream_name)) {
+        size_t written = 0;
+        if (const auto points = m_impl->vertex_streams.find(stream_name); points != m_impl->vertex_streams.end()) {
+            written = points->second->object.getSchema().getNumSamples();
+        } else if (const auto curves = m_impl->curves_streams.find(stream_name); curves != m_impl->curves_streams.end()) {
+            written = curves->second->object.getSchema().getNumSamples();
+        }
+        if (!times->time(written)) {
+            set_error("write: the times of '" + stream_name + "' end before sample " + std::to_string(written));
+            MF_ERROR(Journal::Component::IO, Journal::Context::FileIO, "SpatialCache::{}", get_last_error());
+            return false;
+        }
     }
 
     if (uses_curve_schema(sample.topology)) {
@@ -273,6 +344,25 @@ bool SpatialCache::write_metadata(
     return true;
 }
 
+bool SpatialCache::set_times(const std::string& stream_name, const Kinesis::TimeSampling& times)
+{
+    std::lock_guard lock(m_impl->mutex);
+
+    if (m_impl->vertex_streams.contains(stream_name) || m_impl->curves_streams.contains(stream_name)) {
+        set_error("set_times: stream '" + stream_name + "' already has a sample");
+        return false;
+    }
+
+    m_impl->times.insert_or_assign(stream_name, times);
+    return true;
+}
+
+std::optional<Kinesis::TimeSampling> SpatialCache::times(const std::string& stream_name) const
+{
+    std::lock_guard lock(m_impl->mutex);
+    return m_impl->times_of(stream_name);
+}
+
 void SpatialCache::close()
 {
     std::lock_guard lock(m_impl->mutex);
@@ -284,6 +374,7 @@ void SpatialCache::close()
     m_impl->vertex_streams.clear();
     m_impl->curves_streams.clear();
     m_impl->pending_metadata.clear();
+    m_impl->times.clear();
     m_impl->archive.reset();
 
     MF_INFO(Journal::Component::IO, Journal::Context::FileIO, "SpatialCache: closed");

@@ -406,6 +406,10 @@ bool write_network_geometry_buffer_sample(
         }
         ++occurrence;
 
+        if (const auto times = cache.times(stream_name); times && !cache.times(set_name)) {
+            cache.set_times(set_name, *times);
+        }
+
         if (!write_operator_sample(cache, set_name, op)) {
             return false;
         }

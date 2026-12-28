@@ -1,6 +1,7 @@
 #pragma once
 
 #include "MayaFlux/Kakshya/NDData/SpatialAccess.hpp"
+#include "MayaFlux/Kinesis/Temporal/TimeSampling.hpp"
 
 namespace MayaFlux::IO {
 
@@ -79,6 +80,10 @@ struct SpatialSample {
  * stream_name before its first write() call for the tags to take effect;
  * calling it after is logged and ignored.
  *
+ * When each sample was taken is set the same way, with set_times(). A stream given
+ * none has one second between samples, Alembic's own default, and a program that
+ * reads the file plays it one sample a second.
+ *
  * Usage:
  * @code
  * IO::SpatialCache cache;
@@ -147,6 +152,22 @@ public:
     bool write_metadata(
         const std::string& stream_name,
         const std::unordered_map<std::string, std::string>& tags);
+
+    /**
+     * @brief Say when the samples of a stream were taken.
+     *
+     * Applies to the stream's positions and to each of its attributes. Must come
+     * before the stream's first write() call. A write() past the end of an acyclic
+     * list is refused.
+     *
+     * @param stream_name Stream the times belong to.
+     * @param times       Time of sample i, in seconds.
+     * @return False, changing nothing, when the stream already has a sample.
+     */
+    bool set_times(const std::string& stream_name, const Kinesis::TimeSampling& times);
+
+    /** @brief The times set for a stream, or nullopt for one given none. */
+    [[nodiscard]] std::optional<Kinesis::TimeSampling> times(const std::string& stream_name) const;
 
     /**
      * @brief Finalize and close the archive.
