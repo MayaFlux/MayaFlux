@@ -520,11 +520,22 @@ namespace Kriya {
 
         /**
          * @brief Create a dispatch operation for external processing.
-         * @param handler Function to handle data with cycle information
+         * @param handler Function to handle data with cycle information. The data is
+         *        its own copy, so changing it changes nothing downstream.
          * @param token Processing domain for the operation
          * @return BufferOperation configured for external dispatch
          */
         static BufferOperation dispatch_to(OperationFunction handler,
+            Buffers::ProcessingToken token = Buffers::ProcessingToken::AUDIO_BACKEND);
+
+        /**
+         * @brief Dispatch for work that wants the cycle and not the data.
+         *
+         * Runs when the other form would, without copying what was captured.
+         *
+         * @param handler Function called with the cycle.
+         */
+        static BufferOperation dispatch_to(std::function<void(uint32_t)> handler,
             Buffers::ProcessingToken token = Buffers::ProcessingToken::AUDIO_BACKEND);
 
         /**
@@ -715,6 +726,7 @@ namespace Kriya {
 
         std::function<bool(uint32_t)> m_condition;
         OperationFunction m_dispatch_handler;
+        std::function<void(uint32_t)> m_cycle_handler;
 
         std::vector<std::shared_ptr<Buffers::AudioBuffer>> m_source_audio_buffers;
         std::vector<std::shared_ptr<Buffers::VKBuffer>> m_source_graphics_buffers;

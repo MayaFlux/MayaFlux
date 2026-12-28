@@ -488,6 +488,14 @@ BufferOperation BufferOperation::dispatch_to(OperationFunction handler,
     return op;
 }
 
+BufferOperation BufferOperation::dispatch_to(std::function<void(uint32_t)> handler,
+    Buffers::ProcessingToken token)
+{
+    BufferOperation op(OpType::DISPATCH, token);
+    op.m_cycle_handler = std::move(handler);
+    return op;
+}
+
 BufferOperation BufferOperation::fuse_data(std::vector<std::shared_ptr<Buffers::AudioBuffer>> sources,
     TransformVectorFunction fusion_func,
     std::shared_ptr<Buffers::AudioBuffer> target)

@@ -19,26 +19,25 @@ namespace MayaFlux::Kriya {
 
 namespace {
 
-    std::optional<Kakshya::DataVariant> select_operation_data(
+    /** What the nearest earlier operation stored, empty data when none did, or null while a graphics read is awaited. */
+    const Kakshya::DataVariant* select_operation_data(
         const std::unordered_map<BufferOperation*, Kakshya::DataVariant>& operation_data,
         std::vector<BufferOperation>& operations,
         const BufferOperation& op,
         bool graphics_read_pending)
     {
+        static const Kakshya::DataVariant nothing {};
+
         const auto self = std::ranges::find_if(operations,
             [&op](const BufferOperation& candidate) { return &candidate == &op; });
 
         for (auto upstream = std::make_reverse_iterator(self); upstream != operations.rend(); ++upstream) {
             if (const auto found = operation_data.find(&*upstream); found != operation_data.end()) {
-                return found->second;
+                return &found->second;
             }
         }
 
-        if (graphics_read_pending) {
-            return std::nullopt;
-        }
-
-        return Kakshya::DataVariant {};
+        return graphics_read_pending ? nullptr : &nothing;
     }
 
     bool same_extent(const Kakshya::DataVariant& a, const Kakshya::DataVariant& b)
@@ -102,11 +101,11 @@ void BufferPipeline::process_operation(BufferOperation& op, uint64_t cycle)
 
 void BufferPipeline::process_transform(BufferOperation& op, uint64_t cycle)
 {
-    auto selected = select_operation_data(m_operation_data, m_operations, op, !m_readers.empty());
+    const auto* selected = select_operation_data(m_operation_data, m_operations, op, !m_readers.empty());
     if (!selected) {
         return;
     }
-    auto input_data = std::move(*selected);
+    auto input_data = *selected;
 
     if (op.m_transformer) {
         auto transformed = op.m_transformer(input_data, cycle);
@@ -213,7 +212,7 @@ void BufferPipeline::process_route(BufferOperation& op)
         return;
     }
 
-    const auto selected = select_operation_data(m_operation_data, m_operations, op, !m_readers.empty());
+    const auto* selected = select_operation_data(m_operation_data, m_operations, op, !m_readers.empty());
     if (!selected) {
         return;
     }
@@ -314,13 +313,19 @@ void BufferPipeline::process_fuse(BufferOperation& op, uint64_t cycle)
 
 void BufferPipeline::process_dispatch(BufferOperation& op, uint64_t cycle)
 {
-    auto selected = select_operation_data(m_operation_data, m_operations, op, !m_readers.empty());
+    const auto* selected = select_operation_data(m_operation_data, m_operations, op, !m_readers.empty());
     if (!selected) {
         return;
     }
 
+    if (op.m_cycle_handler) {
+        op.m_cycle_handler(static_cast<uint32_t>(cycle));
+        return;
+    }
+
     if (op.m_dispatch_handler) {
-        op.m_dispatch_handler(*selected, cycle);
+        auto data = *selected;
+        op.m_dispatch_handler(data, cycle);
     }
 }
 
