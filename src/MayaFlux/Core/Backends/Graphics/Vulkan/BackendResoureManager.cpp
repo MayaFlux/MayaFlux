@@ -822,7 +822,7 @@ void BackendResourceManager::initialize_image(const std::shared_ptr<VKImage>& im
             : vk::ImageViewType::e1D;
         break;
     case VKImage::Type::TYPE_2D:
-        view_info.viewType = (image->get_array_layers() > 1)
+        view_info.viewType = image->has_array_view()
             ? vk::ImageViewType::e2DArray
             : vk::ImageViewType::e2D;
         break;

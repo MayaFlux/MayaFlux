@@ -182,6 +182,15 @@ public:
     void add_usage_flags(vk::ImageUsageFlags flags) { m_extra_usage |= flags; }
 
     /**
+     * @brief View a 2D image as an array whatever its layer count, so one layer binds as sampler2DArray too.
+     *
+     * Must be called before the backend creates the image. Images of several layers are viewed so anyway.
+     */
+    void set_array_view(bool array) { m_array_view = array; }
+
+    [[nodiscard]] bool has_array_view() const { return m_array_view || m_array_layers > 1; }
+
+    /**
      * @brief Get appropriate VkImageUsageFlags based on Usage and any added with add_usage_flags()
      * @return VkImageUsageFlags to use when creating VkImage
      */
@@ -217,6 +226,7 @@ private:
 
     vk::ImageLayout m_current_layout { vk::ImageLayout::eUndefined };
     bool m_host_transfer {};
+    bool m_array_view {};
     vk::ImageUsageFlags m_extra_usage {};
 
     Kakshya::DataModality m_modality;

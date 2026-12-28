@@ -268,6 +268,7 @@ std::shared_ptr<Core::VKImage> TextureLoom::create_2d_array(
         mip_levels, layers,
         Kakshya::DataModality::IMAGE_COLOR);
 
+    image->set_array_view(true);
     m_resource_manager->initialize_image(image);
 
     if (!image->is_initialized()) {
