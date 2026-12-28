@@ -883,7 +883,7 @@ TaskScheduler::ConditionalPass TaskScheduler::pump_conditional(ConditionalWorker
             continue;
         }
 
-        if (!entry.routine->get_auto_resume()) {
+        if (!entry.routine->get_auto_resume() || entry.routine->get_should_terminate()) {
             continue;
         }
 
