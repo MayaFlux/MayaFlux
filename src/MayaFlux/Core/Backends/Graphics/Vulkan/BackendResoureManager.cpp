@@ -392,6 +392,10 @@ void BackendResourceManager::setup_backend_service(const std::shared_ptr<Registr
         const auto submission = std::static_pointer_cast<FencedSubmission>(handle);
         return { submission->point.timeline, submission->point.value };
     };
+
+    buffer_service->fenced_complete = [this](const std::shared_ptr<void>& handle) {
+        return !handle || m_command_manager.is_complete(std::static_pointer_cast<FencedSubmission>(handle)->point);
+    };
 }
 
 vk::MappedMemoryRange BackendResourceManager::mapped_memory_range(

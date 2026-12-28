@@ -332,6 +332,16 @@ void resolve_transfer(TransferHandle& handle)
     handle.reset();
 }
 
+bool transfer_complete(const TransferHandle& handle)
+{
+    if (!handle)
+        return true;
+
+    const auto buffer_service = Registry::BackendRegistry::instance()
+                                    .get_service<Registry::Service::BufferService>();
+    return !buffer_service || !buffer_service->fenced_complete || buffer_service->fenced_complete(handle);
+}
+
 void download_host_visible(const std::shared_ptr<VKBuffer>& source, const std::shared_ptr<VKBuffer>& target)
 {
     auto& source_resources = source->get_buffer_resources();

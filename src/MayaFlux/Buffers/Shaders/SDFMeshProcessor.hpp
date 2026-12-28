@@ -129,6 +129,9 @@ public:
      */
     [[nodiscard]] std::shared_ptr<VKBuffer> counter_buf() const { return m_counter_buf; }
 
+    /** @brief Vertices the last dispatch extracted, as the draw uses them. Never waits. Nothing before the first. */
+    [[nodiscard]] std::optional<uint32_t> extracted_vertex_count() const { return m_extracted; }
+
     /**
      * @brief The live vertex count the most recent dispatch produced.
      *
@@ -166,6 +169,7 @@ private:
     std::shared_ptr<VKBuffer> m_edge_buf;
     std::shared_ptr<VKBuffer> m_tri_buf;
     std::shared_ptr<VKBuffer> m_counter_buf;
+    std::optional<uint32_t> m_extracted;
 
     struct McPC {
         glm::vec3 bounds_min;

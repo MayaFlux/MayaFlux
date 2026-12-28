@@ -219,6 +219,7 @@ void SDFMeshProcessor::on_after_execute(
     const std::shared_ptr<VKBuffer>& buffer)
 {
     const auto n = *static_cast<const uint32_t*>(m_counter_buf->get_mapped_ptr());
+    m_extracted = n;
 
     if (auto rp = buffer->get_render_processor()) {
         rp->set_vertex_range(0, n);
