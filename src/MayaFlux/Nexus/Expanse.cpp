@@ -24,6 +24,7 @@ void Expanse::evict(uint32_t fabric_id)
 
     const auto leaving = std::move(it->second);
     m_occupants_by_fabric.erase(it);
+    m_out_since.erase(fabric_id);
 
     for (uint32_t eid : leaving) {
         leave(fabric_id, eid);
@@ -39,6 +40,9 @@ void Expanse::evict(uint32_t fabric_id, uint32_t entity)
     if (it->second.empty()) {
         m_occupants_by_fabric.erase(it);
     }
+    if (const auto out = m_out_since.find(fabric_id); out != m_out_since.end()) {
+        out->second.erase(entity);
+    }
     leave(fabric_id, entity);
 }
 
@@ -50,6 +54,31 @@ void Expanse::leave(uint32_t fabric_id, uint32_t entity)
     const CrossingContext ctx { .fabric_id = fabric_id, .entity = entity };
     for (const auto& [handle, action] : m_exits)
         action(ctx);
+}
+
+void Expanse::keep_lingering(uint32_t fabric_id, std::span<const std::pair<uint32_t, glm::vec3>> snapshot,
+    const std::unordered_set<uint32_t>& prev, std::unordered_set<uint32_t>& inside)
+{
+    const float linger = quantity_value<float>(m_controls.linger).value_or(0.0F);
+    if (linger <= 0.0F || prev.empty()) {
+        m_out_since.erase(fabric_id);
+        return;
+    }
+
+    const auto now = std::chrono::steady_clock::now();
+    const auto held = std::exchange(m_out_since[fabric_id], {});
+    auto& out = m_out_since[fabric_id];
+    for (const auto& [eid, pos] : snapshot) {
+        if (!prev.contains(eid) || inside.contains(eid)) {
+            continue;
+        }
+        const auto found = held.find(eid);
+        const auto since = found == held.end() ? now : found->second;
+        if (std::chrono::duration<float>(now - since).count() < linger) {
+            out.emplace(eid, since);
+            inside.insert(eid);
+        }
+    }
 }
 
 void Expanse::evaluate(uint32_t fabric_id,
@@ -64,6 +93,7 @@ void Expanse::evaluate(uint32_t fabric_id,
         if (contains(pos))
             inside.insert(eid);
     }
+    keep_lingering(fabric_id, snapshot, prev, inside);
 
     if (!m_perceptions.empty()) {
         const auto [center, radius] = reach();

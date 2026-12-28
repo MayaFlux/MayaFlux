@@ -57,6 +57,7 @@ struct Description<::MayaFlux::Nexus::ExpanseControls> {
     {
         return std::tuple {
             Member<&::MayaFlux::Nexus::ExpanseControls::bounds> { "bounds" },
+            Member<&::MayaFlux::Nexus::ExpanseControls::linger> { "linger" },
         };
     }
 };

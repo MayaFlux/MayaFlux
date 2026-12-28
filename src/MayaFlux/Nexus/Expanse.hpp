@@ -436,6 +436,10 @@ public:
 private:
     void leave(uint32_t fabric_id, uint32_t entity);
 
+    /** @brief Add to @p inside what was in @p prev and has not been out for as long as it lingers. */
+    void keep_lingering(uint32_t fabric_id, std::span<const std::pair<uint32_t, glm::vec3>> snapshot,
+        const std::unordered_set<uint32_t>& prev, std::unordered_set<uint32_t>& inside);
+
     QuantityStore m_store;
 
 protected:
@@ -482,6 +486,7 @@ private:
 
     uint32_t m_id { allocate_id() };
     std::unordered_map<uint32_t, std::unordered_set<uint32_t>> m_occupants_by_fabric;
+    std::unordered_map<uint32_t, std::unordered_map<uint32_t, std::chrono::steady_clock::time_point>> m_out_since;
 };
 
 } // namespace MayaFlux::Nexus

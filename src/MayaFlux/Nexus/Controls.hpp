@@ -121,13 +121,18 @@ MF_DESCRIBE(LocusControls)
 
 /**
  * @struct ExpanseControls
- * @brief The state of an Expanse: the box of its region.
+ * @brief The state of an Expanse: the box of its region, and how long it holds on.
  *
  * `bounds` is a Kinesis::AABB3D in world space. An Expanse with none is a predicate alone,
  * or contains nothing.
+ *
+ * `linger` is in seconds of wall time. An entity that goes out counts as inside until it has
+ * been out that long, so a region that wavers does not let it leave and enter again. Without
+ * one it leaves at once, as it always does when the entity or the Expanse is removed.
  */
 struct ExpanseControls {
     Quantity bounds;
+    Quantity linger;
 };
 
 MF_DESCRIBE(ExpanseControls)
