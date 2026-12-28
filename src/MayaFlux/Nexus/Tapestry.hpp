@@ -167,10 +167,11 @@ public:
     [[nodiscard]] std::shared_ptr<Expanse> get_expanse(std::string_view name) const;
 
     /**
-     * @brief Remove Tapestry's owning reference to a named Expanse.
+     * @brief Remove a named Expanse from the Tapestry and from its Fabrics. No-op for an unknown name.
      *
-     * Fabrics holding the shared_ptr keep it alive and functional, so nothing
-     * fires here; Fabric::remove_expanse fires the exits for its own occupants.
+     * Each Fabric fires the exits for what is inside, as Fabric::remove_expanse does. A
+     * Fabric of another Tapestry or of none keeps it. An Expanse registered under a second
+     * name only loses this one.
      */
     void remove_expanse(std::string_view name);
 

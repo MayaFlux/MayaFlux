@@ -163,7 +163,20 @@ std::shared_ptr<Expanse> Tapestry::get_expanse(std::string_view name) const
 
 void Tapestry::remove_expanse(std::string_view name)
 {
-    m_expanses.erase(std::string(name));
+    const auto found = m_expanses.find(std::string(name));
+    if (found == m_expanses.end()) {
+        return;
+    }
+    const auto expanse = found->second;
+    m_expanses.erase(found);
+    if (std::ranges::any_of(m_expanses, [&expanse](const auto& entry) { return entry.second == expanse; })) {
+        return;
+    }
+
+    const auto fabrics = m_fabrics;
+    for (const auto& fabric : fabrics) {
+        fabric->remove_expanse(expanse->id());
+    }
 }
 
 void Tapestry::commit_all()
