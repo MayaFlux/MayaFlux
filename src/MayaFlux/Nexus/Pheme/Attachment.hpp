@@ -23,6 +23,7 @@ struct AttachConfig {
     /**
      * @brief What a move of the Agent from outside does to the attachment.
      *
+     * A step it takes while perceiving, as a walking Locus does, is such a move.
      * Attached to an entity, a move always becomes the offset.
      */
     enum class OnMove : uint8_t {

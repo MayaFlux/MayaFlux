@@ -739,6 +739,7 @@ void Fabric::fire(const std::shared_ptr<Registration>& reg, std::optional<glm::v
             if (reg->removed) {
                 return;
             }
+            ptr->follow_attachment();
 
             InfluenceContext ictx;
             ictx.orientation = ptr->orientation();
