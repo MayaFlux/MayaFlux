@@ -1439,6 +1439,35 @@ bool StateEncoder::encode_fabric(
     return true;
 }
 
+namespace {
+
+    /**
+     * What each Fabric of a Tapestry is saved under: its name, or for an unnamed one the
+     * first number from its place in the Tapestry up that no other is saved under.
+     */
+    std::vector<std::pair<std::string, const Fabric*>> saved_names(const Tapestry& tapestry)
+    {
+        std::unordered_set<std::string> taken;
+        for (const auto& fabric : tapestry.all_fabrics()) {
+            taken.insert(fabric->name());
+        }
+
+        std::vector<std::pair<std::string, const Fabric*>> names;
+        names.reserve(tapestry.all_fabrics().size());
+        for (const auto& fabric : tapestry.all_fabrics()) {
+            std::string name = fabric->name();
+            for (size_t number = names.size() + 1; name.empty(); ++number) {
+                if (auto candidate = std::to_string(number); taken.insert(candidate).second) {
+                    name = std::move(candidate);
+                }
+            }
+            names.emplace_back(std::move(name), fabric.get());
+        }
+        return names;
+    }
+
+}
+
 bool StateEncoder::encode(const Tapestry& tapestry, const std::string& base_dir, nlohmann::json user_state)
 {
     m_last_error.clear();
@@ -1454,33 +1483,24 @@ bool StateEncoder::encode(const Tapestry& tapestry, const std::string& base_dir,
         tapestry_owned.insert(xptr.get());
     }
 
-    for (const auto& fabric : tapestry.all_fabrics()) {
-        const std::string fabric_id = fabric->name().empty()
-            ? std::to_string(fabric->id())
-            : fabric->name();
-
-        if (!encode_fabric(*fabric, fabric_id, tapestry_owned, &set)) {
+    const auto saved = saved_names(tapestry);
+    for (const auto& [name, fabric] : saved) {
+        if (!encode_fabric(*fabric, name, tapestry_owned, &set)) {
             return false;
         }
 
         schema.fabrics.push_back(State::FabricRef {
-            .name = fabric_id,
-            .base_path = (std::filesystem::path(set.directory()) / fabric_id).string(),
+            .name = name,
+            .base_path = (std::filesystem::path(set.directory()) / name).string(),
         });
     }
 
     for (const auto& [xname, xptr] : tapestry.all_expanses()) {
         State::TapestryExpanseRecord xrec { .name = xname };
         fill_expanse(xrec, *xptr);
-        for (const auto& fabric : tapestry.all_fabrics()) {
-            for (uint32_t xid : fabric->all_expanse_ids()) {
-                if (fabric->get_expanse(xid) == xptr) {
-                    const std::string fname = fabric->name().empty()
-                        ? std::to_string(fabric->id())
-                        : fabric->name();
-                    xrec.fabric_names.push_back(fname);
-                    break;
-                }
+        for (const auto& [name, fabric] : saved) {
+            if (fabric->get_expanse(xptr->id()) == xptr) {
+                xrec.fabric_names.push_back(name);
             }
         }
         schema.expanses.push_back(std::move(xrec));
@@ -1489,10 +1509,6 @@ bool StateEncoder::encode(const Tapestry& tapestry, const std::string& base_dir,
     schema.user_state = std::move(user_state);
     schema.assets = save_assets(set.directory());
     schema.courses = save_courses();
-    std::vector<std::pair<std::string, const Fabric*>> saved;
-    for (const auto& fabric : tapestry.all_fabrics()) {
-        saved.emplace_back(fabric->name().empty() ? std::to_string(fabric->id()) : fabric->name(), fabric.get());
-    }
     schema.motions = save_motions(set.directory(), saved);
 
     IO::JSONSerializer ser;

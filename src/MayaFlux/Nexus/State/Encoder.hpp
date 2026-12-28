@@ -66,7 +66,7 @@ public:
     /**
      * @brief Encode all Fabrics in @p tapestry to @p base_dir.
      *
-     * Writes one EXR+JSON pair per Fabric under base_dir/{fabric_name_or_id},
+     * Writes one EXR+JSON pair per Fabric under base_dir/{fabric_name}, or its place in the Tapestry when it has none,
      * then base_dir/tapestry.json as the envelope. Every file is staged first and
      * promoted together with tapestry.json last, so a failed encode leaves an
      * earlier snapshot in base_dir untouched. A fabric name must be a plain file

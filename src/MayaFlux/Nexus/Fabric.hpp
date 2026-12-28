@@ -117,12 +117,15 @@ public:
     void set_name(std::string name) { m_name = std::move(name); }
 
     /**
-     * @brief Stable id for this Fabric, assigned by Tapestry at construction.
+     * @brief Id of this Fabric, no other's in the process unless set_id() makes it so.
      */
     [[nodiscard]] uint32_t id() const { return m_fabric_id; }
 
     /**
-     * @brief Set or replace the Fabric's id. Typically called by Tapestry.
+     * @brief Replace the Fabric's id. Call before it takes an Expanse.
+     *
+     * An Expanse keeps its occupants by Fabric id, so two Fabrics that share both an
+     * id and an Expanse take each other's occupants for their own.
      */
     void set_id(uint32_t id) { m_fabric_id = id; }
 
@@ -501,6 +504,7 @@ private:
     /** Releases what a removed entity holds, once none of its callbacks is running. */
     static void settle(Registration& reg, Buffers::BufferManager& buffers);
 
+    static uint32_t allocate_id();
     uint32_t assign_id(Member& m);
     void fire(const std::shared_ptr<Registration>& reg, std::optional<glm::vec2> cursor, const Core::WindowEvent* input);
     static void apply_placement(const Registration& reg);
@@ -530,7 +534,7 @@ private:
     bool m_committing {};
     bool m_evaluating {};
     bool m_shut_down {};
-    uint32_t m_fabric_id { 0 };
+    uint32_t m_fabric_id { allocate_id() };
     uint32_t m_next_id { 1 };
 
     std::unordered_map<std::string, std::shared_ptr<Emitter::InfluenceFn>> m_influence_fns;

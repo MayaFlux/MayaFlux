@@ -218,7 +218,6 @@ private:
     std::unordered_map<std::string, std::shared_ptr<Expanse>> m_expanses;
 
     Fabric::CommitTask m_commits;
-    uint32_t m_next_id { 1 };
     bool m_shut_down {};
 };
 

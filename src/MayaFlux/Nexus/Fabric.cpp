@@ -38,6 +38,12 @@ namespace {
 
 } // namespace
 
+uint32_t Fabric::allocate_id()
+{
+    static std::atomic<uint32_t> next { 1 };
+    return next.fetch_add(1, std::memory_order_relaxed);
+}
+
 Fabric::Fabric(
     std::shared_ptr<Vruta::TaskScheduler> scheduler,
     std::shared_ptr<Vruta::EventManager> event_manager,
