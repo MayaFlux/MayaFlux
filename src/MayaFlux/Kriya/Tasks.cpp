@@ -30,14 +30,14 @@ namespace {
         }
     }
 
-    Vruta::FreeRoutine free_metro_routine(double interval, std::function<void()> cb)
+    Vruta::FreeRoutine free_metro_routine(double interval, std::function<void()> cb, Vruta::WorkerId worker)
     {
         if (!(interval > 0.0)) {
             MF_RT_WARN(Journal::Component::Kriya, Journal::Context::CoroutineScheduling,
                 "metro interval {}s is not above zero, a worker runs it every {}s", interval, k_worker_pace);
             interval = k_worker_pace;
         }
-        auto& p = co_await OnWorker { Vruta::WorkerId {} };
+        auto& p = co_await OnWorker { worker };
         while (!p.should_terminate) {
             cb();
             co_await SteadyDelay { interval };
@@ -75,9 +75,9 @@ namespace {
         }
     }
 
-    Vruta::FreeRoutine free_cycle_routine(std::function<void()> cb)
+    Vruta::FreeRoutine free_cycle_routine(std::function<void()> cb, Vruta::WorkerId worker)
     {
-        auto& p = co_await OnWorker { Vruta::WorkerId {} };
+        auto& p = co_await OnWorker { worker };
         while (!p.should_terminate) {
             cb();
             co_await SteadyDelay { k_worker_pace };
@@ -86,7 +86,7 @@ namespace {
 
 }
 
-std::shared_ptr<Vruta::Routine> metro(double interval_seconds, std::function<void()> callback, Vruta::ProcessingToken token)
+std::shared_ptr<Vruta::Routine> metro(double interval_seconds, std::function<void()> callback, Vruta::ProcessingToken token, Vruta::WorkerId worker)
 {
     using Vruta::ProcessingToken;
 
@@ -99,7 +99,7 @@ std::shared_ptr<Vruta::Routine> metro(double interval_seconds, std::function<voi
             metro_routine<RoutineTraits<ProcessingToken::MULTI_RATE>>(interval_seconds, std::move(callback)));
     case ProcessingToken::CONDITIONAL:
         return std::make_shared<Vruta::FreeRoutine>(
-            free_metro_routine(interval_seconds, std::move(callback)));
+            free_metro_routine(interval_seconds, std::move(callback), worker));
     default:
         return std::make_shared<Vruta::SoundRoutine>(
             metro_routine<RoutineTraits<ProcessingToken::SAMPLE_ACCURATE>>(interval_seconds, std::move(callback)));
@@ -125,7 +125,7 @@ std::shared_ptr<Vruta::Routine> sequence(std::vector<std::pair<double, std::func
     }
 }
 
-std::shared_ptr<Vruta::Routine> each_cycle(std::function<void()> callback, Vruta::ProcessingToken token)
+std::shared_ptr<Vruta::Routine> each_cycle(std::function<void()> callback, Vruta::ProcessingToken token, Vruta::WorkerId worker)
 {
     using Vruta::ProcessingToken;
 
@@ -146,7 +146,7 @@ std::shared_ptr<Vruta::Routine> each_cycle(std::function<void()> callback, Vruta
         return std::make_shared<Vruta::CrossRoutine>(
             cycle_routine<RoutineTraits<ProcessingToken::MULTI_RATE>>(std::move(callback)));
     case ProcessingToken::CONDITIONAL:
-        return std::make_shared<Vruta::FreeRoutine>(free_cycle_routine(std::move(callback)));
+        return std::make_shared<Vruta::FreeRoutine>(free_cycle_routine(std::move(callback), worker));
     default:
         MF_ERROR(Journal::Component::Kriya, Journal::Context::CoroutineScheduling,
             "each_cycle supports SAMPLE_ACCURATE, FRAME_ACCURATE, MULTI_RATE and CONDITIONAL tokens");
