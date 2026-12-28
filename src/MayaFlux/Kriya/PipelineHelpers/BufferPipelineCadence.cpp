@@ -261,7 +261,7 @@ void BufferPipeline::execute_capture_to_frame(uint64_t max_cycles)
     m_capture_queues = std::move(queues);
 
     auto process = std::make_shared<Vruta::GraphicsRoutine>(process_from_queues(m_max_cycles, m_continuous_execution));
-    auto capture = std::make_shared<Vruta::SoundRoutine>(capture_into_queues(m_capture_queues));
+    auto capture = std::make_shared<Vruta::SoundRoutine>(capture_into_queues(m_capture_queues, m_scheduler));
 
     m_routine = process;
     m_capture_routine = capture;
@@ -296,9 +296,13 @@ void BufferPipeline::stop_capture()
     m_capture_routine.reset();
 }
 
-Vruta::SoundRoutine BufferPipeline::capture_into_queues(std::shared_ptr<CaptureQueues> queues)
+Vruta::SoundRoutine BufferPipeline::capture_into_queues(
+    std::shared_ptr<CaptureQueues> queues, std::weak_ptr<Vruta::TaskScheduler> clock)
 {
     auto& promise = co_await Kriya::GetAudioPromise {};
+    if (const auto scheduler = clock.lock()) {
+        promise.next_buffer_cycle = scheduler->get_current_buffer_cycle();
+    }
     uint32_t cycle = 0;
 
     while (true) {

@@ -99,6 +99,7 @@ void BufferPipeline::finish_cycle()
 Vruta::SoundRoutine BufferPipeline::execute_phased(uint64_t max_cycles, uint64_t samples_per_operation)
 {
     auto& promise = co_await Kriya::GetAudioPromise {};
+    promise.next_buffer_cycle = m_scheduler->get_current_buffer_cycle();
 
     if (m_operations.empty()) {
         co_return;
@@ -185,6 +186,7 @@ Vruta::SoundRoutine BufferPipeline::execute_phased(uint64_t max_cycles, uint64_t
 Vruta::SoundRoutine BufferPipeline::execute_streaming(uint64_t max_cycles, uint64_t samples_per_operation)
 {
     auto& promise = co_await Kriya::GetAudioPromise {};
+    promise.next_buffer_cycle = m_scheduler->get_current_buffer_cycle();
 
     if (m_operations.empty()) {
         co_return;

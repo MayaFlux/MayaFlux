@@ -597,7 +597,7 @@ private:
     Vruta::DelayContext m_process_timing { Vruta::DelayContext::SAMPLE_BASED };
 
     void capture_operation(BufferOperation& op, uint64_t cycle);
-    static Vruta::SoundRoutine capture_into_queues(std::shared_ptr<CaptureQueues> queues);
+    static Vruta::SoundRoutine capture_into_queues(std::shared_ptr<CaptureQueues> queues, std::weak_ptr<Vruta::TaskScheduler> clock);
     Vruta::GraphicsRoutine process_from_queues(uint64_t max_cycles, bool continuous);
     void stop_capture();
     bool route_image(BufferOperation& op);
