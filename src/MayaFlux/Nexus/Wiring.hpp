@@ -21,6 +21,7 @@ class Routine;
 class SoundRoutine;
 class GraphicsRoutine;
 class CrossRoutine;
+class FreeRoutine;
 class Event;
 }
 
@@ -86,6 +87,7 @@ public:
     using SoundFactory = std::function<Vruta::SoundRoutine()>;
     using GraphicsFactory = std::function<Vruta::GraphicsRoutine()>;
     using CrossFactory = std::function<Vruta::CrossRoutine()>;
+    using FreeFactory = std::function<Vruta::FreeRoutine()>;
     using EventFactory = std::function<Vruta::Event(Vruta::TaskScheduler&)>;
     using NullFunc = std::nullptr_t;
     static constexpr NullFunc no_release = nullptr;
@@ -180,6 +182,27 @@ public:
     Wiring& on(std::shared_ptr<Vruta::NetworkSource> source);
 
     /**
+     * @brief on() for a network source, handing each message over before the entity fires.
+     *
+     * A message @p accept declines does not fire the entity or count toward @c times. The
+     * function cannot be saved with a state, unless @c configure sets the trigger up.
+     * @param source OSC or raw network source; the wiring keeps it alive.
+     * @param accept Called with the message, on the thread that delivers it, just before
+     *               the firing. Returns false to skip it.
+     *
+     * @code
+     * fabric->wire(emitter)
+     *     .on(source, [level](const Core::NetworkMessage& message) {
+     *         level->store(message.data.size());
+     *         return message.sender_address == "192.168.1.10";
+     *     })
+     *     .finalise();
+     * @endcode
+     */
+    Wiring& on(std::shared_ptr<Vruta::NetworkSource> source,
+        std::function<bool(const Core::NetworkMessage&)> accept);
+
+    /**
      * @brief Fire the entity on each value a broadcast source signals.
      *
      * The firing runs on the thread that signals the source, so a Kriya::Course event
@@ -253,6 +276,15 @@ public:
     }
 
     /**
+     * @brief Fire the entity on each event of one type, such as TEXT_INPUT, MOUSE_MOTION, WINDOW_RESIZED or WINDOW_CLOSED.
+     *
+     * The event reaches the entity in @c InfluenceContext::input.
+     * @param window Source window.
+     * @param type   Type of event to listen for.
+     */
+    Wiring& on(std::shared_ptr<Core::Window> window, Core::WindowEventType type);
+
+    /**
      * @brief Fire the entity on each mouse scroll event from a window.
      *
      * The scroll delta (dx, dy) is passed directly to the emitter's fn via a
@@ -324,11 +356,17 @@ public:
      *
      * Fabric registers the entity with the spatial index and adds the
      * returned coroutine. All timing and entity commit logic is the
-     * caller's responsibility.
+     * caller's responsibility. The factory is kept for as long as its coroutine,
+     * so a lambda that is itself the coroutine may use what it captured.
+     *
+     * A FreeRoutine runs on a worker thread from its first co_await, which may be
+     * Kriya::OnWorker to choose the worker, and so do on_complete and on_detach
+     * when it returns.
      */
     Wiring& use(SoundFactory factory);
     Wiring& use(GraphicsFactory factory);
     Wiring& use(CrossFactory factory);
+    Wiring& use(FreeFactory factory);
     Wiring& use(EventFactory factory);
 
     /** @brief Register a named factory. */
@@ -338,6 +376,8 @@ public:
     Wiring& use(Reflect::FunctionCall call, GraphicsFactory factory);
     Wiring& use(std::string fn_name, CrossFactory factory);
     Wiring& use(Reflect::FunctionCall call, CrossFactory factory);
+    Wiring& use(std::string fn_name, FreeFactory factory);
+    Wiring& use(Reflect::FunctionCall call, FreeFactory factory);
     Wiring& use(std::string fn_name, EventFactory factory);
     Wiring& use(Reflect::FunctionCall call, EventFactory factory);
 
@@ -485,6 +525,7 @@ private:
 
     struct NetworkTrigger {
         std::shared_ptr<Vruta::NetworkSource> source;
+        std::function<bool(const Core::NetworkMessage&)> accept {};
     };
 
     struct WindowEventTrigger {
@@ -506,7 +547,7 @@ private:
         WindowEventTrigger,
         ScrollTrigger,
         BroadcastTrigger>;
-    using Factory = std::variant<std::monostate, SoundFactory, GraphicsFactory, CrossFactory>;
+    using Factory = std::variant<std::monostate, SoundFactory, GraphicsFactory, CrossFactory, FreeFactory>;
     using EFactory = std::optional<EventFactory>;
 
     std::string make_name(const char* prefix) const;

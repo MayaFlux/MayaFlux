@@ -678,6 +678,8 @@ State::WiringRecord StateEncoder::build_wiring(const Fabric& fabric, uint32_t id
         rec.factory_kind = State::FactoryKind::Graphics;
     } else if (std::holds_alternative<Wiring::CrossFactory>(w->factory())) {
         rec.factory_kind = State::FactoryKind::Cross;
+    } else if (std::holds_alternative<Wiring::FreeFactory>(w->factory())) {
+        rec.factory_kind = State::FactoryKind::Free;
     }
     rec.factory = keep(w->factory_call(), rec.factory_kind != State::FactoryKind::None, "a factory");
     rec.place = keep(w->position_call(), w->has_position_fn(), "a placement source");
@@ -740,7 +742,9 @@ State::WiringRecord StateEncoder::build_wiring(const Fabric& fabric, uint32_t id
             } else if constexpr (std::is_same_v<T, Wiring::NetworkTrigger>) {
                 record.kind = State::TriggerKind::Network;
                 record.source = source_name(trigger.source);
-                if (record.source.empty()) {
+                if (trigger.accept) {
+                    rec.lost.emplace_back("a network trigger with a message function");
+                } else if (record.source.empty()) {
                     rec.lost.emplace_back("a network trigger whose source has no bound name");
                 } else {
                     rec.triggers.push_back(std::move(record));

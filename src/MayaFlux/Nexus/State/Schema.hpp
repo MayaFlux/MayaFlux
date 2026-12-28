@@ -38,7 +38,7 @@ namespace MayaFlux::Nexus::State {
  *       and network sources by their bound names. First released
  *       in 0.6.0.
  *   8 - an attachment may name another entity as its holder in place of a buffer, and says
- *       whether it turns its buffer
+ *       whether it turns its buffer. A wiring may hold a FreeRoutine factory
  */
 inline constexpr uint32_t k_schema_version = 8;
 
@@ -126,6 +126,7 @@ enum class FactoryKind : uint8_t {
     Graphics,
     Cross,
     Event,
+    Free,
 };
 
 struct WiringStep {

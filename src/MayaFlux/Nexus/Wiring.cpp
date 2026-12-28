@@ -109,6 +109,18 @@ Wiring& Wiring::on(std::shared_ptr<Vruta::NetworkSource> source)
     return *this;
 }
 
+Wiring& Wiring::on(std::shared_ptr<Vruta::NetworkSource> source,
+    std::function<bool(const Core::NetworkMessage&)> accept)
+{
+    m_triggers.emplace_back(NetworkTrigger { .source = std::move(source), .accept = std::move(accept) });
+    return *this;
+}
+
+Wiring& Wiring::on(std::shared_ptr<Core::Window> window, Core::WindowEventType type)
+{
+    return window_filter(std::move(window), Vruta::WindowEventFilter { type });
+}
+
 Wiring& Wiring::window_filter(std::shared_ptr<Core::Window> window, Vruta::WindowEventFilter filter)
 {
     m_triggers.emplace_back(WindowEventTrigger { .window = std::move(window), .filter = std::move(filter) });
@@ -219,6 +231,13 @@ Wiring& Wiring::use(CrossFactory factory)
     return *this;
 }
 
+Wiring& Wiring::use(FreeFactory factory)
+{
+    m_factory_call = {};
+    m_factory = std::move(factory);
+    return *this;
+}
+
 Wiring& Wiring::use(EventFactory factory)
 {
     m_factory_call = {};
@@ -276,6 +295,20 @@ Wiring& Wiring::use(std::string fn_name, CrossFactory factory)
 }
 
 Wiring& Wiring::use(Reflect::FunctionCall call, CrossFactory factory)
+{
+    m_factory_call = std::move(call);
+    m_factory = std::move(factory);
+    return *this;
+}
+
+Wiring& Wiring::use(std::string fn_name, FreeFactory factory)
+{
+    m_factory_call = { std::move(fn_name), {} };
+    m_factory = std::move(factory);
+    return *this;
+}
+
+Wiring& Wiring::use(Reflect::FunctionCall call, FreeFactory factory)
 {
     m_factory_call = std::move(call);
     m_factory = std::move(factory);
@@ -386,6 +419,18 @@ std::string Wiring::make_name(const char* prefix) const
 }
 
 namespace {
+
+    /**
+     * The routine or event a factory makes, with the factory kept until it is gone: a
+     * coroutine lambda reads its captures from the lambda, not from its own frame.
+     */
+    template <typename Factory, typename... Args>
+    auto make_holding(const Factory& factory, Args&... args)
+    {
+        using Made = std::invoke_result_t<const Factory&, Args&...>;
+        const auto kept = std::make_shared<const Factory>(factory);
+        return std::shared_ptr<Made>(new Made((*kept)(args...)), [kept](Made* made) { delete made; });
+    }
 
     /**
      * Completion handler for a routine or event the caller made. It reports a
@@ -522,7 +567,7 @@ void Wiring::finalise()
         std::visit([&](auto& factory) {
             using F = std::decay_t<decltype(factory)>;
             if constexpr (!std::is_same_v<F, std::monostate>) {
-                const auto routine = std::make_shared<std::invoke_result_t<F>>(factory());
+                const auto routine = make_holding(factory);
                 if (ending->withdrawn) {
                     return;
                 }
@@ -543,7 +588,7 @@ void Wiring::finalise()
     if (m_event_factory.has_value()) {
         auto name = make_name("nexus_event");
         reg.foreign_events = true;
-        const auto event = std::make_shared<Vruta::Event>((*m_event_factory)(scheduler));
+        const auto event = make_holding(*m_event_factory, scheduler);
         if (!ending->withdrawn) {
             if (watched) {
                 event->on_complete(finish_unless_stopped(event, ending));
@@ -707,8 +752,13 @@ void Wiring::finalise()
                         "nexus_scroll", true);
 
                 } else if constexpr (std::is_same_v<T, NetworkTrigger>) {
+                    reg.foreign_events = reg.foreign_events || trig.accept;
                     add(Kriya::message_received(trig.source,
-                            [fire_at](const Core::NetworkMessage&) { fire_at(std::nullopt, nullptr); }),
+                            guarded([fire_at, limit, accept = trig.accept](const Core::NetworkMessage& message) {
+                                if (!limit->spent() && (!accept || accept(message))) {
+                                    fire_at(std::nullopt, nullptr);
+                                }
+                            })),
                         "nexus_event", true);
 
                 } else if constexpr (std::is_same_v<T, BroadcastTrigger>) {

@@ -427,7 +427,7 @@ Nexus is the spatial simulation and orchestration layer. It connects to the real
 
 `StateEncoder` saves Fabric and Tapestry state as numeric EXR data with a JSON schema. `StateDecoder` can patch existing entities or reconstruct missing ones from that pair.
 
-`Wiring` is the builder interface for connecting entities to MayaFlux systems. The `on(window, key, bool held, on_release)` API attaches keyboard triggers; mouse drag support is available.
+`Wiring` is the builder interface for connecting entities to MayaFlux systems. The `on(window, key, bool held, on_release)` API attaches keyboard triggers; mouse drag support is available. `on(window, type)` fires on every window event of a type, such as text input, mouse motion, a resize or the window closing, and the entity reads the event in `InfluenceContext::input`. `on(source, accept)` hands each network message to a function that may decline it. `use` takes a factory for a routine of any kind, a `FreeRoutine` on a worker thread among them.
 
 `Sinks` connect entity outputs to the real-time cycle. `AudioSink` owns an `AudioBuffer` and `AudioWriteProcessor`. `RenderSink` owns a `VKBuffer`, `DataWriteProcessor`, and `RenderProcessor`. A `Fabric` built over a `BufferManager` unregisters an entity's sinks and gives back its attached buffer's placement when the entity is removed or the `Fabric` is destroyed. An entity that is not wired into a `Fabric` must call `remove_audio_sink` and `remove_render`.
 

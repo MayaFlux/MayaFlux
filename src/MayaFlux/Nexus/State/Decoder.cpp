@@ -328,6 +328,9 @@ namespace {
         case State::FactoryKind::Cross:
             scheduled |= apply_factory<Wiring::CrossFactory>(wiring, rec.factory, load, label);
             break;
+        case State::FactoryKind::Free:
+            scheduled |= apply_factory<Wiring::FreeFactory>(wiring, rec.factory, load, label);
+            break;
         case State::FactoryKind::Event:
             scheduled |= apply_factory<Wiring::EventFactory>(wiring, rec.factory, load, label);
             break;
