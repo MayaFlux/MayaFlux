@@ -13,12 +13,13 @@ namespace MayaFlux::Kriya {
 
 /**
  * @class BufferPipeline
- * @brief Coroutine-based execution engine for composable, multi-strategy buffer processing.
+ * @brief A chain of operations over audio and graphics buffers, run by the scheduler.
  *
- * BufferPipeline provides a flexible framework for orchestrating complex data flow patterns
- * through declarative operation chains. It supports multiple execution strategies (phased,
- * streaming), sophisticated data accumulation modes, and sample-accurate
- * timing coordination via the coroutine scheduler.
+ * An operation captures from a buffer, transforms, routes, loads, fuses, modifies or
+ * dispatches. An AudioBuffer and a VKBuffer are equal members: either can be captured
+ * from, routed to, fused or modified, and a sound or a video stream can take the result.
+ * The pipeline runs at the audio buffer rate, at the frame rate, or captures at the first
+ * and does the rest at the second.
  *
  * **Core Concepts:**
  * - **Operations**: Composable units (capture, transform, route, modify, fuse) chained via >>
@@ -40,9 +41,9 @@ namespace MayaFlux::Kriya {
  *
  * **Accumulation & Batch Processing (PHASED strategy):**
  * ```cpp
- * auto pipeline = BufferPipeline::create(scheduler, buffer_manager)
- *     ->with_strategy(ExecutionStrategy::PHASED)
- *     ->capture_timing(Vruta::DelayContext::BUFFER_BASED);
+ * auto pipeline = BufferPipeline::create(scheduler, buffer_manager);
+ * pipeline->with_strategy(ExecutionStrategy::PHASED)
+ *     .capture_timing(Vruta::DelayContext::BUFFER_BASED);
  *
  * *pipeline
  *     >> BufferOperation::capture_from(audio_buffer)
@@ -59,8 +60,8 @@ namespace MayaFlux::Kriya {
  *
  * **Real-Time Streaming Modification (STREAMING strategy):**
  * ```cpp
- * auto pipeline = BufferPipeline::create(scheduler, buffer_manager)
- *     ->with_strategy(ExecutionStrategy::STREAMING);
+ * auto pipeline = BufferPipeline::create(scheduler, buffer_manager);
+ * pipeline->with_strategy(ExecutionStrategy::STREAMING);
  *
  * *pipeline
  *     >> BufferOperation::capture_from(audio_buffer).for_cycles(1)
@@ -137,6 +138,20 @@ namespace MayaFlux::Kriya {
  *     >> BufferOperation::route_to_container(stream);  // Writes 1 time (batch output)
  * ```
  *
+ * **Graphics Buffers, at the Frame Rate:**
+ * ```cpp
+ * auto pipeline = BufferPipeline::create(scheduler, buffer_manager, io_manager);
+ * *pipeline
+ *     >> BufferOperation::capture_camera(io_manager, camera_config)
+ *     >> BufferOperation::route_to_container(video_stream);
+ *
+ * pipeline->execute_frame_rate();
+ * ```
+ * A graphics capture is read back from the device: what one frame asks for arrives in a
+ * later one, and operations after it are skipped until it does. Raw buffers and texture
+ * array layers can be written; a buffer that regenerates its own storage (texture, mesh,
+ * geometry, network geometry, volume) is refused, so write what feeds it instead.
+ *
  * **Lifecycle Callbacks:**
  * ```cpp
  * pipeline->with_lifecycle(
@@ -151,12 +166,19 @@ namespace MayaFlux::Kriya {
  * - `execute_for_cycles(N)`: Runs exactly N cycles then stops
  * - `execute_once()`: Single cycle execution
  * - `execute_scheduled(N, samples)`: With sample-accurate delays between operations
+ * - `execute_frame_rate(N)`: One cycle or more frames each, on the graphics thread
+ * - `execute_capture_to_frame(N)`: Captures every audio buffer, processes at a frame when
+ *   a capture has what it asked for
  *
  * **Strategy Selection:**
  * - **PHASED** (default): Capture phase completes, then process phase runs
  *   - Best for: batch analysis, accumulation, FFT processing
  * - **STREAMING**: Operations flow through immediately, minimal latency
  *   - Best for: real-time effects, low-latency processing, modify_buffer
+ *
+ * Captures of one pipeline take their buffers one after another. To hear several sources
+ * at the same moment, fuse them, run execute_capture_to_frame, or give each a pipeline.
+ * What an operation stored lasts to the end of its cycle.
  *
  * @see BufferOperation For operation types and configuration
  * @see BufferCapture For capture modes and data accumulation strategies
