@@ -58,6 +58,15 @@ struct AttachConfig {
     glm::vec3 offset {};
 
     OnMove on_move { OnMove::Offset };
+
+    /**
+     * @brief Whether the buffer and the offset turn with the Agent.
+     *
+     * Without it the buffer keeps the turn it has and the offset is in world space, as
+     * for a Locus that looks around from a thing it carries. An attachment to an entity
+     * never turns anything.
+     */
+    bool turns { true };
 };
 
 /**

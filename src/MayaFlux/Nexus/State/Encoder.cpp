@@ -1063,7 +1063,7 @@ void StateEncoder::fill_attachment(State::EntityRecord& record, const Entity& en
         }
         const auto& config = entity.m_attachment->config;
         record.attach = State::AttachRecord {
-            .index = config.index, .slot = config.slot, .offset = config.offset, .on_move = config.on_move, .holder = saved
+            .index = config.index, .slot = config.slot, .offset = config.offset, .on_move = config.on_move, .holder = saved, .turns = config.turns
         };
         return;
     }
@@ -1080,6 +1080,7 @@ void StateEncoder::fill_attachment(State::EntityRecord& record, const Entity& en
         .slot = config.slot,
         .offset = config.offset,
         .on_move = config.on_move,
+        .turns = config.turns,
     };
 }
 

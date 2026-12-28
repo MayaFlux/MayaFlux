@@ -46,6 +46,12 @@ namespace {
         return orientation.value_or(glm::quat(1.0F, 0.0F, 0.0F, 0.0F));
     }
 
+    /** The turn an attachment to a buffer gives it and its offset. */
+    glm::quat frame(const AttachConfig& config, const std::optional<glm::quat>& orientation)
+    {
+        return frame(config.turns ? orientation : std::nullopt);
+    }
+
     std::vector<std::shared_ptr<Buffers::RenderProcessor>> render_processors(
         const std::shared_ptr<Buffers::VKBuffer>& buf)
     {
@@ -83,7 +89,7 @@ namespace {
         if (!held.followed.empty() || !position) {
             return drawn;
         }
-        const glm::quat rotation = frame(holder.orientation());
+        const glm::quat rotation = frame(held.config, holder.orientation());
         return Kinesis::pivot_transform(held.pivot, *position - rotation * held.config.offset, rotation) * drawn;
     }
 
@@ -209,7 +215,7 @@ Attachment make_attachment(
 
     attachment.pivot = attachment.anchor;
     read_pivot(attachment);
-    attachment.applied = attachment.pivot + frame(orientation) * config.offset;
+    attachment.applied = attachment.pivot + frame(config, orientation) * config.offset;
     return attachment;
 }
 
@@ -245,7 +251,7 @@ void follow_attachment(
         return;
     }
 
-    const glm::quat rotation = frame(orientation);
+    const glm::quat rotation = frame(attachment.config, orientation);
     const glm::vec3 stood = placed_pivot(attachment);
     read_pivot(attachment);
     glm::vec3 placed = placed_pivot(attachment);
@@ -279,7 +285,7 @@ void recenter_attachment(
         return;
     }
 
-    const glm::quat rotation = frame(orientation);
+    const glm::quat rotation = frame(attachment.config, orientation);
 
     if (const auto anchor = read_anchor(attachment.buf, attachment.config.index, attachment.config.slot)) {
         attachment.anchor = *anchor;
@@ -305,7 +311,7 @@ void apply_attachment(Attachment& attachment, const InfluenceContext& ctx)
         return;
     }
 
-    const glm::quat rotation = frame(ctx.orientation);
+    const glm::quat rotation = frame(attachment.config, ctx.orientation);
 
     *attachment.transform = Kinesis::pivot_transform(
         attachment.pivot,

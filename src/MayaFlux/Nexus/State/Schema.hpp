@@ -37,7 +37,8 @@ namespace MayaFlux::Nexus::State {
  *       arguments, wirings with every trigger and ending, and buffers, windows
  *       and network sources by their bound names. First released
  *       in 0.6.0.
- *   8 - an attachment may name another entity as its holder in place of a buffer
+ *   8 - an attachment may name another entity as its holder in place of a buffer, and says
+ *       whether it turns its buffer
  */
 inline constexpr uint32_t k_schema_version = 8;
 
@@ -258,6 +259,7 @@ struct AttachRecord {
     glm::vec3 offset {};
     AttachConfig::OnMove on_move { AttachConfig::OnMove::Offset };
     std::optional<uint32_t> holder; ///< Saved id of the entity attached to. The buffer is empty with one.
+    bool turns { true };
 
 };
 

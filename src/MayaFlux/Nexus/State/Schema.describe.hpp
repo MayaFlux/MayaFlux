@@ -44,6 +44,7 @@ struct Description<::MayaFlux::Nexus::State::AttachRecord> {
             Member<&::MayaFlux::Nexus::State::AttachRecord::offset> { "offset" },
             Member<&::MayaFlux::Nexus::State::AttachRecord::on_move> { "on_move" },
             Member<&::MayaFlux::Nexus::State::AttachRecord::holder> { "holder" },
+            Member<&::MayaFlux::Nexus::State::AttachRecord::turns> { "turns" },
         };
     }
 };
