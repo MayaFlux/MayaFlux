@@ -4,8 +4,6 @@
 
 #include "MayaFlux/Core/Backends/Windowing/Window.hpp"
 #include "MayaFlux/Portal/Graphics/ImageTarget.hpp"
-#include "MayaFlux/Kriya/Awaiters/EventAwaiter.hpp"
-#include "MayaFlux/Kriya/Awaiters/GetPromise.hpp"
 #include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Kriya/InputEvents.hpp"
 #include "MayaFlux/Vruta/Event.hpp"
@@ -58,22 +56,6 @@ namespace {
         return type == Core::WindowEventType::KEY_PRESSED
             || type == Core::WindowEventType::KEY_RELEASED
             || type == Core::WindowEventType::KEY_REPEAT;
-    }
-
-    Vruta::Event subscribed_key_events(std::shared_ptr<Core::Window> window, Vruta::WindowEventFilter filter,
-        std::function<void(const Core::WindowEvent&)> callback)
-    {
-        auto& promise = co_await Kriya::GetEventPromise {};
-        auto& source = window->get_event_source();
-
-        while (true) {
-            if (promise.should_terminate)
-                break;
-            const auto event = co_await Kriya::WindowEventAwaiter(source, filter);
-            if (promise.should_terminate)
-                break;
-            callback(event);
-        }
     }
 
 }
@@ -354,7 +336,7 @@ bool Context::subscribe(uint32_t id, Vruta::WindowEventFilter filter, Subscriber
         if (m_subscribed_keys.insert(key_code).second && m_window) {
             m_event_manager->add_event(
                 std::make_shared<Vruta::Event>(
-                    subscribed_key_events(m_window, Vruta::WindowEventFilter(key),
+                    Kriya::window_event(m_window, Vruta::WindowEventFilter(key),
                         [this, key](const Core::WindowEvent& event) { handle_subscribed_key(key, event); })),
                 m_name + "_subscribed_key_" + std::to_string(key_code));
         }
@@ -364,7 +346,7 @@ bool Context::subscribe(uint32_t id, Vruta::WindowEventFilter filter, Subscriber
         if (m_any_key_types.insert(type_code).second && m_window) {
             m_event_manager->add_event(
                 std::make_shared<Vruta::Event>(
-                    subscribed_key_events(m_window, Vruta::WindowEventFilter(type),
+                    Kriya::window_event(m_window, Vruta::WindowEventFilter(type),
                         [this](const Core::WindowEvent& event) { handle_any_key(event); })),
                 m_name + "_any_key_" + std::to_string(type_code));
         }
