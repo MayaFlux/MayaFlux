@@ -9,6 +9,7 @@
 #include "MayaFlux/Kakshya/NDData/Composite.hpp"
 #include "MayaFlux/Kakshya/Region/Region.hpp"
 
+#include "Spatial/SpatialSequence.hpp"
 #include "Spatial/SpatialTransfer.hpp"
 
 #include "Tensor/RawTensorReader.hpp"
@@ -1090,6 +1091,29 @@ public:
         uint32_t max_frames = 0,
         uint64_t frame_interval = 1,
         const IO::SpatialWriteOptions& options = {});
+
+    /**
+     * @brief Open one stream of an Alembic archive as frames a reflow can play.
+     *
+     * A path that is not found as given is looked for where a capture of the same
+     * name was written, so the name given to capture_spatial() opens it again.
+     *
+     * @code
+     * auto frames = get_io_manager()->open_spatial("swarm.abc");
+     * auto buffer = vega.RecordedGeometryBuffer(*frames->max_vertex_count(), frames->topology(), bounds) | Graphics;
+     * auto reflow = create_spatial_reflow(frames, buffer).start();
+     * @endcode
+     *
+     * @param filepath Path to the .abc file.
+     * @param stream   Name of the points or curves stream. Empty takes the only one.
+     * @param times    When each frame is shown, in place of the file's times.
+     * @return The frames, or nullptr, with the reason logged, for a file a capture is
+     *         still writing and as SpatialFileFrames::create.
+     */
+    [[nodiscard]] std::shared_ptr<const IO::SpatialFileFrames> open_spatial(
+        const std::string& filepath,
+        std::string stream = {},
+        std::optional<Kinesis::TimeSampling> times = std::nullopt) const;
 
     /**
      * @brief Stop a running spatial capture and release it.
