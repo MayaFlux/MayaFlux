@@ -17,13 +17,12 @@ namespace MayaFlux::Kriya {
  *
  * BufferPipeline provides a flexible framework for orchestrating complex data flow patterns
  * through declarative operation chains. It supports multiple execution strategies (phased,
- * streaming, parallel, reactive), sophisticated data accumulation modes, and sample-accurate
+ * streaming), sophisticated data accumulation modes, and sample-accurate
  * timing coordination via the coroutine scheduler.
  *
  * **Core Concepts:**
  * - **Operations**: Composable units (capture, transform, route, modify, fuse) chained via >>
- * - **Execution Strategies**: PHASED (capture-then-process), STREAMING (immediate flow-through),
- *   PARALLEL (concurrent captures), REACTIVE (data-driven)
+ * - **Execution Strategies**: PHASED (capture-then-process), STREAMING (immediate flow-through)
  * - **Capture Modes**: TRANSIENT (single), ACCUMULATE (concatenate), CIRCULAR (rolling buffer),
  *   WINDOWED (overlapping windows), TRIGGERED (conditional)
  * - **Timing Control**: Buffer-rate synchronization, sample-accurate delays, or immediate execution
@@ -158,10 +157,6 @@ namespace MayaFlux::Kriya {
  *   - Best for: batch analysis, accumulation, FFT processing
  * - **STREAMING**: Operations flow through immediately, minimal latency
  *   - Best for: real-time effects, low-latency processing, modify_buffer
- * - **PARALLEL**: Multiple captures run concurrently (TODO)
- *   - Best for: multi-source synchronized capture
- * - **REACTIVE**: Data-driven execution when inputs available (TODO)
- *   - Best for: event-driven workflows, complex dependencies
  *
  * @see BufferOperation For operation types and configuration
  * @see BufferCapture For capture modes and data accumulation strategies
@@ -232,13 +227,6 @@ public:
     BufferPipeline& branch_if(std::function<bool(uint32_t)> condition,
         const std::function<void(BufferPipeline&)>& branch_builder,
         bool synchronous = false, uint64_t samples_per_operation = 1);
-
-    /**
-     * @brief Execute operations in parallel within the current cycle.
-     * @param operations List of operations to execute concurrently
-     * @return Reference to this pipeline for continued chaining
-     */
-    BufferPipeline& parallel(std::initializer_list<BufferOperation> operations);
 
     /**
      * @brief Set lifecycle callbacks for cycle management.
@@ -649,7 +637,6 @@ private:
     static void report_failure(std::string_view reason);
     [[nodiscard]] bool has_pending_writes() const;
     [[nodiscard]] bool awaits_last_write(const std::shared_ptr<Run>& run) const;
-    void await_timing(Vruta::DelayContext mode, uint64_t units);
 
     void cleanup_expired_data();
     void cleanup_completed_branches();
@@ -657,15 +644,10 @@ private:
     Vruta::SoundRoutine execute_internal(uint64_t max_cycles, uint64_t samples_per_operation);
     Vruta::SoundRoutine execute_phased(uint64_t max_cycles, uint64_t samples_per_operation);
     Vruta::SoundRoutine execute_streaming(uint64_t max_cycles, uint64_t samples_per_operation);
-    Vruta::SoundRoutine execute_parallel(uint64_t max_cycles, uint64_t samples_per_operation);
-    Vruta::SoundRoutine execute_reactive(uint64_t max_cycles, uint64_t samples_per_operation);
 
     Vruta::GraphicsRoutine execute_frame_internal(uint64_t max_cycles, uint64_t frames_per_operation);
     Vruta::GraphicsRoutine execute_frame_phased(uint64_t max_cycles, uint64_t frames_per_operation);
     Vruta::GraphicsRoutine execute_frame_streaming(uint64_t max_cycles, uint64_t frames_per_operation);
-
-    void execute_capture_phase(uint64_t cycle_base);
-    void execute_process_phase(uint64_t cycle);
 };
 
 inline std::shared_ptr<BufferPipeline> operator>>(

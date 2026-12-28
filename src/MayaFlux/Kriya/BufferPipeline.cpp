@@ -51,16 +51,6 @@ BufferPipeline::~BufferPipeline()
     }
 }
 
-BufferPipeline& BufferPipeline::parallel(std::initializer_list<BufferOperation> operations)
-{
-    for (auto& op : operations) {
-        BufferOperation parallel_op = BufferOperation(op);
-        parallel_op.with_priority(255);
-        m_operations.emplace_back(std::move(parallel_op));
-    }
-    return *this;
-}
-
 BufferPipeline& BufferPipeline::with_lifecycle(
     std::function<void(uint32_t)> on_cycle_start,
     std::function<void(uint32_t)> on_cycle_end)
@@ -299,12 +289,6 @@ Vruta::SoundRoutine BufferPipeline::execute_internal(uint64_t max_cycles, uint64
 
     case ExecutionStrategy::STREAMING:
         return execute_streaming(max_cycles, samples_per_operation);
-
-    case ExecutionStrategy::PARALLEL:
-        return execute_parallel(max_cycles, samples_per_operation);
-
-    case ExecutionStrategy::REACTIVE:
-        return execute_reactive(max_cycles, samples_per_operation);
 
     default:
         error<std::runtime_error>(Journal::Component::Kriya,

@@ -297,20 +297,6 @@ Vruta::SoundRoutine BufferPipeline::execute_streaming(uint64_t max_cycles, uint6
     const auto released = run->release();
 }
 
-Vruta::SoundRoutine BufferPipeline::execute_parallel(uint64_t max_cycles, uint64_t samples_per_operation)
-{
-    MF_WARN(Journal::Component::Kriya, Journal::Context::CoroutineScheduling,
-        "PARALLEL strategy not yet implemented, using PHASED as fallback");
-    return execute_phased(max_cycles, samples_per_operation);
-}
-
-Vruta::SoundRoutine BufferPipeline::execute_reactive(uint64_t max_cycles, uint64_t samples_per_operation)
-{
-    MF_WARN(Journal::Component::Kriya, Journal::Context::CoroutineScheduling,
-        "REACTIVE strategy not yet implemented, using PHASED as fallback");
-    return execute_phased(max_cycles, samples_per_operation);
-}
-
 Vruta::GraphicsRoutine BufferPipeline::execute_frame_phased(uint64_t max_cycles, uint64_t frames_per_operation)
 {
     const auto run = m_run;
@@ -501,12 +487,6 @@ Vruta::GraphicsRoutine BufferPipeline::execute_frame_internal(uint64_t max_cycle
     switch (m_execution_strategy) {
     case ExecutionStrategy::STREAMING:
         return execute_frame_streaming(max_cycles, frames_per_operation);
-
-    case ExecutionStrategy::PARALLEL:
-    case ExecutionStrategy::REACTIVE:
-        MF_WARN(Journal::Component::Kriya, Journal::Context::CoroutineScheduling,
-            "PARALLEL and REACTIVE strategies not yet implemented, using PHASED as fallback");
-        return execute_frame_phased(max_cycles, frames_per_operation);
 
     case ExecutionStrategy::PHASED:
     default:

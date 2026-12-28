@@ -56,24 +56,7 @@ namespace Kriya {
          * - Best for: real-time effects, low-latency processing, modify_buffer chains
          * - Natural for operations that modify state continuously
          */
-        STREAMING,
-
-        /**
-         * PARALLEL: Concurrent capture with synchronization
-         * - Multiple capture operations can run concurrently
-         * - Explicit synchronization points coordinate data flow
-         * - Best for: multi-source capture, independent data streams
-         */
-        PARALLEL,
-
-        /**
-         * REACTIVE: Data-driven reactive execution
-         * - Operations execute when input data becomes available
-         * - Dynamic dependency resolution
-         * - Best for: event-driven workflows, complex dependencies
-         * - Non-deterministic execution order
-         */
-        REACTIVE
+        STREAMING
     };
 
     class BufferPipeline;
