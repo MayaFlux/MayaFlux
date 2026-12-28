@@ -43,7 +43,9 @@ MAYAFLUX_API std::optional<glm::vec3> read_anchor(
  * that a call costs the joints and targets and never reads the device. Before a
  * palette exists the vertices answer as bound. Anything else answers read_anchor, read at the first call that can read it.
  * What the device moves is then copied in the background, and each call answers from the
- * last copy that has arrived; the rest is held from then on.
+ * last copy that has arrived. What the CPU holds is read again at each call, in place, so
+ * call from the thread that changes it. A mesh network with no slot named is held from the
+ * first reading on, and so is the rest shape under a skin.
  * A skin that blends as dual quaternions is estimated as if its matrices were summed.
  *
  * @param buf  Buffer to follow. Not retained.

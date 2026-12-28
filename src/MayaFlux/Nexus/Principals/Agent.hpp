@@ -325,13 +325,15 @@ public:
      *
      * The object goes where the holder's buffer has the anchor drawn, plus
      * config.offset, which turns with that buffer and not with this object. The
-     * buffer is never moved or turned by it. A skinned or morphed vertex is
-     * followed as it deforms; any other geometry is read when attaching and on
-     * recenter(). A holder without a buffer is followed itself.
+     * buffer is never moved or turned by it. The anchor is followed as the geometry
+     * changes, except for the rest shape under a skin and a mesh network with no slot
+     * named, which are read when attaching and on recenter(). A holder without a buffer
+     * is followed itself.
      *
      * A move from outside becomes the offset. Ignored if @p holder is null, is this
-     * object or is attached to it. Commit both on one thread, and wire the holder
-     * first or this object is a commit behind.
+     * object or is attached to it. Commit both on the thread that changes the geometry,
+     * the frame clock's as a rule, and wire the holder first or this object is a commit
+     * behind.
      *
      * @param holder Object to follow. Held weakly; once it is gone this object stays.
      * @param config Anchor vertex and offset.

@@ -851,6 +851,82 @@ namespace {
         return all.empty() ? std::nullopt : std::optional<Kinesis::AABB3D> { Kinesis::aabb(std::span<const glm::vec3>(all)) };
     }
 
+    /** The records a buffer is drawn from where the CPU holds them, uncopied. */
+    struct HeldRecords {
+        std::span<const std::byte> bytes;
+        size_t stride {};
+        size_t offset {};
+        std::span<const uint32_t> faces;
+    };
+
+    std::optional<HeldRecords> records_of_node(const std::shared_ptr<Nodes::GpuSync::GeometryWriterNode>& node)
+    {
+        if (const auto mesh = std::dynamic_pointer_cast<Nodes::GpuSync::MeshWriterNode>(node)) {
+            return HeldRecords {
+                .bytes = std::as_bytes(std::span(mesh->get_mesh_vertices())),
+                .stride = sizeof(Kakshya::MeshVertex),
+                .offset = offsetof(Kakshya::MeshVertex, position),
+                .faces = mesh->get_mesh_indices(),
+            };
+        }
+        const auto layout = node ? node->get_vertex_layout() : std::nullopt;
+        if (!layout || layout->stride_bytes == 0) {
+            return std::nullopt;
+        }
+        return HeldRecords { .bytes = std::as_bytes(node->get_vertex_data()), .stride = layout->stride_bytes, .offset = position_offset(*layout), .faces = {} };
+    }
+
+    std::optional<HeldRecords> held_records(
+        const std::shared_ptr<Buffers::VKBuffer>& buffer,
+        const std::optional<uint32_t>& slot)
+    {
+        if (moved_on_device(buffer)) {
+            return std::nullopt;
+        }
+        if (const auto mesh = std::dynamic_pointer_cast<Buffers::MeshBuffer>(buffer)) {
+            const auto& data = mesh->get_mesh_data();
+            const auto* faces = std::get_if<std::vector<uint32_t>>(&data.index_variant);
+            return HeldRecords {
+                .bytes = vertex_bytes(data),
+                .stride = data.layout.stride_bytes,
+                .offset = position_offset(data.layout),
+                .faces = faces ? std::span<const uint32_t>(*faces) : std::span<const uint32_t> {},
+            };
+        }
+        if (const auto geometry = std::dynamic_pointer_cast<Buffers::GeometryBuffer>(buffer)) {
+            return records_of_node(geometry->get_geometry_node());
+        }
+        if (const auto meshes = std::dynamic_pointer_cast<Buffers::MeshNetworkBuffer>(buffer); meshes && slot) {
+            const auto network = meshes->get_network();
+            return network && *slot < network->slots().size() ? records_of_node(network->slots()[*slot].node) : std::nullopt;
+        }
+        if (const auto cloud = std::dynamic_pointer_cast<Buffers::NetworkGeometryBuffer>(buffer)) {
+            const auto network = cloud->get_network();
+            const auto* graphics = network
+                ? dynamic_cast<const Nodes::Network::GraphicsOperator*>(network->get_operator())
+                : nullptr;
+            if (!graphics) {
+                return std::nullopt;
+            }
+            const auto layout = graphics->get_vertex_layout();
+            return HeldRecords { .bytes = std::as_bytes(graphics->get_vertex_data()), .stride = layout.stride_bytes, .offset = position_offset(layout), .faces = {} };
+        }
+        return std::nullopt;
+    }
+
+    std::optional<glm::vec3> anchor_in(const HeldRecords& records, const std::optional<uint32_t>& index)
+    {
+        if (records.bytes.empty() || records.stride == 0) {
+            return std::nullopt;
+        }
+        if (index) {
+            return Kinesis::position_at(records.bytes, records.stride, records.offset, *index);
+        }
+        return records.faces.empty()
+            ? Kinesis::centroid(records.bytes, records.stride, records.offset)
+            : Kinesis::surface_centroid(records.bytes, records.stride, records.offset, records.faces);
+    }
+
     std::optional<glm::vec3> anchor_through(
         const std::shared_ptr<Buffers::VKBuffer>& buf,
         const std::optional<uint32_t>& index,
@@ -1039,6 +1115,15 @@ std::function<std::optional<glm::vec3>()> track_anchor(
             const auto through = [&live, &index, &slot](const Fetch& fetch) { return anchor_through(live, index, slot, fetch); };
             if (const auto arrived = attempt(*read, through)) {
                 *anchor = arrived;
+            }
+        } else if (const auto records = held_records(live, slot)) {
+            if (const auto now = anchor_in(*records, index)) {
+                *anchor = now;
+            }
+        } else if (std::dynamic_pointer_cast<Buffers::RecordedGeometryBuffer>(live)
+            || std::dynamic_pointer_cast<Buffers::InstanceNetworkBuffer>(live)) {
+            if (const auto now = read_anchor(live, index, slot)) {
+                *anchor = now;
             }
         }
         return *anchor;
