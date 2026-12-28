@@ -113,10 +113,16 @@ private:
  * never writes, so the race is benign: worst case, a freshly spawned
  * particle waits one extra cycle before it can itself become a source.
  *
+ * With SpatialFieldConfig::absorb_radius set, the copy starts just outside the
+ * radius its source captures within, in a direction that differs from slot to
+ * slot: a copy on top of its source would be absorbed the next cycle, and its
+ * slot is not used again. It can still land within reach of another point.
+ * Without absorption the copy is exact, position included.
+ *
  * Density is global, not cluster-scoped: a crowded region spawns regardless
  * of which PhysicsOperator collection its particles came from.
  *
- * Reads spawn_density_threshold from the owning GpuFieldOperator
+ * Reads spawn_density_threshold and capture_growth from the owning GpuFieldOperator
  * fresh whenever its config_revision() changes, the same on_before_execute check
  * every other tunable in this family uses.
  */
@@ -137,6 +143,8 @@ private:
     struct Params {
         GridPushConstants grid;
         float spawn_density_threshold;
+        float absorb_radius;
+        float capture_growth;
     };
 
     Params m_params;

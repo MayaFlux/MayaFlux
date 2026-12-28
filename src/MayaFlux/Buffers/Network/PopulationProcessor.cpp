@@ -100,7 +100,8 @@ bool PopulationInitProcessor::on_before_execute(
 
 namespace {
 
-    ShaderSpec build_population_spawn_spec()
+    /** @param absorbs Whether points absorb each other, which a copy has to start clear of. */
+    ShaderSpec build_population_spawn_spec(bool absorbs)
     {
         ShaderSpec::Assemble assemble;
         assemble
@@ -110,7 +111,13 @@ namespace {
             .ssbo("particle_index", BindingDirection::Input, Kakshya::GpuDataFormat::UINT32)
             .ssbo("alive", BindingDirection::InOut, Kakshya::GpuDataFormat::UINT32)
             .ssbo("cluster_id", BindingDirection::InOut, Kakshya::GpuDataFormat::UINT32)
-            .ssbo("spawn_cursor", BindingDirection::InOut, Kakshya::GpuDataFormat::UINT32)
+            .ssbo("spawn_cursor", BindingDirection::InOut, Kakshya::GpuDataFormat::UINT32);
+
+        if (absorbs) {
+            assemble.ssbo("accreted_mass", BindingDirection::Input, Kakshya::GpuDataFormat::FLOAT32);
+        }
+
+        assemble
             .pc("total_count", Kakshya::GpuDataFormat::UINT32)
             .pc("stride_words", Kakshya::GpuDataFormat::UINT32)
             .pc("position_offset", Kakshya::GpuDataFormat::UINT32)
@@ -122,6 +129,8 @@ namespace {
             .pc("dim_y", Kakshya::GpuDataFormat::UINT32)
             .pc("dim_z", Kakshya::GpuDataFormat::UINT32)
             .pc("spawn_density_threshold", Kakshya::GpuDataFormat::FLOAT32)
+            .pc("absorb_radius", Kakshya::GpuDataFormat::FLOAT32)
+            .pc("capture_growth", Kakshya::GpuDataFormat::FLOAT32)
             .workgroup(256);
 
         std::string body;
@@ -144,6 +153,17 @@ namespace {
         body += "    for (uint w = 0u; w < stride_words; w = w + 1u) {\n";
         body += "        vertices[sb + w] = vertices[b + w];\n";
         body += "    }\n";
+        if (absorbs) {
+            body += "    float capture_radius = max(absorb_radius, "
+                    "pow(max(accreted_mass[i], 0.0001), 1.0 / 3.0) * capture_growth);\n";
+            body += "    float turn = 6.2831853 * fract(float(slot) * 0.75487767);\n";
+            body += "    float rise = 1.0 - 2.0 * fract(float(slot) * 0.56984029);\n";
+            body += "    float across = sqrt(max(1.0 - rise * rise, 0.0));\n";
+            body += "    vec3 placed = p + vec3(across * cos(turn), rise, across * sin(turn)) * capture_radius * 1.05;\n";
+            body += "    vertices[sb + position_offset] = placed.x;\n";
+            body += "    vertices[sb + position_offset + 1u] = placed.y;\n";
+            body += "    vertices[sb + position_offset + 2u] = placed.z;\n";
+        }
         body += "    alive[slot] = 1u;\n";
         body += "    cluster_id[slot] = cluster_id[i];\n";
 
@@ -152,23 +172,36 @@ namespace {
         return assemble.build();
     }
 
+    std::vector<NetworkStateFieldProcessor::FieldBinding> population_spawn_bindings(bool absorbs)
+    {
+        std::vector<NetworkStateFieldProcessor::FieldBinding> bindings {
+            { .name = "vertices", .binding = 0, .field = {} },
+            { .name = "cell_start", .binding = 1, .field = "hash_cell_start" },
+            { .name = "cell_count", .binding = 2, .field = "hash_cell_count" },
+            { .name = "particle_index", .binding = 3, .field = "hash_particle_index" },
+            { .name = "alive", .binding = 4, .field = "mutation_alive" },
+            { .name = "cluster_id", .binding = 5, .field = "hash_cluster_id" },
+            { .name = "spawn_cursor", .binding = 6, .field = "mutation_spawn_cursor" },
+        };
+        if (absorbs) {
+            bindings.push_back({ .name = "accreted_mass", .binding = 7, .field = "mutation_accreted_mass" });
+        }
+        return bindings;
+    }
+
 } // namespace
 
 PopulationSpawnProcessor::PopulationSpawnProcessor(
     const PopulationConfig& config,
     std::shared_ptr<Nodes::Network::GpuFieldOperator> particle_op)
     : NetworkStateFieldProcessor(
-          { FieldBinding { .name = "vertices", .binding = 0, .field = {} },
-              FieldBinding { .name = "cell_start", .binding = 1, .field = "hash_cell_start" },
-              FieldBinding { .name = "cell_count", .binding = 2, .field = "hash_cell_count" },
-              FieldBinding { .name = "particle_index", .binding = 3, .field = "hash_particle_index" },
-              FieldBinding { .name = "alive", .binding = 4, .field = "mutation_alive" },
-              FieldBinding { .name = "cluster_id", .binding = 5, .field = "hash_cluster_id" },
-              FieldBinding { .name = "spawn_cursor", .binding = 6, .field = "mutation_spawn_cursor" } },
-          build_population_spawn_spec())
+          population_spawn_bindings(particle_op->get_field_config().absorb_radius.has_value()),
+          build_population_spawn_spec(particle_op->get_field_config().absorb_radius.has_value()))
     , m_params {
         .grid = make_grid_push_constants(config.hash),
         .spawn_density_threshold = particle_op->get_field_config().spawn_density_threshold,
+        .absorb_radius = particle_op->get_field_config().absorb_radius.value_or(0.0F),
+        .capture_growth = particle_op->get_field_config().capture_growth,
     }
     , m_particle_op(std::move(particle_op))
     , m_built_revision(m_particle_op->config_revision())
@@ -186,6 +219,7 @@ bool PopulationSpawnProcessor::on_before_execute(
 {
     return guard_and_resync(cmd_id, buffer, m_particle_op->config_revision(), m_built_revision, [this] {
         m_params.spawn_density_threshold = m_particle_op->get_field_config().spawn_density_threshold;
+        m_params.capture_growth = m_particle_op->get_field_config().capture_growth;
         set_push_constant_data(m_params);
     });
 }
