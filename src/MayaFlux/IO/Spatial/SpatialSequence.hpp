@@ -18,9 +18,9 @@ namespace MayaFlux::IO {
  * that one reader. A frame that something still holds is shared by later reads of the same
  * index; a frame nobody holds is read again.
  *
- * Every frame is timed by the archive: the sample times of the stream, which a file that
- * SpatialCache wrote gives as the sample index in seconds. A sample that cannot be read
- * gives nullptr from read() and one logged error.
+ * Every frame is timed by the archive, unless times of your own are given: what the file says
+ * is a default, as a file's cameras and lights are. A sample that cannot be read gives nullptr
+ * from read() and one logged error.
  */
 class SpatialFileFrames final : public Kakshya::FrameSource<Kakshya::SpatialData> {
 public:
@@ -28,19 +28,21 @@ public:
      * @brief Open one stream of an archive.
      * @param path Path to the .abc file.
      * @param stream Name of the points or curves stream. Empty takes the only one a file holds.
+     * @param times When each frame is shown, in place of the archive's times.
      * @return nullptr, with the reason logged, for a file that cannot be read, a stream that
-     * is missing or has no samples, a file with several streams when none is named, or sample
-     * times that do not strictly increase.
+     * is missing or has no samples, a file with several streams when none is named, sample
+     * times that do not strictly increase, or given times that end before the last sample.
      */
     [[nodiscard]] static MAYAFLUX_API std::shared_ptr<const SpatialFileFrames> create(
-        const std::string& path, std::string stream = {});
+        const std::string& path, std::string stream = {}, std::optional<Kinesis::TimeSampling> times = std::nullopt);
 
     /**
      * @brief Open one stream of an archive that is already open, sharing its reader.
      * @return nullptr as for a path, and for a null archive.
      */
     [[nodiscard]] static MAYAFLUX_API std::shared_ptr<const SpatialFileFrames> create(
-        const std::shared_ptr<SpatialArchive>& archive, std::string stream = {});
+        const std::shared_ptr<SpatialArchive>& archive, std::string stream = {},
+        std::optional<Kinesis::TimeSampling> times = std::nullopt);
 
     MAYAFLUX_API ~SpatialFileFrames() override;
 
@@ -89,6 +91,6 @@ private:
  * @return The container, or nullptr as SpatialFileFrames::create.
  */
 [[nodiscard]] MAYAFLUX_API std::shared_ptr<Kakshya::SequenceContainer<Kakshya::SpatialData>> open_spatial_sequence(
-    const std::string& path, std::string stream = {});
+    const std::string& path, std::string stream = {}, std::optional<Kinesis::TimeSampling> times = std::nullopt);
 
 } // namespace MayaFlux::IO

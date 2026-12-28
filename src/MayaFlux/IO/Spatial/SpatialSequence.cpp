@@ -13,13 +13,14 @@ namespace {
 
 }
 
-std::shared_ptr<const SpatialFileFrames> SpatialFileFrames::create(const std::string& path, std::string stream)
+std::shared_ptr<const SpatialFileFrames> SpatialFileFrames::create(
+    const std::string& path, std::string stream, std::optional<Kinesis::TimeSampling> times)
 {
-    return create(SpatialArchive::open(path), std::move(stream));
+    return create(SpatialArchive::open(path), std::move(stream), std::move(times));
 }
 
 std::shared_ptr<const SpatialFileFrames> SpatialFileFrames::create(
-    const std::shared_ptr<SpatialArchive>& archive, std::string stream)
+    const std::shared_ptr<SpatialArchive>& archive, std::string stream, std::optional<Kinesis::TimeSampling> times)
 {
     if (!archive) {
         return nullptr;
@@ -44,18 +45,27 @@ std::shared_ptr<const SpatialFileFrames> SpatialFileFrames::create(
         return nullptr;
     }
 
-    std::vector<double> times;
-    times.reserve(count);
+    if (times) {
+        if (!times->time(count - 1)) {
+            fail("the given times end before the last of the " + std::to_string(count) + " samples of '" + stream + "'");
+            return nullptr;
+        }
+        return std::shared_ptr<const SpatialFileFrames>(new SpatialFileFrames(
+            archive, std::move(stream), std::move(*times), count, *topology));
+    }
+
+    std::vector<double> recorded;
+    recorded.reserve(count);
     for (size_t i = 0; i < count; ++i) {
         const auto time = reader.sample_time(stream, i);
         if (!time) {
             fail("sample " + std::to_string(i) + " of '" + stream + "' has no time");
             return nullptr;
         }
-        times.push_back(*time);
+        recorded.push_back(*time);
     }
 
-    auto sampling = Kinesis::TimeSampling::acyclic(std::move(times));
+    auto sampling = Kinesis::TimeSampling::acyclic(std::move(recorded));
     if (!sampling) {
         fail("the sample times of '" + stream + "' do not strictly increase");
         return nullptr;
@@ -137,9 +147,9 @@ std::optional<uint32_t> SpatialFileFrames::max_vertex_count() const
 }
 
 std::shared_ptr<Kakshya::SequenceContainer<Kakshya::SpatialData>> open_spatial_sequence(
-    const std::string& path, std::string stream)
+    const std::string& path, std::string stream, std::optional<Kinesis::TimeSampling> times)
 {
-    auto source = SpatialFileFrames::create(path, std::move(stream));
+    auto source = SpatialFileFrames::create(path, std::move(stream), std::move(times));
     if (!source) {
         return nullptr;
     }
