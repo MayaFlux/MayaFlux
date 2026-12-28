@@ -126,7 +126,7 @@ private:
     [[nodiscard]] std::string source_name(const std::shared_ptr<Vruta::NetworkSource>& source) const;
 
     template <typename Entity>
-    void fill_attachment(State::EntityRecord& record, const Entity& entity) const;
+    void fill_attachment(State::EntityRecord& record, const Entity& entity, const Fabric& fabric) const;
 
     std::shared_ptr<const State::Bindings> m_bindings;
 

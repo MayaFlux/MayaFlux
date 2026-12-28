@@ -1038,9 +1038,33 @@ std::string StateEncoder::class_name(const Expanse& expanse) const
 }
 
 template <typename Entity>
-void StateEncoder::fill_attachment(State::EntityRecord& record, const Entity& entity) const
+void StateEncoder::fill_attachment(State::EntityRecord& record, const Entity& entity, const Fabric& fabric) const
 {
     if (!entity.m_attachment) {
+        return;
+    }
+    if (const auto& holder = entity.m_attachment->holder) {
+        const auto saved = std::visit([&fabric](const auto& held) -> std::optional<uint32_t> {
+            const auto live = held.lock();
+            if (!live) {
+                return std::nullopt;
+            }
+            if constexpr (std::is_same_v<std::remove_cvref_t<decltype(*live)>, Agent>) {
+                return fabric.get_agent(live->id()) == live ? std::optional<uint32_t> { live->id() } : std::nullopt;
+            } else {
+                return fabric.get_emitter(live->id()) == live ? std::optional<uint32_t> { live->id() } : std::nullopt;
+            }
+        },
+            *holder);
+        if (!saved) {
+            MF_WARN(Journal::Component::Nexus, Journal::Context::FileIO,
+                "StateEncoder: entity {} is attached to an entity that is not in its Fabric", record.id);
+            return;
+        }
+        const auto& config = entity.m_attachment->config;
+        record.attach = State::AttachRecord {
+            .index = config.index, .slot = config.slot, .offset = config.offset, .on_move = config.on_move, .holder = saved
+        };
         return;
     }
     const auto name = buffer_name(entity.m_attachment->buf);
@@ -1146,7 +1170,7 @@ bool StateEncoder::encode_fabric(
                 MF_WARN(Journal::Component::Nexus, Journal::Context::FileIO,
                     "StateEncoder: the typed influence of Emitter {} was not set through configure() and is lost", id);
             }
-            fill_attachment(ent, *e);
+            fill_attachment(ent, *e, fabric);
             break;
         }
         case Fabric::Kind::Sensor: {
@@ -1179,7 +1203,7 @@ bool StateEncoder::encode_fabric(
                 MF_WARN(Journal::Component::Nexus, Journal::Context::FileIO,
                     "StateEncoder: typed influences or perceptions of Agent {} were not added through configure() and are lost", id);
             }
-            fill_attachment(ent, *a);
+            fill_attachment(ent, *a, fabric);
 
             if (auto locus = std::dynamic_pointer_cast<Locus>(a)) {
                 ent.subkind = "locus";

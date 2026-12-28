@@ -32,6 +32,35 @@ void Agent::attach(const std::shared_ptr<Buffers::VKBuffer>& buf, const AttachCo
     follow_attachment();
 }
 
+void Agent::attach(const std::shared_ptr<Agent>& holder, const AttachConfig& config)
+{
+    attach_to(holder, config);
+}
+
+void Agent::attach(const std::shared_ptr<Emitter>& holder, const AttachConfig& config)
+{
+    attach_to(holder, config);
+}
+
+void Agent::attach(std::nullptr_t, const AttachConfig& config)
+{
+    attach(std::shared_ptr<Buffers::VKBuffer> {}, config);
+}
+
+void Agent::attach_to(const AttachmentHolder& holder, const AttachConfig& config)
+{
+    const bool gone = std::visit([](const auto& held) { return held.expired(); }, holder);
+    if (gone || leads_to(holder, *this)) {
+        MF_ERROR(Journal::Component::Nexus, Journal::Context::Init,
+            "Cannot attach to a null object, to itself or to one that is attached to it");
+        return;
+    }
+
+    detach();
+    m_attachment = make_attachment(holder, config);
+    follow_attachment();
+}
+
 void Agent::detach()
 {
     if (m_attachment) {

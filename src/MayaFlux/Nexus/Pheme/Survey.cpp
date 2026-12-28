@@ -482,8 +482,8 @@ namespace {
         }
     };
 
-    /** @p skin may be null, and otherwise must be valid for as many vertices as there are points. */
-    SkinSums sum_points(std::span<const glm::vec4> points, const Kakshya::MeshSkin* skin)
+    /** Of the vertices from @p first on. @p skin may be null, and otherwise must cover them. */
+    SkinSums sum_points(std::span<const glm::vec4> points, const Kakshya::MeshSkin* skin, size_t first)
     {
         SkinSums sums { .joints = std::vector<glm::vec4>(skin ? skin->joint_count() : 0, glm::vec4(0.0F)),
             .count = static_cast<float>(points.size()) };
@@ -492,8 +492,8 @@ namespace {
                 sums.rest += points[v];
                 continue;
             }
-            const auto joints = skin->joints_of(v);
-            const auto weights = skin->weights_of(v);
+            const auto joints = skin->joints_of(first + v);
+            const auto weights = skin->weights_of(first + v);
             float total = 0.0F;
             for (size_t i = 0; i < joints.size(); ++i) {
                 if (weights[i] != 0.0F) {
@@ -521,13 +521,14 @@ namespace {
         }
     };
 
-    /** Nothing without a skin or targets, or when either does not cover @p positions. */
+    /** Of every vertex or only @p index. Nothing without a skin or targets, or when either does not cover @p positions. */
     std::optional<DeformedSums> sum_deformed(
         std::span<const glm::vec3> positions,
         const std::shared_ptr<const Kakshya::MeshSkin>& skin,
-        const std::shared_ptr<const Kakshya::MeshMorphTargets>& morphs)
+        const std::shared_ptr<const Kakshya::MeshMorphTargets>& morphs,
+        const std::optional<uint32_t>& index)
     {
-        if ((!skin && !morphs) || positions.empty() || (skin && !skin->valid(positions.size()))) {
+        if ((!skin && !morphs) || positions.empty() || (index && *index >= positions.size()) || (skin && !skin->valid(positions.size()))) {
             return std::nullopt;
         }
 
@@ -536,7 +537,9 @@ namespace {
         for (const auto& position : positions) {
             points.emplace_back(position, 1.0F);
         }
-        DeformedSums sums { .base = sum_points(points, skin.get()), .offsets = {} };
+        const size_t first = index.value_or(0);
+        const std::span<const glm::vec4> chosen = std::span(points).subspan(first, index ? 1 : points.size());
+        DeformedSums sums { .base = sum_points(chosen, skin.get(), first), .offsets = {} };
 
         if (morphs) {
             for (const auto& [name, shape] : *morphs) {
@@ -546,7 +549,7 @@ namespace {
                 for (size_t v = 0; v < shape.size(); ++v) {
                     points[v] = glm::vec4(shape[v].position - positions[v], 0.0F);
                 }
-                sums.offsets.push_back(sum_points(points, skin.get()));
+                sums.offsets.push_back(sum_points(chosen, skin.get(), first));
             }
         }
         return sums;
@@ -555,7 +558,8 @@ namespace {
     std::optional<DeformedSums> sum_node(
         const std::shared_ptr<Nodes::GpuSync::GeometryWriterNode>& node,
         const std::shared_ptr<const Kakshya::MeshSkin>& skin,
-        const std::shared_ptr<const Kakshya::MeshMorphTargets>& morphs)
+        const std::shared_ptr<const Kakshya::MeshMorphTargets>& morphs,
+        const std::optional<uint32_t>& index)
     {
         const auto mesh = std::dynamic_pointer_cast<Nodes::GpuSync::MeshWriterNode>(node);
         if (!mesh) {
@@ -567,16 +571,18 @@ namespace {
         for (const auto& vertex : mesh->get_mesh_vertices()) {
             positions.push_back(vertex.position);
         }
-        return sum_deformed(positions, skin, morphs);
+        return sum_deformed(positions, skin, morphs, index);
     }
 
     /** The anchor of a MeshBuffer its own skin pass morphs or skins, or empty for any other. */
-    std::function<std::optional<glm::vec3>()> deformed_anchor(const std::shared_ptr<Buffers::MeshBuffer>& buffer)
+    std::function<std::optional<glm::vec3>()> deformed_anchor(
+        const std::shared_ptr<Buffers::MeshBuffer>& buffer,
+        const std::optional<uint32_t>& index)
     {
         const auto& mesh = buffer->get_mesh_data();
         const auto* bytes = std::get_if<std::vector<uint8_t>>(&mesh.vertex_variant);
         const auto positions = bytes ? decode_positions(*bytes, mesh.layout) : std::nullopt;
-        auto sums = positions ? sum_deformed(*positions, buffer->get_skin(), buffer->get_morphs()) : std::nullopt;
+        auto sums = positions ? sum_deformed(*positions, buffer->get_skin(), buffer->get_morphs(), index) : std::nullopt;
         if (!sums) {
             return {};
         }
@@ -593,12 +599,13 @@ namespace {
 
 std::function<std::optional<glm::vec3>()> track_anchor(
     const std::shared_ptr<Buffers::VKBuffer>& buf,
-    const std::optional<uint32_t>& slot)
+    const std::optional<uint32_t>& slot,
+    const std::optional<uint32_t>& index)
 {
     const std::weak_ptr<Buffers::VKBuffer> held = buf;
 
     if (const auto mesh = std::dynamic_pointer_cast<Buffers::MeshBuffer>(buf)) {
-        if (auto tracked = deformed_anchor(mesh)) {
+        if (auto tracked = deformed_anchor(mesh, index)) {
             return tracked;
         }
     }
@@ -607,7 +614,7 @@ std::function<std::optional<glm::vec3>()> track_anchor(
         const auto network = meshes->get_network();
         if (network && *slot < network->slots().size()) {
             const auto& shown = network->slots()[*slot];
-            if (auto sums = sum_node(shown.node, shown.skin, shown.morphs)) {
+            if (auto sums = sum_node(shown.node, shown.skin, shown.morphs, index)) {
                 std::vector<float> own;
                 if (shown.morphs) {
                     for (const auto& [name, shape] : *shown.morphs) {
@@ -632,7 +639,7 @@ std::function<std::optional<glm::vec3>()> track_anchor(
         const auto network = instances->get_network();
         if (network && *slot < network->slot_count()) {
             const auto& first = network->get_slot(0);
-            if (auto sums = sum_node(first.node, first.skin, first.morphs)) {
+            if (auto sums = sum_node(first.node, first.skin, first.morphs, index)) {
                 return [target = std::weak_ptr<Buffers::InstanceNetworkBuffer>(instances), index = *slot,
                            sums = std::move(*sums)]() -> std::optional<glm::vec3> {
                     const auto live = target.lock();
@@ -650,13 +657,13 @@ std::function<std::optional<glm::vec3>()> track_anchor(
         }
     }
 
-    return [held, slot, anchor = std::make_shared<std::optional<glm::vec3>>()]() -> std::optional<glm::vec3> {
+    return [held, slot, index, anchor = std::make_shared<std::optional<glm::vec3>>()]() -> std::optional<glm::vec3> {
         const auto live = held.lock();
         if (!live) {
             return std::nullopt;
         }
         if (!*anchor) {
-            *anchor = read_anchor(live, std::nullopt, slot);
+            *anchor = read_anchor(live, index, slot);
         }
         return *anchor;
     };

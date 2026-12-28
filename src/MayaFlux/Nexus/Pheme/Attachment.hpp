@@ -9,12 +9,22 @@ class RenderProcessor;
 
 namespace MayaFlux::Nexus {
 
+class Agent;
+class Emitter;
+
+/** @brief The entity another one is attached to. Held weakly. */
+using AttachmentHolder = std::variant<std::weak_ptr<Agent>, std::weak_ptr<Emitter>>;
+
 /**
  * @struct AttachConfig
- * @brief How an Agent attaches to a buffer that already exists.
+ * @brief How an Agent attaches to a buffer that already exists, or to another entity.
  */
 struct AttachConfig {
-    /** @brief What a move of the Agent from outside does to the attachment. */
+    /**
+     * @brief What a move of the Agent from outside does to the attachment.
+     *
+     * Attached to an entity, a move always becomes the offset.
+     */
     enum class OnMove : uint8_t {
         Offset, ///< The move becomes the Agent's new offset from the buffer.
         Carry, ///< The buffer is moved along with the Agent.
@@ -41,7 +51,8 @@ struct AttachConfig {
      *
      * Rotated by the Agent's orientation, so a look that sits in front of its
      * Agent stays in front as the Agent turns. Without an orientation it is a
-     * world-space offset.
+     * world-space offset. Attached to an entity it is in the frame of what that
+     * entity holds instead, and the Agent's own orientation does not turn it.
      */
     glm::vec3 offset {};
 
@@ -56,7 +67,10 @@ struct PlacementStack;
 
 /**
  * @struct Attachment
- * @brief State of one Agent attached to an existing buffer.
+ * @brief State of one Agent attached to an existing buffer, or to an entity.
+ *
+ * With a holder there is no buffer and no placement: pivot is where the holder has
+ * the anchor, and turn how what it holds is turned.
  *
  * The transform is applied to every render processor the buffer has, outside
  * whatever geometry transform that processor already had, which is kept
@@ -76,6 +90,10 @@ struct Attachment {
     glm::vec3 anchor {}; ///< In the coordinates read_anchor answers in.
     glm::vec3 pivot {}; ///< The anchor as it reaches transform, at the last follow.
     glm::vec3 applied {};
+    std::optional<AttachmentHolder> holder;
+    glm::quat turn { 1.0F, 0.0F, 0.0F, 0.0F };
+    std::weak_ptr<Buffers::VKBuffer> tracked; ///< The holder's buffer that track answers for.
+    std::function<std::optional<glm::vec3>()> track;
 };
 
 /**
@@ -88,6 +106,22 @@ MAYAFLUX_API Attachment make_attachment(
     std::shared_ptr<Buffers::VKBuffer> buf,
     const AttachConfig& config,
     const std::optional<glm::quat>& orientation);
+
+/**
+ * @brief Build an attachment to another entity.
+ *
+ * The anchor is read from the buffer the holder is attached to, as track_anchor
+ * reads it, and is taken where that buffer is drawn. A holder with no buffer is
+ * followed by its own position and orientation. Nothing is placed.
+ *
+ * @param holder Entity to follow. While it is gone the last place is kept.
+ * @param config Anchor vertex and offset.
+ */
+MAYAFLUX_API Attachment make_attachment(const AttachmentHolder& holder, const AttachConfig& config);
+
+/** @brief Whether @p holder is @p entity, or is attached to it through any number of others. */
+MAYAFLUX_API bool leads_to(const AttachmentHolder& holder, const Agent& entity);
+MAYAFLUX_API bool leads_to(const AttachmentHolder& holder, const Emitter& entity);
 
 /**
  * @brief Set @p position from the buffer, or fold an outside move into the attachment.

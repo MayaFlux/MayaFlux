@@ -5,7 +5,10 @@
 #include "MayaFlux/Buffers/Shaders/RenderProcessor.hpp"
 #include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Kinesis/GeometryPrimitives.hpp"
+#include "MayaFlux/Kinesis/MatrixTransforms.hpp"
 #include "MayaFlux/Kinesis/Morphology.hpp"
+#include "MayaFlux/Nexus/Principals/Agent.hpp"
+#include "MayaFlux/Nexus/Principals/Emitter.hpp"
 
 #include <glm/gtc/matrix_transform.hpp>
 
@@ -106,6 +109,95 @@ namespace {
         return glm::vec3(*attachment.transform * glm::vec4(attachment.pivot, 1.0F));
     }
 
+    /** Where the buffer of @p held is drawn, or will be once its first influence has placed it. */
+    template <typename Entity>
+    glm::mat4 drawn_by(const Entity& holder, const Attachment& held, const std::optional<uint32_t>& slot)
+    {
+        const glm::mat4 drawn = read_placement(held.buf, slot);
+        const auto position = holder.position();
+        if (!held.followed.empty() || !position) {
+            return drawn;
+        }
+        const glm::quat rotation = frame(holder.orientation());
+        return Kinesis::pivot_transform(held.pivot, *position - rotation * held.config.offset, rotation) * drawn;
+    }
+
+    template <typename Entity>
+    void read_ground(Attachment& attachment, const Entity& holder)
+    {
+        const auto& held = holder.attachment();
+        if (!held || !held->buf) {
+            if (const auto position = holder.position()) {
+                attachment.pivot = *position;
+                attachment.turn = frame(holder.orientation());
+            }
+            return;
+        }
+
+        if (attachment.tracked.lock() != held->buf) {
+            attachment.tracked = held->buf;
+            attachment.track = track_anchor(held->buf, attachment.config.slot, attachment.config.index);
+            if (!attachment.track()) {
+                MF_WARN(Journal::Component::Nexus, Journal::Context::Runtime,
+                    "Attachment anchors at the local origin of the holder's buffer: no geometry could be read from it");
+            }
+        }
+        attachment.anchor = attachment.track().value_or(attachment.anchor);
+
+        const glm::mat4 drawn = drawn_by(holder, *held, attachment.config.slot);
+        const glm::vec4 at = drawn * glm::vec4(attachment.anchor, 1.0F);
+        if (at.w == 0.0F || !std::isfinite(at.x + at.y + at.z + at.w)) {
+            return;
+        }
+        attachment.pivot = glm::vec3(at);
+        if (const auto parts = Kinesis::decompose_transform(drawn)) {
+            attachment.turn = std::get<1>(*parts);
+        }
+    }
+
+    void read_ground(Attachment& attachment)
+    {
+        std::visit([&attachment](const auto& held) {
+            if (const auto holder = held.lock()) {
+                read_ground(attachment, *holder);
+            }
+        },
+            *attachment.holder);
+    }
+
+    void follow_holder(Attachment& attachment, std::optional<glm::vec3>& position)
+    {
+        if (position && *position != attachment.applied) {
+            attachment.config.offset += glm::inverse(attachment.turn) * (*position - attachment.applied);
+        }
+        read_ground(attachment);
+        position = attachment.pivot + attachment.turn * attachment.config.offset;
+        attachment.applied = *position;
+    }
+
+    template <typename Entity>
+    bool chain_reaches(AttachmentHolder holder, const Entity& entity)
+    {
+        while (true) {
+            bool found = false;
+            const auto next = std::visit([&found, &entity](const auto& held) -> std::optional<AttachmentHolder> {
+                const auto live = held.lock();
+                if (!live) {
+                    return std::nullopt;
+                }
+                if constexpr (std::is_same_v<std::remove_cvref_t<decltype(*live)>, Entity>) {
+                    found = live.get() == &entity;
+                }
+                return live->attachment() ? live->attachment()->holder : std::nullopt;
+            },
+                holder);
+            if (found || !next) {
+                return found;
+            }
+            holder = *next;
+        }
+    }
+
     void place(Attachment& attachment, const std::shared_ptr<Buffers::RenderProcessor>& proc)
     {
         const bool known = std::ranges::any_of(attachment.followed,
@@ -156,11 +248,38 @@ Attachment make_attachment(
     return attachment;
 }
 
+Attachment make_attachment(const AttachmentHolder& holder, const AttachConfig& config)
+{
+    Attachment attachment {
+        .config = config,
+        .transform = std::make_shared<glm::mat4>(1.0F),
+        .holder = holder,
+    };
+    read_ground(attachment);
+    attachment.applied = attachment.pivot + attachment.turn * config.offset;
+    return attachment;
+}
+
+bool leads_to(const AttachmentHolder& holder, const Agent& entity)
+{
+    return chain_reaches(holder, entity);
+}
+
+bool leads_to(const AttachmentHolder& holder, const Emitter& entity)
+{
+    return chain_reaches(holder, entity);
+}
+
 void follow_attachment(
     Attachment& attachment,
     std::optional<glm::vec3>& position,
     const std::optional<glm::quat>& orientation)
 {
+    if (attachment.holder) {
+        follow_holder(attachment, position);
+        return;
+    }
+
     const glm::quat rotation = frame(orientation);
     const glm::vec3 stood = placed_pivot(attachment);
     read_pivot(attachment);
@@ -185,6 +304,16 @@ void recenter_attachment(
     std::optional<glm::vec3>& position,
     const std::optional<glm::quat>& orientation)
 {
+    if (attachment.holder) {
+        attachment.tracked.reset();
+        read_ground(attachment);
+        const glm::vec3 kept = position.value_or(attachment.applied);
+        attachment.config.offset = glm::inverse(attachment.turn) * (kept - attachment.pivot);
+        attachment.applied = kept;
+        position = kept;
+        return;
+    }
+
     const glm::quat rotation = frame(orientation);
 
     if (const auto anchor = read_anchor(attachment.buf, attachment.config.index, attachment.config.slot)) {
@@ -207,6 +336,10 @@ void recenter_attachment(
 
 void apply_attachment(Attachment& attachment, const InfluenceContext& ctx)
 {
+    if (attachment.holder) {
+        return;
+    }
+
     const glm::quat rotation = frame(ctx.orientation);
 
     *attachment.transform = Kinesis::pivot_transform(

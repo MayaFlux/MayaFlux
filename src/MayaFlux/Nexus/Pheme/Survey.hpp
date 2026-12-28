@@ -46,12 +46,14 @@ MAYAFLUX_API std::optional<glm::vec3> read_anchor(
  *
  * @param buf  Buffer to follow. Not retained.
  * @param slot Slot of a mesh or instance network, if not all of it.
+ * @param index Vertex to follow in place of the mean, counted as read_anchor counts it.
  * @return A callable answering the anchor in the coordinates read_anchor uses, or
  *         nullopt while nothing can be read.
  */
 MAYAFLUX_API std::function<std::optional<glm::vec3>()> track_anchor(
     const std::shared_ptr<Buffers::VKBuffer>& buf,
-    const std::optional<uint32_t>& slot = std::nullopt);
+    const std::optional<uint32_t>& slot = std::nullopt,
+    const std::optional<uint32_t>& index = std::nullopt);
 
 /**
  * @brief Bounds of a buffer's geometry in its own stored coordinates.

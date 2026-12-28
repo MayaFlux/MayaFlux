@@ -37,8 +37,9 @@ namespace MayaFlux::Nexus::State {
  *       arguments, wirings with every trigger and ending, and buffers, windows
  *       and network sources by their bound names. First released
  *       in 0.6.0.
+ *   8 - an attachment may name another entity as its holder in place of a buffer
  */
-inline constexpr uint32_t k_schema_version = 7;
+inline constexpr uint32_t k_schema_version = 8;
 
 /**
  * @brief Oldest schema version StateDecoder reads. States saved by 0.5 are older and
@@ -248,7 +249,7 @@ MF_DESCRIBE(LocusNavRecord)
 // =============================================================================
 
 /**
- * @brief A buffer an entity is attached to, by its bound name.
+ * @brief A buffer an entity is attached to, by its bound name, or the entity holding it.
  */
 struct AttachRecord {
     std::string buffer;
@@ -256,6 +257,7 @@ struct AttachRecord {
     std::optional<uint32_t> slot;
     glm::vec3 offset {};
     AttachConfig::OnMove on_move { AttachConfig::OnMove::Offset };
+    std::optional<uint32_t> holder; ///< Saved id of the entity attached to. The buffer is empty with one.
 
 };
 

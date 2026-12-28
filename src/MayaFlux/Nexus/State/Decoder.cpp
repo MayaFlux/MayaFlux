@@ -620,7 +620,7 @@ namespace {
     template <typename Entity>
     void restore_attachment(Entity& entity, const State::EntityRecord& entry, const Loading& load)
     {
-        if (!entry.attach) {
+        if (!entry.attach || entry.attach->holder) {
             return;
         }
         const auto buffer = bound_buffer(load, entry.attach->buffer);
@@ -629,6 +629,53 @@ namespace {
             return;
         }
         entity.attach(buffer, { .index = entry.attach->index, .slot = entry.attach->slot, .offset = entry.attach->offset, .on_move = entry.attach->on_move });
+    }
+
+    /** Attach the entities saved with a holder, once every entity is there and holds what it held. */
+    void restore_holders(Fabric& fabric, const std::vector<std::pair<const State::EntityRecord*, uint32_t>>& entries,
+        std::vector<std::string>& warnings)
+    {
+        std::map<uint32_t, uint32_t> runtime;
+        for (const auto& [entry, id] : entries) {
+            runtime.insert_or_assign(entry->id, id);
+            if (entry->attach && entry->attach->holder) {
+                if (const auto agent = fabric.get_agent(id)) {
+                    agent->detach();
+                } else if (const auto emitter = fabric.get_emitter(id)) {
+                    emitter->detach();
+                }
+            }
+        }
+
+        for (const auto& [entry, id] : entries) {
+            if (!entry->attach || !entry->attach->holder) {
+                continue;
+            }
+            const auto found = runtime.find(*entry->attach->holder);
+            const uint32_t holder = found == runtime.end() ? 0 : found->second;
+            const AttachConfig config {
+                .index = entry->attach->index, .slot = entry->attach->slot, .offset = entry->attach->offset, .on_move = entry->attach->on_move
+            };
+
+            const auto attach = [&](const auto& entity) {
+                if (!entity) {
+                    return false;
+                }
+                entity->set(PlacementControls { .position = Quantity::unset() });
+                if (const auto agent = fabric.get_agent(holder)) {
+                    entity->attach(agent, config);
+                } else if (const auto emitter = fabric.get_emitter(holder)) {
+                    entity->attach(emitter, config);
+                }
+                return entity->attached();
+            };
+            const bool attached = State::parse_kind(entry->kind) == Fabric::Kind::Emitter
+                ? attach(fabric.get_emitter(id))
+                : attach(fabric.get_agent(id));
+            if (!attached) {
+                warnings.push_back(who_is(*entry) + ": the entity it was attached to could not be attached to again");
+            }
+        }
     }
 
     template <typename Entity>
@@ -1917,6 +1964,7 @@ bool StateDecoder::decode(Fabric& fabric, const std::string& base_path)
         .buffers = buffers_with(m_bindings.get(), {}),
     };
 
+    std::vector<std::pair<const State::EntityRecord*, uint32_t>> patched;
     for (const auto& entry : schema.entities) {
         if (!State::kind_known(entry.kind)) {
             warnings.push_back("unknown kind '" + entry.kind + "' for id "
@@ -1930,6 +1978,7 @@ bool StateDecoder::decode(Fabric& fabric, const std::string& base_path)
             patch_references(fabric, entry, load);
             patch_sinks(fabric, entry, warnings, load.buffers, sinks);
             rewire(fabric, entry, warnings, load.buffers, {});
+            patched.emplace_back(&entry, entry.id);
             ++m_patched_count;
         } else {
             warnings.push_back("id " + std::to_string(entry.id) + " not found as "
@@ -1937,6 +1986,7 @@ bool StateDecoder::decode(Fabric& fabric, const std::string& base_path)
             ++m_missing_count;
         }
     }
+    restore_holders(fabric, patched, warnings);
 
     for (const auto& xrec : schema.expanses) {
         restore_expanse(fabric, xrec, load,
@@ -2047,6 +2097,7 @@ StateDecoder::ReconstructionResult StateDecoder::reconstruct_fabric(
         }
     }
 
+    restore_holders(fabric, constructed_ids, result.warnings);
     for (const auto& [entry, runtime_id] : constructed_ids) {
         restore_view_sinks(fabric, *entry, runtime_id, load);
     }
