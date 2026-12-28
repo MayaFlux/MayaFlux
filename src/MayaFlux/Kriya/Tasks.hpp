@@ -46,14 +46,15 @@ namespace Kriya {
      *
      * Tokens: FRAME_ACCURATE counts frames, MULTI_RATE runs as a cross routine counted in
      * samples, CONDITIONAL runs on the conditional worker in wall-clock seconds, and every
-     * other token counts samples.
+     * other token counts samples. An interval that is not above zero runs once per clock unit,
+     * and once a millisecond on the worker.
      */
     MAYAFLUX_API std::shared_ptr<Vruta::Routine> metro(double interval_seconds, std::function<void()> callback, Vruta::ProcessingToken token = Vruta::ProcessingToken::SAMPLE_ACCURATE);
 
     /**
      * @brief Creates a routine that calls a function once per unit of a token's clock
      * @param callback Function to call each cycle
-     * @param token Clock to follow: a sample, a frame, a multi-rate cycle, or one pass of the conditional worker
+     * @param token Clock to follow: a sample, a frame, a multi-rate cycle, or a millisecond on the conditional worker
      * @return The routine, or nullptr for an empty callback or an unsupported token
      *
      * Unlike metro there is no interval in seconds, so nothing is rounded to units.

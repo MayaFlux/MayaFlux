@@ -11,6 +11,9 @@ namespace MayaFlux::Kriya {
 
 namespace {
 
+    /** Seconds a worker routine waits when it is given no interval, so it does not keep a core busy. */
+    constexpr double k_worker_pace = 0.001;
+
     template <typename Traits>
     typename Traits::Routine metro_routine(double interval, std::function<void()> cb)
     {
@@ -29,6 +32,11 @@ namespace {
 
     Vruta::FreeRoutine free_metro_routine(double interval, std::function<void()> cb)
     {
+        if (!(interval > 0.0)) {
+            MF_RT_WARN(Journal::Component::Kriya, Journal::Context::CoroutineScheduling,
+                "metro interval {}s is not above zero, a worker runs it every {}s", interval, k_worker_pace);
+            interval = k_worker_pace;
+        }
         auto& p = co_await OnWorker { Vruta::WorkerId {} };
         while (!p.should_terminate) {
             cb();
@@ -72,7 +80,7 @@ namespace {
         auto& p = co_await OnWorker { Vruta::WorkerId {} };
         while (!p.should_terminate) {
             cb();
-            co_await SteadyDelay { 0.0 };
+            co_await SteadyDelay { k_worker_pace };
         }
     }
 
