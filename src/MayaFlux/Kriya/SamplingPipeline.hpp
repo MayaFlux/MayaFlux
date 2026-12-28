@@ -112,7 +112,7 @@ public:
     /**
      * @brief Load a StreamSlice into a voice slot for later playback.
      *
-     * Must be called after build(). Replaces any existing slice in the slot.
+     * Replaces any existing slice in the slot, and may be called while voices play.
      * Use slice() to mutate parameters of an already-loaded slot in place.
      *
      * @param index Voice index.
@@ -310,6 +310,9 @@ public:
 
     /**
      * @brief Direct access to a voice's StreamSlice for configuration.
+     *
+     * The reference lasts until another slice is loaded into the voice. Playing the
+     * voice again and loading other voices leave it valid.
      *
      * Configure stream, loop_start, loop_end, speed, scale before play().
      *

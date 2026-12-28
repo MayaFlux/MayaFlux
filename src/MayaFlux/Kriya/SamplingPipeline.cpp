@@ -117,7 +117,7 @@ void SamplingPipeline::play(size_t index)
         return;
     }
 
-    m_processor->load(index, m_processor->slice(index));
+    m_processor->reload(index);
     m_processor->bind(index);
 }
 
@@ -139,9 +139,8 @@ void SamplingPipeline::play_continuous(size_t index)
         return;
     }
 
-    auto sl = m_processor->slice(index);
-    sl.looping = true;
-    m_processor->load(index, sl);
+    m_processor->slice(index).looping = true;
+    m_processor->reload(index);
     m_processor->bind(index);
 }
 
