@@ -87,8 +87,10 @@ bool TextureArrayBuffer::submit_layer(uint32_t layer, std::span<const uint8_t> p
     }
 
     if (m_layer_mode) {
-        return Portal::Graphics::get_texture_manager().upload_layer(
+        const bool stored = Portal::Graphics::get_texture_manager().upload_layer(
             get_texture(), layer, pixels.data(), pixels.size());
+        mark_content_dirty();
+        return stored;
     }
 
     auto& storage = get_pixel_data_mutable();
@@ -204,6 +206,7 @@ bool TextureArrayBuffer::submit_layer(
         blit.dst_layer = layer;
         stored = loom.blit_layer(image, get_texture(), blit, mode) && stored;
     }
+    mark_content_dirty();
 
     return stored;
 }
@@ -252,6 +255,7 @@ void TextureArrayBuffer::write_layer_value(size_t index, const glm::vec4& values
     m_layer_values.at(index) = values;
     std::memcpy(static_cast<uint8_t*>(m_layer_data->get_mapped_ptr()) + index * sizeof(glm::vec4),
         &values, sizeof(glm::vec4));
+    mark_content_dirty();
 }
 
 TextureArrayBuffer::~TextureArrayBuffer()
@@ -403,6 +407,7 @@ void TextureArrayBuffer::write_weights()
 
     std::memcpy(m_weight_buffer->get_mapped_ptr(), m_weight_values.data(),
         m_weight_values.size() * sizeof(float));
+    mark_content_dirty();
 }
 
 void TextureArrayBuffer::enter_layer_mode()
@@ -436,6 +441,7 @@ void TextureArrayBuffer::flush_push()
     if (!processor) {
         return;
     }
+    mark_content_dirty();
 
     if (!m_custom_push.empty()) {
         processor->set_push_constant_data_raw(m_custom_push.data(), m_custom_push.size());

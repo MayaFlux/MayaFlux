@@ -215,6 +215,7 @@ void TextureProcessor::update_pixels_if_dirty()
             access->data_ptr,
             access->byte_count);
 
+        m_texture_buffer->mark_content_dirty();
         m_texture_buffer->m_texture_dirty = false;
 
         MF_DEBUG(Journal::Component::Buffers, Journal::Context::BufferProcessing,
@@ -242,6 +243,7 @@ void TextureProcessor::update_pixels_if_dirty()
         pixel_data.data(),
         pixel_data.size());
 
+    m_texture_buffer->mark_content_dirty();
     m_texture_buffer->m_texture_dirty = false;
 
     MF_DEBUG(Journal::Component::Buffers, Journal::Context::BufferProcessing,
