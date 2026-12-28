@@ -3,7 +3,9 @@
 #include "MayaFlux/Buffers/AudioBuffer.hpp"
 #include "MayaFlux/Buffers/BufferManager.hpp"
 #include "MayaFlux/Buffers/BufferProcessingChain.hpp"
+#include "MayaFlux/Buffers/Staging/AudioWriteProcessor.hpp"
 #include "MayaFlux/Buffers/Staging/DataReadProcessor.hpp"
+#include "MayaFlux/Buffers/Staging/DataWriteProcessor.hpp"
 #include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Kakshya/Source/DynamicSoundStream.hpp"
 
@@ -77,21 +79,18 @@ void BufferPipeline::execute_buffer_rate(uint64_t max_cycles)
             "Pipeline requires scheduler for execution");
     }
 
-    auto self = shared_from_this();
-
     if (max_cycles == 0) {
         max_cycles = UINT64_MAX;
         m_continuous_execution = true;
     }
     m_max_cycles = max_cycles;
 
+    begin_run();
     auto routine = std::make_shared<Vruta::SoundRoutine>(
         execute_internal(max_cycles, 0));
 
     m_routine = routine;
     m_scheduler->add_task(std::move(routine));
-
-    m_active_self = self;
 }
 
 void BufferPipeline::execute_frame_rate(uint64_t max_cycles, uint64_t frames_per_operation)
@@ -103,21 +102,18 @@ void BufferPipeline::execute_frame_rate(uint64_t max_cycles, uint64_t frames_per
             "Pipeline requires scheduler for execution");
     }
 
-    auto self = shared_from_this();
-
     if (max_cycles == 0) {
         max_cycles = UINT64_MAX;
         m_continuous_execution = true;
     }
     m_max_cycles = max_cycles;
 
+    begin_run();
     auto routine = std::make_shared<Vruta::GraphicsRoutine>(
         execute_frame_internal(max_cycles, frames_per_operation));
 
     m_routine = routine;
     m_scheduler->add_task(std::move(routine));
-
-    m_active_self = self;
 }
 
 void BufferPipeline::execute_once()
@@ -128,14 +124,12 @@ void BufferPipeline::execute_once()
             std::source_location::current(),
             "Pipeline requires scheduler for execution");
     }
-    auto self = shared_from_this();
-
     m_max_cycles = 1;
+    begin_run();
     auto routine = std::make_shared<Vruta::SoundRoutine>(
         execute_internal(1, 0));
     m_routine = routine;
     m_scheduler->add_task(std::move(routine));
-    m_active_self = self;
 }
 
 void BufferPipeline::execute_for_cycles(uint64_t cycles)
@@ -147,18 +141,16 @@ void BufferPipeline::execute_for_cycles(uint64_t cycles)
             "Pipeline requires scheduler for execution");
     }
 
-    auto self = shared_from_this();
-
     if (cycles == 0) {
         cycles = UINT64_MAX;
         m_continuous_execution = true;
     }
     m_max_cycles = cycles;
+    begin_run();
     auto routine = std::make_shared<Vruta::SoundRoutine>(
         execute_internal(cycles, 0));
     m_routine = routine;
     m_scheduler->add_task(std::move(routine));
-    m_active_self = self;
 }
 
 void BufferPipeline::execute_continuous()
@@ -178,8 +170,6 @@ void BufferPipeline::execute_scheduled(
             "Pipeline must have scheduler for scheduled execution");
     }
 
-    auto self = shared_from_this();
-
     if (max_cycles == 0) {
         max_cycles = UINT64_MAX;
         m_continuous_execution = true;
@@ -187,13 +177,12 @@ void BufferPipeline::execute_scheduled(
 
     m_max_cycles = max_cycles;
 
+    begin_run();
     auto routine = std::make_shared<Vruta::SoundRoutine>(
         execute_internal(max_cycles, samples_per_operation));
 
     m_routine = routine;
     m_scheduler->add_task(std::move(routine));
-
-    m_active_self = self;
 }
 
 void BufferPipeline::execute_scheduled_at_rate(
@@ -217,13 +206,14 @@ void BufferPipeline::end()
     stop_capture();
 
     const auto routine = std::move(m_routine);
-    const auto self = std::move(m_active_self);
+    const auto run = m_run;
+    const auto self = run ? run->release() : nullptr;
 
     if (!routine) {
         return;
     }
 
-    const bool running = routine->is_active();
+    const bool running = routine->is_active() && run && !run->finished.exchange(true);
 
     if (m_scheduler) {
         m_scheduler->cancel_task(routine);
@@ -236,7 +226,48 @@ void BufferPipeline::end()
 
 bool BufferPipeline::is_running() const
 {
-    return m_routine && m_routine->is_active();
+    return m_routine && m_routine->is_active() && m_run && !m_run->finished.load();
+}
+
+void BufferPipeline::begin_run(bool is_branch)
+{
+    auto run = std::make_shared<Run>();
+    run->self = shared_from_this();
+    run->is_branch = is_branch;
+    m_run = std::move(run);
+}
+
+void BufferPipeline::finish_run(Run& run)
+{
+    if (!run.finished.exchange(true) && m_on_complete) {
+        Vruta::invoke_routine_completion(m_on_complete);
+    }
+}
+
+void BufferPipeline::report_failure(std::string_view reason)
+{
+    MF_RT_ERROR(Journal::Component::Kriya, Journal::Context::CoroutineScheduling,
+        "BufferPipeline stopped: {}", reason);
+}
+
+bool BufferPipeline::has_pending_writes() const
+{
+    const bool own = std::ranges::any_of(m_operations, [](const BufferOperation& op) {
+        if (const auto audio = std::dynamic_pointer_cast<Buffers::AudioWriteProcessor>(op.m_attached_processor)) {
+            return audio->has_pending();
+        }
+        const auto graphics = std::dynamic_pointer_cast<Buffers::DataWriteProcessor>(op.m_attached_processor);
+        return graphics && graphics->has_pending();
+    });
+
+    return own || std::ranges::any_of(m_branches, [](const BranchInfo& branch) {
+        return branch.pipeline->has_pending_writes();
+    });
+}
+
+bool BufferPipeline::awaits_last_write(const std::shared_ptr<Run>& run) const
+{
+    return run == m_run && !run->is_branch && has_pending_writes();
 }
 
 void BufferPipeline::mark_data_consumed(uint32_t operation_index)

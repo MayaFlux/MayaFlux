@@ -539,8 +539,12 @@ public:
     /**
      * @brief Register a callback fired once when pipeline execution ends.
      *
-     * Fires when the cycle limit exhausts or stop_continuous() terminates the loop.
-     * Not fired if the pipeline is destroyed mid-execution.
+     * Fires when the cycle limit exhausts, stop_continuous() terminates the loop, or
+     * something the pipeline calls throws, which is logged and stops this pipeline
+     * only. Not fired if the pipeline is destroyed mid-execution.
+     *
+     * A pipeline nobody else holds is released after this, once its last write has
+     * reached the target buffer.
      *
      * @param cb Callback with no arguments.
      * @return Reference to this pipeline for chaining.
@@ -564,7 +568,21 @@ private:
         uint64_t samples_per_operation;
     };
 
-    std::shared_ptr<BufferPipeline> m_active_self;
+    /** @brief One execution: what keeps the pipeline alive for it, and whether its end was reported. */
+    struct Run {
+        std::shared_ptr<BufferPipeline> self;
+        bool is_branch { false };
+        std::atomic<bool> finished { false };
+        std::atomic<bool> released { false };
+
+        /** @brief Hand over the reference to the pipeline, to the first caller only. */
+        [[nodiscard]] std::shared_ptr<BufferPipeline> release()
+        {
+            return released.exchange(true) ? nullptr : std::move(self);
+        }
+    };
+
+    std::shared_ptr<Run> m_run;
     std::shared_ptr<Vruta::Routine> m_routine;
     std::shared_ptr<Buffers::BufferManager> m_buffer_manager;
     std::shared_ptr<IO::IOManager> m_io_manager;
@@ -625,6 +643,12 @@ private:
     void reset_cycle_state();
     void flow_through(size_t index, uint64_t cycle);
     void finish_cycle();
+
+    void begin_run(bool is_branch = false);
+    void finish_run(Run& run);
+    static void report_failure(std::string_view reason);
+    [[nodiscard]] bool has_pending_writes() const;
+    [[nodiscard]] bool awaits_last_write(const std::shared_ptr<Run>& run) const;
     void await_timing(Vruta::DelayContext mode, uint64_t units);
 
     void cleanup_expired_data();

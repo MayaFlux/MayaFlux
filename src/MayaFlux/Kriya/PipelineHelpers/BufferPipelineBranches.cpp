@@ -29,7 +29,7 @@ std::shared_ptr<Vruta::SoundRoutine> BufferPipeline::dispatch_branch_async(Branc
     if (!m_scheduler)
         return nullptr;
 
-    branch.pipeline->m_active_self = branch.pipeline;
+    branch.pipeline->begin_run(true);
 
     auto branch_routine = branch.pipeline->execute_internal(1, branch.samples_per_operation);
 
@@ -46,7 +46,7 @@ std::shared_ptr<Vruta::GraphicsRoutine> BufferPipeline::dispatch_frame_branch(Br
     if (!m_scheduler)
         return nullptr;
 
-    branch.pipeline->m_active_self = branch.pipeline;
+    branch.pipeline->begin_run(true);
 
     auto task = std::make_shared<Vruta::GraphicsRoutine>(
         branch.pipeline->execute_frame_internal(1, branch.samples_per_operation));
@@ -59,12 +59,6 @@ std::shared_ptr<Vruta::GraphicsRoutine> BufferPipeline::dispatch_frame_branch(Br
 
 void BufferPipeline::cleanup_completed_branches()
 {
-    for (auto& branch : m_branches) {
-        if (branch.pipeline) {
-            branch.pipeline->m_active_self.reset();
-        }
-    }
-
     std::erase_if(m_branch_tasks, [](const auto& task) {
         return !task || !task->is_active();
     });

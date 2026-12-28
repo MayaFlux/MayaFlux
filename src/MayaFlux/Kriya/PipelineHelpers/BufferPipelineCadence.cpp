@@ -200,6 +200,7 @@ struct BufferPipeline::CaptureQueues {
 
     std::vector<Lane> lanes;
     std::atomic<uint64_t> dropped { 0 };
+    std::atomic<bool> failed { false };
 };
 
 void BufferPipeline::execute_capture_to_frame(uint64_t max_cycles)
@@ -259,13 +260,13 @@ void BufferPipeline::execute_capture_to_frame(uint64_t max_cycles)
     m_continuous_execution = max_cycles == 0;
     m_max_cycles = max_cycles == 0 ? UINT64_MAX : max_cycles;
     m_capture_queues = std::move(queues);
+    begin_run();
 
     auto process = std::make_shared<Vruta::GraphicsRoutine>(process_from_queues(m_max_cycles, m_continuous_execution));
     auto capture = std::make_shared<Vruta::SoundRoutine>(capture_into_queues(m_capture_queues, m_scheduler));
 
     m_routine = process;
     m_capture_routine = capture;
-    m_active_self = shared_from_this();
 
     m_scheduler->add_task(std::move(process));
     m_scheduler->add_task(std::move(capture));
@@ -305,46 +306,55 @@ Vruta::SoundRoutine BufferPipeline::capture_into_queues(
     }
     uint32_t cycle = 0;
 
-    while (true) {
-        co_await BufferDelay { 1 };
+    try {
+        while (true) {
+            co_await BufferDelay { 1 };
 
-        if (promise.should_terminate) {
-            break;
-        }
-
-        for (auto& lane : queues->lanes) {
-            if (lane.process_source) {
-                lane.source->process_default();
-            }
-            const auto& data = lane.source->get_data();
-            const uint64_t first = lane.seen;
-            lane.seen += data.size();
-
-            if (lane.keep) {
-                static_cast<void>(lane.keep->append_frames(data, lane.keep_channel));
+            if (promise.should_terminate) {
+                break;
             }
 
-            const auto read = lane.origin ? lane.origin() : std::span<const CaptureQueues::Stretch> {};
-            const bool sounding = !lane.origin || !read.empty();
-            const bool refused = lane.mode == BufferCapture::CaptureMode::TRIGGERED && !(lane.gate && lane.gate());
+            for (auto& lane : queues->lanes) {
+                if (lane.process_source) {
+                    lane.source->process_default();
+                }
+                const auto& data = lane.source->get_data();
+                const uint64_t first = lane.seen;
+                lane.seen += data.size();
 
-            if (sounding && !refused) {
-                if (const size_t lost = lane.offer(data, read, first); lost > 0) {
-                    queues->dropped.fetch_add(lost, std::memory_order_relaxed);
+                if (lane.keep) {
+                    static_cast<void>(lane.keep->append_frames(data, lane.keep_channel));
+                }
+
+                const auto read = lane.origin ? lane.origin() : std::span<const CaptureQueues::Stretch> {};
+                const bool sounding = !lane.origin || !read.empty();
+                const bool refused = lane.mode == BufferCapture::CaptureMode::TRIGGERED && !(lane.gate && lane.gate());
+
+                if (sounding && !refused) {
+                    if (const size_t lost = lane.offer(data, read, first); lost > 0) {
+                        queues->dropped.fetch_add(lost, std::memory_order_relaxed);
+                    }
+                }
+
+                if (lane.on_data) {
+                    Kakshya::DataVariant block = std::vector<double>(data.begin(), data.end());
+                    lane.on_data(block, cycle);
                 }
             }
-
-            if (lane.on_data) {
-                Kakshya::DataVariant block = std::vector<double>(data.begin(), data.end());
-                lane.on_data(block, cycle);
-            }
+            ++cycle;
         }
-        ++cycle;
+    } catch (const std::exception& e) {
+        report_failure(e.what());
+        queues->failed.store(true, std::memory_order_release);
+    } catch (...) {
+        report_failure("unknown exception");
+        queues->failed.store(true, std::memory_order_release);
     }
 }
 
 Vruta::GraphicsRoutine BufferPipeline::process_from_queues(uint64_t max_cycles, bool continuous)
 {
+    const auto run = m_run;
     auto& promise = co_await Kriya::GetGraphicsPromise {};
 
     const auto queues = m_capture_queues;
@@ -352,82 +362,98 @@ Vruta::GraphicsRoutine BufferPipeline::process_from_queues(uint64_t max_cycles, 
 
     uint64_t cycles_executed = 0;
     uint64_t reported = 0;
-    const auto running = [&] { return cycles_executed < max_cycles && (!continuous || m_continuous_execution); };
+    const auto running = [&] {
+        return cycles_executed < max_cycles
+            && (!continuous || m_continuous_execution)
+            && !queues->failed.load(std::memory_order_acquire);
+    };
 
-    while (running()) {
-        co_await FrameDelay { .frames_to_wait = 1 };
-
-        if (promise.should_terminate) {
-            break;
-        }
-
-        for (auto& lane : queues->lanes) {
-            lane.take();
-        }
-
-        if (const uint64_t dropped = queues->dropped.load(std::memory_order_relaxed); dropped != reported) {
-            if (reported == 0) {
-                MF_WARN(Journal::Component::Kriya, Journal::Context::CoroutineScheduling,
-                    "Pipeline: the frame cadence is not keeping up with capture, {} samples dropped so far", dropped);
-            }
-            reported = dropped;
-        }
-
+    try {
         while (running()) {
-            std::vector<std::optional<std::vector<double>>> ready;
-            ready.reserve(queues->lanes.size());
-            for (auto& lane : queues->lanes) {
-                ready.push_back(lane.next());
-            }
-            if (std::ranges::none_of(ready, [](const auto& data) { return data.has_value(); })) {
+            co_await FrameDelay { .frames_to_wait = 1 };
+
+            if (promise.should_terminate) {
                 break;
             }
 
-            start_cycle();
-            reset_cycle_state();
+            for (auto& lane : queues->lanes) {
+                lane.take();
+            }
 
-            for (size_t lane = 0; lane < queues->lanes.size(); ++lane) {
-                const size_t index = queues->lanes[lane].operation;
-                auto* op = &m_operations[index];
-                if (!ready[lane]) {
-                    m_operation_data.erase(op);
-                    continue;
+            if (const uint64_t dropped = queues->dropped.load(std::memory_order_relaxed); dropped != reported) {
+                if (reported == 0) {
+                    MF_WARN(Journal::Component::Kriya, Journal::Context::CoroutineScheduling,
+                        "Pipeline: the frame cadence is not keeping up with capture, {} samples dropped so far", dropped);
                 }
-                m_operation_data[op] = std::move(*ready[lane]);
-                m_data_states[index] = DataState::READY;
+                reported = dropped;
             }
 
-            for (size_t i = 0; i < m_operations.size(); ++i) {
-                auto& op = m_operations[i];
-
-                if (!BufferOperation::is_process_phase_operation(op)
-                    || m_data_states[i] == DataState::CONSUMED
-                    || !operation_due(op)) {
-                    continue;
+            while (running()) {
+                std::vector<std::optional<std::vector<double>>> ready;
+                ready.reserve(queues->lanes.size());
+                for (auto& lane : queues->lanes) {
+                    ready.push_back(lane.next());
+                }
+                if (std::ranges::none_of(ready, [](const auto& data) { return data.has_value(); })) {
+                    break;
                 }
 
-                process_operation(op, m_current_cycle);
-                m_data_states[i] = DataState::READY;
+                start_cycle();
+                reset_cycle_state();
+
+                for (size_t lane = 0; lane < queues->lanes.size(); ++lane) {
+                    const size_t index = queues->lanes[lane].operation;
+                    auto* op = &m_operations[index];
+                    if (!ready[lane]) {
+                        m_operation_data.erase(op);
+                        continue;
+                    }
+                    m_operation_data[op] = std::move(*ready[lane]);
+                    m_data_states[index] = DataState::READY;
+                }
+
+                for (size_t i = 0; i < m_operations.size(); ++i) {
+                    auto& op = m_operations[i];
+
+                    if (!BufferOperation::is_process_phase_operation(op)
+                        || m_data_states[i] == DataState::CONSUMED
+                        || !operation_due(op)) {
+                        continue;
+                    }
+
+                    process_operation(op, m_current_cycle);
+                    m_data_states[i] = DataState::READY;
+                }
+
+                const auto synchronous_tasks = dispatch_cycle_branches(true);
+
+                while (any_active(synchronous_tasks)) {
+                    co_await FrameDelay { .frames_to_wait = 1 };
+                }
+
+                finish_cycle();
+
+                m_current_cycle++;
+                cycles_executed++;
             }
-
-            const auto synchronous_tasks = dispatch_cycle_branches(true);
-
-            while (any_active(synchronous_tasks)) {
-                co_await FrameDelay { .frames_to_wait = 1 };
-            }
-
-            finish_cycle();
-
-            m_current_cycle++;
-            cycles_executed++;
         }
+    } catch (const std::exception& e) {
+        report_failure(e.what());
+    } catch (...) {
+        report_failure("unknown exception");
     }
 
-    stop_capture();
-
-    if (m_routine && m_on_complete) {
-        m_on_complete();
+    if (run == m_run) {
+        stop_capture();
     }
+
+    finish_run(*run);
+
+    while (awaits_last_write(run) && !promise.should_terminate) {
+        co_await FrameDelay { .frames_to_wait = 1 };
+    }
+
+    const auto released = run->release();
 }
 
 }
