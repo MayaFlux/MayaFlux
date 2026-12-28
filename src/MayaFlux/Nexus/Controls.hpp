@@ -126,7 +126,7 @@ MF_DESCRIBE(LocusControls)
  * `bounds` is a Kinesis::AABB3D in world space. An Expanse with none is a predicate alone,
  * or contains nothing.
  *
- * `linger` is in seconds of wall time. An entity that goes out counts as inside until it has
+ * `linger` is in seconds on the clock the Fabric commits by. An entity that goes out counts as inside until it has
  * been out that long, so a region that wavers does not let it leave and enter again. Without
  * one it leaves at once, as it always does when the entity or the Expanse is removed.
  */
@@ -142,12 +142,13 @@ MF_DESCRIBE(ExpanseControls)
  * @brief What a Hull adds to an Expanse: the box of its buffer's geometry in the buffer's stored coordinates.
  *
  * `local` is a Kinesis::AABB3D. It is set from the buffer when the Hull is built and on refit(),
- * and may be set from any thread. `interval` is the seconds between refits the Hull makes by
- * itself, zero for one at every evaluation. Without one it makes none.
+ * and may be set from any thread. `max_age` is how many seconds old it may get, on the clock
+ * the Fabric commits by, before an evaluation reads the buffer again. Zero reads again as soon
+ * as the last reading is in. Without one it is read only when asked.
  */
 struct HullControls {
     Quantity local;
-    Quantity interval;
+    Quantity max_age;
 };
 
 MF_DESCRIBE(HullControls)
@@ -158,12 +159,12 @@ MF_DESCRIBE(HullControls)
  *
  * `local` is the box of the buffer's geometry in stored coordinates, a Kinesis::AABB3D.
  * `fit` is a Portal::Graphics::FitMode. A change of either is applied to the buffer at the
- * next evaluation of the Expanse. `interval` is as in HullControls.
+ * next evaluation of the Expanse. `max_age` is as in HullControls.
  */
 struct MantleControls {
     Quantity local;
     Quantity fit;
-    Quantity interval;
+    Quantity max_age;
 };
 
 MF_DESCRIBE(MantleControls)

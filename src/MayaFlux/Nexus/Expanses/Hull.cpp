@@ -92,14 +92,9 @@ void Hull::refit()
     }
 }
 
-void Hull::refit(double interval_seconds)
-{
-    set(HullControls { .interval = interval_seconds });
-}
-
 void Hull::begin_evaluate()
 {
-    if (const auto bounds = m_reader.poll(quantity_value<float>(m_hull.interval))) {
+    if (const auto bounds = m_reader.poll(quantity_value<double>(m_hull.max_age), evaluation_time())) {
         m_hull.local.observe(*bounds);
     }
 }

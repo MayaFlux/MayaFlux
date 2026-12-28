@@ -266,6 +266,9 @@ public:
      * For each object with a position, calls @c m_index->update() then
      * @c m_index->publish(). Then fires each object's function with a
      * context built from the new snapshot.
+     *
+     * What an Expanse measures in time goes by the clock of the commit schedule, and by
+     * the frame clock while there has been none.
      */
     void commit();
 
@@ -465,6 +468,9 @@ private:
 
     static void cancel_commits(Vruta::TaskScheduler& scheduler, CommitTask& task);
 
+    /** Commit from a schedule that is not this Fabric's own, going by its clock unless there is one. */
+    void commit_by(Vruta::ProcessingToken token);
+
     std::string m_name;
 
     struct Registration {
@@ -528,6 +534,7 @@ private:
 
     float m_cell_size;
     CommitTask m_commits;
+    Vruta::ProcessingToken m_commit_clock { Vruta::ProcessingToken::FRAME_ACCURATE };
     std::vector<std::string> m_retired; ///< Events told to stop, cancelled once finished.
     std::vector<uint32_t> m_departed; ///< Removed while expanses were being evaluated.
     std::vector<std::shared_ptr<Expanse>> m_dropped; ///< Expanses removed during evaluation.

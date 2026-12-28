@@ -184,7 +184,12 @@ void Tapestry::commit_every(double interval_seconds, Vruta::ProcessingToken toke
     if (m_shut_down) {
         return;
     }
-    Fabric::schedule_commits(*m_scheduler, m_commits, interval_seconds, token, [this] { commit_all(); });
+    Fabric::schedule_commits(*m_scheduler, m_commits, interval_seconds, token, [this, token] {
+        const auto fabrics = m_fabrics;
+        for (const auto& fabric : fabrics) {
+            fabric->commit_by(token);
+        }
+    });
 }
 
 void Tapestry::stop_commits()

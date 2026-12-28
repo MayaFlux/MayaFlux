@@ -120,14 +120,9 @@ void Mantle::refit()
     }
 }
 
-void Mantle::refit(double interval_seconds)
-{
-    set(MantleControls { .interval = interval_seconds });
-}
-
 void Mantle::begin_evaluate()
 {
-    if (const auto local = m_reader.poll(quantity_value<float>(m_mantle.interval))) {
+    if (const auto local = m_reader.poll(quantity_value<double>(m_mantle.max_age), evaluation_time())) {
         set(MantleControls { .local = *local });
     }
 

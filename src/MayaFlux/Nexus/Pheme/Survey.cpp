@@ -17,6 +17,7 @@
 #include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Kakshya/NDData/SpatialAccess.hpp"
 #include "MayaFlux/Kakshya/NDData/VertexInsertion.hpp"
+#include "MayaFlux/Kinesis/Discrete/Boolean.hpp"
 #include "MayaFlux/Kinesis/Morphology.hpp"
 #include "MayaFlux/Nodes/Graphics/MeshWriterNode.hpp"
 #include "MayaFlux/Nodes/Network/InstanceNetwork.hpp"
@@ -94,6 +95,7 @@ struct DeferredRead {
     std::shared_ptr<DeviceCopy> copy;
     uint64_t ticket {};
     bool waiting {};
+    bool again {}; ///< Asked for while waiting.
 };
 
 namespace {
@@ -1094,7 +1096,7 @@ BoundsReader::BoundsReader(std::shared_ptr<Buffers::VKBuffer> buf, std::optional
     : m_buf(std::move(buf))
     , m_collection(collection)
     , m_read(std::make_shared<DeferredRead>())
-    , m_read_at(std::chrono::steady_clock::now())
+    , m_due(Kinesis::Discrete::refractory_gate_state(0.0))
 {
 }
 
@@ -1117,20 +1119,24 @@ std::optional<Kinesis::AABB3D> BoundsReader::request()
     return bounds;
 }
 
-std::optional<Kinesis::AABB3D> BoundsReader::poll(std::optional<float> interval)
+std::optional<Kinesis::AABB3D> BoundsReader::poll(std::optional<double> max_age, double time)
 {
     if (!m_buf) {
         return std::nullopt;
     }
 
-    const auto now = std::chrono::steady_clock::now();
     if (m_asked.pending<float>()) {
-        m_read->ticket = 0;
-        m_read->waiting = true;
-        m_read_at = now;
-    } else if (!m_read->waiting && interval && std::chrono::duration<float>(now - m_read_at).count() >= *interval) {
-        m_read->waiting = true;
-        m_read_at = now;
+        m_read->again = true;
+    }
+    if (!m_read->waiting) {
+        m_due[0] = std::min(m_due[0], time);
+        m_due[1] = max_age.value_or(0.0);
+        if (std::exchange(m_read->again, false)) {
+            m_due[0] = time;
+            m_read->waiting = true;
+        } else {
+            m_read->waiting = Kinesis::Discrete::refractory_gate(max_age ? 1.0 : 0.0, time, m_due);
+        }
     }
     if (!m_read->waiting) {
         return std::nullopt;

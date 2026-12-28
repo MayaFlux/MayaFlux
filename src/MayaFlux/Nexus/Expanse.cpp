@@ -2,6 +2,8 @@
 
 #include "glm/vec3.hpp"
 
+#include "MayaFlux/Kinesis/Discrete/Boolean.hpp"
+
 namespace MayaFlux::Nexus {
 
 uint32_t Expanse::allocate_id()
@@ -24,7 +26,7 @@ void Expanse::evict(uint32_t fabric_id)
 
     const auto leaving = std::move(it->second);
     m_occupants_by_fabric.erase(it);
-    m_out_since.erase(fabric_id);
+    m_lingering.erase(fabric_id);
 
     for (uint32_t eid : leaving) {
         leave(fabric_id, eid);
@@ -40,7 +42,7 @@ void Expanse::evict(uint32_t fabric_id, uint32_t entity)
     if (it->second.empty()) {
         m_occupants_by_fabric.erase(it);
     }
-    if (const auto out = m_out_since.find(fabric_id); out != m_out_since.end()) {
+    if (const auto out = m_lingering.find(fabric_id); out != m_lingering.end()) {
         out->second.erase(entity);
     }
     leave(fabric_id, entity);
@@ -59,31 +61,32 @@ void Expanse::leave(uint32_t fabric_id, uint32_t entity)
 void Expanse::keep_lingering(uint32_t fabric_id, std::span<const std::pair<uint32_t, glm::vec3>> snapshot,
     const std::unordered_set<uint32_t>& prev, std::unordered_set<uint32_t>& inside)
 {
-    const float linger = quantity_value<float>(m_controls.linger).value_or(0.0F);
-    if (linger <= 0.0F || prev.empty()) {
-        m_out_since.erase(fabric_id);
+    const double linger = quantity_value<double>(m_controls.linger).value_or(0.0);
+    if (linger <= 0.0 || prev.empty()) {
+        m_lingering.erase(fabric_id);
         return;
     }
 
-    const auto now = std::chrono::steady_clock::now();
-    const auto held = std::exchange(m_out_since[fabric_id], {});
-    auto& out = m_out_since[fabric_id];
+    auto held = std::exchange(m_lingering[fabric_id], {});
+    auto& out = m_lingering[fabric_id];
     for (const auto& [eid, pos] : snapshot) {
         if (!prev.contains(eid) || inside.contains(eid)) {
             continue;
         }
         const auto found = held.find(eid);
-        const auto since = found == held.end() ? now : found->second;
-        if (std::chrono::duration<float>(now - since).count() < linger) {
-            out.emplace(eid, since);
+        auto state = found == held.end() ? Kinesis::Discrete::one_shot_state(linger) : std::move(found->second);
+        if (Kinesis::Discrete::one_shot(1.0, m_time, state)) {
+            out.emplace(eid, std::move(state));
             inside.insert(eid);
         }
     }
 }
 
 void Expanse::evaluate(uint32_t fabric_id,
-    std::span<const std::pair<uint32_t, glm::vec3>> snapshot)
+    std::span<const std::pair<uint32_t, glm::vec3>> snapshot,
+    double time)
 {
+    m_time = time;
     begin_evaluate();
 
     auto& prev = m_occupants_by_fabric[fabric_id];

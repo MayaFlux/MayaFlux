@@ -16,10 +16,9 @@ class StateEncoder;
  * @class Hull
  * @brief An Expanse whose region is the bounds of a buffer that already exists.
  *
- * The buffer's geometry is read when the Hull is built and on refit(), once or at an interval,
- * and the box is kept in the buffer's stored coordinates, as the `local` control
- * of HullControls. Containment takes a
- * world position back through the transform the buffer is drawn with, so the
+ * The buffer's geometry is read when the Hull is built, on refit(), and when it is older
+ * than the `max_age` control allows. The box is kept in the buffer's stored coordinates,
+ * as the `local` control of HullControls. Containment takes a world position back through the transform the buffer is drawn with, so the
  * region follows the buffer wherever it is placed, for example by an Agent
  * attached to it, and stays an exact box under rotation and scale. A Hull around
  * one slot of a mesh or instance network keeps the box in the slot's coordinates
@@ -57,17 +56,10 @@ public:
      * For a deforming mesh or a drifting cloud. Never waits for the device: what only the
      * device holds, as after a GpuFieldOperator or in a ComputeMeshBuffer, is copied in the
      * background and taken at the first evaluation after it has arrived. The previous bounds
-     * are kept until then, and if nothing can be read. Safe from any thread.
+     * are kept until then, and if nothing can be read. Safe from any thread, as often as
+     * wanted. Set the `max_age` control to have it done without asking.
      */
     void refit();
-
-    /**
-     * @brief refit() at an interval, as the Fabric commits.
-     * @param interval_seconds Seconds between readings, zero for one at every evaluation.
-     *
-     * Sets the `interval` control. Unset that to stop.
-     */
-    void refit(double interval_seconds);
 
     /** @brief The centre of the bounds as drawn, and the distance to their farthest corner. */
     [[nodiscard]] std::pair<glm::vec3, float> reach() const override;

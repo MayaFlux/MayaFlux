@@ -513,6 +513,7 @@ void Fabric::evaluate_expanses()
     }
 
     const std::vector<std::pair<uint32_t, std::shared_ptr<Expanse>>> expanses(m_expanses.begin(), m_expanses.end());
+    const double time = m_scheduler ? m_scheduler->get_clock(m_commit_clock).current_time() : 0.0;
     {
         const Raised evaluating(m_evaluating);
         for (const auto& [xid, expanse] : expanses) {
@@ -520,7 +521,7 @@ void Fabric::evaluate_expanses()
                 continue;
             }
             std::erase_if(snapshot, [this](const auto& entry) { return !m_registrations.contains(entry.first); });
-            expanse->evaluate(m_fabric_id, snapshot);
+            expanse->evaluate(m_fabric_id, snapshot, time);
         }
     }
 
@@ -544,7 +545,16 @@ void Fabric::commit_every(double interval_seconds, Vruta::ProcessingToken token)
     if (m_shut_down) {
         return;
     }
+    m_commit_clock = token;
     schedule_commits(*m_scheduler, m_commits, interval_seconds, token, [this] { commit(); });
+}
+
+void Fabric::commit_by(Vruta::ProcessingToken token)
+{
+    if (!m_commits.second) {
+        m_commit_clock = token;
+    }
+    commit();
 }
 
 void Fabric::stop_commits()

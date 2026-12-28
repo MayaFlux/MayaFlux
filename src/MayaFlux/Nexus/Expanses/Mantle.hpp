@@ -15,9 +15,9 @@ class StateEncoder;
  * @class Mantle
  * @brief An Expanse that is a box with a buffer that already exists as its visible body.
  *
- * The box is the authority. The buffer's geometry is read when the Mantle
- * is built and on refit(), once or at an interval, and the buffer is placed so that geometry fills the
- * box according to the fit mode. The placement is a geometry transform source on
+ * The box is the authority. The buffer's geometry is read when the Mantle is
+ * built, on refit(), and when it is older than the `max_age` control allows, and the
+ * buffer is placed so that geometry fills the box according to the fit mode. The placement is a geometry transform source on
  * every render processor the buffer has, so it follows the `bounds` control, and
  * with it bind_bounds, without being pushed. A change of the box, of the geometry
  * (`local`) or of the fit mode (`fit`, in MantleControls) is applied to the buffer
@@ -68,17 +68,10 @@ public:
      * For a deforming mesh or a drifting cloud. Never waits for the device: what only the
      * device holds, as after a GpuFieldOperator or in a ComputeMeshBuffer, is copied in the
      * background and taken at the first evaluation after it has arrived. The previous bounds
-     * are kept until then, and if nothing can be read. Safe from any thread.
+     * are kept until then, and if nothing can be read. Safe from any thread, as often as
+     * wanted. Set the `max_age` control to have it done without asking.
      */
     void refit();
-
-    /**
-     * @brief refit() at an interval, as the Fabric commits.
-     * @param interval_seconds Seconds between readings, zero for one at every evaluation.
-     *
-     * Sets the `interval` control. Unset that to stop.
-     */
-    void refit(double interval_seconds);
 
 protected:
     void begin_evaluate() override;

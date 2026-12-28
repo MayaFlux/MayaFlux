@@ -126,7 +126,7 @@ struct DeferredRead;
 
 /**
  * @class BoundsReader
- * @brief Reads a buffer's bounds again, once or at an interval, and never waits for the device.
+ * @brief Reads a buffer's bounds again, when asked or when they are too old, and never waits for the device.
  *
  * What the CPU holds is read on the spot. What only the device holds is copied in the
  * background, and poll() answers once the copy has arrived. Readers of one buffer on one
@@ -148,17 +148,21 @@ public:
 
     /**
      * @brief The answer to the last request, or to a reading that is due. Call from one thread.
-     * @param interval Seconds between readings, zero for one at every call, or none.
+     *
+     * Requests made while a reading is under way are answered together by the one after it.
+     *
+     * @param max_age Seconds after which the last reading is due again, or none.
+     * @param time    Seconds now, on any one clock.
      * @return New bounds, once, or nothing.
      */
-    std::optional<Kinesis::AABB3D> poll(std::optional<float> interval);
+    std::optional<Kinesis::AABB3D> poll(std::optional<double> max_age, double time);
 
 private:
     std::shared_ptr<Buffers::VKBuffer> m_buf;
     std::optional<uint32_t> m_collection;
     std::shared_ptr<DeferredRead> m_read;
     Quantity m_asked;
-    std::chrono::steady_clock::time_point m_read_at;
+    std::vector<double> m_due; ///< A refractory_gate array.
 };
 
 } // namespace MayaFlux::Nexus

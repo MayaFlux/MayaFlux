@@ -70,7 +70,7 @@ struct Description<::MayaFlux::Nexus::HullControls> {
     {
         return std::tuple {
             Member<&::MayaFlux::Nexus::HullControls::local> { "local" },
-            Member<&::MayaFlux::Nexus::HullControls::interval> { "interval" },
+            Member<&::MayaFlux::Nexus::HullControls::max_age> { "max_age" },
         };
     }
 };
@@ -97,7 +97,7 @@ struct Description<::MayaFlux::Nexus::MantleControls> {
         return std::tuple {
             Member<&::MayaFlux::Nexus::MantleControls::local> { "local" },
             Member<&::MayaFlux::Nexus::MantleControls::fit> { "fit" },
-            Member<&::MayaFlux::Nexus::MantleControls::interval> { "interval" },
+            Member<&::MayaFlux::Nexus::MantleControls::max_age> { "max_age" },
         };
     }
 };
