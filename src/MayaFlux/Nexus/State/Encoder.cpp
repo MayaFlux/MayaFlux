@@ -680,6 +680,24 @@ State::WiringRecord StateEncoder::build_wiring(const Fabric& fabric, uint32_t id
         rec.factory_kind = State::FactoryKind::Cross;
     } else if (std::holds_alternative<Wiring::FreeFactory>(w->factory())) {
         rec.factory_kind = State::FactoryKind::Free;
+    } else if (std::holds_alternative<Wiring::Script>(w->factory())) {
+        rec.factory_kind = State::FactoryKind::Script;
+        rec.script_token = w->m_script_token;
+    }
+    if (w->m_worker) {
+        rec.worker.emplace();
+        if (*w->m_worker != Vruta::WorkerId {}) {
+            if (m_bindings) {
+                for (const auto& [name, worker] : m_bindings->workers) {
+                    if (worker == *w->m_worker) {
+                        rec.worker = name;
+                    }
+                }
+            }
+            if (rec.worker->empty()) {
+                rec.lost.emplace_back("which worker it runs on, which has no bound name");
+            }
+        }
     }
     rec.factory = keep(w->factory_call(), rec.factory_kind != State::FactoryKind::None, "a factory");
     rec.place = keep(w->position_call(), w->has_position_fn(), "a placement source");

@@ -345,8 +345,28 @@ namespace {
         case State::FactoryKind::Event:
             scheduled |= apply_factory<Wiring::EventFactory>(wiring, rec.factory, load, label);
             break;
+        case State::FactoryKind::Script:
+            if (auto script = made<Wiring::Script>(load, rec.factory, label + " script")) {
+                wiring.use(call_of(rec.factory), std::move(*script),
+                    rec.script_token.value_or(Vruta::ProcessingToken::FRAME_ACCURATE));
+                scheduled = true;
+            }
+            break;
         case State::FactoryKind::None:
             break;
+        }
+
+        if (rec.worker) {
+            Vruta::WorkerId worker;
+            if (!rec.worker->empty()) {
+                const auto* workers = load.bindings ? &load.bindings->workers : nullptr;
+                if (workers && workers->contains(*rec.worker)) {
+                    worker = workers->find(*rec.worker)->second;
+                } else {
+                    load.warnings.push_back(label + ": worker '" + *rec.worker + "' is not bound, the default one is used");
+                }
+            }
+            wiring.on_worker(worker);
         }
 
         apply_placement_source(wiring, rec.place, load, label);

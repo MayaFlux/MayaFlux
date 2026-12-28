@@ -412,6 +412,8 @@ struct Description<::MayaFlux::Nexus::State::WiringRecord> {
             Member<&::MayaFlux::Nexus::State::WiringRecord::triggers> { "triggers" },
             Member<&::MayaFlux::Nexus::State::WiringRecord::factory_kind> { "factory_kind" },
             Member<&::MayaFlux::Nexus::State::WiringRecord::factory> { "factory" },
+            Member<&::MayaFlux::Nexus::State::WiringRecord::script_token> { "script_token" },
+            Member<&::MayaFlux::Nexus::State::WiringRecord::worker> { "worker" },
             Member<&::MayaFlux::Nexus::State::WiringRecord::place> { "place" },
             Member<&::MayaFlux::Nexus::State::WiringRecord::bound> { "bound" },
             Member<&::MayaFlux::Nexus::State::WiringRecord::bound_to_entity> { "bound_to_entity" },

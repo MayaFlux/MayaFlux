@@ -4,6 +4,8 @@
 
 #include "MayaFlux/Core/Backends/Windowing/Window.hpp"
 
+#include "MayaFlux/Kriya/Awaiters/ConditionAwaiter.hpp"
+#include "MayaFlux/Kriya/Awaiters/GetPromise.hpp"
 #include "MayaFlux/Kriya/Chain.hpp"
 #include "MayaFlux/Kriya/InputEvents.hpp"
 #include "MayaFlux/Kriya/NetworkEvents.hpp"
@@ -254,6 +256,36 @@ Wiring& Wiring::use(FreeFactory factory)
     return *this;
 }
 
+Wiring& Wiring::use(Script script, Vruta::ProcessingToken token)
+{
+    return use(Reflect::FunctionCall {}, std::move(script), token);
+}
+
+Wiring& Wiring::use(std::string fn_name, Script script, Vruta::ProcessingToken token)
+{
+    return use(Reflect::FunctionCall { std::move(fn_name), {} }, std::move(script), token);
+}
+
+Wiring& Wiring::use(Reflect::FunctionCall call, Script script, Vruta::ProcessingToken token)
+{
+    if (!script) {
+        MF_ERROR(Journal::Component::Nexus, Journal::Context::Init,
+            "Wiring::use ignored: the script is empty");
+        return *this;
+    }
+    m_factory_call = std::move(call);
+    m_factory = std::move(script);
+    m_script_token = token;
+    m_has_scheduling = true;
+    return *this;
+}
+
+Wiring& Wiring::on_worker(Vruta::WorkerId worker)
+{
+    m_worker = worker;
+    return *this;
+}
+
 Wiring& Wiring::use(EventFactory factory)
 {
     m_factory_call = {};
@@ -477,6 +509,16 @@ namespace {
         }
     }
 
+    /** Looks at a condition trigger on a worker, as often as the scheduler polls and whenever it is woken. */
+    Vruta::FreeRoutine check_on_worker(std::function<void()> check, Vruta::WorkerId worker)
+    {
+        auto& promise = co_await Kriya::OnWorker { worker };
+        co_await Kriya::ConditionAwaiter { [&check, &promise] {
+            check();
+            return promise.should_terminate.load();
+        } };
+    }
+
     /** How often a wiring may still fire, shared by triggers that may fire on several threads. */
     struct FireLimit {
         explicit FireLimit(size_t times)
@@ -605,6 +647,66 @@ void Wiring::finalise()
     },
         reg.member);
 
+    const auto clock_of = [this](Vruta::ProcessingToken token) {
+        return m_worker ? Vruta::ProcessingToken::CONDITIONAL : token;
+    };
+    const Vruta::WorkerId worker = m_worker.value_or(Vruta::WorkerId {});
+
+    // ------------------------------------------------------------------
+    // Script path
+    // ------------------------------------------------------------------
+    if (std::holds_alternative<Script>(m_factory)) {
+        const auto name = make_name("nexus_script");
+        const auto token = clock_of(m_script_token);
+        const std::shared_ptr<Vruta::TaskScheduler> runs_in(std::shared_ptr<void> {}, scheduler_ptr.get());
+        const auto chain = std::make_shared<Kriya::EventChain>(runs_in, name, token);
+        const auto limit = std::make_shared<FireLimit>(m_times);
+        chain->on_worker(worker);
+
+        const std::function<void()> fire = guarded([&fab = m_fabric, limit, watching = std::weak_ptr(held)]() {
+            if (const auto live = watching.lock()) {
+                limit->run([&] { fab.place_and_fire(live, std::nullopt, nullptr); });
+            }
+        });
+
+        const auto halt = [runs_in, name, token, worker, weak_chain = std::weak_ptr(chain)] {
+            const auto running = weak_chain.lock();
+            if (!running || !running->routine()) {
+                return;
+            }
+            running->routine()->set_should_terminate(true);
+            runs_in->cancel_task(name);
+            Kriya::EventChain lanes(runs_in, "", token);
+            lanes.on_worker(worker).then([running] { running->cancel(); }).start();
+        };
+        limit->stop = [halt, ending] {
+            halt();
+            ending->finish();
+        };
+
+        const auto script = std::get<Script>(m_factory);
+        script(*chain, fire);
+        chain->on_complete([weak_chain = std::weak_ptr(chain), ending] {
+            const auto ended = weak_chain.lock();
+            if (ended && !ended->routine()->get_should_terminate()) {
+                ending->finish();
+            }
+        });
+
+        reg.wiring.emplace(std::move(*this));
+        if (ending->withdrawn) {
+            return;
+        }
+        if (chain->event_count() == 0) {
+            MF_WARN(Journal::Component::Nexus, Journal::Context::Init,
+                "Entity {} was given a script without steps", id);
+            return;
+        }
+        reg.stop_script = [chain, halt] { halt(); };
+        chain->start();
+        return;
+    }
+
     // ------------------------------------------------------------------
     // Routine factory path
     // ------------------------------------------------------------------
@@ -613,7 +715,7 @@ void Wiring::finalise()
         reg.task_names.push_back(name);
         std::visit([&](auto& factory) {
             using F = std::decay_t<decltype(factory)>;
-            if constexpr (!std::is_same_v<F, std::monostate>) {
+            if constexpr (!std::is_same_v<F, std::monostate> && !std::is_same_v<F, Script>) {
                 const auto routine = make_holding(factory);
                 if (ending->withdrawn) {
                     return;
@@ -674,7 +776,8 @@ void Wiring::finalise()
         reg.chain_name = name;
 
         Kriya::EventChain chain(
-            scheduler_ptr, name, m_metro_token);
+            scheduler_ptr, name, clock_of(m_metro_token));
+        chain.on_worker(worker);
         const auto steps_left = std::make_shared<size_t>(m_move_steps.size() * std::max<size_t>(m_times, 1));
         for (auto& step : m_move_steps) {
             glm::vec3 pos = step.position;
@@ -824,8 +927,7 @@ void Wiring::finalise()
                         "nexus_event", true);
 
                 } else if constexpr (std::is_same_v<T, ConditionTrigger>) {
-                    auto check = Kriya::each_cycle(
-                        guarded([fire_at, limit, condition = trig.condition, held_before = std::make_shared<bool>(false)] {
+                    const auto look = guarded([fire_at, limit, condition = trig.condition, held_before = std::make_shared<bool>(false)] {
                             if (limit->spent()) {
                                 return;
                             }
@@ -833,8 +935,11 @@ void Wiring::finalise()
                             if (!std::exchange(*held_before, holds) && holds) {
                                 fire_at(std::nullopt, nullptr);
                             }
-                        }),
-                        trig.token);
+                        });
+                    const auto token = clock_of(trig.token);
+                    std::shared_ptr<Vruta::Routine> check = token == Vruta::ProcessingToken::CONDITIONAL
+                        ? std::make_shared<Vruta::FreeRoutine>(check_on_worker(look, worker))
+                        : Kriya::each_cycle(look, token);
                     if (check) {
                         const auto name = make_name("nexus_condition");
                         checks->emplace_back(check, name);
@@ -862,7 +967,8 @@ void Wiring::finalise()
     // Metro path
     // ------------------------------------------------------------------
     if (m_interval.has_value()) {
-        if (m_metro_token == Vruta::ProcessingToken::SAMPLE_ACCURATE) {
+        const auto token = clock_of(m_metro_token);
+        if (token == Vruta::ProcessingToken::SAMPLE_ACCURATE) {
             const bool drives_graphics = std::visit([](const auto& ptr) {
                 using T = std::decay_t<decltype(*ptr)>;
                 if constexpr (std::is_same_v<T, Emitter>) {
@@ -893,8 +999,8 @@ void Wiring::finalise()
         });
 
         auto routine = *m_interval > 0.0
-            ? Kriya::metro(*m_interval, cycle, m_metro_token)
-            : Kriya::each_cycle(cycle, m_metro_token);
+            ? Kriya::metro(*m_interval, cycle, token, worker)
+            : Kriya::each_cycle(cycle, token, worker);
 
         if (!routine) {
             reg.task_names.clear();

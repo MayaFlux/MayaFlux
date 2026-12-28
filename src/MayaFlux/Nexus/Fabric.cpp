@@ -147,6 +147,9 @@ void Fabric::withdraw(Registration& reg)
         m_scheduler->cancel_task(reg.chain_name);
         reg.chain_name.clear();
     }
+    if (const auto stop = std::exchange(reg.stop_script, nullptr)) {
+        stop();
+    }
     if (const auto timer = std::exchange(reg.duration, nullptr)) {
         timer->cancel();
     }

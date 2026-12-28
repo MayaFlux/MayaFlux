@@ -39,7 +39,7 @@ namespace MayaFlux::Nexus::State {
  *       in 0.6.0.
  *   8 - an attachment may name another entity as its holder in place of a buffer, and says
  *       whether it turns its buffer. A wiring may hold a FreeRoutine factory
- *       and condition triggers with their token
+ *       or a script, condition triggers with their token, and name its worker
  */
 inline constexpr uint32_t k_schema_version = 8;
 
@@ -130,6 +130,7 @@ enum class FactoryKind : uint8_t {
     Cross,
     Event,
     Free,
+    Script,
 };
 
 struct WiringStep {
@@ -157,6 +158,8 @@ struct WiringRecord {
     std::vector<TriggerRecord> triggers;
     FactoryKind factory_kind { FactoryKind::None };
     CallRecord factory;
+    std::optional<Vruta::ProcessingToken> script_token;
+    std::optional<std::string> worker; ///< Bound name of the worker of on_worker, empty for the default one.
     CallRecord place;
     bool bound {};
     bool bound_to_entity {};

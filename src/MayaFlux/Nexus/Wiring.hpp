@@ -6,12 +6,17 @@
 #include "MayaFlux/Kriya/BroadcastEvents.hpp"
 #include "MayaFlux/Transitive/Reflect/CallTrail.hpp"
 #include "MayaFlux/Vruta/NetworkSource.hpp"
+#include "MayaFlux/Vruta/Promise.hpp"
 #include "MayaFlux/Vruta/WindowEventSource.hpp"
 
 #include "MayaFlux/Core/ProcessingTokens.hpp"
 
 namespace MayaFlux::Core {
 class Window;
+}
+
+namespace MayaFlux::Kriya {
+class EventChain;
 }
 
 namespace MayaFlux::Vruta {
@@ -94,6 +99,7 @@ public:
     using CrossFactory = std::function<Vruta::CrossRoutine()>;
     using FreeFactory = std::function<Vruta::FreeRoutine()>;
     using EventFactory = std::function<Vruta::Event(Vruta::TaskScheduler&)>;
+    using Script = std::function<void(Kriya::EventChain&, const std::function<void()>&)>;
     using NullFunc = std::nullptr_t;
     static constexpr NullFunc no_release = nullptr;
 
@@ -312,9 +318,11 @@ public:
      * It fires once when the condition becomes true, at the first check included, and
      * again only after a check that found it false.
      * @param condition Checked once per cycle of the token, on that token's thread.
-     * @param token     Clock that checks and fires. CONDITIONAL checks once a millisecond on a
-     *                  worker, so the entity can react between frames; its function, its
-     *                  placement source and the endings then run on the worker too.
+     * @param token     Clock that checks and fires. CONDITIONAL checks on a worker, at least once
+     *                  per poll interval of the scheduler and at once after
+     *                  TaskScheduler::wake_conditional(), so the entity can react between
+     *                  frames; its function, its placement source and the endings then run
+     *                  on the worker too.
      *
      * @code
      * fabric->wire(emitter)
@@ -396,6 +404,44 @@ public:
     Wiring& use(CrossFactory factory);
     Wiring& use(FreeFactory factory);
     Wiring& use(EventFactory factory);
+
+    /**
+     * @brief Let the entity follow a script: steps, waits, conditions, signals and lanes.
+     *
+     * @p script is called once, by finalise, to add the steps, and the wiring starts and
+     * cancels the chain. The second argument fires the entity, so a step may be the firing
+     * itself. times counts firings and ends the script with the last. on_complete runs when
+     * the steps run out; use it in place of EventChain::on_complete, which the wiring takes.
+     * Lanes stop with the wiring, at their next step.
+     * @param script Adds the steps.
+     * @param token  Clock the steps run on. on_worker runs them on a worker instead.
+     *
+     * @code
+     * fabric->wire(emitter)
+     *     .on_worker(scheduler->add_worker("creatures"))
+     *     .use([near](Kriya::EventChain& steps, const std::function<void()>& fire) {
+     *         steps.when(near, fire).wait(0.2).then(fire).forever();
+     *     })
+     *     .finalise();
+     * @endcode
+     */
+    Wiring& use(Script script, Vruta::ProcessingToken token = Vruta::ProcessingToken::FRAME_ACCURATE);
+
+    /** @brief Same, with a name used for state encoding. */
+    Wiring& use(std::string fn_name, Script script, Vruta::ProcessingToken token = Vruta::ProcessingToken::FRAME_ACCURATE);
+
+    /** @brief Same, with the call that made the script, so it can be made again. */
+    Wiring& use(Reflect::FunctionCall call, Script script, Vruta::ProcessingToken token = Vruta::ProcessingToken::FRAME_ACCURATE);
+
+    /**
+     * @brief Run everything timed in this wiring on one worker, whatever token it was given.
+     *
+     * That is every, when, move_to and a script. Triggers of a window, a network or a
+     * broadcast source still fire on the thread that delivers them, and a routine from use
+     * chooses its own worker.
+     * @param worker Worker from TaskScheduler::add_worker(), or the default one.
+     */
+    Wiring& on_worker(Vruta::WorkerId worker);
 
     /** @brief Register a named factory. */
     Wiring& use(std::string fn_name, SoundFactory factory);
@@ -582,7 +628,7 @@ private:
         ScrollTrigger,
         BroadcastTrigger,
         ConditionTrigger>;
-    using Factory = std::variant<std::monostate, SoundFactory, GraphicsFactory, CrossFactory, FreeFactory>;
+    using Factory = std::variant<std::monostate, SoundFactory, GraphicsFactory, CrossFactory, FreeFactory, Script>;
     using EFactory = std::optional<EventFactory>;
 
     std::string make_name(const char* prefix) const;
@@ -602,6 +648,9 @@ private:
     size_t m_times { 1 };
     Vruta::ProcessingToken m_metro_token { Vruta::ProcessingToken::SAMPLE_ACCURATE };
     Vruta::ProcessingToken m_duration_token { Vruta::ProcessingToken::SAMPLE_ACCURATE };
+
+    Vruta::ProcessingToken m_script_token { Vruta::ProcessingToken::FRAME_ACCURATE };
+    std::optional<Vruta::WorkerId> m_worker;
 
     std::vector<Trigger> m_triggers;
     Factory m_factory;

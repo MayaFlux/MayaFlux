@@ -478,6 +478,7 @@ private:
         std::vector<std::string> task_names;
         std::vector<std::string> event_names;
         std::string chain_name;
+        std::function<void()> stop_script; ///< Cancels a script and its lanes.
         bool commit_driven { false };
         std::optional<uint32_t> spatial_id;
         std::optional<Wiring> wiring;
