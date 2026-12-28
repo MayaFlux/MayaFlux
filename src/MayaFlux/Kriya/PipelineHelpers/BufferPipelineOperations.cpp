@@ -183,6 +183,12 @@ void BufferPipeline::process_route(BufferOperation& op)
         return;
     }
 
+    if (op.m_source_graphics_stream && op.m_target_graphics_stream) {
+        detail::copy_decoded_frames(*op.m_source_graphics_stream, *op.m_target_graphics_stream,
+            op.m_start_frame, op.m_load_length, op.m_display_attached);
+        return;
+    }
+
     if (op.m_source_audio_stream && op.m_target_audio_stream) {
         const auto& source = op.m_source_audio_stream;
         const auto& target = op.m_target_audio_stream;

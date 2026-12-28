@@ -150,4 +150,32 @@ Kakshya::DataVariant read_from_container(const std::shared_ptr<Kakshya::VideoStr
     return output;
 }
 
+void copy_decoded_frames(Kakshya::VideoStreamContainer& source, Kakshya::DynamicVideoStream& target,
+    uint64_t& next_frame, uint32_t max_frames, bool displayed)
+{
+    if (source.get_width() != target.get_width() || source.get_height() != target.get_height()
+        || source.get_format() != target.get_format()) {
+        error<std::invalid_argument>(Journal::Component::Kriya,
+            Journal::Context::CoroutineScheduling,
+            std::source_location::current(),
+            "The video decodes {}x{} frames and the stream holds {}x{} frames, or their formats differ",
+            source.get_width(), source.get_height(), target.get_width(), target.get_height());
+    }
+
+    if (displayed && !source.is_frame_available(next_frame)) {
+        next_frame = std::max(next_frame, source.get_read_position().front());
+    }
+
+    for (uint32_t copied = 0; (max_frames == 0 || copied < max_frames) && source.is_frame_available(next_frame); ++copied) {
+        if (!target.append_frame(source.get_frame_pixels(next_frame))) {
+            break;
+        }
+        ++next_frame;
+    }
+
+    if (!displayed) {
+        source.update_read_position_for_channel(0, next_frame);
+    }
+}
+
 }

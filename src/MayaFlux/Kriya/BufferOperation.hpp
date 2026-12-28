@@ -294,7 +294,14 @@ namespace Kriya {
 
         /**
          * @brief Route frames from a video file to a dynamic video stream.
-         * @param render Draws the video file while it routes when given.
+         *
+         * The file decodes in the background, and each cycle appends the next frames
+         * that are ready, so run the pipeline until the stream holds what you need.
+         * The target must have the frame size and format the file is loaded at.
+         *
+         * @param cycle_count Most frames to append in one cycle, 0 for all that are ready.
+         * @param render Draws the video file while it routes when given. The drawing then
+         *        paces the decoding.
          */
         static BufferOperation file_to_stream(
             const std::shared_ptr<IO::IOManager>& io_manager,

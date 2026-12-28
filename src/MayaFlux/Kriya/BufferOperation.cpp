@@ -280,6 +280,7 @@ BufferOperation BufferOperation::file_to_stream(
     op.m_source_graphics_stream = std::move(video);
     op.m_target_graphics_stream = std::move(target_stream);
     op.m_load_length = cycle_count;
+    op.m_display_attached = render.has_value();
     return op;
 }
 
