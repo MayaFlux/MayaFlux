@@ -1079,6 +1079,8 @@ public:
      *                       hand-written IO::SpatialCaptureSource.
      * @param max_frames     Stop after this many frames. Zero is unbounded.
      * @param frame_interval Frames between captures.
+     * @param options        How the streams are written. Times left unset are the
+     *                       real spacing, so the file plays at the speed it was recorded.
      * @return Capture handle for stop_spatial_capture, or 0 on failure
      *         (no sources, no scheduler, or the archive failed to open).
      */
@@ -1086,7 +1088,8 @@ public:
         const std::string& filepath,
         std::vector<IO::SpatialCaptureSource> sources,
         uint32_t max_frames = 0,
-        uint64_t frame_interval = 1);
+        uint64_t frame_interval = 1,
+        const IO::SpatialWriteOptions& options = {});
 
     /**
      * @brief Stop a running spatial capture and release it.

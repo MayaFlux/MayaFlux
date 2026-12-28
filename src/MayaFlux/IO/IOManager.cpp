@@ -1621,7 +1621,8 @@ uint32_t IOManager::capture_spatial(
     const std::string& filepath,
     std::vector<IO::SpatialCaptureSource> sources,
     uint32_t max_frames,
-    uint64_t frame_interval)
+    uint64_t frame_interval,
+    const IO::SpatialWriteOptions& options)
 {
     if (sources.empty()) {
         MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
@@ -1654,7 +1655,7 @@ uint32_t IOManager::capture_spatial(
         ++m_spatial_cache_refcounts[filepath];
     }
 
-    auto capture = Detail::create_spatial_capture(*m_scheduler, cache, std::move(sources), max_frames, frame_interval);
+    auto capture = Detail::create_spatial_capture(*m_scheduler, cache, std::move(sources), max_frames, frame_interval, options);
 
     const uint32_t id = m_next_spatial_capture_id.fetch_add(1, std::memory_order_relaxed);
 
