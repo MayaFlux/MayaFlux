@@ -342,7 +342,7 @@ public:
      */
     void configure(Reflect::FunctionCall call, const std::function<void(Agent&)>& apply)
     {
-        m_trail.run(*this, std::move(call), apply, [this] { return sink_buffers(); });
+        m_trail.run(*this, std::move(call), apply, [this] { return sink_buffers(m_audio_sinks, m_render_sinks); });
     }
 
     /** @brief The calls configure() was given, in order. */
@@ -413,23 +413,18 @@ public:
     /** @brief Stop every perception added with add_perception(). */
     void clear_perceptions() { m_perceptions.clear(); }
 
-    /* @brief Return the render processor for the sink targeting @p window, or nullptr if not found. */
+    /** @brief Return the render processor for the sink targeting @p window, or nullptr if not found. */
     std::shared_ptr<Buffers::RenderProcessor> get_render_processor(
         const std::shared_ptr<Core::Window>& window) const
     {
-        auto it = std::ranges::find_if(m_render_sinks,
-            [&window](const RenderSink& s) { return s.window == window; });
-        return it != m_render_sinks.end() ? it->renderer : nullptr;
+        return find_render_processor(m_render_sinks, window);
     }
 
-    /* @brief Return the render processor for the sink drawing into @p image, or nullptr if not found. */
+    /** @brief Return the render processor for the sink drawing into @p image, or nullptr if not found. */
     std::shared_ptr<Buffers::RenderProcessor> get_render_processor(
         const std::shared_ptr<Portal::Graphics::ImageTarget>& image) const
     {
-        auto it = std::ranges::find_if(m_render_sinks, [&image](const RenderSink& s) {
-            return std::ranges::find(s.images, image) != s.images.end();
-        });
-        return it != m_render_sinks.end() ? it->renderer : nullptr;
+        return find_render_processor(m_render_sinks, image);
     }
 
     /** @brief Unregister the render sink targeting @p window. */
@@ -456,7 +451,10 @@ public:
      * data must point to N contiguous 72-byte Vertex records.
      * byte_count must be a multiple of 72.
      */
-    void set_vertices(const void* data, size_t byte_count);
+    void set_vertices(const void* data, size_t byte_count)
+    {
+        push_vertices(m_render_sinks, { static_cast<const uint8_t*>(data), byte_count });
+    }
 
     /**
      * @brief Set typed vertex data to all registered render sinks.
@@ -619,8 +617,6 @@ private:
     mutable std::optional<Attachment> m_attachment;
     std::vector<std::pair<std::shared_ptr<void>, InfluenceFn>> m_influences;
     std::vector<std::pair<std::shared_ptr<void>, PerceptionFn>> m_perceptions;
-    [[nodiscard]] std::vector<std::shared_ptr<Buffers::Buffer>> sink_buffers() const;
-
     Reflect::CallTrail<Agent, std::weak_ptr<Buffers::Buffer>> m_trail;
 
     void follow_attachment();

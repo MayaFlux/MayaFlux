@@ -1,8 +1,6 @@
 #include "Emitter.hpp"
 
-#include "MayaFlux/Buffers/AudioBuffer.hpp"
 #include "MayaFlux/Buffers/Shaders/RenderProcessor.hpp"
-#include "MayaFlux/Buffers/Staging/DataWriteProcessor.hpp"
 
 #include "MayaFlux/Buffers/Staging/StagingUtils.hpp"
 #include "MayaFlux/Journal/Archivist.hpp"
@@ -20,24 +18,6 @@ EmitterControls& Emitter::open(QuantityStore& store)
     controls.intensity.observe(1.0F);
     controls.radius.observe(1.0F);
     return controls;
-}
-
-void Emitter::set_vertices(const void* data, size_t byte_count)
-{
-    for (auto& s : m_render_sinks)
-        s.writer->set_vertices(data, byte_count);
-}
-
-std::vector<std::shared_ptr<Buffers::Buffer>> Emitter::sink_buffers() const
-{
-    std::vector<std::shared_ptr<Buffers::Buffer>> held;
-    for (const auto& sink : m_audio_sinks) {
-        held.push_back(sink.buf);
-    }
-    for (const auto& sink : m_render_sinks) {
-        held.push_back(sink.buf);
-    }
-    return held;
 }
 
 void Emitter::attach(const std::shared_ptr<Buffers::VKBuffer>& buf, const AttachConfig& config)

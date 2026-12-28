@@ -35,14 +35,14 @@ namespace MayaFlux::Nexus::State {
  *       change here. The EXR is a normalized picture of those same numbers and
  *       the decoder does not read it. Functions are written with their
  *       arguments, wirings with every trigger and ending, and buffers, windows
- *       and network sources by their bound names. Changed in place while
- *       unpublished.
+ *       and network sources by their bound names. First released
+ *       in 0.6.0.
  */
 inline constexpr uint32_t k_schema_version = 7;
 
 /**
- * @brief Oldest schema version StateDecoder reads. Version 7 changed its layout in
- *        place while unpublished, so no older file is read.
+ * @brief Oldest schema version StateDecoder reads. States saved by 0.5 are older and
+ *        are refused.
  */
 inline constexpr uint32_t k_schema_min_version = 7;
 
