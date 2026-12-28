@@ -1,25 +1,39 @@
 #include "Stagecraft.hpp"
 
 #include "MayaFlux/API/Chronie.hpp"
+#include "MayaFlux/API/Config.hpp"
+#include "MayaFlux/API/Core.hpp"
 #include "MayaFlux/API/Depot.hpp"
 #include "MayaFlux/API/Graph.hpp"
 
+#include "MayaFlux/Core/Engine.hpp"
+#include "MayaFlux/Journal/Archivist.hpp"
+#include "MayaFlux/Nexus/Gallery.hpp"
 #include "MayaFlux/Nexus/State/Encoder.hpp"
 #include "MayaFlux/Nexus/Tapestry.hpp"
 
 namespace MayaFlux {
 
+std::shared_ptr<Nexus::Gallery> get_gallery()
+{
+    if (is_engine_configured()) {
+        return get_context().get_gallery();
+    }
+    MF_ERROR(Journal::Component::API, Journal::Context::Runtime,
+        "Attempted to access the Nexus Gallery before engine initialization");
+    return nullptr;
+}
+
 std::shared_ptr<Nexus::Fabric> create_fabric(const std::string& name, float cell_size)
 {
-    auto fabric = std::make_shared<Nexus::Fabric>(
-        get_scheduler(), get_event_manager(), get_buffer_manager(), cell_size);
-    fabric->set_name(name);
-    return fabric;
+    const auto gallery = get_gallery();
+    return gallery ? gallery->create_fabric(name, cell_size) : nullptr;
 }
 
 std::shared_ptr<Nexus::Tapestry> create_tapestry()
 {
-    return std::make_shared<Nexus::Tapestry>(get_scheduler(), get_event_manager(), get_buffer_manager());
+    const auto gallery = get_gallery();
+    return gallery ? gallery->create_tapestry() : nullptr;
 }
 
 std::shared_ptr<Nexus::StateOrchestrator> create_orchestrator(const std::shared_ptr<Nexus::Tapestry>& tapestry)
