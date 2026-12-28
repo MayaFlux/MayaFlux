@@ -748,30 +748,36 @@ std::optional<Kinesis::AABB3D> read_bounds(
     return positions && !positions->empty() ? std::optional<Kinesis::AABB3D> { Kinesis::aabb(*positions) } : std::nullopt;
 }
 
-glm::mat4 read_placement(
+glm::mat4 read_slot_placement(
     const std::shared_ptr<Buffers::VKBuffer>& buf,
     const std::optional<uint32_t>& slot)
 {
-    const glm::mat4 placed = buffer_placement(buf);
     if (!slot) {
-        return placed;
+        return glm::mat4(1.0F);
     }
 
     if (const auto meshes = std::dynamic_pointer_cast<Buffers::MeshNetworkBuffer>(buf)) {
         const auto network = meshes->get_network();
         if (network && *slot < network->slots().size()) {
-            return placed * network->slots()[*slot].world_transform;
+            return network->slots()[*slot].world_transform;
         }
     }
 
     if (const auto instances = std::dynamic_pointer_cast<Buffers::InstanceNetworkBuffer>(buf)) {
         const auto network = instances->get_network();
         if (network && *slot < network->slot_count()) {
-            return placed * network->slots()[*slot].transform;
+            return network->slots()[*slot].transform;
         }
     }
 
-    return placed;
+    return glm::mat4(1.0F);
+}
+
+glm::mat4 read_placement(
+    const std::shared_ptr<Buffers::VKBuffer>& buf,
+    const std::optional<uint32_t>& slot)
+{
+    return buffer_placement(buf) * read_slot_placement(buf, slot);
 }
 
 } // namespace MayaFlux::Nexus

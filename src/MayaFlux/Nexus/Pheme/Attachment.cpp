@@ -56,6 +56,56 @@ namespace {
         return processors;
     }
 
+    /** What reaches the attachment's own transform on the primary processor. */
+    glm::mat4 inner_placement(const Attachment& attachment)
+    {
+        const auto proc = attachment.buf->get_render_processor();
+        const auto entry = std::ranges::find_if(attachment.followed,
+            [&proc](const auto& followed) { return followed.first == proc; });
+        if (!proc || entry == attachment.followed.end()) {
+            return read_placement(attachment.buf);
+        }
+
+        const auto& stack = entry->second;
+        const auto own = std::ranges::find(stack->layers, attachment.transform);
+
+        const auto* source = &proc->get_geometry_transform_source();
+        const auto* stacked = source->target<StackedSource>();
+        while (stacked && stacked->stack != stack) {
+            source = &stacked->stack->base;
+            stacked = source->target<StackedSource>();
+        }
+
+        if (stacked || !*source) {
+            glm::mat4 inner = stack->base ? stack->base() : glm::mat4(1.0F);
+            for (auto layer = stack->layers.begin(); layer != own; ++layer) {
+                inner = **layer * inner;
+            }
+            return inner;
+        }
+
+        glm::mat4 outer { 1.0F };
+        for (auto layer = own; layer != stack->layers.end(); ++layer) {
+            outer = **layer * outer;
+        }
+        return glm::inverse(outer) * (*source)();
+    }
+
+    void read_pivot(Attachment& attachment)
+    {
+        const glm::vec4 at = inner_placement(attachment)
+            * read_slot_placement(attachment.buf, attachment.config.slot)
+            * glm::vec4(attachment.anchor, 1.0F);
+        if (at.w != 0.0F && std::isfinite(at.x + at.y + at.z + at.w)) {
+            attachment.pivot = glm::vec3(at);
+        }
+    }
+
+    glm::vec3 placed_pivot(const Attachment& attachment)
+    {
+        return glm::vec3(*attachment.transform * glm::vec4(attachment.pivot, 1.0F));
+    }
+
     void place(Attachment& attachment, const std::shared_ptr<Buffers::RenderProcessor>& proc)
     {
         const bool known = std::ranges::any_of(attachment.followed,
@@ -100,7 +150,9 @@ Attachment make_attachment(
             "Attachment anchors at the buffer's local origin: no geometry could be read from it");
     }
 
-    attachment.applied = attachment.anchor + frame(orientation) * config.offset;
+    attachment.pivot = attachment.anchor;
+    read_pivot(attachment);
+    attachment.applied = attachment.pivot + frame(orientation) * config.offset;
     return attachment;
 }
 
@@ -110,10 +162,12 @@ void follow_attachment(
     const std::optional<glm::quat>& orientation)
 {
     const glm::quat rotation = frame(orientation);
-    glm::vec3 placed = glm::vec3(*attachment.transform * glm::vec4(attachment.anchor, 1.0F));
+    const glm::vec3 stood = placed_pivot(attachment);
+    read_pivot(attachment);
+    glm::vec3 placed = placed_pivot(attachment);
 
     if (position && *position != attachment.applied) {
-        const glm::vec3 delta = *position - attachment.applied;
+        const glm::vec3 delta = *position - attachment.applied - (placed - stood);
         if (attachment.config.on_move == AttachConfig::OnMove::Carry) {
             *attachment.transform = glm::translate(glm::mat4(1.0F), delta) * *attachment.transform;
             placed += delta;
@@ -140,7 +194,8 @@ void recenter_attachment(
             "recenter kept the previous anchor: no geometry could be read from the buffer");
     }
 
-    const glm::vec3 placed = glm::vec3(*attachment.transform * glm::vec4(attachment.anchor, 1.0F));
+    read_pivot(attachment);
+    const glm::vec3 placed = placed_pivot(attachment);
 
     if (position) {
         attachment.config.offset = glm::inverse(rotation) * (*position - placed);
@@ -155,7 +210,7 @@ void apply_attachment(Attachment& attachment, const InfluenceContext& ctx)
     const glm::quat rotation = frame(ctx.orientation);
 
     *attachment.transform = Kinesis::pivot_transform(
-        attachment.anchor,
+        attachment.pivot,
         ctx.position - rotation * attachment.config.offset,
         rotation);
 

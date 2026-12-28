@@ -87,6 +87,19 @@ MAYAFLUX_API std::optional<Kinesis::AABB3D> read_bounds(
     const std::optional<uint32_t>& collection = std::nullopt);
 
 /**
+ * @brief Where a slot of a mesh or instance network sits inside its buffer.
+ *
+ * As the CPU holds it: a mesh network's as last propagated. Identity for another
+ * buffer, no slot or one out of range.
+ *
+ * @param buf  Buffer to read.
+ * @param slot Slot of a mesh or instance network, if any.
+ */
+MAYAFLUX_API glm::mat4 read_slot_placement(
+    const std::shared_ptr<Buffers::VKBuffer>& buf,
+    const std::optional<uint32_t>& slot);
+
+/**
  * @brief Where a buffer is drawn: the geometry transform of its primary render processor.
  *
  * The transform source if it has one, else the static transform, else identity.

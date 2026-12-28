@@ -64,13 +64,17 @@ struct PlacementStack;
  * Placements on one processor stack, later ones outside earlier ones, and each
  * is released on its own. Nothing is registered with a manager and nothing is
  * written to the buffer.
+ *
+ * The Agent keeps to where the anchor is drawn: what the processor's own transform,
+ * the placements inside this one and the named slot do to it is read at every follow.
  */
 struct Attachment {
     std::shared_ptr<Buffers::VKBuffer> buf;
     AttachConfig config;
     std::shared_ptr<glm::mat4> transform;
     std::vector<std::pair<std::shared_ptr<Buffers::RenderProcessor>, std::shared_ptr<PlacementStack>>> followed;
-    glm::vec3 anchor {};
+    glm::vec3 anchor {}; ///< In the coordinates read_anchor answers in.
+    glm::vec3 pivot {}; ///< The anchor as it reaches transform, at the last follow.
     glm::vec3 applied {};
 };
 
@@ -87,6 +91,9 @@ MAYAFLUX_API Attachment make_attachment(
 
 /**
  * @brief Set @p position from the buffer, or fold an outside move into the attachment.
+ *
+ * Keeps the last pivot while the buffer is hidden by a zero transform.
+ *
  * @param attachment  Attachment to follow.
  * @param position    Position of the Agent. Set if empty.
  * @param orientation Orientation of the Agent, if it has one.
