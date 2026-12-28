@@ -59,44 +59,9 @@ namespace {
         return processors;
     }
 
-    /** What reaches the attachment's own transform on the primary processor. */
-    glm::mat4 inner_placement(const Attachment& attachment)
-    {
-        const auto proc = attachment.buf->get_render_processor();
-        const auto entry = std::ranges::find_if(attachment.followed,
-            [&proc](const auto& followed) { return followed.first == proc; });
-        if (!proc || entry == attachment.followed.end()) {
-            return read_placement(attachment.buf);
-        }
-
-        const auto& stack = entry->second;
-        const auto own = std::ranges::find(stack->layers, attachment.transform);
-
-        const auto* source = &proc->get_geometry_transform_source();
-        const auto* stacked = source->target<StackedSource>();
-        while (stacked && stacked->stack != stack) {
-            source = &stacked->stack->base;
-            stacked = source->target<StackedSource>();
-        }
-
-        if (stacked || !*source) {
-            glm::mat4 inner = stack->base ? stack->base() : glm::mat4(1.0F);
-            for (auto layer = stack->layers.begin(); layer != own; ++layer) {
-                inner = **layer * inner;
-            }
-            return inner;
-        }
-
-        glm::mat4 outer { 1.0F };
-        for (auto layer = own; layer != stack->layers.end(); ++layer) {
-            outer = **layer * outer;
-        }
-        return glm::inverse(outer) * (*source)();
-    }
-
     void read_pivot(Attachment& attachment)
     {
-        const glm::vec4 at = inner_placement(attachment)
+        const glm::vec4 at = read_inner_placement(attachment)
             * read_slot_placement(attachment.buf, attachment.config.slot)
             * glm::vec4(attachment.anchor, 1.0F);
         if (at.w != 0.0F && std::isfinite(at.x + at.y + at.z + at.w)) {
@@ -355,6 +320,40 @@ void place_attachment(Attachment& attachment)
     for (const auto& proc : render_processors(attachment.buf)) {
         place(attachment, proc);
     }
+}
+
+glm::mat4 read_inner_placement(const Attachment& attachment)
+{
+    const auto proc = attachment.buf->get_render_processor();
+    const auto entry = std::ranges::find_if(attachment.followed,
+        [&proc](const auto& followed) { return followed.first == proc; });
+    if (!proc || entry == attachment.followed.end()) {
+        return read_placement(attachment.buf);
+    }
+
+    const auto& stack = entry->second;
+    const auto own = std::ranges::find(stack->layers, attachment.transform);
+
+    const auto* source = &proc->get_geometry_transform_source();
+    const auto* stacked = source->target<StackedSource>();
+    while (stacked && stacked->stack != stack) {
+        source = &stacked->stack->base;
+        stacked = source->target<StackedSource>();
+    }
+
+    if (stacked || !*source) {
+        glm::mat4 inner = stack->base ? stack->base() : glm::mat4(1.0F);
+        for (auto layer = stack->layers.begin(); layer != own; ++layer) {
+            inner = **layer * inner;
+        }
+        return inner;
+    }
+
+    glm::mat4 outer { 1.0F };
+    for (auto layer = own; layer != stack->layers.end(); ++layer) {
+        outer = **layer * outer;
+    }
+    return glm::inverse(outer) * (*source)();
 }
 
 void release_attachment(Attachment& attachment)

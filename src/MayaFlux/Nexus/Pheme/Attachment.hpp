@@ -172,6 +172,13 @@ MAYAFLUX_API void apply_attachment(
 MAYAFLUX_API void place_attachment(Attachment& attachment);
 
 /**
+ * @brief What reaches the attachment's transform on the buffer's primary render processor:
+ *        the transform the processor had, and the placements inside this one.
+ * @param attachment Attachment to read, placed or not.
+ */
+MAYAFLUX_API glm::mat4 read_inner_placement(const Attachment& attachment);
+
+/**
  * @brief Give every placed render processor back the geometry transform it had.
  * @param attachment Attachment to release.
  */

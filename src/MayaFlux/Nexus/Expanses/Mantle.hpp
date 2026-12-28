@@ -29,6 +29,9 @@ class StateEncoder;
  * the box, COVER until it covers the box, and CENTER does not scale. Tiling has
  * no meaning for geometry and is treated as STRETCH.
  *
+ * What fills the box is the geometry as the buffer's own transform and any earlier
+ * placement leave it, turn included, so the box holds while those move.
+ *
  * The buffer is neither registered nor written to. Releasing the Mantle gives
  * each processor back the transform it had. Two placements on one buffer stack,
  * as two attachments do. Only the box is encoded, so a decoded Mantle is a plain
@@ -75,6 +78,7 @@ private:
     void refresh();
 
     Attachment m_look;
+    glm::mat4 m_inner { 1.0F };
     MantleControls& m_mantle { extend<MantleControls>() };
 };
 
