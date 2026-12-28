@@ -188,15 +188,9 @@ bool TaskScheduler::cancel_task(const std::shared_ptr<Routine>& routine)
         return false;
 
     if (routine->get_processing_token() == ProcessingToken::CONDITIONAL) {
-        std::string name;
-        for_each_worker([&](ConditionalWorker& worker) {
-            const auto it = std::ranges::find_if(worker.tasks,
-                [&routine](const TaskEntry& e) { return e.routine == routine; });
-            if (it != worker.tasks.end()) {
-                name = it->name;
-            }
-        });
-        return cancel_task(name);
+        routine->set_should_terminate(true);
+        wake_conditional();
+        return true;
     }
 
     auto it = find_task_by_routine(routine);
@@ -701,6 +695,9 @@ void TaskScheduler::terminate_all_tasks()
     }
 
     for_each_worker([](ConditionalWorker& worker) {
+        std::erase_if(worker.tasks, [](const TaskEntry& e) {
+            return e.routine && e.routine->get_should_terminate();
+        });
         for (auto& entry : worker.tasks) {
             if (entry.routine && entry.routine->is_active())
                 entry.routine->set_should_terminate(true);
@@ -864,7 +861,7 @@ TaskScheduler::ConditionalPass TaskScheduler::pump_conditional(ConditionalWorker
     drain_conditional_pending(worker);
 
     std::erase_if(worker.tasks, [](const TaskEntry& e) {
-        return !e.routine || !e.routine->is_active();
+        return !e.routine || !e.routine->is_active() || e.routine->get_should_terminate();
     });
 
     ConditionalPass pass;
@@ -883,7 +880,12 @@ TaskScheduler::ConditionalPass TaskScheduler::pump_conditional(ConditionalWorker
             continue;
         }
 
-        if (!entry.routine->get_auto_resume() || entry.routine->get_should_terminate()) {
+        if (entry.routine->get_should_terminate()) {
+            pass.progressed = true;
+            continue;
+        }
+
+        if (!entry.routine->get_auto_resume()) {
             continue;
         }
 

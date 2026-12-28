@@ -175,12 +175,13 @@ EventChain& EventChain::when(std::function<bool()> condition, std::function<void
 std::shared_ptr<std::vector<std::shared_ptr<EventChain>>> EventChain::start_lanes(std::vector<std::function<void(EventChain&)>> lanes)
 {
     auto group = std::make_shared<std::vector<std::shared_ptr<EventChain>>>();
+    const std::shared_ptr<Vruta::TaskScheduler> runs_in(std::shared_ptr<void> {}, m_Scheduler.get());
 
     for (const auto& build : lanes) {
         if (!build) {
             continue;
         }
-        auto lane = std::make_shared<EventChain>(m_Scheduler, "", m_token);
+        auto lane = std::make_shared<EventChain>(runs_in, "", m_token);
         lane->on_worker(m_worker);
         build(*lane);
         group->push_back(std::move(lane));
@@ -300,22 +301,21 @@ void EventChain::start()
 
 void EventChain::cancel()
 {
-    if (!is_active()) {
-        return;
-    }
-
     for (const auto& lane : m_lanes) {
         lane->cancel();
     }
 
-    auto routine = std::exchange(m_routine, nullptr);
-    routine->set_should_terminate(true);
-    m_Scheduler->cancel_task(routine);
+    if (!is_active()) {
+        return;
+    }
+
+    m_routine->set_should_terminate(true);
+    m_Scheduler->cancel_task(m_routine);
 }
 
 bool EventChain::is_active() const
 {
-    return m_routine && m_routine->is_active();
+    return m_routine && m_routine->is_active() && !m_routine->get_should_terminate();
 }
 
 EventChain& EventChain::on_complete(std::function<void()> callback)
