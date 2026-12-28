@@ -123,10 +123,12 @@ MAYAFLUX_API bool write_operator_sample(
  * write_operator_sample() does, since graph/path membership is structural
  * and unaffected by what a GpuFieldOperator does to positions. Also
  * attaches the declared hash_cluster_id state field as a "cluster"
- * attribute when present. Written as a single stream named @p stream_name:
- * once GPU-driven, the buffer is one flat array and no longer separable by
- * originating operator. Velocities and any per-rule state beyond
- * hash_cluster_id are left out deliberately, the same way
+ * attribute when present, and a point sample's velocities from
+ * extract_vertex_velocities(): the motion the operator simulates, without
+ * what a field adds on the device. Written as a single stream named
+ * @p stream_name: once GPU-driven, the buffer is one flat array and no
+ * longer separable by originating operator. Any per-rule state beyond
+ * hash_cluster_id is left out deliberately, the same way
  * relaxation_grid_positions() leaves per-cell state to the caller: a
  * GpuFieldOperator's own bespoke state fields have no shape this function
  * can decode generically.

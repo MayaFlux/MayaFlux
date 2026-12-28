@@ -255,9 +255,11 @@ namespace {
      * on build_cluster_ids(), same as write_operator_sample(), since graph/
      * path membership is structural and unaffected by what a GpuFieldOperator
      * does to positions. Attaches a "cluster" attribute from the declared
-     * hash_cluster_id state field when present; velocities and any other
-     * per-rule state are left out, since no name or shape for them is known
-     * generically here.
+     * hash_cluster_id state field when present, whose reserve past the
+     * operator's own vertices is not read. Velocities are the operator's:
+     * the motion it simulates, without what a field adds on the device. Any
+     * other per-rule state is left out, since no name or shape for it is
+     * known generically here.
      */
     bool write_network_geometry_buffer_gpu_sample(
         SpatialCache& cache,
@@ -311,7 +313,7 @@ namespace {
         }
 
         if (buffer->has_state("hash_cluster_id")
-            && buffer->get_state_bytes("hash_cluster_id") == vertex_count * sizeof(uint32_t)) {
+            && buffer->get_state_bytes("hash_cluster_id") >= vertex_count * sizeof(uint32_t)) {
             std::vector<uint32_t> cluster_ids(vertex_count);
             Buffers::download_back_buffer(
                 buffer->read_state_slot("hash_cluster_id"), cluster_ids.data(),
@@ -334,11 +336,19 @@ namespace {
         std::vector<uint64_t> ids(vertex_count);
         std::ranges::iota(ids, uint64_t { 0 });
 
+        const std::vector<glm::vec3> velocities = graphics_op->extract_vertex_velocities();
+        if (!velocities.empty() && velocities.size() != vertex_count) {
+            MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
+                "write_network_geometry_buffer_sample: extract_vertex_velocities() count mismatch");
+            return false;
+        }
+
         return cache.write(stream_name,
             SpatialSample {
                 .topology = Portal::Graphics::PrimitiveTopology::POINT_LIST,
                 .positions = positions,
                 .ids = ids,
+                .velocities = velocities,
                 .attributes = attributes });
     }
 
