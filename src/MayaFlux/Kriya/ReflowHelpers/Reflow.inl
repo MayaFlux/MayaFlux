@@ -18,6 +18,7 @@ Reflow<Frame>::Reflow(std::shared_ptr<const Kakshya::FrameSource<Frame>> source,
     , m_selection(selection)
     , m_rewrite(rewrite)
     , m_cycle_rate(cycle_rate)
+    , m_actions(std::vector<std::shared_ptr<const Action>> {})
     , m_listeners(std::vector<Listener> {})
     , m_lanes(std::vector<std::shared_ptr<Lane>> {})
     , m_current(std::shared_ptr<const Frame> {})
@@ -202,6 +203,21 @@ std::shared_ptr<const Frame> Reflow<Frame>::current(const std::shared_ptr<Course
 }
 
 template <typename Frame>
+bool Reflow<Frame>::every(double seconds, std::function<void(Reflow&)> action)
+{
+    if (!action || !std::isfinite(seconds)) {
+        return false;
+    }
+
+    auto planned = std::make_shared<const Action>(Action {
+        .cycles = static_cast<uint64_t>(std::max(std::round(seconds * m_cycle_rate), 1.0)),
+        .from = cycle(),
+        .run = std::move(action) });
+    m_actions.update([&planned](std::vector<std::shared_ptr<const Action>>& all) { all.push_back(planned); });
+    return true;
+}
+
+template <typename Frame>
 std::shared_ptr<ReflowEvents> Reflow<Frame>::subscribe(ReflowEventKind kind)
 {
     auto source = std::make_shared<ReflowEvents>();
@@ -375,12 +391,16 @@ std::shared_ptr<const Frame> Reflow<Frame>::reduce(
 template <typename Frame>
 void Reflow<Frame>::run_actions(uint64_t cycle) noexcept
 {
-    for (const auto& action : m_actions) {
-        if (cycle == 0 || cycle % action.cycles != 0) {
+    const auto pinned = m_actions.read();
+    if (!pinned) {
+        return;
+    }
+    for (const auto& action : *pinned) {
+        if (cycle <= action->from || (cycle - action->from) % action->cycles != 0) {
             continue;
         }
         try {
-            action.run(*this);
+            action->run(*this);
         } catch (const std::exception& error) {
             MF_RT_ERROR(Journal::Component::Kriya, Journal::Context::CoroutineScheduling,
                 "Reflow: an action threw: {}", error.what());
@@ -706,11 +726,9 @@ std::shared_ptr<Reflow<Frame>> ReflowBuilder<Frame>::build()
         }
     }
     for (const auto& action : m_actions) {
-        if (!action.run || !std::isfinite(action.seconds)) {
+        if (!reflow->every(action.seconds, action.run)) {
             return refuse("an action has no callable or no finite interval");
         }
-        const auto cycles = static_cast<uint64_t>(std::max(std::round(action.seconds * m_cycle_rate), 1.0));
-        reflow->m_actions.push_back({ .cycles = cycles, .run = action.run });
     }
     return reflow;
 }
