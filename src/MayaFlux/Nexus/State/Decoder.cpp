@@ -8,6 +8,7 @@
 #include "MayaFlux/Nexus/Expanses/Mantle.hpp"
 #include "MayaFlux/Nexus/Principals/Locus.hpp"
 
+#include "MayaFlux/Buffers/AudioBuffer.hpp"
 #include "MayaFlux/Buffers/BufferManager.hpp"
 #include "MayaFlux/Buffers/Geometry/MeshBuffer.hpp"
 #include "MayaFlux/Buffers/Network/InstanceNetworkBuffer.hpp"
@@ -1830,7 +1831,7 @@ void StateDecoder::patch_sinks(Fabric& fabric, const State::EntityRecord& entry,
             }
             auto& manager = *load.buffer_manager;
             std::erase_if(entity->m_audio_sinks, [&](const AudioSink& sink) {
-                if (entity->made_by_configure(sink.buf.get())) {
+                if (entity->made_by_configure(sink.buf)) {
                     return false;
                 }
                 manager.remove_buffer(sink.buf, Buffers::ProcessingToken::AUDIO_BACKEND, sink.channel);
@@ -1838,7 +1839,7 @@ void StateDecoder::patch_sinks(Fabric& fabric, const State::EntityRecord& entry,
             });
             std::vector<RenderSink> replaced;
             std::erase_if(entity->m_render_sinks, [&](const RenderSink& sink) {
-                if (entity->made_by_configure(sink.buf.get())) {
+                if (entity->made_by_configure(sink.buf)) {
                     return false;
                 }
                 replaced.push_back(sink);
@@ -1851,7 +1852,7 @@ void StateDecoder::patch_sinks(Fabric& fabric, const State::EntityRecord& entry,
 
         uint32_t place = 0;
         for (const auto& sink : entity->render_sinks()) {
-            if (!entity->made_by_configure(sink.buf.get())) {
+            if (!entity->made_by_configure(sink.buf)) {
                 sinks.insert_or_assign({ entry.id, place++ }, sink.renderer);
             }
         }

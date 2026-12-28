@@ -8,6 +8,7 @@
 #include "MayaFlux/Transitive/Reflect/CallTrail.hpp"
 
 namespace MayaFlux::Buffers {
+class Buffer;
 class VKBuffer;
 }
 
@@ -432,7 +433,7 @@ public:
     [[nodiscard]] const std::vector<Reflect::FunctionCall>& configurations() const { return m_trail.calls(); }
 
     /** @brief True for a sink buffer that configure() made, which its call makes again. */
-    [[nodiscard]] bool made_by_configure(const void* sink) const
+    [[nodiscard]] bool made_by_configure(const std::shared_ptr<Buffers::Buffer>& sink) const
     {
         return m_trail.made(sink);
     }
@@ -491,19 +492,9 @@ private:
     mutable std::vector<AudioSink> m_audio_sinks;
     mutable std::vector<RenderSink> m_render_sinks;
     InfluenceFn m_influence;
-    [[nodiscard]] std::vector<const void*> sink_buffers() const
-    {
-        std::vector<const void*> held;
-        for (const auto& sink : m_audio_sinks) {
-            held.push_back(sink.buf.get());
-        }
-        for (const auto& sink : m_render_sinks) {
-            held.push_back(sink.buf.get());
-        }
-        return held;
-    }
+    [[nodiscard]] std::vector<std::shared_ptr<Buffers::Buffer>> sink_buffers() const;
 
-    Reflect::CallTrail<Emitter, const void*> m_trail;
+    Reflect::CallTrail<Emitter, std::weak_ptr<Buffers::Buffer>> m_trail;
     mutable std::optional<Attachment> m_attachment;
 
     void follow_attachment();

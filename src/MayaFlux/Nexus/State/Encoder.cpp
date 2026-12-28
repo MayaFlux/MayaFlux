@@ -5,6 +5,7 @@
 #include "MayaFlux/Nexus/Expanses/Hull.hpp"
 #include "MayaFlux/Nexus/Expanses/Mantle.hpp"
 
+#include "MayaFlux/Buffers/AudioBuffer.hpp"
 #include "MayaFlux/Buffers/Shaders/RenderProcessor.hpp"
 #include "MayaFlux/Buffers/Geometry/ComputeMeshBuffer.hpp"
 #include "MayaFlux/Buffers/Geometry/GeometryBuffer.hpp"
@@ -117,7 +118,7 @@ namespace {
     {
         const auto* windows = bindings ? &bindings->windows : nullptr;
         for (const auto& s : entity.audio_sinks()) {
-            if (!entity.made_by_configure(s.buf.get())) {
+            if (!entity.made_by_configure(s.buf)) {
                 ent.audio_sinks.push_back({ .channel = s.channel,
                     .fn_name = s.fn_name,
                     .arguments = { s.arguments.begin(), s.arguments.end() } });
@@ -125,7 +126,7 @@ namespace {
         }
 
         for (const auto& s : entity.render_sinks()) {
-            if (entity.made_by_configure(s.buf.get())) {
+            if (entity.made_by_configure(s.buf)) {
                 continue;
             }
             State::RenderSinkRecord rec { .fn_name = s.fn_name };
@@ -987,7 +988,7 @@ std::optional<State::ViewSinkRecord> StateEncoder::sink_of(
     const auto among = [&renderer](uint32_t id, const auto& entity) -> std::optional<State::ViewSinkRecord> {
         uint32_t place = 0;
         for (const auto& sink : entity->render_sinks()) {
-            if (entity->made_by_configure(sink.buf.get())) {
+            if (entity->made_by_configure(sink.buf)) {
                 continue;
             }
             if (sink.renderer == renderer) {
