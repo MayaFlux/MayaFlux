@@ -17,6 +17,10 @@ namespace MayaFlux::Buffers {
 class BufferManager;
 }
 
+namespace MayaFlux::Kriya {
+class Timer;
+}
+
 namespace MayaFlux::Nexus {
 
 class StateEncoder;
@@ -474,6 +478,7 @@ private:
         uint32_t running {}; ///< Callbacks of this registration now on the stack.
         bool removed {};
         bool foreign_events {}; ///< Has events whose callbacks are not all counted.
+        std::shared_ptr<Kriya::Timer> duration; ///< Ends the wiring after for_duration().
     };
 
     /** @brief Holds a registration, and its Fabric, while one of its callbacks runs. */

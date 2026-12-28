@@ -565,8 +565,8 @@ void Wiring::finalise()
         }
 
         if (m_duration.has_value() && watched && !ending->withdrawn) {
-            auto timer = std::make_shared<Kriya::Timer>(scheduler_ptr, m_duration_token);
-            timer->schedule(*m_duration, [timer, ending]() {
+            reg.duration = std::make_shared<Kriya::Timer>(scheduler_ptr, m_duration_token);
+            reg.duration->schedule(*m_duration, [ending]() {
                 ending->finish();
             });
         }
@@ -789,9 +789,11 @@ void Wiring::finalise()
         scheduler.add_task(routine, name, false);
 
         if (m_duration.has_value()) {
-            auto timer = std::make_shared<Kriya::Timer>(scheduler_ptr, m_duration_token);
-            timer->schedule(*m_duration, [name, timer, scheduler_ptr, ending]() {
-                scheduler_ptr->cancel_task(name);
+            reg.duration = std::make_shared<Kriya::Timer>(scheduler_ptr, m_duration_token);
+            reg.duration->schedule(*m_duration, [name, weak_scheduler = std::weak_ptr(scheduler_ptr), ending]() {
+                if (const auto live = weak_scheduler.lock()) {
+                    live->cancel_task(name);
+                }
                 ending->finish();
             });
         }

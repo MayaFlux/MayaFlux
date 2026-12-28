@@ -3,6 +3,7 @@
 #include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Kinesis/Spatial/SpatialIndex.hpp"
 #include "MayaFlux/Kriya/Tasks.hpp"
+#include "MayaFlux/Kriya/Timers.hpp"
 #include "MayaFlux/Vruta/EventManager.hpp"
 #include "MayaFlux/Vruta/Scheduler.hpp"
 
@@ -137,6 +138,9 @@ void Fabric::withdraw(Registration& reg)
     if (!reg.chain_name.empty()) {
         m_scheduler->cancel_task(reg.chain_name);
         reg.chain_name.clear();
+    }
+    if (const auto timer = std::exchange(reg.duration, nullptr)) {
+        timer->cancel();
     }
     cancel_events(reg);
 }
