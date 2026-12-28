@@ -1428,7 +1428,13 @@ uint32_t RenderProcessor::mill_runs(const std::shared_ptr<VKBuffer>& buffer, Por
         runs = { &whole, 1 };
     }
 
-    if (mill_layout) {
+    if (!mill_layout && m_vertex_count > 0 && !buffer->has_index_buffer()) {
+        mill_layout = buffer->get_vertex_layout();
+        if (mill_layout) {
+            const auto room = static_cast<uint32_t>(buffer->get_size_bytes() / std::max<size_t>(mill_layout->stride_bytes, 1));
+            mill_layout->vertex_count = std::max(mill_layout->vertex_count, std::min(m_first_vertex + m_vertex_count, room));
+        }
+    } else if (mill_layout) {
         for (const auto& run : runs) {
             const uint32_t vertex_end = run.vertex_offset + run.vertex_count;
             if (vertex_end >= run.vertex_offset)

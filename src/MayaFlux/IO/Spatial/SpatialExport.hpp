@@ -125,7 +125,8 @@ MAYAFLUX_API bool write_operator_sample(
  * attaches the declared hash_cluster_id state field as a "cluster"
  * attribute when present, and a point sample's velocities from
  * extract_vertex_velocities(): the motion the operator simulates, without
- * what a field adds on the device. Written as a single stream named
+ * what a field adds on the device. The live points a population stage spawned
+ * follow the operator's own, with their record index as id and no velocity. Written as a single stream named
  * @p stream_name: once GPU-driven, the buffer is one flat array and no
  * longer separable by originating operator. Any per-rule state beyond
  * hash_cluster_id is left out deliberately, the same way
