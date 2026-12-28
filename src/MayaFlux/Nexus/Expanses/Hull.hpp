@@ -1,6 +1,7 @@
 #pragma once
 
 #include "MayaFlux/Nexus/Expanse.hpp"
+#include "MayaFlux/Nexus/Pheme/Survey.hpp"
 
 namespace MayaFlux::Buffers {
 class VKBuffer;
@@ -15,7 +16,7 @@ class StateEncoder;
  * @class Hull
  * @brief An Expanse whose region is the bounds of a buffer that already exists.
  *
- * The buffer's geometry is read once, when the Hull is built and on refit(),
+ * The buffer's geometry is read when the Hull is built and on refit(), once or at an interval,
  * and the box is kept in the buffer's stored coordinates, as the `local` control
  * of HullControls. Containment takes a
  * world position back through the transform the buffer is drawn with, so the
@@ -26,8 +27,7 @@ class StateEncoder;
  * written to, and nothing is encoded for a Hull.
  *
  * Of the render processors only the buffer's primary one is read. A buffer whose geometry
- * cannot be read contains nothing. Reading a buffer that a GpuFieldOperator drives
- * downloads it from the device, so refit() belongs on a FRAME_ACCURATE metro.
+ * cannot be read contains nothing. Building one waits for what only the device holds; refit() does not.
  */
 class MAYAFLUX_API Hull : public Expanse {
 public:
@@ -54,13 +54,26 @@ public:
     /**
      * @brief Read the buffer's geometry again and take its bounds.
      *
-     * For a deforming mesh or a drifting cloud. Blocks for a ComputeMeshBuffer or a
-     * buffer a GpuFieldOperator drives, so call it off the graphics thread. The previous bounds are kept if nothing can be read.
+     * For a deforming mesh or a drifting cloud. Never waits for the device: what only the
+     * device holds, as after a GpuFieldOperator or in a ComputeMeshBuffer, is copied in the
+     * background and taken at the first evaluation after it has arrived. The previous bounds
+     * are kept until then, and if nothing can be read. Safe from any thread.
      */
     void refit();
 
+    /**
+     * @brief refit() at an interval, as the Fabric commits.
+     * @param interval_seconds Seconds between readings, zero for one at every evaluation.
+     *
+     * Sets the `interval` control. Unset that to stop.
+     */
+    void refit(double interval_seconds);
+
     /** @brief The centre of the bounds as drawn, and the distance to their farthest corner. */
     [[nodiscard]] std::pair<glm::vec3, float> reach() const override;
+
+protected:
+    void begin_evaluate() override;
 
 private:
     friend class StateDecoder;
@@ -68,6 +81,7 @@ private:
 
     std::shared_ptr<Buffers::VKBuffer> m_buf;
     std::optional<uint32_t> m_collection;
+    BoundsReader m_reader;
     HullControls& m_hull { extend<HullControls>() };
 };
 

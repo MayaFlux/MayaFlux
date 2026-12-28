@@ -1,7 +1,6 @@
 #include "Hull.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
-#include "MayaFlux/Nexus/Pheme/Survey.hpp"
 
 namespace MayaFlux::Nexus {
 
@@ -26,6 +25,7 @@ Hull::Hull(std::shared_ptr<Buffers::VKBuffer> buf,
     : Expanse(ContainsFn {}, std::move(on_enter), std::move(on_exit))
     , m_buf(std::move(buf))
     , m_collection(collection)
+    , m_reader(m_buf, m_collection)
 {
     if (!m_buf) {
         MF_ERROR(Journal::Component::Nexus, Journal::Context::Init,
@@ -87,15 +87,20 @@ std::pair<glm::vec3, float> Hull::reach() const
 
 void Hull::refit()
 {
-    if (!m_buf) {
-        return;
-    }
-
-    if (const auto bounds = read_bounds(m_buf, m_collection)) {
+    if (const auto bounds = m_reader.request()) {
         set(HullControls { .local = *bounds });
-    } else {
-        MF_WARN(Journal::Component::Nexus, Journal::Context::Runtime,
-            "Hull::refit kept the previous bounds: no geometry could be read from the buffer");
+    }
+}
+
+void Hull::refit(double interval_seconds)
+{
+    set(HullControls { .interval = interval_seconds });
+}
+
+void Hull::begin_evaluate()
+{
+    if (const auto bounds = m_reader.poll(quantity_value<float>(m_hull.interval))) {
+        m_hull.local.observe(*bounds);
     }
 }
 

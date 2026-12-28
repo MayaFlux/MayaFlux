@@ -142,10 +142,12 @@ MF_DESCRIBE(ExpanseControls)
  * @brief What a Hull adds to an Expanse: the box of its buffer's geometry in the buffer's stored coordinates.
  *
  * `local` is a Kinesis::AABB3D. It is set from the buffer when the Hull is built and on refit(),
- * and may be set from any thread.
+ * and may be set from any thread. `interval` is the seconds between refits the Hull makes by
+ * itself, zero for one at every evaluation. Without one it makes none.
  */
 struct HullControls {
     Quantity local;
+    Quantity interval;
 };
 
 MF_DESCRIBE(HullControls)
@@ -156,11 +158,12 @@ MF_DESCRIBE(HullControls)
  *
  * `local` is the box of the buffer's geometry in stored coordinates, a Kinesis::AABB3D.
  * `fit` is a Portal::Graphics::FitMode. A change of either is applied to the buffer at the
- * next evaluation of the Expanse.
+ * next evaluation of the Expanse. `interval` is as in HullControls.
  */
 struct MantleControls {
     Quantity local;
     Quantity fit;
+    Quantity interval;
 };
 
 MF_DESCRIBE(MantleControls)

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "MayaFlux/Kinesis/Spatial/Bounds.hpp"
+#include "MayaFlux/Nexus/Quantity.hpp"
 
 namespace MayaFlux::Buffers {
 class VKBuffer;
@@ -40,8 +41,9 @@ MAYAFLUX_API std::optional<glm::vec3> read_anchor(
  * skin or morph targets of its own, answers the mean of its vertices under the
  * palette and morph weights it is drawn with, summed once from the rest vertices so
  * that a call costs the joints and targets and never reads the device. Before a
- * palette exists the vertices answer as bound. Anything else answers read_anchor, read at the first call that can read it and
- * held from then on.
+ * palette exists the vertices answer as bound. Anything else answers read_anchor, read at the first call that can read it.
+ * What the device moves is then copied in the background, and each call answers from the
+ * last copy that has arrived; the rest is held from then on.
  * A skin that blends as dual quaternions is estimated as if its matrices were summed.
  *
  * @param buf  Buffer to follow. Not retained.
@@ -75,8 +77,10 @@ MAYAFLUX_API std::function<std::optional<glm::vec3>()> track_anchor(
  * in the slot's own coordinates; a skinned instance covers its joints as well. An
  * instance with a weight for every morph target of the template is bounded with
  * those targets applied, at the cost of a pass over the template's vertices.
- * Blocks for a ComputeMeshBuffer and for a buffer a field processor drives: call it
- * from a FRAME_ACCURATE metro or the main thread, never the graphics thread.
+ * A linearly skinned or morphed mesh, or slot of a mesh network, is bounded where its
+ * palette and weights put its vertices, without the device.
+ * Blocks for a ComputeMeshBuffer and for a buffer a field processor drives. A FRAME_ACCURATE
+ * metro runs on the graphics thread, so there use a BoundsReader.
  *
  * @param buf        Buffer to read.
  * @param collection Collection of a NetworkGeometryBuffer or RecordedGeometryBuffer,
@@ -116,5 +120,45 @@ MAYAFLUX_API glm::mat4 read_slot_placement(
 MAYAFLUX_API glm::mat4 read_placement(
     const std::shared_ptr<Buffers::VKBuffer>& buf,
     const std::optional<uint32_t>& slot = std::nullopt);
+
+/** @brief A read that may take a copy from the device and several calls to answer. */
+struct DeferredRead;
+
+/**
+ * @class BoundsReader
+ * @brief Reads a buffer's bounds again, once or at an interval, and never waits for the device.
+ *
+ * What the CPU holds is read on the spot. What only the device holds is copied in the
+ * background, and poll() answers once the copy has arrived. Readers of one buffer on one
+ * thread share their copies.
+ */
+class MAYAFLUX_API BoundsReader {
+public:
+    /**
+     * @param buf        Buffer to read.
+     * @param collection As read_bounds takes it.
+     */
+    explicit BoundsReader(std::shared_ptr<Buffers::VKBuffer> buf, std::optional<uint32_t> collection = std::nullopt);
+
+    /**
+     * @brief Ask for the bounds as they are after this call. Safe from any thread.
+     * @return The bounds when the CPU holds them, else nothing: a later poll() answers.
+     */
+    std::optional<Kinesis::AABB3D> request();
+
+    /**
+     * @brief The answer to the last request, or to a reading that is due. Call from one thread.
+     * @param interval Seconds between readings, zero for one at every call, or none.
+     * @return New bounds, once, or nothing.
+     */
+    std::optional<Kinesis::AABB3D> poll(std::optional<float> interval);
+
+private:
+    std::shared_ptr<Buffers::VKBuffer> m_buf;
+    std::optional<uint32_t> m_collection;
+    std::shared_ptr<DeferredRead> m_read;
+    Quantity m_asked;
+    std::chrono::steady_clock::time_point m_read_at;
+};
 
 } // namespace MayaFlux::Nexus

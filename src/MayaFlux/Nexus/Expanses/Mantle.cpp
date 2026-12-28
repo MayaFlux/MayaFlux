@@ -3,7 +3,6 @@
 #include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Kinesis/GeometryPrimitives.hpp"
 #include "MayaFlux/Kinesis/Morphology.hpp"
-#include "MayaFlux/Nexus/Pheme/Survey.hpp"
 
 namespace MayaFlux::Nexus {
 
@@ -83,6 +82,7 @@ Mantle::Mantle(const Kinesis::AABB3D& bounds,
     CrossingFn on_exit)
     : Expanse(bounds, std::move(on_enter), std::move(on_exit))
     , m_look { .buf = std::move(buf), .transform = std::make_shared<glm::mat4>(1.0F) }
+    , m_reader(m_look.buf)
 {
     m_mantle.fit.observe(fit);
 
@@ -115,20 +115,22 @@ Mantle::~Mantle()
 
 void Mantle::refit()
 {
-    if (!m_look.buf) {
-        return;
-    }
-
-    if (const auto local = read_bounds(m_look.buf)) {
+    if (const auto local = m_reader.request()) {
         set(MantleControls { .local = *local });
-    } else {
-        MF_WARN(Journal::Component::Nexus, Journal::Context::Runtime,
-            "Mantle::refit kept the previous geometry: no geometry could be read from the buffer");
     }
+}
+
+void Mantle::refit(double interval_seconds)
+{
+    set(MantleControls { .interval = interval_seconds });
 }
 
 void Mantle::begin_evaluate()
 {
+    if (const auto local = m_reader.poll(quantity_value<float>(m_mantle.interval))) {
+        set(MantleControls { .local = *local });
+    }
+
     const bool moved = m_controls.bounds.pending<Kinesis::AABB3D>().has_value();
     const bool refitted = m_mantle.local.pending<Kinesis::AABB3D>().has_value();
     const bool refit_mode = m_mantle.fit.pending<Portal::Graphics::FitMode>().has_value();

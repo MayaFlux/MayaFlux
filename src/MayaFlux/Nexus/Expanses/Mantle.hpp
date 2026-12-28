@@ -2,6 +2,7 @@
 
 #include "MayaFlux/Nexus/Expanse.hpp"
 #include "MayaFlux/Nexus/Pheme/Attachment.hpp"
+#include "MayaFlux/Nexus/Pheme/Survey.hpp"
 
 #include "MayaFlux/Portal/Graphics/GraphicsUtils.hpp"
 
@@ -14,8 +15,8 @@ class StateEncoder;
  * @class Mantle
  * @brief An Expanse that is a box with a buffer that already exists as its visible body.
  *
- * The box is the authority. The buffer's geometry is read once, when the Mantle
- * is built and on refit(), and the buffer is placed so that geometry fills the
+ * The box is the authority. The buffer's geometry is read when the Mantle
+ * is built and on refit(), once or at an interval, and the buffer is placed so that geometry fills the
  * box according to the fit mode. The placement is a geometry transform source on
  * every render processor the buffer has, so it follows the `bounds` control, and
  * with it bind_bounds, without being pushed. A change of the box, of the geometry
@@ -61,12 +62,23 @@ public:
     Mantle& operator=(Mantle&&) = delete;
 
     /**
-     * @brief Read the buffer's geometry again and place it to match at the next evaluation.
+     * @brief Read the buffer's geometry again and take its bounds, placing it to match
+     *        at the next evaluation.
      *
-     * For a deforming mesh. Blocks for a ComputeMeshBuffer, so call it off the
-     * graphics thread. The previous geometry is kept if nothing can be read.
+     * For a deforming mesh or a drifting cloud. Never waits for the device: what only the
+     * device holds, as after a GpuFieldOperator or in a ComputeMeshBuffer, is copied in the
+     * background and taken at the first evaluation after it has arrived. The previous bounds
+     * are kept until then, and if nothing can be read. Safe from any thread.
      */
     void refit();
+
+    /**
+     * @brief refit() at an interval, as the Fabric commits.
+     * @param interval_seconds Seconds between readings, zero for one at every evaluation.
+     *
+     * Sets the `interval` control. Unset that to stop.
+     */
+    void refit(double interval_seconds);
 
 protected:
     void begin_evaluate() override;
@@ -78,6 +90,7 @@ private:
     void refresh();
 
     Attachment m_look;
+    BoundsReader m_reader;
     glm::mat4 m_inner { 1.0F };
     MantleControls& m_mantle { extend<MantleControls>() };
 };
