@@ -462,6 +462,11 @@ size_t NodeGraphManager::get_node_count(ProcessingToken token) const
     return count;
 }
 
+std::vector<std::shared_ptr<Node>> NodeGraphManager::get_registered_nodes() const
+{
+    return { m_node_registry.begin(), m_node_registry.end() };
+}
+
 bool NodeGraphManager::is_node_registered(const std::shared_ptr<Node>& node)
 {
     return m_node_registry.contains(node);

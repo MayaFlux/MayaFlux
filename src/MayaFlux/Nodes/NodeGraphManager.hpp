@@ -125,6 +125,13 @@ public:
     std::unordered_map<unsigned int, std::shared_ptr<RootNode>> get_all_channel_root_nodes(ProcessingToken token = ProcessingToken::AUDIO_RATE) const;
 
     /**
+     * @brief Every node added to a root of this manager and not removed since, once each, in no order
+     *
+     * Has a node from the moment it is added, where get_nodes() has it once its root has run.
+     */
+    [[nodiscard]] std::vector<std::shared_ptr<Node>> get_registered_nodes() const;
+
+    /**
      * @brief Checks if a node is registered with this manager
      * @param node Node to check
      * @return true if the node is registered, false otherwise
