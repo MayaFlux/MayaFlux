@@ -11,7 +11,7 @@ namespace MayaFlux::Kriya {
 
 namespace {
 
-    /** Seconds a worker routine waits when it is given no interval, so it does not keep a core busy. */
+    /** Seconds a worker metro waits when it is given no interval, so it does not keep a core busy. */
     constexpr double k_worker_pace = 0.001;
 
     template <typename Traits>
@@ -79,8 +79,10 @@ namespace {
     {
         auto& p = co_await OnWorker { worker };
         while (!p.should_terminate) {
-            cb();
-            co_await SteadyDelay { k_worker_pace };
+            co_await ConditionAwaiter { [&cb, &p] {
+                cb();
+                return p.should_terminate.load();
+            } };
         }
     }
 

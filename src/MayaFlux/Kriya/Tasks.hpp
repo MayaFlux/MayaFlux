@@ -54,12 +54,17 @@ namespace Kriya {
     /**
      * @brief Creates a routine that calls a function once per unit of a token's clock
      * @param callback Function to call each cycle
-     * @param token Clock to follow: a sample, a frame, a multi-rate cycle, or a millisecond on the conditional worker
+     * @param token Clock to follow: a sample, a frame, a multi-rate cycle, or a look of the conditional worker
      * @param worker Worker a CONDITIONAL one runs on
      * @return The routine, or nullptr for an empty callback or an unsupported token
      *
      * Unlike metro there is no interval in seconds, so nothing is rounded to units.
      * Runs until cancelled. The default token is the frame clock.
+     *
+     * A CONDITIONAL one runs each time its worker looks at its tasks, which
+     * TaskScheduler::set_conditional_poll_interval() sets and
+     * TaskScheduler::wake_conditional() asks for at once. Other tasks on the same
+     * worker can make it look more often.
      *
      * ```cpp
      * scheduler->add_task(Kriya::each_cycle([view]() { view->sync(); }), "view_sync");
