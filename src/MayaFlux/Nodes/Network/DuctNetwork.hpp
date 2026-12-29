@@ -66,10 +66,11 @@ MF_DESCRIBE(DuctControls)
  *
  * Changing the length, the profile or a termination builds the new grid on the
  * calling thread and installs it at a block boundary without waiting, so none
- * of that touches the audio path. The state restarts from rest when it is
- * installed. These calls come from one thread at a time, not from the audio
- * thread, and return false, leaving the duct as it was, when the new grid or a
- * termination cannot be built.
+ * of that touches the audio path. The air keeps its pressure and flow, fitted
+ * to the new grid, so a note goes on sounding; reset() brings it to rest. These
+ * calls come from one thread at a time, not from the audio thread, and return
+ * false, leaving the duct as it was, when the new grid or a termination cannot
+ * be built.
  *
  * The sample rate is fixed at construction and sets the grid.
  */
