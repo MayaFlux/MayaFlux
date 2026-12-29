@@ -29,7 +29,6 @@ target_sources(Transitive_Free INTERFACE
         ${CMAKE_CURRENT_LIST_DIR}/Memory/SweepList.hpp
         ${CMAKE_CURRENT_LIST_DIR}/Parallel/AsyncGroup.hpp
         ${CMAKE_CURRENT_LIST_DIR}/Parallel/Dispatch.hpp
-        ${CMAKE_CURRENT_LIST_DIR}/Parallel/Notifier.hpp
         ${CMAKE_CURRENT_LIST_DIR}/Platform/Acquisition.hpp
         ${CMAKE_CURRENT_LIST_DIR}/Platform/HostEnvironment.hpp
         ${CMAKE_CURRENT_LIST_DIR}/Platform/Process.hpp
@@ -57,6 +56,7 @@ add_library(MayaFluxArena SHARED
     ${CMAKE_CURRENT_LIST_DIR}/Memory/Identity.hpp
     ${CMAKE_CURRENT_LIST_DIR}/Memory/Persist.cpp
     ${CMAKE_CURRENT_LIST_DIR}/Memory/Persist.hpp
+    ${CMAKE_CURRENT_LIST_DIR}/Parallel/Notifier.hpp
 )
 
 set_target_properties(MayaFluxArena PROPERTIES
@@ -68,6 +68,7 @@ set_target_properties(MayaFluxArena PROPERTIES
 target_link_libraries(MayaFluxArena PUBLIC Transitive_Free)
 
 if(WIN32)
+    target_sources(MayaFluxArena PRIVATE ${CMAKE_CURRENT_LIST_DIR}/Parallel/Notifier.cpp)
     target_compile_options(MayaFluxArena PRIVATE /MD)
     target_compile_definitions(MayaFluxArena PRIVATE MAYAFLUX_ARENA_EXPORTS)
 endif()

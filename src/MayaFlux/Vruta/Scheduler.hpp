@@ -616,8 +616,8 @@ private:
         std::string name;
         std::vector<TaskEntry> tasks;
         Memory::PendingQueue<PendingTaskOp, MAX_PENDING_CONDITIONAL> pending;
-        std::jthread thread;
         Parallel::Notifier wake;
+        std::jthread thread;
     };
 
     [[nodiscard]] ConditionalWorker* worker_at(uint32_t index) const noexcept;
