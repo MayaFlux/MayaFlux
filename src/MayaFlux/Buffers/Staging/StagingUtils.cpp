@@ -752,6 +752,7 @@ void upload_intervals(
             std::memcpy(mapped + start, src + start, end - start);
             buffer_service->flush_range(memory, start, end - start);
         }
+        target->mark_content_dirty();
         return;
     }
 
@@ -815,6 +816,7 @@ void upload_intervals(
 
     staging->note_use(timeline, value);
     target->note_use(timeline, value);
+    target->mark_content_dirty();
 }
 
 void upload_to_gpu(

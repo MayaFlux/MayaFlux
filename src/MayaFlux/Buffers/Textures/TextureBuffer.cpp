@@ -157,6 +157,7 @@ void TextureBuffer::set_sampler(const std::string& name, const Portal::Graphics:
     }
 
     processor->set_binding_sampler(name, config);
+    mark_content_dirty();
 }
 
 // =========================================================================
