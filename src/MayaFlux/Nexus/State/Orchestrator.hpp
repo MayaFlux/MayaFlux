@@ -266,8 +266,8 @@ public:
      * written into the layer table the realization draws from, so they show where an
      * asset was orchestrated from a file, and keyed lights into the followers on
      * their rows. An assembly with no motion plays visibility and lenses as
-     * motion 0 and moves no follower. Present the realization first. Nothing is held
-     * here: keep what is returned.
+     * motion 0 and moves no follower. Present the realization first. What is
+     * returned plays until its stop().
      *
      * @param realization What moves. Null gives nothing.
      * @param motion      Motion of the assembly. Out of range plays only the frames.
@@ -278,7 +278,7 @@ public:
      *                    The motion places them while it plays; they are not retained.
      *                    A principal of a drawn row is left alone.
      *                    A Locus of a camera row the file animates has its view taken
-     *                    by the motion until the reflow is dropped; take it back with
+     *                    by the motion until the reflow is stopped and let go; take it back with
      *                    view()->hand_to(driver()). Any other Locus is left alone.
      * @return The reflows, empty without a scheduler.
      */

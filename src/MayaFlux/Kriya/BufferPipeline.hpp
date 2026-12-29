@@ -204,6 +204,15 @@ public:
     ~BufferPipeline();
 
     /**
+     * @brief Name the object this pipeline works for, which its tasks then hold while they run.
+     *
+     * Applies to runs started afterwards, and must keep this pipeline alive.
+     *
+     * @param subject See Vruta::TaskConfig::subject.
+     */
+    void runs_for(const std::shared_ptr<void>& subject) { m_subject = subject; }
+
+    /**
      * @brief Chain an operation to the pipeline.
      * @param operation BufferOperation to add to the processing chain
      * @return Reference to this pipeline for continued chaining
@@ -563,6 +572,7 @@ private:
     };
 
     std::shared_ptr<Run> m_run;
+    std::weak_ptr<void> m_subject;
     std::shared_ptr<Buffers::AudioBuffer> m_output; ///< Left silent when a run ends
     std::shared_ptr<Vruta::Routine> m_routine;
     std::shared_ptr<Buffers::BufferManager> m_buffer_manager;
@@ -628,8 +638,11 @@ private:
     void begin_run(bool is_branch = false);
     void finish_run(Run& run);
 
-    /** @brief Schedule the routine of the current run, whose task holds this pipeline. */
+    /** @brief Schedule the routine of the current run, whose task holds the subject or else this pipeline. */
     void launch(const std::shared_ptr<Vruta::Routine>& routine);
+
+    /** @brief What the tasks of a run hold. */
+    [[nodiscard]] std::shared_ptr<void> held_by_tasks();
 
     /** @brief Take the task of an ended run off the scheduler. */
     void leave(const Run& run);

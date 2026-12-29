@@ -757,9 +757,9 @@ std::shared_ptr<Reflow<Frame>> ReflowBuilder<Frame>::start()
         },
         Vruta::ProcessingToken::FRAME_ACCURATE);
 
-    m_scheduler->add_task(routine);
     reflow->m_scheduler = m_scheduler;
-    reflow->m_routine = std::move(routine);
+    reflow->m_routine = routine;
+    m_scheduler->add_task(std::move(routine), { .subject = reflow });
     return reflow;
 }
 

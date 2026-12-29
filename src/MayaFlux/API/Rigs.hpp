@@ -58,14 +58,14 @@ namespace Yantra::Vision {
  * TaskScheduler, buffer size), calls build(), and returns the result.
  *
  * The returned sampler is ready for play() and play_continuous() calls.
- * Voice slots are allocated on demand via load().
+ * Voice slots are allocated on demand via load(). What it plays, it plays to the end.
  *
  * @param filepath    Path to the audio file (any FFmpeg-supported format).
  * @param num_samples Number of samples to load from the file (default: 48000 * 5).
  * @param truncate    Truncate stream to num_samples if true (default: true).
  * @param channel     Output channel index (default: 0).
  * @param max_dur_ms  Optional maximum duration to build the pipeline for (in milliseconds).
-                      Defaults to 0 which is infinite (the pipeline will run until the sampler is destroyed).
+                      Defaults to 0 which is infinite (the pipeline runs for as long as the sampler exists).
  * @return Built SamplingPipeline, or nullptr if the file could not be loaded.
  *
  * @code
@@ -159,8 +159,7 @@ MAYAFLUX_API std::vector<std::shared_ptr<Kriya::SamplingPipeline>> create_sample
  *
  * Loads the file like create_sampler and returns a builder. Each tap() adds a
  * tap with its own entry time, speed, direction, level and channel, and
- * start() plays them. Keep the resulting TapSet alive for as long as it should
- * sound.
+ * start() plays them.
  *
  * @code
  * auto taps = MayaFlux::create_tap_set("res/h.wav")
@@ -205,8 +204,8 @@ MAYAFLUX_API Kriya::TapSetBuilder create_tap_set_from_stream(
  *
  * To follow any other audio buffer, pass the buffer instead.
  *
- * Set up its capture, operations and hooks, then call start(). Keep the result
- * alive for as long as it should listen.
+ * Set up its capture, operations and hooks, then call start(). It listens until
+ * stop().
  *
  * @code{.cpp}
  * auto earshot = MayaFlux::create_earshot(0);
@@ -231,8 +230,7 @@ MAYAFLUX_API std::shared_ptr<Kriya::Earshot> create_earshot(const std::vector<st
  *
  * A layer holds a still image or file, a GPU image copied every frame, or a moment
  * of a ring that is being recorded, read at a lag or played freely. start() begins
- * feeding on the frame clock. Keep the resulting Chimera alive for as long as it
- * should run.
+ * feeding on the frame clock, until the Chimera is stopped.
  *
  * @code{.cpp}
  * auto chimera = MayaFlux::create_chimera(array)
@@ -313,8 +311,7 @@ MAYAFLUX_API std::shared_ptr<Kakshya::DynamicSoundStream> create_ring(
  *
  * Captures @p source every cycle and appends each block at the stream's write
  * head for @p channel, wrapping if the stream is a ring. A stereo ring needs a
- * call per channel. Keep the returned pipeline alive for as long as the
- * recording should run.
+ * call per channel. It records until the returned pipeline's end().
  *
  * @code
  * auto ring = MayaFlux::create_ring(10.0);
@@ -406,8 +403,8 @@ MAYAFLUX_API std::shared_ptr<Kriya::BufferPipeline> record_into(
  *
  * Every field of each frame replaces the buffer's field (volume_sink), on the engine's
  * frame clock once start() runs. The builder takes the rest of its description from
- * ReflowBuilder: courses, selection, frame operations. Keep the Reflow start() returns
- * alive for as long as it should play, and steer it through its courses.
+ * ReflowBuilder: courses, selection, frame operations. Steer the Reflow
+ * start() returns through its courses. It plays until stop().
  *
  * @code{.cpp}
  * auto sequence = IO::open_volume_sequence(
@@ -434,8 +431,8 @@ MAYAFLUX_API Kriya::VolumeReflowBuilder create_volume_reflow(
  *
  * Each frame replaces the buffer's geometry (spatial_sink), on the engine's frame clock once
  * start() runs. The builder takes the rest of its description from ReflowBuilder: courses,
- * selection, frame operations. Keep the Reflow start() returns alive for as long as it
- * should play, and steer it through its courses.
+ * selection, frame operations. Steer the Reflow start() returns through its courses.
+ * It plays until stop().
  *
  * @code{.cpp}
  * auto frames = IO::SpatialFileFrames::create("swarm.abc");
@@ -461,8 +458,8 @@ MAYAFLUX_API Kriya::SpatialReflowBuilder create_spatial_reflow(
  * Each frame replaces the buffer's geometry (mesh_sink), on the engine's frame clock once
  * start() runs. Frames may differ in size and connectivity; the buffer uploads indices only
  * when they change, and starts empty if made from MeshData::empty(). The builder takes the
- * rest of its description from ReflowBuilder: courses, selection, frame operations. Keep the
- * Reflow start() returns alive for as long as it should play, and steer it through its courses.
+ * rest of its description from ReflowBuilder: courses, selection, frame operations. Steer the
+ * Reflow start() returns through its courses. It plays until stop().
  *
  * @code{.cpp}
  * auto frames = Kakshya::ResidentFrames<Kakshya::MeshData>::create(times, std::move(meshes));
@@ -486,8 +483,8 @@ MAYAFLUX_API Kriya::MeshReflowBuilder create_mesh_reflow(
  *
  * Each frame places every part of the realization (placement_sink), on the engine's frame
  * clock once start() runs. The builder takes the rest of its description from ReflowBuilder:
- * courses, routes, frame operations such as placement_edit. Keep the Reflow start() returns
- * alive for as long as it should play, and steer it through its courses. To place one
+ * courses, routes, frame operations such as placement_edit. Steer the Reflow
+ * start() returns through its courses. It plays until stop(). To place one
  * network or one part, or to add sinks, give Kriya::MotionReflowBuilder the sink instead.
  *
  * @code{.cpp}

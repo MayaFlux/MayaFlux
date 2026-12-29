@@ -203,6 +203,7 @@ TapSet TapSetBuilder::start()
             if (found == channels.end()) {
                 auto made = std::make_shared<SamplingPipeline>(
                     m_stream, m_mgr, m_scheduler, output, m_buf_size);
+                made->keep_while_playing();
                 made->build();
                 taps.m_pipelines.push_back(std::move(made));
                 channels.push_back(output);

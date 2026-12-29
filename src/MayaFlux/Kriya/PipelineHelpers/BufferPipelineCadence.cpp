@@ -320,7 +320,7 @@ void BufferPipeline::execute_capture_to_frame(uint64_t max_cycles)
     m_capture_routine = capture;
 
     launch(process);
-    m_scheduler->add_task(std::move(capture), { .subject = shared_from_this() });
+    m_scheduler->add_task(std::move(capture), { .subject = held_by_tasks() });
 }
 
 uint64_t BufferPipeline::dropped_samples() const

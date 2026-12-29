@@ -210,7 +210,13 @@ void BufferPipeline::launch(const std::shared_ptr<Vruta::Routine>& routine)
             ended->finish_run(*run);
         }
     });
-    m_scheduler->add_task(routine, { .subject = shared_from_this() });
+    m_scheduler->add_task(routine, { .subject = held_by_tasks() });
+}
+
+std::shared_ptr<void> BufferPipeline::held_by_tasks()
+{
+    auto subject = m_subject.lock();
+    return subject ? subject : shared_from_this();
 }
 
 void BufferPipeline::leave(const Run& run)

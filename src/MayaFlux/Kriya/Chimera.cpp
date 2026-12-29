@@ -30,6 +30,7 @@ namespace {
 
 Chimera::State::~State()
 {
+    halt();
     for (auto& layer : layers) {
         keep(layer.image, nullptr);
     }
@@ -580,9 +581,9 @@ Chimera ChimeraBuilder::start()
         m_pipeline >> std::move(timed);
     }
 
+    m_pipeline->runs_for(state);
     m_pipeline->execute_frame_rate();
 
-    set.m_guard = std::shared_ptr<void>(nullptr, [state](void*) { state->halt(); });
     set.m_state = std::move(state);
     return set;
 }

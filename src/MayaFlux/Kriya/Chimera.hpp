@@ -37,7 +37,7 @@ class BufferOperation;
  * held or backward, optionally smoothed between frames. A layer can be cut to
  * another moment, or given a new source, while running. Layers are numbered in
  * declaration order, enter after their own delay, and refresh every frame or every
- * few. Copies share the same layers, and the set stops when the last copy goes.
+ * few. Copies share the same layers, and the set runs until stop().
  *
  * A lagged ring layer stays at least two frames behind the frame being written,
  * and a collection layer at least one. A layer
@@ -153,7 +153,7 @@ private:
         State(const State&) = delete;
         State& operator=(const State&) = delete;
 
-        /** @brief Releases the images the layers hold. */
+        /** @brief Halts, and releases the images the layers hold. */
         ~State();
 
         void halt();
@@ -166,7 +166,6 @@ private:
     static void stamp(State& state, uint32_t index, const glm::vec4& timing);
 
     std::shared_ptr<State> m_state;
-    std::shared_ptr<void> m_guard;
 };
 
 /**

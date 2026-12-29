@@ -114,7 +114,7 @@ struct CourseRoute {
  * FrameRing a lane trails. Whatever steers the reflow as a whole is in ReflowControls, set
  * through set() like a course's controls, so a Nexus influence can drive it with control_writer.
  *
- * Made by ReflowBuilder. Dropping the last reference stops the routine.
+ * Made by ReflowBuilder. One made by start() runs until stop() or the scheduler ends its tasks.
  */
 template <typename Frame>
 class Reflow : public std::enable_shared_from_this<Reflow<Frame>> {
