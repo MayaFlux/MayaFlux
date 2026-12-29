@@ -1,8 +1,10 @@
 #include "Core.hpp"
 #include "MayaFlux/Core/Engine.hpp"
+#include "MayaFlux/Core/SessionManager.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Transitive/Memory/Persist.hpp"
+#include "MayaFlux/Transitive/Memory/SnapshotCell.hpp"
 
 namespace MayaFlux {
 
@@ -23,6 +25,8 @@ namespace internal {
     std::atomic<bool> ending { false };
     std::atomic<bool> atexit_registered { false };
     thread_local bool cleaning_up = false;
+
+    Memory::SnapshotCell<std::shared_ptr<Core::SessionManager>> sessions;
 
     void cleanup_engine()
     {
@@ -45,6 +49,7 @@ namespace internal {
                 Journal::Archivist::shutdown();
             }
             cleanup_persistent_store();
+            sessions.reset();
             initialized.store(false, std::memory_order_release);
             engine_ptr.store(nullptr, std::memory_order_release);
         }
@@ -165,6 +170,59 @@ void End()
     internal::terminating.store(true, std::memory_order_release);
     if (internal::initialized.load(std::memory_order_acquire)) {
         internal::cleanup_engine();
+    }
+}
+
+//-------------------------------------------------------------------------
+// Sessions
+//-------------------------------------------------------------------------
+
+std::shared_ptr<Core::SessionManager> get_session_manager()
+{
+    if (!is_configured()) {
+        MF_WARN(Journal::Component::API, Journal::Context::Runtime,
+            "Sessions need an initialized engine: call Init() first");
+        return nullptr;
+    }
+
+    internal::sessions.update([](std::shared_ptr<Core::SessionManager>& sessions) {
+        if (sessions) {
+            return false;
+        }
+        auto& engine = get_context();
+        sessions = std::make_shared<Core::SessionManager>(engine.get_scheduler(), engine.get_event_manager(),
+            engine.get_node_graph_manager(), engine.get_buffer_manager(), engine.get_gallery(),
+            engine.get_window_manager(), engine.get_input_manager(), engine.get_io_manager());
+        return true;
+    });
+    const auto sessions = internal::sessions.read();
+    return sessions ? *sessions : nullptr;
+}
+
+std::shared_ptr<Core::Session> create_session(std::string name)
+{
+    const auto sessions = get_session_manager();
+    return sessions ? sessions->create_session(std::move(name)) : nullptr;
+}
+
+void open_session(const std::shared_ptr<Core::Session>& session)
+{
+    if (const auto sessions = get_session_manager()) {
+        sessions->open(session);
+    }
+}
+
+void close_session(const std::shared_ptr<Core::Session>& session)
+{
+    if (const auto sessions = get_session_manager()) {
+        sessions->close(session);
+    }
+}
+
+void release_session(const std::shared_ptr<Core::Session>& session)
+{
+    if (const auto sessions = get_session_manager()) {
+        sessions->release(session);
     }
 }
 
