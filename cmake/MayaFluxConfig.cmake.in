@@ -240,30 +240,39 @@ endif()
 # ============================================================================
 
 if(NOT TARGET tinyexr)
-    add_library(tinyexr INTERFACE IMPORTED)
+    add_library(tinyexr SHARED IMPORTED)
     set_target_properties(tinyexr PROPERTIES
         INTERFACE_INCLUDE_DIRECTORIES "${PACKAGE_PREFIX_DIR}/include/MayaFlux/thirdparty/tinyexr"
     )
     if(WIN32)
+        set_target_properties(tinyexr PROPERTIES
+            IMPORTED_LOCATION "${PACKAGE_PREFIX_DIR}/bin/MayaFlux_tinyexr.dll"
+            IMPORTED_IMPLIB   "${_MAYAFLUX_LIBDIR}/MayaFlux_tinyexr.lib"
+        )
         target_link_libraries(tinyexr INTERFACE miniz::miniz)
     else()
+        set_target_properties(tinyexr PROPERTIES
+            IMPORTED_LOCATION "${_MAYAFLUX_LIBDIR}/${CMAKE_SHARED_LIBRARY_PREFIX}MayaFlux_tinyexr${CMAKE_SHARED_LIBRARY_SUFFIX}"
+        )
         target_link_libraries(tinyexr INTERFACE PkgConfig::MINIZ)
     endif()
 endif()
 
 if(NOT TARGET tinyvdb)
-    find_library(TINYVDB_LIB NAMES tinyvdb
-        PATHS "${_MAYAFLUX_LIBDIR}/MayaFlux"
-        NO_DEFAULT_PATH
-    )
-    add_library(tinyvdb STATIC IMPORTED)
+    add_library(tinyvdb SHARED IMPORTED)
     set_target_properties(tinyvdb PROPERTIES
-        IMPORTED_LOCATION "${TINYVDB_LIB}"
         INTERFACE_INCLUDE_DIRECTORIES "${PACKAGE_PREFIX_DIR}/include/MayaFlux/thirdparty/tinyvdb"
     )
     if(WIN32)
+        set_target_properties(tinyvdb PROPERTIES
+            IMPORTED_LOCATION "${PACKAGE_PREFIX_DIR}/bin/MayaFlux_tinyvdb.dll"
+            IMPORTED_IMPLIB   "${_MAYAFLUX_LIBDIR}/MayaFlux_tinyvdb.lib"
+        )
         target_link_libraries(tinyvdb INTERFACE miniz::miniz)
     else()
+        set_target_properties(tinyvdb PROPERTIES
+            IMPORTED_LOCATION "${_MAYAFLUX_LIBDIR}/${CMAKE_SHARED_LIBRARY_PREFIX}MayaFlux_tinyvdb${CMAKE_SHARED_LIBRARY_SUFFIX}"
+        )
         target_link_libraries(tinyvdb INTERFACE PkgConfig::MINIZ)
     endif()
 endif()
