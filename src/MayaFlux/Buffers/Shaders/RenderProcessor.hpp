@@ -43,7 +43,7 @@ struct DestinationView {
     std::optional<Kinesis::ViewTransform> transform;
     std::function<Kinesis::ViewTransform(glm::uvec2)> source;
     bool enable_depth { true };
-    Portal::Graphics::CullMode cull { Portal::Graphics::CullMode::BACK };
+    std::optional<Portal::Graphics::CullMode> cull;
 };
 
 /**
@@ -356,25 +356,24 @@ public:
      *        False leaves depth state untouched, which is what volume
      *        proxy geometry wants: a box that writes depth occludes every
      *        later volume drawn at the same geometry.
-     * @param cull Face culling mode. BACK suits opaque geometry. Volume
-     *        rendering rasterises back faces so the entry clip works from
-     *        inside the bounds.
+     * @param cull Face culling mode to set with the view. Without one the mode
+     *        stays as the render config or set_cull_mode left it.
      */
     void set_view_transform(
         const Kinesis::ViewTransform& vt,
         bool enable_depth = true,
-        Portal::Graphics::CullMode cull = Portal::Graphics::CullMode::BACK);
+        std::optional<Portal::Graphics::CullMode> cull = std::nullopt);
 
     /**
      * @brief Set dynamic view transform source (evaluated every frame)
      * @param fn Callable returning ViewTransform, invoked each execute_shader
      * @param enable_depth Enable the depth test if it is not already on.
-     * @param cull Face culling mode.
+     * @param cull Face culling mode to set with the view, or none to leave it.
      */
     void set_view_transform_source(
         std::function<Kinesis::ViewTransform()> fn,
         bool enable_depth = true,
-        Portal::Graphics::CullMode cull = Portal::Graphics::CullMode::BACK);
+        std::optional<Portal::Graphics::CullMode> cull = std::nullopt);
 
     /**
      * @brief Draw every destination from an owned viewpoint, each with the aspect of its own size.
@@ -385,12 +384,12 @@ public:
      *
      * @param view The viewpoint.
      * @param enable_depth Enable the depth test if it is not already on.
-     * @param cull Face culling mode.
+     * @param cull Face culling mode to set with the view, or none to leave it.
      */
     void set_view_cell(
         const std::shared_ptr<Memory::OwnedCell<Kinesis::Viewpoint>>& view,
         bool enable_depth = true,
-        Portal::Graphics::CullMode cull = Portal::Graphics::CullMode::BACK);
+        std::optional<Portal::Graphics::CullMode> cull = std::nullopt);
 
     /**
      * @brief Say that this processor's view is not for others to replace.
