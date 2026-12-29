@@ -32,8 +32,19 @@ namespace internal {
     /** @brief Every object state() keeps, in the order they were made. */
     [[nodiscard]] MAYAFLUX_ARENA_API std::vector<HeldState> held_states();
 
+    /** @brief Every object the persistent store holds, in the order they were stored, once for each time. */
+    [[nodiscard]] MAYAFLUX_ARENA_API std::vector<std::shared_ptr<void>> held_objects();
+
     /**
-     * @brief Release every reference the persistent store holds, then every state object, newest first.
+     * @brief Release these objects, stored or kept by state(), and no others.
+     *
+     * Stored ones go first, then states, newest first in each. An object stored more often than it
+     * is listed keeps its earlier references. One that is not held is ignored.
+     */
+    MAYAFLUX_ARENA_API void release_held(std::span<const std::shared_ptr<void>> objects);
+
+    /**
+     * @brief Release every reference the persistent store holds, then every state object, newest first in each.
      *
      * Destructors run here, so call it while the code that made the objects,
      * including JIT code, is still loaded.
