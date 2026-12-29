@@ -1286,7 +1286,7 @@ Kakshya::MeshData generate_revolution(
         glm::vec2 after = profile_fn(glm::min(t + k_step, 1.0F));
         if (glm::length(after - before) < k_still) {
             before = profile[pi > 0 ? pi - 1 : 0];
-            after = profile[std::min(pi + 1, profile_segs)];
+            after = profile[std::min<uint32_t>(pi + 1, profile_segs)];
         }
         const glm::vec2 along = after - before;
 
