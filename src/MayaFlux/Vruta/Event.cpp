@@ -26,9 +26,7 @@ Event::Event(Event&& other) noexcept
 Event& Event::operator=(Event&& other) noexcept
 {
     if (this != &other) {
-        if (m_handle && m_handle.address())
-            m_handle.destroy();
-
+        release();
         m_handle = std::exchange(other.m_handle, {});
     }
     return *this;
@@ -36,8 +34,14 @@ Event& Event::operator=(Event&& other) noexcept
 
 Event::~Event()
 {
-    if (m_handle && m_handle.address())
-        m_handle.destroy();
+    release();
+}
+
+void Event::release() noexcept
+{
+    if (const auto frame = std::exchange(m_handle, {})) {
+        frame.promise().let_go();
+    }
 }
 
 ProcessingToken Event::get_processing_token() const
@@ -80,7 +84,7 @@ void* Event::get_state_impl_raw(const std::string& key)
 void Event::resume()
 {
     if (m_handle && !m_handle.done()) {
-        m_handle.resume();
+        m_handle.promise().step();
     }
 }
 

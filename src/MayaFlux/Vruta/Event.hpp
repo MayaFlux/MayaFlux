@@ -62,9 +62,8 @@ public:
     /**
      * @brief Destructor
      *
-     * Destroys the Event routine and releases its reference to the
-     * underlying coroutine. If this is the last reference, the
-     * coroutine frame is destroyed.
+     * Destroys the coroutine. A handler that releases its own Event finishes
+     * the step it is in first.
      */
     virtual ~Event();
 
@@ -225,6 +224,8 @@ protected:
     }
 
 private:
+    void release() noexcept;
+
     std::coroutine_handle<promise_type> m_handle;
 };
 

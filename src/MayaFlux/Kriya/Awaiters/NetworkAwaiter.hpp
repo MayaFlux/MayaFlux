@@ -59,7 +59,12 @@ public:
      * @brief Suspend the coroutine and register with the source
      * @param handle Type-erased coroutine handle
      */
-    void await_suspend(std::coroutine_handle<> handle);
+    template <typename Promise>
+    void await_suspend(std::coroutine_handle<Promise> handle)
+    {
+        hold(handle);
+        suspend();
+    }
 
     /**
      * @brief Return the received message on resume
@@ -88,6 +93,8 @@ public:
     [[nodiscard]] bool filter_matches(const void*) const override { return true; }
 
 private:
+    void suspend();
+
     Vruta::NetworkSource& m_source;
     Core::NetworkMessage m_result;
 

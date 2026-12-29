@@ -551,6 +551,25 @@ struct MAYAFLUX_API event_promise : public routine_promise<Event> {
 
     DelayContext active_delay_context { DelayContext::EVENT_BASED };
 
+    /** @brief Run the handler until it suspends or ends. It stays whole until then, whatever happens to its Event. */
+    void step()
+    {
+        ++holders;
+        std::coroutine_handle<event_promise>::from_promise(*this).resume();
+        let_go();
+    }
+
+    /** @brief Give up one hold on the coroutine. The last one destroys it. */
+    void let_go()
+    {
+        if (--holders == 0) {
+            std::coroutine_handle<event_promise>::from_promise(*this).destroy();
+        }
+    }
+
+    /** @brief The Event, and the step being run. */
+    uint32_t holders { 1 };
+
     /**
      * @brief Transfer ownership of a NetworkSource to this coroutine frame.
      * @param source Source to keep alive for the coroutine's lifetime.
