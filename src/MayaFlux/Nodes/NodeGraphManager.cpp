@@ -57,6 +57,7 @@ void NodeGraphManager::add_to_root(const std::shared_ptr<Node>& node,
 
     if (token == ProcessingToken::VISUAL_RATE) {
         node->set_gpu_compatible(true);
+        node->refresh_timing();
     }
 
     auto& root = get_root_node(token, channel);

@@ -53,6 +53,11 @@ void Impulse::set_frequency(float frequency)
     update_phase_increment(frequency);
 }
 
+void Impulse::refresh_timing()
+{
+    update_phase_increment(m_frequency);
+}
+
 void Impulse::update_phase_increment(double frequency)
 {
     m_phase_inc = frequency / (double)m_timing_rate;
@@ -127,7 +132,7 @@ double Impulse::process_sample(double input)
 
     m_phase += m_phase_inc;
     if (m_phase >= 1.0) {
-        m_phase -= 1.0;
+        m_phase -= std::floor(m_phase);
     }
 
     m_last_output = output;

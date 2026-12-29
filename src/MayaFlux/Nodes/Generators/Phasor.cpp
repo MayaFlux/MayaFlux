@@ -57,6 +57,11 @@ void Phasor::set_frequency(float frequency)
     update_phase_increment(frequency);
 }
 
+void Phasor::refresh_timing()
+{
+    update_phase_increment(m_frequency);
+}
+
 void Phasor::update_phase_increment(double frequency)
 {
     m_phase_inc = frequency / (double)m_timing_rate;
@@ -121,7 +126,7 @@ double Phasor::process_sample(double input)
 
     m_phase += m_phase_inc;
     if (m_phase >= 1.0) {
-        m_phase -= 1.0;
+        m_phase -= std::floor(m_phase);
         m_phase_wrapped = true;
     }
 

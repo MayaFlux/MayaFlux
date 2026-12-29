@@ -435,6 +435,14 @@ public:
     void set_frame_rate(uint32_t frame_rate) { m_frame_rate = frame_rate; }
     [[nodiscard]] uint32_t get_frame_rate() const { return m_frame_rate; }
 
+    /**
+     * @brief Work out again whatever this node derives from the rate it runs at
+     *
+     * The graph calls it when it puts a node on the frame clock. Code that runs a node
+     * itself calls it after changing the node's rates. Nothing by default.
+     */
+    virtual void refresh_timing() { }
+
 protected:
     /**
      * @brief Notifies all registered callbacks with the current context
