@@ -61,13 +61,23 @@ void NetworkAudioProcessor::processing_function(const std::shared_ptr<Buffer>& b
         buffer->clear();
     }
 
+    const uint32_t channel = audio_buffer->get_channel_id();
+    if (m_driven_channel == channel) {
+        m_driven_channel.reset();
+        if (m_network->is_processed_this_cycle()) {
+            m_network->request_reset_from_channel(channel);
+        }
+    }
+
+    bool driven = false;
     if (!m_network->is_processed_this_cycle()) {
         if (m_network->is_processing()) {
             return;
         }
 
-        m_self_processing = true;
-        m_network->add_channel_usage(audio_buffer->get_channel_id());
+        driven = true;
+        m_driven_channel = channel;
+        m_network->add_channel_usage(channel);
         m_network->mark_processing(true);
         m_network->process_batch(audio_buffer->get_num_samples());
         m_network->mark_processing(false);
@@ -85,8 +95,7 @@ void NetworkAudioProcessor::processing_function(const std::shared_ptr<Buffer>& b
     const auto scale = static_cast<double>(m_mix);
     const size_t copy_size = std::min(buffer_data.size(), network_data.size());
 
-    if (m_self_processing && m_network->needs_channel_routing()) {
-        const uint32_t channel = audio_buffer->get_channel_id();
+    if (driven && m_network->needs_channel_routing()) {
         const auto& routing = m_network->get_routing_state();
         for (size_t i = 0; i < copy_size; ++i) {
             buffer_data[i] += network_data[i] * scale * routing.weight_at(channel, i);
@@ -99,11 +108,6 @@ void NetworkAudioProcessor::processing_function(const std::shared_ptr<Buffer>& b
         for (size_t i = 0; i < copy_size; ++i) {
             buffer_data[i] += network_data[i] * scale;
         }
-    }
-
-    if (m_self_processing) {
-        m_self_processing = false;
-        m_network->request_reset_from_channel(audio_buffer->get_channel_id());
     }
 }
 
