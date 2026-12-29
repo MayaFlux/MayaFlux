@@ -556,8 +556,8 @@ void Reflow<Frame>::stop()
         return;
     }
     m_routine->set_should_terminate(true);
-    if (m_scheduler) {
-        m_scheduler->cancel_task(m_routine);
+    if (const auto scheduler = m_scheduler.lock()) {
+        scheduler->cancel_task(m_routine);
     }
     m_routine.reset();
 }

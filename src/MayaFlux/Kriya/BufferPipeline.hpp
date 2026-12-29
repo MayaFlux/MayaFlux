@@ -577,7 +577,7 @@ private:
     std::shared_ptr<Vruta::Routine> m_routine;
     std::shared_ptr<Buffers::BufferManager> m_buffer_manager;
     std::shared_ptr<IO::IOManager> m_io_manager;
-    std::shared_ptr<Vruta::TaskScheduler> m_scheduler;
+    std::weak_ptr<Vruta::TaskScheduler> m_scheduler; ///< Weak, since its tasks hold this
 
     std::vector<BufferOperation> m_operations;
     std::vector<DataState> m_data_states;

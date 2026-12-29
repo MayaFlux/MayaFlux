@@ -354,7 +354,7 @@ private:
     std::atomic<uint64_t> m_holds { 0 };
     std::atomic<uint64_t> m_failures { 0 };
 
-    std::shared_ptr<Vruta::TaskScheduler> m_scheduler;
+    std::weak_ptr<Vruta::TaskScheduler> m_scheduler; ///< Weak, since its task holds this
     std::shared_ptr<Vruta::Routine> m_routine;
 };
 

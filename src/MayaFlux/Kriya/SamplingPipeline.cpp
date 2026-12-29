@@ -65,7 +65,7 @@ SamplingPipeline::SamplingPipeline(
     m_capture = CaptureBuilder(m_buffer);
     m_capture.on_capture_processing().for_cycles(1);
 
-    m_pipeline = BufferPipeline::create(m_scheduler);
+    m_pipeline = BufferPipeline::create(scheduler);
     m_pipeline->m_output = m_buffer;
 }
 
@@ -191,11 +191,12 @@ void SamplingPipeline::play_continuous(size_t index, Kakshya::StreamSlice slice)
 
 void SamplingPipeline::hold_until_silent()
 {
-    if (!m_kept || m_watched->exchange(true)) {
+    const auto scheduler = m_scheduler.lock();
+    if (!scheduler || !m_kept || m_watched->exchange(true)) {
         return;
     }
-    m_scheduler->add_task(
-        std::make_shared<Vruta::SoundRoutine>(until_silent(m_processor, m_pipeline, m_watched, m_scheduler->get_current_buffer_cycle())),
+    scheduler->add_task(
+        std::make_shared<Vruta::SoundRoutine>(until_silent(m_processor, m_pipeline, m_watched, scheduler->get_current_buffer_cycle())),
         { .subject = shared_from_this() });
 }
 

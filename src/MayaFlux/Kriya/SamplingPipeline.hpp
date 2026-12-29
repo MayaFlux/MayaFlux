@@ -351,7 +351,7 @@ private:
     std::shared_ptr<Buffers::AudioBuffer> m_buffer;
     std::shared_ptr<Buffers::StreamSliceProcessor> m_processor;
     Buffers::BufferManager& m_mgr;
-    std::shared_ptr<Vruta::TaskScheduler> m_scheduler;
+    std::weak_ptr<Vruta::TaskScheduler> m_scheduler; ///< Weak, since its tasks hold this
     uint32_t m_channel;
     uint32_t m_buf_size;
 

@@ -438,7 +438,7 @@ private:
     static Vruta::GraphicsRoutine attend(std::shared_ptr<State> state);
 
     std::shared_ptr<Buffers::BufferManager> m_buffer_manager;
-    std::shared_ptr<Vruta::TaskScheduler> m_scheduler;
+    std::weak_ptr<Vruta::TaskScheduler> m_scheduler; ///< Weak, since its tasks hold this
     std::vector<std::shared_ptr<Buffers::AudioBuffer>> m_sources;
     std::vector<uint32_t> m_channels;
     [[nodiscard]] Cut& voiced_cut(size_t cut) const;

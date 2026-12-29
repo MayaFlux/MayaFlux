@@ -62,7 +62,7 @@ BufferPipeline& BufferPipeline::with_lifecycle(
 
 void BufferPipeline::execute_buffer_rate(uint64_t max_cycles)
 {
-    if (!m_scheduler) {
+    if (m_scheduler.expired()) {
         error<std::runtime_error>(Journal::Component::Kriya,
             Journal::Context::CoroutineScheduling,
             std::source_location::current(),
@@ -81,7 +81,7 @@ void BufferPipeline::execute_buffer_rate(uint64_t max_cycles)
 
 void BufferPipeline::execute_frame_rate(uint64_t max_cycles, uint64_t frames_per_operation)
 {
-    if (!m_scheduler) {
+    if (m_scheduler.expired()) {
         error<std::runtime_error>(Journal::Component::Kriya,
             Journal::Context::CoroutineScheduling,
             std::source_location::current(),
@@ -100,7 +100,7 @@ void BufferPipeline::execute_frame_rate(uint64_t max_cycles, uint64_t frames_per
 
 void BufferPipeline::execute_once()
 {
-    if (!m_scheduler) {
+    if (m_scheduler.expired()) {
         error<std::runtime_error>(Journal::Component::Kriya,
             Journal::Context::CoroutineScheduling,
             std::source_location::current(),
@@ -113,7 +113,7 @@ void BufferPipeline::execute_once()
 
 void BufferPipeline::execute_for_cycles(uint64_t cycles)
 {
-    if (!m_scheduler) {
+    if (m_scheduler.expired()) {
         error<std::runtime_error>(Journal::Component::Kriya,
             Journal::Context::CoroutineScheduling,
             std::source_location::current(),
@@ -139,7 +139,7 @@ void BufferPipeline::execute_scheduled(
     uint64_t max_cycles,
     uint64_t samples_per_operation)
 {
-    if (!m_scheduler) {
+    if (m_scheduler.expired()) {
         error<std::runtime_error>(Journal::Component::Kriya,
             Journal::Context::CoroutineScheduling,
             std::source_location::current(),
@@ -161,15 +161,16 @@ void BufferPipeline::execute_scheduled_at_rate(
     uint32_t max_cycles,
     double seconds_per_operation)
 {
-    if (!m_scheduler) {
+    if (m_scheduler.expired()) {
         error<std::runtime_error>(Journal::Component::Kriya,
             Journal::Context::CoroutineScheduling,
             std::source_location::current(),
             "Pipeline must have scheduler for scheduled execution");
     }
 
-    uint64_t samples = m_scheduler->seconds_to_samples(seconds_per_operation);
-    execute_scheduled(max_cycles, samples);
+    if (const auto scheduler = m_scheduler.lock()) {
+        execute_scheduled(max_cycles, scheduler->seconds_to_samples(seconds_per_operation));
+    }
 }
 
 void BufferPipeline::end()
@@ -186,8 +187,8 @@ void BufferPipeline::end()
 
     const bool running = routine->is_active() && run && !run->finished.exchange(true);
 
-    if (m_scheduler) {
-        m_scheduler->cancel_task(routine);
+    if (const auto scheduler = m_scheduler.lock()) {
+        scheduler->cancel_task(routine);
     }
 
     if (running) {
@@ -210,7 +211,9 @@ void BufferPipeline::launch(const std::shared_ptr<Vruta::Routine>& routine)
             ended->finish_run(*run);
         }
     });
-    m_scheduler->add_task(routine, { .subject = held_by_tasks() });
+    if (const auto scheduler = m_scheduler.lock()) {
+        scheduler->add_task(routine, { .subject = held_by_tasks() });
+    }
 }
 
 std::shared_ptr<void> BufferPipeline::held_by_tasks()
@@ -221,8 +224,8 @@ std::shared_ptr<void> BufferPipeline::held_by_tasks()
 
 void BufferPipeline::leave(const Run& run)
 {
-    if (m_scheduler) {
-        m_scheduler->cancel_task(run.routine.lock());
+    if (const auto scheduler = m_scheduler.lock()) {
+        scheduler->cancel_task(run.routine.lock());
     }
 }
 
@@ -235,7 +238,7 @@ void BufferPipeline::silence_output()
 
 bool BufferPipeline::is_running() const
 {
-    return m_routine && m_routine->is_active() && !m_routine->get_should_terminate() && m_run && !m_run->finished.load();
+    return !m_scheduler.expired() && m_routine && m_routine->is_active() && !m_routine->get_should_terminate() && m_run && !m_run->finished.load();
 }
 
 void BufferPipeline::begin_run(bool is_branch)

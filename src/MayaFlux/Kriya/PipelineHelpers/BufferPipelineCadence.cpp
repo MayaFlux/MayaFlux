@@ -257,7 +257,8 @@ struct BufferPipeline::CaptureQueues {
 
 void BufferPipeline::execute_capture_to_frame(uint64_t max_cycles)
 {
-    if (!m_scheduler) {
+    const auto scheduler = m_scheduler.lock();
+    if (!scheduler) {
         error<std::runtime_error>(Journal::Component::Kriya, Journal::Context::CoroutineScheduling,
             std::source_location::current(), "Pipeline requires scheduler for execution");
     }
@@ -320,7 +321,7 @@ void BufferPipeline::execute_capture_to_frame(uint64_t max_cycles)
     m_capture_routine = capture;
 
     launch(process);
-    m_scheduler->add_task(std::move(capture), { .subject = held_by_tasks() });
+    scheduler->add_task(std::move(capture), { .subject = held_by_tasks() });
 }
 
 uint64_t BufferPipeline::dropped_samples() const
@@ -342,8 +343,8 @@ std::vector<std::pair<uint64_t, uint64_t>> BufferPipeline::capture_stretches(siz
 
 void BufferPipeline::stop_capture()
 {
-    if (m_capture_routine && m_scheduler) {
-        m_scheduler->cancel_task(m_capture_routine);
+    if (const auto scheduler = m_scheduler.lock(); scheduler && m_capture_routine) {
+        scheduler->cancel_task(m_capture_routine);
     }
     m_capture_routine.reset();
 }
