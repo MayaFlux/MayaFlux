@@ -109,6 +109,7 @@ public:
      * @param frequency New frequency in Hz
      *
      * Updates the generator's frequency, which controls how often impulses occur.
+     * At 0 or below none do.
      */
     void set_frequency(float frequency) override;
 

@@ -60,7 +60,7 @@ void Impulse::refresh_timing()
 
 void Impulse::update_phase_increment(double frequency)
 {
-    m_phase_inc = frequency / (double)m_timing_rate;
+    m_phase_inc = std::max<double>(frequency, 0.0) / (double)m_timing_rate;
 }
 
 void Impulse::set_frequency_modulator(const std::shared_ptr<Node>& modulator)
