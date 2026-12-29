@@ -30,6 +30,7 @@ SamplingPipeline::SamplingPipeline(
     m_capture.on_capture_processing().for_cycles(1);
 
     m_pipeline = BufferPipeline::create(m_scheduler);
+    m_pipeline->m_output = m_buffer;
 }
 
 SamplingPipeline::~SamplingPipeline()
@@ -80,10 +81,6 @@ void SamplingPipeline::build_for(uint64_t milliseconds)
     const uint64_t cycles = Vruta::seconds_to_blocks(
         seconds, m_mgr.get_sample_rate(), m_mgr.get_buffer_size(Buffers::ProcessingToken::AUDIO_BACKEND));
 
-    m_pipeline->on_complete([this] {
-        std::ranges::fill(m_buffer->get_data(), 0.0);
-    });
-
     m_pipeline->execute_buffer_rate(cycles);
 
     m_built = true;
@@ -101,10 +98,6 @@ void SamplingPipeline::rebuild_for(uint64_t milliseconds)
     const double seconds = static_cast<double>(milliseconds) / 1000.0;
     const uint64_t cycles = Vruta::seconds_to_blocks(
         seconds, m_mgr.get_sample_rate(), m_mgr.get_buffer_size(Buffers::ProcessingToken::AUDIO_BACKEND));
-
-    m_pipeline->on_complete([this] {
-        std::ranges::fill(m_buffer->get_data(), 0.0);
-    });
 
     m_pipeline->execute_buffer_rate(cycles);
 }

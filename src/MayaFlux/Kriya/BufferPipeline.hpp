@@ -539,6 +539,7 @@ public:
 
 private:
     friend class Earshot;
+    friend class SamplingPipeline;
 
     enum class DataState : uint8_t {
         EMPTY, ///< No data available
@@ -554,21 +555,15 @@ private:
         uint64_t samples_per_operation;
     };
 
-    /** @brief One execution: what keeps the pipeline alive for it, and whether its end was reported. */
+    /** @brief One execution: the routine that runs it, and whether its end was reported. */
     struct Run {
-        std::shared_ptr<BufferPipeline> self;
+        std::weak_ptr<Vruta::Routine> routine;
         bool is_branch { false };
         std::atomic<bool> finished { false };
-        std::atomic<bool> released { false };
-
-        /** @brief Hand over the reference to the pipeline, to the first caller only. */
-        [[nodiscard]] std::shared_ptr<BufferPipeline> release()
-        {
-            return released.exchange(true) ? nullptr : std::move(self);
-        }
     };
 
     std::shared_ptr<Run> m_run;
+    std::shared_ptr<Buffers::AudioBuffer> m_output; ///< Left silent when a run ends
     std::shared_ptr<Vruta::Routine> m_routine;
     std::shared_ptr<Buffers::BufferManager> m_buffer_manager;
     std::shared_ptr<IO::IOManager> m_io_manager;
@@ -632,6 +627,14 @@ private:
 
     void begin_run(bool is_branch = false);
     void finish_run(Run& run);
+
+    /** @brief Schedule the routine of the current run, whose task holds this pipeline. */
+    void launch(const std::shared_ptr<Vruta::Routine>& routine);
+
+    /** @brief Take the task of an ended run off the scheduler. */
+    void leave(const Run& run);
+
+    void silence_output();
     static void report_failure(std::string_view reason);
     [[nodiscard]] bool has_pending_writes() const;
     [[nodiscard]] bool awaits_last_write(const std::shared_ptr<Run>& run) const;

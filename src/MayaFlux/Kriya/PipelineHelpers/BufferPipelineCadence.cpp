@@ -317,11 +317,10 @@ void BufferPipeline::execute_capture_to_frame(uint64_t max_cycles)
     auto process = std::make_shared<Vruta::GraphicsRoutine>(process_from_queues(m_max_cycles, m_continuous_execution));
     auto capture = std::make_shared<Vruta::SoundRoutine>(capture_into_queues(m_capture_queues, m_scheduler));
 
-    m_routine = process;
     m_capture_routine = capture;
 
-    m_scheduler->add_task(std::move(process));
-    m_scheduler->add_task(std::move(capture));
+    launch(process);
+    m_scheduler->add_task(std::move(capture), { .subject = shared_from_this() });
 }
 
 uint64_t BufferPipeline::dropped_samples() const
@@ -476,7 +475,7 @@ Vruta::GraphicsRoutine BufferPipeline::process_from_queues(uint64_t max_cycles, 
         co_await FrameDelay { .frames_to_wait = 1 };
     }
 
-    const auto released = run->release();
+    leave(*run);
 }
 
 }

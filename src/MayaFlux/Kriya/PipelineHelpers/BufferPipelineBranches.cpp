@@ -34,7 +34,7 @@ std::shared_ptr<Vruta::SoundRoutine> BufferPipeline::dispatch_branch_async(Branc
     auto branch_routine = branch.pipeline->execute_internal(1, branch.samples_per_operation);
 
     auto task = std::make_shared<Vruta::SoundRoutine>(std::move(branch_routine));
-    m_scheduler->add_task(task);
+    branch.pipeline->launch(task);
 
     m_branch_tasks.push_back(task);
 
@@ -50,7 +50,7 @@ std::shared_ptr<Vruta::GraphicsRoutine> BufferPipeline::dispatch_frame_branch(Br
 
     auto task = std::make_shared<Vruta::GraphicsRoutine>(
         branch.pipeline->execute_frame_internal(1, branch.samples_per_operation));
-    m_scheduler->add_task(task);
+    branch.pipeline->launch(task);
 
     m_branch_tasks.push_back(task);
 

@@ -76,11 +76,7 @@ void BufferPipeline::execute_buffer_rate(uint64_t max_cycles)
     m_max_cycles = max_cycles;
 
     begin_run();
-    auto routine = std::make_shared<Vruta::SoundRoutine>(
-        execute_internal(max_cycles, 0));
-
-    m_routine = routine;
-    m_scheduler->add_task(std::move(routine));
+    launch(std::make_shared<Vruta::SoundRoutine>(execute_internal(max_cycles, 0)));
 }
 
 void BufferPipeline::execute_frame_rate(uint64_t max_cycles, uint64_t frames_per_operation)
@@ -99,11 +95,7 @@ void BufferPipeline::execute_frame_rate(uint64_t max_cycles, uint64_t frames_per
     m_max_cycles = max_cycles;
 
     begin_run();
-    auto routine = std::make_shared<Vruta::GraphicsRoutine>(
-        execute_frame_internal(max_cycles, frames_per_operation));
-
-    m_routine = routine;
-    m_scheduler->add_task(std::move(routine));
+    launch(std::make_shared<Vruta::GraphicsRoutine>(execute_frame_internal(max_cycles, frames_per_operation)));
 }
 
 void BufferPipeline::execute_once()
@@ -116,10 +108,7 @@ void BufferPipeline::execute_once()
     }
     m_max_cycles = 1;
     begin_run();
-    auto routine = std::make_shared<Vruta::SoundRoutine>(
-        execute_internal(1, 0));
-    m_routine = routine;
-    m_scheduler->add_task(std::move(routine));
+    launch(std::make_shared<Vruta::SoundRoutine>(execute_internal(1, 0)));
 }
 
 void BufferPipeline::execute_for_cycles(uint64_t cycles)
@@ -137,10 +126,7 @@ void BufferPipeline::execute_for_cycles(uint64_t cycles)
     }
     m_max_cycles = cycles;
     begin_run();
-    auto routine = std::make_shared<Vruta::SoundRoutine>(
-        execute_internal(cycles, 0));
-    m_routine = routine;
-    m_scheduler->add_task(std::move(routine));
+    launch(std::make_shared<Vruta::SoundRoutine>(execute_internal(cycles, 0)));
 }
 
 void BufferPipeline::execute_continuous()
@@ -168,11 +154,7 @@ void BufferPipeline::execute_scheduled(
     m_max_cycles = max_cycles;
 
     begin_run();
-    auto routine = std::make_shared<Vruta::SoundRoutine>(
-        execute_internal(max_cycles, samples_per_operation));
-
-    m_routine = routine;
-    m_scheduler->add_task(std::move(routine));
+    launch(std::make_shared<Vruta::SoundRoutine>(execute_internal(max_cycles, samples_per_operation)));
 }
 
 void BufferPipeline::execute_scheduled_at_rate(
@@ -197,7 +179,6 @@ void BufferPipeline::end()
 
     const auto routine = std::move(m_routine);
     const auto run = m_run;
-    const auto self = run ? run->release() : nullptr;
 
     if (!routine) {
         return;
@@ -209,20 +190,51 @@ void BufferPipeline::end()
         m_scheduler->cancel_task(routine);
     }
 
-    if (running && m_on_complete) {
-        m_on_complete();
+    if (running) {
+        silence_output();
+        if (m_on_complete) {
+            m_on_complete();
+        }
+    }
+}
+
+void BufferPipeline::launch(const std::shared_ptr<Vruta::Routine>& routine)
+{
+    m_routine = routine;
+    m_run->routine = routine;
+    routine->on_complete([pipeline = weak_from_this(), run = m_run] {
+        if (const auto ended = pipeline.lock()) {
+            if (run == ended->m_run) {
+                ended->silence_output();
+            }
+            ended->finish_run(*run);
+        }
+    });
+    m_scheduler->add_task(routine, { .subject = shared_from_this() });
+}
+
+void BufferPipeline::leave(const Run& run)
+{
+    if (m_scheduler) {
+        m_scheduler->cancel_task(run.routine.lock());
+    }
+}
+
+void BufferPipeline::silence_output()
+{
+    if (m_output) {
+        std::ranges::fill(m_output->get_data(), 0.0);
     }
 }
 
 bool BufferPipeline::is_running() const
 {
-    return m_routine && m_routine->is_active() && m_run && !m_run->finished.load();
+    return m_routine && m_routine->is_active() && !m_routine->get_should_terminate() && m_run && !m_run->finished.load();
 }
 
 void BufferPipeline::begin_run(bool is_branch)
 {
     auto run = std::make_shared<Run>();
-    run->self = shared_from_this();
     run->is_branch = is_branch;
     m_run = std::move(run);
 }

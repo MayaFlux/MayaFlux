@@ -204,7 +204,7 @@ Vruta::SoundRoutine BufferPipeline::execute_phased(uint64_t max_cycles, uint64_t
         co_await BufferDelay { 1 };
     }
 
-    const auto released = run->release();
+    leave(*run);
 }
 
 Vruta::SoundRoutine BufferPipeline::execute_streaming(uint64_t max_cycles, uint64_t samples_per_operation)
@@ -294,7 +294,7 @@ Vruta::SoundRoutine BufferPipeline::execute_streaming(uint64_t max_cycles, uint6
         co_await BufferDelay { 1 };
     }
 
-    const auto released = run->release();
+    leave(*run);
 }
 
 Vruta::GraphicsRoutine BufferPipeline::execute_frame_phased(uint64_t max_cycles, uint64_t frames_per_operation)
@@ -391,7 +391,7 @@ Vruta::GraphicsRoutine BufferPipeline::execute_frame_phased(uint64_t max_cycles,
         co_await FrameDelay { .frames_to_wait = 1 };
     }
 
-    const auto released = run->release();
+    leave(*run);
 }
 
 Vruta::GraphicsRoutine BufferPipeline::execute_frame_streaming(uint64_t max_cycles, uint64_t frames_per_operation)
@@ -477,7 +477,7 @@ Vruta::GraphicsRoutine BufferPipeline::execute_frame_streaming(uint64_t max_cycl
         co_await FrameDelay { .frames_to_wait = 1 };
     }
 
-    const auto released = run->release();
+    leave(*run);
 }
 
 Vruta::GraphicsRoutine BufferPipeline::execute_frame_internal(uint64_t max_cycles, uint64_t frames_per_operation)
