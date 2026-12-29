@@ -169,11 +169,13 @@ void MeshProcessor::upload_pending(const std::shared_ptr<MeshBuffer>& buf)
     if (buf->vertices_dirty()) {
         upload_vertices(buf);
         buf->clear_vertices_dirty();
+        buf->mark_content_dirty();
     }
 
     if (buf->indices_dirty()) {
         upload_indices(buf);
         buf->clear_indices_dirty();
+        buf->mark_content_dirty();
     }
 
     link_index_resources();

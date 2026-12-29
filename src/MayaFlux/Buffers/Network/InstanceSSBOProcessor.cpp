@@ -213,6 +213,7 @@ void InstanceSSBOProcessor::upload_indices(const std::shared_ptr<VKBuffer>& vert
     if (!std::ranges::equal(m_uploaded_indices, indices)) {
         upload_resizing(indices.data(), indices.size_bytes(), m_index_buffer, m_index_staging);
         m_uploaded_indices.assign(indices.begin(), indices.end());
+        vertex_buf->mark_content_dirty();
     }
 
     vertex_buf->set_index_resources(

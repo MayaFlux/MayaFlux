@@ -166,6 +166,7 @@ namespace {
 
         staging_buffer->note_use(timeline, value);
         target->note_use(timeline, value);
+        target->mark_content_dirty();
     }
 
 } // namespace
