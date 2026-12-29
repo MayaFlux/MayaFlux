@@ -8,6 +8,9 @@
 
 namespace MayaFlux::Nodes {
 
+uint32_t s_registered_sample_rate { 48000 };
+uint32_t s_registered_frame_rate { 60 };
+
 namespace {
     const std::vector<std::shared_ptr<Node>> empty {};
 
@@ -40,6 +43,8 @@ NodeGraphManager::NodeGraphManager(uint32_t sample_rate, uint32_t block_size, ui
     , m_registered_block_size(block_size)
     , m_registered_frame_rate(frame_rate)
 {
+    s_registered_sample_rate = sample_rate;
+    s_registered_frame_rate = frame_rate;
     ensure_root_exists(ProcessingToken::AUDIO_RATE, 0);
 }
 

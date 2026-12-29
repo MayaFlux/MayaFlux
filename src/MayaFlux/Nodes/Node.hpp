@@ -432,6 +432,10 @@ public:
 
     /**
      * @brief Set the sample rate. A node timed by its sample rate works its step out again.
+     *
+     * A node starts at s_registered_sample_rate. The modulators it holds keep the timing they
+     * have: put one on the clock of its carrier by registering it there, or set its rate by hand.
+     *
      * @param sample_rate Samples per second
      */
     void set_sample_rate(uint32_t sample_rate)
@@ -548,9 +552,9 @@ protected:
     */
     bool m_state_saved {};
 
-    uint32_t m_sample_rate { 48000 }; ///< Sample rate for audio processing, used for normalization
+    uint32_t m_sample_rate { s_registered_sample_rate }; ///< Sample rate for audio processing, used for normalization
 
-    uint32_t m_frame_rate { 60 }; ///< Frame rate for time-based processing, used for normalization
+    uint32_t m_frame_rate { s_registered_frame_rate }; ///< Frame rate for time-based processing, used for normalization
 
     uint32_t m_timing_rate { m_sample_rate }; ///< Current timing rate for the node, used for timing calculations (can be sample rate or frame rate)
 
