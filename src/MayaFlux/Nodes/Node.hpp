@@ -1,6 +1,7 @@
 #pragma once
 
 #include "GpuContext.hpp"
+#include "MayaFlux/Core/ProcessingTokens.hpp"
 #include "MayaFlux/Nodes/NodeUtils.hpp"
 
 /**
@@ -580,6 +581,9 @@ public:
      * engine to safely coordinate processing across multiple threads without data races.
      */
     std::atomic<NodeState> m_state { NodeState::INACTIVE };
+
+    /** @brief The token of the root this node was last added to, or none. RootNode keeps it. */
+    std::atomic<std::optional<ProcessingToken>> m_registered_token { std::nullopt };
 
     /**
      * @brief Counter tracking how many other nodes are using this node as a modulator

@@ -34,6 +34,7 @@ void RootNode::register_node(const std::shared_ptr<Node>& node)
 
     atomic_remove_flag(node->m_state, NodeState::ACTIVE);
     atomic_add_flag(node->m_state, NodeState::INACTIVE);
+    node->m_registered_token.store(m_token);
 
     enqueue_operation({ node, true });
 }
@@ -167,17 +168,21 @@ void RootNode::process_pending_operations()
         if (op.is_addition) {
             if (m_Nodes.end() == std::ranges::find(m_Nodes, op.node)) {
                 m_Nodes.push_back(op.node);
-                uint32_t state = op.node->m_state.load();
-                state &= ~static_cast<uint32_t>(NodeState::INACTIVE);
-                state |= static_cast<uint32_t>(NodeState::ACTIVE);
-                atomic_set_flag_strong(op.node->m_state, static_cast<NodeState>(state));
             }
+            uint32_t state = op.node->m_state.load();
+            state &= ~static_cast<uint32_t>(NodeState::INACTIVE);
+            state |= static_cast<uint32_t>(NodeState::ACTIVE);
+            atomic_set_flag_strong(op.node->m_state, static_cast<NodeState>(state));
+            op.node->m_registered_token.store(m_token);
         } else {
             auto it = std::ranges::find(m_Nodes, op.node);
             if (it != m_Nodes.end()) {
                 m_Nodes.erase(it);
             }
             op.node->reset_processed_state();
+            if (op.node->m_registered_token.load() == m_token) {
+                op.node->m_registered_token.store(std::nullopt);
+            }
             uint32_t state = op.node->m_state.load();
             state &= ~static_cast<uint32_t>(NodeState::PENDING_REMOVAL);
             state &= ~static_cast<uint32_t>(NodeState::ACTIVE);

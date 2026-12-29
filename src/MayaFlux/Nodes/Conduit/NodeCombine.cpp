@@ -84,13 +84,17 @@ void BinaryOpNode::initialize()
         switch (semantics) {
         case NodeBinaryOpSemantics::REPLACE:
             if (m_lhs) {
-                for (auto& channel : get_active_channels(m_lhs, 0)) {
-                    m_manager->remove_from_root(m_lhs, m_token, channel);
+                if (is_registered_with(m_lhs, m_token)) {
+                    for (auto& channel : get_active_channels(m_lhs, 0)) {
+                        m_manager->remove_from_root(m_lhs, m_token, channel);
+                    }
                 }
             }
             if (m_rhs) {
-                for (auto& channel : get_active_channels(m_rhs, 0)) {
-                    m_manager->remove_from_root(m_rhs, m_token, channel);
+                if (is_registered_with(m_rhs, m_token)) {
+                    for (auto& channel : get_active_channels(m_rhs, 0)) {
+                        m_manager->remove_from_root(m_rhs, m_token, channel);
+                    }
                 }
             }
             break;
@@ -266,6 +270,9 @@ namespace detail {
             return;
 
         for (const auto& input : inputs) {
+            if (!is_registered_with(input, token))
+                continue;
+
             for (auto ch : get_active_channels(input, 0))
                 manager.remove_from_root(input, token, ch);
         }
