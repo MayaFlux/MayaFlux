@@ -298,36 +298,6 @@ void PointCloudNetwork::update_vertex([[maybe_unused]] size_t index, [[maybe_unu
         "update_vertex is not supported; use get_vertices/set_vertices");
 }
 
-void PointCloudNetwork::set_connection_radius(float radius)
-{
-    set({ .connection_radius = radius });
-}
-
-void PointCloudNetwork::set_k_neighbors(size_t k)
-{
-    set({ .k_neighbors = static_cast<double>(k) });
-}
-
-void PointCloudNetwork::set_line_thickness(float thickness)
-{
-    set({ .line_thickness = thickness });
-}
-
-void PointCloudNetwork::set_line_color(const glm::vec4& color)
-{
-    set({ .line_color = color });
-}
-
-void PointCloudNetwork::set_samples_per_segment(size_t samples)
-{
-    set({ .samples_per_segment = static_cast<double>(samples) });
-}
-
-void PointCloudNetwork::set_tension(double tension)
-{
-    set({ .tension = tension });
-}
-
 void PointCloudNetwork::apply_controls()
 {
     auto* topology = dynamic_cast<TopologyOperator*>(m_operator.get());

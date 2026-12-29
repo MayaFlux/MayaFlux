@@ -68,12 +68,6 @@ void WalkOperator::process(float /*frames*/)
     }
 }
 
-void WalkOperator::set_every_n_blocks(uint32_t every_n_blocks) noexcept
-{
-    m_controls.every_n_blocks.settle();
-    apply_every_n_blocks(every_n_blocks);
-}
-
 void WalkOperator::apply_every_n_blocks(uint32_t every_n_blocks) noexcept
 {
     m_every_n_blocks.store(every_n_blocks, std::memory_order_relaxed);

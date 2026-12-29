@@ -362,24 +362,12 @@ std::optional<double> PathOperator::query_state(std::string_view query) const
 // Path Configuration
 //-----------------------------------------------------------------------------
 
-void PathOperator::set_samples_per_segment(Eigen::Index samples)
-{
-    m_controls.samples_per_segment.settle();
-    apply_samples_per_segment(samples);
-}
-
 void PathOperator::apply_samples_per_segment(Eigen::Index samples)
 {
     m_default_samples_per_segment = samples;
     for (auto& path : m_paths) {
         path->set_samples_per_segment(samples);
     }
-}
-
-void PathOperator::set_tension(double tension)
-{
-    m_controls.tension.settle();
-    apply_tension(tension);
 }
 
 void PathOperator::apply_tension(double tension)
@@ -389,24 +377,12 @@ void PathOperator::apply_tension(double tension)
     }
 }
 
-void PathOperator::set_global_thickness(float thickness)
-{
-    m_controls.thickness.settle();
-    apply_thickness(thickness);
-}
-
 void PathOperator::apply_thickness(float thickness)
 {
     m_default_thickness = thickness;
     for (auto& path : m_paths) {
         path->set_path_thickness(thickness);
     }
-}
-
-void PathOperator::set_global_color(const glm::vec4& color)
-{
-    m_controls.color.settle();
-    apply_color(color);
 }
 
 void PathOperator::apply_color(const glm::vec4& color)

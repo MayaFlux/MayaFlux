@@ -127,12 +127,6 @@ void ModalNetwork::refresh_decay()
     }
 }
 
-void ModalNetwork::set_decay_multiplier(double multiplier)
-{
-    m_controls.decay.settle();
-    apply_decay_multiplier(multiplier);
-}
-
 void ModalNetwork::apply_decay_multiplier(double multiplier)
 {
     multiplier = std::max(0.01, multiplier);
@@ -178,12 +172,6 @@ void ModalNetwork::reset()
 //-----------------------------------------------------------------------------
 // Exciter System
 //-----------------------------------------------------------------------------
-
-void ModalNetwork::set_exciter_duration(double seconds)
-{
-    m_controls.exciter_duration.settle();
-    m_exciter_duration = std::max(0.001, seconds);
-}
 
 void ModalNetwork::set_exciter_type(ExciterType type)
 {
@@ -633,12 +621,6 @@ void ModalNetwork::damp(double damping_factor)
     for (auto& mode : m_modes) {
         mode.amplitude *= damping_factor;
     }
-}
-
-void ModalNetwork::set_fundamental(double frequency)
-{
-    m_controls.frequency.settle();
-    apply_fundamental(frequency);
 }
 
 void ModalNetwork::apply_fundamental(double frequency)

@@ -173,35 +173,6 @@ public:
         return quantity_value<glm::vec3>(m_placement.position);
     }
 
-    /**
-     * @brief Set the position, enabling spatial indexing and queries for this object.
-     * @param p World-space coordinates.
-     */
-    [[deprecated("use set({ .position = ... })")]] void set_position(const glm::vec3& p)
-    {
-        m_placement.position.assign(Quantity(p));
-    }
-
-    /**
-     * @brief Clear the position, removing this object from spatial operations.
-     */
-    [[deprecated("use set({ .position = Quantity::unset() })")]] void clear_position()
-    {
-        m_placement.position.assign(Quantity::unset());
-    }
-
-    /** @brief Set the orientation. Local -Z is forward. Unset means no rotation. */
-    [[deprecated("use set({ .orientation = ... })")]] void set_orientation(const glm::quat& q)
-    {
-        m_placement.orientation.assign(Quantity(q));
-    }
-
-    /** @brief Clear the orientation. */
-    [[deprecated("use set({ .orientation = Quantity::unset() })")]] void clear_orientation()
-    {
-        m_placement.orientation.assign(Quantity::unset());
-    }
-
     /** @brief Get the current orientation, if set. */
     [[nodiscard]] std::optional<glm::quat> orientation() const
     {
@@ -214,15 +185,6 @@ public:
     [[nodiscard]] float query_radius() const
     {
         return quantity_value<float>(m_controls.query_radius).value_or(1.0F);
-    }
-
-    /**
-     * @brief Set the query radius.
-     * @param r New radius in world-space units.
-     */
-    [[deprecated("use set(AgentControls { .query_radius = ... })")]] void set_query_radius(float r)
-    {
-        m_controls.query_radius.assign(Quantity(r));
     }
 
     /**
@@ -494,22 +456,10 @@ public:
         set_vertices(vertices.data(), vertices.size_bytes());
     }
 
-    /** @brief Set the intensity, a general-purpose parameter for influence functions. */
-    [[deprecated("use set(AgentControls { .intensity = ... })")]] void set_intensity(float i)
-    {
-        m_controls.intensity.assign(Quantity(i));
-    }
-
     /** @brief Get the current intensity. */
     [[nodiscard]] float intensity() const
     {
         return quantity_value<float>(m_controls.intensity).value_or(1.0F);
-    }
-
-    /** @brief Set the radius, a general-purpose parameter for influence functions. */
-    [[deprecated("use set(AgentControls { .radius = ... })")]] void set_radius(float r)
-    {
-        m_controls.radius.assign(Quantity(r));
     }
 
     /** @brief Get the current radius. */
@@ -518,34 +468,10 @@ public:
         return quantity_value<float>(m_controls.radius).value_or(1.0F);
     }
 
-    /** @brief Set the color, a general-purpose parameter for influence functions. */
-    [[deprecated("use set(AgentControls { .color = ... })")]] void set_color(const glm::vec3& c)
-    {
-        m_controls.color.assign(Quantity(c));
-    }
-
-    /** @brief Clear the color, resetting it to an unset state. */
-    [[deprecated("use set(AgentControls { .color = Quantity::unset() })")]] void clear_color()
-    {
-        m_controls.color.assign(Quantity::unset());
-    }
-
     /** @brief Get the current color, if set. */
     [[nodiscard]] std::optional<glm::vec3> color() const
     {
         return quantity_value<glm::vec3>(m_controls.color);
-    }
-
-    /** @brief Set the size, a general-purpose parameter for influence functions. */
-    [[deprecated("use set(AgentControls { .size = ... })")]] void set_size(float s)
-    {
-        m_controls.size.assign(Quantity(s));
-    }
-
-    /** @brief Clear the size, resetting it to an unset state. */
-    [[deprecated("use set(AgentControls { .size = Quantity::unset() })")]] void clear_size()
-    {
-        m_controls.size.assign(Quantity::unset());
     }
 
     /** @brief Get the current size, if set. */

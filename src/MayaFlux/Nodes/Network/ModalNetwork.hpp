@@ -21,7 +21,7 @@ namespace MayaFlux::Nodes::Network {
 struct ModalControls {
     Control scale; ///< Output scale
     Control frequency; ///< Fundamental in Hz
-    Control decay; ///< Global decay multiplier
+    Control decay; ///< Global decay multiplier, never below 0.01. Applies to the ring in progress too
     Control amplitude; ///< Scales mode amplitudes; a source scales them every block
     Control detune; ///< Per-mode offset in hundreds of cents, from a number, node or network
     Control coupling_enabled; ///< Above one half, the defined couplings act
@@ -221,27 +221,6 @@ public:
     void release();
 
     /**
-     * @brief Set base frequency (fundamental)
-     * @param frequency Frequency in Hz
-     *
-     * Updates all mode frequencies proportionally to maintain spectrum shape.
-     */
-    [[deprecated("use set({ .frequency = ... })")]] void set_fundamental(double frequency);
-
-    /**
-     * @brief Get current fundamental frequency
-     */
-    [[nodiscard, deprecated("use get().frequency")]] double get_fundamental() const { return m_fundamental; }
-
-    /**
-     * @brief Set global decay multiplier
-     * @param multiplier Scales all decay times (>1.0 = longer decay, <1.0 =
-     * shorter). Floored at 0.01. Applies to the ring in progress and to every
-     * later excitation.
-     */
-    [[deprecated("use set({ .decay = ... })")]] void set_decay_multiplier(double multiplier);
-
-    /**
      * @brief Set the decay time of one mode without clearing its current ring
      * @return False for an invalid index or a nonpositive, nonfinite time
      *
@@ -285,12 +264,6 @@ public:
      * @param type Excitation signal type
      */
     void set_exciter_type(ExciterType type);
-
-    /**
-     * @brief Set noise burst duration
-     * @param seconds Duration in seconds (for NOISE_BURST and FILTERED_NOISE)
-     */
-    [[deprecated("use set({ .exciter_duration = ... })")]] void set_exciter_duration(double seconds);
 
     /**
      * @brief Set filter for shaped noise excitation
@@ -353,16 +326,6 @@ public:
     //-------------------------------------------------------------------------
 
     /**
-     * @brief Enable/disable modal coupling
-     * @param enable Coupling state
-     */
-    [[deprecated("use set({ .coupling_enabled = ... })")]] void set_coupling_enabled(bool enable)
-    {
-        m_controls.coupling_enabled.settle();
-        m_coupling_enabled = enable;
-    }
-
-    /**
      * @brief Define bidirectional coupling between two modes
      * @param mode_a First mode index
      * @param mode_b Second mode index
@@ -388,11 +351,6 @@ public:
      * @brief Get all active couplings
      */
     [[nodiscard]] const auto& get_couplings() const { return m_couplings; }
-
-    /**
-     * @brief Check if coupling is enabled
-     */
-    [[nodiscard, deprecated("use get().coupling_enabled")]] bool is_coupling_enabled() const { return m_coupling_enabled; }
 
     /** @brief Fills the controls whose value the network holds outside the struct. */
     void read_controls(ModalControls& controls) const;

@@ -262,15 +262,6 @@ void on_mouse_drag(
     event_manager->add_event(event, name);
 }
 
-void on_mouse_drag(
-    const std::shared_ptr<Core::Window>& window,
-    IO::MouseButtons button,
-    std::function<void(double, double)> callback,
-    std::string name)
-{
-    on_mouse_drag(window, button, std::move(callback), nullptr, nullptr, std::move(name));
-}
-
 void on_scroll(
     const std::shared_ptr<Core::Window>& window,
     std::function<void(double, double)> callback,

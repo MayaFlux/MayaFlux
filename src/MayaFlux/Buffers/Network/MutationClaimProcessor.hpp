@@ -119,7 +119,7 @@ private:
  * growth rate stays proportional to mass (ordinary exponential growth)
  * rather than to mass cubed (a finite-time singularity): see
  * SpatialFieldConfig::capture_growth's own doc. Live-tunable via
- * GpuFieldOperator::set_capture_growth: checked in on_before_execute
+ * GpuFieldControls::capture_growth: checked in on_before_execute
  * the same way ClaimSwallowProcessor checks its own tuning values, so a
  * change takes effect on this processor's next dispatch with no rebuild.
  *

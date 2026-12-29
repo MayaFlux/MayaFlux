@@ -562,23 +562,11 @@ void ResonatorNetwork::write_biquad_in_place(ResonatorNode& r)
 // Network-wide control
 //-----------------------------------------------------------------------------
 
-void ResonatorNetwork::set_all_frequencies(double frequency)
-{
-    m_controls.frequency.settle();
-    apply_all_frequencies(frequency);
-}
-
 void ResonatorNetwork::apply_all_frequencies(double frequency)
 {
     for (size_t i = 0; i < m_resonators.size(); ++i) {
         set_frequency(i, frequency);
     }
-}
-
-void ResonatorNetwork::set_all_q(double q)
-{
-    m_controls.q.settle();
-    apply_all_q(q);
 }
 
 void ResonatorNetwork::apply_all_q(double q)

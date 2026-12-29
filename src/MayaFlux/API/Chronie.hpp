@@ -398,14 +398,6 @@ MAYAFLUX_API void on_mouse_drag(
     std::function<void(double, double)> on_end = nullptr,
     std::string name = "");
 
-/** @deprecated The name comes last: pass the start and end functions, or null, before it. */
-[[deprecated("pass on_start and on_end before the name")]]
-MAYAFLUX_API void on_mouse_drag(
-    const std::shared_ptr<Core::Window>& window,
-    IO::MouseButtons button,
-    std::function<void(double, double)> callback,
-    std::string name);
-
 /**
  * @brief Schedule a mouse scroll handler
  * @param window Window to listen to

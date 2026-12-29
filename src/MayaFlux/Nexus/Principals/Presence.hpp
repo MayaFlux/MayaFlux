@@ -97,19 +97,6 @@ public:
     // =========================================================================
 
     /**
-     * @brief Set the falloff radius, the distance over which the weight decays.
-     *
-     * Independent of the query radius. If never set, the falloff radius tracks
-     * the query radius.
-     *
-     * @param r Falloff radius in world-space units.
-     */
-    [[deprecated("use set(PresenceControls { .falloff_radius = ... })")]] void set_falloff_radius(float r)
-    {
-        m_presence.falloff_radius.assign(Quantity(r));
-    }
-
-    /**
      * @brief Current falloff radius, or the query radius if none was set.
      */
     [[nodiscard]] float falloff_radius() const

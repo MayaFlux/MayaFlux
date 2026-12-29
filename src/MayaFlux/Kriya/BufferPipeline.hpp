@@ -195,35 +195,11 @@ public:
         return std::make_shared<BufferPipeline>(scheduler, std::move(buffer_manager), std::move(io_manager));
     }
 
-    /** @deprecated Pass the scheduler as a shared_ptr. The pipeline does not own it. */
-    [[deprecated("pass the scheduler as a std::shared_ptr")]]
-    static std::shared_ptr<BufferPipeline> create(
-        Vruta::TaskScheduler& scheduler,
-        std::shared_ptr<Buffers::BufferManager> buffer_manager = nullptr,
-        std::shared_ptr<IO::IOManager> io_manager = nullptr)
-    {
-        return create(
-            std::shared_ptr<Vruta::TaskScheduler>(&scheduler, [](Vruta::TaskScheduler*) { }),
-            std::move(buffer_manager), std::move(io_manager));
-    }
-
     BufferPipeline() = default;
     explicit BufferPipeline(
         const std::shared_ptr<Vruta::TaskScheduler>& scheduler,
         std::shared_ptr<Buffers::BufferManager> buffer_manager = nullptr,
         std::shared_ptr<IO::IOManager> io_manager = nullptr);
-
-    /** @deprecated Pass the scheduler as a shared_ptr. The pipeline does not own it. */
-    [[deprecated("pass the scheduler as a std::shared_ptr")]]
-    explicit BufferPipeline(
-        Vruta::TaskScheduler& scheduler,
-        std::shared_ptr<Buffers::BufferManager> buffer_manager = nullptr,
-        std::shared_ptr<IO::IOManager> io_manager = nullptr)
-        : BufferPipeline(
-              std::shared_ptr<Vruta::TaskScheduler>(&scheduler, [](Vruta::TaskScheduler*) { }),
-              std::move(buffer_manager), std::move(io_manager))
-    {
-    }
 
     ~BufferPipeline();
 

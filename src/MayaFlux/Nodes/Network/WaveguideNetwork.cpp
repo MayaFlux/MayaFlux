@@ -418,12 +418,6 @@ void WaveguideNetwork::release()
     m_exciter_samples_remaining = 0;
 }
 
-void WaveguideNetwork::set_exciter_duration(double seconds)
-{
-    m_controls.exciter_duration.settle();
-    m_exciter_duration = std::max(0.001, seconds);
-}
-
 void WaveguideNetwork::set_exciter_sample(const std::vector<double>& sample)
 {
     m_exciter_sample = sample;
@@ -500,12 +494,6 @@ double WaveguideNetwork::generate_exciter_sample()
 // Waveguide Control
 //-----------------------------------------------------------------------------
 
-void WaveguideNetwork::set_fundamental(double freq)
-{
-    m_controls.frequency.settle();
-    apply_fundamental(freq);
-}
-
 void WaveguideNetwork::apply_fundamental(double freq)
 {
     m_fundamental = std::max(20.0, freq);
@@ -521,23 +509,12 @@ void WaveguideNetwork::apply_fundamental(double freq)
     }
 }
 
-void WaveguideNetwork::set_loss_factor(double loss)
-{
-    m_controls.damping.settle();
-    apply_loss_factor(loss);
-}
-
 void WaveguideNetwork::apply_loss_factor(double loss)
 {
     loss = std::clamp(loss, 0.0, 1.0);
     for (auto& seg : m_segments) {
         seg.loss_factor = loss;
     }
-}
-
-double WaveguideNetwork::get_loss_factor() const
-{
-    return loss_factor();
 }
 
 double WaveguideNetwork::loss_factor() const
@@ -601,22 +578,11 @@ void WaveguideNetwork::set_loop_filters(const std::shared_ptr<Filters::Filter>& 
     seg.loop_filter_closed = closed;
 }
 
-void WaveguideNetwork::set_pickup_position(double position)
-{
-    m_controls.position.settle();
-    apply_pickup_position(position);
-}
-
 void WaveguideNetwork::apply_pickup_position(double position)
 {
     m_pickup_position = std::clamp(position, 0.0, 1.0);
     m_pickup_sample = static_cast<size_t>(m_pickup_position * static_cast<double>(m_delay_length_integer));
     m_pickup_sample = std::clamp(m_pickup_sample, size_t { 0 }, m_delay_length_integer);
-}
-
-double WaveguideNetwork::get_pickup_position() const
-{
-    return pickup_position();
 }
 
 double WaveguideNetwork::pickup_position() const

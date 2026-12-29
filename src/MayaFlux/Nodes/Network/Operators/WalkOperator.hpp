@@ -124,16 +124,6 @@ public:
      */
     void process(float frames) override;
 
-    /**
-     * @brief Change or disable the self-contained step rate
-     * @param every_n_blocks 0 disables self-stepping; a positive value steps
-     *                        that often, resetting the internal block counter
-     * @note The block counter itself is not atomic. Calling this concurrently
-     *       with process() is a data race. The every_n_blocks control applies
-     *       on process()'s own thread and has no such restriction.
-     */
-    [[deprecated("use set({ .every_n_blocks = ... })")]] void set_every_n_blocks(uint32_t every_n_blocks) noexcept;
-
     void set_parameter(std::string_view param, double value) override;
 
     /**

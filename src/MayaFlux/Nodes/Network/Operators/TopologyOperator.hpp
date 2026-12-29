@@ -145,38 +145,12 @@ public:
     }
 
     /**
-     * @brief Set the connection radius for topology generation.
-     * @param radius Connection radius.
-     */
-    [[deprecated("use set({ .connection_radius = ... })")]] void set_connection_radius(float radius);
-
-    /**
-     * @brief Set the number of neighbors (k) for K-Nearest topology mode.
-     * @param k Number of neighbors.
-     */
-    [[deprecated("use set({ .line_thickness = ... })")]] void set_global_line_thickness(float thickness);
-
-    /**
-     * @brief Set the line color for all topologies.
-     * @param color RGB color.
-     */
-    [[deprecated("use set({ .line_color = ... })")]] void set_global_line_color(const glm::vec4& color);
-
-    /**
      * @brief Replace every point, in extract_vertices() order, keeping the topologies.
      * @param vertices One vertex per point across all topologies.
      *
      * When the count differs from the current total this falls back to initialize().
      */
     void set_vertices(const std::vector<LineVertex>& vertices);
-
-    /**
-     * @brief Set number of samples per segment for interpolation for all topologies.
-     * @param samples Number of samples to generate per connection segment
-     *
-     * Higher values produce smoother curves but increase vertex count.
-     */
-    [[deprecated("use set({ .samples_per_segment = ... })")]] void set_samples_per_segment(size_t samples);
 
     /**
      * @brief Get number of topologies currently stored

@@ -59,15 +59,6 @@ public:
      */
     EventChain(const std::shared_ptr<Vruta::TaskScheduler>& scheduler, std::string name = "", Vruta::ProcessingToken token = Vruta::ProcessingToken::SAMPLE_ACCURATE);
 
-    /** @deprecated Pass the scheduler as a shared_ptr. The chain does not own it. */
-    [[deprecated("pass the scheduler as a std::shared_ptr")]]
-    EventChain(Vruta::TaskScheduler& scheduler, std::string name = "", Vruta::ProcessingToken token = Vruta::ProcessingToken::SAMPLE_ACCURATE)
-        : EventChain(
-              std::shared_ptr<Vruta::TaskScheduler>(&scheduler, [](Vruta::TaskScheduler*) { }),
-              std::move(name), token)
-    {
-    }
-
     /**
      * @brief Adds an event to the chain with a specified delay
      * @param action Function to execute when the event occurs

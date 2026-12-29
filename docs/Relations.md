@@ -191,7 +191,7 @@ The coefficient kernel sees the frame's inputs as its window, in the order liste
 
 ```cpp
 n->get_slot(g).on_enter.push_back([body] { body->excite(0.3); });          // g became active
-n->get_slot(g).on_leave.push_back([body] { body->set_decay_multiplier(0.04); });   // g became inactive
+n->get_slot(g).on_leave.push_back([body] { body->set({ .decay = 0.04 }); });   // g became inactive
 
 slot.set_active(true);       // from a Step, a Walk, a gate, or your own code; runs callbacks only on a real change
 ```
@@ -529,13 +529,13 @@ void life_as_resonance()
         auto partial = vega.ModalNetwork(std::vector<double> { 1.0 }, 55.0 * static_cast<double>(i + 1), 1.0)
             | Audio[i % 2];
         partial->set_output_scale(0.03);
-        partial->set_decay_multiplier(0.04);
+        partial->set({ .decay = 0.04 });
 
         n->get_slot(i).on_enter.push_back([partial] {
-            partial->set_decay_multiplier(3.0);
+            partial->set({ .decay = 3.0 });
             partial->excite(0.7);
         });
-        n->get_slot(i).on_leave.push_back([partial] { partial->set_decay_multiplier(0.04); });
+        n->get_slot(i).on_leave.push_back([partial] { partial->set({ .decay = 0.04 }); });
     }
 
     n->add<StepOperator>([born = false, tick = 0u](const std::shared_ptr<StepOperator>&, std::span<RelationSlot> cell, uint32_t) mutable {
@@ -765,13 +765,13 @@ void plant_that_is_heard()
         switch (word[cursor++].id) {
         case stem: {
             const auto& body = bodies[std::min<size_t>(depth, bodies.size() - 1)];
-            body->set_fundamental(pitch);
+            body->set({ .frequency = pitch });
             body->excite(0.6 / (1.0 + 0.5 * static_cast<double>(depth)));
             ++height;
             break;
         }
         case leaf:
-            leaves->set_fundamental(pitch * 2.0);
+            leaves->set({ .frequency = pitch * 2.0 });
             leaves->excite(0.3);
             break;
         case fork:
@@ -928,7 +928,7 @@ void six_faces()
         n->add_slot({ .name = "face" + std::to_string(i), .active = false });
         n->get_slot(i).on_enter.push_back([=] {
             flow.buoyancy->set_direction(up[i]);
-            tank->set_fundamental(98.0 * walk[i]);
+            tank->set({ .frequency = 98.0 * walk[i] });
             tank->excite(0.8);
             route_network(tank, { i % 2 == 0 ? 1U : 0U }, 3.0);
             weather->energy = 1.0;
@@ -939,12 +939,12 @@ void six_faces()
 
     n->add<StepOperator>([=](const std::shared_ptr<StepOperator>&, std::span<RelationSlot>, uint32_t) {
         if (weather->arrives >= 0 && --weather->arrives < 0) {
-            weight->set_fundamental(36.7 * walk[static_cast<size_t>(get_uniform_random(0.0, 5.99))]);
+            weight->set({ .frequency = 36.7 * walk[static_cast<size_t>(get_uniform_random(0.0, 5.99))] });
             weight->excite(0.9);
         }
         weather->energy *= 0.9985;
         if (get_uniform_random() < 0.012 * weather->energy) {
-            drops->set_fundamental(440.0 * walk[static_cast<size_t>(get_uniform_random(0.0, 5.99))]);
+            drops->set({ .frequency = 440.0 * walk[static_cast<size_t>(get_uniform_random(0.0, 5.99))] });
             drops->excite(get_uniform_random(0.1, 0.3));
             route_network(drops, { get_uniform_random() < 0.5 ? 0U : 1U }, 1.5);
         }

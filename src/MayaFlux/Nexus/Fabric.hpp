@@ -78,17 +78,6 @@ public:
         std::shared_ptr<Buffers::BufferManager> buffer_manager,
         float cell_size = 1.0F);
 
-    /**
-     * @brief Construct from references the caller keeps alive for the Fabric's life.
-     * @deprecated Pass shared_ptrs; this overload is removed next release.
-     */
-    [[deprecated("pass shared_ptr scheduler, event manager and buffer manager")]]
-    Fabric(
-        Vruta::TaskScheduler& scheduler,
-        Vruta::EventManager& event_manager,
-        Buffers::BufferManager& buffer_manager,
-        float cell_size = 1.0F);
-
     ~Fabric();
 
     /**

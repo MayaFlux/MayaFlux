@@ -156,30 +156,6 @@ public:
     }
 
     /**
-     * @brief Set the number of samples per segment for all paths.
-     * @param samples Number of samples to generate per segment between control points.
-     */
-    [[deprecated("use set({ .samples_per_segment = ... })")]] void set_samples_per_segment(Eigen::Index samples);
-
-    /**
-     * @brief Set the tension parameter for all paths (if supported by mode).
-     * @param tension Tension value (e.g., for cubic Hermite interpolation).
-     */
-    [[deprecated("use set({ .tension = ... })")]] void set_tension(double tension);
-
-    /**
-     * @brief Set the global thickness for all paths.
-     * @param thickness Thickness value to apply to all paths.
-     */
-    [[deprecated("use set({ .thickness = ... })")]] void set_global_thickness(float thickness);
-
-    /**
-     * @brief Set the global color tint for all paths.
-     * @param color Color tint to apply to all paths (multiplied with individual tints).
-     */
-    [[deprecated("use set({ .color = ... })")]] void set_global_color(const glm::vec4& color);
-
-    /**
      * @brief Replace every control point, in extract_vertices() order, keeping the paths.
      * @param vertices One vertex per control point across all paths.
      *

@@ -105,38 +105,10 @@ public:
      */
     [[nodiscard]] const Kinesis::ViewTransform& current_view() const { return m_view; }
 
-    /**
-     * @brief Aspect ratio used when integrating the view.
-     *
-     * Defaults to 1. Set from the target window's framebuffer dimensions so the
-     * projection matches what is on screen.
-     */
-    [[deprecated("use set(LocusControls { .aspect = ... })")]] void set_aspect(float aspect)
-    {
-        m_locus.aspect.assign(Quantity(aspect));
-    }
-
     /** @brief Current aspect ratio. */
     [[nodiscard]] float aspect() const
     {
         return quantity_value<float>(m_locus.aspect).value_or(1.0F);
-    }
-
-    /**
-     * @brief Advance the eye by a fixed number of seconds on every perception.
-     *
-     * Without one the eye advances by the wall time since the last perception.
-     * A fixed timestep makes the same input give the same eye path.
-     */
-    [[deprecated("use set(LocusControls { .timestep = ... })")]] void set_timestep(float dt)
-    {
-        m_locus.timestep.assign(Quantity(dt));
-    }
-
-    /** @brief Return to advancing by wall time. */
-    [[deprecated("use set(LocusControls { .timestep = Quantity::unset() })")]] void clear_timestep()
-    {
-        m_locus.timestep.assign(Quantity::unset());
     }
 
     /** @brief The fixed timestep, if one is set. */

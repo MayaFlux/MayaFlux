@@ -219,42 +219,6 @@ public:
      */
     void update_vertex(size_t index, const LineVertex& vertex);
 
-    /**
-     * @brief Set global line color for topology/path rendering
-     * @param color RGB color
-     */
-    [[deprecated("use set({ .line_color = ... })")]] void set_line_color(const glm::vec4& color);
-
-    /**
-     * @brief Set connection radius for topology generation (TopologyOperator only)
-     * @param radius Maximum distance for connections
-     */
-    [[deprecated("use set({ .connection_radius = ... })")]] void set_connection_radius(float radius);
-
-    /**
-     * @brief Set K value for K-nearest neighbors (TopologyOperator only)
-     * @param k Number of nearest neighbors
-     */
-    [[deprecated("use set({ .k_neighbors = ... })")]] void set_k_neighbors(size_t k);
-
-    /**
-     * @brief Set line thickness for topology/path rendering
-     * @param thickness Line thickness in pixels
-     */
-    [[deprecated("use set({ .line_thickness = ... })")]] void set_line_thickness(float thickness);
-
-    /**
-     * @brief Set samples per segment for path interpolation (PathOperator only)
-     * @param samples Number of samples between control points
-     */
-    [[deprecated("use set({ .samples_per_segment = ... })")]] void set_samples_per_segment(size_t samples);
-
-    /**
-     * @brief Set tension for Catmull-Rom interpolation (PathOperator only)
-     * @param tension Tension parameter (0.0 = loose, 1.0 = tight)
-     */
-    [[deprecated("use set({ .tension = ... })")]] void set_tension(double tension);
-
     NetworkOperator* get_operator() override { return m_operator.get(); }
     const NetworkOperator* get_operator() const override { return m_operator.get(); }
     bool has_operator() const override { return m_operator != nullptr; }

@@ -365,13 +365,6 @@ public:
         m_resident[channel] = true;
     }
 
-    /** @brief bind_scores with the buffer named by its context, set and binding. */
-    [[deprecated("use bind_scores(channel, source.shared_slot(set, binding))")]]
-    void bind_scores(size_t channel, const GpuDispatchCore& source, uint32_t set, size_t binding)
-    {
-        bind_scores(channel, source.shared_slot(set, binding));
-    }
-
     /**
      * @brief Record and submit an extraction over scores already on the device, without waiting.
      *

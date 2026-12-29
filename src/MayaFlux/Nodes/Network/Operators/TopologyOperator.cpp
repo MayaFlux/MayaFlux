@@ -340,34 +340,6 @@ std::optional<double> TopologyOperator::query_state(std::string_view query) cons
 // Topology Configuration
 //-----------------------------------------------------------------------------
 
-void TopologyOperator::set_connection_radius(float radius)
-{
-    for (auto& topology : m_topologies) {
-        topology->set_connection_radius(radius);
-    }
-}
-
-void TopologyOperator::set_global_line_thickness(float thickness)
-{
-    for (auto& topology : m_topologies) {
-        topology->set_line_thickness(thickness);
-    }
-}
-
-void TopologyOperator::set_global_line_color(const glm::vec4& color)
-{
-    for (auto& topology : m_topologies) {
-        topology->set_line_color(color);
-    }
-}
-
-void TopologyOperator::set_samples_per_segment(size_t samples)
-{
-    for (auto& topology : m_topologies) {
-        topology->set_samples_per_segment(samples);
-    }
-}
-
 void TopologyOperator::set_vertices(const std::vector<LineVertex>& vertices)
 {
     if (m_topologies.empty() || vertices.size() != get_point_count()) {

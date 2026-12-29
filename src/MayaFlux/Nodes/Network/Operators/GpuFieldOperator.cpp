@@ -153,54 +153,6 @@ namespace {
 
 }
 
-void GpuFieldOperator::set_density_saturation_count(float count)
-{
-    m_controls.density_saturation_count.settle();
-    tune(m_field_config.density_saturation_count, count, m_config_revision);
-}
-
-void GpuFieldOperator::set_capture_growth(float growth)
-{
-    m_controls.capture_growth.settle();
-    tune(m_field_config.capture_growth, growth, m_config_revision);
-}
-
-void GpuFieldOperator::set_swallow_base_size(float size)
-{
-    m_controls.swallow_base_size.settle();
-    tune(m_field_config.swallow_base_size, size, m_config_revision);
-}
-
-void GpuFieldOperator::set_swallow_growth_rate(float rate)
-{
-    m_controls.swallow_growth_rate.settle();
-    tune(m_field_config.swallow_growth_rate, rate, m_config_revision);
-}
-
-void GpuFieldOperator::set_swallow_max_size(float size)
-{
-    m_controls.swallow_max_size.settle();
-    tune(m_field_config.swallow_max_size, size, m_config_revision);
-}
-
-void GpuFieldOperator::set_swallow_dim_factor(float factor)
-{
-    m_controls.swallow_dim_factor.settle();
-    tune(m_field_config.swallow_dim_factor, factor, m_config_revision);
-}
-
-void GpuFieldOperator::set_cross_cluster(bool enabled)
-{
-    m_controls.cross_cluster.settle();
-    tune(m_field_config.cross_cluster, enabled, m_config_revision);
-}
-
-void GpuFieldOperator::set_spawn_density_threshold(float threshold)
-{
-    m_controls.spawn_density_threshold.settle();
-    tune(m_field_config.spawn_density_threshold, threshold, m_config_revision);
-}
-
 void GpuFieldOperator::apply_controls()
 {
     const auto number = [this](Control& control, float& slot) {

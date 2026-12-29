@@ -184,11 +184,6 @@ public:
     /** @brief Fills the controls whose value the network holds outside the struct. */
     void read_controls(ParticleControls& controls) const;
 
-    [[deprecated("use set({ .bounds = ... })")]] void set_bounds(const glm::vec3& min, const glm::vec3& max)
-    {
-        m_bounds = Kinesis::SamplerBounds(min, max);
-    }
-
     Kinesis::SamplerBounds get_bounds() const { return m_bounds; }
 
     void set_topology(Topology topology) override;

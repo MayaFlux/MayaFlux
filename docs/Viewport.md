@@ -172,7 +172,7 @@ auto locus = std::make_shared<Nexus::Locus>(
     [](const Nexus::InfluenceContext&)  {});
 
 locus->add_view_target(buf->get_render_processor());
-locus->set_aspect(1920.0F / 1080.0F);
+locus->set(Nexus::LocusControls { .aspect = 1920.0F / 1080.0F });
 fabric->wire(locus).every(1.0 / 60.0).finalise();
 ```
 
