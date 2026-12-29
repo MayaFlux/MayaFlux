@@ -44,6 +44,7 @@ void MeshProcessor::on_attach(const std::shared_ptr<Buffer>& buffer)
 
     m_mesh_buffer = mesh_buf;
     m_layout_count.reset();
+    m_node_revision.reset();
 
     ensure_initialized(mesh_buf);
 
@@ -76,22 +77,7 @@ void MeshProcessor::processing_function(const std::shared_ptr<Buffer>& /*buffer*
         return;
     }
 
-    if (auto node = m_mesh_buffer->get_node()) {
-        if (!node->get_mesh_vertices().empty()) {
-            const auto& verts = node->get_mesh_vertices();
-            const auto& indices = node->get_mesh_indices();
-            m_mesh_buffer->m_mesh_data.vertex_variant = std::vector<uint8_t>(
-                reinterpret_cast<const uint8_t*>(verts.data()),
-                reinterpret_cast<const uint8_t*>(verts.data() + verts.size()));
-            m_mesh_buffer->m_mesh_data.index_variant = indices;
-            m_mesh_buffer->m_mesh_data.faces = node->get_mesh_faces();
-            m_mesh_buffer->m_mesh_data.submeshes = node->get_mesh_submeshes();
-            m_mesh_buffer->m_mesh_data.layout.vertex_count = static_cast<uint32_t>(verts.size());
-            m_mesh_buffer->m_vertices_dirty.store(true, std::memory_order_release);
-            m_mesh_buffer->m_indices_dirty.store(true, std::memory_order_release);
-            m_mesh_buffer->m_rest_dirty.store(true, std::memory_order_release);
-        }
-    }
+    adopt_node_mesh();
 
     if (auto frame = m_mesh_buffer->current_frame(); frame != m_frame) {
         m_frame = std::move(frame);
@@ -112,6 +98,37 @@ void MeshProcessor::processing_function(const std::shared_ptr<Buffer>& /*buffer*
 // =============================================================================
 // Private helpers
 // =============================================================================
+
+void MeshProcessor::adopt_node_mesh()
+{
+    const auto node = m_mesh_buffer->get_node();
+    if (!node) {
+        return;
+    }
+
+    const uint64_t revision = node->get_mesh_revision();
+    if (m_node_revision == revision) {
+        return;
+    }
+    m_node_revision = revision;
+
+    const auto& verts = node->get_mesh_vertices();
+    if (verts.empty()) {
+        return;
+    }
+
+    auto& data = m_mesh_buffer->m_mesh_data;
+    data.vertex_variant = std::vector<uint8_t>(
+        reinterpret_cast<const uint8_t*>(verts.data()),
+        reinterpret_cast<const uint8_t*>(verts.data() + verts.size()));
+    data.index_variant = node->get_mesh_indices();
+    data.faces = node->get_mesh_faces();
+    data.submeshes = node->get_mesh_submeshes();
+    data.layout.vertex_count = static_cast<uint32_t>(verts.size());
+    m_mesh_buffer->m_vertices_dirty.store(true, std::memory_order_release);
+    m_mesh_buffer->m_indices_dirty.store(true, std::memory_order_release);
+    m_mesh_buffer->m_rest_dirty.store(true, std::memory_order_release);
+}
 
 void MeshProcessor::adopt_frame(const std::shared_ptr<const Kakshya::MeshData>& frame)
 {

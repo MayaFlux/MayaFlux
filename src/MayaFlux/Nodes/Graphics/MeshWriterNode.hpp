@@ -83,6 +83,14 @@ public:
 
     void clear_mesh();
 
+    /**
+     * @brief A number that grows each time the mesh is set, replaced in part or cleared.
+     *
+     * Lets any number of readers of one node each tell whether the mesh changed since they
+     * last read it, which the GPU update flag cannot, since the first reader clears it.
+     */
+    [[nodiscard]] uint64_t get_mesh_revision() const noexcept { return m_mesh_revision.load(std::memory_order_acquire); }
+
     [[nodiscard]] Portal::Graphics::PrimitiveTopology get_primitive_topology() const override;
 
     void compute_frame() override;
@@ -93,6 +101,9 @@ private:
     std::optional<Kakshya::RegionGroup> m_submeshes;
     std::optional<Kakshya::FaceList> m_faces;
     bool m_mesh_dirty { true };
+    std::atomic<uint64_t> m_mesh_revision { 0 };
+
+    void mark_mesh_changed();
 };
 
 } // namespace MayaFlux::Nodes::GpuSync

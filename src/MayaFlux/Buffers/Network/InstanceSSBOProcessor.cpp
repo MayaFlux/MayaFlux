@@ -41,6 +41,8 @@ void InstanceSSBOProcessor::on_attach(const std::shared_ptr<Buffer>& buffer)
     }
 
     ensure_initialized(vk_buf);
+    m_uploaded_records.clear();
+    m_uploaded_indices.clear();
 
     const size_t slot_count = m_network->slot_count();
 
@@ -132,9 +134,12 @@ void InstanceSSBOProcessor::upload_template(const std::shared_ptr<VKBuffer>& ver
     if (span.empty())
         return;
 
-    upload_resizing(span.data(), span.size_bytes(), vertex_buf, m_vertex_staging);
-    if (m_template_observer) {
-        m_template_observer(span);
+    if (!std::ranges::equal(m_uploaded_records, span)) {
+        upload_resizing(span.data(), span.size_bytes(), vertex_buf, m_vertex_staging);
+        m_uploaded_records.assign(span.begin(), span.end());
+        if (m_template_observer) {
+            m_template_observer(span);
+        }
     }
 
     if (!vertex_buf->has_vertex_layout()) {
@@ -205,7 +210,10 @@ void InstanceSSBOProcessor::upload_indices(const std::shared_ptr<VKBuffer>& vert
         m_index_staging = create_staging_buffer(indices.size_bytes());
     }
 
-    upload_resizing(indices.data(), indices.size_bytes(), m_index_buffer, m_index_staging);
+    if (!std::ranges::equal(m_uploaded_indices, indices)) {
+        upload_resizing(indices.data(), indices.size_bytes(), m_index_buffer, m_index_staging);
+        m_uploaded_indices.assign(indices.begin(), indices.end());
+    }
 
     vertex_buf->set_index_resources(
         m_index_buffer->get_buffer(),
