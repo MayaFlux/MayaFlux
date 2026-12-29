@@ -117,7 +117,9 @@ void Engine::Init(const GlobalStreamInfo& streamInfo, const GlobalGraphicsConfig
 
     SubsystemManager::resolve_configs(m_stream_info);
 
-    m_scheduler = std::make_shared<Vruta::TaskScheduler>(m_stream_info.sample_rate);
+    m_scheduler = std::make_shared<Vruta::TaskScheduler>(
+        m_stream_info.sample_rate,
+        m_graphics_config.target_frame_rate > 0 ? m_graphics_config.target_frame_rate : 60U);
     m_event_manager = std::make_shared<Vruta::EventManager>();
     m_input_manager = std::make_shared<InputManager>();
 
