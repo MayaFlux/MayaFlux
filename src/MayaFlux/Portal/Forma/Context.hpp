@@ -641,7 +641,7 @@ private:
     std::unordered_map<uint32_t, ElementCallbacks> m_callbacks;
 
     void register_handlers();
-    void cancel_handlers(bool cancel_close = true);
+    void cancel_handlers();
 
     uint32_t m_claim {};
     int m_input_priority {};
@@ -673,7 +673,7 @@ private:
     void handle_text(uint32_t codepoint);
     void handle_resize(uint32_t width, uint32_t height);
     void handle_close();
-    void detach_window(bool cancel_close = true);
+    void detach_window();
 
     std::optional<uint32_t> m_dragging[3];
     glm::vec2 m_drag_at[3] {};
