@@ -142,9 +142,15 @@ void InstanceSSBOProcessor::upload_template(const std::shared_ptr<VKBuffer>& ver
         }
     }
 
-    if (!vertex_buf->has_vertex_layout()) {
-        if (auto layout = slots[0].node->get_vertex_layout()) {
-            layout->vertex_count = static_cast<uint32_t>(span.size_bytes() / layout->stride_bytes);
+    auto layout = vertex_buf->get_vertex_layout();
+    const bool described = layout.has_value();
+    if (!described) {
+        layout = slots[0].node->get_vertex_layout();
+    }
+    if (layout && layout->stride_bytes > 0) {
+        const auto count = static_cast<uint32_t>(span.size_bytes() / layout->stride_bytes);
+        if (!described || layout->vertex_count != count) {
+            layout->vertex_count = count;
             vertex_buf->set_vertex_layout(*layout);
         }
     }
