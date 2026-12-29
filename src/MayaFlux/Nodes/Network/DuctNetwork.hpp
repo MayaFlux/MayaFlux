@@ -88,26 +88,26 @@ public:
      * @brief A cylinder.
      * @param length Length in metres
      * @param radius Radius in metres
-     * @param sample_rate Sample rate in Hz
+     * @param sample_rate Sample rate in Hz, the registered one unless given
      */
-    DuctNetwork(double length, double radius, double sample_rate = 48000.0);
+    DuctNetwork(double length, double radius, double sample_rate = Nodes::s_registered_sample_rate);
 
     /**
      * @brief A duct from radii sampled evenly along its length.
      * @param length Length in metres
      * @param radii At least two radii in metres, from the mouth to the bell
-     * @param sample_rate Sample rate in Hz
+     * @param sample_rate Sample rate in Hz, the registered one unless given
      */
-    DuctNetwork(double length, const std::vector<double>& radii, double sample_rate = 48000.0);
+    DuctNetwork(double length, const std::vector<double>& radii, double sample_rate = Nodes::s_registered_sample_rate);
 
     /**
      * @brief A duct from a radius function.
      * @param length Length in metres
      * @param radius Callable giving the radius in metres at a distance in
      *        metres from the mouth
-     * @param sample_rate Sample rate in Hz
+     * @param sample_rate Sample rate in Hz, the registered one unless given
      */
-    DuctNetwork(double length, std::function<double(double)> radius, double sample_rate = 48000.0);
+    DuctNetwork(double length, std::function<double(double)> radius, double sample_rate = Nodes::s_registered_sample_rate);
 
     ~DuctNetwork() override;
 
