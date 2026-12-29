@@ -37,6 +37,7 @@ void MeshWriterNode::set_mesh(const Kakshya::MeshData& data)
 
     m_submeshes = data.submeshes;
     m_faces = data.faces;
+    mark_mesh_changed();
 }
 
 std::optional<Kakshya::MeshData> MeshWriterNode::get_mesh_data() const
@@ -73,9 +74,8 @@ void MeshWriterNode::set_mesh(
     m_indices.assign(indices.begin(), indices.end());
     m_submeshes.reset();
     m_faces.reset();
-    m_mesh_dirty = true;
-    m_vertex_data_dirty = true;
     m_needs_layout_update = true;
+    mark_mesh_changed();
 }
 
 void MeshWriterNode::set_mesh_vertices(std::span<const MeshVertex> vertices)
@@ -85,9 +85,8 @@ void MeshWriterNode::set_mesh_vertices(std::span<const MeshVertex> vertices)
         m_faces.reset();
     }
     m_vertices.assign(vertices.begin(), vertices.end());
-    m_mesh_dirty = true;
-    m_vertex_data_dirty = true;
     m_needs_layout_update = true;
+    mark_mesh_changed();
 }
 
 void MeshWriterNode::set_mesh_indices(std::span<const uint32_t> indices)
@@ -95,8 +94,7 @@ void MeshWriterNode::set_mesh_indices(std::span<const uint32_t> indices)
     m_indices.assign(indices.begin(), indices.end());
     m_submeshes.reset();
     m_faces.reset();
-    m_mesh_dirty = true;
-    m_vertex_data_dirty = true;
+    mark_mesh_changed();
 }
 
 void MeshWriterNode::clear_mesh()
@@ -105,9 +103,15 @@ void MeshWriterNode::clear_mesh()
     m_indices.clear();
     m_submeshes.reset();
     m_faces.reset();
+    m_needs_layout_update = true;
+    mark_mesh_changed();
+}
+
+void MeshWriterNode::mark_mesh_changed()
+{
     m_mesh_dirty = true;
     m_vertex_data_dirty = true;
-    m_needs_layout_update = true;
+    m_mesh_revision.fetch_add(1, std::memory_order_acq_rel);
 }
 
 Portal::Graphics::PrimitiveTopology MeshWriterNode::get_primitive_topology() const

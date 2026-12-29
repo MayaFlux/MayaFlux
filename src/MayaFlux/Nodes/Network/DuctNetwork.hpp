@@ -66,10 +66,11 @@ MF_DESCRIBE(DuctControls)
  *
  * Changing the length, the profile or a termination builds the new grid on the
  * calling thread and installs it at a block boundary without waiting, so none
- * of that touches the audio path. The state restarts from rest when it is
- * installed. These calls come from one thread at a time, not from the audio
- * thread, and return false, leaving the duct as it was, when the new grid or a
- * termination cannot be built.
+ * of that touches the audio path. The air keeps its pressure and flow, fitted
+ * to the new grid, so a note goes on sounding; reset() brings it to rest. These
+ * calls come from one thread at a time, not from the audio thread, and return
+ * false, leaving the duct as it was, when the new grid or a termination cannot
+ * be built.
  *
  * The sample rate is fixed at construction and sets the grid.
  */
@@ -87,26 +88,26 @@ public:
      * @brief A cylinder.
      * @param length Length in metres
      * @param radius Radius in metres
-     * @param sample_rate Sample rate in Hz
+     * @param sample_rate Sample rate in Hz, the registered one unless given
      */
-    DuctNetwork(double length, double radius, double sample_rate = 48000.0);
+    DuctNetwork(double length, double radius, double sample_rate = Nodes::s_registered_sample_rate);
 
     /**
      * @brief A duct from radii sampled evenly along its length.
      * @param length Length in metres
      * @param radii At least two radii in metres, from the mouth to the bell
-     * @param sample_rate Sample rate in Hz
+     * @param sample_rate Sample rate in Hz, the registered one unless given
      */
-    DuctNetwork(double length, const std::vector<double>& radii, double sample_rate = 48000.0);
+    DuctNetwork(double length, const std::vector<double>& radii, double sample_rate = Nodes::s_registered_sample_rate);
 
     /**
      * @brief A duct from a radius function.
      * @param length Length in metres
      * @param radius Callable giving the radius in metres at a distance in
      *        metres from the mouth
-     * @param sample_rate Sample rate in Hz
+     * @param sample_rate Sample rate in Hz, the registered one unless given
      */
-    DuctNetwork(double length, std::function<double(double)> radius, double sample_rate = 48000.0);
+    DuctNetwork(double length, std::function<double(double)> radius, double sample_rate = Nodes::s_registered_sample_rate);
 
     ~DuctNetwork() override;
 

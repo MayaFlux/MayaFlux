@@ -8,6 +8,7 @@
 #include "MayaFlux/Nexus/Expanses/Mantle.hpp"
 #include "MayaFlux/Nexus/Principals/Locus.hpp"
 
+#include "MayaFlux/Buffers/AudioBuffer.hpp"
 #include "MayaFlux/Buffers/BufferManager.hpp"
 #include "MayaFlux/Buffers/Geometry/MeshBuffer.hpp"
 #include "MayaFlux/Buffers/Network/InstanceNetworkBuffer.hpp"
@@ -209,6 +210,16 @@ namespace {
             return true;
         }
 
+        if (rec.kind == State::TriggerKind::Condition) {
+            auto condition = made<std::function<bool()>>(load, rec.callback, label + " condition");
+            if (!condition) {
+                return false;
+            }
+            wiring.when(call_of(rec.callback), std::move(*condition),
+                rec.token.value_or(Vruta::ProcessingToken::FRAME_ACCURATE));
+            return true;
+        }
+
         const auto window = bound_window(load, rec.source);
         if (!window) {
             load.warnings.push_back(label + ": window '" + rec.source + "' is not bound");
@@ -264,6 +275,7 @@ namespace {
         }
         case State::TriggerKind::Network:
         case State::TriggerKind::Course:
+        case State::TriggerKind::Condition:
             break;
         }
         return false;
@@ -327,11 +339,34 @@ namespace {
         case State::FactoryKind::Cross:
             scheduled |= apply_factory<Wiring::CrossFactory>(wiring, rec.factory, load, label);
             break;
+        case State::FactoryKind::Free:
+            scheduled |= apply_factory<Wiring::FreeFactory>(wiring, rec.factory, load, label);
+            break;
         case State::FactoryKind::Event:
             scheduled |= apply_factory<Wiring::EventFactory>(wiring, rec.factory, load, label);
             break;
+        case State::FactoryKind::Script:
+            if (auto script = made<Wiring::Script>(load, rec.factory, label + " script")) {
+                wiring.use(call_of(rec.factory), std::move(*script),
+                    rec.script_token.value_or(Vruta::ProcessingToken::FRAME_ACCURATE));
+                scheduled = true;
+            }
+            break;
         case State::FactoryKind::None:
             break;
+        }
+
+        if (rec.worker) {
+            Vruta::WorkerId worker;
+            if (!rec.worker->empty()) {
+                const auto* workers = load.bindings ? &load.bindings->workers : nullptr;
+                if (workers && workers->contains(*rec.worker)) {
+                    worker = workers->find(*rec.worker)->second;
+                } else {
+                    load.warnings.push_back(label + ": worker '" + *rec.worker + "' is not bound, the default one is used");
+                }
+            }
+            wiring.on_worker(worker);
         }
 
         apply_placement_source(wiring, rec.place, load, label);
@@ -619,7 +654,7 @@ namespace {
     template <typename Entity>
     void restore_attachment(Entity& entity, const State::EntityRecord& entry, const Loading& load)
     {
-        if (!entry.attach) {
+        if (!entry.attach || entry.attach->holder) {
             return;
         }
         const auto buffer = bound_buffer(load, entry.attach->buffer);
@@ -627,7 +662,54 @@ namespace {
             load.warnings.push_back(who_is(entry) + ": attached buffer '" + entry.attach->buffer + "' is not bound");
             return;
         }
-        entity.attach(buffer, { .index = entry.attach->index, .slot = entry.attach->slot, .offset = entry.attach->offset, .on_move = entry.attach->on_move });
+        entity.attach(buffer, { .index = entry.attach->index, .slot = entry.attach->slot, .offset = entry.attach->offset, .on_move = entry.attach->on_move, .turns = entry.attach->turns });
+    }
+
+    /** Attach the entities saved with a holder, once every entity is there and holds what it held. */
+    void restore_holders(Fabric& fabric, const std::vector<std::pair<const State::EntityRecord*, uint32_t>>& entries,
+        std::vector<std::string>& warnings)
+    {
+        std::map<uint32_t, uint32_t> runtime;
+        for (const auto& [entry, id] : entries) {
+            runtime.insert_or_assign(entry->id, id);
+            if (entry->attach && entry->attach->holder) {
+                if (const auto agent = fabric.get_agent(id)) {
+                    agent->detach();
+                } else if (const auto emitter = fabric.get_emitter(id)) {
+                    emitter->detach();
+                }
+            }
+        }
+
+        for (const auto& [entry, id] : entries) {
+            if (!entry->attach || !entry->attach->holder) {
+                continue;
+            }
+            const auto found = runtime.find(*entry->attach->holder);
+            const uint32_t holder = found == runtime.end() ? 0 : found->second;
+            const AttachConfig config {
+                .index = entry->attach->index, .slot = entry->attach->slot, .offset = entry->attach->offset, .on_move = entry->attach->on_move, .turns = entry->attach->turns
+            };
+
+            const auto attach = [&](const auto& entity) {
+                if (!entity) {
+                    return false;
+                }
+                entity->set(PlacementControls { .position = Quantity::unset() });
+                if (const auto agent = fabric.get_agent(holder)) {
+                    entity->attach(agent, config);
+                } else if (const auto emitter = fabric.get_emitter(holder)) {
+                    entity->attach(emitter, config);
+                }
+                return entity->attached();
+            };
+            const bool attached = State::parse_kind(entry->kind) == Fabric::Kind::Emitter
+                ? attach(fabric.get_emitter(id))
+                : attach(fabric.get_agent(id));
+            if (!attached) {
+                warnings.push_back(who_is(*entry) + ": the entity it was attached to could not be attached to again");
+            }
+        }
     }
 
     template <typename Entity>
@@ -1830,7 +1912,7 @@ void StateDecoder::patch_sinks(Fabric& fabric, const State::EntityRecord& entry,
             }
             auto& manager = *load.buffer_manager;
             std::erase_if(entity->m_audio_sinks, [&](const AudioSink& sink) {
-                if (entity->made_by_configure(sink.buf.get())) {
+                if (entity->made_by_configure(sink.buf)) {
                     return false;
                 }
                 manager.remove_buffer(sink.buf, Buffers::ProcessingToken::AUDIO_BACKEND, sink.channel);
@@ -1838,7 +1920,7 @@ void StateDecoder::patch_sinks(Fabric& fabric, const State::EntityRecord& entry,
             });
             std::vector<RenderSink> replaced;
             std::erase_if(entity->m_render_sinks, [&](const RenderSink& sink) {
-                if (entity->made_by_configure(sink.buf.get())) {
+                if (entity->made_by_configure(sink.buf)) {
                     return false;
                 }
                 replaced.push_back(sink);
@@ -1851,7 +1933,7 @@ void StateDecoder::patch_sinks(Fabric& fabric, const State::EntityRecord& entry,
 
         uint32_t place = 0;
         for (const auto& sink : entity->render_sinks()) {
-            if (!entity->made_by_configure(sink.buf.get())) {
+            if (!entity->made_by_configure(sink.buf)) {
                 sinks.insert_or_assign({ entry.id, place++ }, sink.renderer);
             }
         }
@@ -1916,6 +1998,7 @@ bool StateDecoder::decode(Fabric& fabric, const std::string& base_path)
         .buffers = buffers_with(m_bindings.get(), {}),
     };
 
+    std::vector<std::pair<const State::EntityRecord*, uint32_t>> patched;
     for (const auto& entry : schema.entities) {
         if (!State::kind_known(entry.kind)) {
             warnings.push_back("unknown kind '" + entry.kind + "' for id "
@@ -1929,6 +2012,7 @@ bool StateDecoder::decode(Fabric& fabric, const std::string& base_path)
             patch_references(fabric, entry, load);
             patch_sinks(fabric, entry, warnings, load.buffers, sinks);
             rewire(fabric, entry, warnings, load.buffers, {});
+            patched.emplace_back(&entry, entry.id);
             ++m_patched_count;
         } else {
             warnings.push_back("id " + std::to_string(entry.id) + " not found as "
@@ -1936,6 +2020,7 @@ bool StateDecoder::decode(Fabric& fabric, const std::string& base_path)
             ++m_missing_count;
         }
     }
+    restore_holders(fabric, patched, warnings);
 
     for (const auto& xrec : schema.expanses) {
         restore_expanse(fabric, xrec, load,
@@ -2046,6 +2131,7 @@ StateDecoder::ReconstructionResult StateDecoder::reconstruct_fabric(
         }
     }
 
+    restore_holders(fabric, constructed_ids, result.warnings);
     for (const auto& [entry, runtime_id] : constructed_ids) {
         restore_view_sinks(fabric, *entry, runtime_id, load);
     }

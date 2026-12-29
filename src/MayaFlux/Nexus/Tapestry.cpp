@@ -44,7 +44,6 @@ std::shared_ptr<Fabric> Tapestry::create_fabric(float cell_size)
         return nullptr;
     }
     auto fabric = std::make_shared<Fabric>(m_scheduler, m_event_manager, m_buffers, cell_size);
-    fabric->set_id(m_next_id++);
     m_fabrics.push_back(fabric);
     return fabric;
 }
@@ -63,7 +62,6 @@ std::shared_ptr<Fabric> Tapestry::create_fabric(std::string name, float cell_siz
     }
 
     auto fabric = std::make_shared<Fabric>(m_scheduler, m_event_manager, m_buffers, cell_size);
-    fabric->set_id(m_next_id++);
     fabric->set_name(name);
     m_fabrics.push_back(fabric);
     m_named_fabrics.emplace(std::move(name), fabric);
@@ -165,7 +163,20 @@ std::shared_ptr<Expanse> Tapestry::get_expanse(std::string_view name) const
 
 void Tapestry::remove_expanse(std::string_view name)
 {
-    m_expanses.erase(std::string(name));
+    const auto found = m_expanses.find(std::string(name));
+    if (found == m_expanses.end()) {
+        return;
+    }
+    const auto expanse = found->second;
+    m_expanses.erase(found);
+    if (std::ranges::any_of(m_expanses, [&expanse](const auto& entry) { return entry.second == expanse; })) {
+        return;
+    }
+
+    const auto fabrics = m_fabrics;
+    for (const auto& fabric : fabrics) {
+        fabric->remove_expanse(expanse->id());
+    }
 }
 
 void Tapestry::commit_all()
@@ -186,7 +197,12 @@ void Tapestry::commit_every(double interval_seconds, Vruta::ProcessingToken toke
     if (m_shut_down) {
         return;
     }
-    Fabric::schedule_commits(*m_scheduler, m_commits, interval_seconds, token, [this] { commit_all(); });
+    Fabric::schedule_commits(*m_scheduler, m_commits, interval_seconds, token, [this, token] {
+        const auto fabrics = m_fabrics;
+        for (const auto& fabric : fabrics) {
+            fabric->commit_by(token);
+        }
+    });
 }
 
 void Tapestry::stop_commits()

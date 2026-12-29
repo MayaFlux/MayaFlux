@@ -43,6 +43,7 @@ struct ModelWriteOptions;
 struct ImageWriteOptions;
 struct VolumeWriteOptions;
 struct SpatialCaptureSource;
+struct SpatialWriteOptions;
 class VolumeCapture;
 class SpatialCapture;
 class SpatialCache;
@@ -239,6 +240,7 @@ std::unique_ptr<SpatialCapture> create_spatial_capture(
     const std::shared_ptr<SpatialCache>& cache,
     std::vector<SpatialCaptureSource> sources,
     uint32_t max_frames,
-    uint64_t frame_interval);
+    uint64_t frame_interval,
+    const SpatialWriteOptions& options);
 
 } // namespace MayaFlux::IO::Detail

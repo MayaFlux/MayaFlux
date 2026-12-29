@@ -8,6 +8,7 @@
 #include "MayaFlux/Transitive/Reflect/CallTrail.hpp"
 
 namespace MayaFlux::Buffers {
+class Buffer;
 class VKBuffer;
 }
 
@@ -238,23 +239,18 @@ public:
     [[nodiscard]] const std::vector<AudioSink>& audio_sinks() const { return m_audio_sinks; }
     [[nodiscard]] const std::vector<RenderSink>& render_sinks() const { return m_render_sinks; }
 
-    /* @brief Return the render processor for the sink targeting @p window, or nullptr if not found. */
+    /** @brief Return the render processor for the sink targeting @p window, or nullptr if not found. */
     std::shared_ptr<Buffers::RenderProcessor> get_render_processor(
         const std::shared_ptr<Core::Window>& window) const
     {
-        auto it = std::ranges::find_if(m_render_sinks,
-            [&window](const RenderSink& s) { return s.window == window; });
-        return it != m_render_sinks.end() ? it->renderer : nullptr;
+        return find_render_processor(m_render_sinks, window);
     }
 
-    /* @brief Return the render processor for the sink drawing into @p image, or nullptr if not found. */
+    /** @brief Return the render processor for the sink drawing into @p image, or nullptr if not found. */
     std::shared_ptr<Buffers::RenderProcessor> get_render_processor(
         const std::shared_ptr<Portal::Graphics::ImageTarget>& image) const
     {
-        auto it = std::ranges::find_if(m_render_sinks, [&image](const RenderSink& s) {
-            return std::ranges::find(s.images, image) != s.images.end();
-        });
-        return it != m_render_sinks.end() ? it->renderer : nullptr;
+        return find_render_processor(m_render_sinks, image);
     }
 
     /** @brief Unregister the render sink targeting @p window. */
@@ -281,7 +277,10 @@ public:
      * data must point to N contiguous 72-byte Vertex records.
      * byte_count must be a multiple of 72.
      */
-    void set_vertices(const void* data, size_t byte_count);
+    void set_vertices(const void* data, size_t byte_count)
+    {
+        push_vertices(m_render_sinks, { static_cast<const uint8_t*>(data), byte_count });
+    }
 
     /**
      * @brief Set typed vertex data to all registered render sinks.
@@ -403,7 +402,31 @@ public:
      */
     void attach(const std::shared_ptr<Buffers::VKBuffer>& buf, const AttachConfig& config = {});
 
-    /** @brief Release the attached buffer and reset its placement. */
+    /**
+     * @brief Attach to what another object holds, without holding it too.
+     *
+     * The object goes where the holder's buffer has the anchor drawn, plus
+     * config.offset, which turns with that buffer and not with this object. The
+     * buffer is never moved or turned by it. The anchor is followed as the geometry
+     * changes, except for the rest shape under a skin and a mesh network with no slot
+     * named, which are read when attaching and on recenter(). A holder without a buffer
+     * is followed itself.
+     *
+     * A move from outside becomes the offset. Ignored if @p holder is null, is this
+     * object or is attached to it. Commit both on the thread that changes the geometry,
+     * the frame clock's as a rule, and wire the holder first or this object is a commit
+     * behind.
+     *
+     * @param holder Object to follow. Held weakly; once it is gone this object stays.
+     * @param config Anchor vertex and offset.
+     */
+    void attach(const std::shared_ptr<Agent>& holder, const AttachConfig& config = {});
+    void attach(const std::shared_ptr<Emitter>& holder, const AttachConfig& config = {});
+
+    /** @brief Attaches to nothing, as a null buffer does. */
+    void attach(std::nullptr_t, const AttachConfig& config = {});
+
+    /** @brief End the attachment. An attached buffer gets back the placement it had. */
     void detach();
 
     /**
@@ -414,8 +437,11 @@ public:
      */
     void recenter();
 
-    /** @brief True while a buffer is attached. */
+    /** @brief True while attached to a buffer or another object. */
     [[nodiscard]] bool attached() const { return m_attachment.has_value(); }
+
+    /** @brief The attachment as last followed, if there is one. */
+    [[nodiscard]] const std::optional<Attachment>& attachment() const { return m_attachment; }
 
     /**
      * @brief Run @p apply on this object and keep its call, so a loaded state can run it again.
@@ -425,14 +451,14 @@ public:
      */
     void configure(Reflect::FunctionCall call, const std::function<void(Emitter&)>& apply)
     {
-        m_trail.run(*this, std::move(call), apply, [this] { return sink_buffers(); });
+        m_trail.run(*this, std::move(call), apply, [this] { return sink_buffers(m_audio_sinks, m_render_sinks); });
     }
 
     /** @brief The calls configure() was given, in order. */
     [[nodiscard]] const std::vector<Reflect::FunctionCall>& configurations() const { return m_trail.calls(); }
 
     /** @brief True for a sink buffer that configure() made, which its call makes again. */
-    [[nodiscard]] bool made_by_configure(const void* sink) const
+    [[nodiscard]] bool made_by_configure(const std::shared_ptr<Buffers::Buffer>& sink) const
     {
         return m_trail.made(sink);
     }
@@ -491,22 +517,11 @@ private:
     mutable std::vector<AudioSink> m_audio_sinks;
     mutable std::vector<RenderSink> m_render_sinks;
     InfluenceFn m_influence;
-    [[nodiscard]] std::vector<const void*> sink_buffers() const
-    {
-        std::vector<const void*> held;
-        for (const auto& sink : m_audio_sinks) {
-            held.push_back(sink.buf.get());
-        }
-        for (const auto& sink : m_render_sinks) {
-            held.push_back(sink.buf.get());
-        }
-        return held;
-    }
-
-    Reflect::CallTrail<Emitter, const void*> m_trail;
+    Reflect::CallTrail<Emitter, std::weak_ptr<Buffers::Buffer>> m_trail;
     mutable std::optional<Attachment> m_attachment;
 
     void follow_attachment();
+    void attach_to(const AttachmentHolder& holder, const AttachConfig& config);
 
     friend class Fabric;
     friend class StateEncoder;

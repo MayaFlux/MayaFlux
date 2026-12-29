@@ -1263,9 +1263,38 @@ Kakshya::MeshData generate_revolution(
     verts.reserve(size_t((profile_segs + 1)) * (radial_segs + 1));
     indices.reserve(uint32_t(profile_segs * radial_segs * 6));
 
+    std::vector<glm::vec2> profile(profile_segs + 1);
+    for (uint32_t pi = 0; pi <= profile_segs; ++pi) {
+        profile[pi] = profile_fn(static_cast<float>(pi) / static_cast<float>(profile_segs));
+    }
+
+    float volume = 0.0F;
+    for (uint32_t pi = 0; pi < profile_segs; ++pi) {
+        const glm::vec2 a = profile[pi];
+        const glm::vec2 b = profile[pi + 1];
+        volume += (a.x * a.x + a.x * b.x + b.x * b.x) * (b.y - a.y);
+    }
+    const bool rising = volume > 0.0F;
+
+    constexpr float k_step = 1e-4F;
+    constexpr float k_still = 1e-9F;
     for (uint32_t pi = 0; pi <= profile_segs; ++pi) {
         const float t = static_cast<float>(pi) / static_cast<float>(profile_segs);
-        const glm::vec2 p = profile_fn(t); // p.x = radius from Y axis, p.y = height
+        const glm::vec2 p = profile[pi];
+
+        glm::vec2 before = profile_fn(glm::max(t - k_step, 0.0F));
+        glm::vec2 after = profile_fn(glm::min(t + k_step, 1.0F));
+        if (glm::length(after - before) < k_still) {
+            before = profile[pi > 0 ? pi - 1 : 0];
+            after = profile[std::min<uint32_t>(pi + 1, profile_segs)];
+        }
+        const glm::vec2 along = after - before;
+
+        const bool crossed = before.x + after.x < 0.0F;
+        glm::vec2 facing { crossed ? -1.0F : 1.0F, 0.0F };
+        if (glm::length(along) >= k_still) {
+            facing = glm::normalize(glm::vec2(along.y, -along.x)) * (rising == crossed ? -1.0F : 1.0F);
+        }
 
         for (uint32_t ri = 0; ri <= radial_segs; ++ri) {
             const float u = static_cast<float>(ri) / static_cast<float>(radial_segs);
@@ -1273,23 +1302,15 @@ Kakshya::MeshData generate_revolution(
             const float ca = std::cos(angle);
             const float sa = std::sin(angle);
 
-            const glm::vec3 pos { p.x * ca, p.y, p.x * sa };
-
-            constexpr float eps = 1e-4F;
-            const glm::vec2 dp = profile_fn(glm::clamp(t + eps, 0.0F, 1.0F))
-                - profile_fn(glm::clamp(t - eps, 0.0F, 1.0F));
-            const glm::vec3 profile_tan { dp.x * ca, dp.y, dp.x * sa };
-            const glm::vec3 radial { ca, 0.0F, sa };
-            const glm::vec3 nrm = glm::normalize(glm::cross(profile_tan, radial));
-
             verts.push_back({
-                .position = pos,
+                .position = { p.x * ca, p.y, p.x * sa },
                 .uv = { u, 1.0F - t },
-                .normal = nrm,
+                .normal = { facing.x * ca, facing.y, facing.x * sa },
             });
         }
     }
 
+    const bool reversed = rising != (sweep_radians < 0.0F);
     const uint32_t stride = radial_segs + 1;
     for (uint32_t pi = 0; pi < profile_segs; ++pi) {
         for (uint32_t ri = 0; ri < radial_segs; ++ri) {
@@ -1297,7 +1318,11 @@ Kakshya::MeshData generate_revolution(
             const uint32_t b = a + 1;
             const uint32_t c = a + stride;
             const uint32_t d = c + 1;
-            indices.insert(indices.end(), { a, b, c, b, d, c });
+            if (reversed) {
+                indices.insert(indices.end(), { a, c, b, b, c, d });
+            } else {
+                indices.insert(indices.end(), { a, b, c, b, d, c });
+            }
         }
     }
 

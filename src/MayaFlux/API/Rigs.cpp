@@ -339,6 +339,14 @@ Kriya::MeshReflowBuilder create_mesh_reflow(
         std::move(source), buffer ? Kriya::mesh_sink(buffer) : Kriya::MeshReflow::Sink {}, 0.0, get_scheduler());
 }
 
+Kriya::MotionReflowBuilder create_motion_reflow(
+    const std::shared_ptr<const Kakshya::SampledFrames<Kakshya::MeshAssemblyLocals>>& source,
+    const std::shared_ptr<Kriya::MeshAssemblyRealization>& realization)
+{
+    return Kriya::MotionReflowBuilder::sampling(
+        source, realization ? realization->placement_sink() : Kriya::MotionReflow::Sink {}, 0.0, get_scheduler());
+}
+
 std::shared_ptr<Yantra::Vision::VisionWorkflow> create_vision_workflow()
 {
     return std::make_shared<Yantra::Vision::VisionWorkflow>(

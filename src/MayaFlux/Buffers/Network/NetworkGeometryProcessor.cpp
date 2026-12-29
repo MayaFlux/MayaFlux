@@ -266,8 +266,13 @@ void NetworkGeometryProcessor::processing_function(const std::shared_ptr<Buffer>
         auto ngb = std::dynamic_pointer_cast<NetworkGeometryBuffer>(buffer);
         if (ngb) {
             byte_offset = 0;
+            const auto filled = std::ranges::count_if(slices, [](const SliceData& s) { return s.vertex_count > 0; });
+            const uint32_t reserve = filled == 1 && slices[0].vertex_count > 0
+                ? ngb->get_record_count() - static_cast<uint32_t>(slices[0].vertex_count)
+                : 0U;
             for (size_t i = 0; i < slices.size(); ++i) {
                 const auto& s = slices[i];
+                const uint32_t spawned = i == 0 ? reserve : 0U;
                 const uint32_t stride = s.layout ? s.layout->stride_bytes
                                                  : (slices[0].layout ? slices[0].layout->stride_bytes : 0);
                 const uint32_t vert_offset = stride > 0
@@ -283,9 +288,13 @@ void NetworkGeometryProcessor::processing_function(const std::shared_ptr<Buffer>
                         runs.push_back(run);
                     }
                 }
+                if (spawned > 0 && !runs.empty()
+                    && runs.back().topology == Portal::Graphics::PrimitiveTopology::POINT_LIST) {
+                    runs.back().vertex_count += spawned;
+                }
 
                 ngb->update_chain_render_range(i, vert_offset,
-                    static_cast<uint32_t>(s.vertex_count), s.layout, std::move(runs));
+                    static_cast<uint32_t>(s.vertex_count) + spawned, s.layout, std::move(runs));
 
                 byte_offset += s.bytes.size();
             }
@@ -348,7 +357,17 @@ bool NetworkGeometryProcessor::try_incremental_upload(
     primary_op->mark_vertex_data_clean();
 
     if (auto ngb = std::dynamic_pointer_cast<NetworkGeometryBuffer>(vk_buffer)) {
-        ngb->update_render_runs(primary_op->topology_runs());
+        auto runs = primary_op->topology_runs();
+        const auto uploaded = static_cast<uint32_t>(expected_total_bytes / primary_stride_bytes);
+        const uint32_t vertices = ngb->get_vertex_count();
+        if (const uint32_t records = ngb->get_record_count(); uploaded == vertices && records > vertices) {
+            if (!runs.empty() && runs.back().topology == Portal::Graphics::PrimitiveTopology::POINT_LIST) {
+                runs.back().vertex_count += records - vertices;
+            }
+            ngb->update_chain_render_range(0, 0, records, std::nullopt, std::move(runs));
+        } else {
+            ngb->update_render_runs(std::move(runs));
+        }
     }
 
     MF_RT_TRACE(Journal::Component::Buffers, Journal::Context::BufferProcessing,

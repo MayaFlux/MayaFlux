@@ -662,6 +662,9 @@ public:
      */
     NodeContext& get_last_context() override;
 
+    /** @brief Take the time between two runs of temporal mode from the rate this node runs at. */
+    void refresh_timing() override { m_temporal_step = 1.0 / m_timing_rate; }
+
     void set_gpu_compatible(bool compatible) override
     {
         Node::set_gpu_compatible(compatible);
@@ -713,6 +716,7 @@ private:
     bool m_edge_detected {}; ///< Whether an edge was detected in the last processing
     bool m_hysteresis_state {}; ///< State for hysteresis operator
     double m_temporal_time {}; ///< Time tracking for temporal mode
+    double m_temporal_step { 1.0 / m_timing_rate }; ///< Seconds between two runs
     double m_input {}; ///< Current input value for multi-input mode
     std::vector<double> m_input_buffer; // Buffer for multi-input mode
     std::shared_ptr<Node> m_input_node; ///< Input node for processing

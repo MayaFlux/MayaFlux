@@ -35,7 +35,8 @@ static_assert(sizeof(InstancePayload) == 32);
  *        into an SSBO each frame for a single instanced draw call.
  *
  * Template vertex data is taken from slot 0's node. It is uploaded on
- * on_attach and on any cycle where slot 0 reports needs_gpu_update(). If
+ * on_attach and on any cycle where its records or indices differ from the
+ * ones last uploaded, so networks sharing a node each follow its changes. If
  * all slots share the same node this covers the shared template. If slots
  * carry distinct nodes the vertex buffer holds slot 0's geometry only;
  * callers are responsible for ensuring node topology is consistent across slots.
@@ -105,6 +106,8 @@ private:
 
     std::vector<glm::mat4> m_transform_scratch;
     std::vector<uint32_t> m_uv_aggregate;
+    std::vector<uint8_t> m_uploaded_records;
+    std::vector<uint32_t> m_uploaded_indices;
     bool m_extra_uvs {};
     bool m_own_uv_set {};
 

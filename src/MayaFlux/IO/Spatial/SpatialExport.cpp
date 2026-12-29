@@ -255,9 +255,13 @@ namespace {
      * on build_cluster_ids(), same as write_operator_sample(), since graph/
      * path membership is structural and unaffected by what a GpuFieldOperator
      * does to positions. Attaches a "cluster" attribute from the declared
-     * hash_cluster_id state field when present; velocities and any other
-     * per-rule state are left out, since no name or shape for them is known
-     * generically here.
+     * hash_cluster_id state field when present. Points a population stage
+     * spawned follow the operator's own, each with its record index as its id,
+     * so the count changes from sample to sample. Velocities are the operator's:
+     * the motion it simulates, without what a field adds on the device, and
+     * zero for a spawned point, which nothing simulates. Any
+     * other per-rule state is left out, since no name or shape for it is
+     * known generically here.
      */
     bool write_network_geometry_buffer_gpu_sample(
         SpatialCache& cache,
@@ -265,8 +269,8 @@ namespace {
         const std::shared_ptr<Buffers::NetworkGeometryBuffer>& buffer,
         Nodes::Network::GraphicsOperator* graphics_op)
     {
-        const size_t vertex_count = graphics_op->get_vertex_count();
-        if (vertex_count == 0) {
+        const size_t operator_vertices = graphics_op->get_vertex_count();
+        if (operator_vertices == 0) {
             MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
                 "write_network_geometry_buffer_sample: operator reports zero vertices");
             return false;
@@ -279,10 +283,30 @@ namespace {
             return false;
         }
 
-        std::vector<uint8_t> raw(vertex_count * layout.stride_bytes);
+        const auto topology = graphics_op->declared_topology().value_or(Portal::Graphics::PrimitiveTopology::POINT_LIST);
+        const size_t records = buffer->get_record_count();
+
+        std::vector<uint8_t> raw(records * layout.stride_bytes);
         std::shared_ptr<Buffers::VKBuffer> staging;
         Buffers::download_back_buffer(
             Buffers::generation_slot(Buffers::gpu_buffer_handle(buffer)), raw.data(), raw.size(), staging);
+
+        std::vector<uint64_t> ids(operator_vertices);
+        std::ranges::iota(ids, uint64_t { 0 });
+        if (records > operator_vertices) {
+            std::vector<uint32_t> alive(records);
+            Buffers::download_back_buffer(
+                buffer->read_state_slot("mutation_alive"), alive.data(), alive.size() * sizeof(uint32_t), staging);
+            for (size_t record = operator_vertices; record < records; ++record) {
+                if (alive[record] != 0) {
+                    std::memmove(raw.data() + ids.size() * layout.stride_bytes,
+                        raw.data() + record * layout.stride_bytes, layout.stride_bytes);
+                    ids.push_back(record);
+                }
+            }
+        }
+        const size_t vertex_count = ids.size();
+        raw.resize(vertex_count * layout.stride_bytes);
 
         std::vector<glm::vec3> positions;
         std::vector<Kakshya::SpatialAttribute> attributes;
@@ -292,7 +316,6 @@ namespace {
             return false;
         }
 
-        const auto topology = graphics_op->declared_topology().value_or(Portal::Graphics::PrimitiveTopology::POINT_LIST);
         std::optional<std::vector<int32_t>> vertex_counts_per_curve;
         if (topology == Portal::Graphics::PrimitiveTopology::LINE_LIST
             || topology == Portal::Graphics::PrimitiveTopology::LINE_STRIP) {
@@ -311,11 +334,15 @@ namespace {
         }
 
         if (buffer->has_state("hash_cluster_id")
-            && buffer->get_state_bytes("hash_cluster_id") == vertex_count * sizeof(uint32_t)) {
-            std::vector<uint32_t> cluster_ids(vertex_count);
+            && buffer->get_state_bytes("hash_cluster_id") >= records * sizeof(uint32_t)) {
+            std::vector<uint32_t> cluster_ids(records);
             Buffers::download_back_buffer(
                 buffer->read_state_slot("hash_cluster_id"), cluster_ids.data(),
                 cluster_ids.size() * sizeof(uint32_t), staging);
+            for (size_t i = 0; i < vertex_count; ++i) {
+                cluster_ids[i] = cluster_ids[ids[i]];
+            }
+            cluster_ids.resize(vertex_count);
             attributes.push_back(Kakshya::SpatialAttribute {
                 .name = "cluster",
                 .scope = Kakshya::SpatialScope::Varying,
@@ -331,14 +358,22 @@ namespace {
                     .attributes = attributes });
         }
 
-        std::vector<uint64_t> ids(vertex_count);
-        std::ranges::iota(ids, uint64_t { 0 });
+        std::vector<glm::vec3> velocities = graphics_op->extract_vertex_velocities();
+        if (!velocities.empty() && velocities.size() != operator_vertices) {
+            MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
+                "write_network_geometry_buffer_sample: extract_vertex_velocities() count mismatch");
+            return false;
+        }
+        if (!velocities.empty()) {
+            velocities.resize(vertex_count, glm::vec3(0.0F));
+        }
 
         return cache.write(stream_name,
             SpatialSample {
                 .topology = Portal::Graphics::PrimitiveTopology::POINT_LIST,
                 .positions = positions,
                 .ids = ids,
+                .velocities = velocities,
                 .attributes = attributes });
     }
 
@@ -405,6 +440,10 @@ bool write_network_geometry_buffer_sample(
             set_name.append(std::to_string(occurrence));
         }
         ++occurrence;
+
+        if (const auto times = cache.times(stream_name); times && !cache.times(set_name)) {
+            cache.set_times(set_name, *times);
+        }
 
         if (!write_operator_sample(cache, set_name, op)) {
             return false;

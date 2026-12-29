@@ -293,7 +293,7 @@ double Logic::process_sample(double input)
     }
 
     case LogicMode::TEMPORAL: {
-        m_temporal_time += 1.0 / m_sample_rate;
+        m_temporal_time += m_temporal_step;
         result = m_temporal_function(input, m_temporal_time);
         break;
     }

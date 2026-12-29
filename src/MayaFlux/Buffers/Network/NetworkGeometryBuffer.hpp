@@ -99,6 +99,15 @@ public:
     [[nodiscard]] uint32_t get_vertex_count() const;
 
     /**
+     * @brief Vertex records in use: get_vertex_count(), and after them the reserve a population stage spawns into.
+     *
+     * The same as get_vertex_count() without a SpatialFieldConfig::reserve_fraction, and for
+     * lines, where a copied vertex has no other end to be drawn to. A reserve
+     * record nothing has spawned into, or whose point was absorbed, has a size of zero.
+     */
+    [[nodiscard]] uint32_t get_record_count() const;
+
+    /**
      * @brief Trigger network processing
      *
      * Calls network->process_batch() to update physics/state.

@@ -116,6 +116,20 @@ uint32_t NetworkGeometryBuffer::get_vertex_count() const
     return static_cast<uint32_t>(m_network->get_node_count());
 }
 
+uint32_t NetworkGeometryBuffer::get_record_count() const
+{
+    const uint32_t vertices = get_vertex_count();
+    const auto* graphics_op = m_network
+        ? dynamic_cast<const Nodes::Network::GraphicsOperator*>(m_network->get_operator())
+        : nullptr;
+    const bool points = graphics_op
+        && graphics_op->declared_topology().value_or(Portal::Graphics::PrimitiveTopology::POINT_LIST)
+            == Portal::Graphics::PrimitiveTopology::POINT_LIST;
+    return points && has_state("mutation_alive")
+        ? std::max(vertices, static_cast<uint32_t>(get_state_bytes("mutation_alive") / sizeof(uint32_t)))
+        : vertices;
+}
+
 namespace {
 
     /** @brief Whether two id lists agree when the shorter one is read as ending in zeros. */

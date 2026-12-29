@@ -1679,10 +1679,11 @@ std::unique_ptr<SpatialCapture> create_spatial_capture(
     const std::shared_ptr<SpatialCache>& cache,
     std::vector<SpatialCaptureSource> sources,
     uint32_t max_frames,
-    uint64_t frame_interval)
+    uint64_t frame_interval,
+    const SpatialWriteOptions& options)
 {
     auto capture = std::make_unique<SpatialCapture>(scheduler, cache, std::move(sources));
-    capture->start(max_frames, frame_interval);
+    capture->start(max_frames, frame_interval, options);
     return capture;
 }
 

@@ -36,8 +36,9 @@ void StreamSliceProcessor::on_attach(const std::shared_ptr<Buffer>& buffer)
 
 void StreamSliceProcessor::on_detach(const std::shared_ptr<Buffer>&)
 {
-    for (size_t i = 0; i < m_slots.size(); ++i)
-        detach_slot(i);
+    Slots emptied(slot_count());
+    std::ranges::generate(emptied, [] { return std::make_shared<Slot>(); });
+    m_slots.publish(std::move(emptied));
 }
 
 bool StreamSliceProcessor::is_compatible_with(const std::shared_ptr<Buffer>& buffer) const
@@ -45,36 +46,49 @@ bool StreamSliceProcessor::is_compatible_with(const std::shared_ptr<Buffer>& buf
     return std::dynamic_pointer_cast<AudioBuffer>(buffer) != nullptr;
 }
 
-void StreamSliceProcessor::detach_slot(size_t index)
+StreamSliceProcessor::Slot::~Slot()
 {
-    auto& slot = m_slots[index];
-    if (slot.slice.stream) {
-        if (slot.proc)
-            slot.proc->on_detach(slot.slice.stream);
-        if (slot.fading.proc)
-            slot.fading.proc->on_detach(slot.slice.stream);
-    }
-    slot = {};
+    if (proc)
+        proc->on_detach(stream);
+    if (fading.proc)
+        fading.proc->on_detach(stream);
 }
 
-std::shared_ptr<Kakshya::CursorAccessProcessor> StreamSliceProcessor::make_reader(size_t index, const Kakshya::StreamSlice& slice)
+std::shared_ptr<StreamSliceProcessor::Slot> StreamSliceProcessor::slot_at(size_t index) const
+{
+    const auto slots = m_slots.read();
+    return index < slots->size() ? (*slots)[index] : nullptr;
+}
+
+void StreamSliceProcessor::put(size_t index, const std::shared_ptr<Slot>& slot)
+{
+    m_slots.update([&](Slots& slots) {
+        while (slots.size() <= index)
+            slots.push_back(std::make_shared<Slot>());
+        slots[index] = slot;
+    });
+}
+
+std::shared_ptr<Kakshya::CursorAccessProcessor> StreamSliceProcessor::make_reader(size_t index, const Kakshya::StreamSlice& slice,
+    const std::shared_ptr<Kakshya::DynamicSoundStream>& stream)
 {
     auto proc = std::make_shared<Kakshya::CursorAccessProcessor>(m_frames_per_block);
     apply_slice(slice, *proc);
 
     proc->set_on_end([this, index, self = proc.get()] {
-        if (m_slots[index].proc.get() != self)
+        const auto slot = slot_at(index);
+        if (!slot || slot->proc.get() != self)
             return;
-        m_slots[index].slice.active = false;
+        slot->slice->active = false;
         if (m_on_end)
             m_on_end(index);
     });
 
-    proc->on_attach(slice.stream);
+    proc->on_attach(stream);
     return proc;
 }
 
-void StreamSliceProcessor::load(size_t index, Kakshya::StreamSlice slice)
+void StreamSliceProcessor::place(size_t index, const std::shared_ptr<Kakshya::StreamSlice>& slice)
 {
     if (m_frames_per_block == 0) {
         MF_ERROR(Journal::Component::Buffers, Journal::Context::BufferProcessing,
@@ -82,53 +96,71 @@ void StreamSliceProcessor::load(size_t index, Kakshya::StreamSlice slice)
         return;
     }
 
-    if (!slice.stream)
+    if (!slice->stream)
         return;
 
-    if (index > m_slots.size()) {
+    if (const size_t count = slot_count(); index > count) {
         MF_WARN(Journal::Component::Buffers, Journal::Context::Configuration,
             "StreamSliceProcessor::load index {} exceeds slot count {}; use {} for next available",
-            index, m_slots.size(), m_slots.size());
+            index, count, count);
     }
 
-    if (index >= m_slots.size())
-        m_slots.resize(index + 1);
+    auto emptied = std::make_shared<Slot>();
+    emptied->slice = slice;
+    put(index, emptied);
 
-    detach_slot(index);
+    slice->active = false;
+    slice->index = static_cast<uint8_t>(index);
 
-    slice.active = false;
-    slice.index = static_cast<uint8_t>(index);
-
-    m_slots[index].proc = make_reader(index, slice);
+    auto made = std::make_shared<Slot>();
+    made->slice = slice;
+    made->stream = slice->stream;
+    made->proc = make_reader(index, *slice, made->stream);
     if (m_release > 0)
-        m_slots[index].fading.proc = make_reader(index, slice);
+        made->fading.proc = make_reader(index, *slice, made->stream);
 
-    m_slots[index].slice = std::move(slice);
+    put(index, made);
+}
+
+void StreamSliceProcessor::load(size_t index, Kakshya::StreamSlice slice)
+{
+    place(index, std::make_shared<Kakshya::StreamSlice>(std::move(slice)));
+}
+
+void StreamSliceProcessor::reload(size_t index)
+{
+    std::shared_ptr<Kakshya::StreamSlice> slice;
+    if (const auto slot = slot_at(index))
+        slice = slot->slice;
+    if (slice)
+        place(index, slice);
 }
 
 void StreamSliceProcessor::bind(size_t index, uint32_t offset)
 {
-    if (index >= m_slots.size() || !m_slots[index].proc)
+    const auto slot = slot_at(index);
+    if (!slot || !slot->proc)
         return;
 
-    apply_slice(m_slots[index].slice, *m_slots[index].proc);
-    m_slots[index].proc->reset();
-    m_slots[index].played = 0;
-    m_slots[index].offset = offset;
-    m_slots[index].started = ++m_starts;
-    m_slots[index].slice.active = true;
+    apply_slice(*slot->slice, *slot->proc);
+    slot->proc->reset();
+    slot->played = 0;
+    slot->offset = offset;
+    slot->started = ++m_starts;
+    slot->slice->active = true;
 }
 
 std::optional<size_t> StreamSliceProcessor::idle_or_oldest() const
 {
+    const auto slots = m_slots.read();
     std::optional<size_t> oldest;
-    for (size_t i = 0; i < m_slots.size(); ++i) {
-        const auto& slot = m_slots[i];
+    for (size_t i = 0; i < slots->size(); ++i) {
+        const auto& slot = *(*slots)[i];
         if (!slot.proc)
             continue;
-        if (!slot.slice.active)
+        if (!slot.slice->active)
             return i;
-        if (!oldest || slot.started < m_slots[*oldest].started)
+        if (!oldest || slot.started < (*slots)[*oldest]->started)
             oldest = i;
     }
     return oldest;
@@ -140,20 +172,21 @@ std::optional<size_t> StreamSliceProcessor::start(const Kakshya::Region& region,
     if (!index)
         return std::nullopt;
 
-    auto& slot = m_slots[*index];
-    if (m_release > 0 && slot.fading.proc && slot.slice.active && slot.played > 0) {
+    const auto held = slot_at(*index);
+    auto& slot = *held;
+    if (m_release > 0 && slot.fading.proc && slot.slice->active && slot.played > 0) {
         std::swap(slot.proc, slot.fading.proc);
-        slot.fading.envelope = slot.slice.envelope;
-        slot.fading.source_channel = slot.slice.source_channel;
-        slot.fading.scale = slot.slice.scale;
+        slot.fading.envelope = slot.slice->envelope;
+        slot.fading.source_channel = slot.slice->source_channel;
+        slot.fading.scale = slot.slice->scale;
         slot.fading.played = slot.played;
         slot.fading.offset = offset;
         slot.fading.length = m_release;
         slot.fading.left = m_release;
     }
 
-    slot.slice.region.start_coordinates = region.start_coordinates;
-    slot.slice.region.end_coordinates = region.end_coordinates;
+    slot.slice->region.start_coordinates = region.start_coordinates;
+    slot.slice->region.end_coordinates = region.end_coordinates;
     bind(*index, offset);
     return index;
 }
@@ -162,7 +195,7 @@ std::optional<size_t> StreamSliceProcessor::start(const Kakshya::Region& region,
 {
     const auto index = start(region, offset);
     if (index)
-        m_slots[*index].slice.scale = level;
+        slice(*index).scale = level;
     return index;
 }
 
@@ -171,21 +204,22 @@ std::optional<size_t> StreamSliceProcessor::start(const Kakshya::Region& region,
 {
     const auto index = start(region, offset, level);
     if (index && envelope)
-        m_slots[*index].slice.envelope = std::move(envelope);
+        slice(*index).envelope = std::move(envelope);
     return index;
 }
 
 void StreamSliceProcessor::set_release(uint32_t frames)
 {
     m_release = frames;
-    for (size_t i = 0; i < m_slots.size(); ++i) {
-        auto& slot = m_slots[i];
-        if (!slot.proc || !slot.slice.stream)
+    const auto slots = m_slots.read();
+    for (size_t i = 0; i < slots->size(); ++i) {
+        auto& slot = *(*slots)[i];
+        if (!slot.proc)
             continue;
         if (frames > 0 && !slot.fading.proc) {
-            slot.fading.proc = make_reader(i, slot.slice);
+            slot.fading.proc = make_reader(i, *slot.slice, slot.stream);
         } else if (frames == 0 && slot.fading.proc) {
-            slot.fading.proc->on_detach(slot.slice.stream);
+            slot.fading.proc->on_detach(slot.stream);
             slot.fading = {};
         }
     }
@@ -193,17 +227,19 @@ void StreamSliceProcessor::set_release(uint32_t frames)
 
 void StreamSliceProcessor::unbind(size_t index)
 {
-    if (index >= m_slots.size() || !m_slots[index].proc)
+    const auto slot = slot_at(index);
+    if (!slot || !slot->proc)
         return;
 
-    m_slots[index].proc->stop();
-    m_slots[index].slice.active = false;
+    slot->proc->stop();
+    slot->slice->active = false;
 }
 
 bool StreamSliceProcessor::any_active() const
 {
-    return std::ranges::any_of(m_slots, [](const auto& slot) {
-        return slot.slice.active || (slot.fading.left > 0 && slot.fading.proc && slot.fading.proc->is_active());
+    const auto slots = m_slots.read();
+    return std::ranges::any_of(*slots, [](const auto& slot) {
+        return slot->slice->active || (slot->fading.left > 0 && slot->fading.proc && slot->fading.proc->is_active());
     });
 }
 
@@ -232,17 +268,19 @@ void StreamSliceProcessor::processing_function(const std::shared_ptr<Buffer>& bu
     auto& dst = audio->get_data();
     std::ranges::fill(dst, 0.0);
 
-    for (auto& slot : m_slots) {
+    const auto slots = m_slots.read();
+    for (const auto& held : *slots) {
+        auto& slot = *held;
         slot.visited.clear();
-        if (!slot.slice.stream)
+        if (!slot.stream || !slot.slice->stream)
             continue;
 
         auto& fading = slot.fading;
         if (fading.left > 0 && fading.proc && fading.proc->is_active()) {
             const size_t block = dst.size();
-            fading.proc->process(slot.slice.stream);
-            if (read(*fading.proc, *slot.slice.stream, fading.source_channel.value_or(ch), block)) {
-                const auto rate = static_cast<double>(slot.slice.stream->get_sample_rate());
+            fading.proc->process(slot.stream);
+            if (read(*fading.proc, *slot.stream, fading.source_channel.value_or(ch), block)) {
+                const auto rate = static_cast<double>(slot.stream->get_sample_rate());
                 const uint32_t done = fading.length - fading.left;
                 for (size_t s = 0; s < block; ++s) {
                     double weight = fading.scale;
@@ -263,7 +301,7 @@ void StreamSliceProcessor::processing_function(const std::shared_ptr<Buffer>& bu
                 fading.proc->stop();
         }
 
-        if (!slot.slice.active || !slot.proc)
+        if (!slot.slice->active || !slot.proc)
             continue;
 
         if (slot.offset >= dst.size()) {
@@ -277,8 +315,8 @@ void StreamSliceProcessor::processing_function(const std::shared_ptr<Buffer>& bu
         if (offset > 0)
             slot.proc->set_frames_per_block(frames);
 
-        apply_slice(slot.slice, *slot.proc);
-        slot.proc->process(slot.slice.stream);
+        apply_slice(*slot.slice, *slot.proc);
+        slot.proc->process(slot.stream);
         const auto visited = slot.proc->visited();
         slot.visited.assign(visited.begin(), visited.end());
 
@@ -290,19 +328,19 @@ void StreamSliceProcessor::processing_function(const std::shared_ptr<Buffer>& bu
         const uint64_t first = slot.played;
         slot.played += frames;
 
-        if (!read(*slot.proc, *slot.slice.stream, slot.slice.source_channel.value_or(ch), frames))
+        if (!read(*slot.proc, *slot.stream, slot.slice->source_channel.value_or(ch), frames))
             continue;
 
-        const auto& envelope = slot.slice.envelope;
+        const auto& envelope = slot.slice->envelope;
         if (envelope && envelope->fn) {
-            const auto rate = static_cast<double>(slot.slice.stream->get_sample_rate());
+            const auto rate = static_cast<double>(slot.stream->get_sample_rate());
             for (size_t s = 0; s < frames; ++s)
-                dst[offset + s] += m_read[s] * slot.slice.scale * (*envelope)(static_cast<double>(first + s) / rate);
+                dst[offset + s] += m_read[s] * slot.slice->scale * (*envelope)(static_cast<double>(first + s) / rate);
             continue;
         }
 
         for (size_t s = 0; s < frames; ++s)
-            dst[offset + s] += m_read[s] * slot.slice.scale;
+            dst[offset + s] += m_read[s] * slot.slice->scale;
     }
 }
 

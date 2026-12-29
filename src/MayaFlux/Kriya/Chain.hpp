@@ -225,6 +225,9 @@ public:
      */
     [[nodiscard]] bool is_active() const;
 
+    /** @brief The coroutine of the last start(), or null before one. */
+    [[nodiscard]] const std::shared_ptr<Vruta::Routine>& routine() const { return m_routine; }
+
     /**
      * @brief Sets a callback to execute when the chain stops executing
      * @param callback Function to call after chain completes or is cancelled

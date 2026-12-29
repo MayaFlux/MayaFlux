@@ -24,8 +24,9 @@ class MeshBuffer;
  * GeometryBindingsProcessor::bind_geometry_node() but is driven directly from
  * MeshBuffer's MeshData rather than from a node.
  *
- * On processing_function: adopts the newest write_frame frame first, uploading
- * the indices only when they differ from the ones held. Then checks
+ * On processing_function: a buffer made from a MeshWriterNode takes the node's
+ * mesh when its revision moved. Then the newest write_frame frame is adopted,
+ * uploading the indices only when they differ from the ones held. Then checks
  * MeshBuffer::m_vertices_dirty and MeshBuffer::m_indices_dirty independently,
  * re-uploads whichever stream has changed and clears the flag. No-op when both
  * are clean, so the per-frame cost when a mesh is static is a single atomic
@@ -53,11 +54,13 @@ private:
     std::shared_ptr<MeshBuffer> m_mesh_buffer;
     std::shared_ptr<const Kakshya::MeshData> m_frame;
     std::optional<uint32_t> m_layout_count;
+    std::optional<uint64_t> m_node_revision;
 
     std::shared_ptr<VKBuffer> m_gpu_index_buffer;
     std::shared_ptr<VKBuffer> m_vertex_staging;
     std::shared_ptr<VKBuffer> m_index_staging;
 
+    void adopt_node_mesh();
     void adopt_frame(const std::shared_ptr<const Kakshya::MeshData>& frame);
     void upload_pending(const std::shared_ptr<MeshBuffer>& buf);
     void sync_layout(const std::shared_ptr<MeshBuffer>& buf);

@@ -94,8 +94,10 @@ void ChainNode::initialize()
         case NodeChainSemantics::REPLACE_TARGET: {
             auto& last = m_nodes.back();
             if (last) {
-                for (auto& channel : get_active_channels(last, 0)) {
-                    m_manager->remove_from_root(last, m_token, channel);
+                if (is_registered_with(last, m_token)) {
+                    for (auto& channel : get_active_channels(last, 0)) {
+                        m_manager->remove_from_root(last, m_token, channel);
+                    }
                 }
             }
             break;
@@ -103,8 +105,10 @@ void ChainNode::initialize()
         case NodeChainSemantics::ONLY_CHAIN:
             for (auto& node : m_nodes) {
                 if (node) {
-                    for (auto& channel : get_active_channels(node, 0)) {
-                        m_manager->remove_from_root(node, m_token, channel);
+                    if (is_registered_with(node, m_token)) {
+                        for (auto& channel : get_active_channels(node, 0)) {
+                            m_manager->remove_from_root(node, m_token, channel);
+                        }
                     }
                 }
             }

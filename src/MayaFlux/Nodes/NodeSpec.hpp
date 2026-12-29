@@ -8,6 +8,16 @@ namespace MayaFlux::Nodes {
 inline constexpr uint32_t MAX_CHANNEL_COUNT = 32; ///< Hard limit imposed by uint32_t channel mask width
 
 /**
+ * @brief Global default sample rate, which a node starts at. Updated by node graph manager upon engine instantiation.
+ */
+extern MAYAFLUX_API uint32_t s_registered_sample_rate;
+
+/**
+ * @brief Global default frame rate, which a node starts at. Updated by node graph manager upon engine instantiation.
+ */
+extern MAYAFLUX_API uint32_t s_registered_frame_rate;
+
+/**
  * @enum NodeChainSemantics
  * @brief Defines how to handle existing nodes when creating a new chain
  */

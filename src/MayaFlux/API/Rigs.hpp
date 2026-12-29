@@ -4,6 +4,7 @@
 #include "MayaFlux/Kinesis/VertexSampler.hpp"
 #include "MayaFlux/Kriya/Earshot.hpp"
 #include "MayaFlux/Kriya/MeshReflow.hpp"
+#include "MayaFlux/Kriya/MotionReflow.hpp"
 #include "MayaFlux/Kriya/SpatialReflow.hpp"
 #include "MayaFlux/Kriya/VolumeReflow.hpp"
 #include "MayaFlux/Portal/Graphics/GraphicsUtils.hpp"
@@ -479,6 +480,30 @@ MAYAFLUX_API Kriya::SpatialReflowBuilder create_spatial_reflow(
 MAYAFLUX_API Kriya::MeshReflowBuilder create_mesh_reflow(
     std::shared_ptr<const Kakshya::FrameSource<Kakshya::MeshData>> source,
     const std::shared_ptr<Buffers::MeshBuffer>& buffer);
+
+/**
+ * @brief Begin a reflow that plays a motion into a realized assembly.
+ *
+ * Each frame places every part of the realization (placement_sink), on the engine's frame
+ * clock once start() runs. The builder takes the rest of its description from ReflowBuilder:
+ * courses, routes, frame operations such as placement_edit. Keep the Reflow start() returns
+ * alive for as long as it should play, and steer it through its courses. To place one
+ * network or one part, or to add sinks, give Kriya::MotionReflowBuilder the sink instead.
+ *
+ * @code{.cpp}
+ * auto frames = Kakshya::MeshAssemblyMotionFrames::create(assembly, 0);
+ * auto reflow = MayaFlux::create_motion_reflow(frames, realization)
+ *                   .course({ .edge = Kriya::CourseEdge::Loop })
+ *                   .start();
+ * @endcode
+ *
+ * @param source The motion to play, such as a MeshAssemblyMotionFrames or MeshAssemblyRestFrames.
+ * @param realization The assembly to place, whose rows are those of the motion.
+ * @return Builder. A null source or realization makes build() and start() return nullptr.
+ */
+MAYAFLUX_API Kriya::MotionReflowBuilder create_motion_reflow(
+    const std::shared_ptr<const Kakshya::SampledFrames<Kakshya::MeshAssemblyLocals>>& source,
+    const std::shared_ptr<Kriya::MeshAssemblyRealization>& realization);
 
 /**
  * @brief A vision workflow running on the engine's managers.

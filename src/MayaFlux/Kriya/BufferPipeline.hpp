@@ -13,17 +13,17 @@ namespace MayaFlux::Kriya {
 
 /**
  * @class BufferPipeline
- * @brief Coroutine-based execution engine for composable, multi-strategy buffer processing.
+ * @brief A chain of operations over audio and graphics buffers, run by the scheduler.
  *
- * BufferPipeline provides a flexible framework for orchestrating complex data flow patterns
- * through declarative operation chains. It supports multiple execution strategies (phased,
- * streaming, parallel, reactive), sophisticated data accumulation modes, and sample-accurate
- * timing coordination via the coroutine scheduler.
+ * An operation captures from a buffer, transforms, routes, loads, fuses, modifies or
+ * dispatches. An AudioBuffer and a VKBuffer are equal members: either can be captured
+ * from, routed to, fused or modified, and a sound or a video stream can take the result.
+ * The pipeline runs at the audio buffer rate, at the frame rate, or captures at the first
+ * and does the rest at the second.
  *
  * **Core Concepts:**
  * - **Operations**: Composable units (capture, transform, route, modify, fuse) chained via >>
- * - **Execution Strategies**: PHASED (capture-then-process), STREAMING (immediate flow-through),
- *   PARALLEL (concurrent captures), REACTIVE (data-driven)
+ * - **Execution Strategies**: PHASED (capture-then-process), STREAMING (immediate flow-through)
  * - **Capture Modes**: TRANSIENT (single), ACCUMULATE (concatenate), CIRCULAR (rolling buffer),
  *   WINDOWED (overlapping windows), TRIGGERED (conditional)
  * - **Timing Control**: Buffer-rate synchronization, sample-accurate delays, or immediate execution
@@ -41,9 +41,9 @@ namespace MayaFlux::Kriya {
  *
  * **Accumulation & Batch Processing (PHASED strategy):**
  * ```cpp
- * auto pipeline = BufferPipeline::create(scheduler, buffer_manager)
- *     ->with_strategy(ExecutionStrategy::PHASED)
- *     ->capture_timing(Vruta::DelayContext::BUFFER_BASED);
+ * auto pipeline = BufferPipeline::create(scheduler, buffer_manager);
+ * pipeline->with_strategy(ExecutionStrategy::PHASED)
+ *     .capture_timing(Vruta::DelayContext::BUFFER_BASED);
  *
  * *pipeline
  *     >> BufferOperation::capture_from(audio_buffer)
@@ -60,8 +60,8 @@ namespace MayaFlux::Kriya {
  *
  * **Real-Time Streaming Modification (STREAMING strategy):**
  * ```cpp
- * auto pipeline = BufferPipeline::create(scheduler, buffer_manager)
- *     ->with_strategy(ExecutionStrategy::STREAMING);
+ * auto pipeline = BufferPipeline::create(scheduler, buffer_manager);
+ * pipeline->with_strategy(ExecutionStrategy::STREAMING);
  *
  * *pipeline
  *     >> BufferOperation::capture_from(audio_buffer).for_cycles(1)
@@ -138,6 +138,20 @@ namespace MayaFlux::Kriya {
  *     >> BufferOperation::route_to_container(stream);  // Writes 1 time (batch output)
  * ```
  *
+ * **Graphics Buffers, at the Frame Rate:**
+ * ```cpp
+ * auto pipeline = BufferPipeline::create(scheduler, buffer_manager, io_manager);
+ * *pipeline
+ *     >> BufferOperation::capture_camera(io_manager, camera_config)
+ *     >> BufferOperation::route_to_container(video_stream);
+ *
+ * pipeline->execute_frame_rate();
+ * ```
+ * A graphics capture is read back from the device: what one frame asks for arrives in a
+ * later one, and operations after it are skipped until it does. Raw buffers and texture
+ * array layers can be written; a buffer that regenerates its own storage (texture, mesh,
+ * geometry, network geometry, volume) is refused, so write what feeds it instead.
+ *
  * **Lifecycle Callbacks:**
  * ```cpp
  * pipeline->with_lifecycle(
@@ -152,16 +166,19 @@ namespace MayaFlux::Kriya {
  * - `execute_for_cycles(N)`: Runs exactly N cycles then stops
  * - `execute_once()`: Single cycle execution
  * - `execute_scheduled(N, samples)`: With sample-accurate delays between operations
+ * - `execute_frame_rate(N)`: One cycle or more frames each, on the graphics thread
+ * - `execute_capture_to_frame(N)`: Captures every audio buffer, processes at a frame when
+ *   a capture has what it asked for
  *
  * **Strategy Selection:**
  * - **PHASED** (default): Capture phase completes, then process phase runs
  *   - Best for: batch analysis, accumulation, FFT processing
  * - **STREAMING**: Operations flow through immediately, minimal latency
  *   - Best for: real-time effects, low-latency processing, modify_buffer
- * - **PARALLEL**: Multiple captures run concurrently (TODO)
- *   - Best for: multi-source synchronized capture
- * - **REACTIVE**: Data-driven execution when inputs available (TODO)
- *   - Best for: event-driven workflows, complex dependencies
+ *
+ * Captures of one pipeline take their buffers one after another. To hear several sources
+ * at the same moment, fuse them, run execute_capture_to_frame, or give each a pipeline.
+ * What an operation stored lasts to the end of its cycle.
  *
  * @see BufferOperation For operation types and configuration
  * @see BufferCapture For capture modes and data accumulation strategies
@@ -232,13 +249,6 @@ public:
     BufferPipeline& branch_if(std::function<bool(uint32_t)> condition,
         const std::function<void(BufferPipeline&)>& branch_builder,
         bool synchronous = false, uint64_t samples_per_operation = 1);
-
-    /**
-     * @brief Execute operations in parallel within the current cycle.
-     * @param operations List of operations to execute concurrently
-     * @return Reference to this pipeline for continued chaining
-     */
-    BufferPipeline& parallel(std::initializer_list<BufferOperation> operations);
 
     /**
      * @brief Set lifecycle callbacks for cycle management.
@@ -539,8 +549,12 @@ public:
     /**
      * @brief Register a callback fired once when pipeline execution ends.
      *
-     * Fires when the cycle limit exhausts or stop_continuous() terminates the loop.
-     * Not fired if the pipeline is destroyed mid-execution.
+     * Fires when the cycle limit exhausts, stop_continuous() terminates the loop, or
+     * something the pipeline calls throws, which is logged and stops this pipeline
+     * only. Not fired if the pipeline is destroyed mid-execution.
+     *
+     * A pipeline nobody else holds is released after this, once its last write has
+     * reached the target buffer.
      *
      * @param cb Callback with no arguments.
      * @return Reference to this pipeline for chaining.
@@ -564,7 +578,21 @@ private:
         uint64_t samples_per_operation;
     };
 
-    std::shared_ptr<BufferPipeline> m_active_self;
+    /** @brief One execution: what keeps the pipeline alive for it, and whether its end was reported. */
+    struct Run {
+        std::shared_ptr<BufferPipeline> self;
+        bool is_branch { false };
+        std::atomic<bool> finished { false };
+        std::atomic<bool> released { false };
+
+        /** @brief Hand over the reference to the pipeline, to the first caller only. */
+        [[nodiscard]] std::shared_ptr<BufferPipeline> release()
+        {
+            return released.exchange(true) ? nullptr : std::move(self);
+        }
+    };
+
+    std::shared_ptr<Run> m_run;
     std::shared_ptr<Vruta::Routine> m_routine;
     std::shared_ptr<Buffers::BufferManager> m_buffer_manager;
     std::shared_ptr<IO::IOManager> m_io_manager;
@@ -597,7 +625,7 @@ private:
     Vruta::DelayContext m_process_timing { Vruta::DelayContext::SAMPLE_BASED };
 
     void capture_operation(BufferOperation& op, uint64_t cycle);
-    static Vruta::SoundRoutine capture_into_queues(std::shared_ptr<CaptureQueues> queues);
+    static Vruta::SoundRoutine capture_into_queues(std::shared_ptr<CaptureQueues> queues, std::weak_ptr<Vruta::TaskScheduler> clock);
     Vruta::GraphicsRoutine process_from_queues(uint64_t max_cycles, bool continuous);
     void stop_capture();
     bool route_image(BufferOperation& op);
@@ -625,7 +653,12 @@ private:
     void reset_cycle_state();
     void flow_through(size_t index, uint64_t cycle);
     void finish_cycle();
-    void await_timing(Vruta::DelayContext mode, uint64_t units);
+
+    void begin_run(bool is_branch = false);
+    void finish_run(Run& run);
+    static void report_failure(std::string_view reason);
+    [[nodiscard]] bool has_pending_writes() const;
+    [[nodiscard]] bool awaits_last_write(const std::shared_ptr<Run>& run) const;
 
     void cleanup_expired_data();
     void cleanup_completed_branches();
@@ -633,15 +666,10 @@ private:
     Vruta::SoundRoutine execute_internal(uint64_t max_cycles, uint64_t samples_per_operation);
     Vruta::SoundRoutine execute_phased(uint64_t max_cycles, uint64_t samples_per_operation);
     Vruta::SoundRoutine execute_streaming(uint64_t max_cycles, uint64_t samples_per_operation);
-    Vruta::SoundRoutine execute_parallel(uint64_t max_cycles, uint64_t samples_per_operation);
-    Vruta::SoundRoutine execute_reactive(uint64_t max_cycles, uint64_t samples_per_operation);
 
     Vruta::GraphicsRoutine execute_frame_internal(uint64_t max_cycles, uint64_t frames_per_operation);
     Vruta::GraphicsRoutine execute_frame_phased(uint64_t max_cycles, uint64_t frames_per_operation);
     Vruta::GraphicsRoutine execute_frame_streaming(uint64_t max_cycles, uint64_t frames_per_operation);
-
-    void execute_capture_phase(uint64_t cycle_base);
-    void execute_process_phase(uint64_t cycle);
 };
 
 inline std::shared_ptr<BufferPipeline> operator>>(

@@ -213,6 +213,19 @@ public:
     [[nodiscard]] const ReflowStore& store() const noexcept { return m_store; }
 
     /**
+     * @brief Call an action every this many seconds from now on, for as long as the reflow lives.
+     *
+     * As ReflowBuilder::every, for a reflow that already runs, such as one
+     * StateOrchestrator::motion_from started. Runs the first time once a whole interval of
+     * cycles has passed. Safe from any thread and from inside an action.
+     *
+     * @param seconds Interval, at least one cycle.
+     * @param action Called with the running reflow, on the thread that advances.
+     * @return false, adding nothing, for an empty action or an interval that is not finite.
+     */
+    bool every(double seconds, std::function<void(Reflow&)> action);
+
+    /**
      * @brief A stream of one kind of event from now on, for one waiting coroutine.
      *
      * A source holds one waiting coroutine and one pending value, so a slow subscriber
@@ -266,6 +279,7 @@ private:
 
     struct Action {
         uint64_t cycles {};
+        uint64_t from {}; ///< Cycles done when it was added.
         std::function<void(Reflow&)> run;
     };
 
@@ -278,6 +292,7 @@ private:
         uint32_t every { 1 };
         std::optional<FrameSelection> selection;
         std::shared_ptr<const Frame> last_written;
+        std::vector<std::shared_ptr<const Frame>> held; ///< The last picks, so a source that shares frames in use need not read them again.
         Memory::SnapshotCell<std::shared_ptr<const Frame>> shown;
 
         Lane()
@@ -316,7 +331,7 @@ private:
     Rewrite m_rewrite;
     double m_cycle_rate;
 
-    std::vector<Action> m_actions;
+    Memory::SnapshotCell<std::vector<std::shared_ptr<const Action>>> m_actions;
 
     ReflowStore m_store;
     ReflowControls& m_controls { m_store.template declare<ReflowControls>() };

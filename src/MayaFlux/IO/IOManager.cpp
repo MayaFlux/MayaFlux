@@ -19,6 +19,7 @@
 #include "MayaFlux/Kakshya/Source/VideoFileContainer.hpp"
 
 #include "Audio/SoundFileWriter.hpp"
+#include "FileWriter.hpp"
 #include "Camera/CameraSource.hpp"
 #include "Camera/FFmpegCameraReader.hpp"
 #include "Composite/CompositeReader.hpp"
@@ -1621,7 +1622,8 @@ uint32_t IOManager::capture_spatial(
     const std::string& filepath,
     std::vector<IO::SpatialCaptureSource> sources,
     uint32_t max_frames,
-    uint64_t frame_interval)
+    uint64_t frame_interval,
+    const IO::SpatialWriteOptions& options)
 {
     if (sources.empty()) {
         MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
@@ -1654,13 +1656,38 @@ uint32_t IOManager::capture_spatial(
         ++m_spatial_cache_refcounts[filepath];
     }
 
-    auto capture = Detail::create_spatial_capture(*m_scheduler, cache, std::move(sources), max_frames, frame_interval);
+    auto capture = Detail::create_spatial_capture(*m_scheduler, cache, std::move(sources), max_frames, frame_interval, options);
 
     const uint32_t id = m_next_spatial_capture_id.fetch_add(1, std::memory_order_relaxed);
 
     std::lock_guard lock(m_spatial_captures_mutex);
     m_spatial_captures.emplace(id, SpatialCaptureEntry { .capture = std::move(capture), .filepath = filepath });
     return id;
+}
+
+std::shared_ptr<const IO::SpatialFileFrames> IOManager::open_spatial(
+    const std::string& filepath, std::string stream, std::optional<Kinesis::TimeSampling> times) const
+{
+    std::error_code ec;
+    auto path = IO::FileReader::resolve_path(filepath);
+    if (!std::filesystem::exists(path, ec)) {
+        path = IO::resolve_write_path(filepath);
+    }
+
+    {
+        std::lock_guard lock(m_spatial_captures_mutex);
+        const bool recording = std::ranges::any_of(m_spatial_caches, [&path](const auto& entry) {
+            std::error_code same;
+            return std::filesystem::equivalent(IO::resolve_write_path(entry.first), path, same);
+        });
+        if (recording) {
+            MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
+                "open_spatial: '{}' is still being recorded, stop its capture first", filepath);
+            return nullptr;
+        }
+    }
+
+    return IO::SpatialFileFrames::create(path, std::move(stream), std::move(times));
 }
 
 void IOManager::stop_spatial_capture(uint32_t capture_id)

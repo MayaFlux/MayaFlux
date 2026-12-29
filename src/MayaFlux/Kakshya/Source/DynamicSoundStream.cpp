@@ -377,35 +377,44 @@ void DynamicSoundStream::enable_circular_buffer(uint64_t capacity)
 
 uint32_t DynamicSoundStream::allocate_dynamic_slot()
 {
-    for (uint32_t i = 0; i < m_dynamic_slots.size(); ++i) {
-        if (!m_dynamic_slots[i]) {
-            m_dynamic_slots[i] = true;
-            m_dynamic_data[i].clear();
-            return i;
+    {
+        const auto slots = m_dynamic_slots.read();
+        for (uint32_t i = 0; i < slots->size(); ++i) {
+            auto& slot = *(*slots)[i];
+            if (!slot.taken.exchange(true)) {
+                slot.data.clear();
+                return i;
+            }
         }
     }
 
-    m_dynamic_data.emplace_back();
-    m_dynamic_slots.push_back(true);
-    return static_cast<uint32_t>(m_dynamic_slots.size() - 1);
+    const auto made = std::make_shared<DynamicSlot>();
+    uint32_t index {};
+    m_dynamic_slots.update([&](DynamicSlots& slots) {
+        index = static_cast<uint32_t>(slots.size());
+        slots.push_back(made);
+    });
+    return index;
 }
 
 void DynamicSoundStream::release_dynamic_slot(uint32_t index)
 {
-    if (index < m_dynamic_slots.size()) {
-        m_dynamic_slots[index] = false;
-        m_dynamic_data[index].clear();
+    const auto slots = m_dynamic_slots.read();
+    if (index < slots->size()) {
+        auto& slot = *(*slots)[index];
+        slot.data.clear();
+        slot.taken.store(false);
     }
 }
 
 std::vector<DataVariant>& DynamicSoundStream::get_dynamic_data(uint32_t index)
 {
-    return m_dynamic_data.at(index);
+    return m_dynamic_slots.read()->at(index)->data;
 }
 
 const std::vector<DataVariant>& DynamicSoundStream::get_dynamic_data(uint32_t index) const
 {
-    return m_dynamic_data.at(index);
+    return m_dynamic_slots.read()->at(index)->data;
 }
 
 void DynamicSoundStream::disable_circular_buffer()

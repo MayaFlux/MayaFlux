@@ -6,6 +6,7 @@
 #include "MayaFlux/Core/Windowing/WindowManager.hpp"
 #include "MayaFlux/IO/IOManager.hpp"
 #include "MayaFlux/Kinesis/Stochastic/Stochastic.hpp"
+#include "MayaFlux/Nexus/Gallery.hpp"
 #include "MayaFlux/Nodes/NodeGraphManager.hpp"
 #include "MayaFlux/Vruta/EventManager.hpp"
 #include "MayaFlux/Vruta/Scheduler.hpp"
@@ -52,6 +53,7 @@ Engine::Engine(Engine&& other) noexcept
     , m_event_manager(std::move(other.m_event_manager))
     , m_input_manager(std::move(other.m_input_manager))
     , m_io_manager(std::move(other.m_io_manager))
+    , m_gallery(std::move(other.m_gallery))
     , m_stochastic_engine(std::move(other.m_stochastic_engine))
     , m_system_backend(std::move(other.m_system_backend))
 {
@@ -78,6 +80,7 @@ Engine& Engine::operator=(Engine&& other) noexcept
         m_event_manager = std::move(other.m_event_manager);
         m_input_manager = std::move(other.m_input_manager);
         m_io_manager = std::move(other.m_io_manager);
+        m_gallery = std::move(other.m_gallery);
         m_stochastic_engine = std::move(other.m_stochastic_engine);
         m_system_backend = std::move(other.m_system_backend);
         if (m_system_backend) {
@@ -114,7 +117,9 @@ void Engine::Init(const GlobalStreamInfo& streamInfo, const GlobalGraphicsConfig
 
     SubsystemManager::resolve_configs(m_stream_info);
 
-    m_scheduler = std::make_shared<Vruta::TaskScheduler>(m_stream_info.sample_rate);
+    m_scheduler = std::make_shared<Vruta::TaskScheduler>(
+        m_stream_info.sample_rate,
+        m_graphics_config.target_frame_rate > 0 ? m_graphics_config.target_frame_rate : 60U);
     m_event_manager = std::make_shared<Vruta::EventManager>();
     m_input_manager = std::make_shared<InputManager>();
 
@@ -130,6 +135,8 @@ void Engine::Init(const GlobalStreamInfo& streamInfo, const GlobalGraphicsConfig
 
     m_io_manager = std::make_shared<IO::IOManager>(
         m_stream_info, m_graphics_config.target_frame_rate, m_buffer_manager, m_scheduler);
+
+    m_gallery = std::make_shared<Nexus::Gallery>(m_scheduler, m_event_manager, m_buffer_manager);
 
     if (m_graphics_config.windowing_backend != GlobalGraphicsConfig::WindowingBackend::NONE) {
         m_window_manager = std::make_shared<WindowManager>(m_graphics_config);
@@ -367,6 +374,11 @@ void Engine::teardown()
 
     if (m_scheduler) {
         m_scheduler->terminate_all_tasks();
+    }
+
+    if (m_gallery) {
+        m_gallery->shutdown();
+        m_gallery.reset();
     }
 
     if (m_buffer_manager) {

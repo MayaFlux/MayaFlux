@@ -206,6 +206,7 @@ void DataWriteProcessor::write_texture_pixels(Kakshya::ImageData image)
         }
 
         loom.upload_data(gpu_image, payload->data(), payload->byte_size());
+        texture->mark_content_dirty();
     });
 }
 
@@ -468,6 +469,7 @@ void DataWriteProcessor::upload_texture(const std::shared_ptr<VKBuffer>& vk, Kak
     }
 
     loom.upload_data(m_gpu_texture, access->data_ptr, access->byte_count);
+    vk->mark_content_dirty();
 }
 
 void DataWriteProcessor::upload_raw(const std::shared_ptr<VKBuffer>& vk, Kakshya::DataVariant& slot)

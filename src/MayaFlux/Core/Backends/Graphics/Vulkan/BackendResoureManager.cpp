@@ -392,6 +392,10 @@ void BackendResourceManager::setup_backend_service(const std::shared_ptr<Registr
         const auto submission = std::static_pointer_cast<FencedSubmission>(handle);
         return { submission->point.timeline, submission->point.value };
     };
+
+    buffer_service->fenced_complete = [this](const std::shared_ptr<void>& handle) {
+        return !handle || m_command_manager.is_complete(std::static_pointer_cast<FencedSubmission>(handle)->point);
+    };
 }
 
 vk::MappedMemoryRange BackendResourceManager::mapped_memory_range(
@@ -818,7 +822,7 @@ void BackendResourceManager::initialize_image(const std::shared_ptr<VKImage>& im
             : vk::ImageViewType::e1D;
         break;
     case VKImage::Type::TYPE_2D:
-        view_info.viewType = (image->get_array_layers() > 1)
+        view_info.viewType = image->has_array_view()
             ? vk::ImageViewType::e2DArray
             : vk::ImageViewType::e2D;
         break;

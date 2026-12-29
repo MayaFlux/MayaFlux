@@ -2,7 +2,7 @@
 
 #include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Kinesis/GeometryPrimitives.hpp"
-#include "MayaFlux/Nexus/Pheme/Survey.hpp"
+#include "MayaFlux/Kinesis/Morphology.hpp"
 
 namespace MayaFlux::Nexus {
 
@@ -29,6 +29,23 @@ namespace {
             any = true;
         }
         return scale;
+    }
+
+    /** The box around @p box once @p placement has moved it, or nothing where that hides it. */
+    std::optional<Kinesis::AABB3D> moved_box(const glm::mat4& placement, const Kinesis::AABB3D& box)
+    {
+        std::array<glm::vec3, 8> corners {};
+        for (size_t corner = 0; corner < corners.size(); ++corner) {
+            const glm::vec4 at = placement
+                * glm::vec4((corner & 1U) != 0 ? box.max.x : box.min.x,
+                    (corner & 2U) != 0 ? box.max.y : box.min.y,
+                    (corner & 4U) != 0 ? box.max.z : box.min.z, 1.0F);
+            if (at.w == 0.0F || !std::isfinite(at.x + at.y + at.z + at.w)) {
+                return std::nullopt;
+            }
+            corners.at(corner) = glm::vec3(at);
+        }
+        return Kinesis::aabb(std::span<const glm::vec3>(corners));
     }
 
     Kinesis::AABB3D resolve(
@@ -65,6 +82,7 @@ Mantle::Mantle(const Kinesis::AABB3D& bounds,
     CrossingFn on_exit)
     : Expanse(bounds, std::move(on_enter), std::move(on_exit))
     , m_look { .buf = std::move(buf), .transform = std::make_shared<glm::mat4>(1.0F) }
+    , m_reader(m_look.buf)
 {
     m_mantle.fit.observe(fit);
 
@@ -97,25 +115,22 @@ Mantle::~Mantle()
 
 void Mantle::refit()
 {
-    if (!m_look.buf) {
-        return;
-    }
-
-    if (const auto local = read_bounds(m_look.buf)) {
+    if (const auto local = m_reader.request()) {
         set(MantleControls { .local = *local });
-    } else {
-        MF_WARN(Journal::Component::Nexus, Journal::Context::Runtime,
-            "Mantle::refit kept the previous geometry: no geometry could be read from the buffer");
     }
 }
 
 void Mantle::begin_evaluate()
 {
+    if (const auto local = m_reader.poll(quantity_value<double>(m_mantle.max_age), evaluation_time())) {
+        set(MantleControls { .local = *local });
+    }
+
     const bool moved = m_controls.bounds.pending<Kinesis::AABB3D>().has_value();
     const bool refitted = m_mantle.local.pending<Kinesis::AABB3D>().has_value();
     const bool refit_mode = m_mantle.fit.pending<Portal::Graphics::FitMode>().has_value();
 
-    if (moved || refitted || refit_mode) {
+    if (moved || refitted || refit_mode || read_inner_placement(m_look) != m_inner) {
         refresh();
     } else if (m_mantle.local.has_value()) {
         place_attachment(m_look);
@@ -132,7 +147,12 @@ void Mantle::refresh()
 
     const auto fit = quantity_value<Portal::Graphics::FitMode>(m_mantle.fit)
                          .value_or(Portal::Graphics::FitMode::STRETCH);
-    *m_look.transform = Kinesis::box_transform(*local, resolve(*local, *box, fit));
+    m_inner = read_inner_placement(m_look);
+    const auto drawn = moved_box(m_inner, *local);
+    if (!drawn) {
+        return;
+    }
+    *m_look.transform = Kinesis::box_transform(*drawn, resolve(*drawn, *box, fit));
     place_attachment(m_look);
 }
 

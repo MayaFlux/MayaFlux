@@ -4,6 +4,8 @@
 
 #include "MayaFlux/Core/Backends/Windowing/Window.hpp"
 
+#include "MayaFlux/Kriya/Awaiters/ConditionAwaiter.hpp"
+#include "MayaFlux/Kriya/Awaiters/GetPromise.hpp"
 #include "MayaFlux/Kriya/Chain.hpp"
 #include "MayaFlux/Kriya/InputEvents.hpp"
 #include "MayaFlux/Kriya/NetworkEvents.hpp"
@@ -109,6 +111,18 @@ Wiring& Wiring::on(std::shared_ptr<Vruta::NetworkSource> source)
     return *this;
 }
 
+Wiring& Wiring::on(std::shared_ptr<Vruta::NetworkSource> source,
+    std::function<bool(const Core::NetworkMessage&)> accept)
+{
+    m_triggers.emplace_back(NetworkTrigger { .source = std::move(source), .accept = std::move(accept) });
+    return *this;
+}
+
+Wiring& Wiring::on(std::shared_ptr<Core::Window> window, Core::WindowEventType type)
+{
+    return window_filter(std::move(window), Vruta::WindowEventFilter { type });
+}
+
 Wiring& Wiring::window_filter(std::shared_ptr<Core::Window> window, Vruta::WindowEventFilter filter)
 {
     m_triggers.emplace_back(WindowEventTrigger { .window = std::move(window), .filter = std::move(filter) });
@@ -126,6 +140,22 @@ Wiring& Wiring::on_scroll(std::shared_ptr<Core::Window> window,
     Reflect::FunctionCall call, std::function<void(double, double)> fn)
 {
     m_triggers.emplace_back(ScrollTrigger { .window = std::move(window), .fn = std::move(fn), .call = std::move(call) });
+    return *this;
+}
+
+Wiring& Wiring::when(std::function<bool()> condition, Vruta::ProcessingToken token)
+{
+    return when(Reflect::FunctionCall {}, std::move(condition), token);
+}
+
+Wiring& Wiring::when(Reflect::FunctionCall call, std::function<bool()> condition, Vruta::ProcessingToken token)
+{
+    if (!condition) {
+        MF_ERROR(Journal::Component::Nexus, Journal::Context::Init,
+            "Wiring::when ignored: the condition is empty");
+        return *this;
+    }
+    m_triggers.emplace_back(ConditionTrigger { .condition = std::move(condition), .token = token, .call = std::move(call) });
     return *this;
 }
 
@@ -219,6 +249,43 @@ Wiring& Wiring::use(CrossFactory factory)
     return *this;
 }
 
+Wiring& Wiring::use(FreeFactory factory)
+{
+    m_factory_call = {};
+    m_factory = std::move(factory);
+    return *this;
+}
+
+Wiring& Wiring::use(Script script, Vruta::ProcessingToken token)
+{
+    return use(Reflect::FunctionCall {}, std::move(script), token);
+}
+
+Wiring& Wiring::use(std::string fn_name, Script script, Vruta::ProcessingToken token)
+{
+    return use(Reflect::FunctionCall { std::move(fn_name), {} }, std::move(script), token);
+}
+
+Wiring& Wiring::use(Reflect::FunctionCall call, Script script, Vruta::ProcessingToken token)
+{
+    if (!script) {
+        MF_ERROR(Journal::Component::Nexus, Journal::Context::Init,
+            "Wiring::use ignored: the script is empty");
+        return *this;
+    }
+    m_factory_call = std::move(call);
+    m_factory = std::move(script);
+    m_script_token = token;
+    m_has_scheduling = true;
+    return *this;
+}
+
+Wiring& Wiring::on_worker(Vruta::WorkerId worker)
+{
+    m_worker = worker;
+    return *this;
+}
+
 Wiring& Wiring::use(EventFactory factory)
 {
     m_factory_call = {};
@@ -276,6 +343,20 @@ Wiring& Wiring::use(std::string fn_name, CrossFactory factory)
 }
 
 Wiring& Wiring::use(Reflect::FunctionCall call, CrossFactory factory)
+{
+    m_factory_call = std::move(call);
+    m_factory = std::move(factory);
+    return *this;
+}
+
+Wiring& Wiring::use(std::string fn_name, FreeFactory factory)
+{
+    m_factory_call = { std::move(fn_name), {} };
+    m_factory = std::move(factory);
+    return *this;
+}
+
+Wiring& Wiring::use(Reflect::FunctionCall call, FreeFactory factory)
 {
     m_factory_call = std::move(call);
     m_factory = std::move(factory);
@@ -388,6 +469,18 @@ std::string Wiring::make_name(const char* prefix) const
 namespace {
 
     /**
+     * The routine or event a factory makes, with the factory kept until it is gone: a
+     * coroutine lambda reads its captures from the lambda, not from its own frame.
+     */
+    template <typename Factory, typename... Args>
+    auto make_holding(const Factory& factory, Args&... args)
+    {
+        using Made = std::invoke_result_t<const Factory&, Args&...>;
+        const auto kept = std::make_shared<const Factory>(factory);
+        return std::shared_ptr<Made>(new Made((*kept)(args...)), [kept](Made* made) { delete made; });
+    }
+
+    /**
      * Completion handler for a routine or event the caller made. It reports a
      * termination request as well as a natural end, and only the latter counts.
      */
@@ -404,16 +497,55 @@ namespace {
         };
     }
 
+    /** Stops a routine at once, from inside itself too, and has its scheduler let it go. */
+    void stop_task(const std::weak_ptr<Vruta::TaskScheduler>& scheduler,
+        const std::weak_ptr<Vruta::Routine>& routine, const std::string& name)
+    {
+        if (const auto live = routine.lock()) {
+            live->set_should_terminate(true);
+        }
+        if (const auto live = scheduler.lock()) {
+            live->cancel_task(name);
+        }
+    }
+
+    /** Looks at a condition trigger on a worker, as often as the scheduler polls and whenever it is woken. */
+    Vruta::FreeRoutine check_on_worker(std::function<void()> check, Vruta::WorkerId worker)
+    {
+        auto& promise = co_await Kriya::OnWorker { worker };
+        co_await Kriya::ConditionAwaiter { [&check, &promise] {
+            check();
+            return promise.should_terminate.load();
+        } };
+    }
+
+    /** How often a wiring may still fire, shared by triggers that may fire on several threads. */
     struct FireLimit {
-        size_t remaining;
+        explicit FireLimit(size_t times)
+            : remaining(times)
+            , limited(times > 1)
+        {
+        }
+
+        std::atomic<size_t> remaining;
         bool limited;
         std::function<void()> stop;
 
         [[nodiscard]] bool spent() const { return limited && remaining == 0; }
 
-        void fired()
+        /** Runs one firing if any is left, and stops the wiring after the last. */
+        template <typename Fn>
+        void run(Fn&& firing)
         {
-            if (limited && remaining > 0 && --remaining == 0 && stop) {
+            size_t left = remaining.load();
+            do {
+                if (limited && left == 0) {
+                    return;
+                }
+            } while (limited && !remaining.compare_exchange_weak(left, left - 1));
+
+            std::forward<Fn>(firing)();
+            if (limited && left == 1 && stop) {
                 stop();
             }
         }
@@ -465,9 +597,10 @@ void Wiring::finalise()
     const bool watched = ending->complete || ending->detach;
 
     /* Every callback handed out: inert once withdrawn, counted while it runs. */
-    const auto guarded = [&fab = m_fabric, ending, watching = std::weak_ptr(held)](auto fn) {
-        return [&fab, ending, watching, fn = std::move(fn)](auto&&... args) {
-            if (ending->withdrawn) {
+    const auto guarded = [&fab = m_fabric, owner = m_fabric.weak_from_this(), owned = keep != nullptr, ending, watching = std::weak_ptr(held)](auto fn) {
+        return [&fab, owner, owned, ending, watching, fn = std::move(fn)](auto&&... args) {
+            auto kept = owner.lock();
+            if (ending->withdrawn || (owned && !kept)) {
                 return;
             }
             const auto live = watching.lock();
@@ -475,6 +608,7 @@ void Wiring::finalise()
                 return;
             }
             const Fabric::Visit visit(fab, live);
+            kept.reset();
             fn(std::forward<decltype(args)>(args)...);
         };
     };
@@ -513,16 +647,76 @@ void Wiring::finalise()
     },
         reg.member);
 
+    const auto clock_of = [this](Vruta::ProcessingToken token) {
+        return m_worker ? Vruta::ProcessingToken::CONDITIONAL : token;
+    };
+    const Vruta::WorkerId worker = m_worker.value_or(Vruta::WorkerId {});
+
+    // ------------------------------------------------------------------
+    // Script path
+    // ------------------------------------------------------------------
+    if (std::holds_alternative<Script>(m_factory)) {
+        const auto name = make_name("nexus_script");
+        const auto token = clock_of(m_script_token);
+        const std::shared_ptr<Vruta::TaskScheduler> runs_in(std::shared_ptr<void> {}, scheduler_ptr.get());
+        const auto chain = std::make_shared<Kriya::EventChain>(runs_in, name, token);
+        const auto limit = std::make_shared<FireLimit>(m_times);
+        chain->on_worker(worker);
+
+        const std::function<void()> fire = guarded([&fab = m_fabric, limit, watching = std::weak_ptr(held)]() {
+            if (const auto live = watching.lock()) {
+                limit->run([&] { fab.place_and_fire(live, std::nullopt, nullptr); });
+            }
+        });
+
+        const auto halt = [runs_in, name, token, worker, weak_chain = std::weak_ptr(chain)] {
+            const auto running = weak_chain.lock();
+            if (!running || !running->routine()) {
+                return;
+            }
+            running->routine()->set_should_terminate(true);
+            runs_in->cancel_task(name);
+            Kriya::EventChain lanes(runs_in, "", token);
+            lanes.on_worker(worker).then([running] { running->cancel(); }).start();
+        };
+        limit->stop = [halt, ending] {
+            halt();
+            ending->finish();
+        };
+
+        const auto script = std::get<Script>(m_factory);
+        script(*chain, fire);
+        chain->on_complete([weak_chain = std::weak_ptr(chain), ending] {
+            const auto ended = weak_chain.lock();
+            if (ended && !ended->routine()->get_should_terminate()) {
+                ending->finish();
+            }
+        });
+
+        reg.wiring.emplace(std::move(*this));
+        if (ending->withdrawn) {
+            return;
+        }
+        if (chain->event_count() == 0) {
+            MF_WARN(Journal::Component::Nexus, Journal::Context::Init,
+                "Entity {} was given a script without steps", id);
+            return;
+        }
+        reg.stop_script = [chain, halt] { halt(); };
+        chain->start();
+        return;
+    }
+
     // ------------------------------------------------------------------
     // Routine factory path
     // ------------------------------------------------------------------
     if (!std::holds_alternative<std::monostate>(m_factory)) {
         auto name = make_name("nexus_task");
-        reg.task_name = name;
+        reg.task_names.push_back(name);
         std::visit([&](auto& factory) {
             using F = std::decay_t<decltype(factory)>;
-            if constexpr (!std::is_same_v<F, std::monostate>) {
-                const auto routine = std::make_shared<std::invoke_result_t<F>>(factory());
+            if constexpr (!std::is_same_v<F, std::monostate> && !std::is_same_v<F, Script>) {
+                const auto routine = make_holding(factory);
                 if (ending->withdrawn) {
                     return;
                 }
@@ -543,7 +737,7 @@ void Wiring::finalise()
     if (m_event_factory.has_value()) {
         auto name = make_name("nexus_event");
         reg.foreign_events = true;
-        const auto event = std::make_shared<Vruta::Event>((*m_event_factory)(scheduler));
+        const auto event = make_holding(*m_event_factory, scheduler);
         if (!ending->withdrawn) {
             if (watched) {
                 event->on_complete(finish_unless_stopped(event, ending));
@@ -565,8 +759,8 @@ void Wiring::finalise()
         }
 
         if (m_duration.has_value() && watched && !ending->withdrawn) {
-            auto timer = std::make_shared<Kriya::Timer>(scheduler_ptr, m_duration_token);
-            timer->schedule(*m_duration, [timer, ending]() {
+            reg.duration = std::make_shared<Kriya::Timer>(scheduler_ptr, m_duration_token);
+            reg.duration->schedule(*m_duration, [ending]() {
                 ending->finish();
             });
         }
@@ -582,7 +776,8 @@ void Wiring::finalise()
         reg.chain_name = name;
 
         Kriya::EventChain chain(
-            scheduler_ptr, name, m_metro_token);
+            scheduler_ptr, name, clock_of(m_metro_token));
+        chain.on_worker(worker);
         const auto steps_left = std::make_shared<size_t>(m_move_steps.size() * std::max<size_t>(m_times, 1));
         for (auto& step : m_move_steps) {
             glm::vec3 pos = step.position;
@@ -612,9 +807,14 @@ void Wiring::finalise()
     // Trigger path
     // ------------------------------------------------------------------
     if (!m_triggers.empty()) {
-        const auto limit = std::make_shared<FireLimit>(FireLimit { .remaining = m_times, .limited = m_times > 1, .stop = {} });
+        const auto limit = std::make_shared<FireLimit>(m_times);
         const auto stoppable = std::make_shared<std::vector<std::string>>();
-        limit->stop = [ev_manager_ptr, stoppable, ending]() {
+        const auto checks = std::make_shared<std::vector<std::pair<std::weak_ptr<Vruta::Routine>, std::string>>>();
+        std::vector<std::pair<std::shared_ptr<Vruta::Routine>, std::string>> waiting;
+        limit->stop = [ev_manager_ptr, stoppable, checks, weak_scheduler = std::weak_ptr(scheduler_ptr), ending]() {
+            for (const auto& [check, name] : *checks) {
+                stop_task(weak_scheduler, check, name);
+            }
             for (const auto& name : *stoppable) {
                 if (const auto event = ev_manager_ptr->get_event(name)) {
                     event->set_should_terminate(true);
@@ -624,12 +824,10 @@ void Wiring::finalise()
         };
 
         using FireAt = std::function<void(std::optional<glm::vec2>, const Core::WindowEvent*)>;
-        const FireAt fire_at = guarded([&fab = m_fabric, id, limit](std::optional<glm::vec2> cursor, const Core::WindowEvent* input) {
-            if (limit->spent()) {
-                return;
+        const FireAt fire_at = guarded([&fab = m_fabric, limit, watching = std::weak_ptr(held)](std::optional<glm::vec2> cursor, const Core::WindowEvent* input) {
+            if (const auto live = watching.lock()) {
+                limit->run([&] { fab.place_and_fire(live, cursor, input); });
             }
-            fab.fire(id, cursor, input);
-            limit->fired();
         });
 
         const auto add = [&](Vruta::Event event, const char* prefix, bool counted) {
@@ -698,17 +896,18 @@ void Wiring::finalise()
                 } else if constexpr (std::is_same_v<T, ScrollTrigger>) {
                     add(Kriya::mouse_scrolled(trig.window,
                             guarded([limit, fn = trig.fn](double x, double y) {
-                                if (limit->spent()) {
-                                    return;
-                                }
-                                fn(x, y);
-                                limit->fired();
+                                limit->run([&] { fn(x, y); });
                             })),
                         "nexus_scroll", true);
 
                 } else if constexpr (std::is_same_v<T, NetworkTrigger>) {
+                    reg.foreign_events = reg.foreign_events || trig.accept;
                     add(Kriya::message_received(trig.source,
-                            [fire_at](const Core::NetworkMessage&) { fire_at(std::nullopt, nullptr); }),
+                            guarded([fire_at, limit, accept = trig.accept](const Core::NetworkMessage& message) {
+                                if (!limit->spent() && (!accept || accept(message))) {
+                                    fire_at(std::nullopt, nullptr);
+                                }
+                            })),
                         "nexus_event", true);
 
                 } else if constexpr (std::is_same_v<T, BroadcastTrigger>) {
@@ -726,11 +925,41 @@ void Wiring::finalise()
                                 fire_at(cursor, &event);
                             }),
                         "nexus_event", true);
+
+                } else if constexpr (std::is_same_v<T, ConditionTrigger>) {
+                    const auto look = guarded([fire_at, limit, condition = trig.condition, held_before = std::make_shared<bool>(false)] {
+                            if (limit->spent()) {
+                                return;
+                            }
+                            const bool holds = condition();
+                            if (!std::exchange(*held_before, holds) && holds) {
+                                fire_at(std::nullopt, nullptr);
+                            }
+                        });
+                    const auto token = clock_of(trig.token);
+                    std::shared_ptr<Vruta::Routine> check = token == Vruta::ProcessingToken::CONDITIONAL
+                        ? std::make_shared<Vruta::FreeRoutine>(check_on_worker(look, worker))
+                        : Kriya::each_cycle(look, token);
+                    if (check) {
+                        const auto name = make_name("nexus_condition");
+                        checks->emplace_back(check, name);
+                        waiting.emplace_back(std::move(check), name);
+                    }
                 }
             },
                 trigger);
         }
+
+        for (const auto& [check, name] : waiting) {
+            reg.task_names.push_back(name);
+        }
         reg.wiring.emplace(std::move(*this));
+
+        for (const auto& [check, name] : waiting) {
+            if (!ending->withdrawn) {
+                scheduler.add_task(check, name, false);
+            }
+        }
         return;
     }
 
@@ -738,7 +967,8 @@ void Wiring::finalise()
     // Metro path
     // ------------------------------------------------------------------
     if (m_interval.has_value()) {
-        if (m_metro_token == Vruta::ProcessingToken::SAMPLE_ACCURATE) {
+        const auto token = clock_of(m_metro_token);
+        if (token == Vruta::ProcessingToken::SAMPLE_ACCURATE) {
             const bool drives_graphics = std::visit([](const auto& ptr) {
                 using T = std::decay_t<decltype(*ptr)>;
                 if constexpr (std::is_same_v<T, Emitter>) {
@@ -759,39 +989,37 @@ void Wiring::finalise()
         }
 
         auto name = make_name("nexus_metro");
-        reg.task_name = name;
-        const auto limit = std::make_shared<FireLimit>(FireLimit { .remaining = m_times, .limited = m_times > 1, .stop = {} });
+        reg.task_names.push_back(name);
+        const auto limit = std::make_shared<FireLimit>(m_times);
 
-        const auto cycle = guarded([&fab = m_fabric, id, limit]() {
-            if (limit->spent()) {
-                return;
+        const auto cycle = guarded([&fab = m_fabric, limit, watching = std::weak_ptr(held)]() {
+            if (const auto live = watching.lock()) {
+                limit->run([&] { fab.place_and_fire(live, std::nullopt, nullptr); });
             }
-            fab.fire(id);
-            limit->fired();
         });
 
         auto routine = *m_interval > 0.0
-            ? Kriya::metro(*m_interval, cycle, m_metro_token)
-            : Kriya::each_cycle(cycle, m_metro_token);
+            ? Kriya::metro(*m_interval, cycle, token, worker)
+            : Kriya::each_cycle(cycle, token, worker);
 
         if (!routine) {
-            reg.task_name.clear();
+            reg.task_names.clear();
             reg.wiring.emplace(std::move(*this));
             return;
         }
 
-        limit->stop = [running = std::weak_ptr<Vruta::Routine>(routine), ending]() {
-            if (const auto live = running.lock()) {
-                live->set_should_terminate(true);
-            }
+        limit->stop = [running = std::weak_ptr<Vruta::Routine>(routine), name, weak_scheduler = std::weak_ptr(scheduler_ptr), ending]() {
+            stop_task(weak_scheduler, running, name);
             ending->finish();
         };
         scheduler.add_task(routine, name, false);
 
         if (m_duration.has_value()) {
-            auto timer = std::make_shared<Kriya::Timer>(scheduler_ptr, m_duration_token);
-            timer->schedule(*m_duration, [name, timer, scheduler_ptr, ending]() {
-                scheduler_ptr->cancel_task(name);
+            reg.duration = std::make_shared<Kriya::Timer>(scheduler_ptr, m_duration_token);
+            reg.duration->schedule(*m_duration, [name, weak_scheduler = std::weak_ptr(scheduler_ptr), ending]() {
+                if (const auto live = weak_scheduler.lock()) {
+                    live->cancel_task(name);
+                }
                 ending->finish();
             });
         }

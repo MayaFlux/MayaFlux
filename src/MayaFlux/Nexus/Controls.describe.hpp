@@ -57,6 +57,7 @@ struct Description<::MayaFlux::Nexus::ExpanseControls> {
     {
         return std::tuple {
             Member<&::MayaFlux::Nexus::ExpanseControls::bounds> { "bounds" },
+            Member<&::MayaFlux::Nexus::ExpanseControls::linger> { "linger" },
         };
     }
 };
@@ -69,6 +70,7 @@ struct Description<::MayaFlux::Nexus::HullControls> {
     {
         return std::tuple {
             Member<&::MayaFlux::Nexus::HullControls::local> { "local" },
+            Member<&::MayaFlux::Nexus::HullControls::max_age> { "max_age" },
         };
     }
 };
@@ -95,6 +97,7 @@ struct Description<::MayaFlux::Nexus::MantleControls> {
         return std::tuple {
             Member<&::MayaFlux::Nexus::MantleControls::local> { "local" },
             Member<&::MayaFlux::Nexus::MantleControls::fit> { "fit" },
+            Member<&::MayaFlux::Nexus::MantleControls::max_age> { "max_age" },
         };
     }
 };

@@ -3,6 +3,7 @@
 #include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Kinesis/Spatial/SpatialIndex.hpp"
 #include "MayaFlux/Kriya/Tasks.hpp"
+#include "MayaFlux/Kriya/Timers.hpp"
 #include "MayaFlux/Vruta/EventManager.hpp"
 #include "MayaFlux/Vruta/Scheduler.hpp"
 
@@ -36,6 +37,12 @@ namespace {
     };
 
 } // namespace
+
+uint32_t Fabric::allocate_id()
+{
+    static std::atomic<uint32_t> next { 1 };
+    return next.fetch_add(1, std::memory_order_relaxed);
+}
 
 Fabric::Fabric(
     std::shared_ptr<Vruta::TaskScheduler> scheduler,
@@ -111,6 +118,9 @@ Fabric::Visit::~Visit()
 
 void Fabric::settle(Registration& reg, Buffers::BufferManager& buffers)
 {
+    if (reg.settled.exchange(true)) {
+        return;
+    }
     std::visit([&reg, &buffers](const auto& ptr) {
         using T = std::decay_t<decltype(*ptr)>;
         if constexpr (std::is_same_v<T, Emitter> || std::is_same_v<T, Agent>) {
@@ -130,13 +140,18 @@ void Fabric::withdraw(Registration& reg)
         reg.ending->closed = true;
         reg.ending->withdrawn = true;
     }
-    if (!reg.task_name.empty()) {
-        m_scheduler->cancel_task(reg.task_name);
-        reg.task_name.clear();
+    for (const auto& name : std::exchange(reg.task_names, {})) {
+        m_scheduler->cancel_task(name);
     }
     if (!reg.chain_name.empty()) {
         m_scheduler->cancel_task(reg.chain_name);
         reg.chain_name.clear();
+    }
+    if (const auto stop = std::exchange(reg.stop_script, nullptr)) {
+        stop();
+    }
+    if (const auto timer = std::exchange(reg.duration, nullptr)) {
+        timer->cancel();
     }
     cancel_events(reg);
 }
@@ -503,6 +518,7 @@ void Fabric::evaluate_expanses()
     }
 
     const std::vector<std::pair<uint32_t, std::shared_ptr<Expanse>>> expanses(m_expanses.begin(), m_expanses.end());
+    const double time = m_scheduler ? m_scheduler->get_clock(m_commit_clock).current_time() : 0.0;
     {
         const Raised evaluating(m_evaluating);
         for (const auto& [xid, expanse] : expanses) {
@@ -510,7 +526,7 @@ void Fabric::evaluate_expanses()
                 continue;
             }
             std::erase_if(snapshot, [this](const auto& entry) { return !m_registrations.contains(entry.first); });
-            expanse->evaluate(m_fabric_id, snapshot);
+            expanse->evaluate(m_fabric_id, snapshot, time);
         }
     }
 
@@ -534,7 +550,16 @@ void Fabric::commit_every(double interval_seconds, Vruta::ProcessingToken token)
     if (m_shut_down) {
         return;
     }
+    m_commit_clock = token;
     schedule_commits(*m_scheduler, m_commits, interval_seconds, token, [this] { commit(); });
+}
+
+void Fabric::commit_by(Vruta::ProcessingToken token)
+{
+    if (!m_commits.second) {
+        m_commit_clock = token;
+    }
+    commit();
 }
 
 void Fabric::stop_commits()
@@ -583,7 +608,12 @@ void Fabric::fire(uint32_t id, std::optional<glm::vec2> cursor, const Core::Wind
             "Fabric::fire: id {} not registered", id);
         return;
     }
-    const auto reg = it->second;
+    place_and_fire(it->second, cursor, input);
+}
+
+void Fabric::place_and_fire(const std::shared_ptr<Registration>& held, std::optional<glm::vec2> cursor, const Core::WindowEvent* input)
+{
+    const auto reg = held;
     const Visit visit(*this, reg);
     apply_placement(*reg);
     if (!reg->removed) {
@@ -729,6 +759,7 @@ void Fabric::fire(const std::shared_ptr<Registration>& reg, std::optional<glm::v
             if (reg->removed) {
                 return;
             }
+            ptr->follow_attachment();
 
             InfluenceContext ictx;
             ictx.orientation = ptr->orientation();

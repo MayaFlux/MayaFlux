@@ -48,6 +48,11 @@ void Sine::set_frequency(float frequency)
     update_phase_increment(frequency);
 }
 
+void Sine::refresh_timing()
+{
+    update_phase_increment(m_frequency);
+}
+
 void Sine::update_phase_increment(double frequency)
 {
     m_phase_inc = (2 * M_PI * frequency) / (double)m_timing_rate;

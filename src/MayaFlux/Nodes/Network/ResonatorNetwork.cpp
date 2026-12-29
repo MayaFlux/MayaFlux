@@ -213,6 +213,7 @@ void ResonatorNetwork::process_batch(unsigned int num_samples)
     }
 
     for (size_t s = 0; s < num_samples; ++s) {
+        std::optional<double> shared;
         for (size_t ri = 0; ri < m_resonators.size(); ++ri) {
             auto& r = m_resonators[ri];
             double excitation = 0.0;
@@ -222,7 +223,10 @@ void ResonatorNetwork::process_batch(unsigned int num_samples)
             } else if (!net_exc_bufs.empty() && net_exc_bufs[ri] && s < net_exc_bufs[ri]->size()) {
                 excitation = (*net_exc_bufs[ri])[s];
             } else if (m_exciter) {
-                excitation = m_exciter->process_sample(0.0);
+                if (!shared) {
+                    shared = m_exciter->process_sample(0.0);
+                }
+                excitation = *shared;
             }
 
             const double out = r.filter->process_sample(excitation) * r.gain;

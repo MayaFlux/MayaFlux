@@ -2,6 +2,8 @@
 
 #include "SoundStreamContainer.hpp"
 
+#include "MayaFlux/Transitive/Memory/SnapshotCell.hpp"
+
 namespace MayaFlux::IO {
 class SoundFileReader;
 }
@@ -169,10 +171,11 @@ public:
     /**
      * @brief Allocate an independent processed data slot.
      *
-     * Returns a unique index into m_dynamic_data. Intended for processors
+     * Returns the index of a slot nothing else holds. Intended for processors
      * that share this stream but require independent output buffers, such
      * as multiple CursorAccessProcessor instances reading at different
-     * cursors. The slot is empty on allocation.
+     * cursors. The slot is empty on allocation. Any thread may allocate and
+     * release while others read and write slots of their own.
      *
      * @return Slot index, stable until release_dynamic_slot is called.
      */
@@ -186,6 +189,9 @@ public:
 
     /**
      * @brief Access a dynamic processed data slot by index.
+     *
+     * The reference stays valid for the stream's lifetime, whatever slots are
+     * allocated after it.
      * @param index Slot index returned by allocate_dynamic_slot.
      */
     [[nodiscard]] std::vector<DataVariant>& get_dynamic_data(uint32_t index);
@@ -196,8 +202,15 @@ private:
     bool m_is_circular {}; ///< True when operating in circular buffer mode
     uint64_t m_circular_capacity {}; ///< Fixed capacity for circular mode
     std::vector<uint64_t> m_write_heads; ///< Next append_frames index per channel
-    std::vector<std::vector<DataVariant>> m_dynamic_data;
-    std::vector<bool> m_dynamic_slots;
+
+    struct DynamicSlot {
+        std::vector<DataVariant> data;
+        std::atomic<bool> taken { true };
+    };
+
+    using DynamicSlots = std::vector<std::shared_ptr<DynamicSlot>>;
+
+    Memory::SnapshotCell<DynamicSlots> m_dynamic_slots { DynamicSlots {} };
 
     void expand_to(uint64_t target_frames);
 

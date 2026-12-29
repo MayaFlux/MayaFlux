@@ -250,6 +250,12 @@ struct MAYAFLUX_API BufferService {
      * @return Timeline index and value, or {0, 0} for a null handle.
      */
     std::function<std::pair<uint32_t, uint64_t>(const std::shared_ptr<void>&)> fenced_point;
+
+    /**
+     * @brief Whether a fenced submission has completed. Never waits.
+     * @param handle Handle returned by execute_fenced or copy_buffer_fenced. True for a null one.
+     */
+    std::function<bool(const std::shared_ptr<void>&)> fenced_complete;
 };
 
 } // namespace MayaFlux::Registry::Services

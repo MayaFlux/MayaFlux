@@ -579,7 +579,7 @@ void RenderProcessor::enable_depth_test(Portal::Graphics::CompareOp compare_op, 
 void RenderProcessor::set_view_transform(
     const Kinesis::ViewTransform& vt,
     bool enable_depth,
-    Portal::Graphics::CullMode cull)
+    std::optional<Portal::Graphics::CullMode> cull)
 {
     m_view_transform = vt;
     m_view_transform_source = nullptr;
@@ -590,13 +590,15 @@ void RenderProcessor::set_view_transform(
         enable_depth_test();
     }
 
-    set_cull_mode(cull);
+    if (cull) {
+        set_cull_mode(*cull);
+    }
 }
 
 void RenderProcessor::set_view_transform_source(
     std::function<Kinesis::ViewTransform()> fn,
     bool enable_depth,
-    Portal::Graphics::CullMode cull)
+    std::optional<Portal::Graphics::CullMode> cull)
 {
     m_view_transform_source = std::move(fn);
     m_view_transform.reset();
@@ -607,13 +609,15 @@ void RenderProcessor::set_view_transform_source(
         enable_depth_test();
     }
 
-    set_cull_mode(cull);
+    if (cull) {
+        set_cull_mode(*cull);
+    }
 }
 
 void RenderProcessor::set_view_cell(
     const std::shared_ptr<Memory::OwnedCell<Kinesis::Viewpoint>>& view,
     bool enable_depth,
-    Portal::Graphics::CullMode cull)
+    std::optional<Portal::Graphics::CullMode> cull)
 {
     m_view_cell = view;
     m_view_transform.reset();
@@ -627,7 +631,9 @@ void RenderProcessor::set_view_cell(
         enable_depth_test();
     }
 
-    set_cull_mode(cull);
+    if (cull) {
+        set_cull_mode(*cull);
+    }
 }
 
 RenderProcessor::Lane* RenderProcessor::find_view_lane(const DestinationView& destination) const
@@ -665,7 +671,9 @@ bool RenderProcessor::set_destination_view(const DestinationView& view)
     if (view.enable_depth && !m_depth_enabled) {
         enable_depth_test();
     }
-    set_cull_mode(view.cull);
+    if (view.cull) {
+        set_cull_mode(*view.cull);
+    }
 
     if (lane->image) {
         lane->image->request_redraw();
@@ -1428,7 +1436,13 @@ uint32_t RenderProcessor::mill_runs(const std::shared_ptr<VKBuffer>& buffer, Por
         runs = { &whole, 1 };
     }
 
-    if (mill_layout) {
+    if (!mill_layout && m_vertex_count > 0 && !buffer->has_index_buffer()) {
+        mill_layout = buffer->get_vertex_layout();
+        if (mill_layout) {
+            const auto room = static_cast<uint32_t>(buffer->get_size_bytes() / std::max<size_t>(mill_layout->stride_bytes, 1));
+            mill_layout->vertex_count = std::max(mill_layout->vertex_count, std::min(m_first_vertex + m_vertex_count, room));
+        }
+    } else if (mill_layout) {
         for (const auto& run : runs) {
             const uint32_t vertex_end = run.vertex_offset + run.vertex_count;
             if (vertex_end >= run.vertex_offset)

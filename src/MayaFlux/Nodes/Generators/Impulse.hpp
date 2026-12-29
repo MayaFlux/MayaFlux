@@ -109,8 +109,12 @@ public:
      * @param frequency New frequency in Hz
      *
      * Updates the generator's frequency, which controls how often impulses occur.
+     * At 0 or below none do.
      */
     void set_frequency(float frequency) override;
+
+    /** @brief Work the phase step out again from the frequency and the rate this node runs at. */
+    void refresh_timing() override;
 
     /**
      * @brief Gets the current base frequency

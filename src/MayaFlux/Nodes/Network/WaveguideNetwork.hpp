@@ -212,12 +212,12 @@ public:
      * @param type Physical structure to model
      * @param fundamental_freq Sounding fundamental in Hz. A TUBE is a closed-open
      *        bore, so each rail is a quarter of the period long
-     * @param sample_rate Sample rate in Hz
+     * @param sample_rate Sample rate in Hz, the registered one unless given
      */
     WaveguideNetwork(
         WaveguideType type,
         double fundamental_freq,
-        double sample_rate = 48000.0);
+        double sample_rate = Nodes::s_registered_sample_rate);
 
     //-------------------------------------------------------------------------
     // NodeNetwork Interface

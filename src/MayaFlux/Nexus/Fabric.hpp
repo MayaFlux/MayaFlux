@@ -17,6 +17,10 @@ namespace MayaFlux::Buffers {
 class BufferManager;
 }
 
+namespace MayaFlux::Kriya {
+class Timer;
+}
+
 namespace MayaFlux::Nexus {
 
 class StateEncoder;
@@ -113,12 +117,15 @@ public:
     void set_name(std::string name) { m_name = std::move(name); }
 
     /**
-     * @brief Stable id for this Fabric, assigned by Tapestry at construction.
+     * @brief Id of this Fabric, no other's in the process unless set_id() makes it so.
      */
     [[nodiscard]] uint32_t id() const { return m_fabric_id; }
 
     /**
-     * @brief Set or replace the Fabric's id. Typically called by Tapestry.
+     * @brief Replace the Fabric's id. Call before it takes an Expanse.
+     *
+     * An Expanse keeps its occupants by Fabric id, so two Fabrics that share both an
+     * id and an Expanse take each other's occupants for their own.
      */
     void set_id(uint32_t id) { m_fabric_id = id; }
 
@@ -259,6 +266,9 @@ public:
      * For each object with a position, calls @c m_index->update() then
      * @c m_index->publish(). Then fires each object's function with a
      * context built from the new snapshot.
+     *
+     * What an Expanse measures in time goes by the clock of the commit schedule, and by
+     * the frame clock while there has been none.
      */
     void commit();
 
@@ -458,22 +468,28 @@ private:
 
     static void cancel_commits(Vruta::TaskScheduler& scheduler, CommitTask& task);
 
+    /** Commit from a schedule that is not this Fabric's own, going by its clock unless there is one. */
+    void commit_by(Vruta::ProcessingToken token);
+
     std::string m_name;
 
     struct Registration {
         Member member;
-        std::string task_name;
+        std::vector<std::string> task_names;
         std::vector<std::string> event_names;
         std::string chain_name;
+        std::function<void()> stop_script; ///< Cancels a script and its lanes.
         bool commit_driven { false };
         std::optional<uint32_t> spatial_id;
         std::optional<Wiring> wiring;
         Wiring::PlacementFn placement;
         std::shared_ptr<WiringEnding> ending;
         uint32_t id {};
-        uint32_t running {}; ///< Callbacks of this registration now on the stack.
-        bool removed {};
+        std::atomic<uint32_t> running {}; ///< Callbacks of this registration now on the stack of any thread.
+        std::atomic<bool> removed {};
+        std::atomic<bool> settled {};
         bool foreign_events {}; ///< Has events whose callbacks are not all counted.
+        std::shared_ptr<Kriya::Timer> duration; ///< Ends the wiring after for_duration().
     };
 
     /** @brief Holds a registration, and its Fabric, while one of its callbacks runs. */
@@ -496,8 +512,11 @@ private:
     /** Releases what a removed entity holds, once none of its callbacks is running. */
     static void settle(Registration& reg, Buffers::BufferManager& buffers);
 
+    static uint32_t allocate_id();
     uint32_t assign_id(Member& m);
     void fire(const std::shared_ptr<Registration>& reg, std::optional<glm::vec2> cursor, const Core::WindowEvent* input);
+    /** Applies the placement source, then fires, unless that removed the entity. */
+    void place_and_fire(const std::shared_ptr<Registration>& reg, std::optional<glm::vec2> cursor, const Core::WindowEvent* input);
     static void apply_placement(const Registration& reg);
     void track(uint32_t id, Registration& reg, const glm::vec3& position);
     void untrack(Registration& reg);
@@ -519,13 +538,14 @@ private:
 
     float m_cell_size;
     CommitTask m_commits;
+    Vruta::ProcessingToken m_commit_clock { Vruta::ProcessingToken::FRAME_ACCURATE };
     std::vector<std::string> m_retired; ///< Events told to stop, cancelled once finished.
     std::vector<uint32_t> m_departed; ///< Removed while expanses were being evaluated.
     std::vector<std::shared_ptr<Expanse>> m_dropped; ///< Expanses removed during evaluation.
     bool m_committing {};
     bool m_evaluating {};
     bool m_shut_down {};
-    uint32_t m_fabric_id { 0 };
+    uint32_t m_fabric_id { allocate_id() };
     uint32_t m_next_id { 1 };
 
     std::unordered_map<std::string, std::shared_ptr<Emitter::InfluenceFn>> m_influence_fns;

@@ -280,6 +280,7 @@ BufferOperation BufferOperation::file_to_stream(
     op.m_source_graphics_stream = std::move(video);
     op.m_target_graphics_stream = std::move(target_stream);
     op.m_load_length = cycle_count;
+    op.m_display_attached = render.has_value();
     return op;
 }
 
@@ -484,6 +485,14 @@ BufferOperation BufferOperation::dispatch_to(OperationFunction handler,
 {
     BufferOperation op(OpType::DISPATCH, token);
     op.m_dispatch_handler = std::move(handler);
+    return op;
+}
+
+BufferOperation BufferOperation::dispatch_to(std::function<void(uint32_t)> handler,
+    Buffers::ProcessingToken token)
+{
+    BufferOperation op(OpType::DISPATCH, token);
+    op.m_cycle_handler = std::move(handler);
     return op;
 }
 

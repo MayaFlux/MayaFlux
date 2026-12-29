@@ -6,12 +6,17 @@
 #include "MayaFlux/Kriya/BroadcastEvents.hpp"
 #include "MayaFlux/Transitive/Reflect/CallTrail.hpp"
 #include "MayaFlux/Vruta/NetworkSource.hpp"
+#include "MayaFlux/Vruta/Promise.hpp"
 #include "MayaFlux/Vruta/WindowEventSource.hpp"
 
 #include "MayaFlux/Core/ProcessingTokens.hpp"
 
 namespace MayaFlux::Core {
 class Window;
+}
+
+namespace MayaFlux::Kriya {
+class EventChain;
 }
 
 namespace MayaFlux::Vruta {
@@ -21,6 +26,7 @@ class Routine;
 class SoundRoutine;
 class GraphicsRoutine;
 class CrossRoutine;
+class FreeRoutine;
 class Event;
 }
 
@@ -32,20 +38,22 @@ class StateEncoder;
 /**
  * @struct WiringEnding
  * @brief The completion and detach callbacks of one finalised wiring, each run at most once.
+ *
+ * A wiring may be cancelled on one thread while a firing on another ends it.
  */
 struct WiringEnding {
     std::function<void()> complete;
     std::function<void()> detach;
-    bool closed {};
-    bool withdrawn {}; ///< Taken away, so none of its callbacks may run again.
+    std::atomic<bool> closed {};
+    std::atomic<bool> withdrawn {}; ///< Taken away, so none of its callbacks may run again.
+    std::atomic<bool> released {};
 
     /** @brief The wiring ran out by itself: complete, then detach. Ignored once closed. */
     void finish()
     {
-        if (closed) {
+        if (closed.exchange(true)) {
             return;
         }
-        closed = true;
         if (auto fn = std::exchange(complete, nullptr)) {
             fn();
         }
@@ -56,6 +64,9 @@ struct WiringEnding {
     void release()
     {
         closed = true;
+        if (released.exchange(true)) {
+            return;
+        }
         if (auto fn = std::exchange(detach, nullptr)) {
             fn();
         }
@@ -71,10 +82,10 @@ struct WiringEnding {
  *
  * No coroutine is created unless a scheduling modifier is set. @c bind()
  * performs an immediate single call with no coroutine. Any scheduling
- * modifier (@c every, @c on, @c move_to, @c use) creates and registers a
+ * modifier (@c every, @c on, @c when, @c move_to, @c use) creates and registers a
  * coroutine owned by Fabric. A wiring with none of these is fired by commit.
  *
- * @c on and @c on_scroll add a trigger, so one wiring may hold any number of them:
+ * @c on, @c on_scroll and @c when add a trigger, so one wiring may hold any number of them:
  * every key, button and window event an entity answers to goes through one wiring.
  * The triggers share @c times, and a firing a window event caused carries that event
  * in @c InfluenceContext::input, so the entity can tell which trigger fired.
@@ -86,7 +97,9 @@ public:
     using SoundFactory = std::function<Vruta::SoundRoutine()>;
     using GraphicsFactory = std::function<Vruta::GraphicsRoutine()>;
     using CrossFactory = std::function<Vruta::CrossRoutine()>;
+    using FreeFactory = std::function<Vruta::FreeRoutine()>;
     using EventFactory = std::function<Vruta::Event(Vruta::TaskScheduler&)>;
+    using Script = std::function<void(Kriya::EventChain&, const std::function<void()>&)>;
     using NullFunc = std::nullptr_t;
     static constexpr NullFunc no_release = nullptr;
 
@@ -180,6 +193,27 @@ public:
     Wiring& on(std::shared_ptr<Vruta::NetworkSource> source);
 
     /**
+     * @brief on() for a network source, handing each message over before the entity fires.
+     *
+     * A message @p accept declines does not fire the entity or count toward @c times. The
+     * function cannot be saved with a state, unless @c configure sets the trigger up.
+     * @param source OSC or raw network source; the wiring keeps it alive.
+     * @param accept Called with the message, on the thread that delivers it, just before
+     *               the firing. Returns false to skip it.
+     *
+     * @code
+     * fabric->wire(emitter)
+     *     .on(source, [level](const Core::NetworkMessage& message) {
+     *         level->store(message.data.size());
+     *         return message.sender_address == "192.168.1.10";
+     *     })
+     *     .finalise();
+     * @endcode
+     */
+    Wiring& on(std::shared_ptr<Vruta::NetworkSource> source,
+        std::function<bool(const Core::NetworkMessage&)> accept);
+
+    /**
      * @brief Fire the entity on each value a broadcast source signals.
      *
      * The firing runs on the thread that signals the source, so a Kriya::Course event
@@ -253,6 +287,15 @@ public:
     }
 
     /**
+     * @brief Fire the entity on each event of one type, such as TEXT_INPUT, MOUSE_MOTION, WINDOW_RESIZED or WINDOW_CLOSED.
+     *
+     * The event reaches the entity in @c InfluenceContext::input.
+     * @param window Source window.
+     * @param type   Type of event to listen for.
+     */
+    Wiring& on(std::shared_ptr<Core::Window> window, Core::WindowEventType type);
+
+    /**
      * @brief Fire the entity on each mouse scroll event from a window.
      *
      * The scroll delta (dx, dy) is passed directly to the emitter's fn via a
@@ -268,6 +311,31 @@ public:
     /** @brief on_scroll with the call that made the function, so it can be made again. */
     Wiring& on_scroll(std::shared_ptr<Core::Window> window,
         Reflect::FunctionCall call, std::function<void(double, double)> fn);
+
+    /**
+     * @brief Fire the entity each time a condition turns true.
+     *
+     * It fires once when the condition becomes true, at the first check included, and
+     * again only after a check that found it false.
+     * @param condition Checked once per cycle of the token, on that token's thread.
+     * @param token     Clock that checks and fires. CONDITIONAL checks on a worker, at least once
+     *                  per poll interval of the scheduler and at once after
+     *                  TaskScheduler::wake_conditional(), so the entity can react between
+     *                  frames; its function, its placement source and the endings then run
+     *                  on the worker too.
+     *
+     * @code
+     * fabric->wire(emitter)
+     *     .when([level] { return level->load() > 0.5; }, Vruta::ProcessingToken::CONDITIONAL)
+     *     .finalise();
+     * @endcode
+     */
+    Wiring& when(std::function<bool()> condition,
+        Vruta::ProcessingToken token = Vruta::ProcessingToken::FRAME_ACCURATE);
+
+    /** @brief when with the call that made the condition, so it can be made again. */
+    Wiring& when(Reflect::FunctionCall call, std::function<bool()> condition,
+        Vruta::ProcessingToken token = Vruta::ProcessingToken::FRAME_ACCURATE);
 
     /**
      * @brief Choreograph a position move as an EventChain step.
@@ -324,12 +392,56 @@ public:
      *
      * Fabric registers the entity with the spatial index and adds the
      * returned coroutine. All timing and entity commit logic is the
-     * caller's responsibility.
+     * caller's responsibility. The factory is kept for as long as its coroutine,
+     * so a lambda that is itself the coroutine may use what it captured.
+     *
+     * A FreeRoutine runs on a worker thread from its first co_await, which may be
+     * Kriya::OnWorker to choose the worker, and so do on_complete and on_detach
+     * when it returns.
      */
     Wiring& use(SoundFactory factory);
     Wiring& use(GraphicsFactory factory);
     Wiring& use(CrossFactory factory);
+    Wiring& use(FreeFactory factory);
     Wiring& use(EventFactory factory);
+
+    /**
+     * @brief Let the entity follow a script: steps, waits, conditions, signals and lanes.
+     *
+     * @p script is called once, by finalise, to add the steps, and the wiring starts and
+     * cancels the chain. The second argument fires the entity, so a step may be the firing
+     * itself. times counts firings and ends the script with the last. on_complete runs when
+     * the steps run out; use it in place of EventChain::on_complete, which the wiring takes.
+     * Lanes stop with the wiring, at their next step.
+     * @param script Adds the steps.
+     * @param token  Clock the steps run on. on_worker runs them on a worker instead.
+     *
+     * @code
+     * fabric->wire(emitter)
+     *     .on_worker(scheduler->add_worker("creatures"))
+     *     .use([near](Kriya::EventChain& steps, const std::function<void()>& fire) {
+     *         steps.when(near, fire).wait(0.2).then(fire).forever();
+     *     })
+     *     .finalise();
+     * @endcode
+     */
+    Wiring& use(Script script, Vruta::ProcessingToken token = Vruta::ProcessingToken::FRAME_ACCURATE);
+
+    /** @brief Same, with a name used for state encoding. */
+    Wiring& use(std::string fn_name, Script script, Vruta::ProcessingToken token = Vruta::ProcessingToken::FRAME_ACCURATE);
+
+    /** @brief Same, with the call that made the script, so it can be made again. */
+    Wiring& use(Reflect::FunctionCall call, Script script, Vruta::ProcessingToken token = Vruta::ProcessingToken::FRAME_ACCURATE);
+
+    /**
+     * @brief Run everything timed in this wiring on one worker, whatever token it was given.
+     *
+     * That is every, when, move_to and a script. Triggers of a window, a network or a
+     * broadcast source still fire on the thread that delivers them, and a routine from use
+     * chooses its own worker.
+     * @param worker Worker from TaskScheduler::add_worker(), or the default one.
+     */
+    Wiring& on_worker(Vruta::WorkerId worker);
 
     /** @brief Register a named factory. */
     Wiring& use(std::string fn_name, SoundFactory factory);
@@ -338,6 +450,8 @@ public:
     Wiring& use(Reflect::FunctionCall call, GraphicsFactory factory);
     Wiring& use(std::string fn_name, CrossFactory factory);
     Wiring& use(Reflect::FunctionCall call, CrossFactory factory);
+    Wiring& use(std::string fn_name, FreeFactory factory);
+    Wiring& use(Reflect::FunctionCall call, FreeFactory factory);
     Wiring& use(std::string fn_name, EventFactory factory);
     Wiring& use(Reflect::FunctionCall call, EventFactory factory);
 
@@ -485,6 +599,7 @@ private:
 
     struct NetworkTrigger {
         std::shared_ptr<Vruta::NetworkSource> source;
+        std::function<bool(const Core::NetworkMessage&)> accept {};
     };
 
     struct WindowEventTrigger {
@@ -498,6 +613,12 @@ private:
         bool receives {}; ///< A receive function was given, which cannot be saved.
     };
 
+    struct ConditionTrigger {
+        std::function<bool()> condition;
+        Vruta::ProcessingToken token { Vruta::ProcessingToken::FRAME_ACCURATE };
+        Reflect::FunctionCall call;
+    };
+
     using Trigger = std::variant<
         std::monostate,
         KeyTrigger,
@@ -505,8 +626,9 @@ private:
         NetworkTrigger,
         WindowEventTrigger,
         ScrollTrigger,
-        BroadcastTrigger>;
-    using Factory = std::variant<std::monostate, SoundFactory, GraphicsFactory, CrossFactory>;
+        BroadcastTrigger,
+        ConditionTrigger>;
+    using Factory = std::variant<std::monostate, SoundFactory, GraphicsFactory, CrossFactory, FreeFactory, Script>;
     using EFactory = std::optional<EventFactory>;
 
     std::string make_name(const char* prefix) const;
@@ -526,6 +648,9 @@ private:
     size_t m_times { 1 };
     Vruta::ProcessingToken m_metro_token { Vruta::ProcessingToken::SAMPLE_ACCURATE };
     Vruta::ProcessingToken m_duration_token { Vruta::ProcessingToken::SAMPLE_ACCURATE };
+
+    Vruta::ProcessingToken m_script_token { Vruta::ProcessingToken::FRAME_ACCURATE };
+    std::optional<Vruta::WorkerId> m_worker;
 
     std::vector<Trigger> m_triggers;
     Factory m_factory;
@@ -578,7 +703,7 @@ public:
         return std::ranges::any_of(m_triggers, [](const Trigger& t) { return std::holds_alternative<ScrollTrigger>(t); });
     }
 
-    /** @brief Triggers added by @c on and @c on_scroll, in the order they were added. */
+    /** @brief Triggers added by @c on, @c on_scroll and @c when, in the order they were added. */
     [[nodiscard]] const std::vector<Trigger>& triggers() const { return m_triggers; }
 
     /** @brief Active factory variant set by @c use for non-Event factories. */

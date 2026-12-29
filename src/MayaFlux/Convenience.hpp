@@ -166,6 +166,7 @@
 #include "IO/Image/ImageReader.hpp"
 #include "IO/Video/VideoFileWriter.hpp"
 
+#include "Nexus/Gallery.hpp"
 #include "Nexus/Pheme/InfluenceList.hpp"
 #include "Nexus/Tapestry.hpp"
 

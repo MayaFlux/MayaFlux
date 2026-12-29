@@ -14,6 +14,7 @@ class ImageTarget;
 }
 
 namespace MayaFlux::Buffers {
+class Buffer;
 class AudioBuffer;
 class VKBuffer;
 class BufferManager;
@@ -204,5 +205,29 @@ MAYAFLUX_API void release_render_sinks(
 MAYAFLUX_API void dispatch_render_sinks(
     std::vector<RenderSink>& sinks,
     const InfluenceContext& ctx);
+
+/**
+ * @brief Push packed vertex records to every render sink in @p sinks.
+ * @param sinks Sink vector owned by the calling Emitter or Agent.
+ * @param bytes Contiguous 72-byte Vertex records.
+ */
+MAYAFLUX_API void push_vertices(
+    std::vector<RenderSink>& sinks,
+    std::span<const uint8_t> bytes);
+
+/** @brief The render processor of the sink targeting @p window, or nullptr if there is none. */
+[[nodiscard]] MAYAFLUX_API std::shared_ptr<Buffers::RenderProcessor> find_render_processor(
+    const std::vector<RenderSink>& sinks,
+    const std::shared_ptr<Core::Window>& window);
+
+/** @brief The render processor of the sink drawing into @p image, or nullptr if there is none. */
+[[nodiscard]] MAYAFLUX_API std::shared_ptr<Buffers::RenderProcessor> find_render_processor(
+    const std::vector<RenderSink>& sinks,
+    const std::shared_ptr<Portal::Graphics::ImageTarget>& image);
+
+/** @brief The buffer of every sink, audio then render. */
+[[nodiscard]] MAYAFLUX_API std::vector<std::shared_ptr<Buffers::Buffer>> sink_buffers(
+    const std::vector<AudioSink>& audio,
+    const std::vector<RenderSink>& render);
 
 } // namespace MayaFlux::Nexus

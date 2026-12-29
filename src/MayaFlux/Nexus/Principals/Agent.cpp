@@ -1,7 +1,6 @@
 #include "Agent.hpp"
 
 #include "MayaFlux/Buffers/Shaders/RenderProcessor.hpp"
-#include "MayaFlux/Buffers/Staging/DataWriteProcessor.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
 
@@ -20,12 +19,6 @@ AgentControls& Agent::open(QuantityStore& store)
     return controls;
 }
 
-void Agent::set_vertices(const void* data, size_t byte_count)
-{
-    for (auto& s : m_render_sinks)
-        s.writer->set_vertices(data, byte_count);
-}
-
 void Agent::attach(const std::shared_ptr<Buffers::VKBuffer>& buf, const AttachConfig& config)
 {
     if (!buf) {
@@ -36,6 +29,35 @@ void Agent::attach(const std::shared_ptr<Buffers::VKBuffer>& buf, const AttachCo
 
     detach();
     m_attachment = make_attachment(buf, config, orientation());
+    follow_attachment();
+}
+
+void Agent::attach(const std::shared_ptr<Agent>& holder, const AttachConfig& config)
+{
+    attach_to(holder, config);
+}
+
+void Agent::attach(const std::shared_ptr<Emitter>& holder, const AttachConfig& config)
+{
+    attach_to(holder, config);
+}
+
+void Agent::attach(std::nullptr_t, const AttachConfig& config)
+{
+    attach(std::shared_ptr<Buffers::VKBuffer> {}, config);
+}
+
+void Agent::attach_to(const AttachmentHolder& holder, const AttachConfig& config)
+{
+    const bool gone = std::visit([](const auto& held) { return held.expired(); }, holder);
+    if (gone || leads_to(holder, *this)) {
+        MF_ERROR(Journal::Component::Nexus, Journal::Context::Init,
+            "Cannot attach to a null object, to itself or to one that is attached to it");
+        return;
+    }
+
+    detach();
+    m_attachment = make_attachment(holder, config);
     follow_attachment();
 }
 

@@ -492,15 +492,16 @@ void PathGeneratorNode::regenerate_geometry()
         return;
     }
 
-    if (m_dirty_segment_start != INVALID_SEGMENT && m_dirty_segment_end != INVALID_SEGMENT) {
-        regenerate_segment_range(m_dirty_segment_start, m_dirty_segment_end);
-        m_dirty_segment_start = INVALID_SEGMENT;
-        m_dirty_segment_end = INVALID_SEGMENT;
+    m_geometry_dirty = false;
+    const size_t first = std::exchange(m_dirty_segment_start, INVALID_SEGMENT);
+    const size_t last = std::exchange(m_dirty_segment_end, INVALID_SEGMENT);
+
+    if (first != INVALID_SEGMENT && last != INVALID_SEGMENT) {
+        regenerate_segment_range(first, last);
     } else {
         generate_path_vertices();
     }
 
-    m_geometry_dirty = false;
     m_path_dirty = true;
 }
 
@@ -525,17 +526,18 @@ void PathGeneratorNode::regenerate_segment_range(size_t first_window, size_t las
 void PathGeneratorNode::compute_frame()
 {
     if (m_geometry_dirty) {
+        m_attributes_dirty = false;
         regenerate_geometry();
-        m_attributes_dirty = false;
     } else if (m_attributes_dirty) {
-        refresh_attributes();
         m_attributes_dirty = false;
+        refresh_attributes();
         m_path_dirty = true;
     }
 
     if (!m_path_dirty) {
         return;
     }
+    m_path_dirty = false;
 
     m_combined_cache.clear();
     m_combined_cache.reserve(m_vertices.size() + m_completed_draws.size() + m_draw_vertices.size());
@@ -553,8 +555,6 @@ void PathGeneratorNode::compute_frame()
         layout->vertex_count = static_cast<uint32_t>(m_combined_cache.size());
         set_vertex_layout(*layout);
     }
-
-    m_path_dirty = false;
 }
 
 void PathGeneratorNode::complete()

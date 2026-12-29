@@ -157,6 +157,7 @@ void TextureBuffer::set_sampler(const std::string& name, const Portal::Graphics:
     }
 
     processor->set_binding_sampler(name, config);
+    mark_content_dirty();
 }
 
 // =========================================================================
@@ -195,6 +196,7 @@ void TextureBuffer::set_gpu_texture(std::shared_ptr<Core::VKImage> image)
     loom.retain_image(image);
     loom.release_image(m_gpu_texture);
     m_gpu_texture = std::move(image);
+    mark_content_dirty();
 
     if (m_render_processor && m_gpu_texture) {
         m_render_processor->bind_texture({ .name = m_render_config.default_texture_binding, .image = m_gpu_texture });

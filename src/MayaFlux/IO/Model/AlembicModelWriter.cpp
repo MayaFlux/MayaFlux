@@ -822,6 +822,9 @@ namespace {
                 if (curves && counts.empty()) {
                     if (data.topology == PrimitiveTopology::LINE_LIST) {
                         counts.assign(vertex_positions.size() / 2, 2);
+                        if (vertex_positions.size() % 2 != 0) {
+                            counts.push_back(1);
+                        }
                     } else {
                         counts.assign(1, static_cast<int32_t>(vertex_positions.size()));
                     }

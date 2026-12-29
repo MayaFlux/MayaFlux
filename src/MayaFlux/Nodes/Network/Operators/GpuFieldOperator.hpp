@@ -199,7 +199,8 @@ struct SpatialFieldConfig {
     /**
      * PopulationSpawnProcessor: real neighbour count (same 27-cell query
      * HashDensityColorProcessor performs) a live point must clear before
-     * it spawns a copy of itself into a fresh reserve slot. Only consulted
+     * it spawns a copy of itself into a fresh reserve slot, just outside
+     * the radius it absorbs within. Only consulted
      * when reserve_fraction enables population dynamics at all.
      * Live-tunable via set_spawn_density_threshold().
      */

@@ -553,7 +553,7 @@ Chimera ChimeraBuilder::start()
 
     const std::weak_ptr<Chimera::State> weak = state;
     m_pipeline >> BufferOperation::dispatch_to(
-        [weak](Kakshya::DataVariant&, uint32_t cycle) {
+        [weak](uint32_t cycle) {
             if (const auto running = weak.lock()) {
                 Chimera::tick(*running, cycle);
             }
@@ -564,7 +564,7 @@ Chimera ChimeraBuilder::start()
         const auto cycles = static_cast<uint32_t>(std::max(std::round(action.seconds * state->frame_rate), 1.0));
 
         auto timed = BufferOperation::dispatch_to(
-            [weak, run = action.run](Kakshya::DataVariant&, uint32_t cycle) {
+            [weak, run = action.run](uint32_t cycle) {
                 const auto running = weak.lock();
                 if (!running || cycle == 0) {
                     return;

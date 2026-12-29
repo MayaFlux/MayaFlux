@@ -94,7 +94,7 @@ uint32_t SpatialCapture::frames_written() const
     return m_state ? m_state->frame.load(std::memory_order_relaxed) : 0;
 }
 
-void SpatialCapture::start(uint32_t max_frames, uint64_t frame_interval)
+void SpatialCapture::start(uint32_t max_frames, uint64_t frame_interval, const SpatialWriteOptions& options)
 {
     if (!m_cache) {
         MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
@@ -109,6 +109,22 @@ void SpatialCapture::start(uint32_t max_frames, uint64_t frame_interval)
     }
 
     stop();
+
+    const auto frame_rate = static_cast<double>(m_scheduler.get_rate(Vruta::ProcessingToken::FRAME_ACCURATE));
+    const auto times = options.times
+        ? options.times
+        : Kinesis::TimeSampling::uniform(static_cast<double>(std::max<uint64_t>(frame_interval, 1)) / frame_rate);
+    if (times) {
+        for (const auto& source : m_sources) {
+            if (!options.times && m_cache->times(source.stream_name)) {
+                continue;
+            }
+            if (!m_cache->set_times(source.stream_name, *times) && options.times) {
+                MF_WARN(Journal::Component::IO, Journal::Context::FileIO,
+                    "SpatialCapture: stream '{}' already has samples and keeps its times", source.stream_name);
+            }
+        }
+    }
 
     m_state = std::make_shared<CaptureState>();
     m_state->cache = m_cache;
@@ -174,13 +190,16 @@ RelaxationGridCapture::~RelaxationGridCapture()
     stop();
 }
 
-bool RelaxationGridCapture::start(const std::string& filepath)
+bool RelaxationGridCapture::start(const std::string& filepath, const SpatialWriteOptions& options)
 {
     auto cache = std::make_shared<SpatialCache>();
     if (!cache->open(filepath)) {
         MF_ERROR(Journal::Component::IO, Journal::Context::FileIO,
             "RelaxationGridCapture: failed to open '{}': {}", filepath, cache->get_last_error());
         return false;
+    }
+    if (options.times) {
+        cache->set_times(m_stream_name, *options.times);
     }
 
     m_cache = std::move(cache);

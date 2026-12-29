@@ -23,7 +23,8 @@ namespace MayaFlux::Reflect {
  * @endcode
  *
  * @tparam Host The class configured.
- * @tparam Made What the host tells apart as made by a run, void for nothing.
+ * @tparam Made What the host tells apart as made by a run, void for nothing. A weak_ptr
+ *              for shared objects, which are then told apart by identity and not kept alive.
  */
 template <typename Host, typename Made = void>
 class CallTrail {
@@ -47,7 +48,7 @@ public:
         const auto before = present();
         apply(host);
         for (const auto& thing : present()) {
-            if (std::ranges::find(before, thing) == before.end())
+            if (!holds(before, thing))
                 m_made.push_back(thing);
         }
         m_calls.push_back(std::move(call));
@@ -61,10 +62,26 @@ public:
         requires(!std::is_void_v<M>)
     [[nodiscard]] bool made(const M& thing) const
     {
-        return std::ranges::find(m_made, thing) != m_made.end();
+        return holds(m_made, thing);
     }
 
 private:
+    template <typename Held, typename Thing>
+    static bool same(const Held& held, const Thing& thing)
+    {
+        if constexpr (requires { held.owner_before(thing); }) {
+            return !held.owner_before(thing) && !thing.owner_before(held);
+        } else {
+            return held == thing;
+        }
+    }
+
+    template <typename Things, typename Thing>
+    static bool holds(const Things& things, const Thing& thing)
+    {
+        return std::ranges::any_of(things, [&thing](const auto& held) { return same(held, thing); });
+    }
+
     std::vector<FunctionCall> m_calls;
     std::conditional_t<std::is_void_v<Made>, std::monostate, std::vector<Made>> m_made;
 };

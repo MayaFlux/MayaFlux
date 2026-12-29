@@ -46,24 +46,31 @@ namespace Kriya {
      *
      * Tokens: FRAME_ACCURATE counts frames, MULTI_RATE runs as a cross routine counted in
      * samples, CONDITIONAL runs on the conditional worker in wall-clock seconds, and every
-     * other token counts samples.
+     * other token counts samples. An interval that is not above zero runs once per clock unit,
+     * and once a millisecond on the worker. @p worker chooses the worker of a CONDITIONAL one.
      */
-    MAYAFLUX_API std::shared_ptr<Vruta::Routine> metro(double interval_seconds, std::function<void()> callback, Vruta::ProcessingToken token = Vruta::ProcessingToken::SAMPLE_ACCURATE);
+    MAYAFLUX_API std::shared_ptr<Vruta::Routine> metro(double interval_seconds, std::function<void()> callback, Vruta::ProcessingToken token = Vruta::ProcessingToken::SAMPLE_ACCURATE, Vruta::WorkerId worker = {});
 
     /**
      * @brief Creates a routine that calls a function once per unit of a token's clock
      * @param callback Function to call each cycle
-     * @param token Clock to follow: a sample, a frame, a multi-rate cycle, or one pass of the conditional worker
+     * @param token Clock to follow: a sample, a frame, a multi-rate cycle, or a look of the conditional worker
+     * @param worker Worker a CONDITIONAL one runs on
      * @return The routine, or nullptr for an empty callback or an unsupported token
      *
      * Unlike metro there is no interval in seconds, so nothing is rounded to units.
      * Runs until cancelled. The default token is the frame clock.
      *
+     * A CONDITIONAL one runs each time its worker looks at its tasks, which
+     * TaskScheduler::set_conditional_poll_interval() sets and
+     * TaskScheduler::wake_conditional() asks for at once. Other tasks on the same
+     * worker can make it look more often.
+     *
      * ```cpp
      * scheduler->add_task(Kriya::each_cycle([view]() { view->sync(); }), "view_sync");
      * ```
      */
-    MAYAFLUX_API std::shared_ptr<Vruta::Routine> each_cycle(std::function<void()> callback, Vruta::ProcessingToken token = Vruta::ProcessingToken::FRAME_ACCURATE);
+    MAYAFLUX_API std::shared_ptr<Vruta::Routine> each_cycle(std::function<void()> callback, Vruta::ProcessingToken token = Vruta::ProcessingToken::FRAME_ACCURATE, Vruta::WorkerId worker = {});
 
     /**
      * @brief Creates a temporal sequence that executes callbacks at specified time offsets

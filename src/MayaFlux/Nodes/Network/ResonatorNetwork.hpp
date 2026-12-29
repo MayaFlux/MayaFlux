@@ -237,7 +237,8 @@ public:
      * @brief Set a shared exciter node for all resonators
      * @param exciter Node providing per-sample excitation (e.g., noise, pulse)
      *
-     * Per-resonator exciters take priority over this network-level exciter when set.
+     * It runs once a sample, and every resonator without an exciter of its own hears that
+     * sample. Per-resonator exciters take priority over this network-level exciter when set.
      */
     void set_exciter(const std::shared_ptr<Node>& exciter);
 

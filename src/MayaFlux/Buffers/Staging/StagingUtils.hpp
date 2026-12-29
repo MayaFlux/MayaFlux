@@ -127,6 +127,12 @@ MAYAFLUX_API TransferHandle upload_back_buffer_async(
 MAYAFLUX_API void resolve_transfer(TransferHandle& handle);
 
 /**
+ * @brief Whether a transfer has finished, so that resolving it will not wait.
+ * @param handle Handle from upload_back_buffer_async or download_back_buffer_async. True for a null one.
+ */
+[[nodiscard]] MAYAFLUX_API bool transfer_complete(const TransferHandle& handle);
+
+/**
  * @brief Download data from a host-visible buffer
  * @param source Source VKBuffer to download data from
  * @param target Target VKBuffer to store the downloaded data

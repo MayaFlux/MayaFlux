@@ -312,6 +312,15 @@ void try_reset_processed_state(std::shared_ptr<Node> node)
     }
 }
 
+bool is_registered_with(const std::shared_ptr<Nodes::Node>& node, ProcessingToken token)
+{
+    if (!node) {
+        return false;
+    }
+    const auto registered = node->m_registered_token.load();
+    return registered ? *registered == token : node->get_channel_mask().load() != 0;
+}
+
 std::vector<uint32_t> get_active_channels(const std::shared_ptr<Nodes::Node>& node, uint32_t fallback_channel)
 {
     uint32_t channel_mask = node ? node->get_channel_mask().load() : 0;

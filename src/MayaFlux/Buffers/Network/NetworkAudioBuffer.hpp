@@ -25,6 +25,10 @@ namespace MayaFlux::Buffers {
  * mark_processed. If another context is currently processing, the processor
  * returns immediately rather than blocking.
  *
+ * A batch the processor drove stays the network's for the rest of the block, so
+ * the graph and other buffers read the same one. If nothing has released it by
+ * the time this buffer is next processed, the processor does.
+ *
  * The processor respects the network's routing state, applying per-channel
  * scaling when the network is undergoing a routing transition. The mix
  * parameter controls interpolation between existing buffer content and
@@ -73,7 +77,7 @@ private:
     float m_mix;
     bool m_clear_before_process;
 
-    bool m_self_processing {};
+    std::optional<uint32_t> m_driven_channel;
 };
 
 /**

@@ -286,4 +286,45 @@ void dispatch_render_sinks(std::vector<RenderSink>& sinks, const InfluenceContex
     }
 }
 
+void push_vertices(std::vector<RenderSink>& sinks, std::span<const uint8_t> bytes)
+{
+    for (auto& s : sinks) {
+        s.writer->set_vertices(bytes.data(), bytes.size());
+    }
+}
+
+std::shared_ptr<Buffers::RenderProcessor> find_render_processor(
+    const std::vector<RenderSink>& sinks,
+    const std::shared_ptr<Core::Window>& window)
+{
+    const auto it = std::ranges::find_if(sinks,
+        [&window](const RenderSink& s) { return s.window == window; });
+    return it != sinks.end() ? it->renderer : nullptr;
+}
+
+std::shared_ptr<Buffers::RenderProcessor> find_render_processor(
+    const std::vector<RenderSink>& sinks,
+    const std::shared_ptr<Portal::Graphics::ImageTarget>& image)
+{
+    const auto it = std::ranges::find_if(sinks, [&image](const RenderSink& s) {
+        return std::ranges::find(s.images, image) != s.images.end();
+    });
+    return it != sinks.end() ? it->renderer : nullptr;
+}
+
+std::vector<std::shared_ptr<Buffers::Buffer>> sink_buffers(
+    const std::vector<AudioSink>& audio,
+    const std::vector<RenderSink>& render)
+{
+    std::vector<std::shared_ptr<Buffers::Buffer>> held;
+    held.reserve(audio.size() + render.size());
+    for (const auto& s : audio) {
+        held.push_back(s.buf);
+    }
+    for (const auto& s : render) {
+        held.push_back(s.buf);
+    }
+    return held;
+}
+
 } // namespace MayaFlux::Nexus

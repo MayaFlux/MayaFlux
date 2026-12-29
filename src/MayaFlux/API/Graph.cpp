@@ -397,6 +397,20 @@ void route_buffer(
     get_buffer_manager()->route_buffer_to_channel(buffer, target_channel, num_blocks, token);
 }
 
+namespace {
+
+    Nodes::ProcessingToken shared_token(const std::shared_ptr<Nodes::Node>& lhs, const std::shared_ptr<Nodes::Node>& rhs)
+    {
+        const auto left = lhs ? lhs->m_registered_token.load() : std::nullopt;
+        const auto right = rhs ? rhs->m_registered_token.load() : std::nullopt;
+        if (left && right && *left != *right) {
+            return Nodes::ProcessingToken::AUDIO_RATE;
+        }
+        return left ? *left : right.value_or(Nodes::ProcessingToken::AUDIO_RATE);
+    }
+
+}
+
 std::shared_ptr<Nodes::Node> operator>>(const std::shared_ptr<Nodes::Node>& lhs, const std::shared_ptr<Nodes::Node>& rhs)
 {
     auto manager = get_node_graph_manager();
@@ -422,9 +436,9 @@ std::shared_ptr<Nodes::Node> operator>>(const std::shared_ptr<Nodes::Node>& lhs,
         for (auto& node : rhs_chain->nodes()) {
             nodes.push_back(node);
         }
-        chain = std::make_shared<Nodes::ChainNode>(std::move(nodes), *manager);
+        chain = std::make_shared<Nodes::ChainNode>(std::move(nodes), *manager, shared_token(lhs, rhs));
     } else {
-        chain = std::make_shared<Nodes::ChainNode>(lhs, rhs, *manager);
+        chain = std::make_shared<Nodes::ChainNode>(lhs, rhs, *manager, shared_token(lhs, rhs));
     }
 
     chain->initialize();
@@ -435,7 +449,7 @@ std::shared_ptr<Nodes::Node> operator+(const std::shared_ptr<Nodes::Node>& lhs, 
 {
     auto manager = get_node_graph_manager();
     auto result = std::make_shared<Nodes::BinaryOpNode>(
-        lhs, rhs, [](double a, double b) { return a + b; }, *manager);
+        lhs, rhs, [](double a, double b) { return a + b; }, *manager, shared_token(lhs, rhs));
     result->initialize();
     return result;
 }
@@ -444,7 +458,7 @@ std::shared_ptr<Nodes::Node> operator*(const std::shared_ptr<Nodes::Node>& lhs, 
 {
     auto manager = get_node_graph_manager();
     auto result = std::make_shared<Nodes::BinaryOpNode>(
-        lhs, rhs, [](double a, double b) { return a * b; }, *manager);
+        lhs, rhs, [](double a, double b) { return a * b; }, *manager, shared_token(lhs, rhs));
     result->initialize();
     return result;
 }

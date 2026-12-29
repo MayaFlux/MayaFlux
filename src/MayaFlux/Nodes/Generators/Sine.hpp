@@ -113,6 +113,9 @@ public:
      */
     void set_frequency(float frequency) override;
 
+    /** @brief Work the phase step out again from the frequency and the rate this node runs at. */
+    void refresh_timing() override;
+
     /**
      * @brief Gets the current base frequency
      * @return Current frequency in Hz

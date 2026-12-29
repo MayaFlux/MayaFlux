@@ -1,6 +1,7 @@
 #pragma once
 
 #include "GpuContext.hpp"
+#include "MayaFlux/Core/ProcessingTokens.hpp"
 #include "MayaFlux/Nodes/NodeUtils.hpp"
 
 /**
@@ -429,11 +430,34 @@ public:
      */
     [[nodiscard]] std::span<const float> get_gpu_data_buffer() const;
 
-    void set_sample_rate(uint32_t sample_rate) { m_sample_rate = sample_rate; }
+    /**
+     * @brief Set the sample rate. A node timed by its sample rate works its step out again.
+     *
+     * A node starts at s_registered_sample_rate. The modulators it holds keep the timing they
+     * have: put one on the clock of its carrier by registering it there, or set its rate by hand.
+     *
+     * @param sample_rate Samples per second
+     */
+    void set_sample_rate(uint32_t sample_rate)
+    {
+        const uint32_t previous = std::exchange(m_sample_rate, sample_rate);
+        if (m_timing_rate == previous) {
+            m_timing_rate = sample_rate;
+            refresh_timing();
+        }
+    }
     [[nodiscard]] uint32_t get_sample_rate() const { return m_sample_rate; }
 
     void set_frame_rate(uint32_t frame_rate) { m_frame_rate = frame_rate; }
     [[nodiscard]] uint32_t get_frame_rate() const { return m_frame_rate; }
+
+    /**
+     * @brief Work out again whatever this node derives from the rate it runs at
+     *
+     * The graph calls it when it puts a node on the frame clock. Code that runs a node
+     * itself calls it after changing the node's rates. Nothing by default.
+     */
+    virtual void refresh_timing() { }
 
 protected:
     /**
@@ -528,9 +552,9 @@ protected:
     */
     bool m_state_saved {};
 
-    uint32_t m_sample_rate { 48000 }; ///< Sample rate for audio processing, used for normalization
+    uint32_t m_sample_rate { s_registered_sample_rate }; ///< Sample rate for audio processing, used for normalization
 
-    uint32_t m_frame_rate { 60 }; ///< Frame rate for time-based processing, used for normalization
+    uint32_t m_frame_rate { s_registered_frame_rate }; ///< Frame rate for time-based processing, used for normalization
 
     uint32_t m_timing_rate { m_sample_rate }; ///< Current timing rate for the node, used for timing calculations (can be sample rate or frame rate)
 
@@ -572,6 +596,9 @@ public:
      * engine to safely coordinate processing across multiple threads without data races.
      */
     std::atomic<NodeState> m_state { NodeState::INACTIVE };
+
+    /** @brief The token of the root this node was last added to, or none. RootNode keeps it. */
+    std::atomic<std::optional<ProcessingToken>> m_registered_token { std::nullopt };
 
     /**
      * @brief Counter tracking how many other nodes are using this node as a modulator

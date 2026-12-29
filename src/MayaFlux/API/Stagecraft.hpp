@@ -12,8 +12,9 @@
  * explicit arguments. These functions pass the default engine's. Everything
  * else in Nexus takes no manager and is constructed directly.
  *
- * A Fabric keeps references to the engine's managers, so release it before
- * MayaFlux::End(), or hand it to store() to have the persistent store do so.
+ * A Fabric or Tapestry created here lives as long as the caller keeps it, by
+ * hand or with store(). MayaFlux::End() shuts down the ones still alive. One
+ * constructed directly has to be released before End().
  */
 
 namespace MayaFlux {
@@ -24,6 +25,7 @@ namespace Core {
 
 namespace Nexus {
     class Fabric;
+    class Gallery;
     class Tapestry;
 }
 
@@ -33,9 +35,17 @@ namespace Portal::Graphics {
 }
 
 /**
+ * @brief Gets the Gallery from the default engine.
+ * @return The Gallery that lists and removes what create_tapestry() and create_fabric()
+ *         made, or nullptr with a logged error before the engine is initialized.
+ */
+MAYAFLUX_API std::shared_ptr<Nexus::Gallery> get_gallery();
+
+/**
  * @brief Construct a named Fabric over the default engine's managers.
  * @param name      Name used when the Fabric is encoded.
  * @param cell_size Grid cell edge length for the spatial index.
+ * @return The Fabric, or nullptr with a logged error before the engine is initialized.
  *
  * @code
  * auto fabric = MayaFlux::create_fabric("main");
@@ -48,6 +58,8 @@ MAYAFLUX_API std::shared_ptr<Nexus::Fabric> create_fabric(const std::string& nam
  * @brief Construct a Tapestry over the default engine's managers.
  *
  * Every Fabric the Tapestry creates is built over the same managers.
+ *
+ * @return The Tapestry, or nullptr with a logged error before the engine is initialized.
  *
  * @code
  * auto tapestry = MayaFlux::create_tapestry();

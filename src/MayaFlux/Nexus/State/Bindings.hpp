@@ -30,6 +30,7 @@ namespace MayaFlux::Nexus::State {
 using BufferNames = std::map<std::string, std::shared_ptr<Buffers::VKBuffer>, std::less<>>;
 using WindowNames = std::map<std::string, std::shared_ptr<Core::Window>, std::less<>>;
 using SourceNames = std::map<std::string, std::shared_ptr<Vruta::NetworkSource>, std::less<>>;
+using WorkerNames = std::map<std::string, Vruta::WorkerId, std::less<>>;
 using CourseNames = std::map<std::string, std::shared_ptr<Kriya::Course>, std::less<>>;
 
 /** @brief Described functions whose arguments may name a buffer, window or network source. */
@@ -144,6 +145,7 @@ struct Bindings {
     Functions functions;
     std::map<std::string, AssetSource, std::less<>> assets;
     CourseNames courses;
+    WorkerNames workers; ///< Workers of the scheduler that Wiring::on_worker was given.
     std::map<std::string, MotionSource, std::less<>> motions;
     std::map<std::string, std::shared_ptr<Portal::Graphics::ImageTarget>, std::less<>> targets;
 

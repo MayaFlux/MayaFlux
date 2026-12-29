@@ -5,6 +5,7 @@
 #include "MayaFlux/Nexus/Expanses/Hull.hpp"
 #include "MayaFlux/Nexus/Expanses/Mantle.hpp"
 
+#include "MayaFlux/Buffers/AudioBuffer.hpp"
 #include "MayaFlux/Buffers/Shaders/RenderProcessor.hpp"
 #include "MayaFlux/Buffers/Geometry/ComputeMeshBuffer.hpp"
 #include "MayaFlux/Buffers/Geometry/GeometryBuffer.hpp"
@@ -117,7 +118,7 @@ namespace {
     {
         const auto* windows = bindings ? &bindings->windows : nullptr;
         for (const auto& s : entity.audio_sinks()) {
-            if (!entity.made_by_configure(s.buf.get())) {
+            if (!entity.made_by_configure(s.buf)) {
                 ent.audio_sinks.push_back({ .channel = s.channel,
                     .fn_name = s.fn_name,
                     .arguments = { s.arguments.begin(), s.arguments.end() } });
@@ -125,7 +126,7 @@ namespace {
         }
 
         for (const auto& s : entity.render_sinks()) {
-            if (entity.made_by_configure(s.buf.get())) {
+            if (entity.made_by_configure(s.buf)) {
                 continue;
             }
             State::RenderSinkRecord rec { .fn_name = s.fn_name };
@@ -677,6 +678,26 @@ State::WiringRecord StateEncoder::build_wiring(const Fabric& fabric, uint32_t id
         rec.factory_kind = State::FactoryKind::Graphics;
     } else if (std::holds_alternative<Wiring::CrossFactory>(w->factory())) {
         rec.factory_kind = State::FactoryKind::Cross;
+    } else if (std::holds_alternative<Wiring::FreeFactory>(w->factory())) {
+        rec.factory_kind = State::FactoryKind::Free;
+    } else if (std::holds_alternative<Wiring::Script>(w->factory())) {
+        rec.factory_kind = State::FactoryKind::Script;
+        rec.script_token = w->m_script_token;
+    }
+    if (w->m_worker) {
+        rec.worker.emplace();
+        if (*w->m_worker != Vruta::WorkerId {}) {
+            if (m_bindings) {
+                for (const auto& [name, worker] : m_bindings->workers) {
+                    if (worker == *w->m_worker) {
+                        rec.worker = name;
+                    }
+                }
+            }
+            if (rec.worker->empty()) {
+                rec.lost.emplace_back("which worker it runs on, which has no bound name");
+            }
+        }
     }
     rec.factory = keep(w->factory_call(), rec.factory_kind != State::FactoryKind::None, "a factory");
     rec.place = keep(w->position_call(), w->has_position_fn(), "a placement source");
@@ -739,9 +760,18 @@ State::WiringRecord StateEncoder::build_wiring(const Fabric& fabric, uint32_t id
             } else if constexpr (std::is_same_v<T, Wiring::NetworkTrigger>) {
                 record.kind = State::TriggerKind::Network;
                 record.source = source_name(trigger.source);
-                if (record.source.empty()) {
+                if (trigger.accept) {
+                    rec.lost.emplace_back("a network trigger with a message function");
+                } else if (record.source.empty()) {
                     rec.lost.emplace_back("a network trigger whose source has no bound name");
                 } else {
+                    rec.triggers.push_back(std::move(record));
+                }
+            } else if constexpr (std::is_same_v<T, Wiring::ConditionTrigger>) {
+                record.kind = State::TriggerKind::Condition;
+                record.token = trigger.token;
+                record.callback = keep(trigger.call, true, "a condition");
+                if (!record.callback.name.empty()) {
                     rec.triggers.push_back(std::move(record));
                 }
             } else if constexpr (std::is_same_v<T, Wiring::BroadcastTrigger>) {
@@ -987,7 +1017,7 @@ std::optional<State::ViewSinkRecord> StateEncoder::sink_of(
     const auto among = [&renderer](uint32_t id, const auto& entity) -> std::optional<State::ViewSinkRecord> {
         uint32_t place = 0;
         for (const auto& sink : entity->render_sinks()) {
-            if (entity->made_by_configure(sink.buf.get())) {
+            if (entity->made_by_configure(sink.buf)) {
                 continue;
             }
             if (sink.renderer == renderer) {
@@ -1037,9 +1067,33 @@ std::string StateEncoder::class_name(const Expanse& expanse) const
 }
 
 template <typename Entity>
-void StateEncoder::fill_attachment(State::EntityRecord& record, const Entity& entity) const
+void StateEncoder::fill_attachment(State::EntityRecord& record, const Entity& entity, const Fabric& fabric) const
 {
     if (!entity.m_attachment) {
+        return;
+    }
+    if (const auto& holder = entity.m_attachment->holder) {
+        const auto saved = std::visit([&fabric](const auto& held) -> std::optional<uint32_t> {
+            const auto live = held.lock();
+            if (!live) {
+                return std::nullopt;
+            }
+            if constexpr (std::is_same_v<std::remove_cvref_t<decltype(*live)>, Agent>) {
+                return fabric.get_agent(live->id()) == live ? std::optional<uint32_t> { live->id() } : std::nullopt;
+            } else {
+                return fabric.get_emitter(live->id()) == live ? std::optional<uint32_t> { live->id() } : std::nullopt;
+            }
+        },
+            *holder);
+        if (!saved) {
+            MF_WARN(Journal::Component::Nexus, Journal::Context::FileIO,
+                "StateEncoder: entity {} is attached to an entity that is not in its Fabric", record.id);
+            return;
+        }
+        const auto& config = entity.m_attachment->config;
+        record.attach = State::AttachRecord {
+            .index = config.index, .slot = config.slot, .offset = config.offset, .on_move = config.on_move, .holder = saved, .turns = config.turns
+        };
         return;
     }
     const auto name = buffer_name(entity.m_attachment->buf);
@@ -1055,6 +1109,7 @@ void StateEncoder::fill_attachment(State::EntityRecord& record, const Entity& en
         .slot = config.slot,
         .offset = config.offset,
         .on_move = config.on_move,
+        .turns = config.turns,
     };
 }
 
@@ -1145,7 +1200,7 @@ bool StateEncoder::encode_fabric(
                 MF_WARN(Journal::Component::Nexus, Journal::Context::FileIO,
                     "StateEncoder: the typed influence of Emitter {} was not set through configure() and is lost", id);
             }
-            fill_attachment(ent, *e);
+            fill_attachment(ent, *e, fabric);
             break;
         }
         case Fabric::Kind::Sensor: {
@@ -1178,7 +1233,7 @@ bool StateEncoder::encode_fabric(
                 MF_WARN(Journal::Component::Nexus, Journal::Context::FileIO,
                     "StateEncoder: typed influences or perceptions of Agent {} were not added through configure() and are lost", id);
             }
-            fill_attachment(ent, *a);
+            fill_attachment(ent, *a, fabric);
 
             if (auto locus = std::dynamic_pointer_cast<Locus>(a)) {
                 ent.subkind = "locus";
@@ -1438,6 +1493,35 @@ bool StateEncoder::encode_fabric(
     return true;
 }
 
+namespace {
+
+    /**
+     * What each Fabric of a Tapestry is saved under: its name, or for an unnamed one the
+     * first number from its place in the Tapestry up that no other is saved under.
+     */
+    std::vector<std::pair<std::string, const Fabric*>> saved_names(const Tapestry& tapestry)
+    {
+        std::unordered_set<std::string> taken;
+        for (const auto& fabric : tapestry.all_fabrics()) {
+            taken.insert(fabric->name());
+        }
+
+        std::vector<std::pair<std::string, const Fabric*>> names;
+        names.reserve(tapestry.all_fabrics().size());
+        for (const auto& fabric : tapestry.all_fabrics()) {
+            std::string name = fabric->name();
+            for (size_t number = names.size() + 1; name.empty(); ++number) {
+                if (auto candidate = std::to_string(number); taken.insert(candidate).second) {
+                    name = std::move(candidate);
+                }
+            }
+            names.emplace_back(std::move(name), fabric.get());
+        }
+        return names;
+    }
+
+}
+
 bool StateEncoder::encode(const Tapestry& tapestry, const std::string& base_dir, nlohmann::json user_state)
 {
     m_last_error.clear();
@@ -1453,33 +1537,24 @@ bool StateEncoder::encode(const Tapestry& tapestry, const std::string& base_dir,
         tapestry_owned.insert(xptr.get());
     }
 
-    for (const auto& fabric : tapestry.all_fabrics()) {
-        const std::string fabric_id = fabric->name().empty()
-            ? std::to_string(fabric->id())
-            : fabric->name();
-
-        if (!encode_fabric(*fabric, fabric_id, tapestry_owned, &set)) {
+    const auto saved = saved_names(tapestry);
+    for (const auto& [name, fabric] : saved) {
+        if (!encode_fabric(*fabric, name, tapestry_owned, &set)) {
             return false;
         }
 
         schema.fabrics.push_back(State::FabricRef {
-            .name = fabric_id,
-            .base_path = (std::filesystem::path(set.directory()) / fabric_id).string(),
+            .name = name,
+            .base_path = (std::filesystem::path(set.directory()) / name).string(),
         });
     }
 
     for (const auto& [xname, xptr] : tapestry.all_expanses()) {
         State::TapestryExpanseRecord xrec { .name = xname };
         fill_expanse(xrec, *xptr);
-        for (const auto& fabric : tapestry.all_fabrics()) {
-            for (uint32_t xid : fabric->all_expanse_ids()) {
-                if (fabric->get_expanse(xid) == xptr) {
-                    const std::string fname = fabric->name().empty()
-                        ? std::to_string(fabric->id())
-                        : fabric->name();
-                    xrec.fabric_names.push_back(fname);
-                    break;
-                }
+        for (const auto& [name, fabric] : saved) {
+            if (fabric->get_expanse(xptr->id()) == xptr) {
+                xrec.fabric_names.push_back(name);
             }
         }
         schema.expanses.push_back(std::move(xrec));
@@ -1488,10 +1563,6 @@ bool StateEncoder::encode(const Tapestry& tapestry, const std::string& base_dir,
     schema.user_state = std::move(user_state);
     schema.assets = save_assets(set.directory());
     schema.courses = save_courses();
-    std::vector<std::pair<std::string, const Fabric*>> saved;
-    for (const auto& fabric : tapestry.all_fabrics()) {
-        saved.emplace_back(fabric->name().empty() ? std::to_string(fabric->id()) : fabric->name(), fabric.get());
-    }
     schema.motions = save_motions(set.directory(), saved);
 
     IO::JSONSerializer ser;

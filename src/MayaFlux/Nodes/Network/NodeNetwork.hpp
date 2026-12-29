@@ -528,9 +528,9 @@ protected:
     OutputMode m_output_mode = OutputMode::NONE;
     bool m_enabled = true;
     bool m_initialized = false;
-    uint32_t m_sample_rate { 48000 };
+    uint32_t m_sample_rate { s_registered_sample_rate };
     uint32_t m_block_size { 512 };
-    uint32_t m_frame_rate { 60 };
+    uint32_t m_frame_rate { s_registered_frame_rate };
     std::optional<float> m_timestep;
 
     std::shared_ptr<OperatorChain> m_operator_chain = std::make_shared<OperatorChain>();

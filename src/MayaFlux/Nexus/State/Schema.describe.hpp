@@ -43,6 +43,8 @@ struct Description<::MayaFlux::Nexus::State::AttachRecord> {
             Member<&::MayaFlux::Nexus::State::AttachRecord::slot> { "slot" },
             Member<&::MayaFlux::Nexus::State::AttachRecord::offset> { "offset" },
             Member<&::MayaFlux::Nexus::State::AttachRecord::on_move> { "on_move" },
+            Member<&::MayaFlux::Nexus::State::AttachRecord::holder> { "holder" },
+            Member<&::MayaFlux::Nexus::State::AttachRecord::turns> { "turns" },
         };
     }
 };
@@ -376,6 +378,7 @@ struct Description<::MayaFlux::Nexus::State::TriggerRecord> {
             Member<&::MayaFlux::Nexus::State::TriggerRecord::held> { "held" },
             Member<&::MayaFlux::Nexus::State::TriggerRecord::callback> { "callback" },
             Member<&::MayaFlux::Nexus::State::TriggerRecord::course_event> { "course_event" },
+            Member<&::MayaFlux::Nexus::State::TriggerRecord::token> { "token" },
         };
     }
 };
@@ -409,6 +412,8 @@ struct Description<::MayaFlux::Nexus::State::WiringRecord> {
             Member<&::MayaFlux::Nexus::State::WiringRecord::triggers> { "triggers" },
             Member<&::MayaFlux::Nexus::State::WiringRecord::factory_kind> { "factory_kind" },
             Member<&::MayaFlux::Nexus::State::WiringRecord::factory> { "factory" },
+            Member<&::MayaFlux::Nexus::State::WiringRecord::script_token> { "script_token" },
+            Member<&::MayaFlux::Nexus::State::WiringRecord::worker> { "worker" },
             Member<&::MayaFlux::Nexus::State::WiringRecord::place> { "place" },
             Member<&::MayaFlux::Nexus::State::WiringRecord::bound> { "bound" },
             Member<&::MayaFlux::Nexus::State::WiringRecord::bound_to_entity> { "bound_to_entity" },

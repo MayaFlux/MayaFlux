@@ -145,6 +145,7 @@ namespace {
             blended[v].normal = unit_or(blended[v].normal, original.normal);
             const glm::vec3 direction = unit_or(glm::vec3(blended[v].tangent), glm::vec3(original.tangent));
             blended[v].tangent = glm::vec4(direction, original.tangent.w);
+            blended[v].group = original.group;
         }
 
         auto out = std::make_shared<Kakshya::MeshData>(*base.frame);

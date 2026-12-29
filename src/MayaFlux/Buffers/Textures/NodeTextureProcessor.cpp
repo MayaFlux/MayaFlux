@@ -120,6 +120,7 @@ void NodeTextureProcessor::processing_function(const std::shared_ptr<Buffer>& bu
             pixels.data(),
             pixels.size_bytes());
 
+        staging_buffer->mark_content_dirty();
         binding.node->clear_gpu_update_flag();
 
         MF_TRACE(Journal::Component::Buffers, Journal::Context::BufferProcessing,

@@ -99,9 +99,44 @@ Captures tick on the scheduler and write one file or one numbered sequence. Each
 | Audio output | `capture_output(path, codec or options)` | `stop_audio_capture(id)` |
 | A window as video | `capture_window(window, path, fps, codec)` | `stop_video_capture(id)` or `stop_capture(window)` |
 | Volume frames | `capture_volume(volume, pattern, fields, options, max_frames, frame_interval)` | `stop_volume_capture(id)` |
-| Spatial sources into one Alembic archive | `capture_spatial(path, sources, max_frames, frame_interval)` | `stop_spatial_capture(id)` |
+| Spatial sources into one Alembic archive | `capture_spatial(path, sources, max_frames, frame_interval, options)` | `stop_spatial_capture(id)` |
 
 Stopping an audio or video capture hands the writer's close to the same save queue, so `wait_for_pending_saves()` covers it. Stopping a volume capture destroys the capture on the calling thread and does not go through that queue. `get_*_capture_ids()` lists what is running.
+
+### Recording points and curves, and playing them back
+
+`capture_spatial` writes what a network draws, sample after sample, into one Alembic file. Stop the capture before you open the file: the archive is finished when its last capture stops.
+
+```cpp
+auto io = get_io_manager();
+auto id = io->capture_spatial("swarm.abc", { IO::make_network_geometry_source("swarm", buffer) });
+// ... let it run ...
+io->stop_spatial_capture(id);
+```
+
+`open_spatial` takes the same name and gives the frames back. The buffer is sized from the largest frame, and a reflow plays them.
+
+```cpp
+auto frames = io->open_spatial("swarm.abc");
+auto replay = vega.RecordedGeometryBuffer(*frames->max_vertex_count(), frames->topology(),
+                  Kinesis::SamplerBounds { .min = glm::vec3(-1.0F), .max = glm::vec3(1.0F) })
+    | Graphics;
+replay->setup_rendering({ .target_window = window });
+
+auto reflow = create_spatial_reflow(frames, replay)
+                  .course({ .in = 0.0, .out = 4.0, .edge = Kriya::CourseEdge::Loop })
+                  .start();
+```
+
+Keep the reflow for as long as it should play. Its courses set speed, direction, range and looping while it runs.
+
+**When each frame was taken** is written into the file, and it is yours to choose on both sides.
+
+- A capture writes its real spacing, so the file plays at the speed it was recorded, here and in other programs. Pass `{ .times = Kinesis::TimeSampling::uniform(1.0) }` as the options for one second a frame, or any other sampling, evenly spaced or not. The spacing is the frame clock's: frames dropped while recording do not show in it.
+- `open_spatial` uses the times in the file unless you give your own: `open_spatial("swarm.abc", "swarm", Kinesis::TimeSampling::uniform(1.0 / 30.0))`. The file is not changed.
+- A file you write yourself with `IO::SpatialCache` has one second a sample unless you call `set_times` for the stream before its first sample.
+
+A file can hold several streams, each with its own times. A network with several operators writes one stream for each, named after the source and the operator, and `open_spatial` then needs the stream's name.
 
 ## Composite files: XML and delimited text
 

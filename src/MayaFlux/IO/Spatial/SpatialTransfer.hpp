@@ -46,6 +46,21 @@ struct SpatialCaptureSource {
     std::shared_ptr<Buffers::NetworkGeometryBuffer> buffer);
 
 /**
+ * @struct SpatialWriteOptions
+ * @brief How a recording is written.
+ */
+struct SpatialWriteOptions {
+    /**
+     * @brief When each sample was taken, in seconds.
+     *
+     * Unset lets the recorder say. A SpatialCapture knows its spacing, the frame
+     * interval over the frame clock's rate, so its file plays at the speed it was
+     * recorded. Kinesis::TimeSampling::uniform(1.0) gives a second to every sample.
+     */
+    std::optional<Kinesis::TimeSampling> times;
+};
+
+/**
  * @class SpatialCapture
  * @brief Records time-sampled spatial data from one or more sources into a
  *        single Alembic archive.
@@ -86,8 +101,13 @@ public:
      * @param max_frames     Stop after this many frames. Zero records until
      *                       stop().
      * @param frame_interval Frames between captures.
+     * @param options        How the streams are written. The times of a stream the
+     *                       archive already holds stay as they are.
+     *
+     * The spacing written is the frame clock's, so a program that drops frames
+     * while it records is not seen in the times.
      */
-    void start(uint32_t max_frames = 0, uint64_t frame_interval = 1);
+    void start(uint32_t max_frames = 0, uint64_t frame_interval = 1, const SpatialWriteOptions& options = {});
 
     /**
      * @brief Request the capture routine stop. Frames already written are
@@ -186,9 +206,11 @@ public:
 
     /**
      * @brief Open the archive. Subsequent write_snapshot() calls append to it.
+     * @param options How the stream is written. How often snapshots come is the
+     *                caller's, so times left unset are a second apart.
      * @return False if SpatialCache::open() fails; not capturing in that case.
      */
-    bool start(const std::string& filepath);
+    bool start(const std::string& filepath, const SpatialWriteOptions& options = {});
 
     /**
      * @brief Close the archive. No-op if not currently capturing.

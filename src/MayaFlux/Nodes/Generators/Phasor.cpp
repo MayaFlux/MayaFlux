@@ -57,6 +57,11 @@ void Phasor::set_frequency(float frequency)
     update_phase_increment(frequency);
 }
 
+void Phasor::refresh_timing()
+{
+    update_phase_increment(m_frequency);
+}
+
 void Phasor::update_phase_increment(double frequency)
 {
     m_phase_inc = frequency / (double)m_timing_rate;
@@ -97,7 +102,7 @@ double Phasor::process_sample(double input)
         if (state & NodeState::PROCESSED) {
             effective_freq += m_frequency_modulator->get_last_output();
         } else {
-            effective_freq = m_frequency_modulator->process_sample(0.F);
+            effective_freq += m_frequency_modulator->process_sample(0.F);
             atomic_add_flag(m_frequency_modulator->m_state, NodeState::PROCESSED);
         }
 
@@ -120,8 +125,11 @@ double Phasor::process_sample(double input)
     output += m_offset;
 
     m_phase += m_phase_inc;
-    if (m_phase >= 1.0) {
-        m_phase -= 1.0;
+    if (m_phase >= 1.0 || m_phase < 0.0) {
+        m_phase -= std::floor(m_phase);
+        if (m_phase >= 1.0) {
+            m_phase = 0.0;
+        }
         m_phase_wrapped = true;
     }
 

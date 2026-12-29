@@ -336,14 +336,7 @@ void BufferPipeline::cleanup_expired_data()
         }
     }
 
-    auto it = m_operation_data.begin();
-    while (it != m_operation_data.end()) {
-        if (m_current_cycle > 2) {
-            it = m_operation_data.erase(it);
-        } else {
-            ++it;
-        }
-    }
+    m_operation_data.clear();
 }
 
 }

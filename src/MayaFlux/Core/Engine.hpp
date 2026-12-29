@@ -22,6 +22,10 @@ namespace MayaFlux::IO {
 class IOManager;
 }
 
+namespace MayaFlux::Nexus {
+class Gallery;
+}
+
 namespace MayaFlux::Core {
 
 class WindowManager;
@@ -356,6 +360,14 @@ public:
     inline std::shared_ptr<IO::IOManager> get_io_manager() { return m_io_manager; }
 
     /**
+     * @brief Gets the Nexus gallery
+     * @return Shared pointer to the Gallery that creates and lists Tapestries and Fabrics
+     *
+     * End() shuts down what the Gallery still lists, even if the caller holds it.
+     */
+    inline std::shared_ptr<Nexus::Gallery> get_gallery() { return m_gallery; }
+
+    /**
      * @brief Gets the stochastic signal generator engine
      * @return Pointer to the Stochastic engine for random/procedural generation
      *
@@ -447,6 +459,7 @@ private:
     std::shared_ptr<Vruta::EventManager> m_event_manager; ///< Event manager
     std::shared_ptr<InputManager> m_input_manager; ///< Input manager (HID/MIDI/etc.)
     std::shared_ptr<IO::IOManager> m_io_manager; ///< IO manager for video/audio loading and dispatch
+    std::shared_ptr<Nexus::Gallery> m_gallery; ///< Creates and lists Tapestries and Fabrics
     std::unique_ptr<Kinesis::Stochastic::Stochastic> m_stochastic_engine; ///< Core stochastic engine for random generation
     std::shared_ptr<SystemBackend> m_system_backend; ///< Hears quit requests; shared with Portal::System once started
 

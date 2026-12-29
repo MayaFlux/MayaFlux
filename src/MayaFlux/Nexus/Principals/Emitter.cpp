@@ -1,7 +1,6 @@
 #include "Emitter.hpp"
 
 #include "MayaFlux/Buffers/Shaders/RenderProcessor.hpp"
-#include "MayaFlux/Buffers/Staging/DataWriteProcessor.hpp"
 
 #include "MayaFlux/Buffers/Staging/StagingUtils.hpp"
 #include "MayaFlux/Journal/Archivist.hpp"
@@ -21,12 +20,6 @@ EmitterControls& Emitter::open(QuantityStore& store)
     return controls;
 }
 
-void Emitter::set_vertices(const void* data, size_t byte_count)
-{
-    for (auto& s : m_render_sinks)
-        s.writer->set_vertices(data, byte_count);
-}
-
 void Emitter::attach(const std::shared_ptr<Buffers::VKBuffer>& buf, const AttachConfig& config)
 {
     if (!buf) {
@@ -37,6 +30,35 @@ void Emitter::attach(const std::shared_ptr<Buffers::VKBuffer>& buf, const Attach
 
     detach();
     m_attachment = make_attachment(buf, config, orientation());
+    follow_attachment();
+}
+
+void Emitter::attach(const std::shared_ptr<Agent>& holder, const AttachConfig& config)
+{
+    attach_to(holder, config);
+}
+
+void Emitter::attach(const std::shared_ptr<Emitter>& holder, const AttachConfig& config)
+{
+    attach_to(holder, config);
+}
+
+void Emitter::attach(std::nullptr_t, const AttachConfig& config)
+{
+    attach(std::shared_ptr<Buffers::VKBuffer> {}, config);
+}
+
+void Emitter::attach_to(const AttachmentHolder& holder, const AttachConfig& config)
+{
+    const bool gone = std::visit([](const auto& held) { return held.expired(); }, holder);
+    if (gone || leads_to(holder, *this)) {
+        MF_ERROR(Journal::Component::Nexus, Journal::Context::Init,
+            "Cannot attach to a null object, to itself or to one that is attached to it");
+        return;
+    }
+
+    detach();
+    m_attachment = make_attachment(holder, config);
     follow_attachment();
 }
 

@@ -139,6 +139,13 @@ void wire_field_stages(
     if (reserve_enabled) {
         pop_config = PopulationConfig { .hash = hash_config, .live_count = live_count };
         pop_config->declare_fields(buffer);
+
+        std::vector<uint32_t> alive(total_count, 0U);
+        std::fill_n(alive.begin(), live_count, 1U);
+        std::shared_ptr<VKBuffer> alive_staging;
+        upload_back_buffer(buffer->write_state_slot("mutation_alive"), alive.data(),
+            alive.size() * sizeof(uint32_t), alive_staging);
+
         chain->add_processor(std::make_shared<PopulationInitProcessor>(*pop_config), buffer);
     } else if (live_gated) {
         PopulationConfig { .hash = hash_config, .live_count = live_count }.declare_fields(buffer);

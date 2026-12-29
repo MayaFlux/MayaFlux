@@ -35,14 +35,17 @@ namespace MayaFlux::Nexus::State {
  *       change here. The EXR is a normalized picture of those same numbers and
  *       the decoder does not read it. Functions are written with their
  *       arguments, wirings with every trigger and ending, and buffers, windows
- *       and network sources by their bound names. Changed in place while
- *       unpublished.
+ *       and network sources by their bound names. First released
+ *       in 0.6.0.
+ *   8 - an attachment may name another entity as its holder in place of a buffer, and says
+ *       whether it turns its buffer. A wiring may hold a FreeRoutine factory
+ *       or a script, condition triggers with their token, and name its worker
  */
-inline constexpr uint32_t k_schema_version = 7;
+inline constexpr uint32_t k_schema_version = 8;
 
 /**
- * @brief Oldest schema version StateDecoder reads. Version 7 changed its layout in
- *        place while unpublished, so no older file is read.
+ * @brief Oldest schema version StateDecoder reads. States saved by 0.5 are older and
+ *        are refused.
  */
 inline constexpr uint32_t k_schema_min_version = 7;
 
@@ -94,12 +97,13 @@ enum class TriggerKind : uint8_t {
     Network,
     WindowEvent,
     Course,
+    Condition,
 };
 
 /**
  * @brief One trigger. @p source is the bound name of its window or network source.
  *        @p callback is the release callback of a key or mouse trigger, or the
- *        function of a scroll trigger.
+ *        function of a scroll trigger, or the condition of a condition trigger.
  */
 struct TriggerRecord {
     TriggerKind kind { TriggerKind::Key };
@@ -111,6 +115,7 @@ struct TriggerRecord {
     bool held {};
     CallRecord callback;
     std::optional<Kriya::CourseEventKind> course_event; ///< Of the course @p source names.
+    std::optional<Vruta::ProcessingToken> token; ///< Clock a condition is checked on.
 
     bool operator==(const TriggerRecord&) const = default;
 };
@@ -124,6 +129,8 @@ enum class FactoryKind : uint8_t {
     Graphics,
     Cross,
     Event,
+    Free,
+    Script,
 };
 
 struct WiringStep {
@@ -151,6 +158,8 @@ struct WiringRecord {
     std::vector<TriggerRecord> triggers;
     FactoryKind factory_kind { FactoryKind::None };
     CallRecord factory;
+    std::optional<Vruta::ProcessingToken> script_token;
+    std::optional<std::string> worker; ///< Bound name of the worker of on_worker, empty for the default one.
     CallRecord place;
     bool bound {};
     bool bound_to_entity {};
@@ -248,7 +257,7 @@ MF_DESCRIBE(LocusNavRecord)
 // =============================================================================
 
 /**
- * @brief A buffer an entity is attached to, by its bound name.
+ * @brief A buffer an entity is attached to, by its bound name, or the entity holding it.
  */
 struct AttachRecord {
     std::string buffer;
@@ -256,6 +265,8 @@ struct AttachRecord {
     std::optional<uint32_t> slot;
     glm::vec3 offset {};
     AttachConfig::OnMove on_move { AttachConfig::OnMove::Offset };
+    std::optional<uint32_t> holder; ///< Saved id of the entity attached to. The buffer is empty with one.
+    bool turns { true };
 
 };
 

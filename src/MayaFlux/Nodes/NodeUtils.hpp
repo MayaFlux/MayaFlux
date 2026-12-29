@@ -2,6 +2,8 @@
 
 #include "NodeSpec.hpp"
 
+#include "MayaFlux/Core/ProcessingTokens.hpp"
+
 namespace MayaFlux::Nodes {
 
 class Node;
@@ -298,6 +300,15 @@ MAYAFLUX_API void atomic_dec_modulator_count(std::atomic<uint32_t>& count, int a
  * processing efficiency with signal accuracy.
  */
 MAYAFLUX_API void try_reset_processed_state(std::shared_ptr<Node> node);
+
+/**
+ * @brief Whether a node is in the graph under a token
+ * @param node Node to inspect (can be null)
+ * @param token Token to compare with
+ * @return True if the node was last added to a root of this token. A node with no token is
+ *         counted as long as it holds a channel, and is not once it holds none.
+ */
+MAYAFLUX_API bool is_registered_with(const std::shared_ptr<Nodes::Node>& node, ProcessingToken token);
 
 /**
  * @brief Extracts active channel list from a node's channel mask

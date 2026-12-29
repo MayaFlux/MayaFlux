@@ -3,6 +3,7 @@
 #include "MayaFlux/Buffers/BufferProcessor.hpp"
 #include "MayaFlux/Kakshya/Processors/CursorAccessProcessor.hpp"
 #include "MayaFlux/Kakshya/Source/StreamSlice.hpp"
+#include "MayaFlux/Transitive/Memory/SnapshotCell.hpp"
 
 namespace MayaFlux::Buffers {
 
@@ -22,6 +23,9 @@ namespace MayaFlux::Buffers {
  * load() must be called after attachment to a buffer. Attachment populates the
  * frame block size used to construct the per-slot CursorAccessProcessor. Calling
  * load() before attachment is a no-op with an error log.
+ *
+ * Slots may be loaded and replayed while the buffer is processed. A block in
+ * progress finishes with the readers it began with, and the next one has the new.
  *
  * Inactive slots contribute silence. Active slot outputs are accumulated into
  * the buffer in index order with no further scaling applied here beyond what
@@ -46,7 +50,8 @@ public:
      *
      * Constructs a CursorAccessProcessor owned by this slot, attaches it to
      * the slice's stream, and configures the loop region from the slice's
-     * Region. Any previously loaded slot processor is detached first.
+     * Region. Any previously loaded slot processor is detached first, and a
+     * reference slice() gave to the slot's former slice ends with it.
      * The slot is left inactive; call bind() to start playback.
      * Grows the slot pool if index exceeds the current size.
      *
@@ -54,6 +59,16 @@ public:
      * @param slice StreamSlice describing the stream and region.
      */
     void load(size_t index, Kakshya::StreamSlice slice);
+
+    /**
+     * @brief load() with the slice the slot already has, keeping references to it.
+     *
+     * Gives the slot a new reader, so a stream set through slice() is taken up. The
+     * slot is left inactive.
+     *
+     * @param index Slot index, already loaded.
+     */
+    void reload(size_t index);
 
     /**
      * @brief Activate a slot, resetting its processor cursor to region start.
@@ -112,8 +127,14 @@ public:
      */
     void set_release(uint32_t frames);
 
-    [[nodiscard]] Kakshya::StreamSlice& slice(size_t index) { return m_slots[index].slice; }
-    [[nodiscard]] const Kakshya::StreamSlice& slice(size_t index) const { return m_slots[index].slice; }
+    /**
+     * @brief A slot's slice, for editing in place.
+     *
+     * The reference lasts until another slice is loaded into the slot or the processor is
+     * detached. Loading other slots and reload() leave it valid.
+     */
+    [[nodiscard]] Kakshya::StreamSlice& slice(size_t index) { return *(*m_slots.read())[index]->slice; }
+    [[nodiscard]] const Kakshya::StreamSlice& slice(size_t index) const { return *(*m_slots.read())[index]->slice; }
 
     /**
      * @brief The source frame a slot's next block reads from. It moves a block at a time.
@@ -124,10 +145,8 @@ public:
      */
     [[nodiscard]] std::optional<uint64_t> position(size_t index) const
     {
-        if (index >= m_slots.size() || !m_slots[index].proc) {
-            return std::nullopt;
-        }
-        return m_slots[index].proc->cursor();
+        const auto slot = slot_at(index);
+        return slot && slot->proc ? std::optional(slot->proc->cursor()) : std::nullopt;
     }
 
     /**
@@ -136,10 +155,8 @@ public:
      */
     [[nodiscard]] std::optional<uint64_t> map_elapsed(size_t index) const
     {
-        if (index >= m_slots.size() || !m_slots[index].proc) {
-            return std::nullopt;
-        }
-        return m_slots[index].proc->map_elapsed();
+        const auto slot = slot_at(index);
+        return slot && slot->proc ? std::optional(slot->proc->map_elapsed()) : std::nullopt;
     }
 
     /**
@@ -148,10 +165,11 @@ public:
      */
     [[nodiscard]] std::span<const std::pair<uint64_t, uint64_t>> visited(size_t index) const
     {
-        if (index >= m_slots.size()) {
+        const auto slot = slot_at(index);
+        if (!slot) {
             return {};
         }
-        return m_slots[index].visited;
+        return slot->visited;
     }
 
     /**
@@ -169,7 +187,7 @@ public:
      * @brief Get the current number of slots.
      * @return The number of slots currently allocated.
      */
-    [[nodiscard]] size_t slot_count() const { return m_slots.size(); }
+    [[nodiscard]] size_t slot_count() const { return m_slots.read()->size(); }
 
     /**
      * @brief Register a callback fired when a slot's one-shot playback ends.
@@ -190,7 +208,16 @@ private:
     };
 
     struct Slot {
-        Kakshya::StreamSlice slice {};
+        Slot() = default;
+        ~Slot();
+
+        Slot(const Slot&) = delete;
+        Slot& operator=(const Slot&) = delete;
+        Slot(Slot&&) = delete;
+        Slot& operator=(Slot&&) = delete;
+
+        std::shared_ptr<Kakshya::StreamSlice> slice { std::make_shared<Kakshya::StreamSlice>() };
+        std::shared_ptr<Kakshya::DynamicSoundStream> stream; ///< The one the readers are attached to
         std::shared_ptr<Kakshya::CursorAccessProcessor> proc;
         uint64_t played {};
         uint32_t offset {};
@@ -199,16 +226,21 @@ private:
         std::vector<std::pair<uint64_t, uint64_t>> visited;
     };
 
-    std::vector<Slot> m_slots;
+    using Slots = std::vector<std::shared_ptr<Slot>>;
+
+    Memory::SnapshotCell<Slots> m_slots { Slots {} };
     std::function<void(size_t)> m_on_end;
     uint32_t m_frames_per_block {};
     uint32_t m_release {};
     uint64_t m_starts {};
     std::vector<double> m_read;
 
-    void detach_slot(size_t index);
+    [[nodiscard]] std::shared_ptr<Slot> slot_at(size_t index) const;
+    void put(size_t index, const std::shared_ptr<Slot>& slot);
+    void place(size_t index, const std::shared_ptr<Kakshya::StreamSlice>& slice);
     [[nodiscard]] std::optional<size_t> idle_or_oldest() const;
-    [[nodiscard]] std::shared_ptr<Kakshya::CursorAccessProcessor> make_reader(size_t index, const Kakshya::StreamSlice& slice);
+    [[nodiscard]] std::shared_ptr<Kakshya::CursorAccessProcessor> make_reader(size_t index, const Kakshya::StreamSlice& slice,
+        const std::shared_ptr<Kakshya::DynamicSoundStream>& stream);
     bool read(Kakshya::CursorAccessProcessor& proc, Kakshya::DynamicSoundStream& stream, uint32_t channel, size_t frames);
 };
 
