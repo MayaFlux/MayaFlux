@@ -47,7 +47,7 @@ void schedule_metro(double interval_seconds, std::function<void()> callback, std
     }
     auto metronome = Kriya::metro(interval_seconds, std::move(callback), token);
 
-    get_scheduler()->add_task(metronome, name, false);
+    get_scheduler()->add_task(metronome, { .name = name });
 }
 
 void schedule_sequence(std::vector<std::pair<double, std::function<void()>>> seq, std::string name, Vruta::ProcessingToken token)
@@ -59,7 +59,7 @@ void schedule_sequence(std::vector<std::pair<double, std::function<void()>>> seq
 
     auto tseq = Kriya::sequence(std::move(seq), token);
 
-    get_scheduler()->add_task(tseq, name, false);
+    get_scheduler()->add_task(tseq, { .name = name });
 }
 
 std::shared_ptr<Vruta::SoundRoutine> schedule_line(float start_value, float end_value, float duration_seconds, uint32_t step_duration, bool retain, std::string name)
@@ -71,7 +71,7 @@ std::shared_ptr<Vruta::SoundRoutine> schedule_line(float start_value, float end_
 
     auto line = std::make_shared<Vruta::SoundRoutine>(Kriya::line(start_value, end_value, duration_seconds, step_duration, retain));
 
-    get_scheduler()->add_task(line, name, true);
+    get_scheduler()->add_task(line, { .name = name, .initialize = true });
     return line;
 }
 
@@ -82,7 +82,7 @@ void schedule_pattern(std::function<std::any(uint64_t)> pattern_func, std::funct
         name = "pattern_" + std::to_string(scheduler->get_next_task_id());
     }
 
-    scheduler->add_task(Kriya::pattern(std::move(pattern_func), std::move(callback), std::move(durations), token), name, false);
+    scheduler->add_task(Kriya::pattern(std::move(pattern_func), std::move(callback), std::move(durations), token), { .name = name });
 }
 
 float* get_line_value(const std::string& name)
@@ -100,27 +100,44 @@ float* get_line_value(const std::string& name)
     return nullptr;
 }
 
+void schedule_task(Vruta::SoundRoutine&& task, Vruta::TaskConfig config)
+{
+    get_scheduler()->add_task(std::make_shared<Vruta::SoundRoutine>(std::move(task)), std::move(config));
+}
+
+void schedule_task(Vruta::GraphicsRoutine&& task, Vruta::TaskConfig config)
+{
+    get_scheduler()->add_task(std::make_shared<Vruta::GraphicsRoutine>(std::move(task)), std::move(config));
+}
+
+void schedule_task(Vruta::FreeRoutine&& task, Vruta::TaskConfig config)
+{
+    get_scheduler()->add_task(std::make_shared<Vruta::FreeRoutine>(std::move(task)), std::move(config));
+}
+
+void schedule_task(const std::shared_ptr<Vruta::Routine>& task, Vruta::TaskConfig config)
+{
+    get_scheduler()->add_task(task, std::move(config));
+}
+
 void schedule_task(const std::string& name, Vruta::SoundRoutine&& task, bool initialize)
 {
-    auto task_ptr = std::make_shared<Vruta::SoundRoutine>(std::move(task));
-    get_scheduler()->add_task(std::move(task_ptr), name, initialize);
+    schedule_task(std::move(task), { .name = name, .initialize = initialize });
 }
 
 void schedule_task(const std::string& name, Vruta::GraphicsRoutine&& task, bool initialize)
 {
-    auto task_ptr = std::make_shared<Vruta::GraphicsRoutine>(std::move(task));
-    get_scheduler()->add_task(std::move(task_ptr), name, initialize);
+    schedule_task(std::move(task), { .name = name, .initialize = initialize });
 }
 
 void schedule_task(const std::string& name, Vruta::FreeRoutine&& task, bool initialize)
 {
-    auto task_ptr = std::make_shared<Vruta::FreeRoutine>(std::move(task));
-    get_scheduler()->add_task(std::move(task_ptr), name, initialize);
+    schedule_task(std::move(task), { .name = name, .initialize = initialize });
 }
 
 void schedule_task(const std::string& name, const std::shared_ptr<Vruta::Routine>& task, bool initialize)
 {
-    get_scheduler()->add_task(task, name, initialize);
+    schedule_task(task, { .name = name, .initialize = initialize });
 }
 
 bool cancel_task(const std::string& name)

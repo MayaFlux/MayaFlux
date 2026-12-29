@@ -67,7 +67,7 @@ namespace Kriya {
      * worker can make it look more often.
      *
      * ```cpp
-     * scheduler->add_task(Kriya::each_cycle([view]() { view->sync(); }), "view_sync");
+     * scheduler->add_task(Kriya::each_cycle([view]() { view->sync(); }), { .name = "view_sync" });
      * ```
      */
     MAYAFLUX_API std::shared_ptr<Vruta::Routine> each_cycle(std::function<void()> callback, Vruta::ProcessingToken token = Vruta::ProcessingToken::FRAME_ACCURATE, Vruta::WorkerId worker = {});

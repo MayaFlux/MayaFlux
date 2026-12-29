@@ -411,7 +411,7 @@ void Bridge::cancel_sync(LayerSync& sync)
 void Bridge::spawn_each(const std::string& name, std::function<void()> cycle)
 {
     if (auto routine = Kriya::each_cycle(std::move(cycle))) {
-        m_scheduler->add_task(routine, name, false);
+        m_scheduler->add_task(routine, { .name = name });
     }
 }
 

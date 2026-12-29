@@ -572,7 +572,7 @@ void Fabric::schedule_commits(Vruta::TaskScheduler& scheduler, CommitTask& task,
     }
 
     task = { "nexus_commit_" + std::to_string(scheduler.get_next_task_id()), std::move(live) };
-    scheduler.add_task(routine, task.first, false);
+    scheduler.add_task(routine, { .name = task.first });
 }
 
 void Fabric::cancel_commits(Vruta::TaskScheduler& scheduler, CommitTask& task)

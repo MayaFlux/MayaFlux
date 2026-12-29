@@ -2,6 +2,7 @@
 
 #include "MayaFlux/IO/Keys.hpp"
 #include "MayaFlux/Kriya/Pattern.hpp"
+#include "MayaFlux/Vruta/TaskConfig.hpp"
 
 namespace MayaFlux {
 
@@ -110,37 +111,45 @@ MAYAFLUX_API void schedule_pattern(std::function<std::any(uint64_t)> pattern_fun
 MAYAFLUX_API float* get_line_value(const std::string& name);
 
 /**
- * @brief Schedules a new sound routine task
- * @param name Unique name for the task
- * @param task The sound routine to schedule
- * @param initialize Whether to initialize the task immediately
+ * @brief Schedules a routine
+ * @param task The routine to schedule
+ * @param config Its name, whether to initialize it now, and what it runs for
+ *
+ * @code
+ * MayaFlux::schedule_task(evolve(life), { .name = "life" });
+ * @endcode
  */
-MAYAFLUX_API void schedule_task(const std::string& name, Vruta::SoundRoutine&& task, bool initialize = false);
+MAYAFLUX_API void schedule_task(Vruta::SoundRoutine&& task, Vruta::TaskConfig config = {});
 
-/**
- * @brief Schedules a new sound routine task
- * @param name Unique name for the task
- * @param task The sound routine to schedule
- * @param initialize Whether to initialize the task immediately
- */
-MAYAFLUX_API void schedule_task(const std::string& name, Vruta::GraphicsRoutine&& task, bool initialize = false);
+/** @copydoc schedule_task(Vruta::SoundRoutine&&, Vruta::TaskConfig) */
+MAYAFLUX_API void schedule_task(Vruta::GraphicsRoutine&& task, Vruta::TaskConfig config = {});
 
-/**
- * @brief Schedules a new free routine conditional task
- * @param name Unique name for the task
- * @param task The sound routine to schedule
- * @param initialize Whether to initialize the task immediately
- */
-MAYAFLUX_API void schedule_task(const std::string& name, Vruta::FreeRoutine&& task, bool initialize = false);
+/** @copydoc schedule_task(Vruta::SoundRoutine&&, Vruta::TaskConfig) */
+MAYAFLUX_API void schedule_task(Vruta::FreeRoutine&& task, Vruta::TaskConfig config = {});
 
 /**
  * @brief Schedules a routine of any type that is already held by a shared_ptr
- * @param name Unique name for the task. If empty, the scheduler generates one.
  * @param task The routine to schedule, for example the result of Kriya::pattern; a null routine is reported and ignored
- * @param initialize Whether to initialize the task immediately
+ * @param config Its name, whether to initialize it now, and what it runs for
  *
  * Covers every routine type, including cross routines, which have no rvalue overload.
  */
+MAYAFLUX_API void schedule_task(const std::shared_ptr<Vruta::Routine>& task, Vruta::TaskConfig config = {});
+
+/** @deprecated Pass the name and the flag in a TaskConfig, after the routine. */
+[[deprecated("use schedule_task(task, { .name = ... })")]]
+MAYAFLUX_API void schedule_task(const std::string& name, Vruta::SoundRoutine&& task, bool initialize = false);
+
+/** @deprecated Pass the name and the flag in a TaskConfig, after the routine. */
+[[deprecated("use schedule_task(task, { .name = ... })")]]
+MAYAFLUX_API void schedule_task(const std::string& name, Vruta::GraphicsRoutine&& task, bool initialize = false);
+
+/** @deprecated Pass the name and the flag in a TaskConfig, after the routine. */
+[[deprecated("use schedule_task(task, { .name = ... })")]]
+MAYAFLUX_API void schedule_task(const std::string& name, Vruta::FreeRoutine&& task, bool initialize = false);
+
+/** @deprecated Pass the name and the flag in a TaskConfig, after the routine. */
+[[deprecated("use schedule_task(task, { .name = ... })")]]
 MAYAFLUX_API void schedule_task(const std::string& name, const std::shared_ptr<Vruta::Routine>& task, bool initialize = false);
 
 /**
@@ -161,7 +170,7 @@ template <std::incrementable Index = uint64_t, typename Values, typename Callbac
     && Kriya::PatternDurations<Durations>
 void schedule_pattern(Values values, Callback callback, Durations durations, std::string name = "", Vruta::ProcessingToken token = Vruta::ProcessingToken::SAMPLE_ACCURATE)
 {
-    schedule_task(name, Kriya::pattern<Index>(std::move(values), std::move(callback), std::move(durations), token));
+    schedule_task(Kriya::pattern<Index>(std::move(values), std::move(callback), std::move(durations), token), { .name = std::move(name) });
 }
 
 /**
@@ -192,7 +201,7 @@ void schedule_pattern(Values values, Callback callback, Durations durations, std
     if (routine && on_complete) {
         routine->on_complete(std::move(on_complete));
     }
-    schedule_task(name, routine);
+    schedule_task(routine, { .name = std::move(name) });
 }
 
 /**
@@ -212,7 +221,7 @@ template <std::incrementable Index = uint64_t, typename Generator, typename Call
     && Kriya::PatternCondition<Condition, Index>
 void schedule_pattern(Generator generator, Callback callback, Condition ready, std::string name = "", Vruta::ProcessingToken token = Vruta::ProcessingToken::SAMPLE_ACCURATE)
 {
-    schedule_task(name, Kriya::pattern<Index>(std::move(generator), std::move(callback), std::move(ready), token));
+    schedule_task(Kriya::pattern<Index>(std::move(generator), std::move(callback), std::move(ready), token), { .name = std::move(name) });
 }
 
 /**

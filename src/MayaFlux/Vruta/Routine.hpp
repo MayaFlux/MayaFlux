@@ -776,7 +776,7 @@ private:
  *         state.evolve();
  *     }
  * };
- * scheduler->add_task(std::make_shared<FreeRoutine>(my_routine()), "ca_evolve");
+ * scheduler->add_task(std::make_shared<FreeRoutine>(my_routine()), { .name = "ca_evolve" });
  * @endcode
  */
 /**

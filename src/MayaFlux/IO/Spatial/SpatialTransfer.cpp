@@ -150,7 +150,7 @@ void SpatialCapture::start(uint32_t max_frames, uint64_t frame_interval, const S
     m_scheduler.add_task(
         std::make_shared<Vruta::GraphicsRoutine>(
             routine(m_scheduler, m_state, frame_interval)),
-        m_task_name, false);
+        { .name = m_task_name });
 
     MF_INFO(Journal::Component::IO, Journal::Context::FileIO,
         "SpatialCapture: recording {} stream(s) every {} frame(s), {}",

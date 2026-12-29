@@ -296,7 +296,7 @@ void EventChain::start()
         m_routine->on_complete(m_on_complete);
     }
 
-    m_Scheduler->add_task(m_routine, task_name, true);
+    m_Scheduler->add_task(m_routine, { .name = task_name, .initialize = true });
 }
 
 void EventChain::cancel()

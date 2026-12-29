@@ -231,7 +231,7 @@ namespace {
                                    target->signal(analyzed_frame(source, matrix->analyze(image), applied));
                                },
                                Vruta::ProcessingToken::FRAME_ACCURATE),
-            name);
+            { .name = name });
     }
 
     /**

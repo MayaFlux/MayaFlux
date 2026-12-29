@@ -92,7 +92,7 @@ void frame_results(
         }
     };
 
-    scheduler.add_task(std::make_shared<Vruta::GraphicsRoutine>(routine(source, std::move(fn))), name);
+    scheduler.add_task(std::make_shared<Vruta::GraphicsRoutine>(routine(source, std::move(fn))), { .name = name });
 }
 
 } // namespace MayaFlux::Kriya
