@@ -125,8 +125,11 @@ double Phasor::process_sample(double input)
     output += m_offset;
 
     m_phase += m_phase_inc;
-    if (m_phase >= 1.0) {
+    if (m_phase >= 1.0 || m_phase < 0.0) {
         m_phase -= std::floor(m_phase);
+        if (m_phase >= 1.0) {
+            m_phase = 0.0;
+        }
         m_phase_wrapped = true;
     }
 
