@@ -5,6 +5,7 @@
 #include "TaskConfig.hpp"
 
 #include "MayaFlux/Transitive/Memory/PendingQueue.hpp"
+#include "MayaFlux/Transitive/Memory/SnapshotMap.hpp"
 #include "MayaFlux/Transitive/Parallel/Notifier.hpp"
 
 namespace MayaFlux::Vruta {
@@ -362,6 +363,14 @@ public:
     [[nodiscard]] const std::vector<TaskEntry>& get_all_tasks();
 
     /**
+     * @brief Every task added that has not ended or been told to, on every clock and worker, in no order
+     *
+     * Has a task from the moment it is added, where the other lists have it once its thread
+     * has taken it up. May be called from any thread.
+     */
+    [[nodiscard]] std::vector<std::shared_ptr<Routine>> get_added_tasks() const;
+
+    /**
      * @brief Pause all active tasks
      */
     void pause_all_tasks();
@@ -655,6 +664,9 @@ private:
     Memory::PendingQueue<std::shared_ptr<void>, MAX_RETIRED_SUBJECTS> m_retired;
 
     Memory::PendingQueue<PendingTaskOp, MAX_PENDING_TASKS> m_pending_ops;
+
+    /** @brief What get_added_tasks() answers from. A task leaves it with its entry. */
+    Memory::SnapshotMap<const Routine*, std::weak_ptr<Routine>, 64> m_added;
 
     static constexpr size_t MAX_PENDING_CONDITIONAL = 64;
 

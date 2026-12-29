@@ -126,6 +126,7 @@ void TaskScheduler::add_task(const std::shared_ptr<Routine>& routine, TaskConfig
     }
 
     const std::string task_name = config.name.empty() ? auto_generate_name(routine) : std::move(config.name);
+    m_added.put(routine.get(), routine);
     ProcessingToken token = routine->get_processing_token();
 
     ensure_domain(token);
@@ -159,6 +160,7 @@ void TaskScheduler::add_task(const std::shared_ptr<Routine>& routine, TaskConfig
         }
         MF_ERROR(Journal::Component::Vruta, Journal::Context::CoroutineScheduling,
             "Conditional pending queue full, could not add task '{}'", task_name);
+        m_added.take(routine.get());
         return;
     }
 
@@ -168,6 +170,7 @@ void TaskScheduler::add_task(const std::shared_ptr<Routine>& routine, TaskConfig
 
     MF_ERROR(Journal::Component::Vruta, Journal::Context::CoroutineScheduling,
         "Pending task queue full, could not add task '{}'", task_name);
+    m_added.take(routine.get());
 }
 
 bool TaskScheduler::cancel_task(const std::string& name)
@@ -342,6 +345,17 @@ std::vector<std::string> TaskScheduler::get_task_names(ProcessingToken token) co
             names.push_back(entry.name);
     }
     return names;
+}
+
+std::vector<std::shared_ptr<Routine>> TaskScheduler::get_added_tasks() const
+{
+    std::vector<std::shared_ptr<Routine>> added;
+    m_added.for_each([&added](const Routine*, const std::weak_ptr<Routine>& task) {
+        if (auto routine = task.lock(); routine && routine->is_active() && !routine->get_should_terminate()) {
+            added.push_back(std::move(routine));
+        }
+    });
+    return added;
 }
 
 const std::vector<TaskEntry>& TaskScheduler::get_all_tasks()
@@ -765,6 +779,7 @@ void TaskScheduler::terminate_all_tasks()
         worker.tasks.clear();
     });
 
+    m_added.drain([](const Routine*, const std::weak_ptr<Routine>&) { });
     ended.clear();
     release_retired();
 }
@@ -828,6 +843,8 @@ void TaskScheduler::apply_pending(std::vector<TaskEntry>& tasks, PendingTaskOp&&
 
 void TaskScheduler::retire_subject(TaskEntry& entry)
 {
+    m_added.take(entry.routine.get());
+
     if (!entry.m_held)
         return;
 
