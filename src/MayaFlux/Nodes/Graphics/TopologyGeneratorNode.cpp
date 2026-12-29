@@ -382,12 +382,12 @@ void TopologyGeneratorNode::build_vertex_buffer()
 void TopologyGeneratorNode::compute_frame()
 {
     if (m_geometry_dirty) {
-        build_vertex_buffer();
         m_geometry_dirty = false;
         m_attributes_dirty = false;
+        build_vertex_buffer();
     } else if (m_attributes_dirty) {
-        refresh_attributes();
         m_attributes_dirty = false;
+        refresh_attributes();
     } else {
         return;
     }

@@ -82,6 +82,7 @@ void LineSegmentsNode::compute_frame()
     if (!m_segments_dirty) {
         return;
     }
+    m_segments_dirty = false;
 
     if (m_segments.empty()) {
         resize_vertex_buffer(0);
@@ -93,8 +94,6 @@ void LineSegmentsNode::compute_frame()
         layout->vertex_count = static_cast<uint32_t>(m_segments.size());
         set_vertex_layout(*layout);
     }
-
-    m_segments_dirty = false;
 }
 
 //-----------------------------------------------------------------------------
