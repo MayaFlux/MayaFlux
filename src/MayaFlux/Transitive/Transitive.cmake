@@ -26,6 +26,7 @@ target_sources(Transitive_Free INTERFACE
         ${CMAKE_CURRENT_LIST_DIR}/Memory/RingBuffer.hpp
         ${CMAKE_CURRENT_LIST_DIR}/Memory/SeqLock.hpp
         ${CMAKE_CURRENT_LIST_DIR}/Memory/SnapshotCell.hpp
+        ${CMAKE_CURRENT_LIST_DIR}/Memory/SnapshotMap.hpp
         ${CMAKE_CURRENT_LIST_DIR}/Memory/SweepList.hpp
         ${CMAKE_CURRENT_LIST_DIR}/Parallel/AsyncGroup.hpp
         ${CMAKE_CURRENT_LIST_DIR}/Parallel/Dispatch.hpp
