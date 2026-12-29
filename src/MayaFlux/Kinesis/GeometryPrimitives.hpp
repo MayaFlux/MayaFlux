@@ -497,6 +497,10 @@ struct QuadGeometry {
  * produce interior geometry. The profile is revolved through @p sweep_radians,
  * defaulting to a full revolution.
  *
+ * Normals and winding face away from the volume the profile encloses with the
+ * axis, whether the profile runs up or down. A flat profile, which encloses
+ * none, faces up when it runs outward.
+ *
  * UV: u maps to the revolution angle in [0,1]; v maps to the profile
  * parameter t.
  *
