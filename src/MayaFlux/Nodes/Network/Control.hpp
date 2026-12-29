@@ -125,6 +125,21 @@ public:
         return ControlValue::pending<T>();
     }
 
+    /**
+     * @brief The value now, asking the node or function that feeds it.
+     *
+     * For a Control nothing refreshes, such as a member of a state(). A node is read as
+     * it last ran, so it has to be registered. Not for a network source, see at(). Otherwise
+     * as ControlValue::read().
+     */
+    template <typename T = double>
+        requires is_value<T>
+    [[nodiscard]] T read(T otherwise = {})
+    {
+        refresh();
+        return ControlValue::read(otherwise);
+    }
+
     /** @brief Reads the node source into value(). Networks call this once per block. */
     void refresh()
     {

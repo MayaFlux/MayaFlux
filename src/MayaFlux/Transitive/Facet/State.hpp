@@ -26,6 +26,16 @@ namespace MayaFlux {
  * schedule_metro(0.1, [] { MayaFlux::state<Stage>().turn += 0.02F; });
  * @endcode
  *
+ * A member that is a Nodes::Network::Control or a Nexus::Quantity takes a value from any thread
+ * through assign() and is read with read(). A Control can be fed by a node as well.
+ *
+ * @code
+ * struct { Control radius = 0.5; }& ring = MayaFlux::state();
+ *
+ * ring.radius = vega.Sine(0.2F) | Graphics;
+ * schedule_metro(0.1, [&] { draw(ring.radius.read()); });
+ * @endcode
+ *
  * @tparam T A struct or class of your own.
  * @param args Constructor arguments, used only when the object is made. Two threads asking first
  *             may each construct one, and the one that is not kept is destroyed.
