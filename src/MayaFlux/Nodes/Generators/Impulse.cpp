@@ -92,7 +92,7 @@ double Impulse::process_sample(double input)
         if (state & Nodes::NodeState::PROCESSED) {
             effective_freq += m_frequency_modulator->get_last_output();
         } else {
-            effective_freq = m_frequency_modulator->process_sample(0.F);
+            effective_freq += m_frequency_modulator->process_sample(0.F);
             atomic_add_flag(m_frequency_modulator->m_state, Nodes::NodeState::PROCESSED);
         }
 
