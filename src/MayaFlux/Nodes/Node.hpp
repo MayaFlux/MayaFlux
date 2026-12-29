@@ -430,7 +430,18 @@ public:
      */
     [[nodiscard]] std::span<const float> get_gpu_data_buffer() const;
 
-    void set_sample_rate(uint32_t sample_rate) { m_sample_rate = sample_rate; }
+    /**
+     * @brief Set the sample rate. A node timed by its sample rate works its step out again.
+     * @param sample_rate Samples per second
+     */
+    void set_sample_rate(uint32_t sample_rate)
+    {
+        const uint32_t previous = std::exchange(m_sample_rate, sample_rate);
+        if (m_timing_rate == previous) {
+            m_timing_rate = sample_rate;
+            refresh_timing();
+        }
+    }
     [[nodiscard]] uint32_t get_sample_rate() const { return m_sample_rate; }
 
     void set_frame_rate(uint32_t frame_rate) { m_frame_rate = frame_rate; }
