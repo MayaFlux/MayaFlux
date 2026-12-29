@@ -16,6 +16,8 @@ namespace MayaFlux::IO {
  *   MeshAssemblySubdivision, with their polygons, normals, uvs, colours, further vertex
  *   sets, MeshAssemblyAttributes and face sets.
  * - Points and curves keep their widths, ids, velocities, attributes and curve form.
+ *   A LINE_LIST without vertex counts is written as pairs, and a last vertex without a
+ *   partner as a curve of its own.
  * - Lenses become cameras and MeshAssemblyLight sources become lights.
  * - Attached mesh, spatial and lens frames are written sample by sample at their times.
  * - The first motion's channels become transform samples at their own key times.
