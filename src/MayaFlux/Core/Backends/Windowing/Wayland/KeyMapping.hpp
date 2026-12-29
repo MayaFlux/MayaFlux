@@ -43,6 +43,16 @@ MAYAFLUX_API xkb_keysym_t to_xkb_keysym(IO::Keys key) noexcept;
 MAYAFLUX_API bool is_valid_xkb_keysym(xkb_keysym_t sym) noexcept;
 
 /**
+ * @brief The key at @p code in the layout in use, whatever modifiers are held.
+ *
+ * Shift with the key of 1 is 1, and the modifiers say Shift. Where a layout has a digit only with
+ * Shift, as a French one does, the key is still the digit.
+ *
+ * @return The key, or IO::Keys::Unknown
+ */
+MAYAFLUX_API IO::Keys from_xkb_key(xkb_state* state, xkb_keycode_t code) noexcept;
+
+/**
  * @brief Convert a raw evdev scancode to IO::Keys for keys where keysym
  *        is modifier-state-dependent and physical identity must be preserved.
  *
