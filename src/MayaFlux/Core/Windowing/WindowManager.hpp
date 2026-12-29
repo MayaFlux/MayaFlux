@@ -32,7 +32,8 @@ public:
     /**
      * @brief Creates a new window
      * @param create_info Window creation parameters
-     * @return Pointer to created window (owned by manager)
+     * @return Pointer to created window (owned by manager), or nullptr when a window that is not
+     *         closing has the title
      */
     std::shared_ptr<Window> create_window(const WindowCreateInfo& create_info);
 
