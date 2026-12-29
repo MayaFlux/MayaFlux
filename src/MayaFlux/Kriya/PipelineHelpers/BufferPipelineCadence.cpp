@@ -201,6 +201,58 @@ struct BufferPipeline::CaptureQueues {
     std::vector<Lane> lanes;
     std::atomic<uint64_t> dropped { 0 };
     std::atomic<bool> failed { false };
+
+    /**
+     * Runs one step of a run on behalf of its coroutine, which holds no handlers
+     * of its own: MSVC 14.51 fails to compile them there. False once the step has
+     * thrown.
+     */
+    template <typename Step>
+    [[nodiscard]] bool guard(Step&& step)
+    {
+        try {
+            std::forward<Step>(step)();
+            return true;
+        } catch (const std::exception& e) {
+            report_failure(e.what());
+        } catch (...) {
+            report_failure("unknown exception");
+        }
+        failed.store(true, std::memory_order_release);
+        return false;
+    }
+
+    /** One block from every lane, on the capture side. */
+    void gather(uint32_t cycle)
+    {
+        for (auto& lane : lanes) {
+            if (lane.process_source) {
+                lane.source->process_default();
+            }
+            const auto& data = lane.source->get_data();
+            const uint64_t first = lane.seen;
+            lane.seen += data.size();
+
+            if (lane.keep) {
+                static_cast<void>(lane.keep->append_frames(data, lane.keep_channel));
+            }
+
+            const auto read = lane.origin ? lane.origin() : std::span<const Stretch> {};
+            const bool sounding = !lane.origin || !read.empty();
+            const bool refused = lane.mode == BufferCapture::CaptureMode::TRIGGERED && !(lane.gate && lane.gate());
+
+            if (sounding && !refused) {
+                if (const size_t lost = lane.offer(data, read, first); lost > 0) {
+                    dropped.fetch_add(lost, std::memory_order_relaxed);
+                }
+            }
+
+            if (lane.on_data) {
+                Kakshya::DataVariant block = std::vector<double>(data.begin(), data.end());
+                lane.on_data(block, cycle);
+            }
+        }
+    }
 };
 
 void BufferPipeline::execute_capture_to_frame(uint64_t max_cycles)
@@ -306,49 +358,12 @@ Vruta::SoundRoutine BufferPipeline::capture_into_queues(
     }
     uint32_t cycle = 0;
 
-    try {
-        while (true) {
-            co_await BufferDelay { 1 };
+    while (true) {
+        co_await BufferDelay { 1 };
 
-            if (promise.should_terminate) {
-                break;
-            }
-
-            for (auto& lane : queues->lanes) {
-                if (lane.process_source) {
-                    lane.source->process_default();
-                }
-                const auto& data = lane.source->get_data();
-                const uint64_t first = lane.seen;
-                lane.seen += data.size();
-
-                if (lane.keep) {
-                    static_cast<void>(lane.keep->append_frames(data, lane.keep_channel));
-                }
-
-                const auto read = lane.origin ? lane.origin() : std::span<const CaptureQueues::Stretch> {};
-                const bool sounding = !lane.origin || !read.empty();
-                const bool refused = lane.mode == BufferCapture::CaptureMode::TRIGGERED && !(lane.gate && lane.gate());
-
-                if (sounding && !refused) {
-                    if (const size_t lost = lane.offer(data, read, first); lost > 0) {
-                        queues->dropped.fetch_add(lost, std::memory_order_relaxed);
-                    }
-                }
-
-                if (lane.on_data) {
-                    Kakshya::DataVariant block = std::vector<double>(data.begin(), data.end());
-                    lane.on_data(block, cycle);
-                }
-            }
-            ++cycle;
+        if (promise.should_terminate || !queues->guard([&] { queues->gather(cycle++); })) {
+            break;
         }
-    } catch (const std::exception& e) {
-        report_failure(e.what());
-        queues->failed.store(true, std::memory_order_release);
-    } catch (...) {
-        report_failure("unknown exception");
-        queues->failed.store(true, std::memory_order_release);
     }
 }
 
@@ -368,14 +383,14 @@ Vruta::GraphicsRoutine BufferPipeline::process_from_queues(uint64_t max_cycles, 
             && !queues->failed.load(std::memory_order_acquire);
     };
 
-    try {
-        while (running()) {
-            co_await FrameDelay { .frames_to_wait = 1 };
+    while (running()) {
+        co_await FrameDelay { .frames_to_wait = 1 };
 
-            if (promise.should_terminate) {
-                break;
-            }
+        if (promise.should_terminate) {
+            break;
+        }
 
+        const bool taken = queues->guard([&] {
             for (auto& lane : queues->lanes) {
                 lane.take();
             }
@@ -387,15 +402,22 @@ Vruta::GraphicsRoutine BufferPipeline::process_from_queues(uint64_t max_cycles, 
                 }
                 reported = dropped;
             }
+        });
+        if (!taken) {
+            break;
+        }
 
-            while (running()) {
+        while (running()) {
+            std::optional<std::vector<std::shared_ptr<Vruta::Routine>>> synchronous_tasks;
+
+            const bool started = queues->guard([&] {
                 std::vector<std::optional<std::vector<double>>> ready;
                 ready.reserve(queues->lanes.size());
                 for (auto& lane : queues->lanes) {
                     ready.push_back(lane.next());
                 }
                 if (std::ranges::none_of(ready, [](const auto& data) { return data.has_value(); })) {
-                    break;
+                    return;
                 }
 
                 start_cycle();
@@ -425,22 +447,23 @@ Vruta::GraphicsRoutine BufferPipeline::process_from_queues(uint64_t max_cycles, 
                     m_data_states[i] = DataState::READY;
                 }
 
-                const auto synchronous_tasks = dispatch_cycle_branches(true);
-
-                while (any_active(synchronous_tasks)) {
-                    co_await FrameDelay { .frames_to_wait = 1 };
-                }
-
-                finish_cycle();
-
-                m_current_cycle++;
-                cycles_executed++;
+                synchronous_tasks = dispatch_cycle_branches(true);
+            });
+            if (!started || !synchronous_tasks) {
+                break;
             }
+
+            while (any_active(*synchronous_tasks)) {
+                co_await FrameDelay { .frames_to_wait = 1 };
+            }
+
+            if (!queues->guard([&] { finish_cycle(); })) {
+                break;
+            }
+
+            m_current_cycle++;
+            cycles_executed++;
         }
-    } catch (const std::exception& e) {
-        report_failure(e.what());
-    } catch (...) {
-        report_failure("unknown exception");
     }
 
     if (run == m_run) {
