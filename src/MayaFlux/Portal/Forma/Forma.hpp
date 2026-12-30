@@ -301,35 +301,30 @@ MAYAFLUX_API void destroy(Surface& surface, uint32_t id);
 // Introspection
 // =============================================================================
 
-/**
- * @brief Open or show the NodeGraphManager inspection window.
- *
- * First call creates a dedicated window, builds the InspectResult, and
- * schedules tap_all() via Bridge. Subsequent calls show() the existing window.
- */
-MAYAFLUX_API void inspect_node_graph();
+// Every object has one window. Inspecting it again shows that window, and opens a new one once it was
+// closed or destroyed. Windows that would have the same title are numbered.
 
 /**
- * @brief Open or show the BufferManager inspection window.
+ * @brief Open a window on the whole node graph, or show the one that is open.
  *
- * First call creates a dedicated window, builds the InspectResult, and
- * schedules tap_all() via Bridge. Subsequent calls show() the existing window.
+ * It has one diagram of every node and network up to the channels they are on, and a list of them for each token, from which
+ * each opens in a window of its own. It follows what is added and removed.
+ * @return The view, or null when Forma is not running.
+ */
+MAYAFLUX_API std::shared_ptr<Presented> inspect_node_graph();
+
+/**
+ * @brief Open a window on the BufferManager, or show the one that is open.
  */
 MAYAFLUX_API void inspect_buffers();
 
 /**
- * @brief Open or show the TaskScheduler inspection window.
- *
- * First call creates a dedicated window, builds the InspectResult, and
- * schedules tap_all() via Bridge. Subsequent calls show() the existing window.
+ * @brief Open a window on the TaskScheduler, or show the one that is open.
  */
 MAYAFLUX_API void inspect_scheduler();
 
 /**
- * @brief Open or show the EventManager inspection window.
- *
- * First call creates a dedicated window, builds the InspectResult, and
- * schedules tap_all() via Bridge. Subsequent calls show() the existing window.
+ * @brief Open a window on the EventManager, or show the one that is open.
  */
 MAYAFLUX_API void inspect_events();
 
@@ -375,12 +370,27 @@ MAYAFLUX_API void inspect(const std::shared_ptr<Vruta::Event>& ev, std::string_v
 
 /**
  * @brief Open a window presenting a tree.
+ *
+ * With a title that a tree is shown under already, that window shows this one instead. Without a title it
+ * is always a window of its own.
  * @param tree What to show.
  * @param title Window title, the tree's name when empty.
  * @param options As present() takes them, such as the grips to offer.
  * @return The view, or null when Forma is not running.
  */
 MAYAFLUX_API std::shared_ptr<Presented> inspect(AccessorTree tree, std::string_view title = {}, PresentOptions options = inspect_options());
+
+/**
+ * @brief Open the one window for an object, or show it when it is open.
+ * @param of The object, known by its address and held weakly.
+ * @param describe Makes the tree to show. Called only when there is none to show yet.
+ * @param title Window title, the tree's name when empty.
+ * @param options As present() takes them. Those of an open window stay as they are.
+ * @param width Of the window, in pixels.
+ * @return The view, or null for a null object or when Forma is not running.
+ */
+MAYAFLUX_API std::shared_ptr<Presented> inspect_object(const std::shared_ptr<const void>& of, const std::function<AccessorTree()>& describe,
+    std::string_view title = {}, PresentOptions options = inspect_options(), uint32_t width = 480);
 
 /**
  * @brief Open a window on any struct with MF_DESCRIBE, or any host of controls, with nothing registered.
@@ -396,9 +406,9 @@ template <typename T>
 std::shared_ptr<Presented> inspect(const std::shared_ptr<T>& object, std::string_view title = {}, PresentOptions options = inspect_options())
 {
     if constexpr (ControlHost<T>) {
-        return inspect(controls(object), title, std::move(options));
+        return inspect_object(object, [&object] { return controls(object); }, title, std::move(options));
     } else {
-        return inspect(members(object), title, std::move(options));
+        return inspect_object(object, [&object] { return members(object); }, title, std::move(options));
     }
 }
 

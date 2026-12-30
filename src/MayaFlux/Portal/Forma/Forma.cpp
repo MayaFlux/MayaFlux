@@ -9,6 +9,7 @@
 
 #include "MayaFlux/Nodes/Network/NodeNetwork.hpp"
 
+#include "Inspect/GraphInspect.hpp"
 #include "Inspect/Inspector.hpp"
 #include "Inspect/NetworkInspect.hpp"
 #include "Inspect/NodeInspect.hpp"
@@ -22,23 +23,97 @@ namespace MayaFlux::Portal::Forma {
 
 namespace {
 
-    std::optional<Surface> g_inspect_nodes_surface;
-    std::optional<Surface> g_inspect_buffers_surface;
-    std::optional<Surface> g_inspect_scheduler_surface;
-    std::optional<Surface> g_inspect_events_surface;
-    std::vector<std::unique_ptr<Surface>> g_inspect_surfaces;
+    /** One window of the inspector, and what it is on. */
+    struct Opened {
+        std::weak_ptr<const void> of;
+        bool tree {}; ///< Of a tree given as it is, known by its title
+        std::string title; ///< As it was asked for
+        std::weak_ptr<Core::Window> window;
+        std::unique_ptr<Surface> surface;
+        std::weak_ptr<Presented> view;
+        std::function<void()> discard; ///< Lets go of what draws it, where that is not a view
+    };
+
+    std::vector<Opened> g_opened;
 
     constexpr uint32_t k_inspect_w = 480;
     constexpr uint32_t k_inspect_h = 900;
     constexpr uint32_t k_inspect_node_w = 900;
 
-    void discard_inspect_surface(std::optional<Surface>& surface)
+    /** Forget the windows that are gone, with what still ran for them. */
+    void forget_closed()
     {
-        if (!surface)
-            return;
+        auto& atelier = internal::atelier();
+        for (size_t i = 0; i < g_opened.size();) {
+            if (atelier.is_open(g_opened[i].window.lock())) {
+                ++i;
+                continue;
+            }
+            const Opened gone = std::move(g_opened[i]);
+            g_opened.erase(g_opened.begin() + static_cast<std::ptrdiff_t>(i));
+            if (const auto view = gone.view.lock())
+                view->close();
+            atelier.bridge().stop_sync(gone.surface->layer());
+            if (gone.discard)
+                gone.discard();
+            gone.surface->layer().clear();
+        }
+    }
 
-        surface->layer().clear();
-        surface.reset();
+    /** The open window @p matches finds, brought up, or null. */
+    template <typename Matches>
+    Opened* find_open(const Matches& matches)
+    {
+        forget_closed();
+        const auto found = std::ranges::find_if(g_opened, matches);
+        if (found == g_opened.end())
+            return nullptr;
+        found->window.lock()->show();
+        return &*found;
+    }
+
+    Opened& open_window(std::weak_ptr<const void> of, const std::string& title, uint32_t width)
+    {
+        auto& atelier = internal::atelier();
+        const std::string free = atelier.free_title(title);
+        auto surface = std::make_unique<Surface>(atelier.create_surface(
+            Core::WindowCreateInfo { .title = free, .width = width, .height = k_inspect_h }, free));
+        const auto window = surface->window();
+        return g_opened.emplace_back(Opened { .of = std::move(of), .tree = false, .title = title, .window = window, .surface = std::move(surface), .view = {}, .discard = {} });
+    }
+
+    bool can_inspect(bool there)
+    {
+        if (there && internal::atelier().is_initialized())
+            return true;
+        MF_WARN(Journal::Component::Portal, Journal::Context::API,
+            "Forma::inspect: {}", there ? "Portal::Forma is not running" : "there is nothing to inspect");
+        return false;
+    }
+
+    auto on(const std::shared_ptr<const void>& of)
+    {
+        return [&of](const Opened& one) { return one.of.lock() == of; };
+    }
+
+    /** One window for @p of, drawn by an InspectResult that @p build makes. */
+    template <typename Build>
+    void inspect_rows(const std::shared_ptr<const void>& of, const std::string& title, const Build& build)
+    {
+        if (!can_inspect(of != nullptr) || find_open(on(of)))
+            return;
+        auto& opened = open_window(of, title, k_inspect_w);
+        LayoutCursor cursor;
+        const std::shared_ptr<InspectResult> result = build(*opened.surface, cursor);
+        opened.discard = [result] { internal::atelier().inspector().destroy(*result); };
+        internal::atelier().bridge().spawn_sync(opened.surface->layer(),
+            result->group.header.header_id, [result] { result->tap_all(); });
+    }
+
+    /** A result the Inspector keeps itself. */
+    std::shared_ptr<InspectResult> kept(InspectResult& result)
+    {
+        return { &result, [](InspectResult*) { } };
     }
 
 } // namespace
@@ -61,11 +136,7 @@ bool initialize(
 
 void shutdown()
 {
-    g_inspect_nodes_surface.reset();
-    g_inspect_buffers_surface.reset();
-    g_inspect_scheduler_surface.reset();
-    g_inspect_events_surface.reset();
-    g_inspect_surfaces.clear();
+    g_opened.clear();
 
     internal::atelier().shutdown();
 }
@@ -213,183 +284,74 @@ plot(
 // Bridge
 // =============================================================================
 
-void inspect_node_graph()
-{
-    auto& atelier = internal::atelier();
-
-    if (g_inspect_nodes_surface && g_inspect_nodes_surface->window()
-        && !g_inspect_nodes_surface->window()->should_close()) {
-        g_inspect_nodes_surface->window()->show();
-        return;
-    }
-
-    if (g_inspect_nodes_surface) {
-        LayoutCursor cursor;
-        atelier.inspector().destroy(
-            atelier.inspector().node_graph_manager(*g_inspect_nodes_surface, cursor));
-        discard_inspect_surface(g_inspect_nodes_surface);
-    }
-
-    auto window = atelier.create_window(
-        Core::WindowCreateInfo { .title = "NodeGraphManager", .width = k_inspect_w, .height = k_inspect_h });
-
-    auto [layer, ctx] = atelier.create_layer(window, "NodeGraphManager");
-    g_inspect_nodes_surface.emplace(SurfaceConfig {
-        .window = std::move(window),
-        .layer = std::move(layer),
-        .ctx = std::move(ctx),
-    });
-    LayoutCursor cursor;
-    auto& result = atelier.inspector().node_graph_manager(*g_inspect_nodes_surface, cursor);
-    atelier.bridge().spawn_sync(g_inspect_nodes_surface->layer(),
-        result.group.header.header_id, [&result] { result.tap_all(); });
-}
-
 void inspect_buffers()
 {
-    auto& atelier = internal::atelier();
-
-    if (g_inspect_buffers_surface && g_inspect_buffers_surface->window()
-        && !g_inspect_buffers_surface->window()->should_close()) {
-        g_inspect_buffers_surface->window()->show();
-        return;
-    }
-
-    if (g_inspect_buffers_surface) {
-        LayoutCursor cursor;
-        atelier.inspector().destroy(
-            atelier.inspector().buffer_manager(*g_inspect_buffers_surface, cursor));
-        discard_inspect_surface(g_inspect_buffers_surface);
-    }
-
-    auto window = atelier.create_window(
-        Core::WindowCreateInfo { .title = "BufferManager", .width = k_inspect_w, .height = k_inspect_h });
-
-    auto [layer, ctx] = atelier.create_layer(window, "BufferManager");
-    g_inspect_buffers_surface.emplace(SurfaceConfig {
-        .window = std::move(window),
-        .layer = std::move(layer),
-        .ctx = std::move(ctx),
+    inspect_rows(internal::atelier().buffer_manager(), "BufferManager", [](Surface& surface, LayoutCursor& cursor) {
+        return kept(internal::atelier().inspector().buffer_manager(surface, cursor));
     });
-    LayoutCursor cursor;
-    auto& result = atelier.inspector().buffer_manager(*g_inspect_buffers_surface, cursor);
-    atelier.bridge().spawn_sync(g_inspect_buffers_surface->layer(),
-        result.group.header.header_id, [&result] { result.tap_all(); });
 }
 
 void inspect_scheduler()
 {
-    auto& atelier = internal::atelier();
-
-    if (g_inspect_scheduler_surface && g_inspect_scheduler_surface->window()
-        && !g_inspect_scheduler_surface->window()->should_close()) {
-        g_inspect_scheduler_surface->window()->show();
-        return;
-    }
-
-    if (g_inspect_scheduler_surface) {
-        LayoutCursor cursor;
-        atelier.inspector().destroy(
-            atelier.inspector().scheduler(*g_inspect_scheduler_surface, cursor));
-        discard_inspect_surface(g_inspect_scheduler_surface);
-    }
-
-    auto window = atelier.create_window(
-        Core::WindowCreateInfo { .title = "TaskScheduler", .width = k_inspect_w, .height = k_inspect_h });
-
-    auto [layer, ctx] = atelier.create_layer(window, "TaskScheduler");
-    g_inspect_scheduler_surface.emplace(SurfaceConfig {
-        .window = std::move(window),
-        .layer = std::move(layer),
-        .ctx = std::move(ctx),
+    inspect_rows(internal::atelier().scheduler(), "TaskScheduler", [](Surface& surface, LayoutCursor& cursor) {
+        return kept(internal::atelier().inspector().scheduler(surface, cursor));
     });
-    LayoutCursor cursor;
-    auto& result = atelier.inspector().scheduler(*g_inspect_scheduler_surface, cursor);
-    atelier.bridge().spawn_sync(g_inspect_scheduler_surface->layer(),
-        result.group.header.header_id, [&result] { result.tap_all(); });
 }
 
 void inspect_events()
 {
-    auto& atelier = internal::atelier();
-
-    if (g_inspect_events_surface && g_inspect_events_surface->window()
-        && !g_inspect_events_surface->window()->should_close()) {
-        g_inspect_events_surface->window()->show();
-        return;
-    }
-
-    if (g_inspect_events_surface) {
-        LayoutCursor cursor;
-        atelier.inspector().destroy(
-            atelier.inspector().event_manager(*g_inspect_events_surface, cursor));
-        discard_inspect_surface(g_inspect_events_surface);
-    }
-
-    auto window = atelier.create_window(
-        Core::WindowCreateInfo { .title = "EventManager", .width = k_inspect_w, .height = k_inspect_h });
-
-    auto [layer, ctx] = atelier.create_layer(window, "EventManager");
-    g_inspect_events_surface.emplace(SurfaceConfig {
-        .window = std::move(window),
-        .layer = std::move(layer),
-        .ctx = std::move(ctx),
+    inspect_rows(internal::atelier().event_manager(), "EventManager", [](Surface& surface, LayoutCursor& cursor) {
+        return kept(internal::atelier().inspector().event_manager(surface, cursor));
     });
-    LayoutCursor cursor;
-    auto& result = atelier.inspector().event_manager(*g_inspect_events_surface, cursor);
-    atelier.bridge().spawn_sync(g_inspect_events_surface->layer(),
-        result.group.header.header_id, [&result] { result.tap_all(); });
-}
-
-namespace {
-
-    /** A window on the tree @p describe makes of @p object, named by its type. */
-    template <typename T>
-    std::shared_ptr<Presented> inspect_as(const std::shared_ptr<T>& object, AccessorTree (*describe)(const std::shared_ptr<T>&))
-    {
-        auto& atelier = internal::atelier();
-        if (!object || !atelier.is_initialized()) {
-            MF_WARN(Journal::Component::Portal, Journal::Context::API,
-                "Forma::inspect: {}", object ? "Portal::Forma is not running" : "there is nothing to inspect");
-            return nullptr;
-        }
-        const std::string title = atelier.free_title(Reflect::short_dynamic_type_name(*object));
-        g_inspect_surfaces.push_back(std::make_unique<Surface>(atelier.create_surface(
-            Core::WindowCreateInfo { .title = title, .width = k_inspect_node_w, .height = k_inspect_h }, title)));
-        return present(describe(object), *g_inspect_surfaces.back(), node_inspect_options());
-    }
-
-}
-
-std::shared_ptr<Presented> inspect(const std::shared_ptr<Nodes::Node>& node)
-{
-    return inspect_as(node, &node_tree);
-}
-
-std::shared_ptr<Presented> inspect(const std::shared_ptr<Nodes::Network::NodeNetwork>& net)
-{
-    return inspect_as(net, &network_tree);
 }
 
 void inspect(const std::shared_ptr<Buffers::Buffer>& buf)
 {
-    auto& atelier = internal::atelier();
-    const std::string title = Reflect::short_dynamic_type_name(buf);
+    inspect_rows(buf, buf ? Reflect::short_dynamic_type_name(*buf) : "", [&buf](Surface& surface, LayoutCursor& cursor) {
+        return std::make_shared<InspectResult>(internal::atelier().inspector().buffer(buf, surface, cursor));
+    });
+}
 
-    auto window = atelier.create_window(
-        Core::WindowCreateInfo { .title = title, .width = k_inspect_w, .height = k_inspect_h });
+void inspect(const std::shared_ptr<Vruta::Event>& ev, std::string_view name)
+{
+    inspect_rows(ev, name.empty() ? "Event" : "Event: " + std::string(name), [&](Surface& surface, LayoutCursor& cursor) {
+        return std::make_shared<InspectResult>(internal::atelier().inspector().event(ev, name, surface, cursor));
+    });
+}
 
-    auto [layer, ctx] = atelier.create_layer(window, title);
-    g_inspect_surfaces.push_back(std::make_unique<Surface>(SurfaceConfig {
-        .window = std::move(window),
-        .layer = std::move(layer),
-        .ctx = std::move(ctx),
-    }));
-    auto& surface = *g_inspect_surfaces.back();
-    LayoutCursor cursor;
-    auto result = std::make_shared<InspectResult>(atelier.inspector().buffer(buf, surface, cursor));
-    atelier.bridge().spawn_sync(surface.layer(),
-        result->group.header.header_id, [result] { result->tap_all(); });
+std::shared_ptr<Presented> inspect_object(const std::shared_ptr<const void>& of, const std::function<AccessorTree()>& describe,
+    std::string_view title, PresentOptions options, uint32_t width)
+{
+    if (!can_inspect(of != nullptr))
+        return nullptr;
+
+    auto* opened = find_open(on(of));
+    if (opened) {
+        if (auto view = opened->view.lock(); view && !view->closed())
+            return view;
+    }
+    auto tree = describe();
+    if (!opened)
+        opened = &open_window(of, !title.empty() ? std::string(title) : (tree.name.empty() ? "Inspect" : tree.name), width);
+    auto view = present(std::move(tree), *opened->surface, std::move(options));
+    opened->view = view;
+    return view;
+}
+
+std::shared_ptr<Presented> inspect_node_graph()
+{
+    const auto& graph = internal::atelier().node_graph_manager();
+    return inspect_object(graph, [&graph] { return graph_tree(graph); }, {}, node_inspect_options(), k_inspect_node_w);
+}
+
+std::shared_ptr<Presented> inspect(const std::shared_ptr<Nodes::Node>& node)
+{
+    return inspect_object(node, [&node] { return node_tree(node); }, {}, node_inspect_options(), k_inspect_node_w);
+}
+
+std::shared_ptr<Presented> inspect(const std::shared_ptr<Nodes::Network::NodeNetwork>& net)
+{
+    return inspect_object(net, [&net] { return network_tree(net); }, {}, node_inspect_options(), k_inspect_node_w);
 }
 
 PresentOptions inspect_options()
@@ -414,38 +376,21 @@ PresentOptions inspect_options()
 
 std::shared_ptr<Presented> inspect(AccessorTree tree, std::string_view title, PresentOptions options)
 {
-    if (!internal::atelier().is_initialized()) {
-        MF_WARN(Journal::Component::Portal, Journal::Context::API,
-            "Forma::inspect: Portal::Forma is not running");
+    if (!can_inspect(true))
         return nullptr;
+
+    auto* opened = title.empty()
+        ? nullptr
+        : find_open([title](const Opened& one) { return one.tree && one.title == title; });
+    if (!opened) {
+        opened = &open_window({}, !title.empty() ? std::string(title) : (tree.name.empty() ? "Inspect" : tree.name), k_inspect_w);
+        opened->tree = !title.empty();
+    } else if (const auto before = opened->view.lock()) {
+        before->close();
     }
-
-    const std::string name = !title.empty() ? std::string(title) : (tree.name.empty() ? "Inspect" : tree.name);
-    auto surface = internal::atelier().create_surface(
-        Core::WindowCreateInfo { .title = name, .width = k_inspect_w, .height = k_inspect_h }, name);
-    g_inspect_surfaces.push_back(std::make_unique<Surface>(std::move(surface)));
-    return present(std::move(tree), *g_inspect_surfaces.back(), std::move(options));
-}
-
-void inspect(const std::shared_ptr<Vruta::Event>& ev, std::string_view name)
-{
-    auto& atelier = internal::atelier();
-    const std::string title = name.empty() ? "Event" : "Event: " + std::string(name);
-
-    auto window = atelier.create_window(
-        Core::WindowCreateInfo { .title = title, .width = k_inspect_w, .height = k_inspect_h });
-
-    auto [layer, ctx] = atelier.create_layer(window, title);
-    g_inspect_surfaces.push_back(std::make_unique<Surface>(SurfaceConfig {
-        .window = std::move(window),
-        .layer = std::move(layer),
-        .ctx = std::move(ctx),
-    }));
-    auto& surface = *g_inspect_surfaces.back();
-    LayoutCursor cursor;
-    auto result = std::make_shared<InspectResult>(atelier.inspector().event(ev, name, surface, cursor));
-    atelier.bridge().spawn_sync(surface.layer(),
-        result->group.header.header_id, [result] { result->tap_all(); });
+    auto view = present(std::move(tree), *opened->surface, std::move(options));
+    opened->view = view;
+    return view;
 }
 
 } // namespace MayaFlux::Portal::Forma

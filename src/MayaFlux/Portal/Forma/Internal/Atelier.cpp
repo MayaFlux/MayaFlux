@@ -123,6 +123,12 @@ std::string Atelier::free_title(const std::string& title) const
     return free;
 }
 
+bool Atelier::is_open(const std::shared_ptr<Core::Window>& window) const
+{
+    return window && m_window_manager && !window->should_close()
+        && m_window_manager->find_window(window->get_create_info().title) == window;
+}
+
 std::shared_ptr<Core::Window> Atelier::create_window(const Core::WindowCreateInfo& info)
 {
     if (!m_initialized) {

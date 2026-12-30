@@ -94,6 +94,18 @@ namespace internal {
          */
         [[nodiscard]] Inspector& inspector();
 
+        /** @brief The node graph given to initialize(), or null. */
+        [[nodiscard]] const std::shared_ptr<Nodes::NodeGraphManager>& node_graph_manager() const noexcept { return m_node_graph_manager; }
+
+        /** @brief The buffer manager given to initialize(), or null. */
+        [[nodiscard]] const std::shared_ptr<Buffers::BufferManager>& buffer_manager() const noexcept { return m_buffer_manager; }
+
+        /** @brief The scheduler given to initialize(), or null. */
+        [[nodiscard]] const std::shared_ptr<Vruta::TaskScheduler>& scheduler() const noexcept { return m_scheduler; }
+
+        /** @brief The event manager given to initialize(), or null. */
+        [[nodiscard]] const std::shared_ptr<Vruta::EventManager>& event_manager() const noexcept { return m_event_manager; }
+
         /**
          * @brief The GPU image of @p atlas, shared by every text slice drawing from it.
          *
@@ -122,6 +134,14 @@ namespace internal {
 
         /** @brief @p title, or the title with the first number that no open window has. */
         [[nodiscard]] std::string free_title(const std::string& title) const;
+
+        /**
+         * @brief Whether a window is there to be shown.
+         *
+         * False once it was closed, by its user or by request_close(), and once the
+         * WindowManager destroyed it, which a window itself does not always say.
+         */
+        [[nodiscard]] bool is_open(const std::shared_ptr<Core::Window>& window) const;
 
         /**
          * @brief Create a window through the stored WindowManager and show it.
