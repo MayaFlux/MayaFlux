@@ -19,7 +19,7 @@
  * for accessing engine subsystems.
  */
 
-#include "MayaFlux/Core/Session.hpp"
+#include "MayaFlux/Core/SessionManager.hpp"
 
 namespace MayaFlux {
 
@@ -29,7 +29,6 @@ namespace Core {
     struct GlobalInputConfig;
     struct GlobalNetworkConfig;
     class Engine;
-    class SessionManager;
 }
 
 //-------------------------------------------------------------------------
@@ -175,13 +174,43 @@ MAYAFLUX_API std::shared_ptr<Core::SessionManager> get_session_manager();
  */
 [[nodiscard]] MAYAFLUX_API std::shared_ptr<Core::Session> create_session(std::string name = {});
 
-/** @brief From now on, what is registered is this session's. Another one that is open is closed first. */
+/**
+ * @brief Make a session and add its first function, which run_session() runs
+ *
+ * @code
+ * auto tones = create_session([] { auto tone = vega.Sine(220.0) | Audio; }, "tones");
+ * run_session(tones);
+ *
+ * tones->add([] { schedule_metro(0.5, [] { state<Stage>().turn += 0.1F; }); });
+ * run_session(tones);      // only what was added since
+ *
+ * release_session(tones);
+ * run_session(tones);      // both again
+ * @endcode
+ *
+ * See Core::Session::add() for what a function may capture.
+ *
+ * @return Null before Init()
+ */
+[[nodiscard]] MAYAFLUX_API std::shared_ptr<Core::Session> create_session(std::function<void()> code, std::string name = {});
+
+/**
+ * @brief Run the code of a session that has not run since its last release, in the order it was added
+ *
+ * When a function throws, what it registered is released and the exception carries on.
+ */
+MAYAFLUX_API void run_session(const std::shared_ptr<Core::Session>& session);
+
+/** @brief From now on, what is registered is this session's. Another one that is open goes on when it is closed. */
 MAYAFLUX_API void open_session(const std::shared_ptr<Core::Session>& session);
 
 /** @brief Stop adding to a session. What it has keeps running, and it can be opened again to add more. */
 MAYAFLUX_API void close_session(const std::shared_ptr<Core::Session>& session);
 
-/** @brief Remove everything a session has, as End() does for the whole program. It can be opened again. */
+/** @brief Remove everything a session has, as End() does for the whole program. Its code stays and can run again. */
 MAYAFLUX_API void release_session(const std::shared_ptr<Core::Session>& session);
+
+/** @brief Release a session, let go of its code and forget it. */
+MAYAFLUX_API void remove_session(const std::shared_ptr<Core::Session>& session);
 
 }

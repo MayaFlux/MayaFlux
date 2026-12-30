@@ -205,6 +205,22 @@ std::shared_ptr<Core::Session> create_session(std::string name)
     return sessions ? sessions->create_session(std::move(name)) : nullptr;
 }
 
+std::shared_ptr<Core::Session> create_session(std::function<void()> code, std::string name)
+{
+    auto session = create_session(std::move(name));
+    if (session) {
+        session->add(std::move(code));
+    }
+    return session;
+}
+
+void run_session(const std::shared_ptr<Core::Session>& session)
+{
+    if (const auto sessions = get_session_manager()) {
+        sessions->run(session);
+    }
+}
+
 void open_session(const std::shared_ptr<Core::Session>& session)
 {
     if (const auto sessions = get_session_manager()) {
@@ -223,6 +239,13 @@ void release_session(const std::shared_ptr<Core::Session>& session)
 {
     if (const auto sessions = get_session_manager()) {
         sessions->release(session);
+    }
+}
+
+void remove_session(const std::shared_ptr<Core::Session>& session)
+{
+    if (const auto sessions = get_session_manager()) {
+        sessions->remove(session);
     }
 }
 

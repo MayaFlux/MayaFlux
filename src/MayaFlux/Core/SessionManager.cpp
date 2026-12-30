@@ -72,6 +72,19 @@ namespace {
         }
     }
 
+    /** What @p now has and @p before has not. */
+    Registrations difference(const Registrations& before, const Registrations& now)
+    {
+        Registrations added;
+        auto lists = added.lists();
+        const auto first = before.lists();
+        const auto last = now.lists();
+        [&]<size_t... I>(std::index_sequence<I...>) {
+            (add_new(std::get<I>(lists), std::get<I>(first), std::get<I>(last)), ...);
+        }(std::make_index_sequence<std::tuple_size_v<decltype(lists)>> {});
+        return added;
+    }
+
     /** Calls @p remove with each object still alive and its place, newest first. */
     template <typename T, typename Remove>
     void each_newest_first(const List<T>& list, Remove remove)
@@ -228,36 +241,98 @@ std::shared_ptr<Session> SessionManager::create_session(std::string name)
     return m_sessions.emplace_back(std::make_shared<Session>(std::move(name)));
 }
 
-void SessionManager::open(const std::shared_ptr<Session>& session)
+void SessionManager::keep(const std::shared_ptr<Session>& session)
 {
-    if (!session || session == m_active) {
-        return;
-    }
-    close(m_active);
     if (!std::ranges::contains(m_sessions, session)) {
         m_sessions.push_back(session);
     }
-    m_before = registered();
-    m_active = session;
+}
+
+void SessionManager::settle_open()
+{
+    if (m_open.empty()) {
+        return;
+    }
+    auto now = registered();
+    m_open.back().session->list(difference(m_before, now));
+    m_before = std::move(now);
+}
+
+uint64_t SessionManager::push(const std::shared_ptr<Session>& session)
+{
+    keep(session);
+    if (m_open.empty()) {
+        m_before = registered();
+    } else {
+        settle_open();
+    }
+    m_open.push_back({ .session = session, .id = ++m_last_id });
+    return m_last_id;
+}
+
+void SessionManager::pop(uint64_t id)
+{
+    const auto opened = std::ranges::find_if(m_open, [id](const Opened& each) { return each.id >= id; });
+    if (opened == m_open.end()) {
+        return;
+    }
+    const auto from = std::distance(m_open.begin(), opened);
+    settle_open();
+    m_open.erase(m_open.begin() + from, m_open.end());
+    if (m_open.empty()) {
+        m_before = {};
+    }
+}
+
+void SessionManager::open(const std::shared_ptr<Session>& session)
+{
+    if (session && session != active_session()) {
+        push(session);
+    }
 }
 
 void SessionManager::close(const std::shared_ptr<Session>& session)
 {
-    if (!session || session != m_active) {
+    const auto last = std::ranges::find(m_open.rbegin(), m_open.rend(), session, &Opened::session);
+    if (!session || last == m_open.rend()) {
         return;
     }
-    const auto closing = std::exchange(m_active, nullptr);
-    const auto before = std::exchange(m_before, {});
-    const auto now = registered();
+    const auto index = std::distance(last, m_open.rend()) - 1;
+    settle_open();
+    m_open.erase(m_open.begin() + index);
+    if (m_open.empty()) {
+        m_before = {};
+    }
+}
 
-    Registrations added;
-    auto lists = added.lists();
-    const auto first = before.lists();
-    const auto last = now.lists();
-    [&]<size_t... I>(std::index_sequence<I...>) {
-        (add_new(std::get<I>(lists), std::get<I>(first), std::get<I>(last)), ...);
-    }(std::make_index_sequence<std::tuple_size_v<decltype(lists)>> {});
-    closing->add(added);
+void SessionManager::run(const std::shared_ptr<Session>& session)
+{
+    if (!session || std::ranges::contains(m_running, session)) {
+        return;
+    }
+    const auto kept = session;
+
+    while (const auto code = kept->next()) {
+        const uint64_t opening = push(kept);
+        const auto earlier = kept->contents();
+        m_running.push_back(kept);
+
+        try {
+            code();
+        } catch (...) {
+            pop(opening);
+            if (std::erase(m_running, kept) != 0) {
+                remove_registrations(difference(earlier, kept->exchange(earlier)));
+            }
+            throw;
+        }
+
+        pop(opening);
+        if (std::erase(m_running, kept) == 0) {
+            return;
+        }
+        kept->advance();
+    }
 }
 
 void SessionManager::release(const std::shared_ptr<Session>& session)
@@ -265,9 +340,27 @@ void SessionManager::release(const std::shared_ptr<Session>& session)
     if (!session) {
         return;
     }
-    close(session);
-    const auto held = session->take();
+    const auto kept = session;
+    settle_open();
+    std::erase_if(m_open, [&kept](const Opened& opened) { return opened.session == kept; });
+    std::erase(m_running, kept);
+    kept->rewind();
+    remove_registrations(kept->exchange());
+}
 
+void SessionManager::remove(const std::shared_ptr<Session>& session)
+{
+    if (!session) {
+        return;
+    }
+    const auto kept = session;
+    release(kept);
+    std::erase(m_sessions, kept);
+    kept->drop_code();
+}
+
+void SessionManager::remove_registrations(const Registrations& held)
+{
     if (const auto io = m_io.lock()) {
         const auto stop = [](const List<void>& captures, const std::vector<uint32_t>& running, auto end) {
             for (const auto& capture : captures) {
@@ -348,6 +441,13 @@ void SessionManager::release(const std::shared_ptr<Session>& session)
     MayaFlux::internal::release_held(leaving);
     while (!leaving.empty()) {
         leaving.pop_back();
+    }
+
+    if (m_open.empty()) {
+        m_before = {};
+    } else {
+        const auto now = registered();
+        m_before = difference(difference(m_before, now), now);
     }
 }
 
