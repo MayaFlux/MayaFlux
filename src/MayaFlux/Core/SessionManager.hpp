@@ -46,6 +46,13 @@ template <typename T>
 struct Registered {
     std::weak_ptr<T> object;
     uint64_t where {};
+
+    /** @brief The token it is registered under, for a node, a network or a buffer. */
+    template <typename Token>
+    [[nodiscard]] Token token() const { return static_cast<Token>(where >> 32U); }
+
+    /** @brief The channel it is on, for a node, an audio buffer or a listener. */
+    [[nodiscard]] uint32_t channel() const { return static_cast<uint32_t>(where); }
 };
 
 /** @brief Everything that can be registered, a list for each kind, in the order it was found. */
@@ -88,6 +95,12 @@ struct Registrations {
         return std::tie(events, tasks, inputs, entities, expanses, fabrics, tapestries, nodes, networks, listeners,
             audio_buffers, graphics_buffers, windows, audio_captures, video_captures, volume_captures,
             spatial_captures, video_readers, cameras, stored, states);
+    }
+
+    /** @brief How many there are of every kind together. */
+    [[nodiscard]] size_t size() const
+    {
+        return std::apply([](const auto&... list) { return (list.size() + ...); }, lists());
     }
 };
 
@@ -145,13 +158,22 @@ public:
         const auto dropped = std::exchange(m_code, {});
     }
 
+    /**
+     * @brief What a release goes by: all it was found to register, also what has ended since
+     *
+     * What is new in an open session is listed when one is opened or closed next. For what it has
+     * now ask SessionManager::registered().
+     */
     [[nodiscard]] const Registrations& contents() const { return m_contents; }
 
-    /** @brief How many registrations it lists. */
-    [[nodiscard]] size_t size() const
-    {
-        return std::apply([](const auto&... list) { return (list.size() + ...); }, m_contents.lists());
-    }
+    /** @brief How many registrations contents() lists. */
+    [[nodiscard]] size_t size() const { return m_contents.size(); }
+
+    /** @brief How many functions it has. */
+    [[nodiscard]] size_t code_size() const { return m_code.size(); }
+
+    /** @brief How many of them have run since the last release. */
+    [[nodiscard]] size_t code_ran() const { return m_ran; }
 
     /** @brief List these too, after what is listed. */
     void list(const Registrations& more)
@@ -257,8 +279,33 @@ public:
         return m_open.empty() ? nullptr : m_open.back().session;
     }
 
+    /** @brief The sessions that are open, the one opened last at the back. One opened twice is there twice. */
+    [[nodiscard]] std::vector<std::shared_ptr<Session>> open_sessions() const;
+
     /** @brief Every session kept here, in the order they came. */
     [[nodiscard]] const std::vector<std::shared_ptr<Session>>& all_sessions() const { return m_sessions; }
+
+    /**
+     * @brief Everything registered now, by a session or not
+     *
+     * It is held weakly, as in all that is returned here. A buffer that its root has not taken up
+     * yet is not in it.
+     */
+    [[nodiscard]] Registrations registered() const;
+
+    /** @brief What a session has now: what it registered, open or not, without what has ended or was removed. */
+    [[nodiscard]] Registrations registered(const std::shared_ptr<Session>& session) const;
+
+    /** @brief What is registered now and belongs to no session. */
+    [[nodiscard]] Registrations outside() const;
+
+    /**
+     * @brief The sessions that have an object now, whatever kind it is
+     *
+     * Several for a node that one session put on one channel and another on a second, or for a
+     * Fabric that each added an entity to. None for what is outside any session.
+     */
+    [[nodiscard]] std::vector<std::shared_ptr<Session>> sessions_with(const std::shared_ptr<const void>& object) const;
 
 private:
     struct Opened {
@@ -266,7 +313,11 @@ private:
         uint64_t id {};
     };
 
-    [[nodiscard]] Registrations registered() const;
+    /** @brief registered(), once every buffer root has taken up what was added to it. */
+    [[nodiscard]] Registrations registered_settled() const;
+
+    /** @brief What a session registered, with what is new in @p now when it is the one opened last. */
+    [[nodiscard]] Registrations registered_by(const std::shared_ptr<Session>& session, const Registrations& now) const;
 
     /** @brief Keep a session here unless it is. */
     void keep(const std::shared_ptr<Session>& session);

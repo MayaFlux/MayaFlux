@@ -28,11 +28,6 @@ namespace {
         return (static_cast<uint64_t>(token) << 32U) | channel;
     }
 
-    template <typename Token>
-    Token token_of(uint64_t where) { return static_cast<Token>(where >> 32U); }
-
-    uint32_t channel_of(uint64_t where) { return static_cast<uint32_t>(where); }
-
     template <typename T, typename Objects>
     void add_all(List<T>& list, const Objects& objects, uint64_t where = 0)
     {
@@ -85,13 +80,19 @@ namespace {
         return added;
     }
 
-    /** Calls @p remove with each object still alive and its place, newest first. */
+    /** What @p a and @p now both have, in the order of @p now. */
+    Registrations common(const Registrations& a, const Registrations& now)
+    {
+        return difference(difference(a, now), now);
+    }
+
+    /** Calls @p remove with each object still alive and its entry, newest first. */
     template <typename T, typename Remove>
     void each_newest_first(const List<T>& list, Remove remove)
     {
         for (const auto& entry : std::views::reverse(list)) {
             if (const auto object = entry.object.lock()) {
-                remove(object, entry.where);
+                remove(object, entry);
             }
         }
     }
@@ -200,13 +201,11 @@ Registrations SessionManager::registered() const
     if (const auto buffers = m_buffers.lock()) {
         for (const auto token : k_audio_tokens) {
             for (uint32_t channel = 0; channel < buffers->get_num_channels(token); ++channel) {
-                settle(buffers->get_root_audio_buffer(token, channel));
                 add_all(now.audio_buffers, buffers->get_buffers(token, channel), place(token, channel));
             }
         }
         const auto graphics = Buffers::ProcessingToken::GRAPHICS_BACKEND;
         if (std::ranges::contains(buffers->get_active_tokens(), graphics)) {
-            settle(buffers->get_root_graphics_buffer(graphics));
             add_all(now.graphics_buffers, buffers->get_graphics_buffers(graphics), place(graphics));
         }
         for (uint32_t channel = 0; channel < buffers->get_num_input_channels(); ++channel) {
@@ -236,6 +235,78 @@ Registrations SessionManager::registered() const
     return now;
 }
 
+Registrations SessionManager::registered_settled() const
+{
+    if (const auto buffers = m_buffers.lock()) {
+        for (const auto token : k_audio_tokens) {
+            for (uint32_t channel = 0; channel < buffers->get_num_channels(token); ++channel) {
+                settle(buffers->get_root_audio_buffer(token, channel));
+            }
+        }
+        const auto graphics = Buffers::ProcessingToken::GRAPHICS_BACKEND;
+        if (std::ranges::contains(buffers->get_active_tokens(), graphics)) {
+            settle(buffers->get_root_graphics_buffer(graphics));
+        }
+    }
+    return registered();
+}
+
+Registrations SessionManager::registered_by(const std::shared_ptr<Session>& session, const Registrations& now) const
+{
+    if (session != active_session()) {
+        return session->contents();
+    }
+    Session all;
+    all.list(session->contents());
+    all.list(difference(m_before, now));
+    return all.contents();
+}
+
+Registrations SessionManager::registered(const std::shared_ptr<Session>& session) const
+{
+    if (!session) {
+        return {};
+    }
+    const auto now = registered();
+    return common(registered_by(session, now), now);
+}
+
+Registrations SessionManager::outside() const
+{
+    const auto now = registered();
+    Session every;
+    for (const auto& session : m_sessions) {
+        every.list(registered_by(session, now));
+    }
+    return difference(every.contents(), now);
+}
+
+std::vector<std::shared_ptr<Session>> SessionManager::sessions_with(const std::shared_ptr<const void>& object) const
+{
+    std::vector<std::shared_ptr<Session>> having;
+    if (object.use_count() == 0) {
+        return having;
+    }
+    const auto now = registered();
+    const auto has = [&object](const auto& list) {
+        return std::ranges::any_of(list, [&object](const auto& entry) {
+            return !entry.object.owner_before(object) && !object.owner_before(entry.object);
+        });
+    };
+    std::ranges::copy_if(m_sessions, std::back_inserter(having), [&](const auto& session) {
+        const auto held = common(registered_by(session, now), now);
+        return std::apply([&has](const auto&... list) { return (has(list) || ...); }, held.lists());
+    });
+    return having;
+}
+
+std::vector<std::shared_ptr<Session>> SessionManager::open_sessions() const
+{
+    std::vector<std::shared_ptr<Session>> open;
+    std::ranges::transform(m_open, std::back_inserter(open), &Opened::session);
+    return open;
+}
+
 std::shared_ptr<Session> SessionManager::create_session(std::string name)
 {
     return m_sessions.emplace_back(std::make_shared<Session>(std::move(name)));
@@ -253,7 +324,7 @@ void SessionManager::settle_open()
     if (m_open.empty()) {
         return;
     }
-    auto now = registered();
+    auto now = registered_settled();
     m_open.back().session->list(difference(m_before, now));
     m_before = std::move(now);
 }
@@ -262,7 +333,7 @@ uint64_t SessionManager::push(const std::shared_ptr<Session>& session)
 {
     keep(session);
     if (m_open.empty()) {
-        m_before = registered();
+        m_before = registered_settled();
     } else {
         settle_open();
     }
@@ -384,46 +455,46 @@ void SessionManager::remove_registrations(const Registrations& held)
     }
 
     if (const auto events = m_events.lock()) {
-        each_newest_first(held.events, [&events](const auto& event, uint64_t) { events->cancel_event(event); });
+        each_newest_first(held.events, [&events](const auto& event, const auto&) { events->cancel_event(event); });
     }
     if (const auto input = m_input.lock()) {
-        each_newest_first(held.inputs, [&input](const auto& node, uint64_t) { input->unregister_node(node); });
+        each_newest_first(held.inputs, [&input](const auto& node, const auto&) { input->unregister_node(node); });
     }
     if (const auto scheduler = m_scheduler.lock()) {
-        each_newest_first(held.tasks, [&scheduler](const auto& task, uint64_t) {
+        each_newest_first(held.tasks, [&scheduler](const auto& task, const auto&) {
             task->set_should_terminate(true);
             scheduler->cancel_task(task);
         });
     }
 
-    each_newest_first(held.entities, [](const auto& fabric, uint64_t id) { fabric->remove(static_cast<uint32_t>(id)); });
-    each_newest_first(held.expanses, [](const auto& fabric, uint64_t id) { fabric->remove_expanse(static_cast<uint32_t>(id)); });
+    each_newest_first(held.entities, [](const auto& fabric, const auto& entry) { fabric->remove(static_cast<uint32_t>(entry.where)); });
+    each_newest_first(held.expanses, [](const auto& fabric, const auto& entry) { fabric->remove_expanse(static_cast<uint32_t>(entry.where)); });
     if (const auto gallery = m_gallery.lock()) {
-        each_newest_first(held.fabrics, [&gallery](const auto& fabric, uint64_t) { gallery->remove_fabric(fabric); });
-        each_newest_first(held.tapestries, [&gallery](const auto& tapestry, uint64_t) { gallery->remove_tapestry(tapestry); });
+        each_newest_first(held.fabrics, [&gallery](const auto& fabric, const auto&) { gallery->remove_fabric(fabric); });
+        each_newest_first(held.tapestries, [&gallery](const auto& tapestry, const auto&) { gallery->remove_tapestry(tapestry); });
     }
 
     if (const auto graph = m_nodes.lock()) {
-        each_newest_first(held.networks, [&graph](const auto& network, uint64_t where) {
-            graph->remove_network(network, token_of<Nodes::ProcessingToken>(where));
+        each_newest_first(held.networks, [&graph](const auto& network, const auto& entry) {
+            graph->remove_network(network, entry.template token<Nodes::ProcessingToken>());
         });
-        each_newest_first(held.nodes, [&graph](const auto& node, uint64_t where) {
-            graph->remove_from_root(node, token_of<Nodes::ProcessingToken>(where), channel_of(where));
+        each_newest_first(held.nodes, [&graph](const auto& node, const auto& entry) {
+            graph->remove_from_root(node, entry.template token<Nodes::ProcessingToken>(), entry.channel());
         });
     }
 
     if (const auto buffers = m_buffers.lock()) {
-        each_newest_first(held.listeners, [&buffers](const auto& buffer, uint64_t channel) {
-            buffers->unregister_input_listener(buffer, static_cast<uint32_t>(channel));
+        each_newest_first(held.listeners, [&buffers](const auto& buffer, const auto& entry) {
+            buffers->unregister_input_listener(buffer, entry.channel());
         });
-        const auto remove = [&buffers](const auto& buffer, uint64_t where) {
-            buffers->remove_buffer(buffer, token_of<Buffers::ProcessingToken>(where), channel_of(where));
+        const auto remove = [&buffers](const auto& buffer, const auto& entry) {
+            buffers->remove_buffer(buffer, entry.template token<Buffers::ProcessingToken>(), entry.channel());
         };
         each_newest_first(held.audio_buffers, remove);
         each_newest_first(held.graphics_buffers, remove);
     }
 
-    each_newest_first(held.windows, [](const auto& window, uint64_t) { window->request_close(); });
+    each_newest_first(held.windows, [](const auto& window, const auto&) { window->request_close(); });
 
     if (const auto io = m_io.lock()) {
         for (const auto& reader : held.video_readers) {
@@ -454,8 +525,8 @@ void SessionManager::remove_registrations(const Registrations& held)
     if (m_open.empty()) {
         m_before = {};
     } else {
-        const auto now = registered();
-        m_before = difference(difference(m_before, now), now);
+        const auto now = registered_settled();
+        m_before = common(m_before, now);
     }
 }
 
