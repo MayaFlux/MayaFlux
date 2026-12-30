@@ -101,6 +101,10 @@ namespace MayaFlux::Portal::Forma {
  * by the same call lays its first line over the open one, each scaled to its own
  * range, and pressed again takes it away.
  *
+ * Each line is scaled to its own lowest and highest value. An accessor carrying a ControlRange has
+ * bars from zero on that range instead, so that its level can be seen. Values beyond it widen the
+ * scale, with a line where the range ends.
+ *
  * An accessor carrying the positions_along facet is placed along x by the numbers of the one
  * it names, and by index otherwise.
  *
