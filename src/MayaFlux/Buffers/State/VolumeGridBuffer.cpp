@@ -296,6 +296,7 @@ void VolumeGridBuffer::setup_rendering(const RenderConfig& config)
     get_processing_chain()->add_final_processor(m_render_processor, shared_from_this());
 
     m_render_processor->set_vertex_range(0, 0);
+    set_default_render_config(resolved);
 
     if (m_is_placed) {
         place_renderers();
