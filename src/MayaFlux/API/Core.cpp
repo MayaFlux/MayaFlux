@@ -242,6 +242,20 @@ void release_session(const std::shared_ptr<Core::Session>& session)
     }
 }
 
+void release_all_sessions()
+{
+    if (const auto sessions = get_session_manager()) {
+        sessions->release_all();
+    }
+}
+
+void run_exclusive_session(const std::shared_ptr<Core::Session>& session)
+{
+    const auto next = session;
+    release_all_sessions();
+    run_session(next);
+}
+
 void remove_session(const std::shared_ptr<Core::Session>& session)
 {
     if (const auto sessions = get_session_manager()) {

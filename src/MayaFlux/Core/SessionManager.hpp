@@ -241,6 +241,9 @@ public:
      */
     void release(const std::shared_ptr<Session>& session);
 
+    /** @brief Release every session kept here, the last one first. What is outside any session stays. */
+    void release_all();
+
     /**
      * @brief Release a session, let go of its code and keep it here no longer
      *

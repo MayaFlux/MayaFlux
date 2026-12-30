@@ -348,6 +348,14 @@ void SessionManager::release(const std::shared_ptr<Session>& session)
     remove_registrations(kept->exchange());
 }
 
+void SessionManager::release_all()
+{
+    const auto sessions = m_sessions;
+    for (const auto& session : std::views::reverse(sessions)) {
+        release(session);
+    }
+}
+
 void SessionManager::remove(const std::shared_ptr<Session>& session)
 {
     if (!session) {

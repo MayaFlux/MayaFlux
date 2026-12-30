@@ -210,6 +210,16 @@ MAYAFLUX_API void close_session(const std::shared_ptr<Core::Session>& session);
 /** @brief Remove everything a session has, as End() does for the whole program. Its code stays and can run again. */
 MAYAFLUX_API void release_session(const std::shared_ptr<Core::Session>& session);
 
+/** @brief Release every session, the last one first. What is outside any session stays. */
+MAYAFLUX_API void release_all_sessions();
+
+/**
+ * @brief Release every session, then run this one, so that it is the only one
+ *
+ * One that is up starts over. What is outside any session stays.
+ */
+MAYAFLUX_API void run_exclusive_session(const std::shared_ptr<Core::Session>& session);
+
 /** @brief Release a session, let go of its code and forget it. */
 MAYAFLUX_API void remove_session(const std::shared_ptr<Core::Session>& session);
 
