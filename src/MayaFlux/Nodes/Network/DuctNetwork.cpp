@@ -78,6 +78,42 @@ void DuctNetwork::setup(double length, Profile profile, double sample_rate)
         m_field.reserve(prepared->grid.intervals + 1);
         m_active = std::move(prepared);
     }
+
+    m_maker = std::jthread([this](const std::stop_token& stop) {
+        const std::stop_callback on_stop(stop, [this] { m_wake.notify(); });
+        while (!stop.stop_requested()) {
+            m_wake.wait();
+            if (!stop.stop_requested())
+                make_asked();
+        }
+    });
+}
+
+bool DuctNetwork::ask(Control& control, Asked& asked, double above)
+{
+    const bool sourced = control.sourced();
+    const auto value = control.pending();
+    if (!value || !std::isfinite(*value) || *value < above)
+        return false;
+    if (sourced && *value == asked.value.load(std::memory_order_relaxed))
+        return false;
+    asked.value.store(*value, std::memory_order_relaxed);
+    asked.due.store(true, std::memory_order_release);
+    return true;
+}
+
+void DuctNetwork::make_asked()
+{
+    if (m_asked_length.due.exchange(false, std::memory_order_acquire))
+        static_cast<void>(set_length(m_asked_length.value.load(std::memory_order_relaxed)));
+
+    const bool friction = m_asked_friction.due.exchange(false, std::memory_order_acquire);
+    const bool viscosity = m_asked_viscosity.due.exchange(false, std::memory_order_acquire);
+    if (friction || viscosity) {
+        static_cast<void>(set_wall_losses(
+            (friction ? m_asked_friction.value : m_applied_friction).load(std::memory_order_relaxed),
+            (viscosity ? m_asked_viscosity.value : m_applied_viscosity).load(std::memory_order_relaxed)));
+    }
 }
 
 //-----------------------------------------------------------------------------
@@ -478,20 +514,26 @@ void DuctNetwork::apply_controls()
         m_output.store(*output > 0.5 ? Output::PICKUP : Output::RADIATED, std::memory_order_relaxed);
     }
 
-    const auto forward = [this](std::string_view name, Control& control) {
-        if (name == "scale" || name == "pickup" || name == "output") {
-            return;
-        }
-        if (const auto value = control.pending()) {
-            const ParameterKey key = parameter_key(name);
-            m_active->mouth->set_mapped_parameter(key, *value);
-            m_active->bell->set_mapped_parameter(key, *value);
+    bool asked = ask(m_controls.length, m_asked_length, std::numeric_limits<double>::min());
+    asked = ask(m_controls.friction, m_asked_friction, 0.0) || asked;
+    asked = ask(m_controls.viscosity, m_asked_viscosity, 0.0) || asked;
+    if (asked) {
+        m_wake.notify();
+    }
+
+    const auto forward = [this](const auto& member) {
+        constexpr auto pointer = std::remove_cvref_t<decltype(member)>::pointer;
+        if constexpr (pointer != &DuctControls::scale && pointer != &DuctControls::pickup && pointer != &DuctControls::output
+            && pointer != &DuctControls::length && pointer != &DuctControls::friction && pointer != &DuctControls::viscosity) {
+            if (const auto value = member.get(m_controls).pending()) {
+                const ParameterKey key = parameter_key(member.name);
+                m_active->mouth->set_mapped_parameter(key, *value);
+                m_active->bell->set_mapped_parameter(key, *value);
+            }
         }
     };
 
-    std::apply(
-        [&](const auto&... member) { (forward(member.name, member.get(m_controls)), ...); },
-        Reflect::Generated::Description<DuctControls>::members());
+    std::apply([&](const auto&... member) { (forward(member), ...); }, Reflect::Generated::Description<DuctControls>::members());
 }
 
 void DuctNetwork::map_parameter(
@@ -572,12 +614,12 @@ std::unordered_map<std::string, std::string> DuctNetwork::get_metadata() const
     auto metadata = NodeNetwork::get_metadata();
 
     std::scoped_lock lock(m_producer_mutex);
-    metadata["length"] = std::to_string(m_length) + " m";
-    metadata["intervals"] = std::to_string(m_intervals);
-    metadata["courant"] = std::to_string(m_courant);
-    metadata["bandwidth"] = std::to_string(m_bandwidth) + " Hz";
-    metadata["friction"] = std::to_string(m_applied_friction) + " 1/s";
-    metadata["viscosity"] = std::to_string(m_applied_viscosity) + " m^2/s";
+    metadata["length"] = std::to_string(m_length.load(std::memory_order_relaxed)) + " m";
+    metadata["intervals"] = std::to_string(m_intervals.load(std::memory_order_relaxed));
+    metadata["courant"] = std::to_string(m_courant.load(std::memory_order_relaxed));
+    metadata["bandwidth"] = std::to_string(m_bandwidth.load(std::memory_order_relaxed)) + " Hz";
+    metadata["friction"] = std::to_string(m_applied_friction.load(std::memory_order_relaxed)) + " 1/s";
+    metadata["viscosity"] = std::to_string(m_applied_viscosity.load(std::memory_order_relaxed)) + " m^2/s";
     metadata["mouth"] = std::string(m_mouth->get_type_name());
     metadata["bell"] = std::string(m_bell->get_type_name());
     metadata["output"] = std::string(Reflect::enum_to_string(m_output.load(std::memory_order_relaxed)));

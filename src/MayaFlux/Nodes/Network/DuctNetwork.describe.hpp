@@ -29,6 +29,9 @@ struct Description<::MayaFlux::Nodes::Network::DuctControls> {
             Member<&::MayaFlux::Nodes::Network::DuctControls::driving_pressure> { "driving_pressure" },
             Member<&::MayaFlux::Nodes::Network::DuctControls::maximum_flow> { "maximum_flow" },
             Member<&::MayaFlux::Nodes::Network::DuctControls::output> { "output" },
+            Member<&::MayaFlux::Nodes::Network::DuctControls::length> { "length" },
+            Member<&::MayaFlux::Nodes::Network::DuctControls::friction> { "friction" },
+            Member<&::MayaFlux::Nodes::Network::DuctControls::viscosity> { "viscosity" },
         };
     }
 };
