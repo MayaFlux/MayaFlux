@@ -1,5 +1,6 @@
 #pragma once
 #include "MayaFlux/Buffers/BufferProcessor.hpp"
+#include "MayaFlux/Transitive/Memory/SnapshotCell.hpp"
 
 namespace MayaFlux::Buffers {
 
@@ -96,7 +97,11 @@ public:
     template <typename Visit>
     void each_source(Visit&& visit) const
     {
-        for (const auto& source : m_sources) {
+        const auto sources = m_sources.read();
+        if (!sources) {
+            return;
+        }
+        for (const auto& source : *sources) {
             if (auto held = source.buffer()) {
                 visit(held);
             }
@@ -104,11 +109,8 @@ public:
     }
 
 private:
-    void cleanup();
-
-    void validate_sources();
-
-    std::vector<MixSource> m_sources;
+    /** Read by the audio thread each block while other threads add to it. */
+    Memory::SnapshotCell<std::vector<MixSource>> m_sources;
 };
 
 }
