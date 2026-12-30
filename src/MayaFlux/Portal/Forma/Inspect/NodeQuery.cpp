@@ -1,4 +1,5 @@
 #include "Inspector.hpp"
+#include "NodeInspect.hpp"
 
 #include "MayaFlux/Nodes/Network/NodeNetwork.hpp"
 #include "MayaFlux/Nodes/Node.hpp"
@@ -9,30 +10,6 @@
 
 namespace MayaFlux::Portal::Forma {
 
-namespace {
-
-    std::string_view role_label(Nodes::ModulatorRole role)
-    {
-        switch (role) {
-        case Nodes::ModulatorRole::FrequencyMod:
-            return "freq";
-        case Nodes::ModulatorRole::AmplitudeMod:
-            return "amp";
-        case Nodes::ModulatorRole::SignalMod:
-            return "sig";
-        case Nodes::ModulatorRole::Lhs:
-            return "lhs";
-        case Nodes::ModulatorRole::Rhs:
-            return "rhs";
-        case Nodes::ModulatorRole::ChainLink:
-            return "->";
-        default:
-            return "mod";
-        }
-    }
-
-} // namespace
-
 InspectResult Inspector::inspect_modulator_tree(
     const Nodes::ModulatorTree& tree,
     Surface& surface,
@@ -41,7 +18,7 @@ InspectResult Inspector::inspect_modulator_tree(
 {
     const float ind = x_min + static_cast<float>(depth) * k_inspect_indent;
 
-    const std::string header_label = std::string(role_label(tree.role))
+    const std::string header_label = std::string(modulator_label(tree.role))
         + ": " + Reflect::short_dynamic_type_name(*tree.node);
 
     auto node_ref = tree.node;

@@ -112,8 +112,9 @@ namespace MayaFlux::Portal::Forma {
  *
  * @param rows Height of the small drawing, in rows.
  * @param open_rows Height of the large one.
+ * @param read_every Frames from one reading of the values to the next. Few for values that keep changing.
  */
-[[nodiscard]] MAYAFLUX_API Grip shape_grip(float rows = 1.F, float open_rows = 8.F);
+[[nodiscard]] MAYAFLUX_API Grip shape_grip(float rows = 1.F, float open_rows = 8.F, uint32_t read_every = 30);
 
 /**
  * @brief Facet of a listed accessor naming the one whose numbers give its positions.

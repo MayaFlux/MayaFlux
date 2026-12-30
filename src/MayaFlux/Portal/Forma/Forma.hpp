@@ -334,9 +334,13 @@ MAYAFLUX_API void inspect_scheduler();
 MAYAFLUX_API void inspect_events();
 
 /**
- * @brief Open a dedicated window inspecting a single Node and its modulator tree.
+ * @brief Open a window on a node: what it puts out as a live plot, its modulators as a diagram, and each of them below.
+ *
+ * Pressing a plot opens it large, where the wheel zooms and a middle drag pans. The node is not run for it and not
+ * kept alive. The windows of several nodes of a type are numbered.
+ * @return The view, or null for a null node or when Forma is not running.
  */
-MAYAFLUX_API void inspect(const std::shared_ptr<Nodes::Node>& node);
+MAYAFLUX_API std::shared_ptr<Presented> inspect(const std::shared_ptr<Nodes::Node>& node);
 
 /**
  * @brief Open a dedicated window inspecting a single Buffer and its processing chain.

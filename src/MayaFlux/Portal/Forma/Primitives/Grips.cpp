@@ -45,7 +45,6 @@ namespace {
     constexpr size_t k_lines = 8;
     constexpr size_t k_cell_rows = 64;
     constexpr float k_column_pixels = 2.F;
-    constexpr uint32_t k_read_every = 30;
 
     using Lines = std::vector<std::vector<double>>;
 
@@ -675,12 +674,12 @@ Grip text_grip(Portal::Text::PressParams params)
     };
 }
 
-Grip shape_grip(float rows, float open_rows)
+Grip shape_grip(float rows, float open_rows, uint32_t read_every)
 {
     const auto opened = std::make_shared<std::weak_ptr<Drawing>>();
     return {
         .rows = rows,
-        .place = [rows, open_rows, opened](Presented& view, const Accessor& accessor) -> std::shared_ptr<Arranged> {
+        .place = [rows, open_rows, every = std::max(read_every, 1U), opened](Presented& view, const Accessor& accessor) -> std::shared_ptr<Arranged> {
             if (!accessor.listed())
                 return nullptr;
 
@@ -724,9 +723,9 @@ Grip shape_grip(float rows, float open_rows)
                     target->navigate(target);
                 });
 
-            view.watch(id, [weak = std::weak_ptr<Drawing>(drawing)] {
+            view.watch(id, [every, weak = std::weak_ptr<Drawing>(drawing)] {
                 const auto held = weak.lock();
-                if (!held || ++held->frames % k_read_every != 0)
+                if (!held || ++held->frames % every != 0)
                     return;
                 if (held->accessor->numbers().value_or(Lines {}) != held->seen) {
                     held->read();

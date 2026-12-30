@@ -120,6 +120,9 @@ namespace internal {
         // Construction
         // =====================================================================
 
+        /** @brief @p title, or the title with the first number that no open window has. */
+        [[nodiscard]] std::string free_title(const std::string& title) const;
+
         /**
          * @brief Create a window through the stored WindowManager and show it.
          *

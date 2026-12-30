@@ -10,6 +10,7 @@
 #include "MayaFlux/Nodes/Network/NodeNetwork.hpp"
 
 #include "Inspect/Inspector.hpp"
+#include "Inspect/NodeInspect.hpp"
 #include "Primitives/Grips.hpp"
 
 #include "MayaFlux/Kakshya/Source/PlotContainer.hpp"
@@ -28,6 +29,7 @@ namespace {
 
     constexpr uint32_t k_inspect_w = 480;
     constexpr uint32_t k_inspect_h = 900;
+    constexpr uint32_t k_inspect_node_w = 900;
 
     void discard_inspect_surface(std::optional<Surface>& surface)
     {
@@ -338,25 +340,19 @@ void inspect_events()
         result.group.header.header_id, [&result] { result.tap_all(); });
 }
 
-void inspect(const std::shared_ptr<Nodes::Node>& node)
+std::shared_ptr<Presented> inspect(const std::shared_ptr<Nodes::Node>& node)
 {
     auto& atelier = internal::atelier();
-    const std::string title = Reflect::short_dynamic_type_name(node);
+    if (!node || !atelier.is_initialized()) {
+        MF_WARN(Journal::Component::Portal, Journal::Context::API,
+            "Forma::inspect: {}", node ? "Portal::Forma is not running" : "there is no node");
+        return nullptr;
+    }
 
-    auto window = atelier.create_window(
-        Core::WindowCreateInfo { .title = title, .width = k_inspect_w, .height = k_inspect_h });
-
-    auto [layer, ctx] = atelier.create_layer(window, title);
-    g_inspect_surfaces.push_back(std::make_unique<Surface>(SurfaceConfig {
-        .window = std::move(window),
-        .layer = std::move(layer),
-        .ctx = std::move(ctx),
-    }));
-    auto& surface = *g_inspect_surfaces.back();
-    LayoutCursor cursor;
-    auto result = std::make_shared<InspectResult>(atelier.inspector().node(node, surface, cursor));
-    atelier.bridge().spawn_sync(surface.layer(),
-        result->group.header.header_id, [result] { result->tap_all(); });
+    const std::string title = atelier.free_title(Reflect::short_dynamic_type_name(*node));
+    g_inspect_surfaces.push_back(std::make_unique<Surface>(atelier.create_surface(
+        Core::WindowCreateInfo { .title = title, .width = k_inspect_node_w, .height = k_inspect_h }, title)));
+    return present(node_tree(node), *g_inspect_surfaces.back(), node_inspect_options());
 }
 
 void inspect(const std::shared_ptr<Buffers::Buffer>& buf)
