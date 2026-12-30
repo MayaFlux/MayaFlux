@@ -1,12 +1,18 @@
 #include "NodeInspect.hpp"
 
-#include "MayaFlux/Kakshya/NDData/VertexFormats.hpp"
+#include "MayaFlux/Kakshya/NDData/VertexAccess.hpp"
+#include "MayaFlux/Kinesis/Discrete/Analysis.hpp"
 #include "MayaFlux/Nodes/Conduit/NodeChain.hpp"
+#include "MayaFlux/Nodes/Graphics/GpuComputeNode.hpp"
+#include "MayaFlux/Nodes/Graphics/LineSegmentsNode.hpp"
+#include "MayaFlux/Nodes/Graphics/MeshWriterNode.hpp"
+#include "MayaFlux/Nodes/Graphics/TextureNode.hpp"
+#include "MayaFlux/Nodes/Graphics/TopologyGeneratorNode.hpp"
 #include "MayaFlux/Nodes/Node.hpp"
 #include "MayaFlux/Portal/Forma/Forma.hpp"
 #include "MayaFlux/Portal/Forma/Layer.hpp"
 #include "MayaFlux/Portal/Forma/Pastelle/Dressing.hpp"
-#include "MayaFlux/Portal/Forma/Primitives/Geometry.hpp"
+#include "MayaFlux/Portal/Forma/Primitives/FormFactory.hpp"
 #include "MayaFlux/Portal/Forma/Primitives/Grips.hpp"
 #include "MayaFlux/Transitive/Memory/SnapshotCell.hpp"
 #include "MayaFlux/Transitive/Reflect/EnumReflect.hpp"
@@ -134,18 +140,70 @@ std::string_view modulator_label(Nodes::ModulatorRole role)
     }
 }
 
+Accessor traced(const std::shared_ptr<Nodes::Node>& node, std::string name)
+{
+    auto out = accessor<std::vector<double>>(
+        [weak = std::weak_ptr<Nodes::Node>(node), trace = NodeTrace::of(node)]() -> std::optional<std::vector<double>> {
+            return weak.expired() ? std::nullopt : std::optional(trace->samples());
+        },
+        {}, std::move(name));
+    out.facets.set(Live {});
+    return out;
+}
+
 namespace {
 
     using Modulators = std::vector<std::pair<Nodes::ModulatorRole, std::shared_ptr<Nodes::Node>>>;
 
-    std::string channels_of(uint32_t mask)
+    /** A row for a node that is a @p T, read from it each time. Nothing for another node. */
+    template <typename T, typename Read>
+    void add_row(AccessorTree& tree, const std::shared_ptr<Nodes::Node>& node, std::string name, Read read)
     {
-        std::string out;
-        for (uint32_t channel = 0; channel < 32; ++channel) {
-            if ((mask >> channel) & 1U)
-                out += (out.empty() ? "" : ", ") + std::to_string(channel);
-        }
-        return out.empty() ? "none" : out;
+        const auto typed = std::dynamic_pointer_cast<T>(node);
+        if (!typed)
+            return;
+        using Value = std::invoke_result_t<Read&, T&>;
+        tree.add(accessor<Value>(
+            [weak = std::weak_ptr<T>(typed), read = std::move(read)]() -> std::optional<Value> {
+                const auto held = weak.lock();
+                return held ? std::optional<Value>(read(*held)) : std::nullopt;
+            },
+            {}, std::move(name)));
+    }
+
+    /** What a node that writes for the GPU holds. Its output is always 0 and it tells no hook of a tick. */
+    void add_graphics_rows(AccessorTree& tree, const std::shared_ptr<Nodes::Node>& node)
+    {
+        using namespace Nodes::GpuSync;
+
+        add_row<GeometryWriterNode>(tree, node, "vertices", [](const GeometryWriterNode& of) { return of.get_vertex_count(); });
+        add_row<GeometryWriterNode>(tree, node, "indices", [](const GeometryWriterNode& of) { return of.get_index_count(); });
+        add_row<GeometryWriterNode>(tree, node, "topology", [](const GeometryWriterNode& of) {
+            return std::string(Reflect::enum_to_string(of.get_primitive_topology()));
+        });
+        add_row<GeometryWriterNode>(tree, node, "vertex bytes", [](const GeometryWriterNode& of) { return of.get_vertex_stride(); });
+        add_row<GeometryWriterNode>(tree, node, "vertex holds", [](const GeometryWriterNode& of) {
+            std::string out;
+            if (const auto layout = of.get_vertex_layout()) {
+                for (const auto& attribute : layout->attributes)
+                    out += (out.empty() ? "" : ", ") + attribute.name;
+            }
+            return out.empty() ? std::string("no layout") : out;
+        });
+
+        add_row<PathGeneratorNode>(tree, node, "control points", [](const PathGeneratorNode& of) { return of.get_control_point_count(); });
+        add_row<LineSegmentsNode>(tree, node, "segments", [](const LineSegmentsNode& of) { return of.get_segment_count(); });
+        add_row<TopologyGeneratorNode>(tree, node, "points", [](const TopologyGeneratorNode& of) { return of.get_point_count(); });
+        add_row<TopologyGeneratorNode>(tree, node, "connections", [](const TopologyGeneratorNode& of) { return of.get_connection_count(); });
+        add_row<MeshWriterNode>(tree, node, "faces", [](const MeshWriterNode& of) { return of.get_mesh_face_count(); });
+
+        add_row<TextureNode>(tree, node, "size", [](const TextureNode& of) { return std::format("{} x {}", of.get_width(), of.get_height()); });
+        add_row<TextureNode>(tree, node, "pixel bytes", [](const TextureNode& of) { return of.get_buffer_size(); });
+
+        add_row<GpuComputeNode>(tree, node, "dispatch", [](const GpuComputeNode& of) {
+            return std::string(of.is_pending() ? "pending" : of.is_ready() ? "ready" : "idle");
+        });
+        add_row<Nodes::GpuSync::GpuSync>(tree, node, "waits for upload", [](const Nodes::GpuSync::GpuSync& of) { return of.needs_gpu_update(); });
     }
 
     AccessorTree tree_of(const std::shared_ptr<Nodes::Node>& node, bool root)
@@ -156,32 +214,24 @@ namespace {
         const std::weak_ptr<Nodes::Node> weak = node;
         AccessorTree tree { .name = Reflect::short_dynamic_type_name(*node) };
 
-        tree.add(accessor<double>(
-            [weak]() -> std::optional<double> {
-                const auto held = weak.lock();
-                return held ? std::optional(held->get_last_output()) : std::nullopt;
-            },
-            {}, "value"));
-        tree.add(accessor<std::vector<double>>(
-            [weak, trace = NodeTrace::of(node)]() -> std::optional<std::vector<double>> {
-                return weak.expired() ? std::nullopt : std::optional(trace->samples());
-            },
-            {}, "output"));
-        tree.add(accessor<std::string>(
-            [weak]() -> std::optional<std::string> {
-                const auto held = weak.lock();
-                if (!held)
-                    return std::nullopt;
-                const auto token = held->m_registered_token.load();
-                return token ? std::string(Reflect::enum_to_string(*token)) : "no root of its own";
-            },
-            {}, "registered on"));
-        tree.add(accessor<std::string>(
-            [weak]() -> std::optional<std::string> {
-                const auto held = weak.lock();
-                return held ? std::optional(channels_of(held->get_channel_mask().load())) : std::nullopt;
-            },
-            {}, "channels"));
+        const bool graphics = std::dynamic_pointer_cast<Nodes::GpuSync::GpuSync>(node) != nullptr;
+        if (graphics) {
+            add_graphics_rows(tree, node);
+            if (const auto geometry = std::dynamic_pointer_cast<Nodes::GpuSync::GeometryWriterNode>(node))
+                tree.trees.push_back(vertex_members(geometry));
+        } else {
+            add_row<Nodes::Node>(tree, node, "value", [](Nodes::Node& of) { return of.get_last_output(); });
+            tree.add(traced(node));
+        }
+        add_row<Nodes::Node>(tree, node, "registered on", [](const Nodes::Node& of) {
+            const auto token = of.m_registered_token.load();
+            return token ? std::string(Reflect::enum_to_string(*token)) : std::string("no root of its own");
+        });
+        if (!graphics)
+            add_row<Nodes::Node>(tree, node, "channels", [](const Nodes::Node& of) {
+                const uint32_t mask = of.get_channel_mask().load();
+                return mask == 0 ? std::string("none") : value_text(Nodes::get_active_channels(mask));
+            });
 
         const Modulators modulators = node->get_modulators();
         if (root && !modulators.empty()) {
@@ -231,112 +281,30 @@ namespace {
     constexpr float k_box_rows = 3.F;
     constexpr float k_lane_rows = 3.6F;
     constexpr float k_gap_share = 0.28F;
-    constexpr float k_wire_pixels = 1.5F;
     constexpr size_t k_wire_steps = 12;
     constexpr uint32_t k_draw_every = 2;
     constexpr uint32_t k_look_every = 30;
 
-    /** What the diagram draws, all but its text. */
-    struct Plan {
-        Kinesis::AABB2D area {};
-        glm::vec2 pixel {};
-        std::vector<Kinesis::AABB2D> boxes;
-        std::vector<Kinesis::AABB2D> wells;
-        std::vector<std::vector<double>> traces;
-        std::vector<std::pair<glm::vec2, glm::vec2>> wires;
-    };
+    using Shapes = std::vector<float>;
 
-    using Vertices = std::vector<Kakshya::Vertex>;
-
-    void corners(Vertices& out, const std::array<glm::vec2, 4>& at, const glm::vec4& color)
+    void add_box(Shapes& out, const Kinesis::AABB2D& box, const glm::vec4& color)
     {
-        for (const size_t i : { 0, 1, 2, 0, 2, 3 })
-            out.push_back({ .position = { at[i].x, at[i].y, 0.F }, .color = glm::vec4(glm::vec3(color), 1.F) });
+        out.insert(out.end(), { box.min.x, box.max.x, box.min.y, box.max.y, color.r, color.g, color.b });
     }
 
-    void filled(Vertices& out, const Kinesis::AABB2D& box, const glm::vec4& color)
+    void add_line(Shapes& out, glm::vec2 from, glm::vec2 to, const glm::vec4& color)
     {
-        corners(out, { box.min, { box.max.x, box.min.y }, box.max, { box.min.x, box.max.y } }, color);
+        out.insert(out.end(), { from.x, from.y, to.x, to.y, color.r, color.g, color.b });
     }
 
-    /** A line that leaves level and arrives level. */
-    void wire(Vertices& out, glm::vec2 from, glm::vec2 to, glm::vec2 pixel, const glm::vec4& color)
-    {
-        glm::vec2 last = from;
-        for (size_t i = 1; i <= k_wire_steps; ++i) {
-            const float t = static_cast<float>(i) / static_cast<float>(k_wire_steps);
-            const glm::vec2 next { glm::mix(from.x, to.x, t), glm::mix(from.y, to.y, t * t * (3.F - 2.F * t)) };
-            const glm::vec2 along = (next - last) / pixel;
-            const float length = std::max(glm::length(along), 1.0e-6F);
-            const glm::vec2 side = glm::vec2 { -along.y, along.x } / length * (0.5F * k_wire_pixels) * pixel;
-            corners(out, { last - side, next - side, next + side, last + side }, color);
-            last = next;
-        }
-    }
-
-    /** The lowest and highest value of each column of pixels, scaled to what is there. */
-    void trace(Vertices& out, const Kinesis::AABB2D& box, const std::vector<double>& values, glm::vec2 pixel, const glm::vec4& color)
-    {
-        double low = std::numeric_limits<double>::max();
-        double high = std::numeric_limits<double>::lowest();
-        for (const double value : values) {
-            if (std::isfinite(value)) {
-                low = std::min(low, value);
-                high = std::max(high, value);
-            }
-        }
-        const auto columns = std::min(static_cast<size_t>(std::max(box.width() / pixel.x, 1.F)), values.size());
-        if (low > high || columns == 0)
-            return;
-
-        const double span = high > low ? high - low : 1.0;
-        const float room = std::max(box.height() - pixel.y, 0.F);
-        const float wide = box.width() / static_cast<float>(columns);
-        const auto height = [&](double value) {
-            return box.min.y + (high > low ? static_cast<float>((value - low) / span) : 0.5F) * room;
-        };
-        for (size_t column = 0; column < columns; ++column) {
-            double least = std::numeric_limits<double>::max();
-            double most = std::numeric_limits<double>::lowest();
-            for (size_t i = column * values.size() / columns; i < (column + 1) * values.size() / columns; ++i) {
-                if (std::isfinite(values[i])) {
-                    least = std::min(least, values[i]);
-                    most = std::max(most, values[i]);
-                }
-            }
-            if (least > most)
-                continue;
-            const float x = box.min.x + wide * static_cast<float>(column);
-            filled(out, { .min = { x, height(least) }, .max = { x + wide, height(most) + pixel.y } }, color);
-        }
-    }
-
-    void draw_plan(const Plan& plan, std::vector<uint8_t>& out, Element& element)
-    {
-        const auto look = Pastelle::make_palette();
-        Vertices verts;
-        element.bounds_hint = plan.area;
-        filled(verts, plan.area, look.well);
-        for (const auto& [from, to] : plan.wires)
-            wire(verts, from, to, plan.pixel, look.branch);
-        for (const auto& box : plan.boxes)
-            filled(verts, box, look.control);
-        for (size_t i = 0; i < plan.wells.size(); ++i) {
-            filled(verts, plan.wells[i], look.well);
-            if (i < plan.traces.size())
-                trace(verts, plan.wells[i], plan.traces[i], plan.pixel, look.chosen);
-        }
-        Geometry::write_verts(out, Kakshya::to_mesh_vertices(verts, { 0.F, 0.F }));
-    }
-
-    /** One diagram on screen. */
+    /** One diagram on screen: the boxes, the lines over them and the text over those. */
     struct Diagram {
         struct Spot {
             const Nodes::Node* node {};
             std::shared_ptr<NodeTrace> trace;
             std::string name;
             size_t column {};
-            size_t lane {};
+            Kinesis::AABB2D box {};
         };
 
         struct Wire {
@@ -349,12 +317,12 @@ namespace {
 
         std::weak_ptr<Presented> view;
         const Accessor* accessor {};
-        uint32_t id {};
-        Mapped<Plan> mapped;
+        Mapped<Shapes> boxes;
+        Mapped<Shapes> lines;
         std::weak_ptr<Arranged> node;
         std::vector<Spot> spots;
         std::vector<Wire> wires;
-        std::vector<size_t> lanes; ///< How many spots each column has
+        std::vector<std::pair<glm::vec2, glm::vec2>> ends; ///< Of each wire
         std::vector<Pastelle::Label> labels;
         std::vector<uint32_t> owned;
         uint32_t frames {};
@@ -377,28 +345,24 @@ namespace {
         /** Look at the nodes again. @return Whether they or their wires are not what they were. */
         bool look()
         {
-            const auto* access = accessor->as<Nodes::ModulatorTree>();
-            const auto now = access ? access->read() : std::nullopt;
+            const auto now = accessor->as<Nodes::ModulatorTree>()->read();
             std::vector<Spot> next;
             std::vector<Wire> joined;
-            if (now && now->node)
+            if (now)
                 visit(next, joined, *now, 0);
             if (joined == wires && std::ranges::equal(next, spots, {}, &Spot::node, &Spot::node))
                 return false;
-
             spots = std::move(next);
             wires = std::move(joined);
-            lanes.clear();
-            for (auto& spot : spots) {
-                lanes.resize(std::max(lanes.size(), spot.column + 1));
-                spot.lane = lanes[spot.column]++;
-            }
             return true;
         }
 
         [[nodiscard]] float rows() const
         {
-            return k_lane_rows * static_cast<float>(lanes.empty() ? size_t { 1 } : std::ranges::max(lanes));
+            size_t most = 1;
+            for (const auto& spot : spots)
+                most = std::max<size_t>(most, std::ranges::count(spots, spot.column, &Spot::column));
+            return k_lane_rows * static_cast<float>(most);
         }
 
         void lay(const Kinesis::AABB2D& area)
@@ -410,65 +374,112 @@ namespace {
             auto& surface = shown->surface();
             const auto metrics = Pastelle::Metrics::of(surface);
             const auto& look = shown->options().look;
-            Plan plan { .area = area, .pixel = metrics.pixel };
+            const float row_tall = area.height() / rows();
 
-            const auto columns = static_cast<float>(std::max<size_t>(lanes.size(), 1));
+            size_t columns = 1;
+            for (const auto& spot : spots)
+                columns = std::max(columns, spot.column + 1);
             float named = 0.F;
             for (const auto& one : wires)
                 named = std::max<float>(named, metrics.width_of(std::string(modulator_label(one.role))));
-            const float column = area.width() / columns;
-            const float gap = columns > 1.F ? std::min<float>(std::max<float>(column * k_gap_share, named), column * 0.5F) : 0.F;
-            const float wide = (area.width() - 2.F * metrics.pad.x - gap * (columns - 1.F)) / columns;
-            const float row = area.height() / rows();
-            for (const auto& spot : spots) {
-                const float right = area.max.x - metrics.pad.x - static_cast<float>(spot.column) * (wide + gap);
-                const float lane = area.height() / static_cast<float>(lanes[spot.column]);
-                const float middle = area.max.y - (static_cast<float>(spot.lane) + 0.5F) * lane;
-                const Kinesis::AABB2D box { .min = { right - wide, middle - 0.5F * k_box_rows * row }, .max = { right, middle + 0.5F * k_box_rows * row } };
-                plan.boxes.push_back(box);
-                plan.wells.push_back({ .min = box.min + 2.F * metrics.pixel, .max = { box.max.x - 2.F * metrics.pixel.x, box.max.y - row } });
-            }
+            const float share = area.width() / static_cast<float>(columns);
+            const float gap = std::min<float>(std::max<float>(share * k_gap_share, named), share * 0.5F);
 
-            std::vector<size_t> arriving(spots.size());
-            std::vector<size_t> arrived(spots.size());
-            for (const auto& one : wires)
-                ++arriving[one.to];
+            auto across = Arranged::group(row(gap));
+            for (size_t i = columns; i-- > 0;) {
+                const auto lanes = across->add(Arranged::group(column()));
+                lanes->claim.share = { 1.F, 1.F };
+                for (auto& spot : spots) {
+                    if (spot.column != i)
+                        continue;
+                    lanes->add(Arranged::leaf({ .share = { 1.F, 1.F } }, [&spot, tall = k_box_rows * row_tall](const Kinesis::AABB2D& lane) {
+                        const float low = lane.center().y - 0.5F * tall;
+                        spot.box = { .min = { lane.min.x, low }, .max = { lane.max.x, low + tall } };
+                    }));
+                }
+            }
+            across->arrange({ .min = area.min + metrics.pad, .max = area.max - metrics.pad }, surface.extent());
+
+            Shapes drawn;
+            add_box(drawn, area, look.well);
+            for (const auto& spot : spots) {
+                add_box(drawn, spot.box, look.control);
+                add_box(drawn, well_of(spot, metrics.pixel, row_tall), look.well);
+            }
+            boxes.state->write(std::move(drawn));
+            boxes.sync(&surface.layer());
+            surface.layer().set_bounds(boxes.element.id, area);
+
+            ends.clear();
+            std::vector<float> arrived(spots.size());
             for (const auto& one : wires) {
-                const auto& to = plan.boxes[one.to];
-                const float share = static_cast<float>(++arrived[one.to]) / static_cast<float>(arriving[one.to] + 1);
-                plan.wires.emplace_back(glm::vec2 { plan.boxes[one.from].max.x, plan.boxes[one.from].center().y },
-                    glm::vec2 { to.min.x, to.max.y - share * to.height() });
+                const auto& to = spots[one.to].box;
+                const auto arriving = static_cast<float>(std::ranges::count(wires, one.to, &Wire::to));
+                const float down = ++arrived[one.to] / (arriving + 1.F);
+                ends.emplace_back(glm::vec2 { spots[one.from].box.max.x, spots[one.from].box.center().y },
+                    glm::vec2 { to.min.x, to.max.y - down * to.height() });
             }
 
             const bool fresh = labels.empty();
-            const auto say = [&](size_t index, const Kinesis::AABB2D& box, const std::string& text, const glm::vec4& color) {
+            size_t said = 0;
+            const auto say = [&](const Kinesis::AABB2D& box, const std::string& text, const glm::vec4& color) {
                 if (fresh) {
                     labels.push_back(Pastelle::label(surface, metrics, owned, box, text, color));
-                    surface.layer().relate(id, labels.back().id);
+                    surface.layer().relate(boxes.element.id, labels.back().id);
                 } else {
-                    Pastelle::relabel(surface, metrics, labels[index], box, text, color);
+                    Pastelle::relabel(surface, metrics, labels[said++], box, text, color);
                 }
             };
-            for (size_t i = 0; i < spots.size(); ++i)
-                say(i, { .min = { plan.boxes[i].min.x, plan.boxes[i].max.y - row }, .max = plan.boxes[i].max }, spots[i].name, look.text);
+            for (const auto& spot : spots)
+                say({ .min = { spot.box.min.x, spot.box.max.y - row_tall }, .max = spot.box.max }, spot.name, look.text);
             for (size_t i = 0; i < wires.size(); ++i) {
-                const glm::vec2 end = plan.wires[i].second;
-                say(spots.size() + i, { .min = { end.x - gap, end.y }, .max = { end.x, end.y + metrics.row } },
-                    std::string(modulator_label(wires[i].role)), look.faded);
+                const glm::vec2 end = ends[i].second;
+                say({ .min = { end.x - gap, end.y }, .max = { end.x, end.y + metrics.row } }, std::string(modulator_label(wires[i].role)), look.faded);
             }
-            draw(std::move(plan));
+            draw(*shown);
         }
 
-        void draw(Plan plan)
+        /** Where a box draws its trace: under its name. */
+        static Kinesis::AABB2D well_of(const Spot& spot, glm::vec2 pixel, float row_tall)
         {
-            const auto shown = view.lock();
-            if (!shown || shown->closed())
-                return;
-            plan.traces.clear();
-            for (const auto& spot : spots)
-                plan.traces.push_back(spot.trace ? spot.trace->samples() : std::vector<double> {});
-            mapped.state->write(std::move(plan));
-            mapped.sync(&shown->surface().layer());
+            return { .min = spot.box.min + 2.F * pixel, .max = { spot.box.max.x - 2.F * pixel.x, spot.box.max.y - row_tall } };
+        }
+
+        /** The wires, and in each box the lowest to the highest value of every pixel across. */
+        void draw(Presented& shown)
+        {
+            const auto& look = shown.options().look;
+            const glm::vec2 pixel = 2.F / glm::max(glm::vec2(shown.surface().extent()), glm::vec2(1.F));
+            Shapes drawn;
+            for (const auto& [from, to] : ends) {
+                const auto at = [&](size_t step) {
+                    const float t = static_cast<float>(step) / static_cast<float>(k_wire_steps);
+                    return glm::vec2 { glm::mix(from.x, to.x, t), glm::mix(from.y, to.y, glm::smoothstep(0.F, 1.F, t)) };
+                };
+                for (size_t step = 0; step < k_wire_steps; ++step)
+                    add_line(drawn, at(step), at(step + 1), look.branch);
+            }
+            for (const auto& spot : spots) {
+                const auto values = spot.trace ? spot.trace->samples() : std::vector<double> {};
+                if (values.empty())
+                    continue;
+                const auto well = well_of(spot, pixel, spot.box.height() / k_box_rows);
+                const auto [low, high] = std::ranges::minmax(values);
+                const auto lift = [&, low = low, span = high - low](double value) {
+                    const double along = span > 0.0 ? (value - low) / span : 0.5;
+                    return well.min.y + static_cast<float>(along) * (well.height() - pixel.y);
+                };
+                const auto window = static_cast<uint32_t>(std::max<size_t>(values.size() / std::max<size_t>(static_cast<size_t>(well.width() / pixel.x), 1), 1));
+                const size_t across = values.size() / window;
+                const auto least = Kinesis::Discrete::min(values, across, window, window);
+                const auto most = Kinesis::Discrete::max(values, across, window, window);
+                for (size_t i = 0; i < across; ++i) {
+                    const float x = well.min.x + well.width() * (static_cast<float>(i) + 0.5F) / static_cast<float>(across);
+                    add_line(drawn, { x, lift(least[i]) }, { x, lift(most[i]) + pixel.y }, look.chosen);
+                }
+            }
+            lines.state->write(std::move(drawn));
+            lines.sync(&shown.surface().layer());
         }
 
         void follow()
@@ -483,8 +494,8 @@ namespace {
                 if (const auto held = node.lock())
                     held->claim.pixels.y = rows() * shown->row_pixels();
                 shown->arrange(shown->options().area);
-            } else if (const auto* element = shown->surface().layer().get(id); frames % k_draw_every == 0 && element && element->visible) {
-                draw(mapped.state->value);
+            } else if (const auto* element = shown->surface().layer().get(boxes.element.id); frames % k_draw_every == 0 && element && element->visible) {
+                draw(*shown);
             }
         }
     };
@@ -504,18 +515,20 @@ Grip modulator_grip()
             diagram->accessor = &accessor;
             static_cast<void>(diagram->look());
 
-            Plan initial;
-            initial.area = { .min = { 0.F, -0.1F }, .max = { 0.1F, 0.F } };
-            initial.pixel = Pastelle::Metrics::of(view.surface()).pixel;
-            diagram->mapped = internal::atelier().create_element<Plan>(view.surface(),
-                [](const Plan& plan, std::vector<uint8_t>& out, Element& element) { draw_plan(plan, out, element); },
-                std::move(initial), Graphics::PrimitiveTopology::TRIANGLE_LIST);
-            const uint32_t id = diagram->mapped.element.id;
-            diagram->id = id;
+            auto& surface = view.surface();
+            const auto shape = [&surface](GeometryFn<Shapes> geometry, Graphics::PrimitiveTopology topology) {
+                auto made = internal::atelier().create_element<Shapes>(surface, std::move(geometry), Shapes {}, topology);
+                surface.layer().set_interactive(made.element.id, false);
+                return made;
+            };
+            diagram->boxes = shape(Geometry::tinted_boxes(Pastelle::Metrics::of(surface).pixel, 3.F), Graphics::PrimitiveTopology::TRIANGLE_LIST);
+            diagram->lines = shape(Geometry::tinted_lines(1.5F), Graphics::PrimitiveTopology::LINE_LIST);
+            const uint32_t id = diagram->boxes.element.id;
+            surface.layer().relate(id, diagram->lines.element.id);
             view.adopt(id);
             view.watch(id, [diagram] { diagram->follow(); });
 
-            auto node = Arranged::element(view.surface().layer_ptr(), id,
+            auto node = Arranged::element(surface.layer_ptr(), id,
                 { .pixels = { 0.F, diagram->rows() * view.row_pixels() }, .share = { 1.F, 0.F } },
                 [weak = std::weak_ptr<Diagram>(diagram)](const Kinesis::AABB2D& box) {
                     if (const auto held = weak.lock())
@@ -530,9 +543,7 @@ Grip modulator_grip()
 PresentOptions node_inspect_options()
 {
     auto options = inspect_options();
-    options.drawings = [output = shape_grip(3.F, 10.F, 2), diagram = modulator_grip()](const Accessor& value) {
-        return std::vector { value.as<Nodes::ModulatorTree>() ? diagram : output };
-    };
+    options.grips = [scrub = scrub_grip()](const Accessor&) { return std::vector { scrub }; };
     return options;
 }
 

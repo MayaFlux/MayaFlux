@@ -29,6 +29,14 @@ struct Note {
 };
 
 /**
+ * @struct Live
+ * @brief Marks a value that keeps changing, such as a signal, in its accessor's facets.
+ *
+ * shape_grip() reads such a list every other frame, and any other list every thirtieth.
+ */
+struct Live { };
+
+/**
  * @struct Grip
  * @brief A way to change one value on screen.
  *
@@ -84,7 +92,8 @@ struct PresentOptions {
      * The subtrees are the records, a row each, and the values of the first are
      * the columns, matched by name. Trees within a record are not shown. Only
      * table_rows records are made at once and the wheel moves through them. The
-     * tree's own values keep their rows above.
+     * tree's own values keep their rows above. A column is as wide as what it holds
+     * needs beside the others, and what does not fit its cell is cut.
      */
     std::function<bool(const AccessorTree&)> table;
 

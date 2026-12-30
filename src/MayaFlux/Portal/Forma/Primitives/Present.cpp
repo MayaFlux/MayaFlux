@@ -15,6 +15,7 @@
 #include "MayaFlux/Portal/Forma/Layer.hpp"
 #include "MayaFlux/Portal/Text/InkPress.hpp"
 #include "MayaFlux/Portal/Text/TypeFaceFoundry.hpp"
+#include "MayaFlux/Portal/Text/TypeSetter.hpp"
 
 namespace MayaFlux::Portal::Forma {
 
@@ -34,6 +35,23 @@ namespace {
             .render_bounds = dims,
             .budget_h = dims.y,
         };
+    }
+
+    constexpr float k_cell_gap = 12.F;
+    constexpr size_t k_measured_records = 64;
+
+    /** The room the numbers of a value may come to need, whatever they are now. */
+    float room_for_numbers(const Accessor& value)
+    {
+        const auto count = value.type == typeid(glm::vec4) ? 4U
+            : value.type == typeid(glm::vec3)              ? 3U
+            : value.type == typeid(glm::vec2)              ? 2U
+            : value.type == typeid(float) || value.type == typeid(double) ? 1U
+                                                                          : 0U;
+        std::string widest;
+        for (unsigned i = 0; i < count; ++i)
+            widest += i ? " -0.000" : "-0.000";
+        return Portal::Text::line_width(widest);
     }
 
     constexpr float k_trunk_thickness = 2.F;
@@ -301,8 +319,6 @@ std::shared_ptr<Arranged> Presented::build_table(AccessorTree& tree)
 
     const size_t shown = std::min<size_t>(std::max(m_options.table_rows, 1U), tree.trees.size());
     const auto first = std::make_shared<size_t>(0);
-    const float share = 1.F / static_cast<float>(columns.size() + 1);
-
     auto out = Arranged::group(column());
     out->claim.share = { 1.F, 0.F };
 
@@ -323,6 +339,16 @@ std::shared_ptr<Arranged> Presented::build_table(AccessorTree& tree)
         return text.empty() ? " " : text;
     };
 
+    std::vector<float> shares;
+    for (size_t index = 0; index <= columns.size(); ++index) {
+        float wide = index == 0 ? 0.F : Portal::Text::line_width(columns[index - 1]);
+        for (size_t record = 0; record < std::min(tree.trees.size(), k_measured_records); ++record)
+            wide = std::max<float>(wide, Portal::Text::line_width(index == 0 ? tree.trees[record].name : cell_text(record, columns[index - 1])));
+        if (index > 0)
+            wide = std::max<float>(wide, room_for_numbers(tree.trees.front().values[index - 1]));
+        shares.push_back(wide + k_cell_gap);
+    }
+
     for (size_t line = 0; line <= shown; ++line) {
         auto across = Arranged::group(Forma::row());
         across->claim.share = { 1.F, 0.F };
@@ -340,7 +366,7 @@ std::shared_ptr<Arranged> Presented::build_table(AccessorTree& tree)
 
             const uint32_t id = build_cell(
                 heading ? std::format("column {}", name) : std::format("cell {} {}", line - 1, name), content());
-            across->add(Arranged::element(m_surface.layer_ptr(), id, { .pixels = { 0.F, m_row_pixels }, .share = { share, 0.F } }));
+            across->add(Arranged::element(m_surface.layer_ptr(), id, { .pixels = { 0.F, m_row_pixels }, .share = { shares[index], 0.F } }));
 
             surface().ctx().on_scroll(id,
                 [first, shown, target = &tree, weak = weak_from_this()](uint32_t, glm::vec2, double, double dy) {
@@ -353,17 +379,15 @@ std::shared_ptr<Arranged> Presented::build_table(AccessorTree& tree)
                     if (const auto view = weak.lock(); view && view->m_options.scrolls && *first == before)
                         view->scroll(dy > 0.0 ? -k_wheel_rows : k_wheel_rows);
                 });
-            if (!heading) {
-                watch(id, [weak = weak_from_this(), id, content, seen = content()]() mutable {
-                    const auto view = weak.lock();
-                    std::string next = content();
-                    if (!view || next == seen)
-                        return;
-                    seen = std::move(next);
-                    if (auto* drawn = view->surface().layer().get(id))
-                        drawn->rewrite(seen);
-                });
-            }
+            watch(id, [weak = weak_from_this(), id, content] {
+                const auto view = weak.lock();
+                auto* drawn = view ? view->surface().layer().get(id) : nullptr;
+                if (!drawn || !drawn->visible)
+                    return;
+                const float room = 0.5F * view->box_of(id).width() * static_cast<float>(view->surface().extent().x) - k_cell_gap * 0.5F;
+                const std::string cut = Portal::Text::fit_line(content(), std::max(room, 0.F));
+                drawn->rewrite(cut.empty() ? " " : cut);
+            });
         }
         out->add(std::move(across));
     }

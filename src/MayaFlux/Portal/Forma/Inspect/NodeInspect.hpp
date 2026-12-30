@@ -56,11 +56,18 @@ private:
     uint64_t m_hook {};
 };
 
+/** @brief What a node puts out as a value of a tree, marked Live, so that any view that draws lists plots it as it runs. */
+[[nodiscard]] MAYAFLUX_API Accessor traced(const std::shared_ptr<Nodes::Node>& node, std::string name = "output");
+
 /** @brief What a modulator does to the node it modulates, in a word. */
 [[nodiscard]] MAYAFLUX_API std::string_view modulator_label(Nodes::ModulatorRole role);
 
 /**
  * @brief A node as a tree: its value, its output as NodeTrace records it, where it runs, and a tree for each modulator.
+ *
+ * A node that writes geometry, a texture or a dispatch for the GPU puts out no value: it has rows for
+ * what it holds instead, such as its topology or its size, and is neither run nor uploaded for them.
+ * Geometry has its vertex_members() as well.
  *
  * The node is held weakly. The tree goes stale when a modulator is added, replaced or removed. The
  * one accessor of a Nodes::ModulatorTree, there when the node has modulators, is drawn by modulator_grip().
@@ -80,7 +87,7 @@ private:
  */
 [[nodiscard]] MAYAFLUX_API Grip modulator_grip();
 
-/** @brief inspect_options(), with the traces read more often and modulators as a diagram. */
+/** @brief inspect_options(), with numbers that can be set scrubbed by a drag. */
 [[nodiscard]] MAYAFLUX_API PresentOptions node_inspect_options();
 
 } // namespace MayaFlux::Portal::Forma

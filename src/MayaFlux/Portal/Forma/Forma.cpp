@@ -404,7 +404,9 @@ PresentOptions inspect_options()
     options.scrollbar = true;
     options.notes = true;
     options.open = [](const AccessorTree&, uint32_t depth) { return depth < 2; };
-    options.drawings = [shape = shape_grip()](const Accessor&) { return std::vector { shape }; };
+    options.drawings = [shape = shape_grip(), signal = shape_grip(3.F, 10.F), diagram = modulator_grip()](const Accessor& value) {
+        return std::vector { value.as<Nodes::ModulatorTree>() ? diagram : value.facets.get<Live>() ? signal : shape };
+    };
     options.table = [](const AccessorTree& of) {
         return of.trees.size() > 4 && std::ranges::all_of(of.trees, [&of](const AccessorTree& record) {
             return record.trees.empty() && record.actions.empty()

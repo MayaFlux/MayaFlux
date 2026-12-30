@@ -336,6 +336,8 @@ MAYAFLUX_API void inspect_events();
 /**
  * @brief Open a window on a node: what it puts out as a live plot, its modulators as a diagram, and each of them below.
  *
+ * A node that writes for the GPU shows what it holds instead: its topology and its vertices as a table, or a texture's size.
+ *
  * Pressing a plot opens it large, where the wheel zooms and a middle drag pans. The node is not run for it and not
  * kept alive. The windows of several nodes of a type are numbered.
  * @return The view, or null for a null node or when Forma is not running.
@@ -360,7 +362,8 @@ MAYAFLUX_API void inspect(const std::shared_ptr<Vruta::Event>& ev, std::string_v
 /**
  * @brief The options inspect() shows a tree with, to change some of them and keep the rest.
  *
- * It scrolls, with a bar, and shows the Note of the value the pointer is over. Lists of numbers are drawn in their rows and open large when pressed. More than
+ * It scrolls, with a bar, and shows the Note of the value the pointer is over. Lists of numbers are drawn in their rows and open large when pressed, taller
+ * and read more often when they are Live, and the modulators of a node are a diagram. More than
  * four subtrees with the same values are a table. The tree and its subtrees start open, and what is below them closed.
  */
 [[nodiscard]] MAYAFLUX_API PresentOptions inspect_options();

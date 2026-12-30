@@ -1,6 +1,10 @@
 #pragma once
 #include "VertexLayout.hpp"
 
+namespace MayaFlux {
+struct AccessorTree;
+}
+
 namespace MayaFlux::Kakshya {
 
 /**
@@ -134,3 +138,48 @@ as_mesh_vertex_access(std::span<const DataVariant> channels,
     const VertexAccessConfig& config = {});
 
 } // namespace MayaFlux::Kakshya
+
+namespace MayaFlux {
+
+/**
+ * @brief Vertices as an AccessorTree, read only: a record for each, by the members of Kakshya::Vertex.
+ *
+ * @p read is asked for them each time, and nothing they are in is kept. The one member whose meaning
+ * depends on the vertex type has the name the layout gives it, such as size, thickness or weight. Vertices
+ * that are not the canonical 72 byte record have no records here.
+ *
+ * Of more than 256 there are 256 at a time, and the value "from vertex" moves along them. Include
+ * Accessor.hpp to use it.
+ *
+ * @code
+ * auto view = Portal::Forma::inspect(vertex_members(points));
+ * @endcode
+ *
+ * @param read The vertices now, or nothing when there are none to read.
+ */
+[[nodiscard]] MAYAFLUX_API AccessorTree vertex_members(
+    std::function<std::optional<Kakshya::VertexAccess>()> read, std::string name = "vertex data");
+
+/** @brief As above for whatever writes vertices, such as a geometry node or a graphics operator, held weakly. @return An AccessorTree. */
+template <typename Writer>
+    requires requires(const Writer& writer) {
+        { writer.get_vertex_data() } -> std::convertible_to<std::span<const uint8_t>>;
+        { writer.get_vertex_layout() } -> std::convertible_to<std::optional<Kakshya::VertexLayout>>;
+        { writer.get_vertex_count() } -> std::convertible_to<size_t>;
+    }
+[[nodiscard]] auto vertex_members(const std::shared_ptr<Writer>& writer, std::string name = "vertex data")
+{
+    return vertex_members(
+        [weak = std::weak_ptr<Writer>(writer)]() -> std::optional<Kakshya::VertexAccess> {
+            const auto held = weak.lock();
+            const std::optional<Kakshya::VertexLayout> layout = held ? std::optional<Kakshya::VertexLayout>(held->get_vertex_layout()) : std::nullopt;
+            if (!layout)
+                return std::nullopt;
+            const std::span<const uint8_t> bytes = held->get_vertex_data();
+            const size_t used = static_cast<size_t>(held->get_vertex_count()) * layout->stride_bytes;
+            return Kakshya::VertexAccess { .data_ptr = bytes.data(), .byte_count = std::min(used, bytes.size()), .layout = *layout };
+        },
+        std::move(name));
+}
+
+} // namespace MayaFlux

@@ -3,6 +3,7 @@
 #include "VertexFormats.hpp"
 
 #include "MayaFlux/Kakshya/Utils/DataUtils.hpp"
+#include "MayaFlux/Transitive/Facet/Accessor.hpp"
 
 namespace MayaFlux::Kakshya {
 
@@ -228,3 +229,126 @@ std::optional<VertexAccess> as_mesh_vertex_access(
 }
 
 } // namespace MayaFlux::Kakshya
+
+namespace MayaFlux {
+
+namespace {
+
+    using Kakshya::Vertex;
+    using Kakshya::VertexAccess;
+
+    constexpr size_t k_page = 256;
+    constexpr size_t k_step = 64;
+
+    /** The stretch of vertices the records are of, read once for all of them when the tree is refreshed. */
+    struct VertexPage {
+        std::function<std::optional<VertexAccess>()> read;
+        size_t first {};
+        std::optional<std::vector<Vertex>> held;
+        bool shaping {}; ///< The records are being made and take their shape from any vertex
+
+        static size_t count_of(const std::optional<VertexAccess>& access)
+        {
+            const bool canonical = access && access->data_ptr && access->layout.stride_bytes == sizeof(Vertex)
+                && access->layout.find_word_offset(Kakshya::DataModality::VERTEX_POSITIONS_3D) == 0U;
+            return canonical ? access->byte_count / sizeof(Vertex) : 0;
+        }
+
+        [[nodiscard]] std::vector<Vertex> copy(size_t from, size_t most) const
+        {
+            const auto access = read();
+            const size_t count = count_of(access);
+            std::vector<Vertex> out(from < count ? std::min(most, count - from) : 0);
+            if (!out.empty())
+                std::memcpy(out.data(), static_cast<const std::byte*>(access->data_ptr) + from * sizeof(Vertex), out.size() * sizeof(Vertex));
+            return out;
+        }
+
+        [[nodiscard]] std::optional<Vertex> at(size_t record) const
+        {
+            if (shaping)
+                return Vertex {};
+            if (held)
+                return record < held->size() ? std::optional((*held)[record]) : std::nullopt;
+            const auto one = copy(first + record, 1);
+            return one.empty() ? std::nullopt : std::optional(one.front());
+        }
+    };
+
+    /** All of a few, and otherwise in steps, so that a count that keeps changing seldom remakes the records. */
+    size_t records_for(size_t count)
+    {
+        return count <= k_step ? count : std::min(k_page, (count + k_step - 1) / k_step * k_step);
+    }
+
+    /** Show the numbers of a float or a vector to three digits, so that several fit a cell. */
+    template <typename... T>
+    void shorten(Accessor& value)
+    {
+        const auto show = [&value]<typename Held>(const Access<Held>* access) {
+            if (!access)
+                return;
+            value.set_codec(
+                [read = access->read] {
+                    const auto now = read();
+                    if (!now)
+                        return std::string {};
+                    if constexpr (std::is_same_v<Held, float>) {
+                        return std::format("{:.3g}", *now);
+                    } else {
+                        std::string out;
+                        for (glm::length_t i = 0; i < Held::length(); ++i)
+                            out += std::format("{}{:.3g}", i ? " " : "", (*now)[i]);
+                        return out;
+                    }
+                },
+                {});
+        };
+        (show(value.as<T>()), ...);
+    }
+
+    AccessorTree records_of(const std::shared_ptr<VertexPage>& page, std::string name)
+    {
+        AccessorTree out { .name = name };
+        const auto access = page->read();
+        const size_t records = records_for(VertexPage::count_of(access));
+        out.stale = [page, records] { return records_for(VertexPage::count_of(page->read())) != records; };
+        out.remake = [page, name = std::move(name)] { return records_of(page, name); };
+        out.sources.push_back({ .refresh = [page] { page->held = page->copy(page->first, k_page); },
+            .release = [page] { page->held.reset(); } });
+        if (records == 0)
+            return out;
+
+        if (records == k_page) {
+            out.add(accessor<uint32_t>([page]() -> std::optional<uint32_t> { return static_cast<uint32_t>(page->first); },
+                [page](const uint32_t& wanted) {
+                    const size_t count = VertexPage::count_of(page->read());
+                    page->first = std::min<size_t>(wanted, count - std::min(count, k_page));
+                },
+                "from vertex"));
+        }
+
+        const auto& fields = access->layout.attributes;
+        const auto varying = std::ranges::find(fields, offsetof(Vertex, scalar), &Kakshya::VertexAttributeLayout::offset_in_vertex);
+        page->shaping = true;
+        for (size_t record = 0; record < records; ++record) {
+            auto& vertex = out.trees.emplace_back(members(
+                Access<Vertex> { .read = [page, record] { return page->at(record); }, .write = {} }, std::format("+{}", record)));
+            for (auto& value : vertex.values) {
+                shorten<float, glm::vec2, glm::vec3, glm::vec4>(value);
+                if (value.key == FacetMember<&Vertex::scalar>::id() && varying != fields.end() && !varying->name.empty())
+                    value.name = varying->name;
+            }
+        }
+        page->shaping = false;
+        return out;
+    }
+
+}
+
+AccessorTree vertex_members(std::function<std::optional<VertexAccess>()> read, std::string name)
+{
+    return records_of(std::make_shared<VertexPage>(VertexPage { .read = std::move(read), .held = {} }), std::move(name));
+}
+
+} // namespace MayaFlux
