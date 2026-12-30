@@ -1,10 +1,11 @@
 #pragma once
 
+#include "MayaFlux/Portal/Forma/Forma.hpp"
 #include "MayaFlux/Transitive/Facet/Accessor.hpp"
 
 /**
  * @file Rows.hpp
- * @brief Values of a tree read from an object held weakly.
+ * @brief Values and actions of a tree on an object held weakly.
  */
 
 namespace MayaFlux::Portal::Forma::internal {
@@ -39,6 +40,20 @@ bool add_row(AccessorTree& tree, const std::shared_ptr<Base>& object, std::strin
         },
         {}, std::move(name)));
     return true;
+}
+
+/** @brief What opens a window on something, while it is there. */
+template <typename Source>
+AccessorAction opening(const std::shared_ptr<Source>& source)
+{
+    const std::weak_ptr<Source> weak = source;
+    return {
+        .name = "open",
+        .invoke = [weak] {
+            if (const auto held = weak.lock())
+                inspect(held); },
+        .enabled = [weak] { return !weak.expired(); },
+    };
 }
 
 } // namespace MayaFlux::Portal::Forma::internal

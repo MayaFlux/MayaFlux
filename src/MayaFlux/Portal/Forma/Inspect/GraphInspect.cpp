@@ -6,7 +6,6 @@
 
 #include "MayaFlux/Nodes/Network/NodeNetwork.hpp"
 #include "MayaFlux/Nodes/NodeGraphManager.hpp"
-#include "MayaFlux/Portal/Forma/Forma.hpp"
 #include "MayaFlux/Transitive/Reflect/EnumReflect.hpp"
 #include "MayaFlux/Transitive/Reflect/TypeInfo.hpp"
 
@@ -15,6 +14,7 @@ namespace MayaFlux::Portal::Forma {
 namespace {
 
     using internal::add_row;
+    using internal::opening;
     using Nodes::MAX_CHANNEL_COUNT;
     using Nodes::Node;
     using Nodes::NodeGraphManager;
@@ -48,20 +48,6 @@ namespace {
                 out += std::format(" at {:.2f}", source.get_routing_state().held[channel]);
         }
         return out.empty() ? "none" : out;
-    }
-
-    /** What opens a window on something, while it is there. */
-    template <typename Source>
-    AccessorAction opening(const std::shared_ptr<Source>& source)
-    {
-        const std::weak_ptr<Source> weak = source;
-        return {
-            .name = "open",
-            .invoke = [weak] {
-                if (const auto held = weak.lock())
-                    inspect(held); },
-            .enabled = [weak] { return !weak.expired(); },
-        };
     }
 
     /** A tree for each of @p sources, numbered where several are of one type. */

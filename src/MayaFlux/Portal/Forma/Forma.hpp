@@ -343,7 +343,9 @@ MAYAFLUX_API std::shared_ptr<Presented> inspect(const std::shared_ptr<Nodes::Nod
  * @brief Open a window on a buffer.
  *
  * An audio buffer has the block it holds as a live plot, and its default processor and those of its chain as a diagram, in the
- * order they run. A graphics buffer has its processors as rows.
+ * order they run. A graphics buffer has the diagram from the node or network that fills it to the windows and images it is
+ * drawn into, its RenderConfig with the names of its shaders, and the shaders that run on it, and opens the inspection of what
+ * fills it. Its vertices are read from the device where that does not show them.
  */
 MAYAFLUX_API void inspect(const std::shared_ptr<Buffers::Buffer>& buf);
 

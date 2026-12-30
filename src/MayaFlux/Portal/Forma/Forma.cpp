@@ -312,6 +312,10 @@ void inspect(const std::shared_ptr<Buffers::Buffer>& buf)
         inspect_object(buf, [&audio] { return buffer_tree(audio); }, {}, inspect_options(), k_inspect_node_w);
         return;
     }
+    if (const auto graphics = std::dynamic_pointer_cast<Buffers::VKBuffer>(buf)) {
+        inspect_object(buf, [&graphics] { return buffer_tree(graphics); }, {}, node_inspect_options(), k_inspect_node_w);
+        return;
+    }
     inspect_rows(buf, buf ? Reflect::short_dynamic_type_name(*buf) : "", [&buf](Surface& surface, LayoutCursor& cursor) {
         return std::make_shared<InspectResult>(internal::atelier().inspector().buffer(buf, surface, cursor));
     });

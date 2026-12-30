@@ -240,27 +240,32 @@ namespace {
     constexpr size_t k_page = 256;
     constexpr size_t k_step = 64;
 
+    bool canonical(const std::optional<VertexAccess>& access)
+    {
+        return access && access->layout.stride_bytes == sizeof(Vertex)
+            && access->layout.find_word_offset(Kakshya::DataModality::VERTEX_POSITIONS_3D) == 0U;
+    }
+
     /** The stretch of vertices the records are of, read once for all of them when the tree is refreshed. */
     struct VertexPage {
-        std::function<std::optional<VertexAccess>()> read;
+        std::function<std::optional<VertexAccess>(size_t, size_t)> read;
         size_t first {};
         std::optional<std::vector<Vertex>> held;
         bool shaping {}; ///< The records are being made and take their shape from any vertex
 
         static size_t count_of(const std::optional<VertexAccess>& access)
         {
-            const bool canonical = access && access->data_ptr && access->layout.stride_bytes == sizeof(Vertex)
-                && access->layout.find_word_offset(Kakshya::DataModality::VERTEX_POSITIONS_3D) == 0U;
-            return canonical ? access->byte_count / sizeof(Vertex) : 0;
+            return canonical(access) ? access->layout.vertex_count : 0;
         }
+
+        [[nodiscard]] size_t count() const { return count_of(read(0, 0)); }
 
         [[nodiscard]] std::vector<Vertex> copy(size_t from, size_t most) const
         {
-            const auto access = read();
-            const size_t count = count_of(access);
-            std::vector<Vertex> out(from < count ? std::min(most, count - from) : 0);
+            const auto access = read(from, most);
+            std::vector<Vertex> out(canonical(access) && access->data_ptr ? std::min(most, access->byte_count / sizeof(Vertex)) : 0);
             if (!out.empty())
-                std::memcpy(out.data(), static_cast<const std::byte*>(access->data_ptr) + from * sizeof(Vertex), out.size() * sizeof(Vertex));
+                std::memcpy(out.data(), access->data_ptr, out.size() * sizeof(Vertex));
             return out;
         }
 
@@ -307,13 +312,13 @@ namespace {
         (show(value.as<T>()), ...);
     }
 
-    AccessorTree records_of(const std::shared_ptr<VertexPage>& page, std::string name)
+    AccessorTree records_of(const std::shared_ptr<VertexPage>& page)
     {
-        AccessorTree out { .name = name };
-        const auto access = page->read();
+        AccessorTree out { .name = std::string(Reflect::short_type_name<Vertex>()) };
+        const auto access = page->read(0, 0);
         const size_t records = records_for(VertexPage::count_of(access));
-        out.stale = [page, records] { return records_for(VertexPage::count_of(page->read())) != records; };
-        out.remake = [page, name = std::move(name)] { return records_of(page, name); };
+        out.stale = [page, records] { return records_for(page->count()) != records; };
+        out.remake = [page] { return records_of(page); };
         out.sources.push_back({ .refresh = [page] { page->held = page->copy(page->first, k_page); },
             .release = [page] { page->held.reset(); } });
         if (records == 0)
@@ -321,11 +326,13 @@ namespace {
 
         if (records == k_page) {
             out.add(accessor<uint32_t>([page]() -> std::optional<uint32_t> { return static_cast<uint32_t>(page->first); },
-                [page](const uint32_t& wanted) {
-                    const size_t count = VertexPage::count_of(page->read());
-                    page->first = std::min<size_t>(wanted, count - std::min(count, k_page));
-                },
-                "from vertex"));
+                        [page](const uint32_t& wanted) {
+                            const size_t count = page->count();
+                            page->first = std::min<size_t>(wanted, count - std::min(count, k_page));
+                        },
+                        "from vertex"))
+                .key
+                = FacetMember<&VertexPage::first>::id();
         }
 
         const auto& fields = access->layout.attributes;
@@ -346,9 +353,25 @@ namespace {
 
 }
 
-AccessorTree vertex_members(std::function<std::optional<VertexAccess>()> read, std::string name)
+AccessorTree vertex_members(std::function<std::optional<VertexAccess>()> read)
 {
-    return records_of(std::make_shared<VertexPage>(VertexPage { .read = std::move(read), .held = {} }), std::move(name));
+    return vertex_members([read = std::move(read)](size_t first, size_t count) {
+        auto access = read();
+        if (!access)
+            return access;
+        const size_t whole = canonical(access) && access->data_ptr ? access->byte_count / sizeof(Vertex) : 0;
+        const size_t from = std::min(first, whole);
+        access->layout.vertex_count = static_cast<uint32_t>(whole);
+        access->byte_count = std::min(count, whole - from) * sizeof(Vertex);
+        if (whole > 0)
+            access->data_ptr = static_cast<const std::byte*>(access->data_ptr) + from * sizeof(Vertex);
+        return access;
+    });
+}
+
+AccessorTree vertex_members(std::function<std::optional<VertexAccess>(size_t, size_t)> read)
+{
+    return records_of(std::make_shared<VertexPage>(VertexPage { .read = std::move(read), .held = {} }));
 }
 
 } // namespace MayaFlux
