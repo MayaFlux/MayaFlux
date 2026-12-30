@@ -125,11 +125,14 @@ public:
     std::unordered_map<unsigned int, std::shared_ptr<RootNode>> get_all_channel_root_nodes(ProcessingToken token = ProcessingToken::AUDIO_RATE) const;
 
     /**
-     * @brief Every node added to a root of this manager and not removed since, once each, in no order
+     * @brief Every node added to a root of this manager and not removed since, once each, in the order they were added
      *
      * Has a node from the moment it is added, where get_nodes() has it once its root has run.
      */
     [[nodiscard]] std::vector<std::shared_ptr<Node>> get_registered_nodes() const;
+
+    /** @brief A number that is another one once a node or a network was added or removed. Read it from any thread. */
+    [[nodiscard]] uint64_t get_revision() const noexcept { return m_revision.load(std::memory_order_acquire); }
 
     /**
      * @brief Checks if a node is registered with this manager
@@ -305,6 +308,13 @@ public:
     [[nodiscard]] std::vector<std::shared_ptr<Network::NodeNetwork>> get_networks(ProcessingToken token, uint32_t channel = 0) const;
 
     /**
+     * @brief Get all networks for a specific token across all channels
+     * @param token Processing domain
+     * @return Vector of networks registered to this token
+     */
+    [[nodiscard]] std::vector<std::shared_ptr<Network::NodeNetwork>> get_all_networks(ProcessingToken token) const;
+
+    /**
      * @brief Get count of networks for a token
      */
     [[nodiscard]] size_t get_network_count(ProcessingToken token) const;
@@ -456,9 +466,15 @@ private:
     [[nodiscard]] double seconds_of_fade(uint32_t fade_samples) const;
 
     /**
-     * @brief Registry of all nodes by their string identifiers
+     * @brief Every registered node once, in the order they were added
+     *
+     * The audio thread reads it each block while other threads add to it.
      */
-    std::unordered_set<std::shared_ptr<Node>> m_node_registry;
+    Memory::SnapshotCell<std::vector<std::shared_ptr<Node>>> m_node_registry;
+
+    std::atomic<uint64_t> m_revision { 0 };
+
+    void mark_changed() noexcept { m_revision.fetch_add(1, std::memory_order_release); }
 
     /**
      * @brief Multi-modal map of processing tokens to their channel root nodes
@@ -598,12 +614,6 @@ private:
      */
     void normalize_sample(double& sample, uint32_t num_nodes);
 
-    /**
-     * @brief Get all networks for a specific token across all channels
-     * @param token Processing domain
-     * @return Vector of networks registered to this token
-     */
-    [[nodiscard]] std::vector<std::shared_ptr<Network::NodeNetwork>> get_all_networks(ProcessingToken token) const;
 
     /**
      * @brief Resets the processing state of audio networks for a token and channel
