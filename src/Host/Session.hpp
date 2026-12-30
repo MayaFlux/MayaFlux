@@ -124,6 +124,9 @@ MAYAFLUX_HOST_API void remove_eval_observer(ObserverId id);
 /**
  * @brief Evaluate a source file by including it.
  *
+ * A file that was edited since is read again, and one that was not is included as before. What it
+ * defines cannot be defined twice, so to evaluate a file again and again, keep it to statements.
+ *
  * The file is checked at call time. Before start_session the include is
  * staged and evaluated at start.
  *

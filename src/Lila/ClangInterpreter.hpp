@@ -100,7 +100,11 @@ public:
     EvalResult eval(const std::string& code);
 
     /**
-     * @brief Evaluates a code file by including it
+     * @brief Evaluates a code file by including it, with what it holds now
+     *
+     * One that has not changed since it was read is included as it was, so its include guard or
+     * pragma once applies. One that has is read again. Files it includes in turn are not.
+     *
      * @param filepath Path to the file to execute
      * @return EvalResult containing success, output, and error info
      */
@@ -191,6 +195,9 @@ private:
     std::string preprocess_code(const std::string& code);
     void extract_symbols_from_code(const std::string& code);
     void detect_system_includes();
+
+    /** @brief The name to include a file by, so that the interpreter sees what it holds now. */
+    std::string include_name(const std::string& filepath);
 };
 
 } // namespace Lila

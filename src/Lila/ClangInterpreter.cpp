@@ -22,6 +22,8 @@
 #include <clang/AST/DeclTemplate.h>
 #include <clang/AST/RecursiveASTVisitor.h>
 #include <clang/AST/Type.h>
+#include <clang/Basic/FileManager.h>
+#include <clang/Basic/SourceManager.h>
 #include <clang/Basic/Version.h>
 #include <clang/Frontend/CompilerInstance.h>
 #include <clang/Interpreter/IncrementalExecutor.h>
@@ -617,6 +619,14 @@ struct ClangInterpreter::Impl {
     std::unordered_map<std::string, void*> symbol_table;
     int eval_counter = 0;
     bool has_failed_input = false;
+
+    /** @brief A file read again after it changed, under a name of its own for each time. */
+    struct Reread {
+        std::string name;
+        size_t prefix {}; ///< Length of the line put before its text
+        unsigned times {};
+    };
+    std::unordered_map<std::string, Reread> reread;
 };
 
 ClangInterpreter::ClangInterpreter()
@@ -1017,8 +1027,45 @@ ClangInterpreter::EvalResult ClangInterpreter::eval_file(const std::string& file
 
     LILA_INFO(Emitter::INTERPRETER, std::string("Evaluating file: ") + filepath);
 
-    std::string code = "#include \"" + filepath + "\"\n";
-    return eval(code);
+    std::string name = filepath;
+    if (m_impl->interpreter) {
+        MayaFlux::Parallel::dispatch_main_sync([&] { name = include_name(filepath); });
+    }
+    return eval("#include \"" + name + "\"\n");
+}
+
+std::string ClangInterpreter::include_name(const std::string& filepath)
+{
+    std::ifstream in(filepath, std::ios::binary);
+    if (!in) {
+        return filepath;
+    }
+    const std::string text { std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>() };
+
+    auto& compiler = *m_impl->interpreter->getCompilerInstance();
+    auto& files = compiler.getFileManager();
+    auto& sources = compiler.getSourceManager();
+
+    const auto known = m_impl->reread.find(filepath);
+    const std::string current = known == m_impl->reread.end() ? filepath : known->second.name;
+    const size_t prefix = known == m_impl->reread.end() ? 0 : known->second.prefix;
+
+    if (const auto entry = files.getOptionalFileRef(current)) {
+        if (const auto held = sources.getMemoryBufferForFileOrNone(*entry);
+            held && held->getBuffer().drop_front(prefix) == llvm::StringRef(text)) {
+            return current;
+        }
+    }
+
+    auto& next = m_impl->reread[filepath];
+    const std::string line = "#line 1 \"" + filepath + "\"\n";
+    next.name = filepath + "#" + std::to_string(++next.times);
+    next.prefix = line.size();
+
+    auto buffer = llvm::MemoryBuffer::getMemBufferCopy(line + text, next.name);
+    const auto entry = files.getVirtualFileRef(next.name, static_cast<off_t>(buffer->getBufferSize()), 0);
+    sources.overrideFileContents(entry, std::move(buffer));
+    return next.name;
 }
 
 void* ClangInterpreter::get_symbol_address(const std::string& name)
