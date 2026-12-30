@@ -913,7 +913,7 @@ namespace detail {
 
     /**
      * An accessor of a numeric slot whose value type nothing declares, typed by
-     * what the slot holds now.
+     * what the slot holds now. Read only without a @p write.
      */
     template <typename Slot>
     [[nodiscard]] Accessor untyped_slot(std::function<std::optional<Slot>()> read,
@@ -924,17 +924,20 @@ namespace detail {
         const size_t width = now ? now->width() : 0;
 
         const auto typed = [&]<typename T>(std::type_identity<T>) {
+            std::function<void(const T&)> put;
+            if (write) {
+                put = [read, write](const T& value) {
+                    const auto slot = read();
+                    if (slot && !bound_to_source(*slot))
+                        write(Slot(value));
+                };
+            }
             return Accessor::make<T>(
                 [read]() -> std::optional<T> {
                     const auto slot = read();
                     return slot ? slot_value<T>(*slot) : std::nullopt;
                 },
-                [read, write](const T& value) {
-                    const auto slot = read();
-                    if (slot && !bound_to_source(*slot))
-                        write(Slot(value));
-                },
-                name);
+                std::move(put), name);
         };
 
         if (type && type->id == std::type_index(typeid(bool)))
