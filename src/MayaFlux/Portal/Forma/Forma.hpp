@@ -350,9 +350,14 @@ MAYAFLUX_API std::shared_ptr<Presented> inspect(const std::shared_ptr<Nodes::Nod
 MAYAFLUX_API void inspect(const std::shared_ptr<Buffers::Buffer>& buf);
 
 /**
- * @brief Open a dedicated window inspecting a NodeNetwork.
+ * @brief Open a window on a network: its last block and its elements' outputs as plots, and how it is joined together as diagrams.
+ *
+ * One diagram has the nodes and networks that feed it and its operators, in the order they run. Another has its elements
+ * and what they do to each other, such as coupled modes, a slot's children or a slot derived from others. Its controls
+ * are shown with what feeds them, and its operators have theirs and their vertices. The network is not run for it and not kept alive.
+ * @return The view, or null for a null network or when Forma is not running.
  */
-MAYAFLUX_API void inspect(const std::shared_ptr<Nodes::Network::NodeNetwork>& net);
+MAYAFLUX_API std::shared_ptr<Presented> inspect(const std::shared_ptr<Nodes::Network::NodeNetwork>& net);
 
 /**
  * @brief Open a dedicated window inspecting a single Event.
@@ -363,7 +368,7 @@ MAYAFLUX_API void inspect(const std::shared_ptr<Vruta::Event>& ev, std::string_v
  * @brief The options inspect() shows a tree with, to change some of them and keep the rest.
  *
  * It scrolls, with a bar, and shows the Note of the value the pointer is over. Lists of numbers are drawn in their rows and open large when pressed, taller
- * and read more often when they are Live, and the modulators of a node are a diagram. More than
+ * and read more often when they are Live, and a Diagram is drawn as one. More than
  * four subtrees with the same values are a table. The tree and its subtrees start open, and what is below them closed.
  */
 [[nodiscard]] MAYAFLUX_API PresentOptions inspect_options();

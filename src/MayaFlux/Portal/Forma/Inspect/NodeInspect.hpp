@@ -1,6 +1,6 @@
 #pragma once
 
-#include "MayaFlux/Portal/Forma/Primitives/Present.hpp"
+#include "MayaFlux/Portal/Forma/Primitives/Diagram.hpp"
 
 /**
  * @file NodeInspect.hpp
@@ -9,7 +9,6 @@
 
 namespace MayaFlux::Nodes {
 class Node;
-struct ModulatorTree;
 enum class ModulatorRole : uint8_t;
 }
 
@@ -69,8 +68,8 @@ private:
  * what it holds instead, such as its topology or its size, and is neither run nor uploaded for them.
  * Geometry has its vertex_members() as well.
  *
- * The node is held weakly. The tree goes stale when a modulator is added, replaced or removed. The
- * one accessor of a Nodes::ModulatorTree, there when the node has modulators, is drawn by modulator_grip().
+ * The node is held weakly. The tree goes stale when a modulator is added, replaced or removed. A
+ * node with modulators has them as a Diagram too.
  *
  * @code
  * auto view = present(node_tree(sine), surface, options);
@@ -79,13 +78,12 @@ private:
 [[nodiscard]] MAYAFLUX_API AccessorTree node_tree(const std::shared_ptr<Nodes::Node>& node);
 
 /**
- * @brief A node and all that modulates it as a diagram, for an accessor of a Nodes::ModulatorTree.
+ * @brief Add a node and all that modulates it to a diagram, joined by what each modulator does.
  *
- * A box for each node with what it puts out drawn in it, the node itself at the right and its
- * modulators left of it, joined by lines that name the role. A node used twice is one box. Give it
- * through PresentOptions::drawings. Places nothing for another accessor.
+ * Each draws what it puts out. A node used twice, or there already, is one box.
+ * @return The box of the node, which must not be null.
  */
-[[nodiscard]] MAYAFLUX_API Grip modulator_grip();
+MAYAFLUX_API size_t add_modulators(Diagram& diagram, const std::shared_ptr<Nodes::Node>& node);
 
 /** @brief inspect_options(), with numbers that can be set scrubbed by a drag. */
 [[nodiscard]] MAYAFLUX_API PresentOptions node_inspect_options();

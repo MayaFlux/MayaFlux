@@ -10,6 +10,7 @@
 #include "MayaFlux/Nodes/Network/NodeNetwork.hpp"
 
 #include "Inspect/Inspector.hpp"
+#include "Inspect/NetworkInspect.hpp"
 #include "Inspect/NodeInspect.hpp"
 #include "Primitives/Grips.hpp"
 
@@ -340,19 +341,34 @@ void inspect_events()
         result.group.header.header_id, [&result] { result.tap_all(); });
 }
 
-std::shared_ptr<Presented> inspect(const std::shared_ptr<Nodes::Node>& node)
-{
-    auto& atelier = internal::atelier();
-    if (!node || !atelier.is_initialized()) {
-        MF_WARN(Journal::Component::Portal, Journal::Context::API,
-            "Forma::inspect: {}", node ? "Portal::Forma is not running" : "there is no node");
-        return nullptr;
+namespace {
+
+    /** A window on the tree @p describe makes of @p object, named by its type. */
+    template <typename T>
+    std::shared_ptr<Presented> inspect_as(const std::shared_ptr<T>& object, AccessorTree (*describe)(const std::shared_ptr<T>&))
+    {
+        auto& atelier = internal::atelier();
+        if (!object || !atelier.is_initialized()) {
+            MF_WARN(Journal::Component::Portal, Journal::Context::API,
+                "Forma::inspect: {}", object ? "Portal::Forma is not running" : "there is nothing to inspect");
+            return nullptr;
+        }
+        const std::string title = atelier.free_title(Reflect::short_dynamic_type_name(*object));
+        g_inspect_surfaces.push_back(std::make_unique<Surface>(atelier.create_surface(
+            Core::WindowCreateInfo { .title = title, .width = k_inspect_node_w, .height = k_inspect_h }, title)));
+        return present(describe(object), *g_inspect_surfaces.back(), node_inspect_options());
     }
 
-    const std::string title = atelier.free_title(Reflect::short_dynamic_type_name(*node));
-    g_inspect_surfaces.push_back(std::make_unique<Surface>(atelier.create_surface(
-        Core::WindowCreateInfo { .title = title, .width = k_inspect_node_w, .height = k_inspect_h }, title)));
-    return present(node_tree(node), *g_inspect_surfaces.back(), node_inspect_options());
+}
+
+std::shared_ptr<Presented> inspect(const std::shared_ptr<Nodes::Node>& node)
+{
+    return inspect_as(node, &node_tree);
+}
+
+std::shared_ptr<Presented> inspect(const std::shared_ptr<Nodes::Network::NodeNetwork>& net)
+{
+    return inspect_as(net, &network_tree);
 }
 
 void inspect(const std::shared_ptr<Buffers::Buffer>& buf)
@@ -376,26 +392,6 @@ void inspect(const std::shared_ptr<Buffers::Buffer>& buf)
         result->group.header.header_id, [result] { result->tap_all(); });
 }
 
-void inspect(const std::shared_ptr<Nodes::Network::NodeNetwork>& net)
-{
-    auto& atelier = internal::atelier();
-
-    auto window = atelier.create_window(
-        Core::WindowCreateInfo { .title = "NodeNetwork", .width = k_inspect_w, .height = k_inspect_h });
-
-    auto [layer, ctx] = atelier.create_layer(window, "NodeNetwork");
-    g_inspect_surfaces.push_back(std::make_unique<Surface>(SurfaceConfig {
-        .window = std::move(window),
-        .layer = std::move(layer),
-        .ctx = std::move(ctx),
-    }));
-    auto& surface = *g_inspect_surfaces.back();
-    LayoutCursor cursor;
-    auto result = std::make_shared<InspectResult>(atelier.inspector().node_network(net, surface, cursor));
-    atelier.bridge().spawn_sync(surface.layer(),
-        result->group.header.header_id, [result] { result->tap_all(); });
-}
-
 PresentOptions inspect_options()
 {
     PresentOptions options;
@@ -404,8 +400,8 @@ PresentOptions inspect_options()
     options.scrollbar = true;
     options.notes = true;
     options.open = [](const AccessorTree&, uint32_t depth) { return depth < 2; };
-    options.drawings = [shape = shape_grip(), signal = shape_grip(3.F, 10.F), diagram = modulator_grip()](const Accessor& value) {
-        return std::vector { value.as<Nodes::ModulatorTree>() ? diagram : value.facets.get<Live>() ? signal : shape };
+    options.drawings = [shape = shape_grip(), signal = shape_grip(3.F, 10.F), diagram = diagram_grip()](const Accessor& value) {
+        return std::vector { value.as<Diagram>() ? diagram : value.facets.get<Live>() ? signal : shape };
     };
     options.table = [](const AccessorTree& of) {
         return of.trees.size() > 4 && std::ranges::all_of(of.trees, [&of](const AccessorTree& record) {
