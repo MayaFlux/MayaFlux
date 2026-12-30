@@ -314,9 +314,14 @@ MAYAFLUX_API void destroy(Surface& surface, uint32_t id);
 MAYAFLUX_API std::shared_ptr<Presented> inspect_node_graph();
 
 /**
- * @brief Open a window on the BufferManager, or show the one that is open.
+ * @brief Open a window on all buffers, or show the one that is open.
+ *
+ * It has one diagram of every buffer with what fills it, up to the channels it is sent to or the windows and images it is drawn
+ * into, and a list of them by token and channel, from which each opens in a window of its own. It follows what is added and
+ * removed. The buffers Forma draws with are left out.
+ * @return The view, or null when Forma is not running.
  */
-MAYAFLUX_API void inspect_buffers();
+MAYAFLUX_API std::shared_ptr<Presented> inspect_buffers();
 
 /**
  * @brief Open a window on the TaskScheduler, or show the one that is open.

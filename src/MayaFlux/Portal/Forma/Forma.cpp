@@ -285,11 +285,10 @@ plot(
 // Bridge
 // =============================================================================
 
-void inspect_buffers()
+std::shared_ptr<Presented> inspect_buffers()
 {
-    inspect_rows(internal::atelier().buffer_manager(), "BufferManager", [](Surface& surface, LayoutCursor& cursor) {
-        return kept(internal::atelier().inspector().buffer_manager(surface, cursor));
-    });
+    const auto& manager = internal::atelier().buffer_manager();
+    return inspect_object(manager, [&manager] { return buffers_tree(manager); }, {}, inspect_options(), k_inspect_node_w);
 }
 
 void inspect_scheduler()
@@ -309,7 +308,7 @@ void inspect_events()
 void inspect(const std::shared_ptr<Buffers::Buffer>& buf)
 {
     if (const auto audio = std::dynamic_pointer_cast<Buffers::AudioBuffer>(buf)) {
-        inspect_object(buf, [&audio] { return buffer_tree(audio); }, {}, inspect_options(), k_inspect_node_w);
+        inspect_object(buf, [&audio] { return buffer_tree(audio, internal::atelier().buffer_manager()); }, {}, inspect_options(), k_inspect_node_w);
         return;
     }
     if (const auto graphics = std::dynamic_pointer_cast<Buffers::VKBuffer>(buf)) {

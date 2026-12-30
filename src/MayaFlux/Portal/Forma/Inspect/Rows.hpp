@@ -42,6 +42,13 @@ bool add_row(AccessorTree& tree, const std::shared_ptr<Base>& object, std::strin
     return true;
 }
 
+/** @brief @p type, with a number from the second of a type on. */
+inline std::string numbered(std::map<std::string, size_t>& seen, const std::string& type)
+{
+    const size_t number = ++seen[type];
+    return number == 1 ? type : std::format("{} ({})", type, number);
+}
+
 /** @brief What opens a window on something, while it is there. */
 template <typename Source>
 AccessorAction opening(const std::shared_ptr<Source>& source)

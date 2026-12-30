@@ -2,15 +2,21 @@
 
 #include "Rows.hpp"
 
+#include "MayaFlux/Buffers/BufferManager.hpp"
 #include "MayaFlux/Buffers/BufferProcessingChain.hpp"
+#include "MayaFlux/Buffers/Forma/FormaBuffer.hpp"
 #include "MayaFlux/Buffers/Geometry/CompositeGeometryBuffer.hpp"
 #include "MayaFlux/Buffers/Geometry/ComputeMeshBuffer.hpp"
 #include "MayaFlux/Buffers/Geometry/GeometryBuffer.hpp"
 #include "MayaFlux/Buffers/Geometry/MeshBuffer.hpp"
 #include "MayaFlux/Buffers/Network/AssembledGeometryBuffer.hpp"
+#include "MayaFlux/Buffers/Input/InputAudioBuffer.hpp"
 #include "MayaFlux/Buffers/Network/InstanceNetworkBuffer.hpp"
 #include "MayaFlux/Buffers/Network/MeshNetworkBuffer.hpp"
+#include "MayaFlux/Buffers/Network/NetworkAudioBuffer.hpp"
 #include "MayaFlux/Buffers/Network/NetworkGeometryBuffer.hpp"
+#include "MayaFlux/Buffers/Node/NodeBuffer.hpp"
+#include "MayaFlux/Buffers/Root/MixProcessor.hpp"
 #include "MayaFlux/Buffers/Root/RootAudioBuffer.hpp"
 #include "MayaFlux/Buffers/Root/RootGraphicsBuffer.hpp"
 #include "MayaFlux/Buffers/Shaders/RenderProcessor.hpp"
@@ -28,31 +34,73 @@
 #include "MayaFlux/Portal/Graphics/ImageTarget.hpp"
 #include "MayaFlux/Registry/BackendRegistry.hpp"
 #include "MayaFlux/Registry/Service/BufferService.hpp"
+#include "MayaFlux/Transitive/Reflect/EnumReflect.hpp"
 #include "MayaFlux/Transitive/Reflect/TypeInfo.hpp"
 
 namespace MayaFlux::Portal::Forma {
 
 namespace {
 
+    using Buffers::BufferManager;
+    using Buffers::ProcessingToken;
+    using AudioPtr = std::shared_ptr<Buffers::AudioBuffer>;
+    using ManagerPtr = std::shared_ptr<BufferManager>;
+
+    std::vector<ProcessingToken> tokens_of(const BufferManager& manager)
+    {
+        auto tokens = manager.get_active_tokens();
+        std::ranges::sort(tokens);
+        return tokens;
+    }
+
+    bool sounds(ProcessingToken token) { return token == ProcessingToken::AUDIO_BACKEND || token == ProcessingToken::AUDIO_PARALLEL; }
+
+    /** The chain a manager runs on a channel, which is not the one the channel has itself. Null for a channel of another manager. */
+    std::shared_ptr<Buffers::BufferProcessingChain> chain_on(const ManagerPtr& manager, const std::shared_ptr<Buffers::Buffer>& root)
+    {
+        if (!manager)
+            return nullptr;
+        for (const auto token : tokens_of(*manager)) {
+            for (uint32_t channel = 0; sounds(token) && channel < manager->get_num_channels(token); ++channel) {
+                if (manager->get_root_audio_buffer(token, channel) == root)
+                    return manager->get_processing_chain(token, channel);
+            }
+        }
+        return nullptr;
+    }
+
     /** What runs on a buffer, as BufferManager::process_channel() and GraphicsBatchProcessor do it. */
-    std::vector<std::shared_ptr<Buffers::BufferProcessor>> processors_of(const std::shared_ptr<Buffers::Buffer>& buffer)
+    std::vector<std::shared_ptr<Buffers::BufferProcessor>> processors_of(const std::shared_ptr<Buffers::Buffer>& buffer, const ManagerPtr& manager = nullptr)
     {
         std::vector<std::shared_ptr<Buffers::BufferProcessor>> out;
         const auto add = [&out](std::shared_ptr<Buffers::BufferProcessor> processor) {
             if (processor)
                 out.push_back(std::move(processor));
         };
-        add(buffer->get_default_processor());
-        if (const auto chain = buffer->get_processing_chain()) {
-            const bool root = std::dynamic_pointer_cast<Buffers::RootAudioBuffer>(buffer) || std::dynamic_pointer_cast<Buffers::RootGraphicsBuffer>(buffer);
-            if (!root)
-                add(chain->get_preprocessor(buffer));
+        const auto add_listed = [&](const std::shared_ptr<Buffers::BufferProcessingChain>& chain) {
+            if (!chain)
+                return;
             for (const auto& processor : chain->get_processors(buffer))
                 add(processor);
+        };
+
+        add(buffer->get_default_processor());
+        const auto chain = buffer->get_processing_chain();
+        if (std::dynamic_pointer_cast<Buffers::RootAudioBuffer>(buffer)) {
+            if (const auto run = chain_on(manager, buffer)) {
+                add_listed(run);
+                add_listed(manager->get_global_processing_chain());
+            }
+        } else if (chain) {
+            const bool root = std::dynamic_pointer_cast<Buffers::RootGraphicsBuffer>(buffer) != nullptr;
+            if (!root)
+                add(chain->get_preprocessor(buffer));
+            add_listed(chain);
             if (!root)
                 add(chain->get_postprocessor(buffer));
-            add(chain->get_final_processor(buffer));
         }
+        if (chain)
+            add(chain->get_final_processor(buffer));
         return out;
     }
 
@@ -63,8 +111,8 @@ namespace {
     using BufferPtr = std::shared_ptr<Buffers::VKBuffer>;
     using Filling = std::variant<std::shared_ptr<Nodes::Node>, std::shared_ptr<Nodes::Network::NodeNetwork>>;
 
-    /** The nodes or networks whose data the default processor of a buffer uploads. */
-    std::vector<Filling> filled_by(const BufferPtr& buffer)
+    /** The nodes or networks whose data the default processor of a buffer takes. */
+    std::vector<Filling> filled_by(const std::shared_ptr<Buffers::Buffer>& buffer)
     {
         std::vector<Filling> out;
         const auto add = [&out](const auto& source) {
@@ -76,7 +124,11 @@ namespace {
                 out.emplace_back(std::shared_ptr<Nodes::Network::NodeNetwork>(source));
             }
         };
-        if (const auto geometry = std::dynamic_pointer_cast<Buffers::GeometryBuffer>(buffer)) {
+        if (const auto sounding = std::dynamic_pointer_cast<Buffers::NodeBuffer>(buffer)) {
+            add(sounding->get_node());
+        } else if (const auto network = std::dynamic_pointer_cast<Buffers::NetworkAudioBuffer>(buffer)) {
+            add(network->get_network());
+        } else if (const auto geometry = std::dynamic_pointer_cast<Buffers::GeometryBuffer>(buffer)) {
             add(geometry->get_geometry_node());
         } else if (const auto mesh = std::dynamic_pointer_cast<Buffers::MeshBuffer>(buffer)) {
             add(mesh->get_node());
@@ -97,6 +149,64 @@ namespace {
             }
         }
         return out;
+    }
+
+    /** A box for each of what fills a buffer. */
+    std::vector<size_t> add_filling(Diagram& diagram, const std::shared_ptr<Buffers::Buffer>& buffer)
+    {
+        std::vector<size_t> out;
+        for (const auto& source : filled_by(buffer)) {
+            out.push_back(std::visit([&diagram](const auto& held) {
+                return diagram.box({ .of = held.get(), .name = Reflect::short_dynamic_type_name(*held) });
+            },
+                source));
+        }
+        return out;
+    }
+
+    /** A tree for each of what fills a buffer, to open it from. */
+    void add_filling(AccessorTree& tree, const std::shared_ptr<Buffers::Buffer>& buffer)
+    {
+        for (const auto& source : filled_by(buffer)) {
+            std::visit([&tree](const auto& held) {
+                AccessorTree one { .name = Reflect::short_dynamic_type_name(*held), .key = held.get() };
+                one.add(internal::opening(held));
+                tree.trees.push_back(std::move(one));
+            },
+                source);
+        }
+    }
+
+    /**
+     * Call @p visit with each window and image a buffer is drawn into: what draws it, what it is and its type. The render
+     * processors have them before anything is drawn, and the buffer has any further window once it was.
+     */
+    template <typename Visit>
+    void each_destination(const BufferPtr& buffer, const Visit& visit)
+    {
+        std::set<std::pair<const void*, const void*>> told;
+        const auto tell = [&](const std::shared_ptr<Buffers::RenderProcessor>& by, const auto& into, std::string name) {
+            if (into && told.emplace(by.get(), into.get()).second)
+                visit(by.get(), static_cast<const void*>(into.get()), std::move(name));
+        };
+        const auto window_name = [](const std::shared_ptr<Core::Window>& window) { return Reflect::short_dynamic_type_name(window); };
+        const std::string image_name(Reflect::short_type_name<Graphics::ImageTarget>());
+
+        auto renderers = buffer->get_additional_render_processors();
+        if (auto primary = buffer->get_render_processor())
+            renderers.insert(renderers.begin(), std::move(primary));
+        for (const auto& render : renderers) {
+            const auto window = render->get_target_window();
+            tell(render, window, window_name(window));
+            for (const auto& image : render->get_target_images())
+                tell(render, image, image_name);
+        }
+        const auto windows = buffer->get_render_pipelines();
+        for (const auto& [id, window] : std::map(windows.begin(), windows.end()))
+            tell(buffer->get_render_processor(id), window, window_name(window));
+        const auto images = buffer->get_image_pipelines();
+        for (const auto& [id, image] : std::map(images.begin(), images.end()))
+            tell(buffer->get_render_processor(id), image, image_name);
     }
 
     /** Whether the vertices of a buffer are to be read from it, since nothing that fills it has them as they are. */
@@ -458,9 +568,146 @@ namespace {
         return out;
     }
 
+    // -------------------------------------------------------------------------
+    // All that a manager has
+    // -------------------------------------------------------------------------
+
+    constexpr size_t k_drawn_buffers = 64;
+    constexpr size_t k_listed_buffers = 256;
+
+    /** The buffers of a graphics token but for those of Forma, which every inspector adds to. */
+    std::vector<BufferPtr> drawn_on(const BufferManager& manager, ProcessingToken token)
+    {
+        auto buffers = manager.get_graphics_buffers(token);
+        std::erase_if(buffers, [](const BufferPtr& buffer) { return !buffer || std::dynamic_pointer_cast<Buffers::FormaBuffer>(buffer); });
+        return buffers;
+    }
+
+    /** The buffers of other channels that are mixed into this one. */
+    std::vector<AudioPtr> supplied_to(const ManagerPtr& manager, ProcessingToken token, uint32_t channel)
+    {
+        std::vector<AudioPtr> out;
+        const auto chain = manager->get_processing_chain(token, channel);
+        if (const auto mix = chain ? chain->get_processor<Buffers::MixProcessor>(manager->get_root_audio_buffer(token, channel)) : nullptr)
+            mix->each_source([&out](const AudioPtr& source) { out.push_back(source); });
+        return out;
+    }
+
+    /** The weight a buffer has on a channel while it is routed. */
+    std::string weight_said(const Buffers::AudioBuffer& buffer, uint32_t channel)
+    {
+        return buffer.needs_routing() && channel < Nodes::MAX_CHANNEL_COUNT
+            ? std::format("{:.2f}", buffer.get_routing_state().held[channel])
+            : std::string {};
+    }
+
+    std::string channel_name(uint32_t channel) { return std::format("channel {}", channel); }
+
+    std::function<std::vector<double>()> block_of(const AudioPtr& buffer)
+    {
+        return [weak = std::weak_ptr<const Buffers::AudioBuffer>(buffer)] {
+            const auto held = weak.lock();
+            return held ? held->get_data() : std::vector<double> {};
+        };
+    }
+
+    /** Everything a change of which makes another tree of the manager. */
+    std::vector<std::pair<const void*, size_t>> shape_of(const ManagerPtr& manager)
+    {
+        std::vector<std::pair<const void*, size_t>> out { { nullptr, manager->get_num_input_channels() } };
+        for (const auto token : tokens_of(*manager)) {
+            if (!sounds(token)) {
+                for (const auto& buffer : drawn_on(*manager, token))
+                    out.emplace_back(buffer.get(), static_cast<size_t>(token));
+                continue;
+            }
+            for (uint32_t channel = 0; channel < manager->get_num_channels(token); ++channel) {
+                const auto root = manager->get_root_audio_buffer(token, channel);
+                out.emplace_back(root.get(), channel);
+                for (const auto& child : root->get_child_buffers())
+                    out.emplace_back(child.get(), 0);
+                for (const auto& supplied : supplied_to(manager, token, channel))
+                    out.emplace_back(supplied.get(), 1);
+            }
+        }
+        return out;
+    }
+
+    AccessorTree channel_tree(const ManagerPtr& manager, ProcessingToken token, uint32_t channel)
+    {
+        const auto root = manager->get_root_audio_buffer(token, channel);
+        AccessorTree tree { .name = channel_name(channel), .key = root.get() };
+        internal::add_row<Buffers::RootAudioBuffer>(tree, root, "buffers", [](const Buffers::RootAudioBuffer& of) { return of.get_num_children(); });
+        tree.add(internal::opening(root));
+
+        std::map<std::string, size_t> seen;
+        const auto add = [&](const AudioPtr& buffer, bool supplied) {
+            if (!buffer || tree.trees.size() >= k_listed_buffers)
+                return;
+            AccessorTree one { .name = internal::numbered(seen, Reflect::short_dynamic_type_name(*buffer)), .key = buffer.get() };
+            internal::add_row<Buffers::AudioBuffer>(one, buffer, "sent", [channel, supplied](const Buffers::AudioBuffer& of) {
+                if (!supplied && of.is_internal_only())
+                    return std::string("no");
+                const std::string weight = weight_said(of, channel);
+                return weight.empty() ? std::string("whole") : "at " + weight;
+            });
+            if (supplied)
+                internal::add_row<Buffers::AudioBuffer>(one, buffer, "from", [](const Buffers::AudioBuffer& of) { return channel_name(of.get_channel_id()); });
+            one.add(internal::opening(buffer));
+            tree.trees.push_back(std::move(one));
+        };
+        for (const auto& child : root->get_child_buffers())
+            add(child, false);
+        for (const auto& supplied : supplied_to(manager, token, channel))
+            add(supplied, true);
+        return tree;
+    }
+
+    AccessorTree token_tree(const ManagerPtr& manager, ProcessingToken token)
+    {
+        AccessorTree tree { .name = std::string(Reflect::enum_to_string(token)) };
+        if (sounds(token)) {
+            for (uint32_t channel = 0; channel < manager->get_num_channels(token); ++channel)
+                tree.trees.push_back(channel_tree(manager, token, channel));
+            return tree;
+        }
+
+        std::map<std::string, size_t> seen;
+        for (const auto& buffer : drawn_on(*manager, token) | std::views::take(k_listed_buffers)) {
+            using Buffers::VKBuffer;
+            AccessorTree one { .name = internal::numbered(seen, Reflect::short_dynamic_type_name(*buffer)), .key = buffer.get() };
+            internal::add_row<VKBuffer>(one, buffer, "usage", [](const VKBuffer& of) { return of.get_usage(); });
+            internal::add_row<VKBuffer>(one, buffer, "bytes", [](const VKBuffer& of) { return of.get_size(); });
+            one.add(accessor<uint32_t>(
+                [weak = std::weak_ptr<VKBuffer>(buffer)]() -> std::optional<uint32_t> {
+                    const auto held = weak.lock();
+                    const auto layout = held ? layout_of(held) : std::nullopt;
+                    return layout ? std::optional(layout->vertex_count) : std::nullopt;
+                },
+                {}, "vertices"));
+            one.add(internal::opening(buffer));
+            tree.trees.push_back(std::move(one));
+        }
+        return tree;
+    }
+
+    AccessorTree input_tree(const ManagerPtr& manager)
+    {
+        AccessorTree tree { .name = "inputs" };
+        for (uint32_t channel = 0; channel < manager->get_num_input_channels(); ++channel) {
+            const auto input = manager->get_input_buffer(channel);
+            if (!input)
+                continue;
+            AccessorTree one { .name = channel_name(channel), .key = input.get() };
+            one.add(internal::opening(input));
+            tree.trees.push_back(std::move(one));
+        }
+        return tree;
+    }
+
 }
 
-Diagram buffer_diagram(const std::shared_ptr<Buffers::AudioBuffer>& buffer)
+Diagram buffer_diagram(const std::shared_ptr<Buffers::AudioBuffer>& buffer, const std::shared_ptr<Buffers::BufferManager>& manager)
 {
     Diagram diagram { .down = true };
     if (!buffer)
@@ -473,14 +720,14 @@ Diagram buffer_diagram(const std::shared_ptr<Buffers::AudioBuffer>& buffer)
             diagram.join(*before, box);
         before = box;
     };
-    const auto processors = processors_of(buffer);
+    const auto processors = processors_of(buffer, manager);
     for (size_t i = 0; i < processors.size(); ++i)
         next({ .of = processors[i].get(), .at = i, .name = Reflect::short_dynamic_type_name(*processors[i], '<') });
     next({ .of = buffer.get(), .name = Reflect::short_dynamic_type_name(*buffer) });
     return diagram;
 }
 
-AccessorTree buffer_tree(const std::shared_ptr<Buffers::AudioBuffer>& buffer)
+AccessorTree buffer_tree(const std::shared_ptr<Buffers::AudioBuffer>& buffer, const std::shared_ptr<Buffers::BufferManager>& manager)
 {
     if (!buffer)
         return {};
@@ -496,11 +743,12 @@ AccessorTree buffer_tree(const std::shared_ptr<Buffers::AudioBuffer>& buffer)
     block.facets.set(Live {});
     block.facets.set(ControlRange { .low = -1.0, .high = 1.0 });
     tree.add(accessor<Diagram>(
-        [weak]() -> std::optional<Diagram> {
+        [weak, on = std::weak_ptr<Buffers::BufferManager>(manager)]() -> std::optional<Diagram> {
             const auto held = weak.lock();
-            return held ? std::optional(buffer_diagram(held)) : std::nullopt;
+            return held ? std::optional(buffer_diagram(held, on.lock())) : std::nullopt;
         },
         {}, "chain"));
+    add_filling(tree, buffer);
     return tree;
 }
 
@@ -510,13 +758,7 @@ Diagram buffer_diagram(const std::shared_ptr<Buffers::VKBuffer>& buffer)
     if (!buffer)
         return diagram;
 
-    std::vector<size_t> before;
-    for (const auto& source : filled_by(buffer)) {
-        before.push_back(std::visit([&diagram](const auto& held) {
-            return diagram.box({ .of = held.get(), .name = Reflect::short_dynamic_type_name(*held) });
-        },
-            source));
-    }
+    std::vector<size_t> before = add_filling(diagram, buffer);
     const auto next = [&](Diagram::Box made) {
         const size_t box = diagram.box(std::move(made));
         for (const size_t from : before)
@@ -530,20 +772,10 @@ Diagram buffer_diagram(const std::shared_ptr<Buffers::VKBuffer>& buffer)
         placed.emplace(processors[i].get(), next({ .of = processors[i].get(), .at = i, .name = Reflect::short_dynamic_type_name(*processors[i], '<') }));
     const size_t whole = next({ .of = buffer.get(), .name = Reflect::short_dynamic_type_name(*buffer) });
 
-    const auto draw = [&](Buffers::RenderPipelineID id, const void* into, std::string name) {
-        const auto by = placed.find(buffer->get_render_processor(id).get());
+    each_destination(buffer, [&](const Buffers::RenderProcessor* render, const void* into, std::string name) {
+        const auto by = placed.find(render);
         diagram.join(by == placed.end() ? whole : by->second, diagram.box({ .of = into, .name = std::move(name) }));
-    };
-    const auto windows = buffer->get_render_pipelines();
-    for (const auto& [id, window] : std::map(windows.begin(), windows.end())) {
-        if (window)
-            draw(id, window.get(), Reflect::short_dynamic_type_name(*window));
-    }
-    const auto images = buffer->get_image_pipelines();
-    for (const auto& [id, image] : std::map(images.begin(), images.end())) {
-        if (image)
-            draw(id, image.get(), std::string(Reflect::short_type_name<Graphics::ImageTarget>()));
-    }
+    });
     return diagram;
 }
 
@@ -562,15 +794,7 @@ AccessorTree buffer_tree(const std::shared_ptr<Buffers::VKBuffer>& buffer)
         },
         {}, "chain"));
 
-    const auto filling = filled_by(buffer);
-    for (const auto& source : filling) {
-        std::visit([&tree](const auto& held) {
-            AccessorTree one { .name = Reflect::short_dynamic_type_name(*held), .key = held.get() };
-            one.add(internal::opening(held));
-            tree.trees.push_back(std::move(one));
-        },
-            source);
-    }
+    add_filling(tree, buffer);
     if (has_config(buffer))
         tree.trees.push_back(config_tree(buffer));
     AccessorTree chain { .name = std::string(Reflect::short_type_name<Buffers::BufferProcessingChain>()) };
@@ -578,7 +802,7 @@ AccessorTree buffer_tree(const std::shared_ptr<Buffers::VKBuffer>& buffer)
         chain.trees.push_back(shader_tree(buffer, shader));
     if (!chain.trees.empty())
         tree.trees.push_back(std::move(chain));
-    if (buffer->has_vertex_layout() && has_vertices_of_its_own(buffer, filling)) {
+    if (buffer->has_vertex_layout() && has_vertices_of_its_own(buffer, filled_by(buffer))) {
         tree.trees.push_back(vertex_members(
             [device = std::make_shared<DeviceVertices>(buffer)](size_t first, size_t count) { return device->read(first, count); }));
     }
@@ -588,6 +812,101 @@ AccessorTree buffer_tree(const std::shared_ptr<Buffers::VKBuffer>& buffer)
         return held && shape_of(held) != made_of;
     };
     tree.remake = [weak] { return buffer_tree(weak.lock()); };
+    return tree;
+}
+
+Diagram buffers_diagram(const std::shared_ptr<Buffers::BufferManager>& manager)
+{
+    Diagram diagram;
+    if (!manager)
+        return diagram;
+
+    std::map<const void*, size_t> drawn;
+    const auto box_of = [&](const std::shared_ptr<Buffers::Buffer>& buffer, std::function<std::vector<double>()> values) -> std::optional<size_t> {
+        if (const auto known = drawn.find(buffer.get()); known != drawn.end())
+            return known->second;
+        if (drawn.size() >= k_drawn_buffers)
+            return std::nullopt;
+        const size_t box = diagram.box({ .of = buffer.get(), .name = Reflect::short_dynamic_type_name(*buffer), .values = std::move(values) });
+        for (const size_t source : add_filling(diagram, buffer))
+            diagram.join(source, box);
+        drawn.emplace(buffer.get(), box);
+        return box;
+    };
+
+    for (const auto token : tokens_of(*manager)) {
+        if (!sounds(token)) {
+            for (const auto& buffer : drawn_on(*manager, token)) {
+                if (const auto box = box_of(buffer, {})) {
+                    each_destination(buffer, [&](const Buffers::RenderProcessor*, const void* into, std::string name) {
+                        diagram.join(*box, diagram.box({ .of = into, .name = std::move(name) }));
+                    });
+                }
+            }
+            continue;
+        }
+        for (uint32_t channel = 0; channel < manager->get_num_channels(token); ++channel) {
+            const auto root = manager->get_root_audio_buffer(token, channel);
+            const auto send = [&](const AudioPtr& buffer, std::string said) {
+                const auto box = buffer ? box_of(buffer, block_of(buffer)) : std::nullopt;
+                if (box)
+                    diagram.join(*box, diagram.box({ .of = root.get(), .name = channel_name(channel), .values = block_of(root) }), std::move(said));
+            };
+            for (const auto& child : root->get_child_buffers()) {
+                if (child)
+                    send(child, child->is_internal_only() ? "not sent" : weight_said(*child, channel));
+            }
+            for (const auto& supplied : supplied_to(manager, token, channel))
+                send(supplied, weight_said(*supplied, channel));
+        }
+    }
+    return diagram;
+}
+
+AccessorTree buffers_tree(const std::shared_ptr<Buffers::BufferManager>& manager)
+{
+    if (!manager)
+        return {};
+
+    const std::weak_ptr<Buffers::BufferManager> weak = manager;
+    AccessorTree tree { .name = std::string(Reflect::short_type_name<Buffers::BufferManager>()) };
+    tree.add(accessor<Diagram>(
+                 [weak]() -> std::optional<Diagram> {
+                     const auto held = weak.lock();
+                     return held ? std::optional(buffers_diagram(held)) : std::nullopt;
+                 },
+                 {}, "buffers"))
+        .set_codec(
+            [weak] {
+                const auto held = weak.lock();
+                if (!held)
+                    return std::string {};
+                size_t audio = 0;
+                size_t graphics = 0;
+                for (const auto token : tokens_of(*held)) {
+                    if (!sounds(token)) {
+                        graphics += drawn_on(*held, token).size();
+                        continue;
+                    }
+                    for (uint32_t channel = 0; channel < held->get_num_channels(token); ++channel)
+                        audio += held->get_root_audio_buffer(token, channel)->get_num_children();
+                }
+                return std::format("{} audio, {} graphics", audio, graphics);
+            },
+            {});
+
+    for (const auto token : tokens_of(*manager)) {
+        if (auto below = token_tree(manager, token); !below.trees.empty())
+            tree.trees.push_back(std::move(below));
+    }
+    if (auto inputs = input_tree(manager); !inputs.trees.empty())
+        tree.trees.push_back(std::move(inputs));
+
+    tree.stale = [weak, made_of = shape_of(manager)] {
+        const auto held = weak.lock();
+        return held && shape_of(held) != made_of;
+    };
+    tree.remake = [weak] { return buffers_tree(weak.lock()); };
     return tree;
 }
 

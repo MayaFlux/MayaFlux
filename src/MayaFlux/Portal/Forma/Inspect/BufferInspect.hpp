@@ -4,11 +4,12 @@
 
 /**
  * @file BufferInspect.hpp
- * @brief What a buffer holds, and what processes it as a diagram.
+ * @brief What a buffer holds, what processes it as a diagram, and all the buffers of a manager.
  */
 
 namespace MayaFlux::Buffers {
 class AudioBuffer;
+class BufferManager;
 class VKBuffer;
 }
 
@@ -18,15 +19,20 @@ namespace MayaFlux::Portal::Forma {
  * @brief The default processor of a buffer and those of its chain, in the order they run, down to the buffer.
  *
  * Each is a box by its type. A RootAudioBuffer runs no pre and no post processor, so it has none here.
+ *
+ * @param manager The manager whose channel the buffer is, if it is one: what was added to a channel, supplied to it or
+ *                added to all of them is on a chain the manager keeps.
  */
-[[nodiscard]] MAYAFLUX_API Diagram buffer_diagram(const std::shared_ptr<Buffers::AudioBuffer>& buffer);
+[[nodiscard]] MAYAFLUX_API Diagram buffer_diagram(
+    const std::shared_ptr<Buffers::AudioBuffer>& buffer, const std::shared_ptr<Buffers::BufferManager>& manager = nullptr);
 
 /**
  * @brief An audio buffer as a tree: the block it holds as bars from -1 to 1, and buffer_diagram().
  *
- * The buffer is not processed for it and is held weakly.
+ * The node of a NodeBuffer and the network of a NetworkAudioBuffer can be opened. The buffer is not processed for it and is held weakly.
  */
-[[nodiscard]] MAYAFLUX_API AccessorTree buffer_tree(const std::shared_ptr<Buffers::AudioBuffer>& buffer);
+[[nodiscard]] MAYAFLUX_API AccessorTree buffer_tree(
+    const std::shared_ptr<Buffers::AudioBuffer>& buffer, const std::shared_ptr<Buffers::BufferManager>& manager = nullptr);
 
 /**
  * @brief What fills a graphics buffer, its processors in the order they run, down to the buffer.
@@ -49,5 +55,21 @@ namespace MayaFlux::Portal::Forma {
  * The buffer is not processed for it and is held weakly.
  */
 [[nodiscard]] MAYAFLUX_API AccessorTree buffer_tree(const std::shared_ptr<Buffers::VKBuffer>& buffer);
+
+/**
+ * @brief Every buffer with what fills it, up to the channels it is sent to or the windows and images it is drawn into.
+ *
+ * A wire to a channel has the weight of the buffer there while it is routed, and says "not sent" for one that is left out of the
+ * sum. A buffer supplied to a channel is joined to it as well. The first 64 buffers only, and none of Forma's own.
+ */
+[[nodiscard]] MAYAFLUX_API Diagram buffers_diagram(const std::shared_ptr<Buffers::BufferManager>& manager);
+
+/**
+ * @brief A BufferManager as a tree: buffers_diagram(), the channels of each audio token with their buffers, the graphics buffers, and the inputs.
+ *
+ * Each has the action "open", which inspects it in a window of its own. The manager and its buffers are held weakly. The tree goes
+ * stale when a buffer is added, removed or supplied to a channel. The buffers of Forma are left out.
+ */
+[[nodiscard]] MAYAFLUX_API AccessorTree buffers_tree(const std::shared_ptr<Buffers::BufferManager>& manager);
 
 } // namespace MayaFlux::Portal::Forma

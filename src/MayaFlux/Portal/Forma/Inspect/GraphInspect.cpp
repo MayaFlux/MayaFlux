@@ -59,9 +59,7 @@ namespace {
         AccessorTree all { .name = std::string(name) };
         std::map<std::string, size_t> seen;
         for (const auto& source : sources | std::views::take(k_listed)) {
-            const std::string type = Reflect::short_dynamic_type_name(*source);
-            const size_t number = ++seen[type];
-            AccessorTree one { .name = number == 1 ? type : std::format("{} ({})", type, number) };
+            AccessorTree one { .name = internal::numbered(seen, Reflect::short_dynamic_type_name(*source)) };
             fill(one, source);
             add_row<Source>(one, source, "channels", [](Source& of) { return channels_said(of); });
             one.add(opening(source));
