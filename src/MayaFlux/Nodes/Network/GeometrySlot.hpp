@@ -57,4 +57,7 @@ struct GeometrySlot {
     bool dirty { true };
 };
 
+MF_DESCRIBE(GeometrySlot)
+
 } // namespace MayaFlux::Nodes::Network
+#include "GeometrySlot.describe.hpp"

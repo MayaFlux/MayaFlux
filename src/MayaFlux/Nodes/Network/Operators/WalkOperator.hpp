@@ -134,6 +134,9 @@ public:
 
     [[nodiscard]] std::string_view get_type_name() const override { return "Walk"; }
 
+    /** @brief Each step the table gives a weight. */
+    [[nodiscard]] std::vector<NetworkLink> get_links() const override;
+
     /** @brief Fills the controls whose value the walk holds outside the struct. */
     void read_controls(WalkControls& controls) const;
 

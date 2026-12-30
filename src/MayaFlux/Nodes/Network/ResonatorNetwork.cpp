@@ -609,4 +609,18 @@ std::unordered_map<std::string, std::string> ResonatorNetwork::get_metadata() co
     return meta;
 }
 
+std::vector<NetworkFeed> ResonatorNetwork::get_feeds() const
+{
+    auto feeds = NodeNetwork::get_feeds();
+    for (const auto& mapping : m_parameter_mappings)
+        feeds.push_back({ .member = control_called(mapping.param_name), .node = mapping.broadcast_source, .network = mapping.network_source, .element = {} });
+    if (m_exciter || m_network_exciter)
+        feeds.push_back({ .exciter = true, .node = m_network_exciter ? nullptr : m_exciter, .network = m_network_exciter, .element = {} });
+    for (size_t i = 0; i < m_resonators.size(); ++i) {
+        if (m_resonators[i].exciter)
+            feeds.push_back({ .exciter = true, .node = m_resonators[i].exciter, .network = {}, .element = i });
+    }
+    return feeds;
+}
+
 } // namespace MayaFlux::Nodes::Network

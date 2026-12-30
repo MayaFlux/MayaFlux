@@ -240,6 +240,9 @@ public:
 
     void set_operator(std::unique_ptr<NetworkOperator> op);
 
+    /** @brief Fills the empty controls with the values its operator has. */
+    void read_controls(PointCloudControls& controls) const;
+
     /**
      * @brief Say that the cloud's vertices' scalars are full widths in their positions'
      *        own units, which the buffer takes into RenderConfig::unit_extents where

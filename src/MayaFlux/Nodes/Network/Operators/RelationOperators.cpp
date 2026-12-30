@@ -258,4 +258,12 @@ std::span<const double> CombineOperator::get_output_block(size_t index) const
     return m_outputs[index].block();
 }
 
+std::vector<NetworkLink> DeriveOperator::get_links() const
+{
+    std::vector<NetworkLink> links;
+    for (const size_t input : m_inputs)
+        links.push_back({ .from = input, .to = m_target, .by = this });
+    return links;
+}
+
 } // namespace MayaFlux::Nodes::Network

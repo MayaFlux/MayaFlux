@@ -371,4 +371,13 @@ void* TopologyOperator::get_data_at(size_t /*global_index*/)
     return nullptr;
 }
 
+void TopologyOperator::read_controls(TopologyControls& controls) const
+{
+    observe_shared(controls.connection_radius, m_topologies, [](const auto& one) { return static_cast<double>(one->get_connection_radius()); });
+    observe_shared(controls.k_neighbors, m_topologies, [](const auto& one) { return static_cast<double>(one->get_k_neighbors()); });
+    observe_shared(controls.line_thickness, m_topologies, [](const auto& one) { return static_cast<double>(one->get_line_thickness()); });
+    observe_shared(controls.samples_per_segment, m_topologies, [](const auto& one) { return static_cast<double>(one->get_samples_per_segment()); });
+    observe_shared(controls.line_color, m_topologies, [](const auto& one) { return one->get_line_color(); });
+}
+
 } // namespace MayaFlux::Nodes::Network

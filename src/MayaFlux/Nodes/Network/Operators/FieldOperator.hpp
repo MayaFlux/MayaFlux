@@ -153,6 +153,9 @@ public:
     void set_parameter(std::string_view param, double value) override;
     [[nodiscard]] std::optional<double> query_state(std::string_view query) const override;
     [[nodiscard]] std::string_view get_type_name() const override { return "Field"; }
+
+    /** @brief How many fields are bound, to every target together. */
+    [[nodiscard]] size_t field_count() const;
     [[nodiscard]] size_t get_point_count() const override;
     [[nodiscard]] const char* get_vertex_type_name() const override;
 

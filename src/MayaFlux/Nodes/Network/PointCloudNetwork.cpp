@@ -474,4 +474,26 @@ std::shared_ptr<PointCloudNetwork> make_point_cloud_network(
     return network;
 }
 
+void PointCloudNetwork::read_controls(PointCloudControls& controls) const
+{
+    const auto show = [](Control& control, const Control& actual) {
+        if (!control.has_value() && !control.sourced() && actual.has_value())
+            control = actual;
+    };
+    if (const auto* topology = dynamic_cast<const TopologyOperator*>(m_operator.get())) {
+        const auto actual = topology->get();
+        show(controls.line_color, actual.line_color);
+        show(controls.connection_radius, actual.connection_radius);
+        show(controls.k_neighbors, actual.k_neighbors);
+        show(controls.line_thickness, actual.line_thickness);
+        show(controls.samples_per_segment, actual.samples_per_segment);
+    } else if (const auto* path = dynamic_cast<const PathOperator*>(m_operator.get())) {
+        const auto actual = path->get();
+        show(controls.line_color, actual.color);
+        show(controls.line_thickness, actual.thickness);
+        show(controls.samples_per_segment, actual.samples_per_segment);
+        show(controls.tension, actual.tension);
+    }
+}
+
 } // namespace MayaFlux::Nodes::Network

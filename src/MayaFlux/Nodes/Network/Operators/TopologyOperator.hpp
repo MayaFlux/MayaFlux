@@ -93,6 +93,9 @@ public:
     void set_parameter(std::string_view param, double value) override;
     [[nodiscard]] std::optional<double> query_state(std::string_view query) const override;
     [[nodiscard]] std::string_view get_type_name() const override { return "Topology"; }
+
+    /** @brief Fills the empty controls with what the topologies hold, where all have the same. */
+    void read_controls(TopologyControls& controls) const;
     [[nodiscard]] size_t get_point_count() const override;
 
     /**

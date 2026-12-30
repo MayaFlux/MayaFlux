@@ -1,6 +1,7 @@
 #pragma once
 
 #include "MayaFlux/Nodes/Node.hpp"
+#include "MayaFlux/Transitive/Facet/Accessor.hpp"
 #include "MayaFlux/Transitive/Facet/ControlValue.hpp"
 #include "MayaFlux/Transitive/Facet/ControlValueStore.hpp"
 
@@ -89,6 +90,12 @@ public:
 
     /** @brief True when a network feeds one value per element. */
     [[nodiscard]] bool per_element() const noexcept { return static_cast<bool>(m_network); }
+
+    /** @brief The node that feeds this control, or null. */
+    [[nodiscard]] const std::shared_ptr<Node>& node() const noexcept { return m_node; }
+
+    /** @brief The network that feeds this control, or null. */
+    [[nodiscard]] const std::shared_ptr<NodeNetwork>& network() const noexcept { return m_network; }
 
     /** @brief Node count of the source network, or 0 without one. */
     [[nodiscard]] size_t element_count() const;
@@ -188,5 +195,137 @@ private:
  * See ControlValueStore. Every member of the declared struct is a Control or a described struct of them.
  */
 using ControlStore = ControlValueStore<Control>;
+
+/**
+ * @brief Show in an empty control the value that all of @p elements have, for a read_controls() over several of them.
+ *
+ * Leaves a control that holds something as it is, and an empty one when there are no elements or they differ.
+ */
+template <typename Elements, typename Read>
+void observe_shared(Control& control, const Elements& elements, const Read& read)
+{
+    if (control.has_value() || control.sourced() || std::ranges::empty(elements))
+        return;
+    const auto first = read(*std::ranges::begin(elements));
+    if (std::ranges::all_of(elements, [&](const auto& element) { return read(element) == first; }))
+        control.observe(first);
+}
+
+class NetworkOperator;
+
+/**
+ * @struct NetworkFeed
+ * @brief One node or network that drives something of a network or an operator.
+ */
+struct NetworkFeed {
+    /** @brief FacetMember<&C::member>::id() of the control it drives, or null for what is not a control. */
+    const void* member {};
+    bool exciter {}; ///< It excites what it feeds and drives no control
+    std::shared_ptr<Node> node;
+    std::shared_ptr<NodeNetwork> network; ///< Set instead of node when a network drives it
+    std::optional<size_t> element; ///< The one element it drives, or none when it drives them all
+};
+
+/**
+ * @struct NetworkLink
+ * @brief One element of a network acting on another.
+ */
+struct NetworkLink {
+    size_t from {};
+    size_t to {};
+    double weight { 1.0 };
+    const NetworkOperator* by {}; ///< The operator that joins them, or null where the network itself does
+};
+
+namespace detail {
+
+    template <typename C>
+    void add_feeds(const C& controls, std::vector<NetworkFeed>& feeds)
+    {
+        std::apply(
+            [&](const auto&... member) {
+                (
+                    [&] {
+                        using Described = std::remove_cvref_t<decltype(member)>;
+                        using Value = typename Described::value_type;
+                        const auto& value = member.get(controls);
+                        if constexpr (std::same_as<Value, Control>) {
+                            if (value.node() || value.network())
+                                feeds.push_back({ .member = FacetMember<Described::pointer>::id(), .node = value.node(), .network = value.network(), .element = {} });
+                        } else if constexpr (!ControlSlot<Value>) {
+                            add_feeds(value, feeds);
+                        }
+                    }(),
+                    ...);
+            },
+            Reflect::Generated::Description<C>::members());
+    }
+
+    template <typename C>
+    [[nodiscard]] const void* control_called(std::string_view name)
+    {
+        const void* found = nullptr;
+        std::apply(
+            [&](const auto&... member) {
+                ((member.name == name ? void(found = FacetMember<std::remove_cvref_t<decltype(member)>::pointer>::id()) : void()), ...);
+            },
+            Reflect::Generated::Description<C>::members());
+        return found;
+    }
+
+}
+
+/**
+ * @class DescribedControls
+ * @brief What a host says of the struct of controls it declared, for those that do not know its type.
+ * @tparam Host NodeNetwork or NetworkOperator.
+ */
+template <typename Host>
+class DescribedControls {
+public:
+    /** @brief Finds the host again each time, or returns null once it is gone. */
+    using Find = std::function<std::shared_ptr<const Host>()>;
+
+    DescribedControls() = default;
+
+    /** @tparam Take Gives the controls of a host as its get() does. */
+    template <typename C, C (*Take)(const Host&)>
+    [[nodiscard]] static DescribedControls of()
+    {
+        DescribedControls out;
+        out.m_tree = [](const Find& find) {
+            const auto taken = std::make_shared<std::optional<C>>();
+            const auto take = [find]() -> std::optional<C> {
+                const auto host = find();
+                return host ? std::optional<C>(Take(*host)) : std::nullopt;
+            };
+            auto tree = members<C>(Access<C> { .read = [taken, take] { return *taken ? *taken : take(); }, .write = {} },
+                std::string(Reflect::short_type_name<C>()));
+            tree.sources.push_back({ .refresh = [taken, take] { *taken = take(); }, .release = [taken] { taken->reset(); } });
+            return tree;
+        };
+        out.m_feeds = [](const Host& host) {
+            std::vector<NetworkFeed> feeds;
+            detail::add_feeds(Take(host), feeds);
+            return feeds;
+        };
+        out.m_called = &detail::control_called<C>;
+        return out;
+    }
+
+    /** @brief The members of the struct with the values the host holds now, to read. Empty without a struct. */
+    [[nodiscard]] AccessorTree tree(const Find& find) const { return m_tree ? m_tree(find) : AccessorTree {}; }
+
+    /** @brief What feeds the controls. */
+    [[nodiscard]] std::vector<NetworkFeed> feeds(const Host& host) const { return m_feeds ? m_feeds(host) : std::vector<NetworkFeed> {}; }
+
+    /** @brief The control a parameter mapped by name reaches, or null. */
+    [[nodiscard]] const void* called(std::string_view name) const { return m_called ? m_called(name) : nullptr; }
+
+private:
+    AccessorTree (*m_tree)(const Find&) = nullptr;
+    std::vector<NetworkFeed> (*m_feeds)(const Host&) = nullptr;
+    const void* (*m_called)(std::string_view) = nullptr;
+};
 
 }

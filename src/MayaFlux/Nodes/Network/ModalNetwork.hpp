@@ -171,6 +171,8 @@ public:
 
     [[nodiscard]] std::unordered_map<std::string, std::string>
     get_metadata() const override;
+    [[nodiscard]] std::vector<NetworkFeed> get_feeds() const override;
+    [[nodiscard]] std::vector<NetworkLink> get_links() const override;
 
     [[nodiscard]] std::optional<std::span<const double>>
     get_node_audio_buffer(size_t index) const override;
@@ -287,6 +289,8 @@ public:
     }
 
     [[nodiscard]] ExciterType get_exciter_type() const { return m_exciter_type; }
+
+    [[nodiscard]] Spectrum get_spectrum() const { return m_spectrum; }
 
     //-------------------------------------------------------------------------
     // Spatial Excitation
@@ -474,6 +478,8 @@ private:
     void apply_one_to_one_parameter(ParameterKey param,
         const std::shared_ptr<NodeNetwork>& source);
 };
+
+MF_DESCRIBE(ModalNetwork::ModalNode)
 
 } // namespace MayaFlux::Nodes::Network
 #include "ModalNetwork.describe.hpp"

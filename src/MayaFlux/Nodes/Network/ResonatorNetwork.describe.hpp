@@ -23,6 +23,24 @@ struct Description<::MayaFlux::Nodes::Network::ResonatorControls> {
     }
 };
 
+template <>
+struct Description<::MayaFlux::Nodes::Network::ResonatorNetwork::ResonatorNode> {
+    static constexpr std::string_view name = "MayaFlux::Nodes::Network::ResonatorNetwork::ResonatorNode";
+
+    static constexpr auto members()
+    {
+        return std::tuple {
+            Member<&::MayaFlux::Nodes::Network::ResonatorNetwork::ResonatorNode::filter> { "filter" },
+            Member<&::MayaFlux::Nodes::Network::ResonatorNetwork::ResonatorNode::frequency> { "frequency" },
+            Member<&::MayaFlux::Nodes::Network::ResonatorNetwork::ResonatorNode::q> { "q" },
+            Member<&::MayaFlux::Nodes::Network::ResonatorNetwork::ResonatorNode::gain> { "gain" },
+            Member<&::MayaFlux::Nodes::Network::ResonatorNetwork::ResonatorNode::last_output> { "last_output" },
+            Member<&::MayaFlux::Nodes::Network::ResonatorNetwork::ResonatorNode::index> { "index" },
+            Member<&::MayaFlux::Nodes::Network::ResonatorNetwork::ResonatorNode::exciter> { "exciter" },
+        };
+    }
+};
+
 }
 
 #endif

@@ -384,6 +384,7 @@ public:
      * frequency/Q/gain entries keyed as "resonator_N_freq" etc.
      */
     [[nodiscard]] std::unordered_map<std::string, std::string> get_metadata() const override;
+    [[nodiscard]] std::vector<NetworkFeed> get_feeds() const override;
 
 private:
     //-------------------------------------------------------------------------
@@ -477,6 +478,8 @@ private:
 
     std::vector<ParameterMapping> m_parameter_mappings;
 };
+
+MF_DESCRIBE(ResonatorNetwork::ResonatorNode)
 
 } // namespace MayaFlux::Nodes::Network
 #include "ResonatorNetwork.describe.hpp"

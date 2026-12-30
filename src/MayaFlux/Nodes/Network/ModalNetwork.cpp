@@ -706,4 +706,20 @@ std::optional<std::span<const double>> ModalNetwork::get_node_audio_buffer(size_
     return std::span<const double>(m_node_buffers[index]);
 }
 
+std::vector<NetworkFeed> ModalNetwork::get_feeds() const
+{
+    auto feeds = NodeNetwork::get_feeds();
+    if (m_exciter_node)
+        feeds.push_back({ .exciter = true, .node = m_exciter_node, .network = {}, .element = {} });
+    return feeds;
+}
+
+std::vector<NetworkLink> ModalNetwork::get_links() const
+{
+    std::vector<NetworkLink> links;
+    for (const auto& [mode_a, mode_b, strength] : m_couplings)
+        links.push_back({ .from = std::min(mode_a, mode_b), .to = std::max(mode_a, mode_b), .weight = strength });
+    return links;
+}
+
 } // namespace MayaFlux::Nodes::Network

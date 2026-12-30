@@ -733,4 +733,12 @@ std::optional<std::span<const double>> WaveguideNetwork::get_node_audio_buffer(s
     return std::span<const double>(m_last_audio_buffer);
 }
 
+std::vector<NetworkFeed> WaveguideNetwork::get_feeds() const
+{
+    auto feeds = NodeNetwork::get_feeds();
+    if (m_exciter_node)
+        feeds.push_back({ .exciter = true, .node = m_exciter_node, .network = {}, .element = {} });
+    return feeds;
+}
+
 } // namespace MayaFlux::Nodes::Network

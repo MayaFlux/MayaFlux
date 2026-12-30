@@ -428,4 +428,11 @@ void* PathOperator::get_data_at(size_t /*global_index*/)
     return nullptr;
 }
 
+void PathOperator::read_controls(PathControls& controls) const
+{
+    observe_shared(controls.samples_per_segment, m_paths, [](const auto& path) { return static_cast<double>(path->get_samples_per_segment()); });
+    observe_shared(controls.thickness, m_paths, [](const auto& path) { return static_cast<double>(path->get_path_thickness()); });
+    observe_shared(controls.tension, m_paths, [](const auto& path) { return path->get_tension(); });
+}
+
 } // namespace MayaFlux::Nodes::Network

@@ -115,4 +115,7 @@ struct MeshSlot {
     std::function<Kakshya::MeshData(const Kakshya::MeshData&)> conform;
 };
 
+MF_DESCRIBE(MeshSlot)
+
 } // namespace MayaFlux::Nodes::Network
+#include "MeshSlot.describe.hpp"
