@@ -107,7 +107,7 @@ Any struct with `MF_DESCRIBE`, and any object that hosts controls, can be shown 
 auto view = Portal::Forma::inspect(config, "ScatterTransformerConfig");
 ```
 
-`inspect` opens a window and shows the tree: a header that folds each subtree, a row for each value with its name and current text, and a row for each action. Values are those of a `Mirrored`, so a host is read once a frame, a subtree whose container changed is rebuilt where it stands, and what you change on the screen is written back to the object.
+`inspect` opens a window and shows the tree: a header that folds each subtree, a row for each value with its name and current text, and a row for each action. It scrolls, draws a list of numbers in its row, lays more than four alike records out as a table, and shows the `Note` a value carries beside its row while the pointer is over it. `inspect_options()` gives those choices, to change some and keep the rest. Values are those of a `Mirrored`, so a host is read once a frame, a subtree whose container changed is rebuilt where it stands, and what you change on the screen is written back to the object.
 
 `present` is the same on a surface you already have, with every choice open:
 
@@ -117,6 +117,7 @@ options.grips = [](const Accessor& value) {
     return std::vector<Portal::Forma::Grip> { Portal::Forma::scrub_grip(), Portal::Forma::fader_grip() };
 };
 options.scrolls = true;
+options.scrollbar = true;
 auto view = Portal::Forma::present(controls(physics), surface, options);
 ```
 

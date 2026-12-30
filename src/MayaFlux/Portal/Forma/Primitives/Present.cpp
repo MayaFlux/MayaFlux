@@ -4,6 +4,7 @@
 #include "Geometry.hpp"
 
 #include "MayaFlux/Kakshya/NDData/VertexFormats.hpp"
+#include "MayaFlux/Portal/Forma/Pastelle/Dressing.hpp"
 #include "MayaFlux/Portal/Forma/Pastelle/Palette.hpp"
 #include "MayaFlux/Portal/Forma/Pastelle/Shapes.hpp"
 
@@ -22,6 +23,8 @@ namespace {
     constexpr float k_row_padding = 8.F;
     constexpr float k_row_fallback = 24.F;
     constexpr float k_wheel_rows = 3.F;
+    constexpr float k_bar_pixels = 8.F;
+    constexpr float k_bar_widest = 0.018F;
 
     Portal::Text::PressParams row_params(glm::uvec2 dims, const Pastelle::Palette& look)
     {
@@ -89,6 +92,9 @@ void Presented::build()
 {
     m_anchor = m_surface.layer().add(Element {}.with_name("presented").non_interactive()).id();
     m_values->tree().refresh();
+    if (m_options.notes)
+        show_notes();
+    m_scrollbar = Scrollbar(glm::mix(m_options.look.chosen_wash, m_options.look.chosen_edge, 0.5F));
     if (m_options.scrolls) {
         const uint32_t backdrop = m_surface.layer().add(Element {}.with_name("presented_scroll").with_bounds(m_options.area)).id();
         adopt(backdrop);
@@ -445,6 +451,7 @@ void Presented::tick()
     }
 
     draw_branches();
+    draw_scrollbar();
 
     for (const auto& row : m_rows) {
         auto* element = m_surface.layer().get(row.id);
@@ -454,6 +461,45 @@ void Presented::tick()
         const std::string value = row.accessor->text();
         element->rewrite(value.empty() ? row.accessor->name : row.accessor->name + ": " + value);
     }
+}
+
+void Presented::show_notes()
+{
+    m_options.hovered = [weak = weak_from_this(), also = std::move(m_options.hovered),
+                            tip = std::make_shared<Pastelle::Tip>(m_options.look)](const Accessor* value, const Kinesis::AABB2D& row) {
+        if (const auto view = weak.lock()) {
+            if (const auto* note = value ? value->facets.get<Note>() : nullptr) {
+                tip->show(view->m_surface, Pastelle::Metrics::of(view->m_surface), row, view->m_options.area, note->text);
+            } else {
+                tip->hide(view->m_surface);
+            }
+        }
+        if (also)
+            also(value, row);
+    };
+}
+
+void Presented::draw_scrollbar()
+{
+    if (!m_options.scrolls || !m_options.scrollbar)
+        return;
+
+    const auto extent = m_surface.extent();
+    const auto where = scrolled();
+    if (!where || extent.x == 0) {
+        m_scrollbar.hide(m_surface);
+        return;
+    }
+
+    const auto& area = m_options.area;
+    const float pixel = 2.F / static_cast<float>(extent.x);
+    const float left = area.max.x + pixel;
+    const Kinesis::AABB2D track { .min = { left, area.min.y },
+        .max = { left + std::min(k_bar_pixels * pixel, k_bar_widest), area.max.y } };
+    m_scrollbar.place(m_surface, track, *where, [weak = weak_from_this()](float at) {
+        if (const auto view = weak.lock())
+            view->scroll_to(at);
+    });
 }
 
 void Presented::arrange(const Kinesis::AABB2D& area)
@@ -583,6 +629,7 @@ void Presented::close()
     m_closed = true;
 
     m_values->close();
+    m_scrollbar.remove(m_surface);
     m_surface.destroy(m_anchor);
     m_branches.clear();
     m_rows.clear();

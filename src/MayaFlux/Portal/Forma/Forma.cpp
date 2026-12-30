@@ -10,6 +10,7 @@
 #include "MayaFlux/Nodes/Network/NodeNetwork.hpp"
 
 #include "Inspect/Inspector.hpp"
+#include "Primitives/Grips.hpp"
 
 #include "MayaFlux/Kakshya/Source/PlotContainer.hpp"
 
@@ -397,6 +398,24 @@ void inspect(const std::shared_ptr<Nodes::Network::NodeNetwork>& net)
     auto result = std::make_shared<InspectResult>(atelier.inspector().node_network(net, surface, cursor));
     atelier.bridge().spawn_sync(surface.layer(),
         result->group.header.header_id, [result] { result->tap_all(); });
+}
+
+PresentOptions inspect_options()
+{
+    PresentOptions options;
+    options.area = { .min = { -0.98F, -1.F }, .max = { 0.98F, 0.98F } };
+    options.scrolls = true;
+    options.scrollbar = true;
+    options.notes = true;
+    options.open = [](const AccessorTree&, uint32_t depth) { return depth < 2; };
+    options.drawings = [shape = shape_grip()](const Accessor&) { return std::vector { shape }; };
+    options.table = [](const AccessorTree& of) {
+        return of.trees.size() > 4 && std::ranges::all_of(of.trees, [&of](const AccessorTree& record) {
+            return record.trees.empty() && record.actions.empty()
+                && std::ranges::equal(record.values, of.trees.front().values, {}, &Accessor::name, &Accessor::name);
+        });
+    };
+    return options;
 }
 
 std::shared_ptr<Presented> inspect(AccessorTree tree, std::string_view title, PresentOptions options)

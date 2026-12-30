@@ -354,13 +354,21 @@ MAYAFLUX_API void inspect(const std::shared_ptr<Nodes::Network::NodeNetwork>& ne
 MAYAFLUX_API void inspect(const std::shared_ptr<Vruta::Event>& ev, std::string_view name = {});
 
 /**
+ * @brief The options inspect() shows a tree with, to change some of them and keep the rest.
+ *
+ * It scrolls, with a bar, and shows the Note of the value the pointer is over. Lists of numbers are drawn in their rows and open large when pressed. More than
+ * four subtrees with the same values are a table. The tree and its subtrees start open, and what is below them closed.
+ */
+[[nodiscard]] MAYAFLUX_API PresentOptions inspect_options();
+
+/**
  * @brief Open a window presenting a tree.
  * @param tree What to show.
  * @param title Window title, the tree's name when empty.
  * @param options As present() takes them, such as the grips to offer.
  * @return The view, or null when Forma is not running.
  */
-MAYAFLUX_API std::shared_ptr<Presented> inspect(AccessorTree tree, std::string_view title = {}, PresentOptions options = {});
+MAYAFLUX_API std::shared_ptr<Presented> inspect(AccessorTree tree, std::string_view title = {}, PresentOptions options = inspect_options());
 
 /**
  * @brief Open a window on any struct with MF_DESCRIBE, or any host of controls, with nothing registered.
@@ -373,7 +381,7 @@ template <typename T>
     requires(Reflect::Described<T> || ControlHost<T>)
     && (!std::derived_from<T, Nodes::Node>) && (!std::derived_from<T, Nodes::Network::NodeNetwork>)
     && (!std::derived_from<T, Buffers::Buffer>) && (!std::derived_from<T, Vruta::Event>)
-std::shared_ptr<Presented> inspect(const std::shared_ptr<T>& object, std::string_view title = {}, PresentOptions options = {})
+std::shared_ptr<Presented> inspect(const std::shared_ptr<T>& object, std::string_view title = {}, PresentOptions options = inspect_options())
 {
     if constexpr (ControlHost<T>) {
         return inspect(controls(object), title, std::move(options));
