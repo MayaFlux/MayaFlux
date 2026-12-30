@@ -48,6 +48,9 @@ struct Diagram {
     std::vector<Box> boxes;
     std::vector<Wire> wires;
 
+    /** @brief From the top down and not across, as for a long row of long names. */
+    bool down {};
+
     /** @brief Add a box unless there is one for the same thing. @return The index of the one there is. */
     MAYAFLUX_API size_t box(Box added);
 

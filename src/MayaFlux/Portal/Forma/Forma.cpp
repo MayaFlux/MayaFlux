@@ -9,6 +9,7 @@
 
 #include "MayaFlux/Nodes/Network/NodeNetwork.hpp"
 
+#include "Inspect/BufferInspect.hpp"
 #include "Inspect/GraphInspect.hpp"
 #include "Inspect/Inspector.hpp"
 #include "Inspect/NetworkInspect.hpp"
@@ -307,6 +308,10 @@ void inspect_events()
 
 void inspect(const std::shared_ptr<Buffers::Buffer>& buf)
 {
+    if (const auto audio = std::dynamic_pointer_cast<Buffers::AudioBuffer>(buf)) {
+        inspect_object(buf, [&audio] { return buffer_tree(audio); }, {}, inspect_options(), k_inspect_node_w);
+        return;
+    }
     inspect_rows(buf, buf ? Reflect::short_dynamic_type_name(*buf) : "", [&buf](Surface& surface, LayoutCursor& cursor) {
         return std::make_shared<InspectResult>(internal::atelier().inspector().buffer(buf, surface, cursor));
     });

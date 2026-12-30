@@ -26,7 +26,7 @@ void Diagram::join(size_t from, size_t to, std::string name)
 
 bool Diagram::same_shape(const Diagram& other) const
 {
-    return wires == other.wires && std::ranges::equal(boxes, other.boxes, [](const Box& one, const Box& two) {
+    return down == other.down && wires == other.wires && std::ranges::equal(boxes, other.boxes, [](const Box& one, const Box& two) {
         return one.of == two.of && one.at == two.at && one.name == two.name;
     });
 }
@@ -38,6 +38,8 @@ namespace {
     constexpr float k_apart_rows = 0.6F;
     constexpr float k_wire_rows = 1.2F; ///< From one named wire to the next where they arrive
     constexpr float k_gap_share = 0.28F;
+    constexpr float k_down_apart_rows = 1.4F; ///< Between two levels from the top down, for a name on the wire
+    constexpr float k_down_share = 0.72F; ///< Of its room a box takes from the top down, for wires to go round it
     constexpr size_t k_wire_steps = 12;
     constexpr uint32_t k_draw_every = 2;
     constexpr uint32_t k_look_every = 30;
@@ -64,7 +66,7 @@ namespace {
         struct Path {
             glm::vec2 from {};
             glm::vec2 to {};
-            float sag {}; ///< How far a wire that goes back passes below the boxes it joins
+            float sag {}; ///< How far a wire that goes back passes beside the boxes it joins
         };
 
         std::weak_ptr<Presented> view;
@@ -120,6 +122,11 @@ namespace {
         [[nodiscard]] float rows() const
         {
             std::map<size_t, float> tall;
+            if (diagram.down) {
+                for (size_t i = 0; i < spots.size(); ++i)
+                    tall[spots[i].column] = std::max<float>(tall[spots[i].column], rows_of(i) + k_down_apart_rows);
+                return std::max<float>(std::ranges::fold_left(tall | std::views::values, 0.F, std::plus {}), 1.F);
+            }
             for (size_t i = 0; i < spots.size(); ++i)
                 tall[spots[i].column] += rows_of(i) + k_apart_rows;
             return tall.empty() ? 1.F : std::ranges::max(tall | std::views::values);
@@ -145,22 +152,25 @@ namespace {
             const float share = area.width() / static_cast<float>(columns);
             const float gap = std::min<float>(std::max<float>(share * k_gap_share, named), share * 0.5F);
 
-            auto across = Arranged::group(row(gap));
+            const bool down = diagram.down;
+            auto levels = Arranged::group(down ? column() : row(gap));
             for (size_t i = columns; i-- > 0;) {
-                const auto lanes = across->add(Arranged::group(column()));
-                lanes->claim.share = { 1.F, 1.F };
+                const auto lanes = levels->add(Arranged::group(down ? row() : column()));
+                float tallest = 0.F;
                 for (size_t at = 0; at < spots.size(); ++at) {
-                    auto& spot = spots[at];
-                    if (spot.column != i)
+                    if (spots[at].column != i)
                         continue;
                     const float tall_rows = rows_of(at);
-                    lanes->add(Arranged::leaf({ .share = { 1.F, tall_rows + k_apart_rows } }, [&spot, tall = tall_rows * row_tall](const Kinesis::AABB2D& lane) {
+                    tallest = std::max<float>(tallest, tall_rows + k_down_apart_rows);
+                    lanes->add(Arranged::leaf({ .share = { 1.F, down ? 1.F : tall_rows + k_apart_rows } }, [&spot = spots[at], down, tall = tall_rows * row_tall](const Kinesis::AABB2D& lane) {
                         const float low = lane.center().y - 0.5F * tall;
-                        spot.box = { .min = { lane.min.x, low }, .max = { lane.max.x, low + tall } };
+                        const float half = 0.5F * lane.width() * (down ? k_down_share : 1.F);
+                        spot.box = { .min = { lane.center().x - half, low }, .max = { lane.center().x + half, low + tall } };
                     }));
                 }
+                lanes->claim.share = { 1.F, down ? tallest : 1.F };
             }
-            across->arrange({ .min = area.min + metrics.pad, .max = area.max - metrics.pad }, surface.extent());
+            levels->arrange({ .min = area.min + metrics.pad, .max = area.max - metrics.pad }, surface.extent());
 
             Shapes drawn;
             add_box(drawn, area, look.well);
@@ -179,11 +189,20 @@ namespace {
                 const auto& from = spots[one.from];
                 const auto& to = spots[one.to];
                 const auto arriving = static_cast<float>(std::ranges::count(diagram.wires, one.to, &Diagram::Wire::to));
-                const float down = ++arrived[one.to] / (arriving + 1.F);
+                const float along = ++arrived[one.to] / (arriving + 1.F);
+                const bool back = from.column <= to.column;
+                if (down) {
+                    paths.push_back({
+                        .from = { from.box.center().x, from.box.min.y },
+                        .to = { to.box.min.x + along * to.box.width(), to.box.max.y },
+                        .sag = back ? 0.55F * from.box.width() : 0.F,
+                    });
+                    continue;
+                }
                 paths.push_back({
                     .from = { from.box.max.x, from.box.center().y },
-                    .to = { to.box.min.x, to.box.max.y - down * to.box.height() },
-                    .sag = from.column > to.column ? 0.F : 0.5F * from.box.height() + 0.4F * k_apart_rows * row_tall,
+                    .to = { to.box.min.x, to.box.max.y - along * to.box.height() },
+                    .sag = back ? 0.5F * from.box.height() + 0.4F * k_apart_rows * row_tall : 0.F,
                 });
             }
 
@@ -206,7 +225,9 @@ namespace {
                 if (diagram.wires[i].name.empty())
                     continue;
                 const glm::vec2 end = paths[i].to;
-                say({ .min = { end.x - gap, end.y }, .max = { end.x, end.y + metrics.row } }, diagram.wires[i].name, look.faded);
+                const float left = down ? end.x : end.x - gap;
+                const float right = down ? std::min<float>(end.x + metrics.width_of(diagram.wires[i].name), area.max.x) : end.x;
+                say({ .min = { left, end.y }, .max = { right, end.y + metrics.row } }, diagram.wires[i].name, look.faded);
             }
             draw(*shown);
         }
@@ -226,7 +247,11 @@ namespace {
             for (const auto& [from, to, sag] : paths) {
                 const auto at = [&](size_t step) {
                     const float t = static_cast<float>(step) / static_cast<float>(k_wire_steps);
-                    return glm::vec2 { glm::mix(from.x, to.x, t), glm::mix(from.y, to.y, glm::smoothstep(0.F, 1.F, t)) - sag * glm::sin(glm::pi<float>() * t) };
+                    const float eased = glm::smoothstep(0.F, 1.F, t);
+                    const float round = sag * glm::sin(glm::pi<float>() * t);
+                    if (diagram.down)
+                        return glm::vec2 { glm::mix(from.x, to.x, eased) + round, glm::mix(from.y, to.y, t) };
+                    return glm::vec2 { glm::mix(from.x, to.x, t), glm::mix(from.y, to.y, eased) - round };
                 };
                 for (size_t step = 0; step < k_wire_steps; ++step)
                     add_line(drawn, at(step), at(step + 1), look.branch);

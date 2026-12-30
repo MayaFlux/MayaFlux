@@ -340,7 +340,10 @@ MAYAFLUX_API void inspect_events();
 MAYAFLUX_API std::shared_ptr<Presented> inspect(const std::shared_ptr<Nodes::Node>& node);
 
 /**
- * @brief Open a dedicated window inspecting a single Buffer and its processing chain.
+ * @brief Open a window on a buffer.
+ *
+ * An audio buffer has the block it holds as a live plot, and its default processor and those of its chain as a diagram, in the
+ * order they run. A graphics buffer has its processors as rows.
  */
 MAYAFLUX_API void inspect(const std::shared_ptr<Buffers::Buffer>& buf);
 
