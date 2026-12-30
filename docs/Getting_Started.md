@@ -567,11 +567,15 @@ No. MayaFlux compiles with Apple Clang from Xcode Command Line Tools. Homebrew L
 
 ### What is the minimum OS version?
 
-Weave-installed MayaFlux (currently 0.4.1) targets: Windows 10 version 1909+, Fedora 43, Ubuntu 25.10, macOS 15.
+MayaFlux installed with Weave needs one of these:
 
-Building from source targets a newer floor, since source currently tracks 0.5-dev: Windows 10 version 1909+, Fedora 44, Ubuntu 26.04 LTS, macOS 26 (Tahoe) on Apple Silicon (ARM64). See [`docs/Dev_Getting_Started.md`](Dev_Getting_Started.md) for the from-source requirement list.
+- Windows 10 22H2 (build 19045) or later, or Windows 11
+- Fedora 44 or later
+- Ubuntu 26.04 LTS or later
+- Arch Linux
+- macOS 26 (Tahoe) or later on Apple Silicon (ARM64)
 
-The Windows floor is set by MSVC 2022's own minimum supported OS. Win32 windowing, WinMM, and WASAPI all predate this by a wide margin and impose no additional constraint.
+Building from source has the same floor, except that Windows 10 version 1909 is enough. MSVC 2022's own minimum supported OS sets that one. Win32 windowing, WinMM, and WASAPI all predate it by a wide margin and impose no additional constraint. See [`docs/Dev_Getting_Started.md`](Dev_Getting_Started.md) for the from-source requirement list.
 
 ### Why is Intel macOS support removed?
 
