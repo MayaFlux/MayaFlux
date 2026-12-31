@@ -144,9 +144,12 @@ const auto result = second.read(back->graph.outputs().front());
 | Normalisation | `LayerNorm`, `GroupNorm`, `BatchNorm`, weight normalisation |
 | Functions | `relu`, `relu6`, `leaky_relu`, `prelu`, `elu`, `gelu`, `silu`, `hardswish`, `hardsigmoid`, `hardtanh`, `softplus`, `glu`, `sigmoid`, `tanh`, `softmax`, `log`, `exp`, `sqrt`, `rsqrt`, `square`, `pow` by a number, `reciprocal`, `abs`, `clamp` |
 | Arithmetic | `+`, `-`, `*`, `/`, `maximum` and `minimum` of tensors, weights and numbers, broadcast as in PyTorch, and in place |
-| Pooling and size | `max_pool2d`, `adaptive_avg_pool1d` and `adaptive_avg_pool2d` to 1, `mean`, bilinear and nearest `interpolate` by whole factors |
+| Products | `matmul`, `@`, `bmm` and `mm`, in batches that broadcast, so attention may be written out by hand |
+| Masks | `==`, `!=`, `<`, `<=`, `>`, `>=`, `&`, `\|`, `~`, `masked_fill`, `where`, and masks made in `forward` with `ones`, `zeros`, `full`, `arange`, `tril` and `triu`, at the length of the input |
+| Sums | `sum`, `mean`, `amax`, `amin` over any axes |
+| Pooling and size | `max_pool2d`, `adaptive_avg_pool1d` and `adaptive_avg_pool2d` to 1, bilinear and nearest `interpolate` by whole factors |
 | Padding | `pad` with a number, `reflect`, `replicate` and `circular`, over any axes |
-| Shape | `view`, `reshape`, `flatten`, `transpose`, `permute`, `squeeze`, `unsqueeze`, `cat`, `chunk`, `split`, slices and single indices |
+| Shape | `view`, `reshape`, `flatten`, `transpose`, `permute`, `squeeze`, `unsqueeze`, `expand`, `cat`, `chunk`, `split`, slices and single indices |
 
 Everything runs in float32. Weights of another element type are converted.
 
@@ -435,7 +438,7 @@ All are in `Yantra::TensorKernels`, and their fields are described in `Yantra/In
 | `AttentionMix` | scores and values | | `[..., heads * width, queries]` |
 | `DeformAttention` | values, offsets, scores and references | | `[heads * width, queries]` |
 | `Add` | two of one shape | | the same shape |
-| `Combine` | two whose extents agree or are 1, lined up at the last axis | | their sum, difference, product, quotient, larger or smaller |
+| `Combine` | two whose extents agree or are 1, lined up at the last axis | | their sum, difference, product, quotient, larger or smaller, 1 or 0 for a comparison, or the first with a number put where the second is not 0 |
 | `Map` | any | | `function(scale * x + shift)`, with any `Activation`. Some read `first` and `second`, such as the slope of a leaky ReLU or the bounds of a clamp |
 | `Pad` | any | | one axis made longer at either end: a number, mirrored, held or wrapped around |
 | `Reduce` | any | | sum, mean, largest or smallest along an axis, which is dropped |
@@ -443,9 +446,10 @@ All are in `Yantra::TensorKernels`, and their fields are described in `Yantra/In
 | `MaxPool`, `PixelShuffle`, `Resize` | `[..., channels, height, width]` | | the same order |
 | `Concat`, `Slice` | any | | joined along an axis, or a run of one. Given a second value, a `Slice` is as long as that value is along `like` |
 | `Constant` | none | one | the weight, as a value |
+| `Positions` | any | | 0, 1, 2 and on, as many as the value is long along `like` |
 | `Columns` | `[rows, columns]` | | chosen columns, gathered at a stride or repeated |
 | `Permute` | up to four axes | | the axes in another order |
-| `Reshape` | any | | the same memory under another shape. One extent may be 0 for the rest |
+| `Reshape` | any | | the same memory under another shape. One extent may be 0 for the rest, and any may be `Reshape::as_axis(i)`, the input's own |
 
 `Conv1d`, `GroupedConv1d`, `Conv2d` and `Linear` take ReLU, sigmoid or GELU as their `activation`, which runs in the same kernel.
 
