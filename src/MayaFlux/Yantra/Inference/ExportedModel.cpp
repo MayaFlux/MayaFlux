@@ -1803,6 +1803,31 @@ namespace {
                     .groups = groups, .stride = arguments.one("stride", 2, 1), .pad = arguments.one("padding", 2, 0), .dilation = arguments.one("dilation", 2, 1) });
         }
 
+        template <size_t Axes>
+        void conv_transpose(const ExportedNode& node, Arguments& arguments)
+        {
+            const auto shape = sizes_of(input(arguments, "weight").shape);
+            const uint32_t groups = narrow(static_cast<uint64_t>(arguments.whole("groups", 1)));
+            const auto strides = arguments.each("stride", Axes, 1);
+            const auto pads = arguments.each("padding", Axes, 0);
+            const auto dilations = arguments.each("dilation", Axes, 1);
+            const auto extras = arguments.each("output_padding", Axes, 0);
+            const auto axis = [&](size_t i) {
+                const auto number = [&](const std::vector<int64_t>& of) { return narrow(static_cast<uint64_t>(of[i])); };
+                return ConvTranspose::Axis { .kernel = narrow(shape[2 + i]), .stride = number(strides), .pad = number(pads), .dilation = number(dilations), .extra = number(extras) };
+            };
+            ConvTranspose layer { .c_in = narrow(shape[0]), .c_out = narrow(shape[1]) * groups, .groups = groups, .width = axis(Axes - 1) };
+            if constexpr (Axes == 2) {
+                layer.height = axis(0);
+            }
+            const Held of = whole_batch(live(input(arguments, "input")), shape.size());
+            std::vector<Weight> weights { weight(input(arguments, "weight"), shape) };
+            if (const auto bias = optional(arguments, "bias")) {
+                weights.push_back(weight(*bias, { layer.c_out }));
+            }
+            give(node, spatial(node, of, m_model.graph.add(layer, { shaped(of, of.shape) }, std::move(weights))));
+        }
+
         void convolve(const ExportedNode& node, Arguments& arguments, const std::vector<uint64_t>& shape, InferenceGraph::Layer layer)
         {
             const Held of = whole_batch(live(input(arguments, "input")), shape.size());
@@ -1884,27 +1909,76 @@ namespace {
 
         void reduce(const ExportedNode& node, Arguments& arguments, const Reduce& layer)
         {
-            Held of = live(input(arguments, "self"));
+            const Held of = live(input(arguments, "self"));
             arguments.ignore({ "dtype" });
-            const auto* dims = arguments.as<std::vector<ExportedInt>>("dim");
+            const Order axes = axes_of(arguments, of);
+            give(node, dropped(over(of, axes, layer), axes, arguments));
+        }
+
+        /** The axes an argument names, all of them when it names none, the last first. */
+        [[nodiscard]] static Order axes_of(Arguments& arguments, const Held& of)
+        {
             Order axes;
-            if (!dims || dims->empty()) {
+            for (const int64_t axis : arguments.all("dim")) {
+                axes.push_back(axis_of(axis, of.shape.size()));
+            }
+            if (axes.empty()) {
                 axes = counted(of.shape.size());
-            } else {
-                for (const auto& dim : *dims) {
-                    axes.push_back(axis_of(dim.value, of.shape.size()));
-                }
             }
             std::ranges::sort(axes, std::ranges::greater {});
+            return axes;
+        }
+
+        [[nodiscard]] Held over(Held of, const Order& axes, const Reduce& layer)
+        {
             for (const size_t axis : axes) {
                 of = reduced(std::move(of), axis, layer);
             }
+            return of;
+        }
+
+        [[nodiscard]] static Held dropped(Held of, const Order& axes, Arguments& arguments)
+        {
             if (!arguments.flag("keepdim", false)) {
                 for (const size_t axis : axes) {
                     of = without(std::move(of), axis);
                 }
             }
-            give(node, std::move(of));
+            return of;
+        }
+
+        /** The variance over axes, or its root: squares of what is left without the mean, over their count less a correction. */
+        template <bool Root>
+        void variance(const ExportedNode& node, Arguments& arguments)
+        {
+            const Held of = live(input(arguments, "self"));
+            const Order axes = axes_of(arguments, of);
+            const double correction = arguments.number("correction", arguments.flag("unbiased", true) ? 1.0 : 0.0);
+            const Held apart = combined(of, over(of, axes, Reduce { .mean = true }), Arithmetic::Subtract);
+            Held out = over(mapped(apart, Map { .function = Activation::Power, .first = 2.0F }), axes, Reduce {});
+
+            double fixed = 1.0;
+            std::optional<Held> counted_out;
+            for (const size_t axis : axes) {
+                if (!of.shape[axis].free) {
+                    fixed *= static_cast<double>(of.shape[axis].size);
+                    continue;
+                }
+                const Held ones = mapped(positions(of, axis), Map { .scale = 0.0F, .shift = 1.0F });
+                const Held length = reduced(ones, 0, Reduce {});
+                counted_out = counted_out ? combined(*counted_out, length, Arithmetic::Multiply) : length;
+            }
+            if (counted_out) {
+                out = combined(out, mapped(*counted_out, Map { .scale = static_cast<float>(fixed), .shift = static_cast<float>(-correction) }), Arithmetic::Divide);
+            } else if (fixed > correction) {
+                out = mapped(out, Map { .scale = static_cast<float>(1.0 / (fixed - correction)) });
+            } else {
+                throw Unsupported("it spreads fewer elements than it corrects for");
+            }
+            if (Root) {
+                out = mapped(out, Map { .function = Activation::Sqrt });
+            }
+            give(node, dropped(std::move(out), axes, arguments));
         }
 
         template <size_t Axes>
@@ -2315,6 +2389,8 @@ namespace {
                 { "linear.default", &T::linear },
                 { "conv1d.default", &T::conv1d },
                 { "conv2d.default", &T::conv2d },
+                { "conv_transpose1d.default", &T::conv_transpose<1> },
+                { "conv_transpose2d.input", &T::conv_transpose<2> },
                 { "max_pool2d.default", &T::max_pool },
                 { "upsample_bilinear2d.vec", &T::resize<false> },
                 { "upsample_nearest2d.vec", &T::resize<true> },
@@ -2332,6 +2408,12 @@ namespace {
                 { "mm.default", &T::matmul },
                 { "sum.default", &T::gather<Portal::Graphics::KernelOp::Sum> },
                 { "sum.dim_IntList", &T::gather<Portal::Graphics::KernelOp::Sum> },
+                { "std.default", &T::variance<true> },
+                { "std.dim", &T::variance<true> },
+                { "std.correction", &T::variance<true> },
+                { "var.default", &T::variance<false> },
+                { "var.dim", &T::variance<false> },
+                { "var.correction", &T::variance<false> },
                 { "amax.default", &T::gather<Portal::Graphics::KernelOp::Max> },
                 { "amin.default", &T::gather<Portal::Graphics::KernelOp::Min> },
                 { "eq.Scalar", &T::compare<Arithmetic::Equal> },
