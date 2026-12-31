@@ -238,7 +238,7 @@ public:
             reset();
         }
         const std::vector<float> taken(samples.begin(), samples.end());
-        const size_t frames = this->network().record(taken);
+        const size_t frames = this->model().record(taken);
         hear(taken);
         forget();
         m_last.reset();
@@ -266,13 +266,13 @@ public:
             if (this->follow(cfg.weights_path, "PitchAnalyzer")) {
                 reset();
             }
-            const size_t first = this->network().next_frame();
-            if (!this->network().submit(samples, cfg.flush_tail)) {
+            const size_t first = this->model().next_frame();
+            if (!this->model().submit(samples, cfg.flush_tail)) {
                 return false;
             }
             hear(samples);
             m_outstanding = Outstanding { .config = cfg, .first_frame = first,
-                .ends = cfg.flush_tail && this->network().next_frame() == 0 };
+                .ends = cfg.flush_tail && this->model().next_frame() == 0 };
             return true;
         } catch (const std::exception& e) {
             MF_ERROR(Journal::Component::Yantra, Journal::Context::ComputeMatrix, "Pitch submit failed: {}", e.what());
@@ -321,13 +321,13 @@ public:
     /** @brief The device buffer of the confidences of the latest run. See SwiftF0Model::confidence_buffer. */
     [[nodiscard]] SharedSlot confidence_buffer()
     {
-        return this->network().confidence_buffer();
+        return this->model().confidence_buffer();
     }
 
     /** @brief The device buffer of the pitch scores of the latest run. See SwiftF0Model::score_buffer. */
     [[nodiscard]] SharedSlot score_buffer()
     {
-        return this->network().score_buffer();
+        return this->model().score_buffer();
     }
 
     /** @brief Frames the latest run left in the device buffers. */
@@ -371,14 +371,14 @@ protected:
             if (this->follow(cfg.weights_path, "PitchAnalyzer")) {
                 reset();
             }
-            size_t first = this->network().next_frame();
-            auto results = this->network().process(samples);
+            size_t first = this->model().next_frame();
+            auto results = this->model().process(samples);
             hear(samples);
             if (cfg.flush_tail) {
                 if (results.empty()) {
-                    first = this->network().next_frame();
+                    first = this->model().next_frame();
                 }
-                const auto tail = this->network().flush();
+                const auto tail = this->model().flush();
                 results.insert(results.end(), tail.begin(), tail.end());
             }
             PitchAnalysis analysis = decode(cfg, results, first);
@@ -426,7 +426,7 @@ private:
     void forget()
     {
         constexpr size_t behind = 1056 + SwiftF0Model::hop;
-        const size_t next = this->network().next_frame() * SwiftF0Model::hop;
+        const size_t next = this->model().next_frame() * SwiftF0Model::hop;
         const size_t keep = next > behind ? next - behind : 0;
         if (keep > m_heard_start) {
             const size_t drop = std::min(keep - m_heard_start, m_heard.size());

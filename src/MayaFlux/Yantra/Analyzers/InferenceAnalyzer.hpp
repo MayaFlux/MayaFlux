@@ -37,10 +37,10 @@ class GpuDispatchRecorder;
  *                  .build();
  * ```
  *
- * @tparam Network Constructible from a TensorSet and a recording, with a static diagnose(TensorSet) that
+ * @tparam Model Constructible from a TensorSet and a recording, with a static diagnose(TensorSet) that
  * returns the reason a set is unusable.
  */
-template <typename Network, ComputeData InputType, ComputeData OutputType>
+template <typename Model, ComputeData InputType, ComputeData OutputType>
 class InferenceAnalyzer : public Analyzer<InputType, OutputType> {
 public:
     using input_type = Datum<InputType>;
@@ -89,7 +89,7 @@ protected:
      */
     void adopt(const Kakshya::TensorSet& weights, std::string_view analyzer)
     {
-        require(Network::diagnose(weights), analyzer);
+        require(Model::diagnose(weights), analyzer);
         m_weights = std::make_shared<const Kakshya::TensorSet>(weights);
     }
 
@@ -118,10 +118,10 @@ protected:
         return true;
     }
 
-    Network& network() const
+    Model& model() const
     {
         if (!m_model) {
-            m_model = std::make_unique<Network>(*m_weights, m_recording);
+            m_model = std::make_unique<Model>(*m_weights, m_recording);
         }
         return *m_model;
     }
@@ -140,7 +140,7 @@ protected:
 
     std::shared_ptr<const Kakshya::TensorSet> m_weights;
     std::shared_ptr<GpuDispatchRecorder> m_recording;
-    mutable std::unique_ptr<Network> m_model;
+    mutable std::unique_ptr<Model> m_model;
 
 private:
     std::string m_loaded_path;

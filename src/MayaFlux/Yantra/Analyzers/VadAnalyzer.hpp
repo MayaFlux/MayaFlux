@@ -193,7 +193,7 @@ public:
         if (this->follow(cfg.weights_path, "VadAnalyzer")) {
             reset();
         }
-        const size_t chunks = this->network().record(samples);
+        const size_t chunks = this->model().record(samples);
         m_chunks_done += chunks;
         return chunks;
     }
@@ -220,8 +220,8 @@ public:
             if (this->follow(cfg.weights_path, "VadAnalyzer")) {
                 reset();
             }
-            this->network().keep_hidden(cfg.keep_embeddings);
-            if (!this->network().submit(samples, cfg.flush_tail)) {
+            this->model().keep_hidden(cfg.keep_embeddings);
+            if (!this->model().submit(samples, cfg.flush_tail)) {
                 return false;
             }
             m_outstanding = cfg;
@@ -271,7 +271,7 @@ public:
      */
     [[nodiscard]] SharedSlot probability_buffer()
     {
-        return this->network().probability_buffer();
+        return this->model().probability_buffer();
     }
 
     /**
@@ -279,7 +279,7 @@ public:
      */
     [[nodiscard]] SharedSlot hidden_buffer()
     {
-        return this->network().hidden_buffer();
+        return this->model().hidden_buffer();
     }
 
     /** @brief Probabilities the latest run left in probability_buffer. */
@@ -325,13 +325,13 @@ protected:
             if (this->follow(cfg.weights_path, "VadAnalyzer")) {
                 reset();
             }
-            this->network().keep_hidden(cfg.keep_embeddings);
-            analysis.probabilities = this->network().process(samples);
+            this->model().keep_hidden(cfg.keep_embeddings);
+            analysis.probabilities = this->model().process(samples);
             if (cfg.flush_tail) {
-                const auto tail = this->network().flush();
+                const auto tail = this->model().flush();
                 analysis.probabilities.insert(analysis.probabilities.end(), tail.begin(), tail.end());
             }
-            analysis.embeddings = this->network().take_hidden();
+            analysis.embeddings = this->model().take_hidden();
 
             place_chunks(analysis);
 

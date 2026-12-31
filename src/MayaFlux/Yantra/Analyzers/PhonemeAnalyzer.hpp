@@ -323,7 +323,7 @@ public:
             DataStructureInfo structure_info;
             const auto samples = this->samples_of(data, structure_info);
             static_cast<void>(this->follow(cfg.weights_path, "PhonemeAnalyzer"));
-            if (!this->network().submit(samples)) {
+            if (!this->model().submit(samples)) {
                 return false;
             }
             m_outstanding = Outstanding { .config = cfg, .samples = samples.size() };
@@ -369,7 +369,7 @@ public:
      */
     [[nodiscard]] SharedSlot hidden_buffer()
     {
-        return this->network().hidden_buffer();
+        return this->model().hidden_buffer();
     }
 
     /**
@@ -377,7 +377,7 @@ public:
      */
     [[nodiscard]] SharedSlot posterior_buffer()
     {
-        return this->network().posterior_buffer();
+        return this->model().posterior_buffer();
     }
 
     /** @brief Frames the latest utterance left on the device. */
@@ -406,7 +406,7 @@ protected:
             DataStructureInfo structure_info;
             const auto samples = this->samples_of(input, structure_info);
             static_cast<void>(this->follow(cfg.weights_path, "PhonemeAnalyzer"));
-            auto posteriors = this->network().process(samples);
+            auto posteriors = this->model().process(samples);
             const PhonemeAnalysis analysis = analysis_of(cfg, std::move(posteriors), samples.size());
 
             this->store_current_analysis(analysis);
@@ -438,7 +438,7 @@ private:
         analysis.posteriors = std::move(posteriors);
         analysis.frames = analysis.posteriors.size() / HubertPhonemeModel::classes;
         if (cfg.keep_embeddings) {
-            analysis.embeddings = this->network().hidden_states();
+            analysis.embeddings = this->model().hidden_states();
         }
         describe_frames(analysis);
         bound_events(analysis, samples);
