@@ -278,59 +278,6 @@ public:
     }
 
     /**
-     * @brief Update parameters of a named task
-     * @tparam Args Parameter types
-     * @param name Task name
-     * @param args New parameters
-     * @return True if task found and updated
-     */
-    template <typename... Args>
-    bool update_task_params(const std::string& name, Args&&... args)
-    {
-        auto it = find_task_by_name(name);
-        if (it != m_tasks.end() && it->routine && it->routine->is_active()) {
-            it->routine->update_params(std::forward<Args>(args)...);
-            return true;
-        }
-        return false;
-    }
-
-    /**
-     * @brief Get task state value by name and key
-     * @tparam T State value type
-     * @param name Task name
-     * @param state_key State key
-     * @return Pointer to value or nullptr
-     */
-    template <typename T>
-    T* get_task_state(const std::string& name, const std::string& state_key) const
-    {
-        auto it = find_task_by_name(name);
-        if (it != m_tasks.end() && it->routine && it->routine->is_active()) {
-            return it->routine->get_state<T>(state_key);
-        }
-        return nullptr;
-    }
-
-    /**
-     * @brief Create value accessor function for named task
-     * @tparam T Value type
-     * @param name Task name
-     * @param state_key State key
-     * @return Function returning current value
-     */
-    template <typename T>
-    std::function<T()> create_value_accessor(const std::string& name, const std::string& state_key) const
-    {
-        return [this, name, state_key]() -> T {
-            if (auto value = get_task_state<T>(name, state_key)) {
-                return *value;
-            }
-            return T {};
-        };
-    }
-
-    /**
      * @brief Generates a unique task ID for new tasks
      * @return A unique task ID
      */

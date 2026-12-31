@@ -2,12 +2,35 @@
 
 #include "MayaFlux/Core/ProcessingTokens.hpp"
 #include "MayaFlux/Kinesis/Tendency/Tendency.hpp"
+#include "MayaFlux/Transitive/Reflect/Describe.hpp"
 
 namespace MayaFlux::Vruta {
 class Routine;
 }
 
 namespace MayaFlux::Kriya {
+
+/**
+ * @struct PatternState
+ * @brief Where a pattern() is, kept by its routine.
+ *
+ * @code
+ * if (const auto* at = routine->get_state<Kriya::PatternState>())
+ *     show(at->step, at->value);
+ * @endcode
+ *
+ * Reading it is all it is for: the pattern writes it and does not follow it.
+ */
+struct PatternState {
+    uint64_t step {}; ///< Steps begun, so 1 while the first is the last that ran.
+    std::vector<double> value; ///< The last value where it is a number or a glm vector, or a std::any of a common one. Empty otherwise.
+    double wait {}; ///< Seconds given for the wait after the last step. Zero for a condition.
+    std::vector<double> gaps; ///< The list, or the array the function returned last. Empty for a TimeMap and a condition.
+    size_t gap {}; ///< Which of gaps wait is.
+    uint64_t pass {}; ///< Passes over gaps before this one.
+};
+
+MF_DESCRIBE(PatternState)
 
 /**
  * @concept PatternGenerator
@@ -226,5 +249,7 @@ MAYAFLUX_API std::shared_ptr<Vruta::Routine> pattern(
     Vruta::ProcessingToken token = Vruta::ProcessingToken::SAMPLE_ACCURATE);
 
 } // namespace MayaFlux::Kriya
+
+#include "Pattern.describe.hpp"
 
 #include "Pattern.inl"

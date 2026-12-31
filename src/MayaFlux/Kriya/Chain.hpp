@@ -4,6 +4,7 @@
 #include "MayaFlux/Vruta/Promise.hpp"
 
 #include "Awaiters/BroadcastAwaiter.hpp"
+#include "MayaFlux/Transitive/Reflect/Describe.hpp"
 
 namespace MayaFlux::Vruta {
 class TaskScheduler;
@@ -11,6 +12,35 @@ class Routine;
 }
 
 namespace MayaFlux::Kriya {
+
+/** @brief One step of a running EventChain. */
+struct ChainStep {
+    double delay_seconds {};
+    bool waits {}; ///< Waits on a source, a condition or lanes, and not for a delay.
+};
+
+MF_DESCRIBE(ChainStep)
+
+/**
+ * @struct ChainState
+ * @brief Where a running EventChain is, kept by its routine.
+ *
+ * @code
+ * if (const auto* at = chain.routine()->get_state<Kriya::ChainState>())
+ *     show(at->step, at->steps.size());
+ * @endcode
+ *
+ * Reading it is all it is for: the chain writes it and does not follow it.
+ */
+struct ChainState {
+    std::vector<ChainStep> steps;
+    size_t step {}; ///< Index of the step it waits for or runs.
+    size_t pass {}; ///< Passes over the whole chain before this one.
+    size_t passes { 1 }; ///< How many there are to be. Without meaning when endless.
+    bool endless {};
+};
+
+MF_DESCRIBE(ChainState)
 
 /**
  * @class EventChain
@@ -330,3 +360,5 @@ private:
 };
 
 }
+
+#include "Chain.describe.hpp"

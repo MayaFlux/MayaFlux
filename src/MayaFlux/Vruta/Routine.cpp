@@ -1,7 +1,14 @@
 #include "Routine.hpp"
 #include "MayaFlux/Journal/Archivist.hpp"
+#include "MayaFlux/Transitive/Facet/Accessor.hpp"
 
 namespace MayaFlux::Vruta {
+
+std::vector<AccessorTree> Routine::described_states() const
+{
+    const auto* kept = states();
+    return kept ? kept->described() : std::vector<AccessorTree> {};
+}
 
 void invoke_routine_completion(std::function<void()> callback) noexcept
 {
@@ -184,34 +191,13 @@ bool SoundRoutine::restart()
     if (!m_handle)
         return false;
 
-    set_state<bool>("restart", true);
+    m_handle.promise().restart_requested = true;
     m_handle.promise().auto_resume = true;
     if (is_active()) {
         m_handle.resume();
         return true;
     }
     return false;
-}
-
-void SoundRoutine::set_state_impl(const std::string& key, std::any value)
-{
-    if (m_handle) {
-        m_handle.promise().state[key] = std::move(value);
-    }
-}
-
-void* SoundRoutine::get_state_impl_raw(const std::string& key)
-{
-    if (!m_handle) {
-        return nullptr;
-    }
-
-    auto& state_map = m_handle.promise().state;
-    auto it = state_map.find(key);
-    if (it != state_map.end()) {
-        return &it->second;
-    }
-    return nullptr;
 }
 
 GraphicsRoutine::GraphicsRoutine(std::coroutine_handle<promise_type> h)
@@ -347,34 +333,13 @@ bool GraphicsRoutine::restart()
     if (!m_handle)
         return false;
 
-    set_state<bool>("restart", true);
+    m_handle.promise().restart_requested = true;
     m_handle.promise().auto_resume = true;
     if (is_active()) {
         m_handle.resume();
         return true;
     }
     return false;
-}
-
-void GraphicsRoutine::set_state_impl(const std::string& key, std::any value)
-{
-    if (m_handle) {
-        m_handle.promise().state[key] = std::move(value);
-    }
-}
-
-void* GraphicsRoutine::get_state_impl_raw(const std::string& key)
-{
-    if (!m_handle) {
-        return nullptr;
-    }
-
-    auto& state_map = m_handle.promise().state;
-    auto it = state_map.find(key);
-    if (it != state_map.end()) {
-        return &it->second;
-    }
-    return nullptr;
 }
 
 CrossRoutine::CrossRoutine(std::coroutine_handle<promise_type> h)
@@ -527,7 +492,7 @@ bool CrossRoutine::restart()
     if (!m_handle)
         return false;
 
-    set_state<bool>("restart", true);
+    m_handle.promise().restart_requested = true;
     m_handle.promise().auto_resume = true;
     if (is_active()) {
         m_handle.resume();
@@ -535,26 +500,6 @@ bool CrossRoutine::restart()
     }
 
     return false;
-}
-
-void CrossRoutine::set_state_impl(const std::string& key, std::any value)
-{
-    if (m_handle) {
-        m_handle.promise().state[key] = std::move(value);
-    }
-}
-
-void* CrossRoutine::get_state_impl_raw(const std::string& key)
-{
-    if (!m_handle) {
-        return nullptr;
-    }
-    auto& state_map = m_handle.promise().state;
-    auto it = state_map.find(key);
-    if (it != state_map.end()) {
-        return &it->second;
-    }
-    return nullptr;
 }
 
 FreeRoutine::FreeRoutine(std::coroutine_handle<promise_type> h)
@@ -668,28 +613,13 @@ bool FreeRoutine::restart()
 {
     if (!m_handle)
         return false;
-    set_state<bool>("restart", true);
+    m_handle.promise().restart_requested = true;
     m_handle.promise().auto_resume = true;
     if (is_active()) {
         m_handle.resume();
         return true;
     }
     return false;
-}
-
-void FreeRoutine::set_state_impl(const std::string& key, std::any value)
-{
-    if (m_handle)
-        m_handle.promise().state[key] = std::move(value);
-}
-
-void* FreeRoutine::get_state_impl_raw(const std::string& key)
-{
-    if (!m_handle)
-        return nullptr;
-    auto& s = m_handle.promise().state;
-    auto it = s.find(key);
-    return it != s.end() ? &it->second : nullptr;
 }
 
 }

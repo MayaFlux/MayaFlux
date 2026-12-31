@@ -2,6 +2,7 @@
 
 #include "MayaFlux/Kriya/Awaiters/ConditionAwaiter.hpp"
 #include "MayaFlux/Kriya/RoutineTraits.hpp"
+#include "MayaFlux/Transitive/Facet/Accessor.hpp"
 #include "MayaFlux/Vruta/ChronUtils.hpp"
 #include "MayaFlux/Vruta/Scheduler.hpp"
 
@@ -55,9 +56,13 @@ namespace {
     Vruta::FreeRoutine run_chain_worker(Events events, ChainLoop loop, Vruta::WorkerId worker, double gap_seconds)
     {
         auto& promise = co_await OnWorker { worker };
+        auto& state = *promise.template get_state<ChainState>();
 
         for (size_t iteration = 0; loop.endless || iteration < loop.count; ++iteration) {
-            for (const auto& event : events) {
+            state.pass = iteration;
+            for (size_t i = 0; i < events.size(); ++i) {
+                const auto& event = events[i];
+                state.step = i;
                 if (promise.should_terminate) {
                     break;
                 }
@@ -95,9 +100,13 @@ namespace {
     typename Traits::Routine run_chain(Events events, ChainLoop loop)
     {
         auto& promise = co_await typename Traits::GetPromise {};
+        auto& state = *promise.template get_state<ChainState>();
 
         for (size_t iteration = 0; loop.endless || iteration < loop.count; ++iteration) {
-            for (const auto& event : events) {
+            state.pass = iteration;
+            for (size_t i = 0; i < events.size(); ++i) {
+                const auto& event = events[i];
+                state.step = i;
                 if (promise.should_terminate) {
                     break;
                 }
@@ -291,6 +300,12 @@ void EventChain::start()
         m_routine = std::make_shared<Vruta::GraphicsRoutine>(
             run_chain<RoutineTraits<Vruta::ProcessingToken::FRAME_ACCURATE>>(m_events, loop));
     }
+
+    ChainState state { .passes = m_repeat_count, .endless = m_endless };
+    for (const auto& event : m_events) {
+        state.steps.push_back({ .delay_seconds = event.delay_seconds, .waits = static_cast<bool>(event.poll) });
+    }
+    m_routine->set_state(std::move(state));
 
     if (m_on_complete) {
         m_routine->on_complete(m_on_complete);

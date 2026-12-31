@@ -60,6 +60,11 @@ namespace {
         const TaskScheduler* m_previous;
     };
 
+    /** @brief What pause_all_tasks() found on a routine, for resume_all_tasks(). */
+    struct BeforePause {
+        bool auto_resume {};
+    };
+
     template <typename A, typename B>
     bool same_owner(const A& a, const B& b)
     {
@@ -630,7 +635,7 @@ void TaskScheduler::pause_all_tasks()
         for (auto& entry : worker.tasks) {
             if (entry.routine && entry.routine->is_active()) {
                 bool current_auto_resume = entry.routine->get_auto_resume();
-                entry.routine->set_state<bool>("was_auto_resume", current_auto_resume);
+                entry.routine->set_state(BeforePause { .auto_resume = current_auto_resume });
                 entry.routine->set_auto_resume(false);
             }
         }
@@ -639,7 +644,7 @@ void TaskScheduler::pause_all_tasks()
     for (auto& entry : m_tasks) {
         if (entry.routine && entry.routine->is_active()) {
             bool current_auto_resume = entry.routine->get_auto_resume();
-            entry.routine->set_state<bool>("was_auto_resume", current_auto_resume);
+            entry.routine->set_state(BeforePause { .auto_resume = current_auto_resume });
             entry.routine->set_auto_resume(false);
         }
     }
@@ -650,9 +655,9 @@ void TaskScheduler::resume_all_tasks()
     for_each_worker([](ConditionalWorker& worker) {
         for (auto& entry : worker.tasks) {
             if (entry.routine && entry.routine->is_active()) {
-                auto was_auto_resume = entry.routine->get_state<bool>("was_auto_resume");
-                if (was_auto_resume) {
-                    entry.routine->set_auto_resume(*was_auto_resume);
+                const auto* before = entry.routine->get_state<BeforePause>();
+                if (before) {
+                    entry.routine->set_auto_resume(before->auto_resume);
                 } else {
                     entry.routine->set_auto_resume(true);
                 }
@@ -663,9 +668,9 @@ void TaskScheduler::resume_all_tasks()
 
     for (auto& entry : m_tasks) {
         if (entry.routine && entry.routine->is_active()) {
-            auto was_auto_resume = entry.routine->get_state<bool>("was_auto_resume");
-            if (was_auto_resume) {
-                entry.routine->set_auto_resume(*was_auto_resume);
+            const auto* before = entry.routine->get_state<BeforePause>();
+            if (before) {
+                entry.routine->set_auto_resume(before->auto_resume);
             } else {
                 entry.routine->set_auto_resume(true);
             }

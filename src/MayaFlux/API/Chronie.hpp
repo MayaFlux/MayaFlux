@@ -239,16 +239,6 @@ MAYAFLUX_API bool cancel_task(const std::string& name);
 MAYAFLUX_API bool restart_task(const std::string& name);
 
 /**
- * @brief Updates parameters of a scheduled task
- * @tparam Args Parameter types
- * @param name Name of the task to update
- * @param args New parameter values
- * @return true if task was found and updated, false otherwise
- */
-template <typename... Args>
-MAYAFLUX_API bool update_task_params(const std::string& name, Args... args);
-
-/**
  * @brief Creates a new buffer pipeline instance
  * @return Shared pointer to the created BufferPipeline
  *

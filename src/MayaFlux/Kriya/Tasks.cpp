@@ -3,6 +3,7 @@
 #include "Awaiters/DelayAwaiters.hpp"
 #include "RoutineTraits.hpp"
 
+#include "MayaFlux/Transitive/Facet/Accessor.hpp"
 #include "MayaFlux/Vruta/ChronUtils.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
@@ -160,10 +161,6 @@ Vruta::SoundRoutine line(float start_value, float end_value, float duration_seco
 {
     auto& promise_ref = co_await GetAudioPromise {};
 
-    promise_ref.set_state("current_value", start_value);
-    promise_ref.set_state("end_value", end_value);
-    promise_ref.set_state("restart", false);
-
     const unsigned int sample_rate = Vruta::s_registered_sample_rate;
     if (step_duration < 1) {
         step_duration = 1;
@@ -171,31 +168,22 @@ Vruta::SoundRoutine line(float start_value, float end_value, float duration_seco
 
     uint64_t total_samples = static_cast<uint64_t>(static_cast<double>(duration_seconds) * sample_rate);
     float per_sample_step = (end_value - start_value) / (float)total_samples;
-    float sample_step = per_sample_step * (float)step_duration;
 
-    promise_ref.set_state("step", sample_step);
+    auto& line = promise_ref.set_state(LineState {
+        .value = start_value, .end = end_value, .step = per_sample_step * (float)step_duration });
 
     for (;;) {
-        auto current_value = promise_ref.get_state<float>("current_value");
-        auto last_value = promise_ref.get_state<float>("end_value");
-        auto step = promise_ref.get_state<float>("step");
-
-        if (!current_value || !last_value || !step) {
-            MF_ERROR(Journal::Component::Kriya, Journal::Context::CoroutineScheduling, "Line task state not properly initialized");
-            co_return;
-        }
-
-        *current_value = start_value;
+        line.value = start_value;
 
         uint64_t samples_elapsed = 0;
 
         co_await SampleDelay { 1 };
 
         while (samples_elapsed < total_samples) {
-            *current_value += *step;
+            line.value += line.step;
 
-            if ((*step > 0 && *current_value >= *last_value) || (*step < 0 && *current_value <= *last_value)) {
-                *current_value = *last_value;
+            if ((line.step > 0 && line.value >= line.end) || (line.step < 0 && line.value <= line.end)) {
+                line.value = line.end;
             }
 
             samples_elapsed += step_duration;
@@ -205,9 +193,8 @@ Vruta::SoundRoutine line(float start_value, float end_value, float duration_seco
         if (!restartable)
             break;
 
-        auto restart_requested = promise_ref.get_state<bool>("restart");
-        if (restart_requested && *restart_requested) {
-            *restart_requested = false;
+        if (promise_ref.restart_requested) {
+            promise_ref.restart_requested = false;
             continue;
         }
 

@@ -33,12 +33,6 @@ std::shared_ptr<Vruta::EventManager> get_event_manager()
     return get_context().get_event_manager();
 }
 
-template <typename... Args>
-bool update_task_params(const std::string& name, Args... args)
-{
-    return get_scheduler()->update_task_params(name, args...);
-}
-
 void schedule_metro(double interval_seconds, std::function<void()> callback, std::string name, Vruta::ProcessingToken token)
 {
     auto scheduler = get_scheduler();
@@ -88,9 +82,8 @@ void schedule_pattern(std::function<std::any(uint64_t)> pattern_func, std::funct
 float* get_line_value(const std::string& name)
 {
     if (auto task = get_scheduler()->get_task(name)) {
-        auto cur_val = task->get_state<float>("current_value");
-        if (cur_val) {
-            return cur_val;
+        if (auto* line = task->get_state<Kriya::LineState>()) {
+            return &line->value;
         }
 
         MF_ERROR(Journal::Component::API, Journal::Context::CoroutineScheduling, "line value not returned from task. Verify that tasks has not returned");

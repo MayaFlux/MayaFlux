@@ -4,6 +4,7 @@
 
 #include "Awaiters/ConditionAwaiter.hpp"
 #include "Awaiters/DelayAwaiters.hpp"
+#include "Awaiters/GetPromise.hpp"
 #include "RoutineTraits.hpp"
 #include "MayaFlux/Vruta/ChronUtils.hpp"
 #include "MayaFlux/Vruta/Routine.hpp"
@@ -62,6 +63,54 @@ namespace Detail {
         return false;
     }
 
+    /** @brief Give a pattern's routine its state, before anything runs it. */
+    MAYAFLUX_API void keep_state(Vruta::Routine& routine, PatternState state);
+
+    template <typename Routine>
+    std::shared_ptr<Vruta::Routine> keeping(Routine routine, PatternState state = {})
+    {
+        auto made = std::make_shared<Routine>(std::move(routine));
+        keep_state(*made, std::move(state));
+        return made;
+    }
+
+    template <typename Value>
+    void put_numbers(std::vector<double>& into, const Value& value)
+    {
+        into.clear();
+        if constexpr (std::is_arithmetic_v<Value>) {
+            into.push_back(static_cast<double>(value));
+        } else if constexpr (GlmVectorType<Value>) {
+            for (size_t i = 0; i < glm_component_count<Value>(); ++i) {
+                into.push_back(static_cast<double>(value[static_cast<glm::length_t>(i)]));
+            }
+        } else if constexpr (std::same_as<Value, std::any>) {
+            const auto take = [&]<typename T>(std::type_identity<T>) {
+                const auto* held = std::any_cast<T>(&value);
+                if (held) {
+                    put_numbers(into, *held);
+                }
+                return held != nullptr;
+            };
+            static_cast<void>(take(std::type_identity<double> {}) || take(std::type_identity<float> {})
+                || take(std::type_identity<int> {}) || take(std::type_identity<uint32_t> {})
+                || take(std::type_identity<uint64_t> {}) || take(std::type_identity<bool> {})
+                || take(std::type_identity<glm::vec2> {}) || take(std::type_identity<glm::vec3> {})
+                || take(std::type_identity<glm::vec4> {}));
+        }
+    }
+
+    /** @brief The callback, with each value it is given noted first. */
+    template <typename Callback>
+    auto noting(PatternState& state, Callback& callback)
+    {
+        return [&state, &callback](auto&& value) {
+            ++state.step;
+            put_numbers(state.value, std::as_const(value));
+            callback(std::forward<decltype(value)>(value));
+        };
+    }
+
     template <typename Generator, typename Callback, typename Index>
     bool evaluate(Generator& generator, Callback& callback, const Index& index)
     {
@@ -94,6 +143,7 @@ namespace Detail {
     typename Traits::Routine checked_pattern(Generator generator, Callback callback, Condition ready)
     {
         auto& promise = co_await typename Traits::GetPromise {};
+        auto noted = noting(*promise.template get_state<PatternState>(), callback);
         bool failed = false;
         Index index {};
 
@@ -102,7 +152,7 @@ namespace Detail {
                 co_await Traits::pause();
             }
 
-            if (promise.should_terminate || failed || !evaluate(generator, callback, index)) {
+            if (promise.should_terminate || failed || !evaluate(generator, noted, index)) {
                 co_return;
             }
 
@@ -113,15 +163,15 @@ namespace Detail {
     template <typename Index, typename Generator, typename Callback, typename Condition>
     Vruta::FreeRoutine free_pattern(Generator generator, Callback callback, Condition ready)
     {
-        co_await ConditionAwaiter { after_one_pass() };
-
+        auto& promise = co_await GetFreePromise {};
+        auto noted = noting(*promise.template get_state<PatternState>(), callback);
         bool failed = false;
         Index index {};
 
         for (;; ++index) {
             co_await ConditionAwaiter { [&] { return satisfied(ready, index, failed); } };
 
-            if (failed || !evaluate(generator, callback, index)) {
+            if (failed || !evaluate(generator, noted, index)) {
                 co_return;
             }
 
@@ -144,6 +194,14 @@ namespace Detail {
             const double value = m_values[m_position];
             m_position = (m_position + 1) % m_values.size();
             return value;
+        }
+
+        void begin(PatternState& state) const { state.gaps = m_values; }
+
+        void note(PatternState& state) const
+        {
+            state.gap = (state.step - 1) % m_values.size();
+            state.pass = (state.step - 1) / m_values.size();
         }
 
     private:
@@ -185,6 +243,17 @@ namespace Detail {
             return m_current[m_position++];
         }
 
+        void begin(PatternState&) const { }
+
+        void note(PatternState& state) const
+        {
+            if (m_position == 1) {
+                state.gaps = m_current;
+            }
+            state.gap = m_position - 1;
+            state.pass = m_pass - 1;
+        }
+
     private:
         Source m_source;
         std::vector<double> m_current;
@@ -208,6 +277,10 @@ namespace Detail {
             m_elapsed += *gap > 0.0 ? *gap : 0.0;
             return gap;
         }
+
+        void begin(PatternState&) const { }
+
+        void note(PatternState&) const { }
 
     private:
         Kinesis::TimeMap m_map;
@@ -336,10 +409,12 @@ namespace Detail {
     typename Traits::Routine timed_pattern(Values values, Callback callback, Cursor durations)
     {
         auto& promise = co_await typename Traits::GetPromise {};
+        auto& state = *promise.template get_state<PatternState>();
+        auto noted = noting(state, callback);
         typename CursorFor<Values, Index>::type steps(std::move(values));
 
         while (!promise.should_terminate) {
-            if (!steps.deliver(callback)) {
+            if (!steps.deliver(noted)) {
                 co_return;
             }
 
@@ -347,6 +422,8 @@ namespace Detail {
             if (!seconds) {
                 co_return;
             }
+            state.wait = *seconds;
+            durations.note(state);
 
             co_await Traits::delay(step_units<Traits>(*seconds));
         }
@@ -355,12 +432,13 @@ namespace Detail {
     template <typename Index, typename Values, typename Callback, typename Cursor>
     Vruta::FreeRoutine free_timed_pattern(Values values, Callback callback, Cursor durations)
     {
-        co_await ConditionAwaiter { after_one_pass() };
-
+        auto& promise = co_await GetFreePromise {};
+        auto& state = *promise.template get_state<PatternState>();
+        auto noted = noting(state, callback);
         typename CursorFor<Values, Index>::type steps(std::move(values));
 
         for (;;) {
-            if (!steps.deliver(callback)) {
+            if (!steps.deliver(noted)) {
                 co_return;
             }
 
@@ -368,6 +446,8 @@ namespace Detail {
             if (!seconds) {
                 co_return;
             }
+            state.wait = *seconds;
+            durations.note(state);
 
             co_await SteadyDelay { *seconds > 0.0 ? std::min(*seconds, 1.0e6) : 0.0 };
         }
@@ -378,22 +458,29 @@ namespace Detail {
     {
         using Vruta::ProcessingToken;
 
+        PatternState state;
+        durations.begin(state);
+
         switch (token) {
         case ProcessingToken::SAMPLE_ACCURATE:
-            return std::make_shared<Vruta::SoundRoutine>(
+            return keeping(
                 timed_pattern<RoutineTraits<ProcessingToken::SAMPLE_ACCURATE>, Index>(
-                    std::move(values), std::move(callback), std::move(durations)));
+                    std::move(values), std::move(callback), std::move(durations)),
+                std::move(state));
         case ProcessingToken::FRAME_ACCURATE:
-            return std::make_shared<Vruta::GraphicsRoutine>(
+            return keeping(
                 timed_pattern<RoutineTraits<ProcessingToken::FRAME_ACCURATE>, Index>(
-                    std::move(values), std::move(callback), std::move(durations)));
+                    std::move(values), std::move(callback), std::move(durations)),
+                std::move(state));
         case ProcessingToken::MULTI_RATE:
-            return std::make_shared<Vruta::CrossRoutine>(
+            return keeping(
                 timed_pattern<RoutineTraits<ProcessingToken::MULTI_RATE>, Index>(
-                    std::move(values), std::move(callback), std::move(durations)));
+                    std::move(values), std::move(callback), std::move(durations)),
+                std::move(state));
         case ProcessingToken::CONDITIONAL:
-            return std::make_shared<Vruta::FreeRoutine>(
-                free_timed_pattern<Index>(std::move(values), std::move(callback), std::move(durations)));
+            return keeping(
+                free_timed_pattern<Index>(std::move(values), std::move(callback), std::move(durations)),
+                std::move(state));
         default:
             MF_ERROR(Journal::Component::Kriya, Journal::Context::CoroutineScheduling,
                 "pattern supports SAMPLE_ACCURATE, FRAME_ACCURATE, MULTI_RATE and CONDITIONAL tokens");
@@ -419,19 +506,19 @@ std::shared_ptr<Vruta::Routine> pattern(Generator generator, Callback callback, 
 
     switch (token) {
     case ProcessingToken::SAMPLE_ACCURATE:
-        return std::make_shared<Vruta::SoundRoutine>(
+        return Detail::keeping(
             Detail::checked_pattern<RoutineTraits<ProcessingToken::SAMPLE_ACCURATE>, Index>(
                 std::move(generator), std::move(callback), std::move(ready)));
     case ProcessingToken::FRAME_ACCURATE:
-        return std::make_shared<Vruta::GraphicsRoutine>(
+        return Detail::keeping(
             Detail::checked_pattern<RoutineTraits<ProcessingToken::FRAME_ACCURATE>, Index>(
                 std::move(generator), std::move(callback), std::move(ready)));
     case ProcessingToken::MULTI_RATE:
-        return std::make_shared<Vruta::CrossRoutine>(
+        return Detail::keeping(
             Detail::checked_pattern<RoutineTraits<ProcessingToken::MULTI_RATE>, Index>(
                 std::move(generator), std::move(callback), std::move(ready)));
     case ProcessingToken::CONDITIONAL:
-        return std::make_shared<Vruta::FreeRoutine>(
+        return Detail::keeping(
             Detail::free_pattern<Index>(std::move(generator), std::move(callback), std::move(ready)));
     default:
         MF_ERROR(Journal::Component::Kriya, Journal::Context::CoroutineScheduling,

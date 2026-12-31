@@ -1,6 +1,18 @@
 #include "Pattern.hpp"
 
+#include "MayaFlux/Transitive/Facet/Accessor.hpp"
+
 namespace MayaFlux::Kriya {
+
+namespace Detail {
+
+    void keep_state(Vruta::Routine& routine, PatternState state)
+    {
+        state.value.reserve(4);
+        routine.set_state(std::move(state));
+    }
+
+} // namespace Detail
 
 std::shared_ptr<Vruta::Routine> pattern(
     std::function<std::any(uint64_t)> pattern_func,

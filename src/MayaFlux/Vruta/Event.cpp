@@ -1,6 +1,7 @@
 #include "Event.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
+#include "MayaFlux/Transitive/Facet/Accessor.hpp"
 
 namespace MayaFlux::Vruta {
 
@@ -44,6 +45,12 @@ void Event::release() noexcept
     }
 }
 
+std::vector<AccessorTree> Event::described_states() const
+{
+    const auto* kept = states();
+    return kept ? kept->described() : std::vector<AccessorTree> {};
+}
+
 ProcessingToken Event::get_processing_token() const
 {
     if (!m_handle) {
@@ -58,27 +65,6 @@ bool Event::is_active() const
         return false;
     }
     return m_handle.address() != nullptr && !m_handle.done();
-}
-
-void Event::set_state_impl(const std::string& key, std::any value)
-{
-    if (m_handle) {
-        m_handle.promise().state[key] = std::move(value);
-    }
-}
-
-void* Event::get_state_impl_raw(const std::string& key)
-{
-    if (!m_handle) {
-        return nullptr;
-    }
-
-    auto& state_map = m_handle.promise().state;
-    auto it = state_map.find(key);
-    if (it != state_map.end()) {
-        return &it->second;
-    }
-    return nullptr;
 }
 
 void Event::resume()

@@ -66,57 +66,6 @@ public:
     bool cancel_event(const std::string& name);
 
     /**
-     * @brief Update parameters of a named event
-     * @tparam Args Parameter types
-     * @param name event name
-     * @param args New parameters
-     * @return True if event found and updated
-     */
-    template <typename... Args>
-    bool update_event_params(const std::string& name, Args&&... args)
-    {
-        if (auto event = find_event_by_name(name); event && event->is_active()) {
-            event->update_params(std::forward<Args>(args)...);
-            return true;
-        }
-        return false;
-    }
-
-    /**
-     * @brief Get event state value by name and key
-     * @tparam T State value type
-     * @param name event name
-     * @param state_key State key
-     * @return Pointer to value or nullptr
-     */
-    template <typename T>
-    T* get_event_state(const std::string& name, const std::string& state_key) const
-    {
-        if (auto event = find_event_by_name(name); event && event->is_active()) {
-            return event->get_state<T>(state_key);
-        }
-        return nullptr;
-    }
-
-    /**
-     * @brief Create value accessor function for named event
-     * @tparam T Value type
-     * @param name event name
-     * @param state_key State key
-     * @return Function returning current value
-     */
-    template <typename T>
-    std::function<T()> create_value_accessor(const std::string& name, const std::string& state_key) const
-    {
-        return [this, name, state_key]() -> T {
-            if (auto value = get_event_state<T>(name, state_key)) {
-                return *value;
-            }
-            return T {};
-        };
-    }
-
-    /**
      * @brief Generates a unique event ID for new events
      * @return A unique event ID
      */
