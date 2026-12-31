@@ -13,6 +13,7 @@ class VKImage;
 
 namespace MayaFlux::Kakshya {
 class DynamicVideoStream;
+class SignalSourceContainer;
 class TextureCollection;
 }
 
@@ -24,6 +25,39 @@ namespace MayaFlux::Kriya {
 
 class BufferPipeline;
 class BufferOperation;
+
+/**
+ * @struct ChimeraLayer
+ * @brief What feeds one layer of a Chimera, and the moment it shows.
+ */
+struct ChimeraLayer {
+    std::shared_ptr<Kakshya::SignalSourceContainer> recorded; ///< The ring or collection it reads, or null.
+    std::shared_ptr<Core::VKImage> image; ///< The image it copies, or null.
+    bool still {}; ///< It was given a picture.
+    bool waits {}; ///< Its delay is not over.
+    bool entered {}; ///< It has read a moment of what is recorded.
+    bool missed {}; ///< The moment it is at is not kept any more, or not there yet, and it holds the last one.
+    double delay {}; ///< Seconds after the start before it is fed.
+    uint32_t interval { 1 }; ///< Fed every this many frames.
+    double level {}; ///< As the Chimera was last given it.
+    double speed { 1.0 }; ///< Of a layer without a lag.
+    std::optional<double> lag; ///< Seconds behind the head now, where it has a lag.
+    double position {}; ///< Frame it is at, of all that were recorded.
+    uint64_t head {}; ///< Frames recorded so far.
+};
+
+/** @brief Where a Chimera is. */
+struct ChimeraState {
+    uint64_t frame {}; ///< Frames since it started.
+    std::vector<ChimeraLayer> layers;
+    std::shared_ptr<Buffers::TextureArrayBuffer> buffer;
+    std::shared_ptr<BufferPipeline> pipeline; ///< What feeds the layers and records.
+};
+
+/** @brief Kept by the routine of a running Chimera, to get from a task to its layers. */
+struct RunningChimera {
+    std::function<std::optional<ChimeraState>()> state; ///< Nothing once every copy of the Chimera and its run are gone.
+};
 
 /**
  * @class Chimera
@@ -116,6 +150,9 @@ public:
     /** @brief Stop feeding. Every layer keeps its last frame. */
     void stop();
 
+    /** @brief What feeds each layer and where it is, or nothing for an empty set. */
+    [[nodiscard]] std::optional<ChimeraState> state() const;
+
 private:
     friend class ChimeraBuilder;
 
@@ -159,6 +196,7 @@ private:
         void halt();
     };
 
+    static ChimeraState state_of(const State& state);
     static void tick(State& state, uint64_t frame);
     static void feed(State& state, Layer& layer, uint32_t index, double elapsed);
     static void collect(State& state, Layer& layer, uint32_t index, double elapsed);

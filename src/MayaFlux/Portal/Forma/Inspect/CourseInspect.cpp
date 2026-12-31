@@ -6,10 +6,6 @@
 #include "MayaFlux/Transitive/Facet/AccessorSources.hpp"
 #include "MayaFlux/Transitive/Reflect/TypeInfo.hpp"
 
-#if (defined(MAYAFLUX_COMPILER_CLANG) || defined(MAYAFLUX_COMPILER_GCC)) && !defined(MAYAFLUX_PLATFORM_WINDOWS)
-#include <cxxabi.h>
-#endif
-
 namespace MayaFlux::Portal::Forma {
 
 namespace {
@@ -94,26 +90,11 @@ namespace {
         return out;
     }
 
-    /** The name of a type without its namespaces and arguments, as Reflect::short_dynamic_type_name() has that of an object. */
-    std::string name_of(const std::type_index& type)
-    {
-        std::string full = type.name();
-#if (defined(MAYAFLUX_COMPILER_CLANG) || defined(MAYAFLUX_COMPILER_GCC)) && !defined(MAYAFLUX_PLATFORM_WINDOWS)
-        int status {};
-        if (char* readable = abi::__cxa_demangle(type.name(), nullptr, nullptr, &status)) {
-            full = readable;
-            std::free(readable);
-        }
-#endif
-        const auto name = Reflect::unqualified(std::string_view(full).substr(0, full.find('<')));
-        return std::string(name.substr(name.rfind(' ') + 1));
-    }
-
     /** What a reflow is called: by its frames, where they are known. */
     std::string name_of(const ReflowState& state)
     {
         const auto reflow = Reflect::short_type_name<Kriya::Reflow<int>>('<');
-        return state.frame == typeid(void) ? std::string(reflow) : std::format("{} of {}", reflow, name_of(state.frame));
+        return state.frame == typeid(void) ? std::string(reflow) : std::format("{} of {}", reflow, internal::name_of(state.frame));
     }
 
     void add_count(AccessorTree& tree, const ReadReflow& read, std::string name, uint64_t ReflowState::* count)

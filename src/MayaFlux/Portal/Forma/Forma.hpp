@@ -21,7 +21,9 @@ class Routine;
 
 namespace MayaFlux::Kriya {
 class BufferPipeline;
+class Chimera;
 class Course;
+class Earshot;
 struct ReflowState;
 template <typename Frame>
 class Reflow;
@@ -398,10 +400,22 @@ MAYAFLUX_API std::shared_ptr<Presented> inspect(const std::shared_ptr<Kriya::Cou
 /**
  * @brief Open a window on a pipeline: its operations as a diagram from what they read to what they write, its buffers and its branches.
  *
- * Those of a sampler, a Chimera or an Earshot are among the tasks of inspect_scheduler().
+ * Those of a sampler or an Earshot are among the tasks of inspect_scheduler().
  * @return The view, or null for a null pipeline or when Forma is not running.
  */
 MAYAFLUX_API std::shared_ptr<Presented> inspect(const std::shared_ptr<Kriya::BufferPipeline>& pipeline);
+
+/**
+ * @brief Open a window on a Chimera: what feeds each layer, the moment it is at, its buffer and its pipeline.
+ * @return The view, or null for an empty set or when Forma is not running.
+ */
+MAYAFLUX_API std::shared_ptr<Presented> inspect(const Kriya::Chimera& layers);
+
+/**
+ * @brief Open a window on an Earshot: what each cut hears, what is given it, who is busy and what was dropped.
+ * @return The view, or null for a null Earshot or when Forma is not running.
+ */
+MAYAFLUX_API std::shared_ptr<Presented> inspect(const std::shared_ptr<Kriya::Earshot>& earshot);
 
 /** @brief The window of inspect(reflow), for what is known by @p of and answers @p read. */
 MAYAFLUX_API std::shared_ptr<Presented> inspect_reflow(

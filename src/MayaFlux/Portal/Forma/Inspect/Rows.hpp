@@ -2,6 +2,11 @@
 
 #include "MayaFlux/Portal/Forma/Forma.hpp"
 #include "MayaFlux/Transitive/Facet/Accessor.hpp"
+#include "MayaFlux/Transitive/Reflect/TypeInfo.hpp"
+
+#if (defined(MAYAFLUX_COMPILER_CLANG) || defined(MAYAFLUX_COMPILER_GCC)) && !defined(MAYAFLUX_PLATFORM_WINDOWS)
+#include <cxxabi.h>
+#endif
 
 /**
  * @file Rows.hpp
@@ -47,6 +52,61 @@ inline std::string numbered(std::map<std::string, size_t>& seen, const std::stri
 {
     const size_t number = ++seen[type];
     return number == 1 ? type : std::format("{} ({})", type, number);
+}
+
+/** @brief The name of a type without its namespaces and arguments, as Reflect::short_dynamic_type_name() has that of an object. */
+inline std::string name_of(const std::type_index& type)
+{
+    std::string full = type.name();
+#if (defined(MAYAFLUX_COMPILER_CLANG) || defined(MAYAFLUX_COMPILER_GCC)) && !defined(MAYAFLUX_PLATFORM_WINDOWS)
+    int status {};
+    if (char* readable = abi::__cxa_demangle(type.name(), nullptr, nullptr, &status)) {
+        full = readable;
+        std::free(readable);
+    }
+#endif
+    const auto name = Reflect::unqualified(std::string_view(full).substr(0, full.find('<')));
+    return std::string(name.substr(name.rfind(' ') + 1));
+}
+
+/**
+ * @brief One state read once a frame for all the rows of a tree.
+ *
+ * Give follow() to the tree, and the rows a copy of the shared pointer.
+ */
+template <typename State>
+class Snapshot {
+public:
+    explicit Snapshot(std::function<std::optional<State>()> read)
+        : m_read(std::move(read))
+    {
+    }
+
+    /** @brief The state of this frame, or one read now where no view refreshes the tree. */
+    [[nodiscard]] std::optional<State> now() const { return m_held ? m_held : m_read(); }
+
+    static void follow(AccessorTree& tree, const std::shared_ptr<Snapshot>& snapshot)
+    {
+        tree.sources.push_back({ .refresh = [snapshot] { snapshot->m_held = snapshot->m_read(); },
+            .release = [snapshot] { snapshot->m_held.reset(); } });
+    }
+
+private:
+    std::function<std::optional<State>()> m_read;
+    std::optional<State> m_held;
+};
+
+/** @brief A row of what @p say makes of a state. Empty once there is none. */
+template <typename State, typename Say>
+void add_said(AccessorTree& tree, const std::shared_ptr<Snapshot<State>>& snapshot, std::string name, Say say)
+{
+    using Value = std::remove_cvref_t<std::invoke_result_t<Say&, const State&>>;
+    tree.add(accessor<Value>(
+        [snapshot, say]() -> std::optional<Value> {
+            const auto now = snapshot->now();
+            return now ? std::optional<Value>(say(*now)) : std::nullopt;
+        },
+        {}, std::move(name)));
 }
 
 /** @brief A value as it was each time a view looked and it had moved on. The newest 256. */

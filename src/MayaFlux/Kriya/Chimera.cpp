@@ -10,6 +10,7 @@
 #include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
 #include "MayaFlux/Kinesis/Tendency/TendencyFactories.hpp"
 #include "MayaFlux/Vruta/ChronUtils.hpp"
+#include "MayaFlux/Vruta/Routine.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
 
@@ -52,6 +53,9 @@ void Chimera::level(size_t layer, double weight)
 {
     if (m_state) {
         m_state->buffer->set_weight(static_cast<uint32_t>(layer), static_cast<float>(weight));
+        if (layer < m_state->layers.size()) {
+            m_state->layers[layer].level = static_cast<float>(weight);
+        }
     }
 }
 
@@ -156,6 +160,50 @@ void Chimera::stop()
     if (m_state) {
         m_state->halt();
     }
+}
+
+std::optional<ChimeraState> Chimera::state() const
+{
+    return m_state ? std::optional(state_of(*m_state)) : std::nullopt;
+}
+
+ChimeraState Chimera::state_of(const State& state)
+{
+    ChimeraState out { .frame = state.ticks, .layers = {}, .buffer = state.buffer, .pipeline = state.pipeline };
+    const double fed_at = (static_cast<double>(state.ticks) - 1.0) / state.frame_rate;
+    out.layers.reserve(state.layers.size());
+
+    for (const auto& layer : state.layers) {
+        ChimeraLayer one {
+            .recorded = {},
+            .image = layer.image,
+            .still = layer.picture != nullptr,
+            .waits = state.ticks == 0 || fed_at < layer.delay,
+            .entered = layer.entered,
+            .missed = layer.missed,
+            .delay = layer.delay,
+            .interval = layer.interval,
+            .level = layer.level,
+            .speed = *layer.ratio,
+            .lag = std::nullopt,
+            .position = layer.position,
+        };
+        double rate = state.frame_rate;
+        if (layer.ring) {
+            one.recorded = layer.ring;
+            one.head = layer.ring->get_write_head();
+            rate = layer.ring->get_frame_rate();
+        } else if (layer.collection) {
+            one.recorded = layer.collection;
+            one.head = layer.collection->get_write_head();
+            rate = layer.collection_rate > 0.0 ? layer.collection_rate : state.frame_rate;
+        }
+        if (layer.lag && one.recorded && layer.entered && rate > 0.0) {
+            one.lag = (static_cast<double>(one.head) - layer.position) / rate;
+        }
+        out.layers.push_back(std::move(one));
+    }
+    return out;
 }
 
 void Chimera::stamp(State& state, uint32_t index, const glm::vec4& timing)
@@ -583,6 +631,10 @@ Chimera ChimeraBuilder::start()
 
     m_pipeline->runs_for(state);
     m_pipeline->execute_frame_rate();
+    m_pipeline->routine()->set_state(RunningChimera { [weak]() -> std::optional<ChimeraState> {
+        const auto running = weak.lock();
+        return running ? std::optional(Chimera::state_of(*running)) : std::nullopt;
+    } });
 
     set.m_state = std::move(state);
     return set;

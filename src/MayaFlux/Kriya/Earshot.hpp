@@ -21,6 +21,39 @@ struct StreamSlice;
 
 namespace MayaFlux::Kriya {
 
+/** @brief One cut of an Earshot: what it hears and how. */
+struct EarshotCut {
+    std::vector<std::shared_ptr<Buffers::AudioBuffer>> buffers; ///< One for each channel: the source, or the voices of its slices.
+    BufferOperation capture; ///< How it is captured, as get_capture() has it.
+    std::shared_ptr<Kakshya::DynamicSoundStream> record; ///< What keeps all it hears, or null.
+    bool sliced {}; ///< It hears slices of a stream and not the source.
+};
+
+/** @brief One consumer or handler of an Earshot. */
+struct EarshotHook {
+    std::type_index type { typeid(void) }; ///< The consumer or the matrix. void for a function of on_heard() or on_span().
+    size_t cut {}; ///< The cut it is given.
+    bool spans {}; ///< It is given whole spans and not deliveries.
+    bool running {}; ///< It has not finished the last it was given.
+    size_t waiting {}; ///< Deliveries that wait for it, k_backlog at most.
+};
+
+/** @brief Where an Earshot is. */
+struct EarshotState {
+    bool listening {};
+    uint64_t dropped {}; ///< Deliveries and spans that were not taken.
+    uint64_t lost {}; ///< Samples the frame side came too late for.
+    double open_seconds {}; ///< Length so far of the span that is open, 0 for none.
+    std::shared_ptr<const std::vector<EarshotCut>> cuts;
+    std::vector<EarshotHook> hooks;
+    std::weak_ptr<BufferPipeline> pipeline;
+};
+
+/** @brief Kept by the routine of a started Earshot, to get from a task to what it hears. */
+struct RunningEarshot {
+    std::function<std::optional<EarshotState>()> state; ///< Nothing once the Earshot and its run are gone.
+};
+
 /**
  * @class Earshot
  * @brief An audio buffer followed as it plays, and the place analysis plugs into it.
@@ -187,7 +220,7 @@ public:
     template <EarshotConsumer C, typename Handler>
     void hook(std::shared_ptr<C> consumer, Handler handler, size_t cut = 0)
     {
-        add_consumer(adapt(std::move(consumer), std::move(handler)), false, cut);
+        add_consumer(adapt(std::move(consumer), std::move(handler)), false, cut, typeid(C));
     }
 
     /** @brief Run @p chain over @p matrix on each delivery of a cut and hand its result to @p handler. */
@@ -195,7 +228,7 @@ public:
         requires HeardChain<M, Chain>
     void hook(std::shared_ptr<M> matrix, Chain chain, Handler handler, size_t cut = 0)
     {
-        add_consumer(adapt_chain(std::move(matrix), std::move(chain), std::move(handler)), false, cut);
+        add_consumer(adapt_chain(std::move(matrix), std::move(chain), std::move(handler)), false, cut, typeid(M));
     }
 
     /**
@@ -239,7 +272,7 @@ public:
     void on_span(std::shared_ptr<C> consumer, Handler handler, double max_seconds = 30.0)
     {
         set_span_limit(max_seconds);
-        add_consumer(adapt(std::move(consumer), std::move(handler)), true, 0);
+        add_consumer(adapt(std::move(consumer), std::move(handler)), true, 0, typeid(C));
     }
 
     /** @brief As on_span, running @p chain over @p matrix on each span. */
@@ -248,7 +281,7 @@ public:
     void on_span(std::shared_ptr<M> matrix, Chain chain, Handler handler, double max_seconds = 30.0)
     {
         set_span_limit(max_seconds);
-        add_consumer(adapt_chain(std::move(matrix), std::move(chain), std::move(handler)), true, 0);
+        add_consumer(adapt_chain(std::move(matrix), std::move(chain), std::move(handler)), true, 0, typeid(M));
     }
 
     /**
@@ -262,6 +295,9 @@ public:
     void stop();
 
     [[nodiscard]] bool is_listening() const;
+
+    /** @brief Its cuts, and what each consumer and handler is doing. */
+    [[nodiscard]] EarshotState state() const;
 
     /** @brief Deliveries and spans consumers could not take. */
     [[nodiscard]] uint64_t dropped() const;
@@ -281,6 +317,7 @@ private:
         size_t cut { 0 };
         bool running { false };
         bool spans { false };
+        std::type_index type { typeid(void) };
     };
 
     struct State;
@@ -432,7 +469,9 @@ private:
         return out;
     }
 
-    void add_consumer(Consumer consumer, bool spans, size_t cut);
+    void add_consumer(Consumer consumer, bool spans, size_t cut, std::type_index type);
+    static EarshotState state_of(const State& state);
+    [[nodiscard]] std::shared_ptr<const std::vector<EarshotCut>> described_cuts() const;
     void set_span_limit(double max_seconds);
     static void deliver(State& state, const Delivery& heard, bool spans, size_t cut);
     static Vruta::GraphicsRoutine attend(std::shared_ptr<State> state);

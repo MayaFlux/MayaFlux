@@ -11,6 +11,7 @@
 
 #include "Inspect/BufferInspect.hpp"
 #include "Inspect/CourseInspect.hpp"
+#include "Inspect/EarshotInspect.hpp"
 #include "Inspect/GraphInspect.hpp"
 #include "Inspect/Inspector.hpp"
 #include "Inspect/NetworkInspect.hpp"
@@ -21,6 +22,8 @@
 
 #include "MayaFlux/Kakshya/Source/PlotContainer.hpp"
 #include "MayaFlux/Kriya/BufferPipeline.hpp"
+#include "MayaFlux/Kriya/Chimera.hpp"
+#include "MayaFlux/Kriya/Earshot.hpp"
 #include "MayaFlux/Kriya/Reflow.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
@@ -315,6 +318,21 @@ std::shared_ptr<Presented> inspect(const std::shared_ptr<Kriya::Course>& course)
 std::shared_ptr<Presented> inspect(const std::shared_ptr<Kriya::BufferPipeline>& pipeline)
 {
     return inspect_object(pipeline, [&pipeline] { return pipeline_tree(pipeline); }, {}, inspect_options(), k_inspect_node_w);
+}
+
+std::shared_ptr<Presented> inspect(const Kriya::Chimera& layers)
+{
+    const auto now = layers.state();
+    return inspect(now && now->pipeline ? now->pipeline->routine() : std::shared_ptr<Vruta::Routine> {});
+}
+
+std::shared_ptr<Presented> inspect(const std::shared_ptr<Kriya::Earshot>& earshot)
+{
+    return inspect_object(earshot, [&earshot] {
+        return earshot_tree([weak = std::weak_ptr<Kriya::Earshot>(earshot)] {
+            const auto held = weak.lock();
+            return held ? std::optional(held->state()) : std::nullopt;
+        }); }, {}, inspect_options(), k_inspect_node_w);
 }
 
 std::shared_ptr<Presented> inspect_reflow(const std::shared_ptr<const void>& of, std::function<std::optional<Kriya::ReflowState>()> read)

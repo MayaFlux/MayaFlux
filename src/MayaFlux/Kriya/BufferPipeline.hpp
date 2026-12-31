@@ -505,6 +505,9 @@ public:
      */
     bool has_pending_data() const;
 
+    /** @brief The routine of the last run, or null before one. */
+    [[nodiscard]] const std::shared_ptr<Vruta::Routine>& routine() const { return m_routine; }
+
     /** @brief Its operations, in the order they were added. */
     [[nodiscard]] const std::vector<BufferOperation>& operations() const { return m_operations; }
 
