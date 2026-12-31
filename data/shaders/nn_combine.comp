@@ -33,6 +33,28 @@ const uint OP_SMALLER = 5u;
 const uint OP_EQUAL = 6u;
 const uint OP_GREATER = 7u;
 const uint OP_AT_LEAST = 8u;
+const uint OP_FILL = 9u;
+
+/** The angle of the point x along and y up. The built-in one may be thousands of units in the last place off. */
+float angle(float y, float x)
+{
+    const float larger = max(abs(x), abs(y));
+    if (larger == 0.0)
+        return 0.0;
+    float t = min(abs(x), abs(y)) / larger;
+    float turn = 0.0;
+    if (t > 0.4142135623730950) {
+        t = (t - 1.0) / (t + 1.0);
+        turn = 0.7853981633974483;
+    }
+    const float z = t * t;
+    turn += (((8.05374449538e-2 * z - 1.38776856032e-1) * z + 1.99777106478e-1) * z - 3.33329491539e-1) * z * t + t;
+    if (abs(y) > abs(x))
+        turn = 1.5707963267948966 - turn;
+    if (x < 0.0)
+        turn = 3.1415926535897932 - turn;
+    return y < 0.0 ? -turn : turn;
+}
 
 uint invocation_index()
 {
@@ -46,8 +68,9 @@ uint invocation_index()
  * a_stride and b_stride how far apart each source keeps the elements of each
  * axis, 0 where it has one element for all of them. op is 0 a + b, 1 a - b,
  * 2 a * b, 3 a / b, 4 the larger, 5 the smaller, 6 to 8 whether a is equal to,
- * greater than or at least b, as 1 or 0, and 9 a, or value where b is not 0.
- * dst may be a source that repeats nothing.
+ * greater than or at least b, as 1 or 0, 9 a, or value where b is not 0, and
+ * 10 the angle of the point b along and a up, 0 for none. dst may be a source
+ * that repeats nothing.
  */
 void main()
 {
@@ -86,7 +109,9 @@ void main()
         result = x > y ? 1.0 : 0.0;
     else if (pc.op == OP_AT_LEAST)
         result = x >= y ? 1.0 : 0.0;
-    else
+    else if (pc.op == OP_FILL)
         result = y != 0.0 ? pc.value : x;
+    else
+        result = angle(x, y);
     pc.dst.v[idx] = result;
 }

@@ -49,7 +49,8 @@ enum class Arithmetic : uint8_t {
     Equal, ///< 1 where they are, 0 where not
     Greater, ///< 1 where the first is
     AtLeast, ///< 1 where the first is
-    Fill ///< The first, or a number where the second is not 0
+    Fill, ///< The first, or a number where the second is not 0
+    Angle ///< The angle of a point, the first up and the second along
 };
 
 /**
