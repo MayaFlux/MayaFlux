@@ -1,7 +1,7 @@
 #include "PoseAnalyzer.hpp"
 
 #include "MayaFlux/Kinesis/Vision/VisionAssembly.hpp"
-#include "WeightFile.hpp"
+#include "MayaFlux/Yantra/Inference/WeightFile.hpp"
 
 #include "MayaFlux/Kakshya/Source/TextureContainer.hpp"
 #include "MayaFlux/Kakshya/Utils/ContainerUtils.hpp"

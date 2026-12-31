@@ -274,7 +274,16 @@ std::string InferenceExecutionContext::diagnose(const InferenceGraph& graph, con
             needed.push_back(*tensor);
         }
     }
-    return check_tensors(weights, needed);
+    if (std::string why = check_tensors(weights, needed); !why.empty()) {
+        return why;
+    }
+    for (const auto& need : needed) {
+        const std::string why = Kakshya::diagnose_conversion(weights.find(need.name)->spec(), Kakshya::TensorDType::of<float>());
+        if (!why.empty()) {
+            return std::format("tensor '{}' cannot become float32: {}", need.name, why);
+        }
+    }
+    return {};
 }
 
 InferenceExecutionContext::InferenceExecutionContext(
@@ -466,11 +475,16 @@ void InferenceExecutionContext::refuse_outstanding() const
     }
 }
 
-void InferenceExecutionContext::record()
+void InferenceExecutionContext::prepare()
 {
     refuse_outstanding();
     replan();
     ensure_memory();
+}
+
+void InferenceExecutionContext::record()
+{
+    prepare();
 
     std::vector<DependencyStage> stages;
     for (size_t i = 0; i < m_graph.steps().size(); ++i) {

@@ -8,7 +8,7 @@
 #include <Eigen/Dense>
 
 #include "MayaFlux/Kakshya/Semantic/TensorContainer.hpp"
-#include "MayaFlux/Yantra/Executors/Audio/HubertPhonemeModel.hpp"
+#include "MayaFlux/Yantra/Inference/Models/HubertPhonemeModel.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
 

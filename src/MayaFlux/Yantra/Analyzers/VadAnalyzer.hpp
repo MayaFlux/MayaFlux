@@ -6,7 +6,7 @@
 #include "InferenceAnalyzer.hpp"
 #include <Eigen/Dense>
 
-#include "MayaFlux/Yantra/Executors/Audio/SileroVadModel.hpp"
+#include "MayaFlux/Yantra/Inference/Models/SileroVadModel.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
 

@@ -31,8 +31,8 @@ public:
     using Tensor = std::shared_ptr<Kakshya::TensorContainer>;
 
     /**
-     * @brief Whether a set holds every weight the graph reads from a checkpoint.
-     * @return Empty when it does, otherwise the first missing tensor or shape mismatch.
+     * @brief Whether a set holds every weight the graph reads from a checkpoint, in a type that converts to float32.
+     * @return Empty when it does, otherwise the first missing tensor or shape mismatch, or the tensor that does not convert.
      */
     [[nodiscard]] MAYAFLUX_API static std::string diagnose(const InferenceGraph& graph, const Kakshya::TensorSet& weights);
 
@@ -41,7 +41,7 @@ public:
      * @param graph The model.
      * @param weights A set that diagnose accepts. Other element types than float32 are converted. Not kept.
      * @param recording Recording to append to. A null recording gives the context its own, compute isolated.
-     * @throws std::invalid_argument When diagnose refuses the set or a weight cannot become float32.
+     * @throws std::invalid_argument When diagnose refuses the set, before the device is touched, or a weight cannot be read.
      * @throws std::runtime_error When no device is available.
      */
     MAYAFLUX_API InferenceExecutionContext(InferenceGraph graph, const Kakshya::TensorSet& weights,
@@ -75,6 +75,17 @@ public:
     MAYAFLUX_API void set(InferenceGraph::Value input, std::vector<uint64_t> shape, uint64_t device_address);
 
     /**
+     * @brief Plan for the inputs set last and make room for them, without running.
+     *
+     * What the graph keeps and gives out then has its buffers, so slot() can be
+     * bound to a consumer before the first run.
+     *
+     * @throws std::invalid_argument When the graph cannot run on inputs of these shapes, with the step and the reason.
+     * @throws std::logic_error When an input was never set, or an earlier submit has not been taken.
+     */
+    MAYAFLUX_API void prepare();
+
+    /**
      * @brief Record one run of the graph over the inputs set last. Nothing is submitted.
      * @throws std::invalid_argument When the graph cannot run on inputs of these shapes, with the step and the reason.
      * @throws std::logic_error When an input was never set, or an earlier submit has not been taken.
@@ -105,12 +116,12 @@ public:
     /** @brief Zero every state, before the next run recorded. */
     MAYAFLUX_API void reset_state();
 
-    /** @brief The layout a value had in the latest run. Nothing before the first. */
+    /** @brief The layout a value has in the latest plan. Nothing before prepare or the first run. */
     [[nodiscard]] MAYAFLUX_API std::optional<Kakshya::TensorSpec> spec(InferenceGraph::Value value) const;
 
     /**
      * @brief The buffer of a value the graph keeps or gives out. The next run writes it again.
-     * @return Empty before the first run, for any other value, and for an input read from device memory.
+     * @return Empty before prepare or the first run, for any other value, and for an input read from device memory.
      */
     [[nodiscard]] MAYAFLUX_API SharedSlot slot(InferenceGraph::Value value) const;
 
