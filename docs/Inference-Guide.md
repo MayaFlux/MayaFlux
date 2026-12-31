@@ -44,6 +44,17 @@ The file holds the weights and the structure of the model. The library reads it 
 - A length written into the model as a number, or taken from a shape and turned into one, fixes it.
 - A model that begins with a recurrent layer keeps the length of its example. With a convolution ahead of the LSTM the length stays free.
 
+A mask or a count of positions made in `forward` from `x.shape` follows the length, and so does a table of positions cut to it, up to the end of the table.
+
+**Tokens.** A model that begins with an embedding takes whole numbers. `run` and `set` take them as floats, and a tensor of integers goes into a `TensorInferenceOperation` as it is:
+
+```cpp
+InferenceExecutionContext language(*read_exported_model("language.pt2"));
+const std::vector<float> next = language.run(std::vector { 5.0F, 17.0F, 2.0F });
+```
+
+A number past the end of the table gives values that are not a number.
+
 **The file** is read without running any code in it, so a model from somewhere else cannot do anything but compute. Its weights are also there for `load_tensors`, by the names they have in `state_dict()`.
 
 ---
@@ -78,7 +89,28 @@ InferenceExecutionContext live(*stream);
 
 `live.reset_state()` starts a new signal. A model that also reads its sequence backwards needs all of it at once, so its state is not carried and asking for it is refused.
 
-A model may handle its state itself, taking it as inputs and giving it back as outputs. Then each is an input and an output of the graph, and you pass the outputs of one run to the next.
+A model may handle its state itself, taking it as inputs and giving it back as outputs. Each is then an input and an output of the graph, in the order the model has them. Pass what one run gives to the next:
+
+```cpp
+const auto cell = read_exported_model("cell.pt2");
+InferenceExecutionContext steps(*cell);
+const auto& inputs = cell->graph.inputs();
+const auto& outputs = cell->graph.outputs();
+
+std::vector<float> h(64, 0.0F);
+std::vector<float> c(64, 0.0F);
+for (const auto& piece : pieces) {
+    steps.set(inputs[0], { 1, piece.size() / 32, 32 }, piece);
+    steps.set(inputs[1], { 1, 1, 64 }, h);
+    steps.set(inputs[2], { 1, 1, 64 }, c);
+    steps.record();
+    const auto heard = steps.read(outputs[0]);
+    h = steps.read(outputs[1]);
+    c = steps.read(outputs[2]);
+}
+```
+
+Any model with several inputs or outputs is run this way. When you export one, give each input a tensor of its own. PyTorch takes one tensor passed twice, such as the same zeros for `h` and `c`, as a single input, and the exported model then reads one of them for both.
 
 `run` waits for its result. To keep going while the device works, start a run and come back for it:
 
@@ -148,7 +180,7 @@ const auto result = second.read(back->graph.outputs().front());
 | Arithmetic | `+`, `-`, `*`, `/`, `maximum` and `minimum` of tensors, weights and numbers, broadcast as in PyTorch, and in place |
 | Products | `matmul`, `@`, `bmm` and `mm`, in batches that broadcast, so attention may be written out by hand |
 | Masks | `==`, `!=`, `<`, `<=`, `>`, `>=`, `&`, `\|`, `~`, `masked_fill`, `where`, and masks made in `forward` with `ones`, `zeros`, `full`, `arange`, `tril` and `triu`, at the length of the input |
-| Spectra | `stft` and `istft` of up to 4096 points with any window, and complex numbers by `abs`, `angle`, `real`, `imag`, `view_as_real`, `view_as_complex`, `conj` and products |
+| Spectra | `stft` and `istft` of up to 4096 points with any fixed window, `hann_window`, `hamming_window`, and complex numbers by `abs`, `angle`, `real`, `imag`, `view_as_real`, `view_as_complex`, `conj` and products |
 | Over axes | `sum`, `mean`, `std`, `var`, `amax`, `amin` |
 | Pooling and size | `max_pool2d`, `adaptive_avg_pool1d` and `adaptive_avg_pool2d` to 1, bilinear and nearest `interpolate` by whole factors |
 | Padding | `pad` with a number, `reflect`, `replicate` and `circular`, over any axes |
@@ -260,7 +292,7 @@ This is the one habit to change. An exported model takes care of it for you. PyT
 | Attention | `[batch, positions, channels]` | `[..., heads * width, positions]` |
 | `LSTM`, `GRU` | `[batch, steps, channels]` | `[..., steps, channels]` |
 
-So most of the transposes in a PyTorch model disappear: a convolution feeds attention directly. The LSTM is the exception, since it walks its steps in order. That is why this detector has a `Permute` before it and one after.
+So most of the transposes in a PyTorch model disappear: a convolution feeds attention directly. Recurrent layers are the exception, since they walk their steps in order. That is why this detector has a `Permute` before it and one after.
 
 Weights keep the shape PyTorch gives them. A linear weight is `[out, in]`, a convolution's is `[out, in, kernel]`, and nothing in the file has to be transposed.
 
@@ -301,6 +333,8 @@ A plan also places every intermediate in one buffer, over the memory of those no
 
 State is what a model carries from one run to the next. It starts at zero, the LSTM reads and writes it on the device, and `reset_state()` clears it. Run the detector twice and the second run goes on from the first. Make it with `graph.state({ 2, 64 }, InferenceGraph::StateUse::Fresh)` for every run to start from zero.
 
+A run can also start from a value: give it to `Lstm` or `Gru` as a second one, of the shape of the state. `Recall` after the layer gives what the state then holds, as a value like any other.
+
 ---
 
 ### Blocks, and weights you prepare yourself
@@ -338,7 +372,7 @@ InferenceGraph::Value transformer_block(InferenceGraph& graph, InferenceGraph::V
 
 `HubertPhonemeModel` is built this way: seven convolutions, one block function called twelve times, and a linear layer.
 
-Attention is two layers with a softmax between them, so you can reach the weights in the middle. A third value given to `AttentionScores` is added to the scores of each key, and a large negative number there hides that key.
+Attention is two layers with a softmax between them, so you can reach the weights in the middle. A third value given to `AttentionScores` is added to the scores of each key, and a large negative number there hides that key. `AttentionScores { .heads = heads, .causal = true }` hides from every position the ones after it. Any other mask is a `Combine` between the scores and the softmax.
 
 **Some weights are not in the file as the kernels want them.** Three ways to give them:
 
@@ -371,7 +405,7 @@ const auto held = looking.tensor(frames);
 
 ### Your own kernel
 
-`Custom` is a layer made of two functions: one says what shape comes out, the other gives the stages that compute it. This one multiplies two values, with a shader of your own in `data/shaders/multiply.comp`:
+`Custom` is a layer made of two functions: one says what shape comes out, the other gives the stages that compute it. This one is Snake, `x + sin(a * x)^2 / a` with an `a` for each channel, which neural vocoders use for its sense of period. The shader is your own, in `data/shaders/snake.comp`:
 
 ```glsl
 #version 460
@@ -380,47 +414,51 @@ const auto held = looking.tensor(frames);
 layout(local_size_x = 64) in;
 
 layout(buffer_reference, std430, buffer_reference_align = 4) buffer Floats { float v[]; };
-layout(push_constant) uniform PC { Floats a; Floats b; Floats result; uint count; } pc;
+layout(push_constant) uniform PC { Floats x; Floats a; Floats result; uint channels; uint steps; } pc;
 
 void main()
 {
     const uint i = gl_GlobalInvocationID.x;
-    if (i < pc.count)
-        pc.result.v[i] = pc.a.v[i] * pc.b.v[i];
+    if (i >= pc.channels * pc.steps)
+        return;
+    const float a = pc.a.v[i / pc.steps];
+    const float wave = sin(a * pc.x.v[i]);
+    pc.result.v[i] = pc.x.v[i] + wave * wave / a;
 }
 ```
 
 ```cpp
-struct MultiplyPush {
+struct SnakePush {
+    uint64_t x;
     uint64_t a;
-    uint64_t b;
     uint64_t result;
-    uint32_t count;
-    uint32_t unused;
+    uint32_t channels;
+    uint32_t steps;
 };
 
-const InferenceGraph::Custom multiply {
+const InferenceGraph::Custom snake {
     .shape = [](std::span<const TensorSpec> inputs) -> std::expected<TensorSpec, std::string> {
-        if (inputs.size() != 2 || inputs[0].shape != inputs[1].shape) {
-            return std::unexpected("takes two values of one shape");
+        if (inputs.size() != 1 || inputs[0].rank() != 2) {
+            return std::unexpected("takes one value of [channels, steps]");
         }
         return inputs[0];
     },
     .stages = [](const InferenceGraph::CustomCall& call) {
-        const auto count = static_cast<uint32_t>(*call.result.element_count());
-        const MultiplyPush push { call.input_addresses[0], call.input_addresses[1], call.result_address, count, 0 };
+        const auto channels = static_cast<uint32_t>(call.result.shape[0]);
+        const auto steps = static_cast<uint32_t>(call.result.shape[1]);
+        const SnakePush push { call.input_addresses[0], call.weight_addresses[0], call.result_address, channels, steps };
         return std::vector {
             DependencyStage {
-                .config = { .shader_path = "multiply.comp", .workgroup_size = { 64, 1, 1 }, .push_constant_size = sizeof(MultiplyPush) },
+                .config = { .shader_path = "snake.comp", .workgroup_size = { 64, 1, 1 }, .push_constant_size = sizeof(SnakePush) },
                 .stage_fn = [push](GpuDispatchCore& core) { core.set_push_constants(push); },
-                .explicit_groups = std::array<uint32_t, 3> { (count + 63) / 64, 1, 1 },
+                .explicit_groups = std::array<uint32_t, 3> { (channels * steps + 63) / 64, 1, 1 },
             },
         };
     },
 };
 ```
 
-Add it like any layer: `graph.add(multiply, { a, b })`. It gets addresses for the weights and state you name as well. Every stage sees what the stages before it wrote.
+Add it like any layer, with its weight: `graph.add(snake, { x }, { graph.weight({ "snake.alpha", { 64 } }) })`. State is named the same way. Every stage sees what the stages before it wrote.
 
 ---
 
