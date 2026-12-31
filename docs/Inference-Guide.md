@@ -141,14 +141,14 @@ const auto result = second.read(back->graph.outputs().front());
 
 | | PyTorch |
 |---|---|
-| Layers | `Embedding`, `Linear`, `Conv1d` and `Conv2d` with groups, `LSTM` and `GRU` of any number of layers, one way or both, with their last state, up to 768 wide |
+| Layers | `Embedding`, `Linear`, `Conv1d` and `Conv2d` with groups, `ConvTranspose1d` and `ConvTranspose2d`, `LSTM` and `GRU` of any number of layers, one way or both, with their last state, up to 768 wide |
 | Attention | `scaled_dot_product_attention`, causal, with a mask of true and false or of numbers, or with none, and what is built on it, such as `MultiheadAttention` and `TransformerEncoder` |
 | Normalisation | `LayerNorm`, `GroupNorm`, `BatchNorm`, weight normalisation |
 | Functions | `relu`, `relu6`, `leaky_relu`, `prelu`, `elu`, `gelu`, `silu`, `hardswish`, `hardsigmoid`, `hardtanh`, `softplus`, `glu`, `sigmoid`, `tanh`, `softmax`, `log`, `exp`, `sqrt`, `rsqrt`, `square`, `pow` by a number, `reciprocal`, `abs`, `clamp` |
 | Arithmetic | `+`, `-`, `*`, `/`, `maximum` and `minimum` of tensors, weights and numbers, broadcast as in PyTorch, and in place |
 | Products | `matmul`, `@`, `bmm` and `mm`, in batches that broadcast, so attention may be written out by hand |
 | Masks | `==`, `!=`, `<`, `<=`, `>`, `>=`, `&`, `\|`, `~`, `masked_fill`, `where`, and masks made in `forward` with `ones`, `zeros`, `full`, `arange`, `tril` and `triu`, at the length of the input |
-| Sums | `sum`, `mean`, `amax`, `amin` over any axes |
+| Over axes | `sum`, `mean`, `std`, `var`, `amax`, `amin` |
 | Pooling and size | `max_pool2d`, `adaptive_avg_pool1d` and `adaptive_avg_pool2d` to 1, bilinear and nearest `interpolate` by whole factors |
 | Padding | `pad` with a number, `reflect`, `replicate` and `circular`, over any axes |
 | Shape | `view`, `reshape`, `flatten`, `transpose`, `t`, `permute`, `squeeze`, `unsqueeze`, `expand`, `cat`, `chunk`, `split`, slices and single indices |
@@ -432,6 +432,7 @@ All are in `Yantra::TensorKernels`, and their fields are described in `Yantra/In
 | `FrameAudio` | `[context + chunks * chunk]` | | `[chunks, 1, context + chunk + pad]`, each frame mirrored at its end |
 | `Conv1d`, `GroupedConv1d` | `[batch, channels, time]` | `[out, in / groups, kernel]`, bias | `[batch, out, time]` |
 | `Conv2d` | `[batch, channels, height, width]` | `[out, in / groups, height, width]`, bias | `[batch, out, height, width]` |
+| `ConvTranspose` | `[batch, channels, time]` or `[batch, channels, height, width]` | `[in, out / groups, width]` or `[in, out / groups, height, width]`, bias | the same axes, made longer |
 | `Linear` | `[..., in, positions]` | `[out, in]`, bias | `[..., out, positions]` |
 | `Lstm` | `[..., steps, width]`, and a state of `[..., 2, hidden]`. A second value is the state to start from | input `[4 * hidden, width]`, hidden `[4 * hidden, hidden]`, a bias for each | `[..., steps, hidden]` |
 | `Gru` | as `Lstm`, with a state of `[..., 1, hidden]` | as `Lstm`, with 3 rows for 4 | `[..., steps, hidden]` |
