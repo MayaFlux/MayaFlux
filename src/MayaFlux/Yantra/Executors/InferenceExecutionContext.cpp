@@ -93,6 +93,12 @@ namespace {
                 narrow(shape(0)[0]), narrow(shape(0)[2]), narrow(shape(0)[3])));
         }
 
+        void operator()(const ConvTranspose& layer) const
+        {
+            const Shape& of = shape(0);
+            out.push_back(conv_transpose_stage(layer, from[0], weights[0], bias(), to, narrow(of[0]), of.size() == 3 ? 1U : narrow(of[2]), narrow(of.back())));
+        }
+
         void operator()(const Linear& layer) const
         {
             for_each_before(2, [&](uint64_t i) {

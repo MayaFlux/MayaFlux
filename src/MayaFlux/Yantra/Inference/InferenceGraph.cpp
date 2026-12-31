@@ -166,6 +166,29 @@ namespace {
                 conv2d_length(layer, layer.kernel_w, static_cast<uint32_t>(in[3])) });
         }
 
+        Answer operator()(const ConvTranspose& layer)
+        {
+            const auto runs = [](const ConvTranspose::Axis& axis) { return axis.kernel != 0 && axis.stride != 0 && axis.dilation != 0; };
+            if (layer.groups == 0 || layer.c_out == 0 || !runs(layer.width) || !runs(layer.height)
+                || layer.c_in % layer.groups != 0 || layer.c_out % layer.groups != 0) {
+                return refuse("needs output channels, a kernel, a stride, a dilation, and groups that divide both channel counts");
+            }
+            const bool sequence = !values.empty() && values[0].rank() == 3;
+            const Shape taps = sequence ? Shape { layer.c_in, layer.c_out / layer.groups, layer.width.kernel }
+                                        : Shape { layer.c_in, layer.c_out / layer.groups, layer.height.kernel, layer.width.kernel };
+            if (!given(1, 1, 1, 2) || (!sequence && !ranked(0, 4)) || !channels(0, 1, layer.c_in)
+                || !weighs(0, taps) || !weighs(1, { layer.c_out })) {
+                return refused();
+            }
+            Shape shape = values[0].shape;
+            shape[1] = layer.c_out;
+            if (!sequence) {
+                shape[2] = conv_transpose_length(layer.height, static_cast<uint32_t>(shape[2]));
+            }
+            shape.back() = conv_transpose_length(layer.width, static_cast<uint32_t>(shape.back()));
+            return windowed(std::move(shape));
+        }
+
         Answer operator()(const Linear& layer)
         {
             if (layer.out == 0) {

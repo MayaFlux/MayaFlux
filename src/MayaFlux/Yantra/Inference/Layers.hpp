@@ -125,6 +125,32 @@ struct Conv2d {
 };
 
 /**
+ * @struct ConvTranspose
+ * @brief A transposed convolution over [batch, c_in, time] or [batch, c_in, height, width], the way back up from a strided one.
+ *
+ * Weights are those of PyTorch, [c_in, c_out / groups, width] or [c_in, c_out / groups, height, width].
+ * An axis of n becomes (n - 1) * stride - 2 * pad + dilation * (kernel - 1) + extra + 1.
+ */
+struct ConvTranspose {
+    /** @brief The numbers of one axis. extra lengthens the result at its end, PyTorch's output_padding. */
+    struct Axis {
+        uint32_t kernel { 1 };
+        uint32_t stride { 1 };
+        uint32_t pad { 0 };
+        uint32_t dilation { 1 };
+        uint32_t extra { 0 };
+    };
+
+    uint32_t c_in {};
+    uint32_t c_out {};
+    uint32_t groups { 1 };
+    /** Of the last axis, which is time in a sequence. */
+    Axis width {};
+    /** Of the axis before it. Left as it is for a sequence. */
+    Axis height {};
+};
+
+/**
  * @struct TransformerBuffers
  * @brief Device addresses a pre-norm transformer block works in.
  *
@@ -214,6 +240,22 @@ namespace detail {
     const uint64_t span = static_cast<uint64_t>(layer.dilation) * (kernel - 1U) + 1U;
     const uint64_t padded = static_cast<uint64_t>(extent) + 2ULL * layer.pad;
     return padded < span ? 0U : static_cast<uint32_t>((padded - span) / layer.stride + 1U);
+}
+
+/**
+ * @brief Output extent of a transposed convolution along one axis, 0 when its padding takes everything away.
+ * @throws std::invalid_argument When kernel, stride or dilation is 0.
+ */
+[[nodiscard]] inline uint32_t conv_transpose_length(const ConvTranspose::Axis& axis, uint32_t extent)
+{
+    if (axis.kernel == 0 || axis.stride == 0 || axis.dilation == 0) {
+        detail::refuse("ConvTranspose needs a kernel, stride and dilation of at least 1");
+    }
+    if (extent == 0) {
+        return 0U;
+    }
+    const uint64_t full = (extent - 1ULL) * axis.stride + static_cast<uint64_t>(axis.dilation) * (axis.kernel - 1U) + axis.extra + 1U;
+    return full > 2ULL * axis.pad ? static_cast<uint32_t>(full - 2ULL * axis.pad) : 0U;
 }
 
 /**

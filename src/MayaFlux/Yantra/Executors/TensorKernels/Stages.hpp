@@ -211,6 +211,36 @@ namespace detail {
 }
 
 /**
+ * @brief One nn_conv_transpose dispatch: [batch, c_in, height, width] to [batch, c_out, ...], a sequence having a height of 1.
+ *
+ * @param layer Channels, groups and the numbers of each axis.
+ * @param src Device address of the input.
+ * @param weights Device address of [c_in, c_out / groups, height, width].
+ * @param bias Device address of one value per output channel, or 0 for none.
+ * @param dst Device address of the result. It must not overlap src.
+ * @throws std::invalid_argument When an extent is 0, nothing is left of the result, or the groups do not divide the channels.
+ */
+[[nodiscard]] inline DependencyStage conv_transpose_stage(const ConvTranspose& layer, uint64_t src, uint64_t weights,
+    uint64_t bias, uint64_t dst, uint32_t batch, uint32_t height, uint32_t width)
+{
+    const uint32_t h_out = conv_transpose_length(layer.height, height);
+    const uint32_t w_out = conv_transpose_length(layer.width, width);
+    if (layer.c_in == 0 || layer.c_out == 0 || batch == 0 || h_out == 0 || w_out == 0) {
+        detail::refuse("ConvTranspose has no input channels, output channels, batch or output extent");
+    }
+    if (layer.groups == 0 || layer.c_in % layer.groups != 0 || layer.c_out % layer.groups != 0) {
+        detail::refuse("ConvTranspose needs channel counts that are multiples of its groups");
+    }
+    const auto& h = layer.height;
+    const auto& w = layer.width;
+    const ConvTransposePC pc { .src = src, .weights = weights, .bias = bias, .dst = dst, .batch = batch, .c_in = layer.c_in,
+        .c_out = layer.c_out, .groups = layer.groups, .in_extent = { height, width }, .out_extent = { h_out, w_out },
+        .kernel = { h.kernel, w.kernel }, .stride = { h.stride, w.stride }, .pad = { h.pad, w.pad }, .dilation = { h.dilation, w.dilation },
+        .flags = bias != 0 ? 1U : 0U, .reserved = 0 };
+    return detail::make_grid_stage(conv_transpose_shader, pc, static_cast<size_t>(batch) * layer.c_out * h_out * w_out);
+}
+
+/**
  * @brief One nn_linear dispatch: a dense layer over every column of [in, n] into [out, n], through shared memory.
  *
  * The same result as conv1d_stage with a kernel of one over n positions, in tiles of 64 by 64, so a layer

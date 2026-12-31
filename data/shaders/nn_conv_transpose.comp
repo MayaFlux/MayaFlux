@@ -1,0 +1,95 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer SourceRef {
+    float v[];
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 4) writeonly buffer ResultRef {
+    float v[];
+};
+
+layout(push_constant) uniform PC {
+    SourceRef src;
+    SourceRef weights;
+    SourceRef bias;
+    ResultRef dst;
+    uint batch;
+    uint c_in;
+    uint c_out;
+    uint groups;
+    uint in_extent[2];
+    uint out_extent[2];
+    uint kernel[2];
+    uint stride[2];
+    uint pad[2];
+    uint dilation[2];
+    uint flags;
+    uint reserved;
+} pc;
+
+const uint FLAG_BIAS = 1u;
+
+uint invocation_index()
+{
+    return gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+}
+
+/** The first input along an axis whose spread reaches an output, given how far that output lies into the unpadded result. */
+int first_input(int at, uint axis)
+{
+    const int behind = at - int(pc.dilation[axis] * (pc.kernel[axis] - 1u));
+    return behind <= 0 ? 0 : (behind + int(pc.stride[axis]) - 1) / int(pc.stride[axis]);
+}
+
+/**
+ * @brief Transposed convolution over [batch, c_in, height, width] into [batch, c_out, height, width].
+ *
+ * Input i spreads over the outputs stride * i + dilation * k - pad, one for
+ * each tap k. Pairs in the constants are height then width. weights are
+ * [c_in, c_out / groups, height, width], and each output channel is reached
+ * only by the input channels of its own group. FLAG_BIAS adds bias, one value
+ * for each output channel.
+ */
+void main()
+{
+    const uint idx = invocation_index();
+    const uint plane = pc.out_extent[0] * pc.out_extent[1];
+    if (idx >= pc.batch * pc.c_out * plane)
+        return;
+
+    const int x_at = int(idx % pc.out_extent[1] + pc.pad[1]);
+    const int y_at = int((idx / pc.out_extent[1]) % pc.out_extent[0] + pc.pad[0]);
+    const uint channel = (idx / plane) % pc.c_out;
+    const uint n = idx / (plane * pc.c_out);
+
+    const uint in_group = pc.c_in / pc.groups;
+    const uint out_group = pc.c_out / pc.groups;
+    const uint first = (channel / out_group) * in_group;
+
+    const int y0 = first_input(y_at, 0u);
+    const int x0 = first_input(x_at, 1u);
+    const int y1 = min(y_at / int(pc.stride[0]), int(pc.in_extent[0]) - 1);
+    const int x1 = min(x_at / int(pc.stride[1]), int(pc.in_extent[1]) - 1);
+
+    float acc = (pc.flags & FLAG_BIAS) != 0u ? pc.bias.v[channel] : 0.0;
+    for (uint c = first; c < first + in_group; ++c) {
+        const uint x_base = (n * pc.c_in + c) * pc.in_extent[0] * pc.in_extent[1];
+        const uint w_base = (c * out_group + channel % out_group) * pc.kernel[0] * pc.kernel[1];
+        for (int y = y0; y <= y1; ++y) {
+            const uint down = uint(y_at) - uint(y) * pc.stride[0];
+            if (down % pc.dilation[0] != 0u)
+                continue;
+            for (int x = x0; x <= x1; ++x) {
+                const uint along = uint(x_at) - uint(x) * pc.stride[1];
+                if (along % pc.dilation[1] != 0u)
+                    continue;
+                acc += pc.weights.v[w_base + down / pc.dilation[0] * pc.kernel[1] + along / pc.dilation[1]]
+                    * pc.src.v[x_base + uint(y) * pc.in_extent[1] + uint(x)];
+            }
+        }
+    }
+    pc.dst.v[idx] = acc;
+}

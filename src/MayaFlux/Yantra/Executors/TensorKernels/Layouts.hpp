@@ -63,6 +63,7 @@ inline constexpr const char* combine_shader = "nn_combine.comp.spv";
 inline constexpr const char* positions_shader = "nn_positions.comp.spv";
 inline constexpr const char* lookup_shader = "nn_lookup.comp.spv";
 inline constexpr const char* recurrent_shader = "nn_recurrent.comp.spv";
+inline constexpr const char* conv_transpose_shader = "nn_conv_transpose.comp.spv";
 inline constexpr const char* pad_shader = "nn_pad.comp.spv";
 /** Most cells top_points_stage keeps of one row. */
 inline constexpr uint32_t top_points_most = 16;
@@ -175,6 +176,26 @@ struct LstmPC {
     uint64_t hs;
     uint32_t steps;
     uint32_t hidden;
+};
+
+/** @brief Push constants of nn_conv_transpose. Pairs are height then width. */
+struct ConvTransposePC {
+    uint64_t src;
+    uint64_t weights;
+    uint64_t bias;
+    uint64_t dst;
+    uint32_t batch;
+    uint32_t c_in;
+    uint32_t c_out;
+    uint32_t groups;
+    std::array<uint32_t, 2> in_extent;
+    std::array<uint32_t, 2> out_extent;
+    std::array<uint32_t, 2> kernel;
+    std::array<uint32_t, 2> stride;
+    std::array<uint32_t, 2> pad;
+    std::array<uint32_t, 2> dilation;
+    uint32_t flags;
+    uint32_t reserved;
 };
 
 /** @brief Push constants of nn_recurrent. */
@@ -528,5 +549,6 @@ static_assert(sizeof(FrameAudioPC) == 32);
 static_assert(sizeof(MagnitudePC) == 32);
 static_assert(sizeof(LstmPC) == 64);
 static_assert(sizeof(RecurrentPC) == 72);
+static_assert(sizeof(ConvTransposePC) == 104);
 
 } // namespace MayaFlux::Yantra::TensorKernels
