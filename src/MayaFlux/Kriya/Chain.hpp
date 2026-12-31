@@ -42,6 +42,31 @@ struct ChainState {
 
 MF_DESCRIBE(ChainState)
 
+class EventChain;
+
+/**
+ * @struct ChainLanes
+ * @brief Which steps of a running EventChain start lanes, kept by its routine when some do.
+ *
+ * Each lane is a chain, with a routine and a ChainState of its own from its first start on.
+ */
+struct ChainLanes {
+    struct Set {
+        size_t step {}; ///< Index of the step that starts them.
+        bool joined {}; ///< The next step waits for them, as parallel() has it.
+        std::shared_ptr<const std::vector<std::shared_ptr<EventChain>>> lanes;
+    };
+
+    std::vector<Set> sets;
+
+    /** @brief The lanes a step starts, or null. */
+    [[nodiscard]] const Set* of_step(size_t step) const
+    {
+        const auto found = std::ranges::find(sets, step, &Set::step);
+        return found == sets.end() ? nullptr : &*found;
+    }
+};
+
 /**
  * @class EventChain
  * @brief A sequential chain of timed events with precise temporal control
@@ -296,6 +321,8 @@ private:
         std::function<void()> action; ///< Function to execute
         double delay_seconds; ///< Delay before execution
         std::function<bool()> poll; ///< Checked each unit until it returns true
+        std::shared_ptr<const std::vector<std::shared_ptr<EventChain>>> lanes; ///< Those the action starts
+        bool joined {}; ///< The next step waits for the lanes
     };
 
     EventChain& poll(std::function<bool()> ready);

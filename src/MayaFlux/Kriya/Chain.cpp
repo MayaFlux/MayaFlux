@@ -208,6 +208,7 @@ std::shared_ptr<std::vector<std::shared_ptr<EventChain>>> EventChain::start_lane
             lane->start();
         }
     });
+    m_events.back().lanes = group;
 
     return group;
 }
@@ -215,6 +216,7 @@ std::shared_ptr<std::vector<std::shared_ptr<EventChain>>> EventChain::start_lane
 EventChain& EventChain::parallel(std::vector<std::function<void(EventChain&)>> lanes)
 {
     if (const auto group = start_lanes(std::move(lanes))) {
+        m_events.back().joined = true;
         poll([group]() {
             return std::ranges::none_of(*group, [](const auto& lane) { return lane->is_active(); });
         });
@@ -302,10 +304,17 @@ void EventChain::start()
     }
 
     ChainState state { .passes = m_repeat_count, .endless = m_endless };
+    ChainLanes lanes;
     for (const auto& event : m_events) {
+        if (event.lanes) {
+            lanes.sets.push_back({ .step = state.steps.size(), .joined = event.joined, .lanes = event.lanes });
+        }
         state.steps.push_back({ .delay_seconds = event.delay_seconds, .waits = static_cast<bool>(event.poll) });
     }
     m_routine->set_state(std::move(state));
+    if (!lanes.sets.empty()) {
+        m_routine->set_state(std::move(lanes));
+    }
 
     if (m_on_complete) {
         m_routine->on_complete(m_on_complete);

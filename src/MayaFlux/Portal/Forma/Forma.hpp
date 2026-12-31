@@ -16,6 +16,7 @@ struct WindowCreateInfo;
 
 namespace MayaFlux::Vruta {
 class Event;
+class Routine;
 }
 
 namespace MayaFlux::Portal::Forma {
@@ -325,8 +326,12 @@ MAYAFLUX_API std::shared_ptr<Presented> inspect_buffers();
 
 /**
  * @brief Open a window on the TaskScheduler, or show the one that is open.
+ *
+ * It counts the tasks of each token, and shows every chain with its steps, every pattern with its gaps and values, and whatever
+ * else a routine keeps in a struct with MF_DESCRIBE. Each opens in a window of its own. It follows what starts and ends.
+ * @return The view, or null when Forma is not running.
  */
-MAYAFLUX_API void inspect_scheduler();
+MAYAFLUX_API std::shared_ptr<Presented> inspect_scheduler();
 
 /**
  * @brief Open a window on the EventManager, or show the one that is open.
@@ -363,6 +368,18 @@ MAYAFLUX_API void inspect(const std::shared_ptr<Buffers::Buffer>& buf);
  * @return The view, or null for a null network or when Forma is not running.
  */
 MAYAFLUX_API std::shared_ptr<Presented> inspect(const std::shared_ptr<Nodes::Network::NodeNetwork>& net);
+
+/**
+ * @brief Open a window on a routine: where a chain or a pattern is, or what another keeps with set_state().
+ *
+ * @code
+ * Kriya::EventChain chain(get_scheduler());
+ * chain.then(open, 0.5).then(close, 0.25).times(4).start();
+ * Portal::Forma::inspect(chain.routine());
+ * @endcode
+ * @return The view, or null for a null routine or when Forma is not running.
+ */
+MAYAFLUX_API std::shared_ptr<Presented> inspect(const std::shared_ptr<Vruta::Routine>& routine);
 
 /**
  * @brief Open a dedicated window inspecting a single Event.

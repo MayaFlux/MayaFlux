@@ -56,6 +56,13 @@ namespace {
         out.insert(out.end(), { from.x, from.y, to.x, to.y, color.r, color.g, color.b });
     }
 
+    void add_outline(Shapes& out, const Kinesis::AABB2D& box, const glm::vec4& color)
+    {
+        const std::array corners { box.min, glm::vec2 { box.max.x, box.min.y }, box.max, glm::vec2 { box.min.x, box.max.y } };
+        for (size_t i = 0; i < corners.size(); ++i)
+            add_line(out, corners[i], corners[(i + 1) % corners.size()], color);
+    }
+
     /** One diagram on screen: the boxes, the lines over them and the text over those. */
     struct Drawn {
         struct Spot {
@@ -238,7 +245,7 @@ namespace {
             return { .min = spot.box.min + 2.F * pixel, .max = { spot.box.max.x - 2.F * pixel.x, spot.box.max.y - row_tall } };
         }
 
-        /** The wires, and in each box the lowest to the highest value of every pixel across. */
+        /** The wires, an outline round each marked box, and in each box the lowest to the highest value of every pixel across. */
         void draw(Presented& shown)
         {
             const auto& look = shown.options().look;
@@ -257,6 +264,8 @@ namespace {
                     add_line(drawn, at(step), at(step + 1), look.branch);
             }
             for (size_t box = 0; box < spots.size(); ++box) {
+                if (diagram.boxes[box].marked && diagram.boxes[box].marked())
+                    add_outline(drawn, spots[box].box, look.chosen);
                 const auto values = diagram.boxes[box].values ? diagram.boxes[box].values() : std::vector<double> {};
                 if (values.empty())
                     continue;

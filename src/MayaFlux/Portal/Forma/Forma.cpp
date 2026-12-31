@@ -14,6 +14,7 @@
 #include "Inspect/Inspector.hpp"
 #include "Inspect/NetworkInspect.hpp"
 #include "Inspect/NodeInspect.hpp"
+#include "Inspect/RoutineInspect.hpp"
 #include "Primitives/Grips.hpp"
 
 #include "MayaFlux/Kakshya/Source/PlotContainer.hpp"
@@ -291,11 +292,15 @@ std::shared_ptr<Presented> inspect_buffers()
     return inspect_object(manager, [&manager] { return buffers_tree(manager); }, {}, inspect_options(), k_inspect_node_w);
 }
 
-void inspect_scheduler()
+std::shared_ptr<Presented> inspect_scheduler()
 {
-    inspect_rows(internal::atelier().scheduler(), "TaskScheduler", [](Surface& surface, LayoutCursor& cursor) {
-        return kept(internal::atelier().inspector().scheduler(surface, cursor));
-    });
+    const auto& scheduler = internal::atelier().scheduler();
+    return inspect_object(scheduler, [&scheduler] { return tasks_tree(scheduler); }, {}, inspect_options(), k_inspect_node_w);
+}
+
+std::shared_ptr<Presented> inspect(const std::shared_ptr<Vruta::Routine>& routine)
+{
+    return inspect_object(routine, [&routine] { return routine_tree(routine); }, {}, inspect_options(), k_inspect_node_w);
 }
 
 void inspect_events()

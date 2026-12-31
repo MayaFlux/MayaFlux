@@ -35,6 +35,9 @@ struct Diagram {
 
         /** @brief Read again and again and drawn under the name as a plot. Empty for a box that is a name alone. */
         std::function<std::vector<double>()> values;
+
+        /** @brief Asked again and again, and the box is outlined while it says so, as for the one that runs now. */
+        std::function<bool()> marked;
     };
 
     struct Wire {
