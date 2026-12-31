@@ -3,6 +3,8 @@
 #include "FlatMap.hpp"
 #include "SnapshotCell.hpp"
 
+#include <bit>
+
 namespace MayaFlux::Memory {
 
 /**
