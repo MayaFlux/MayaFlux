@@ -144,10 +144,11 @@ const auto result = second.read(back->graph.outputs().front());
 | Layers | `Embedding`, `Linear`, `Conv1d` and `Conv2d` with groups, `ConvTranspose1d` and `ConvTranspose2d`, `LSTM` and `GRU` of any number of layers, one way or both, with their last state, up to 768 wide |
 | Attention | `scaled_dot_product_attention`, causal, with a mask of true and false or of numbers, or with none, and what is built on it, such as `MultiheadAttention` and `TransformerEncoder` |
 | Normalisation | `LayerNorm`, `GroupNorm`, `BatchNorm`, weight normalisation |
-| Functions | `relu`, `relu6`, `leaky_relu`, `prelu`, `elu`, `gelu`, `silu`, `hardswish`, `hardsigmoid`, `hardtanh`, `softplus`, `glu`, `sigmoid`, `tanh`, `softmax`, `log`, `exp`, `sqrt`, `rsqrt`, `square`, `pow` by a number, `reciprocal`, `abs`, `clamp` |
+| Functions | `relu`, `relu6`, `leaky_relu`, `prelu`, `elu`, `gelu`, `silu`, `hardswish`, `hardsigmoid`, `hardtanh`, `softplus`, `glu`, `sigmoid`, `tanh`, `softmax`, `log_softmax`, `log`, `exp`, `sqrt`, `rsqrt`, `square`, `pow` by a number, `reciprocal`, `abs`, `clamp` |
 | Arithmetic | `+`, `-`, `*`, `/`, `maximum` and `minimum` of tensors, weights and numbers, broadcast as in PyTorch, and in place |
 | Products | `matmul`, `@`, `bmm` and `mm`, in batches that broadcast, so attention may be written out by hand |
 | Masks | `==`, `!=`, `<`, `<=`, `>`, `>=`, `&`, `\|`, `~`, `masked_fill`, `where`, and masks made in `forward` with `ones`, `zeros`, `full`, `arange`, `tril` and `triu`, at the length of the input |
+| Spectra | `stft` and `istft` of up to 4096 points with any window, and complex numbers by `abs`, `angle`, `real`, `imag`, `view_as_real`, `view_as_complex`, `conj` and products |
 | Over axes | `sum`, `mean`, `std`, `var`, `amax`, `amin` |
 | Pooling and size | `max_pool2d`, `adaptive_avg_pool1d` and `adaptive_avg_pool2d` to 1, bilinear and nearest `interpolate` by whole factors |
 | Padding | `pad` with a number, `reflect`, `replicate` and `circular`, over any axes |
@@ -443,7 +444,7 @@ All are in `Yantra::TensorKernels`, and their fields are described in `Yantra/In
 | `AttentionMix` | scores and values | | `[..., heads * width, queries]` |
 | `DeformAttention` | values, offsets, scores and references | | `[heads * width, queries]` |
 | `Add` | two of one shape | | the same shape |
-| `Combine` | two whose extents agree or are 1, lined up at the last axis | | their sum, difference, product, quotient, larger or smaller, 1 or 0 for a comparison, or the first with a number put where the second is not 0 |
+| `Combine` | two whose extents agree or are 1, lined up at the last axis | | their sum, difference, product, quotient, larger or smaller, angle, 1 or 0 for a comparison, or the first with a number put where the second is not 0 |
 | `Map` | any | | `function(scale * x + shift)`, with any `Activation`. Some read `first` and `second`, such as the slope of a leaky ReLU or the bounds of a clamp |
 | `Pad` | any | | one axis made longer at either end: a number, mirrored, held or wrapped around |
 | `Reduce` | any | | sum, mean, largest or smallest along an axis, which is dropped |
