@@ -81,6 +81,8 @@ protected:
     }
 
 private:
+    friend class ComputeMatrix;
+
     std::shared_ptr<GpuExecutionContext<InputType, OutputType>> m_executor;
 };
 
