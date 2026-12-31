@@ -24,6 +24,7 @@ flowchart TB
         SEC["ShaderExecutionContext"]
         TEC["TextureExecutionContext"]
         WPC["WordPairExecutionContext"]
+        IEC["InferenceExecutionContext"]
         CUS["custom GpuExecutionContext"]
     end
     subgraph DATA["Data: Kakshya"]
@@ -51,7 +52,7 @@ The guide below is organised by layer. This section is organised by what you can
 | Find parts of sound | `FeatureExtractor` (onsets, silence, peaks, outliers, overlapping windows, pieces), `IntervalExtractor` (hysteresis on any score sequence), `SpeechSegmenter`, `PhonemeExtractor` with a voicing gate | [The operation map](#the-operation-map) |
 | Change sound | Spectral edits (shift, pitch shift, time stretch, filter, gate, invert, harmonic enhance, band gain), convolution, correlation and deconvolution, time-domain edits, pointwise maps | [The operation map](#the-operation-map) |
 | Compute exactly | Double-precision arithmetic, FFT, reductions, lagged sums, overlap add and complex multiply accumulate on a device with no fp64 | [Doubles without fp64 on the device](#doubles-without-fp64-on-the-device) |
-| Run a network | Native float32 kernels for convolution, attention, LSTM, normalisation and more, packed from a safetensors or PyTorch file. Models: Silero, HuBERT, SwiftF0, DINOv2, ViTPose++, Track-On2 | [Models on tensor kernels](#models-on-tensor-kernels) |
+| Run a trained model | Your own model as an `InferenceGraph`, over native float32 kernels for convolution, attention, LSTM, normalisation and more, packed from a safetensors or PyTorch file. Models: Silero, HuBERT, SwiftF0, DINOv2, ViTPose++, Track-On2 | [Models on tensor kernels](#models-on-tensor-kernels), [Inference Guide](Inference-Guide.md) |
 | See | A vision lane of more than twenty image operations (edges, morphology, contours, labelling, optical flow, keypoint tracking), learned classification, embedding and segmentation, whole body pose, point tracking, depth, and departure from a learned baseline | [The Vision lane](#the-vision-lane) |
 | Rearrange and grain | `Granular::Grains` cuts, selects, orders, scatters and contours sound as one grammar | [Workflows](#workflows) |
 | Hold, edit and hear audio | `VoicedWorkflow`: streams as material with a player, an editor with spectrogram and pitch, a stack of edits, operations picked from a list, and rendering | [Workflows](#workflows) |
@@ -308,6 +309,7 @@ flowchart TD
     CORE["GpuDispatchCore"] --> GEC["GpuExecutionContext"]
     GEC --> SEC["ShaderExecutionContext"]
     GEC --> TEC["TextureExecutionContext"]
+    GEC --> IEC["InferenceExecutionContext"]
     SEC --> WPC["WordPairExecutionContext"]
     WPC --> FFT["FftContext"]
     WPC --> SRC["SegmentedReductionContext"]
@@ -324,13 +326,13 @@ flowchart TD
 | `ComplexMultiplyAccumulate` | Sums of complex products, exactly rounded |
 | `SegmentedArgMax` | The first maximum of each segment and its index |
 | `IntervalScanStage` | The hysteresis scan of the interval extractor, on device memory |
-| `TensorKernels::Stages` | One stage for each neural network layer: convolution, linear, LSTM, attention, normalisation, pooling, resize and more |
+| `TensorKernels::Stages` | One stage for each kind of model layer: convolution, linear, LSTM, attention, normalisation, pooling, resize and more |
 
 Most builders come in two forms. One stages host data. The other, the resident form, carries device addresses in its push constants (`addressed_push`), so its input is whatever an earlier stage left in a shared buffer. That second form is how a chain of stages passes data with no host copy.
 
-**Compositions** own contexts and call builders on them. `WindowPasses`, `SpectralChain` and `ConvolutionChain` each give what their `Kinesis::Discrete` counterpart gives, in doubles on word pairs. They create their contexts on the first call that needs one, so they can be constructed before a device exists, and they block. `InferenceRuntime` is the device side of every native model: one `ShaderExecutionContext`, its recording and one outstanding submission. A model records its layer stages on it and either reads them at once or hands the count to `submit()` and takes the result with `take()` when the device is done. `VisionGpuContexts` is a fixed set of `TextureExecutionContext`s, one for every GPU image operation shape, run by the stateful `VisionGpuExecutor`.
+**Compositions** own contexts and call builders on them. `WindowPasses`, `SpectralChain` and `ConvolutionChain` each give what their `Kinesis::Discrete` counterpart gives, in doubles on word pairs. They create their contexts on the first call that needs one, so they can be constructed before a device exists, and they block. `InferenceExecutionContext` runs any `InferenceGraph`: it uploads the weights, plans the memory and records the stages of every layer. `InferenceRuntime` is the device side of the models that record their own stages: one `ShaderExecutionContext`, its recording and one outstanding submission. A model records its layer stages on it and either reads them at once or hands the count to `submit()` and takes the result with `take()` when the device is done. `VisionGpuContexts` is a fixed set of `TextureExecutionContext`s, one for every GPU image operation shape, run by the stateful `VisionGpuExecutor`.
 
-Subclass a context only to change how data is extracted or reconstructed. To add an algorithm, write a stage builder. To add a network, write its layer list. Everything else is configuration.
+Subclass a context only to change how data is extracted or reconstructed. To add an algorithm, write a stage builder. To add a trained model, describe it as an `InferenceGraph` ([Inference Guide](Inference-Guide.md)). Everything else is configuration.
 
 ### GpuComputeConfig
 
@@ -566,7 +568,7 @@ Arithmetic on word pairs is exactly rounded: addition, multiplication, division 
 Two rules follow from this:
 
 - `ShaderSpec` cannot declare a double. `ShaderFoundry::load_shader` rejects any spec with a `FLOAT64` or `VEC*_F64` binding or push constant, returning `INVALID_SHADER` rather than emitting a float shader. Double-precision work uses the word-pair path.
-- The library's exact kernels are written as SPIR-V assembly emitted from `ShaderSpec`, not GLSL, and the word pair is the only double path. The float32 kernels that run neural networks (see [Speech and model operations](#speech-and-model-operations)) are the one exception, shipped as `.comp` files in `data/shaders`.
+- The library's exact kernels are written as SPIR-V assembly emitted from `ShaderSpec`, not GLSL, and the word pair is the only double path. The float32 kernels that run trained models (see [Speech and model operations](#speech-and-model-operations)) are the one exception, shipped as `.comp` files in `data/shaders`.
 
 ---
 
@@ -759,7 +761,7 @@ An operation is picked by an enum selection and a config, not by calling a funct
 | Analyzer | `WaveformAnalyzer` | `LEVEL`, `CROSSING_RATE`, `PERIODICITY`, `PERIOD`, `FREQUENCY`, `PEAK`, `DC_OFFSET`, `CREST_FACTOR`, `HARMONICITY`, `LEVEL_CHANGE`, `PERIOD_CHANGE` | Vulkan |
 | Analyzer | `SpectralAnalyzer` | `TOTAL_POWER`, `CENTROID`, `FLUX` | Vulkan |
 | Analyzer | `WindowedKernelAnalyzer` | Your own kernel, once per window | Vulkan |
-| Analyzer | `VadAnalyzer`, `PhonemeAnalyzer`, `PitchAnalyzer` | Learned speech and pitch networks (`InferenceAnalyzer` is their base) | Vulkan |
+| Analyzer | `VadAnalyzer`, `PhonemeAnalyzer`, `PitchAnalyzer` | Learned speech and pitch models (`InferenceAnalyzer` is their base) | Vulkan |
 | Analyzer | `VisionAnalyzer`, `PoseAnalyzer`, `PoseMotionAnalyzer` | A configured `VisionQuery`; body pose; joint velocities, angles and finger bends | Vulkan |
 | Transformer | `MathematicalTransformer` | `GAIN`, `OFFSET`, `POWER`, `LOGARITHMIC`, `EXPONENTIAL`, `TRIGONOMETRIC`, `QUANTIZE`, `NORMALIZE`, `POLYNOMIAL` | CPU |
 | Transformer | `SpectralTransformer`, `GpuSpectralTransformer` | `FREQUENCY_SHIFT`, `PITCH_SHIFT`, `SPECTRAL_FILTER`, `HARMONIC_ENHANCE`, `SPECTRAL_GATE`, `INVERT`, `TIME_STRETCH`, `SELECTION_GAIN` | CPU, Vulkan |
@@ -814,14 +816,14 @@ The spectral analyzer's output is a plain `Datum` of descriptors, so grammar rul
 
 ## Speech and model operations
 
-Some operations run a trained network. A network is a set of weights read as a `Kakshya::TensorSet` and a graph that the library runs with its own float32 Vulkan kernels (convolution, normalisation, attention, LSTM, softmax and others, in `Yantra/Executors/TensorKernels`). There is no external runtime. The weights are not part of the library: they arrive with a Weave project, and `IOManager::load_tensors` reads them. The operations below take the weights in their constructor, are not in the default registry because they need them, and refuse weights of the wrong shape with the reason.
+Some operations run a trained model. A model is a set of weights read as a `Kakshya::TensorSet` and a graph that the library runs with its own float32 Vulkan kernels (convolution, normalisation, attention, LSTM, softmax and others, in `Yantra/Executors/TensorKernels`). There is no external runtime. The weights are not part of the library: they arrive with a Weave project, and `IOManager::load_tensors` reads them. The operations below take the weights in their constructor, are not in the default registry because they need them, and refuse weights of the wrong shape with the reason.
 
 | Class | What it does |
 |---|---|
 | `VadAnalyzer` | Silero voice activity: one speech probability per 512 samples of 16 kHz audio. A stream, so state carries between calls; `reset()` starts a new recording and `flush_tail` includes the last partial chunk. |
-| `PhonemeAnalyzer` | A HuBERT network with an English phoneme head: a distribution over 39 phonemes per 20 ms frame, with the recognised phonemes as events. One call takes an utterance of up to 30 s. |
+| `PhonemeAnalyzer` | A HuBERT model with an English phoneme head: a distribution over 39 phonemes per 20 ms frame, with the recognised phonemes as events. One call takes an utterance of up to 30 s. |
 | `SpeechSegmenter` | The speech intervals of a whole recording, from `VadAnalyzer` and `IntervalExtractor`. With `SpeechSettings::measure` it also gives each interval's voiced fraction and median pitch. |
-| `PhonemeExtractor` | The phonemes of a whole recording: finds speech, then runs the phoneme network on each speech interval. Outputs records (`CompositeArray`), regions (`RegionGroup`) or the audio of the selected phonemes. |
+| `PhonemeExtractor` | The phonemes of a whole recording: finds speech, then runs the phoneme model on each speech interval. Outputs records (`CompositeArray`), regions (`RegionGroup`) or the audio of the selected phonemes. |
 
 ```mermaid
 flowchart LR
@@ -836,7 +838,7 @@ flowchart LR
     G -- no --> OUT
 ```
 
-The networks run at 16 kHz and refuse other rates. Convert first with `Kinesis::Discrete::resample`, or `Resampler` for a stream.
+The models run at 16 kHz and refuse other rates. Convert first with `Kinesis::Discrete::resample`, or `Resampler` for a stream.
 
 ```cpp
 auto weights = get_io_manager()->load_tensors("data/tensors/silero/silero_vad_16k.safetensors");
@@ -850,7 +852,7 @@ auto speech = voices.extract_data(samples_at_16k);
 
 `SpeechSettings` holds the thresholds, minimum run and silence, padding and maximum run of the speech scan, all in samples. Padding, threshold and `min_silence` are what tighten or loosen the edges.
 
-`PhonemeExtractor` selects with `config.method` (`ALL`, `VOWELS` or `CONSONANTS`). Phoneme ranges are estimates: the network emits a phoneme on one frame, so a range runs from one recognised phoneme to the next. The boundary between two phonemes was measured against forced alignments at a median error of about 12 ms, and the range of a phoneme the network missed is absorbed by its neighbours. `config.gate` trims vowel ranges to the stretches where the waveform is periodic, which drops bursts and hiss that the boundaries let in. It is off by default, applies to the audio and region outputs, and does not remove voiced consonants such as m or n.
+`PhonemeExtractor` selects with `config.method` (`ALL`, `VOWELS` or `CONSONANTS`). Phoneme ranges are estimates: the model emits a phoneme on one frame, so a range runs from one recognised phoneme to the next. The boundary between two phonemes was measured against forced alignments at a median error of about 12 ms, and the range of a phoneme the model missed is absorbed by its neighbours. `config.gate` trims vowel ranges to the stretches where the waveform is periodic, which drops bursts and hiss that the boundaries let in. It is off by default, applies to the audio and region outputs, and does not remove voiced consonants such as m or n.
 
 ```cpp
 PhonemeExtractorConfig config;
@@ -869,7 +871,9 @@ To keep a result on the device instead, `VadAnalyzer::record` leaves the probabi
 
 ## Models on tensor kernels
 
-The speech models above are one family of six. All of them are a weights file, a list of layer stages from `TensorKernels` and an `InferenceRuntime`, run on the library's own float32 kernels with no external runtime. The weights are not part of the library. `check_tensors` says whether a `TensorSet` holds what a network needs, `pack_weights` converts it to float32 in one block, and `upload_packed_weights` puts the block on a context.
+The speech models above are one family of six. All of them run on the library's own float32 kernels with no external runtime, and their weights are not part of the library. Silero and HuBERT are `InferenceGraph`s, run by an `InferenceExecutionContext`, in `Yantra/Inference/Models`. The others list their layer stages from `TensorKernels` and record them through an `InferenceRuntime`.
+
+To bring a model of your own, describe it as an `InferenceGraph`. The [Inference Guide](Inference-Guide.md) goes from a PyTorch model to a running one, with every layer there is.
 
 | Model | What goes in and what comes out | Operations that use it |
 |---|---|---|
@@ -1262,7 +1266,7 @@ flowchart TD
 | A kernel over a few buffers | A `.comp` file, a `ShaderSpec`, or an `MF_KERNEL` body, run on a `ShaderExecutionContext` |
 | A kernel once per window of a sequence | A `WindowedKernelAnalyzer` config |
 | An algorithm of several passes | A stage builder returning `DependencyStage`s, run with `record_stages` on any context, with a resident form that takes device addresses |
-| A network | Its layer list over `TensorKernels::Stages`, an `InferenceRuntime`, and weights checked by `check_tensors` |
+| A trained model | An `InferenceGraph`, run by an `InferenceExecutionContext`. See the [Inference Guide](Inference-Guide.md) |
 | A one-off idea | A `FunctionalOperation` |
 | A reusable analysis, transform, extraction or sort | A family class with a config struct, registered with `registry.add<Op>()`, and a Vulkan twin on `targets::vulkan` if it has a device form |
 | One class over several kinds of data | `registry.add_forms<Op, Forms...>()` |

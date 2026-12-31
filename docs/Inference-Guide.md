@@ -1,0 +1,370 @@
+# Inference Guide
+
+Bring a model you trained in PyTorch into MayaFlux, and run it on the GPU in the same program as your sound and geometry.
+
+You describe the model as an `InferenceGraph`: a list of layers over values, weights and state. An `InferenceExecutionContext` uploads the weights and runs it with the library's own Vulkan kernels. There is no Python and no external runtime in the program.
+
+This page assumes you know your model. It explains what is different here.
+
+- [A model from start to finish](#a-model-from-start-to-finish)
+- [Channels come first](#channels-come-first)
+- [When a graph is refused](#when-a-graph-is-refused)
+- [State, and models that stream](#state-and-models-that-stream)
+- [Blocks, and weights you prepare yourself](#blocks-and-weights-you-prepare-yourself)
+- [Looking inside](#looking-inside)
+- [Running beside everything else](#running-beside-everything-else)
+- [Your own kernel](#your-own-kernel)
+- [Every layer](#every-layer)
+
+---
+
+## A model from start to finish
+
+Here is a small detector. It cuts audio into frames with a convolution, follows them with an LSTM, and gives one score a frame.
+
+```python
+class Detector(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.conv = torch.nn.Conv1d(1, 64, 400, stride=160)
+        self.lstm = torch.nn.LSTM(64, 64, batch_first=True)
+        self.head = torch.nn.Linear(64, 1)
+
+    def forward(self, audio):
+        x = torch.relu(self.conv(audio))
+        x, _ = self.lstm(x.transpose(1, 2))
+        return torch.sigmoid(self.head(x))
+
+torch.save(model.state_dict(), "detector.pt")
+```
+
+The same model as a graph:
+
+```cpp
+#include "MayaFlux/Yantra/Executors/InferenceExecutionContext.hpp"
+
+using namespace MayaFlux::Yantra;
+using MayaFlux::Kakshya::DataDimension;
+using MayaFlux::Kakshya::TensorDType;
+using MayaFlux::Kakshya::TensorSpec;
+namespace nn = MayaFlux::Yantra::TensorKernels;
+
+struct Detector {
+    InferenceGraph graph;
+    InferenceGraph::Value audio;
+    InferenceGraph::Value scores;
+
+    Detector()
+    {
+        auto spec = TensorSpec::contiguous(TensorDType::of<float>(), { 1, 1, 0 });
+        spec.axes = { DataDimension::instance(1), DataDimension::channel(1), DataDimension::time(0) };
+        audio = graph.input(spec);
+
+        const auto taps = graph.weight({ "conv.weight", { 64, 1, 400 } });
+        const auto offset = graph.weight({ "conv.bias", { 64 } });
+        auto x = graph.add(nn::Conv1d { .c_in = 1, .c_out = 64, .kernel = 400, .stride = 160, .activation = nn::Activation::Relu },
+            { audio }, { taps, offset });
+
+        x = graph.add(nn::Reshape { { 64, 0 } }, { x });
+        x = graph.add(nn::Permute { { 1, 0 } }, { x });
+
+        const auto input_weight = graph.weight({ "lstm.weight_ih_l0", { 256, 64 } });
+        const auto hidden_weight = graph.weight({ "lstm.weight_hh_l0", { 256, 64 } });
+        const auto input_bias = graph.weight({ "lstm.bias_ih_l0", { 256 } });
+        const auto hidden_bias = graph.weight({ "lstm.bias_hh_l0", { 256 } });
+        x = graph.add(nn::Lstm { .hidden = 64 }, { x },
+            { input_weight, hidden_weight, input_bias, hidden_bias }, { graph.state({ 2, 64 }) });
+
+        x = graph.add(nn::Permute { { 1, 0 } }, { x });
+        const auto head = graph.weight({ "head.weight", { 1, 64 } });
+        scores = graph.add(nn::Linear { .in = 64, .out = 1, .activation = nn::Activation::Sigmoid },
+            { x }, { head, graph.weight({ "head.bias", { 1 } }) });
+        graph.output(scores);
+    }
+};
+```
+
+Three things to read out of it:
+
+- **`add` returns a value**, a handle you pass to the next layer. Weights and state have handles of their own types, so one cannot be given in place of another.
+- **Weights go by the name and shape they have in the file.** Those names are the only text in a graph.
+- **An extent of 0 is free.** This input takes any length, and every shape after it follows.
+
+Running it:
+
+```cpp
+const auto weights = get_io_manager()->load_tensors("detector.pt");
+
+Detector detector;
+InferenceExecutionContext context(detector.graph, *weights);
+
+context.set(detector.audio, { 1, 1, samples.size() }, samples);
+context.record();
+const std::vector<float> scores = context.read(detector.scores);
+```
+
+`load_tensors` reads `.pt`, `.pth`, `.safetensors`, `.npy` and `.npz` files, and never runs the code in a pickle. Weights of another element type, half precision for example, are converted to float32. `InferenceExecutionContext::diagnose(graph, weights)` says beforehand whether a file fits, and names the first tensor that does not.
+
+---
+
+## Channels come first
+
+This is the one habit to change. PyTorch keeps sequences as `[batch, positions, channels]` for linear layers, attention and layer normalisation. The kernels here take **channels, then positions**:
+
+| | PyTorch | Here |
+|---|---|---|
+| `Conv1d` | `[batch, channels, time]` | the same |
+| `Linear` | `[..., positions, channels]` | `[..., channels, positions]` |
+| `LayerNorm` over channels | the last axis | the axis channels are on: `Normalize { .axis = 0 }` for `[channels, positions]` |
+| Attention | `[batch, positions, channels]` | `[..., heads * width, positions]` |
+| `LSTM` | `[batch, steps, channels]` | `[steps, channels]`, one sequence |
+
+So most of the transposes in a PyTorch model disappear: a convolution feeds attention directly. The LSTM is the exception, since it walks its steps in order. That is why the detector has a `Permute` before it and one after.
+
+Weights keep the shape PyTorch gives them. A linear weight is `[out, in]`, a convolution's is `[out, in, kernel]`, and nothing in the file has to be transposed.
+
+---
+
+## When a graph is refused
+
+Every shape is worked out before anything reaches the device. A step that does not fit is refused with its position, its layer and the reason. Leave out the first `Permute` of the detector, give it a second of audio at 16 kHz, and `record` throws:
+
+```text
+step 2, Lstm: takes 64 channels on axis 1 and was given [64, 98]
+```
+
+Steps count from 0 in the order they were added.
+
+Extents can also agree by accident: 64 channels over 64 frames would fit an LSTM either way round. That is what the `axes` of the input are for. They say what each axis is, the graph carries that through every layer, and the wrong way round is refused all the same:
+
+```text
+step 2, Lstm: takes channels on axis 1, and that axis of [64, 64] is TIME
+```
+
+The axes are optional. Give them, since they turn a wrong result into a message.
+
+You can ask without a device, which suits a test:
+
+```cpp
+const auto plan = Detector().graph.plan(std::vector { TensorSpec::contiguous(TensorDType::of<float>(), { 1, 1, 16000 }) });
+if (!plan) {
+    std::cout << plan.error() << "\n";
+}
+```
+
+A plan also places every intermediate in one buffer, over the memory of those no later step reads, so a deep model needs the memory of its widest moment and not of all its layers.
+
+---
+
+## State, and models that stream
+
+State is what a model carries from one run to the next. It starts at zero, the LSTM reads and writes it on the device, and `reset_state()` clears it for a new signal. Run the detector twice and the second run goes on from the first.
+
+What the graph does not hold is your framing: how a stream is cut into runs, and what each run needs of the one before. The library's own `SileroVadModel` shows the usual shape. Its graph is the network, and the class around it keeps a few samples:
+
+1. Samples arrive in any amount and wait until they fill chunks of 512.
+2. A run takes the last 64 samples of the previous chunk and every chunk that is full. The first layer cuts them into frames, `FrameAudio { .chunk_size = 512, .context = 64, .pad = 64 }`, and the convolutions run them all as one batch.
+3. The LSTM then takes one step for each chunk, and its state carries over to the next run.
+
+A run of many chunks and many runs of one chunk give the same answer. For a live signal, start a run and come back for it:
+
+```cpp
+context.set(detector.audio, { 1, 1, samples.size() }, samples);
+context.record();
+context.submit();
+```
+
+```cpp
+if (context.take()) {
+    const auto latest = context.read(detector.scores);
+}
+```
+
+`take` never waits: it answers true once the run has finished. One run is outstanding at a time. Keep all of this off the audio thread.
+
+---
+
+## Blocks, and weights you prepare yourself
+
+A graph is made by ordinary code, so a repeated block is a function. This is a pre-norm transformer block over `[channels, positions]`:
+
+```cpp
+InferenceGraph::Value transformer_block(InferenceGraph& graph, InferenceGraph::Value x, const std::string& name, uint32_t width, uint32_t heads)
+{
+    const auto pair = [&](const std::string& layer, std::vector<uint64_t> shape) {
+        const uint64_t out = shape.front();
+        const auto weight = graph.weight({ name + layer + ".weight", std::move(shape) });
+        return std::vector { weight, graph.weight({ name + layer + ".bias", { out } }) };
+    };
+    const auto dense = [&](InferenceGraph::Value from, const std::string& layer, uint32_t in, uint32_t out, nn::Activation activation = nn::Activation::None) {
+        return graph.add(nn::Linear { .in = in, .out = out, .activation = activation }, { from }, pair(layer, { out, in }));
+    };
+    const auto norm = [&](InferenceGraph::Value from, const std::string& layer) {
+        return graph.add(nn::Normalize { .axis = 0 }, { from }, pair(layer, { width }));
+    };
+
+    const auto normed = norm(x, "norm1");
+    const auto q = dense(normed, "query", width, width);
+    const auto k = dense(normed, "key", width, width);
+    const auto v = dense(normed, "value", width, width);
+    const auto scores = graph.add(nn::AttentionScores { .heads = heads }, { q, k });
+    const auto weights = graph.add(nn::Softmax { .axis = 2 }, { scores });
+    const auto mixed = graph.add(nn::AttentionMix {}, { weights, v });
+    x = graph.add(nn::Add {}, { x, dense(mixed, "output", width, width) });
+
+    const auto wide = dense(norm(x, "norm2"), "expand", width, 4 * width, nn::Activation::Gelu);
+    return graph.add(nn::Add {}, { x, dense(wide, "reduce", 4 * width, width) });
+}
+```
+
+`HubertPhonemeModel` is built this way: seven convolutions, one block function called twelve times, and a linear layer.
+
+Attention is two layers with a softmax between them, so you can reach the weights in the middle. A third value given to `AttentionScores` is added to the scores of each key, and a large negative number there hides that key.
+
+**Some weights are not in the file as the kernels want them.** Three ways to give them:
+
+- **A part of another weight.** `torch.nn.MultiheadAttention` keeps query, key and value in one tensor: `graph.part(in_proj, 0, { width, width })` is the first, and `width * width` elements later comes the next.
+- **Values you computed.** `graph.weight(TensorData)` holds them in the graph. HuBERT folds the weight normalisation of one convolution into its weights this way. A window or a filter bank goes in the same way.
+- **Folded into a neighbour.** At inference a batch normalisation after a convolution is only a scale and a shift of that convolution's weights and bias. `TensorKernels::fold_batch_norm` does it.
+
+---
+
+## Looking inside
+
+Any value can be kept and read like an output:
+
+```cpp
+Detector inspected;
+const auto frames = inspected.graph.steps().front().result;
+inspected.graph.keep(frames);
+
+InferenceExecutionContext looking(inspected.graph, *weights);
+looking.set(inspected.audio, { 1, 1, samples.size() }, samples);
+looking.record();
+
+const std::vector<float> features = looking.read(frames);
+const auto held = looking.tensor(frames);
+```
+
+`read` copies to the host. `tensor` gives the same values as a `TensorContainer` that stays on the device until something reads it, with its `device_address()`. The next run writes over it.
+
+---
+
+## Running beside everything else
+
+**As an operation.** A graph with one input and one output goes into a pipeline through `GpuTransformer`, tensor in and tensor out:
+
+```cpp
+using Tensor = std::shared_ptr<MayaFlux::Kakshya::TensorContainer>;
+
+auto model = std::make_shared<GpuTransformer<Tensor>>(std::make_shared<InferenceExecutionContext>(detector.graph, *weights));
+ComputationPipeline<Tensor> pipeline;
+pipeline.add_operation(model, "detector");
+```
+
+**Without leaving the device.** Give two contexts the same `GpuDispatchRecorder`, and the output of one is the input of the next. Both go to the device together:
+
+```cpp
+auto recording = std::make_shared<GpuDispatchRecorder>();
+InferenceExecutionContext first(front.graph, *weights, recording);
+InferenceExecutionContext second(back.graph, *weights, recording);
+
+first.set(front.in, { 1, 1, samples.size() }, samples);
+first.record();
+second.set(back.in, first.spec(front.out)->shape, first.tensor(front.out)->device_address());
+second.record();
+const auto result = second.read(back.out);
+```
+
+`slot(value)` gives the buffer to anything else that shares the recording. Call `prepare()` first to have it before the first run.
+
+---
+
+## Your own kernel
+
+`Custom` is a layer made of two functions: one says what shape comes out, the other gives the stages that compute it. This one multiplies two values, with a shader of your own in `data/shaders/multiply.comp`:
+
+```glsl
+#version 460
+#extension GL_EXT_buffer_reference : require
+
+layout(local_size_x = 64) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer Floats { float v[]; };
+layout(push_constant) uniform PC { Floats a; Floats b; Floats result; uint count; } pc;
+
+void main()
+{
+    const uint i = gl_GlobalInvocationID.x;
+    if (i < pc.count)
+        pc.result.v[i] = pc.a.v[i] * pc.b.v[i];
+}
+```
+
+```cpp
+struct MultiplyPush {
+    uint64_t a;
+    uint64_t b;
+    uint64_t result;
+    uint32_t count;
+    uint32_t unused;
+};
+
+const InferenceGraph::Custom multiply {
+    .shape = [](std::span<const TensorSpec> inputs) -> std::expected<TensorSpec, std::string> {
+        if (inputs.size() != 2 || inputs[0].shape != inputs[1].shape) {
+            return std::unexpected("takes two values of one shape");
+        }
+        return inputs[0];
+    },
+    .stages = [](const InferenceGraph::CustomCall& call) {
+        const auto count = static_cast<uint32_t>(*call.result.element_count());
+        const MultiplyPush push { call.input_addresses[0], call.input_addresses[1], call.result_address, count, 0 };
+        return std::vector {
+            DependencyStage {
+                .config = { .shader_path = "multiply.comp", .workgroup_size = { 64, 1, 1 }, .push_constant_size = sizeof(MultiplyPush) },
+                .stage_fn = [push](GpuDispatchCore& core) { core.set_push_constants(push); },
+                .explicit_groups = std::array<uint32_t, 3> { (count + 63) / 64, 1, 1 },
+            },
+        };
+    },
+};
+```
+
+Add it like any layer: `graph.add(multiply, { a, b })`. It gets addresses for the weights and state you name as well. Every stage sees what the stages before it wrote.
+
+---
+
+## Every layer
+
+All are in `Yantra::TensorKernels`, and their fields are described in `Yantra/Inference/Layers.hpp`. `...` stands for any number of axes, run one after another. Biases may be left out except in the LSTM.
+
+| Layer | Values it takes | Weights | What it gives |
+|---|---|---|---|
+| `FrameAudio` | `[context + chunks * chunk]` | | `[chunks, 1, context + chunk + pad]`, each frame mirrored at its end |
+| `Conv1d`, `GroupedConv1d` | `[batch, channels, time]` | `[out, in / groups, kernel]`, bias | `[batch, out, time]` |
+| `Conv2d` | `[batch, channels, height, width]` | `[out, in / groups, height, width]`, bias | `[batch, out, height, width]` |
+| `Linear` | `[..., in, positions]` | `[out, in]`, bias | `[..., out, positions]` |
+| `Lstm` | `[steps, hidden]`, and a state of `[2, hidden]` | input, hidden, and a bias for each, as PyTorch names them | `[steps, hidden]` |
+| `Normalize` | any | scale and shift, as long as the axis, or as what comes before it with `NormAffine::Outer` | the same shape |
+| `Softmax` | any | | the same shape |
+| `AttentionScores` | queries and keys `[..., heads * width, positions]`, and an addition for each key | | `[..., heads, queries, keys]` |
+| `AttentionMix` | scores and values | | `[..., heads * width, queries]` |
+| `DeformAttention` | values, offsets, scores and references | | `[heads * width, queries]` |
+| `Add` | two of one shape | | the same shape |
+| `Map` | any | | `function(scale * x + shift)`, with ReLU, sigmoid, GELU, log or exp |
+| `Reduce` | any | | sum, largest or smallest along an axis, which is dropped |
+| `Magnitude` | `[batch, 2 * channels, time]`, real half then imaginary | | `[batch, channels, time]` |
+| `MaxPool`, `PixelShuffle`, `Resize` | `[..., channels, height, width]` | | the same order |
+| `Concat`, `Slice` | any | | joined along an axis, or a run of one |
+| `Columns` | `[rows, columns]` | | chosen columns, gathered at a stride or repeated |
+| `Permute` | up to four axes | | the axes in another order |
+| `Reshape` | any | | the same memory under another shape. One extent may be 0 for the rest |
+
+`Conv1d`, `GroupedConv1d`, `Conv2d` and `Linear` take ReLU, sigmoid or GELU as their `activation`, which runs in the same kernel.
+
+An LSTM is as wide as its input, up to 256. Everything runs in float32.
+
+---
+
+Where to go from here: the [Yantra guide](GPGPU-Guide.md) for the operations built on the library's own models, [IO Guide](IO-Guide.md) for tensor files, and `Yantra/Inference/Models/` for Silero and HuBERT in full.

@@ -152,4 +152,4 @@ A file can hold several streams, each with its own times. A network with several
 ## Where to go next
 
 - Getting GPU memory to the CPU in the first place: [GPU-CPU-IO-Map.md](GPU-CPU-IO-Map.md).
-- What tensors become once loaded, and the models that consume them: [GPGPU-Guide.md](GPGPU-Guide.md).
+- What tensors become once loaded, and the models that consume them: [GPGPU-Guide.md](GPGPU-Guide.md). Running a model of your own from them: [Inference-Guide.md](Inference-Guide.md).

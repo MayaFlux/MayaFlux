@@ -135,7 +135,7 @@ MayaFlux targets Linux, Windows, and Apple Silicon macOS, using native platform 
 
 For the implementation, its design boundaries, and the responsibilities of its different systems, read **[Digital Architecture](docs/Digital_Architecture.md)**.
 
-Documentation is being consolidated on the [website](https://mayaflux.org). The repository keeps the technical guides next to the code: [Vision](docs/Vision.md), the [GPGPU guide](docs/GPGPU-Guide.md), the [CPU-GPU IO map](docs/GPU-CPU-IO-Map.md), the [IO guide](docs/IO-Guide.md), [Forma](docs/Forma.md) ([Bridge](docs/Forma-Bridge.md), [Plot](docs/Forma-Plot.md)), the [Granular guide](docs/Granular-Guide.md), and [Matrix, Mesh and Radiance](docs/Matrix-Mesh-Radiance.md). For individual APIs, consult the [reference documentation](https://mayaflux.github.io/MayaFlux/).
+Documentation is being consolidated on the [website](https://mayaflux.org). The repository keeps the technical guides next to the code: [Vision](docs/Vision.md), the [GPGPU guide](docs/GPGPU-Guide.md), the [inference guide](docs/Inference-Guide.md), the [CPU-GPU IO map](docs/GPU-CPU-IO-Map.md), the [IO guide](docs/IO-Guide.md), [Forma](docs/Forma.md) ([Bridge](docs/Forma-Bridge.md), [Plot](docs/Forma-Plot.md)), the [Granular guide](docs/Granular-Guide.md), and [Matrix, Mesh and Radiance](docs/Matrix-Mesh-Radiance.md). For individual APIs, consult the [reference documentation](https://mayaflux.github.io/MayaFlux/).
 
 ---
 
