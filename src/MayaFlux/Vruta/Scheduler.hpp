@@ -116,6 +116,9 @@ public:
      * @brief Get a named task
      * @param name Task name
      * @return Shared pointer to routine or nullptr
+     *
+     * Has a task once its thread has taken it up. Of tasks on different threads
+     * under one name, gives the one taken up last. May be called from any thread.
      */
     std::shared_ptr<Routine> get_task(const std::string& name) const;
 
@@ -431,13 +434,6 @@ private:
     std::vector<TaskEntry>::iterator find_task_by_name(const std::string& name);
 
     /**
-     * @brief Find task entry by name (const version)
-     * @param name Task name to find
-     * @return Const iterator to task entry or end()
-     */
-    std::vector<TaskEntry>::const_iterator find_task_by_name(const std::string& name) const;
-
-    /**
      * @brief Initialize a processing domain if it doesn't exist
      * @param token Processing domain to initialize
      * @param rate Processing rate for the domain
@@ -600,8 +596,17 @@ private:
     /** @brief Apply one queued operation to the list it belongs to. */
     void apply_pending(std::vector<TaskEntry>& tasks, PendingTaskOp&& op);
 
-    /** @brief Hand what an entry holds to the default worker, which releases it. */
+    /**
+     * @brief Take an entry that is leaving its list out of the lookups, and hand
+     * what it holds to the default worker, which releases it.
+     */
     void retire_subject(TaskEntry& entry);
+
+    /**
+     * @brief Retire and erase the entries whose routine is over, looking at each once.
+     * @param told_to_end Whether a routine asked to terminate counts as over
+     */
+    void erase_ended(std::vector<TaskEntry>& tasks, bool told_to_end);
 
     /** @brief Release what was retired, on the calling thread. The scheduler may be gone afterwards. */
     void release_retired();
@@ -614,6 +619,9 @@ private:
 
     /** @brief What get_added_tasks() answers from. A task leaves it with its entry. */
     Memory::SnapshotMap<const Routine*, std::weak_ptr<Routine>, 64> m_added;
+
+    /** @brief What get_task() answers from. Follows the task lists, from any thread. */
+    Memory::SnapshotMap<std::string, std::weak_ptr<Routine>, 64> m_named;
 
     static constexpr size_t MAX_PENDING_CONDITIONAL = 64;
 
