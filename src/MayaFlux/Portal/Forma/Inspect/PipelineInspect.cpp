@@ -110,13 +110,17 @@ Diagram pipeline_diagram(const PipelinePtr& pipeline)
     const auto& operations = pipeline->operations();
     diagram.down = operations.size() > k_across;
     std::optional<size_t> left;
+    std::optional<size_t> gate;
     for (size_t i = 0; i < std::min(operations.size(), k_drawn_operations); ++i) {
         const auto& operation = operations[i];
         std::vector<size_t> from;
         for (const auto& source : operation.sources())
             from.push_back(add_end(diagram, source));
-        if (operation.takes_data() && left)
+        const bool is_gate = operation.get_type() == BufferOperation::OpType::CONDITION;
+        if ((is_gate || operation.takes_data()) && left)
             from.push_back(*left);
+        if (gate && !BufferOperation::is_capture_phase_operation(operation))
+            from.push_back(*gate);
 
         const size_t box = diagram.box({
             .of = pipeline.get(),
@@ -131,8 +135,13 @@ Diagram pipeline_diagram(const PipelinePtr& pipeline)
             diagram.join(source, box);
         for (const auto& target : operation.targets())
             diagram.join(box, add_end(diagram, target));
-        if (operation.leaves_data())
+        if (is_gate) {
+            gate = box;
+            if (left)
+                left = box;
+        } else if (operation.leaves_data()) {
             left = box;
+        }
     }
     return diagram;
 }

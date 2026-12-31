@@ -515,6 +515,7 @@ public:
      * @brief Whether an operation ran in the last cycle that finished.
      *
      * False before one has, for one that was not due, or that was given nothing to run on under execute_capture_to_frame.
+     * A when() ran if it let the cycle go on.
      * @param operation Index among operations(). One out of range has not.
      */
     [[nodiscard]] bool ran(size_t operation) const
@@ -598,6 +599,7 @@ private:
 
     std::vector<BufferOperation> m_operations;
     std::vector<DataState> m_data_states;
+    bool m_shut {}; ///< A CONDITION was false in this cycle, under STREAMING
     std::vector<uint8_t> m_ran; ///< Whether each operation ran in the last cycle that finished
     std::unordered_map<BufferOperation*, Kakshya::DataVariant> m_operation_data;
     struct GraphicsReader {
@@ -647,6 +649,13 @@ private:
     static bool any_active(const std::vector<std::shared_ptr<Vruta::Routine>>& tasks);
 
     bool operation_due(const BufferOperation& op) const;
+
+    /** @brief Ask the CONDITION at an index whether the operations after it run in this cycle. */
+    [[nodiscard]] bool lets_on(size_t index);
+
+    /** @brief Whether a CONDITION comes before an operation. */
+    [[nodiscard]] bool after_condition(size_t index) const;
+
     uint32_t operation_iterations(const BufferOperation& op) const;
     void start_cycle();
     void reset_cycle_state();

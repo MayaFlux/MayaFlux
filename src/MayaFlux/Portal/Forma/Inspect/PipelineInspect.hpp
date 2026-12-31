@@ -18,7 +18,7 @@ namespace MayaFlux::Portal::Forma {
  *
  * An operation is named by its type, with how it captures and how often it runs, and is marked when it ran in the last
  * cycle. A wire between two of them is data that one leaves and the other is given. One that is given nothing, such as
- * a MODIFY, is joined to its buffer alone. An audio buffer draws its block. What a function of the program's does is not
+ * a MODIFY, is joined to its buffer alone. Whatever a CONDITION holds back is joined to it, and it is marked while it is open. An audio buffer draws its block. What a function of the program's does is not
  * known. The first 64 operations only, and not those of the branches.
  */
 [[nodiscard]] MAYAFLUX_API Diagram pipeline_diagram(const std::shared_ptr<Kriya::BufferPipeline>& pipeline);

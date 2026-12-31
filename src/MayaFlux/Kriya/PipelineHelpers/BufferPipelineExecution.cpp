@@ -7,13 +7,20 @@ namespace MayaFlux::Kriya {
 
 bool BufferPipeline::operation_due(const BufferOperation& op) const
 {
-    if (op.get_type() == BufferOperation::OpType::CONDITION) {
-        if (!op.m_condition || !op.m_condition(m_current_cycle)) {
-            return false;
-        }
-    }
-
     return m_current_cycle % op.m_cycle_interval == 0;
+}
+
+bool BufferPipeline::lets_on(size_t index)
+{
+    const auto& gate = m_operations[index];
+    if (!gate.m_condition || !operation_due(gate)) {
+        return true;
+    }
+    if (!gate.m_condition(m_current_cycle)) {
+        return false;
+    }
+    m_data_states[index] = DataState::READY;
+    return true;
 }
 
 uint32_t BufferPipeline::operation_iterations(const BufferOperation& op) const
@@ -152,6 +159,13 @@ Vruta::SoundRoutine BufferPipeline::execute_phased(uint64_t max_cycles, uint64_t
             for (size_t i = 0; i < m_operations.size(); ++i) {
                 auto& op = m_operations[i];
 
+                if (op.get_type() == BufferOperation::OpType::CONDITION) {
+                    if (!lets_on(i)) {
+                        break;
+                    }
+                    continue;
+                }
+
                 if (!BufferOperation::is_process_phase_operation(op)) {
                     continue;
                 }
@@ -238,9 +252,19 @@ Vruta::SoundRoutine BufferPipeline::execute_streaming(uint64_t max_cycles, uint6
 
             start_cycle();
             std::ranges::fill(m_data_states, DataState::EMPTY);
+            m_shut = false;
 
             for (size_t i = 0; i < m_operations.size(); ++i) {
                 auto& op = m_operations[i];
+
+                if (op.get_type() == BufferOperation::OpType::CONDITION) {
+                    m_shut = m_shut || !lets_on(i);
+                    continue;
+                }
+
+                if (m_shut && !BufferOperation::is_capture_phase_operation(op)) {
+                    continue;
+                }
 
                 if (!operation_due(op)) {
                     continue;
@@ -257,7 +281,9 @@ Vruta::SoundRoutine BufferPipeline::execute_streaming(uint64_t max_cycles, uint6
                     process_operation(op, m_current_cycle + iter);
                     m_data_states[i] = DataState::READY;
 
-                    flow_through(i, m_current_cycle + iter);
+                    if (!m_shut) {
+                        flow_through(i, m_current_cycle + iter);
+                    }
 
                     if (m_capture_timing == Vruta::DelayContext::BUFFER_BASED) {
                         waited = true;
@@ -349,6 +375,13 @@ Vruta::GraphicsRoutine BufferPipeline::execute_frame_phased(uint64_t max_cycles,
             for (size_t i = 0; i < m_operations.size(); ++i) {
                 auto& op = m_operations[i];
 
+                if (op.get_type() == BufferOperation::OpType::CONDITION) {
+                    if (!lets_on(i)) {
+                        break;
+                    }
+                    continue;
+                }
+
                 if (!BufferOperation::is_process_phase_operation(op)) {
                     continue;
                 }
@@ -424,9 +457,19 @@ Vruta::GraphicsRoutine BufferPipeline::execute_frame_streaming(uint64_t max_cycl
 
             start_cycle();
             std::ranges::fill(m_data_states, DataState::EMPTY);
+            m_shut = false;
 
             for (size_t i = 0; i < m_operations.size(); ++i) {
                 auto& op = m_operations[i];
+
+                if (op.get_type() == BufferOperation::OpType::CONDITION) {
+                    m_shut = m_shut || !lets_on(i);
+                    continue;
+                }
+
+                if (m_shut && !BufferOperation::is_capture_phase_operation(op)) {
+                    continue;
+                }
 
                 if (!operation_due(op)) {
                     continue;
@@ -444,7 +487,9 @@ Vruta::GraphicsRoutine BufferPipeline::execute_frame_streaming(uint64_t max_cycl
                     process_operation(op, m_current_cycle + iter);
                     m_data_states[i] = DataState::READY;
 
-                    flow_through(i, m_current_cycle + iter);
+                    if (!m_shut) {
+                        flow_through(i, m_current_cycle + iter);
+                    }
 
                     if (is_capture) {
                         waited = true;

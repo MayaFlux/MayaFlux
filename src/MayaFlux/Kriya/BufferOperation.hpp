@@ -81,7 +81,7 @@ namespace Kriya {
      * - **ROUTE**: Direct data to audio or graphics buffers and streams
      * - **LOAD**: Read data from containers into buffers with position control
      * - **SYNC**: Coordinate timing and synchronization across pipeline stages
-     * - **CONDITION**: Apply conditional logic and branching to data flow
+     * - **CONDITION**: Let the operations after it run in a cycle, or not
      * - **DISPATCH**: Send data to external handlers and callback systems
      * - **FUSE**: Combine multiple data sources using custom fusion functions
      *
@@ -151,7 +151,7 @@ namespace Kriya {
             ROUTE, ///< Route data to destination (buffer or container)
             LOAD, ///< Load data from container to buffer with position control
             SYNC, ///< Synchronize with timing/cycles for coordination
-            CONDITION, ///< Conditional operation for branching logic
+            CONDITION, ///< Lets the operations after it run, or not, in each cycle
             BRANCH, ///< Branch to sub-pipeline based on conditions
             DISPATCH, ///< Dispatch to external handler for custom processing
             FUSE, ///< Fuse multiple sources using custom fusion functions
@@ -514,10 +514,25 @@ namespace Kriya {
             uint32_t length = 0);
 
         /**
-         * @brief Create a conditional operation for pipeline branching.
-         * @param condition Function that returns true when condition is met
+         * @brief Create a gate: while a condition is false, nothing after it runs in that cycle.
+         * @param condition Given the cycle, once a cycle, unless a gate before it is shut
          * @param token Processing domain for the operation
-         * @return BufferOperation configured for conditional execution
+         * @return BufferOperation to place before what it holds back
+         *
+         * What comes before it runs as always, and so does every capture and whatever runs in the
+         * capture phase, wherever it is, so that no block is missed. The next cycle asks again: it does
+         * not wait, as EventChain::when() does. An empty function, or a cycle that every_n_cycles() leaves out, lets everything run.
+         * Branches are not held back. A modify_buffer() that has run once stays on its buffer.
+         *
+         * To capture nothing while a condition is false use CaptureBuilder::until_condition(), and to
+         * start other operations beside these use BufferPipeline::branch_if().
+         *
+         * @code
+         * *pipeline
+         *     >> BufferOperation::capture_from(buffer)
+         *     >> BufferOperation::when([open](uint32_t) { return *open; })
+         *     >> BufferOperation::route_to_container(stream);
+         * @endcode
          */
         static BufferOperation when(std::function<bool(uint32_t)> condition,
             Buffers::ProcessingToken token = Buffers::ProcessingToken::AUDIO_BACKEND);

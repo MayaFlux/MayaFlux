@@ -437,6 +437,13 @@ Vruta::GraphicsRoutine BufferPipeline::process_from_queues(uint64_t max_cycles, 
                 for (size_t i = 0; i < m_operations.size(); ++i) {
                     auto& op = m_operations[i];
 
+                    if (op.get_type() == BufferOperation::OpType::CONDITION) {
+                        if (!lets_on(i)) {
+                            break;
+                        }
+                        continue;
+                    }
+
                     if (!BufferOperation::is_process_phase_operation(op)
                         || m_data_states[i] == DataState::CONSUMED
                         || !operation_due(op)) {
