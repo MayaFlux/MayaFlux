@@ -5,135 +5,29 @@
 
 #include "MayaFlux/Journal/Archivist.hpp"
 
-#include "miniz.h"
-
 #include <charconv>
+
+#include "Detail/TorchArchive.hpp"
 
 namespace MayaFlux::IO {
 
-namespace Detail {
-
-    struct TorchArchive {
-        mz_zip_archive zip {};
-        bool active {};
-
-        ~TorchArchive()
-        {
-            if (active) {
-                mz_zip_reader_end(&zip);
-            }
-        }
-    };
-
-}
-
 namespace {
+
+    using Detail::little;
+    using Detail::Malformed;
+    using Detail::read_entry;
+    using Detail::stat_of;
 
     constexpr uint64_t max_pickle_bytes = 1ULL << 30;
     constexpr size_t max_depth = 256;
     constexpr size_t max_visits = 1U << 22;
     constexpr std::string_view pickle_name = "data.pkl";
 
-    /** @brief A malformed archive or pickle; open() turns it into the reason it refuses the file. */
-    struct Malformed : std::runtime_error {
-        using std::runtime_error::runtime_error;
-    };
-
-    uint64_t little(std::span<const std::byte> bytes, size_t offset, size_t width)
-    {
-        if (offset + width > bytes.size()) {
-            throw Malformed("a record is truncated");
-        }
-        uint64_t value = 0;
-        for (size_t i = 0; i < width; ++i) {
-            value |= static_cast<uint64_t>(std::to_integer<uint8_t>(bytes[offset + i])) << (8 * i);
-        }
-        return value;
-    }
-
     bool is_pickle_entry(std::string_view name)
     {
         return name == pickle_name || (name.ends_with(pickle_name) && name[name.size() - pickle_name.size() - 1] == '/');
     }
 
-    mz_zip_archive_file_stat stat_of(mz_zip_archive& zip, mz_uint index)
-    {
-        mz_zip_archive_file_stat stat {};
-        if (!mz_zip_reader_file_stat(&zip, index, &stat)) {
-            throw Malformed("an archive entry cannot be described");
-        }
-        return stat;
-    }
-
-    /**
-     * @brief Where the bytes of a stored entry begin in the file, after its local header.
-     * @throws Malformed When the local header is not where the directory says.
-     */
-    uint64_t stored_data_offset(mz_zip_archive& zip, const mz_zip_archive_file_stat& stat)
-    {
-        constexpr size_t local_header_bytes = 30;
-        std::array<std::byte, local_header_bytes> header {};
-        if (zip.m_pRead(zip.m_pIO_opaque, stat.m_local_header_ofs, header.data(), header.size()) != header.size()
-            || little(header, 0, 4) != 0x04034b50) {
-            throw Malformed("the local header of '" + std::string(stat.m_filename) + "' is damaged");
-        }
-        return stat.m_local_header_ofs + local_header_bytes + little(header, 26, 2) + little(header, 28, 2);
-    }
-
-    /**
-     * @brief Bytes begin to begin + size of an archive entry, stored or compressed.
-     *
-     * A stored entry, which is what torch.save writes, is read in place at its
-     * offset in the file. A compressed one is inflated from its start.
-     *
-     * @throws Malformed When the entry cannot be opened, is encrypted, or ends before begin + size.
-     */
-    std::vector<std::byte> read_entry(mz_zip_archive& zip, mz_uint index, uint64_t begin, uint64_t size)
-    {
-        const auto stat = stat_of(zip, index);
-        if (stat.m_is_encrypted || !stat.m_is_supported) {
-            throw Malformed("entry '" + std::string(stat.m_filename) + "' is encrypted or uses a zip feature this reader does not support");
-        }
-        if (begin + size > stat.m_uncomp_size) {
-            throw Malformed("an archive entry ends before its data does");
-        }
-
-        if (stat.m_method == 0) {
-            std::vector<std::byte> bytes(static_cast<size_t>(size));
-            if (!bytes.empty()
-                && zip.m_pRead(zip.m_pIO_opaque, stored_data_offset(zip, stat) + begin, bytes.data(), bytes.size()) != bytes.size()) {
-                throw Malformed("the file ends inside entry '" + std::string(stat.m_filename) + "'");
-            }
-            return bytes;
-        }
-
-        auto* iterator = mz_zip_reader_extract_iter_new(&zip, index, 0);
-        if (!iterator) {
-            throw Malformed("an archive entry cannot be opened: " + std::string(mz_zip_get_error_string(mz_zip_get_last_error(&zip))));
-        }
-
-        std::vector<std::byte> bytes(static_cast<size_t>(size));
-        bool complete = true;
-        if (begin > 0) {
-            std::vector<std::byte> skipped(static_cast<size_t>(std::min<uint64_t>(begin, 1U << 16)));
-            for (uint64_t remaining = begin; complete && remaining > 0;) {
-                const auto want = static_cast<size_t>(std::min<uint64_t>(remaining, skipped.size()));
-                complete = mz_zip_reader_extract_iter_read(iterator, skipped.data(), want) == want;
-                remaining -= want;
-            }
-        }
-        if (complete && !bytes.empty()) {
-            complete = mz_zip_reader_extract_iter_read(iterator, bytes.data(), bytes.size()) == bytes.size();
-        }
-        mz_zip_reader_extract_iter_free(iterator);
-
-        if (!complete) {
-            throw Malformed("an archive entry ends before its data does");
-        }
-        return bytes;
-    }
-
-    /** @brief The pickle opcodes torch.save and the protocols it uses can write. */
     namespace opcode {
         constexpr uint8_t MARK = '(';
         constexpr uint8_t STOP = '.';
@@ -1229,45 +1123,12 @@ std::optional<Kakshya::TensorData> TorchCheckpointReader::read(std::string_view 
         return std::nullopt;
     }
 
-    Kakshya::TensorSpec view = entry->spec;
-    view.strides = entry->strides;
-    view.byte_offset = entry->storage_offset * view.dtype.element_bytes();
-    const auto range = view.byte_range();
-    if (!range) {
-        fail("tensor '" + std::string(name) + "' has no addressable range");
-        return std::nullopt;
-    }
-    if (range->second == range->first) {
-        return Kakshya::TensorData::allocate(entry->spec);
-    }
-
-    std::vector<std::byte> bytes;
-    try {
-        bytes = read_entry(m_archive->zip, entry->index, range->first, range->second - range->first);
-    } catch (const Malformed& problem) {
-        fail("tensor '" + std::string(name) + "': " + problem.what());
-        return std::nullopt;
-    }
-    view.byte_offset -= range->first;
-    if (m_big_endian == Detail::host_is_little_endian()) {
-        Detail::swap_components(bytes, Detail::component_bytes(view.dtype));
-    }
-
-    const bool dense = view.byte_offset == 0 && view.is_contiguous();
-    auto tensor = Kakshya::TensorData::from_bytes(dense ? entry->spec : view, bytes);
+    std::string why;
+    auto tensor = Detail::read_view(m_archive->zip, entry->index, entry->spec, entry->strides, entry->storage_offset, m_big_endian, why);
     if (!tensor) {
-        fail("tensor '" + std::string(name) + "' could not be built from its storage");
-        return std::nullopt;
+        fail("tensor '" + std::string(name) + "' " + why);
     }
-    if (dense) {
-        return tensor;
-    }
-    const auto access = tensor->access();
-    if (!access) {
-        fail("tensor '" + std::string(name) + "' could not be gathered");
-        return std::nullopt;
-    }
-    return Kakshya::TensorData::copy_of(*access);
+    return tensor;
 }
 
 }
