@@ -28,7 +28,7 @@ namespace MayaFlux::Portal::Forma {
  * @brief A session as a tree: whether it is open, how much of its code has run, session_diagram(), and how many it has of each kind.
  *
  * Its networks, nodes, buffers and the tasks that keep something are listed, each with the action "open", and so are the members of
- * each state<T>() with MF_DESCRIBE. Of every other kind there is the count. A kind it has none of is left out, and
+ * each state<T>() with MF_DESCRIBE. Its events are listed by what they listen to, as in events_tree(). Of every other kind there is the count. A kind it has none of is left out, and
  * what counts is what is registered now and not what a release goes by.
  *
  * The manager is asked once a frame. It and the session are held weakly. The tree goes stale when something listed comes or goes.

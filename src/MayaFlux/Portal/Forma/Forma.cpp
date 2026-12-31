@@ -13,6 +13,7 @@
 #include "Inspect/BufferInspect.hpp"
 #include "Inspect/CourseInspect.hpp"
 #include "Inspect/EarshotInspect.hpp"
+#include "Inspect/EventInspect.hpp"
 #include "Inspect/GraphInspect.hpp"
 #include "Inspect/Inspector.hpp"
 #include "Inspect/NetworkInspect.hpp"
@@ -121,12 +122,6 @@ namespace {
         opened.discard = [result] { internal::atelier().inspector().destroy(*result); };
         internal::atelier().bridge().spawn_sync(opened.surface->layer(),
             result->group.header.header_id, [result] { result->tap_all(); });
-    }
-
-    /** A result the Inspector keeps itself. */
-    std::shared_ptr<InspectResult> kept(InspectResult& result)
-    {
-        return { &result, [](InspectResult*) { } };
     }
 
 } // namespace
@@ -355,11 +350,10 @@ std::shared_ptr<Presented> inspect_reflow(const std::shared_ptr<const void>& of,
     return inspect_object(of, [&read] { return reflow_tree(std::move(read)); }, {}, inspect_options(), k_inspect_node_w);
 }
 
-void inspect_events()
+std::shared_ptr<Presented> inspect_events()
 {
-    inspect_rows(internal::atelier().event_manager(), "EventManager", [](Surface& surface, LayoutCursor& cursor) {
-        return kept(internal::atelier().inspector().event_manager(surface, cursor));
-    });
+    const auto& manager = internal::atelier().event_manager();
+    return inspect_object(manager, [&manager] { return events_tree(manager); });
 }
 
 void inspect(const std::shared_ptr<Buffers::Buffer>& buf)
@@ -377,11 +371,10 @@ void inspect(const std::shared_ptr<Buffers::Buffer>& buf)
     });
 }
 
-void inspect(const std::shared_ptr<Vruta::Event>& ev, std::string_view name)
+std::shared_ptr<Presented> inspect(const std::shared_ptr<Vruta::Event>& ev, std::string_view name)
 {
-    inspect_rows(ev, name.empty() ? "Event" : "Event: " + std::string(name), [&](Surface& surface, LayoutCursor& cursor) {
-        return std::make_shared<InspectResult>(internal::atelier().inspector().event(ev, name, surface, cursor));
-    });
+    const std::string title = name.empty() ? std::string {} : "Event: " + std::string(name);
+    return inspect_object(ev, [&ev] { return event_tree(ev); }, title);
 }
 
 std::shared_ptr<Presented> inspect_object(const std::shared_ptr<const void>& of, const std::function<AccessorTree()>& describe,

@@ -348,8 +348,12 @@ MAYAFLUX_API std::shared_ptr<Presented> inspect_scheduler();
 
 /**
  * @brief Open a window on the EventManager, or show the one that is open.
+ *
+ * It has every window with the keys, buttons and events its handlers wait for, and every BroadcastSource and NetworkSource with
+ * its listeners. The handlers Forma and Nexus add are among them. It follows what is added and cancelled.
+ * @return The view, or null when Forma is not running.
  */
-MAYAFLUX_API void inspect_events();
+MAYAFLUX_API std::shared_ptr<Presented> inspect_events();
 
 /**
  * @brief Open a window on a node: what it puts out as a live plot, its modulators as a diagram, and each of them below.
@@ -460,9 +464,11 @@ std::shared_ptr<Presented> inspect(const std::shared_ptr<Kriya::Reflow<Frame>>& 
 }
 
 /**
- * @brief Open a dedicated window inspecting a single Event.
+ * @brief Open a window on an event: the window or the source it listens to and what it waits for there, or what it keeps with set_state().
+ * @param name Window title, "Event" when empty.
+ * @return The view, or null for a null event or when Forma is not running.
  */
-MAYAFLUX_API void inspect(const std::shared_ptr<Vruta::Event>& ev, std::string_view name = {});
+MAYAFLUX_API std::shared_ptr<Presented> inspect(const std::shared_ptr<Vruta::Event>& ev, std::string_view name = {});
 
 /**
  * @brief The options inspect() shows a tree with, to change some of them and keep the rest.

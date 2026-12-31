@@ -2,6 +2,7 @@
 
 #include "Awaiters/DelayAwaiters.hpp"
 #include "Awaiters/GetPromise.hpp"
+#include "Listeners.hpp"
 #include "MayaFlux/Vruta/BroadcastSource.hpp"
 #include "MayaFlux/Vruta/Event.hpp"
 #include "MayaFlux/Vruta/EventManager.hpp"
@@ -15,6 +16,7 @@ Vruta::Event on_signal(
     Callback callback)
 {
     auto& promise = co_await GetEventPromise {};
+    promise.set_state(SignalListener { .source = source, .type = typeid(T), .chooses = false });
 
     while (true) {
         if (promise.should_terminate)
@@ -34,6 +36,7 @@ Vruta::Event on_signal_matching(
     Callback callback)
 {
     auto& promise = co_await GetEventPromise {};
+    promise.set_state(SignalListener { .source = source, .type = typeid(T), .chooses = true });
 
     while (true) {
         if (promise.should_terminate)

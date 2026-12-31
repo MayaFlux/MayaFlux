@@ -100,6 +100,8 @@ namespace {
         add(drawn_of(now.has));
         add(internal::worth_listing(objects_of(now.has.tasks)));
         add(objects_of(now.has.states));
+        const auto events = internal::shape_of_events(objects_of(now.has.events));
+        out.insert(out.end(), events.begin(), events.end());
         return out;
     }
 
@@ -230,6 +232,10 @@ AccessorTree session_tree(const std::shared_ptr<SessionManager>& sessions, const
     internal::add_list(tree, "graphics buffers", drawn_of(now.has), make);
     internal::add_list(tree, "tasks", internal::worth_listing(objects_of(now.has.tasks)), make);
     add_states(tree, now.has);
+    if (AccessorTree events { .name = "events" }; !now.has.events.empty()) {
+        internal::add_events(events, objects_of(now.has.events));
+        tree.trees.push_back(std::move(events));
+    }
 
     tree.stale = [snapshot, made_of = shape_of(now)] {
         const auto latest = snapshot->now();

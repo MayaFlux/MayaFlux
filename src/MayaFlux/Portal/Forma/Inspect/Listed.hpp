@@ -31,6 +31,12 @@ namespace MayaFlux::Portal::Forma::internal {
 /** @brief Those of @p tasks that keep something and are not the lane of another. The first 64. */
 [[nodiscard]] std::vector<std::shared_ptr<Vruta::Routine>> worth_listing(std::vector<std::shared_ptr<Vruta::Routine>> tasks);
 
+/** @brief A tree for each window and source that @p events listen to, with a row for each of them, as events_tree() has it. */
+void add_events(AccessorTree& tree, const std::vector<std::shared_ptr<Vruta::Event>>& events);
+
+/** @brief Every event with what it keeps, a change of which makes another tree. */
+[[nodiscard]] std::vector<std::pair<const void*, size_t>> shape_of_events(const std::vector<std::shared_ptr<Vruta::Event>>& events);
+
 /** @brief The weight a buffer has on a channel while it is routed. Empty while it is not. */
 [[nodiscard]] std::string weight_said(const Buffers::AudioBuffer& buffer, uint32_t channel);
 
