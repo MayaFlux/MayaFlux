@@ -100,15 +100,21 @@ How a stream is cut into runs is yours to decide, and so is what a run needs of 
 
 ## Running beside everything else
 
-**As an operation.** A model with one input and one output goes into a matrix, a chain or a pipeline, tensor in and tensor out:
+**As an operation.** A model with one input and one output is an operation by the name of its file, in a matrix, a chain or a pipeline:
 
 ```cpp
-using Tensor = std::shared_ptr<MayaFlux::Kakshya::TensorContainer>;
+#include "MayaFlux/Yantra/Inference/InferenceOperation.hpp"
+```
 
-auto operation = std::make_shared<GpuTransformer<Tensor>>(std::make_shared<InferenceExecutionContext>(*model));
+```cpp
+auto operation = std::make_shared<DataInferenceOperation>(InferenceConfig { {}, "detector.pt2" });
 auto matrix = ComputeMatrix::create();
 matrix->add_operation("detector", operation);
 ```
+
+`DataInferenceOperation` takes channels of samples, `ContainerInferenceOperation` a signal container and `TensorInferenceOperation` a tensor. All give a tensor. Axes of 1 may be missing, so a plain list of samples fits a model that takes `[1, 1, samples]`; any other shape than the model's is refused. Each run starts from zero state.
+
+`add_model_operations(registry)` lists it with the library's own models, so a view that offers operations offers it too. Its one setting is `model_path`, and naming another file loads that model on the next run.
 
 **Without leaving the device.** Give two contexts the same `GpuDispatchRecorder`, and the output of one is the input of the next. Both go to the device together:
 

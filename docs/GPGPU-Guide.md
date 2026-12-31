@@ -763,6 +763,7 @@ An operation is picked by an enum selection and a config, not by calling a funct
 | Analyzer | `WindowedKernelAnalyzer` | Your own kernel, once per window | Vulkan |
 | Analyzer | `VadAnalyzer`, `PhonemeAnalyzer`, `PitchAnalyzer` | Learned speech and pitch models (`InferenceAnalyzer` is their base) | Vulkan |
 | Analyzer | `VisionAnalyzer`, `PoseAnalyzer`, `PoseMotionAnalyzer` | A configured `VisionQuery`; body pose; joint velocities, angles and finger bends | Vulkan |
+| Transformer | `InferenceOperation` | Any model exported from PyTorch, by the name of its file ([Inference Guide](Inference-Guide.md)) | Vulkan |
 | Transformer | `MathematicalTransformer` | `GAIN`, `OFFSET`, `POWER`, `LOGARITHMIC`, `EXPONENTIAL`, `TRIGONOMETRIC`, `QUANTIZE`, `NORMALIZE`, `POLYNOMIAL` | CPU |
 | Transformer | `SpectralTransformer`, `GpuSpectralTransformer` | `FREQUENCY_SHIFT`, `PITCH_SHIFT`, `SPECTRAL_FILTER`, `HARMONIC_ENHANCE`, `SPECTRAL_GATE`, `INVERT`, `TIME_STRETCH`, `SELECTION_GAIN` | CPU, Vulkan |
 | Transformer | `TemporalTransformer` | `TIME_REVERSE`, `TIME_STRETCH`, `DELAY`, `FADE_IN_OUT`, `SLICE`, `INTERPOLATE`, `PITCH_SYNCHRONOUS` | CPU |
