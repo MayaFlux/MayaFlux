@@ -1,0 +1,132 @@
+#pragma once
+
+#include "MayaFlux/Transitive/Reflect/Describe.hpp"
+#include "MayaFlux/Yantra/OperationSpec/OperationHelper.hpp"
+#include "MayaFlux/Yantra/Transformers/Transformer.hpp"
+
+/**
+ * @file InferenceOperation.hpp
+ * @brief Any model exported from PyTorch as an operation, named by its file.
+ */
+
+namespace MayaFlux::Yantra {
+
+/**
+ * @struct InferenceConfig
+ * @brief Settings of an InferenceOperation.
+ */
+struct InferenceConfig : OperationConfig {
+    /** The .pt2 file of the model, from the working directory or the project root. Naming another loads it on the next run. */
+    std::string model_path;
+};
+
+MF_DESCRIBE(InferenceConfig)
+
+namespace detail {
+
+    /** @brief The model an operation holds, read when it is first run. */
+    class MAYAFLUX_API HeldModel {
+    public:
+        using Tensor = std::shared_ptr<Kakshya::TensorContainer>;
+
+        HeldModel();
+        ~HeldModel();
+        HeldModel(const HeldModel&) = delete;
+        HeldModel& operator=(const HeldModel&) = delete;
+        HeldModel(HeldModel&&) = delete;
+        HeldModel& operator=(HeldModel&&) = delete;
+
+        /** @brief Run the model of a file on values of this shape. */
+        [[nodiscard]] Tensor run(const std::string& path, const std::vector<uint64_t>& shape, std::span<const float> values);
+
+        /** @brief Run it on a tensor. */
+        [[nodiscard]] Tensor run(const std::string& path, const Tensor& tensor);
+
+        /** @brief Run it on channels of one length, as [channels, samples]. */
+        [[nodiscard]] Tensor run(const std::string& path, const std::vector<std::span<double>>& channels);
+
+    private:
+        struct Loaded;
+        std::unique_ptr<Loaded> m_loaded;
+    };
+
+}
+
+/**
+ * @class InferenceOperation
+ * @brief Runs a model exported from PyTorch, in a matrix, a chain, a pipeline or a view.
+ *
+ * Its one setting is the file. The model takes one input and gives one output,
+ * which is a tensor of the shape it has in PyTorch:
+ * @code
+ * auto detector = std::make_shared<DataInferenceOperation>(InferenceConfig { {}, "models/detector.pt2" });
+ * matrix->add_operation("detector", detector);
+ * @endcode
+ *
+ * The input is a tensor, channels of samples, or a signal container, and
+ * channels are read as [channels, samples]. Axes of 1 may be missing or extra:
+ * a list of samples fits a model of [1, 1, samples]. Any other shape than the
+ * model's is refused. Nothing is converted to the sample rate a model was
+ * trained at.
+ *
+ * Every run starts from zero state. For a stream, or for a model with more
+ * inputs or outputs, use an InferenceExecutionContext.
+ *
+ * @tparam InputType What it takes. See the names below.
+ */
+template <ComputeData InputType = std::shared_ptr<Kakshya::TensorContainer>>
+class InferenceOperation : public Transformer<InputType, std::shared_ptr<Kakshya::TensorContainer>> {
+public:
+    using Tensor = std::shared_ptr<Kakshya::TensorContainer>;
+    using input_type = Datum<InputType>;
+    using output_type = Datum<Tensor>;
+    using supports = Supports<InferenceConfig>;
+
+    static constexpr Target target = targets::vulkan;
+
+    explicit InferenceOperation(InferenceConfig config = {}) { this->set_config(std::move(config)); }
+
+    [[nodiscard]] ConfigRefs configs() const override { return this->stored_configs(supports {}); }
+
+    [[nodiscard]] TransformationType get_transformation_type() const override { return TransformationType::CUSTOM; }
+
+    /** @brief True for any input that is there. Whether it fits the model is said by the run. */
+    bool validate_input(const input_type& input) const override
+    {
+        if constexpr (requires { input.data == nullptr; }) {
+            return input.data != nullptr;
+        } else {
+            return !input.data.empty();
+        }
+    }
+
+protected:
+    [[nodiscard]] std::string get_transformer_name() const override { return "InferenceOperation"; }
+
+    /** @throws std::runtime_error When there is no such file, the model cannot run, or the input does not fit it, with the reason. */
+    output_type transform_implementation(input_type& input) override
+    {
+        const auto& path = this->template config<InferenceConfig>().model_path;
+        if constexpr (TensorContainerData<InputType>) {
+            return output_type(m_model.run(path, input.data));
+        } else {
+            const auto channels = std::get<0>(OperationHelper::extract_structured_double(input));
+            return output_type(m_model.run(path, { channels.begin(), channels.end() }));
+        }
+    }
+
+private:
+    detail::HeldModel m_model;
+};
+
+/// Tensor -> Tensor
+using TensorInferenceOperation = InferenceOperation<std::shared_ptr<Kakshya::TensorContainer>>;
+
+/// Channels of samples -> Tensor
+using DataInferenceOperation = InferenceOperation<std::vector<Kakshya::DataVariant>>;
+
+/// Signal container -> Tensor
+using ContainerInferenceOperation = InferenceOperation<std::shared_ptr<Kakshya::SignalSourceContainer>>;
+
+} // namespace MayaFlux::Yantra
+#include "InferenceOperation.describe.hpp"

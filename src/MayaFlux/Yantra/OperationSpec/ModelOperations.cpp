@@ -6,6 +6,7 @@
 #include "MayaFlux/Yantra/Analyzers/VadAnalyzer.hpp"
 #include "MayaFlux/Yantra/Extractors/PhonemeExtractor.hpp"
 #include "MayaFlux/Yantra/Extractors/SpeechSegmenter.hpp"
+#include "MayaFlux/Yantra/Inference/InferenceOperation.hpp"
 
 namespace MayaFlux::Yantra {
 
@@ -28,7 +29,8 @@ void add_model_operations(OperationRegistry& registry)
         .add<AudioPhonemeExtractor>(50, { voice, phoneme })
         .add<RegionSpeechSegmenter>(50, { voice })
         .add<AudioSpeechSegmenter>(50, { voice })
-        .add<PoseAnalyzer>(50, { pose });
+        .add<PoseAnalyzer>(50, { pose })
+        .add_forms<TensorInferenceOperation, DataInferenceOperation, ContainerInferenceOperation>();
 }
 
 }

@@ -1,0 +1,120 @@
+#include "InferenceOperation.hpp"
+
+#include "MayaFlux/Journal/Archivist.hpp"
+#include "MayaFlux/Yantra/Executors/InferenceExecutionContext.hpp"
+
+namespace MayaFlux::Yantra::detail {
+
+namespace {
+
+    using Shape = std::vector<uint64_t>;
+
+    template <typename... Args>
+    [[noreturn]] void refuse(std::source_location where, std::format_string<Args...> format, Args&&... args)
+    {
+        error<std::runtime_error>(Journal::Component::Yantra, Journal::Context::ComputeMatrix, where,
+            "InferenceOperation: {}", std::format(format, std::forward<Args>(args)...));
+    }
+
+    /**
+     * The shape a model takes these values in: the one they have, or the model's with axes of 1 added or left out.
+     * Extents of 0 are those the model leaves free.
+     */
+    std::optional<Shape> fitted(const Shape& given, const Shape& wanted)
+    {
+        const auto fits = [](uint64_t extent, uint64_t open) { return open == 0 || extent == open; };
+        if (std::ranges::equal(given, wanted, fits)) {
+            return given;
+        }
+        Shape rest;
+        std::ranges::copy_if(given, std::back_inserter(rest), [](uint64_t extent) { return extent != 1; });
+        Shape shape = wanted;
+        size_t next = 0;
+        for (auto& extent : shape) {
+            if (extent == 1) {
+                continue;
+            }
+            if (next == rest.size() || !fits(rest[next], extent)) {
+                return std::nullopt;
+            }
+            extent = rest[next++];
+        }
+        return next == rest.size() ? std::optional(shape) : std::nullopt;
+    }
+
+}
+
+struct HeldModel::Loaded {
+    std::string path;
+    InferenceExecutionContext context;
+};
+
+HeldModel::HeldModel() = default;
+HeldModel::~HeldModel() = default;
+
+HeldModel::Tensor HeldModel::run(const std::string& path, const std::vector<uint64_t>& shape, std::span<const float> values)
+{
+    if (!m_loaded || m_loaded->path != path) {
+        m_loaded.reset();
+        if (path.empty()) {
+            refuse(std::source_location::current(), "no model is named; set model_path to a .pt2 file");
+        }
+        const auto model = read_exported_model(path);
+        if (!model) {
+            refuse(std::source_location::current(), "{}", model.error());
+        }
+        if (model->graph.inputs().size() != 1 || model->graph.outputs().size() != 1) {
+            refuse(std::source_location::current(), "'{}' has {} inputs and {} outputs, and an operation takes one and gives one",
+                path, model->graph.inputs().size(), model->graph.outputs().size());
+        }
+        m_loaded = std::unique_ptr<Loaded>(new Loaded { .path = path, .context = InferenceExecutionContext(*model) });
+    }
+
+    auto& context = m_loaded->context;
+    const auto& graph = context.graph();
+    const auto& wanted = graph.input_specs().front().shape;
+    const auto taken = fitted(shape, wanted);
+    if (!taken) {
+        refuse(std::source_location::current(), "'{}' takes {}, 0 standing for any extent, and was given {}", path,
+            TensorKernels::detail::shape_text(wanted), TensorKernels::detail::shape_text(shape));
+    }
+    context.set(graph.inputs().front(), *taken, values);
+    context.record();
+
+    const auto output = graph.outputs().front();
+    auto tensor = Kakshya::TensorData::from_values<float>(context.read(output), context.spec(output)->shape);
+    if (!tensor) {
+        refuse(std::source_location::current(), "the output of '{}' could not be read", path);
+    }
+    return std::make_shared<Kakshya::TensorContainer>(std::move(*tensor));
+}
+
+HeldModel::Tensor HeldModel::run(const std::string& path, const Tensor& tensor)
+{
+    const auto& held = tensor->get_data();
+    const auto access = held.access();
+    const auto dense = access ? Kakshya::TensorData::copy_of(*access) : std::nullopt;
+    if (!dense) {
+        refuse(std::source_location::current(), "the tensor holds nothing that can be read");
+    }
+    const auto values = TensorKernels::float32_values(*dense);
+    if (!values) {
+        refuse(std::source_location::current(), "the tensor {}", values.error());
+    }
+    return run(path, held.spec().shape, *values);
+}
+
+HeldModel::Tensor HeldModel::run(const std::string& path, const std::vector<std::span<double>>& channels)
+{
+    if (channels.empty() || std::ranges::any_of(channels, [&](const auto& channel) { return channel.size() != channels.front().size(); })) {
+        refuse(std::source_location::current(), "the channels are not of one length");
+    }
+    std::vector<float> values;
+    values.reserve(channels.size() * channels.front().size());
+    for (const auto& channel : channels) {
+        std::ranges::transform(channel, std::back_inserter(values), [](double value) { return static_cast<float>(value); });
+    }
+    return run(path, { channels.size(), channels.front().size() }, values);
+}
+
+} // namespace MayaFlux::Yantra::detail

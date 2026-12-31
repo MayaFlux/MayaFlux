@@ -429,6 +429,8 @@ private:
 /**
  * @brief Add the operations backed by a model, each naming the weights it reads.
  *
+ * InferenceOperation is among them and names none: it runs the exported model its settings name.
+ *
  * Making one throws while a file is missing, which Entry::missing_assets() tells
  * beforehand. The phoneme analyzers and extractors also resolve by their method
  * selection once added, which constructs them, so add these only where their
