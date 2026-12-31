@@ -146,6 +146,9 @@ public:
      */
     inline bool get_clear_before_process() const { return m_clear_before_process; }
 
+    /** @brief The node whose output fills the buffer. */
+    [[nodiscard]] const std::shared_ptr<Nodes::Node>& get_node() const { return m_source_node; }
+
     /**
      * @brief Processes this buffer using its default processor
      *

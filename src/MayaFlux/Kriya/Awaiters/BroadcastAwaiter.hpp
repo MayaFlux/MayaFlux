@@ -81,9 +81,10 @@ public:
      * @param handle Coroutine handle.
      * @return true if the coroutine should suspend, false if it should continue.
      */
-    bool await_suspend(std::coroutine_handle<> handle)
+    template <typename Promise>
+    bool await_suspend(std::coroutine_handle<Promise> handle)
     {
-        m_handle = handle;
+        this->hold(handle);
         m_is_suspended = true;
         m_source.register_waiter(this);
 
@@ -114,7 +115,7 @@ public:
     {
         m_result = value;
         m_is_suspended = false;
-        m_handle.resume();
+        this->resume();
     }
 
     /**

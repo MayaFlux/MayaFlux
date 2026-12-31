@@ -142,7 +142,7 @@ using TemporalUVField = TemporalField<glm::vec3, glm::vec2>;
  * Carries no Tendency, for the same reason TemporalField does not. The third
  * argument is a vec4 supplied by whoever dispatches the shader, and it is what
  * lets a field depend on state the shader text cannot hold, such as an Agent's
- * position and radius. For GpuFieldOperator it is set with set_params() and
+ * position and radius. For GpuFieldOperator it is the params control and
  * pushed every dispatch, so changing it recompiles nothing.
  *
  * @code

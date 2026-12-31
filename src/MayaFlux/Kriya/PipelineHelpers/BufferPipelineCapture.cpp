@@ -258,6 +258,11 @@ void BufferPipeline::capture_operation(BufferOperation& op, uint64_t cycle)
                     return;
                 }
 
+                const bool undecided = m_execution_strategy == ExecutionStrategy::PHASED;
+                if (after_condition(route_index) && (undecided || m_shut)) {
+                    return;
+                }
+
                 if (next_it->m_target_audio_buffer) {
                     if (!m_buffer_manager) {
                         error<std::invalid_argument>(Journal::Component::Kriya,
@@ -301,6 +306,13 @@ void BufferPipeline::reset_accumulated_data()
             }
         }
     }
+}
+
+bool BufferPipeline::after_condition(size_t index) const
+{
+    return std::ranges::any_of(m_operations | std::views::take(index), [](const BufferOperation& op) {
+        return op.get_type() == BufferOperation::OpType::CONDITION;
+    });
 }
 
 bool BufferPipeline::has_immediate_routing(const BufferOperation& op) const

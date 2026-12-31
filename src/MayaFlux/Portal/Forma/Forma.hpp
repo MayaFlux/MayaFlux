@@ -11,11 +11,25 @@
 #include "MayaFlux/Transitive/Facet/AccessorSources.hpp"
 
 namespace MayaFlux::Core {
+class Session;
+class SessionManager;
 struct WindowCreateInfo;
 }
 
 namespace MayaFlux::Vruta {
 class Event;
+class Routine;
+}
+
+namespace MayaFlux::Kriya {
+class BufferPipeline;
+class Chimera;
+class Course;
+class Earshot;
+struct ReflowState;
+class TapSet;
+template <typename Frame>
+class Reflow;
 }
 
 namespace MayaFlux::Portal::Forma {
@@ -301,66 +315,193 @@ MAYAFLUX_API void destroy(Surface& surface, uint32_t id);
 // Introspection
 // =============================================================================
 
+// Every object has one window. Inspecting it again shows that window, and opens a new one once it was
+// closed or destroyed. Windows that would have the same title are numbered.
+
 /**
- * @brief Open or show the NodeGraphManager inspection window.
+ * @brief Open a window on the whole node graph, or show the one that is open.
  *
- * First call creates a dedicated window, builds the InspectResult, and
- * schedules tap_all() via Bridge. Subsequent calls show() the existing window.
+ * It has one diagram of every node and network up to the channels they are on, and a list of them for each token, from which
+ * each opens in a window of its own. It follows what is added and removed.
+ * @return The view, or null when Forma is not running.
  */
-MAYAFLUX_API void inspect_node_graph();
+MAYAFLUX_API std::shared_ptr<Presented> inspect_node_graph();
 
 /**
- * @brief Open or show the BufferManager inspection window.
+ * @brief Open a window on all buffers, or show the one that is open.
  *
- * First call creates a dedicated window, builds the InspectResult, and
- * schedules tap_all() via Bridge. Subsequent calls show() the existing window.
+ * It has one diagram of every buffer with what fills it, up to the channels it is sent to or the windows and images it is drawn
+ * into, and a list of them by token and channel, from which each opens in a window of its own. It follows what is added and
+ * removed. The buffers Forma draws with are left out.
+ * @return The view, or null when Forma is not running.
  */
-MAYAFLUX_API void inspect_buffers();
+MAYAFLUX_API std::shared_ptr<Presented> inspect_buffers();
 
 /**
- * @brief Open or show the TaskScheduler inspection window.
+ * @brief Open a window on the TaskScheduler, or show the one that is open.
  *
- * First call creates a dedicated window, builds the InspectResult, and
- * schedules tap_all() via Bridge. Subsequent calls show() the existing window.
+ * It counts the tasks of each token, and shows every chain with its steps, every pattern with its gaps and values, and whatever
+ * else a routine keeps in a struct with MF_DESCRIBE. Each opens in a window of its own. It follows what starts and ends.
+ * @return The view, or null when Forma is not running.
  */
-MAYAFLUX_API void inspect_scheduler();
+MAYAFLUX_API std::shared_ptr<Presented> inspect_scheduler();
 
 /**
- * @brief Open or show the EventManager inspection window.
+ * @brief Open a window on the EventManager, or show the one that is open.
  *
- * First call creates a dedicated window, builds the InspectResult, and
- * schedules tap_all() via Bridge. Subsequent calls show() the existing window.
+ * It has every window with the keys, buttons and events its handlers wait for, and every BroadcastSource and NetworkSource with
+ * its listeners. The handlers Forma and Nexus add are among them. It follows what is added and cancelled.
+ * @return The view, or null when Forma is not running.
  */
-MAYAFLUX_API void inspect_events();
+MAYAFLUX_API std::shared_ptr<Presented> inspect_events();
 
 /**
- * @brief Open a dedicated window inspecting a single Node and its modulator tree.
+ * @brief Open a window on a node: what it puts out as a live plot, its modulators as a diagram, and each of them below.
+ *
+ * A node that writes for the GPU shows what it holds instead: its topology and its vertices as a table, or a texture's size.
+ *
+ * Pressing a plot opens it large, where the wheel zooms and a middle drag pans. The node is not run for it and not
+ * kept alive. The windows of several nodes of a type are numbered.
+ * @return The view, or null for a null node or when Forma is not running.
  */
-MAYAFLUX_API void inspect(const std::shared_ptr<Nodes::Node>& node);
+MAYAFLUX_API std::shared_ptr<Presented> inspect(const std::shared_ptr<Nodes::Node>& node);
 
 /**
- * @brief Open a dedicated window inspecting a single Buffer and its processing chain.
+ * @brief Open a window on a buffer.
+ *
+ * An audio buffer has the block it holds as a live plot, and its default processor and those of its chain as a diagram, in the
+ * order they run. Where slices of a stream are read into it, as for a sampler, each voice is there with where it reads. A graphics buffer has the diagram from the node or network that fills it to the windows and images it is
+ * drawn into, its RenderConfig with the names of its shaders, and the shaders that run on it, and opens the inspection of what
+ * fills it. Its vertices are read from the device where that does not show them.
  */
 MAYAFLUX_API void inspect(const std::shared_ptr<Buffers::Buffer>& buf);
 
 /**
- * @brief Open a dedicated window inspecting a NodeNetwork.
+ * @brief Open a window on a network: its last block and its elements' outputs as plots, and how it is joined together as diagrams.
+ *
+ * One diagram has the nodes and networks that feed it and its operators, in the order they run. Another has its elements
+ * and what they do to each other, such as coupled modes, a slot's children or a slot derived from others. Its controls
+ * are shown with what feeds them, and its operators have theirs and their vertices. The network is not run for it and not kept alive.
+ * @return The view, or null for a null network or when Forma is not running.
  */
-MAYAFLUX_API void inspect(const std::shared_ptr<Nodes::Network::NodeNetwork>& net);
+MAYAFLUX_API std::shared_ptr<Presented> inspect(const std::shared_ptr<Nodes::Network::NodeNetwork>& net);
 
 /**
- * @brief Open a dedicated window inspecting a single Event.
+ * @brief Open a window on a routine: where a chain or a pattern is, or what another keeps with set_state().
+ *
+ * @code
+ * Kriya::EventChain chain(get_scheduler());
+ * chain.then(open, 0.5).then(close, 0.25).times(4).start();
+ * Portal::Forma::inspect(chain.routine());
+ * @endcode
+ * @return The view, or null for a null routine or when Forma is not running.
  */
-MAYAFLUX_API void inspect(const std::shared_ptr<Vruta::Event>& ev, std::string_view name = {});
+MAYAFLUX_API std::shared_ptr<Presented> inspect(const std::shared_ptr<Vruta::Routine>& routine);
+
+/**
+ * @brief Open a window on a course: what it does, its time in its range and as a trace, its markers and its controls.
+ * @return The view, or null for a null course or when Forma is not running.
+ */
+MAYAFLUX_API std::shared_ptr<Presented> inspect(const std::shared_ptr<Kriya::Course>& course);
+
+/**
+ * @brief Open a window on a pipeline: its operations as a diagram from what they read to what they write, its buffers and its branches.
+ *
+ * Those of a sampler or an Earshot are among the tasks of inspect_scheduler().
+ * @return The view, or null for a null pipeline or when Forma is not running.
+ */
+MAYAFLUX_API std::shared_ptr<Presented> inspect(const std::shared_ptr<Kriya::BufferPipeline>& pipeline);
+
+/**
+ * @brief Open a window on a Chimera: what feeds each layer, the moment it is at, its buffer and its pipeline.
+ * @return The view, or null for an empty set or when Forma is not running.
+ */
+MAYAFLUX_API std::shared_ptr<Presented> inspect(const Kriya::Chimera& layers);
+
+/**
+ * @brief Open a window on an Earshot: what each cut hears, what is given it, who is busy and what was dropped.
+ * @return The view, or null for a null Earshot or when Forma is not running.
+ */
+MAYAFLUX_API std::shared_ptr<Presented> inspect(const std::shared_ptr<Kriya::Earshot>& earshot);
+
+/**
+ * @brief Open a window on a TapSet: each tap from its stream to the channels it sounds on, whether it has entered, its speed and its level.
+ *
+ * It is not among the tasks of inspect_scheduler(), where its samplers and its entries are.
+ * @return The view, or null for an empty set or when Forma is not running.
+ */
+MAYAFLUX_API std::shared_ptr<Presented> inspect(const Kriya::TapSet& taps);
+
+/**
+ * @brief Open a window on a session: what it has now, from its nodes to its channels and windows, how many of each kind, and its code.
+ *
+ * Its nodes, networks, buffers and tasks open in windows of their own. It follows what the session registers and what is released.
+ * The view asks @p sessions as it is drawn, so while it is open, change sessions from an event or a FRAME_ACCURATE task.
+ *
+ * @code
+ * Portal::Forma::inspect(get_session_manager(), tones);
+ * @endcode
+ * @return The view, or null for a null session or manager, or when Forma is not running.
+ */
+MAYAFLUX_API std::shared_ptr<Presented> inspect(
+    const std::shared_ptr<Core::SessionManager>& sessions, const std::shared_ptr<Core::Session>& session);
+
+/** @brief The window of inspect(reflow), for what is known by @p of and answers @p read. */
+MAYAFLUX_API std::shared_ptr<Presented> inspect_reflow(
+    const std::shared_ptr<const void>& of, std::function<std::optional<Kriya::ReflowState>()> read);
+
+/**
+ * @brief Open a window on a reflow of any frames: its counts, its courses as a diagram, and each of them below.
+ * @return The view, or null for a null reflow or when Forma is not running.
+ */
+template <typename Frame>
+std::shared_ptr<Presented> inspect(const std::shared_ptr<Kriya::Reflow<Frame>>& reflow)
+{
+    return inspect_reflow(reflow, [weak = std::weak_ptr<Kriya::Reflow<Frame>>(reflow)] {
+        const auto held = weak.lock();
+        return held ? std::optional(held->state()) : std::nullopt;
+    });
+}
+
+/**
+ * @brief Open a window on an event: the window or the source it listens to and what it waits for there, or what it keeps with set_state().
+ * @param name Window title, "Event" when empty.
+ * @return The view, or null for a null event or when Forma is not running.
+ */
+MAYAFLUX_API std::shared_ptr<Presented> inspect(const std::shared_ptr<Vruta::Event>& ev, std::string_view name = {});
+
+/**
+ * @brief The options inspect() shows a tree with, to change some of them and keep the rest.
+ *
+ * It scrolls, with a bar, and shows the Note of the value the pointer is over. Lists of numbers are drawn in their rows and open large when pressed, taller
+ * and read more often when they are Live, and a Diagram is drawn as one. More than
+ * four subtrees with the same values are a table. The tree and its subtrees start open, and what is below them closed.
+ */
+[[nodiscard]] MAYAFLUX_API PresentOptions inspect_options();
 
 /**
  * @brief Open a window presenting a tree.
+ *
+ * With a title that a tree is shown under already, that window shows this one instead. Without a title it
+ * is always a window of its own.
  * @param tree What to show.
  * @param title Window title, the tree's name when empty.
  * @param options As present() takes them, such as the grips to offer.
  * @return The view, or null when Forma is not running.
  */
-MAYAFLUX_API std::shared_ptr<Presented> inspect(AccessorTree tree, std::string_view title = {}, PresentOptions options = {});
+MAYAFLUX_API std::shared_ptr<Presented> inspect(AccessorTree tree, std::string_view title = {}, PresentOptions options = inspect_options());
+
+/**
+ * @brief Open the one window for an object, or show it when it is open.
+ * @param of The object, known by its address and held weakly.
+ * @param describe Makes the tree to show. Called only when there is none to show yet.
+ * @param title Window title, the tree's name when empty.
+ * @param options As present() takes them. Those of an open window stay as they are.
+ * @param width Of the window, in pixels.
+ * @return The view, or null for a null object or when Forma is not running.
+ */
+MAYAFLUX_API std::shared_ptr<Presented> inspect_object(const std::shared_ptr<const void>& of, const std::function<AccessorTree()>& describe,
+    std::string_view title = {}, PresentOptions options = inspect_options(), uint32_t width = 480);
 
 /**
  * @brief Open a window on any struct with MF_DESCRIBE, or any host of controls, with nothing registered.
@@ -373,12 +514,12 @@ template <typename T>
     requires(Reflect::Described<T> || ControlHost<T>)
     && (!std::derived_from<T, Nodes::Node>) && (!std::derived_from<T, Nodes::Network::NodeNetwork>)
     && (!std::derived_from<T, Buffers::Buffer>) && (!std::derived_from<T, Vruta::Event>)
-std::shared_ptr<Presented> inspect(const std::shared_ptr<T>& object, std::string_view title = {}, PresentOptions options = {})
+std::shared_ptr<Presented> inspect(const std::shared_ptr<T>& object, std::string_view title = {}, PresentOptions options = inspect_options())
 {
     if constexpr (ControlHost<T>) {
-        return inspect(controls(object), title, std::move(options));
+        return inspect_object(object, [&object] { return controls(object); }, title, std::move(options));
     } else {
-        return inspect(members(object), title, std::move(options));
+        return inspect_object(object, [&object] { return members(object); }, title, std::move(options));
     }
 }
 

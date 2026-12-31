@@ -106,6 +106,22 @@ template <typename T>
 }
 
 /**
+ * @brief The unqualified name of what precedes the first @p end in the dynamic type name of @p obj.
+ *
+ * As short_type_name(char): with '<' a template's own name without its arguments. The name
+ * typeid gives on Windows starts with class or struct, which is left out here.
+ *
+ * @return e.g. "QuickProcess" for an object of MayaFlux::Buffers::QuickProcess<std::function<void()>>.
+ */
+template <typename T>
+[[nodiscard]] inline std::string short_dynamic_type_name(const T& obj, char end) noexcept
+{
+    const auto full = dynamic_type_name(obj);
+    const auto name = unqualified(std::string_view(full).substr(0, full.find(end)));
+    return std::string(name.substr(name.rfind(' ') + 1));
+}
+
+/**
  * @brief Overload for shared_ptr: dereferences before querying dynamic type.
  * @param ptr shared_ptr to a polymorphic object.
  * @return Unqualified dynamic type name, or "null" if ptr is empty.

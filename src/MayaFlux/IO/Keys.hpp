@@ -1,5 +1,7 @@
 #pragma once
 
+#include "MayaFlux/Transitive/Reflect/EnumReflect.hpp"
+
 namespace MayaFlux::IO {
 
 enum class Keys : int16_t {
@@ -140,6 +142,17 @@ enum class Keys : int16_t {
 
     Unknown = -1
 };
+
+} // namespace MayaFlux::IO
+
+/** @brief Every key by its name, also those past the values that are named without this. */
+template <>
+struct magic_enum::customize::enum_range<MayaFlux::IO::Keys> {
+    static constexpr int min = -1;
+    static constexpr int max = 348;
+};
+
+namespace MayaFlux::IO {
 
 /**
  * @brief Modifier state bits carried in the mods field of key and mouse button events.

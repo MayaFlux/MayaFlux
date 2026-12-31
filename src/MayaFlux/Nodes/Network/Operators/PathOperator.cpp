@@ -362,24 +362,12 @@ std::optional<double> PathOperator::query_state(std::string_view query) const
 // Path Configuration
 //-----------------------------------------------------------------------------
 
-void PathOperator::set_samples_per_segment(Eigen::Index samples)
-{
-    m_controls.samples_per_segment.settle();
-    apply_samples_per_segment(samples);
-}
-
 void PathOperator::apply_samples_per_segment(Eigen::Index samples)
 {
     m_default_samples_per_segment = samples;
     for (auto& path : m_paths) {
         path->set_samples_per_segment(samples);
     }
-}
-
-void PathOperator::set_tension(double tension)
-{
-    m_controls.tension.settle();
-    apply_tension(tension);
 }
 
 void PathOperator::apply_tension(double tension)
@@ -389,24 +377,12 @@ void PathOperator::apply_tension(double tension)
     }
 }
 
-void PathOperator::set_global_thickness(float thickness)
-{
-    m_controls.thickness.settle();
-    apply_thickness(thickness);
-}
-
 void PathOperator::apply_thickness(float thickness)
 {
     m_default_thickness = thickness;
     for (auto& path : m_paths) {
         path->set_path_thickness(thickness);
     }
-}
-
-void PathOperator::set_global_color(const glm::vec4& color)
-{
-    m_controls.color.settle();
-    apply_color(color);
 }
 
 void PathOperator::apply_color(const glm::vec4& color)
@@ -450,6 +426,13 @@ void PathOperator::set_vertices(const std::vector<LineVertex>& vertices)
 void* PathOperator::get_data_at(size_t /*global_index*/)
 {
     return nullptr;
+}
+
+void PathOperator::read_controls(PathControls& controls) const
+{
+    observe_shared(controls.samples_per_segment, m_paths, [](const auto& path) { return static_cast<double>(path->get_samples_per_segment()); });
+    observe_shared(controls.thickness, m_paths, [](const auto& path) { return static_cast<double>(path->get_path_thickness()); });
+    observe_shared(controls.tension, m_paths, [](const auto& path) { return path->get_tension(); });
 }
 
 } // namespace MayaFlux::Nodes::Network

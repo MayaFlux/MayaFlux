@@ -15,6 +15,36 @@ namespace MayaFlux::Kriya {
 template <typename Frame>
 class ReflowBuilder;
 
+/**
+ * @struct ReflowState
+ * @brief Where a reflow is, whatever its frames are.
+ */
+struct ReflowState {
+    uint64_t cycle {}; ///< Cycles done.
+    uint64_t writes {}; ///< Frames written to a sink.
+    uint64_t skips {}; ///< Cycles that wrote nothing, the frame being unchanged or declined.
+    uint64_t holds {}; ///< Cycles with no frame to show.
+    uint64_t failures {}; ///< Cycles ended early by a callable that threw.
+    ReflowControls controls;
+    std::vector<std::shared_ptr<Course>> courses; ///< Those taking part.
+    std::type_index frame { typeid(void) }; ///< The type of its frames.
+};
+
+/**
+ * @struct RunningReflow
+ * @brief Kept by the routine of a started reflow, to get from a task to what it runs.
+ *
+ * @code
+ * if (const auto* running = task->get_state<Kriya::RunningReflow>()) {
+ *     if (const auto now = running->state())
+ *         show(now->cycle, now->courses.size());
+ * }
+ * @endcode
+ */
+struct RunningReflow {
+    std::function<std::optional<ReflowState>()> state; ///< Nothing once the reflow is gone.
+};
+
 /** @brief What receives a frame a reflow writes. */
 template <typename Frame>
 using FrameSink = std::function<void(const std::shared_ptr<const Frame>&, const FrameContext&)>;
@@ -114,7 +144,7 @@ struct CourseRoute {
  * FrameRing a lane trails. Whatever steers the reflow as a whole is in ReflowControls, set
  * through set() like a course's controls, so a Nexus influence can drive it with control_writer.
  *
- * Made by ReflowBuilder. Dropping the last reference stops the routine.
+ * Made by ReflowBuilder. One made by start() runs until stop() or the scheduler ends its tasks.
  */
 template <typename Frame>
 class Reflow : public std::enable_shared_from_this<Reflow<Frame>> {
@@ -244,6 +274,9 @@ public:
     /** @brief Stop the routine start() began. Safe to call again. */
     void stop();
 
+    /** @brief Its counts, controls and courses as they are now. */
+    [[nodiscard]] ReflowState state() const;
+
     /** @brief Cycles done. */
     [[nodiscard]] uint64_t cycle() const noexcept { return m_cycle_cell.load(std::memory_order_relaxed); }
 
@@ -354,7 +387,7 @@ private:
     std::atomic<uint64_t> m_holds { 0 };
     std::atomic<uint64_t> m_failures { 0 };
 
-    std::shared_ptr<Vruta::TaskScheduler> m_scheduler;
+    std::weak_ptr<Vruta::TaskScheduler> m_scheduler; ///< Weak, since its task holds this
     std::shared_ptr<Vruta::Routine> m_routine;
 };
 

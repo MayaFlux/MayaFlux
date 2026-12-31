@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Arranged.hpp"
+#include "Scrollbar.hpp"
 
 #include "MayaFlux/Portal/Forma/Mirrored.hpp"
 #include "MayaFlux/Portal/Forma/Pastelle/Palette.hpp"
@@ -14,6 +15,26 @@ namespace MayaFlux::Portal::Forma {
 
 class Presented;
 struct Collapsible;
+
+/**
+ * @struct Note
+ * @brief What a value does and where its effect shows, kept in an accessor's facets.
+ *
+ * @code
+ * value.facets.set(Forma::Note { .text = "Length of each grain." });
+ * @endcode
+ */
+struct Note {
+    std::string text;
+};
+
+/**
+ * @struct Live
+ * @brief Marks a value that keeps changing, such as a signal, in its accessor's facets.
+ *
+ * shape_grip() reads such a list every other frame, and any other list every thirtieth.
+ */
+struct Live { };
 
 /**
  * @struct Grip
@@ -71,7 +92,8 @@ struct PresentOptions {
      * The subtrees are the records, a row each, and the values of the first are
      * the columns, matched by name. Trees within a record are not shown. Only
      * table_rows records are made at once and the wheel moves through them. The
-     * tree's own values keep their rows above.
+     * tree's own values keep their rows above. A column is as wide as what it holds
+     * needs beside the others, and what does not fit its cell is cut.
      */
     std::function<bool(const AccessorTree&)> table;
 
@@ -85,6 +107,9 @@ struct PresentOptions {
      */
     std::function<void(const Accessor*, const Kinesis::AABB2D&)> hovered;
 
+    /** @brief Show the Note an accessor carries in a box beside its row while the pointer is over the label. hovered is called as well. */
+    bool notes {};
+
     /** @brief Colours of the headers, rows and branches. */
     Pastelle::Palette look { Pastelle::make_palette() };
 
@@ -96,6 +121,13 @@ struct PresentOptions {
      * shape_grip() keeps the wheel for its zoom.
      */
     bool scrolls {};
+
+    /**
+     * @brief With scrolls, a bar in the margin right of the area while not everything fits.
+     *
+     * It is up to eight pixels wide and as tall as the area, so leave it a margin.
+     */
+    bool scrollbar {};
 
     /** @brief Records a table shows at once. */
     uint32_t table_rows { 12 };
@@ -256,6 +288,8 @@ private:
     std::shared_ptr<Arranged> build_table(AccessorTree& tree);
     uint32_t build_cell(const std::string& name, const std::string& content);
     void draw_branches();
+    void draw_scrollbar();
+    void show_notes();
     void wheel(uint32_t id);
     void lay(glm::uvec2 extent);
     void rebuild(AccessorTree& tree);
@@ -280,6 +314,7 @@ private:
     std::vector<float> m_drawn_lines;
     std::vector<uint32_t> m_holding; ///< Elements the wheel does not scroll over
     float m_scroll {}; ///< How far down, in surface units
+    Scrollbar m_scrollbar;
     uint32_t m_owner {};
     uint32_t m_anchor {};
     std::optional<uint32_t> m_hovered; ///< The label of the row the pointer is over, while hovered is set

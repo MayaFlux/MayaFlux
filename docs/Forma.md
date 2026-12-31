@@ -107,7 +107,7 @@ Any struct with `MF_DESCRIBE`, and any object that hosts controls, can be shown 
 auto view = Portal::Forma::inspect(config, "ScatterTransformerConfig");
 ```
 
-`inspect` opens a window and shows the tree: a header that folds each subtree, a row for each value with its name and current text, and a row for each action. Values are those of a `Mirrored`, so a host is read once a frame, a subtree whose container changed is rebuilt where it stands, and what you change on the screen is written back to the object.
+`inspect` opens a window and shows the tree: a header that folds each subtree, a row for each value with its name and current text, and a row for each action. It scrolls, draws a list of numbers in its row, lays more than four alike records out as a table, and shows the `Note` a value carries beside its row while the pointer is over it. `inspect_options()` gives those choices, to change some and keep the rest. Values are those of a `Mirrored`, so a host is read once a frame, a subtree whose container changed is rebuilt where it stands, and what you change on the screen is written back to the object.
 
 `present` is the same on a surface you already have, with every choice open:
 
@@ -117,12 +117,13 @@ options.grips = [](const Accessor& value) {
     return std::vector<Portal::Forma::Grip> { Portal::Forma::scrub_grip(), Portal::Forma::fader_grip() };
 };
 options.scrolls = true;
+options.scrollbar = true;
 auto view = Portal::Forma::present(controls(physics), surface, options);
 ```
 
 A **grip** is a way to change one value on screen. `scrub_grip` is a number scrubbed by a drag with no range needed. `fader_grip` and `radial_grip` use the value's `ControlRange`. `toggle_grip`, `dropdown_grip`, `choice_grip` and `text_grip` take the other kinds. `grip_with` makes one from any form. A **drawing** is a grip that need not write, such as `shape_grip`. Options choose them by key, type, name, facets or anything else the accessor carries, so the same tree can be a column of faders in one place and a table of numbers in another. A tree can be laid out as a table, one record to a row. See [Forma-Bridge.md](Forma-Bridge.md#6-a-tree-of-values-in-both-directions) for how a presented value joins the bridge.
 
-`inspect` also has overloads that open the engine's own state: the node graph, the buffers, the scheduler, the events, and any single node, buffer, network or event.
+`inspect` also has overloads that open the engine's own state: the node graph, the buffers, the scheduler, the events, and any single node, buffer, network or event. `inspect(node)` plots what the node puts out as it runs, large and with zoom when pressed, and draws its modulators as a diagram, each box with its own trace. It listens to the node and never runs it. `inspect(get_session_manager(), session)` shows what a session has now, from its nodes and what fills its buffers to its channels and windows, and follows what it registers and what is released. `inspect_events()` lists the keys, buttons and events that are bound on each window, and who listens to each broadcast or network source.
 
 ![The node graph inspected](assets/forma/forma-inspect-graph.webp)
 

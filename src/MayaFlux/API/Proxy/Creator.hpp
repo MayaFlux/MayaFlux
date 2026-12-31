@@ -178,15 +178,6 @@ public:
         return container;
     }
 
-    /** @deprecated Pass IO::ImageDecodeOptions to read_image instead. */
-    [[deprecated("pass IO::ImageDecodeOptions to read_image")]]
-    auto read_image(const std::string& filepath, int desired_channels,
-        std::optional<Kakshya::Region> region = std::nullopt)
-        -> std::shared_ptr<Buffers::TextureBuffer>
-    {
-        return read_image(filepath, IO::ImageDecodeOptions { desired_channels }, std::move(region));
-    }
-
     /**
      * @brief Load an image with explicit decode options (channels, precision and encoding).
      * @param filepath Image file path
@@ -216,14 +207,6 @@ public:
         if (buffer)
             MF_LIVE_EXPOSE_AUTO(buffer);
         return buffer;
-    }
-
-    /** @deprecated Pass IO::ImageDecodeOptions to read_image instead. */
-    [[deprecated("pass IO::ImageDecodeOptions to read_image")]]
-    auto read_image(int desired_channels, std::optional<Kakshya::Region> region = std::nullopt)
-        -> std::shared_ptr<Buffers::TextureBuffer>
-    {
-        return read_image(IO::ImageDecodeOptions { desired_channels }, std::move(region));
     }
 
     /**

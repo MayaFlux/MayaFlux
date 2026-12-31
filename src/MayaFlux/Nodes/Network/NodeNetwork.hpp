@@ -211,6 +211,20 @@ public:
     get_metadata() const;
 
     /**
+     * @brief The nodes and networks that drive this one: through its controls, its mapped parameters and its exciters.
+     *
+     * Those that drive an operator are given by NetworkOperator::get_feeds().
+     */
+    [[nodiscard]] virtual std::vector<NetworkFeed> get_feeds() const;
+
+    /**
+     * @brief How the elements of this network act on each other, for a network that has such relations.
+     *
+     * A parent on its child, a mode on the one it is coupled to, a slot on the one derived from it.
+     */
+    [[nodiscard]] virtual std::vector<NetworkLink> get_links() const { return {}; }
+
+    /**
      * @brief Get output of specific internal node (for ONE_TO_ONE mapping)
      * @param index Index of node in network
      * @return Output value, or nullopt if not applicable
@@ -317,6 +331,16 @@ public:
         }
         return current;
     }
+
+    /**
+     * @brief The struct given to declare_controls() as a tree of its members, with the values get() gives.
+     *
+     * For what does not know the type, such as an inspector. The key of each accessor is its
+     * FacetMember, as NetworkFeed::member is. Nothing can be written through it.
+     *
+     * @param find Finds this again each time the tree is read, or returns null once it is gone.
+     */
+    [[nodiscard]] AccessorTree control_members(const DescribedControls<NodeNetwork>::Find& find) const { return m_described.tree(find); }
 
     /**
      * @brief Set the scalar multiplier applied to the network's output buffer after processing
@@ -548,11 +572,16 @@ protected:
      * a reference member. The struct must be described and every member a
      * Control.
      */
-    template <typename C>
-    [[nodiscard]] C& declare_controls()
+    template <typename C, typename Self>
+    [[nodiscard]] C& declare_controls(this Self& self)
     {
-        return m_controls_store.declare<C>();
+        auto& owner = static_cast<NodeNetwork&>(self);
+        owner.m_described = DescribedControls<NodeNetwork>::template of<C, &NodeNetwork::template take_controls<C, Self>>();
+        return owner.m_controls_store.template declare<C>();
     }
+
+    /** @brief The control a parameter mapped by name reaches, or null when no control is called that. */
+    [[nodiscard]] const void* control_called(std::string_view name) const { return m_described.called(name); }
 
     /**
      * @brief Read node sources and apply the shared `scale`.
@@ -638,6 +667,18 @@ protected:
 
 private:
     ControlStore m_controls_store;
+    DescribedControls<NodeNetwork> m_described; ///< Of the struct declare_controls() was given
+
+    template <typename C, typename Self>
+    [[nodiscard]] static C take_controls(const NodeNetwork& base)
+    {
+        const auto& self = static_cast<const Self&>(base);
+        C now = base.m_controls_store.template snapshot<C>(&base.m_output_scale);
+        if constexpr (requires { self.read_controls(now); }) {
+            self.read_controls(now);
+        }
+        return now;
+    }
 
     //-------------------------------------------------------------------------
     // String Conversion (For metadata/debugging)

@@ -54,6 +54,8 @@ struct Earshot::State {
     std::vector<std::vector<double>> heard;
     std::optional<Span> due;
     const BufferPipeline* pipeline { nullptr };
+    std::weak_ptr<BufferPipeline> held_pipeline;
+    std::shared_ptr<const std::vector<EarshotCut>> cuts;
     uint64_t lost { 0 };
     uint64_t dropped { 0 };
     uint32_t channel { 0 };
@@ -138,12 +140,12 @@ Earshot::Earshot(const std::shared_ptr<Buffers::BufferManager>& buffer_manager,
     const bool whole = !m_sources.empty() && std::ranges::all_of(m_sources, [this](const auto& source) {
         return source && m_sources.front() && source->get_data().size() == m_sources.front()->get_data().size();
     });
-    if (!m_buffer_manager || !m_scheduler || !whole) {
+    if (!m_buffer_manager || !scheduler || !whole) {
         error<std::invalid_argument>(Journal::Component::Kriya, Journal::Context::Configuration,
             std::source_location::current(), "Earshot needs a buffer manager, a scheduler and sources of one block size");
     }
     m_cuts.push_back(std::make_unique<Cut>(Cut { .capture = CaptureBuilder(m_sources.front()), .voices = {} }));
-    m_pipeline = BufferPipeline::create(m_scheduler, m_buffer_manager);
+    m_pipeline = BufferPipeline::create(scheduler, m_buffer_manager);
 }
 
 Earshot::~Earshot()
@@ -286,7 +288,7 @@ void Earshot::on_heard(HeardFunction handler, size_t cut)
     m_state->heard_handlers.emplace_back(cut, std::move(handler));
 }
 
-void Earshot::add_consumer(Consumer consumer, bool spans, size_t cut)
+void Earshot::add_consumer(Consumer consumer, bool spans, size_t cut, std::type_index type)
 {
     if (m_started) {
         error<std::logic_error>(Journal::Component::Kriya, Journal::Context::Configuration,
@@ -294,6 +296,7 @@ void Earshot::add_consumer(Consumer consumer, bool spans, size_t cut)
     }
     consumer.spans = spans;
     consumer.cut = cut;
+    consumer.type = type;
     m_state->wants_spans = m_state->wants_spans || spans;
     m_state->consumers.push_back(std::move(consumer));
 }
@@ -336,6 +339,12 @@ void Earshot::start()
             std::source_location::current(), "Earshot has already started");
     }
 
+    const auto scheduler = m_scheduler.lock();
+    if (!scheduler) {
+        error<std::logic_error>(Journal::Component::Kriya, Journal::Context::Configuration,
+            std::source_location::current(), "Earshot: its scheduler is gone");
+    }
+
     const auto state = m_state;
     for (const auto& consumer : state->consumers) {
         if (consumer.cut >= m_cuts.size()) {
@@ -350,7 +359,7 @@ void Earshot::start()
                 std::source_location::current(), "Earshot: a handler names cut {}, which was never made", cut);
         }
     }
-    state->rate = m_scheduler->get_rate();
+    state->rate = scheduler->get_rate();
     state->record = m_cuts.front()->record;
 
     CaptureBuilder configured = m_cuts.front()->capture;
@@ -362,7 +371,7 @@ void Earshot::start()
             error<std::invalid_argument>(Journal::Component::Kriya, Journal::Context::Configuration,
                 std::source_location::current(), "Earshot: a span needs capture().until_condition");
         }
-        state->max_length = std::max<uint64_t>(m_scheduler->seconds_to_samples(state->max_seconds), 1);
+        state->max_length = std::max<uint64_t>(scheduler->seconds_to_samples(state->max_seconds), 1);
 
         capture.m_capture.m_stop_condition = [state, source = m_sources.front(), inner = capture.m_capture.m_stop_condition] {
             const auto close = [&] {
@@ -514,6 +523,8 @@ void Earshot::start()
 
     const auto added = static_cast<std::ptrdiff_t>(leading.size());
     state->pipeline = m_pipeline.get();
+    state->held_pipeline = m_pipeline;
+    state->cuts = described_cuts();
     operations.insert(operations.begin(),
         std::make_move_iterator(leading.begin()), std::make_move_iterator(leading.end()));
 
@@ -539,7 +550,11 @@ void Earshot::start()
 
     auto routine = std::make_shared<Vruta::GraphicsRoutine>(attend(state));
     m_routine = routine;
-    m_scheduler->add_task(std::move(routine));
+    routine->set_state(RunningEarshot { [weak = std::weak_ptr<State>(state)]() -> std::optional<EarshotState> {
+        const auto running = weak.lock();
+        return running ? std::optional(state_of(*running)) : std::nullopt;
+    } });
+    scheduler->add_task(std::move(routine));
     m_started = true;
 }
 
@@ -551,7 +566,9 @@ void Earshot::stop()
     m_stopped = true;
     m_state->stopped = true;
     m_pipeline->end();
-    m_scheduler->cancel_task(m_routine);
+    if (const auto scheduler = m_scheduler.lock()) {
+        scheduler->cancel_task(m_routine);
+    }
     for (const auto& cut : m_cuts) {
         for (const auto& voice : cut->voices) {
             voice.processor->unbind(0);
@@ -570,6 +587,58 @@ bool Earshot::is_listening() const
 uint64_t Earshot::dropped() const
 {
     return m_state->dropped;
+}
+
+std::shared_ptr<const std::vector<EarshotCut>> Earshot::described_cuts() const
+{
+    auto cuts = std::make_shared<std::vector<EarshotCut>>();
+    cuts->reserve(m_cuts.size());
+    for (const auto& cut : m_cuts) {
+        CaptureBuilder capture = cut->capture;
+        std::vector<std::shared_ptr<Buffers::AudioBuffer>> buffers;
+        for (const auto& voice : cut->voices) {
+            buffers.push_back(voice.buffer);
+        }
+        cuts->push_back(EarshotCut {
+            .buffers = cut->voices.empty() ? m_sources : std::move(buffers),
+            .capture = capture,
+            .record = cut->record,
+            .sliced = !cut->voices.empty(),
+        });
+    }
+    return cuts;
+}
+
+EarshotState Earshot::state_of(const State& state)
+{
+    EarshotState out {
+        .listening = state.cuts && !state.stopped,
+        .dropped = state.dropped,
+        .lost = state.lost,
+        .open_seconds = static_cast<double>(state.open_length) / static_cast<double>(std::max(state.rate, 1U)),
+        .cuts = state.cuts,
+        .hooks = {},
+        .pipeline = state.held_pipeline,
+    };
+    for (const auto& consumer : state.consumers) {
+        out.hooks.push_back({ .type = consumer.type, .cut = consumer.cut, .spans = consumer.spans, .running = consumer.running, .waiting = consumer.backlog.size() });
+    }
+    for (const auto& handler : state.heard_handlers) {
+        out.hooks.push_back({ .cut = handler.first });
+    }
+    out.hooks.resize(out.hooks.size() + state.span_handlers.size() + state.span_streams.size(), EarshotHook { .spans = true });
+    return out;
+}
+
+EarshotState Earshot::state() const
+{
+    auto out = state_of(*m_state);
+    out.listening = is_listening();
+    out.pipeline = m_pipeline;
+    if (!out.cuts) {
+        out.cuts = described_cuts();
+    }
+    return out;
 }
 
 void Earshot::deliver(State& state, const Delivery& heard, bool spans, size_t cut)

@@ -121,23 +121,6 @@ public:
         return quantity_value<glm::vec3>(m_placement.position);
     }
 
-    /**
-     * @brief Set the position, enabling spatial queries for this object.
-     * @param p World-space coordinates.
-     */
-    [[deprecated("use set({ .position = ... })")]] void set_position(const glm::vec3& p)
-    {
-        m_placement.position.assign(Quantity(p));
-    }
-
-    /**
-     * @brief Clear the position, disabling spatial queries for this object.
-     */
-    [[deprecated("use set({ .position = Quantity::unset() })")]] void clear_position()
-    {
-        m_placement.position.assign(Quantity::unset());
-    }
-
     /** @brief Return the current orientation, if set. Local -Z is forward. */
     [[nodiscard]] std::optional<glm::quat> orientation() const
     {
@@ -150,15 +133,6 @@ public:
     [[nodiscard]] float query_radius() const
     {
         return quantity_value<float>(m_controls.query_radius).value_or(1.0F);
-    }
-
-    /**
-     * @brief Set the query radius.
-     * @param r New radius in world-space units.
-     */
-    [[deprecated("use set(SensorControls { .query_radius = ... })")]] void set_query_radius(float r)
-    {
-        m_controls.query_radius.assign(Quantity(r));
     }
 
     /**

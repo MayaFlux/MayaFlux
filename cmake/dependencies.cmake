@@ -100,8 +100,18 @@ else()
     list(GET FREETYPE_INCLUDE_DIRS 0 MAYAFLUX_FREETYPE_INCLUDE)
 endif()
 
-add_library(tinyexr INTERFACE)
-target_include_directories(tinyexr INTERFACE
+add_library(tinyexr SHARED ${CMAKE_SOURCE_DIR}/third_party/tinyexr/tinyexr.cc)
+set_target_properties(tinyexr PROPERTIES
+    OUTPUT_NAME MayaFlux_tinyexr
+    SOVERSION 0
+    WINDOWS_EXPORT_ALL_SYMBOLS ON
+    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}
+    LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/src/MayaFlux
+)
+if(WIN32)
+    set_target_properties(tinyexr PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF)
+endif()
+target_include_directories(tinyexr PUBLIC
     $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}/third_party/tinyexr>
     $<INSTALL_INTERFACE:include/MayaFlux/thirdparty/tinyexr>
 )
@@ -113,15 +123,23 @@ file(GLOB TINYVDB_SOURCES CONFIGURE_DEPENDS
 list(FILTER TINYVDB_SOURCES EXCLUDE REGEX "tinyvdb_gpu(_compute)?\\.c$")
 list(FILTER TINYVDB_SOURCES EXCLUDE REGEX "tinyvdb_io\\.cc$")
 
-add_library(tinyvdb STATIC ${TINYVDB_SOURCES})
+add_library(tinyvdb SHARED ${TINYVDB_SOURCES})
 set_target_properties(tinyvdb PROPERTIES
-    POSITION_INDEPENDENT_CODE ON
+    OUTPUT_NAME MayaFlux_tinyvdb
+    SOVERSION 0
     C_STANDARD 11
     CXX_STANDARD 17
-    C_VISIBILITY_PRESET hidden
-    CXX_VISIBILITY_PRESET hidden
-    VISIBILITY_INLINES_HIDDEN ON
+    WINDOWS_EXPORT_ALL_SYMBOLS ON
+    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}
+    LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/src/MayaFlux
 )
+if(WIN32)
+    # The export list is read from the object files, which hold no symbols under /GL.
+    set_target_properties(tinyvdb PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF)
+endif()
+if(UNIX AND NOT APPLE)
+    target_link_libraries(tinyvdb PRIVATE m)
+endif()
 target_compile_definitions(tinyvdb PRIVATE TVDB_NO_MMAP)
 if(CMAKE_C_COMPILER_ID STREQUAL "MSVC")
     target_compile_options(tinyvdb PRIVATE $<$<COMPILE_LANGUAGE:C>:/experimental:c11atomics>)
@@ -131,10 +149,10 @@ target_include_directories(tinyvdb PUBLIC
     $<INSTALL_INTERFACE:include/MayaFlux/thirdparty/tinyvdb>
 )
 if(WIN32)
-    target_link_libraries(tinyexr INTERFACE miniz::miniz)
+    target_link_libraries(tinyexr PUBLIC miniz::miniz)
     target_link_libraries(tinyvdb PUBLIC miniz::miniz)
 else()
-    target_link_libraries(tinyexr INTERFACE PkgConfig::MINIZ)
+    target_link_libraries(tinyexr PUBLIC PkgConfig::MINIZ)
     target_link_libraries(tinyvdb PUBLIC PkgConfig::MINIZ)
 endif()
 

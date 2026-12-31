@@ -91,6 +91,6 @@ std::shared_ptr<Core::VKImage> source_image(const std::shared_ptr<Buffers::VKBuf
  *
  * @return True if the buffer renders after the call.
  */
-bool ensure_rendering(const std::shared_ptr<Buffers::VKBuffer>& buffer, const Portal::Graphics::RenderConfig& config);
+MAYAFLUX_API bool ensure_rendering(const std::shared_ptr<Buffers::VKBuffer>& buffer, const Portal::Graphics::RenderConfig& config);
 
 }

@@ -173,11 +173,15 @@ public:
      */
     void set_k_neighbors(size_t k);
 
+    [[nodiscard]] size_t get_k_neighbors() const { return m_k_neighbors; }
+
     /**
      * @brief Set radius for RADIUS_THRESHOLD mode
      * @param radius Maximum connection distance
      */
     void set_connection_radius(float radius);
+
+    [[nodiscard]] float get_connection_radius() const { return m_connection_radius; }
 
     /**
      * @brief Set line color (applied to all connections)
@@ -208,6 +212,8 @@ public:
      * @param force_uniform Wether to ingore per segment thickness and use this color for all points
      */
     void set_line_thickness(float thickness, bool force_uniform = true);
+
+    [[nodiscard]] float get_line_thickness() const { return m_line_thickness; }
 
     /**
      * @brief Force uniform thickness for all vertices
@@ -275,6 +281,8 @@ public:
      * Higher values produce smoother curves but increase vertex count.
      */
     void set_samples_per_segment(size_t samples);
+
+    [[nodiscard]] size_t get_samples_per_segment() const { return m_samples_per_segment; }
 
     /**
      * @brief Enable or disable arc-length reparameterization for interpolation

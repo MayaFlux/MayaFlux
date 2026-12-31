@@ -615,4 +615,14 @@ std::optional<MeshNetworkPart> make_mesh_network(
     return part;
 }
 
+std::vector<NetworkLink> MeshNetwork::get_links() const
+{
+    std::vector<NetworkLink> links;
+    for (size_t i = 0; i < m_slots.size(); ++i) {
+        if (m_slots[i].parent_index)
+            links.push_back({ .from = *m_slots[i].parent_index, .to = i });
+    }
+    return links;
+}
+
 } // namespace MayaFlux::Nodes::Network

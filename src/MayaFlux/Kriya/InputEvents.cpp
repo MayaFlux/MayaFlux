@@ -2,30 +2,41 @@
 
 #include "Awaiters/EventAwaiter.hpp"
 #include "Awaiters/GetPromise.hpp"
+#include "Listeners.hpp"
 #include "MayaFlux/Core/Backends/Windowing/Window.hpp"
 #include "MayaFlux/Vruta/Event.hpp"
 
 namespace MayaFlux::Kriya {
 
-Vruta::Event window_event(
+static Vruta::Event listen(
     std::shared_ptr<Core::Window> window,
-    Vruta::WindowEventFilter filter,
+    WindowListener waits,
     std::function<void(const Core::WindowEvent&)> callback)
 {
     auto& promise = co_await GetEventPromise {};
     auto& source = window->get_event_source();
+    const auto& listener = promise.set_state(std::move(waits));
 
     while (true) {
         if (promise.should_terminate) {
             break;
         }
 
-        const auto event = co_await WindowEventAwaiter(source, filter);
+        const auto event = co_await WindowEventAwaiter(source, listener.filter);
         if (promise.should_terminate) {
             break;
         }
         callback(event);
     }
+}
+
+Vruta::Event window_event(
+    std::shared_ptr<Core::Window> window,
+    Vruta::WindowEventFilter filter,
+    std::function<void(const Core::WindowEvent&)> callback)
+{
+    WindowListener waits { .window = window, .filter = std::move(filter), .drags = {} };
+    return listen(std::move(window), std::move(waits), std::move(callback));
 }
 
 Vruta::Event key_pressed(
@@ -138,7 +149,7 @@ Vruta::Event mouse_dragged(
     std::function<void(double, double)> on_start,
     std::function<void(double, double)> on_end)
 {
-    return window_event(window, {},
+    return listen(window, { .window = window, .filter = {}, .drags = button },
         [window, button, callback = std::move(callback), on_start = std::move(on_start),
             on_end = std::move(on_end), dragging = false](const Core::WindowEvent& event) mutable {
             const auto& source = window->get_event_source();

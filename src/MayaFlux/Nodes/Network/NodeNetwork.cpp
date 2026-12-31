@@ -106,6 +106,14 @@ NodeNetwork::get_metadata() const
         { "enabled", m_enabled ? "true" : "false" } };
 }
 
+std::vector<NetworkFeed> NodeNetwork::get_feeds() const
+{
+    auto feeds = m_described.feeds(*this);
+    for (const auto& mapping : m_parameter_mappings)
+        feeds.push_back({ .member = control_called(mapping.param_name), .node = mapping.broadcast_source, .network = mapping.network_source, .element = {} });
+    return feeds;
+}
+
 void NodeNetwork::map_parameter(const std::string& param_name,
     const std::shared_ptr<Node>& source,
     MappingMode mode)

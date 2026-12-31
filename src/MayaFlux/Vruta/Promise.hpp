@@ -3,6 +3,7 @@
 #include <coroutine>
 
 #include "MayaFlux/Core/ProcessingTokens.hpp"
+#include "RoutineStates.hpp"
 
 namespace MayaFlux::Vruta {
 
@@ -153,19 +154,11 @@ struct MAYAFLUX_API routine_promise {
     std::atomic<bool> completion_notified { false };
     std::function<void()> completion_callback;
 
-    /**
-     * @brief Dictionary for storing arbitrary state data
-     *
-     * This map allows the coroutine to store and retrieve named values of any type.
-     * It serves multiple purposes:
-     * 1. Persistent storage between suspensions
-     * 2. Communication channel between the coroutine and external code
-     * 3. Parameter storage for configurable behaviors
-     *
-     * The use of std::any allows for type-safe heterogeneous storage without
-     * requiring the promise type to be templated.
-     */
-    std::unordered_map<std::string, std::any> state;
+    /** @brief Set by restart() of the routine. The coroutine reads it, and clears it once it began again. */
+    bool restart_requested = false;
+
+    /** @brief The structs set_state() keeps, one of each type. */
+    RoutineStates states;
 
     /**
      * @brief Flag indicating whether the coroutine should synchronize with the audio clock
@@ -184,46 +177,42 @@ struct MAYAFLUX_API routine_promise {
     uint64_t delay_amount = 0;
 
     /**
-     * @brief Stores a value in the state dictionary
-     * @param key Name of the state value
-     * @param value Value to store
+     * @brief Keep a struct of your own with this coroutine, one of each type.
+     * @return The struct kept, which stays where it is as long as the coroutine. Setting its type again assigns to it.
      *
-     * This method provides a type-safe way to store values of any type in the
-     * state dictionary. The value is wrapped in std::any for type erasure.
+     * Take the reference once, before the loop. Whoever holds the Routine or Event finds the same
+     * struct with get_state<T>(). MayaFlux::state<T>() is another one, shared by the whole program.
+     *
+     * @code
+     * struct Drift { float tempo = 1.F; uint32_t bar = 0; };
+     *
+     * Vruta::SoundRoutine drifting()
+     * {
+     *     auto& promise = co_await Kriya::GetAudioPromise {};
+     *     auto& drift = promise.set_state(Drift { .tempo = 2.F });
+     *     while (!promise.should_terminate) {
+     *         ++drift.bar;
+     *         co_await Kriya::SampleDelay { 4800 };
+     *     }
+     * }
+     *
+     * if (auto* drift = task->get_state<Drift>())
+     *     drift->tempo = 0.5F;
+     * @endcode
      */
     template <typename T>
-    inline void set_state(const std::string& key, T value)
+        requires std::is_class_v<T>
+    T& set_state(T value)
     {
-        state[key] = std::make_any<T>(std::move(value));
+        return states.set(std::move(value));
     }
 
-    /**
-     * @brief Retrieves a value from the state dictionary
-     * @param key Name of the state value to retrieve
-     * @return Pointer to the stored value, or nullptr if not found or type mismatch
-     *
-     * This method provides a type-safe way to retrieve values from the state
-     * dictionary. It returns a pointer to the stored value if it exists and
-     * has the requested type, or nullptr otherwise.
-     */
+    /** @brief The struct of a type kept with set_state(), or null when there is none. */
     template <typename T>
-    inline T* get_state(const std::string& key)
+        requires std::is_class_v<T>
+    [[nodiscard]] T* get_state() const
     {
-        auto it = state.find(key);
-        if (it != state.end()) {
-            try {
-                return std::any_cast<T>(&it->second);
-            } catch (const std::bad_any_cast&) {
-                return nullptr;
-            }
-        }
-        return nullptr;
-    }
-
-    void domain_mismatch_error(const std::string& awaiter_name, const std::string& suggestion)
-    {
-        set_state("domain_error", awaiter_name + ": " + suggestion);
-        should_terminate = true;
+        return states.template get<T>();
     }
 };
 
@@ -550,6 +539,25 @@ struct MAYAFLUX_API event_promise : public routine_promise<Event> {
     ProcessingToken processing_token { ProcessingToken::EVENT_DRIVEN };
 
     DelayContext active_delay_context { DelayContext::EVENT_BASED };
+
+    /** @brief Run the handler until it suspends or ends. It stays whole until then, whatever happens to its Event. */
+    void step()
+    {
+        ++holders;
+        std::coroutine_handle<event_promise>::from_promise(*this).resume();
+        let_go();
+    }
+
+    /** @brief Give up one hold on the coroutine. The last one destroys it. */
+    void let_go()
+    {
+        if (--holders == 0) {
+            std::coroutine_handle<event_promise>::from_promise(*this).destroy();
+        }
+    }
+
+    /** @brief The Event, and the step being run. */
+    uint32_t holders { 1 };
 
     /**
      * @brief Transfer ownership of a NetworkSource to this coroutine frame.

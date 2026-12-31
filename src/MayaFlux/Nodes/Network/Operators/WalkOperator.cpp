@@ -68,12 +68,6 @@ void WalkOperator::process(float /*frames*/)
     }
 }
 
-void WalkOperator::set_every_n_blocks(uint32_t every_n_blocks) noexcept
-{
-    m_controls.every_n_blocks.settle();
-    apply_every_n_blocks(every_n_blocks);
-}
-
 void WalkOperator::apply_every_n_blocks(uint32_t every_n_blocks) noexcept
 {
     m_every_n_blocks.store(every_n_blocks, std::memory_order_relaxed);
@@ -131,6 +125,18 @@ std::optional<double> WalkOperator::query_state(std::string_view query) const
         return static_cast<double>(current());
     }
     return std::nullopt;
+}
+
+std::vector<NetworkLink> WalkOperator::get_links() const
+{
+    std::vector<NetworkLink> links;
+    for (size_t from = 0; m_table && from < m_table->rows(); ++from) {
+        for (size_t to = 0; to < m_table->cols(); ++to) {
+            if (const double weight = m_table->get(from, to); weight > 0.0)
+                links.push_back({ .from = from, .to = to, .weight = weight, .by = this });
+        }
+    }
+    return links;
 }
 
 } // namespace MayaFlux::Nodes::Network

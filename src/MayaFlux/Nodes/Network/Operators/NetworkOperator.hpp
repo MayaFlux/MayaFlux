@@ -53,6 +53,9 @@ public:
      */
     [[nodiscard]] virtual std::string_view get_type_name() const = 0;
 
+    /** @brief The nodes and networks that drive this operator. */
+    [[nodiscard]] virtual std::vector<NetworkFeed> get_feeds() const { return m_described.feeds(*this); }
+
     /**
      * @brief Apply ONE_TO_ONE parameter mapping (per-point control)
      * @param param Parameter name (e.g., "force_x", "color", "mass")
@@ -119,6 +122,16 @@ public:
         return current;
     }
 
+    /**
+     * @brief The struct given to declare_controls() as a tree of its members, with the values get() gives.
+     *
+     * For what does not know the type, such as an inspector. The key of each accessor is its
+     * FacetMember, as NetworkFeed::member is. Nothing can be written through it.
+     *
+     * @param find Finds this again each time the tree is read, or returns null once it is gone.
+     */
+    [[nodiscard]] AccessorTree control_members(const DescribedControls<NetworkOperator>::Find& find) const { return m_described.tree(find); }
+
 protected:
     /**
      * @brief Create the operator's controls struct and keep it alive.
@@ -128,11 +141,16 @@ protected:
      * a reference member. The struct must be described and every member a
      * Control.
      */
-    template <typename C>
-    [[nodiscard]] C& declare_controls()
+    template <typename C, typename Self>
+    [[nodiscard]] C& declare_controls(this Self& self)
     {
-        return m_controls_store.declare<C>();
+        auto& owner = static_cast<NetworkOperator&>(self);
+        owner.m_described = DescribedControls<NetworkOperator>::template of<C, &NetworkOperator::template take_controls<C, Self>>();
+        return owner.m_controls_store.template declare<C>();
     }
+
+    /** @brief The control a parameter mapped by name reaches, or null when no control is called that. */
+    [[nodiscard]] const void* control_called(std::string_view name) const { return m_described.called(name); }
 
     /**
      * @brief Apply the members of @p incoming that hold a value, for an operator whose controls type is not fixed.
@@ -203,6 +221,18 @@ protected:
 
 private:
     ControlStore m_controls_store;
+    DescribedControls<NetworkOperator> m_described; ///< Of the struct declare_controls() was given
+
+    template <typename C, typename Self>
+    [[nodiscard]] static C take_controls(const NetworkOperator& base)
+    {
+        const auto& self = static_cast<const Self&>(base);
+        C now = base.m_controls_store.template snapshot<C>();
+        if constexpr (requires { self.read_controls(now); }) {
+            self.read_controls(now);
+        }
+        return now;
+    }
 };
 
 } // namespace MayaFlux::Nodes::Network

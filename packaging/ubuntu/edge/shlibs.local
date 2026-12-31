@@ -1,3 +1,5 @@
 libMayaFluxLib 0 mayaflux-edge
 libLila 0 mayaflux-edge
 libMayaFluxArena 0 mayaflux-edge
+libMayaFlux_tinyvdb 0 mayaflux-edge
+libMayaFlux_tinyexr 0 mayaflux-edge

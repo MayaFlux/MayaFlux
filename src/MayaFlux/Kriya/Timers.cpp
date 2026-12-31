@@ -63,7 +63,7 @@ void Timer::schedule(double delay_seconds, std::function<void()> callback)
     }
 
     uint64_t current_time = m_Scheduler->current_units(m_token);
-    m_Scheduler->add_task(m_routine, "", false);
+    m_Scheduler->add_task(m_routine);
 
     m_routine->initialize_state(current_time);
 }

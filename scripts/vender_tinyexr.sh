@@ -19,4 +19,12 @@ cp "$TMP/tinyexr/exr_reader.hh"      "$DEST/"
 cp "$TMP/tinyexr/streamreader.hh"    "$DEST/"
 cp "$TMP/tinyexr/LICENSE"            "$DEST/"
 
+# The translation unit the shared library is built from.
+printf '%s\n' \
+    '#define TINYEXR_IMPLEMENTATION' \
+    '#define TINYEXR_USE_MINIZ 1' \
+    '#define TINYEXR_USE_PIZ 1' \
+    '#define TINYEXR_USE_THREAD 1' \
+    '#include "tinyexr.h"' >"$DEST/tinyexr.cc"
+
 echo "Vendored tinyexr ($BRANCH) -> $DEST"

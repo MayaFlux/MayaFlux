@@ -98,4 +98,7 @@ struct RelationSlot {
     }
 };
 
+MF_DESCRIBE(RelationSlot)
+
 } // namespace MayaFlux::Nodes::Network
+#include "RelationSlot.describe.hpp"

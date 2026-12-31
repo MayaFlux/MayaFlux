@@ -468,8 +468,7 @@ IO::Keys WaylandWindow::resolve_key(uint32_t evdev_key) const
 {
     IO::Keys key = from_evdev_scancode(evdev_key);
     if (key == IO::Keys::Unknown && m_xkb_state) {
-        const xkb_keysym_t sym = xkb_state_key_get_one_sym(m_xkb_state, evdev_key + 8);
-        key = from_xkb_keysym(sym);
+        key = from_xkb_key(m_xkb_state, evdev_key + 8);
     }
     return key;
 }

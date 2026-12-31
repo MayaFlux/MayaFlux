@@ -60,6 +60,17 @@ namespace {
         const TaskScheduler* m_previous;
     };
 
+    /** @brief What pause_all_tasks() found on a routine, for resume_all_tasks(). */
+    struct BeforePause {
+        bool auto_resume {};
+    };
+
+    template <typename A, typename B>
+    bool same_owner(const A& a, const B& b)
+    {
+        return !a.owner_before(b) && !b.owner_before(a);
+    }
+
     /**
      * @brief Clears the terminating flag on every exit, including exceptions
      */
@@ -95,7 +106,17 @@ TaskScheduler::TaskScheduler(uint32_t default_sample_rate, uint32_t default_fram
     m_workers[0] = std::make_unique<ConditionalWorker>("default");
 }
 
-void TaskScheduler::add_task(const std::shared_ptr<Routine>& routine, const std::string& name, bool initialize)
+TaskScheduler::~TaskScheduler()
+{
+    for_each_worker([](ConditionalWorker& worker) {
+        if (worker.thread.get_id() == std::this_thread::get_id()) {
+            *worker.destroyed = true;
+            worker.thread.detach();
+        }
+    });
+}
+
+void TaskScheduler::add_task(const std::shared_ptr<Routine>& routine, TaskConfig config)
 {
     if (!routine) {
         MF_ERROR(Journal::Component::Vruta, Journal::Context::CoroutineScheduling, "Failed to initiate routine; routine is null. Exiting add_task.");
@@ -105,17 +126,21 @@ void TaskScheduler::add_task(const std::shared_ptr<Routine>& routine, const std:
     SubmissionGuard guard(m_inflight_submissions, m_terminating);
     if (!guard.accepted) {
         MF_WARN(Journal::Component::Vruta, Journal::Context::CoroutineScheduling,
-            "Rejected task '{}': scheduler is terminating", name);
+            "Rejected task '{}': scheduler is terminating", config.name);
         return;
     }
 
-    std::string task_name = name.empty() ? auto_generate_name(routine) : name;
+    const std::string task_name = config.name.empty() ? auto_generate_name(routine) : std::move(config.name);
+    m_added.put(routine.get(), routine);
     ProcessingToken token = routine->get_processing_token();
 
     ensure_domain(token);
 
-    if (initialize)
+    if (config.initialize)
         initialize_routine_state(routine, token);
+
+    if (config.subject)
+        start_conditional_thread(*m_workers[0]);
 
     if (token == ProcessingToken::CONDITIONAL) {
         routine->set_auto_resume(true);
@@ -133,22 +158,24 @@ void TaskScheduler::add_task(const std::shared_ptr<Routine>& routine, const std:
             worker = worker_at(0);
         }
 
-        if (worker->pending.push({ TaskEntry { routine, task_name }, true })) {
+        if (worker->pending.push({ .entry = TaskEntry { routine, task_name, std::move(config.subject) }, .kind = TaskOp::Add, .subject = {} })) {
             start_conditional_thread(*worker);
             worker->wake.notify();
             return;
         }
         MF_ERROR(Journal::Component::Vruta, Journal::Context::CoroutineScheduling,
             "Conditional pending queue full, could not add task '{}'", task_name);
+        m_added.take(routine.get());
         return;
     }
 
-    if (m_pending_ops.push({ TaskEntry { routine, task_name }, true })) {
+    if (m_pending_ops.push({ .entry = TaskEntry { routine, task_name, std::move(config.subject) }, .kind = TaskOp::Add, .subject = {} })) {
         return;
     }
 
     MF_ERROR(Journal::Component::Vruta, Journal::Context::CoroutineScheduling,
         "Pending task queue full, could not add task '{}'", task_name);
+    m_added.take(routine.get());
 }
 
 bool TaskScheduler::cancel_task(const std::string& name)
@@ -160,13 +187,13 @@ bool TaskScheduler::cancel_task(const std::string& name)
     bool queued = false;
 
     for_each_worker([&](ConditionalWorker& worker) {
-        if (worker.thread.joinable() && worker.pending.push({ TaskEntry { nullptr, name }, false })) {
+        if (worker.started.load() && worker.pending.push({ .entry = TaskEntry { nullptr, name }, .kind = TaskOp::Cancel, .subject = {} })) {
             worker.wake.notify();
             queued = true;
         }
     });
 
-    if (m_pending_ops.push({ TaskEntry { nullptr, name }, false })) {
+    if (m_pending_ops.push({ .entry = TaskEntry { nullptr, name }, .kind = TaskOp::Cancel, .subject = {} })) {
         queued = true;
     }
 
@@ -193,16 +220,38 @@ bool TaskScheduler::cancel_task(const std::shared_ptr<Routine>& routine)
         return true;
     }
 
-    auto it = find_task_by_routine(routine);
-    const std::string name = (it != m_tasks.end()) ? it->name : "";
-
-    if (m_pending_ops.push({ TaskEntry { routine, name }, false })) {
+    if (m_pending_ops.push({ .entry = TaskEntry { routine, "" }, .kind = TaskOp::Cancel, .subject = {} })) {
         return true;
     }
 
     MF_ERROR(Journal::Component::Vruta, Journal::Context::CoroutineScheduling,
-        "Pending task queue full, could not cancel task '{}'", name);
+        "Pending task queue full, could not cancel a task");
     return false;
+}
+
+bool TaskScheduler::cancel_subject(const std::weak_ptr<void>& subject)
+{
+    if (same_owner(subject, std::weak_ptr<void> {}))
+        return false;
+
+    SubmissionGuard guard(m_inflight_submissions, m_terminating);
+    if (!guard.accepted)
+        return false;
+
+    bool queued = true;
+    for_each_worker([&](ConditionalWorker& worker) {
+        if (!worker.started.load())
+            return;
+        queued = worker.pending.push({ .entry = {}, .kind = TaskOp::CancelSubject, .subject = subject }) && queued;
+        worker.wake.notify();
+    });
+    queued = m_pending_ops.push({ .entry = {}, .kind = TaskOp::CancelSubject, .subject = subject }) && queued;
+
+    if (!queued) {
+        MF_ERROR(Journal::Component::Vruta, Journal::Context::CoroutineScheduling,
+            "Pending task queue full, could not reach every task of a subject");
+    }
+    return queued;
 }
 
 bool TaskScheduler::restart_task(const std::string& name)
@@ -236,18 +285,13 @@ bool TaskScheduler::restart_task(const std::string& name)
 
 std::shared_ptr<Routine> TaskScheduler::get_task(const std::string& name) const
 {
-    std::shared_ptr<Routine> found;
-    for_each_worker([&](ConditionalWorker& worker) {
-        const auto cit = std::ranges::find_if(worker.tasks,
-            [&name](const TaskEntry& e) { return e.name == name; });
-        if (cit != worker.tasks.end() && !found)
-            found = cit->routine;
-    });
-    if (found)
-        return found;
-
-    auto it = find_task_by_name(name);
-    return (it != m_tasks.end()) ? it->routine : nullptr;
+    std::weak_ptr<Routine> ended;
+    for (auto named = m_named.find(name); named && !same_owner(*named, ended); named = m_named.find(name)) {
+        if (auto routine = named->lock())
+            return routine;
+        ended = *named;
+    }
+    return nullptr;
 }
 
 std::vector<std::shared_ptr<Routine>> TaskScheduler::get_tasks_for_token(ProcessingToken token) const
@@ -257,7 +301,7 @@ std::vector<std::shared_ptr<Routine>> TaskScheduler::get_tasks_for_token(Process
         for_each_worker([&](ConditionalWorker& worker) {
             for (const auto& e : worker.tasks) {
                 if (e.routine)
-                    result.push_back(e.routine);
+                    result.push_back(e.running());
             }
         });
         return result;
@@ -266,7 +310,7 @@ std::vector<std::shared_ptr<Routine>> TaskScheduler::get_tasks_for_token(Process
     std::vector<std::shared_ptr<Routine>> result;
     for (const auto& entry : m_tasks) {
         if (entry.routine && entry.routine->get_processing_token() == token) {
-            result.push_back(entry.routine);
+            result.push_back(entry.running());
         }
     }
     return result;
@@ -301,6 +345,17 @@ std::vector<std::string> TaskScheduler::get_task_names(ProcessingToken token) co
             names.push_back(entry.name);
     }
     return names;
+}
+
+std::vector<std::shared_ptr<Routine>> TaskScheduler::get_added_tasks() const
+{
+    std::vector<std::shared_ptr<Routine>> added;
+    m_added.for_each([&added](const Routine*, const std::weak_ptr<Routine>& task) {
+        if (auto routine = task.lock(); routine && routine->is_active() && !routine->get_should_terminate()) {
+            added.push_back(std::move(routine));
+        }
+    });
+    return added;
 }
 
 const std::vector<TaskEntry>& TaskScheduler::get_all_tasks()
@@ -423,18 +478,6 @@ std::vector<TaskEntry>::iterator TaskScheduler::find_task_by_name(const std::str
         [&name](const TaskEntry& entry) { return entry.name == name; });
 }
 
-std::vector<TaskEntry>::const_iterator TaskScheduler::find_task_by_name(const std::string& name) const
-{
-    return std::ranges::find_if(m_tasks,
-        [&name](const TaskEntry& entry) { return entry.name == name; });
-}
-
-std::vector<TaskEntry>::iterator TaskScheduler::find_task_by_routine(const std::shared_ptr<Routine>& routine)
-{
-    return std::ranges::find_if(m_tasks,
-        [&routine](const TaskEntry& entry) { return entry.routine == routine; });
-}
-
 unsigned int TaskScheduler::get_default_rate(ProcessingToken token) const
 {
     switch (token) {
@@ -512,9 +555,19 @@ void TaskScheduler::process_default(ProcessingToken token, uint64_t processing_u
 
 void TaskScheduler::cleanup_completed_tasks()
 {
-    std::erase_if(m_tasks, [](const TaskEntry& entry) {
-        return !entry.routine || !entry.routine->is_active();
-    });
+    erase_ended(m_tasks, false);
+}
+
+void TaskScheduler::erase_ended(std::vector<TaskEntry>& tasks, bool told_to_end)
+{
+    for (auto it = tasks.begin(); it != tasks.end();) {
+        if (!it->routine || !it->routine->is_active() || (told_to_end && it->routine->get_should_terminate())) {
+            retire_subject(*it);
+            it = tasks.erase(it);
+        } else {
+            ++it;
+        }
+    }
 }
 
 bool TaskScheduler::initialize_routine_state(const std::shared_ptr<Routine>& routine, ProcessingToken token)
@@ -534,13 +587,23 @@ bool TaskScheduler::initialize_routine_state(const std::shared_ptr<Routine>& rou
 
 void TaskScheduler::start_conditional_thread(ConditionalWorker& worker)
 {
-    if (worker.thread.joinable())
+    if (worker.started.exchange(true))
         return;
 
     worker.thread = std::jthread([this, &worker](const std::stop_token& st) {
         const std::stop_callback on_stop(st, [&worker] { worker.wake.notify(); });
 
+        const bool releases = &worker == m_workers[0].get();
+        bool destroyed = false;
+        worker.destroyed = &destroyed;
+
         while (!st.stop_requested()) {
+            if (releases) {
+                release_retired();
+                if (destroyed)
+                    return;
+            }
+
             const auto pass = pump_conditional(worker);
             if (pass.progressed) {
                 continue;
@@ -567,7 +630,7 @@ void TaskScheduler::pause_all_tasks()
         for (auto& entry : worker.tasks) {
             if (entry.routine && entry.routine->is_active()) {
                 bool current_auto_resume = entry.routine->get_auto_resume();
-                entry.routine->set_state<bool>("was_auto_resume", current_auto_resume);
+                entry.routine->set_state(BeforePause { .auto_resume = current_auto_resume });
                 entry.routine->set_auto_resume(false);
             }
         }
@@ -576,7 +639,7 @@ void TaskScheduler::pause_all_tasks()
     for (auto& entry : m_tasks) {
         if (entry.routine && entry.routine->is_active()) {
             bool current_auto_resume = entry.routine->get_auto_resume();
-            entry.routine->set_state<bool>("was_auto_resume", current_auto_resume);
+            entry.routine->set_state(BeforePause { .auto_resume = current_auto_resume });
             entry.routine->set_auto_resume(false);
         }
     }
@@ -587,9 +650,9 @@ void TaskScheduler::resume_all_tasks()
     for_each_worker([](ConditionalWorker& worker) {
         for (auto& entry : worker.tasks) {
             if (entry.routine && entry.routine->is_active()) {
-                auto was_auto_resume = entry.routine->get_state<bool>("was_auto_resume");
-                if (was_auto_resume) {
-                    entry.routine->set_auto_resume(*was_auto_resume);
+                const auto* before = entry.routine->get_state<BeforePause>();
+                if (before) {
+                    entry.routine->set_auto_resume(before->auto_resume);
                 } else {
                     entry.routine->set_auto_resume(true);
                 }
@@ -600,9 +663,9 @@ void TaskScheduler::resume_all_tasks()
 
     for (auto& entry : m_tasks) {
         if (entry.routine && entry.routine->is_active()) {
-            auto was_auto_resume = entry.routine->get_state<bool>("was_auto_resume");
-            if (was_auto_resume) {
-                entry.routine->set_auto_resume(*was_auto_resume);
+            const auto* before = entry.routine->get_state<BeforePause>();
+            if (before) {
+                entry.routine->set_auto_resume(before->auto_resume);
             } else {
                 entry.routine->set_auto_resume(true);
             }
@@ -642,6 +705,7 @@ void TaskScheduler::terminate_all_tasks()
             worker.thread.request_stop();
             worker.thread.join();
         }
+        worker.started.store(false);
     });
 
     drain_pending_tasks();
@@ -706,10 +770,19 @@ void TaskScheduler::terminate_all_tasks()
             if (entry.routine && entry.routine->is_active())
                 entry.routine->force_resume();
         }
+    });
+
+    std::vector<TaskEntry> ended = std::move(m_tasks);
+    m_tasks.clear();
+    for_each_worker([&ended](ConditionalWorker& worker) {
+        std::ranges::move(worker.tasks, std::back_inserter(ended));
         worker.tasks.clear();
     });
 
-    m_tasks.clear();
+    m_added.drain([](const Routine*, const std::weak_ptr<Routine>&) { });
+    m_named.drain([](const std::string&, const std::weak_ptr<Routine>&) { });
+    ended.clear();
+    release_retired();
 }
 
 void TaskScheduler::process_buffer_cycle_tasks()
@@ -733,26 +806,63 @@ void TaskScheduler::drain_pending_tasks()
 
     DrainScope drain_scope(this);
 
-    m_pending_ops.drain([this](PendingTaskOp&& op) {
-        if (op.is_addition) {
-            auto existing_it = find_task_by_name(op.entry.name);
-            if (existing_it != m_tasks.end()) {
-                if (existing_it->routine && existing_it->routine->is_active())
-                    existing_it->routine->set_should_terminate(true);
-                m_tasks.erase(existing_it);
-            }
-            m_tasks.push_back(std::move(op.entry));
-        } else {
-            auto it = (op.entry.name.empty() && op.entry.routine)
-                ? find_task_by_routine(op.entry.routine)
-                : find_task_by_name(op.entry.name);
-            if (it != m_tasks.end()) {
-                if (it->routine && it->routine->is_active())
-                    it->routine->set_should_terminate(true);
-                m_tasks.erase(it);
-            }
-        }
-    });
+    m_pending_ops.drain([this](PendingTaskOp&& op) { apply_pending(m_tasks, std::move(op)); });
+}
+
+void TaskScheduler::apply_pending(std::vector<TaskEntry>& tasks, PendingTaskOp&& op)
+{
+    const auto end_task = [this, &tasks](std::vector<TaskEntry>::iterator it) {
+        if (it->routine && it->routine->is_active())
+            it->routine->set_should_terminate(true);
+        retire_subject(*it);
+        return tasks.erase(it);
+    };
+    const auto by_name = [&tasks, &op] {
+        return std::ranges::find(tasks, op.entry.name, &TaskEntry::name);
+    };
+
+    switch (op.kind) {
+    case TaskOp::Add:
+        m_named.put(op.entry.name, op.entry.routine);
+        if (const auto replaced = by_name(); replaced != tasks.end())
+            end_task(replaced);
+        tasks.push_back(std::move(op.entry));
+        break;
+    case TaskOp::Cancel: {
+        const auto it = op.entry.routine
+            ? std::ranges::find(tasks, op.entry.routine, &TaskEntry::routine)
+            : by_name();
+        if (it != tasks.end())
+            end_task(it);
+        break;
+    }
+    case TaskOp::CancelSubject:
+        for (auto it = tasks.begin(); it != tasks.end();)
+            it = same_owner(it->subject, op.subject) ? end_task(it) : std::next(it);
+        break;
+    }
+}
+
+void TaskScheduler::retire_subject(TaskEntry& entry)
+{
+    m_added.take(entry.routine.get());
+    m_named.take(entry.name, [&entry](const std::weak_ptr<Routine>& named) { return named.lock() == entry.routine; });
+
+    if (!entry.m_held)
+        return;
+
+    entry.subject.reset();
+    if (m_retired.push(std::move(entry.m_held))) {
+        m_workers[0]->wake.notify();
+    } else {
+        entry.m_held.reset();
+    }
+}
+
+void TaskScheduler::release_retired()
+{
+    std::vector<std::shared_ptr<void>> released;
+    m_retired.drain([&released](std::shared_ptr<void>&& subject) { released.push_back(std::move(subject)); });
 }
 
 void TaskScheduler::drain_conditional_pending(ConditionalWorker& worker)
@@ -762,26 +872,7 @@ void TaskScheduler::drain_conditional_pending(ConditionalWorker& worker)
 
     DrainScope drain_scope(this);
 
-    worker.pending.drain([&worker](PendingTaskOp&& op) {
-        if (op.is_addition) {
-            auto it = std::ranges::find_if(worker.tasks,
-                [&](const TaskEntry& e) { return e.name == op.entry.name; });
-            if (it != worker.tasks.end()) {
-                if (it->routine && it->routine->is_active())
-                    it->routine->set_should_terminate(true);
-                worker.tasks.erase(it);
-            }
-            worker.tasks.push_back(std::move(op.entry));
-        } else {
-            auto it = std::ranges::find_if(worker.tasks,
-                [&](const TaskEntry& e) { return e.name == op.entry.name; });
-            if (it != worker.tasks.end()) {
-                if (it->routine && it->routine->is_active())
-                    it->routine->set_should_terminate(true);
-                worker.tasks.erase(it);
-            }
-        }
-    });
+    worker.pending.drain([this, &worker](PendingTaskOp&& op) { apply_pending(worker.tasks, std::move(op)); });
 }
 
 void TaskScheduler::pump_cross(DelayContext context, ProcessingToken clock_token, uint64_t processing_units)
@@ -860,9 +951,7 @@ TaskScheduler::ConditionalPass TaskScheduler::pump_conditional(ConditionalWorker
 {
     drain_conditional_pending(worker);
 
-    std::erase_if(worker.tasks, [](const TaskEntry& e) {
-        return !e.routine || !e.routine->is_active() || e.routine->get_should_terminate();
-    });
+    erase_ended(worker.tasks, true);
 
     ConditionalPass pass;
     if (worker.tasks.empty()) {

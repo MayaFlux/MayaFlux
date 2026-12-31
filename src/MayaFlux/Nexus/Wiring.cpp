@@ -723,7 +723,7 @@ void Wiring::finalise()
                 if (watched) {
                     routine->on_complete(finish_unless_stopped(routine, ending));
                 }
-                scheduler.add_task(routine, name, false);
+                scheduler.add_task(routine, { .name = name });
             }
         },
             m_factory);
@@ -957,7 +957,7 @@ void Wiring::finalise()
 
         for (const auto& [check, name] : waiting) {
             if (!ending->withdrawn) {
-                scheduler.add_task(check, name, false);
+                scheduler.add_task(check, { .name = name });
             }
         }
         return;
@@ -1012,7 +1012,7 @@ void Wiring::finalise()
             stop_task(weak_scheduler, running, name);
             ending->finish();
         };
-        scheduler.add_task(routine, name, false);
+        scheduler.add_task(routine, { .name = name });
 
         if (m_duration.has_value()) {
             reg.duration = std::make_shared<Kriya::Timer>(scheduler_ptr, m_duration_token);

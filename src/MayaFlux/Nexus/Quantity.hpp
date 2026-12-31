@@ -34,6 +34,9 @@ public:
     Quantity& operator=(Quantity&&) noexcept = default;
     ~Quantity() = default;
 
+    /** @brief As ControlValue::assign(), from anything a Quantity is made of. Safe from any thread. */
+    void assign(const Quantity& incoming) noexcept { ControlValue::assign(incoming); }
+
     /** @brief A Quantity that empties the member it is merged into. */
     [[nodiscard]] static Quantity unset() noexcept
     {

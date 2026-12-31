@@ -138,6 +138,7 @@ public:
     [[nodiscard]] std::optional<std::span<const double>> get_output_block(size_t index) const;
 
     [[nodiscard]] std::unordered_map<std::string, std::string> get_metadata() const override;
+    [[nodiscard]] std::vector<NetworkLink> get_links() const override;
 
 private:
     std::vector<RelationSlot> m_slots;

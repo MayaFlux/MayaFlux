@@ -130,21 +130,6 @@ public:
      */
     void unbind_all();
 
-    /**
-     * @brief Set field application mode
-     * @param mode ABSOLUTE (reset each frame) or ACCUMULATE (stack displacements)
-     */
-    [[deprecated("use set({ .mode = ... })")]] void set_mode(FieldMode mode)
-    {
-        m_controls.mode.settle();
-        m_mode = mode;
-    }
-
-    /**
-     * @brief Get current field mode
-     */
-    [[nodiscard, deprecated("use get().mode")]] FieldMode get_mode() const { return m_mode; }
-
     /** @brief Fills the controls whose value the operator holds outside the struct. */
     void read_controls(FieldControls& controls) const
     {
@@ -168,6 +153,9 @@ public:
     void set_parameter(std::string_view param, double value) override;
     [[nodiscard]] std::optional<double> query_state(std::string_view query) const override;
     [[nodiscard]] std::string_view get_type_name() const override { return "Field"; }
+
+    /** @brief How many fields are bound, to every target together. */
+    [[nodiscard]] size_t field_count() const;
     [[nodiscard]] size_t get_point_count() const override;
     [[nodiscard]] const char* get_vertex_type_name() const override;
 

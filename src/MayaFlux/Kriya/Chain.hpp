@@ -4,6 +4,7 @@
 #include "MayaFlux/Vruta/Promise.hpp"
 
 #include "Awaiters/BroadcastAwaiter.hpp"
+#include "MayaFlux/Transitive/Reflect/Describe.hpp"
 
 namespace MayaFlux::Vruta {
 class TaskScheduler;
@@ -11,6 +12,60 @@ class Routine;
 }
 
 namespace MayaFlux::Kriya {
+
+/** @brief One step of a running EventChain. */
+struct ChainStep {
+    double delay_seconds {};
+    bool waits {}; ///< Waits on a source, a condition or lanes, and not for a delay.
+};
+
+MF_DESCRIBE(ChainStep)
+
+/**
+ * @struct ChainState
+ * @brief Where a running EventChain is, kept by its routine.
+ *
+ * @code
+ * if (const auto* at = chain.routine()->get_state<Kriya::ChainState>())
+ *     show(at->step, at->steps.size());
+ * @endcode
+ *
+ * Reading it is all it is for: the chain writes it and does not follow it.
+ */
+struct ChainState {
+    std::vector<ChainStep> steps;
+    size_t step {}; ///< Index of the step it waits for or runs.
+    size_t pass {}; ///< Passes over the whole chain before this one.
+    size_t passes { 1 }; ///< How many there are to be. Without meaning when endless.
+    bool endless {};
+};
+
+MF_DESCRIBE(ChainState)
+
+class EventChain;
+
+/**
+ * @struct ChainLanes
+ * @brief Which steps of a running EventChain start lanes, kept by its routine when some do.
+ *
+ * Each lane is a chain, with a routine and a ChainState of its own from its first start on.
+ */
+struct ChainLanes {
+    struct Set {
+        size_t step {}; ///< Index of the step that starts them.
+        bool joined {}; ///< The next step waits for them, as parallel() has it.
+        std::shared_ptr<const std::vector<std::shared_ptr<EventChain>>> lanes;
+    };
+
+    std::vector<Set> sets;
+
+    /** @brief The lanes a step starts, or null. */
+    [[nodiscard]] const Set* of_step(size_t step) const
+    {
+        const auto found = std::ranges::find(sets, step, &Set::step);
+        return found == sets.end() ? nullptr : &*found;
+    }
+};
 
 /**
  * @class EventChain
@@ -58,15 +113,6 @@ public:
      * The chain keeps the scheduler alive for as long as it exists.
      */
     EventChain(const std::shared_ptr<Vruta::TaskScheduler>& scheduler, std::string name = "", Vruta::ProcessingToken token = Vruta::ProcessingToken::SAMPLE_ACCURATE);
-
-    /** @deprecated Pass the scheduler as a shared_ptr. The chain does not own it. */
-    [[deprecated("pass the scheduler as a std::shared_ptr")]]
-    EventChain(Vruta::TaskScheduler& scheduler, std::string name = "", Vruta::ProcessingToken token = Vruta::ProcessingToken::SAMPLE_ACCURATE)
-        : EventChain(
-              std::shared_ptr<Vruta::TaskScheduler>(&scheduler, [](Vruta::TaskScheduler*) { }),
-              std::move(name), token)
-    {
-    }
 
     /**
      * @brief Adds an event to the chain with a specified delay
@@ -275,6 +321,8 @@ private:
         std::function<void()> action; ///< Function to execute
         double delay_seconds; ///< Delay before execution
         std::function<bool()> poll; ///< Checked each unit until it returns true
+        std::shared_ptr<const std::vector<std::shared_ptr<EventChain>>> lanes; ///< Those the action starts
+        bool joined {}; ///< The next step waits for the lanes
     };
 
     EventChain& poll(std::function<bool()> ready);
@@ -339,3 +387,5 @@ private:
 };
 
 }
+
+#include "Chain.describe.hpp"

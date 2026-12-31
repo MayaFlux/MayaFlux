@@ -160,6 +160,7 @@ public:
     [[nodiscard]] size_t get_node_count() const override { return m_slots.size(); }
     [[nodiscard]] std::optional<double> get_node_output(size_t index) const override;
     [[nodiscard]] std::unordered_map<std::string, std::string> get_metadata() const override;
+    [[nodiscard]] std::vector<NetworkLink> get_links() const override;
 
     // -------------------------------------------------------------------------
     // Operator management (mirrors ParticleNetwork pattern)

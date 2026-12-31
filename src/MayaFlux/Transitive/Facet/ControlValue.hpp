@@ -187,6 +187,18 @@ public:
         return from_lanes<T>(lanes_for<T>());
     }
 
+    /**
+     * @brief The value as type T, or what is given while there is none.
+     * @tparam T The type to read it as. Any number reads as any other.
+     * @param otherwise What to answer while the slot is empty or holds something of another width.
+     */
+    template <typename T = double>
+        requires is_value<T>
+    [[nodiscard]] T read(T otherwise = {}) const noexcept
+    {
+        return has_value() && width() == width_of<T>() ? value<T>() : otherwise;
+    }
+
     operator double() const noexcept { return value(); }
 
     /** @brief True when a consumer should apply this value now. */

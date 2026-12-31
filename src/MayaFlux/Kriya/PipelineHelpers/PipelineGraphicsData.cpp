@@ -1,7 +1,6 @@
 #include "PipelineGraphicsData.hpp"
 
 #include "MayaFlux/Buffers/Forma/FormaBuffer.hpp"
-#include "MayaFlux/Buffers/Geometry/CompositeGeometryBuffer.hpp"
 #include "MayaFlux/Buffers/Geometry/ComputeMeshBuffer.hpp"
 #include "MayaFlux/Buffers/Geometry/GeometryBuffer.hpp"
 #include "MayaFlux/Buffers/Geometry/MeshBuffer.hpp"
@@ -147,7 +146,6 @@ bool ensure_rendering(const std::shared_ptr<Buffers::VKBuffer>& buffer, const Po
         || apply_rendering<Buffers::RaymarchBuffer>(buffer, config)
         || apply_rendering<Buffers::MeshBuffer>(buffer, config)
         || apply_rendering<Buffers::GeometryBuffer>(buffer, config)
-        || apply_rendering<Buffers::CompositeGeometryBuffer>(buffer, config)
         || apply_rendering<Buffers::ComputeMeshBuffer>(buffer, config)
         || apply_rendering<Buffers::MeshNetworkBuffer>(buffer, config)
         || apply_rendering<Buffers::NetworkGeometryBuffer>(buffer, config)

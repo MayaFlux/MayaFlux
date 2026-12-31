@@ -180,6 +180,21 @@ std::vector<std::shared_ptr<Course>> Reflow<Frame>::courses() const
 }
 
 template <typename Frame>
+ReflowState Reflow<Frame>::state() const
+{
+    return {
+        .cycle = cycle(),
+        .writes = writes(),
+        .skips = skips(),
+        .holds = holds(),
+        .failures = failures(),
+        .controls = get(),
+        .courses = courses(),
+        .frame = typeid(Frame),
+    };
+}
+
+template <typename Frame>
 std::shared_ptr<const Frame> Reflow<Frame>::current() const
 {
     const auto pinned = m_current.read();
@@ -556,8 +571,8 @@ void Reflow<Frame>::stop()
         return;
     }
     m_routine->set_should_terminate(true);
-    if (m_scheduler) {
-        m_scheduler->cancel_task(m_routine);
+    if (const auto scheduler = m_scheduler.lock()) {
+        scheduler->cancel_task(m_routine);
     }
     m_routine.reset();
 }
@@ -756,10 +771,14 @@ std::shared_ptr<Reflow<Frame>> ReflowBuilder<Frame>::start()
             }
         },
         Vruta::ProcessingToken::FRAME_ACCURATE);
+    routine->set_state(RunningReflow { [weak]() -> std::optional<ReflowState> {
+        const auto running = weak.lock();
+        return running ? std::optional(running->state()) : std::nullopt;
+    } });
 
-    m_scheduler->add_task(routine);
     reflow->m_scheduler = m_scheduler;
-    reflow->m_routine = std::move(routine);
+    reflow->m_routine = routine;
+    m_scheduler->add_task(std::move(routine), { .subject = reflow });
     return reflow;
 }
 

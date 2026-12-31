@@ -4,6 +4,7 @@
 #include "Geometry.hpp"
 
 #include "MayaFlux/Kakshya/NDData/VertexFormats.hpp"
+#include "MayaFlux/Portal/Forma/Pastelle/Dressing.hpp"
 #include "MayaFlux/Portal/Forma/Pastelle/Palette.hpp"
 #include "MayaFlux/Portal/Forma/Pastelle/Shapes.hpp"
 
@@ -14,6 +15,7 @@
 #include "MayaFlux/Portal/Forma/Layer.hpp"
 #include "MayaFlux/Portal/Text/InkPress.hpp"
 #include "MayaFlux/Portal/Text/TypeFaceFoundry.hpp"
+#include "MayaFlux/Portal/Text/TypeSetter.hpp"
 
 namespace MayaFlux::Portal::Forma {
 
@@ -22,6 +24,8 @@ namespace {
     constexpr float k_row_padding = 8.F;
     constexpr float k_row_fallback = 24.F;
     constexpr float k_wheel_rows = 3.F;
+    constexpr float k_bar_pixels = 8.F;
+    constexpr float k_bar_widest = 0.018F;
 
     Portal::Text::PressParams row_params(glm::uvec2 dims, const Pastelle::Palette& look)
     {
@@ -31,6 +35,23 @@ namespace {
             .render_bounds = dims,
             .budget_h = dims.y,
         };
+    }
+
+    constexpr float k_cell_gap = 12.F;
+    constexpr size_t k_measured_records = 64;
+
+    /** The room the numbers of a value may come to need, whatever they are now. */
+    float room_for_numbers(const Accessor& value)
+    {
+        const auto count = value.type == typeid(glm::vec4) ? 4U
+            : value.type == typeid(glm::vec3)              ? 3U
+            : value.type == typeid(glm::vec2)              ? 2U
+            : value.type == typeid(float) || value.type == typeid(double) ? 1U
+                                                                          : 0U;
+        std::string widest;
+        for (unsigned i = 0; i < count; ++i)
+            widest += i ? " -0.000" : "-0.000";
+        return Portal::Text::line_width(widest);
     }
 
     constexpr float k_trunk_thickness = 2.F;
@@ -89,6 +110,9 @@ void Presented::build()
 {
     m_anchor = m_surface.layer().add(Element {}.with_name("presented").non_interactive()).id();
     m_values->tree().refresh();
+    if (m_options.notes)
+        show_notes();
+    m_scrollbar = Scrollbar(glm::mix(m_options.look.chosen_wash, m_options.look.chosen_edge, 0.5F));
     if (m_options.scrolls) {
         const uint32_t backdrop = m_surface.layer().add(Element {}.with_name("presented_scroll").with_bounds(m_options.area)).id();
         adopt(backdrop);
@@ -295,8 +319,6 @@ std::shared_ptr<Arranged> Presented::build_table(AccessorTree& tree)
 
     const size_t shown = std::min<size_t>(std::max(m_options.table_rows, 1U), tree.trees.size());
     const auto first = std::make_shared<size_t>(0);
-    const float share = 1.F / static_cast<float>(columns.size() + 1);
-
     auto out = Arranged::group(column());
     out->claim.share = { 1.F, 0.F };
 
@@ -317,6 +339,16 @@ std::shared_ptr<Arranged> Presented::build_table(AccessorTree& tree)
         return text.empty() ? " " : text;
     };
 
+    std::vector<float> shares;
+    for (size_t index = 0; index <= columns.size(); ++index) {
+        float wide = index == 0 ? 0.F : Portal::Text::line_width(columns[index - 1]);
+        for (size_t record = 0; record < std::min(tree.trees.size(), k_measured_records); ++record)
+            wide = std::max<float>(wide, Portal::Text::line_width(index == 0 ? tree.trees[record].name : cell_text(record, columns[index - 1])));
+        if (index > 0)
+            wide = std::max<float>(wide, room_for_numbers(tree.trees.front().values[index - 1]));
+        shares.push_back(wide + k_cell_gap);
+    }
+
     for (size_t line = 0; line <= shown; ++line) {
         auto across = Arranged::group(Forma::row());
         across->claim.share = { 1.F, 0.F };
@@ -334,7 +366,7 @@ std::shared_ptr<Arranged> Presented::build_table(AccessorTree& tree)
 
             const uint32_t id = build_cell(
                 heading ? std::format("column {}", name) : std::format("cell {} {}", line - 1, name), content());
-            across->add(Arranged::element(m_surface.layer_ptr(), id, { .pixels = { 0.F, m_row_pixels }, .share = { share, 0.F } }));
+            across->add(Arranged::element(m_surface.layer_ptr(), id, { .pixels = { 0.F, m_row_pixels }, .share = { shares[index], 0.F } }));
 
             surface().ctx().on_scroll(id,
                 [first, shown, target = &tree, weak = weak_from_this()](uint32_t, glm::vec2, double, double dy) {
@@ -347,17 +379,15 @@ std::shared_ptr<Arranged> Presented::build_table(AccessorTree& tree)
                     if (const auto view = weak.lock(); view && view->m_options.scrolls && *first == before)
                         view->scroll(dy > 0.0 ? -k_wheel_rows : k_wheel_rows);
                 });
-            if (!heading) {
-                watch(id, [weak = weak_from_this(), id, content, seen = content()]() mutable {
-                    const auto view = weak.lock();
-                    std::string next = content();
-                    if (!view || next == seen)
-                        return;
-                    seen = std::move(next);
-                    if (auto* drawn = view->surface().layer().get(id))
-                        drawn->rewrite(seen);
-                });
-            }
+            watch(id, [weak = weak_from_this(), id, content] {
+                const auto view = weak.lock();
+                auto* drawn = view ? view->surface().layer().get(id) : nullptr;
+                if (!drawn || !drawn->visible)
+                    return;
+                const float room = 0.5F * view->box_of(id).width() * static_cast<float>(view->surface().extent().x) - k_cell_gap * 0.5F;
+                const std::string cut = Portal::Text::fit_line(content(), std::max(room, 0.F));
+                drawn->rewrite(cut.empty() ? " " : cut);
+            });
         }
         out->add(std::move(across));
     }
@@ -445,6 +475,7 @@ void Presented::tick()
     }
 
     draw_branches();
+    draw_scrollbar();
 
     for (const auto& row : m_rows) {
         auto* element = m_surface.layer().get(row.id);
@@ -454,6 +485,45 @@ void Presented::tick()
         const std::string value = row.accessor->text();
         element->rewrite(value.empty() ? row.accessor->name : row.accessor->name + ": " + value);
     }
+}
+
+void Presented::show_notes()
+{
+    m_options.hovered = [weak = weak_from_this(), also = std::move(m_options.hovered),
+                            tip = std::make_shared<Pastelle::Tip>(m_options.look)](const Accessor* value, const Kinesis::AABB2D& row) {
+        if (const auto view = weak.lock()) {
+            if (const auto* note = value ? value->facets.get<Note>() : nullptr) {
+                tip->show(view->m_surface, Pastelle::Metrics::of(view->m_surface), row, view->m_options.area, note->text);
+            } else {
+                tip->hide(view->m_surface);
+            }
+        }
+        if (also)
+            also(value, row);
+    };
+}
+
+void Presented::draw_scrollbar()
+{
+    if (!m_options.scrolls || !m_options.scrollbar)
+        return;
+
+    const auto extent = m_surface.extent();
+    const auto where = scrolled();
+    if (!where || extent.x == 0) {
+        m_scrollbar.hide(m_surface);
+        return;
+    }
+
+    const auto& area = m_options.area;
+    const float pixel = 2.F / static_cast<float>(extent.x);
+    const float left = area.max.x + pixel;
+    const Kinesis::AABB2D track { .min = { left, area.min.y },
+        .max = { left + std::min(k_bar_pixels * pixel, k_bar_widest), area.max.y } };
+    m_scrollbar.place(m_surface, track, *where, [weak = weak_from_this()](float at) {
+        if (const auto view = weak.lock())
+            view->scroll_to(at);
+    });
 }
 
 void Presented::arrange(const Kinesis::AABB2D& area)
@@ -583,6 +653,7 @@ void Presented::close()
     m_closed = true;
 
     m_values->close();
+    m_scrollbar.remove(m_surface);
     m_surface.destroy(m_anchor);
     m_branches.clear();
     m_rows.clear();

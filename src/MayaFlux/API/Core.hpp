@@ -18,6 +18,9 @@
  * a MayaFlux application, and other API modules depend on these functions
  * for accessing engine subsystems.
  */
+
+#include "MayaFlux/Core/SessionManager.hpp"
+
 namespace MayaFlux {
 
 namespace Core {
@@ -138,5 +141,86 @@ MAYAFLUX_API void Unblock();
  * Convenience wrapper for Engine::End() on the default engine.
  */
 MAYAFLUX_API void End();
+
+//-------------------------------------------------------------------------
+// Sessions
+//-------------------------------------------------------------------------
+
+/**
+ * @brief The session manager over the managers of the default engine
+ * @return Null before Init(), and after End()
+ */
+MAYAFLUX_API std::shared_ptr<Core::SessionManager> get_session_manager();
+
+/**
+ * @brief Make a session: whatever is registered between open_session() and close_session()
+ *
+ * Nodes, networks, buffers, tasks, events, windows, Nexus objects, what is stored and what
+ * state<T>() makes, whichever code registers it.
+ *
+ * @code
+ * auto first = create_session("first");
+ *
+ * open_session(first);
+ * auto tone = vega.Sine(220.0) | Audio;
+ * schedule_metro(0.5, [] { state<Stage>().turn += 0.1F; });
+ * close_session(first);
+ *
+ * on_key_pressed(window, IO::Keys::Space, [first] { release_session(first); });
+ * @endcode
+ *
+ * @param name For telling sessions apart. Need not be unique.
+ * @return Null before Init()
+ */
+[[nodiscard]] MAYAFLUX_API std::shared_ptr<Core::Session> create_session(std::string name = {});
+
+/**
+ * @brief Make a session and add its first function, which run_session() runs
+ *
+ * @code
+ * auto tones = create_session([] { auto tone = vega.Sine(220.0) | Audio; }, "tones");
+ * run_session(tones);
+ *
+ * tones->add([] { schedule_metro(0.5, [] { state<Stage>().turn += 0.1F; }); });
+ * run_session(tones);      // only what was added since
+ *
+ * release_session(tones);
+ * run_session(tones);      // both again
+ * @endcode
+ *
+ * See Core::Session::add() for what a function may capture.
+ *
+ * @return Null before Init()
+ */
+[[nodiscard]] MAYAFLUX_API std::shared_ptr<Core::Session> create_session(std::function<void()> code, std::string name = {});
+
+/**
+ * @brief Run the code of a session that has not run since its last release, in the order it was added
+ *
+ * When a function throws, what it registered is released and the exception carries on.
+ */
+MAYAFLUX_API void run_session(const std::shared_ptr<Core::Session>& session);
+
+/** @brief From now on, what is registered is this session's. Another one that is open goes on when it is closed. */
+MAYAFLUX_API void open_session(const std::shared_ptr<Core::Session>& session);
+
+/** @brief Stop adding to a session. What it has keeps running, and it can be opened again to add more. */
+MAYAFLUX_API void close_session(const std::shared_ptr<Core::Session>& session);
+
+/** @brief Remove everything a session has, as End() does for the whole program. Its code stays and can run again. */
+MAYAFLUX_API void release_session(const std::shared_ptr<Core::Session>& session);
+
+/** @brief Release every session, the last one first. What is outside any session stays. */
+MAYAFLUX_API void release_all_sessions();
+
+/**
+ * @brief Release every session, then run this one, so that it is the only one
+ *
+ * One that is up starts over. What is outside any session stays.
+ */
+MAYAFLUX_API void run_exclusive_session(const std::shared_ptr<Core::Session>& session);
+
+/** @brief Release a session, let go of its code and forget it. */
+MAYAFLUX_API void remove_session(const std::shared_ptr<Core::Session>& session);
 
 }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "MayaFlux/Core/GlobalGraphicsInfo.hpp"
+#include "MayaFlux/Vruta/Promise.hpp"
 #include "MayaFlux/Vruta/WindowEventSource.hpp"
 
 #include <coroutine>
@@ -46,6 +47,19 @@ public:
     [[nodiscard]] virtual bool filter_matches(const void* event) const = 0;
 
 protected:
+    /** @brief Take the coroutine that suspends here. */
+    template <typename Promise>
+    void hold(std::coroutine_handle<Promise> handle)
+    {
+        m_handle = handle;
+        if constexpr (std::same_as<Promise, Vruta::event_promise>) {
+            m_event = &handle.promise();
+        }
+    }
+
+    void resume() { m_event ? m_event->step() : m_handle.resume(); }
+
+    Vruta::event_promise* m_event {};
     std::coroutine_handle<> m_handle;
     bool m_is_suspended {};
 };
@@ -100,7 +114,12 @@ public:
      * @brief Registers with the source and suspends the coroutine.
      * @param handle Type-erased coroutine handle.
      */
-    void await_suspend(std::coroutine_handle<> handle);
+    template <typename Promise>
+    void await_suspend(std::coroutine_handle<Promise> handle)
+    {
+        hold(handle);
+        suspend();
+    }
 
     /**
      * @brief Returns the event that caused resumption.
@@ -120,6 +139,8 @@ public:
     [[nodiscard]] bool filter_matches(const void* event) const override;
 
 private:
+    void suspend();
+
     Vruta::WindowEventSource& m_source;
     Vruta::WindowEventFilter m_filter;
     Core::WindowEvent m_result;

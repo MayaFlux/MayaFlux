@@ -345,6 +345,35 @@ bool is_valid_xkb_keysym(xkb_keysym_t sym) noexcept
     return from_xkb_keysym(sym) != IO::Keys::Unknown;
 }
 
+IO::Keys from_xkb_key(xkb_state* state, xkb_keycode_t code) noexcept
+{
+    constexpr std::string_view named = " ',-./;=ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]`";
+
+    xkb_keymap* const keymap = xkb_state_get_keymap(state);
+    const xkb_layout_index_t layout = xkb_state_key_get_layout(state, code);
+
+    std::array<IO::Keys, 2> levels { IO::Keys::Unknown, IO::Keys::Unknown };
+    for (xkb_level_index_t level = 0; layout != XKB_LAYOUT_INVALID && level < levels.size(); ++level) {
+        const xkb_keysym_t* syms = nullptr;
+        if (xkb_keymap_key_get_syms_by_level(keymap, code, layout, level, &syms) == 1) {
+            levels[level] = from_xkb_keysym(syms[0]);
+        }
+    }
+
+    for (const IO::Keys key : levels) {
+        if (key >= IO::Keys::N0 && key <= IO::Keys::N9) {
+            return key;
+        }
+    }
+    for (const IO::Keys key : levels) {
+        const auto value = static_cast<int16_t>(key);
+        if (key != IO::Keys::Unknown && (value > 0x7e || named.contains(static_cast<char>(value)))) {
+            return key;
+        }
+    }
+    return levels[0];
+}
+
 IO::Keys from_evdev_scancode(uint32_t scancode) noexcept
 {
     switch (scancode) {

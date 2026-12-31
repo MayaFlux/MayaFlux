@@ -28,7 +28,7 @@ WindowManager::~WindowManager()
 
 std::shared_ptr<Window> WindowManager::create_window(const WindowCreateInfo& create_info)
 {
-    if (m_window_lookup.count(create_info.title) > 0) {
+    if (const auto existing = find_window(create_info.title); existing && !existing->should_close()) {
         MF_WARN(Journal::Component::Core, Journal::Context::WindowingSubsystem,
             "Window with title '{}' already exists", create_info.title);
         return nullptr;
@@ -201,8 +201,10 @@ std::shared_ptr<Window> WindowManager::create_window_internal(
 
 void WindowManager::remove_from_lookup(const std::shared_ptr<Window>& window)
 {
-    const auto& title = window->get_create_info().title;
-    m_window_lookup.erase(title);
+    const auto found = m_window_lookup.find(window->get_create_info().title);
+    if (found != m_window_lookup.end() && (found->second.expired() || found->second.lock() == window)) {
+        m_window_lookup.erase(found);
+    }
 }
 
 bool WindowManager::process()

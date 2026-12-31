@@ -38,13 +38,13 @@ using FieldTarget = Kinesis::FieldTarget;
  * tearing down and rebuilding part of the chain, and there is no live path
  * for that yet. Every other field is a tuning value read by a processor
  * that exists regardless of its value; those do have a live path, through
- * GpuFieldOperator's own setters (see each field's own doc for which one).
+ * GpuFieldOperator::set() and its GpuFieldControls.
  */
 struct SpatialFieldConfig {
     /**
      * Spatial hash cell size. Nullopt derives it from the network's primary
      * operator when that operator is a PhysicsOperator (its
-     * get_interaction_radius()); any other primary operator has no
+     * interaction_radius control); any other primary operator has no
      * equivalent concept and must set this explicitly. Only consulted when
      * absorb_radius or density_color below actually needs the hash built.
      * One shader invocation scans every cell, so that step's cost grows with
@@ -85,7 +85,7 @@ struct SpatialFieldConfig {
      * physical spread) keeps the growth rate proportional to mass itself:
      * ordinary exponential growth, with a genuine, live-tunable doubling
      * time rather than a hidden singularity. Live-tunable via
-     * set_capture_growth().
+     * set({ .capture_growth = ... }).
      */
     float capture_growth { 0.0F };
 
@@ -125,33 +125,33 @@ struct SpatialFieldConfig {
     /**
      * HashDensityColorProcessor: neighbour count at which the density ramp
      * saturates to fully warm. Lower values make sparser clusters read as
-     * dense; live-tunable via set_density_saturation_count().
+     * dense; live-tunable via set({ .density_saturation_count = ... }).
      */
     float density_saturation_count { 24.0F };
 
     /**
      * ClaimSwallowProcessor: a survivor's point size the cycle it has
-     * swallowed nothing. Live-tunable via set_swallow_base_size().
+     * swallowed nothing. Live-tunable via set({ .swallow_base_size = ... }).
      */
     float swallow_base_size { 10.0F };
 
     /**
      * ClaimSwallowProcessor: point-size increase per particle a survivor
-     * swallowed this cycle. Live-tunable via set_swallow_growth_rate().
+     * swallowed this cycle. Live-tunable via set({ .swallow_growth_rate = ... }).
      */
     float swallow_growth_rate { 0.6F };
 
     /**
      * ClaimSwallowProcessor: point-size ceiling regardless of swallow
      * count, so one runaway cluster can't dominate the screen.
-     * Live-tunable via set_swallow_max_size().
+     * Live-tunable via set({ .swallow_max_size = ... }).
      */
     float swallow_max_size { 70.0F };
 
     /**
      * ClaimSwallowProcessor: brightness multiplier applied to an absorbed
      * particle's cluster colour (0 invisible, 1 as bright as the
-     * survivor). Live-tunable via set_swallow_dim_factor().
+     * survivor). Live-tunable via set({ .swallow_dim_factor = ... }).
      */
     float swallow_dim_factor { 0.08F };
 
@@ -168,7 +168,7 @@ struct SpatialFieldConfig {
      * single set). True restores the single global neighbourhood both
      * processors used before hash_cluster_id existed: every point in the
      * buffer is a candidate for every other, regardless of cluster.
-     * Live-tunable via set_cross_cluster().
+     * Live-tunable via set({ .cross_cluster = ... }).
      */
     bool cross_cluster { false };
 
@@ -202,7 +202,7 @@ struct SpatialFieldConfig {
      * it spawns a copy of itself into a fresh reserve slot, just outside
      * the radius it absorbs within. Only consulted
      * when reserve_fraction enables population dynamics at all.
-     * Live-tunable via set_spawn_density_threshold().
+     * Live-tunable via set({ .spawn_density_threshold = ... }).
      */
     float spawn_density_threshold { 30.0F };
 
@@ -403,7 +403,7 @@ public:
      * @param cluster See the DualVectorField overload's own doc.
      *
      * Validation matches the DualField overload. The emitted function takes the
-     * time push constant and the vec4 set with set_params(), so changing the
+     * time push constant and the vec4 of the params control, so changing the
      * parameters never rebuilds the spec.
      */
     void bind(FieldTarget target, const Kinesis::ParametricVectorField& field,
@@ -422,18 +422,6 @@ public:
      */
     void bind(FieldTarget target, const Kinesis::ParametricUVField& field,
         std::optional<uint32_t> cluster = std::nullopt);
-
-    /**
-     * @brief Set the parameter block parametric fields receive.
-     *
-     * Pushed with every dispatch, so it takes effect on the next cycle and
-     * costs no pipeline rebuild. Written and read on the same tick domain.
-     */
-    [[deprecated("use set({ .params = ... })")]] void set_params(const glm::vec4& params) noexcept
-    {
-        m_controls.params.settle();
-        m_params = params;
-    }
 
     /** @brief The parameter block parametric fields currently receive. */
     [[nodiscard]] const glm::vec4& get_params() const noexcept { return m_params; }
@@ -523,30 +511,6 @@ public:
      * rebuild.
      */
     [[nodiscard]] const SpatialFieldConfig& get_field_config() const { return m_field_config; }
-
-    /** @brief Live-update HashDensityColorProcessor's saturation point. */
-    [[deprecated("use set({ .density_saturation_count = ... })")]] void set_density_saturation_count(float count);
-
-    /** @brief Live-update ClaimProcessor's size-to-capture-radius scaling. */
-    [[deprecated("use set({ .capture_growth = ... })")]] void set_capture_growth(float growth);
-
-    /** @brief Live-update ClaimSwallowProcessor's base survivor size. */
-    [[deprecated("use set({ .swallow_base_size = ... })")]] void set_swallow_base_size(float size);
-
-    /** @brief Live-update ClaimSwallowProcessor's per-swallow size increase. */
-    [[deprecated("use set({ .swallow_growth_rate = ... })")]] void set_swallow_growth_rate(float rate);
-
-    /** @brief Live-update ClaimSwallowProcessor's survivor size ceiling. */
-    [[deprecated("use set({ .swallow_max_size = ... })")]] void set_swallow_max_size(float size);
-
-    /** @brief Live-update ClaimSwallowProcessor's absorbed-particle dimming. */
-    [[deprecated("use set({ .swallow_dim_factor = ... })")]] void set_swallow_dim_factor(float factor);
-
-    /** @brief Live-update whether claims and density see across cluster boundaries. */
-    [[deprecated("use set({ .cross_cluster = ... })")]] void set_cross_cluster(bool enabled);
-
-    /** @brief Live-update PopulationSpawnProcessor's spawn density threshold. */
-    [[deprecated("use set({ .spawn_density_threshold = ... })")]] void set_spawn_density_threshold(float threshold);
 
     // -------------------------------------------------------------------------
     // Shader

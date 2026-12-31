@@ -124,16 +124,6 @@ public:
      */
     void process(float frames) override;
 
-    /**
-     * @brief Change or disable the self-contained step rate
-     * @param every_n_blocks 0 disables self-stepping; a positive value steps
-     *                        that often, resetting the internal block counter
-     * @note The block counter itself is not atomic. Calling this concurrently
-     *       with process() is a data race. The every_n_blocks control applies
-     *       on process()'s own thread and has no such restriction.
-     */
-    [[deprecated("use set({ .every_n_blocks = ... })")]] void set_every_n_blocks(uint32_t every_n_blocks) noexcept;
-
     void set_parameter(std::string_view param, double value) override;
 
     /**
@@ -143,6 +133,9 @@ public:
     [[nodiscard]] std::optional<double> query_state(std::string_view query) const override;
 
     [[nodiscard]] std::string_view get_type_name() const override { return "Walk"; }
+
+    /** @brief Each step the table gives a weight. */
+    [[nodiscard]] std::vector<NetworkLink> get_links() const override;
 
     /** @brief Fills the controls whose value the walk holds outside the struct. */
     void read_controls(WalkControls& controls) const;

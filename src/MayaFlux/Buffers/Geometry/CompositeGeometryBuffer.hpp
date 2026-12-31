@@ -115,14 +115,6 @@ public:
     void setup_processors(ProcessingToken token) override;
 
     /**
-     * @brief Setup rendering (DEPRECATED for CompositeGeometryBuffer)
-     *
-     * For CompositeGeometryBuffer, use add_geometry() with RenderConfig instead.
-     * This method exists for interface compatibility but does nothing.
-     */
-    void setup_rendering(const RenderConfig& config);
-
-    /**
      * @brief Get the composite processor managing uploads
      */
     [[nodiscard]] std::shared_ptr<CompositeGeometryProcessor> get_composite_processor() const

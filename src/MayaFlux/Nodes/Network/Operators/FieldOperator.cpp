@@ -384,12 +384,16 @@ std::optional<double> FieldOperator::query_state(std::string_view query) const
         return static_cast<double>(m_count);
     }
     if (query == "field_count") {
-        return static_cast<double>(
-            m_position_fields.size() + m_color_fields.size()
-            + m_normal_fields.size() + m_tangent_fields.size()
-            + m_scalar_fields.size() + m_uv_fields.size());
+        return static_cast<double>(field_count());
     }
     return std::nullopt;
+}
+
+size_t FieldOperator::field_count() const
+{
+    return m_position_fields.size() + m_color_fields.size()
+        + m_normal_fields.size() + m_tangent_fields.size()
+        + m_scalar_fields.size() + m_uv_fields.size();
 }
 
 void FieldOperator::apply_one_to_one(

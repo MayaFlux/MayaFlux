@@ -45,7 +45,9 @@ namespace {
     constexpr size_t k_lines = 8;
     constexpr size_t k_cell_rows = 64;
     constexpr float k_column_pixels = 2.F;
+    constexpr float k_bar_pixels = 4.F; ///< From one bar to the next for each value to have its own
     constexpr uint32_t k_read_every = 30;
+    constexpr uint32_t k_read_live = 2;
 
     using Lines = std::vector<std::vector<double>>;
 
@@ -57,6 +59,7 @@ namespace {
         Kinesis::AABB1D shown {};
         glm::vec2 pixel {};
         size_t own {}; ///< Lines of its own, before those laid over it
+        std::optional<ControlRange> range; ///< Of its own lines, which are bars from zero on this scale then
     };
 
     double position_of(const Shape& shape, size_t line, size_t index)
@@ -87,6 +90,56 @@ namespace {
     {
         for (const glm::vec2 at : { low, glm::vec2 { high.x, low.y }, high, low, high, glm::vec2 { low.x, high.y } })
             out.push_back({ .position = { at.x, at.y, 0.F }, .color = glm::vec4(color, 1.F) });
+    }
+
+    /**
+     * Bars from zero on the scale of the shape, wider only for values beyond it, and then with a line at
+     * each end of the scale that is passed. Each value is a bar of its own where there is room, else each column of pixels
+     * goes as far as its values do.
+     */
+    void draw_bars(const Shape& shape, size_t line, const std::vector<std::pair<double, double>>& found,
+        Kinesis::AABB1D reached, std::vector<Kakshya::Vertex>& verts, const glm::vec3& color, const Pastelle::Palette& look)
+    {
+        const auto& values = shape.values[line];
+        const double low = std::min(shape.range->low, reached.min);
+        const double high = std::max(shape.range->high, reached.max);
+        const double range = high > low ? high - low : 1.0;
+        const auto height = [&](double value) {
+            return shape.box.min.y + static_cast<float>((value - low) / range) * (shape.box.height() - shape.pixel.y);
+        };
+        const auto line_at = [&](double value, const glm::vec4& shade) {
+            const float y = height(value);
+            quad(verts, { shape.box.min.x, y }, { shape.box.max.x, y + shape.pixel.y }, glm::vec3(shade));
+        };
+        const double zero = std::clamp(0.0, low, high);
+        const auto bar = [&](float left, float right, double least, double most) {
+            const float bottom = height(std::min(least, zero));
+            quad(verts, { std::max(left, shape.box.min.x), bottom },
+                { std::min(right, shape.box.max.x), std::max(height(std::max(most, zero)), bottom + shape.pixel.y) }, color);
+        };
+
+        line_at(zero, look.faded);
+        const double span = std::max(shape.shown.max - shape.shown.min, 1.0e-12);
+        const float wide = shape.box.width() / static_cast<float>(found.size());
+        const float each = shape.box.width() / static_cast<float>(span);
+        if (each >= k_bar_pixels * shape.pixel.x) {
+            for (size_t i = 0; i < values.size(); ++i) {
+                const float middle = shape.box.min.x + static_cast<float>(position_of(shape, line, i) - shape.shown.min) * each;
+                const float half = 0.5F * (each - shape.pixel.x);
+                if (std::isfinite(values[i]) && middle + half > shape.box.min.x && middle - half < shape.box.max.x)
+                    bar(middle - half, middle + half, values[i], values[i]);
+            }
+        } else {
+            for (size_t i = 0; i < found.size(); ++i) {
+                const float x = shape.box.min.x + wide * static_cast<float>(i);
+                if (found[i].first <= found[i].second)
+                    bar(x, x + wide, found[i].first, found[i].second);
+            }
+        }
+        if (reached.max > shape.range->high)
+            line_at(shape.range->high, look.heading);
+        if (reached.min < shape.range->low)
+            line_at(shape.range->low, look.heading);
     }
 
     /** The smallest and largest of each line in each column of pixels, or the largest alone as cells. */
@@ -140,6 +193,10 @@ namespace {
             }
             if (low > high)
                 continue;
+            if (shape.range && !cells && line < shape.own) {
+                draw_bars(shape, line, found, { .min = low, .max = high }, verts, glm::vec3(colors[line % colors.size()]), look);
+                continue;
+            }
 
             const double range = high > low ? high - low : 1.0;
             const float tall = shape.box.height() / static_cast<float>(rows);
@@ -692,6 +749,8 @@ Grip shape_grip(float rows, float open_rows)
 
             Shape initial;
             initial.box = first_box(view);
+            if (const auto* range = accessor.facets.get<ControlRange>(); range && range->high > range->low)
+                initial.range = *range;
             initial.pixel = 2.F / glm::max(glm::vec2(view.surface().extent()), glm::vec2(1.F));
             drawing->mapped = internal::atelier().create_element<Shape>(view.surface(),
                 [](const Shape& shape, std::vector<uint8_t>& out, Element& element) { draw_shape(shape, out, element); },
@@ -724,9 +783,9 @@ Grip shape_grip(float rows, float open_rows)
                     target->navigate(target);
                 });
 
-            view.watch(id, [weak = std::weak_ptr<Drawing>(drawing)] {
+            view.watch(id, [every = accessor.facets.get<Live>() ? k_read_live : k_read_every, weak = std::weak_ptr<Drawing>(drawing)] {
                 const auto held = weak.lock();
-                if (!held || ++held->frames % k_read_every != 0)
+                if (!held || ++held->frames % every != 0)
                     return;
                 if (held->accessor->numbers().value_or(Lines {}) != held->seen) {
                     held->read();

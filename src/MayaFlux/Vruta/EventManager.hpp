@@ -2,8 +2,18 @@
 
 #include "Event.hpp"
 
+#include "MayaFlux/Transitive/Memory/SnapshotMap.hpp"
+
 namespace MayaFlux::Vruta {
 
+/**
+ * @class EventManager
+ * @brief Keeps events running, by name or without one, until they are cancelled.
+ *
+ * The list of events may be read and changed from any thread, and no call waits for another.
+ * Adding starts a handler and removing releases it, both on the calling thread. A source resumes
+ * its handlers directly, so an event that fires does not pass through here.
+ */
 class MAYAFLUX_API EventManager {
 public:
     EventManager() = default;
@@ -11,7 +21,8 @@ public:
     /**
      * @brief Add a event to the manager
      * @param event Event to add
-     * @param name Optional name for the event (for event management)
+     * @param name Optional name for the event. An event that had the name is
+     *             replaced in one step and its termination requested.
      */
     void add_event(const std::shared_ptr<Event>& event, const std::string& name = "");
 
@@ -19,7 +30,7 @@ public:
      * @brief Remove an event by name
      *
      * Detaches the event, then requests its termination, so its completion
-     * callback fires. Replacement by name in add_event goes through this.
+     * callback fires.
      */
     bool remove_event(const std::string& name);
 
@@ -31,9 +42,9 @@ public:
     std::shared_ptr<Event> get_event(const std::string& name) const;
 
     /**
-     * @brief Get all managed events
+     * @brief Get all managed events, in the order they were added
      */
-    std::vector<std::shared_ptr<Event>> get_all_events() const { return m_events; }
+    std::vector<std::shared_ptr<Event>> get_all_events() const;
 
     /**
      * @brief Cancels and removes a event from the manager
@@ -53,57 +64,6 @@ public:
      * @return True if found and cancelled
      */
     bool cancel_event(const std::string& name);
-
-    /**
-     * @brief Update parameters of a named event
-     * @tparam Args Parameter types
-     * @param name event name
-     * @param args New parameters
-     * @return True if event found and updated
-     */
-    template <typename... Args>
-    bool update_event_params(const std::string& name, Args&&... args)
-    {
-        if (auto event = find_event_by_name(name); event && event->is_active()) {
-            event->update_params(std::forward<Args>(args)...);
-            return true;
-        }
-        return false;
-    }
-
-    /**
-     * @brief Get event state value by name and key
-     * @tparam T State value type
-     * @param name event name
-     * @param state_key State key
-     * @return Pointer to value or nullptr
-     */
-    template <typename T>
-    T* get_event_state(const std::string& name, const std::string& state_key) const
-    {
-        if (auto event = find_event_by_name(name); event && event->is_active()) {
-            return event->get_state<T>(state_key);
-        }
-        return nullptr;
-    }
-
-    /**
-     * @brief Create value accessor function for named event
-     * @tparam T Value type
-     * @param name event name
-     * @param state_key State key
-     * @return Function returning current value
-     */
-    template <typename T>
-    std::function<T()> create_value_accessor(const std::string& name, const std::string& state_key) const
-    {
-        return [this, name, state_key]() -> T {
-            if (auto value = get_event_state<T>(name, state_key)) {
-                return *value;
-            }
-            return T {};
-        };
-    }
 
     /**
      * @brief Generates a unique event ID for new events
@@ -132,39 +92,31 @@ public:
     void terminate_all_events();
 
 private:
-    /**
-     * @brief Generate automatic name for a event based on its type
-     * @param event The event to name
-     * @return Generated name
-     */
-    std::string auto_generate_name(const std::shared_ptr<Event>& event) const;
-
-    /**
-     * @brief Find event entry by name
-     * @param name event name to find
-     * @return Event
-     */
-    std::shared_ptr<Event> find_event_by_name(const std::string& name);
-
-    /**
-     * @brief Find event entry by name (const version)
-     * @param name event name to find
-     * @return Const iterator to event entry or end()
-     */
+    /** @brief The event of a name, or null. */
     std::shared_ptr<Event> find_event_by_name(const std::string& name) const;
 
-    /**
-     * @brief Clean up completed events
-     */
-    void cleanup_completed_events();
+    /** @brief One event kept. owner is touched only by the call that adds it and the one that removes it. */
+    struct Entry {
+        std::string name;
+        uint64_t order {};
+        std::weak_ptr<Event> event;
+        std::shared_ptr<Event> owner;
+    };
+    using Entries = std::vector<std::shared_ptr<Entry>>;
+
+    /** @brief Every entry, in the order they were added. */
+    [[nodiscard]] Entries in_order() const;
+
+    static void end(const std::shared_ptr<Event>& event);
 
     /**
      * @brief event ID counter for unique identification
      */
     mutable std::atomic<uint64_t> m_next_event_id { 1 };
 
-    std::vector<std::shared_ptr<Event>> m_events;
-    std::unordered_map<std::string, std::shared_ptr<Event>> m_named_events;
+    std::atomic<uint64_t> m_order { 0 };
+
+    Memory::SnapshotMap<std::string, std::shared_ptr<Entry>> m_entries;
 };
 
 }

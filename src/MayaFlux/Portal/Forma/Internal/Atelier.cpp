@@ -111,6 +111,24 @@ Inspector& Atelier::inspector()
 // Construction
 // =============================================================================
 
+std::string Atelier::free_title(const std::string& title) const
+{
+    const auto taken = [this](const std::string& wanted) {
+        const auto window = m_window_manager ? m_window_manager->find_window(wanted) : nullptr;
+        return window && !window->should_close();
+    };
+    std::string free = title;
+    for (size_t number = 2; taken(free); ++number)
+        free = std::format("{} ({})", title, number);
+    return free;
+}
+
+bool Atelier::is_open(const std::shared_ptr<Core::Window>& window) const
+{
+    return window && m_window_manager && !window->should_close()
+        && m_window_manager->find_window(window->get_create_info().title) == window;
+}
+
 std::shared_ptr<Core::Window> Atelier::create_window(const Core::WindowCreateInfo& info)
 {
     if (!m_initialized) {

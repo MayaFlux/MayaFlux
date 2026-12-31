@@ -40,6 +40,7 @@
 
 #include "MayaFlux/API/Stagecraft.hpp"
 
+#include "MayaFlux/Transitive/Facet/State.hpp"
 #include "MayaFlux/Transitive/Memory/Persist.hpp"
 
 #if (!defined(MAYAFLUX_NO_CONVENIENCE))

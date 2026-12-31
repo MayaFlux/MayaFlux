@@ -25,13 +25,8 @@ struct ConfigAction {
     bool on {}; ///< Drawn lit, as a switch that is on
 };
 
-/**
- * @struct ConfigNote
- * @brief What a value does and where its effect shows, kept in an accessor's facets and shown on the stage under its name.
- */
-struct ConfigNote {
-    std::string text;
-};
+/** @brief What a value does and where its effect shows, here shown on the stage under its name as well. */
+using ConfigNote = Portal::Forma::Note;
 
 /**
  * @class ConfigView

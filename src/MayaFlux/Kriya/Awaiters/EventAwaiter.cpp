@@ -17,9 +17,8 @@ bool WindowEventAwaiter::await_ready()
     return false;
 }
 
-void WindowEventAwaiter::await_suspend(std::coroutine_handle<> handle)
+void WindowEventAwaiter::suspend()
 {
-    m_handle = handle;
     m_is_suspended = true;
     m_source.register_waiter(this);
 }
@@ -39,7 +38,7 @@ void WindowEventAwaiter::try_resume(const void* event)
     ++m_source.m_resumed;
     m_source.unregister_waiter(this);
     m_is_suspended = false;
-    m_handle.resume();
+    resume();
 }
 
 bool WindowEventAwaiter::filter_matches(const void* event) const

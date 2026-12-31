@@ -289,7 +289,7 @@ void inhabit(Scene& scene, const Voices& voices, const std::shared_ptr<Core::Win
 
     scene.start = std::chrono::steady_clock::now();
 
-    auto& fabric = make_persistent<Nexus::Fabric>(*get_scheduler(), *get_event_manager());
+    const auto fabric = create_fabric("voices");
     auto& agents = make_persistent<std::array<std::shared_ptr<Nexus::Presence>, count>>();
     constexpr auto token = Vruta::ProcessingToken::FRAME_ACCURATE;
 
@@ -315,10 +315,10 @@ void inhabit(Scene& scene, const Voices& voices, const std::shared_ptr<Core::Win
                     }
                 }
             });
-        agents[v]->set_falloff_radius(1.5F);
+        agents[v]->set(Nexus::PresenceControls { .falloff_radius = 1.5F });
         agents[v]->set_falloff_curve(Nexus::Presence::FalloffCurve::Cosine);
 
-        fabric.wire(agents[v])
+        fabric->wire(agents[v])
             .every(1.0 / 24.0, token)
             .position_from([&scene, v] { return voice_at(scene.clock, v); })
             .finalise();
@@ -336,13 +336,13 @@ void inhabit(Scene& scene, const Voices& voices, const std::shared_ptr<Core::Win
     body->set_influence<glm::vec4>(
         [&scene](const Nexus::InfluenceContext&) { return scene.shape; },
         Nexus::bind_params(field));
-    fabric.wire(body).every(1.0 / 24.0, token).finalise();
+    fabric->wire(body).every(1.0 / 24.0, token).finalise();
 
     auto striker = std::make_shared<Nexus::Emitter>([&scene](const Nexus::InfluenceContext&) {
         scene.burst.fill(3.0);
         scene.shape += glm::vec4(1.0F);
     });
-    fabric.wire(striker).on(window, IO::MouseButtons::Left).finalise();
+    fabric->wire(striker).on(window, IO::MouseButtons::Left).finalise();
 
     auto hand = std::make_shared<Nexus::Emitter>([&scene](const Nexus::InfluenceContext& ctx) {
         if (ctx.cursor_pos) {
@@ -350,12 +350,12 @@ void inhabit(Scene& scene, const Voices& voices, const std::shared_ptr<Core::Win
         }
         scene.gripping = true;
     });
-    fabric.wire(hand).on(window, IO::MouseButtons::Left, true, [&scene](double, double) { scene.gripping = false; }).finalise();
+    fabric->wire(hand).on(window, IO::MouseButtons::Left, true, [&scene](double, double) { scene.gripping = false; }).finalise();
 
     auto voice_of = [&agents](uint32_t id) {
         return static_cast<size_t>(std::ranges::find_if(agents, [id](const auto& agent) { return agent->id() == id; }) - agents.begin());
     };
-    fabric.add_expanse(std::make_shared<Nexus::Expanse>(
+    fabric->add_expanse(std::make_shared<Nexus::Expanse>(
         [](const glm::vec3& p) { return glm::length(p) < 0.85F; },
         [&, voice_of](uint32_t id) {
             if (const size_t v = voice_of(id); v < count) {
@@ -383,12 +383,12 @@ void inhabit(Scene& scene, const Voices& voices, const std::shared_ptr<Core::Win
             scene.shape += (heard - scene.shape) * 0.05F;
             scene.clock = std::chrono::duration<float>(std::chrono::steady_clock::now() - scene.start).count();
             field->set_time(scene.clock);
-            field->set_params(scene.shape);
+            field->set({ .params = scene.shape });
             form->set_dirty();
         },
         "form", token);
 
-    schedule_metro(1.0 / 24.0, [&fabric] { fabric.commit(); }, "commit", token);
+    schedule_metro(1.0 / 24.0, [fabric] { fabric->commit(); }, "commit", token);
 }
 
 }
@@ -544,7 +544,7 @@ What this shows:
 - **A loop, not a chain.** Each voice's amplitude depends on its neighbours and on how large the form currently is. The patterns watch the scene: the loudest voice is the one that mutates and the quietest is the one that is struck. A region at the centre adds events through space: a voice that wanders into it mutates, and one that leaves it is struck. A click is an `Emitter` wired to the mouse button that strikes every voice and flares the scene. Holding and dragging lifts the voices and pans them toward the cursor.
 - **Fast and slow on purpose.** The form's surface moves about twenty times faster than the swarm's sheet, so the two differ in time as well as in look. Both fields are evaluated on the GPU. The form is re-evaluated every frame at 48 cells a side.
 
-Change `kinds` to give the voices other randomness, `voice_at` (with the matching orbit expression in the fields) to change where they move, `set_falloff_radius` and `set_falloff_curve` for how far and how softly they reach each other, the core radius `0.85` for how often events fire, `read_image()` to choose the skin it wears, `heard_form` to change what the form is made of, `flock` to change what the swarm does, and `voiced` and `grain` for its colour and size. The number four appears in the constant arrays, in the `Presence` loop, and in the fields themselves, where a `vec4` carries the four energies, so a fifth voice means widening all three.
+Change `kinds` to give the voices other randomness, `voice_at` (with the matching orbit expression in the fields) to change where they move, `falloff_radius` and `set_falloff_curve` for how far and how softly they reach each other, the core radius `0.85` for how often events fire, `read_image()` to choose the skin it wears, `heard_form` to change what the form is made of, `flock` to change what the swarm does, and `voiced` and `grain` for its colour and size. The number four appears in the constant arrays, in the `Presence` loop, and in the fields themselves, where a `vec4` carries the four energies, so a fifth voice means widening all three.
 
 ---
 
@@ -567,11 +567,15 @@ No. MayaFlux compiles with Apple Clang from Xcode Command Line Tools. Homebrew L
 
 ### What is the minimum OS version?
 
-Weave-installed MayaFlux (currently 0.4.1) targets: Windows 10 version 1909+, Fedora 43, Ubuntu 25.10, macOS 15.
+MayaFlux installed with Weave needs one of these:
 
-Building from source targets a newer floor, since source currently tracks 0.5-dev: Windows 10 version 1909+, Fedora 44, Ubuntu 26.04 LTS, macOS 26 (Tahoe) on Apple Silicon (ARM64). See [`docs/Dev_Getting_Started.md`](Dev_Getting_Started.md) for the from-source requirement list.
+- Windows 10 22H2 (build 19045) or later, or Windows 11
+- Fedora 44 or later
+- Ubuntu 26.04 LTS or later
+- Arch Linux
+- macOS 26 (Tahoe) or later on Apple Silicon (ARM64)
 
-The Windows floor is set by MSVC 2022's own minimum supported OS. Win32 windowing, WinMM, and WASAPI all predate this by a wide margin and impose no additional constraint.
+Building from source has the same floor, except that Windows 10 version 1909 is enough. MSVC 2022's own minimum supported OS sets that one. Win32 windowing, WinMM, and WASAPI all predate it by a wide margin and impose no additional constraint. See [`docs/Dev_Getting_Started.md`](Dev_Getting_Started.md) for the from-source requirement list.
 
 ### Why is Intel macOS support removed?
 

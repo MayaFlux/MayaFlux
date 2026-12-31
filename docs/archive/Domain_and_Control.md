@@ -502,6 +502,8 @@ Coroutines can be created directly using the `SoundRoutine` API and managed thro
 
 ```cpp
 // Create SoundRoutine using API-based awaiters
+struct Tone { float amplitude = 1.0f; float frequency = 440.0f; };
+
 auto temporal_pattern = [](Vruta::TaskScheduler& scheduler) -> Vruta::SoundRoutine {
     auto& promise = co_await Kriya::GetAudioPromise{};
 
@@ -516,8 +518,8 @@ auto temporal_pattern = [](Vruta::TaskScheduler& scheduler) -> Vruta::SoundRouti
         pulse_node->process_sample();
 
         // Access and modify promise state
-        promise.set_state("frequency", 440.0f);
-        auto current_freq = promise.get_state<float>("frequency");
+        promise.set_state(Tone{.frequency = 440.0f});
+        auto current_freq = promise.get_state<Tone>()->frequency;
     }
 };
 
@@ -564,21 +566,16 @@ auto stateful_routine = [](Vruta::TaskScheduler& scheduler) -> Vruta::SoundRouti
     auto& promise = co_await Kriya::GetAudioPromise{};
 
     // Initialize state
-    promise.set_state("amplitude", 0.8f);
-    promise.set_state("frequency", 440.0f);
+    auto& tone = promise.set_state(Tone{.amplitude = 0.8f, .frequency = 440.0f});
 
     while (true) {
         if (promise.should_terminate) {
             break;
         }
 
-        // Access state
-        auto amplitude = promise.get_state<float>("amplitude");
-        auto frequency = promise.get_state<float>("frequency");
-
         // Update processing based on state
-        sine_node->set_frequency(*frequency);
-        sine_node->set_amplitude(*amplitude);
+        sine_node->set_frequency(tone.frequency);
+        sine_node->set_amplitude(tone.amplitude);
 
         co_await Kriya::SampleDelay{scheduler.seconds_to_samples(0.01)};
     }
@@ -589,7 +586,8 @@ auto routine = std::make_shared<Vruta::SoundRoutine>(stateful_routine(*scheduler
 scheduler->add_task(routine, "stateful_process");
 
 // Update routine parameters externally
-routine->update_params("amplitude", 0.5f, "frequency", 880.0f);
+if (auto* tone = routine->get_state<Tone>())
+    *tone = {.amplitude = 0.5f, .frequency = 880.0f};
 
 // Control routine lifecycle
 routine->set_should_terminate(true);  // Stop routine

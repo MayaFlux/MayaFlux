@@ -82,6 +82,20 @@ public:
         return function ? function() : 0.0;
     }
 
+    /** @brief The node this reads, or null. */
+    [[nodiscard]] std::shared_ptr<Node> node() const
+    {
+        const auto* held = std::get_if<std::shared_ptr<Node>>(&m_value);
+        return held ? *held : nullptr;
+    }
+
+    /** @brief The network this reads one output of, or null. */
+    [[nodiscard]] std::shared_ptr<NodeNetwork> network() const
+    {
+        const auto* held = std::get_if<NetworkIndex>(&m_value);
+        return held ? held->network : nullptr;
+    }
+
 private:
     struct NetworkIndex {
         std::shared_ptr<NodeNetwork> network;
@@ -178,6 +192,22 @@ public:
     {
         std::erase_if(m_bindings, [&](const Binding& b) { return b.parameter == parameter; });
     }
+
+    /** @brief The nodes and networks that drive this operator, those of map() included. */
+    [[nodiscard]] std::vector<NetworkFeed> get_feeds() const override
+    {
+        auto feeds = NetworkOperator::get_feeds();
+        for (const auto& binding : m_bindings) {
+            auto node = binding.source.node();
+            auto network = binding.source.network();
+            if (node || network)
+                feeds.push_back({ .member = control_called(binding.parameter), .node = std::move(node), .network = std::move(network), .element = {} });
+        }
+        return feeds;
+    }
+
+    /** @brief The slots this operator takes from and those it acts on, where it joins particular ones. */
+    [[nodiscard]] virtual std::vector<NetworkLink> get_links() const { return {}; }
 
     [[nodiscard]] virtual bool publishes_output() const { return false; }
     [[nodiscard]] virtual size_t get_output_count() const { return 0; }
@@ -379,6 +409,9 @@ public:
     [[nodiscard]] std::optional<double> query_state(std::string_view query) const override;
 
     [[nodiscard]] std::string_view get_type_name() const override { return "Derive"; }
+
+    /** @brief Each input to the target. */
+    [[nodiscard]] std::vector<NetworkLink> get_links() const override;
 
     /**
      * @brief Replace the coefficient array

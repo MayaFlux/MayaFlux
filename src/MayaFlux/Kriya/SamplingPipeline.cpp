@@ -4,9 +4,45 @@
 #include "MayaFlux/Buffers/BufferManager.hpp"
 
 #include "MayaFlux/Kakshya/Source/DynamicSoundStream.hpp"
+#include "MayaFlux/Kriya/Awaiters/DelayAwaiters.hpp"
+#include "MayaFlux/Kriya/Awaiters/GetPromise.hpp"
 #include "MayaFlux/Vruta/ChronUtils.hpp"
+#include "MayaFlux/Vruta/Scheduler.hpp"
 
 namespace MayaFlux::Kriya {
+
+namespace {
+
+    /** @brief Blocks without a sound before a sampler counts as silent, so its last one is heard. */
+    constexpr uint32_t k_quiet_blocks = 3;
+
+    /** @brief Runs while a voice sounds. What its task holds goes when it returns. */
+    Vruta::SoundRoutine until_silent(
+        std::shared_ptr<Buffers::StreamSliceProcessor> voices,
+        std::shared_ptr<BufferPipeline> pipeline,
+        std::shared_ptr<std::atomic<bool>> watched,
+        uint64_t now)
+    {
+        auto& promise = co_await GetAudioPromise {};
+        promise.next_buffer_cycle = now;
+        const auto sounding = [&] { return pipeline->is_running() && voices->any_active(); };
+
+        uint32_t quiet = 0;
+        while (!promise.should_terminate) {
+            co_await BufferDelay { 1 };
+            quiet = sounding() ? 0 : quiet + 1;
+            if (quiet < k_quiet_blocks) {
+                continue;
+            }
+            watched->store(false);
+            if (!sounding() || watched->exchange(true)) {
+                co_return;
+            }
+            quiet = 0;
+        }
+    }
+
+} // namespace
 
 SamplingPipeline::SamplingPipeline(
     std::shared_ptr<Kakshya::DynamicSoundStream> stream,
@@ -29,7 +65,8 @@ SamplingPipeline::SamplingPipeline(
     m_capture = CaptureBuilder(m_buffer);
     m_capture.on_capture_processing().for_cycles(1);
 
-    m_pipeline = BufferPipeline::create(m_scheduler);
+    m_pipeline = BufferPipeline::create(scheduler);
+    m_pipeline->m_output = m_buffer;
 }
 
 SamplingPipeline::~SamplingPipeline()
@@ -80,10 +117,6 @@ void SamplingPipeline::build_for(uint64_t milliseconds)
     const uint64_t cycles = Vruta::seconds_to_blocks(
         seconds, m_mgr.get_sample_rate(), m_mgr.get_buffer_size(Buffers::ProcessingToken::AUDIO_BACKEND));
 
-    m_pipeline->on_complete([this] {
-        std::ranges::fill(m_buffer->get_data(), 0.0);
-    });
-
     m_pipeline->execute_buffer_rate(cycles);
 
     m_built = true;
@@ -102,10 +135,6 @@ void SamplingPipeline::rebuild_for(uint64_t milliseconds)
     const uint64_t cycles = Vruta::seconds_to_blocks(
         seconds, m_mgr.get_sample_rate(), m_mgr.get_buffer_size(Buffers::ProcessingToken::AUDIO_BACKEND));
 
-    m_pipeline->on_complete([this] {
-        std::ranges::fill(m_buffer->get_data(), 0.0);
-    });
-
     m_pipeline->execute_buffer_rate(cycles);
 }
 
@@ -119,6 +148,7 @@ void SamplingPipeline::play(size_t index)
 
     m_processor->reload(index);
     m_processor->bind(index);
+    hold_until_silent();
 }
 
 void SamplingPipeline::play(size_t index, Kakshya::StreamSlice slice)
@@ -129,6 +159,7 @@ void SamplingPipeline::play(size_t index, Kakshya::StreamSlice slice)
     }
 
     m_processor->bind(index);
+    hold_until_silent();
 }
 
 void SamplingPipeline::play_continuous(size_t index)
@@ -142,6 +173,7 @@ void SamplingPipeline::play_continuous(size_t index)
     m_processor->slice(index).looping = true;
     m_processor->reload(index);
     m_processor->bind(index);
+    hold_until_silent();
 }
 
 void SamplingPipeline::play_continuous(size_t index, Kakshya::StreamSlice slice)
@@ -154,6 +186,18 @@ void SamplingPipeline::play_continuous(size_t index, Kakshya::StreamSlice slice)
     }
 
     m_processor->bind(index);
+    hold_until_silent();
+}
+
+void SamplingPipeline::hold_until_silent()
+{
+    const auto scheduler = m_scheduler.lock();
+    if (!scheduler || !m_kept || m_watched->exchange(true)) {
+        return;
+    }
+    scheduler->add_task(
+        std::make_shared<Vruta::SoundRoutine>(until_silent(m_processor, m_pipeline, m_watched, scheduler->get_current_buffer_cycle())),
+        { .subject = shared_from_this() });
 }
 
 void SamplingPipeline::trigger(size_t index, uint32_t offset)

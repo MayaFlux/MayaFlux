@@ -39,7 +39,7 @@ namespace MayaFlux::Kriya {
  * selection are available through the standard BufferPipeline and
  * CaptureBuilder fluent interfaces before calling build().
  */
-class MAYAFLUX_API SamplingPipeline {
+class MAYAFLUX_API SamplingPipeline : public std::enable_shared_from_this<SamplingPipeline> {
 public:
     /**
      * @brief Begin construction with a loaded stream and output channel.
@@ -59,21 +59,6 @@ public:
         const std::shared_ptr<Vruta::TaskScheduler>& scheduler,
         uint32_t channel,
         uint32_t buf_size);
-
-    /** @deprecated Pass the scheduler as a shared_ptr. The pipeline does not own it. */
-    [[deprecated("pass the scheduler as a std::shared_ptr")]]
-    SamplingPipeline(
-        std::shared_ptr<Kakshya::DynamicSoundStream> stream,
-        Buffers::BufferManager& mgr,
-        Vruta::TaskScheduler& scheduler,
-        uint32_t channel,
-        uint32_t buf_size)
-        : SamplingPipeline(
-              std::move(stream), mgr,
-              std::shared_ptr<Vruta::TaskScheduler>(&scheduler, [](Vruta::TaskScheduler*) { }),
-              channel, buf_size)
-    {
-    }
 
     ~SamplingPipeline();
 
@@ -159,6 +144,14 @@ public:
      * @param milliseconds Duration in milliseconds.
      */
     void rebuild_for(uint64_t milliseconds);
+
+    /**
+     * @brief Keep this sampler for as long as a voice started by play() or play_continuous() sounds.
+     *
+     * Without it a sampler falls silent with its last holder. create_sampler() and a
+     * TapSet set it. The sampler must be held by a shared_ptr.
+     */
+    void keep_while_playing() { m_kept = true; }
 
     /**
      * @brief Activate a voice, resetting its cursor to loop_start.
@@ -358,13 +351,18 @@ private:
     std::shared_ptr<Buffers::AudioBuffer> m_buffer;
     std::shared_ptr<Buffers::StreamSliceProcessor> m_processor;
     Buffers::BufferManager& m_mgr;
-    std::shared_ptr<Vruta::TaskScheduler> m_scheduler;
+    std::weak_ptr<Vruta::TaskScheduler> m_scheduler; ///< Weak, since its tasks hold this
     uint32_t m_channel;
     uint32_t m_buf_size;
 
     std::shared_ptr<BufferPipeline> m_pipeline;
     CaptureBuilder m_capture;
     bool m_built { false };
+    bool m_kept { false };
+    std::shared_ptr<std::atomic<bool>> m_watched { std::make_shared<std::atomic<bool>>(false) };
+
+    /** @brief Start the task that holds this until its voices are silent, unless one runs. */
+    void hold_until_silent();
 };
 
 } // namespace MayaFlux::Kriya

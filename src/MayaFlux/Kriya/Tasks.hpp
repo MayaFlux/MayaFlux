@@ -2,6 +2,7 @@
 
 #include "MayaFlux/Core/ProcessingTokens.hpp"
 
+#include "MayaFlux/Transitive/Reflect/Describe.hpp"
 #include "Pattern.hpp"
 
 namespace MayaFlux {
@@ -67,7 +68,7 @@ namespace Kriya {
      * worker can make it look more often.
      *
      * ```cpp
-     * scheduler->add_task(Kriya::each_cycle([view]() { view->sync(); }), "view_sync");
+     * scheduler->add_task(Kriya::each_cycle([view]() { view->sync(); }), { .name = "view_sync" });
      * ```
      */
     MAYAFLUX_API std::shared_ptr<Vruta::Routine> each_cycle(std::function<void()> callback, Vruta::ProcessingToken token = Vruta::ProcessingToken::FRAME_ACCURATE, Vruta::WorkerId worker = {});
@@ -105,6 +106,15 @@ namespace Kriya {
      */
     MAYAFLUX_API std::shared_ptr<Vruta::Routine> sequence(std::vector<std::pair<double, std::function<void()>>> sequence, Vruta::ProcessingToken token = Vruta::ProcessingToken::SAMPLE_ACCURATE);
 
+    /** @brief What the routine of a line() keeps. The line follows what is written to it. */
+    struct LineState {
+        float value {};
+        float end {};
+        float step {}; ///< Added to value at each update.
+    };
+
+    MF_DESCRIBE(LineState)
+
     /**
      * @brief Creates a continuous interpolation generator between two values over time
      * @param start_value Initial value of the interpolation
@@ -120,8 +130,8 @@ namespace Kriya {
      * parameters to visual properties, physical simulation values, or data
      * transformation coefficients.
      *
-     * The current value of the interpolation is stored in the task's state under the key
-     * "current_value" and can be accessed by external code using get_state<float>.
+     * The routine keeps its current value in a LineState, which external code reads with
+     * get_state<LineState>().
      *
      * Example usage:
      * ```cpp
@@ -131,10 +141,9 @@ namespace Kriya {
      * scheduler->add_task(task_ptr);
      *
      * // In the processing loop:
-     * float* value = task_ptr->get_state<float>("current_value");
-     * if (value) {
+     * if (const auto* line = task_ptr->get_state<Kriya::LineState>()) {
      *     // Apply to any parameter in any domain
-     *     apply_parameter(*value);
+     *     apply_parameter(line->value);
      * }
      * ```
      *
@@ -144,3 +153,5 @@ namespace Kriya {
     MAYAFLUX_API Vruta::SoundRoutine line(float start_value, float end_value, float duration_seconds, uint32_t step_duration = 5, bool restartable = false);
 }
 }
+
+#include "Tasks.describe.hpp"

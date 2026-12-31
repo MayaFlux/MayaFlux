@@ -149,4 +149,14 @@ std::unordered_map<std::string, std::string> RelationNetwork::get_metadata() con
     return meta;
 }
 
+std::vector<NetworkLink> RelationNetwork::get_links() const
+{
+    std::vector<NetworkLink> links;
+    for (const auto& op : get_operator_chain()->operators()) {
+        if (const auto* relation = dynamic_cast<const RelationOperator*>(op.get()))
+            std::ranges::move(relation->get_links(), std::back_inserter(links));
+    }
+    return links;
+}
+
 } // namespace MayaFlux::Nodes::Network

@@ -508,18 +508,6 @@ size_t PhysicsOperator::get_point_count() const
     return total;
 }
 
-void PhysicsOperator::set_bounds(const glm::vec3& min, const glm::vec3& max)
-{
-    m_bounds.min = min;
-    m_bounds.max = max;
-}
-
-void PhysicsOperator::set_attraction_point(const glm::vec3& point)
-{
-    m_attraction_point = point;
-    m_has_attraction_point = true;
-}
-
 //-----------------------------------------------------------------------------
 // ONE_TO_ONE Parameter Mapping
 //-----------------------------------------------------------------------------
@@ -760,11 +748,6 @@ void PhysicsOperator::sync_bonds_from_claims(std::span<const uint32_t> claimed_b
 void PhysicsOperator::clear_bonds()
 {
     m_bond_root.clear();
-}
-
-void PhysicsOperator::enable_bonds(bool enable)
-{
-    apply_bonds_enabled(enable);
 }
 
 void PhysicsOperator::apply_bonds_enabled(bool enable)

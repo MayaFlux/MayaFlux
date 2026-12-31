@@ -562,23 +562,11 @@ void ResonatorNetwork::write_biquad_in_place(ResonatorNode& r)
 // Network-wide control
 //-----------------------------------------------------------------------------
 
-void ResonatorNetwork::set_all_frequencies(double frequency)
-{
-    m_controls.frequency.settle();
-    apply_all_frequencies(frequency);
-}
-
 void ResonatorNetwork::apply_all_frequencies(double frequency)
 {
     for (size_t i = 0; i < m_resonators.size(); ++i) {
         set_frequency(i, frequency);
     }
-}
-
-void ResonatorNetwork::set_all_q(double q)
-{
-    m_controls.q.settle();
-    apply_all_q(q);
 }
 
 void ResonatorNetwork::apply_all_q(double q)
@@ -619,6 +607,20 @@ std::unordered_map<std::string, std::string> ResonatorNetwork::get_metadata() co
     }
 
     return meta;
+}
+
+std::vector<NetworkFeed> ResonatorNetwork::get_feeds() const
+{
+    auto feeds = NodeNetwork::get_feeds();
+    for (const auto& mapping : m_parameter_mappings)
+        feeds.push_back({ .member = control_called(mapping.param_name), .node = mapping.broadcast_source, .network = mapping.network_source, .element = {} });
+    if (m_exciter || m_network_exciter)
+        feeds.push_back({ .exciter = true, .node = m_network_exciter ? nullptr : m_exciter, .network = m_network_exciter, .element = {} });
+    for (size_t i = 0; i < m_resonators.size(); ++i) {
+        if (m_resonators[i].exciter)
+            feeds.push_back({ .exciter = true, .node = m_resonators[i].exciter, .network = {}, .element = i });
+    }
+    return feeds;
 }
 
 } // namespace MayaFlux::Nodes::Network

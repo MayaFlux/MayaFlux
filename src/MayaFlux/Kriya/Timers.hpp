@@ -58,13 +58,6 @@ public:
      */
     Timer(const std::shared_ptr<Vruta::TaskScheduler>& scheduler, Vruta::ProcessingToken token = Vruta::ProcessingToken::SAMPLE_ACCURATE);
 
-    /** @deprecated Pass the scheduler as a shared_ptr. The timer does not own it. */
-    [[deprecated("pass the scheduler as a std::shared_ptr")]]
-    Timer(Vruta::TaskScheduler& scheduler, Vruta::ProcessingToken token = Vruta::ProcessingToken::SAMPLE_ACCURATE)
-        : Timer(std::shared_ptr<Vruta::TaskScheduler>(&scheduler, [](Vruta::TaskScheduler*) { }), token)
-    {
-    }
-
     ~Timer();
 
     /**
@@ -174,13 +167,6 @@ public:
      */
     TimedAction(const std::shared_ptr<Vruta::TaskScheduler>& scheduler, Vruta::ProcessingToken token = Vruta::ProcessingToken::SAMPLE_ACCURATE);
 
-    /** @deprecated Pass the scheduler as a shared_ptr. The action does not own it. */
-    [[deprecated("pass the scheduler as a std::shared_ptr")]]
-    TimedAction(Vruta::TaskScheduler& scheduler, Vruta::ProcessingToken token = Vruta::ProcessingToken::SAMPLE_ACCURATE)
-        : TimedAction(std::shared_ptr<Vruta::TaskScheduler>(&scheduler, [](Vruta::TaskScheduler*) { }), token)
-    {
-    }
-
     ~TimedAction() = default;
 
     /**
@@ -274,19 +260,6 @@ public:
         Nodes::NodeGraphManager& graph_manager,
         Buffers::BufferManager& buffer_manager,
         Vruta::ProcessingToken token = Vruta::ProcessingToken::SAMPLE_ACCURATE);
-
-    /** @deprecated Pass the scheduler as a shared_ptr. The activation does not own it. */
-    [[deprecated("pass the scheduler as a std::shared_ptr")]]
-    TemporalActivation(
-        Vruta::TaskScheduler& scheduler,
-        Nodes::NodeGraphManager& graph_manager,
-        Buffers::BufferManager& buffer_manager,
-        Vruta::ProcessingToken token = Vruta::ProcessingToken::SAMPLE_ACCURATE)
-        : TemporalActivation(
-              std::shared_ptr<Vruta::TaskScheduler>(&scheduler, [](Vruta::TaskScheduler*) { }),
-              graph_manager, buffer_manager, token)
-    {
-    }
 
     ~TemporalActivation() = default;
 

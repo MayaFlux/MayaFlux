@@ -21,9 +21,9 @@ namespace MayaFlux::Nodes::Network {
  */
 struct WaveguideControls {
     Control scale; ///< Output scale
-    Control frequency; ///< Fundamental in Hz
+    Control frequency; ///< Fundamental in Hz, exact with the default loop filters. Another filter shifts it by its own delay
     Control damping; ///< Loop loss factor
-    Control position; ///< Pickup position along the delay line
+    Control position; ///< Pickup position along the delay line, 0 to 1
     Control exciter_duration; ///< Noise burst duration in seconds
     Control measurement_mode; ///< Above one half the output is velocity, not pressure
 };
@@ -232,6 +232,7 @@ public:
 
     [[nodiscard]] std::optional<double> get_node_output(size_t index) const override;
     [[nodiscard]] std::unordered_map<std::string, std::string> get_metadata() const override;
+    [[nodiscard]] std::vector<NetworkFeed> get_feeds() const override;
     [[nodiscard]] std::optional<std::span<const double>> get_node_audio_buffer(size_t index) const override;
 
     //-------------------------------------------------------------------------
@@ -282,12 +283,6 @@ public:
     [[nodiscard]] ExciterType get_exciter_type() const { return m_exciter_type; }
 
     /**
-     * @brief Set noise burst duration for exciter
-     * @param seconds Duration in seconds
-     */
-    [[deprecated("use set({ .exciter_duration = ... })")]] void set_exciter_duration(double seconds);
-
-    /**
      * @brief Set filter for shaped noise excitation
      * @param filter Filter node for spectral shaping (FILTERED_NOISE only)
      */
@@ -318,37 +313,8 @@ public:
     // Waveguide Control
     //-------------------------------------------------------------------------
 
-    /**
-     * @brief Set fundamental frequency
-     * @param freq Frequency in Hz
-     *
-     * Recomputes delay line length. Fractional part handled via interpolation.
-     * The delay allows for the read order and for the default loop filters, so a
-     * ring with the default filters repeats at this frequency. A replacement
-     * filter with its own group delay shifts the pitch by that delay on every pass.
-     */
-    [[deprecated("use set({ .frequency = ... })")]] void set_fundamental(double freq);
-
-    /**
-     * @brief Get current fundamental frequency
-     */
-    [[nodiscard, deprecated("use get().frequency")]] double get_fundamental() const { return m_fundamental; }
-
     /** @brief Fills the controls whose value the network holds outside the struct. */
     void read_controls(WaveguideControls& controls) const;
-
-    /**
-     * @brief Set per-sample energy loss factor
-     * @param loss Factor applied per sample (0.99-1.0 typical)
-     *
-     * Controls overall decay time. Values closer to 1.0 sustain longer.
-     */
-    [[deprecated("use set({ .damping = ... })")]] void set_loss_factor(double loss);
-
-    /**
-     * @brief Get current loss factor
-     */
-    [[nodiscard, deprecated("use get().damping")]] double get_loss_factor() const;
 
     /**
      * @brief Replace the loop filter at one termination
@@ -381,20 +347,6 @@ public:
         const std::shared_ptr<Filters::Filter>& closed);
 
     /**
-     * @brief Set pickup position along the string
-     * @param position Normalized position (0.0 to 1.0)
-     *
-     * Determines where the output is read from the delay line.
-     * Different positions emphasize different harmonics.
-     */
-    [[deprecated("use set({ .position = ... })")]] void set_pickup_position(double position);
-
-    /**
-     * @brief Get current pickup position
-     */
-    [[nodiscard, deprecated("use get().position")]] double get_pickup_position() const;
-
-    /**
      * @brief Get waveguide type
      */
     [[nodiscard]] WaveguideType get_type() const { return m_type; }
@@ -403,21 +355,6 @@ public:
      * @brief Get read-only access to segments
      */
     [[nodiscard]] const std::vector<WaveguideSegment>& get_segments() const { return m_segments; }
-
-    /**
-     * @brief Set measurement mode for output
-     * @param mode Whether outputs represent pressure or velocity
-     */
-    [[deprecated("use set({ .measurement_mode = ... })")]] void set_measurement_mode(MeasurementMode mode)
-    {
-        m_controls.measurement_mode.settle();
-        m_measurement_mode = mode;
-    }
-
-    /**
-     * @brief Get current measurement mode
-     */
-    [[nodiscard, deprecated("use get().measurement_mode")]] MeasurementMode get_measurement_mode() const { return m_measurement_mode; }
 
 private:
     //-------------------------------------------------------------------------

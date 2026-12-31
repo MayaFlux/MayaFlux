@@ -78,6 +78,13 @@ public:
     Status eval(const std::string& code);
 
     /**
+     * @brief Evaluates a source file by including it, with what it holds now.
+     * @param path Path to an existing file.
+     * @return Success, or the interpreter's error text
+     */
+    Status eval_file(const std::string& path);
+
+    /**
      * @brief Registers an observer of every evaluation, local and from clients.
      *
      * Each eval, whether it succeeded or not, reaches every observer once, on the
@@ -149,6 +156,9 @@ private:
     Result<std::string> handle_message(std::string_view message);
 
     Status evaluate(const std::string& code, EvalOrigin origin);
+
+    /** @brief Tell the observers of an evaluation. @return Success, or its error. */
+    Status report(bool success, const std::string& error, const std::string& code, EvalOrigin origin);
 
     static Status refuse(std::string reason);
 

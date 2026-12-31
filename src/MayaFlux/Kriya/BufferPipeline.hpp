@@ -195,37 +195,22 @@ public:
         return std::make_shared<BufferPipeline>(scheduler, std::move(buffer_manager), std::move(io_manager));
     }
 
-    /** @deprecated Pass the scheduler as a shared_ptr. The pipeline does not own it. */
-    [[deprecated("pass the scheduler as a std::shared_ptr")]]
-    static std::shared_ptr<BufferPipeline> create(
-        Vruta::TaskScheduler& scheduler,
-        std::shared_ptr<Buffers::BufferManager> buffer_manager = nullptr,
-        std::shared_ptr<IO::IOManager> io_manager = nullptr)
-    {
-        return create(
-            std::shared_ptr<Vruta::TaskScheduler>(&scheduler, [](Vruta::TaskScheduler*) { }),
-            std::move(buffer_manager), std::move(io_manager));
-    }
-
     BufferPipeline() = default;
     explicit BufferPipeline(
         const std::shared_ptr<Vruta::TaskScheduler>& scheduler,
         std::shared_ptr<Buffers::BufferManager> buffer_manager = nullptr,
         std::shared_ptr<IO::IOManager> io_manager = nullptr);
 
-    /** @deprecated Pass the scheduler as a shared_ptr. The pipeline does not own it. */
-    [[deprecated("pass the scheduler as a std::shared_ptr")]]
-    explicit BufferPipeline(
-        Vruta::TaskScheduler& scheduler,
-        std::shared_ptr<Buffers::BufferManager> buffer_manager = nullptr,
-        std::shared_ptr<IO::IOManager> io_manager = nullptr)
-        : BufferPipeline(
-              std::shared_ptr<Vruta::TaskScheduler>(&scheduler, [](Vruta::TaskScheduler*) { }),
-              std::move(buffer_manager), std::move(io_manager))
-    {
-    }
-
     ~BufferPipeline();
+
+    /**
+     * @brief Name the object this pipeline works for, which its tasks then hold while they run.
+     *
+     * Applies to runs started afterwards, and must keep this pipeline alive.
+     *
+     * @param subject See Vruta::TaskConfig::subject.
+     */
+    void runs_for(const std::shared_ptr<void>& subject) { m_subject = subject; }
 
     /**
      * @brief Chain an operation to the pipeline.
@@ -520,6 +505,27 @@ public:
      */
     bool has_pending_data() const;
 
+    /** @brief The routine of the last run, or null before one. */
+    [[nodiscard]] const std::shared_ptr<Vruta::Routine>& routine() const { return m_routine; }
+
+    /** @brief Its operations, in the order they were added. */
+    [[nodiscard]] const std::vector<BufferOperation>& operations() const { return m_operations; }
+
+    /** @brief The pipelines branch_if() made, in the order they were added. */
+    [[nodiscard]] std::vector<std::shared_ptr<BufferPipeline>> branches() const;
+
+    /**
+     * @brief Whether an operation ran in the last cycle that finished.
+     *
+     * False before one has, for one that was not due, or that was given nothing to run on under execute_capture_to_frame.
+     * A when() ran if it let the cycle go on.
+     * @param operation Index among operations(). One out of range has not.
+     */
+    [[nodiscard]] bool ran(size_t operation) const
+    {
+        return operation < m_ran.size() && m_ran[operation];
+    }
+
     /**
      * @brief Get the current cycle number.
      * @return Current cycle count since pipeline creation or last reset
@@ -563,6 +569,7 @@ public:
 
 private:
     friend class Earshot;
+    friend class SamplingPipeline;
 
     enum class DataState : uint8_t {
         EMPTY, ///< No data available
@@ -578,28 +585,25 @@ private:
         uint64_t samples_per_operation;
     };
 
-    /** @brief One execution: what keeps the pipeline alive for it, and whether its end was reported. */
+    /** @brief One execution: the routine that runs it, and whether its end was reported. */
     struct Run {
-        std::shared_ptr<BufferPipeline> self;
+        std::weak_ptr<Vruta::Routine> routine;
         bool is_branch { false };
         std::atomic<bool> finished { false };
-        std::atomic<bool> released { false };
-
-        /** @brief Hand over the reference to the pipeline, to the first caller only. */
-        [[nodiscard]] std::shared_ptr<BufferPipeline> release()
-        {
-            return released.exchange(true) ? nullptr : std::move(self);
-        }
     };
 
     std::shared_ptr<Run> m_run;
+    std::weak_ptr<void> m_subject;
+    std::shared_ptr<Buffers::AudioBuffer> m_output; ///< Left silent when a run ends
     std::shared_ptr<Vruta::Routine> m_routine;
     std::shared_ptr<Buffers::BufferManager> m_buffer_manager;
     std::shared_ptr<IO::IOManager> m_io_manager;
-    std::shared_ptr<Vruta::TaskScheduler> m_scheduler;
+    std::weak_ptr<Vruta::TaskScheduler> m_scheduler; ///< Weak, since its tasks hold this
 
     std::vector<BufferOperation> m_operations;
     std::vector<DataState> m_data_states;
+    bool m_shut {}; ///< A CONDITION was false in this cycle, under STREAMING
+    std::vector<uint8_t> m_ran; ///< Whether each operation ran in the last cycle that finished
     std::unordered_map<BufferOperation*, Kakshya::DataVariant> m_operation_data;
     struct GraphicsReader {
         std::shared_ptr<Buffers::VKBuffer> buffer;
@@ -648,6 +652,13 @@ private:
     static bool any_active(const std::vector<std::shared_ptr<Vruta::Routine>>& tasks);
 
     bool operation_due(const BufferOperation& op) const;
+
+    /** @brief Ask the CONDITION at an index whether the operations after it run in this cycle. */
+    [[nodiscard]] bool lets_on(size_t index);
+
+    /** @brief Whether a CONDITION comes before an operation. */
+    [[nodiscard]] bool after_condition(size_t index) const;
+
     uint32_t operation_iterations(const BufferOperation& op) const;
     void start_cycle();
     void reset_cycle_state();
@@ -656,6 +667,17 @@ private:
 
     void begin_run(bool is_branch = false);
     void finish_run(Run& run);
+
+    /** @brief Schedule the routine of the current run, whose task holds the subject or else this pipeline. */
+    void launch(const std::shared_ptr<Vruta::Routine>& routine);
+
+    /** @brief What the tasks of a run hold. */
+    [[nodiscard]] std::shared_ptr<void> held_by_tasks();
+
+    /** @brief Take the task of an ended run off the scheduler. */
+    void leave(const Run& run);
+
+    void silence_output();
     static void report_failure(std::string_view reason);
     [[nodiscard]] bool has_pending_writes() const;
     [[nodiscard]] bool awaits_last_write(const std::shared_ptr<Run>& run) const;
@@ -670,6 +692,21 @@ private:
     Vruta::GraphicsRoutine execute_frame_internal(uint64_t max_cycles, uint64_t frames_per_operation);
     Vruta::GraphicsRoutine execute_frame_phased(uint64_t max_cycles, uint64_t frames_per_operation);
     Vruta::GraphicsRoutine execute_frame_streaming(uint64_t max_cycles, uint64_t frames_per_operation);
+};
+
+/**
+ * @struct RunningPipeline
+ * @brief Kept by the routine of a running pipeline, to get from a task to the pipeline. That of a branch keeps none.
+ *
+ * @code
+ * if (const auto* running = task->get_state<Kriya::RunningPipeline>()) {
+ *     if (const auto pipeline = running->pipeline.lock())
+ *         show(pipeline->get_current_cycle(), pipeline->operations().size());
+ * }
+ * @endcode
+ */
+struct RunningPipeline {
+    std::weak_ptr<BufferPipeline> pipeline;
 };
 
 inline std::shared_ptr<BufferPipeline> operator>>(

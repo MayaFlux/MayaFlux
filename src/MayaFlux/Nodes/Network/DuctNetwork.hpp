@@ -1,6 +1,7 @@
 #pragma once
 
 #include "NodeNetwork.hpp"
+#include "MayaFlux/Transitive/Parallel/Notifier.hpp"
 
 #include "MayaFlux/Kinesis/Acoustics/DuctGrid.hpp"
 #include "MayaFlux/Kinesis/Acoustics/DuctLoss.hpp"
@@ -12,9 +13,14 @@ namespace MayaFlux::Nodes::Network {
  * @struct DuctControls
  * @brief Controls of a DuctNetwork, each a number or a mapped node.
  *
- * Every member but scale, pickup and output is offered to both terminations,
+ * Every member but scale, pickup, output, length, friction and viscosity is offered to both terminations,
  * as the string names of the same spelling always were. A termination that does not know a
  * name ignores it. A network source is not used by any of them.
+ *
+ * length, friction and viscosity each make a new grid, off the processing thread, so they reach the
+ * sound a little after the block that takes them. Of values that come faster than grids are made the
+ * latest counts. The air keeps its state, so a length driven by a node is a slide. Setting friction or
+ * viscosity ends use_viscothermal_losses() and leaves the other as it is in use.
  */
 struct DuctControls {
     Control scale; ///< Output scale
@@ -33,6 +39,9 @@ struct DuctControls {
     Control driving_pressure; ///< Junction driving pressure
     Control maximum_flow; ///< Junction maximum flow
     Control output; ///< Above one half the output is the pickup pressure, not the radiated one
+    Control length; ///< Length in metres
+    Control friction; ///< Wall friction in 1/s, not negative
+    Control viscosity; ///< Wall viscosity in m^2/s, not negative
 };
 
 MF_DESCRIBE(DuctControls)
@@ -204,6 +213,9 @@ public:
     /** @brief Replace the termination at the bell. */
     [[nodiscard]] bool set_bell(std::shared_ptr<TerminationOperator> termination);
 
+    /** @brief Highest frequency the grid carries, in Hz. */
+    [[nodiscard]] double get_bandwidth() const noexcept { return m_bandwidth; }
+
     [[nodiscard]] std::shared_ptr<TerminationOperator> get_mouth() const;
     [[nodiscard]] std::shared_ptr<TerminationOperator> get_bell() const;
 
@@ -212,6 +224,9 @@ public:
     {
         controls.pickup.observe(m_pickup.load(std::memory_order_relaxed));
         controls.output.observe(m_output.load(std::memory_order_relaxed) == Output::PICKUP ? 1.0 : 0.0);
+        controls.length.observe(m_length.load(std::memory_order_relaxed));
+        controls.friction.observe(m_applied_friction.load(std::memory_order_relaxed));
+        controls.viscosity.observe(m_applied_viscosity.load(std::memory_order_relaxed));
     }
 
     /** @brief Copy of the pressures along the duct from the last block. */
@@ -252,18 +267,18 @@ private:
     void publish_block(std::span<const double> block);
 
     mutable std::mutex m_producer_mutex;
-    double m_length {};
+    std::atomic<double> m_length { 0.0 };
     double m_rate {};
     Profile m_profile;
     Losses m_losses;
     double m_mouth_volume {};
-    double m_applied_friction {};
-    double m_applied_viscosity {};
+    std::atomic<double> m_applied_friction { 0.0 };
+    std::atomic<double> m_applied_viscosity { 0.0 };
     std::shared_ptr<TerminationOperator> m_mouth;
     std::shared_ptr<TerminationOperator> m_bell;
-    size_t m_intervals {};
-    double m_courant {};
-    double m_bandwidth {};
+    std::atomic<size_t> m_intervals { 0 };
+    std::atomic<double> m_courant { 0.0 };
+    std::atomic<double> m_bandwidth { 0.0 };
 
     std::shared_ptr<Prepared> m_active;
     std::shared_ptr<Prepared> m_slot;
@@ -277,6 +292,22 @@ private:
     std::vector<double> m_field;
     double m_previous_outflow {};
     double m_last_output {};
+
+    /** A value the processing thread asks a new grid for. */
+    struct Asked {
+        std::atomic<double> value { std::numeric_limits<double>::quiet_NaN() };
+        std::atomic<bool> due { false };
+    };
+
+    /** Ask for what a control has now. @return Whether it is something new. */
+    [[nodiscard]] static bool ask(Control& control, Asked& asked, double above);
+    void make_asked();
+
+    Asked m_asked_length;
+    Asked m_asked_friction;
+    Asked m_asked_viscosity;
+    Parallel::Notifier m_wake;
+    std::jthread m_maker; ///< Makes the grids asked for. Last, so that it ends before what it uses
 };
 
 } // namespace MayaFlux::Nodes::Network

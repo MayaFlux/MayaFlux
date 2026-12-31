@@ -221,11 +221,15 @@ public:
      */
     void set_samples_per_segment(Eigen::Index samples);
 
+    [[nodiscard]] Eigen::Index get_samples_per_segment() const { return m_samples_per_segment; }
+
     /**
      * @brief Set tension parameter (for Catmull-Rom)
      * @param tension Tension value
      */
     void set_tension(double tension);
+
+    [[nodiscard]] double get_tension() const { return m_tension; }
 
     /**
      * @brief Enable/disable arc-length parameterization

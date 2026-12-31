@@ -43,6 +43,9 @@ MAYAFLUX_API std::shared_ptr<Nexus::Gallery> get_gallery();
 
 /**
  * @brief Construct a named Fabric over the default engine's managers.
+ *
+ * It runs until get_gallery()->remove_fabric() or End().
+ *
  * @param name      Name used when the Fabric is encoded.
  * @param cell_size Grid cell edge length for the spatial index.
  * @return The Fabric, or nullptr with a logged error before the engine is initialized.
@@ -57,7 +60,8 @@ MAYAFLUX_API std::shared_ptr<Nexus::Fabric> create_fabric(const std::string& nam
 /**
  * @brief Construct a Tapestry over the default engine's managers.
  *
- * Every Fabric the Tapestry creates is built over the same managers.
+ * Every Fabric the Tapestry creates is built over the same managers. The Tapestry
+ * runs until get_gallery()->remove_tapestry() or End().
  *
  * @return The Tapestry, or nullptr with a logged error before the engine is initialized.
  *

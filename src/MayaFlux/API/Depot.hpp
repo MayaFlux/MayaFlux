@@ -201,16 +201,6 @@ MAYAFLUX_API std::shared_ptr<Buffers::TextureBuffer> choose_image(
     std::optional<Kakshya::Region> region = std::nullopt);
 
 /**
- * @deprecated Pass IO::ImageDecodeOptions to choose_image instead.
- */
-[[deprecated("pass IO::ImageDecodeOptions to choose_image")]]
-inline std::shared_ptr<Buffers::TextureBuffer> choose_image(
-    int desired_channels, std::optional<Kakshya::Region> region = std::nullopt)
-{
-    return choose_image(IO::ImageDecodeOptions { desired_channels }, std::move(region));
-}
-
-/**
  * @brief Choose a CSV, TSV, or XML file and load it as a CompositeContainer.
  *
  * CSV and TSV fields are UTF-8 text. XML uses the preorder node layout from

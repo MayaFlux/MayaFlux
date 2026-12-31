@@ -9,9 +9,7 @@ BufferPipeline& BufferPipeline::branch_if(
     uint64_t samples_per_operation)
 {
     auto branch_pipeline = std::make_shared<BufferPipeline>();
-    if (m_scheduler) {
-        branch_pipeline->m_scheduler = m_scheduler;
-    }
+    branch_pipeline->m_scheduler = m_scheduler;
     branch_pipeline->m_buffer_manager = m_buffer_manager;
     branch_pipeline->m_io_manager = m_io_manager;
     branch_builder(*branch_pipeline);
@@ -26,7 +24,7 @@ BufferPipeline& BufferPipeline::branch_if(
 
 std::shared_ptr<Vruta::SoundRoutine> BufferPipeline::dispatch_branch_async(BranchInfo& branch, uint64_t)
 {
-    if (!m_scheduler)
+    if (m_scheduler.expired())
         return nullptr;
 
     branch.pipeline->begin_run(true);
@@ -34,7 +32,7 @@ std::shared_ptr<Vruta::SoundRoutine> BufferPipeline::dispatch_branch_async(Branc
     auto branch_routine = branch.pipeline->execute_internal(1, branch.samples_per_operation);
 
     auto task = std::make_shared<Vruta::SoundRoutine>(std::move(branch_routine));
-    m_scheduler->add_task(task);
+    branch.pipeline->launch(task);
 
     m_branch_tasks.push_back(task);
 
@@ -43,14 +41,14 @@ std::shared_ptr<Vruta::SoundRoutine> BufferPipeline::dispatch_branch_async(Branc
 
 std::shared_ptr<Vruta::GraphicsRoutine> BufferPipeline::dispatch_frame_branch(BranchInfo& branch)
 {
-    if (!m_scheduler)
+    if (m_scheduler.expired())
         return nullptr;
 
     branch.pipeline->begin_run(true);
 
     auto task = std::make_shared<Vruta::GraphicsRoutine>(
         branch.pipeline->execute_frame_internal(1, branch.samples_per_operation));
-    m_scheduler->add_task(task);
+    branch.pipeline->launch(task);
 
     m_branch_tasks.push_back(task);
 

@@ -2,6 +2,7 @@
 
 #include "Awaiters/GetPromise.hpp"
 #include "Awaiters/NetworkAwaiter.hpp"
+#include "Listeners.hpp"
 
 #include "MayaFlux/Vruta/Event.hpp"
 
@@ -12,6 +13,7 @@ Vruta::Event message_received(
     std::function<void(const Core::NetworkMessage&)> callback)
 {
     auto& promise = co_await GetEventPromise { source };
+    promise.set_state(SignalListener { .source = source, .type = typeid(Core::NetworkMessage), .chooses = false });
 
     while (true) {
         if (promise.should_terminate) {
@@ -31,6 +33,7 @@ Vruta::Event message_received(
     std::function<void(const Core::NetworkMessage&)> callback)
 {
     auto& promise = co_await GetEventPromise { source };
+    promise.set_state(SignalListener { .source = source, .type = typeid(Core::NetworkMessage), .chooses = true });
 
     while (true) {
         if (promise.should_terminate) {

@@ -19,9 +19,8 @@ bool NetworkAwaiter::await_ready()
     return false;
 }
 
-void NetworkAwaiter::await_suspend(std::coroutine_handle<> handle)
+void NetworkAwaiter::suspend()
 {
-    m_handle = handle;
     m_is_suspended = true;
     m_source.register_waiter(this);
 
@@ -29,7 +28,7 @@ void NetworkAwaiter::await_suspend(std::coroutine_handle<> handle)
         m_source.unregister_waiter(this);
         m_result = std::move(*msg);
         m_is_suspended = false;
-        m_handle.resume();
+        resume();
     }
 }
 
@@ -43,7 +42,7 @@ void NetworkAwaiter::deliver(const Core::NetworkMessage& message)
 {
     m_result = message;
     m_is_suspended = false;
-    m_handle.resume();
+    resume();
 }
 
 } // namespace MayaFlux::Kriya

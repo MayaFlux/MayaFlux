@@ -127,12 +127,6 @@ void ModalNetwork::refresh_decay()
     }
 }
 
-void ModalNetwork::set_decay_multiplier(double multiplier)
-{
-    m_controls.decay.settle();
-    apply_decay_multiplier(multiplier);
-}
-
 void ModalNetwork::apply_decay_multiplier(double multiplier)
 {
     multiplier = std::max(0.01, multiplier);
@@ -178,12 +172,6 @@ void ModalNetwork::reset()
 //-----------------------------------------------------------------------------
 // Exciter System
 //-----------------------------------------------------------------------------
-
-void ModalNetwork::set_exciter_duration(double seconds)
-{
-    m_controls.exciter_duration.settle();
-    m_exciter_duration = std::max(0.001, seconds);
-}
 
 void ModalNetwork::set_exciter_type(ExciterType type)
 {
@@ -635,12 +623,6 @@ void ModalNetwork::damp(double damping_factor)
     }
 }
 
-void ModalNetwork::set_fundamental(double frequency)
-{
-    m_controls.frequency.settle();
-    apply_fundamental(frequency);
-}
-
 void ModalNetwork::apply_fundamental(double frequency)
 {
     m_fundamental = frequency;
@@ -722,6 +704,22 @@ std::optional<std::span<const double>> ModalNetwork::get_node_audio_buffer(size_
     if (index >= m_node_buffers.size() || m_node_buffers[index].empty())
         return std::nullopt;
     return std::span<const double>(m_node_buffers[index]);
+}
+
+std::vector<NetworkFeed> ModalNetwork::get_feeds() const
+{
+    auto feeds = NodeNetwork::get_feeds();
+    if (m_exciter_node)
+        feeds.push_back({ .exciter = true, .node = m_exciter_node, .network = {}, .element = {} });
+    return feeds;
+}
+
+std::vector<NetworkLink> ModalNetwork::get_links() const
+{
+    std::vector<NetworkLink> links;
+    for (const auto& [mode_a, mode_b, strength] : m_couplings)
+        links.push_back({ .from = std::min(mode_a, mode_b), .to = std::max(mode_a, mode_b), .weight = strength });
+    return links;
 }
 
 } // namespace MayaFlux::Nodes::Network

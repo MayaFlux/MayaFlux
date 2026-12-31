@@ -11,12 +11,6 @@ namespace MayaFlux::Nexus {
 
 namespace {
 
-    template <typename T>
-    std::shared_ptr<T> unowned(T& object)
-    {
-        return std::shared_ptr<T>(&object, [](T*) { });
-    }
-
     /** Holds a flag true for the length of a scope. */
     class Raised {
     public:
@@ -54,15 +48,6 @@ Fabric::Fabric(
     , m_buffers(std::move(buffer_manager))
     , m_index(Kinesis::make_spatial_index_3d(cell_size))
     , m_cell_size(cell_size)
-{
-}
-
-Fabric::Fabric(
-    Vruta::TaskScheduler& scheduler,
-    Vruta::EventManager& event_manager,
-    Buffers::BufferManager& buffer_manager,
-    float cell_size)
-    : Fabric(unowned(scheduler), unowned(event_manager), unowned(buffer_manager), cell_size)
 {
 }
 
@@ -587,7 +572,7 @@ void Fabric::schedule_commits(Vruta::TaskScheduler& scheduler, CommitTask& task,
     }
 
     task = { "nexus_commit_" + std::to_string(scheduler.get_next_task_id()), std::move(live) };
-    scheduler.add_task(routine, task.first, false);
+    scheduler.add_task(routine, { .name = task.first });
 }
 
 void Fabric::cancel_commits(Vruta::TaskScheduler& scheduler, CommitTask& task)

@@ -27,15 +27,6 @@ concept ControlHost = requires(H& host, const H& view, const typename H::Control
 
 namespace detail {
 
-    /** @brief Whether S is a ControlSnapshot, and of what. */
-    template <typename S>
-    struct IsControlSnapshot : std::false_type { };
-
-    template <typename T>
-    struct IsControlSnapshot<ControlSnapshot<T>> : std::true_type {
-        using value_type = T;
-    };
-
     /** @brief The value type of control<Member, T>: T, or what a ControlSnapshot holds when T is left out. */
     template <typename Slot, typename T>
     struct SlotValueType {
@@ -46,31 +37,6 @@ namespace detail {
     struct SlotValueType<ControlSnapshot<Held>, void> {
         using type = Held;
     };
-
-    template <typename T, typename Slot>
-    [[nodiscard]] std::optional<T> slot_value(const Slot& slot)
-    {
-        if constexpr (std::same_as<T, Slot>) {
-            return slot;
-        } else if constexpr (IsControlSnapshot<Slot>::value) {
-            const auto held = slot.value();
-            return held ? std::optional<T>(T(*held)) : std::nullopt;
-        } else {
-            if (!slot.has_value() || slot.width() != Slot(T {}).width())
-                return std::nullopt;
-            return slot.template value<T>();
-        }
-    }
-
-    template <typename Slot>
-    [[nodiscard]] bool bound_to_source(const Slot& slot)
-    {
-        if constexpr (requires { slot.sourced(); }) {
-            return slot.sourced();
-        } else {
-            return false;
-        }
-    }
 
     /** The controls of one host, copied once and read by every accessor of it. */
     template <typename Host>
@@ -144,84 +110,6 @@ namespace detail {
                 held->set(incoming);
             },
             std::move(name));
-    }
-
-    /**
-     * An accessor of a numeric slot whose value type nothing declares, typed by
-     * what the slot holds now.
-     */
-    template <typename Slot>
-    [[nodiscard]] Accessor untyped_slot(std::function<std::optional<Slot>()> read,
-        std::function<void(const Slot&)> write, std::string name)
-    {
-        const auto now = read();
-        const ControlType* type = now ? now->type() : nullptr;
-        const size_t width = now ? now->width() : 0;
-
-        const auto typed = [&]<typename T>(std::type_identity<T>) {
-            return Accessor::make<T>(
-                [read]() -> std::optional<T> {
-                    const auto slot = read();
-                    return slot ? slot_value<T>(*slot) : std::nullopt;
-                },
-                [read, write](const T& value) {
-                    const auto slot = read();
-                    if (slot && !bound_to_source(*slot))
-                        write(Slot(value));
-                },
-                name);
-        };
-
-        if (type && type->id == std::type_index(typeid(bool)))
-            return typed(std::type_identity<bool> {});
-
-        switch (width) {
-        case 1:
-            break;
-        case 2:
-            return typed(std::type_identity<glm::vec2> {});
-        case 3:
-            return typed(std::type_identity<glm::vec3> {});
-        case 4:
-            return typed(std::type_identity<glm::vec4> {});
-        default:
-            return Accessor::make<std::string>(
-                [read]() -> std::optional<std::string> {
-                    const auto slot = read();
-                    return slot && slot->has_value() ? std::optional(Reflect::control_text(*slot)) : std::nullopt;
-                },
-                {}, std::move(name));
-        }
-
-        Accessor out = typed(std::type_identity<double> {});
-        if (!type || !type->enumeration || type->names.empty())
-            return out;
-
-        const ControlType facts = *type;
-        out.facets.set(facts);
-        out.set_codec(
-            [read_number = out.as<double>()->read, facts] {
-                const auto value = read_number();
-                if (!value)
-                    return std::string {};
-                for (size_t i = 0; i < facts.values.size(); ++i) {
-                    if (facts.values[i] == *value)
-                        return std::string(facts.names[i]);
-                }
-                return value_text(*value);
-            },
-            [facts](std::string_view source) -> std::any {
-                for (size_t i = 0; i < facts.names.size(); ++i) {
-                    if (facts.names[i] == source)
-                        return facts.values[i];
-                }
-                double number {};
-                Reflect::TextError reason = Reflect::TextError::Invalid;
-                if (!Reflect::TextCodec<double>::decode(source, number, reason))
-                    return {};
-                return number;
-            });
-        return out;
     }
 
     template <typename Struct, typename Host, typename Project>

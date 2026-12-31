@@ -67,6 +67,7 @@ void NodeGraphManager::add_to_root(const std::shared_ptr<Node>& node,
 
     auto& root = get_root_node(token, channel);
     root.register_node(node);
+    mark_changed();
 }
 
 void NodeGraphManager::remove_from_root(const std::shared_ptr<Node>& node,
@@ -81,6 +82,7 @@ void NodeGraphManager::remove_from_root(const std::shared_ptr<Node>& node,
 
     auto& root = get_root_node(token, channel);
     root.unregister_node(node);
+    mark_changed();
 }
 
 const std::vector<std::shared_ptr<Node>>&
@@ -405,7 +407,13 @@ void NodeGraphManager::ensure_token_exists(ProcessingToken token, uint32_t num_c
 
 void NodeGraphManager::register_global(const std::shared_ptr<Node>& node)
 {
-    m_node_registry.insert(node);
+    m_node_registry.update([&node](auto& nodes) {
+        if (std::ranges::contains(nodes, node)) {
+            return false;
+        }
+        nodes.push_back(node);
+        return true;
+    });
 }
 
 void NodeGraphManager::set_channel_mask(const std::shared_ptr<Node>& node, uint32_t channel_id)
@@ -416,7 +424,7 @@ void NodeGraphManager::set_channel_mask(const std::shared_ptr<Node>& node, uint3
 
 void NodeGraphManager::unregister_global(const std::shared_ptr<Node>& node)
 {
-    m_node_registry.erase(node);
+    m_node_registry.update([&node](auto& nodes) { return std::erase(nodes, node) > 0; });
 }
 
 void NodeGraphManager::unset_channel_mask(const std::shared_ptr<Node>& node, uint32_t channel_id)
@@ -462,9 +470,16 @@ size_t NodeGraphManager::get_node_count(ProcessingToken token) const
     return count;
 }
 
+std::vector<std::shared_ptr<Node>> NodeGraphManager::get_registered_nodes() const
+{
+    const auto nodes = m_node_registry.read();
+    return nodes ? *nodes : std::vector<std::shared_ptr<Node>> {};
+}
+
 bool NodeGraphManager::is_node_registered(const std::shared_ptr<Node>& node)
 {
-    return m_node_registry.contains(node);
+    const auto nodes = m_node_registry.read();
+    return nodes && std::ranges::contains(*nodes, node);
 }
 
 //-----------------------------------------------------------------------------
@@ -511,6 +526,7 @@ void NodeGraphManager::add_network(const std::shared_ptr<Network::NodeNetwork>& 
             network->get_node_count(),
             static_cast<int>(network->get_output_mode()));
     }
+    mark_changed();
 }
 
 void NodeGraphManager::remove_network(const std::shared_ptr<Network::NodeNetwork>& network,
@@ -524,6 +540,7 @@ void NodeGraphManager::remove_network(const std::shared_ptr<Network::NodeNetwork
     drop(m_token_networks, token, network);
 
     unregister_network_global(network);
+    mark_changed();
 }
 
 std::vector<std::shared_ptr<Network::NodeNetwork>>
@@ -590,6 +607,7 @@ void NodeGraphManager::clear_networks(ProcessingToken token)
     for (auto* cell : { &m_audio_networks, &m_token_networks }) {
         cell->update([token](auto& lists) { return lists.erase(token) > 0; });
     }
+    mark_changed();
 }
 
 void NodeGraphManager::register_network_global(const std::shared_ptr<Network::NodeNetwork>& network)
@@ -640,18 +658,21 @@ NodeGraphManager::~NodeGraphManager()
     m_audio_networks.reset();
     m_token_networks.reset();
 
-    m_node_registry.clear();
+    m_node_registry.reset();
     m_network_registry.clear();
+    mark_changed();
 }
 
 void NodeGraphManager::update_routing_states_for_cycle(ProcessingToken token)
 {
     const auto rate = static_cast<double>(m_registered_sample_rate);
-    for (const auto& node : m_node_registry) {
-        if (!node->needs_channel_routing()) {
-            continue;
+    if (const auto nodes = m_node_registry.read()) {
+        for (const auto& node : *nodes) {
+            if (!node->needs_channel_routing()) {
+                continue;
+            }
+            update_routing_state(node->get_routing_state(), node->get_channel_mask(), m_registered_block_size, rate);
         }
-        update_routing_state(node->get_routing_state(), node->get_channel_mask(), m_registered_block_size, rate);
     }
 
     for (const auto& network : get_all_networks(token)) {
@@ -757,6 +778,7 @@ void NodeGraphManager::route_network_to_channels(
     }
 
     add_once(m_audio_networks, token, network);
+    mark_changed();
 }
 
 void NodeGraphManager::route_network_to_channels(
@@ -783,16 +805,18 @@ void NodeGraphManager::cleanup_completed_routing(ProcessingToken token)
 {
     std::vector<std::pair<std::shared_ptr<Node>, uint32_t>> nodes_to_remove;
 
-    for (const auto& node : m_node_registry) {
-        auto& state = node->get_routing_state();
-        if (state.phase != RoutingState::COMPLETED) {
-            continue;
-        }
-        const uint32_t channels = node->get_channel_mask();
-        const uint32_t left = settle_routing_state(state, channels);
-        for (uint32_t ch = 0; ch < MAX_CHANNEL_COUNT; ch++) {
-            if (((left & channels) >> ch) & 1U) {
-                nodes_to_remove.emplace_back(node, ch);
+    if (const auto nodes = m_node_registry.read()) {
+        for (const auto& node : *nodes) {
+            auto& state = node->get_routing_state();
+            if (state.phase != RoutingState::COMPLETED) {
+                continue;
+            }
+            const uint32_t channels = node->get_channel_mask();
+            const uint32_t left = settle_routing_state(state, channels);
+            for (uint32_t ch = 0; ch < MAX_CHANNEL_COUNT; ch++) {
+                if (((left & channels) >> ch) & 1U) {
+                    nodes_to_remove.emplace_back(node, ch);
+                }
             }
         }
     }
@@ -827,6 +851,7 @@ void NodeGraphManager::cleanup_completed_routing(ProcessingToken token)
         if (network->get_channel_mask() == 0) {
             drop(m_audio_networks, token, network);
             unregister_network_global(network);
+            mark_changed();
         }
     }
 }

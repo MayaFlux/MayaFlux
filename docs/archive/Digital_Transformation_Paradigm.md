@@ -496,10 +496,11 @@ co_await MultiRateDelay{samples: 512, frames: 1};  // Cross-domain sync
 // Temporal coordination with state memory
 auto evolving_process = [](auto scheduler) -> Vruta::SoundRoutine {
     auto& promise = co_await Kriya::GetAudioPromise{};
-    promise.set_state("phase", 0.0f);
+    struct Phase { float value = 0.0f; };
+    auto& state = promise.set_state(Phase{});
 
     while (!promise.should_terminate) {
-        float* phase = promise.get_state<float>("phase");
+        float* phase = &state.value;
         *phase += 0.01f;
 
         trigger_event_at(*phase);

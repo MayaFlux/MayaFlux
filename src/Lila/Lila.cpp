@@ -141,13 +141,23 @@ Status Lila::eval(const std::string& code)
 Status Lila::evaluate(const std::string& code, EvalOrigin origin)
 {
     const auto result = m_interpreter->eval(code);
+    return report(result.success, result.error, code, origin);
+}
 
+Status Lila::eval_file(const std::string& path)
+{
+    const auto result = m_interpreter->eval_file(path);
+    return report(result.success, result.error, "#include \"" + path + "\"", EvalOrigin::Local);
+}
+
+Status Lila::report(bool success, const std::string& error, const std::string& code, EvalOrigin origin)
+{
     if (const auto observers = m_observers->cell.read()) {
         const EvalReport report {
             .origin = origin,
-            .ok = result.success,
+            .ok = success,
             .code = code,
-            .reason = result.success ? std::string_view {} : std::string_view(result.error),
+            .reason = success ? std::string_view {} : std::string_view(error),
         };
 
         for (const auto& entry : *observers) {
@@ -161,8 +171,8 @@ Status Lila::evaluate(const std::string& code, EvalOrigin origin)
         }
     }
 
-    if (!result.success) {
-        return refuse(result.error);
+    if (!success) {
+        return refuse(error);
     }
     return {};
 }

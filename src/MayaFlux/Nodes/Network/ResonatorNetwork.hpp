@@ -349,18 +349,6 @@ public:
     //-------------------------------------------------------------------------
 
     /**
-     * @brief Set centre frequency of all resonators uniformly
-     * @param frequency New centre frequency in Hz
-     */
-    [[deprecated("use set({ .frequency = ... })")]] void set_all_frequencies(double frequency);
-
-    /**
-     * @brief Set Q factor of all resonators uniformly
-     * @param q New quality factor
-     */
-    [[deprecated("use set({ .q = ... })")]] void set_all_q(double q);
-
-    /**
      * @brief Apply a FormantPreset to the current network
      * @param preset Target vowel/formant configuration
      *
@@ -396,6 +384,7 @@ public:
      * frequency/Q/gain entries keyed as "resonator_N_freq" etc.
      */
     [[nodiscard]] std::unordered_map<std::string, std::string> get_metadata() const override;
+    [[nodiscard]] std::vector<NetworkFeed> get_feeds() const override;
 
 private:
     //-------------------------------------------------------------------------
@@ -489,6 +478,8 @@ private:
 
     std::vector<ParameterMapping> m_parameter_mappings;
 };
+
+MF_DESCRIBE(ResonatorNetwork::ResonatorNode)
 
 } // namespace MayaFlux::Nodes::Network
 #include "ResonatorNetwork.describe.hpp"

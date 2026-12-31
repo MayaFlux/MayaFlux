@@ -433,6 +433,12 @@ Result<void> eval_file(const std::filesystem::path& path)
         return refuse("path cannot be included: " + file);
     }
 
+    if (const auto instance = running_instance()) {
+        if (auto evaluated = instance->eval_file(file); !evaluated) {
+            return refuse(std::string(evaluated.error()));
+        }
+        return {};
+    }
     return eval("#include \"" + file + "\"");
 }
 

@@ -146,6 +146,7 @@ void ComputeMeshBuffer::setup_rendering(const RenderConfig& config)
 
     get_processing_chain()->add_final_processor(
         m_render_processor, shared_from_this());
+    set_default_render_config(resolved);
 
     MF_INFO(Journal::Component::Buffers, Journal::Context::Init,
         "ComputeMeshBuffer: rendering configured ({}textured)",

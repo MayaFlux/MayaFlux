@@ -44,6 +44,7 @@ std::shared_ptr<Kriya::SamplingPipeline> create_sampler(
 
     auto sampler = std::make_shared<Kriya::SamplingPipeline>(
         std::move(stream), mgr, sched, channel, buf_size);
+    sampler->keep_while_playing();
 
     if (max_dur_ms > 0) {
         sampler->build_for(max_dur_ms);
@@ -67,6 +68,7 @@ std::shared_ptr<Kriya::SamplingPipeline> create_sampler_from_stream(
 
     auto sampler = std::make_shared<Kriya::SamplingPipeline>(
         std::move(stream), mgr, sched, channel, buf_size);
+    sampler->keep_while_playing();
 
     if (max_dur_ms > 0) {
         sampler->build_for(max_dur_ms);
@@ -173,24 +175,37 @@ Kriya::TapSetBuilder create_tap_set_from_stream(
         std::move(stream), *get_buffer_manager(), get_scheduler(), Config::get_buffer_size());
 }
 
+namespace {
+
+    template <typename Source>
+    std::shared_ptr<Kriya::Earshot> running_earshot(const std::shared_ptr<Buffers::BufferManager>& manager,
+        const std::shared_ptr<Vruta::TaskScheduler>& scheduler, const Source& source)
+    {
+        auto earshot = std::make_shared<Kriya::Earshot>(manager, scheduler, source);
+        earshot->pipeline().runs_for(earshot);
+        return earshot;
+    }
+
+} // namespace
+
 std::shared_ptr<Kriya::Earshot> create_earshot(uint32_t input_channel)
 {
-    return std::make_shared<Kriya::Earshot>(get_buffer_manager(), get_scheduler(), input_channel);
+    return running_earshot(get_buffer_manager(), get_scheduler(), input_channel);
 }
 
 std::shared_ptr<Kriya::Earshot> create_earshot(const std::shared_ptr<Buffers::AudioBuffer>& source)
 {
-    return std::make_shared<Kriya::Earshot>(get_buffer_manager(), get_scheduler(), source);
+    return running_earshot(get_buffer_manager(), get_scheduler(), source);
 }
 
 std::shared_ptr<Kriya::Earshot> create_earshot(const std::vector<uint32_t>& input_channels)
 {
-    return std::make_shared<Kriya::Earshot>(get_buffer_manager(), get_scheduler(), input_channels);
+    return running_earshot(get_buffer_manager(), get_scheduler(), input_channels);
 }
 
 std::shared_ptr<Kriya::Earshot> create_earshot(const std::vector<std::shared_ptr<Buffers::AudioBuffer>>& sources)
 {
-    return std::make_shared<Kriya::Earshot>(get_buffer_manager(), get_scheduler(), sources);
+    return running_earshot(get_buffer_manager(), get_scheduler(), sources);
 }
 
 Kriya::ChimeraBuilder create_chimera(std::shared_ptr<Buffers::TextureArrayBuffer> buffer)

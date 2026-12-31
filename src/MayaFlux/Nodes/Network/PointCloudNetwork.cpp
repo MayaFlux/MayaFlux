@@ -298,36 +298,6 @@ void PointCloudNetwork::update_vertex([[maybe_unused]] size_t index, [[maybe_unu
         "update_vertex is not supported; use get_vertices/set_vertices");
 }
 
-void PointCloudNetwork::set_connection_radius(float radius)
-{
-    set({ .connection_radius = radius });
-}
-
-void PointCloudNetwork::set_k_neighbors(size_t k)
-{
-    set({ .k_neighbors = static_cast<double>(k) });
-}
-
-void PointCloudNetwork::set_line_thickness(float thickness)
-{
-    set({ .line_thickness = thickness });
-}
-
-void PointCloudNetwork::set_line_color(const glm::vec4& color)
-{
-    set({ .line_color = color });
-}
-
-void PointCloudNetwork::set_samples_per_segment(size_t samples)
-{
-    set({ .samples_per_segment = static_cast<double>(samples) });
-}
-
-void PointCloudNetwork::set_tension(double tension)
-{
-    set({ .tension = tension });
-}
-
 void PointCloudNetwork::apply_controls()
 {
     auto* topology = dynamic_cast<TopologyOperator*>(m_operator.get());
@@ -502,6 +472,28 @@ std::shared_ptr<PointCloudNetwork> make_point_cloud_network(
         held->initialize(fill(std::type_identity<PointVertex> {}));
     }
     return network;
+}
+
+void PointCloudNetwork::read_controls(PointCloudControls& controls) const
+{
+    const auto show = [](Control& control, const Control& actual) {
+        if (!control.has_value() && !control.sourced() && actual.has_value())
+            control = actual;
+    };
+    if (const auto* topology = dynamic_cast<const TopologyOperator*>(m_operator.get())) {
+        const auto actual = topology->get();
+        show(controls.line_color, actual.line_color);
+        show(controls.connection_radius, actual.connection_radius);
+        show(controls.k_neighbors, actual.k_neighbors);
+        show(controls.line_thickness, actual.line_thickness);
+        show(controls.samples_per_segment, actual.samples_per_segment);
+    } else if (const auto* path = dynamic_cast<const PathOperator*>(m_operator.get())) {
+        const auto actual = path->get();
+        show(controls.line_color, actual.color);
+        show(controls.line_thickness, actual.thickness);
+        show(controls.samples_per_segment, actual.samples_per_segment);
+        show(controls.tension, actual.tension);
+    }
 }
 
 } // namespace MayaFlux::Nodes::Network

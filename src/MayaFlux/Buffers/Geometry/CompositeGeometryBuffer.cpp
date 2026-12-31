@@ -157,13 +157,6 @@ void CompositeGeometryBuffer::add_geometry(
         name, static_cast<int>(topology), resolved.vertex_shader, resolved.fragment_shader);
 }
 
-void CompositeGeometryBuffer::setup_rendering(const RenderConfig& /*config*/)
-{
-    MF_WARN(Journal::Component::Buffers, Journal::Context::Init,
-        "setup_rendering() is deprecated for CompositeGeometryBuffer. "
-        "Use add_geometry() with RenderConfig instead.");
-}
-
 size_t CompositeGeometryBuffer::calculate_initial_size(size_t requested_capacity)
 {
     constexpr size_t MIN_SIZE = 1024;

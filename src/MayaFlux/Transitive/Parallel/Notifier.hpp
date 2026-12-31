@@ -1,8 +1,54 @@
 #pragma once
 
+#ifndef MAYAFLUX_PLATFORM_WINDOWS
 #include <semaphore>
+#endif
 
 namespace MayaFlux::Parallel {
+
+#ifdef MAYAFLUX_PLATFORM_WINDOWS
+namespace Detail {
+
+    /**
+     * @brief The part of std::binary_semaphore that Notifier uses, on Windows.
+     *
+     * Waits on an event and a high resolution timer together, so a timed wait
+     * ends at its deadline and not on the system tick.
+     */
+    class MAYAFLUX_ARENA_API Gate {
+    public:
+        Gate() noexcept;
+        ~Gate();
+
+        Gate(const Gate&) = delete;
+        Gate& operator=(const Gate&) = delete;
+        Gate(Gate&&) = delete;
+        Gate& operator=(Gate&&) = delete;
+
+        void release() noexcept;
+        void acquire() noexcept;
+
+        template <typename Rep, typename Period>
+        [[nodiscard]] bool try_acquire_for(const std::chrono::duration<Rep, Period>& timeout) noexcept
+        {
+            return try_acquire_within(std::chrono::ceil<std::chrono::nanoseconds>(timeout));
+        }
+
+        template <typename Clock, typename Duration>
+        [[nodiscard]] bool try_acquire_until(const std::chrono::time_point<Clock, Duration>& deadline) noexcept
+        {
+            return try_acquire_for(deadline - Clock::now());
+        }
+
+    private:
+        [[nodiscard]] bool try_acquire_within(std::chrono::nanoseconds timeout) noexcept;
+
+        void* m_event;
+        void* m_timer;
+    };
+
+}
+#endif
 
 /**
  * @class Notifier
@@ -14,7 +60,13 @@ namespace MayaFlux::Parallel {
  * with nothing to find; the caller re-checks its own state.
  *
  * One thread waits. Stopping a waiter is the caller's job: register
- * notify() as a std::stop_callback on its stop token.
+ * notify() as a std::stop_callback on its stop token. The notifier must outlive
+ * the waiting thread, so declare it before a std::jthread that waits on it.
+ *
+ * On Windows the wait is Detail::Gate, compiled into MayaFluxArena, because a
+ * timed std::binary_semaphore there ends on the system tick. Elsewhere it is
+ * the semaphore. Once the standard library keeps a short deadline on Windows,
+ * Gate goes and this returns to Transitive_Free.
  *
  * @code{.cpp}
  * Parallel::Notifier wake;
@@ -77,7 +129,11 @@ public:
     }
 
 private:
+#ifdef MAYAFLUX_PLATFORM_WINDOWS
+    Detail::Gate m_gate;
+#else
     std::binary_semaphore m_gate { 0 };
+#endif
     std::atomic<bool> m_pending { false };
 };
 

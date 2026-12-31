@@ -4,30 +4,14 @@ namespace MayaFlux::Kriya {
 
 void SampleDelay::await_suspend(std::coroutine_handle<promise_handle> h) noexcept
 {
-    if constexpr (std::is_same_v<promise_handle, Vruta::audio_promise>) {
-        h.promise().next_sample += samples_to_wait;
-        h.promise().active_delay_context = Vruta::DelayContext::SAMPLE_BASED;
-    } else {
-        if constexpr (requires { h.promise().domain_mismatch_error("", ""); }) {
-            h.promise().domain_mismatch_error("SampleDelay",
-                "This awaitable is not compatible with the current coroutine promise type.");
-        }
-    }
+    h.promise().next_sample += samples_to_wait;
+    h.promise().active_delay_context = Vruta::DelayContext::SAMPLE_BASED;
 }
 
 void FrameDelay::await_suspend(std::coroutine_handle<Vruta::graphics_promise> h) noexcept
 {
-    if constexpr (std::is_same_v<promise_handle, Vruta::graphics_promise>) {
-        if constexpr (requires { h.promise().next_frame; }) {
-            h.promise().next_frame += frames_to_wait;
-            h.promise().active_delay_context = Vruta::DelayContext::FRAME_BASED;
-        }
-    } else {
-        if constexpr (requires { h.promise().domain_mismatch_error("", ""); }) {
-            h.promise().domain_mismatch_error("FrameDelay",
-                "This awaitable is not compatible with the current coroutine promise type.");
-        }
-    }
+    h.promise().next_frame += frames_to_wait;
+    h.promise().active_delay_context = Vruta::DelayContext::FRAME_BASED;
 }
 
 void MultiRateDelay::await_suspend(std::coroutine_handle<Vruta::cross_promise> h) noexcept

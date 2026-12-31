@@ -224,18 +224,6 @@ public:
         return quantity_value<Kinesis::AABB3D>(m_controls.bounds);
     }
 
-    /** @brief Set or replace the box. */
-    [[deprecated("use set({ .bounds = ... })")]] void set_bounds(const Kinesis::AABB3D& bounds)
-    {
-        m_controls.bounds.assign(Quantity(bounds));
-    }
-
-    /** @brief Remove the box, leaving the predicate. */
-    [[deprecated("use set({ .bounds = Quantity::unset() })")]] void clear_bounds()
-    {
-        m_controls.bounds.assign(Quantity::unset());
-    }
-
     /** @brief The containment predicate, empty for a box-only Expanse. */
     [[nodiscard]] const ContainsFn& contains_fn() const { return m_contains; }
 

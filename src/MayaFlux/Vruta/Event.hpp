@@ -62,9 +62,8 @@ public:
     /**
      * @brief Destructor
      *
-     * Destroys the Event routine and releases its reference to the
-     * underlying coroutine. If this is the last reference, the
-     * coroutine frame is destroyed.
+     * Destroys the coroutine. A handler that releases its own Event finishes
+     * the step it is in first.
      */
     virtual ~Event();
 
@@ -129,102 +128,40 @@ public:
     }
 
     /**
-     * @brief Updates multiple named parameters in the coroutine's state
-     * @param args Variable number of key-value pairs to update
-     *
-     * Provides a convenient way to update multiple state values at once.
-     * This is useful for configuring a coroutine before or during execution.
-     *
-     * Example:
-     * ```cpp
-     * routine.update_params("duration", 2.0f, "amplitude", 0.8f);
-     * ```
+     * @brief Keep a struct with this coroutine, one of each type, as set_state() of its promise does.
+     * @return The struct kept, valid as long as the coroutine, or null when there is no coroutine.
      */
-    template <typename... Args>
-    inline void update_params(Args... args)
+    template <typename T>
+        requires std::is_class_v<T>
+    T* set_state(T value)
     {
-        update_params_impl(std::forward<Args>(args)...);
+        auto* kept = states();
+        return kept ? &kept->set(std::move(value)) : nullptr;
     }
 
     /**
-     * @brief Sets a named state value in the coroutine
-     * @param key Name of the state value
-     * @param value Value to store
+     * @brief The struct of a type that this coroutine keeps, or null when it keeps none.
      *
-     * Stores a value in the coroutine's state dictionary under the given key.
-     * This allows the coroutine to maintain state between suspensions and
-     * enables external code to influence the coroutine's behavior.
+     * Valid as long as the coroutine.
      */
     template <typename T>
-    inline void set_state(const std::string& key, T value)
+        requires std::is_class_v<T>
+    [[nodiscard]] T* get_state() const
     {
-        set_state_impl(key, std::move(value));
+        const auto* kept = states();
+        return kept ? kept->template get<T>() : nullptr;
     }
 
-    /**
-     * @brief Gets a named state value from the coroutine
-     * @param key Name of the state value to retrieve
-     * @return Pointer to the stored value, or nullptr if not found
-     *
-     * Retrieves a previously stored value from the coroutine's state
-     * dictionary. Returns nullptr if the key doesn't exist or the
-     * stored type doesn't match the requested type.
-     */
-    template <typename T>
-    inline T* get_state(const std::string& key)
-    {
-        return get_state_impl<T>(key);
-    }
+    /** @brief The members of each struct with MF_DESCRIBE that this coroutine keeps, to show or edit. */
+    [[nodiscard]] std::vector<AccessorTree> described_states() const;
 
 protected:
-    virtual void set_state_impl(const std::string& key, std::any value);
-
-    virtual void* get_state_impl_raw(const std::string& key);
-
-    /**
-     * @brief Implementation helper for get_state
-     * @param key Name of the state value to retrieve
-     * @return Pointer to the stored value, or nullptr if not found or type mismatch
-     */
-    template <typename T>
-    T* get_state_impl(const std::string& key)
-    {
-        void* raw_ptr = get_state_impl_raw(key);
-        if (!raw_ptr)
-            return nullptr;
-
-        try {
-            return std::any_cast<T>(static_cast<std::any*>(raw_ptr));
-        } catch (const std::bad_any_cast&) {
-            return nullptr;
-        }
-    }
-
-    /**
-     * brief Implementation helper for update_params
-     */
-    virtual void update_params_impl() { }
-
-    /**
-     * @brief Implementation helper for update_params
-     * @param promise The promise object to update
-     * @param key Name of the state value
-     * @param value Value to store
-     * @param args Remaining key-value pairs to process
-     *
-     * Recursive template function that processes each key-value pair
-     * in the update_params variadic argument list.
-     */
-    template <typename T, typename... Args>
-    void update_params_impl(const std::string& key, T value, Args... args)
-    {
-        set_state(key, std::move(value));
-        if constexpr (sizeof...(args) > 0) {
-            update_params_impl(std::forward<Args>(args)...);
-        }
-    }
+    /** @brief What the promise keeps, or null when there is no coroutine. */
+    [[nodiscard]] RoutineStates* states() const { return m_handle ? &m_handle.promise().states : nullptr; }
 
 private:
+    void release() noexcept;
+
     std::coroutine_handle<promise_type> m_handle;
 };
 
