@@ -3,6 +3,8 @@
 #include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Transitive/Reflect/EnumReflect.hpp"
 
+#include <stop_token>
+
 namespace MayaFlux::Nodes::Network {
 
 namespace Acoustics = Kinesis::Acoustics;
