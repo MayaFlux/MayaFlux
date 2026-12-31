@@ -386,6 +386,27 @@ namespace {
             return found ? parts_of(found->name) : std::nullopt;
         }
 
+        /** A tensor that may be complex, then with its parts as one more axis, and how many axes it has apart from that. */
+        struct Either {
+            Held of {};
+            bool complex { false };
+
+            [[nodiscard]] size_t rank() const { return of.shape.size() - (complex ? 1 : 0); }
+        };
+
+        [[nodiscard]] Either either(Arguments& arguments) const
+        {
+            auto both = parts(arguments, "self");
+            const bool complex = both.has_value();
+            return { .of = complex ? std::move(*both) : input(arguments, "self"), .complex = complex };
+        }
+
+        void give_as(const Either& like, const ExportedNode& node, Held out)
+        {
+            out.complex = like.complex;
+            give(node, std::move(out));
+        }
+
         void give_complex(const ExportedNode& node, Held parts)
         {
             parts.complex = true;
@@ -962,10 +983,10 @@ namespace {
 
         void transpose(const ExportedNode& node, Arguments& arguments)
         {
-            const Held of = input(arguments, "self");
-            Order axes = counted(of.shape.size());
-            std::swap(axes[axis_of(arguments.whole("dim0", 0), axes.size())], axes[axis_of(arguments.whole("dim1", 0), axes.size())]);
-            give(node, moved(of, axes));
+            const Either from = either(arguments);
+            Order axes = counted(from.of.shape.size());
+            std::swap(axes[axis_of(arguments.whole("dim0", 0), from.rank())], axes[axis_of(arguments.whole("dim1", 0), from.rank())]);
+            give_as(from, node, moved(from.of, axes));
         }
 
         /** A matrix with its two axes swapped. A tensor of one axis or none stays as it is. */
@@ -977,12 +998,15 @@ namespace {
 
         void permute(const ExportedNode& node, Arguments& arguments)
         {
-            const Held of = input(arguments, "self");
+            const Either from = either(arguments);
             Order axes;
-            for (const int64_t axis : arguments.each("dims", of.shape.size(), 0)) {
-                axes.push_back(axis_of(axis, of.shape.size()));
+            for (const int64_t axis : arguments.each("dims", from.rank(), 0)) {
+                axes.push_back(axis_of(axis, from.rank()));
             }
-            give(node, moved(of, axes));
+            if (from.complex) {
+                axes.push_back(from.rank());
+            }
+            give_as(from, node, moved(from.of, axes));
         }
 
         void view(const ExportedNode& node, Arguments& arguments)
@@ -1002,23 +1026,27 @@ namespace {
         /** Every operator that joins, splits, adds or drops axes, its result's shape being in the file. */
         void reshape(const ExportedNode& node, Arguments& arguments)
         {
-            const Held of = input(arguments, "self");
+            const Either from = either(arguments);
+            const Held& of = from.of;
             arguments.ignore({ "start_dim", "end_dim", "dim" });
             Extents shape = shape_of(node.results.at(0));
+            if (from.complex) {
+                shape.push_back({ .size = 2 });
+            }
             std::vector<Said> said(shape.size(), Said::Follows);
             if (const auto* sizes = arguments.as<std::vector<ExportedInt>>("sizes")) {
-                const size_t axis = axis_of(arguments.whole("dim", 0), of.shape.size());
+                const size_t axis = axis_of(arguments.whole("dim", 0), from.rank());
                 for (size_t i = 0; i < sizes->size(); ++i) {
                     said[axis + i] = (*sizes)[i].value == -1 || !(*sizes)[i].name.empty() ? Said::Follows : Said::Written;
                 }
             }
-            give(node, viewed(of, std::move(shape), said));
+            give_as(from, node, viewed(of, std::move(shape), said));
         }
 
         void expand(const ExportedNode& node, Arguments& arguments)
         {
             const Held of = input(arguments, "self");
-            arguments.ignore({ "size", "implicit" });
+            arguments.ignore({ "size", "implicit", "other" });
             const Extents shape = shape_of(node.results.at(0));
             if (sizes_of(shape) == sizes_of(of.shape)) {
                 give(node, of);
@@ -1041,26 +1069,29 @@ namespace {
 
         void select(const ExportedNode& node, Arguments& arguments)
         {
-            const Held of = input(arguments, "self");
-            const size_t axis = axis_of(arguments.whole("dim", 0), of.shape.size());
+            const Either from = either(arguments);
+            const Held& of = from.of;
+            const size_t axis = axis_of(arguments.whole("dim", 0), from.rank());
             int64_t index = arguments.whole("index", 0);
             const Extent extent = of.shape[axis];
             if (extent.free) {
                 if (index < 0) {
-                    throw Unsupported("it counts from the end of an axis whose length may vary");
+                    give_as(from, node, without(run_of(live(of), axis, Slice { .first = narrow(static_cast<uint64_t>(-index)), .count = 1, .from_end = true }, { .size = 1 }), axis));
+                    return;
                 }
                 if (index > 0) {
                     length_is_written();
                 }
             }
             index += index < 0 ? static_cast<int64_t>(extent.size) : 0;
-            give(node, without(cut(of, axis, static_cast<uint64_t>(index), 1), axis));
+            give_as(from, node, without(cut(of, axis, static_cast<uint64_t>(index), 1), axis));
         }
 
         void slice(const ExportedNode& node, Arguments& arguments)
         {
-            const Held of = input(arguments, "self");
-            const size_t axis = axis_of(arguments.whole("dim", 0), of.shape.size());
+            const Either from = either(arguments);
+            const Held& of = from.of;
+            const size_t axis = axis_of(arguments.whole("dim", 0), from.rank());
             const Extent extent = of.shape[axis];
             const auto size = static_cast<int64_t>(extent.size);
             if (arguments.whole("step", 1) != 1) {
@@ -1079,13 +1110,14 @@ namespace {
                     } else if (first != 0) {
                         throw Unsupported("where it ends depends on the length of the input, and it does not begin at 0");
                     } else {
-                        give(node, cut_like(of, axis, named));
+                        give_as(from, node, cut_like(of, axis, named));
                         return;
                     }
                 }
             }
             if (extent.free && (first < 0 || end < 0)) {
-                throw Unsupported("it counts from the end of an axis whose length may vary");
+                give_as(from, node, cut_from_end(of, axis, first, end));
+                return;
             }
             if (extent.free && end != std::numeric_limits<int64_t>::max()) {
                 length_is_written();
@@ -1096,7 +1128,31 @@ namespace {
             if (end <= first) {
                 throw Unsupported("it takes nothing");
             }
-            give(node, cut(of, axis, static_cast<uint64_t>(first), rest ? 0 : static_cast<uint64_t>(end - first)));
+            give_as(from, node, cut(of, axis, static_cast<uint64_t>(first), rest ? 0 : static_cast<uint64_t>(end - first)));
+        }
+
+        /** A run of an axis whose length may vary, where its start or its end, or both, are counted from the end. */
+        [[nodiscard]] Held cut_from_end(const Held& of, size_t axis, int64_t first, int64_t end)
+        {
+            const Extent extent = of.shape[axis];
+            const auto size = static_cast<int64_t>(extent.size);
+            Slice layer { .first = narrow(static_cast<uint64_t>(std::abs(first))), .from_end = first < 0 };
+            Extent taken {};
+            if (first >= 0) {
+                layer.leave = narrow(static_cast<uint64_t>(-end));
+                taken = { .size = static_cast<uint64_t>(std::max<int64_t>(size + end - first, 0)), .free = true };
+            } else if (end == std::numeric_limits<int64_t>::max()) {
+                taken = { .size = static_cast<uint64_t>(-first) };
+            } else if (end < 0) {
+                layer.count = narrow(static_cast<uint64_t>(std::max<int64_t>(end - first, 0)));
+                taken = { .size = layer.count };
+            } else {
+                throw Unsupported("it begins from the end of an axis whose length may vary and ends from its start");
+            }
+            if (taken.size == 0 || -first > size) {
+                throw Unsupported("it takes nothing, or more than its example has");
+            }
+            return run_of(live(of), axis, layer, taken);
         }
 
         /** chunk and split: the results lie one after another along an axis, with the sizes the file gives. */
@@ -1229,6 +1285,17 @@ namespace {
             const Held root = mapped(input(arguments, "self"), Map { .function = Activation::Sqrt });
             give(node, mapped(root, Map { .function = Activation::Power, .first = -1.0F }));
         }
+
+        /** A logarithm to another base than e, of the input with a number added to it. */
+        void logarithm(const ExportedNode& node, Arguments& arguments, float shift, double base)
+        {
+            const Held natural = mapped(input(arguments, "self"), Map { .function = Activation::Log, .shift = shift });
+            give(node, base == std::numbers::e ? natural : mapped(natural, Map { .scale = static_cast<float>(1.0 / std::log(base)) }));
+        }
+
+        void log_ten(const ExportedNode& node, Arguments& arguments) { logarithm(node, arguments, 0.0F, 10.0); }
+        void log_two(const ExportedNode& node, Arguments& arguments) { logarithm(node, arguments, 0.0F, 2.0); }
+        void log_next(const ExportedNode& node, Arguments& arguments) { logarithm(node, arguments, 1.0F, std::numbers::e); }
 
         void negate(const ExportedNode& node, Arguments& arguments)
         {
@@ -1629,6 +1696,92 @@ namespace {
         }
 
         /**
+         * A sum of products named by letters, over one tensor or two. Letters in both and in the result are batches,
+         * those in both alone are summed over as a product of matrices, and those in one alone are summed first.
+         */
+        void einsum(const ExportedNode& node, Arguments& arguments)
+        {
+            arguments.ignore({ "path" });
+            const auto* equation = arguments.as<std::string>("equation");
+            const auto* names = arguments.as<std::vector<ExportedName>>("tensors");
+            std::string text;
+            std::ranges::copy_if(*equation, std::back_inserter(text), [](char c) { return c != ' '; });
+            const size_t arrow = text.find("->");
+            if (arrow == std::string::npos || text.find('.') != std::string::npos || names->empty() || names->size() > 2) {
+                throw Unsupported("it names its axes by an ellipsis, does not name its result, or takes more than two tensors");
+            }
+            const std::string result = text.substr(arrow + 2);
+            const std::string taken = text.substr(0, arrow);
+            const size_t comma = taken.find(',');
+            std::string left = taken.substr(0, comma);
+            Held a = held(names->front().name);
+            if (names->size() == 1) {
+                a = summed(std::move(a), left, result);
+                give(node, relettered(a, left, result));
+                return;
+            }
+            std::string right = taken.substr(comma + 1);
+            Held b = held(names->back().name);
+            a = summed(std::move(a), left, right + result);
+            b = summed(std::move(b), right, left + result);
+
+            std::string batch;
+            std::string inner;
+            std::string rows;
+            std::string columns;
+            for (const char c : left) {
+                (right.contains(c) ? (result.contains(c) ? batch : inner) : rows) += c;
+            }
+            std::ranges::copy_if(right, std::back_inserter(columns), [&](char c) { return !left.contains(c); });
+            const auto extents = [](const Held& of, const std::string& letters, const std::string& wanted) {
+                Extents out;
+                std::ranges::transform(wanted, std::back_inserter(out), [&](char c) { return of.shape[letters.find(c)]; });
+                return out;
+            };
+            const Extents batches = extents(a, left, batch);
+            const Extents down = extents(a, left, rows);
+            const Extents across = extents(b, right, columns);
+            const auto matrix = [&](const Held& of, const std::string& letters, const std::string& first, const std::string& second) {
+                Extents shape = batches;
+                shape.push_back(joined(extents(of, letters, first), 0, first.size()));
+                shape.push_back(joined(extents(of, letters, second), 0, second.size()));
+                return viewed(relettered(of, letters, batch + first + second), shape);
+            };
+            Held out = product(matrix(a, left, rows, inner), matrix(b, right, inner, columns));
+            Extents shape = batches;
+            shape.insert(shape.end(), down.begin(), down.end());
+            shape.insert(shape.end(), across.begin(), across.end());
+            give(node, relettered(viewed(std::move(out), shape), batch + rows + columns, result));
+        }
+
+        /** The tensor summed over the axes whose letters are not among the others, which leave its letters too. */
+        [[nodiscard]] Held summed(Held of, std::string& letters, const std::string& others)
+        {
+            for (size_t axis = letters.size(); axis-- > 0;) {
+                if (letters.find(letters[axis]) != axis) {
+                    throw Unsupported("it names one axis of a tensor twice");
+                }
+                if (!others.contains(letters[axis])) {
+                    of = without(reduced(live(of), axis, Reduce {}), axis);
+                    letters.erase(axis, 1);
+                }
+            }
+            return of;
+        }
+
+        [[nodiscard]] static Held relettered(Held of, const std::string& letters, const std::string& wanted)
+        {
+            Order axes;
+            for (const char c : wanted) {
+                axes.push_back(letters.find(c));
+            }
+            if (axes.size() != letters.size() || std::ranges::contains(axes, std::string::npos)) {
+                throw Unsupported("its result names axes its tensors do not have");
+            }
+            return moved(std::move(of), axes);
+        }
+
+        /**
          * Rows of a with columns of b. A matrix known beforehand is a dense layer. Two computed ones are the product
          * of queries and keys, or the mixing of values, by which of the two finds the axes in the order they lie in.
          */
@@ -1878,6 +2031,23 @@ namespace {
             give(node, known(shape, std::move(values)));
         }
 
+        /** Numbers evenly apart from the first to the last, both taken. */
+        void linspace(const ExportedNode& node, Arguments& arguments)
+        {
+            arguments.ignore({ "dtype", "layout", "device", "pin_memory" });
+            const double first = arguments.number("start", 0.0);
+            const double last = arguments.number("end", 1.0);
+            const auto steps = arguments.whole("steps", 0);
+            if (steps < 1) {
+                throw Unsupported("it counts nothing");
+            }
+            std::vector<float> values(static_cast<size_t>(steps));
+            for (size_t i = 0; i < values.size(); ++i) {
+                values[i] = static_cast<float>(steps == 1 ? first : first + (last - first) * static_cast<double>(i) / static_cast<double>(steps - 1));
+            }
+            give(node, known({ { .size = values.size() } }, values));
+        }
+
         /** The part of the last two axes on and above a diagonal, or on and below it, and 0 elsewhere. */
         template <bool Upper>
         void triangle(const ExportedNode& node, Arguments& arguments)
@@ -2000,21 +2170,111 @@ namespace {
             give(node, spatial(node, of, m_model.graph.add(layer, { shaped(of, of.shape) })));
         }
 
-        template <bool Nearest>
+        /** How interpolate reads between elements. */
+        enum class Between : uint8_t {
+            Nearest,
+            Linear,
+            Cubic
+        };
+
+        /** interpolate over the last Axes axes, each on its own, by the kernel for planes where it does the same. */
+        template <Between How, size_t Axes>
         void resize(const ExportedNode& node, Arguments& arguments)
         {
-            const Held of = whole_batch(live(input(arguments, "input")), 4);
-            arguments.ignore({ "output_size", "scale_factors" });
-            if (arguments.flag("align_corners", false)) {
-                throw Unsupported("aligning corners is not supported");
-            }
+            Held of = input(arguments, "input");
+            arguments.ignore({ "output_size" });
+            const bool corners = arguments.flag("align_corners", false);
+            const auto* factors = arguments.as<std::vector<double>>("scale_factors");
             const Extents shape = shape_of(node.results.at(0));
-            for (const size_t axis : { size_t { 2 }, size_t { 3 } }) {
-                if (of.shape[axis].free || (shape[axis].size % of.shape[axis].size != 0 && of.shape[axis].size % shape[axis].size != 0)) {
-                    throw Unsupported("it resizes by a factor that is not whole, or an axis whose length may vary");
-                }
+            if (of.shape.size() != Axes + 2) {
+                throw Unsupported("its input has no batch axis");
             }
-            give(node, spatial(node, of, m_model.graph.add(Resize { .height = narrow(shape[2].size), .width = narrow(shape[3].size), .nearest = Nearest }, { shaped(of, of.shape) })));
+            std::array<double, Axes> steps {};
+            bool whole = Axes == 2 && How != Between::Cubic && !corners && !of.known;
+            for (size_t i = 0; i < Axes; ++i) {
+                const Extent from = of.shape[2 + i];
+                const uint64_t to = shape[2 + i].size;
+                if (from.free) {
+                    throw Unsupported("it resizes an axis whose length may vary");
+                }
+                const double ratio = static_cast<double>(from.size) / static_cast<double>(to);
+                steps[i] = factors ? 1.0 / factors->at(i) : ratio;
+                whole = whole && steps[i] == ratio && (to % from.size == 0 || from.size % to == 0);
+            }
+            if (whole) {
+                const Held laid = whole_batch(of, 4);
+                give(node, spatial(node, laid, m_model.graph.add(Resize { .height = narrow(shape[2].size), .width = narrow(shape.back().size), .nearest = How == Between::Nearest }, { shaped(laid, laid.shape) })));
+                return;
+            }
+            for (size_t i = 0; i < Axes; ++i) {
+                const size_t axis = 2 + i;
+                of = turned_by(std::move(of), axis, shape[axis].size, reading(How, of.shape[axis].size, shape[axis].size, steps[i], corners));
+            }
+            give(node, std::move(of));
+        }
+
+        /**
+         * The weights with which each of to elements reads the from ones, [to, from], as PyTorch places them: in
+         * float32, and with its nearest leaving the factor aside where the size stays or doubles.
+         */
+        [[nodiscard]] static std::vector<float> reading(Between how, uint64_t from, uint64_t to, double step, bool corners)
+        {
+            std::vector<float> matrix(to * from, 0.0F);
+            const auto last = static_cast<int64_t>(from) - 1;
+            for (uint64_t row = 0; row < to; ++row) {
+                const auto add = [&](int64_t at, double weight) {
+                    float& held = matrix[row * from + static_cast<size_t>(std::clamp<int64_t>(at, 0, last))];
+                    held = static_cast<float>(held + weight);
+                };
+                if (how == Between::Nearest) {
+                    const bool even = to == from || to == 2 * from;
+                    add(static_cast<int64_t>(even ? row * from / to : std::floor(static_cast<float>(row) * static_cast<float>(step))), 1.0);
+                    continue;
+                }
+                const float apart = corners ? (to > 1 ? static_cast<float>(last) / static_cast<float>(to - 1) : 0.0F) : static_cast<float>(step);
+                const float place = corners ? static_cast<float>(row) * apart : (static_cast<float>(row) + 0.5F) * apart - 0.5F;
+                const auto at = static_cast<int64_t>(std::floor(place));
+                const double t = place - static_cast<float>(at);
+                if (how == Between::Linear) {
+                    add(at, 1.0 - t);
+                    add(at + 1, t);
+                    continue;
+                }
+                constexpr double a = -0.75;
+                const auto near = [&](double x) { return ((a + 2.0) * x - (a + 3.0)) * x * x + 1.0; };
+                const auto far = [&](double x) { return ((a * x - 5.0 * a) * x + 8.0 * a) * x - 4.0 * a; };
+                add(at - 1, far(t + 1.0));
+                add(at, near(t));
+                add(at + 1, near(1.0 - t));
+                add(at + 2, far(2.0 - t));
+            }
+            return matrix;
+        }
+
+        /** An axis turned by a matrix [out, in] made here. Values known beforehand are turned now and not on every run. */
+        [[nodiscard]] Held turned_by(const Held& of, size_t axis, uint64_t out, const std::vector<float>& matrix)
+        {
+            const uint64_t in = of.shape[axis].size;
+            if (!of.known) {
+                return dense(of, axis, { out, in }, { m_model.graph.weight(tensor_of(matrix, { out, in })) });
+            }
+            const auto values = known_values(of);
+            const uint64_t outer = joined(of.shape, 0, axis).size;
+            const uint64_t inner = joined(of.shape, axis + 1, of.shape.size()).size;
+            std::vector<float> turned(outer * out * inner);
+            for (size_t i = 0; i < turned.size(); ++i) {
+                const uint64_t row = i / inner % out;
+                double sum = 0.0;
+                for (uint64_t k = 0; k < in; ++k) {
+                    if (const float weight = matrix[row * in + k]; weight != 0.0F) {
+                        sum += static_cast<double>(weight) * values[(i / inner / out * in + k) * inner + i % inner];
+                    }
+                }
+                turned[i] = static_cast<float>(sum);
+            }
+            Extents shape = of.shape;
+            shape[axis] = { .size = out };
+            return known(shape, turned);
         }
 
         [[nodiscard]] Held averaged(Held of, size_t axis) { return reduced(std::move(of), axis, Reduce { .mean = true }); }
@@ -2042,6 +2302,9 @@ namespace {
 
         void reduce(const ExportedNode& node, Arguments& arguments, const Reduce& layer)
         {
+            if (node.results.size() > 1 && is_read(node.results[1])) {
+                throw Unsupported("where along its axis a value lies is not supported");
+            }
             const Held of = live(input(arguments, "self"));
             arguments.ignore({ "dtype" });
             const Order axes = axes_of(arguments, of);
@@ -2052,7 +2315,9 @@ namespace {
         [[nodiscard]] static Order axes_of(Arguments& arguments, const Held& of)
         {
             Order axes;
-            for (const int64_t axis : arguments.all("dim")) {
+            const auto* found = arguments.find("dim");
+            const auto* one = found ? std::get_if<ExportedInt>(found) : nullptr;
+            for (const int64_t axis : one ? std::vector { arguments.whole("dim", 0) } : arguments.all("dim")) {
                 axes.push_back(axis_of(axis, of.shape.size()));
             }
             if (axes.empty()) {
@@ -2622,6 +2887,7 @@ namespace {
                 { "squeeze.dim", &T::reshape },
                 { "squeeze.dims", &T::reshape },
                 { "expand.default", &T::expand },
+                { "expand_as.default", &T::expand },
                 { "select.int", &T::select },
                 { "slice.Tensor", &T::slice },
                 { "chunk.default", &T::split },
@@ -2634,6 +2900,9 @@ namespace {
                 { "sigmoid_.default", &T::in_place<&T::activate<Activation::Sigmoid>> },
                 { "gelu.default", &T::activate<Activation::Gelu> },
                 { "log.default", &T::activate<Activation::Log> },
+                { "log10.default", &T::log_ten },
+                { "log2.default", &T::log_two },
+                { "log1p.default", &T::log_next },
                 { "exp.default", &T::activate<Activation::Exp> },
                 { "tanh.default", &T::activate<Activation::Tanh> },
                 { "tanh_.default", &T::in_place<&T::activate<Activation::Tanh>> },
@@ -2696,8 +2965,11 @@ namespace {
                 { "conv_transpose1d.default", &T::conv_transpose<1> },
                 { "conv_transpose2d.input", &T::conv_transpose<2> },
                 { "max_pool2d.default", &T::max_pool },
-                { "upsample_bilinear2d.vec", &T::resize<false> },
-                { "upsample_nearest2d.vec", &T::resize<true> },
+                { "upsample_linear1d.vec", &T::resize<Between::Linear, 1> },
+                { "upsample_nearest1d.vec", &T::resize<Between::Nearest, 1> },
+                { "upsample_bilinear2d.vec", &T::resize<Between::Linear, 2> },
+                { "upsample_nearest2d.vec", &T::resize<Between::Nearest, 2> },
+                { "upsample_bicubic2d.vec", &T::resize<Between::Cubic, 2> },
                 { "mean.dim", &T::mean },
                 { "mean.default", &T::mean },
                 { "adaptive_avg_pool1d.default", &T::average_all<1> },
@@ -2710,6 +2982,7 @@ namespace {
                 { "scaled_dot_product_attention.default", &T::attention },
                 { "matmul.default", &T::matmul },
                 { "bmm.default", &T::matmul },
+                { "einsum.default", &T::einsum },
                 { "mm.default", &T::matmul },
                 { "sum.default", &T::gather<Portal::Graphics::KernelOp::Sum> },
                 { "sum.dim_IntList", &T::gather<Portal::Graphics::KernelOp::Sum> },
@@ -2720,6 +2993,12 @@ namespace {
                 { "var.dim", &T::variance<false> },
                 { "var.correction", &T::variance<false> },
                 { "amax.default", &T::gather<Portal::Graphics::KernelOp::Max> },
+                { "max.default", &T::gather<Portal::Graphics::KernelOp::Max> },
+                { "max.dim", &T::gather<Portal::Graphics::KernelOp::Max> },
+                { "max.other", &T::choose<Arithmetic::Larger> },
+                { "min.default", &T::gather<Portal::Graphics::KernelOp::Min> },
+                { "min.dim", &T::gather<Portal::Graphics::KernelOp::Min> },
+                { "min.other", &T::choose<Arithmetic::Smaller> },
                 { "amin.default", &T::gather<Portal::Graphics::KernelOp::Min> },
                 { "eq.Scalar", &T::compare<Arithmetic::Equal> },
                 { "eq.Tensor", &T::compare<Arithmetic::Equal> },
@@ -2760,6 +3039,7 @@ namespace {
                 { "zeros.default", &T::full_of<0> },
                 { "ones.default", &T::full_of<1> },
                 { "full.default", &T::full },
+                { "linspace.default", &T::linspace },
                 { "arange.default", &T::arange },
                 { "arange.start", &T::arange },
                 { "tril.default", &T::triangle<false> },
