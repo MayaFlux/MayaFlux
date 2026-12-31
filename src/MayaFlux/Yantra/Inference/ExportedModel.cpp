@@ -2076,44 +2076,124 @@ namespace {
             return shaped(out, scores.shape);
         }
 
-        void lstm(const ExportedNode& node, Arguments& arguments)
+        /** An LSTM or a GRU of any number of layers, one way or both. */
+        template <typename Cell>
+        void recurrent(const ExportedNode& node, Arguments& arguments)
         {
+            constexpr bool is_lstm = std::same_as<Cell, Lstm>;
+            constexpr uint64_t gates = is_lstm ? 4 : 3;
+            constexpr uint64_t kept = is_lstm ? 2 : 1;
             const Held of = live(input(arguments, "input"));
-            const auto* start = arguments.as<std::vector<ExportedName>>("hx");
             const auto* params = arguments.as<std::vector<ExportedName>>("params");
             arguments.ignore({ "dropout" });
             if (arguments.flag("train", false)) {
                 throw Unsupported("the model was exported while training; call eval() before exporting it");
             }
-            if (arguments.whole("num_layers", 1) != 1 || arguments.flag("bidirectional", false) || !arguments.flag("has_biases", true)
-                || !params || params->size() != 4) {
-                throw Unsupported("only one layer, in one direction, with biases and no projection is supported");
-            }
-            for (const auto& name : *start) {
-                const Held zero = held(name.name);
-                if (!zero.known || std::ranges::any_of(known_values(zero), [](float value) { return value != 0.0F; })) {
-                    throw Unsupported("it starts from a state other than zero");
-                }
+            const auto layers = static_cast<size_t>(arguments.whole("num_layers", 1));
+            const size_t ways = arguments.flag("bidirectional", false) ? 2 : 1;
+            const size_t each = arguments.flag("has_biases", true) ? 4 : 2;
+            if (!params || params->size() != layers * ways * each) {
+                throw Unsupported("a projection of its state is not supported");
             }
             const size_t time = arguments.flag("batch_first", false) ? 1 : 0;
-            const size_t batch = 1 - time;
-            if (of.shape.size() != 3 || !is_unit(of.shape[batch])) {
-                throw Unsupported("it runs more than one sequence at once");
+            if (of.shape.size() != 3 || of.shape[1 - time].free) {
+                throw Unsupported("how many sequences it runs may vary");
             }
-            const uint64_t hidden = held(params->at(2).name).shape.at(0).size / 4;
-            if (of.shape[2].size != hidden || hidden > lstm_max_hidden) {
-                throw Unsupported(std::format("its input has to be as wide as its state, up to {}, and they are {} and {}", lstm_max_hidden, of.shape[2].size, hidden));
+            const Extent batch = of.shape[1 - time];
+            const Extent steps = of.shape[time];
+            const Order order { 1 - time, time, 2 };
+
+            std::vector<Held> starts;
+            if constexpr (is_lstm) {
+                std::ranges::transform(*arguments.as<std::vector<ExportedName>>("hx"), std::back_inserter(starts), [&](const ExportedName& name) { return held(name.name); });
+            } else {
+                starts.push_back(input(arguments, "hx"));
             }
-            const Order order { batch, time, 2 };
-            const Held laid = arranged(of, order);
-            const std::vector<Weight> weights { weight(held(params->at(0).name), { 4 * hidden, hidden }), weight(held(params->at(1).name), { 4 * hidden, hidden }),
-                weight(held(params->at(2).name), { 4 * hidden }), weight(held(params->at(3).name), { 4 * hidden }) };
-            const Extents lies { of.shape[time], of.shape[2] };
-            const Value out = m_model.graph.add(Lstm { .hidden = narrow(hidden) }, { shaped(laid, lies) }, weights, { m_model.graph.state({ 2, hidden }, m_state) });
-            give(node, made(laid, out, lies));
+            const bool from_zero = std::ranges::all_of(starts, [&](const Held& start) {
+                return start.known && std::ranges::all_of(known_values(start), [](float value) { return value == 0.0F; });
+            });
+            if (m_state == InferenceGraph::StateUse::Carried && (ways == 2 || (!from_zero && std::ranges::any_of(starts, [](const Held& start) { return start.known.has_value(); })))) {
+                throw Unsupported(ways == 2 ? "it reads its sequence backwards too, so its state cannot be carried from run to run"
+                                            : "it starts every run from a state of its own, so none can be carried from run to run");
+            }
+
+            Extents lies { batch, steps, of.shape[2] };
+            Value value = shaped(arranged(of, order), lies);
+            std::vector<InferenceGraph::State> states;
+            for (size_t layer = 0; layer < layers; ++layer) {
+                std::vector<Value> both;
+                uint64_t hidden = 0;
+                for (size_t way = 0; way < ways; ++way) {
+                    const size_t index = layer * ways + way;
+                    const Held first = held(params->at(index * each).name);
+                    const auto sizes = sizes_of(first.shape);
+                    hidden = sizes.at(0) / gates;
+                    if (hidden > recurrent_max_hidden) {
+                        throw Unsupported(std::format("its state is {} wide, and up to {} is supported", hidden, recurrent_max_hidden));
+                    }
+                    std::vector<Weight> weights { weight(first, sizes), weight(held(params->at(index * each + 1).name), { gates * hidden, hidden }) };
+                    for (size_t bias = 2; bias < each; ++bias) {
+                        weights.push_back(weight(held(params->at(index * each + bias).name), { gates * hidden }));
+                    }
+                    std::vector<Value> from { value };
+                    if (!from_zero) {
+                        from.push_back(start_of(starts, index, batch, hidden));
+                    }
+                    states.push_back(m_model.graph.state({ batch.size, kept, hidden }, from_zero ? m_state : InferenceGraph::StateUse::Carried));
+                    both.push_back(m_model.graph.add(Cell { .hidden = narrow(hidden), .width = narrow(sizes.at(1)), .reverse = way == 1 }, std::move(from), std::move(weights), { states.back() }));
+                }
+                lies[2] = { .size = ways * hidden };
+                value = ways == 1 ? both.front() : m_model.graph.add(Concat { .axis = 2 }, both);
+            }
+            Held out = made(of, value, lies);
+            out.order = order;
+            out.shape[2] = lies[2];
+            give(node, std::move(out));
             for (size_t i = 1; i < node.results.size(); ++i) {
-                m_held[node.results[i]] = Held { .missing = "it reads the last state of an LSTM, which is not supported" };
+                if (is_read(node.results[i])) {
+                    give(node, last_of(states, i - 1, batch), i);
+                }
             }
+        }
+
+        /** The state one direction of one layer starts from, [batch, vectors, hidden], out of [layers and ways, batch, hidden] for each vector. */
+        [[nodiscard]] Value start_of(const std::vector<Held>& starts, size_t index, const Extent& batch, uint64_t hidden)
+        {
+            std::vector<Value> vectors;
+            for (const Held& start : starts) {
+                const Held one = live(cut(start, 0, index, start.shape.at(0).size == 1 ? 0 : 1));
+                vectors.push_back(shaped(arranged(one, { 1, 0, 2 }), { batch, { .size = 1 }, { .size = hidden } }));
+            }
+            return vectors.size() == 1 ? vectors.front() : m_model.graph.add(Concat { .axis = 1 }, vectors);
+        }
+
+        /** One vector of every state after the run, as [states, batch, hidden]. */
+        [[nodiscard]] Held last_of(const std::vector<InferenceGraph::State>& states, size_t vector, const Extent& batch)
+        {
+            std::vector<Value> lasts;
+            Extents lies { batch, { .size = states.size() }, {} };
+            for (const auto state : states) {
+                const auto& kept = m_model.graph.states().at(state.index);
+                lies[2] = { .size = kept.at(2) };
+                const Value whole = m_model.graph.add(Recall {}, {}, {}, { state });
+                lasts.push_back(kept.at(1) == 1 ? whole : m_model.graph.add(Slice { .axis = 1, .first = narrow(vector), .count = 1 }, { whole }));
+            }
+            const Value value = lasts.size() == 1 ? lasts.front() : m_model.graph.add(Concat { .axis = 1 }, lasts);
+            const Extents shape { lies[1], lies[0], lies[2] };
+            return made({ .shape = shape, .order = { 1, 0, 2 } }, value, lies);
+        }
+
+        /** Whether a later step or the caller reads a result. */
+        [[nodiscard]] bool is_read(const std::string& name) const
+        {
+            const auto names = [&](const ExportedName& other) { return other.name == name; };
+            return std::ranges::contains(m_program.outputs, name) || std::ranges::any_of(m_program.nodes, [&](const ExportedNode& node) {
+                return std::ranges::any_of(node.arguments, [&](const auto& argument) {
+                    const auto* one = std::get_if<ExportedName>(&argument.second);
+                    const auto* many = std::get_if<std::vector<ExportedName>>(&argument.second);
+                    return (one && names(*one)) || (many && std::ranges::any_of(*many, names));
+                });
+            });
         }
 
         /** Rows of a table picked by number, the width of the table ahead of the axes of the numbers. */
@@ -2293,7 +2373,8 @@ namespace {
                 { "arange.start", &T::arange },
                 { "tril.default", &T::triangle<false> },
                 { "triu.default", &T::triangle<true> },
-                { "lstm.input", &T::lstm },
+                { "lstm.input", &T::recurrent<Lstm> },
+                { "gru.input", &T::recurrent<Gru> },
                 { "_weight_norm.default", &T::weight_norm },
             };
             return all;
