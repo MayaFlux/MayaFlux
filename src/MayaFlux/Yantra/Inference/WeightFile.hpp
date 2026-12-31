@@ -18,14 +18,14 @@ namespace MayaFlux::Yantra {
  *
  * Registers the two readers when the tensor format registry does not know them yet.
  *
- * @param path File to read.
+ * @param path File to read. A relative one is looked for from the working directory and then from the project root.
  * @param owner Name of the analyzer asking, used in the errors.
  * @return The tensors with their metadata.
  * @throws std::runtime_error When there is no file there or it cannot be read.
  */
 [[nodiscard]] inline Kakshya::TensorSet read_weight_file(const std::string& path, std::string_view owner)
 {
-    if (!std::filesystem::exists(path)) {
+    if (!std::filesystem::exists(IO::FileReader::resolve_path(path))) {
         error<std::runtime_error>(Journal::Component::Yantra, Journal::Context::FileIO,
             std::source_location::current(),
             "{}: no weights at '{}'. Fetch them in Weave, or set the weights path in the config", owner, path);

@@ -257,7 +257,7 @@ void AudioSubject::measure(AudioSource& source)
 
 void AudioSubject::measure_pitch(AudioSource& source, const std::vector<double>& samples)
 {
-    if (!std::filesystem::exists(m_pitch_weights)) {
+    if (!std::filesystem::exists(IO::FileReader::resolve_path(m_pitch_weights))) {
         MF_WARN(Journal::Component::Yantra, Journal::Context::Runtime,
             "VoicedWorkflow: no pitch weights at '{}', the pitch plot stays empty", m_pitch_weights);
         return;

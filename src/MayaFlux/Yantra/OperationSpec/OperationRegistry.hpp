@@ -1,6 +1,7 @@
 #pragma once
 
 #include "GrammarHelper.hpp"
+#include "MayaFlux/IO/FileReader.hpp"
 #include "MayaFlux/Transitive/Facet/AccessorSources.hpp"
 #include "MayaFlux/Transitive/Reflect/EnumReflect.hpp"
 #include "MayaFlux/Yantra/ComputeOperation.hpp"
@@ -67,12 +68,12 @@ public:
         /** @brief Files its default settings read, such as network weights. Empty for most. */
         std::vector<std::string> assets;
 
-        /** @brief Those of assets that are not there now. */
+        /** @brief Those of assets that are not there now, looked for from the working directory and the project root. */
         [[nodiscard]] std::vector<std::string> missing_assets() const
         {
             std::vector<std::string> missing;
             std::ranges::copy_if(assets, std::back_inserter(missing),
-                [](const std::string& path) { return !std::filesystem::exists(path); });
+                [](const std::string& path) { return !std::filesystem::exists(IO::FileReader::resolve_path(path)); });
             return missing;
         }
 
