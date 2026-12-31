@@ -133,6 +133,17 @@ namespace {
         if (kind == "as_float" && held->is_number()) {
             return held->get<double>();
         }
+        if (kind == "as_float" && held->is_string()) {
+            const auto name = held->get<std::string>();
+            constexpr double endless = std::numeric_limits<double>::infinity();
+            if (name == "Infinity" || name == "-Infinity") {
+                return name.front() == '-' ? -endless : endless;
+            }
+            if (name == "NaN") {
+                return std::numeric_limits<double>::quiet_NaN();
+            }
+            return ExportedOther { kind };
+        }
         if (kind == "as_floats") {
             return held->get<std::vector<double>>();
         }
