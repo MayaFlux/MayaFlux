@@ -27,16 +27,21 @@ namespace {
     /** A step whose input already failed, which is reported once and not again. */
     struct Unavailable { };
 
-    /** Values known when the model is read: a tensor of the file, or one computed from them. */
+    /**
+     * Values known when the model is read: a view of a tensor of the file, or of one computed from them. Moving,
+     * cutting and repeating axes only change the view. data is read from the file when values are first asked for.
+     */
     struct Known {
-        std::shared_ptr<const std::vector<float>> values;
+        Kakshya::TensorSpec view;
+        std::shared_ptr<const Kakshya::TensorData> data;
         std::string tensor;
     };
 
     /**
      * A tensor of the PyTorch graph. order says which of its axes lies where in memory, slowest first, so that
      * moving axes about costs nothing until a kernel needs them in another order. lies is the shape value has in our
-     * graph: the same elements in the same order, with axes joined or left out.
+     * graph: the same elements in the same order, with axes joined or left out. A known tensor has its axes in order
+     * and says by its view where they lie.
      */
     struct Held {
         Extents shape {};
@@ -87,6 +92,14 @@ namespace {
         std::vector<uint64_t> out;
         std::ranges::transform(extents, std::back_inserter(out), &Extent::size);
         return out;
+    }
+
+    /** Float32 of this shape in C order, its strides written out. */
+    [[nodiscard]] Kakshya::TensorSpec dense_view(std::vector<uint64_t> shape)
+    {
+        auto view = Kakshya::TensorSpec::contiguous(Kakshya::TensorDType::of<float>(), std::move(shape));
+        view.strides = view.resolved_strides();
+        return view;
     }
 
     [[nodiscard]] uint32_t narrow(uint64_t value) { return static_cast<uint32_t>(value); }
@@ -238,7 +251,7 @@ namespace {
             }
             for (const auto& [name, tensor] : m_program.stored) {
                 const auto shape = shape_of(name);
-                Held held { .shape = shape, .order = counted(shape.size()), .lies = shape, .value = {}, .known = Known { .values = {}, .tensor = tensor }, .storage = m_storages++, .missing = {} };
+                Held held { .shape = shape, .order = counted(shape.size()), .lies = shape, .value = {}, .known = Known { .view = dense_view(sizes_of(shape)), .data = {}, .tensor = tensor }, .storage = m_storages++, .missing = {} };
                 m_held.insert_or_assign(name, std::move(held));
             }
             for (const auto& node : m_program.nodes) {
@@ -273,8 +286,12 @@ namespace {
         void take_input(const std::string& name, std::vector<std::string>& problems)
         {
             const auto dtype = m_program.dtypes.find(name);
-            if (dtype == m_program.dtypes.end() || dtype->second != Kakshya::TensorDType::of<float>()) {
-                problems.push_back(std::format("input {} does not hold float32", name));
+            const auto whole = [](Kakshya::TensorDTypeKind kind) {
+                using enum Kakshya::TensorDTypeKind;
+                return kind == INT || kind == UINT || kind == BOOL;
+            };
+            if (dtype == m_program.dtypes.end() || (dtype->second != Kakshya::TensorDType::of<float>() && !whole(dtype->second.kind))) {
+                problems.push_back(std::format("input {} holds neither float32 nor whole numbers", name));
                 m_held[name].missing = "failed";
                 return;
             }
@@ -433,45 +450,44 @@ namespace {
         }
 
         /** The values of a known tensor with its axes in this order. */
-        [[nodiscard]] std::vector<float> known_values(const Held& of, const Order& order)
+        [[nodiscard]] Kakshya::TensorData known_tensor(const Held& of, const Order& order)
         {
-            const auto& source = *load(of);
-            const Extents from = in_order(of.shape, of.order);
-            const Extents to = in_order(of.shape, order);
-            std::vector<uint64_t> strides(of.shape.size(), 1);
-            uint64_t stride = 1;
-            for (size_t i = of.order.size(); i-- > 0;) {
-                strides[of.order[i]] = stride;
-                stride *= from[i].size;
-            }
-            if (stride != source.size()) {
+            const Known& known = *of.known;
+            const auto data = known.data ? known.data : load(known.tensor);
+            const auto view = Kakshya::as_tensor_access(data->storage(), turned(known.view, order));
+            auto dense = view ? Kakshya::TensorData::copy_of(*view) : std::nullopt;
+            if (!dense) {
                 throw Unsupported("a weight does not hold as many values as its shape");
             }
-            std::vector<float> out(source.size());
-            for (size_t at = 0; at < out.size(); ++at) {
-                size_t rest = at;
-                size_t index = 0;
-                for (size_t i = order.size(); i-- > 0;) {
-                    index += (rest % to[i].size) * strides[order[i]];
-                    rest /= to[i].size;
-                }
-                out[at] = source[index];
-            }
-            return out;
+            return std::move(*dense);
         }
 
-        [[nodiscard]] std::shared_ptr<const std::vector<float>> load(const Held& of)
+        [[nodiscard]] std::vector<float> known_values(const Held& of)
         {
-            if (of.known->values) {
-                return of.known->values;
+            return known_tensor(of, counted(of.shape.size())).to_vector<float>().value_or(std::vector<float> {});
+        }
+
+        [[nodiscard]] static Kakshya::TensorSpec turned(Kakshya::TensorSpec view, const Order& order)
+        {
+            const Kakshya::TensorSpec before = view;
+            for (size_t i = 0; i < order.size(); ++i) {
+                view.shape[i] = before.shape[order[i]];
+                view.strides[i] = before.strides[order[i]];
             }
-            auto& kept = m_loaded[of.known->tensor];
+            return view;
+        }
+
+        [[nodiscard]] std::shared_ptr<const Kakshya::TensorData> load(const std::string& tensor)
+        {
+            auto& kept = m_loaded[tensor];
             if (!kept) {
-                const auto values = float32_values(stored_tensor(of.known->tensor));
+                const auto stored = stored_tensor(tensor);
+                const auto view = stored.access();
+                const auto values = view ? float32_values(*view) : std::unexpected(std::string("holds nothing"));
                 if (!values) {
-                    throw Unsupported(std::format("the tensor {} {}", of.known->tensor, values.error()));
+                    throw Unsupported(std::format("the tensor {} {}", tensor, values.error()));
                 }
-                kept = std::make_shared<const std::vector<float>>(*values);
+                kept = std::make_shared<const Kakshya::TensorData>(tensor_of(*values, stored.spec().shape));
             }
             return kept;
         }
@@ -485,14 +501,17 @@ namespace {
             return std::move(*tensor);
         }
 
-        [[nodiscard]] Held known(Extents shape, std::vector<float> values)
+        [[nodiscard]] Held known(const Extents& shape, const std::vector<float>& values)
         {
-            const size_t rank = shape.size();
-            return { .shape = shape, .order = counted(rank), .lies = std::move(shape), .value = {},
-                .known = Known { .values = std::make_shared<const std::vector<float>>(std::move(values)), .tensor = {} }, .storage = m_storages++, .missing = {} };
+            const auto sizes = sizes_of(shape);
+            return known(shape, Known { .view = dense_view(sizes), .data = std::make_shared<const Kakshya::TensorData>(tensor_of(values, sizes)), .tensor = {} });
         }
 
-        [[nodiscard]] std::vector<float> known_values(const Held& of) { return known_values(of, counted(of.shape.size())); }
+        /** A known tensor seen another way. Its shape is that of the view. */
+        [[nodiscard]] Held known(const Extents& shape, Known seen)
+        {
+            return { .shape = shape, .order = counted(shape.size()), .lies = shape, .value = {}, .known = std::move(seen), .storage = m_storages++, .missing = {} };
+        }
 
         [[nodiscard]] static Kakshya::TensorData tensor_of(const std::vector<float>& values, std::vector<uint64_t> shape)
         {
@@ -509,8 +528,9 @@ namespace {
                 throw Unsupported(std::format("a weight of it has the shape {} where {} is needed",
                     TensorKernels::detail::shape_text(sizes_of(of.shape)), TensorKernels::detail::shape_text(shape)));
             }
-            const bool untouched = !of.known->tensor.empty() && of.order == counted(of.shape.size()) && sizes_of(of.shape) == shape;
-            if (!untouched) {
+            const bool whole = !of.known->tensor.empty() && of.known->view.is_contiguous() && of.known->view.byte_offset == 0
+                && sizes_of(of.shape) == shape && sizes_of(shape_of_stored(of.known->tensor)) == shape;
+            if (!whole) {
                 return m_model.graph.weight(tensor_of(known_values(of), shape));
             }
             const auto [at, added] = m_weights.try_emplace(of.known->tensor);
@@ -525,6 +545,13 @@ namespace {
             return at->second;
         }
 
+        /** The shape the graph gives a tensor of the file. */
+        [[nodiscard]] Extents shape_of_stored(const std::string& tensor) const
+        {
+            const auto found = std::ranges::find(m_program.stored, tensor, &ExportedProgram::Stored::tensor);
+            return found == m_program.stored.end() ? Extents {} : shape_of(found->value);
+        }
+
         /** A tensor the graph can read. One known beforehand becomes a value, its axes in the order asked for. */
         [[nodiscard]] Held live(const Held& of, std::optional<Order> order = std::nullopt)
         {
@@ -537,7 +564,7 @@ namespace {
             out.order = laid;
             out.lies = lies;
             out.known.reset();
-            out.value = m_model.graph.add(Constant {}, {}, { m_model.graph.weight(tensor_of(known_values(of, laid), sizes_of(lies))) });
+            out.value = m_model.graph.add(Constant {}, {}, { m_model.graph.weight(known_tensor(of, laid)) });
             return out;
         }
 
@@ -637,6 +664,19 @@ namespace {
          */
         [[nodiscard]] Held viewed(Held of, Extents shape, const std::vector<Said>& said)
         {
+            if (of.known) {
+                std::ranges::for_each(shape, [](Extent& extent) { extent.free = false; });
+                if (joined(shape, 0, shape.size()).size != joined(of.shape, 0, of.shape.size()).size) {
+                    throw Unsupported("its shapes do not hold as many elements");
+                }
+                if (!of.known->view.is_contiguous()) {
+                    return known(shape, known_values(of));
+                }
+                Known seen = *of.known;
+                seen.view = dense_view(sizes_of(shape));
+                seen.view.byte_offset = of.known->view.byte_offset;
+                return known(shape, std::move(seen));
+            }
             const Order old_axes = without_units(of, counted(of.shape.size()));
             Order new_axes;
             for (size_t axis = 0; axis < shape.size(); ++axis) {
@@ -701,7 +741,7 @@ namespace {
             };
             Order now = without_units(of, of.order);
             if (!lie_together(now)) {
-                of = of.known ? known(of.shape, known_values(of)) : arranged(of, counted(of.shape.size()));
+                of = arranged(of, counted(of.shape.size()));
                 now = without_units(of, of.order);
             }
 
@@ -718,9 +758,6 @@ namespace {
             }
             of.shape = std::move(shape);
             of.order = std::move(order);
-            if (of.known && !of.known->tensor.empty() && of.order != counted(of.shape.size())) {
-                of.known->values = load(of);
-            }
             return of;
         }
 
@@ -729,6 +766,11 @@ namespace {
         [[nodiscard]] static Held moved(Held of, const Order& axes)
         {
             Extents shape = in_order(of.shape, axes);
+            if (of.known) {
+                of.known->view = turned(std::move(of.known->view), axes);
+                of.shape = std::move(shape);
+                return of;
+            }
             for (auto& axis : of.order) {
                 axis = static_cast<size_t>(std::ranges::find(axes, axis) - axes.begin());
             }
@@ -746,17 +788,18 @@ namespace {
                 return of;
             }
             if (of.known) {
-                const auto values = known_values(of);
-                const uint64_t outer = joined(of.shape, 0, axis).size;
-                const uint64_t inner = joined(of.shape, axis + 1, of.shape.size()).size;
-                std::vector<float> out;
-                for (uint64_t i = 0; i < outer; ++i) {
-                    const auto from = values.begin() + static_cast<std::ptrdiff_t>((i * extent.size + first) * inner);
-                    out.insert(out.end(), from, from + static_cast<std::ptrdiff_t>(taken * inner));
-                }
+                std::vector<uint64_t> origin(of.shape.size(), 0);
+                origin[axis] = first;
                 Extents shape = of.shape;
                 shape[axis] = { .size = taken };
-                return known(std::move(shape), std::move(out));
+                const auto window = of.known->view.window(origin, sizes_of(shape));
+                if (!window) {
+                    throw Unsupported("it takes more than there is");
+                }
+                Known seen = *of.known;
+                seen.view = *window;
+                seen.view.strides = window->resolved_strides();
+                return known(shape, std::move(seen));
             }
             extent = { .size = taken, .free = extent.free && rest };
             return run_of(of, axis, Slice { .first = narrow(first), .count = narrow(count) }, extent);
@@ -813,15 +856,27 @@ namespace {
             return made({ .shape = shape, .order = { 0 } }, m_model.graph.add(Positions { .like = at }, { value }), shape);
         }
 
-        /** The tensor with axes of 1 behind its own. */
-        [[nodiscard]] Held followed(Held of, size_t added)
+        /** The tensor with an axis of 1 put in ahead of one of its axes, or behind the last. */
+        [[nodiscard]] static Held with_unit(Held of, size_t axis)
         {
-            for (size_t i = 0; i < added; ++i) {
-                of.order.push_back(of.shape.size());
-                of.shape.push_back({ .size = 1 });
-            }
+            const auto at = static_cast<std::ptrdiff_t>(axis);
+            of.shape.insert(of.shape.begin() + at, Extent { .size = 1 });
             if (of.known) {
-                return known(of.shape, known_values(of));
+                of.known->view.shape.insert(of.known->view.shape.begin() + at, 1);
+                of.known->view.strides.insert(of.known->view.strides.begin() + at, 0);
+                of.order = counted(of.shape.size());
+                return of;
+            }
+            std::ranges::for_each(of.order, [&](size_t& other) { other += other >= axis ? 1 : 0; });
+            of.order.insert(of.order.begin(), axis);
+            return of;
+        }
+
+        /** The tensor with axes of 1 ahead of its own, up to this many. */
+        [[nodiscard]] static Held widened(Held of, size_t rank)
+        {
+            while (of.shape.size() < rank) {
+                of = with_unit(std::move(of), 0);
             }
             return of;
         }
@@ -846,7 +901,12 @@ namespace {
 
         [[nodiscard]] static Held without(Held of, size_t axis)
         {
-            of.shape.erase(of.shape.begin() + static_cast<std::ptrdiff_t>(axis));
+            const auto at = static_cast<std::ptrdiff_t>(axis);
+            of.shape.erase(of.shape.begin() + at);
+            if (of.known) {
+                of.known->view.shape.erase(of.known->view.shape.begin() + at);
+                of.known->view.strides.erase(of.known->view.strides.begin() + at);
+            }
             std::erase(of.order, axis);
             for (auto& other : of.order) {
                 other -= other > axis ? 1 : 0;
@@ -876,6 +936,13 @@ namespace {
             Order axes = counted(of.shape.size());
             std::swap(axes[axis_of(arguments.whole("dim0", 0), axes.size())], axes[axis_of(arguments.whole("dim1", 0), axes.size())]);
             give(node, moved(of, axes));
+        }
+
+        /** A matrix with its two axes swapped. A tensor of one axis or none stays as it is. */
+        void swap_two(const ExportedNode& node, Arguments& arguments)
+        {
+            const Held of = input(arguments, "self");
+            give(node, of.shape.size() < 2 ? of : moved(of, { 1, 0 }));
         }
 
         void permute(const ExportedNode& node, Arguments& arguments)
@@ -927,28 +994,19 @@ namespace {
                 give(node, of);
                 return;
             }
-            give(node, of.known && std::ranges::none_of(shape, &Extent::free) ? known(shape, repeated(of, shape)) : spread(widened(of, shape.size()), shape));
-        }
-
-        /** The values of a known tensor repeated to a shape with as many axes or more. */
-        [[nodiscard]] std::vector<float> repeated(const Held& of, const Extents& shape)
-        {
-            const auto values = known_values(of);
-            const size_t added = shape.size() - of.shape.size();
-            std::vector<float> out(joined(shape, 0, shape.size()).size);
-            for (size_t at = 0; at < out.size(); ++at) {
-                size_t rest = at;
-                size_t index = 0;
-                size_t stride = 1;
-                for (size_t axis = shape.size(); axis-- > added;) {
-                    const uint64_t extent = of.shape[axis - added].size;
-                    index += extent == 1 ? 0 : (rest % shape[axis].size) * stride;
-                    stride *= extent;
-                    rest /= shape[axis].size;
-                }
-                out[at] = values[index];
+            Held wide = widened(of, shape.size());
+            if (!of.known || std::ranges::any_of(shape, &Extent::free)) {
+                give(node, spread(wide, shape));
+                return;
             }
-            return out;
+            Known seen = *wide.known;
+            for (size_t axis = 0; axis < shape.size(); ++axis) {
+                if (seen.view.shape[axis] != shape[axis].size) {
+                    seen.view.shape[axis] = shape[axis].size;
+                    seen.view.strides[axis] = 0;
+                }
+            }
+            give(node, known(shape, std::move(seen)));
         }
 
         void select(const ExportedNode& node, Arguments& arguments)
@@ -1313,20 +1371,6 @@ namespace {
             return known(of.shape, std::move(values));
         }
 
-        /** The tensor with axes of 1 ahead of its own, up to this many. */
-        [[nodiscard]] static Held widened(Held of, size_t rank)
-        {
-            const size_t added = rank - of.shape.size();
-            of.shape.insert(of.shape.begin(), added, Extent { .size = 1 });
-            std::ranges::for_each(of.order, [&](size_t& axis) { axis += added; });
-            const Order ahead = counted(added);
-            of.order.insert(of.order.begin(), ahead.begin(), ahead.end());
-            if (of.known && added > 0) {
-                of.lies = in_order(of.shape, of.order);
-            }
-            return of;
-        }
-
         /**
          * Two tensors combined element by element. The one that repeats less decides the order of the axes, and the
          * later of two alike, so that a sum kept through a deep model settles into the order its layers use.
@@ -1445,7 +1489,7 @@ namespace {
             const bool row = a.shape.size() == 1;
             const bool column = b.shape.size() == 1;
             a = row ? widened(std::move(a), 2) : std::move(a);
-            b = column ? followed(std::move(b), 1) : std::move(b);
+            b = column ? with_unit(std::move(b), 1) : std::move(b);
             if (a.shape.size() < 2 || b.shape.size() < 2) {
                 throw Unsupported("it multiplies by a tensor of no axes");
             }
@@ -1648,7 +1692,10 @@ namespace {
                 shape.push_back(length.of.shape[length.axis]);
                 if (shape.back().free) {
                     const Held flat = mapped(positions(length.of, length.axis), Map { .scale = 0.0F, .shift = out ? 0.0F : value });
-                    const Held along_it = followed(flat, sizes->size() - 1 - axis);
+                    Held along_it = flat;
+                    while (along_it.shape.size() < sizes->size() - axis) {
+                        along_it = with_unit(std::move(along_it), along_it.shape.size());
+                    }
                     out = out ? combined(*out, along_it, Arithmetic::Add) : along_it;
                 }
             }
@@ -1722,7 +1769,7 @@ namespace {
                 give(node, known(of.shape, std::move(values)));
                 return;
             }
-            const Held row = mapped(followed(positions(of, rank - 2), 1), Map { .shift = static_cast<float>(diagonal) });
+            const Held row = mapped(with_unit(positions(of, rank - 2), 1), Map { .shift = static_cast<float>(diagonal) });
             const Held column = positions(of, rank - 1);
             give(node, combined(of, Upper ? combined(row, column, Arithmetic::Greater) : combined(column, row, Arithmetic::Greater), Arithmetic::Fill));
         }
@@ -1949,15 +1996,10 @@ namespace {
             if (!optional(arguments, "running_mean") || !optional(arguments, "running_var")) {
                 throw Unsupported("it keeps no running mean and variance");
             }
-            auto scale = numbers_or(arguments, "weight", channels, 1.0F);
-            auto shift = numbers_or(arguments, "bias", channels, 0.0F);
-            const auto average = numbers_or(arguments, "running_mean", channels, 0.0F);
-            const auto variance = numbers_or(arguments, "running_var", channels, 1.0F);
-            for (size_t c = 0; c < channels; ++c) {
-                const double factor = scale[c] / std::sqrt(static_cast<double>(variance[c]) + epsilon);
-                scale[c] = static_cast<float>(factor);
-                shift[c] = static_cast<float>(shift[c] - average[c] * factor);
-            }
+            std::vector<float> scale(channels, 1.0F);
+            std::vector<float> shift(channels, 0.0F);
+            fold_batch_norm(scale, shift, numbers_or(arguments, "weight", channels, 1.0F), numbers_or(arguments, "bias", channels, 0.0F),
+                numbers_or(arguments, "running_mean", channels, 0.0F), numbers_or(arguments, "running_var", channels, 1.0F), static_cast<float>(epsilon));
             give(node, per_index(of, 1, scale, shift));
         }
 
@@ -2022,11 +2064,7 @@ namespace {
                 throw Unsupported("its mask has axes of its own ahead of its queries and keys");
             }
             if (rank == 3 && mask.shape.size() == 3) {
-                Extents shape = mask.shape;
-                shape.insert(shape.begin() + 1, Extent { .size = 1 });
-                std::ranges::for_each(mask.order, [](size_t& axis) { axis += axis > 0 ? 1 : 0; });
-                mask.order.insert(mask.order.begin(), 1);
-                mask.shape = std::move(shape);
+                mask = with_unit(std::move(mask), 1);
             }
             while (mask.shape.size() > 4) {
                 mask = without(std::move(mask), 0);
@@ -2078,6 +2116,21 @@ namespace {
             }
         }
 
+        /** Rows of a table picked by number, the width of the table ahead of the axes of the numbers. */
+        void embedding(const ExportedNode& node, Arguments& arguments)
+        {
+            const Held table = input(arguments, "weight");
+            const Held picks = live(input(arguments, "indices"));
+            arguments.ignore({ "padding_idx", "scale_grad_by_freq", "sparse" });
+            const auto sizes = sizes_of(table.shape);
+            Extents lies = picks.lies;
+            lies.insert(lies.begin(), Extent { .size = sizes.at(1) });
+            Held out = made(picks, m_model.graph.add(Lookup { .rows = narrow(sizes[0]), .width = narrow(sizes[1]) }, { picks.value }, { weight(table, sizes) }), std::move(lies));
+            out.order.insert(out.order.begin(), picks.shape.size());
+            out.shape.push_back({ .size = sizes[1] });
+            give(node, std::move(out));
+        }
+
         /** Weight normalisation, whose result depends on weights alone. */
         void weight_norm(const ExportedNode& node, Arguments& arguments)
         {
@@ -2112,6 +2165,7 @@ namespace {
                 { "alias.default", &T::pass },
                 { "sym_size.int", &T::size },
                 { "transpose.int", &T::transpose },
+                { "t.default", &T::swap_two },
                 { "permute.default", &T::permute },
                 { "view.default", &T::view },
                 { "reshape.default", &T::view },
@@ -2177,6 +2231,7 @@ namespace {
                 { "maximum.default", &T::choose<Arithmetic::Larger> },
                 { "minimum.default", &T::choose<Arithmetic::Smaller> },
                 { "pad.default", &T::pad },
+                { "embedding.default", &T::embedding },
                 { "linear.default", &T::linear },
                 { "conv1d.default", &T::conv1d },
                 { "conv2d.default", &T::conv2d },
@@ -2254,7 +2309,7 @@ namespace {
         std::unordered_map<std::string, Held> m_held;
         std::unordered_map<std::string, Length> m_sizes;
         std::unordered_map<std::string, Weight> m_weights;
-        std::unordered_map<std::string, std::shared_ptr<const std::vector<float>>> m_loaded;
+        std::unordered_map<std::string, std::shared_ptr<const Kakshya::TensorData>> m_loaded;
     };
 
 }
