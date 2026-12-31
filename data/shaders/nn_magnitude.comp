@@ -20,6 +20,11 @@ layout(push_constant) uniform PC {
     uint reserved;
 } pc;
 
+uint invocation_index()
+{
+    return gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+}
+
 /**
  * @brief Magnitude of a complex signal stored as two channel halves.
  *
@@ -29,7 +34,7 @@ layout(push_constant) uniform PC {
  */
 void main()
 {
-    const uint idx = gl_GlobalInvocationID.x;
+    const uint idx = invocation_index();
     if (idx >= pc.batch * pc.channels * pc.time)
         return;
 

@@ -489,8 +489,7 @@ namespace detail {
         detail::refuse("Magnitude needs a batch, channels and time");
     }
     const MagnitudePC pc { .src = src, .dst = dst, .batch = batch, .channels = channels, .time = time, .reserved = 0 };
-    return detail::make_stage(magnitude_shader, element_workgroup, pc,
-        detail::groups_for(static_cast<size_t>(batch) * channels * time, element_workgroup));
+    return detail::make_grid_stage(magnitude_shader, pc, static_cast<size_t>(batch) * channels * time);
 }
 
 /**
