@@ -788,10 +788,11 @@ namespace detail {
  * @param b Device address of the second.
  * @param b_shape Sizes of the second, lined up with the first at the last axis.
  * @param dst Device address of the result. It may be a or b where that one has as many elements as the result.
+ * @param value What Fill puts where b is not 0.
  * @throws std::invalid_argument When pair_shapes finds no pairing or an extent is 0.
  */
 [[nodiscard]] inline DependencyStage combine_stage(Arithmetic op, uint64_t a, std::span<const uint64_t> a_shape,
-    uint64_t b, std::span<const uint64_t> b_shape, uint64_t dst)
+    uint64_t b, std::span<const uint64_t> b_shape, uint64_t dst, float value = 0.0F)
 {
     const auto pairing = pair_shapes(a_shape, b_shape);
     if (!pairing) {
@@ -802,8 +803,20 @@ namespace detail {
         detail::refuse("Combine needs at least one element");
     }
     const CombinePC pc { .a = a, .b = b, .dst = dst, .extent = pairing->extent, .a_stride = pairing->a_stride,
-        .b_stride = pairing->b_stride, .count = static_cast<uint32_t>(count), .op = static_cast<uint32_t>(op) };
+        .b_stride = pairing->b_stride, .count = static_cast<uint32_t>(count), .op = static_cast<uint32_t>(op), .value = value, .reserved = 0 };
     return detail::make_grid_stage(combine_shader, pc, count);
+}
+
+/**
+ * @brief One nn_positions dispatch: 0, 1, 2 and on.
+ * @throws std::invalid_argument When count is 0.
+ */
+[[nodiscard]] inline DependencyStage positions_stage(uint64_t dst, uint32_t count)
+{
+    if (count == 0) {
+        detail::refuse("Positions needs at least one element");
+    }
+    return detail::make_grid_stage(positions_shader, PositionsPC { .dst = dst, .count = count, .reserved = 0 }, count);
 }
 
 /**

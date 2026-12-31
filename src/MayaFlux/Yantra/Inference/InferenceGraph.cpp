@@ -451,6 +451,13 @@ namespace {
             return given(0, 0, 1, 1) ? gives(weights[0], std::vector<Role>(weights[0].size(), Role::CUSTOM)) : refused();
         }
 
+        Answer operator()(const Positions& layer)
+        {
+            return given(1, 1, 0, 0) && holds_axis(0, layer.like)
+                ? gives({ values[0].shape[layer.like] }, { role_of(values[0], layer.like) })
+                : refused();
+        }
+
         Answer operator()(const Concat& layer)
         {
             if (!given(1, std::numeric_limits<size_t>::max(), 0, 0) || !holds_axis(0, layer.axis)) {
@@ -527,6 +534,16 @@ namespace {
                 return refused();
             }
             Shape shape = layer.shape;
+            for (uint64_t& extent : shape) {
+                if (extent >= Reshape::input_extents) {
+                    const uint64_t axis = extent - Reshape::input_extents;
+                    if (!holds_axis(0, axis)) {
+                        return refused();
+                    }
+                    extent = values[0].shape[axis];
+                }
+            }
+            const Shape asked = shape;
             const uint64_t count = *values[0].element_count();
             const auto open = std::ranges::find(shape, 0U);
             if (open != shape.end()) {
@@ -535,7 +552,7 @@ namespace {
                 *open = rest != 0 && count % rest == 0 ? count / rest : 0;
             }
             if (shape.empty() || product(shape) != count) {
-                return refuse("cannot give {} elements the shape {}", count, text(layer.shape));
+                return refuse("cannot give {} elements the shape {}", count, text(asked));
             }
             return gives(shape, roles_through(shape));
         }

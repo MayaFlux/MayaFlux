@@ -165,7 +165,12 @@ namespace {
 
         void operator()(const Combine& layer) const
         {
-            out.push_back(combine_stage(layer.op, from[0], shape(0), from[1], shape(1), to));
+            out.push_back(combine_stage(layer.op, from[0], shape(0), from[1], shape(1), to, layer.value));
+        }
+
+        void operator()(const Positions& /*layer*/) const
+        {
+            out.push_back(positions_stage(to, narrow(result.shape[0])));
         }
 
         void operator()(const Pad& layer) const

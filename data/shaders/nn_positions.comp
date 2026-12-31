@@ -1,0 +1,24 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) writeonly buffer ResultRef {
+    float v[];
+};
+
+layout(push_constant) uniform PC {
+    ResultRef dst;
+    uint count;
+    uint reserved;
+} pc;
+
+/**
+ * @brief Writes 0, 1, 2 and on, count of them.
+ */
+void main()
+{
+    const uint idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+    if (idx < pc.count)
+        pc.dst.v[idx] = float(idx);
+}

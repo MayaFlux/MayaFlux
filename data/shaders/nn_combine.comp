@@ -20,6 +20,8 @@ layout(push_constant) uniform PC {
     uint b_stride[4];
     uint count;
     uint op;
+    float value;
+    uint reserved;
 } pc;
 
 const uint OP_ADD = 0u;
@@ -27,6 +29,10 @@ const uint OP_SUBTRACT = 1u;
 const uint OP_MULTIPLY = 2u;
 const uint OP_DIVIDE = 3u;
 const uint OP_LARGER = 4u;
+const uint OP_SMALLER = 5u;
+const uint OP_EQUAL = 6u;
+const uint OP_GREATER = 7u;
+const uint OP_AT_LEAST = 8u;
 
 uint invocation_index()
 {
@@ -39,8 +45,9 @@ uint invocation_index()
  * extent holds the sizes of the result, the last axis varying fastest, and
  * a_stride and b_stride how far apart each source keeps the elements of each
  * axis, 0 where it has one element for all of them. op is 0 a + b, 1 a - b,
- * 2 a * b, 3 a / b, 4 the larger, 5 the smaller. dst may be a source that
- * repeats nothing.
+ * 2 a * b, 3 a / b, 4 the larger, 5 the smaller, 6 to 8 whether a is equal to,
+ * greater than or at least b, as 1 or 0, and 9 a, or value where b is not 0.
+ * dst may be a source that repeats nothing.
  */
 void main()
 {
@@ -71,7 +78,15 @@ void main()
         result = x / y;
     else if (pc.op == OP_LARGER)
         result = max(x, y);
-    else
+    else if (pc.op == OP_SMALLER)
         result = min(x, y);
+    else if (pc.op == OP_EQUAL)
+        result = x == y ? 1.0 : 0.0;
+    else if (pc.op == OP_GREATER)
+        result = x > y ? 1.0 : 0.0;
+    else if (pc.op == OP_AT_LEAST)
+        result = x >= y ? 1.0 : 0.0;
+    else
+        result = y != 0.0 ? pc.value : x;
     pc.dst.v[idx] = result;
 }

@@ -45,7 +45,11 @@ enum class Arithmetic : uint8_t {
     Multiply,
     Divide,
     Larger,
-    Smaller
+    Smaller,
+    Equal, ///< 1 where they are, 0 where not
+    Greater, ///< 1 where the first is
+    AtLeast, ///< 1 where the first is
+    Fill ///< The first, or a number where the second is not 0
 };
 
 /**
@@ -415,6 +419,13 @@ struct Add { };
  */
 struct Combine {
     Arithmetic op { Arithmetic::Multiply };
+    /** What Fill puts where the second is not 0. */
+    float value { 0.0F };
+};
+
+/** @brief 0, 1, 2 and on, as many as a value is long along like. */
+struct Positions {
+    uint32_t like { 0 };
 };
 
 /** @brief function(scale * x + shift) of every element. */
@@ -491,9 +502,20 @@ struct Permute {
     std::vector<uint32_t> order;
 };
 
-/** @brief The same elements under another shape. One extent may be 0 and takes what is left. */
+/**
+ * @struct Reshape
+ * @brief The same elements under another shape.
+ *
+ * One extent may be 0 and takes what is left. Any may be as_axis(i), the input's own along axis i.
+ */
 struct Reshape {
     std::vector<uint64_t> shape;
+
+    /** @brief The extent the input has along an axis, whatever it is. */
+    [[nodiscard]] static constexpr uint64_t as_axis(uint32_t axis) noexcept { return input_extents + axis; }
+
+    /** @brief Extents from here on name an axis of the input. */
+    static constexpr uint64_t input_extents = uint64_t { 1 } << 63U;
 };
 
 } // namespace MayaFlux::Yantra::TensorKernels
