@@ -112,7 +112,7 @@ auto matrix = ComputeMatrix::create();
 matrix->add_operation("detector", operation);
 ```
 
-`DataInferenceOperation` takes channels of samples, `ContainerInferenceOperation` a signal container and `TensorInferenceOperation` a tensor. All give a tensor. Axes of 1 may be missing, so a plain list of samples fits a model that takes `[1, 1, samples]`; any other shape than the model's is refused. Each run starts from zero state.
+`DataInferenceOperation` takes channels of samples, `ContainerInferenceOperation` a signal container and `TensorInferenceOperation` a tensor of any element type. All give a tensor. Axes of 1 may be missing, so a plain list of samples fits a model that takes `[1, 1, samples]`; any other shape than the model's is refused. Each run starts from zero state.
 
 `add_model_operations(registry)` lists it with the library's own models, so a view that offers operations offers it too. Its one setting is `model_path`, and naming another file loads that model on the next run.
 
@@ -139,7 +139,7 @@ const auto result = second.read(back->graph.outputs().front());
 
 | | PyTorch |
 |---|---|
-| Layers | `Linear`, `Conv1d` and `Conv2d` with groups, `LSTM` of one layer in one direction and as wide as its input, up to 256 |
+| Layers | `Embedding`, `Linear`, `Conv1d` and `Conv2d` with groups, `LSTM` of one layer in one direction and as wide as its input, up to 256 |
 | Attention | `scaled_dot_product_attention`, causal, with a mask of true and false or of numbers, or with none, and what is built on it, such as `MultiheadAttention` and `TransformerEncoder` |
 | Normalisation | `LayerNorm`, `GroupNorm`, `BatchNorm`, weight normalisation |
 | Functions | `relu`, `relu6`, `leaky_relu`, `prelu`, `elu`, `gelu`, `silu`, `hardswish`, `hardsigmoid`, `hardtanh`, `softplus`, `glu`, `sigmoid`, `tanh`, `softmax`, `log`, `exp`, `sqrt`, `rsqrt`, `square`, `pow` by a number, `reciprocal`, `abs`, `clamp` |
@@ -149,9 +149,9 @@ const auto result = second.read(back->graph.outputs().front());
 | Sums | `sum`, `mean`, `amax`, `amin` over any axes |
 | Pooling and size | `max_pool2d`, `adaptive_avg_pool1d` and `adaptive_avg_pool2d` to 1, bilinear and nearest `interpolate` by whole factors |
 | Padding | `pad` with a number, `reflect`, `replicate` and `circular`, over any axes |
-| Shape | `view`, `reshape`, `flatten`, `transpose`, `permute`, `squeeze`, `unsqueeze`, `expand`, `cat`, `chunk`, `split`, slices and single indices |
+| Shape | `view`, `reshape`, `flatten`, `transpose`, `t`, `permute`, `squeeze`, `unsqueeze`, `expand`, `cat`, `chunk`, `split`, slices and single indices |
 
-Everything runs in float32. Weights of another element type are converted.
+Inputs are float32 or whole numbers, such as tokens. Everything runs in float32, so a whole number is exact up to 16777216, and weights of another element type are converted.
 
 ---
 
@@ -446,6 +446,7 @@ All are in `Yantra::TensorKernels`, and their fields are described in `Yantra/In
 | `MaxPool`, `PixelShuffle`, `Resize` | `[..., channels, height, width]` | | the same order |
 | `Concat`, `Slice` | any | | joined along an axis, or a run of one. Given a second value, a `Slice` is as long as that value is along `like` |
 | `Constant` | none | one | the weight, as a value |
+| `Lookup` | whole numbers of any shape | `[rows, width]` | `[width, ...]`, the row each number picks. One that names no row gives values that are not a number |
 | `Positions` | any | | 0, 1, 2 and on, as many as the value is long along `like` |
 | `Columns` | `[rows, columns]` | | chosen columns, gathered at a stride or repeated |
 | `Permute` | up to four axes | | the axes in another order |
