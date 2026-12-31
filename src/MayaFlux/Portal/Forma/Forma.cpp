@@ -10,6 +10,7 @@
 #include "MayaFlux/Nodes/Network/NodeNetwork.hpp"
 
 #include "Inspect/BufferInspect.hpp"
+#include "Inspect/CourseInspect.hpp"
 #include "Inspect/GraphInspect.hpp"
 #include "Inspect/Inspector.hpp"
 #include "Inspect/NetworkInspect.hpp"
@@ -18,6 +19,7 @@
 #include "Primitives/Grips.hpp"
 
 #include "MayaFlux/Kakshya/Source/PlotContainer.hpp"
+#include "MayaFlux/Kriya/Reflow.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
 
@@ -301,6 +303,16 @@ std::shared_ptr<Presented> inspect_scheduler()
 std::shared_ptr<Presented> inspect(const std::shared_ptr<Vruta::Routine>& routine)
 {
     return inspect_object(routine, [&routine] { return routine_tree(routine); }, {}, inspect_options(), k_inspect_node_w);
+}
+
+std::shared_ptr<Presented> inspect(const std::shared_ptr<Kriya::Course>& course)
+{
+    return inspect_object(course, [&course] { return course_tree(course); }, {}, inspect_options(), k_inspect_node_w);
+}
+
+std::shared_ptr<Presented> inspect_reflow(const std::shared_ptr<const void>& of, std::function<std::optional<Kriya::ReflowState>()> read)
+{
+    return inspect_object(of, [&read] { return reflow_tree(std::move(read)); }, {}, inspect_options(), k_inspect_node_w);
 }
 
 void inspect_events()

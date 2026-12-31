@@ -49,6 +49,28 @@ inline std::string numbered(std::map<std::string, size_t>& seen, const std::stri
     return number == 1 ? type : std::format("{} ({})", type, number);
 }
 
+/** @brief A value as it was each time a view looked and it had moved on. The newest 256. */
+class Seen {
+public:
+    /** @param at What says whether it moved on, such as a count of steps. */
+    const std::vector<double>& note(uint64_t at, double value)
+    {
+        if (m_values.empty() || at != m_at) {
+            m_at = at;
+            if (m_values.size() == k_kept)
+                m_values.erase(m_values.begin());
+            m_values.push_back(value);
+        }
+        return m_values;
+    }
+
+private:
+    static constexpr size_t k_kept = 256;
+
+    uint64_t m_at {};
+    std::vector<double> m_values;
+};
+
 /** @brief What opens a window on something, while it is there. */
 template <typename Source>
 AccessorAction opening(const std::shared_ptr<Source>& source)

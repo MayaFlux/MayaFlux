@@ -19,6 +19,13 @@ class Event;
 class Routine;
 }
 
+namespace MayaFlux::Kriya {
+class Course;
+struct ReflowState;
+template <typename Frame>
+class Reflow;
+}
+
 namespace MayaFlux::Portal::Forma {
 
 /**
@@ -380,6 +387,29 @@ MAYAFLUX_API std::shared_ptr<Presented> inspect(const std::shared_ptr<Nodes::Net
  * @return The view, or null for a null routine or when Forma is not running.
  */
 MAYAFLUX_API std::shared_ptr<Presented> inspect(const std::shared_ptr<Vruta::Routine>& routine);
+
+/**
+ * @brief Open a window on a course: what it does, its time in its range and as a trace, its markers and its controls.
+ * @return The view, or null for a null course or when Forma is not running.
+ */
+MAYAFLUX_API std::shared_ptr<Presented> inspect(const std::shared_ptr<Kriya::Course>& course);
+
+/** @brief The window of inspect(reflow), for what is known by @p of and answers @p read. */
+MAYAFLUX_API std::shared_ptr<Presented> inspect_reflow(
+    const std::shared_ptr<const void>& of, std::function<std::optional<Kriya::ReflowState>()> read);
+
+/**
+ * @brief Open a window on a reflow of any frames: its counts, its courses as a diagram, and each of them below.
+ * @return The view, or null for a null reflow or when Forma is not running.
+ */
+template <typename Frame>
+std::shared_ptr<Presented> inspect(const std::shared_ptr<Kriya::Reflow<Frame>>& reflow)
+{
+    return inspect_reflow(reflow, [weak = std::weak_ptr<Kriya::Reflow<Frame>>(reflow)] {
+        const auto held = weak.lock();
+        return held ? std::optional(held->state()) : std::nullopt;
+    });
+}
 
 /**
  * @brief Open a dedicated window inspecting a single Event.

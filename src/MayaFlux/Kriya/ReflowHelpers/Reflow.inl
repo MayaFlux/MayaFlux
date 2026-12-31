@@ -180,6 +180,21 @@ std::vector<std::shared_ptr<Course>> Reflow<Frame>::courses() const
 }
 
 template <typename Frame>
+ReflowState Reflow<Frame>::state() const
+{
+    return {
+        .cycle = cycle(),
+        .writes = writes(),
+        .skips = skips(),
+        .holds = holds(),
+        .failures = failures(),
+        .controls = get(),
+        .courses = courses(),
+        .frame = typeid(Frame),
+    };
+}
+
+template <typename Frame>
 std::shared_ptr<const Frame> Reflow<Frame>::current() const
 {
     const auto pinned = m_current.read();
@@ -756,6 +771,10 @@ std::shared_ptr<Reflow<Frame>> ReflowBuilder<Frame>::start()
             }
         },
         Vruta::ProcessingToken::FRAME_ACCURATE);
+    routine->set_state(RunningReflow { [weak]() -> std::optional<ReflowState> {
+        const auto running = weak.lock();
+        return running ? std::optional(running->state()) : std::nullopt;
+    } });
 
     reflow->m_scheduler = m_scheduler;
     reflow->m_routine = routine;

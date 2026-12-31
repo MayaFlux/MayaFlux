@@ -1,9 +1,11 @@
 #include "RoutineInspect.hpp"
 
+#include "CourseInspect.hpp"
 #include "Rows.hpp"
 
 #include "MayaFlux/Kriya/Chain.hpp"
 #include "MayaFlux/Kriya/Pattern.hpp"
+#include "MayaFlux/Kriya/Reflow.hpp"
 #include "MayaFlux/Transitive/Reflect/EnumReflect.hpp"
 #include "MayaFlux/Transitive/Reflect/TypeInfo.hpp"
 #include "MayaFlux/Vruta/Scheduler.hpp"
@@ -25,7 +27,6 @@ namespace {
     constexpr size_t k_drawn_steps = 64;
     constexpr size_t k_listed_tasks = 64;
     constexpr size_t k_across = 8; ///< Steps side by side before they go from the top down
-    constexpr size_t k_values_kept = 128;
 
     bool runs(const Routine& routine) { return routine.is_active() && !routine.get_should_terminate(); }
 
@@ -161,20 +162,10 @@ namespace {
                                                                 : "at once";
         });
 
-        struct Seen {
-            uint64_t step {};
-            std::vector<double> values;
-        };
         if (numbers) {
-            add_row<Routine>(tree, routine, "values", [seen = std::make_shared<Seen>()](Routine& of) {
+            add_row<Routine>(tree, routine, "values", [seen = std::make_shared<internal::Seen>()](Routine& of) -> std::optional<std::vector<double>> {
                 const auto* at = of.get_state<PatternState>();
-                if (at && at->step != seen->step && at->value.size() == 1) {
-                    seen->step = at->step;
-                    if (seen->values.size() == k_values_kept)
-                        seen->values.erase(seen->values.begin());
-                    seen->values.push_back(at->value.front());
-                }
-                return seen->values;
+                return at && at->value.size() == 1 ? std::optional(seen->note(at->step, at->value.front())) : std::nullopt;
             });
             tree.values.back().facets.set(Live {});
         }
@@ -190,7 +181,11 @@ namespace {
         return tree;
     }
 
-    bool keeps_something(const Routine& routine) { return routine.get_state<ChainState>() || routine.get_state<PatternState>() || !routine.described_states().empty(); }
+    bool keeps_something(const Routine& routine)
+    {
+        return routine.get_state<ChainState>() || routine.get_state<PatternState>() || routine.get_state<Kriya::RunningReflow>()
+            || !routine.described_states().empty();
+    }
 
     /** The tasks to list: those that keep something and are not the lane of another. */
     std::vector<RoutinePtr> listed_on(const TaskScheduler& scheduler)
@@ -262,6 +257,8 @@ AccessorTree routine_tree(const RoutinePtr& routine)
         return chain_tree(routine);
     if (routine->get_state<PatternState>())
         return pattern_tree(routine);
+    if (const auto* reflow = routine->get_state<Kriya::RunningReflow>())
+        return reflow_tree(reflow->state);
 
     AccessorTree tree { .name = Reflect::short_dynamic_type_name(*routine) };
     tree.trees = routine->described_states();
