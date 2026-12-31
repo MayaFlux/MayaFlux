@@ -1,0 +1,130 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+
+layout(local_size_x = 512, local_size_y = 1, local_size_z = 1) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer SourceRef {
+    float v[];
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer ResultRef {
+    float v[];
+};
+
+layout(push_constant) uniform PC {
+    SourceRef x;
+    SourceRef w_ih;
+    SourceRef w_hh;
+    SourceRef b_ih;
+    SourceRef b_hh;
+    ResultRef state;
+    ResultRef hs;
+    uint steps;
+    uint hidden;
+    uint width;
+    uint flags;
+} pc;
+
+const uint WORKGROUP = 512u;
+const uint MAX_HIDDEN = 768u;
+const uint FLAG_BIAS = 1u;
+const uint FLAG_REVERSE = 2u;
+const uint FLAG_GRU = 4u;
+
+shared float h_shared[MAX_HIDDEN];
+shared float gates[4u * MAX_HIDDEN];
+
+float sigmoid(float v)
+{
+    return 1.0 / (1.0 + exp(-v));
+}
+
+float squash(float v)
+{
+    return tanh(clamp(v, -10.0, 10.0));
+}
+
+/**
+ * @brief Runs an LSTM or GRU cell over whole sequences, one workgroup to a sequence.
+ *
+ * x is [sequences, steps, width], hs receives the hidden vector of every step
+ * as [sequences, steps, hidden], and FLAG_REVERSE walks the steps from the last
+ * to the first, each result staying at its own step. Weights are those of
+ * PyTorch: w_ih [gates * hidden, width], w_hh [gates * hidden, hidden] and, with
+ * FLAG_BIAS, a bias [gates * hidden] for each. An LSTM has the gates input,
+ * forget, cell and output, and state [sequences, 2, hidden] of h then c. With
+ * FLAG_GRU they are reset, update and new, and state is [sequences, 1, hidden].
+ * state is read at the start and written at the end.
+ *
+ * Gate rows and hidden units are spread over the invocations, each taking
+ * every 512th of them. The hidden width is at most 768.
+ */
+void main()
+{
+    const uint r = gl_LocalInvocationID.x;
+    const uint sequence = gl_WorkGroupID.x;
+    const uint H = pc.hidden;
+    const uint W = pc.width;
+    const bool gru = (pc.flags & FLAG_GRU) != 0u;
+    const bool bias = (pc.flags & FLAG_BIAS) != 0u;
+    const uint rows = (gru ? 3u : 4u) * H;
+    const uint kept = sequence * (gru ? 1u : 2u) * H;
+    const uint x_base = sequence * pc.steps * W;
+    const uint hs_base = sequence * pc.steps * H;
+
+    float cell[2] = float[2](0.0, 0.0);
+    for (uint u = r; u < H; u += WORKGROUP) {
+        h_shared[u] = pc.state.v[kept + u];
+        if (!gru)
+            cell[u / WORKGROUP] = pc.state.v[kept + H + u];
+    }
+    barrier();
+
+    for (uint i = 0u; i < pc.steps; ++i) {
+        const uint t = (pc.flags & FLAG_REVERSE) != 0u ? pc.steps - 1u - i : i;
+        const uint at = x_base + t * W;
+
+        for (uint row = r; row < rows; row += WORKGROUP) {
+            float from_x = bias ? pc.b_ih.v[row] : 0.0;
+            float from_h = bias ? pc.b_hh.v[row] : 0.0;
+            for (uint j = 0u; j < W; ++j)
+                from_x += pc.w_ih.v[row * W + j] * pc.x.v[at + j];
+            for (uint j = 0u; j < H; ++j)
+                from_h += pc.w_hh.v[row * H + j] * h_shared[j];
+            if (gru && row >= 2u * H) {
+                gates[row] = from_x;
+                gates[row + H] = from_h;
+            } else {
+                gates[row] = from_x + from_h;
+            }
+        }
+        barrier();
+
+        for (uint u = r; u < H; u += WORKGROUP) {
+            float h;
+            if (gru) {
+                const float reset = sigmoid(gates[u]);
+                const float update = sigmoid(gates[H + u]);
+                const float fresh = squash(gates[2u * H + u] + reset * gates[3u * H + u]);
+                h = (1.0 - update) * fresh + update * h_shared[u];
+            } else {
+                const float i_gate = sigmoid(gates[u]);
+                const float f_gate = sigmoid(gates[H + u]);
+                const float g_gate = squash(gates[2u * H + u]);
+                const float o_gate = sigmoid(gates[3u * H + u]);
+                const float c = f_gate * cell[u / WORKGROUP] + i_gate * g_gate;
+                cell[u / WORKGROUP] = c;
+                h = o_gate * squash(c);
+            }
+            h_shared[u] = h;
+            pc.hs.v[hs_base + t * H + u] = h;
+        }
+        barrier();
+    }
+
+    for (uint u = r; u < H; u += WORKGROUP) {
+        pc.state.v[kept + u] = h_shared[u];
+        if (!gru)
+            pc.state.v[kept + H + u] = cell[u / WORKGROUP];
+    }
+}

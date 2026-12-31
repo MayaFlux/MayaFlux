@@ -181,20 +181,13 @@ namespace {
             return gives(std::move(shape), std::move(roles));
         }
 
-        Answer operator()(const Lstm& layer)
+        Answer operator()(const Lstm& layer) { return recurrent(layer.hidden, layer.width, 4, 2); }
+
+        Answer operator()(const Gru& layer) { return recurrent(layer.hidden, layer.width, 3, 1); }
+
+        Answer operator()(const Recall& /*layer*/)
         {
-            if (layer.hidden == 0 || layer.hidden > lstm_max_hidden) {
-                return refuse("needs a hidden width from 1 to {}", lstm_max_hidden);
-            }
-            const uint64_t hidden = layer.hidden;
-            if (!given(1, 1, 4, 4, 1) || !ranked(0, 2) || !channels(0, 1, hidden) || !weighs(0, { 4 * hidden, hidden })
-                || !weighs(1, { 4 * hidden, hidden }) || !weighs(2, { 4 * hidden }) || !weighs(3, { 4 * hidden })) {
-                return refused();
-            }
-            if (states[0] != Shape { 2, hidden }) {
-                return refuse("keeps a state of {} and was given one of {}", text({ 2, hidden }), text(states[0]));
-            }
-            return as_given(0);
+            return given(0, 0, 0, 0, 1) ? gives(states[0], std::vector<Role>(states[0].size(), Role::CUSTOM)) : refused();
         }
 
         Answer operator()(const Normalize& layer)
@@ -586,6 +579,34 @@ namespace {
 
     private:
         std::string m_why;
+
+        /** A cell with this many gates that keeps this many vectors for each sequence. */
+        Answer recurrent(uint64_t hidden, uint64_t given_width, uint64_t gates, uint64_t kept)
+        {
+            if (hidden == 0 || hidden > recurrent_max_hidden) {
+                return refuse("needs a hidden width from 1 to {}", recurrent_max_hidden);
+            }
+            const uint64_t width = given_width == 0 ? hidden : given_width;
+            const uint64_t rows = gates * hidden;
+            if (!given(1, 2, 2, 4, 1) || !ranked_from(0, 2) || !channels(0, values[0].rank() - 1, width)
+                || !weighs(0, { rows, width }) || !weighs(1, { rows, hidden }) || !weighs(2, { rows }) || !weighs(3, { rows })) {
+                return refused();
+            }
+            if (weights.size() == 3) {
+                return refuse("takes a bias for its input and one for its state, or neither");
+            }
+            Shape shape = values[0].shape;
+            Shape state(shape.begin(), shape.end() - 2);
+            state.insert(state.end(), { kept, hidden });
+            if (states[0] != state) {
+                return refuse("keeps a state of {} and was given one of {}", text(state), text(states[0]));
+            }
+            if (values.size() == 2 && values[1].shape != state) {
+                return refuse("starts from a value of {} and was given {}", text(state), text(values[1].shape));
+            }
+            shape.back() = hidden;
+            return gives(std::move(shape), roles_of(values[0]));
+        }
 
         template <typename... Args>
         Answer refuse(std::format_string<Args...> format, Args&&... args)

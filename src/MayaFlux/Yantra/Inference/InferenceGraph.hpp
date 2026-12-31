@@ -125,7 +125,7 @@ public:
     /** @brief Every kind of step. */
     using Layer = std::variant<
         TensorKernels::FrameAudio, TensorKernels::Conv1d, TensorKernels::GroupedConv1d, TensorKernels::Conv2d,
-        TensorKernels::Linear, TensorKernels::Lstm, TensorKernels::Normalize, TensorKernels::Softmax,
+        TensorKernels::Linear, TensorKernels::Lstm, TensorKernels::Gru, TensorKernels::Recall, TensorKernels::Normalize, TensorKernels::Softmax,
         TensorKernels::AttentionScores, TensorKernels::AttentionMix, TensorKernels::DeformAttention,
         TensorKernels::Add, TensorKernels::Combine, TensorKernels::Map, TensorKernels::Pad, TensorKernels::Reduce, TensorKernels::Magnitude,
         TensorKernels::MaxPool, TensorKernels::PixelShuffle, TensorKernels::Resize,

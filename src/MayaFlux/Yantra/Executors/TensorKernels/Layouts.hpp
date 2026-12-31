@@ -17,7 +17,7 @@ inline constexpr uint32_t element_workgroup = 64;
 inline constexpr uint32_t tile_extent = 64;
 /** @brief Invocations of the workgroup that nn_softmax_rows gives each row. */
 inline constexpr uint32_t softmax_rows_workgroup = 256;
-/** @brief Invocations of the one workgroup nn_lstm_sequence runs in. */
+/** @brief Invocations of the workgroup nn_lstm_sequence and nn_recurrent give each sequence. */
 inline constexpr uint32_t lstm_workgroup = 512;
 /** @brief Most workgroups the stages put on one axis; a larger dispatch continues along y. */
 inline constexpr uint32_t max_groups_per_axis = 32768;
@@ -62,6 +62,7 @@ inline constexpr const char* permute_shader = "nn_permute.comp.spv";
 inline constexpr const char* combine_shader = "nn_combine.comp.spv";
 inline constexpr const char* positions_shader = "nn_positions.comp.spv";
 inline constexpr const char* lookup_shader = "nn_lookup.comp.spv";
+inline constexpr const char* recurrent_shader = "nn_recurrent.comp.spv";
 inline constexpr const char* pad_shader = "nn_pad.comp.spv";
 /** Most cells top_points_stage keeps of one row. */
 inline constexpr uint32_t top_points_most = 16;
@@ -174,6 +175,21 @@ struct LstmPC {
     uint64_t hs;
     uint32_t steps;
     uint32_t hidden;
+};
+
+/** @brief Push constants of nn_recurrent. */
+struct RecurrentPC {
+    uint64_t x;
+    uint64_t w_ih;
+    uint64_t w_hh;
+    uint64_t b_ih;
+    uint64_t b_hh;
+    uint64_t state;
+    uint64_t hs;
+    uint32_t steps;
+    uint32_t hidden;
+    uint32_t width;
+    uint32_t flags;
 };
 
 /** @brief Push constants of nn_conv1d_grouped. */
@@ -511,5 +527,6 @@ static_assert(sizeof(AttentionMixPC) == 48);
 static_assert(sizeof(FrameAudioPC) == 32);
 static_assert(sizeof(MagnitudePC) == 32);
 static_assert(sizeof(LstmPC) == 64);
+static_assert(sizeof(RecurrentPC) == 72);
 
 } // namespace MayaFlux::Yantra::TensorKernels

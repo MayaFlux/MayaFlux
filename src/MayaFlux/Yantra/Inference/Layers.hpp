@@ -270,8 +270,10 @@ struct DeformAttention {
     }
 };
 
-/** Widest hidden state an Lstm has. */
+/** Widest hidden state lstm_sequence_stage takes. */
 inline constexpr uint32_t lstm_max_hidden = 256;
+/** Widest hidden state an Lstm or a Gru has. */
+inline constexpr uint32_t recurrent_max_hidden = 768;
 /** Most axes a Permute reorders. */
 inline constexpr size_t permute_max_axes = 4;
 
@@ -362,14 +364,35 @@ struct Linear {
 
 /**
  * @struct Lstm
- * @brief An LSTM over [steps, hidden], whose state [2, hidden] continues from one run to the next.
+ * @brief An LSTM over [..., steps, width], giving [..., steps, hidden], whose state [..., 2, hidden] continues from one run to the next.
  *
- * Weights are those of PyTorch, in its order: input [4 * hidden, hidden], hidden
- * [4 * hidden, hidden] and a bias [4 * hidden] for each. The input is as wide as the state.
+ * Weights are those of PyTorch, in its order: input [4 * hidden, width], hidden
+ * [4 * hidden, hidden] and, where it has them, a bias [4 * hidden] for each. The
+ * state holds h and then c for each sequence. Given a second value of the shape of
+ * the state, a run starts from it.
  */
 struct Lstm {
     uint32_t hidden {};
+    /** How wide the input is. 0 is as wide as the state. */
+    uint32_t width { 0 };
+    /** Walk from the last step to the first. Each result stays at its own step. */
+    bool reverse { false };
 };
+
+/**
+ * @struct Gru
+ * @brief A GRU over [..., steps, width], as Lstm, whose state [..., 1, hidden] is h alone and whose weights have 3 * hidden rows.
+ */
+struct Gru {
+    uint32_t hidden {};
+    /** How wide the input is. 0 is as wide as the state. */
+    uint32_t width { 0 };
+    /** Walk from the last step to the first. Each result stays at its own step. */
+    bool reverse { false };
+};
+
+/** @brief What a state holds after the steps before this one, as a value. */
+struct Recall { };
 
 /**
  * @struct Normalize

@@ -103,9 +103,19 @@ namespace {
 
         void operator()(const Lstm& layer) const
         {
+            const bool plain = shape(0).size() == 2 && !layer.reverse && weights.size() == 4 && layer.hidden <= lstm_max_hidden && shape(0)[1] == layer.hidden;
+            if (!plain) {
+                recur(layer, 2);
+                return;
+            }
+            start(2ULL * layer.hidden);
             out.push_back(lstm_sequence_stage(from[0], weights[0], weights[1], weights[2], weights[3], states[0], to,
                 narrow(shape(0)[0]), layer.hidden));
         }
+
+        void operator()(const Gru& layer) const { recur(layer, 1); }
+
+        void operator()(const Recall& /*layer*/) const { copy(states[0], to, narrow(*result.element_count())); }
 
         void operator()(const Normalize& layer) const
         {
@@ -271,6 +281,26 @@ namespace {
         {
             const Shape& of = shape(0);
             return { narrow(product(of, 0, axis)), narrow(of[axis]), narrow(product(of, axis + 1, of.size())) };
+        }
+
+        /** Puts the value a recurrence starts from into its state, when it was given one. */
+        void start(uint64_t floats) const
+        {
+            if (from.size() > 1) {
+                copy(from[1], states[0], narrow(floats));
+            }
+        }
+
+        template <typename Cell>
+        void recur(const Cell& layer, uint64_t kept) const
+        {
+            const Shape& of = shape(0);
+            const uint64_t sequences = product(of, 0, of.size() - 2);
+            start(sequences * kept * layer.hidden);
+            const bool biased = weights.size() > 2;
+            out.push_back(recurrent_stage(layer,
+                { .x = from[0], .w_ih = weights[0], .w_hh = weights[1], .b_ih = biased ? weights[2] : 0, .b_hh = biased ? weights[3] : 0, .state = states[0], .hs = to },
+                narrow(sequences), narrow(of[of.size() - 2])));
         }
 
         void copy(uint64_t src, uint64_t dst, uint32_t count) const

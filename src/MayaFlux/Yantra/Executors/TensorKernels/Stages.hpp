@@ -488,6 +488,43 @@ namespace detail {
 }
 
 /**
+ * @struct RecurrentBuffers
+ * @brief Device addresses a recurrent layer works on, for sequences one after another.
+ *
+ * w_ih is [gates * hidden, width] and w_hh [gates * hidden, hidden], with 4 gates for an
+ * Lstm and 3 for a Gru, in PyTorch's order. b_ih and b_hh are one value a row, or both 0
+ * for a layer without biases.
+ */
+struct RecurrentBuffers {
+    uint64_t x {}; ///< [sequences, steps, width]
+    uint64_t w_ih {};
+    uint64_t w_hh {};
+    uint64_t b_ih {};
+    uint64_t b_hh {};
+    uint64_t state {}; ///< h and then c of each sequence for an Lstm, h for a Gru. Read at the start, written at the end
+    uint64_t hs {}; ///< Every hidden vector, [sequences, steps, hidden]
+};
+
+/**
+ * @brief One nn_recurrent dispatch: an LSTM or GRU over whole sequences, one workgroup to a sequence.
+ * @tparam Cell Lstm or Gru.
+ * @param cell Its widths and direction.
+ * @throws std::invalid_argument When there is no step or sequence, or the hidden width is not from 1 to recurrent_max_hidden.
+ */
+template <typename Cell>
+    requires std::same_as<Cell, Lstm> || std::same_as<Cell, Gru>
+[[nodiscard]] DependencyStage recurrent_stage(const Cell& cell, const RecurrentBuffers& at, uint32_t sequences, uint32_t steps)
+{
+    if (sequences == 0 || sequences > max_groups_per_axis || steps == 0 || cell.hidden == 0 || cell.hidden > recurrent_max_hidden) {
+        detail::refuse("A recurrent layer needs a step, a sequence and a hidden width from 1 to 768");
+    }
+    const uint32_t flags = (at.b_ih != 0 && at.b_hh != 0 ? 1U : 0U) | (cell.reverse ? 2U : 0U) | (std::same_as<Cell, Gru> ? 4U : 0U);
+    const RecurrentPC pc { .x = at.x, .w_ih = at.w_ih, .w_hh = at.w_hh, .b_ih = at.b_ih, .b_hh = at.b_hh, .state = at.state, .hs = at.hs,
+        .steps = steps, .hidden = cell.hidden, .width = cell.width == 0 ? cell.hidden : cell.width, .flags = flags };
+    return detail::make_stage(recurrent_shader, lstm_workgroup, pc, sequences);
+}
+
+/**
  * @brief One nn_map dispatch: function(scale * x + shift) of rows runs of inner floats.
  *
  * Run r is read at src + r * src_stride and written at dst + r * dst_stride,
