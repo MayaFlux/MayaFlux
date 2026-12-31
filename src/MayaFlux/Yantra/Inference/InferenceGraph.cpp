@@ -528,10 +528,14 @@ namespace {
             }
             Shape shape = values[0].shape;
             const uint64_t extent = shape[layer.axis];
-            if (layer.first >= extent || count > extent - layer.first) {
-                return refuse("takes {} from {} on, of an extent of {}", count, layer.first, extent);
+            const uint64_t first = layer.from_end && layer.first <= extent ? extent - layer.first : layer.first;
+            if ((layer.from_end && layer.first > extent) || first >= extent || count > extent - first) {
+                return refuse("takes {} from {}{} on, of an extent of {}", count, layer.first, layer.from_end ? " before the end" : "", extent);
             }
-            shape[layer.axis] = count != 0 ? count : extent - layer.first;
+            if (layer.leave != 0 && (count != 0 || layer.leave >= extent - first)) {
+                return refuse("leaves {} at the end of {}, which takes everything or comes with a count", layer.leave, extent - first);
+            }
+            shape[layer.axis] = count != 0 ? count : extent - first - layer.leave;
             return gives(std::move(shape), roles_of(values[0]));
         }
 

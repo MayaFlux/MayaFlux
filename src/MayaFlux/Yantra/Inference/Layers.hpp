@@ -567,12 +567,16 @@ struct Concat {
  * @brief A run of one axis. A count of 0 takes everything from first on.
  *
  * Given a second value, the run is as long as that value is along like, whatever that is.
+ * With from_end, first counts back from the end: a first and count of 1 take the last element.
  */
 struct Slice {
     uint32_t axis {};
     uint32_t first { 0 };
     uint32_t count { 0 };
     uint32_t like { 0 };
+    bool from_end { false };
+    /** Elements left at the end, when count is 0. */
+    uint32_t leave { 0 };
 };
 
 /** @brief The axes in another order: axis i of the result is axis order[i] of the input. */

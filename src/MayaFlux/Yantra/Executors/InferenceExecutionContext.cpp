@@ -259,7 +259,7 @@ namespace {
         {
             const auto [outer, extent, inner] = around(layer.axis);
             const uint32_t run = narrow(result.shape[layer.axis]) * inner;
-            out.push_back(map_stage(from[0] + bytes(static_cast<uint64_t>(layer.first) * inner), to, outer, run, extent * inner, run));
+            out.push_back(map_stage(from[0] + bytes(static_cast<uint64_t>(layer.from_end ? extent - layer.first : layer.first) * inner), to, outer, run, extent * inner, run));
         }
 
         void operator()(const Permute& layer) const
