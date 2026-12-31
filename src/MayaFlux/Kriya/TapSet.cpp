@@ -1,6 +1,7 @@
 #include "TapSet.hpp"
 
 #include "MayaFlux/Kakshya/Source/DynamicSoundStream.hpp"
+#include "MayaFlux/Vruta/Routine.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
 
@@ -34,6 +35,61 @@ Kakshya::StreamSlice& TapSet::slice(size_t tap, size_t output)
 {
     const auto& seat = m_taps.at(tap).seats.at(output);
     return seat.sampler->slice(seat.slot);
+}
+
+std::vector<TapState> TapSet::state() const
+{
+    return watch()().value_or(std::vector<TapState> {});
+}
+
+std::function<std::optional<std::vector<TapState>>()> TapSet::watch() const
+{
+    std::vector<TapState> made;
+    std::vector<std::shared_ptr<double>> velocities;
+    std::vector<double> rates;
+    std::vector<std::optional<size_t>> entered_by;
+    for (const auto& tap : m_taps) {
+        TapState one;
+        one.enters_after = tap.enters_after;
+        one.lagged = tap.lagged;
+        for (const auto& seat : tap.seats) {
+            one.voices.push_back({ .sampler = seat.sampler, .slot = seat.slot });
+        }
+        made.push_back(std::move(one));
+        velocities.push_back(tap.velocity);
+        rates.push_back(tap.rate);
+        entered_by.push_back(tap.entry);
+    }
+
+    return [made = std::move(made), velocities = std::move(velocities), rates = std::move(rates), entered_by = std::move(entered_by),
+               entries = std::weak_ptr<EventChain>(m_entries)]() -> std::optional<std::vector<TapState>> {
+        const auto chain = entries.lock();
+        const auto routine = chain && chain->is_active() ? chain->routine() : nullptr;
+        const auto* at = routine ? routine->get_state<ChainState>() : nullptr;
+
+        bool any = false;
+        auto taps = made;
+        for (size_t i = 0; i < taps.size(); ++i) {
+            auto& tap = taps[i];
+            tap.waits = at && entered_by[i] && at->step <= *entered_by[i];
+            tap.speed = *velocities[i] / rates[i];
+            bool first = true;
+            for (const auto& voice : tap.voices) {
+                const auto sampler = voice.sampler.lock();
+                if (!sampler) {
+                    continue;
+                }
+                any = true;
+                const auto& slice = sampler->slice(voice.slot);
+                tap.sounds = tap.sounds || slice.active;
+                if (std::exchange(first, false)) {
+                    tap.level = slice.scale;
+                    tap.position = sampler->position(voice.slot);
+                }
+            }
+        }
+        return any ? std::optional(std::move(taps)) : std::nullopt;
+    };
 }
 
 void TapSet::stop()
@@ -194,6 +250,8 @@ TapSet TapSetBuilder::start()
 
         TapSet::Tap built;
         built.rate = rate;
+        built.lagged = setting.lag != nullptr;
+        built.enters_after = setting.enters_after;
         built.velocity = std::make_shared<double>((setting.backward ? -setting.speed : setting.speed) * rate);
 
         const uint64_t head = m_stream->get_write_head(0);
@@ -246,6 +304,7 @@ TapSet TapSetBuilder::start()
             continue;
         }
 
+        taps.m_taps[i].entry = entries->event_count();
         entries->then([seats] {
             for (const auto& seat : seats) {
                 seat.sampler->play(seat.slot);

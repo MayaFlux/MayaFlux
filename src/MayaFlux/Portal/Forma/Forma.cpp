@@ -18,6 +18,7 @@
 #include "Inspect/NodeInspect.hpp"
 #include "Inspect/PipelineInspect.hpp"
 #include "Inspect/RoutineInspect.hpp"
+#include "Inspect/TapSetInspect.hpp"
 #include "Primitives/Grips.hpp"
 
 #include "MayaFlux/Kakshya/Source/PlotContainer.hpp"
@@ -25,6 +26,7 @@
 #include "MayaFlux/Kriya/Chimera.hpp"
 #include "MayaFlux/Kriya/Earshot.hpp"
 #include "MayaFlux/Kriya/Reflow.hpp"
+#include "MayaFlux/Kriya/TapSet.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
 
@@ -333,6 +335,12 @@ std::shared_ptr<Presented> inspect(const std::shared_ptr<Kriya::Earshot>& earsho
             const auto held = weak.lock();
             return held ? std::optional(held->state()) : std::nullopt;
         }); }, {}, inspect_options(), k_inspect_node_w);
+}
+
+std::shared_ptr<Presented> inspect(const Kriya::TapSet& taps)
+{
+    const std::shared_ptr<const void> of = taps.tap_count() > 0 ? taps.sampler(0) : nullptr;
+    return inspect_object(of, [&taps] { return taps_tree(taps.watch()); }, {}, inspect_options(), k_inspect_node_w);
 }
 
 std::shared_ptr<Presented> inspect_reflow(const std::shared_ptr<const void>& of, std::function<std::optional<Kriya::ReflowState>()> read)

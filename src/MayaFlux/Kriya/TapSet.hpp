@@ -6,6 +6,24 @@
 
 namespace MayaFlux::Kriya {
 
+/** @brief One tap of a TapSet, and where it is. */
+struct TapState {
+    /** @brief The voice that plays one of its outputs. */
+    struct Voice {
+        std::weak_ptr<SamplingPipeline> sampler;
+        size_t slot {}; ///< Of the sampler, which other taps on the same channel share.
+    };
+
+    bool waits {}; ///< It has yet to enter.
+    bool sounds {}; ///< One of its voices plays.
+    double enters_after {}; ///< Seconds after the start of the set.
+    double speed {}; ///< Relative to the source, negative backwards. Without effect where it has a lag.
+    bool lagged {}; ///< It trails the write head and has no speed of its own.
+    double level {}; ///< Of its first output.
+    std::optional<uint64_t> position; ///< Of its first output, in frames of the stream.
+    std::vector<Voice> voices; ///< One for each output, in the order its channels were given.
+};
+
 /**
  * @class TapSet
  * @brief One stream read by several independent taps.
@@ -72,6 +90,15 @@ public:
      */
     [[nodiscard]] std::shared_ptr<SamplingPipeline> sampler(size_t tap, size_t output = 0) const;
 
+    /** @brief Where each tap is, in declaration order. */
+    [[nodiscard]] std::vector<TapState> state() const;
+
+    /**
+     * @brief state() to ask again and again without keeping the taps.
+     * @return Nothing when asked once none of their samplers is left.
+     */
+    [[nodiscard]] std::function<std::optional<std::vector<TapState>>()> watch() const;
+
     /**
      * @brief Silence every tap and cancel entries that have not happened yet.
      */
@@ -89,6 +116,9 @@ private:
         std::vector<Seat> seats;
         std::shared_ptr<double> velocity;
         double rate;
+        bool lagged {};
+        double enters_after {};
+        std::optional<size_t> entry; ///< Step of m_entries that starts it. Nothing for one that enters at once.
     };
 
     std::vector<std::shared_ptr<SamplingPipeline>> m_pipelines;

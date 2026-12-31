@@ -25,6 +25,7 @@ class Chimera;
 class Course;
 class Earshot;
 struct ReflowState;
+class TapSet;
 template <typename Frame>
 class Reflow;
 }
@@ -416,6 +417,14 @@ MAYAFLUX_API std::shared_ptr<Presented> inspect(const Kriya::Chimera& layers);
  * @return The view, or null for a null Earshot or when Forma is not running.
  */
 MAYAFLUX_API std::shared_ptr<Presented> inspect(const std::shared_ptr<Kriya::Earshot>& earshot);
+
+/**
+ * @brief Open a window on a TapSet: each tap from its stream to the channels it sounds on, whether it has entered, its speed and its level.
+ *
+ * It is not among the tasks of inspect_scheduler(), where its samplers and its entries are.
+ * @return The view, or null for an empty set or when Forma is not running.
+ */
+MAYAFLUX_API std::shared_ptr<Presented> inspect(const Kriya::TapSet& taps);
 
 /** @brief The window of inspect(reflow), for what is known by @p of and answers @p read. */
 MAYAFLUX_API std::shared_ptr<Presented> inspect_reflow(
