@@ -90,6 +90,22 @@ namespace detail {
 }
 
 /**
+ * @brief The elements of any view of a tensor as float32 in C order, strided or of another element type.
+ * @return The values, or why there are none, worded to follow the tensor's name.
+ */
+[[nodiscard]] inline std::expected<std::vector<float>, std::string> float32_values(const Kakshya::TensorAccess& view)
+{
+    if (const auto dense = view.as<float>(); !dense.empty()) {
+        return std::vector<float>(dense.begin(), dense.end());
+    }
+    const auto converted = Kakshya::convert_tensor(view, Kakshya::TensorDType::of<float>());
+    if (!converted) {
+        return std::unexpected(std::format("cannot become float32: {}", converted.error()));
+    }
+    return float32_values(*converted);
+}
+
+/**
  * @struct PackedWeights
  * @brief The required tensors as float32 in one run, in the order they were required.
  */

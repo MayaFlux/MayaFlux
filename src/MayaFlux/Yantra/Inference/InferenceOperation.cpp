@@ -91,17 +91,15 @@ HeldModel::Tensor HeldModel::run(const std::string& path, const std::vector<uint
 
 HeldModel::Tensor HeldModel::run(const std::string& path, const Tensor& tensor)
 {
-    const auto& held = tensor->get_data();
-    const auto access = held.access();
-    const auto dense = access ? Kakshya::TensorData::copy_of(*access) : std::nullopt;
-    if (!dense) {
+    const auto view = tensor->view();
+    if (!view) {
         refuse(std::source_location::current(), "the tensor holds nothing that can be read");
     }
-    const auto values = TensorKernels::float32_values(*dense);
+    const auto values = TensorKernels::float32_values(*view);
     if (!values) {
         refuse(std::source_location::current(), "the tensor {}", values.error());
     }
-    return run(path, held.spec().shape, *values);
+    return run(path, view->spec().shape, *values);
 }
 
 HeldModel::Tensor HeldModel::run(const std::string& path, const std::vector<std::span<double>>& channels)
