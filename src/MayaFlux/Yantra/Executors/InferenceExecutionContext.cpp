@@ -1,0 +1,604 @@
+#include "InferenceExecutionContext.hpp"
+
+#include "SharedSeries.hpp"
+#include "TensorKernels/Stages.hpp"
+
+#include "MayaFlux/Journal/Archivist.hpp"
+
+namespace MayaFlux::Yantra {
+
+namespace {
+
+    using namespace TensorKernels;
+    using Kakshya::TensorSpec;
+    using Portal::Graphics::BufferUsageHint;
+    using Shape = std::vector<uint64_t>;
+
+    enum BufferSet : uint32_t {
+        InputSet,
+        WeightSet,
+        StateSet,
+        ScratchSet,
+        OwnSet
+    };
+
+    constexpr auto k_float = GpuBufferBinding::ElementType::FLOAT32;
+    constexpr size_t k_weight_buffer_floats = size_t { 16 } * 1024 * 1024;
+
+    template <typename Exception, typename... Args>
+    [[noreturn]] void fail(std::source_location where, std::format_string<Args...> format, Args&&... args)
+    {
+        error<Exception>(Journal::Component::Yantra, Journal::Context::ComputeMatrix, where,
+            "InferenceExecutionContext: {}", std::format(format, std::forward<Args>(args)...));
+    }
+
+    [[nodiscard]] uint64_t bytes(uint64_t floats) { return floats * sizeof(float); }
+
+    [[nodiscard]] uint64_t product(const Shape& shape, size_t first, size_t last)
+    {
+        uint64_t out = 1;
+        for (size_t axis = first; axis < last; ++axis) {
+            out *= shape[axis];
+        }
+        return out;
+    }
+
+    [[nodiscard]] uint32_t narrow(uint64_t extent) { return static_cast<uint32_t>(extent); }
+
+    /** The stages of one step, given where everything it reads and writes lies. */
+    struct StepStages {
+        std::vector<DependencyStage>& out;
+        std::vector<TensorSpec> inputs;
+        std::vector<uint64_t> from;
+        std::vector<uint64_t> weights;
+        std::vector<uint64_t> states;
+        const TensorSpec& result;
+        uint64_t to {};
+        uint64_t work {};
+        bool copies_input {};
+
+        [[nodiscard]] const Shape& shape(size_t input) const { return inputs[input].shape; }
+        [[nodiscard]] uint64_t bias() const { return weights.size() > 1 ? weights[1] : 0; }
+
+        /** Calls run(index) for each index of the axes before the last inner ones. */
+        void for_each_before(size_t inner, const std::function<void(uint64_t)>& run) const
+        {
+            const uint64_t repeats = product(shape(0), 0, shape(0).size() - inner);
+            for (uint64_t repeat = 0; repeat < repeats; ++repeat) {
+                run(repeat);
+            }
+        }
+
+        /** The elements of one repeat, over the last inner axes. */
+        [[nodiscard]] static uint64_t step_of(const Shape& of, size_t inner) { return product(of, of.size() - inner, of.size()); }
+
+        void operator()(const FrameAudio& layer) const
+        {
+            out.push_back(frame_audio_stage(from[0], to, narrow(result.shape[0]), layer.chunk_size, layer.context, layer.pad));
+        }
+
+        void operator()(const Conv1d& layer) const
+        {
+            out.push_back(conv1d_stage(layer, from[0], weights[0], bias(), to, narrow(shape(0)[0]), narrow(shape(0)[2])));
+        }
+
+        void operator()(const GroupedConv1d& layer) const
+        {
+            out.push_back(grouped_conv1d_stage(layer, from[0], weights[0], bias(), to, narrow(shape(0)[0]), narrow(shape(0)[2])));
+        }
+
+        void operator()(const Conv2d& layer) const
+        {
+            out.push_back(conv2d_stage(layer, from[0], weights[0], bias(), to,
+                narrow(shape(0)[0]), narrow(shape(0)[2]), narrow(shape(0)[3])));
+        }
+
+        void operator()(const Linear& layer) const
+        {
+            for_each_before(2, [&](uint64_t i) {
+                out.push_back(linear_stage(layer.in, layer.out, from[0] + bytes(i * step_of(shape(0), 2)), weights[0], bias(),
+                    to + bytes(i * step_of(result.shape, 2)), narrow(shape(0).back()), layer.activation));
+            });
+        }
+
+        void operator()(const Lstm& layer) const
+        {
+            out.push_back(lstm_sequence_stage(from[0], weights[0], weights[1], weights[2], weights[3], states[0], to,
+                narrow(shape(0)[0]), layer.hidden));
+        }
+
+        void operator()(const Normalize& layer) const
+        {
+            const auto [outer, extent, inner] = around(layer.axis);
+            const bool affine = layer.affine != NormAffine::None;
+            out.push_back(normalize_stats_stage(from[0], work, outer, extent, inner, layer.epsilon));
+            out.push_back(normalize_apply_stage(from[0], work, affine ? weights[0] : 0, affine ? weights[1] : 0, to,
+                outer, extent, inner, layer.affine, layer.activation));
+        }
+
+        void operator()(const Softmax& layer) const
+        {
+            const auto [outer, extent, inner] = around(layer.axis);
+            if (copies_input) {
+                copy(from[0], to, outer * extent * inner);
+            }
+            out.push_back(inner == 1 ? softmax_rows_stage(to, outer, extent) : softmax_stage(to, outer, extent, inner));
+        }
+
+        void operator()(const AttentionScores& layer) const
+        {
+            const uint32_t width = narrow(shape(0)[shape(0).size() - 2]) / layer.heads;
+            const float scale = layer.scale != 0.0F ? layer.scale : 1.0F / std::sqrt(static_cast<float>(width));
+            for_each_before(2, [&](uint64_t i) {
+                out.push_back(attention_scores_stage(from[0] + bytes(i * step_of(shape(0), 2)), from[1] + bytes(i * step_of(shape(1), 2)),
+                    to + bytes(i * step_of(result.shape, 3)), layer.heads, width, narrow(shape(0).back()), scale,
+                    narrow(shape(1).back()), 0, from.size() > 2 ? from[2] : 0, layer.cosine));
+            });
+        }
+
+        void operator()(const AttentionMix& /*layer*/) const
+        {
+            const Shape& scores = shape(0);
+            const uint64_t heads = scores[scores.size() - 3];
+            for_each_before(3, [&](uint64_t i) {
+                out.push_back(attention_mix_stage(from[0] + bytes(i * step_of(scores, 3)), from[1] + bytes(i * step_of(shape(1), 2)),
+                    to + bytes(i * step_of(result.shape, 2)), narrow(heads), narrow(shape(1)[shape(1).size() - 2] / heads),
+                    narrow(scores[scores.size() - 2]), narrow(scores.back())));
+            });
+        }
+
+        void operator()(const DeformAttention& layer) const
+        {
+            out.push_back(deform_attention_stage(layer, from[0], from[1], from[2], from[3], to));
+        }
+
+        void operator()(const Add& /*layer*/) const
+        {
+            out.push_back(add_stage(from[0], from[1], to, narrow(*result.element_count())));
+        }
+
+        void operator()(const Map& layer) const
+        {
+            const uint32_t count = narrow(*result.element_count());
+            out.push_back(map_stage(from[0], to, 1, count, count, count, layer.function, layer.scale, layer.shift));
+        }
+
+        void operator()(const Reduce& layer) const
+        {
+            const auto [outer, extent, inner] = around(layer.axis);
+            out.push_back(reduce_stage(from[0], to, outer, extent, inner, layer.op, layer.scale));
+        }
+
+        void operator()(const Magnitude& /*layer*/) const
+        {
+            out.push_back(magnitude_stage(from[0], to, narrow(result.shape[0]), narrow(result.shape[1]), narrow(result.shape[2])));
+        }
+
+        void operator()(const MaxPool& layer) const
+        {
+            planes([&](uint32_t channels, uint32_t height, uint32_t width, uint64_t src, uint64_t dst) {
+                return max_pool_stage(channels, height, width, layer.kernel, layer.stride, layer.pad, src, dst);
+            });
+        }
+
+        void operator()(const PixelShuffle& layer) const
+        {
+            planes([&](uint32_t channels, uint32_t height, uint32_t width, uint64_t src, uint64_t dst) {
+                return pixel_shuffle_stage(channels / (layer.factor * layer.factor), height, width, layer.factor, src, dst);
+            });
+        }
+
+        void operator()(const Resize& layer) const
+        {
+            planes([&](uint32_t channels, uint32_t height, uint32_t width, uint64_t src, uint64_t dst) {
+                return resize_stage(channels, height, width, layer.height, layer.width, src, dst, layer.nearest);
+            });
+        }
+
+        void operator()(const Columns& layer) const
+        {
+            out.push_back(columns_stage(layer, from[0], to, from.size() > 1 ? from[1] : 0));
+        }
+
+        void operator()(const Concat& layer) const
+        {
+            const uint64_t outer = product(result.shape, 0, layer.axis);
+            const uint64_t inner = product(result.shape, layer.axis + 1, result.shape.size());
+            uint64_t first = 0;
+            for (size_t i = 0; i < from.size(); ++i) {
+                const uint64_t run = shape(i)[layer.axis] * inner;
+                out.push_back(map_stage(from[i], to + bytes(first), narrow(outer), narrow(run), narrow(run),
+                    narrow(result.shape[layer.axis] * inner)));
+                first += run;
+            }
+        }
+
+        void operator()(const Slice& layer) const
+        {
+            const auto [outer, extent, inner] = around(layer.axis);
+            const uint32_t run = narrow(result.shape[layer.axis]) * inner;
+            out.push_back(map_stage(from[0] + bytes(static_cast<uint64_t>(layer.first) * inner), to, outer, run, extent * inner, run));
+        }
+
+        void operator()(const Permute& layer) const
+        {
+            out.push_back(permute_stage(layer, shape(0), from[0], to));
+        }
+
+        void operator()(const Reshape& /*layer*/) const { }
+
+        void operator()(const InferenceGraph::Custom& layer) const
+        {
+            auto stages = layer.stages({ .inputs = inputs, .input_addresses = from, .weight_addresses = weights,
+                .state_addresses = states, .result = result, .result_address = to });
+            std::ranges::move(stages, std::back_inserter(out));
+        }
+
+    private:
+        struct Around {
+            uint32_t outer;
+            uint32_t extent;
+            uint32_t inner;
+        };
+
+        [[nodiscard]] Around around(size_t axis) const
+        {
+            const Shape& of = shape(0);
+            return { narrow(product(of, 0, axis)), narrow(of[axis]), narrow(product(of, axis + 1, of.size())) };
+        }
+
+        void copy(uint64_t src, uint64_t dst, uint32_t count) const
+        {
+            out.push_back(map_stage(src, dst, 1, count, count, count));
+        }
+
+        template <typename Make>
+        void planes(Make make) const
+        {
+            const Shape& of = shape(0);
+            const size_t rank = of.size();
+            for_each_before(3, [&](uint64_t i) {
+                out.push_back(make(narrow(of[rank - 3]), narrow(of[rank - 2]), narrow(of[rank - 1]),
+                    from[0] + bytes(i * step_of(of, 3)), to + bytes(i * step_of(result.shape, 3))));
+            });
+        }
+    };
+
+}
+
+std::string InferenceExecutionContext::diagnose(const InferenceGraph& graph, const Kakshya::TensorSet& weights)
+{
+    std::vector<TensorRequirement> needed;
+    for (const auto& weight : graph.weights()) {
+        if (const auto* tensor = std::get_if<TensorRequirement>(&weight.from)) {
+            needed.push_back(*tensor);
+        }
+    }
+    return check_tensors(weights, needed);
+}
+
+InferenceExecutionContext::InferenceExecutionContext(
+    InferenceGraph graph, const Kakshya::TensorSet& weights, std::shared_ptr<GpuDispatchRecorder> recording)
+    : GpuExecutionContext(GpuComputeConfig { .shader_path = map_shader, .workgroup_size = { element_workgroup, 1, 1 }, .push_constant_size = sizeof(MapPC) },
+          !recording || recording->compute_isolated())
+    , m_graph(std::move(graph))
+    , m_recording(recording ? std::move(recording) : std::make_shared<GpuDispatchRecorder>(true))
+    , m_given(m_graph.inputs().size())
+{
+    if (const std::string why = diagnose(m_graph, weights); !why.empty()) {
+        fail<std::invalid_argument>(std::source_location::current(), "{}", why);
+    }
+    if (!ensure_gpu_ready()) {
+        fail<std::runtime_error>(std::source_location::current(), "needs a graphics device and none is available");
+    }
+    upload_weights(weights);
+
+    for (size_t i = 0; i < m_graph.states().size(); ++i) {
+        const auto& shape = m_graph.states()[i];
+        const uint64_t count = product(shape, 0, shape.size());
+        if (count == 0) {
+            fail<std::invalid_argument>(std::source_location::current(), "state {} has the shape {}, which holds nothing",
+                i, TensorKernels::detail::shape_text(shape));
+        }
+        ensure_shared_buffer(StateSet, i, count, k_float, BufferUsageHint::COMPUTE);
+    }
+    reset_state();
+    set_recording(m_recording);
+}
+
+InferenceExecutionContext::~InferenceExecutionContext()
+{
+    if (m_outstanding && Portal::Graphics::get_shader_foundry().is_initialized()) {
+        discard();
+    }
+}
+
+/**
+ * Runs before the recording is attached, so the values are written straight to device memory and the host holds one
+ * buffer's worth at a time.
+ */
+void InferenceExecutionContext::upload_weights(const Kakshya::TensorSet& weights)
+{
+    std::vector<float> pending;
+    size_t buffer = 0;
+    const auto flush = [&] {
+        if (pending.empty()) {
+            return;
+        }
+        ensure_shared_buffer(WeightSet, buffer, pending.size(), k_float, BufferUsageHint::COMPUTE);
+        upload_shared_raw(WeightSet, buffer, reinterpret_cast<const uint8_t*>(pending.data()), pending.size() * sizeof(float));
+        pending.clear();
+        ++buffer;
+    };
+
+    for (size_t i = 0; i < m_graph.weights().size(); ++i) {
+        const auto& weight = m_graph.weights()[i];
+        if (const auto* part = std::get_if<InferenceGraph::Part>(&weight.from)) {
+            if (part->of.index >= i) {
+                fail<std::invalid_argument>(std::source_location::current(), "weight {} is part of weight {}, which was not made before it", i, part->of.index);
+            }
+            const Packed whole = m_weights[part->of.index];
+            m_weights.push_back({ .buffer = whole.buffer, .offset = whole.offset + part->first });
+            continue;
+        }
+        const auto* needed = std::get_if<TensorRequirement>(&weight.from);
+        const auto values = float32_values(needed ? *weights.find(needed->name) : *std::get<std::shared_ptr<const Kakshya::TensorData>>(weight.from));
+        if (!values) {
+            fail<std::invalid_argument>(std::source_location::current(), "weight {}{} {}", i,
+                needed ? std::format(", '{}',", needed->name) : std::string {}, values.error());
+        }
+        if (!pending.empty() && pending.size() + values->size() > k_weight_buffer_floats) {
+            flush();
+        }
+        m_weights.push_back({ .buffer = buffer, .offset = pending.size() });
+        pending.insert(pending.end(), values->begin(), values->end());
+        pending.resize((pending.size() + 3) / 4 * 4, 0.0F);
+    }
+    flush();
+}
+
+std::vector<GpuBufferBinding> InferenceExecutionContext::declare_buffer_bindings() const
+{
+    return {};
+}
+
+size_t InferenceExecutionContext::input_index(InferenceGraph::Value input) const
+{
+    const auto& inputs = m_graph.inputs();
+    const auto at = std::ranges::find(inputs, input.index, &InferenceGraph::Value::index);
+    if (at == inputs.end()) {
+        fail<std::invalid_argument>(std::source_location::current(), "value {} is not an input of the graph", input.index);
+    }
+    return static_cast<size_t>(at - inputs.begin());
+}
+
+void InferenceExecutionContext::set(InferenceGraph::Value input, std::vector<uint64_t> shape, std::span<const float> values)
+{
+    const size_t index = input_index(input);
+    if (values.empty() || product(shape, 0, shape.size()) != values.size()) {
+        fail<std::invalid_argument>(std::source_location::current(), "{} values were given for an input of {}",
+            values.size(), TensorKernels::detail::shape_text(shape));
+    }
+    ensure_shared_buffer(InputSet, index, values.size(), k_float, BufferUsageHint::COMPUTE);
+    upload_shared_raw(InputSet, index, reinterpret_cast<const uint8_t*>(values.data()), values.size_bytes());
+    m_given[index] = Given { .shape = std::move(shape), .device_address = std::nullopt };
+}
+
+void InferenceExecutionContext::set(InferenceGraph::Value input, std::vector<uint64_t> shape, uint64_t device_address)
+{
+    const size_t index = input_index(input);
+    if (device_address == 0) {
+        fail<std::invalid_argument>(std::source_location::current(), "input {} was given no device address", index);
+    }
+    m_given[index] = Given { .shape = std::move(shape), .device_address = device_address };
+}
+
+void InferenceExecutionContext::replan()
+{
+    std::vector<Shape> shapes;
+    shapes.reserve(m_given.size());
+    for (size_t i = 0; i < m_given.size(); ++i) {
+        if (!m_given[i]) {
+            fail<std::logic_error>(std::source_location::current(), "input {} was never set", i);
+        }
+        shapes.push_back(m_given[i]->shape);
+    }
+    if (m_plan && shapes == m_planned) {
+        return;
+    }
+    std::vector<TensorSpec> specs;
+    specs.reserve(shapes.size());
+    for (const auto& shape : shapes) {
+        specs.push_back(TensorSpec::contiguous(Kakshya::TensorDType::of<float>(), shape));
+    }
+    auto plan = m_graph.plan(specs);
+    if (!plan) {
+        fail<std::invalid_argument>(std::source_location::current(), "{}", plan.error());
+    }
+    m_plan = std::move(*plan);
+    m_planned = std::move(shapes);
+}
+
+void InferenceExecutionContext::ensure_memory()
+{
+    if (m_plan->scratch > 0) {
+        ensure_shared_buffer(ScratchSet, 0, m_plan->scratch, k_float, BufferUsageHint::COMPUTE);
+    }
+    const auto own = [&](InferenceGraph::Value value, BufferUsageHint hint) {
+        const auto& place = m_plan->places[value.index];
+        if (place.home == InferencePlan::Home::Own) {
+            ensure_shared_buffer(OwnSet, place.root, *m_plan->values[value.index].element_count(), k_float, hint);
+        }
+    };
+    for (const auto value : m_graph.outputs()) {
+        own(value, BufferUsageHint::COMPUTE_STORAGE);
+    }
+    for (const auto value : m_graph.kept()) {
+        own(value, BufferUsageHint::COMPUTE);
+    }
+}
+
+uint64_t InferenceExecutionContext::value_address(uint32_t value) const
+{
+    const auto& place = m_plan->places[value];
+    switch (place.home) {
+    case InferencePlan::Home::Input: {
+        const size_t index = input_index({ place.root });
+        return m_given[index]->device_address ? *m_given[index]->device_address : shared_buffer_address(InputSet, index);
+    }
+    case InferencePlan::Home::Own:
+        return shared_buffer_address(OwnSet, place.root);
+    default:
+        return shared_buffer_address(ScratchSet, 0) + bytes(place.offset);
+    }
+}
+
+uint64_t InferenceExecutionContext::weight_address(uint32_t weight) const
+{
+    const Packed at = m_weights[weight];
+    return shared_buffer_address(WeightSet, at.buffer) + bytes(at.offset);
+}
+
+void InferenceExecutionContext::refuse_outstanding() const
+{
+    if (m_outstanding) {
+        fail<std::logic_error>(std::source_location::current(), "an earlier submit has not been taken");
+    }
+}
+
+void InferenceExecutionContext::record()
+{
+    refuse_outstanding();
+    replan();
+    ensure_memory();
+
+    std::vector<DependencyStage> stages;
+    for (size_t i = 0; i < m_graph.steps().size(); ++i) {
+        const auto& step = m_graph.steps()[i];
+        const auto& planned = m_plan->steps[i];
+        StepStages make { .out = stages, .inputs = {}, .from = {}, .weights = {}, .states = {},
+            .result = m_plan->values[step.result.index], .to = value_address(step.result.index),
+            .work = planned.work ? shared_buffer_address(ScratchSet, 0) + bytes(*planned.work) : 0,
+            .copies_input = planned.copies_input };
+        for (const auto value : step.from) {
+            make.inputs.push_back(m_plan->values[value.index]);
+            make.from.push_back(value_address(value.index));
+        }
+        for (const auto weight : step.weights) {
+            make.weights.push_back(weight_address(weight.index));
+        }
+        for (const auto state : step.states) {
+            make.states.push_back(shared_buffer_address(StateSet, state.index));
+        }
+        std::visit(make, step.layer);
+    }
+    record_stages(stages);
+}
+
+void InferenceExecutionContext::submit()
+{
+    refuse_outstanding();
+    m_outstanding = m_recording->submit();
+}
+
+bool InferenceExecutionContext::ready() const
+{
+    return !m_outstanding || m_recording->is_complete(*m_outstanding);
+}
+
+bool InferenceExecutionContext::take()
+{
+    if (!m_outstanding || !ready()) {
+        return false;
+    }
+    m_outstanding.reset();
+    return true;
+}
+
+void InferenceExecutionContext::discard()
+{
+    if (m_outstanding) {
+        m_recording->wait();
+        m_outstanding.reset();
+    }
+}
+
+void InferenceExecutionContext::reset_state()
+{
+    for (size_t i = 0; i < m_graph.states().size(); ++i) {
+        fill_shared(StateSet, i, 0U);
+    }
+}
+
+std::optional<TensorSpec> InferenceExecutionContext::spec(InferenceGraph::Value value) const
+{
+    return m_plan && value.index < m_plan->values.size() ? std::optional(m_plan->values[value.index]) : std::nullopt;
+}
+
+SharedSlot InferenceExecutionContext::slot(InferenceGraph::Value value) const
+{
+    if (!m_plan || value.index >= m_plan->places.size()) {
+        return {};
+    }
+    const auto& place = m_plan->places[value.index];
+    if (place.home == InferencePlan::Home::Own) {
+        return shared_slot(OwnSet, place.root);
+    }
+    if (place.home == InferencePlan::Home::Input) {
+        const size_t index = input_index({ place.root });
+        return m_given[index]->device_address ? SharedSlot {} : shared_slot(InputSet, index);
+    }
+    return {};
+}
+
+InferenceExecutionContext::Tensor InferenceExecutionContext::tensor(InferenceGraph::Value value) const
+{
+    const auto held = slot(value);
+    return held ? shared_tensor(held, m_plan->values[value.index].shape) : nullptr;
+}
+
+std::vector<float> InferenceExecutionContext::read(InferenceGraph::Value value)
+{
+    const auto held = slot(value);
+    if (!held) {
+        return {};
+    }
+    std::vector<float> out(*m_plan->values[value.index].element_count());
+    if (!held.reader()(std::as_writable_bytes(std::span(out)))) {
+        return {};
+    }
+    return out;
+}
+
+InferenceExecutionContext::output_type InferenceExecutionContext::execute(const input_type& input, const ExecutionContext& /*ctx*/)
+{
+    if (m_graph.inputs().size() != 1 || m_graph.outputs().size() != 1) {
+        fail<std::logic_error>(std::source_location::current(),
+            "a graph with {} inputs and {} outputs is run with set and record, not as an operation",
+            m_graph.inputs().size(), m_graph.outputs().size());
+    }
+    if (!input.data) {
+        fail<std::invalid_argument>(std::source_location::current(), "there is no tensor to run on");
+    }
+    const auto& tensor = input.data->get_data();
+    const auto dense = tensor.spec().is_contiguous() ? std::nullopt
+        : tensor.access()                            ? Kakshya::TensorData::copy_of(*tensor.access())
+                                                     : std::nullopt;
+    const auto values = float32_values(dense ? *dense : tensor);
+    if (!values) {
+        fail<std::invalid_argument>(std::source_location::current(), "the tensor {}", values.error());
+    }
+
+    set(m_graph.inputs().front(), tensor.spec().shape, *values);
+    record();
+
+    const auto output = m_graph.outputs().front();
+    const auto result = read(output);
+    auto data = Kakshya::TensorData::from_values<float>(result, m_plan->values[output.index].shape);
+    if (!data) {
+        fail<std::runtime_error>(std::source_location::current(), "the output could not be read");
+    }
+    return output_type(std::make_shared<Kakshya::TensorContainer>(std::move(*data)));
+}
+
+} // namespace MayaFlux::Yantra

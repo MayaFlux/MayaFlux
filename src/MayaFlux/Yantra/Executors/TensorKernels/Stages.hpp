@@ -739,4 +739,38 @@ namespace detail {
         static_cast<size_t>(layout.heads) * layout.dim * layout.queries);
 }
 
+/**
+ * @brief One nn_permute dispatch: a tensor written with its axes in another order.
+ * @param layout The order: axis i of the result is axis order[i] of the source.
+ * @param shape Sizes of the source, up to permute_max_axes of them.
+ * @param src Device address of the source.
+ * @param dst Device address of the result. It must not overlap src.
+ * @throws std::invalid_argument When an extent is 0 or the order does not name each axis once.
+ */
+[[nodiscard]] inline DependencyStage permute_stage(const Permute& layout, std::span<const uint64_t> shape, uint64_t src, uint64_t dst)
+{
+    const size_t rank = shape.size();
+    std::array<uint32_t, permute_max_axes> strides {};
+    size_t count = 1;
+    if (rank == 0 || rank > permute_max_axes || layout.order.size() != rank) {
+        detail::refuse("Permute needs an order for each of 1 to 4 axes");
+    }
+    for (size_t axis = rank; axis-- > 0;) {
+        strides[axis] = static_cast<uint32_t>(count);
+        count *= shape[axis];
+    }
+    PermutePC pc { .src = src, .dst = dst, .extent = { 1, 1, 1, 1 }, .stride = {}, .count = static_cast<uint32_t>(count), .reserved = 0 };
+    uint32_t named = 0;
+    for (size_t axis = 0; axis < rank; ++axis) {
+        const uint32_t from = layout.order[axis];
+        if (from >= rank || (named & (1U << from)) != 0U || shape[from] == 0) {
+            detail::refuse("Permute names each axis once, and every axis has at least one element");
+        }
+        named |= 1U << from;
+        pc.extent[permute_max_axes - rank + axis] = static_cast<uint32_t>(shape[from]);
+        pc.stride[permute_max_axes - rank + axis] = strides[from];
+    }
+    return detail::make_grid_stage(permute_shader, pc, count);
+}
+
 } // namespace MayaFlux::Yantra::TensorKernels

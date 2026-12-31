@@ -58,6 +58,7 @@ inline constexpr const char* sample_points_shader = "nn_sample_points.comp.spv";
 inline constexpr const char* top_points_shader = "nn_top_points.comp.spv";
 inline constexpr const char* refine_peaks_shader = "nn_refine_peaks.comp.spv";
 inline constexpr const char* deform_attention_shader = "nn_deform_attention.comp.spv";
+inline constexpr const char* permute_shader = "nn_permute.comp.spv";
 /** Most cells top_points_stage keeps of one row. */
 inline constexpr uint32_t top_points_most = 16;
 /** Workgroup size of nn_top_points. */
@@ -417,6 +418,17 @@ struct FeatureDeparturePC {
     uint32_t reserved;
 };
 
+/** @brief Push constants of nn_permute. */
+struct PermutePC {
+    uint64_t src;
+    uint64_t dst;
+    std::array<uint32_t, 4> extent;
+    std::array<uint32_t, 4> stride;
+    uint32_t count;
+    uint32_t reserved;
+};
+
+static_assert(sizeof(PermutePC) == 56);
 static_assert(sizeof(FeatureSumPC) == 32);
 static_assert(sizeof(FeatureDeparturePC) == 48);
 static_assert(sizeof(BinExpectationPC) == 40);

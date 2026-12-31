@@ -68,6 +68,28 @@ namespace detail {
 }
 
 /**
+ * @brief The elements of a tensor as float32 in C order.
+ * @return The values, or why there are none, worded to follow the tensor's name.
+ */
+[[nodiscard]] inline std::expected<std::vector<float>, std::string> float32_values(const Kakshya::TensorData& tensor)
+{
+    std::optional<std::vector<float>> values;
+    if (tensor.spec().dtype == Kakshya::TensorDType::of<float>()) {
+        values = tensor.to_vector<float>();
+    } else if (const auto view = tensor.access()) {
+        auto converted = Kakshya::convert_tensor(*view, Kakshya::TensorDType::of<float>());
+        if (!converted) {
+            return std::unexpected(std::format("cannot become float32: {}", converted.error()));
+        }
+        values = converted->to_vector<float>();
+    }
+    if (!values || values->size() != detail::element_count(tensor.spec().shape)) {
+        return std::unexpected("could not be read as float32");
+    }
+    return std::move(*values);
+}
+
+/**
  * @struct PackedWeights
  * @brief The required tensors as float32 in one run, in the order they were required.
  */
@@ -104,18 +126,9 @@ struct PackedWeights {
     packed.offsets.reserve(required.size());
     for (const auto& need : required) {
         const auto* tensor = weights.find(need.name);
-        std::optional<std::vector<float>> values;
-        if (tensor->spec().dtype == Kakshya::TensorDType::of<float>()) {
-            values = tensor->to_vector<float>();
-        } else if (const auto view = tensor->access()) {
-            auto converted = Kakshya::convert_tensor(*view, Kakshya::TensorDType::of<float>());
-            if (!converted) {
-                return std::unexpected(std::format("tensor '{}' cannot become float32: {}", need.name, converted.error()));
-            }
-            values = converted->to_vector<float>();
-        }
-        if (!values || values->size() != detail::element_count(need.shape)) {
-            return std::unexpected(std::format("tensor '{}' could not be read as float32", need.name));
+        const auto values = float32_values(*tensor);
+        if (!values) {
+            return std::unexpected(std::format("tensor '{}' {}", need.name, values.error()));
         }
         packed.offsets.push_back(packed.values.size());
         packed.values.insert(packed.values.end(), values->begin(), values->end());
