@@ -76,7 +76,9 @@ const auto stream = read_exported_model("detector.pt2", InferenceGraph::StateUse
 InferenceExecutionContext live(*stream);
 ```
 
-`live.reset_state()` starts a new signal.
+`live.reset_state()` starts a new signal. A model that also reads its sequence backwards needs all of it at once, so its state is not carried and asking for it is refused.
+
+A model may handle its state itself, taking it as inputs and giving it back as outputs. Then each is an input and an output of the graph, and you pass the outputs of one run to the next.
 
 `run` waits for its result. To keep going while the device works, start a run and come back for it:
 
@@ -139,7 +141,7 @@ const auto result = second.read(back->graph.outputs().front());
 
 | | PyTorch |
 |---|---|
-| Layers | `Embedding`, `Linear`, `Conv1d` and `Conv2d` with groups, `LSTM` of one layer in one direction and as wide as its input, up to 256 |
+| Layers | `Embedding`, `Linear`, `Conv1d` and `Conv2d` with groups, `LSTM` and `GRU` of any number of layers, one way or both, with their last state, up to 768 wide |
 | Attention | `scaled_dot_product_attention`, causal, with a mask of true and false or of numbers, or with none, and what is built on it, such as `MultiheadAttention` and `TransformerEncoder` |
 | Normalisation | `LayerNorm`, `GroupNorm`, `BatchNorm`, weight normalisation |
 | Functions | `relu`, `relu6`, `leaky_relu`, `prelu`, `elu`, `gelu`, `silu`, `hardswish`, `hardsigmoid`, `hardtanh`, `softplus`, `glu`, `sigmoid`, `tanh`, `softmax`, `log`, `exp`, `sqrt`, `rsqrt`, `square`, `pow` by a number, `reciprocal`, `abs`, `clamp` |
@@ -255,7 +257,7 @@ This is the one habit to change. An exported model takes care of it for you. PyT
 | `Linear` | `[..., positions, channels]` | `[..., channels, positions]` |
 | `LayerNorm` over channels | the last axis | the axis channels are on: `Normalize { .axis = 0 }` for `[channels, positions]` |
 | Attention | `[batch, positions, channels]` | `[..., heads * width, positions]` |
-| `LSTM` | `[batch, steps, channels]` | `[steps, channels]`, one sequence |
+| `LSTM`, `GRU` | `[batch, steps, channels]` | `[..., steps, channels]` |
 
 So most of the transposes in a PyTorch model disappear: a convolution feeds attention directly. The LSTM is the exception, since it walks its steps in order. That is why this detector has a `Permute` before it and one after.
 
@@ -423,7 +425,7 @@ Add it like any layer: `graph.add(multiply, { a, b })`. It gets addresses for th
 
 ## Every layer
 
-All are in `Yantra::TensorKernels`, and their fields are described in `Yantra/Inference/Layers.hpp`. `...` stands for any number of axes, run one after another. Biases may be left out except in the LSTM.
+All are in `Yantra::TensorKernels`, and their fields are described in `Yantra/Inference/Layers.hpp`. `...` stands for any number of axes, run one after another. Biases may be left out.
 
 | Layer | Values it takes | Weights | What it gives |
 |---|---|---|---|
@@ -431,7 +433,9 @@ All are in `Yantra::TensorKernels`, and their fields are described in `Yantra/In
 | `Conv1d`, `GroupedConv1d` | `[batch, channels, time]` | `[out, in / groups, kernel]`, bias | `[batch, out, time]` |
 | `Conv2d` | `[batch, channels, height, width]` | `[out, in / groups, height, width]`, bias | `[batch, out, height, width]` |
 | `Linear` | `[..., in, positions]` | `[out, in]`, bias | `[..., out, positions]` |
-| `Lstm` | `[steps, hidden]`, and a state of `[2, hidden]` | input, hidden, and a bias for each, as PyTorch names them | `[steps, hidden]` |
+| `Lstm` | `[..., steps, width]`, and a state of `[..., 2, hidden]`. A second value is the state to start from | input `[4 * hidden, width]`, hidden `[4 * hidden, hidden]`, a bias for each | `[..., steps, hidden]` |
+| `Gru` | as `Lstm`, with a state of `[..., 1, hidden]` | as `Lstm`, with 3 rows for 4 | `[..., steps, hidden]` |
+| `Recall` | none, and one state | | what the state holds after the steps before it |
 | `Normalize` | any | scale and shift, as long as the axis, or as what comes before it with `NormAffine::Outer` | the same shape |
 | `Softmax` | any | | the same shape |
 | `AttentionScores` | queries and keys `[..., heads * width, positions]`, and an addition for each key | | `[..., heads, queries, keys]`. With `causal`, no query sees a key after its own position |
@@ -454,7 +458,7 @@ All are in `Yantra::TensorKernels`, and their fields are described in `Yantra/In
 
 `Conv1d`, `GroupedConv1d`, `Conv2d` and `Linear` take ReLU, sigmoid or GELU as their `activation`, which runs in the same kernel.
 
-An LSTM is as wide as its input, up to 256. Everything runs in float32.
+A recurrent layer is up to 768 wide. Everything runs in float32.
 
 ---
 
