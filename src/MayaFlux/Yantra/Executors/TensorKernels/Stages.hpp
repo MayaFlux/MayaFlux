@@ -808,6 +808,23 @@ namespace detail {
 }
 
 /**
+ * @brief One nn_lookup dispatch: rows of a table [rows, width] picked by number, as the columns of [width, count].
+ * @param layer Rows and width of the table.
+ * @param table Device address of the table.
+ * @param picks Device address of count whole numbers as floats. One that names no row gives a column that is not a number.
+ * @param dst Device address of the result. It must not overlap picks.
+ * @throws std::invalid_argument When rows, width or count is 0.
+ */
+[[nodiscard]] inline DependencyStage lookup_stage(const Lookup& layer, uint64_t table, uint64_t picks, uint64_t dst, uint32_t count)
+{
+    if (layer.rows == 0 || layer.width == 0 || count == 0) {
+        detail::refuse("Lookup needs rows, a width and at least one number");
+    }
+    const LookupPC pc { .table = table, .picks = picks, .dst = dst, .rows = layer.rows, .width = layer.width, .count = count, .reserved = 0 };
+    return detail::make_grid_stage(lookup_shader, pc, static_cast<size_t>(layer.width) * count);
+}
+
+/**
  * @brief One nn_positions dispatch: 0, 1, 2 and on.
  * @throws std::invalid_argument When count is 0.
  */

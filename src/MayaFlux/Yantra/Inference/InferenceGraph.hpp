@@ -129,7 +129,7 @@ public:
         TensorKernels::AttentionScores, TensorKernels::AttentionMix, TensorKernels::DeformAttention,
         TensorKernels::Add, TensorKernels::Combine, TensorKernels::Map, TensorKernels::Pad, TensorKernels::Reduce, TensorKernels::Magnitude,
         TensorKernels::MaxPool, TensorKernels::PixelShuffle, TensorKernels::Resize,
-        TensorKernels::Constant, TensorKernels::Positions, TensorKernels::Columns, TensorKernels::Concat, TensorKernels::Slice,
+        TensorKernels::Constant, TensorKernels::Positions, TensorKernels::Lookup, TensorKernels::Columns, TensorKernels::Concat, TensorKernels::Slice,
         TensorKernels::Permute, TensorKernels::Reshape, Custom>;
 
     /**

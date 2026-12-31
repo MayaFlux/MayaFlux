@@ -451,6 +451,21 @@ namespace {
             return given(0, 0, 1, 1) ? gives(weights[0], std::vector<Role>(weights[0].size(), Role::CUSTOM)) : refused();
         }
 
+        Answer operator()(const Lookup& layer)
+        {
+            if (layer.rows == 0 || layer.width == 0) {
+                return refuse("needs rows and a width");
+            }
+            if (!given(1, 1, 1, 1) || !weighs(0, { layer.rows, layer.width })) {
+                return refused();
+            }
+            Shape shape = values[0].shape;
+            auto roles = roles_of(values[0]);
+            shape.insert(shape.begin(), layer.width);
+            roles.insert(roles.begin(), Role::CHANNEL);
+            return gives(std::move(shape), std::move(roles));
+        }
+
         Answer operator()(const Positions& layer)
         {
             return given(1, 1, 0, 0) && holds_axis(0, layer.like)
@@ -548,10 +563,10 @@ namespace {
             const auto open = std::ranges::find(shape, 0U);
             if (open != shape.end()) {
                 *open = 1;
-                const uint64_t rest = product(shape);
+                const uint64_t rest = TensorKernels::detail::element_count(shape);
                 *open = rest != 0 && count % rest == 0 ? count / rest : 0;
             }
-            if (shape.empty() || product(shape) != count) {
+            if (shape.empty() || TensorKernels::detail::element_count(shape) != count) {
                 return refuse("cannot give {} elements the shape {}", count, text(asked));
             }
             return gives(shape, roles_through(shape));
@@ -596,11 +611,6 @@ namespace {
                 return refuse("has a window that does not fit {}", text(values[0].shape));
             }
             return gives(std::move(shape), roles_of(values[0]));
-        }
-
-        [[nodiscard]] static uint64_t product(const Shape& shape)
-        {
-            return std::accumulate(shape.begin(), shape.end(), uint64_t { 1 }, std::multiplies<> {});
         }
 
         /** Axes keep their roles when only extents of 1 come or go, and have none otherwise. */

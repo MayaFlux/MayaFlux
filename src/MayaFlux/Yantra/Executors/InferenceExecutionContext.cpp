@@ -168,6 +168,11 @@ namespace {
             out.push_back(combine_stage(layer.op, from[0], shape(0), from[1], shape(1), to, layer.value));
         }
 
+        void operator()(const Lookup& layer) const
+        {
+            out.push_back(lookup_stage(layer, weights[0], from[0], to, narrow(*inputs[0].element_count())));
+        }
+
         void operator()(const Positions& /*layer*/) const
         {
             out.push_back(positions_stage(to, narrow(result.shape[0])));
@@ -325,7 +330,7 @@ InferenceExecutionContext::InferenceExecutionContext(
 
     for (size_t i = 0; i < m_graph.states().size(); ++i) {
         const auto& shape = m_graph.states()[i];
-        const uint64_t count = product(shape, 0, shape.size());
+        const uint64_t count = TensorKernels::detail::element_count(shape);
         if (count == 0) {
             fail<std::invalid_argument>(std::source_location::current(), "state {} has the shape {}, which holds nothing",
                 i, TensorKernels::detail::shape_text(shape));
@@ -410,7 +415,7 @@ size_t InferenceExecutionContext::input_index(InferenceGraph::Value input) const
 void InferenceExecutionContext::set(InferenceGraph::Value input, std::vector<uint64_t> shape, std::span<const float> values)
 {
     const size_t index = input_index(input);
-    if (values.empty() || product(shape, 0, shape.size()) != values.size()) {
+    if (values.empty() || TensorKernels::detail::element_count(shape) != values.size()) {
         fail<std::invalid_argument>(std::source_location::current(), "{} values were given for an input of {}",
             values.size(), TensorKernels::detail::shape_text(shape));
     }
@@ -626,7 +631,7 @@ std::vector<float> InferenceExecutionContext::run(std::span<const float> values)
         if (std::ranges::find(shape, 0U) != shape.end()) {
             fail<std::invalid_argument>(std::source_location::current(), "the input leaves more than one extent free, so its shape is given with set");
         }
-        *open = values.size() / product(shape, 0, shape.size());
+        *open = values.size() / TensorKernels::detail::element_count(shape);
     }
     set(m_graph.inputs().front(), std::move(shape), values);
     record();
@@ -643,16 +648,16 @@ InferenceExecutionContext::output_type InferenceExecutionContext::execute(const 
     if (!input.data) {
         fail<std::invalid_argument>(std::source_location::current(), "there is no tensor to run on");
     }
-    const auto& tensor = input.data->get_data();
-    const auto dense = tensor.spec().is_contiguous() ? std::nullopt
-        : tensor.access()                            ? Kakshya::TensorData::copy_of(*tensor.access())
-                                                     : std::nullopt;
-    const auto values = float32_values(dense ? *dense : tensor);
+    const auto view = input.data->view();
+    if (!view) {
+        fail<std::invalid_argument>(std::source_location::current(), "the tensor holds nothing that can be read");
+    }
+    const auto values = float32_values(*view);
     if (!values) {
         fail<std::invalid_argument>(std::source_location::current(), "the tensor {}", values.error());
     }
 
-    set(m_graph.inputs().front(), tensor.spec().shape, *values);
+    set(m_graph.inputs().front(), view->spec().shape, *values);
     record();
 
     const auto output = m_graph.outputs().front();

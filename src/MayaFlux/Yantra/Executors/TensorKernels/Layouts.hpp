@@ -61,6 +61,7 @@ inline constexpr const char* deform_attention_shader = "nn_deform_attention.comp
 inline constexpr const char* permute_shader = "nn_permute.comp.spv";
 inline constexpr const char* combine_shader = "nn_combine.comp.spv";
 inline constexpr const char* positions_shader = "nn_positions.comp.spv";
+inline constexpr const char* lookup_shader = "nn_lookup.comp.spv";
 inline constexpr const char* pad_shader = "nn_pad.comp.spv";
 /** Most cells top_points_stage keeps of one row. */
 inline constexpr uint32_t top_points_most = 16;
@@ -447,6 +448,17 @@ struct CombinePC {
     uint32_t reserved;
 };
 
+/** @brief Push constants of nn_lookup. */
+struct LookupPC {
+    uint64_t table;
+    uint64_t picks;
+    uint64_t dst;
+    uint32_t rows;
+    uint32_t width;
+    uint32_t count;
+    uint32_t reserved;
+};
+
 /** @brief Push constants of nn_positions. */
 struct PositionsPC {
     uint64_t dst;
@@ -470,6 +482,7 @@ struct PadPC {
 
 static_assert(sizeof(CombinePC) == 88);
 static_assert(sizeof(PositionsPC) == 16);
+static_assert(sizeof(LookupPC) == 40);
 static_assert(sizeof(PadPC) == 48);
 static_assert(sizeof(PermutePC) == 56);
 static_assert(sizeof(FeatureSumPC) == 32);

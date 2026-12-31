@@ -423,6 +423,18 @@ struct Combine {
     float value { 0.0F };
 };
 
+/**
+ * @struct Lookup
+ * @brief Rows of a table picked by number, such as the embedding of tokens.
+ *
+ * Takes any value of whole numbers and a weight [rows, width], and gives [width, ...], one
+ * column for each. A number that names no row gives a column that is not a number.
+ */
+struct Lookup {
+    uint32_t rows {};
+    uint32_t width {};
+};
+
 /** @brief 0, 1, 2 and on, as many as a value is long along like. */
 struct Positions {
     uint32_t like { 0 };
