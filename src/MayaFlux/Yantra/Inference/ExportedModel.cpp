@@ -48,6 +48,12 @@ namespace {
         std::string missing {};
     };
 
+    /** A length the graph asks a tensor for. */
+    struct Length {
+        Held of {};
+        size_t axis {};
+    };
+
     [[nodiscard]] bool is_unit(const Extent& extent) { return extent.size == 1 && !extent.free; }
 
     [[nodiscard]] bool same(const Extent& a, const Extent& b) { return a.size == b.size && a.free == b.free; }
@@ -156,6 +162,16 @@ namespace {
             std::vector<int64_t> out;
             for (size_t i = 0; i < count; ++i) {
                 out.push_back(fixed(found->size() == 1 ? found->front() : found->at(i), name));
+            }
+            return out;
+        }
+
+        /** Every number of a list, none of which may depend on the input. */
+        [[nodiscard]] std::vector<int64_t> all(std::string_view name)
+        {
+            std::vector<int64_t> out;
+            if (const auto* found = as<std::vector<ExportedInt>>(name)) {
+                std::ranges::transform(*found, std::back_inserter(out), [&](const ExportedInt& value) { return fixed(value, name); });
             }
             return out;
         }
@@ -717,13 +733,40 @@ namespace {
                 shape[axis] = { .size = taken };
                 return known(std::move(shape), std::move(out));
             }
-            auto [value, lies] = around(of, axis);
-            const Value part = m_model.graph.add(Slice { .axis = 1, .first = narrow(first), .count = narrow(count) }, { value });
             extent = { .size = taken, .free = extent.free && rest };
-            lies[1] = extent;
-            Held out = made(of, part, lies);
+            return run_of(of, axis, Slice { .first = narrow(first), .count = narrow(count) }, extent);
+        }
+
+        /** The axis where it lies as an axis of its own, or as the middle one of three. */
+        [[nodiscard]] Held run_of(const Held& of, size_t axis, Slice layer, Extent extent, std::optional<Value> as_long_as = std::nullopt)
+        {
+            Extents lies = in_order(of.shape, of.order);
+            Value value = of.value;
+            layer.axis = narrow(place_of(of, axis));
+            if (!std::ranges::equal(of.lies, lies, same)) {
+                const auto middle = around(of, axis);
+                value = middle.value;
+                lies = middle.lies;
+                layer.axis = 1;
+            }
+            lies[layer.axis] = extent;
+            std::vector<Value> from { value };
+            if (as_long_as) {
+                from.push_back(*as_long_as);
+            }
+            const Value part = m_model.graph.add(layer, std::move(from));
+            Held out = made(of, part, std::move(lies));
             out.shape[axis] = extent;
             return out;
+        }
+
+        /** The first elements of an axis, as many as another tensor has along one of its own. */
+        [[nodiscard]] Held cut_like(const Held& of, size_t axis, const Length& length)
+        {
+            const Held other = live(length.of);
+            const Extent extent = other.shape[length.axis];
+            const Value value = shaped(other, in_order(other.shape, other.order));
+            return run_of(live(of), axis, Slice { .like = narrow(place_of(other, length.axis)) }, extent, value);
         }
 
         [[nodiscard]] static Held without(Held of, size_t axis)
@@ -749,7 +792,7 @@ namespace {
         void size(const ExportedNode& node, Arguments& arguments)
         {
             const Held of = input(arguments, "self");
-            m_sizes.insert_or_assign(node.results.at(0), of.shape[axis_of(arguments.whole("dim", 0), of.shape.size())]);
+            m_sizes.insert_or_assign(node.results.at(0), Length { .of = of, .axis = axis_of(arguments.whole("dim", 0), of.shape.size()) });
         }
 
         void transpose(const ExportedNode& node, Arguments& arguments)
@@ -870,8 +913,17 @@ namespace {
                     end = given->value;
                 } else {
                     const auto named = m_sizes.find(given->name);
-                    if (named == m_sizes.end() || !extent.free || !same(named->second, extent)) {
-                        throw Unsupported("where it ends depends on the length of the input");
+                    if (named == m_sizes.end()) {
+                        throw Unsupported("where it ends is computed from the length of the input");
+                    }
+                    const Extent length = named->second.of.shape[named->second.axis];
+                    if (!length.free) {
+                        end = static_cast<int64_t>(length.size);
+                    } else if (first != 0) {
+                        throw Unsupported("where it ends depends on the length of the input, and it does not begin at 0");
+                    } else {
+                        give(node, cut_like(of, axis, named->second));
+                        return;
                     }
                 }
             }
@@ -943,20 +995,156 @@ namespace {
         template <Activation Function>
         void activate(const ExportedNode& node, Arguments& arguments)
         {
+            Activation function = Function;
             if constexpr (Function == Activation::Gelu) {
-                if (const auto* kind = arguments.as<std::string>("approximate"); kind && *kind != "none") {
-                    throw Unsupported("its approximation by tanh is not supported");
+                if (const auto* kind = arguments.as<std::string>("approximate"); kind && *kind == "tanh") {
+                    function = Activation::GeluTanh;
                 }
             }
-            give(node, mapped(input(arguments, "self"), Map { .function = Function }));
+            give(node, mapped(input(arguments, "self"), Map { .function = function }));
         }
 
-        template <Activation Function>
-        void activate_in_place(const ExportedNode& node, Arguments& arguments)
+        /** A function and the number it reads, under the name PyTorch has for it. */
+        void leaky_relu(const ExportedNode& node, Arguments& arguments)
+        {
+            give(node, mapped(input(arguments, "self"), Map { .function = Activation::LeakyRelu, .first = static_cast<float>(arguments.number("negative_slope", 0.01)) }));
+        }
+
+        void elu(const ExportedNode& node, Arguments& arguments)
+        {
+            give(node, mapped(input(arguments, "self"), Map { .function = Activation::Elu, .first = static_cast<float>(arguments.number("alpha", 1.0)) }));
+        }
+
+        void softplus(const ExportedNode& node, Arguments& arguments)
+        {
+            const auto beta = static_cast<float>(arguments.number("beta", 1.0));
+            if (beta <= 0.0F) {
+                throw Unsupported("its beta is not above 0");
+            }
+            give(node, mapped(input(arguments, "self"), Map { .function = Activation::Softplus, .first = beta }));
+        }
+
+        void hardsigmoid(const ExportedNode& node, Arguments& arguments)
+        {
+            give(node, mapped(input(arguments, "self"), Map { .function = Activation::Clamp, .scale = 1.0F / 6.0F, .shift = 0.5F, .first = 0.0F, .second = 1.0F }));
+        }
+
+        void relu6(const ExportedNode& node, Arguments& arguments)
+        {
+            give(node, mapped(input(arguments, "self"), Map { .function = Activation::Clamp, .first = 0.0F, .second = 6.0F }));
+        }
+
+        void hardtanh(const ExportedNode& node, Arguments& arguments)
+        {
+            hold_between(node, arguments, arguments.number("min_val", -1.0), arguments.number("max_val", 1.0));
+        }
+
+        void clamp(const ExportedNode& node, Arguments& arguments)
+        {
+            constexpr double endless = std::numeric_limits<double>::infinity();
+            hold_between(node, arguments, arguments.number("min", -endless), arguments.number("max", endless));
+        }
+
+        void hold_between(const ExportedNode& node, Arguments& arguments, double least, double most)
+        {
+            give(node, mapped(input(arguments, "self"), Map { .function = Activation::Clamp, .first = static_cast<float>(least), .second = static_cast<float>(most) }));
+        }
+
+        void power(const ExportedNode& node, Arguments& arguments)
+        {
+            const double exponent = arguments.number("exponent", 1.0);
+            give(node, mapped(input(arguments, "self"), exponent == 0.5 ? Map { .function = Activation::Sqrt } : Map { .function = Activation::Power, .first = static_cast<float>(exponent) }));
+        }
+
+        template <int Exponent>
+        void whole_power(const ExportedNode& node, Arguments& arguments)
+        {
+            give(node, mapped(input(arguments, "self"), Map { .function = Activation::Power, .first = Exponent }));
+        }
+
+        void inverse_root(const ExportedNode& node, Arguments& arguments)
+        {
+            const Held root = mapped(input(arguments, "self"), Map { .function = Activation::Sqrt });
+            give(node, mapped(root, Map { .function = Activation::Power, .first = -1.0F }));
+        }
+
+        void negate(const ExportedNode& node, Arguments& arguments)
+        {
+            give(node, mapped(input(arguments, "self"), Map { .scale = -1.0F }));
+        }
+
+        /** Half of an axis, each element scaled by the sigmoid of its fellow in the other half. */
+        void glu(const ExportedNode& node, Arguments& arguments)
+        {
+            const Held of = live(input(arguments, "self"));
+            const size_t axis = axis_of(arguments.whole("dim", -1), of.shape.size());
+            if (of.shape[axis].free) {
+                throw Unsupported("it splits an axis whose length may vary");
+            }
+            const uint64_t half = of.shape[axis].size / 2;
+            give(node, combined(cut(of, axis, 0, half), mapped(cut(of, axis, half, half), Map { .function = Activation::Sigmoid }), Arithmetic::Multiply));
+        }
+
+        void prelu(const ExportedNode& node, Arguments& arguments)
+        {
+            const Held of = live(input(arguments, "self"));
+            const Held slopes = input(arguments, "weight");
+            if (!slopes.known) {
+                throw Unsupported("a weight of it is computed while the model runs");
+            }
+            auto values = known_values(slopes);
+            if (values.size() == 1) {
+                give(node, mapped(of, Map { .function = Activation::LeakyRelu, .first = values.front() }));
+                return;
+            }
+            if (of.shape.size() < 2 || of.shape[1].size != values.size()) {
+                throw Unsupported("it has a slope for each channel and not as many channels");
+            }
+            std::ranges::for_each(values, [](float& value) { value = -value; });
+            const Held below = mapped(of, Map { .function = Activation::Relu, .scale = -1.0F });
+            give(node, combined(mapped(of, Map { .function = Activation::Relu }), per_index(below, 1, values, {}), Arithmetic::Add));
+        }
+
+        void pad(const ExportedNode& node, Arguments& arguments)
+        {
+            Held of = live(input(arguments, "self"));
+            const auto sides = arguments.all("pad");
+            const auto* mode = arguments.as<std::string>("mode");
+            const auto value = static_cast<float>(arguments.number("value", 0.0));
+            Pad layer { .axis = 1, .value = value };
+            if (mode && *mode != "constant") {
+                if (*mode != "reflect" && *mode != "replicate" && *mode != "circular") {
+                    throw Unsupported(std::format("padding of the kind {} is not supported", *mode));
+                }
+                layer.edge = *mode == "reflect" ? PadEdge::Mirror : (*mode == "replicate" ? PadEdge::Hold : PadEdge::Wrap);
+            }
+            if (sides.size() % 2 != 0 || sides.size() / 2 > of.shape.size() || std::ranges::any_of(sides, [](int64_t side) { return side < 0; })) {
+                throw Unsupported("it pads by less than nothing, or more axes than there are");
+            }
+            for (size_t i = 0; i < sides.size() / 2; ++i) {
+                layer.before = narrow(static_cast<uint64_t>(sides[2 * i]));
+                layer.after = narrow(static_cast<uint64_t>(sides[2 * i + 1]));
+                if (layer.before == 0 && layer.after == 0) {
+                    continue;
+                }
+                const size_t axis = of.shape.size() - 1 - i;
+                auto [value_of, lies] = around(of, axis);
+                const Value longer = m_model.graph.add(layer, { value_of });
+                lies[1].size += static_cast<uint64_t>(layer.before) + layer.after;
+                const Extent extent = lies[1];
+                of = made(of, longer, std::move(lies));
+                of.shape[axis] = extent;
+            }
+            give(node, std::move(of));
+        }
+
+        /** An operator that writes over its input, which every name for the same tensor then sees. */
+        template <Handler Same>
+        void in_place(const ExportedNode& node, Arguments& arguments)
         {
             const std::string name = arguments.as<ExportedName>("self")->name;
             const Held before = held(name);
-            activate<Function>(node, arguments);
+            (this->*Same)(node, arguments);
             const Held after = held(node.results.at(0));
             for (auto& [other, tensor] : m_held) {
                 if (tensor.storage != before.storage || !tensor.missing.empty()) {
@@ -984,50 +1172,66 @@ namespace {
             return along(from, axis, GroupedConv1d { .c_in = narrow(count), .c_out = narrow(count), .kernel = 1, .groups = narrow(count) }, std::move(weights));
         }
 
-        /** x * scale + y * other_scale, for the four ways PyTorch writes a sum or a difference. */
+        [[nodiscard]] static bool names_tensor(const ExportedArgument* argument) { return argument && std::holds_alternative<ExportedName>(*argument); }
+
+        /** self + alpha * other, or self less that. */
         template <int Sign>
         void add(const ExportedNode& node, Arguments& arguments)
         {
             const Held a = input(arguments, "self");
             const double alpha = arguments.number("alpha", 1.0) * Sign;
-            const auto* other = arguments.find("other");
-            if (other && !std::holds_alternative<ExportedName>(*other)) {
+            if (!names_tensor(arguments.find("other"))) {
                 give(node, mapped(a, Map { .shift = static_cast<float>(alpha * arguments.number("other", 0.0)) }));
                 return;
             }
             const Held b = input(arguments, "other");
-            if (a.known && !b.known) {
-                give(node, with_known(b, a, static_cast<float>(alpha), true));
-            } else if (b.known) {
+            if (b.known) {
                 give(node, with_known(a, scaled(b, alpha), 1.0F, true));
+            } else if (a.known) {
+                give(node, with_known(b, a, static_cast<float>(alpha), true));
+            } else if (alpha == -1.0) {
+                give(node, combined(a, b, Arithmetic::Subtract));
             } else {
-                give(node, sum(a, alpha == 1.0 ? b : mapped(b, Map { .scale = static_cast<float>(alpha) })));
+                give(node, combined(a, alpha == 1.0 ? b : mapped(b, Map { .scale = static_cast<float>(alpha) }), Arithmetic::Add));
             }
+        }
+
+        /** other - alpha * self, other being a number. */
+        void subtract_from(const ExportedNode& node, Arguments& arguments)
+        {
+            const double alpha = arguments.number("alpha", 1.0);
+            give(node, mapped(input(arguments, "self"), Map { .scale = static_cast<float>(-alpha), .shift = static_cast<float>(arguments.number("other", 0.0)) }));
         }
 
         void multiply(const ExportedNode& node, Arguments& arguments)
         {
             const Held a = input(arguments, "self");
-            const auto* other = arguments.find("other");
-            if (other && !std::holds_alternative<ExportedName>(*other)) {
+            if (!names_tensor(arguments.find("other"))) {
                 give(node, mapped(a, Map { .scale = static_cast<float>(arguments.number("other", 1.0)) }));
                 return;
             }
             const Held b = input(arguments, "other");
-            if (!a.known && !b.known) {
-                throw Unsupported("it multiplies two tensors the model computes");
+            if (b.known || a.known) {
+                give(node, b.known ? with_known(a, b, 1.0F, false) : with_known(b, a, 1.0F, false));
+            } else {
+                give(node, combined(a, b, Arithmetic::Multiply));
             }
-            give(node, b.known ? with_known(a, b, 1.0F, false) : with_known(b, a, 1.0F, false));
         }
 
         void divide(const ExportedNode& node, Arguments& arguments)
         {
-            const auto* other = arguments.find("other");
-            if (other && !std::holds_alternative<ExportedName>(*other)) {
-                give(node, mapped(input(arguments, "self"), Map { .scale = static_cast<float>(1.0 / arguments.number("other", 1.0)) }));
+            const Held a = input(arguments, "self");
+            if (!names_tensor(arguments.find("other"))) {
+                give(node, mapped(a, Map { .scale = static_cast<float>(1.0 / arguments.number("other", 1.0)) }));
                 return;
             }
-            throw Unsupported("it divides by a tensor");
+            give(node, combined(a, input(arguments, "other"), Arithmetic::Divide));
+        }
+
+        template <Arithmetic Op>
+        void choose(const ExportedNode& node, Arguments& arguments)
+        {
+            give(node, combined(input(arguments, "self"), input(arguments, "other"), Op));
         }
 
         [[nodiscard]] Held scaled(const Held& of, double factor)
@@ -1040,54 +1244,100 @@ namespace {
             return known(of.shape, std::move(values));
         }
 
-        /** The later of the two decides the order of the axes, so that a sum kept through a deep model settles into the one its layers use. */
-        [[nodiscard]] Held sum(const Held& a, const Held& b)
+        /** The tensor with axes of 1 ahead of its own, up to this many. */
+        [[nodiscard]] static Held widened(Held of, size_t rank)
         {
-            if (sizes_of(a.shape) != sizes_of(b.shape)) {
-                throw Unsupported("it repeats one of its tensors to fit the other");
+            const size_t added = rank - of.shape.size();
+            of.shape.insert(of.shape.begin(), added, Extent { .size = 1 });
+            std::ranges::for_each(of.order, [&](size_t& axis) { axis += added; });
+            const Order ahead = counted(added);
+            of.order.insert(of.order.begin(), ahead.begin(), ahead.end());
+            if (of.known && added > 0) {
+                of.lies = in_order(of.shape, of.order);
             }
-            const Order order = !b.known && b.value.index > a.value.index ? b.order : a.order;
+            return of;
+        }
+
+        /**
+         * Two tensors combined element by element. The one that repeats less decides the order of the axes, and the
+         * later of two alike, so that a sum kept through a deep model settles into the order its layers use.
+         */
+        [[nodiscard]] Held combined(Held a, Held b, Arithmetic op)
+        {
+            const size_t rank = std::max(a.shape.size(), b.shape.size());
+            if (a.known && b.known) {
+                a = live(a);
+            }
+            a = widened(std::move(a), rank);
+            b = widened(std::move(b), rank);
+            Extents shape;
+            for (size_t axis = 0; axis < rank; ++axis) {
+                const Extent& x = a.shape[axis];
+                const Extent& y = b.shape[axis];
+                if (!is_unit(x) && !is_unit(y) && x.size != y.size) {
+                    throw Unsupported("its two shapes do not fit each other");
+                }
+                shape.push_back(is_unit(x) ? y : Extent { .size = x.size, .free = x.free || (!is_unit(y) && y.free) });
+            }
+
+            const auto spans = [](const Held& of) { return std::ranges::count_if(of.shape, [](const Extent& extent) { return !is_unit(extent); }); };
+            const bool alike = std::ranges::equal(sizes_of(a.shape), sizes_of(b.shape));
+            const bool second = a.known || (!b.known && (spans(b) > spans(a) || (spans(b) == spans(a) && b.value.index > a.value.index)));
+            const Order order = second ? b.order : a.order;
             const Held left = arranged(a, order);
             const Held right = arranged(b, order);
-            const Extents laid = in_order(left.shape, order);
-            return made(left, m_model.graph.add(Add {}, { shaped(left, laid), shaped(right, laid) }), laid);
+            size_t lies_in = 0;
+            bool lacks_axes = false;
+            const auto value_of = [&](const Held& of) {
+                const Extents own = in_order(of.shape, order);
+                if (std::ranges::count_if(own, &Extent::free) > 1 && of.lies.size() < rank && std::ranges::equal(from_first(of.lies), from_first(own), same)) {
+                    lies_in = std::max(lies_in, of.lies.size());
+                    lacks_axes = true;
+                    return of.value;
+                }
+                lies_in = rank;
+                return shaped(of, own);
+            };
+            const Value x = value_of(left);
+            const Value y = value_of(right);
+            if (!pair_shapes(sizes_of(in_order(a.shape, order)), sizes_of(in_order(b.shape, order)))) {
+                throw Unsupported("its two tensors repeat along too many axes in turn");
+            }
+            Extents laid = in_order(shape, order);
+            laid.erase(laid.begin(), laid.end() - static_cast<std::ptrdiff_t>(lies_in));
+            Held out = made(left, alike && !lacks_axes && op == Arithmetic::Add ? m_model.graph.add(Add {}, { x, y }) : m_model.graph.add(Combine { .op = op }, { x, y }), laid);
+            out.shape = std::move(shape);
+            return out;
+        }
+
+        /** Extents without the axes of 1 ahead of the rest. */
+        [[nodiscard]] static std::span<const Extent> from_first(const Extents& extents)
+        {
+            const auto first = std::ranges::find_if(extents, [](const Extent& extent) { return !is_unit(extent); });
+            return { first, extents.end() };
         }
 
         /** of * factor + other, or of * other when sum is false, other being known. */
         [[nodiscard]] Held with_known(const Held& of, const Held& other, float factor, bool is_sum)
         {
             const Held from = live(of);
-            Order wide;
             const size_t rank = from.shape.size();
-            if (other.shape.size() > rank) {
-                throw Unsupported("it repeats one of its tensors to fit the other");
-            }
-            const size_t added = rank - other.shape.size();
-            for (size_t axis = 0; axis < other.shape.size(); ++axis) {
-                if (other.shape[axis].size != 1) {
-                    if (other.shape[axis].size != from.shape[axis + added].size) {
-                        throw Unsupported("it repeats one of its tensors to fit the other");
-                    }
-                    wide.push_back(axis + added);
-                }
-            }
             const auto values = known_values(other);
-            if (wide.empty()) {
+            if (values.size() == 1 && other.shape.size() <= rank) {
                 return mapped(from, is_sum ? Map { .scale = factor, .shift = values.front() } : Map { .scale = values.front() });
             }
-            if (wide.size() == 1 && !from.shape[wide.front()].free) {
+            const Held lined = widened(other, std::max(rank, other.shape.size()));
+            Order wide;
+            for (size_t axis = 0; axis < lined.shape.size(); ++axis) {
+                if (lined.shape[axis].size != 1) {
+                    wide.push_back(axis);
+                }
+            }
+            if (lined.shape.size() == rank && wide.size() == 1 && !from.shape[wide.front()].free && from.shape[wide.front()].size == values.size()) {
                 const std::vector<float> ones(values.size(), factor);
                 return is_sum ? per_index(from, wide.front(), ones, values) : per_index(from, wide.front(), values, {});
             }
-            if (!is_sum) {
-                throw Unsupported("it multiplies by a tensor along more than one axis");
-            }
-            Extents shape = from.shape;
-            std::ranges::for_each(shape, [&](Extent& extent) { extent.free = false; });
-            if (joined(shape, 0, rank).size != values.size()) {
-                throw Unsupported("it repeats one of its tensors to fit the other");
-            }
-            return sum(factor == 1.0F ? from : mapped(from, Map { .scale = factor }), known(shape, values));
+            return combined(factor == 1.0F ? from : mapped(from, Map { .scale = factor }), other, is_sum ? Arithmetic::Add : Arithmetic::Multiply);
         }
 
         // ------------------------------------------------------------------
@@ -1347,9 +1597,8 @@ namespace {
             const Held q = live(input(arguments, "query"));
             const Held k = live(input(arguments, "key"));
             const Held v = live(input(arguments, "value"));
-            if (optional(arguments, "attn_mask") || arguments.flag("is_causal", false)) {
-                throw Unsupported("a mask is not supported");
-            }
+            const auto mask = optional(arguments, "attn_mask");
+            const bool causal = arguments.flag("is_causal", false);
             if (arguments.number("dropout_p", 0.0) != 0.0) {
                 throw Unsupported("the model was exported while training; call eval() before exporting it");
             }
@@ -1369,13 +1618,56 @@ namespace {
             if (heads.free || q.shape[rank - 1].free) {
                 throw Unsupported("its heads or their width may vary");
             }
-            const Value scores = m_model.graph.add(AttentionScores { .heads = narrow(heads.size), .scale = static_cast<float>(scale) }, { flat(q), flat(k) });
+            Value scores = m_model.graph.add(AttentionScores { .heads = narrow(heads.size), .scale = static_cast<float>(scale), .causal = causal }, { flat(q), flat(k) });
+            if (mask) {
+                const Extents lies { joined(q.shape, 0, rank > 2 ? rank - 3 : 0), heads, q.shape[rank - 2], k.shape[rank - 2] };
+                scores = masked(made({ .shape = lies, .order = counted(4) }, scores, lies), mask_values(*mask, arguments), rank);
+            }
             const Value weights = m_model.graph.add(Softmax { .axis = 3 }, { scores });
             const Value out = m_model.graph.add(AttentionMix {}, { weights, flat(v) });
             Held result = made(q, out, { joined(q.shape, 0, rank > 2 ? rank - 3 : 0), { .size = heads.size * v.shape[rank - 1].size }, q.shape[rank - 2] });
             result.order = order;
             result.shape[rank - 1] = v.shape[rank - 1];
             give(node, std::move(result));
+        }
+
+        /** What a mask adds to the scores. One of true and false adds nothing where it is true and hides where it is not. */
+        [[nodiscard]] Held mask_values(const Held& mask, Arguments& arguments)
+        {
+            const auto dtype = m_program.dtypes.find(arguments.as<ExportedName>("attn_mask")->name);
+            if (dtype == m_program.dtypes.end() || dtype->second != Kakshya::TensorDType::of<bool>()) {
+                return mask;
+            }
+            if (!mask.known) {
+                constexpr float hidden = 3.0e38F;
+                return mapped(mask, Map { .scale = hidden, .shift = -hidden });
+            }
+            auto values = known_values(mask);
+            std::ranges::for_each(values, [](float& value) { value = value != 0.0F ? 0.0F : -std::numeric_limits<float>::infinity(); });
+            return known(mask.shape, std::move(values));
+        }
+
+        /** Scores [batch, heads, queries, keys] with a mask added, whose axes are those of the attention's own tensors. */
+        [[nodiscard]] Value masked(const Held& scores, Held mask, size_t rank)
+        {
+            if (mask.shape.size() > rank || (rank > 4 && std::ranges::any_of(mask.shape | std::views::take(mask.shape.size() - std::min<size_t>(mask.shape.size(), 2)), [](const Extent& extent) { return !is_unit(extent); }))) {
+                throw Unsupported("its mask has axes of its own ahead of its queries and keys");
+            }
+            if (rank == 3 && mask.shape.size() == 3) {
+                Extents shape = mask.shape;
+                shape.insert(shape.begin() + 1, Extent { .size = 1 });
+                std::ranges::for_each(mask.order, [](size_t& axis) { axis += axis > 0 ? 1 : 0; });
+                mask.order.insert(mask.order.begin(), 1);
+                mask.shape = std::move(shape);
+            }
+            while (mask.shape.size() > 4) {
+                mask = without(std::move(mask), 0);
+            }
+            const Held out = arranged(combined(scores, mask, Arithmetic::Add), counted(4));
+            if (sizes_of(out.shape) != sizes_of(scores.shape)) {
+                throw Unsupported("its mask does not fit its queries and keys");
+            }
+            return shaped(out, scores.shape);
         }
 
         void zeros(const ExportedNode& node, Arguments& arguments)
@@ -1479,15 +1771,54 @@ namespace {
                 { "split_with_sizes.default", &T::split },
                 { "cat.default", &T::join },
                 { "relu.default", &T::activate<Activation::Relu> },
-                { "relu_.default", &T::activate_in_place<Activation::Relu> },
+                { "relu_.default", &T::in_place<&T::activate<Activation::Relu>> },
                 { "sigmoid.default", &T::activate<Activation::Sigmoid> },
+                { "sigmoid_.default", &T::in_place<&T::activate<Activation::Sigmoid>> },
                 { "gelu.default", &T::activate<Activation::Gelu> },
                 { "log.default", &T::activate<Activation::Log> },
                 { "exp.default", &T::activate<Activation::Exp> },
+                { "tanh.default", &T::activate<Activation::Tanh> },
+                { "tanh_.default", &T::in_place<&T::activate<Activation::Tanh>> },
+                { "silu.default", &T::activate<Activation::Silu> },
+                { "silu_.default", &T::in_place<&T::activate<Activation::Silu>> },
+                { "hardswish.default", &T::activate<Activation::Hardswish> },
+                { "hardswish_.default", &T::in_place<&T::activate<Activation::Hardswish>> },
+                { "hardsigmoid.default", &T::hardsigmoid },
+                { "hardsigmoid_.default", &T::in_place<&T::hardsigmoid> },
+                { "relu6.default", &T::relu6 },
+                { "relu6_.default", &T::in_place<&T::relu6> },
+                { "hardtanh.default", &T::hardtanh },
+                { "hardtanh_.default", &T::in_place<&T::hardtanh> },
+                { "elu.default", &T::elu },
+                { "elu_.default", &T::in_place<&T::elu> },
+                { "leaky_relu.default", &T::leaky_relu },
+                { "leaky_relu_.default", &T::in_place<&T::leaky_relu> },
+                { "softplus.default", &T::softplus },
+                { "prelu.default", &T::prelu },
+                { "glu.default", &T::glu },
+                { "abs.default", &T::activate<Activation::Abs> },
+                { "sqrt.default", &T::activate<Activation::Sqrt> },
+                { "rsqrt.default", &T::inverse_root },
+                { "square.default", &T::whole_power<2> },
+                { "reciprocal.default", &T::whole_power<-1> },
+                { "pow.Tensor_Scalar", &T::power },
+                { "neg.default", &T::negate },
+                { "clamp.default", &T::clamp },
+                { "clamp_.default", &T::in_place<&T::clamp> },
+                { "clamp_min.default", &T::clamp },
+                { "clamp_max.default", &T::clamp },
                 { "add.Tensor", &T::add<1> },
+                { "add_.Tensor", &T::in_place<&T::add<1>> },
                 { "sub.Tensor", &T::add<-1> },
+                { "sub_.Tensor", &T::in_place<&T::add<-1>> },
+                { "rsub.Scalar", &T::subtract_from },
                 { "mul.Tensor", &T::multiply },
+                { "mul_.Tensor", &T::in_place<&T::multiply> },
                 { "div.Tensor", &T::divide },
+                { "div_.Tensor", &T::in_place<&T::divide> },
+                { "maximum.default", &T::choose<Arithmetic::Larger> },
+                { "minimum.default", &T::choose<Arithmetic::Smaller> },
+                { "pad.default", &T::pad },
                 { "linear.default", &T::linear },
                 { "conv1d.default", &T::conv1d },
                 { "conv2d.default", &T::conv2d },
@@ -1518,7 +1849,7 @@ namespace {
         size_t m_storages { 0 };
         ExportedModel m_model;
         std::unordered_map<std::string, Held> m_held;
-        std::unordered_map<std::string, Extent> m_sizes;
+        std::unordered_map<std::string, Length> m_sizes;
         std::unordered_map<std::string, Weight> m_weights;
         std::unordered_map<std::string, std::shared_ptr<const std::vector<float>>> m_loaded;
     };
