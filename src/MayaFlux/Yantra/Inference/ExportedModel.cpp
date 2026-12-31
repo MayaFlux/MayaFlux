@@ -1,6 +1,7 @@
 #include "ExportedModel.hpp"
 
 #include "MayaFlux/IO/Tensor/ExportedProgram.hpp"
+#include "MayaFlux/Kinesis/Discrete/Taper.hpp"
 
 namespace MayaFlux::Yantra {
 
@@ -41,7 +42,8 @@ namespace {
      * A tensor of the PyTorch graph. order says which of its axes lies where in memory, slowest first, so that
      * moving axes about costs nothing until a kernel needs them in another order. lies is the shape value has in our
      * graph: the same elements in the same order, with axes joined or left out. A known tensor has its axes in order
-     * and says by its view where they lie.
+     * and says by its view where they lie. A tensor of complex numbers has one more axis, the last, for the real and
+     * the imaginary part, as view_as_real gives it.
      */
     struct Held {
         Extents shape {};
@@ -51,6 +53,7 @@ namespace {
         std::optional<Known> known {};
         size_t storage {};
         std::string missing {};
+        bool complex { false };
     };
 
     /** A length the graph asks a tensor for. */
@@ -359,7 +362,34 @@ namespace {
                 }
                 throw Unavailable {};
             }
+            if (found->second.complex) {
+                throw Unsupported("it is not supported on complex numbers; take their abs, angle, real or imag, or use view_as_real");
+            }
             return found->second;
+        }
+
+        /** The two parts of a tensor of complex numbers, as a tensor with one more axis. Nothing when it is not one. */
+        [[nodiscard]] std::optional<Held> parts_of(const std::string& name) const
+        {
+            const auto found = m_held.find(name);
+            if (found == m_held.end() || !found->second.complex) {
+                return std::nullopt;
+            }
+            Held parts = found->second;
+            parts.complex = false;
+            return parts;
+        }
+
+        [[nodiscard]] std::optional<Held> parts(Arguments& arguments, std::string_view name) const
+        {
+            const auto* found = names_tensor(arguments.find(name)) ? arguments.as<ExportedName>(name) : nullptr;
+            return found ? parts_of(found->name) : std::nullopt;
+        }
+
+        void give_complex(const ExportedNode& node, Held parts)
+        {
+            parts.complex = true;
+            give(node, std::move(parts));
         }
 
         [[nodiscard]] Held input(Arguments& arguments, std::string_view name) const
@@ -1092,6 +1122,11 @@ namespace {
             std::vector<Held> parts;
             std::ranges::transform(*names, std::back_inserter(parts), [&](const ExportedName& name) { return held(name.name); });
             const size_t axis = axis_of(arguments.whole("dim", 0), parts.at(0).shape.size());
+            give(node, joined_along(parts, axis));
+        }
+
+        [[nodiscard]] Held joined_along(const std::vector<Held>& parts, size_t axis)
+        {
             const auto lead = std::ranges::find_if(parts, [](const Held& part) { return !part.known; });
             const Order order = lead != parts.end() ? lead->order : counted(parts.front().shape.size());
             std::vector<Value> values;
@@ -1106,7 +1141,7 @@ namespace {
             out.order = order;
             out.shape[axis] = total;
             const Value value = m_model.graph.add(Concat { .axis = narrow(place_of(out, axis)) }, std::move(values));
-            give(node, made(out, value, in_order(out.shape, order)));
+            return made(out, value, in_order(out.shape, order));
         }
 
         // ------------------------------------------------------------------
@@ -1332,6 +1367,12 @@ namespace {
 
         void multiply(const ExportedNode& node, Arguments& arguments)
         {
+            const auto left = parts(arguments, "self");
+            const auto right = parts(arguments, "other");
+            if (left || right) {
+                give_complex(node, left && right ? complex_product(*left, *right) : scaled_parts(left ? *left : *right, arguments, left ? "other" : "self"));
+                return;
+            }
             const Held a = input(arguments, "self");
             if (!names_tensor(arguments.find("other"))) {
                 give(node, mapped(a, Map { .scale = static_cast<float>(arguments.number("other", 1.0)) }));
@@ -1343,6 +1384,95 @@ namespace {
             } else {
                 give(node, combined(a, b, Arithmetic::Multiply));
             }
+        }
+
+        /** Both parts by a number or by a tensor of real ones. */
+        [[nodiscard]] Held scaled_parts(const Held& of, Arguments& arguments, std::string_view by)
+        {
+            if (!names_tensor(arguments.find(by))) {
+                return mapped(of, Map { .scale = static_cast<float>(arguments.number(by, 1.0)) });
+            }
+            const Held factor = input(arguments, by);
+            return combined(of, with_unit(factor, factor.shape.size()), Arithmetic::Multiply);
+        }
+
+        [[nodiscard]] Held complex_product(const Held& a, const Held& b)
+        {
+            const Held ar = part(a, 0);
+            const Held ai = part(a, 1);
+            const Held br = part(b, 0);
+            const Held bi = part(b, 1);
+            const auto product = [&](const Held& x, const Held& y) { return combined(x, y, Arithmetic::Multiply); };
+            const Held real = combined(product(ar, br), product(ai, bi), Arithmetic::Subtract);
+            const Held imaginary = combined(product(ar, bi), product(ai, br), Arithmetic::Add);
+            return joined_along({ with_unit(real, real.shape.size()), with_unit(imaginary, imaginary.shape.size()) }, real.shape.size());
+        }
+
+        /** The real part or the imaginary one, without the axis of the parts. */
+        [[nodiscard]] Held part(const Held& of, uint64_t which)
+        {
+            const size_t axis = of.shape.size() - 1;
+            return without(cut(of, axis, which, 1), axis);
+        }
+
+        template <uint64_t Which>
+        void one_part(const ExportedNode& node, Arguments& arguments)
+        {
+            const auto of = parts(arguments, "self");
+            if (!of && Which == 1) {
+                throw Unsupported("its input is not complex");
+            }
+            give(node, of ? part(*of, Which) : input(arguments, "self"));
+        }
+
+        void as_real(const ExportedNode& node, Arguments& arguments)
+        {
+            const auto of = parts(arguments, "self");
+            if (!of) {
+                throw Unsupported("its input is not complex");
+            }
+            give(node, *of);
+        }
+
+        void as_complex(const ExportedNode& node, Arguments& arguments) { give_complex(node, live(input(arguments, "self"))); }
+
+        void conjugate(const ExportedNode& node, Arguments& arguments)
+        {
+            const auto of = parts(arguments, "self");
+            if (!of) {
+                give(node, input(arguments, "self"));
+                return;
+            }
+            give_complex(node, combined(*of, known({ { .size = 2 } }, { 1.0F, -1.0F }), Arithmetic::Multiply));
+        }
+
+        void angle(const ExportedNode& node, Arguments& arguments)
+        {
+            const auto of = parts(arguments, "self");
+            if (!of) {
+                throw Unsupported("its input is not complex");
+            }
+            give(node, combined(part(*of, 1), part(*of, 0), Arithmetic::Angle));
+        }
+
+        void absolute(const ExportedNode& node, Arguments& arguments)
+        {
+            const auto of = parts(arguments, "self");
+            if (!of) {
+                give(node, mapped(input(arguments, "self"), Map { .function = Activation::Abs }));
+                return;
+            }
+            const size_t axis = of->shape.size() - 1;
+            if (axis == 3 && of->order == Order { 0, 3, 1, 2 }) {
+                const Value halves = shaped(*of, { of->shape[0], { .size = 2 * of->shape[1].size, .free = of->shape[1].free }, of->shape[2] });
+                Held out = made(*of, m_model.graph.add(Magnitude {}, { halves }), { of->shape[0], of->shape[1], of->shape[2] });
+                out.shape.pop_back();
+                out.order = counted(3);
+                give(node, std::move(out));
+                return;
+            }
+            const Held squares = reduced(mapped(*of, Map { .function = Activation::Power, .first = 2.0F }), axis, Reduce {});
+            give(node, mapped(without(squares, axis), Map { .function = Activation::Sqrt }));
         }
 
         void divide(const ExportedNode& node, Arguments& arguments)
@@ -1662,6 +1792,9 @@ namespace {
             }
             give(node, of);
         }
+
+        /** Arithmetic on lengths. What follows from it is known by shape, and a step that needs the number itself says so. */
+        void sized(const ExportedNode& /*node*/, Arguments& arguments) { arguments.ignore({ "a", "b" }); }
 
         void check_only(const ExportedNode& /*node*/, Arguments& arguments)
         {
@@ -2004,6 +2137,165 @@ namespace {
             } else {
                 give(node, along(of, axis, Softmax { .axis = 1 }));
             }
+        }
+
+        /** x less the logarithm of the sum of the exponentials, taken from the largest down so that a score far below the rest stays a number. */
+        void log_softmax(const ExportedNode& node, Arguments& arguments)
+        {
+            const Held of = live(input(arguments, "self"));
+            arguments.ignore({ "dtype" });
+            const size_t axis = axis_of(arguments.whole("dim", -1), of.shape.size());
+            const Held below = combined(of, reduced(of, axis, Reduce { .op = Portal::Graphics::KernelOp::Max }), Arithmetic::Subtract);
+            const Held total = reduced(mapped(below, Map { .function = Activation::Exp }), axis, Reduce {});
+            give(node, combined(below, mapped(total, Map { .function = Activation::Log }), Arithmetic::Subtract));
+        }
+
+        // ------------------------------------------------------------------
+        // Spectra
+        // ------------------------------------------------------------------
+
+        /** What stft and istft are asked for. */
+        struct Frames {
+            uint64_t points {};
+            uint64_t hop {};
+            uint64_t bins {};
+            double scale { 1.0 };
+            std::vector<double> window {};
+        };
+
+        [[nodiscard]] Frames frames(Arguments& arguments)
+        {
+            Frames out;
+            out.points = static_cast<uint64_t>(arguments.whole("n_fft", 0));
+            constexpr uint64_t most = 4096;
+            if (out.points < 2 || out.points > most) {
+                throw Unsupported(std::format("it transforms {} points at once, and from 2 to {} are supported", out.points, most));
+            }
+            out.hop = static_cast<uint64_t>(arguments.whole("hop_length", static_cast<int64_t>(out.points / 4)));
+            out.bins = out.points / 2 + 1;
+            if (!arguments.flag("onesided", true)) {
+                throw Unsupported("it keeps both halves of the spectrum");
+            }
+            if (arguments.flag("normalized", false)) {
+                out.scale = 1.0 / std::sqrt(static_cast<double>(out.points));
+            }
+            const auto length = static_cast<uint64_t>(arguments.whole("win_length", static_cast<int64_t>(out.points)));
+            const auto given = optional(arguments, "window");
+            if ((given && !given->known) || length > out.points || out.hop == 0) {
+                throw Unsupported("its window is computed while the model runs, or longer than its transform");
+            }
+            const auto window = given ? known_values(*given) : std::vector<float>(length, 1.0F);
+            if (window.size() != length) {
+                throw Unsupported("its window has another length than it says");
+            }
+            out.window.assign(out.points, 0.0);
+            std::ranges::copy(window, out.window.begin() + static_cast<std::ptrdiff_t>((out.points - length) / 2));
+            return out;
+        }
+
+        /**
+         * The real rows and then the imaginary ones of a Fourier transform, [2 * bins, 1, points], each through the
+         * window. A sine of whole half turns is written as 0, which keeps the phase of the first and last bin.
+         */
+        template <typename Weigh>
+        [[nodiscard]] Weight waves(const Frames& of, Weigh weigh)
+        {
+            std::vector<float> values(2 * of.bins * of.points);
+            for (uint64_t bin = 0; bin < of.bins; ++bin) {
+                for (uint64_t at = 0; at < of.points; ++at) {
+                    const uint64_t turned = bin * at % of.points;
+                    const double angle = 2.0 * std::numbers::pi * static_cast<double>(turned) / static_cast<double>(of.points);
+                    const double factor = of.window[at] * weigh(bin);
+                    values[bin * of.points + at] = static_cast<float>(factor * std::cos(angle));
+                    values[(of.bins + bin) * of.points + at] = 2 * turned % of.points == 0 ? 0.0F : static_cast<float>(-factor * std::sin(angle));
+                }
+            }
+            return m_model.graph.weight(tensor_of(values, { 2 * of.bins, 1, of.points }));
+        }
+
+        /** A strided convolution with one wave for each part of each bin. */
+        void stft(const ExportedNode& node, Arguments& arguments)
+        {
+            Held of = live(input(arguments, "self"));
+            const Frames frame = frames(arguments);
+            const bool complex = arguments.flag("return_complex", false);
+            const bool alone = of.shape.size() == 1;
+            of = with_unit(alone ? with_unit(std::move(of), 0) : std::move(of), 1);
+            const Weight weights = waves(frame, [&](uint64_t) { return frame.scale; });
+            const Conv1d layer { .c_in = 1, .c_out = narrow(2 * frame.bins), .kernel = narrow(frame.points), .stride = narrow(frame.hop) };
+            const Held laid = arranged(of, counted(3));
+            const Value value = m_model.graph.add(layer, { shaped(laid, laid.shape) }, { weights });
+
+            const Extents given = shape_of(node.results.at(0));
+            const Extent length { .size = given.at(alone ? 1 : 2).size, .free = of.shape[2].free };
+            Held out = made(laid, value, { of.shape[0], { .size = 2 * frame.bins }, length });
+            out.shape = { of.shape[0], { .size = frame.bins }, length, { .size = 2 } };
+            out.order = { 0, 3, 1, 2 };
+            out = alone ? without(std::move(out), 0) : std::move(out);
+            if (complex) {
+                give_complex(node, std::move(out));
+            } else {
+                give(node, std::move(out));
+            }
+        }
+
+        /** The way back: each frame spread out again by a transposed convolution, over what the windows add up to. */
+        void istft(const ExportedNode& node, Arguments& arguments)
+        {
+            auto of = parts(arguments, "self");
+            if (!of || arguments.flag("return_complex", false)) {
+                throw Unsupported("it does not go from complex numbers to real ones");
+            }
+            const Frames frame = frames(arguments);
+            const auto trimmed = arguments.flag("center", true) ? frame.points / 2 : 0;
+            const auto length = arguments.whole("length", 0);
+            const bool alone = of->shape.size() == 3;
+            Held spectrum = alone ? with_unit(std::move(*of), 0) : std::move(*of);
+            if (spectrum.shape.size() != 4 || spectrum.shape[1].size != frame.bins) {
+                throw Unsupported("it is given another number of bins than its transform has");
+            }
+            const Extent steps = spectrum.shape[2];
+            spectrum = arranged(spectrum, { 0, 3, 1, 2 });
+            const Value halves = shaped(spectrum, { spectrum.shape[0], { .size = 2 * frame.bins }, steps });
+
+            const double each = 1.0 / (static_cast<double>(frame.points) * frame.scale);
+            const Weight weights = waves(frame, [&](uint64_t bin) { return bin == 0 || 2 * bin == frame.points ? each : 2.0 * each; });
+            ConvTranspose layer { .c_in = narrow(2 * frame.bins), .c_out = 1, .width = { .kernel = narrow(frame.points), .stride = narrow(frame.hop), .pad = narrow(trimmed) } };
+            const Extent samples { .size = conv_transpose_length(layer.width, narrow(steps.size)), .free = steps.free };
+            Held sound = made(spectrum, m_model.graph.add(layer, { halves }, { weights }), { spectrum.shape[0], { .size = 1 }, samples });
+            sound.shape = { spectrum.shape[0], { .size = 1 }, samples };
+            sound.order = counted(3);
+
+            std::vector<float> squares;
+            std::ranges::transform(frame.window, std::back_inserter(squares), [](double value) { return static_cast<float>(value * value); });
+            const Held ones = widened(mapped(positions(spectrum, 2), Map { .scale = 0.0F, .shift = 1.0F }), 3);
+            layer.c_in = 1;
+            Held windows = made(ones, m_model.graph.add(layer, { shaped(ones, ones.shape) }, { m_model.graph.weight(tensor_of(squares, { 1, 1, frame.points })) }), { { .size = 1 }, { .size = 1 }, samples });
+            windows.shape = windows.lies;
+            windows.order = counted(3);
+            Held out = without(combined(sound, windows, Arithmetic::Divide), 1);
+
+            if (length != 0) {
+                if (samples.free || static_cast<uint64_t>(length) > samples.size) {
+                    throw Unsupported("the length it is asked for is not one its frames reach, or the frames may vary");
+                }
+                out = cut(out, 1, 0, static_cast<uint64_t>(length) == samples.size ? 0 : static_cast<uint64_t>(length));
+            }
+            give(node, alone ? without(std::move(out), 0) : std::move(out));
+        }
+
+        /** A window made in forward. One that repeats is one longer without its last value. */
+        template <std::vector<double> (*Make)(size_t)>
+        void taper(const ExportedNode& node, Arguments& arguments)
+        {
+            arguments.ignore({ "dtype", "layout", "device", "pin_memory" });
+            const auto length = static_cast<size_t>(arguments.whole("window_length", 0));
+            if (length < 2) {
+                throw Unsupported("its window has fewer than 2 values");
+            }
+            auto values = Make(arguments.flag("periodic", true) ? length + 1 : length);
+            values.resize(length);
+            give(node, known({ { .size = length } }, std::vector<float>(values.begin(), values.end())));
         }
 
         [[nodiscard]] std::vector<float> numbers_or(Arguments& arguments, std::string_view name, size_t count, float otherwise)
@@ -2362,7 +2654,19 @@ namespace {
                 { "softplus.default", &T::softplus },
                 { "prelu.default", &T::prelu },
                 { "glu.default", &T::glu },
-                { "abs.default", &T::activate<Activation::Abs> },
+                { "abs.default", &T::absolute },
+                { "real.default", &T::one_part<0> },
+                { "imag.default", &T::one_part<1> },
+                { "angle.default", &T::angle },
+                { "view_as_real.default", &T::as_real },
+                { "view_as_complex.default", &T::as_complex },
+                { "_conj.default", &T::conjugate },
+                { "stft.default", &T::stft },
+                { "istft.default", &T::istft },
+                { "hann_window.default", &T::taper<&Kinesis::Discrete::hann> },
+                { "hann_window.periodic", &T::taper<&Kinesis::Discrete::hann> },
+                { "hamming_window.default", &T::taper<&Kinesis::Discrete::hamming> },
+                { "hamming_window.periodic", &T::taper<&Kinesis::Discrete::hamming> },
                 { "sqrt.default", &T::activate<Activation::Sqrt> },
                 { "rsqrt.default", &T::inverse_root },
                 { "square.default", &T::whole_power<2> },
@@ -2398,6 +2702,7 @@ namespace {
                 { "mean.default", &T::mean },
                 { "adaptive_avg_pool1d.default", &T::average_all<1> },
                 { "adaptive_avg_pool2d.default", &T::average_all<2> },
+                { "log_softmax.int", &T::log_softmax },
                 { "softmax.int", &T::softmax },
                 { "layer_norm.default", &T::layer_norm },
                 { "group_norm.default", &T::group_norm },
@@ -2448,6 +2753,10 @@ namespace {
                 { "to.dtype_layout", &T::convert },
                 { "type_as.default", &T::convert },
                 { "_assert_tensor_metadata.default", &T::check_only },
+                { "_operator.add", &T::sized },
+                { "_operator.sub", &T::sized },
+                { "_operator.mul", &T::sized },
+                { "_operator.floordiv", &T::sized },
                 { "zeros.default", &T::full_of<0> },
                 { "ones.default", &T::full_of<1> },
                 { "full.default", &T::full },
