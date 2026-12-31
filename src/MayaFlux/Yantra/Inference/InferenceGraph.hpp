@@ -1,0 +1,225 @@
+#pragma once
+
+#include "Layers.hpp"
+#include "WeightPacking.hpp"
+
+#include <expected>
+
+/**
+ * @file InferenceGraph.hpp
+ * @brief A trained model as a value: its steps, its weights and the state it keeps.
+ */
+
+namespace MayaFlux::Yantra {
+
+struct DependencyStage;
+
+/**
+ * @struct InferencePlan
+ * @brief The shape of every value of an InferenceGraph for one size of input, and where each lies in memory.
+ */
+struct InferencePlan {
+    /** @brief Which memory a value lies in. */
+    enum class Home : uint8_t {
+        Input, ///< The memory the input was given in
+        Scratch, ///< One buffer shared by the values nobody reads after the run
+        Own ///< A buffer of its own, readable after the run
+    };
+
+    /**
+     * @struct Place
+     * @brief Where one value lies.
+     */
+    struct Place {
+        Home home { Home::Scratch };
+        /** The value whose memory this is: its own index, or that of the value it is a Reshape of. */
+        uint32_t root {};
+        /** First float in the scratch buffer. 0 in the others. */
+        size_t offset {};
+    };
+
+    /**
+     * @struct Step
+     * @brief What one step needs besides its values.
+     */
+    struct Step {
+        /** First float of memory the step works in, for a step that needs some. */
+        std::optional<size_t> work;
+        /** The step's kernel works in place, so its input is copied to the result first. */
+        bool copies_input { false };
+    };
+
+    std::vector<Kakshya::TensorSpec> values; ///< Layout of each value, by its index
+    std::vector<Place> places; ///< Place of each value, by its index
+    std::vector<Step> steps; ///< One for each step of the graph
+    size_t scratch {}; ///< Floats the scratch buffer needs
+};
+
+/**
+ * @class InferenceGraph
+ * @brief A trained model as a list of typed steps over values, weights and state.
+ *
+ * The graph describes a model and runs nothing. It is a plain value, made in code
+ * or read from data, and plan() works out every shape and where everything lies,
+ * or says which step cannot run and why. That needs no device.
+ *
+ * Values hold float32 in C order. A layer names its extents channels first, and a
+ * value whose axes have roles is refused where a kernel needs channels on an axis
+ * that has another role, even when the extents agree.
+ *
+ * @code
+ * InferenceGraph graph;
+ * const auto audio = graph.input(TensorSpec::contiguous(TensorDType::of<float>(), { 1, 1, 0 }));
+ * const auto taps = graph.weight({ "conv.weight", { 8, 1, 5 } });
+ * const auto filtered = graph.add(TensorKernels::Conv1d { .c_in = 1, .c_out = 8, .kernel = 5 }, { audio }, { taps });
+ * graph.output(filtered);
+ * @endcode
+ */
+class MAYAFLUX_API InferenceGraph {
+public:
+    /** @brief A value of this graph: an input, or what a step gives. */
+    struct Value {
+        uint32_t index {};
+    };
+
+    /** @brief A weight of this graph. A run only reads it. */
+    struct Weight {
+        uint32_t index {};
+    };
+
+    /** @brief State of this graph, zero at first and carried from one run to the next. */
+    struct State {
+        uint32_t index {};
+    };
+
+    /**
+     * @struct CustomCall
+     * @brief What a Custom step is given when it runs: a device address for everything it named.
+     */
+    struct CustomCall {
+        std::span<const Kakshya::TensorSpec> inputs;
+        std::span<const uint64_t> input_addresses;
+        std::span<const uint64_t> weight_addresses;
+        std::span<const uint64_t> state_addresses;
+        const Kakshya::TensorSpec& result;
+        uint64_t result_address {};
+    };
+
+    /**
+     * @struct Custom
+     * @brief A step made of the caller's own functions, for a kernel the graph has no layer for.
+     */
+    struct Custom {
+        /** The layout of the result for these inputs, or why they cannot be taken. */
+        std::function<std::expected<Kakshya::TensorSpec, std::string>(std::span<const Kakshya::TensorSpec>)> shape;
+        /** The stages that write the result. They read the inputs and never write them. */
+        std::function<std::vector<DependencyStage>(const CustomCall&)> stages;
+    };
+
+    /** @brief Every kind of step. */
+    using Layer = std::variant<
+        TensorKernels::FrameAudio, TensorKernels::Conv1d, TensorKernels::GroupedConv1d, TensorKernels::Conv2d,
+        TensorKernels::Linear, TensorKernels::Lstm, TensorKernels::Normalize, TensorKernels::Softmax,
+        TensorKernels::AttentionScores, TensorKernels::AttentionMix, TensorKernels::DeformAttention,
+        TensorKernels::Add, TensorKernels::Map, TensorKernels::Reduce, TensorKernels::Magnitude,
+        TensorKernels::MaxPool, TensorKernels::PixelShuffle, TensorKernels::Resize,
+        TensorKernels::Columns, TensorKernels::Concat, TensorKernels::Slice,
+        TensorKernels::Permute, TensorKernels::Reshape, Custom>;
+
+    /**
+     * @struct Step
+     * @brief One layer with what it reads and the value it gives.
+     */
+    struct Step {
+        Layer layer;
+        std::vector<Value> from;
+        std::vector<Weight> weights;
+        std::vector<State> states;
+        Value result;
+    };
+
+    /**
+     * @struct Part
+     * @brief A run of another weight.
+     */
+    struct Part {
+        Weight of;
+        size_t first {};
+    };
+
+    /**
+     * @struct WeightSource
+     * @brief Where a weight comes from: a tensor of the checkpoint, values held here, or part of another weight.
+     */
+    struct WeightSource {
+        std::variant<TensorKernels::TensorRequirement, std::shared_ptr<const Kakshya::TensorData>, Part> from;
+        std::vector<uint64_t> shape;
+    };
+
+    /**
+     * @brief Declare an input.
+     * @param spec A contiguous float32 layout. An extent of 0 is free and is given to plan().
+     */
+    Value input(Kakshya::TensorSpec spec);
+
+    /** @brief A weight read from the checkpoint, by the name and shape it has there. */
+    Weight weight(TensorKernels::TensorRequirement tensor);
+
+    /** @brief A weight whose values are given here, such as one computed or folded from others. */
+    Weight weight(Kakshya::TensorData values);
+
+    /**
+     * @brief A run of another weight under a shape of its own, such as the queries in PyTorch's in_proj_weight.
+     * @param of The weight it lies in.
+     * @param first Elements of that weight before it.
+     * @param shape Shape of the run.
+     */
+    Weight part(Weight of, size_t first, std::vector<uint64_t> shape);
+
+    /** @brief State of this shape. */
+    State state(std::vector<uint64_t> shape);
+
+    /**
+     * @brief Append a step.
+     * @param layer What the step does.
+     * @param from Values it reads, in the order its layer names them.
+     * @param weights Weights it reads: the weight and then the bias, where a layer has both.
+     * @param states State it continues.
+     * @return The value it gives.
+     */
+    Value add(Layer layer, std::vector<Value> from, std::vector<Weight> weights = {}, std::vector<State> states = {});
+
+    /** @brief Give a value memory of its own, so that it can be read after a run. */
+    void keep(Value value);
+
+    /** @brief As keep, in memory the host reads fast. */
+    void output(Value value);
+
+    /**
+     * @brief Work out every shape and place for these inputs.
+     *
+     * @param inputs Layout of each input, in the order they were declared.
+     * @return The plan, or the first step that cannot run with its position, its layer and the reason.
+     */
+    [[nodiscard]] std::expected<InferencePlan, std::string> plan(std::span<const Kakshya::TensorSpec> inputs) const;
+
+    [[nodiscard]] const std::vector<Step>& steps() const noexcept { return m_steps; }
+    [[nodiscard]] const std::vector<WeightSource>& weights() const noexcept { return m_weights; }
+    /** @brief Shape of each state. */
+    [[nodiscard]] const std::vector<std::vector<uint64_t>>& states() const noexcept { return m_states; }
+    [[nodiscard]] const std::vector<Value>& inputs() const noexcept { return m_inputs; }
+    [[nodiscard]] const std::vector<Value>& kept() const noexcept { return m_kept; }
+    [[nodiscard]] const std::vector<Value>& outputs() const noexcept { return m_outputs; }
+
+private:
+    std::vector<Kakshya::TensorSpec> m_input_specs;
+    std::vector<Value> m_inputs;
+    std::vector<WeightSource> m_weights;
+    std::vector<std::vector<uint64_t>> m_states;
+    std::vector<Step> m_steps;
+    std::vector<Value> m_kept;
+    std::vector<Value> m_outputs;
+    uint32_t m_values { 0 };
+};
+
+} // namespace MayaFlux::Yantra

@@ -1,0 +1,877 @@
+#include "InferenceGraph.hpp"
+
+#include "MayaFlux/Transitive/Reflect/TypeInfo.hpp"
+
+namespace MayaFlux::Yantra {
+
+namespace {
+
+    using namespace TensorKernels;
+    using Kakshya::DataDimension;
+    using Kakshya::TensorDType;
+    using Kakshya::TensorSpec;
+    using Role = DataDimension::Role;
+    using Shape = std::vector<uint64_t>;
+
+    constexpr size_t k_place_alignment = 4;
+
+    [[nodiscard]] constexpr size_t aligned(size_t floats)
+    {
+        return (floats + k_place_alignment - 1) / k_place_alignment * k_place_alignment;
+    }
+
+    [[nodiscard]] std::string text(const Shape& shape)
+    {
+        return TensorKernels::detail::shape_text(shape);
+    }
+
+    [[nodiscard]] Role role_of(const TensorSpec& spec, size_t axis)
+    {
+        return axis < spec.axes.size() ? spec.axes[axis].role : Role::CUSTOM;
+    }
+
+    [[nodiscard]] std::vector<Role> roles_of(const TensorSpec& spec)
+    {
+        std::vector<Role> roles(spec.rank());
+        for (size_t axis = 0; axis < roles.size(); ++axis) {
+            roles[axis] = role_of(spec, axis);
+        }
+        return roles;
+    }
+
+    [[nodiscard]] TensorSpec spec_of(Shape shape, const std::vector<Role>& roles)
+    {
+        auto spec = TensorSpec::contiguous(TensorDType::of<float>(), std::move(shape));
+        if (std::ranges::any_of(roles, [](Role role) { return role != Role::CUSTOM; })) {
+            for (size_t axis = 0; axis < spec.shape.size(); ++axis) {
+                spec.axes.emplace_back(std::string {}, spec.shape[axis], 1, roles[axis]);
+            }
+            const auto strides = spec.resolved_strides();
+            for (size_t axis = 0; axis < strides.size(); ++axis) {
+                spec.axes[axis].stride = static_cast<uint64_t>(strides[axis]);
+            }
+        }
+        return spec;
+    }
+
+    /** Why a layout cannot be a value of a graph, empty when it can. */
+    [[nodiscard]] std::string diagnose_value(const TensorSpec& spec)
+    {
+        if (std::string why = spec.diagnose(); !why.empty()) {
+            return why;
+        }
+        if (spec.dtype != TensorDType::of<float>() || !spec.is_contiguous() || spec.byte_offset != 0) {
+            return "a value holds contiguous float32 from the start of its memory";
+        }
+        const auto count = spec.element_count();
+        if (spec.shape.empty() || !count || *count == 0) {
+            return std::format("the shape {} holds nothing", text(spec.shape));
+        }
+        if (*count > std::numeric_limits<uint32_t>::max()) {
+            return std::format("the shape {} holds more elements than a kernel counts", text(spec.shape));
+        }
+        return {};
+    }
+
+    struct Shaped {
+        TensorSpec spec;
+        size_t work { 0 };
+    };
+
+    using Answer = std::expected<Shaped, std::string>;
+
+    /** The extents before, along and after an axis. */
+    struct Split {
+        uint64_t outer { 1 };
+        uint64_t extent { 1 };
+        uint64_t inner { 1 };
+    };
+
+    [[nodiscard]] Split split_at(const Shape& shape, size_t axis)
+    {
+        Split split { .extent = shape[axis] };
+        for (size_t i = 0; i < shape.size(); ++i) {
+            if (i < axis) {
+                split.outer *= shape[i];
+            } else if (i > axis) {
+                split.inner *= shape[i];
+            }
+        }
+        return split;
+    }
+
+    /** What each layer takes and gives. A check that fails leaves its reason in why. */
+    class Rules {
+    public:
+        std::vector<TensorSpec> values;
+        std::vector<Shape> weights;
+        std::vector<Shape> states;
+
+        Answer operator()(const FrameAudio& layer)
+        {
+            if (!given(1, 1, 0, 0) || !ranked(0, 1)) {
+                return refused();
+            }
+            const uint64_t samples = values[0].shape[0];
+            const uint64_t frame = static_cast<uint64_t>(layer.context) + layer.chunk_size;
+            if (layer.chunk_size == 0 || layer.pad >= frame) {
+                return refuse("needs a chunk size, and a pad shorter than context and chunk");
+            }
+            if (samples < frame || (samples - layer.context) % layer.chunk_size != 0) {
+                return refuse("takes {} samples of context and whole chunks of {}, and was given {}",
+                    layer.context, layer.chunk_size, samples);
+            }
+            return gives({ (samples - layer.context) / layer.chunk_size, 1, frame + layer.pad }, { Role::TIME, Role::CHANNEL, Role::TIME });
+        }
+
+        Answer operator()(const Conv1d& layer)
+        {
+            if (layer.kernel == 0 || layer.stride == 0 || layer.dilation == 0 || layer.c_out == 0) {
+                return refuse("needs output channels, a kernel, a stride and a dilation of at least 1");
+            }
+            if (!given(1, 1, 1, 2) || !ranked(0, 3) || !convolves(layer.activation)
+                || !channels(0, 1, layer.c_in) || !weighs(0, { layer.c_out, layer.c_in, layer.kernel }) || !weighs(1, { layer.c_out })) {
+                return refused();
+            }
+            const auto& in = values[0].shape;
+            return windowed({ in[0], layer.c_out, conv1d_length(layer, static_cast<uint32_t>(in[2])) });
+        }
+
+        Answer operator()(const GroupedConv1d& layer)
+        {
+            if (layer.groups == 0 || layer.kernel == 0 || layer.stride == 0 || layer.c_out == 0
+                || layer.c_in % layer.groups != 0 || layer.c_out % layer.groups != 0) {
+                return refuse("needs output channels, a kernel, a stride, and groups that divide both channel counts");
+            }
+            if (!given(1, 1, 1, 2) || !ranked(0, 3) || !convolves(layer.activation) || !channels(0, 1, layer.c_in)
+                || !weighs(0, { layer.c_out, layer.c_in / layer.groups, layer.kernel }) || !weighs(1, { layer.c_out })) {
+                return refused();
+            }
+            const auto& in = values[0].shape;
+            return windowed({ in[0], layer.c_out, grouped_conv1d_length(layer, static_cast<uint32_t>(in[2])) });
+        }
+
+        Answer operator()(const Conv2d& layer)
+        {
+            if (layer.groups == 0 || layer.kernel_h == 0 || layer.kernel_w == 0 || layer.stride == 0 || layer.dilation == 0
+                || layer.c_out == 0 || layer.c_in % layer.groups != 0 || layer.c_out % layer.groups != 0) {
+                return refuse("needs output channels, a kernel, a stride, a dilation, and groups that divide both channel counts");
+            }
+            if (!given(1, 1, 1, 2) || !ranked(0, 4) || !convolves(layer.activation) || !channels(0, 1, layer.c_in)
+                || !weighs(0, { layer.c_out, layer.c_in / layer.groups, layer.kernel_h, layer.kernel_w }) || !weighs(1, { layer.c_out })) {
+                return refused();
+            }
+            const auto& in = values[0].shape;
+            return windowed({ in[0], layer.c_out, conv2d_length(layer, layer.kernel_h, static_cast<uint32_t>(in[2])),
+                conv2d_length(layer, layer.kernel_w, static_cast<uint32_t>(in[3])) });
+        }
+
+        Answer operator()(const Linear& layer)
+        {
+            if (layer.out == 0) {
+                return refuse("needs output channels");
+            }
+            if (!given(1, 1, 1, 2) || !ranked_from(0, 2) || !convolves(layer.activation)
+                || !channels(0, values[0].rank() - 2, layer.in) || !weighs(0, { layer.out, layer.in }) || !weighs(1, { layer.out })) {
+                return refused();
+            }
+            Shape shape = values[0].shape;
+            shape[shape.size() - 2] = layer.out;
+            auto roles = roles_of(values[0]);
+            return gives(std::move(shape), std::move(roles));
+        }
+
+        Answer operator()(const Lstm& layer)
+        {
+            if (layer.hidden == 0 || layer.hidden > lstm_max_hidden) {
+                return refuse("needs a hidden width from 1 to {}", lstm_max_hidden);
+            }
+            const uint64_t hidden = layer.hidden;
+            if (!given(1, 1, 4, 4, 1) || !ranked(0, 2) || !channels(0, 1, hidden) || !weighs(0, { 4 * hidden, hidden })
+                || !weighs(1, { 4 * hidden, hidden }) || !weighs(2, { 4 * hidden }) || !weighs(3, { 4 * hidden })) {
+                return refused();
+            }
+            if (states[0] != Shape { 2, hidden }) {
+                return refuse("keeps a state of {} and was given one of {}", text({ 2, hidden }), text(states[0]));
+            }
+            return as_given(0);
+        }
+
+        Answer operator()(const Normalize& layer)
+        {
+            const size_t affine = layer.affine == NormAffine::None ? 0 : 2;
+            if (!given(1, 1, affine, affine) || !holds_axis(0, layer.axis)) {
+                return refused();
+            }
+            if (layer.activation != Activation::None && layer.activation != Activation::Gelu) {
+                return refuse("applies no activation or GELU");
+            }
+            const Split split = split_at(values[0].shape, layer.axis);
+            const uint64_t width = layer.affine == NormAffine::Outer ? split.outer : split.extent;
+            if (affine != 0 && (!weighs(0, { width }) || !weighs(1, { width }))) {
+                return refused();
+            }
+            auto answer = as_given(0);
+            answer->work = 2 * split.outer * split.inner;
+            return answer;
+        }
+
+        Answer operator()(const Softmax& layer)
+        {
+            return given(1, 1, 0, 0) && holds_axis(0, layer.axis) ? as_given(0) : refused();
+        }
+
+        Answer operator()(const AttentionScores& layer)
+        {
+            if (!given(2, 3, 0, 0) || !ranked_from(0, 2)) {
+                return refused();
+            }
+            const auto& q = values[0].shape;
+            const auto& k = values[1].shape;
+            const size_t wide = q.size() - 2;
+            if (layer.heads == 0 || q[wide] % layer.heads != 0) {
+                return refuse("needs heads that divide the {} channels of its queries", q[wide]);
+            }
+            if (k.size() != q.size() || !std::equal(q.begin(), q.end() - 1, k.begin())) {
+                return refuse("takes queries and keys that differ only in their last extent, and was given {} and {}", text(q), text(k));
+            }
+            if (!channels(0, wide, q[wide]) || !channels(1, wide, q[wide])) {
+                return refused();
+            }
+            if (values.size() == 3 && values[2].shape != Shape { k.back() }) {
+                return refuse("adds one value to each of its {} keys, and was given {}", k.back(), text(values[2].shape));
+            }
+            Shape shape(q.begin(), q.end() - 2);
+            shape.insert(shape.end(), { layer.heads, q.back(), k.back() });
+            auto roles = roles_of(values[0]);
+            roles[wide] = Role::CUSTOM;
+            roles.push_back(role_of(values[1], k.size() - 1));
+            return gives(std::move(shape), std::move(roles));
+        }
+
+        Answer operator()(const AttentionMix& /*layer*/)
+        {
+            if (!given(2, 2, 0, 0) || !ranked_from(0, 3) || !ranked(1, values[0].rank() - 1)) {
+                return refused();
+            }
+            const auto& scores = values[0].shape;
+            const auto& v = values[1].shape;
+            const size_t wide = v.size() - 2;
+            const uint64_t heads = scores[scores.size() - 3];
+            if (v.back() != scores.back() || v[wide] % heads != 0 || !std::equal(scores.begin(), scores.end() - 3, v.begin())) {
+                return refuse("takes scores [..., heads, queries, keys] and values [..., heads * width, keys], and was given {} and {}",
+                    text(scores), text(v));
+            }
+            if (!channels(1, wide, v[wide])) {
+                return refused();
+            }
+            Shape shape = v;
+            shape.back() = scores[scores.size() - 2];
+            auto roles = roles_of(values[1]);
+            roles.back() = role_of(values[0], scores.size() - 2);
+            return gives(std::move(shape), std::move(roles));
+        }
+
+        Answer operator()(const DeformAttention& layer)
+        {
+            if (!given(4, 4, 0, 0)) {
+                return refused();
+            }
+            if (layer.heads == 0 || layer.dim == 0 || layer.queries == 0 || layer.points == 0
+                || layer.levels == 0 || layer.levels > deform_levels || layer.cells() == 0) {
+                return refuse("needs heads, a width, queries, points and from 1 to {} levels with cells", deform_levels);
+            }
+            const uint64_t width = static_cast<uint64_t>(layer.heads) * layer.dim;
+            const uint64_t places = static_cast<uint64_t>(layer.heads) * layer.levels * layer.points;
+            if (!shaped(0, { width, layer.cells() }) || !shaped(1, { 2 * places, layer.queries })
+                || !shaped(2, { places, layer.queries }) || !shaped(3, { layer.queries, 2 })) {
+                return refused();
+            }
+            return gives({ width, layer.queries }, { role_of(values[0], 0), role_of(values[1], 1) });
+        }
+
+        Answer operator()(const Add& /*layer*/)
+        {
+            if (!given(2, 2, 0, 0)) {
+                return refused();
+            }
+            if (values[0].shape != values[1].shape) {
+                return refuse("takes two values of one shape, and was given {} and {}", text(values[0].shape), text(values[1].shape));
+            }
+            return as_given(0);
+        }
+
+        Answer operator()(const Map& /*layer*/)
+        {
+            return given(1, 1, 0, 0) ? as_given(0) : refused();
+        }
+
+        Answer operator()(const Reduce& layer)
+        {
+            using Portal::Graphics::KernelOp;
+            if (!given(1, 1, 0, 0) || !holds_axis(0, layer.axis)) {
+                return refused();
+            }
+            if (layer.op != KernelOp::Sum && layer.op != KernelOp::Max && layer.op != KernelOp::Min) {
+                return refuse("reduces by Sum, Max or Min");
+            }
+            Shape shape = values[0].shape;
+            auto roles = roles_of(values[0]);
+            if (shape.size() == 1) {
+                return gives({ 1 }, { Role::CUSTOM });
+            }
+            shape.erase(shape.begin() + layer.axis);
+            roles.erase(roles.begin() + layer.axis);
+            return gives(std::move(shape), std::move(roles));
+        }
+
+        Answer operator()(const Magnitude& /*layer*/)
+        {
+            if (!given(1, 1, 0, 0) || !ranked(0, 3) || !channels(0, 1, values[0].shape[1])) {
+                return refused();
+            }
+            Shape shape = values[0].shape;
+            if (shape[1] % 2 != 0) {
+                return refuse("takes a real and an imaginary half, and was given {} channels", shape[1]);
+            }
+            shape[1] /= 2;
+            return gives(std::move(shape), roles_of(values[0]));
+        }
+
+        Answer operator()(const MaxPool& layer)
+        {
+            if (!plane(0)) {
+                return refused();
+            }
+            Shape shape = values[0].shape;
+            for (size_t axis = shape.size() - 2; axis < shape.size(); ++axis) {
+                const uint64_t padded = shape[axis] + 2ULL * layer.pad;
+                if (layer.kernel == 0 || layer.stride == 0 || padded < layer.kernel) {
+                    return refuse("needs a kernel and a stride of at least 1, and a window that fits {}", text(values[0].shape));
+                }
+                shape[axis] = (padded - layer.kernel) / layer.stride + 1;
+            }
+            return gives(std::move(shape), roles_of(values[0]));
+        }
+
+        Answer operator()(const PixelShuffle& layer)
+        {
+            if (!plane(0)) {
+                return refused();
+            }
+            Shape shape = values[0].shape;
+            const size_t wide = shape.size() - 3;
+            const uint64_t square = static_cast<uint64_t>(layer.factor) * layer.factor;
+            if (square == 0 || shape[wide] % square != 0) {
+                return refuse("needs a factor whose square divides the {} channels", shape[wide]);
+            }
+            shape[wide] /= square;
+            shape[wide + 1] *= layer.factor;
+            shape[wide + 2] *= layer.factor;
+            return gives(std::move(shape), roles_of(values[0]));
+        }
+
+        Answer operator()(const Resize& layer)
+        {
+            if (!plane(0)) {
+                return refused();
+            }
+            if (layer.height == 0 || layer.width == 0) {
+                return refuse("needs a height and a width");
+            }
+            Shape shape = values[0].shape;
+            shape[shape.size() - 2] = layer.height;
+            shape[shape.size() - 1] = layer.width;
+            return gives(std::move(shape), roles_of(values[0]));
+        }
+
+        Answer operator()(const Columns& layer)
+        {
+            const size_t inputs = layer.period != 0 ? 2 : 1;
+            if (!given(inputs, inputs, 0, 0) || !shaped(0, { layer.rows, layer.src_columns })
+                || (inputs == 2 && !shaped(1, { layer.rows, layer.period }))) {
+                return refused();
+            }
+            if (layer.count == 0 || layer.repeat == 0) {
+                return refuse("needs a count and a repeat of at least 1");
+            }
+            if (layer.dst_offset != 0 || layer.dst_step != 1 || layer.count != layer.dst_columns) {
+                return refuse("gives a value of its own, so it has to fill every one of its {} columns", layer.dst_columns);
+            }
+            const uint64_t last = layer.src_offset + static_cast<uint64_t>((layer.count - 1) / layer.repeat) * layer.src_step;
+            if (last >= layer.src_columns) {
+                return refuse("reads column {} of {}", last, layer.src_columns);
+            }
+            return gives({ layer.rows, layer.dst_columns }, { role_of(values[0], 0), role_of(values[0], 1) });
+        }
+
+        Answer operator()(const Concat& layer)
+        {
+            if (!given(1, std::numeric_limits<size_t>::max(), 0, 0) || !holds_axis(0, layer.axis)) {
+                return refused();
+            }
+            Shape shape = values[0].shape;
+            for (size_t i = 1; i < values.size(); ++i) {
+                Shape other = values[i].shape;
+                const bool fits = other.size() == shape.size();
+                const uint64_t extent = fits ? other[layer.axis] : 0;
+                if (fits) {
+                    other[layer.axis] = shape[layer.axis];
+                }
+                if (!fits || other != shape) {
+                    return refuse("joins values that differ only along axis {}, and was given {} and {}",
+                        layer.axis, text(values[0].shape), text(values[i].shape));
+                }
+                shape[layer.axis] += extent;
+            }
+            return gives(std::move(shape), roles_of(values[0]));
+        }
+
+        Answer operator()(const Slice& layer)
+        {
+            if (!given(1, 1, 0, 0) || !holds_axis(0, layer.axis)) {
+                return refused();
+            }
+            Shape shape = values[0].shape;
+            const uint64_t extent = shape[layer.axis];
+            if (layer.first >= extent || layer.count > extent - layer.first) {
+                return refuse("takes {} from {} on, of an extent of {}", layer.count, layer.first, extent);
+            }
+            shape[layer.axis] = layer.count != 0 ? layer.count : extent - layer.first;
+            return gives(std::move(shape), roles_of(values[0]));
+        }
+
+        Answer operator()(const Permute& layer)
+        {
+            if (!given(1, 1, 0, 0)) {
+                return refused();
+            }
+            const size_t rank = values[0].rank();
+            std::vector<uint32_t> sorted = layer.order;
+            std::ranges::sort(sorted);
+            bool every = sorted.size() == rank && rank <= permute_max_axes;
+            for (size_t axis = 0; every && axis < rank; ++axis) {
+                every = sorted[axis] == axis;
+            }
+            if (!every) {
+                return refuse("names each axis of a value once, up to {} axes, and was given {}", permute_max_axes, text(values[0].shape));
+            }
+            Shape shape(rank);
+            std::vector<Role> roles(rank);
+            for (size_t axis = 0; axis < rank; ++axis) {
+                shape[axis] = values[0].shape[layer.order[axis]];
+                roles[axis] = role_of(values[0], layer.order[axis]);
+            }
+            return gives(std::move(shape), std::move(roles));
+        }
+
+        Answer operator()(const Reshape& layer)
+        {
+            if (!given(1, 1, 0, 0)) {
+                return refused();
+            }
+            Shape shape = layer.shape;
+            const uint64_t count = *values[0].element_count();
+            const auto open = std::ranges::find(shape, 0U);
+            if (open != shape.end()) {
+                *open = 1;
+                const uint64_t rest = product(shape);
+                *open = rest != 0 && count % rest == 0 ? count / rest : 0;
+            }
+            if (shape.empty() || product(shape) != count) {
+                return refuse("cannot give {} elements the shape {}", count, text(layer.shape));
+            }
+            return gives(shape, roles_through(shape));
+        }
+
+        Answer operator()(const InferenceGraph::Custom& layer)
+        {
+            if (!layer.shape || !layer.stages) {
+                return refuse("needs both of its functions");
+            }
+            auto spec = layer.shape(values);
+            if (!spec) {
+                return refuse("{}", spec.error());
+            }
+            return Shaped { .spec = std::move(*spec) };
+        }
+
+    private:
+        std::string m_why;
+
+        template <typename... Args>
+        Answer refuse(std::format_string<Args...> format, Args&&... args)
+        {
+            return std::unexpected(std::format(format, std::forward<Args>(args)...));
+        }
+
+        Answer refused() { return std::unexpected(std::move(m_why)); }
+
+        static Answer gives(Shape shape, std::vector<Role> roles)
+        {
+            return Shaped { .spec = spec_of(std::move(shape), roles) };
+        }
+
+        [[nodiscard]] Answer as_given(size_t value) const
+        {
+            return gives(values[value].shape, roles_of(values[value]));
+        }
+
+        Answer windowed(Shape shape)
+        {
+            if (std::ranges::find(shape, 0U) != shape.end()) {
+                return refuse("has a window that does not fit {}", text(values[0].shape));
+            }
+            return gives(std::move(shape), roles_of(values[0]));
+        }
+
+        [[nodiscard]] static uint64_t product(const Shape& shape)
+        {
+            return std::accumulate(shape.begin(), shape.end(), uint64_t { 1 }, std::multiplies<> {});
+        }
+
+        /** Axes keep their roles when only extents of 1 come or go, and have none otherwise. */
+        [[nodiscard]] std::vector<Role> roles_through(const Shape& shape) const
+        {
+            std::vector<Role> roles(shape.size(), Role::CUSTOM);
+            std::vector<std::pair<uint64_t, Role>> held;
+            for (size_t axis = 0; axis < values[0].rank(); ++axis) {
+                if (values[0].shape[axis] != 1) {
+                    held.emplace_back(values[0].shape[axis], role_of(values[0], axis));
+                }
+            }
+            size_t next = 0;
+            for (size_t axis = 0; axis < shape.size(); ++axis) {
+                if (shape[axis] == 1) {
+                    continue;
+                }
+                if (next == held.size() || held[next].first != shape[axis]) {
+                    return std::vector<Role>(shape.size(), Role::CUSTOM);
+                }
+                roles[axis] = held[next++].second;
+            }
+            return roles;
+        }
+
+        template <typename... Args>
+        bool fails(std::format_string<Args...> format, Args&&... args)
+        {
+            m_why = std::format(format, std::forward<Args>(args)...);
+            return false;
+        }
+
+        bool given(size_t fewest, size_t most, size_t fewest_weights, size_t most_weights, size_t kept_states = 0)
+        {
+            if (values.size() < fewest || values.size() > most) {
+                return fails("takes {} values and was given {}", fewest, values.size());
+            }
+            if (weights.size() < fewest_weights || weights.size() > most_weights) {
+                return fails("takes {} weights and was given {}", fewest_weights, weights.size());
+            }
+            if (states.size() != kept_states) {
+                return fails("keeps {} states and was given {}", kept_states, states.size());
+            }
+            return true;
+        }
+
+        bool ranked(size_t value, size_t rank)
+        {
+            return values[value].rank() == rank
+                || fails("takes a value of {} axes and was given {}", rank, text(values[value].shape));
+        }
+
+        bool ranked_from(size_t value, size_t rank)
+        {
+            return values[value].rank() >= rank
+                || fails("takes a value of at least {} axes and was given {}", rank, text(values[value].shape));
+        }
+
+        bool shaped(size_t value, const Shape& shape)
+        {
+            return values[value].shape == shape
+                || fails("takes a value of {} and was given {}", text(shape), text(values[value].shape));
+        }
+
+        bool holds_axis(size_t value, size_t axis)
+        {
+            return axis < values[value].rank() || fails("works along axis {} of {}", axis, text(values[value].shape));
+        }
+
+        bool channels(size_t value, size_t axis, uint64_t count)
+        {
+            const auto& spec = values[value];
+            if (spec.shape[axis] != count) {
+                return fails("takes {} channels on axis {} and was given {}", count, axis, text(spec.shape));
+            }
+            const Role role = role_of(spec, axis);
+            return role == Role::CHANNEL || role == Role::CUSTOM
+                || fails("takes channels on axis {}, and that axis of {} is {}", axis, text(spec.shape), Reflect::enum_to_string(role));
+        }
+
+        bool plane(size_t value)
+        {
+            return given(1, 1, 0, 0) && ranked_from(value, 3)
+                && channels(value, values[value].rank() - 3, values[value].shape[values[value].rank() - 3]);
+        }
+
+        bool weighs(size_t weight, const Shape& shape)
+        {
+            return weight >= weights.size() || weights[weight] == shape
+                || fails("takes {} as weight {} and was given {}", text(shape), weight, text(weights[weight]));
+        }
+
+        bool convolves(Activation activation)
+        {
+            return activation <= Activation::Gelu || fails("applies no activation, ReLU, sigmoid or GELU");
+        }
+    };
+
+    [[nodiscard]] std::string_view layer_name(const InferenceGraph::Layer& layer)
+    {
+        return std::visit([]<typename T>(const T&) { return Reflect::short_type_name<T>(); }, layer);
+    }
+
+    /** Whether a layer's kernel may write its result over an input of the same shape. */
+    [[nodiscard]] bool overwrites(const InferenceGraph::Layer& layer)
+    {
+        return std::holds_alternative<Softmax>(layer) || std::holds_alternative<Normalize>(layer)
+            || std::holds_alternative<Add>(layer) || std::holds_alternative<Map>(layer);
+    }
+
+    /** The scratch buffer while the steps are walked: what is taken now, in order of offset, and the most ever taken. */
+    class Scratch {
+    public:
+        size_t take(size_t floats)
+        {
+            const size_t size = aligned(floats);
+            size_t offset = 0;
+            auto at = m_taken.begin();
+            for (; at != m_taken.end() && at->first < offset + size; ++at) {
+                offset = at->first + at->second;
+            }
+            m_taken.emplace(offset, size);
+            m_most = std::max(m_most, offset + size);
+            return offset;
+        }
+
+        void give_back(size_t offset) { m_taken.erase(offset); }
+
+        [[nodiscard]] size_t most() const noexcept { return m_most; }
+
+    private:
+        std::map<size_t, size_t> m_taken;
+        size_t m_most { 0 };
+    };
+
+}
+
+InferenceGraph::Value InferenceGraph::input(TensorSpec spec)
+{
+    m_input_specs.push_back(std::move(spec));
+    return m_inputs.emplace_back(Value { m_values++ });
+}
+
+InferenceGraph::Weight InferenceGraph::weight(TensorRequirement tensor)
+{
+    Shape shape = tensor.shape;
+    m_weights.push_back({ .from = std::move(tensor), .shape = std::move(shape) });
+    return { static_cast<uint32_t>(m_weights.size() - 1) };
+}
+
+InferenceGraph::Weight InferenceGraph::weight(Kakshya::TensorData values)
+{
+    Shape shape = values.spec().shape;
+    m_weights.push_back({ .from = std::make_shared<const Kakshya::TensorData>(std::move(values)), .shape = std::move(shape) });
+    return { static_cast<uint32_t>(m_weights.size() - 1) };
+}
+
+InferenceGraph::Weight InferenceGraph::part(Weight of, size_t first, std::vector<uint64_t> shape)
+{
+    m_weights.push_back({ .from = Part { .of = of, .first = first }, .shape = std::move(shape) });
+    return { static_cast<uint32_t>(m_weights.size() - 1) };
+}
+
+InferenceGraph::State InferenceGraph::state(std::vector<uint64_t> shape)
+{
+    m_states.push_back(std::move(shape));
+    return { static_cast<uint32_t>(m_states.size() - 1) };
+}
+
+InferenceGraph::Value InferenceGraph::add(Layer layer, std::vector<Value> from, std::vector<Weight> weights, std::vector<State> states)
+{
+    const Value result { m_values++ };
+    m_steps.push_back({ .layer = std::move(layer), .from = std::move(from), .weights = std::move(weights), .states = std::move(states), .result = result });
+    return result;
+}
+
+void InferenceGraph::keep(Value value) { m_kept.push_back(value); }
+
+void InferenceGraph::output(Value value) { m_outputs.push_back(value); }
+
+std::expected<InferencePlan, std::string> InferenceGraph::plan(std::span<const TensorSpec> inputs) const
+{
+    const auto refuse = [](std::string why) { return std::unexpected(std::move(why)); };
+
+    if (inputs.size() != m_inputs.size()) {
+        return refuse(std::format("the graph has {} inputs and was given {}", m_inputs.size(), inputs.size()));
+    }
+    if (m_outputs.empty() && m_kept.empty()) {
+        return refuse("the graph has no output and keeps no value, so nothing could be read from a run");
+    }
+    for (const auto& list : { m_kept, m_outputs }) {
+        for (const Value value : list) {
+            if (value.index >= m_values) {
+                return refuse(std::format("value {} is not one of this graph's {}", value.index, m_values));
+            }
+        }
+    }
+    for (size_t i = 0; i < m_weights.size(); ++i) {
+        const auto& weight = m_weights[i];
+        const auto count = TensorSpec::contiguous(TensorDType::of<float>(), weight.shape).element_count();
+        if (!count || *count == 0) {
+            return refuse(std::format("weight {} has the shape {}, which holds nothing", i, text(weight.shape)));
+        }
+        if (const auto* part = std::get_if<Part>(&weight.from)) {
+            if (part->of.index >= i) {
+                return refuse(std::format("weight {} is part of weight {}, which was not made before it", i, part->of.index));
+            }
+            const uint64_t whole = *TensorSpec::contiguous(TensorDType::of<float>(), m_weights[part->of.index].shape).element_count();
+            if (part->first > whole || *count > whole - part->first) {
+                return refuse(std::format("weight {} takes {} elements from {} on, of the {} in weight {}",
+                    i, *count, part->first, whole, part->of.index));
+            }
+        }
+    }
+
+    InferencePlan plan;
+    plan.values.resize(m_values);
+    plan.places.resize(m_values);
+    plan.steps.resize(m_steps.size());
+    for (uint32_t value = 0; value < m_values; ++value) {
+        plan.places[value].root = value;
+    }
+
+    for (size_t i = 0; i < inputs.size(); ++i) {
+        const auto& declared = m_input_specs[i];
+        auto spec = inputs[i];
+        if (std::string why = diagnose_value(spec); !why.empty()) {
+            return refuse(std::format("input {}: {}", i, why));
+        }
+        const bool fits = spec.rank() == declared.rank()
+            && std::ranges::equal(spec.shape, declared.shape, [](uint64_t given, uint64_t wanted) { return wanted == 0 || given == wanted; });
+        if (!fits) {
+            return refuse(std::format("input {} is declared as {} and was given {}", i, text(declared.shape), text(spec.shape)));
+        }
+        if (spec.axes.empty() && !declared.axes.empty()) {
+            if (declared.axes.size() != declared.rank()) {
+                return refuse(std::format("input {} declares {} axes for {} extents", i, declared.axes.size(), declared.rank()));
+            }
+            spec = spec_of(spec.shape, roles_of(declared));
+        }
+        plan.places[m_inputs[i].index].home = InferencePlan::Home::Input;
+        plan.values[m_inputs[i].index] = std::move(spec);
+    }
+
+    std::vector<size_t> work(m_steps.size(), 0);
+    std::vector<size_t> last(m_values, 0);
+    for (size_t i = 0; i < m_steps.size(); ++i) {
+        const auto& step = m_steps[i];
+        const auto refuse_step = [&](std::string_view why) {
+            return std::unexpected(std::format("step {}, {}: {}", i, layer_name(step.layer), why));
+        };
+        Rules rules;
+        for (const Value value : step.from) {
+            if (value.index >= step.result.index) {
+                return refuse_step(std::format("reads value {}, which was not made before it", value.index));
+            }
+            rules.values.push_back(plan.values[value.index]);
+        }
+        for (const Weight weight : step.weights) {
+            if (weight.index >= m_weights.size()) {
+                return refuse_step(std::format("reads weight {} of {}", weight.index, m_weights.size()));
+            }
+            rules.weights.push_back(m_weights[weight.index].shape);
+        }
+        for (const State state : step.states) {
+            if (state.index >= m_states.size()) {
+                return refuse_step(std::format("keeps state {} of {}", state.index, m_states.size()));
+            }
+            rules.states.push_back(m_states[state.index]);
+        }
+
+        auto shaped = std::visit(rules, step.layer);
+        if (!shaped) {
+            return refuse_step(shaped.error());
+        }
+        if (const std::string why = diagnose_value(shaped->spec); !why.empty()) {
+            return refuse_step(why);
+        }
+        plan.values[step.result.index] = std::move(shaped->spec);
+        work[i] = shaped->work;
+
+        auto& place = plan.places[step.result.index];
+        if (std::holds_alternative<Reshape>(step.layer)) {
+            place = plan.places[step.from.front().index];
+        }
+        last[place.root] = i;
+        for (const Value value : step.from) {
+            last[plan.places[value.index].root] = i;
+        }
+    }
+
+    for (const auto& list : { m_kept, m_outputs }) {
+        for (const Value value : list) {
+            auto& root = plan.places[plan.places[value.index].root];
+            if (root.home == InferencePlan::Home::Scratch) {
+                root.home = InferencePlan::Home::Own;
+            }
+        }
+    }
+
+    Scratch scratch;
+    for (size_t i = 0; i < m_steps.size(); ++i) {
+        const auto& step = m_steps[i];
+        const uint32_t result = step.result.index;
+        auto& place = plan.places[result];
+
+        std::vector<uint32_t> ending;
+        for (const Value value : step.from) {
+            const uint32_t root = plan.places[value.index].root;
+            if (plan.places[root].home == InferencePlan::Home::Scratch && last[root] == i && std::ranges::find(ending, root) == ending.end()) {
+                ending.push_back(root);
+            }
+        }
+
+        if (place.root == result) {
+            const bool over = overwrites(step.layer) && place.home == InferencePlan::Home::Scratch && !ending.empty();
+            if (over) {
+                place.offset = plan.places[ending.front()].offset;
+                ending.erase(ending.begin());
+            } else if (place.home == InferencePlan::Home::Scratch) {
+                place.offset = scratch.take(*plan.values[result].element_count());
+            }
+            plan.steps[i].copies_input = std::holds_alternative<Softmax>(step.layer) && !over;
+            if (last[result] == i && place.home == InferencePlan::Home::Scratch) {
+                ending.push_back(result);
+            }
+        }
+
+        if (work[i] > 0) {
+            plan.steps[i].work = scratch.take(work[i]);
+            scratch.give_back(*plan.steps[i].work);
+        }
+        for (const uint32_t root : ending) {
+            scratch.give_back(plan.places[root].offset);
+        }
+    }
+    plan.scratch = scratch.most();
+
+    for (auto& place : plan.places) {
+        const auto& root = plan.places[place.root];
+        place.home = root.home;
+        place.offset = root.offset;
+    }
+    return plan;
+}
+
+} // namespace MayaFlux::Yantra

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "MayaFlux/Journal/Archivist.hpp"
+#include "MayaFlux/Portal/Graphics/ShaderSpec.hpp"
 
 /**
  * @file Layers.hpp
@@ -232,5 +233,136 @@ struct DeformAttention {
 
 /** Widest hidden state an Lstm has. */
 inline constexpr uint32_t lstm_max_hidden = 256;
+/** Most axes a Permute reorders. */
+inline constexpr size_t permute_max_axes = 4;
+
+/**
+ * @struct FrameAudio
+ * @brief Samples cut into overlapping frames, each mirrored at its end.
+ *
+ * Takes [context + chunks * chunk_size] samples and gives [chunks, 1, context + chunk_size + pad].
+ */
+struct FrameAudio {
+    uint32_t chunk_size {};
+    uint32_t context { 0 };
+    uint32_t pad { 0 };
+};
+
+/**
+ * @struct Linear
+ * @brief A dense layer over every column of [..., in, columns], with weights [out, in] and an optional bias [out].
+ */
+struct Linear {
+    uint32_t in {};
+    uint32_t out {};
+    Activation activation { Activation::None };
+};
+
+/**
+ * @struct Lstm
+ * @brief An LSTM over [steps, hidden], whose state [2, hidden] continues from one run to the next.
+ *
+ * Weights are those of PyTorch, in its order: input [4 * hidden, hidden], hidden
+ * [4 * hidden, hidden] and a bias [4 * hidden] for each. The input is as wide as the state.
+ */
+struct Lstm {
+    uint32_t hidden {};
+};
+
+/**
+ * @struct Normalize
+ * @brief Zero mean and unit variance along one axis, then a weight and bias when affine asks for them.
+ */
+struct Normalize {
+    uint32_t axis {};
+    float epsilon { 1.0e-5F };
+    NormAffine affine { NormAffine::Along };
+    Activation activation { Activation::None };
+};
+
+/** @brief Softmax along one axis. */
+struct Softmax {
+    uint32_t axis {};
+};
+
+/**
+ * @struct AttentionScores
+ * @brief The product of every query with every key, per head.
+ *
+ * Takes queries [..., heads * width, queries] and keys [..., heads * width, keys] and
+ * gives [..., heads, queries, keys]. A third value of [keys] is added to the scores of
+ * its key, so a large negative one hides it.
+ */
+struct AttentionScores {
+    uint32_t heads { 1 };
+    /** Factor on every product. 0 is one over the square root of a head's width. */
+    float scale { 0.0F };
+    /** Divide each product by the lengths of its query and key. */
+    bool cosine { false };
+};
+
+/** @brief Values [..., heads * width, keys] mixed by scores [..., heads, queries, keys] into [..., heads * width, queries]. */
+struct AttentionMix { };
+
+/** @brief The sum of two values of one shape. */
+struct Add { };
+
+/** @brief function(scale * x + shift) of every element. */
+struct Map {
+    Activation function { Activation::None };
+    float scale { 1.0F };
+    float shift { 0.0F };
+};
+
+/** @brief One axis reduced by Sum, Max or Min and dropped, times scale. A mean is a Sum with a scale of one over the extent. */
+struct Reduce {
+    uint32_t axis {};
+    Portal::Graphics::KernelOp op { Portal::Graphics::KernelOp::Sum };
+    float scale { 1.0F };
+};
+
+/** @brief The length of complex values [batch, 2 * channels, time], real parts in the first half of the channels. */
+struct Magnitude { };
+
+/** @brief The largest value of each window of [..., channels, height, width]. */
+struct MaxPool {
+    uint32_t kernel {};
+    uint32_t stride { 1 };
+    uint32_t pad { 0 };
+};
+
+/** @brief [..., channels * factor * factor, height, width] to [..., channels, height * factor, width * factor]. */
+struct PixelShuffle {
+    uint32_t factor {};
+};
+
+/** @brief [..., channels, height, width] resampled to another height and width. */
+struct Resize {
+    uint32_t height {};
+    uint32_t width {};
+    bool nearest { false };
+};
+
+/** @brief Values joined along one axis, in the order given. */
+struct Concat {
+    uint32_t axis {};
+};
+
+/** @brief A run of one axis. A count of 0 takes everything from first on. */
+struct Slice {
+    uint32_t axis {};
+    uint32_t first { 0 };
+    uint32_t count { 0 };
+};
+
+/** @brief The axes in another order: axis i of the result is axis order[i] of the input. */
+struct Permute {
+    std::vector<uint32_t> order;
+};
+
+/** @brief The same elements under another shape. One extent may be 0 and takes what is left. */
+struct Reshape {
+    std::vector<uint64_t> shape;
+};
 
 } // namespace MayaFlux::Yantra::TensorKernels
