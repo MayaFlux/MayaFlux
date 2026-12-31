@@ -24,7 +24,7 @@ Extensions below come from the registered readers and writers, not from the file
 | Model | gltf, glb, obj, fbx, ply, stl, dae, 3ds, x3d, blend (`ModelReader`) | dae, obj, stl, ply, 3ds, gltf, glb, fbx, x3d, json (`AssimpModelWriter`); abc (`AlembicModelWriter`) | Into a `MeshAssemblyContainer` carrying the node tree, materials, skins and animation. Alembic archives are read as spatial streams, below |
 | Spatial | Alembic archives (`SpatialReader`) | `SpatialCapture`, `save_spatial_snapshot` | Meshes, cameras and assemblies as sequences of frames |
 | Volume | OpenVDB `.vdb` (`VolumeReader`), single files or numbered sequences | `VDBWriter` | Files are read and written whole |
-| Tensors | safetensors, npy, npz, and PyTorch `pt`, `pth`, `ckpt` | `save_tensors` for the formats that have a writer | See Tensors below |
+| Tensors | safetensors, npy, npz, and PyTorch `pt`, `pth`, `ckpt`, `pt2` | `save_tensors` for the formats that have a writer | See Tensors below |
 | Composite | xml, csv, tsv | `XmlWriter`, `DelimitedTextWriter` | Rows and hierarchies bound to described records |
 
 A format is added by registering a reader or writer with the matching registry (`FileReaderRegistry`, `ImageWriterRegistry`, `ModelWriterRegistry`, `TensorFormatRegistry`). Nothing else changes.

@@ -52,7 +52,7 @@ The guide below is organised by layer. This section is organised by what you can
 | Find parts of sound | `FeatureExtractor` (onsets, silence, peaks, outliers, overlapping windows, pieces), `IntervalExtractor` (hysteresis on any score sequence), `SpeechSegmenter`, `PhonemeExtractor` with a voicing gate | [The operation map](#the-operation-map) |
 | Change sound | Spectral edits (shift, pitch shift, time stretch, filter, gate, invert, harmonic enhance, band gain), convolution, correlation and deconvolution, time-domain edits, pointwise maps | [The operation map](#the-operation-map) |
 | Compute exactly | Double-precision arithmetic, FFT, reductions, lagged sums, overlap add and complex multiply accumulate on a device with no fp64 | [Doubles without fp64 on the device](#doubles-without-fp64-on-the-device) |
-| Run a trained model | Your own model as an `InferenceGraph`, over native float32 kernels for convolution, attention, LSTM, normalisation and more, packed from a safetensors or PyTorch file. Models: Silero, HuBERT, SwiftF0, DINOv2, ViTPose++, Track-On2 | [Models on tensor kernels](#models-on-tensor-kernels), [Inference Guide](Inference-Guide.md) |
+| Run a trained model | Your own model from its PyTorch export, over native float32 kernels for convolution, attention, LSTM, normalisation and more, packed from a safetensors or PyTorch file. Models: Silero, HuBERT, SwiftF0, DINOv2, ViTPose++, Track-On2 | [Models on tensor kernels](#models-on-tensor-kernels), [Inference Guide](Inference-Guide.md) |
 | See | A vision lane of more than twenty image operations (edges, morphology, contours, labelling, optical flow, keypoint tracking), learned classification, embedding and segmentation, whole body pose, point tracking, depth, and departure from a learned baseline | [The Vision lane](#the-vision-lane) |
 | Rearrange and grain | `Granular::Grains` cuts, selects, orders, scatters and contours sound as one grammar | [Workflows](#workflows) |
 | Hold, edit and hear audio | `VoicedWorkflow`: streams as material with a player, an editor with spectrogram and pitch, a stack of edits, operations picked from a list, and rendering | [Workflows](#workflows) |
@@ -332,7 +332,7 @@ Most builders come in two forms. One stages host data. The other, the resident f
 
 **Compositions** own contexts and call builders on them. `WindowPasses`, `SpectralChain` and `ConvolutionChain` each give what their `Kinesis::Discrete` counterpart gives, in doubles on word pairs. They create their contexts on the first call that needs one, so they can be constructed before a device exists, and they block. `InferenceExecutionContext` runs any `InferenceGraph`: it uploads the weights, plans the memory and records the stages of every layer. `InferenceRuntime` is the device side of the models that record their own stages: one `ShaderExecutionContext`, its recording and one outstanding submission. A model records its layer stages on it and either reads them at once or hands the count to `submit()` and takes the result with `take()` when the device is done. `VisionGpuContexts` is a fixed set of `TextureExecutionContext`s, one for every GPU image operation shape, run by the stateful `VisionGpuExecutor`.
 
-Subclass a context only to change how data is extracted or reconstructed. To add an algorithm, write a stage builder. To add a trained model, describe it as an `InferenceGraph` ([Inference Guide](Inference-Guide.md)). Everything else is configuration.
+Subclass a context only to change how data is extracted or reconstructed. To add an algorithm, write a stage builder. To add a trained model, read its PyTorch export with `read_exported_model` ([Inference Guide](Inference-Guide.md)). Everything else is configuration.
 
 ### GpuComputeConfig
 
@@ -873,7 +873,7 @@ To keep a result on the device instead, `VadAnalyzer::record` leaves the probabi
 
 The speech models above are one family of six. All of them run on the library's own float32 kernels with no external runtime, and their weights are not part of the library. Silero and HuBERT are `InferenceGraph`s, run by an `InferenceExecutionContext`, in `Yantra/Inference/Models`. The others list their layer stages from `TensorKernels` and record them through an `InferenceRuntime`.
 
-To bring a model of your own, describe it as an `InferenceGraph`. The [Inference Guide](Inference-Guide.md) goes from a PyTorch model to a running one, with every layer there is.
+To bring a model of your own, export it from PyTorch and read the file with `read_exported_model`. The [Inference Guide](Inference-Guide.md) goes from there to streams, chains and kernels of your own.
 
 | Model | What goes in and what comes out | Operations that use it |
 |---|---|---|
@@ -1266,7 +1266,7 @@ flowchart TD
 | A kernel over a few buffers | A `.comp` file, a `ShaderSpec`, or an `MF_KERNEL` body, run on a `ShaderExecutionContext` |
 | A kernel once per window of a sequence | A `WindowedKernelAnalyzer` config |
 | An algorithm of several passes | A stage builder returning `DependencyStage`s, run with `record_stages` on any context, with a resident form that takes device addresses |
-| A trained model | An `InferenceGraph`, run by an `InferenceExecutionContext`. See the [Inference Guide](Inference-Guide.md) |
+| A trained model | Two lines of Python to export it, and `read_exported_model`. See the [Inference Guide](Inference-Guide.md) |
 | A one-off idea | A `FunctionalOperation` |
 | A reusable analysis, transform, extraction or sort | A family class with a config struct, registered with `registry.add<Op>()`, and a Vulkan twin on `targets::vulkan` if it has a device form |
 | One class over several kinds of data | `registry.add_forms<Op, Forms...>()` |

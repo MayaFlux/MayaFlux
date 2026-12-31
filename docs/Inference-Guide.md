@@ -2,23 +2,154 @@
 
 Bring a model you trained in PyTorch into MayaFlux, and run it on the GPU in the same program as your sound and geometry.
 
-You describe the model as an `InferenceGraph`: a list of layers over values, weights and state. An `InferenceExecutionContext` uploads the weights and runs it with the library's own Vulkan kernels. There is no Python and no external runtime in the program.
+In Python, once, with nothing but PyTorch:
 
-This page assumes you know your model. It explains what is different here.
+```python
+program = torch.export.export(model.eval(), (example,), dynamic_shapes=({2: torch.export.Dim.AUTO},))
+torch.export.save(program, "detector.pt2")
+```
 
-- [A model from start to finish](#a-model-from-start-to-finish)
-- [Channels come first](#channels-come-first)
-- [When a graph is refused](#when-a-graph-is-refused)
-- [State, and models that stream](#state-and-models-that-stream)
-- [Blocks, and weights you prepare yourself](#blocks-and-weights-you-prepare-yourself)
-- [Looking inside](#looking-inside)
+In your program:
+
+```cpp
+#include "MayaFlux/Yantra/Executors/InferenceExecutionContext.hpp"
+
+using namespace MayaFlux::Yantra;
+```
+
+```cpp
+const auto model = read_exported_model("detector.pt2");
+InferenceExecutionContext detector(*model);
+const std::vector<float> scores = detector.run(samples);
+```
+
+The file holds the weights and the structure of the model. The library reads it itself and runs it with its own Vulkan kernels, so there is no Python and no external runtime in the program. Inputs and outputs have the shapes they have in PyTorch, in C order.
+
+- [Exporting](#exporting)
+- [When a model is refused](#when-a-model-is-refused)
+- [Streams](#streams)
 - [Running beside everything else](#running-beside-everything-else)
-- [Your own kernel](#your-own-kernel)
+- [What can run](#what-can-run)
+- [Writing a graph by hand](#writing-a-graph-by-hand)
 - [Every layer](#every-layer)
 
 ---
 
-## A model from start to finish
+## Exporting
+
+`model.eval()` matters: a model exported while training is refused, since dropout and batch normalisation behave differently there.
+
+**Lengths.** An export has the sizes of its example. To run other lengths, mark the axis with `Dim.AUTO`, as above for axis 2 of the first input. PyTorch checks whether the model allows it and writes the answer in the file. Where it does not, the model runs at the length of the example and refuses others. Two habits decide it:
+
+- A length written into the model as a number, or taken from a shape and turned into one, fixes it.
+- A model that begins with a recurrent layer keeps the length of its example. With a convolution ahead of the LSTM the length stays free.
+
+**The file** is read without running any code in it, so a model from somewhere else cannot do anything but compute. Its weights are also there for `load_tensors`, by the names they have in `state_dict()`.
+
+---
+
+## When a model is refused
+
+`read_exported_model` gives a model that will run, or the reasons it will not. It never drops a step or guesses at a setting. All the reasons come at once, each with the operator and your line of Python:
+
+```text
+'activations.pt2': 2 of the model's 4 steps cannot run:
+  tanh.default: this operator is not supported (model.py line 14: return torch.tanh(x) + F.hardswish(x + 1.0))
+  hardswish.default: this operator is not supported (model.py line 14: return torch.tanh(x) + F.hardswish(x + 1.0))
+```
+
+```cpp
+const auto model = read_exported_model("activations.pt2");
+if (!model) {
+    std::cout << model.error() << "\n";
+}
+```
+
+---
+
+## Streams
+
+A recurrent layer starts from zero on every run, as it does when you call the model in PyTorch. For a signal that arrives in pieces, ask for its state to go on from one run to the next:
+
+```cpp
+const auto stream = read_exported_model("detector.pt2", InferenceGraph::StateUse::Carried);
+InferenceExecutionContext live(*stream);
+```
+
+`live.reset_state()` starts a new signal.
+
+`run` waits for its result. To keep going while the device works, start a run and come back for it:
+
+```cpp
+live.set(stream->graph.inputs().front(), { 1, 1, samples.size() }, samples);
+live.record();
+live.submit();
+```
+
+```cpp
+if (live.take()) {
+    const auto latest = live.read(stream->graph.outputs().front());
+}
+```
+
+`take` never waits: it answers true once the run has finished. One run is outstanding at a time. Keep all of this off the audio thread.
+
+How a stream is cut into runs is yours to decide, and so is what a run needs of the one before. A convolution at the front needs the last few samples again. `SileroVadModel` shows the usual shape: samples wait until they fill chunks of 512, and each run is given the last 64 samples of the run before it.
+
+---
+
+## Running beside everything else
+
+**As an operation.** A model with one input and one output goes into a matrix, a chain or a pipeline, tensor in and tensor out:
+
+```cpp
+using Tensor = std::shared_ptr<MayaFlux::Kakshya::TensorContainer>;
+
+auto operation = std::make_shared<GpuTransformer<Tensor>>(std::make_shared<InferenceExecutionContext>(*model));
+auto matrix = ComputeMatrix::create();
+matrix->add_operation("detector", operation);
+```
+
+**Without leaving the device.** Give two contexts the same `GpuDispatchRecorder`, and the output of one is the input of the next. Both go to the device together:
+
+```cpp
+auto recording = std::make_shared<GpuDispatchRecorder>();
+InferenceExecutionContext first(*front, recording);
+InferenceExecutionContext second(*back, recording);
+
+const auto middle = front->graph.outputs().front();
+first.set(front->graph.inputs().front(), { 1, 1, samples.size() }, samples);
+first.record();
+second.set(back->graph.inputs().front(), first.spec(middle)->shape, first.tensor(middle)->device_address());
+second.record();
+const auto result = second.read(back->graph.outputs().front());
+```
+
+`tensor` gives a value as a `TensorContainer` that stays on the device until something reads it, and `slot` gives its buffer to anything else that shares the recording. Call `prepare()` first to have them before the first run. The next run writes over them.
+
+---
+
+## What can run
+
+| | PyTorch |
+|---|---|
+| Layers | `Linear`, `Conv1d` and `Conv2d` with groups, `LSTM` of one layer in one direction and as wide as its input, up to 256 |
+| Attention | `scaled_dot_product_attention` without a mask, and what is built on it, such as `MultiheadAttention` and `TransformerEncoder` |
+| Normalisation | `LayerNorm`, `GroupNorm`, `BatchNorm`, weight normalisation |
+| Functions | `relu`, `sigmoid`, `gelu`, `softmax`, `log`, `exp` |
+| Arithmetic | `+` and `-` of tensors of one shape, and `+`, `-`, `*` with numbers and with weights |
+| Pooling and size | `max_pool2d`, `adaptive_avg_pool1d` and `adaptive_avg_pool2d` to 1, `mean`, bilinear and nearest `interpolate` by whole factors |
+| Shape | `view`, `reshape`, `flatten`, `transpose`, `permute`, `squeeze`, `unsqueeze`, `cat`, `chunk`, `split`, slices and single indices |
+
+Everything runs in float32. Weights of another element type are converted.
+
+---
+
+## Writing a graph by hand
+
+`read_exported_model` makes an `InferenceGraph`: a list of layers over values, weights and state. You can write one yourself, for a model that lives in code, to look inside one, or to add a kernel of your own.
+
+### A model from start to finish
 
 Here is a small detector. It cuts audio into frames with a convolution, follows them with an LSTM, and gives one score a frame.
 
@@ -41,9 +172,6 @@ torch.save(model.state_dict(), "detector.pt")
 The same model as a graph:
 
 ```cpp
-#include "MayaFlux/Yantra/Executors/InferenceExecutionContext.hpp"
-
-using namespace MayaFlux::Yantra;
 using MayaFlux::Kakshya::DataDimension;
 using MayaFlux::Kakshya::TensorDType;
 using MayaFlux::Kakshya::TensorSpec;
@@ -107,9 +235,9 @@ const std::vector<float> scores = context.read(detector.scores);
 
 ---
 
-## Channels come first
+### Channels come first
 
-This is the one habit to change. PyTorch keeps sequences as `[batch, positions, channels]` for linear layers, attention and layer normalisation. The kernels here take **channels, then positions**:
+This is the one habit to change. An exported model takes care of it for you. PyTorch keeps sequences as `[batch, positions, channels]` for linear layers, attention and layer normalisation. The kernels here take **channels, then positions**:
 
 | | PyTorch | Here |
 |---|---|---|
@@ -119,13 +247,13 @@ This is the one habit to change. PyTorch keeps sequences as `[batch, positions, 
 | Attention | `[batch, positions, channels]` | `[..., heads * width, positions]` |
 | `LSTM` | `[batch, steps, channels]` | `[steps, channels]`, one sequence |
 
-So most of the transposes in a PyTorch model disappear: a convolution feeds attention directly. The LSTM is the exception, since it walks its steps in order. That is why the detector has a `Permute` before it and one after.
+So most of the transposes in a PyTorch model disappear: a convolution feeds attention directly. The LSTM is the exception, since it walks its steps in order. That is why this detector has a `Permute` before it and one after.
 
 Weights keep the shape PyTorch gives them. A linear weight is `[out, in]`, a convolution's is `[out, in, kernel]`, and nothing in the file has to be transposed.
 
 ---
 
-## When a graph is refused
+### When a graph is refused
 
 Every shape is worked out before anything reaches the device. A step that does not fit is refused with its position, its layer and the reason. Leave out the first `Permute` of the detector, give it a second of audio at 16 kHz, and `record` throws:
 
@@ -156,35 +284,13 @@ A plan also places every intermediate in one buffer, over the memory of those no
 
 ---
 
-## State, and models that stream
+### State
 
-State is what a model carries from one run to the next. It starts at zero, the LSTM reads and writes it on the device, and `reset_state()` clears it for a new signal. Run the detector twice and the second run goes on from the first.
-
-What the graph does not hold is your framing: how a stream is cut into runs, and what each run needs of the one before. The library's own `SileroVadModel` shows the usual shape. Its graph is the network, and the class around it keeps a few samples:
-
-1. Samples arrive in any amount and wait until they fill chunks of 512.
-2. A run takes the last 64 samples of the previous chunk and every chunk that is full. The first layer cuts them into frames, `FrameAudio { .chunk_size = 512, .context = 64, .pad = 64 }`, and the convolutions run them all as one batch.
-3. The LSTM then takes one step for each chunk, and its state carries over to the next run.
-
-A run of many chunks and many runs of one chunk give the same answer. For a live signal, start a run and come back for it:
-
-```cpp
-context.set(detector.audio, { 1, 1, samples.size() }, samples);
-context.record();
-context.submit();
-```
-
-```cpp
-if (context.take()) {
-    const auto latest = context.read(detector.scores);
-}
-```
-
-`take` never waits: it answers true once the run has finished. One run is outstanding at a time. Keep all of this off the audio thread.
+State is what a model carries from one run to the next. It starts at zero, the LSTM reads and writes it on the device, and `reset_state()` clears it. Run the detector twice and the second run goes on from the first. Make it with `graph.state({ 2, 64 }, InferenceGraph::StateUse::Fresh)` for every run to start from zero.
 
 ---
 
-## Blocks, and weights you prepare yourself
+### Blocks, and weights you prepare yourself
 
 A graph is made by ordinary code, so a repeated block is a function. This is a pre-norm transformer block over `[channels, positions]`:
 
@@ -229,7 +335,7 @@ Attention is two layers with a softmax between them, so you can reach the weight
 
 ---
 
-## Looking inside
+### Looking inside
 
 Any value can be kept and read like an output:
 
@@ -250,37 +356,7 @@ const auto held = looking.tensor(frames);
 
 ---
 
-## Running beside everything else
-
-**As an operation.** A graph with one input and one output goes into a pipeline through `GpuTransformer`, tensor in and tensor out:
-
-```cpp
-using Tensor = std::shared_ptr<MayaFlux::Kakshya::TensorContainer>;
-
-auto model = std::make_shared<GpuTransformer<Tensor>>(std::make_shared<InferenceExecutionContext>(detector.graph, *weights));
-ComputationPipeline<Tensor> pipeline;
-pipeline.add_operation(model, "detector");
-```
-
-**Without leaving the device.** Give two contexts the same `GpuDispatchRecorder`, and the output of one is the input of the next. Both go to the device together:
-
-```cpp
-auto recording = std::make_shared<GpuDispatchRecorder>();
-InferenceExecutionContext first(front.graph, *weights, recording);
-InferenceExecutionContext second(back.graph, *weights, recording);
-
-first.set(front.in, { 1, 1, samples.size() }, samples);
-first.record();
-second.set(back.in, first.spec(front.out)->shape, first.tensor(front.out)->device_address());
-second.record();
-const auto result = second.read(back.out);
-```
-
-`slot(value)` gives the buffer to anything else that shares the recording. Call `prepare()` first to have it before the first run.
-
----
-
-## Your own kernel
+### Your own kernel
 
 `Custom` is a layer made of two functions: one says what shape comes out, the other gives the stages that compute it. This one multiplies two values, with a shader of your own in `data/shaders/multiply.comp`:
 
@@ -353,10 +429,11 @@ All are in `Yantra::TensorKernels`, and their fields are described in `Yantra/In
 | `DeformAttention` | values, offsets, scores and references | | `[heads * width, queries]` |
 | `Add` | two of one shape | | the same shape |
 | `Map` | any | | `function(scale * x + shift)`, with ReLU, sigmoid, GELU, log or exp |
-| `Reduce` | any | | sum, largest or smallest along an axis, which is dropped |
+| `Reduce` | any | | sum, mean, largest or smallest along an axis, which is dropped |
 | `Magnitude` | `[batch, 2 * channels, time]`, real half then imaginary | | `[batch, channels, time]` |
 | `MaxPool`, `PixelShuffle`, `Resize` | `[..., channels, height, width]` | | the same order |
 | `Concat`, `Slice` | any | | joined along an axis, or a run of one |
+| `Constant` | none | one | the weight, as a value |
 | `Columns` | `[rows, columns]` | | chosen columns, gathered at a stride or repeated |
 | `Permute` | up to four axes | | the axes in another order |
 | `Reshape` | any | | the same memory under another shape. One extent may be 0 for the rest |
