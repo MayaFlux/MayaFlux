@@ -20,6 +20,7 @@ class Routine;
 }
 
 namespace MayaFlux::Kriya {
+class BufferPipeline;
 class Course;
 struct ReflowState;
 template <typename Frame>
@@ -360,7 +361,7 @@ MAYAFLUX_API std::shared_ptr<Presented> inspect(const std::shared_ptr<Nodes::Nod
  * @brief Open a window on a buffer.
  *
  * An audio buffer has the block it holds as a live plot, and its default processor and those of its chain as a diagram, in the
- * order they run. A graphics buffer has the diagram from the node or network that fills it to the windows and images it is
+ * order they run. Where slices of a stream are read into it, as for a sampler, each voice is there with where it reads. A graphics buffer has the diagram from the node or network that fills it to the windows and images it is
  * drawn into, its RenderConfig with the names of its shaders, and the shaders that run on it, and opens the inspection of what
  * fills it. Its vertices are read from the device where that does not show them.
  */
@@ -393,6 +394,14 @@ MAYAFLUX_API std::shared_ptr<Presented> inspect(const std::shared_ptr<Vruta::Rou
  * @return The view, or null for a null course or when Forma is not running.
  */
 MAYAFLUX_API std::shared_ptr<Presented> inspect(const std::shared_ptr<Kriya::Course>& course);
+
+/**
+ * @brief Open a window on a pipeline: its operations as a diagram from what they read to what they write, its buffers and its branches.
+ *
+ * Those of a sampler, a Chimera or an Earshot are among the tasks of inspect_scheduler().
+ * @return The view, or null for a null pipeline or when Forma is not running.
+ */
+MAYAFLUX_API std::shared_ptr<Presented> inspect(const std::shared_ptr<Kriya::BufferPipeline>& pipeline);
 
 /** @brief The window of inspect(reflow), for what is known by @p of and answers @p read. */
 MAYAFLUX_API std::shared_ptr<Presented> inspect_reflow(

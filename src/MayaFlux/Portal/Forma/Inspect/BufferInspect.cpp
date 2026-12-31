@@ -4,6 +4,7 @@
 
 #include "MayaFlux/Buffers/BufferManager.hpp"
 #include "MayaFlux/Buffers/BufferProcessingChain.hpp"
+#include "MayaFlux/Buffers/Container/StreamSliceProcessor.hpp"
 #include "MayaFlux/Buffers/Forma/FormaBuffer.hpp"
 #include "MayaFlux/Buffers/Geometry/CompositeGeometryBuffer.hpp"
 #include "MayaFlux/Buffers/Geometry/ComputeMeshBuffer.hpp"
@@ -175,6 +176,80 @@ namespace {
             },
                 source);
         }
+    }
+
+    using VoicesPtr = std::shared_ptr<Buffers::StreamSliceProcessor>;
+
+    /** What reads slices of a stream into a buffer, or null. */
+    VoicesPtr voices_of(const std::shared_ptr<Buffers::Buffer>& buffer)
+    {
+        return buffer ? std::dynamic_pointer_cast<Buffers::StreamSliceProcessor>(buffer->get_default_processor()) : nullptr;
+    }
+
+    /** The first and the last frame a voice reads. Nothing for a slot that was never loaded. */
+    std::optional<std::pair<uint64_t, uint64_t>> reach_of(const Kakshya::StreamSlice& slice)
+    {
+        if (!slice.stream || slice.region.start_coordinates.empty() || slice.region.end_coordinates.empty())
+            return std::nullopt;
+        return std::pair { slice.start_frame(), slice.end_frame() };
+    }
+
+    /** How far along each voice is, from 0 to 1. One that is silent is at 0. */
+    std::vector<double> progress_of(const Buffers::StreamSliceProcessor& voices)
+    {
+        std::vector<double> out(voices.slot_count());
+        for (size_t i = 0; i < out.size(); ++i) {
+            const auto& slice = voices.slice(i);
+            const auto reach = reach_of(slice);
+            const auto at = voices.position(i);
+            if (slice.active && reach && at && reach->second > reach->first && *at >= reach->first)
+                out[i] = std::min(static_cast<double>(*at - reach->first) / static_cast<double>(reach->second - reach->first), 1.0);
+        }
+        return out;
+    }
+
+    /** One voice, all as text so that a slot that was never loaded has the same columns. */
+    AccessorTree voice_tree(const VoicesPtr& voices, size_t index)
+    {
+        AccessorTree tree { .name = std::format("voice {}", index) };
+        const auto add = [&](std::string name, auto say) {
+            internal::add_row<Buffers::StreamSliceProcessor>(tree, voices, std::move(name), [index, say](Buffers::StreamSliceProcessor& of) -> std::string {
+                if (index >= of.slot_count())
+                    return {};
+                const auto& slice = of.slice(index);
+                const auto reach = reach_of(slice);
+                return reach ? say(of, slice, *reach) : "-";
+            });
+        };
+        using Slice = Kakshya::StreamSlice;
+        using Reach = std::pair<uint64_t, uint64_t>;
+        using Voices = Buffers::StreamSliceProcessor;
+        add("now", [](const Voices&, const Slice& slice, const Reach&) { return std::string(slice.active ? "sounds" : "silent"); });
+        add("at", [index](const Voices& of, const Slice&, const Reach&) {
+            const auto at = of.position(index);
+            return at ? std::to_string(*at) : std::string("-");
+        });
+        add("from", [](const Voices&, const Slice&, const Reach& reach) { return std::to_string(reach.first); });
+        add("to", [](const Voices&, const Slice&, const Reach& reach) { return std::to_string(reach.second); });
+        add("speed", [](const Voices&, const Slice& slice, const Reach&) { return slice.time_map ? std::string("by a time map") : std::format("{:.3g}", slice.speed); });
+        add("level", [](const Voices&, const Slice& slice, const Reach&) { return std::format("{:.3g}", slice.scale); });
+        add("loops", [](const Voices&, const Slice& slice, const Reach&) {
+            if (!slice.looping)
+                return std::string("no");
+            return slice.loop_count > 0 ? std::format("{} times", slice.loop_count) : std::string("yes");
+        });
+        return tree;
+    }
+
+    void add_voices(AccessorTree& tree, const VoicesPtr& voices)
+    {
+        AccessorTree all { .name = std::string(Reflect::short_type_name<Buffers::StreamSliceProcessor>()), .key = voices.get() };
+        internal::add_row<Buffers::StreamSliceProcessor>(all, voices, "progress", [](Buffers::StreamSliceProcessor& of) { return progress_of(of); });
+        all.values.back().facets.set(Live {});
+        all.values.back().facets.set(ControlRange { .low = 0.0, .high = 1.0 });
+        for (size_t i = 0; i < voices->slot_count(); ++i)
+            all.trees.push_back(voice_tree(voices, i));
+        tree.trees.push_back(std::move(all));
     }
 
     /**
@@ -749,6 +824,16 @@ AccessorTree buffer_tree(const std::shared_ptr<Buffers::AudioBuffer>& buffer, co
         },
         {}, "chain"));
     add_filling(tree, buffer);
+
+    if (const auto voices = voices_of(buffer)) {
+        add_voices(tree, voices);
+        tree.stale = [weak, was = voices.get(), slots = voices->slot_count()] {
+            const auto held = weak.lock();
+            const auto now = voices_of(held);
+            return held && (now.get() != was || (now && now->slot_count() != slots));
+        };
+        tree.remake = [weak, on = std::weak_ptr<Buffers::BufferManager>(manager)] { return buffer_tree(weak.lock(), on.lock()); };
+    }
     return tree;
 }
 

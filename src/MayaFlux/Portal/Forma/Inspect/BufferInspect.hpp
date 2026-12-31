@@ -29,6 +29,9 @@ namespace MayaFlux::Portal::Forma {
 /**
  * @brief An audio buffer as a tree: the block it holds as bars from -1 to 1, and buffer_diagram().
  *
+ * Where a StreamSliceProcessor fills it, as for a sampler, each voice is there with where it reads its stream, and how far along all
+ * of them are as bars. The tree goes stale when a voice is added.
+ *
  * The node of a NodeBuffer and the network of a NetworkAudioBuffer can be opened. The buffer is not processed for it and is held weakly.
  */
 [[nodiscard]] MAYAFLUX_API AccessorTree buffer_tree(

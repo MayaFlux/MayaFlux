@@ -8,6 +8,7 @@
 #include "MayaFlux/Kakshya/Source/DynamicSoundStream.hpp"
 #include "MayaFlux/Kakshya/Source/DynamicVideoStream.hpp"
 #include "MayaFlux/Kakshya/Source/SoundFileContainer.hpp"
+#include "MayaFlux/Kakshya/Source/TextureCollection.hpp"
 #include "MayaFlux/Kakshya/Source/VideoFileContainer.hpp"
 #include "MayaFlux/Kriya/PipelineHelpers/PipelineGraphicsData.hpp"
 #include "MayaFlux/Vruta/ChronUtils.hpp"
@@ -641,6 +642,81 @@ BufferOperation::BufferOperation(OpType type, Buffers::ProcessingToken token)
     : m_type(type)
     , m_token(token)
 {
+}
+
+namespace {
+
+    template <typename... Held>
+    std::vector<PipelineEnd> ends_of(const Held&... held)
+    {
+        std::vector<PipelineEnd> ends;
+        const auto add = [&ends](const auto& one) {
+            if (!one) {
+                return;
+            }
+            if constexpr (std::convertible_to<decltype(one), std::shared_ptr<Buffers::Buffer>>) {
+                ends.emplace_back(std::shared_ptr<Buffers::Buffer>(one));
+            } else if constexpr (std::convertible_to<decltype(one), std::shared_ptr<Kakshya::SignalSourceContainer>>) {
+                ends.emplace_back(std::shared_ptr<Kakshya::SignalSourceContainer>(one));
+            } else {
+                ends.emplace_back(one);
+            }
+        };
+        const auto each = [&add](const auto& one) {
+            if constexpr (std::ranges::range<decltype(one)>) {
+                std::ranges::for_each(one, add);
+            } else {
+                add(one);
+            }
+        };
+        (each(held), ...);
+        return ends;
+    }
+
+}
+
+std::vector<PipelineEnd> BufferOperation::sources() const
+{
+    if (m_type == OpType::CAPTURE) {
+        return ends_of(m_capture.get_source_buffer());
+    }
+    return ends_of(m_source_graphics_buffer, m_source_audio_stream, m_source_graphics_stream,
+        m_source_audio_buffers, m_source_graphics_buffers, m_source_audio_streams, m_source_graphics_streams, m_source_images);
+}
+
+std::vector<PipelineEnd> BufferOperation::targets() const
+{
+    return ends_of(m_target_audio_buffer, m_target_graphics_buffer, m_target_ring,
+        m_target_audio_stream, m_target_graphics_stream, m_target_collection);
+}
+
+bool BufferOperation::takes_data() const
+{
+    switch (m_type) {
+    case OpType::TRANSFORM:
+        return true;
+    case OpType::DISPATCH:
+        return !m_cycle_handler;
+    case OpType::ROUTE:
+        return sources().empty();
+    default:
+        return false;
+    }
+}
+
+bool BufferOperation::leaves_data() const
+{
+    switch (m_type) {
+    case OpType::CAPTURE:
+    case OpType::TRANSFORM:
+    case OpType::LOAD:
+    case OpType::FUSE:
+        return true;
+    case OpType::ROUTE:
+        return m_source_graphics_buffer && !m_target_ring && !m_target_collection;
+    default:
+        return false;
+    }
 }
 
 bool BufferOperation::is_capture_phase_operation(const BufferOperation& op)

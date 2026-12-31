@@ -505,6 +505,23 @@ public:
      */
     bool has_pending_data() const;
 
+    /** @brief Its operations, in the order they were added. */
+    [[nodiscard]] const std::vector<BufferOperation>& operations() const { return m_operations; }
+
+    /** @brief The pipelines branch_if() made, in the order they were added. */
+    [[nodiscard]] std::vector<std::shared_ptr<BufferPipeline>> branches() const;
+
+    /**
+     * @brief Whether an operation ran in the last cycle that finished.
+     *
+     * False before one has, for one that was not due, or that was given nothing to run on under execute_capture_to_frame.
+     * @param operation Index among operations(). One out of range has not.
+     */
+    [[nodiscard]] bool ran(size_t operation) const
+    {
+        return operation < m_ran.size() && m_ran[operation];
+    }
+
     /**
      * @brief Get the current cycle number.
      * @return Current cycle count since pipeline creation or last reset
@@ -581,6 +598,7 @@ private:
 
     std::vector<BufferOperation> m_operations;
     std::vector<DataState> m_data_states;
+    std::vector<uint8_t> m_ran; ///< Whether each operation ran in the last cycle that finished
     std::unordered_map<BufferOperation*, Kakshya::DataVariant> m_operation_data;
     struct GraphicsReader {
         std::shared_ptr<Buffers::VKBuffer> buffer;
@@ -662,6 +680,21 @@ private:
     Vruta::GraphicsRoutine execute_frame_internal(uint64_t max_cycles, uint64_t frames_per_operation);
     Vruta::GraphicsRoutine execute_frame_phased(uint64_t max_cycles, uint64_t frames_per_operation);
     Vruta::GraphicsRoutine execute_frame_streaming(uint64_t max_cycles, uint64_t frames_per_operation);
+};
+
+/**
+ * @struct RunningPipeline
+ * @brief Kept by the routine of a running pipeline, to get from a task to the pipeline. That of a branch keeps none.
+ *
+ * @code
+ * if (const auto* running = task->get_state<Kriya::RunningPipeline>()) {
+ *     if (const auto pipeline = running->pipeline.lock())
+ *         show(pipeline->get_current_cycle(), pipeline->operations().size());
+ * }
+ * @endcode
+ */
+struct RunningPipeline {
+    std::weak_ptr<BufferPipeline> pipeline;
 };
 
 inline std::shared_ptr<BufferPipeline> operator>>(

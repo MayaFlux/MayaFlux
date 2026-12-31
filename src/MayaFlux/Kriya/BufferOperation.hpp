@@ -21,6 +21,7 @@ namespace Buffers {
 namespace Kakshya {
     class DynamicSoundStream;
     class DynamicVideoStream;
+    class SignalSourceContainer;
     class TextureCollection;
     class VideoStreamContainer;
 }
@@ -60,6 +61,9 @@ namespace Kriya {
     };
 
     class BufferPipeline;
+
+    /** @brief What an operation takes data from or gives it to. */
+    using PipelineEnd = std::variant<std::shared_ptr<Buffers::Buffer>, std::shared_ptr<Kakshya::SignalSourceContainer>, std::shared_ptr<Core::VKImage>>;
 
     /**
      * @class BufferOperation
@@ -643,6 +647,24 @@ namespace Kriya {
          * @brief Getters for internal state (read-only)
          */
         inline uint8_t get_priority() const { return m_priority; }
+
+        /** @brief Its capture and how that is set, or null for another type. */
+        [[nodiscard]] const BufferCapture* get_capture() const { return m_type == OpType::CAPTURE ? &m_capture : nullptr; }
+
+        /** @brief Runs in every one of this many cycles, as every_n_cycles() set it. */
+        [[nodiscard]] uint32_t get_cycle_interval() const { return m_cycle_interval; }
+
+        /** @brief The buffers, containers and images it reads itself, which are not what an earlier operation left it. */
+        [[nodiscard]] std::vector<PipelineEnd> sources() const;
+
+        /** @brief The buffers and containers it writes or modifies. */
+        [[nodiscard]] std::vector<PipelineEnd> targets() const;
+
+        /** @brief Whether it is given what the nearest operation before it that leaves_data() left. */
+        [[nodiscard]] bool takes_data() const;
+
+        /** @brief Whether it leaves data for the operations after it, until the end of the cycle. */
+        [[nodiscard]] bool leaves_data() const;
 
         /** @brief Return the operation's processing token. */
         inline Buffers::ProcessingToken get_token() const { return m_token; }

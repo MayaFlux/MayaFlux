@@ -87,6 +87,9 @@ bool BufferPipeline::any_active(const std::vector<std::shared_ptr<Vruta::Routine
 
 void BufferPipeline::finish_cycle()
 {
+    m_ran.resize(m_data_states.size());
+    std::ranges::transform(m_data_states, m_ran.begin(), [](DataState state) { return state != DataState::EMPTY; });
+
     cleanup_completed_branches();
 
     if (m_cycle_end_callback) {

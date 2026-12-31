@@ -15,10 +15,12 @@
 #include "Inspect/Inspector.hpp"
 #include "Inspect/NetworkInspect.hpp"
 #include "Inspect/NodeInspect.hpp"
+#include "Inspect/PipelineInspect.hpp"
 #include "Inspect/RoutineInspect.hpp"
 #include "Primitives/Grips.hpp"
 
 #include "MayaFlux/Kakshya/Source/PlotContainer.hpp"
+#include "MayaFlux/Kriya/BufferPipeline.hpp"
 #include "MayaFlux/Kriya/Reflow.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
@@ -308,6 +310,11 @@ std::shared_ptr<Presented> inspect(const std::shared_ptr<Vruta::Routine>& routin
 std::shared_ptr<Presented> inspect(const std::shared_ptr<Kriya::Course>& course)
 {
     return inspect_object(course, [&course] { return course_tree(course); }, {}, inspect_options(), k_inspect_node_w);
+}
+
+std::shared_ptr<Presented> inspect(const std::shared_ptr<Kriya::BufferPipeline>& pipeline)
+{
+    return inspect_object(pipeline, [&pipeline] { return pipeline_tree(pipeline); }, {}, inspect_options(), k_inspect_node_w);
 }
 
 std::shared_ptr<Presented> inspect_reflow(const std::shared_ptr<const void>& of, std::function<std::optional<Kriya::ReflowState>()> read)

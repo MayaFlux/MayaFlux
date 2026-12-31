@@ -203,6 +203,9 @@ void BufferPipeline::launch(const std::shared_ptr<Vruta::Routine>& routine)
 {
     m_routine = routine;
     m_run->routine = routine;
+    if (!m_run->is_branch) {
+        routine->set_state(RunningPipeline { weak_from_this() });
+    }
     routine->on_complete([pipeline = weak_from_this(), run = m_run] {
         if (const auto ended = pipeline.lock()) {
             if (run == ended->m_run) {
@@ -286,6 +289,16 @@ void BufferPipeline::mark_data_consumed(uint32_t operation_index)
     if (operation_index < m_data_states.size()) {
         m_data_states[operation_index] = DataState::CONSUMED;
     }
+}
+
+std::vector<std::shared_ptr<BufferPipeline>> BufferPipeline::branches() const
+{
+    std::vector<std::shared_ptr<BufferPipeline>> pipelines;
+    pipelines.reserve(m_branches.size());
+    for (const auto& branch : m_branches) {
+        pipelines.push_back(branch.pipeline);
+    }
+    return pipelines;
 }
 
 bool BufferPipeline::has_pending_data() const

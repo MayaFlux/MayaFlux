@@ -27,7 +27,8 @@ namespace MayaFlux::Portal::Forma {
  * @brief What a routine keeps, as a tree.
  *
  * A chain has its step, its pass and routine_diagram(). A pattern has its step, its last value, its wait and its gaps, and
- * where the value is one number a trace of those seen while this is shown. That of a started reflow is reflow_tree(). Any other has the members of
+ * where the value is one number a trace of those seen while this is shown. That of a started reflow is reflow_tree(), and that of
+ * a running pipeline pipeline_tree(). Any other has the members of
  * each struct with MF_DESCRIBE it was given with set_state(). The routine is held weakly and not run for it.
  */
 [[nodiscard]] MAYAFLUX_API AccessorTree routine_tree(const std::shared_ptr<Vruta::Routine>& routine);

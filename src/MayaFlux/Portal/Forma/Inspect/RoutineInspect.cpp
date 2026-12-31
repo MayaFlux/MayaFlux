@@ -1,8 +1,10 @@
 #include "RoutineInspect.hpp"
 
 #include "CourseInspect.hpp"
+#include "PipelineInspect.hpp"
 #include "Rows.hpp"
 
+#include "MayaFlux/Kriya/BufferPipeline.hpp"
 #include "MayaFlux/Kriya/Chain.hpp"
 #include "MayaFlux/Kriya/Pattern.hpp"
 #include "MayaFlux/Kriya/Reflow.hpp"
@@ -184,6 +186,7 @@ namespace {
     bool keeps_something(const Routine& routine)
     {
         return routine.get_state<ChainState>() || routine.get_state<PatternState>() || routine.get_state<Kriya::RunningReflow>()
+            || routine.get_state<Kriya::RunningPipeline>()
             || !routine.described_states().empty();
     }
 
@@ -259,6 +262,8 @@ AccessorTree routine_tree(const RoutinePtr& routine)
         return pattern_tree(routine);
     if (const auto* reflow = routine->get_state<Kriya::RunningReflow>())
         return reflow_tree(reflow->state);
+    if (const auto* running = routine->get_state<Kriya::RunningPipeline>())
+        return pipeline_tree(running->pipeline.lock());
 
     AccessorTree tree { .name = Reflect::short_dynamic_type_name(*routine) };
     tree.trees = routine->described_states();
