@@ -176,15 +176,15 @@ const auto result = second.read(back->graph.outputs().front());
 | Layers | `Embedding`, `Linear`, `Conv1d` and `Conv2d` with groups, `ConvTranspose1d` and `ConvTranspose2d`, `LSTM` and `GRU` of any number of layers, one way or both, with their last state, up to 768 wide |
 | Attention | `scaled_dot_product_attention`, causal, with a mask of true and false or of numbers, or with none, and what is built on it, such as `MultiheadAttention` and `TransformerEncoder` |
 | Normalisation | `LayerNorm`, `GroupNorm`, `BatchNorm`, weight normalisation |
-| Functions | `relu`, `relu6`, `leaky_relu`, `prelu`, `elu`, `gelu`, `silu`, `hardswish`, `hardsigmoid`, `hardtanh`, `softplus`, `glu`, `sigmoid`, `tanh`, `softmax`, `log_softmax`, `log`, `exp`, `sqrt`, `rsqrt`, `square`, `pow` by a number, `reciprocal`, `abs`, `clamp` |
+| Functions | `relu`, `relu6`, `leaky_relu`, `prelu`, `elu`, `gelu`, `silu`, `hardswish`, `hardsigmoid`, `hardtanh`, `softplus`, `glu`, `sigmoid`, `tanh`, `softmax`, `log_softmax`, `log`, `log2`, `log10`, `log1p`, `exp`, `sqrt`, `rsqrt`, `square`, `pow` by a number, `reciprocal`, `abs`, `clamp` |
 | Arithmetic | `+`, `-`, `*`, `/`, `maximum` and `minimum` of tensors, weights and numbers, broadcast as in PyTorch, and in place |
-| Products | `matmul`, `@`, `bmm` and `mm`, in batches that broadcast, so attention may be written out by hand |
-| Masks | `==`, `!=`, `<`, `<=`, `>`, `>=`, `&`, `\|`, `~`, `masked_fill`, `where`, and masks made in `forward` with `ones`, `zeros`, `full`, `arange`, `tril` and `triu`, at the length of the input |
+| Products | `matmul`, `@`, `bmm` and `mm`, in batches that broadcast, and `einsum` of one or two tensors with its axes named by letters, so attention may be written out by hand |
+| Masks | `==`, `!=`, `<`, `<=`, `>`, `>=`, `&`, `\|`, `~`, `masked_fill`, `where`, and masks made in `forward` with `ones`, `zeros`, `full`, `arange`, `linspace`, `tril` and `triu`, at the length of the input |
 | Spectra | `stft` and `istft` of up to 4096 points with any fixed window, `hann_window`, `hamming_window`, and complex numbers by `abs`, `angle`, `real`, `imag`, `view_as_real`, `view_as_complex`, `conj` and products |
-| Over axes | `sum`, `mean`, `std`, `var`, `amax`, `amin` |
-| Pooling and size | `max_pool2d`, `adaptive_avg_pool1d` and `adaptive_avg_pool2d` to 1, bilinear and nearest `interpolate` by whole factors |
+| Over axes | `sum`, `mean`, `std`, `var`, `amax`, `amin`, and the values of `max` and `min` |
+| Pooling and size | `max_pool2d`, `adaptive_avg_pool1d` and `adaptive_avg_pool2d` to 1, and `interpolate` to any size or by any factor: `linear`, `bilinear`, `bicubic` and `nearest`, with `align_corners` or without |
 | Padding | `pad` with a number, `reflect`, `replicate` and `circular`, over any axes |
-| Shape | `view`, `reshape`, `flatten`, `transpose`, `t`, `permute`, `squeeze`, `unsqueeze`, `expand`, `cat`, `chunk`, `split`, slices and single indices |
+| Shape | `view`, `reshape`, `flatten`, `transpose`, `t`, `permute`, `squeeze`, `unsqueeze`, `expand`, `expand_as`, `cat`, `chunk`, `split`, slices and single indices, from the start or from the end |
 
 Inputs are float32 or whole numbers, such as tokens. Everything runs in float32, so a whole number is exact up to 16777216, and weights of another element type are converted.
 
@@ -488,7 +488,7 @@ All are in `Yantra::TensorKernels`, and their fields are described in `Yantra/In
 | `Reduce` | any | | sum, mean, largest or smallest along an axis, which is dropped |
 | `Magnitude` | `[batch, 2 * channels, time]`, real half then imaginary | | `[batch, channels, time]` |
 | `MaxPool`, `PixelShuffle`, `Resize` | `[..., channels, height, width]` | | the same order |
-| `Concat`, `Slice` | any | | joined along an axis, or a run of one. Given a second value, a `Slice` is as long as that value is along `like` |
+| `Concat`, `Slice` | any | | joined along an axis, or a run of one. Given a second value, a `Slice` is as long as that value is along `like`. It counts from the end with `from_end`, and leaves some there with `leave` |
 | `Constant` | none | one | the weight, as a value |
 | `Lookup` | whole numbers of any shape | `[rows, width]` | `[width, ...]`, the row each number picks. One that names no row gives values that are not a number |
 | `Positions` | any | | 0, 1, 2 and on, as many as the value is long along `like` |
