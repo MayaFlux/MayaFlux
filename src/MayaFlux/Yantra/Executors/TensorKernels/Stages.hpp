@@ -1,8 +1,8 @@
 #pragma once
 
 #include "MayaFlux/Yantra/Executors/GpuDispatchCore.hpp"
+#include "MayaFlux/Yantra/Inference/Layers.hpp"
 
-#include "Layers.hpp"
 #include "Layouts.hpp"
 
 /**

@@ -19,8 +19,6 @@ inline constexpr uint32_t tile_extent = 64;
 inline constexpr uint32_t softmax_rows_workgroup = 256;
 /** @brief Invocations of the one workgroup nn_lstm_sequence runs in. */
 inline constexpr uint32_t lstm_workgroup = 512;
-/** @brief Widest hidden state nn_lstm_sequence supports. */
-inline constexpr uint32_t lstm_max_hidden = 256;
 /** @brief Most workgroups the stages put on one axis; a larger dispatch continues along y. */
 inline constexpr uint32_t max_groups_per_axis = 32768;
 

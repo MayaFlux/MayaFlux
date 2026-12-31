@@ -230,4 +230,7 @@ struct DeformAttention {
     }
 };
 
+/** Widest hidden state an Lstm has. */
+inline constexpr uint32_t lstm_max_hidden = 256;
+
 } // namespace MayaFlux::Yantra::TensorKernels

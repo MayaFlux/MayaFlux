@@ -3,7 +3,7 @@
 #include "MayaFlux/Kakshya/NDData/Tensor.hpp"
 #include "MayaFlux/Kinesis/Vision/LabelVocabulary.hpp"
 #include "MayaFlux/Yantra/Executors/GpuResourceManager.hpp"
-#include "MayaFlux/Yantra/Executors/TensorKernels/Layers.hpp"
+#include "MayaFlux/Yantra/Inference/Layers.hpp"
 
 /**
  * @file DinoV2Model.hpp
