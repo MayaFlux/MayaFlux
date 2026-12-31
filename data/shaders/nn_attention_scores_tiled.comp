@@ -28,18 +28,21 @@ layout(push_constant) uniform PC {
 const uint TILE = 64u;
 const uint STEP = 16u;
 const uint THREADS = 256u;
+const uint FLAG_CAUSAL = 4u;
+const float HIDDEN = -3.0e38;
 
 shared float query_tile[TILE][STEP + 1u];
 shared float key_tile[STEP][TILE];
 
 /**
- * @brief The scores of nn_attention_scores when every query sees the same keys and neither flag is set,
+ * @brief The scores of nn_attention_scores when every query sees the same block of keys, with no bias and no cosine,
  *        as tiled matrix products.
  *
  * For one head the scores are q transposed times k, so a workgroup of 16 by 16
  * invocations makes a tile of 64 queries by 64 keys, staging both through
  * shared memory sixteen channels at a time, as nn_linear does. The workgroup
  * grid is x over keys and y over the query tiles of every head in turn.
+ * FLAG_CAUSAL hides from every query the keys after its own position.
  */
 void main()
 {
@@ -95,7 +98,8 @@ void main()
         for (uint j = 0u; j < 4u; ++j) {
             const uint key = col0 + tx + 16u * j;
             if (key < pc.keys)
-                pc.scores.v[(head * pc.queries + query) * pc.keys + key] = acc[i][j] * pc.scale;
+                pc.scores.v[(head * pc.queries + query) * pc.keys + key]
+                    = (pc.flags & FLAG_CAUSAL) != 0u && key > query ? HIDDEN : acc[i][j] * pc.scale;
         }
     }
 }

@@ -13,7 +13,7 @@ namespace MayaFlux::Yantra::TensorKernels {
 /**
  * @enum Activation
  * @brief A pointwise function. Convolutions and normalisations apply it to their output and take
- * None to Gelu; map_stage applies any of them.
+ * None to Gelu; Map applies any of them, and some read its first and second number.
  */
 enum class Activation : uint8_t {
     None,
@@ -21,7 +21,42 @@ enum class Activation : uint8_t {
     Sigmoid,
     Gelu,
     Log,
-    Exp
+    Exp,
+    Tanh,
+    Silu,
+    Hardswish,
+    Elu, ///< first is alpha
+    LeakyRelu, ///< first is the slope below zero
+    Softplus, ///< first is beta
+    GeluTanh, ///< GELU by its approximation with tanh
+    Abs,
+    Sqrt,
+    Power, ///< first is the exponent
+    Clamp ///< first is the least and second the most
+};
+
+/**
+ * @enum Arithmetic
+ * @brief What becomes of two elements.
+ */
+enum class Arithmetic : uint8_t {
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+    Larger,
+    Smaller
+};
+
+/**
+ * @enum PadEdge
+ * @brief What lies past the ends of a padded axis.
+ */
+enum class PadEdge : uint8_t {
+    Value, ///< One number
+    Mirror, ///< The elements in reverse, the outermost not repeated
+    Hold, ///< The outermost element
+    Wrap ///< The elements of the other end
 };
 
 /**
@@ -236,6 +271,69 @@ inline constexpr uint32_t lstm_max_hidden = 256;
 /** Most axes a Permute reorders. */
 inline constexpr size_t permute_max_axes = 4;
 
+/** Most axes a Combine walks, once neighbours that repeat alike are joined. */
+inline constexpr size_t combine_max_axes = 4;
+
+/**
+ * @struct Pairing
+ * @brief How two shapes line up for a Combine.
+ */
+struct Pairing {
+    std::vector<uint64_t> shape; ///< Shape of the result
+    std::array<uint32_t, combine_max_axes> extent { 1, 1, 1, 1 };
+    std::array<uint32_t, combine_max_axes> a_stride {};
+    std::array<uint32_t, combine_max_axes> b_stride {};
+};
+
+/**
+ * @brief Line two shapes up at their last axis, an extent of 1 standing for any number of the same.
+ * @return The pairing, or nothing when two extents differ and neither is 1, or when the
+ *         two take turns repeating over more than combine_max_axes runs of axes.
+ */
+[[nodiscard]] inline std::optional<Pairing> pair_shapes(std::span<const uint64_t> a, std::span<const uint64_t> b)
+{
+    struct Run {
+        uint64_t extent;
+        bool in_a;
+        bool in_b;
+    };
+    Pairing pairing;
+    std::vector<Run> runs;
+    const size_t rank = std::max(a.size(), b.size());
+    for (size_t axis = 0; axis < rank; ++axis) {
+        const uint64_t x = axis + a.size() < rank ? 1 : a[axis + a.size() - rank];
+        const uint64_t y = axis + b.size() < rank ? 1 : b[axis + b.size() - rank];
+        if (x != y && x != 1 && y != 1) {
+            return std::nullopt;
+        }
+        const uint64_t extent = x == 1 ? y : x;
+        pairing.shape.push_back(extent);
+        if (extent == 1) {
+            continue;
+        }
+        if (!runs.empty() && runs.back().in_a == (x != 1) && runs.back().in_b == (y != 1)) {
+            runs.back().extent *= extent;
+        } else {
+            runs.push_back({ .extent = extent, .in_a = x != 1, .in_b = y != 1 });
+        }
+    }
+    if (runs.size() > combine_max_axes) {
+        return std::nullopt;
+    }
+    uint64_t a_step = 1;
+    uint64_t b_step = 1;
+    for (size_t i = 0; i < runs.size(); ++i) {
+        const Run& run = runs[runs.size() - 1 - i];
+        const size_t axis = combine_max_axes - 1 - i;
+        pairing.extent[axis] = static_cast<uint32_t>(run.extent);
+        pairing.a_stride[axis] = run.in_a ? static_cast<uint32_t>(a_step) : 0U;
+        pairing.b_stride[axis] = run.in_b ? static_cast<uint32_t>(b_step) : 0U;
+        a_step *= run.in_a ? run.extent : 1;
+        b_step *= run.in_b ? run.extent : 1;
+    }
+    return pairing;
+}
+
 /**
  * @struct FrameAudio
  * @brief Samples cut into overlapping frames, each mirrored at its end.
@@ -299,6 +397,8 @@ struct AttentionScores {
     float scale { 0.0F };
     /** Divide each product by the lengths of its query and key. */
     bool cosine { false };
+    /** Hide from every query the keys after its own position. */
+    bool causal { false };
 };
 
 /** @brief Values [..., heads * width, keys] mixed by scores [..., heads, queries, keys] into [..., heads * width, queries]. */
@@ -307,11 +407,32 @@ struct AttentionMix { };
 /** @brief The sum of two values of one shape. */
 struct Add { };
 
+/**
+ * @struct Combine
+ * @brief Two values combined element by element, where an extent of 1 stands for any number of the same.
+ *
+ * Shapes line up at their last axis, and one with fewer axes is repeated along those it lacks.
+ */
+struct Combine {
+    Arithmetic op { Arithmetic::Multiply };
+};
+
 /** @brief function(scale * x + shift) of every element. */
 struct Map {
     Activation function { Activation::None };
     float scale { 1.0F };
     float shift { 0.0F };
+    float first { 1.0F };
+    float second { 1.0F };
+};
+
+/** @brief One axis made longer by before elements ahead of it and after behind it. */
+struct Pad {
+    uint32_t axis {};
+    uint32_t before { 0 };
+    uint32_t after { 0 };
+    PadEdge edge { PadEdge::Value };
+    float value { 0.0F };
 };
 
 /** @brief One axis reduced by Sum, Max or Min and dropped, times scale. A mean is a Sum divided by the extent, whatever it is. */
@@ -352,11 +473,17 @@ struct Concat {
     uint32_t axis {};
 };
 
-/** @brief A run of one axis. A count of 0 takes everything from first on. */
+/**
+ * @struct Slice
+ * @brief A run of one axis. A count of 0 takes everything from first on.
+ *
+ * Given a second value, the run is as long as that value is along like, whatever that is.
+ */
 struct Slice {
     uint32_t axis {};
     uint32_t first { 0 };
     uint32_t count { 0 };
+    uint32_t like { 0 };
 };
 
 /** @brief The axes in another order: axis i of the result is axis order[i] of the input. */

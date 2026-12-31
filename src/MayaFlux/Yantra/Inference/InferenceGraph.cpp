@@ -301,6 +301,47 @@ namespace {
             return as_given(0);
         }
 
+        Answer operator()(const Combine& /*layer*/)
+        {
+            if (!given(2, 2, 0, 0)) {
+                return refused();
+            }
+            const auto& a = values[0];
+            const auto& b = values[1];
+            auto pairing = pair_shapes(a.shape, b.shape);
+            if (!pairing) {
+                return refuse("takes extents that agree or are 1, with at most {} runs of axes that repeat alike, and was given {} and {}",
+                    combine_max_axes, text(a.shape), text(b.shape));
+            }
+            const size_t rank = pairing->shape.size();
+            std::vector<Role> roles(rank, Role::CUSTOM);
+            for (const auto* value : { &b, &a }) {
+                const size_t added = rank - value->rank();
+                for (size_t axis = 0; axis < value->rank(); ++axis) {
+                    const Role role = role_of(*value, axis);
+                    if (value->shape[axis] == pairing->shape[axis + added] && role != Role::CUSTOM) {
+                        roles[axis + added] = role;
+                    }
+                }
+            }
+            return gives(std::move(pairing->shape), std::move(roles));
+        }
+
+        Answer operator()(const Pad& layer)
+        {
+            if (!given(1, 1, 0, 0) || !holds_axis(0, layer.axis)) {
+                return refused();
+            }
+            Shape shape = values[0].shape;
+            const uint64_t extent = shape[layer.axis];
+            const uint64_t reach = std::max(layer.before, layer.after);
+            if ((layer.edge == PadEdge::Mirror && reach >= extent) || (layer.edge == PadEdge::Wrap && reach > extent)) {
+                return refuse("reaches {} past the end of an extent of {}, which has fewer to give", reach, extent);
+            }
+            shape[layer.axis] = extent + layer.before + layer.after;
+            return gives(std::move(shape), roles_of(values[0]));
+        }
+
         Answer operator()(const Map& /*layer*/)
         {
             return given(1, 1, 0, 0) ? as_given(0) : refused();
@@ -434,15 +475,25 @@ namespace {
 
         Answer operator()(const Slice& layer)
         {
-            if (!given(1, 1, 0, 0) || !holds_axis(0, layer.axis)) {
+            if (!given(1, 2, 0, 0) || !holds_axis(0, layer.axis)) {
                 return refused();
+            }
+            uint64_t count = layer.count;
+            if (values.size() == 2) {
+                if (count != 0) {
+                    return refuse("takes a count or a value to be as long as, and was given both");
+                }
+                if (!holds_axis(1, layer.like)) {
+                    return refused();
+                }
+                count = values[1].shape[layer.like];
             }
             Shape shape = values[0].shape;
             const uint64_t extent = shape[layer.axis];
-            if (layer.first >= extent || layer.count > extent - layer.first) {
-                return refuse("takes {} from {} on, of an extent of {}", layer.count, layer.first, extent);
+            if (layer.first >= extent || count > extent - layer.first) {
+                return refuse("takes {} from {} on, of an extent of {}", count, layer.first, extent);
             }
-            shape[layer.axis] = layer.count != 0 ? layer.count : extent - layer.first;
+            shape[layer.axis] = count != 0 ? count : extent - layer.first;
             return gives(std::move(shape), roles_of(values[0]));
         }
 
@@ -636,11 +687,11 @@ namespace {
         return std::visit([]<typename T>(const T&) { return Reflect::short_type_name<T>(); }, layer);
     }
 
-    /** Whether a layer's kernel may write its result over an input of the same shape. */
+    /** Whether a layer's kernel may write its result over an input with as many elements. */
     [[nodiscard]] bool overwrites(const InferenceGraph::Layer& layer)
     {
         return std::holds_alternative<Softmax>(layer) || std::holds_alternative<Normalize>(layer)
-            || std::holds_alternative<Add>(layer) || std::holds_alternative<Map>(layer);
+            || std::holds_alternative<Add>(layer) || std::holds_alternative<Combine>(layer) || std::holds_alternative<Map>(layer);
     }
 
     /** The scratch buffer while the steps are walked: what is taken now, in order of offset, and the most ever taken. */
@@ -852,10 +903,13 @@ std::expected<InferencePlan, std::string> InferenceGraph::plan(std::span<const T
         }
 
         if (place.root == result) {
-            const bool over = overwrites(step.layer) && place.home == InferencePlan::Home::Scratch && !ending.empty();
+            const auto room = std::ranges::find_if(ending, [&](uint32_t root) {
+                return plan.values[root].element_count() == plan.values[result].element_count();
+            });
+            const bool over = overwrites(step.layer) && place.home == InferencePlan::Home::Scratch && room != ending.end();
             if (over) {
-                place.offset = plan.places[ending.front()].offset;
-                ending.erase(ending.begin());
+                place.offset = plan.places[*room].offset;
+                ending.erase(room);
             } else if (place.home == InferencePlan::Home::Scratch) {
                 place.offset = scratch.take(*plan.values[result].element_count());
             }

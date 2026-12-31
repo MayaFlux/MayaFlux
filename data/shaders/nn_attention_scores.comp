@@ -27,6 +27,8 @@ layout(push_constant) uniform PC {
 
 const uint FLAG_BIAS = 1u;
 const uint FLAG_COSINE = 2u;
+const uint FLAG_CAUSAL = 4u;
+const float HIDDEN = -3.0e38;
 const float NORM_FLOOR = 1.0e-12;
 
 uint invocation_index()
@@ -44,7 +46,8 @@ uint invocation_index()
  * scale times the dot product of query tq and key tk of its block over the dim
  * channels of head h. FLAG_COSINE divides by both lengths, each at least
  * NORM_FLOOR. FLAG_BIAS adds bias[column of k], which with a large negative
- * value hides a key.
+ * value hides a key. FLAG_CAUSAL hides from every query the keys after its own
+ * position.
  */
 void main()
 {
@@ -77,5 +80,7 @@ void main()
     float score = acc * pc.scale;
     if ((pc.flags & FLAG_BIAS) != 0u)
         score += pc.bias.v[column];
+    if ((pc.flags & FLAG_CAUSAL) != 0u && tk > tq)
+        score = HIDDEN;
     pc.scores.v[idx] = score;
 }

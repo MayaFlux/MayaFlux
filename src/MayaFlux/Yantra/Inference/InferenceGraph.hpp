@@ -127,7 +127,7 @@ public:
         TensorKernels::FrameAudio, TensorKernels::Conv1d, TensorKernels::GroupedConv1d, TensorKernels::Conv2d,
         TensorKernels::Linear, TensorKernels::Lstm, TensorKernels::Normalize, TensorKernels::Softmax,
         TensorKernels::AttentionScores, TensorKernels::AttentionMix, TensorKernels::DeformAttention,
-        TensorKernels::Add, TensorKernels::Map, TensorKernels::Reduce, TensorKernels::Magnitude,
+        TensorKernels::Add, TensorKernels::Combine, TensorKernels::Map, TensorKernels::Pad, TensorKernels::Reduce, TensorKernels::Magnitude,
         TensorKernels::MaxPool, TensorKernels::PixelShuffle, TensorKernels::Resize,
         TensorKernels::Constant, TensorKernels::Columns, TensorKernels::Concat, TensorKernels::Slice,
         TensorKernels::Permute, TensorKernels::Reshape, Custom>;

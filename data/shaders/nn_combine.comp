@@ -1,0 +1,77 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer SourceRef {
+    float v[];
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer ResultRef {
+    float v[];
+};
+
+layout(push_constant) uniform PC {
+    SourceRef a;
+    SourceRef b;
+    ResultRef dst;
+    uint extent[4];
+    uint a_stride[4];
+    uint b_stride[4];
+    uint count;
+    uint op;
+} pc;
+
+const uint OP_ADD = 0u;
+const uint OP_SUBTRACT = 1u;
+const uint OP_MULTIPLY = 2u;
+const uint OP_DIVIDE = 3u;
+const uint OP_LARGER = 4u;
+
+uint invocation_index()
+{
+    return gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+}
+
+/**
+ * @brief Two tensors combined element by element into one of up to four axes.
+ *
+ * extent holds the sizes of the result, the last axis varying fastest, and
+ * a_stride and b_stride how far apart each source keeps the elements of each
+ * axis, 0 where it has one element for all of them. op is 0 a + b, 1 a - b,
+ * 2 a * b, 3 a / b, 4 the larger, 5 the smaller. dst may be a source that
+ * repeats nothing.
+ */
+void main()
+{
+    const uint idx = invocation_index();
+    if (idx >= pc.count)
+        return;
+
+    uint rest = idx;
+    uint at_a = 0u;
+    uint at_b = 0u;
+    for (int axis = 3; axis >= 0; --axis) {
+        const uint at = rest % pc.extent[axis];
+        at_a += at * pc.a_stride[axis];
+        at_b += at * pc.b_stride[axis];
+        rest /= pc.extent[axis];
+    }
+
+    const float x = pc.a.v[at_a];
+    const float y = pc.b.v[at_b];
+    float result;
+    if (pc.op == OP_ADD)
+        result = x + y;
+    else if (pc.op == OP_SUBTRACT)
+        result = x - y;
+    else if (pc.op == OP_MULTIPLY)
+        result = x * y;
+    else if (pc.op == OP_DIVIDE)
+        result = x / y;
+    else if (pc.op == OP_LARGER)
+        result = max(x, y);
+    else
+        result = min(x, y);
+    pc.dst.v[idx] = result;
+}

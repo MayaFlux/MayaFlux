@@ -359,20 +359,24 @@ namespace detail {
  * @param group Queries that share a block of keys, 0 for all of them.
  * @param bias Device address of one value per column of k added to its scores, or 0 for none.
  * @param cosine Divide each product by the lengths of its query and key.
- * @throws std::invalid_argument When heads, dim or time is 0.
+ * @param causal Hide from every query the keys after its own position. Every query then has to see the same block.
+ * @throws std::invalid_argument When heads, dim or time is 0, or causal comes with more than one block.
  */
 [[nodiscard]] inline DependencyStage attention_scores_stage(uint64_t q, uint64_t k, uint64_t scores,
     uint32_t heads, uint32_t dim, uint32_t time, float scale, uint32_t keys = 0, uint32_t group = 0,
-    uint64_t bias = 0, bool cosine = false)
+    uint64_t bias = 0, bool cosine = false, bool causal = false)
 {
     if (heads == 0 || dim == 0 || time == 0) {
         detail::refuse("Attention needs heads, a head width and positions");
     }
+    if (causal && group != 0 && group < time) {
+        detail::refuse("Causal attention needs every query to see the same keys");
+    }
     const uint32_t seen = keys == 0 ? time : keys;
     const AttentionScoresPC pc { .q = q, .k = k, .scores = scores, .bias = bias, .heads = heads, .dim = dim,
         .queries = time, .keys = seen, .group = group == 0 ? time : group,
-        .flags = (bias != 0 ? 1U : 0U) | (cosine ? 2U : 0U), .scale = scale, .reserved = 0 };
-    if (pc.group >= time && pc.flags == 0) {
+        .flags = (bias != 0 ? 1U : 0U) | (cosine ? 2U : 0U) | (causal ? 4U : 0U), .scale = scale, .reserved = 0 };
+    if (pc.group >= time && bias == 0 && !cosine) {
         return detail::make_tile_stage(attention_scores_tiled_shader, pc,
             detail::groups_for(seen, tile_extent), heads * detail::groups_for(time, tile_extent));
     }
@@ -491,10 +495,13 @@ namespace detail {
  * channels. Addresses need only float alignment. dst may be src when the
  * strides are equal.
  *
+ * @param first Number some functions read, as Activation says.
+ * @param second Another.
  * @throws std::invalid_argument When rows or inner is 0, or a stride is shorter than inner while rows exceed 1.
  */
 [[nodiscard]] inline DependencyStage map_stage(uint64_t src, uint64_t dst, uint32_t rows, uint32_t inner,
-    uint32_t src_stride, uint32_t dst_stride, Activation function = Activation::None, float scale = 1.0F, float shift = 0.0F)
+    uint32_t src_stride, uint32_t dst_stride, Activation function = Activation::None, float scale = 1.0F, float shift = 0.0F,
+    float first = 1.0F, float second = 1.0F)
 {
     if (rows == 0 || inner == 0) {
         detail::refuse("Map needs at least one run of at least one element");
@@ -503,7 +510,7 @@ namespace detail {
         detail::refuse("Map strides must not be shorter than a run");
     }
     const MapPC pc { .src = src, .dst = dst, .rows = rows, .inner = inner, .src_stride = src_stride, .dst_stride = dst_stride,
-        .function = static_cast<uint32_t>(function), .scale = scale, .shift = shift, .reserved = 0 };
+        .function = static_cast<uint32_t>(function), .scale = scale, .shift = shift, .first = first, .second = second, .reserved = 0 };
     return detail::make_grid_stage(map_shader, pc, static_cast<size_t>(rows) * inner);
 }
 
@@ -771,6 +778,53 @@ namespace detail {
         pc.stride[permute_max_axes - rank + axis] = strides[from];
     }
     return detail::make_grid_stage(permute_shader, pc, count);
+}
+
+/**
+ * @brief One nn_combine dispatch: two tensors combined element by element, an extent of 1 repeated to fit the other.
+ * @param op What becomes of two elements.
+ * @param a Device address of the first.
+ * @param a_shape Sizes of the first.
+ * @param b Device address of the second.
+ * @param b_shape Sizes of the second, lined up with the first at the last axis.
+ * @param dst Device address of the result. It may be a or b where that one has as many elements as the result.
+ * @throws std::invalid_argument When pair_shapes finds no pairing or an extent is 0.
+ */
+[[nodiscard]] inline DependencyStage combine_stage(Arithmetic op, uint64_t a, std::span<const uint64_t> a_shape,
+    uint64_t b, std::span<const uint64_t> b_shape, uint64_t dst)
+{
+    const auto pairing = pair_shapes(a_shape, b_shape);
+    if (!pairing) {
+        detail::refuse("Combine needs extents that agree or are 1, over at most 4 runs of axes that repeat alike");
+    }
+    const uint64_t count = std::accumulate(pairing->shape.begin(), pairing->shape.end(), uint64_t { 1 }, std::multiplies<> {});
+    if (count == 0) {
+        detail::refuse("Combine needs at least one element");
+    }
+    const CombinePC pc { .a = a, .b = b, .dst = dst, .extent = pairing->extent, .a_stride = pairing->a_stride,
+        .b_stride = pairing->b_stride, .count = static_cast<uint32_t>(count), .op = static_cast<uint32_t>(op) };
+    return detail::make_grid_stage(combine_shader, pc, count);
+}
+
+/**
+ * @brief One nn_pad dispatch: [outer, extent, inner] to [outer, before + extent + after, inner].
+ * @param layer What lies past the ends. Its axis is not read.
+ * @param dst Device address of the result. It must not overlap src.
+ * @throws std::invalid_argument When an extent is 0, or the edge reaches past what the tensor has to give.
+ */
+[[nodiscard]] inline DependencyStage pad_stage(const Pad& layer, uint64_t src, uint64_t dst, uint32_t outer, uint32_t extent, uint32_t inner)
+{
+    if (outer == 0 || extent == 0 || inner == 0) {
+        detail::refuse("Pad needs an outer, a padded and an inner extent of at least 1");
+    }
+    const uint32_t reach = std::max(layer.before, layer.after);
+    if ((layer.edge == PadEdge::Mirror && reach >= extent) || (layer.edge == PadEdge::Wrap && reach > extent)) {
+        detail::refuse("Pad reaches further than the tensor has elements to give");
+    }
+    const uint32_t padded = layer.before + extent + layer.after;
+    const PadPC pc { .src = src, .dst = dst, .outer = outer, .extent = extent, .inner = inner, .before = layer.before,
+        .padded = padded, .edge = static_cast<uint32_t>(layer.edge), .value = layer.value, .reserved = 0 };
+    return detail::make_grid_stage(pad_shader, pc, static_cast<size_t>(outer) * padded * inner);
 }
 
 } // namespace MayaFlux::Yantra::TensorKernels

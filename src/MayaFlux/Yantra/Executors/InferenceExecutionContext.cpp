@@ -132,7 +132,7 @@ namespace {
             for_each_before(2, [&](uint64_t i) {
                 out.push_back(attention_scores_stage(from[0] + bytes(i * step_of(shape(0), 2)), from[1] + bytes(i * step_of(shape(1), 2)),
                     to + bytes(i * step_of(result.shape, 3)), layer.heads, width, narrow(shape(0).back()), scale,
-                    narrow(shape(1).back()), 0, from.size() > 2 ? from[2] : 0, layer.cosine));
+                    narrow(shape(1).back()), 0, from.size() > 2 ? from[2] : 0, layer.cosine, layer.causal));
             });
         }
 
@@ -160,7 +160,18 @@ namespace {
         void operator()(const Map& layer) const
         {
             const uint32_t count = narrow(*result.element_count());
-            out.push_back(map_stage(from[0], to, 1, count, count, count, layer.function, layer.scale, layer.shift));
+            out.push_back(map_stage(from[0], to, 1, count, count, count, layer.function, layer.scale, layer.shift, layer.first, layer.second));
+        }
+
+        void operator()(const Combine& layer) const
+        {
+            out.push_back(combine_stage(layer.op, from[0], shape(0), from[1], shape(1), to));
+        }
+
+        void operator()(const Pad& layer) const
+        {
+            const auto [outer, extent, inner] = around(layer.axis);
+            out.push_back(pad_stage(layer, from[0], to, outer, extent, inner));
         }
 
         void operator()(const Reduce& layer) const

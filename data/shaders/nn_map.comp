@@ -21,6 +21,8 @@ layout(push_constant) uniform PC {
     uint function;
     float scale;
     float shift;
+    float first;
+    float second;
     uint reserved;
 } pc;
 
@@ -29,6 +31,17 @@ const uint FN_SIGMOID = 2u;
 const uint FN_GELU = 3u;
 const uint FN_LOG = 4u;
 const uint FN_EXP = 5u;
+const uint FN_TANH = 6u;
+const uint FN_SILU = 7u;
+const uint FN_HARDSWISH = 8u;
+const uint FN_ELU = 9u;
+const uint FN_LEAKY_RELU = 10u;
+const uint FN_SOFTPLUS = 11u;
+const uint FN_GELU_TANH = 12u;
+const uint FN_ABS = 13u;
+const uint FN_SQRT = 14u;
+const uint FN_POWER = 15u;
+const uint FN_CLAMP = 16u;
 
 const float INV_SQRT2 = 0.70710678118654752;
 
@@ -41,6 +54,38 @@ float gelu(float x)
     return x * (x >= 0.0 ? 1.0 - tail : tail);
 }
 
+/** tanh, held where it is 1 in a float, since the built-in one may overflow far out. */
+float bounded_tanh(float x)
+{
+    return tanh(clamp(x, -10.0, 10.0));
+}
+
+/** log(1 + exp(x)), whose exponential never grows. */
+float softplus(float x)
+{
+    return max(x, 0.0) + log(1.0 + exp(-abs(x)));
+}
+
+/** x to any power: small whole ones by multiplying, and those of a negative x only when they are whole. */
+float power(float x, float p)
+{
+    const bool whole = p == floor(p);
+    if (whole && abs(p) <= 8.0) {
+        float product = 1.0;
+        for (int i = 0; i < int(abs(p)); ++i)
+            product *= x;
+        return p < 0.0 ? 1.0 / product : product;
+    }
+    if (x == 0.0)
+        return p > 0.0 ? 0.0 : 1.0 / abs(x);
+    if (x > 0.0)
+        return pow(x, p);
+    if (!whole)
+        return uintBitsToFloat(0x7fc00000u);
+    const float size = pow(-x, p);
+    return mod(p, 2.0) == 0.0 ? size : -size;
+}
+
 uint invocation_index()
 {
     return gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
@@ -51,8 +96,11 @@ uint invocation_index()
  *
  * Run r is read from src at r * src_stride and written to dst at
  * r * dst_stride, so a map can also crop, gather or interleave. function is 0
- * none, 1 ReLU, 2 sigmoid, 3 GELU, 4 natural log, 5 exp. dst may be src when
- * the strides are equal.
+ * none, 1 ReLU, 2 sigmoid, 3 GELU, 4 natural log, 5 exp, 6 tanh, 7 SiLU,
+ * 8 hardswish, 9 ELU of alpha first, 10 leaky ReLU of slope first, 11 softplus
+ * of beta first, 12 GELU by its tanh approximation, 13 absolute, 14 square root,
+ * 15 the power first, 16 held between first and second. dst may be src when the
+ * strides are equal.
  */
 void main()
 {
@@ -74,6 +122,28 @@ void main()
         x = log(x);
     else if (pc.function == FN_EXP)
         x = exp(x);
+    else if (pc.function == FN_TANH)
+        x = bounded_tanh(x);
+    else if (pc.function == FN_SILU)
+        x = x / (1.0 + exp(-x));
+    else if (pc.function == FN_HARDSWISH)
+        x = x * clamp(x + 3.0, 0.0, 6.0) / 6.0;
+    else if (pc.function == FN_ELU)
+        x = x > 0.0 ? x : pc.first * (exp(x) - 1.0);
+    else if (pc.function == FN_LEAKY_RELU)
+        x = x > 0.0 ? x : pc.first * x;
+    else if (pc.function == FN_SOFTPLUS)
+        x = softplus(pc.first * x) / pc.first;
+    else if (pc.function == FN_GELU_TANH)
+        x = 0.5 * x * (1.0 + bounded_tanh(0.7978845608028654 * (x + 0.044715 * x * x * x)));
+    else if (pc.function == FN_ABS)
+        x = abs(x);
+    else if (pc.function == FN_SQRT)
+        x = sqrt(x);
+    else if (pc.function == FN_POWER)
+        x = power(x, pc.first);
+    else if (pc.function == FN_CLAMP)
+        x = min(max(x, pc.first), pc.second);
 
     pc.dst.v[row * pc.dst_stride + i] = x;
 }

@@ -59,6 +59,8 @@ inline constexpr const char* top_points_shader = "nn_top_points.comp.spv";
 inline constexpr const char* refine_peaks_shader = "nn_refine_peaks.comp.spv";
 inline constexpr const char* deform_attention_shader = "nn_deform_attention.comp.spv";
 inline constexpr const char* permute_shader = "nn_permute.comp.spv";
+inline constexpr const char* combine_shader = "nn_combine.comp.spv";
+inline constexpr const char* pad_shader = "nn_pad.comp.spv";
 /** Most cells top_points_stage keeps of one row. */
 inline constexpr uint32_t top_points_most = 16;
 /** Workgroup size of nn_top_points. */
@@ -263,6 +265,8 @@ struct MapPC {
     uint32_t function;
     float scale;
     float shift;
+    float first;
+    float second;
     uint32_t reserved;
 };
 
@@ -428,6 +432,34 @@ struct PermutePC {
     uint32_t reserved;
 };
 
+/** @brief Push constants of nn_combine. */
+struct CombinePC {
+    uint64_t a;
+    uint64_t b;
+    uint64_t dst;
+    std::array<uint32_t, 4> extent;
+    std::array<uint32_t, 4> a_stride;
+    std::array<uint32_t, 4> b_stride;
+    uint32_t count;
+    uint32_t op;
+};
+
+/** @brief Push constants of nn_pad. */
+struct PadPC {
+    uint64_t src;
+    uint64_t dst;
+    uint32_t outer;
+    uint32_t extent;
+    uint32_t inner;
+    uint32_t before;
+    uint32_t padded;
+    uint32_t edge;
+    float value;
+    uint32_t reserved;
+};
+
+static_assert(sizeof(CombinePC) == 80);
+static_assert(sizeof(PadPC) == 48);
 static_assert(sizeof(PermutePC) == 56);
 static_assert(sizeof(FeatureSumPC) == 32);
 static_assert(sizeof(FeatureDeparturePC) == 48);
@@ -440,7 +472,7 @@ static_assert(sizeof(SamplePointsPC) == 40);
 static_assert(sizeof(TopPointsPC) == 32);
 static_assert(sizeof(RefinePeaksPC) == 40);
 static_assert(sizeof(DeformAttentionPC) == 96);
-static_assert(sizeof(MapPC) == 48);
+static_assert(sizeof(MapPC) == 56);
 static_assert(sizeof(ReducePC) == 40);
 static_assert(sizeof(Conv1dPC) == 72);
 static_assert(sizeof(Conv2dPC) == 88);

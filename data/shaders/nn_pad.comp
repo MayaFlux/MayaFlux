@@ -1,0 +1,66 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer SourceRef {
+    float v[];
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 4) writeonly buffer ResultRef {
+    float v[];
+};
+
+layout(push_constant) uniform PC {
+    SourceRef src;
+    ResultRef dst;
+    uint outer;
+    uint extent;
+    uint inner;
+    uint before;
+    uint padded;
+    uint edge;
+    float value;
+    uint reserved;
+} pc;
+
+const uint EDGE_VALUE = 0u;
+const uint EDGE_MIRROR = 1u;
+const uint EDGE_HOLD = 2u;
+
+uint invocation_index()
+{
+    return gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+}
+
+/**
+ * @brief Writes a tensor [outer, extent, inner] as [outer, padded, inner], with before elements ahead of it.
+ *
+ * What lies outside is, by edge: 0 value, 1 the tensor mirrored about its first
+ * and last element, 2 its first or last element, 3 the tensor over again.
+ * Mirroring reaches less than extent past either end, and repeating at most
+ * extent. dst must not overlap src.
+ */
+void main()
+{
+    const uint idx = invocation_index();
+    if (idx >= pc.outer * pc.padded * pc.inner)
+        return;
+
+    const int extent = int(pc.extent);
+    int along = int((idx / pc.inner) % pc.padded) - int(pc.before);
+    if (along < 0 || along >= extent) {
+        if (pc.edge == EDGE_VALUE) {
+            pc.dst.v[idx] = pc.value;
+            return;
+        }
+        if (pc.edge == EDGE_MIRROR)
+            along = along < 0 ? -along : 2 * (extent - 1) - along;
+        else if (pc.edge == EDGE_HOLD)
+            along = clamp(along, 0, extent - 1);
+        else
+            along += along < 0 ? extent : -extent;
+    }
+    const uint outer = idx / (pc.inner * pc.padded);
+    pc.dst.v[idx] = pc.src.v[(outer * pc.extent + uint(along)) * pc.inner + idx % pc.inner];
+}
