@@ -166,7 +166,7 @@ namespace {
         void operator()(const Reduce& layer) const
         {
             const auto [outer, extent, inner] = around(layer.axis);
-            out.push_back(reduce_stage(from[0], to, outer, extent, inner, layer.op, layer.scale));
+            out.push_back(reduce_stage(from[0], to, outer, extent, inner, layer.op, layer.mean ? layer.scale / static_cast<float>(extent) : layer.scale));
         }
 
         void operator()(const Magnitude& /*layer*/) const
@@ -198,6 +198,11 @@ namespace {
         void operator()(const Columns& layer) const
         {
             out.push_back(columns_stage(layer, from[0], to, from.size() > 1 ? from[1] : 0));
+        }
+
+        void operator()(const Constant& /*layer*/) const
+        {
+            copy(weights[0], to, narrow(*result.element_count()));
         }
 
         void operator()(const Concat& layer) const
@@ -313,6 +318,11 @@ InferenceExecutionContext::InferenceExecutionContext(
     }
     reset_state();
     set_recording(m_recording);
+}
+
+InferenceExecutionContext::InferenceExecutionContext(const ExportedModel& model, std::shared_ptr<GpuDispatchRecorder> recording)
+    : InferenceExecutionContext(model.graph, model.weights, std::move(recording))
+{
 }
 
 InferenceExecutionContext::~InferenceExecutionContext()
@@ -485,6 +495,9 @@ void InferenceExecutionContext::prepare()
 void InferenceExecutionContext::record()
 {
     prepare();
+    for (const auto state : m_graph.fresh_states()) {
+        fill_shared(StateSet, state.index, 0U);
+    }
 
     std::vector<DependencyStage> stages;
     for (size_t i = 0; i < m_graph.steps().size(); ++i) {
@@ -582,6 +595,26 @@ std::vector<float> InferenceExecutionContext::read(InferenceGraph::Value value)
         return {};
     }
     return out;
+}
+
+std::vector<float> InferenceExecutionContext::run(std::span<const float> values)
+{
+    if (m_graph.inputs().size() != 1 || m_graph.outputs().size() != 1) {
+        fail<std::logic_error>(std::source_location::current(), "a graph with {} inputs and {} outputs is run with set, record and read",
+            m_graph.inputs().size(), m_graph.outputs().size());
+    }
+    Shape shape = m_graph.input_specs().front().shape;
+    const auto open = std::ranges::find(shape, 0U);
+    if (open != shape.end()) {
+        *open = 1;
+        if (std::ranges::find(shape, 0U) != shape.end()) {
+            fail<std::invalid_argument>(std::source_location::current(), "the input leaves more than one extent free, so its shape is given with set");
+        }
+        *open = values.size() / product(shape, 0, shape.size());
+    }
+    set(m_graph.inputs().front(), std::move(shape), values);
+    record();
+    return read(m_graph.outputs().front());
 }
 
 InferenceExecutionContext::output_type InferenceExecutionContext::execute(const input_type& input, const ExecutionContext& /*ctx*/)

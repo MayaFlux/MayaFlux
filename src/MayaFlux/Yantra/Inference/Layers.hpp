@@ -314,11 +314,12 @@ struct Map {
     float shift { 0.0F };
 };
 
-/** @brief One axis reduced by Sum, Max or Min and dropped, times scale. A mean is a Sum with a scale of one over the extent. */
+/** @brief One axis reduced by Sum, Max or Min and dropped, times scale. A mean is a Sum divided by the extent, whatever it is. */
 struct Reduce {
     uint32_t axis {};
     Portal::Graphics::KernelOp op { Portal::Graphics::KernelOp::Sum };
     float scale { 1.0F };
+    bool mean { false };
 };
 
 /** @brief The length of complex values [batch, 2 * channels, time], real parts in the first half of the channels. */
@@ -342,6 +343,9 @@ struct Resize {
     uint32_t width {};
     bool nearest { false };
 };
+
+/** @brief A weight as a value, for a step that takes values. */
+struct Constant { };
 
 /** @brief Values joined along one axis, in the order given. */
 struct Concat {

@@ -2,7 +2,7 @@
 
 #include "GpuExecutionContext.hpp"
 
-#include "MayaFlux/Yantra/Inference/InferenceGraph.hpp"
+#include "MayaFlux/Yantra/Inference/ExportedModel.hpp"
 
 /**
  * @file InferenceExecutionContext.hpp
@@ -46,6 +46,8 @@ public:
      */
     MAYAFLUX_API InferenceExecutionContext(InferenceGraph graph, const Kakshya::TensorSet& weights,
         std::shared_ptr<GpuDispatchRecorder> recording = nullptr);
+    /** @brief As above, for a model read from a file with read_exported_model. */
+    MAYAFLUX_API explicit InferenceExecutionContext(const ExportedModel& model, std::shared_ptr<GpuDispatchRecorder> recording = nullptr);
     MAYAFLUX_API ~InferenceExecutionContext() override;
 
     InferenceExecutionContext(const InferenceExecutionContext&) = delete;
@@ -136,6 +138,14 @@ public:
      * @return Empty where slot is empty.
      */
     [[nodiscard]] MAYAFLUX_API std::vector<float> read(InferenceGraph::Value value);
+
+    /**
+     * @brief Run a graph with one input and one output, and wait for the output.
+     * @param values The input in C order. An extent the graph leaves free follows from how many there are.
+     * @throws std::logic_error When the graph has more inputs or outputs, or an earlier submit has not been taken.
+     * @throws std::invalid_argument When the graph cannot run on that many values, with the reason.
+     */
+    [[nodiscard]] MAYAFLUX_API std::vector<float> run(std::span<const float> values);
 
     /**
      * @brief Run the graph on one tensor and wait for its output, as a host tensor of its own.

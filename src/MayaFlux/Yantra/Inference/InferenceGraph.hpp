@@ -87,9 +87,15 @@ public:
         uint32_t index {};
     };
 
-    /** @brief State of this graph, zero at first and carried from one run to the next. */
+    /** @brief State of this graph, zero at first. */
     struct State {
         uint32_t index {};
+    };
+
+    /** @brief What a run finds in a state. */
+    enum class StateUse : uint8_t {
+        Carried, ///< What the run before left, for a stream
+        Fresh ///< Zeros, as if every run were the first
     };
 
     /**
@@ -123,7 +129,7 @@ public:
         TensorKernels::AttentionScores, TensorKernels::AttentionMix, TensorKernels::DeformAttention,
         TensorKernels::Add, TensorKernels::Map, TensorKernels::Reduce, TensorKernels::Magnitude,
         TensorKernels::MaxPool, TensorKernels::PixelShuffle, TensorKernels::Resize,
-        TensorKernels::Columns, TensorKernels::Concat, TensorKernels::Slice,
+        TensorKernels::Constant, TensorKernels::Columns, TensorKernels::Concat, TensorKernels::Slice,
         TensorKernels::Permute, TensorKernels::Reshape, Custom>;
 
     /**
@@ -177,7 +183,7 @@ public:
     Weight part(Weight of, size_t first, std::vector<uint64_t> shape);
 
     /** @brief State of this shape. */
-    State state(std::vector<uint64_t> shape);
+    State state(std::vector<uint64_t> shape, StateUse use = StateUse::Carried);
 
     /**
      * @brief Append a step.
@@ -207,6 +213,10 @@ public:
     [[nodiscard]] const std::vector<WeightSource>& weights() const noexcept { return m_weights; }
     /** @brief Shape of each state. */
     [[nodiscard]] const std::vector<std::vector<uint64_t>>& states() const noexcept { return m_states; }
+    /** @brief The states every run starts from zero. */
+    [[nodiscard]] const std::vector<State>& fresh_states() const noexcept { return m_fresh; }
+    /** @brief What each input was declared as. */
+    [[nodiscard]] const std::vector<Kakshya::TensorSpec>& input_specs() const noexcept { return m_input_specs; }
     [[nodiscard]] const std::vector<Value>& inputs() const noexcept { return m_inputs; }
     [[nodiscard]] const std::vector<Value>& kept() const noexcept { return m_kept; }
     [[nodiscard]] const std::vector<Value>& outputs() const noexcept { return m_outputs; }
@@ -216,6 +226,7 @@ private:
     std::vector<Value> m_inputs;
     std::vector<WeightSource> m_weights;
     std::vector<std::vector<uint64_t>> m_states;
+    std::vector<State> m_fresh;
     std::vector<Step> m_steps;
     std::vector<Value> m_kept;
     std::vector<Value> m_outputs;

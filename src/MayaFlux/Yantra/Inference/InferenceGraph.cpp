@@ -405,6 +405,11 @@ namespace {
             return gives({ layer.rows, layer.dst_columns }, { role_of(values[0], 0), role_of(values[0], 1) });
         }
 
+        Answer operator()(const Constant& /*layer*/)
+        {
+            return given(0, 0, 1, 1) ? gives(weights[0], std::vector<Role>(weights[0].size(), Role::CUSTOM)) : refused();
+        }
+
         Answer operator()(const Concat& layer)
         {
             if (!given(1, std::numeric_limits<size_t>::max(), 0, 0) || !holds_axis(0, layer.axis)) {
@@ -691,10 +696,14 @@ InferenceGraph::Weight InferenceGraph::part(Weight of, size_t first, std::vector
     return { static_cast<uint32_t>(m_weights.size() - 1) };
 }
 
-InferenceGraph::State InferenceGraph::state(std::vector<uint64_t> shape)
+InferenceGraph::State InferenceGraph::state(std::vector<uint64_t> shape, StateUse use)
 {
     m_states.push_back(std::move(shape));
-    return { static_cast<uint32_t>(m_states.size() - 1) };
+    const State made { static_cast<uint32_t>(m_states.size() - 1) };
+    if (use == StateUse::Fresh) {
+        m_fresh.push_back(made);
+    }
+    return made;
 }
 
 InferenceGraph::Value InferenceGraph::add(Layer layer, std::vector<Value> from, std::vector<Weight> weights, std::vector<State> states)
