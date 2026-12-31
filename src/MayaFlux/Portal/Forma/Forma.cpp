@@ -1,6 +1,7 @@
 #include "Forma.hpp"
 
 #include "MayaFlux/Buffers/BufferManager.hpp"
+#include "MayaFlux/Core/SessionManager.hpp"
 #include "MayaFlux/Core/Windowing/WindowManager.hpp"
 #include "MayaFlux/Nodes/NodeGraphManager.hpp"
 #include "MayaFlux/Transitive/Memory/Persist.hpp"
@@ -18,6 +19,7 @@
 #include "Inspect/NodeInspect.hpp"
 #include "Inspect/PipelineInspect.hpp"
 #include "Inspect/RoutineInspect.hpp"
+#include "Inspect/SessionInspect.hpp"
 #include "Inspect/TapSetInspect.hpp"
 #include "Primitives/Grips.hpp"
 
@@ -341,6 +343,11 @@ std::shared_ptr<Presented> inspect(const Kriya::TapSet& taps)
 {
     const std::shared_ptr<const void> of = taps.tap_count() > 0 ? taps.sampler(0) : nullptr;
     return inspect_object(of, [&taps] { return taps_tree(taps.watch()); }, {}, inspect_options(), k_inspect_node_w);
+}
+
+std::shared_ptr<Presented> inspect(const std::shared_ptr<Core::SessionManager>& sessions, const std::shared_ptr<Core::Session>& session)
+{
+    return inspect_object(sessions ? session : nullptr, [&] { return session_tree(sessions, session); }, {}, inspect_options(), k_inspect_node_w);
 }
 
 std::shared_ptr<Presented> inspect_reflow(const std::shared_ptr<const void>& of, std::function<std::optional<Kriya::ReflowState>()> read)

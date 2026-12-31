@@ -1,8 +1,8 @@
 #include "GraphInspect.hpp"
 
+#include "Listed.hpp"
 #include "NetworkInspect.hpp"
 #include "NodeInspect.hpp"
-#include "Rows.hpp"
 
 #include "MayaFlux/Nodes/Network/NodeNetwork.hpp"
 #include "MayaFlux/Nodes/NodeGraphManager.hpp"
@@ -23,7 +23,6 @@ namespace {
     using Nodes::Network::OutputMode;
 
     constexpr size_t k_drawn = 64;
-    constexpr size_t k_listed = 256;
     constexpr std::array k_tokens { ProcessingToken::AUDIO_RATE, ProcessingToken::VISUAL_RATE,
         ProcessingToken::EVENT_RATE, ProcessingToken::CUSTOM_RATE };
 
@@ -50,42 +49,39 @@ namespace {
         return out.empty() ? "none" : out;
     }
 
-    /** A tree for each of @p sources, numbered where several are of one type. */
-    template <typename Source, typename Fill>
-    void add_each(AccessorTree& tree, std::string_view name, const std::vector<std::shared_ptr<Source>>& sources, const Fill& fill)
-    {
-        if (sources.empty())
-            return;
-        AccessorTree all { .name = std::string(name) };
-        std::map<std::string, size_t> seen;
-        for (const auto& source : sources | std::views::take(k_listed)) {
-            AccessorTree one { .name = internal::numbered(seen, Reflect::short_dynamic_type_name(*source)) };
-            fill(one, source);
-            add_row<Source>(one, source, "channels", [](Source& of) { return channels_said(of); });
-            one.add(opening(source));
-            all.trees.push_back(std::move(one));
-        }
-        tree.trees.push_back(std::move(all));
-    }
-
     AccessorTree token_tree(const std::shared_ptr<NodeGraphManager>& graph, ProcessingToken token)
     {
         AccessorTree tree { .name = std::string(Reflect::enum_to_string(token)) };
         add_row<NodeGraphManager>(tree, graph, "nodes", [token](NodeGraphManager& of) { return nodes_on(of, token).size(); });
         add_row<NodeGraphManager>(tree, graph, "networks", [token](NodeGraphManager& of) { return of.get_network_count(token); });
 
-        add_each(tree, "networks", graph->get_all_networks(token), [](AccessorTree& one, const std::shared_ptr<NodeNetwork>& network) {
-            add_row<NodeNetwork>(one, network, "elements", [](NodeNetwork& of) { return of.get_node_count(); });
-            add_row<NodeNetwork>(one, network, "output mode", [](NodeNetwork& of) { return std::string(Reflect::enum_to_string(of.get_output_mode())); });
-            add_row<NodeNetwork>(one, network, "enabled", [](NodeNetwork& of) { return of.is_enabled(); });
-        });
-        add_each(tree, "nodes", nodes_on(*graph, token), [](AccessorTree& one, const std::shared_ptr<Node>& node) {
-            add_row<Node>(one, node, "value", [](Node& of) { return of.get_last_output(); });
-            add_row<Node>(one, node, "modulators", [](Node& of) { return of.get_modulators().size(); });
-        });
+        const auto make = [](const auto& source) { return internal::listed(source); };
+        internal::add_list(tree, "networks", graph->get_all_networks(token), make);
+        internal::add_list(tree, "nodes", nodes_on(*graph, token), make);
         return tree;
     }
 
+}
+
+AccessorTree internal::listed(const std::shared_ptr<Node>& node)
+{
+    AccessorTree tree { .name = Reflect::short_dynamic_type_name(*node), .key = node.get() };
+    add_row<Node>(tree, node, "value", [](Node& of) { return of.get_last_output(); });
+    add_row<Node>(tree, node, "modulators", [](Node& of) { return of.get_modulators().size(); });
+    add_row<Node>(tree, node, "channels", [](Node& of) { return channels_said(of); });
+    tree.add(opening(node));
+    return tree;
+}
+
+AccessorTree internal::listed(const std::shared_ptr<NodeNetwork>& network)
+{
+    AccessorTree tree { .name = Reflect::short_dynamic_type_name(*network), .key = network.get() };
+    add_row<NodeNetwork>(tree, network, "elements", [](NodeNetwork& of) { return of.get_node_count(); });
+    add_row<NodeNetwork>(tree, network, "output mode", [](NodeNetwork& of) { return std::string(Reflect::enum_to_string(of.get_output_mode())); });
+    add_row<NodeNetwork>(tree, network, "enabled", [](NodeNetwork& of) { return of.is_enabled(); });
+    add_row<NodeNetwork>(tree, network, "channels", [](NodeNetwork& of) { return channels_said(of); });
+    tree.add(opening(network));
+    return tree;
 }
 
 Diagram graph_diagram(const std::shared_ptr<NodeGraphManager>& graph)

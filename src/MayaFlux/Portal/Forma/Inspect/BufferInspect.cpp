@@ -1,6 +1,6 @@
 #include "BufferInspect.hpp"
 
-#include "Rows.hpp"
+#include "Listed.hpp"
 
 #include "MayaFlux/Buffers/BufferManager.hpp"
 #include "MayaFlux/Buffers/BufferProcessingChain.hpp"
@@ -44,6 +44,7 @@ namespace {
 
     using Buffers::BufferManager;
     using Buffers::ProcessingToken;
+    using internal::weight_said;
     using AudioPtr = std::shared_ptr<Buffers::AudioBuffer>;
     using ManagerPtr = std::shared_ptr<BufferManager>;
 
@@ -668,14 +669,6 @@ namespace {
         return out;
     }
 
-    /** The weight a buffer has on a channel while it is routed. */
-    std::string weight_said(const Buffers::AudioBuffer& buffer, uint32_t channel)
-    {
-        return buffer.needs_routing() && channel < Nodes::MAX_CHANNEL_COUNT
-            ? std::format("{:.2f}", buffer.get_routing_state().held[channel])
-            : std::string {};
-    }
-
     std::string channel_name(uint32_t channel) { return std::format("channel {}", channel); }
 
     std::function<std::vector<double>()> block_of(const AudioPtr& buffer)
@@ -749,18 +742,8 @@ namespace {
 
         std::map<std::string, size_t> seen;
         for (const auto& buffer : drawn_on(*manager, token) | std::views::take(k_listed_buffers)) {
-            using Buffers::VKBuffer;
-            AccessorTree one { .name = internal::numbered(seen, Reflect::short_dynamic_type_name(*buffer)), .key = buffer.get() };
-            internal::add_row<VKBuffer>(one, buffer, "usage", [](const VKBuffer& of) { return of.get_usage(); });
-            internal::add_row<VKBuffer>(one, buffer, "bytes", [](const VKBuffer& of) { return of.get_size(); });
-            one.add(accessor<uint32_t>(
-                [weak = std::weak_ptr<VKBuffer>(buffer)]() -> std::optional<uint32_t> {
-                    const auto held = weak.lock();
-                    const auto layout = held ? layout_of(held) : std::nullopt;
-                    return layout ? std::optional(layout->vertex_count) : std::nullopt;
-                },
-                {}, "vertices"));
-            one.add(internal::opening(buffer));
+            AccessorTree one = internal::listed(buffer);
+            one.name = internal::numbered(seen, one.name);
             tree.trees.push_back(std::move(one));
         }
         return tree;
@@ -780,6 +763,46 @@ namespace {
         return tree;
     }
 
+}
+
+std::string internal::weight_said(const Buffers::AudioBuffer& buffer, uint32_t channel)
+{
+    return buffer.needs_routing() && channel < Nodes::MAX_CHANNEL_COUNT
+        ? std::format("{:.2f}", buffer.get_routing_state().held[channel])
+        : std::string {};
+}
+
+AccessorTree internal::listed(const BufferPtr& buffer)
+{
+    using Buffers::VKBuffer;
+    AccessorTree tree { .name = Reflect::short_dynamic_type_name(*buffer), .key = buffer.get() };
+    add_row<VKBuffer>(tree, buffer, "usage", [](const VKBuffer& of) { return of.get_usage(); });
+    add_row<VKBuffer>(tree, buffer, "bytes", [](const VKBuffer& of) { return of.get_size(); });
+    tree.add(accessor<uint32_t>(
+        [weak = std::weak_ptr<VKBuffer>(buffer)]() -> std::optional<uint32_t> {
+            const auto held = weak.lock();
+            const auto layout = held ? layout_of(held) : std::nullopt;
+            return layout ? std::optional(layout->vertex_count) : std::nullopt;
+        },
+        {}, "vertices"));
+    tree.add(opening(buffer));
+    return tree;
+}
+
+size_t internal::add_filled(Diagram& diagram, const std::shared_ptr<Buffers::Buffer>& buffer)
+{
+    Diagram::Box added { .of = buffer.get(), .name = Reflect::short_dynamic_type_name(*buffer) };
+    if (const auto audio = std::dynamic_pointer_cast<Buffers::AudioBuffer>(buffer))
+        added.values = block_of(audio);
+    const size_t box = diagram.box(std::move(added));
+    for (const size_t source : add_filling(diagram, buffer))
+        diagram.join(source, box);
+    if (const auto graphics = std::dynamic_pointer_cast<Buffers::VKBuffer>(buffer)) {
+        each_destination(graphics, [&](const Buffers::RenderProcessor*, const void* into, std::string name) {
+            diagram.join(box, diagram.box({ .of = into, .name = std::move(name) }));
+        });
+    }
+    return box;
 }
 
 Diagram buffer_diagram(const std::shared_ptr<Buffers::AudioBuffer>& buffer, const std::shared_ptr<Buffers::BufferManager>& manager)
@@ -907,33 +930,26 @@ Diagram buffers_diagram(const std::shared_ptr<Buffers::BufferManager>& manager)
         return diagram;
 
     std::map<const void*, size_t> drawn;
-    const auto box_of = [&](const std::shared_ptr<Buffers::Buffer>& buffer, std::function<std::vector<double>()> values) -> std::optional<size_t> {
+    const auto box_of = [&](const std::shared_ptr<Buffers::Buffer>& buffer) -> std::optional<size_t> {
         if (const auto known = drawn.find(buffer.get()); known != drawn.end())
             return known->second;
         if (drawn.size() >= k_drawn_buffers)
             return std::nullopt;
-        const size_t box = diagram.box({ .of = buffer.get(), .name = Reflect::short_dynamic_type_name(*buffer), .values = std::move(values) });
-        for (const size_t source : add_filling(diagram, buffer))
-            diagram.join(source, box);
+        const size_t box = internal::add_filled(diagram, buffer);
         drawn.emplace(buffer.get(), box);
         return box;
     };
 
     for (const auto token : tokens_of(*manager)) {
         if (!sounds(token)) {
-            for (const auto& buffer : drawn_on(*manager, token)) {
-                if (const auto box = box_of(buffer, {})) {
-                    each_destination(buffer, [&](const Buffers::RenderProcessor*, const void* into, std::string name) {
-                        diagram.join(*box, diagram.box({ .of = into, .name = std::move(name) }));
-                    });
-                }
-            }
+            for (const auto& buffer : drawn_on(*manager, token))
+                box_of(buffer);
             continue;
         }
         for (uint32_t channel = 0; channel < manager->get_num_channels(token); ++channel) {
             const auto root = manager->get_root_audio_buffer(token, channel);
             const auto send = [&](const AudioPtr& buffer, std::string said) {
-                const auto box = buffer ? box_of(buffer, block_of(buffer)) : std::nullopt;
+                const auto box = buffer ? box_of(buffer) : std::nullopt;
                 if (box)
                     diagram.join(*box, diagram.box({ .of = root.get(), .name = channel_name(channel), .values = block_of(root) }), std::move(said));
             };

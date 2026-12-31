@@ -11,6 +11,8 @@
 #include "MayaFlux/Transitive/Facet/AccessorSources.hpp"
 
 namespace MayaFlux::Core {
+class Session;
+class SessionManager;
 struct WindowCreateInfo;
 }
 
@@ -425,6 +427,20 @@ MAYAFLUX_API std::shared_ptr<Presented> inspect(const std::shared_ptr<Kriya::Ear
  * @return The view, or null for an empty set or when Forma is not running.
  */
 MAYAFLUX_API std::shared_ptr<Presented> inspect(const Kriya::TapSet& taps);
+
+/**
+ * @brief Open a window on a session: what it has now, from its nodes to its channels and windows, how many of each kind, and its code.
+ *
+ * Its nodes, networks, buffers and tasks open in windows of their own. It follows what the session registers and what is released.
+ * The view asks @p sessions as it is drawn, so while it is open, change sessions from an event or a FRAME_ACCURATE task.
+ *
+ * @code
+ * Portal::Forma::inspect(get_session_manager(), tones);
+ * @endcode
+ * @return The view, or null for a null session or manager, or when Forma is not running.
+ */
+MAYAFLUX_API std::shared_ptr<Presented> inspect(
+    const std::shared_ptr<Core::SessionManager>& sessions, const std::shared_ptr<Core::Session>& session);
 
 /** @brief The window of inspect(reflow), for what is known by @p of and answers @p read. */
 MAYAFLUX_API std::shared_ptr<Presented> inspect_reflow(

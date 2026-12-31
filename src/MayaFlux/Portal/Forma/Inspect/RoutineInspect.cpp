@@ -3,8 +3,8 @@
 #include "ChimeraInspect.hpp"
 #include "CourseInspect.hpp"
 #include "EarshotInspect.hpp"
+#include "Listed.hpp"
 #include "PipelineInspect.hpp"
-#include "Rows.hpp"
 
 #include "MayaFlux/Kriya/BufferPipeline.hpp"
 #include "MayaFlux/Kriya/Chain.hpp"
@@ -21,7 +21,6 @@ namespace MayaFlux::Portal::Forma {
 namespace {
 
     using internal::add_row;
-    using internal::opening;
     using Kriya::ChainLanes;
     using Kriya::ChainState;
     using Kriya::PatternState;
@@ -194,48 +193,45 @@ namespace {
             || !routine.described_states().empty();
     }
 
-    /** The tasks to list: those that keep something and are not the lane of another. */
-    std::vector<RoutinePtr> listed_on(const TaskScheduler& scheduler)
-    {
-        auto tasks = scheduler.get_added_tasks();
-        std::vector<const Routine*> lanes;
-        for (const auto& task : tasks) {
-            const auto* sets = task->get_state<ChainLanes>();
-            if (!sets)
-                continue;
-            for (const auto& set : sets->sets) {
-                for (const auto& lane : *set.lanes)
-                    lanes.push_back(lane->routine().get());
-            }
-        }
-        std::erase_if(tasks, [&lanes](const auto& task) { return std::ranges::contains(lanes, task.get()) || !keeps_something(*task); });
-        std::ranges::sort(tasks, {}, &RoutinePtr::get);
-        if (tasks.size() > k_listed_tasks)
-            tasks.resize(k_listed_tasks);
-        return tasks;
-    }
-
-    /** The tree of a task in the list of a scheduler, with the way to a window of its own. */
-    AccessorTree listed_tree(const RoutinePtr& task)
-    {
-        auto tree = routine_tree(task);
-        if (!task)
-            return tree;
-        tree.key = task.get();
-        tree.add(opening(task));
-        if (tree.remake)
-            tree.remake = [weak = std::weak_ptr<Routine>(task)] { return listed_tree(weak.lock()); };
-        return tree;
-    }
-
     std::vector<const void*> shape_of(const TaskScheduler& scheduler)
     {
         std::vector<const void*> out;
-        for (const auto& task : listed_on(scheduler))
+        for (const auto& task : internal::worth_listing(scheduler.get_added_tasks()))
             out.push_back(task.get());
         return out;
     }
 
+}
+
+std::vector<RoutinePtr> internal::worth_listing(std::vector<RoutinePtr> tasks)
+{
+    std::vector<const Routine*> lanes;
+    for (const auto& task : tasks) {
+        const auto* sets = task->get_state<ChainLanes>();
+        if (!sets)
+            continue;
+        for (const auto& set : sets->sets) {
+            for (const auto& lane : *set.lanes)
+                lanes.push_back(lane->routine().get());
+        }
+    }
+    std::erase_if(tasks, [&lanes](const auto& task) { return std::ranges::contains(lanes, task.get()) || !keeps_something(*task); });
+    std::ranges::sort(tasks, {}, &RoutinePtr::get);
+    if (tasks.size() > k_listed_tasks)
+        tasks.resize(k_listed_tasks);
+    return tasks;
+}
+
+AccessorTree internal::listed(const RoutinePtr& task)
+{
+    auto tree = routine_tree(task);
+    if (!task)
+        return tree;
+    tree.key = task.get();
+    tree.add(opening(task));
+    if (tree.remake)
+        tree.remake = [weak = std::weak_ptr<Routine>(task)] { return listed(weak.lock()); };
+    return tree;
 }
 
 Diagram routine_diagram(const RoutinePtr& routine)
@@ -292,8 +288,8 @@ AccessorTree tasks_tree(const std::shared_ptr<TaskScheduler>& scheduler)
         });
     }
 
-    for (const auto& task : listed_on(*scheduler))
-        tree.trees.push_back(listed_tree(task));
+    for (const auto& task : internal::worth_listing(scheduler->get_added_tasks()))
+        tree.trees.push_back(internal::listed(task));
 
     tree.stale = [weak, made_of = shape_of(*scheduler)] {
         const auto held = weak.lock();
