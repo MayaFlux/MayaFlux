@@ -54,8 +54,8 @@ The file holds the weights and the structure of the model. The library reads it 
 
 ```text
 'activations.pt2': 2 of the model's 4 steps cannot run:
-  tanh.default: this operator is not supported (model.py line 14: return torch.tanh(x) + F.hardswish(x + 1.0))
-  hardswish.default: this operator is not supported (model.py line 14: return torch.tanh(x) + F.hardswish(x + 1.0))
+  sin.default: this operator is not supported (model.py line 14: return torch.sin(x) + torch.erf(x + 1.0))
+  erf.default: this operator is not supported (model.py line 14: return torch.sin(x) + torch.erf(x + 1.0))
 ```
 
 ```cpp
@@ -140,11 +140,12 @@ const auto result = second.read(back->graph.outputs().front());
 | | PyTorch |
 |---|---|
 | Layers | `Linear`, `Conv1d` and `Conv2d` with groups, `LSTM` of one layer in one direction and as wide as its input, up to 256 |
-| Attention | `scaled_dot_product_attention` without a mask, and what is built on it, such as `MultiheadAttention` and `TransformerEncoder` |
+| Attention | `scaled_dot_product_attention`, causal, with a mask of true and false or of numbers, or with none, and what is built on it, such as `MultiheadAttention` and `TransformerEncoder` |
 | Normalisation | `LayerNorm`, `GroupNorm`, `BatchNorm`, weight normalisation |
-| Functions | `relu`, `sigmoid`, `gelu`, `softmax`, `log`, `exp` |
-| Arithmetic | `+` and `-` of tensors of one shape, and `+`, `-`, `*` with numbers and with weights |
+| Functions | `relu`, `relu6`, `leaky_relu`, `prelu`, `elu`, `gelu`, `silu`, `hardswish`, `hardsigmoid`, `hardtanh`, `softplus`, `glu`, `sigmoid`, `tanh`, `softmax`, `log`, `exp`, `sqrt`, `rsqrt`, `square`, `pow` by a number, `reciprocal`, `abs`, `clamp` |
+| Arithmetic | `+`, `-`, `*`, `/`, `maximum` and `minimum` of tensors, weights and numbers, broadcast as in PyTorch, and in place |
 | Pooling and size | `max_pool2d`, `adaptive_avg_pool1d` and `adaptive_avg_pool2d` to 1, `mean`, bilinear and nearest `interpolate` by whole factors |
+| Padding | `pad` with a number, `reflect`, `replicate` and `circular`, over any axes |
 | Shape | `view`, `reshape`, `flatten`, `transpose`, `permute`, `squeeze`, `unsqueeze`, `cat`, `chunk`, `split`, slices and single indices |
 
 Everything runs in float32. Weights of another element type are converted.
@@ -430,15 +431,17 @@ All are in `Yantra::TensorKernels`, and their fields are described in `Yantra/In
 | `Lstm` | `[steps, hidden]`, and a state of `[2, hidden]` | input, hidden, and a bias for each, as PyTorch names them | `[steps, hidden]` |
 | `Normalize` | any | scale and shift, as long as the axis, or as what comes before it with `NormAffine::Outer` | the same shape |
 | `Softmax` | any | | the same shape |
-| `AttentionScores` | queries and keys `[..., heads * width, positions]`, and an addition for each key | | `[..., heads, queries, keys]` |
+| `AttentionScores` | queries and keys `[..., heads * width, positions]`, and an addition for each key | | `[..., heads, queries, keys]`. With `causal`, no query sees a key after its own position |
 | `AttentionMix` | scores and values | | `[..., heads * width, queries]` |
 | `DeformAttention` | values, offsets, scores and references | | `[heads * width, queries]` |
 | `Add` | two of one shape | | the same shape |
-| `Map` | any | | `function(scale * x + shift)`, with ReLU, sigmoid, GELU, log or exp |
+| `Combine` | two whose extents agree or are 1, lined up at the last axis | | their sum, difference, product, quotient, larger or smaller |
+| `Map` | any | | `function(scale * x + shift)`, with any `Activation`. Some read `first` and `second`, such as the slope of a leaky ReLU or the bounds of a clamp |
+| `Pad` | any | | one axis made longer at either end: a number, mirrored, held or wrapped around |
 | `Reduce` | any | | sum, mean, largest or smallest along an axis, which is dropped |
 | `Magnitude` | `[batch, 2 * channels, time]`, real half then imaginary | | `[batch, channels, time]` |
 | `MaxPool`, `PixelShuffle`, `Resize` | `[..., channels, height, width]` | | the same order |
-| `Concat`, `Slice` | any | | joined along an axis, or a run of one |
+| `Concat`, `Slice` | any | | joined along an axis, or a run of one. Given a second value, a `Slice` is as long as that value is along `like` |
 | `Constant` | none | one | the weight, as a value |
 | `Columns` | `[rows, columns]` | | chosen columns, gathered at a stride or repeated |
 | `Permute` | up to four axes | | the axes in another order |
