@@ -1325,6 +1325,24 @@ namespace {
             give(node, mapped(input(arguments, "self"), Map { .function = Activation::Elu, .first = static_cast<float>(arguments.number("alpha", 1.0)) }));
         }
 
+        void selu(const ExportedNode& node, Arguments& arguments)
+        {
+            const Held bent = mapped(input(arguments, "self"), Map { .function = Activation::Elu, .first = 1.6732632423543772F });
+            give(node, mapped(bent, Map { .scale = 1.0507009873554805F }));
+        }
+
+        void mish(const ExportedNode& node, Arguments& arguments)
+        {
+            const Held of = live(input(arguments, "self"));
+            give(node, combined(of, mapped(mapped(of, Map { .function = Activation::Softplus }), Map { .function = Activation::Tanh }), Arithmetic::Multiply));
+        }
+
+        void log_sigmoid(const ExportedNode& node, Arguments& arguments)
+        {
+            const Held below = mapped(input(arguments, "self"), Map { .function = Activation::Softplus, .scale = -1.0F });
+            give(node, mapped(below, Map { .scale = -1.0F }));
+        }
+
         void softplus(const ExportedNode& node, Arguments& arguments)
         {
             const auto beta = static_cast<float>(arguments.number("beta", 1.0));
@@ -2486,13 +2504,78 @@ namespace {
 
         void reduce(const ExportedNode& node, Arguments& arguments, const Reduce& layer)
         {
-            if (node.results.size() > 1 && is_read(node.results[1])) {
-                throw Unsupported("where along its axis a value lies is not supported");
-            }
             const Held of = live(input(arguments, "self"));
             arguments.ignore({ "dtype" });
             const Order axes = axes_of(arguments, of);
+            if (node.results.size() > 1) {
+                if (is_read(node.results[1])) {
+                    give(node, dropped(place_along(of, axes, layer.op == Portal::Graphics::KernelOp::Max), axes, arguments), 1);
+                } else {
+                    unmade(node, 1);
+                }
+                if (!is_read(node.results[0])) {
+                    unmade(node, 0);
+                    std::ignore = arguments.flag("keepdim", false);
+                    return;
+                }
+            }
             give(node, dropped(over(of, axes, layer), axes, arguments));
+        }
+
+        void unmade(const ExportedNode& node, size_t result)
+        {
+            m_held[node.results.at(result)] = Held { .missing = "its result was not made" };
+        }
+
+        /** Where the largest or smallest value lies, along one axis or among all elements. */
+        template <bool Most>
+        void place_of_one(const ExportedNode& node, Arguments& arguments)
+        {
+            const Held of = live(input(arguments, "self"));
+            const Order axes = axes_of(arguments, of);
+            give(node, dropped(place_along(of, axes, Most), axes, arguments));
+        }
+
+        /** As above, the axes it is found along with an extent of 1. More than one are all of them. */
+        [[nodiscard]] Held place_along(const Held& of, const Order& axes, bool largest)
+        {
+            if (axes.size() == 1) {
+                return largest_of(rows_along(largest ? of : mapped(of, Map { .scale = -1.0F }), axes.front()), 1, true);
+            }
+            const Held all = arranged(largest ? of : mapped(of, Map { .scale = -1.0F }), counted(of.shape.size()));
+            const Extents lies { { .size = 1 }, joined(all.shape, 0, all.shape.size()) };
+            Held out = made(all, m_model.graph.add(Largest { .keep = 1, .places = true }, { shaped(all, lies) }), { { .size = 1 }, { .size = 1 } });
+            std::ranges::fill(out.shape, Extent { .size = 1 });
+            return out;
+        }
+
+        /** A tensor laid out as rows of one of its axes. */
+        struct Rows {
+            Held of;
+            size_t axis {};
+            Extents lies;
+            Value value;
+        };
+
+        [[nodiscard]] Rows rows_along(Held of, size_t axis)
+        {
+            Order order;
+            std::ranges::copy_if(of.order, std::back_inserter(order), [&](size_t other) { return other != axis; });
+            order.push_back(axis);
+            of = arranged(of, order);
+            const Extents laid = in_order(of.shape, order);
+            Extents lies { joined(laid, 0, laid.size() - 1), laid.back() };
+            const Value value = shaped(of, lies);
+            return { .of = std::move(of), .axis = axis, .lies = std::move(lies), .value = value };
+        }
+
+        /** The largest values of each row, or where they lie. */
+        [[nodiscard]] Held largest_of(const Rows& rows, uint64_t keep, bool places)
+        {
+            const Extent kept { .size = keep };
+            Held out = made(rows.of, m_model.graph.add(Largest { .keep = narrow(keep), .places = places }, { rows.value }), { rows.lies[0], kept });
+            out.shape[rows.axis] = kept;
+            return out;
         }
 
         /** The axes an argument names, all of them when it names none, the last first. */
@@ -2582,27 +2665,18 @@ namespace {
             arguments.ignore({ "sorted" });
             const bool largest = arguments.flag("largest", true);
             const auto keep = arguments.whole("k", 1);
-            Held of = live(input(arguments, "self"));
+            const Held of = live(input(arguments, "self"));
             const size_t axis = axis_of(arguments.whole("dim", -1), of.shape.size());
             if (keep < 1 || std::cmp_greater(keep, largest_most)) {
                 throw Unsupported(std::format("it keeps {} values, and from 1 to {} are supported", keep, largest_most));
             }
-            of = largest ? of : mapped(of, Map { .scale = -1.0F });
-            Order order;
-            std::ranges::copy_if(of.order, std::back_inserter(order), [&](size_t other) { return other != axis; });
-            order.push_back(axis);
-            of = arranged(of, order);
-            const Extents laid = in_order(of.shape, order);
-            const Extents lies { joined(laid, 0, laid.size() - 1), laid.back() };
-            const Value rows = shaped(of, lies);
+            const Rows rows = rows_along(largest ? of : mapped(of, Map { .scale = -1.0F }), axis);
             for (const size_t result : { size_t { 0 }, size_t { 1 } }) {
                 if (!is_read(node.results.at(result))) {
-                    m_held[node.results.at(result)] = Held { .missing = "its result was not made" };
+                    unmade(node, result);
                     continue;
                 }
-                const Extent kept { .size = static_cast<uint64_t>(keep) };
-                Held out = made(of, m_model.graph.add(Largest { .keep = narrow(kept.size), .places = result == 1 }, { rows }), { lies[0], kept });
-                out.shape[axis] = kept;
+                Held out = largest_of(rows, static_cast<uint64_t>(keep), result == 1);
                 give(node, largest || result == 1 ? std::move(out) : mapped(out, Map { .scale = -1.0F }), result);
             }
         }
@@ -3180,6 +3254,17 @@ namespace {
                 { "elu_.default", &T::in_place<&T::elu> },
                 { "leaky_relu.default", &T::leaky_relu },
                 { "leaky_relu_.default", &T::in_place<&T::leaky_relu> },
+                { "selu.default", &T::selu },
+                { "selu_.default", &T::in_place<&T::selu> },
+                { "mish.default", &T::mish },
+                { "mish_.default", &T::in_place<&T::mish> },
+                { "log_sigmoid.default", &T::log_sigmoid },
+                { "sin.default", &T::activate<Activation::Sin> },
+                { "sin_.default", &T::in_place<&T::activate<Activation::Sin>> },
+                { "cos.default", &T::activate<Activation::Cos> },
+                { "cos_.default", &T::in_place<&T::activate<Activation::Cos>> },
+                { "erf.default", &T::activate<Activation::Erf> },
+                { "erf_.default", &T::in_place<&T::activate<Activation::Erf>> },
                 { "softplus.default", &T::softplus },
                 { "prelu.default", &T::prelu },
                 { "glu.default", &T::glu },
@@ -3252,6 +3337,8 @@ namespace {
                 { "sum.dim_IntList", &T::gather<Portal::Graphics::KernelOp::Sum> },
                 { "linalg_vector_norm.default", &T::length_over },
                 { "topk.default", &T::top },
+                { "argmax.default", &T::place_of_one<true> },
+                { "argmin.default", &T::place_of_one<false> },
                 { "grid_sampler.default", &T::grid_sample },
                 { "std.default", &T::variance<true> },
                 { "std.dim", &T::variance<true> },

@@ -278,6 +278,12 @@ namespace {
                 return call("Log", x);
             case KernelOp::Tanh:
                 return bounded_tanh(x);
+            case KernelOp::Sin:
+                return wave(x, 0.0F);
+            case KernelOp::Cos:
+                return wave(x, 1.0F);
+            case KernelOp::Erf:
+                return erf(x);
             case KernelOp::Clip:
                 return call("FMin", call("FMax", x, number(6)), number(7));
             case KernelOp::Pow:
@@ -318,6 +324,57 @@ namespace {
 
         /** tanh, held where it is 1 in a float, since the built-in one may overflow far out. */
         Id bounded_tanh(const Id& x) { return call("Tanh", held_between(x, f(-10.0F), f(10.0F))); }
+
+        /** A polynomial, its coefficients from the highest power down. */
+        Id polynomial(const Id& x, std::span<const float> coefficients)
+        {
+            Id sum = f(coefficients.front());
+            for (const float next : coefficients.subspan(1)) {
+                sum = fadd(fmul(sum, x), f(next));
+            }
+            return sum;
+        }
+
+        /**
+         * sin, or cos a quarter turn on. The built-in ones need not be closer than 2^-11, nor hold past pi. What is left
+         * of x without its quarter turns is exact to 10000. Far out, where floats lie turns apart, it is a number from -1 to 1.
+         */
+        Id wave(const Id& x, float quarters_on)
+        {
+            constexpr std::array sine { -1.9515295891e-4F, 8.3321608736e-3F, -1.6666654611e-1F };
+            constexpr std::array cosine { 2.443315711809948e-5F, -1.388731625493765e-3F, 4.166664568298827e-2F };
+            const Id zero = f(0.0F);
+            const Id turns = call("RoundEven", exact(fmul(x, f(0.63661977236758134F))));
+            Id rest = x;
+            for (const float part_of_turn : { 1.5703125F, 4.837512969970703125e-4F, 7.54978995489188216e-8F }) {
+                rest = exact(fsub(rest, exact(fmul(turns, f(part_of_turn)))));
+            }
+            rest = pick(above(call("FAbs", rest), f(1.0F)), zero, rest);
+            const Id z = fmul(rest, rest);
+            const Id along = fadd(rest, fmul(fmul(rest, z), polynomial(z, sine)));
+            const Id up = fadd(fsub(f(1.0F), fmul(f(0.5F), z)), fmul(fmul(z, z), polynomial(z, cosine)));
+
+            const Id from = fadd(turns, f(quarters_on));
+            const Id quarter = fsub(from, fmul(f(4.0F), call("Floor", fmul(from, f(0.25F)))));
+            const Id odd = fsub(quarter, fmul(f(2.0F), call("Floor", fmul(quarter, f(0.5F)))));
+            const Id size = pick(equal(odd, f(1.0F)), up, along);
+            return pick(at_least(quarter, f(2.0F)), fneg(size), size);
+        }
+
+        Id erf(const Id& x)
+        {
+            constexpr std::array inside { 7.853861353153693e-5F, -8.010193625184903e-4F, 5.188327685732524e-3F, -2.685381193529856e-2F,
+                1.128358514861418e-1F, -3.761262582423300e-1F, 1.128379165726710F };
+            constexpr std::array outside { 2.326819970068386e-2F, -1.387039388740657e-1F, 3.687424674597105e-1F, -5.824733027278666e-1F,
+                6.210004621745983e-1F, -4.944515323274145e-1F, 3.404879937665872e-1F, -2.741127028184656e-1F, 5.638259427386472e-1F };
+            const Id one = f(1.0F);
+            const Id size = call("FAbs", x);
+            const Id far = held_between(size, one, f(4.0F));
+            const Id over = fdiv(one, far);
+            const Id tail = fmul(fmul(call("Exp", fmul(fneg(far), far)), over), polynomial(fmul(over, over), outside));
+            const Id beyond = fsub(one, tail);
+            return pick(at_least(size, one), pick(below(x, f(0.0F)), fneg(beyond), beyond), fmul(x, polynomial(fmul(x, x), inside)));
+        }
 
         Id gelu(const Id& x)
         {

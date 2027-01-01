@@ -32,7 +32,10 @@ enum class Activation : uint8_t {
     Abs,
     Sqrt,
     Power, ///< first is the exponent
-    Clamp ///< first is the least and second the most
+    Clamp, ///< first is the least and second the most
+    Sin, ///< To 1e-7 as far as 10000, to 1e-6 as far as 100000, and of less use past that, as floats lie further apart
+    Cos, ///< As Sin
+    Erf ///< The error function
 };
 
 /**

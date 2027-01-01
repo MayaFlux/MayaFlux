@@ -42,6 +42,9 @@ const uint FN_ABS = 13u;
 const uint FN_SQRT = 14u;
 const uint FN_POWER = 15u;
 const uint FN_CLAMP = 16u;
+const uint FN_SIN = 17u;
+const uint FN_COS = 18u;
+const uint FN_ERF = 19u;
 
 const float INV_SQRT2 = 0.70710678118654752;
 
@@ -64,6 +67,41 @@ float bounded_tanh(float x)
 float softplus(float x)
 {
     return max(x, 0.0) + log(1.0 + exp(-abs(x)));
+}
+
+/** sin, or cos a quarter turn on, by what is left of x without its quarter turns. */
+float wave(float x, float quarters_on)
+{
+    precise const float turns = roundEven(x * 0.63661977236758134);
+    precise float rest = x - turns * 1.5703125;
+    rest = rest - turns * 4.837512969970703125e-4;
+    rest = rest - turns * 7.54978995489188216e-8;
+    rest = abs(rest) > 1.0 ? 0.0 : rest;
+    const float z = rest * rest;
+    const float along = rest + rest * z * ((-1.9515295891e-4 * z + 8.3321608736e-3) * z - 1.6666654611e-1);
+    const float up = (1.0 - 0.5 * z) + z * z * ((2.443315711809948e-5 * z - 1.388731625493765e-3) * z + 4.166664568298827e-2);
+    const float from = turns + quarters_on;
+    const float quarter = from - 4.0 * floor(from * 0.25);
+    const float odd = quarter - 2.0 * floor(quarter * 0.5);
+    const float size = odd == 1.0 ? up : along;
+    return quarter >= 2.0 ? -size : size;
+}
+
+float error_function(float x)
+{
+    const float size = abs(x);
+    if (size >= 1.0) {
+        const float far = clamp(size, 1.0, 4.0);
+        const float over = 1.0 / far;
+        const float w = over * over;
+        const float poly = (((((((2.326819970068386e-2 * w - 1.387039388740657e-1) * w + 3.687424674597105e-1) * w - 5.824733027278666e-1) * w
+            + 6.210004621745983e-1) * w - 4.944515323274145e-1) * w + 3.404879937665872e-1) * w - 2.741127028184656e-1) * w + 5.638259427386472e-1;
+        const float beyond = 1.0 - exp(-far * far) * over * poly;
+        return x < 0.0 ? -beyond : beyond;
+    }
+    const float z = x * x;
+    return x * ((((((7.853861353153693e-5 * z - 8.010193625184903e-4) * z + 5.188327685732524e-3) * z - 2.685381193529856e-2) * z
+        + 1.128358514861418e-1) * z - 3.761262582423300e-1) * z + 1.128379165726710);
 }
 
 /** x to any power: small whole ones by multiplying, and those of a negative x only when they are whole. */
@@ -99,7 +137,8 @@ uint invocation_index()
  * none, 1 ReLU, 2 sigmoid, 3 GELU, 4 natural log, 5 exp, 6 tanh, 7 SiLU,
  * 8 hardswish, 9 ELU of alpha first, 10 leaky ReLU of slope first, 11 softplus
  * of beta first, 12 GELU by its tanh approximation, 13 absolute, 14 square root,
- * 15 the power first, 16 held between first and second. dst may be src when the
+ * 15 the power first, 16 held between first and second, 17 sine, 18 cosine,
+ * 19 the error function. dst may be src when the
  * strides are equal.
  */
 void main()
@@ -144,6 +183,12 @@ void main()
         x = power(x, pc.first);
     else if (pc.function == FN_CLAMP)
         x = min(max(x, pc.first), pc.second);
+    else if (pc.function == FN_SIN)
+        x = wave(x, 0.0);
+    else if (pc.function == FN_COS)
+        x = wave(x, 1.0);
+    else if (pc.function == FN_ERF)
+        x = error_function(x);
 
     pc.dst.v[row * pc.dst_stride + i] = x;
 }

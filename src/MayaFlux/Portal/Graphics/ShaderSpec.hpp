@@ -472,6 +472,7 @@ enum class KernelOp : uint8_t {
     Elu, ///< x above 0, else first * (exp(x) - 1)
     LeakyRelu, ///< x above 0, else first * x
     Softplus, ///< log(1 + exp(first * x)) / first
+    Erf, ///< The error function
 };
 
 /**

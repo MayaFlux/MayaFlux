@@ -65,8 +65,8 @@ A number past the end of the table gives values that are not a number.
 
 ```text
 'activations.pt2': 2 of the model's 4 steps cannot run:
-  sin.default: this operator is not supported (model.py line 14: return torch.sin(x) + torch.erf(x + 1.0))
-  erf.default: this operator is not supported (model.py line 14: return torch.sin(x) + torch.erf(x + 1.0))
+  sinh.default: this operator is not supported (model.py line 14: return torch.sinh(x) + torch.atan(x + 1.0))
+  atan.default: this operator is not supported (model.py line 14: return torch.sinh(x) + torch.atan(x + 1.0))
 ```
 
 ```cpp
@@ -574,7 +574,7 @@ All are in `Yantra::TensorKernels`, and their fields are described in `Yantra/In
 | `DeformAttention` | values, offsets, scores and references | | `[heads * width, queries]` |
 | `Add` | two of one shape | | the same shape |
 | `Combine` | two whose extents agree or are 1, lined up at the last axis | | their sum, difference, product, quotient, larger or smaller, angle, whole quotient and remainder, 1 or 0 for a comparison, or the first with a number put where the second is not 0 |
-| `Map` | any | | `function(scale * x + shift)`, with any `Activation`. Some read `first` and `second`, such as the slope of a leaky ReLU or the bounds of a clamp |
+| `Map` | any | | `function(scale * x + shift)`, with any `Activation`. Some read `first` and `second`, such as the slope of a leaky ReLU or the bounds of a clamp. `Sin` and `Cos` are the same on every device: within 1e-7 as far as 10000 and 1e-6 as far as 100000. Past that floats are too far apart for a turn |
 | `Pad` | any | | one axis made longer at either end: a number, mirrored, held or wrapped around |
 | `Reduce` | any | | sum, mean, largest or smallest along an axis, which is dropped |
 | `Magnitude` | `[batch, 2 * channels, time]`, real half then imaginary | | `[batch, channels, time]` |

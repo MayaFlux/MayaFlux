@@ -53,6 +53,12 @@ namespace {
             return KernelOp::Pow;
         case Activation::Clamp:
             return KernelOp::Clip;
+        case Activation::Sin:
+            return KernelOp::Sin;
+        case Activation::Cos:
+            return KernelOp::Cos;
+        case Activation::Erf:
+            return KernelOp::Erf;
         }
         detail::refuse("Map has no such function");
     }
