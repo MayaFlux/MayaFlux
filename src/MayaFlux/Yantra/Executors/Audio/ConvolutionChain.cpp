@@ -90,17 +90,38 @@ struct ConvolutionChain::Contexts {
         }
     }
 
-    /** Upload real samples padded to points and transform them, giving the buffer the spectrum is in. */
-    Buffer transform(std::span<const double> samples, size_t points, Buffer values, Buffer scratch)
+    /** Upload real samples padded to points and give the stages that transform them. */
+    [[nodiscard]] std::vector<DependencyStage> load(std::span<const double> samples, size_t points, Buffer values, Buffer scratch)
     {
         std::vector<double> interleaved(points * 2, 0.0);
         for (size_t i = 0; i < samples.size(); ++i) {
             interleaved[2 * i] = samples[i];
         }
         upload(values, interleaved);
-        context->record_stages(stockham_stages(
-            pass, points, address(values), address(scratch), address(Twiddle), k_workgroup));
+        return stockham_stages(pass, points, address(values), address(scratch), address(Twiddle), k_workgroup);
+    }
+
+    /** Transform samples, giving the buffer the spectrum is in. */
+    Buffer transform(std::span<const double> samples, size_t points, Buffer values, Buffer scratch)
+    {
+        context->record_stages(load(samples, points, values, scratch));
         return stockham_ends_in_scratch(points) ? scratch : values;
+    }
+
+    /** Transform signal and kernel at the same time, pass beside pass, giving the buffers their spectra are in. */
+    std::pair<Buffer, Buffer> transform_both(std::span<const double> signal, std::span<const double> kernel, size_t points)
+    {
+        auto of_signal = load(signal, points, Signal, SignalScratch);
+        auto of_kernel = load(kernel, points, Kernel, KernelScratch);
+        std::vector<DependencyStage> stages;
+        stages.reserve(of_signal.size() + of_kernel.size());
+        for (size_t i = 0; i < of_signal.size(); ++i) {
+            stages.push_back(std::move(of_signal[i]));
+            stages.push_back(std::move(of_kernel[i]));
+            stages.back().concurrent = true;
+        }
+        context->record_stages(stages);
+        return stockham_ends_in_scratch(points) ? std::pair { SignalScratch, KernelScratch } : std::pair { Signal, Kernel };
     }
 
     /** Multiply two spectra, invert and give the first count real parts over points. */
@@ -164,8 +185,7 @@ std::vector<double> ConvolutionChain::convolve(std::span<const double> src, std:
     auto& c = contexts();
     c.prepare(points);
 
-    const auto kernel = c.transform(ir, points, Contexts::Kernel, Contexts::KernelScratch);
-    const auto signal = c.transform(src, points, Contexts::Signal, Contexts::SignalScratch);
+    const auto [signal, kernel] = c.transform_both(src, ir, points);
     return c.finish(signal, kernel, false, points, src.size());
 }
 
@@ -179,8 +199,7 @@ std::vector<double> ConvolutionChain::cross_correlate(
     auto& c = contexts();
     c.prepare(points);
 
-    const auto kernel = c.transform(tmpl, points, Contexts::Kernel, Contexts::KernelScratch);
-    const auto signal = c.transform(src, points, Contexts::Signal, Contexts::SignalScratch);
+    const auto [signal, kernel] = c.transform_both(src, tmpl, points);
     auto out = c.finish(signal, kernel, true, points, src.size());
 
     if (normalize) {

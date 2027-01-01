@@ -752,8 +752,8 @@ private:
     }
 
     /**
-     * Records one scan per column that ran, each with its own settings. A gated
-     * column reads its gate's scores from the gate column's own buffer.
+     * Records one scan per column that ran, each with its own settings, all at the
+     * same time. A gated column reads its gate's scores from the gate column's own buffer.
      */
     void record_scans(const std::vector<ChannelCall>& calls, const IntervalExtractorConfig& cfg)
     {
@@ -773,6 +773,7 @@ private:
                 m_context->shared_buffer_address(0, binding_of(channel, Runs)),
                 m_context->shared_buffer_address(0, binding_of(channel, Report)),
                 calls[channel].first, calls[channel].count, cfg.flush));
+            stages.back().concurrent = stages.size() > 1;
         }
         if (!stages.empty()) {
             m_context->record_stages(stages);
