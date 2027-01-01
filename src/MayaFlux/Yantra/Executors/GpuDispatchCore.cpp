@@ -479,13 +479,13 @@ GpuChannelResult GpuDispatchCore::dispatch_core_chained_indirect(
     return result;
 }
 
-Portal::Graphics::FenceID GpuDispatchCore::dispatch_core_async(
+Core::TimelinePoint GpuDispatchCore::dispatch_core_async(
     const std::vector<std::vector<double>>& channels,
     const DataStructureInfo& structure_info)
 {
     on_before_gpu_dispatch(channels, structure_info);
     if (!inputs_accepted())
-        return Portal::Graphics::INVALID_FENCE;
+        return {};
     prepare_gpu_inputs(channels, structure_info);
     bind_all_descriptors();
 

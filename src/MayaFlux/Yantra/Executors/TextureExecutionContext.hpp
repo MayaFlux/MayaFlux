@@ -220,26 +220,25 @@ public:
      * @brief Non-blocking dispatch.
      *
      * If the datum's container is a TextureContainer it is uploaded and staged
-     * before submission.  Fence becomes signaled when GPU work completes.
-     * Call collect_result() (SCALAR mode) or retrieve the output Datum via
-     * execute() (CONTAINER mode) once signaled.
+     * before submission. Call collect_result() (SCALAR mode) or
+     * collect_container_result() (CONTAINER mode) once it has completed.
      *
      * @param input DataIO whose container field drives optional image staging.
-     * @return FenceID to poll with CommandRelay::is_fence_signaled.
-     *         INVALID_FENCE with a recording attached: the dispatch is
-     *         appended to it, and collect_result() submits and waits.
+     * @return Point to ask CommandRelay::is_complete about. Empty when nothing was
+     *         submitted, as with a recording attached: the dispatch is appended to
+     *         it, and collect_result() submits and waits.
      */
-    [[nodiscard]] Portal::Graphics::FenceID dispatch_async(const input_type& input)
+    [[nodiscard]] Core::TimelinePoint dispatch_async(const input_type& input)
     {
         if (!ensure_gpu_ready())
-            return Portal::Graphics::INVALID_FENCE;
+            return {};
 
         auto [channels, structure_info] = extract_inputs(input);
         return dispatch_core_async(channels, structure_info);
     }
 
     /**
-     * @brief Collect SSBO readback after a signaled async dispatch.
+     * @brief Collect SSBO readback once an async dispatch has completed.
      *
      * Valid only in SCALAR mode.  Mirrors ShaderExecutionContext::collect_result().
      *
@@ -254,11 +253,11 @@ public:
     }
 
     /**
-     * @brief Collect the output TextureContainer after a signaled async dispatch.
+     * @brief Collect the output TextureContainer once an async dispatch has completed.
      *
      * Valid only in CONTAINER mode. Mirrors collect_result() for SCALAR mode.
-     * Must be called only after CommandRelay::is_fence_signaled returns true
-     * for the FenceID returned by dispatch_async.
+     * Call it once CommandRelay::is_complete is true for the point that
+     * dispatch_async returned.
      *
      * @return DataIO with container field holding the output TextureContainer,
      *         or empty DataIO on failure.

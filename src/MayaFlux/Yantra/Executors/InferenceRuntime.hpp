@@ -68,13 +68,13 @@ public:
     void submit(size_t count)
     {
         m_outstanding = Outstanding { .count = count,
-            .fence = count > 0 ? m_recording->submit() : Portal::Graphics::INVALID_FENCE };
+            .point = count > 0 ? m_recording->submit() : Core::TimelinePoint {} };
     }
 
     /** @brief True when nothing is outstanding or the submission has completed. Never waits. */
     [[nodiscard]] bool ready() const
     {
-        return !m_outstanding || m_recording->is_complete(m_outstanding->fence);
+        return !m_outstanding || m_recording->is_complete(m_outstanding->point);
     }
 
     /**
@@ -103,7 +103,7 @@ public:
 private:
     struct Outstanding {
         size_t count { 0 };
-        Portal::Graphics::FenceID fence { Portal::Graphics::INVALID_FENCE };
+        Core::TimelinePoint point;
     };
 
     std::string m_name;

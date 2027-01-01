@@ -359,7 +359,7 @@ private:
         return input;
     }
 
-    [[nodiscard]] static bool fence_signaled(Portal::Graphics::FenceID fence);
+    [[nodiscard]] static bool has_completed(Core::TimelinePoint point);
 
     template <typename Handler, typename Result>
     static void hand(Handler& handler, Result&& result, const Delivery& heard)
@@ -450,14 +450,14 @@ private:
                 return true;
             };
         } else if constexpr (DispatchableConsumer<C>) {
-            auto fence = std::make_shared<Portal::Graphics::FenceID>(Portal::Graphics::INVALID_FENCE);
-            out.begin = [consumer, fence, given](const Delivery& heard) {
+            const auto pending = std::make_shared<Core::TimelinePoint>();
+            out.begin = [consumer, pending, given](const Delivery& heard) {
                 *given = heard;
-                *fence = consumer->dispatch_async(input_of<Input>(heard));
-                return *fence != Portal::Graphics::INVALID_FENCE;
+                *pending = consumer->dispatch_async(input_of<Input>(heard));
+                return static_cast<bool>(*pending);
             };
-            out.finish = [consumer, fence, given, handler]() mutable {
-                if (!fence_signaled(*fence)) {
+            out.finish = [consumer, pending, given, handler]() mutable {
+                if (!has_completed(*pending)) {
                     return false;
                 }
                 hand(handler, consumer->collect_result(), *given);

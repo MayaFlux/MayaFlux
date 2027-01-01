@@ -220,10 +220,9 @@ void CommandRelay::Recording::submit_batch(
         auto& relay = get_command_relay();
         if (commands.empty()) {
             state = k_nothing_to_run;
-        } else if (const auto fence = relay.submit_async(commands); fence != INVALID_FENCE) {
-            state = pack(relay.fence_point(fence));
+        } else if (const auto point = relay.submit_async(commands)) {
+            state = pack(point);
             m_point.store(state, std::memory_order_release);
-            relay.release_fence(m_last.exchange(fence, std::memory_order_acq_rel));
         } else {
             relay.retire_after_submit(commands);
             MF_ERROR(Journal::Component::Portal, Journal::Context::API,
@@ -256,7 +255,7 @@ bool CommandRelay::Recording::submit_pieces()
     });
 }
 
-FenceID CommandRelay::Recording::submit()
+Core::TimelinePoint CommandRelay::Recording::submit()
 {
     close_command();
     if (!submit_pieces()) {
@@ -265,14 +264,12 @@ FenceID CommandRelay::Recording::submit()
         submit_pieces();
         static_cast<void>(last->settled());
     }
-    return m_last.load(std::memory_order_acquire);
+    return unpack(m_point.load(std::memory_order_acquire));
 }
 
-bool CommandRelay::Recording::is_complete(FenceID fence)
+bool CommandRelay::Recording::is_complete(Core::TimelinePoint point) const
 {
-    if (fence == INVALID_FENCE || m_last.load(std::memory_order_acquire) == INVALID_FENCE)
-        return true;
-    return get_command_relay().is_complete(unpack(m_point.load(std::memory_order_acquire)));
+    return get_command_relay().is_complete(point);
 }
 
 bool CommandRelay::Recording::is_complete(const Piece& piece) const
@@ -287,14 +284,7 @@ bool CommandRelay::Recording::is_complete(const Piece& piece) const
 
 void CommandRelay::Recording::wait()
 {
-    auto fence = submit();
-    if (fence == INVALID_FENCE)
-        return;
-
-    auto& relay = get_command_relay();
-    relay.wait_for(unpack(m_point.load(std::memory_order_acquire)));
-    if (m_last.compare_exchange_strong(fence, INVALID_FENCE, std::memory_order_acq_rel))
-        relay.release_fence(fence);
+    get_command_relay().wait_for(submit());
 }
 
 bool CommandRelay::Recording::start(const Piece& piece)

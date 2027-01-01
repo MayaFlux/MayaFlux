@@ -30,6 +30,7 @@ struct TimelinePoint {
     uint64_t value {};
 
     [[nodiscard]] explicit operator bool() const { return value != 0; }
+    [[nodiscard]] bool operator==(const TimelinePoint&) const = default;
 };
 
 /**

@@ -489,17 +489,16 @@ public:
     /** @brief True while an asynchronous submission is outstanding. */
     [[nodiscard]] bool is_dispatch_pending() const
     {
-        return m_pending_fence != Portal::Graphics::INVALID_FENCE;
+        return static_cast<bool>(m_pending);
     }
 
     /**
      * @brief Resolve an outstanding asynchronous submission.
-     * @param block True to wait for the fence, false to return immediately
-     *        when it is not yet signaled.
+     * @param block True to wait for it, false to return immediately when it
+     *        has not completed.
      * @return True if a submission was resolved by this call.
      *
-     * On resolution invokes on_dispatch_complete, then release_fence, which
-     * also frees the associated command buffer. Invoked with block=false at
+     * On resolution invokes on_dispatch_complete. Invoked with block=false at
      * the top of processing_function and with block=true from cleanup.
      */
     bool resolve_pending_dispatch(bool block);
@@ -648,10 +647,10 @@ protected:
      * @param buffer Buffer being processed. Retained until resolution when
      *        deferred, so on_dispatch_complete receives the same instance.
      *
-     * Deferred submission calls submit_async and stores the fence; a failed
+     * Deferred submission calls submit_async and stores its point; a failed
      * submission falls back to leaving nothing pending. Otherwise the
      * dispatch calls submit_and_wait when waits_on_submit() is true, and
-     * submits without waiting and retires the command buffer when it is false.
+     * submits without waiting when it is false.
      */
     void submit_recorded(Portal::Graphics::CommandBufferID cmd_id, const std::shared_ptr<VKBuffer>& buffer);
 
@@ -680,7 +679,7 @@ protected:
     std::shared_ptr<VKBuffer> m_last_processed_buffer;
 
     bool m_deferred_submission {}; ///< False submits synchronously, preserving pre-existing behaviour.
-    Portal::Graphics::FenceID m_pending_fence { Portal::Graphics::INVALID_FENCE }; ///< Outstanding async submission, if any.
+    Core::TimelinePoint m_pending; ///< Outstanding async submission, if any.
     std::shared_ptr<VKBuffer> m_pending_buffer; ///< Buffer retained for the outstanding submission.
 
     std::vector<uint8_t> m_push_constant_data;

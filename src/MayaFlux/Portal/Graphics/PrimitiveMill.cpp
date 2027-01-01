@@ -668,37 +668,12 @@ bool PrimitiveMill::ensure_buffers(
         && m_prefix_arena && m_prefix_arena->is_initialized();
 }
 
-void PrimitiveMill::collect_completed()
-{
-    auto& relay = get_command_relay();
-
-    size_t done = 0;
-    while (done < m_in_flight.size() && relay.is_fence_signaled(m_in_flight[done])) {
-        relay.release_fence(m_in_flight[done]);
-        ++done;
-    }
-    m_in_flight.erase(m_in_flight.begin(), m_in_flight.begin() + static_cast<std::ptrdiff_t>(done));
-}
-
-void PrimitiveMill::resolve_pending()
-{
-    auto& relay = get_command_relay();
-
-    for (const FenceID fence : m_in_flight) {
-        relay.wait_for_fence(fence);
-        relay.release_fence(fence);
-    }
-    m_in_flight.clear();
-}
-
 uint32_t PrimitiveMill::mill(
     const std::shared_ptr<VKBuffer>& source,
     std::span<const DrawRun> runs,
     const MillView& view,
     std::optional<Kakshya::VertexLayout> layout)
 {
-    collect_completed();
-
     m_milled_count = 0;
 
     if (!source || runs.empty()) {
@@ -866,14 +841,14 @@ uint32_t PrimitiveMill::mill(
             vk::PipelineStageFlagBits2::eVertexShader);
     }
 
-    const FenceID fence = relay.submit_async(cmd_id);
-    if (fence == INVALID_FENCE) {
+    const auto point = relay.submit_async(cmd_id);
+    if (!point) {
         MF_RT_ERROR(Journal::Component::Portal, Journal::Context::Rendering,
             "PrimitiveMill: dispatch submission failed");
         return 0;
     }
 
-    m_in_flight.push_back(fence);
+    m_latest = point;
 
     m_milled_count = total;
 
@@ -885,7 +860,7 @@ uint32_t PrimitiveMill::mill(
 
 void PrimitiveMill::release()
 {
-    resolve_pending();
+    get_command_relay().wait_for(std::exchange(m_latest, {}));
 
     auto& foundry = get_shader_foundry();
     auto& press = get_compute_press();

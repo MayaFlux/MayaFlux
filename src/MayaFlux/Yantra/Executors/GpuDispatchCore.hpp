@@ -504,17 +504,16 @@ protected:
      *
      * Performs the full setup (on_before_gpu_dispatch, prepare_gpu_inputs,
      * bind_all_descriptors) then calls GpuResourceManager::dispatch_async.
-     * Returns immediately with a FenceID. The caller must poll
-     * CommandRelay::is_fence_signaled on the returned ID, and once
-     * signaled call readback_primary / readback_aux to collect results.
+     * Returns immediately with the point the dispatch completes at. Once
+     * CommandRelay::is_complete says it has, readback_primary and readback_aux
+     * collect the results.
      *
      * @param channels       Extracted double channels from the input Datum.
      * @param structure_info Dimension/modality metadata from OperationHelper.
-     * @return FenceID to poll. INVALID_FENCE if dispatch fails, and always
-     *         with a recording attached, which holds the dispatch until it
-     *         is submitted.
+     * @return Point to follow. Empty if dispatch fails, and always with a
+     *         recording attached, which holds the dispatch until it is submitted.
      */
-    [[nodiscard]] Portal::Graphics::FenceID dispatch_core_async(
+    [[nodiscard]] Core::TimelinePoint dispatch_core_async(
         const std::vector<std::vector<double>>& channels,
         const DataStructureInfo& structure_info);
 

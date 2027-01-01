@@ -255,7 +255,7 @@ public:
      * Given once, by whoever owns the recording, before the first dispatch.
      * While attached:
      * - dispatch_async, record_stage and the batched dispatches append to the
-     *   recording and return INVALID_FENCE where a fence is returned;
+     *   recording, and dispatch_async returns an empty point;
      * - dispatch appends, then submits and waits;
      * - uploads and fills are recorded in order with the dispatches;
      * - downloads submit and wait for the recording before reading;
@@ -411,18 +411,17 @@ public:
      * @brief Submit a compute dispatch without blocking.
      *
      * Records the same command sequence as dispatch() but submits via
-     * CommandRelay::submit_async instead of submit_and_wait. Returns a
-     * FenceID immediately. Readback must be deferred until
-     * CommandRelay::is_fence_signaled returns true for the returned ID.
+     * CommandRelay::submit_async instead of submit_and_wait. Read back once
+     * CommandRelay::is_complete is true for the returned point.
      *
      * @param key                Pipeline unit to dispatch.
      * @param groups             Workgroup counts {x, y, z}.
      * @param push_constant_data Pointer to push constant bytes, or nullptr.
      * @param push_constant_size Byte count of push constant data.
-     * @return FenceID to poll with CommandRelay::is_fence_signaled.
-     *         Returns INVALID_FENCE if not ready or submission fails.
+     * @return Point the dispatch completes at. Empty if the submission fails or a
+     *         recording is attached.
      */
-    [[nodiscard]] Portal::Graphics::FenceID dispatch_async(const std::string& key,
+    [[nodiscard]] Core::TimelinePoint dispatch_async(const std::string& key,
         const std::array<uint32_t, 3>& groups,
         const uint8_t* push_constant_data,
         size_t push_constant_size);

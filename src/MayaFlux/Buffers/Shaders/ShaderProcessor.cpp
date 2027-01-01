@@ -564,19 +564,13 @@ bool ShaderProcessor::resolve_pending_dispatch(bool block)
     auto& relay = Portal::Graphics::get_command_relay();
 
     if (block) {
-        relay.wait_for_fence(m_pending_fence);
-    } else if (!relay.is_fence_signaled(m_pending_fence)) {
+        relay.wait_for(m_pending);
+    } else if (!relay.is_complete(m_pending)) {
         return false;
     }
 
-    const auto fence = m_pending_fence;
-    auto buffer = m_pending_buffer;
-
-    m_pending_fence = Portal::Graphics::INVALID_FENCE;
-    m_pending_buffer.reset();
-
-    on_dispatch_complete(buffer);
-    relay.release_fence(fence);
+    m_pending = {};
+    on_dispatch_complete(std::exchange(m_pending_buffer, nullptr));
 
     return true;
 }
@@ -591,8 +585,7 @@ void ShaderProcessor::submit_recorded(
         if (waits_on_submit()) {
             relay.submit_and_wait(cmd_id);
         } else {
-            const auto fence = relay.submit_async(cmd_id);
-            if (const auto point = relay.fence_point(fence)) {
+            if (const auto point = relay.submit_async(cmd_id)) {
                 if (buffer) {
                     buffer->note_use(point.timeline, point.value);
                 }
@@ -600,16 +593,15 @@ void ShaderProcessor::submit_recorded(
                     bound->note_use(point.timeline, point.value);
                 }
             }
-            relay.release_fence(fence);
         }
         return;
     }
 
-    m_pending_fence = relay.submit_async(cmd_id);
+    m_pending = relay.submit_async(cmd_id);
 
-    if (m_pending_fence == Portal::Graphics::INVALID_FENCE) {
+    if (!m_pending) {
         MF_ERROR(Journal::Component::Buffers, Journal::Context::BufferProcessing,
-            "Deferred submission failed, no fence returned");
+            "Deferred submission failed");
         return;
     }
 

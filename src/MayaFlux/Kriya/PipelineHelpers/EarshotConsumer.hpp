@@ -1,7 +1,7 @@
 #pragma once
 
+#include "MayaFlux/Core/Backends/Graphics/Vulkan/VKTimeline.hpp"
 #include "MayaFlux/Kakshya/Region/RegionGroup.hpp"
-#include "MayaFlux/Portal/Graphics/ShaderUtils.hpp"
 #include "MayaFlux/Yantra/Data/DataIO.hpp"
 
 /**
@@ -79,10 +79,10 @@ concept SubmittableConsumer = requires(C& c, const heard_input_t<C>& in) {
     { c.collect().has_value() } -> std::convertible_to<bool>;
 };
 
-/** @brief Compute context dispatched with a fence, as ShaderExecutionContext is. */
+/** @brief Compute context whose dispatch gives the point it completes at, as ShaderExecutionContext is. */
 template <typename C>
 concept DispatchableConsumer = !SubmittableConsumer<C> && requires(C& c, const heard_input_t<C>& in) {
-    { c.dispatch_async(in) } -> std::convertible_to<Portal::Graphics::FenceID>;
+    { c.dispatch_async(in) } -> std::convertible_to<Core::TimelinePoint>;
     c.collect_result();
 };
 

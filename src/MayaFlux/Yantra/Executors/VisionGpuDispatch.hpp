@@ -245,18 +245,17 @@ struct MAYAFLUX_API VisionGpuContexts {
     /**
      * @brief Outstanding work at a deferred step, and the point to resume.
      *
-     * fence is INVALID_FENCE when nothing is outstanding. It is the
-     * recording's own fence for the submission made at the deferred step, so
-     * it is polled and never released here. While live, run polls it and
-     * does nothing else. The working image, geometry, and
+     * point is the submission made at the deferred step, and empty when nothing
+     * is outstanding. Until it has completed, run asks for it and does nothing
+     * else. The working image, geometry, and
      * partial result the resumed sequence needs are already in pass, which
      * is not reset while a suspension is active.
      */
     struct Suspension {
-        Portal::Graphics::FenceID fence { Portal::Graphics::INVALID_FENCE };
+        Core::TimelinePoint point;
 
         /**
-         * @brief Work to run once the fence has signaled, before the walk
+         * @brief Work to run once the submission has completed, before the walk
          *        resumes. Empty for steps that need none.
          *
          * Lets a deferred step read back or commit state on completion
@@ -266,7 +265,7 @@ struct MAYAFLUX_API VisionGpuContexts {
 
         [[nodiscard]] bool is_active() const
         {
-            return fence != Portal::Graphics::INVALID_FENCE;
+            return static_cast<bool>(point);
         }
     };
 

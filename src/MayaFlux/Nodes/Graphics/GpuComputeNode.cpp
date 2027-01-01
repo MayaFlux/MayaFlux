@@ -27,14 +27,13 @@ void GpuComputeNode::compute_frame()
 {
     auto& relay = Portal::Graphics::get_command_relay();
 
-    if (m_pending_fence != Portal::Graphics::INVALID_FENCE) {
-        if (!relay.is_fence_signaled(m_pending_fence))
+    if (m_pending) {
+        if (!relay.is_complete(m_pending))
             return;
 
         const auto result = m_executor->collect_result();
 
-        relay.release_fence(m_pending_fence);
-        m_pending_fence = Portal::Graphics::INVALID_FENCE;
+        m_pending = {};
         m_ready = true;
 
         m_last_result = result;
@@ -53,11 +52,11 @@ void GpuComputeNode::compute_frame()
     m_ready = false;
 
     Yantra::Datum<std::vector<Kakshya::DataVariant>> input;
-    m_pending_fence = m_executor->dispatch_async(input);
+    m_pending = m_executor->dispatch_async(input);
 
-    if (m_pending_fence == Portal::Graphics::INVALID_FENCE) {
+    if (!m_pending) {
         MF_ERROR(Journal::Component::Nodes, Journal::Context::NodeProcessing,
-            "GpuComputeNode: dispatch_async returned INVALID_FENCE");
+            "GpuComputeNode: the dispatch was not submitted");
         m_dirty = true;
     }
 }

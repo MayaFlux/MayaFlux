@@ -58,12 +58,7 @@ void AudioContextProcessor::drain()
 {
     auto& relay = Portal::Graphics::get_command_relay();
     for (auto& slot : m_slots) {
-        if (slot.fence == Portal::Graphics::INVALID_FENCE) {
-            continue;
-        }
-        relay.wait_for_fence(slot.fence);
-        relay.release_fence(slot.fence);
-        slot.fence = Portal::Graphics::INVALID_FENCE;
+        relay.wait_for(std::exchange(slot.pending, {}));
     }
 }
 
@@ -77,9 +72,9 @@ void AudioContextProcessor::submit(Slot& slot, uint64_t sequence, std::span<cons
     }
 
     slot.sequence = sequence;
-    slot.fence = slot.context->dispatch_async(Yantra::Datum<std::vector<Kakshya::DataVariant>> {});
+    slot.pending = slot.context->dispatch_async(Yantra::Datum<std::vector<Kakshya::DataVariant>> {});
 
-    if (slot.fence == Portal::Graphics::INVALID_FENCE) {
+    if (!slot.pending) {
         MF_RT_ERROR(Journal::Component::Buffers, Journal::Context::BufferProcessing,
             "AudioContextProcessor dispatch {} did not run", sequence);
     }
@@ -108,12 +103,11 @@ void AudioContextProcessor::processing_function(const std::shared_ptr<Buffer>& b
     std::vector<double> delivered;
     bool busy = false;
 
-    if (slot.fence != Portal::Graphics::INVALID_FENCE) {
+    if (slot.pending) {
         auto& relay = Portal::Graphics::get_command_relay();
-        if (relay.is_fence_signaled(slot.fence)) {
+        if (relay.is_complete(slot.pending)) {
             const auto result = slot.context->collect_result();
-            relay.release_fence(slot.fence);
-            slot.fence = Portal::Graphics::INVALID_FENCE;
+            slot.pending = {};
             if (due && slot.sequence == expected) {
                 delivered = slot.context->decode_primary(result);
             }

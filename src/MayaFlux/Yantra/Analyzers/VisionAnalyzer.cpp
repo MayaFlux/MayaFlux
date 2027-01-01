@@ -576,10 +576,9 @@ Kinesis::Vision::FieldSample VisionAnalyzer::sample_full_frame(
     m_gradient_sample_ctx->set_output_size(2, 3 * sizeof(glm::vec4));
     m_gradient_sample_ctx->set_output_dimensions(1, 1);
 
-    const auto fence = m_gradient_sample_ctx->dispatch_async({});
+    const auto point = m_gradient_sample_ctx->dispatch_async({});
     m_gradient_sample_ctx->clear_output_dimensions();
-    relay.wait_for_fence(fence);
-    relay.release_fence(fence);
+    relay.wait_for(point);
 
     const auto gpu_result = m_gradient_sample_ctx->collect_result();
 
@@ -622,10 +621,9 @@ std::array<uint32_t, 256> VisionAnalyzer::compute_histogram(
     m_histogram_ctx->set_output_dimensions(w, h);
 
     auto& relay = Portal::Graphics::get_command_relay();
-    const auto fence = m_histogram_ctx->dispatch_async({});
+    const auto point = m_histogram_ctx->dispatch_async({});
     m_histogram_ctx->clear_output_dimensions();
-    relay.wait_for_fence(fence);
-    relay.release_fence(fence);
+    relay.wait_for(point);
 
     std::array<uint32_t, 256> histogram {};
     m_histogram_ctx->download_shared(0, 3, histogram.data(), sizeof(histogram));

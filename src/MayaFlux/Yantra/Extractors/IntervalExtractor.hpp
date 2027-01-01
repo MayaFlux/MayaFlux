@@ -311,7 +311,7 @@ public:
             const auto& cfg = this->template config<IntervalExtractorConfig>();
             [[maybe_unused]] auto [numeric_data, info] = OperationHelper::extract_structured_double(const_cast<input_type&>(data));
             auto calls = record_all(numeric_data, cfg);
-            m_outstanding = Outstanding { .calls = std::move(calls), .config = cfg, .fence = m_recording->submit() };
+            m_outstanding = Outstanding { .calls = std::move(calls), .config = cfg, .point = m_recording->submit() };
             return true;
         } catch (const std::exception& e) {
             MF_ERROR(Journal::Component::Yantra, Journal::Context::ComputeMatrix, "Interval submit failed: {}", e.what());
@@ -383,7 +383,7 @@ public:
         try {
             const auto& cfg = this->template config<IntervalExtractorConfig>();
             auto calls = record_resident(counts, cfg);
-            m_outstanding = Outstanding { .calls = std::move(calls), .config = cfg, .fence = m_recording->submit() };
+            m_outstanding = Outstanding { .calls = std::move(calls), .config = cfg, .point = m_recording->submit() };
             return true;
         } catch (const std::exception& e) {
             MF_ERROR(Journal::Component::Yantra, Journal::Context::ComputeMatrix, "Interval submit failed: {}", e.what());
@@ -427,7 +427,7 @@ public:
      */
     [[nodiscard]] bool ready() const
     {
-        return !m_outstanding || m_recording->is_complete(m_outstanding->fence);
+        return !m_outstanding || m_recording->is_complete(m_outstanding->point);
     }
 
     /**
@@ -565,7 +565,7 @@ private:
     struct Outstanding {
         std::vector<ChannelCall> calls;
         IntervalExtractorConfig config;
-        Portal::Graphics::FenceID fence { Portal::Graphics::INVALID_FENCE };
+        Core::TimelinePoint point;
     };
 
     [[nodiscard]] static size_t binding_of(size_t channel, Slot slot)

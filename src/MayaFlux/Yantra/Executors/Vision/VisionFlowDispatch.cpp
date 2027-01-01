@@ -53,7 +53,7 @@ namespace {
      * @brief Read the flow meta words the GPU finished writing: the live track
      *        count in [0] and the frame change energy in [1].
      *
-     * One sixteen byte host read after the fence. Zeros, without a read, when
+     * One sixteen byte host read after the submission has completed. Zeros, without a read, when
      * there is no previous frame, since nothing was tracked or compared.
      */
     std::array<uint32_t, 4> read_flow_meta(VisionGpuContexts& contexts)
@@ -494,7 +494,7 @@ bool VisionGpuExecutor::op_track_keypoints(VisionGpuContexts& contexts, const Vi
     state.host_pending = p.host_tracks;
 
     if (step.deferred) {
-        contexts.suspended.fence = contexts.recording->submit();
+        contexts.suspended.point = contexts.recording->submit();
         contexts.suspended.finalize = [](VisionGpuContexts& c) { finish_track(c); };
         return true;
     }
@@ -696,7 +696,7 @@ bool VisionGpuExecutor::op_dense_flow(VisionGpuContexts& contexts, const VisionS
 
     if (step.deferred) {
         state.dense_pending.reset();
-        contexts.suspended.fence = contexts.recording->submit();
+        contexts.suspended.point = contexts.recording->submit();
         contexts.suspended.finalize = [out_parity, visualize = p.visualize, dense](VisionGpuContexts& c) {
             finish_dense(c, out_parity, visualize, dense);
         };

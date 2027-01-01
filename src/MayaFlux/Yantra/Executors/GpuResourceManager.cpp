@@ -1016,7 +1016,7 @@ void GpuResourceManager::hand_over_shared(uint32_t set, size_t binding_index, Gp
         vk::PipelineStageFlagBits2::eComputeShader, vk::PipelineStageFlagBits2::eNone,
         from_family, to_family);
 
-    relay.wait_on(to, relay.fence_point(m_recording->submit()), vk::PipelineStageFlagBits2::eComputeShader);
+    relay.wait_on(to, m_recording->submit(), vk::PipelineStageFlagBits2::eComputeShader);
 
     relay.buffer_barrier(to, buffer,
         vk::AccessFlagBits2::eNone, vk::AccessFlagBits2::eShaderRead,
@@ -1299,7 +1299,7 @@ void GpuResourceManager::dispatch_batched_indirect(const std::string& key,
     }
 }
 
-Portal::Graphics::FenceID GpuResourceManager::dispatch_async(const std::string& key,
+Core::TimelinePoint GpuResourceManager::dispatch_async(const std::string& key,
     const std::array<uint32_t, 3>& groups,
     const uint8_t* push_constant_data,
     size_t push_constant_size)
@@ -1309,7 +1309,7 @@ Portal::Graphics::FenceID GpuResourceManager::dispatch_async(const std::string& 
     record_unit(cmd_id, unit, groups, push_constant_data, push_constant_size);
 
     if (m_recording)
-        return Portal::Graphics::INVALID_FENCE;
+        return {};
 
     GpuDispatchRecorder::record_closing_barrier(cmd_id);
     return Portal::Graphics::get_command_relay().submit_async(cmd_id);

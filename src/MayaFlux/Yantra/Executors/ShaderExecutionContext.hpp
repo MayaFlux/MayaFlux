@@ -337,20 +337,19 @@ public:
     }
 
     /**
-     * @brief Dispatch asynchronously and return a fence for polling.
+     * @brief Dispatch without waiting, and return the point it completes at.
      *
      * Equivalent to calling extract_inputs then dispatch_core_async.
-     * The fence becomes signaled when the GPU work completes. Call
-     * collect_result() once signaled to obtain the GpuChannelResult.
+     * Call collect_result() once it has completed. Nothing has to be released.
      *
      * @param input Input Datum. Channels are extracted before submission.
-     * @return FenceID to poll with CommandRelay::is_fence_signaled.
-     *         Returns INVALID_FENCE if GPU initialisation fails.
+     * @return Point to ask CommandRelay::is_complete about. Empty when nothing was
+     *         submitted: GPU initialisation failed, or a recording is attached.
      */
-    [[nodiscard]] Portal::Graphics::FenceID dispatch_async(const input_type& input)
+    [[nodiscard]] Core::TimelinePoint dispatch_async(const input_type& input)
     {
         if (!this->ensure_gpu_ready())
-            return Portal::Graphics::INVALID_FENCE;
+            return {};
 
         auto [channels, structure_info] = this->extract_inputs(input);
         return this->dispatch_core_async(channels, structure_info);
@@ -359,8 +358,8 @@ public:
     /**
      * @brief Collect the result of the last async dispatch.
      *
-     * Must be called only after CommandRelay::is_fence_signaled returns
-     * true for the FenceID returned by dispatch_async. Calls readback_primary
+     * Call it once CommandRelay::is_complete is true for the point that
+     * dispatch_async returned. Calls readback_primary
      * and readback_aux using the element count cached by dispatch_core_async.
      *
      * @return GpuChannelResult with primary float data and aux buffers.

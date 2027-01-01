@@ -83,16 +83,12 @@ struct GpuBufferHandle {
 using ShaderID = uint64_t;
 using DescriptorSetID = uint64_t;
 using CommandBufferID = uint64_t;
-using FenceID = uint64_t;
-using SemaphoreID = uint64_t;
 using RenderPipelineID = uint64_t;
 using FramebufferID = uint64_t;
 
 constexpr ShaderID INVALID_SHADER = 0;
 constexpr DescriptorSetID INVALID_DESCRIPTOR_SET = 0;
 constexpr CommandBufferID INVALID_COMMAND_BUFFER = 0;
-constexpr FenceID INVALID_FENCE = 0;
-constexpr SemaphoreID INVALID_SEMAPHORE = 0;
 constexpr RenderPipelineID INVALID_RENDER_PIPELINE = 0;
 constexpr FramebufferID INVALID_FRAMEBUFFER = 0;
 

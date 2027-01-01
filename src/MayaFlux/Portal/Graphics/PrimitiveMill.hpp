@@ -172,10 +172,9 @@ public:
      * @return Vertices written, or 0 when there was nothing to mill or the
      *         source could not be used.
      *
-     * Does not wait on its own dispatch. It resolves the previous call's
-     * submission, submits this one and returns. output() can be recorded
-     * against immediately, but it is not valid to read from the host until a
-     * later mill() or release() has resolved the fence.
+     * Does not wait on its own dispatch. output() can be recorded against
+     * immediately, but the host may read it only once the work submitted so far
+     * has completed.
      *
      * Runs on the graphics queue, so a draw submitted afterwards is ordered
      * after the write. The destination grows to fit and never shrinks.
@@ -234,21 +233,6 @@ private:
         uint32_t total,
         size_t run_count);
 
-    /**
-     * @brief Reclaim every dispatch that has finished, without waiting.
-     *
-     * Releases each finished fence and its command buffer. The run and prefix
-     * slots a dispatch read are freed when its command buffer completes.
-     */
-    void collect_completed();
-
-    /**
-     * @brief Wait on and reclaim every outstanding dispatch.
-     *
-     * For teardown, where the pipeline and shader are about to be destroyed.
-     */
-    void resolve_pending();
-
     MillSpec m_spec;
 
     ShaderID m_shader { INVALID_SHADER };
@@ -273,8 +257,8 @@ private:
     uint32_t m_milled_count { 0 };
     uint32_t m_output_capacity { 0 };
 
-    /// Dispatches submitted and not yet observed complete, oldest first.
-    std::vector<FenceID> m_in_flight;
+    /// Latest dispatch. All of them go to one queue, so it completes last.
+    Core::TimelinePoint m_latest;
 };
 
 } // namespace MayaFlux::Portal::Graphics

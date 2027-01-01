@@ -85,8 +85,6 @@ void CommandRelay::shutdown()
         free_all_command_buffers();
     }
 
-    cleanup_sync_objects();
-
     m_finished_timestamps.reset();
     m_backend = nullptr;
 
@@ -282,17 +280,13 @@ void CommandRelay::hold_image(CommandBufferID cmd_id, const std::shared_ptr<Core
     }
 }
 
-Core::TimelinePoint CommandRelay::submit_state(
-    const CommandBufferState& state,
-    std::span<const vk::SemaphoreSubmitInfo> signals)
+Core::TimelinePoint CommandRelay::submit_state(const CommandBufferState& state)
 {
     const CommandBufferState* const states[] = { &state };
-    return submit_states(states, signals);
+    return submit_states(states);
 }
 
-Core::TimelinePoint CommandRelay::submit_states(
-    std::span<const CommandBufferState* const> states,
-    std::span<const vk::SemaphoreSubmitInfo> signals)
+Core::TimelinePoint CommandRelay::submit_states(std::span<const CommandBufferState* const> states)
 {
     vk::Queue queue;
     switch (states.front()->type) {
@@ -325,7 +319,7 @@ Core::TimelinePoint CommandRelay::submit_states(
     }
 
     auto& cmd_manager = m_backend->get_command_manager();
-    const Core::TimelinePoint point = cmd_manager.submit(queue, commands, waits, signals);
+    const Core::TimelinePoint point = cmd_manager.submit(queue, commands, waits);
     if (!std::ranges::all_of(states, [](const auto* state) { return state->host_consumed; })) {
         cmd_manager.note_produced(point);
     }
@@ -382,6 +376,42 @@ void CommandRelay::collect_retired_commands()
         [this](RetiredCommand& retired) { release_command(retired.cmd_id); });
 }
 
+void CommandRelay::retire_holds(CommandBufferState& state, Core::TimelinePoint point)
+{
+    auto& cmd_manager = m_backend->get_command_manager();
+    if (!state.holds.empty()) {
+        cmd_manager.retire_resource(
+            [held = std::make_shared<std::vector<SlotLease>>(std::exchange(state.holds, {}))] { }, point);
+    }
+    if (!state.image_holds.empty()) {
+        cmd_manager.retire_resource([held = std::exchange(state.image_holds, {})] { }, point);
+    }
+}
+
+void CommandRelay::keep_timestamps(CommandBufferID cmd_id, CommandBufferState& state)
+{
+    if (!state.timestamp_pool) {
+        return;
+    }
+
+    if (state.submitted) {
+        std::vector<FinishedTimestamp> finished;
+        finished.reserve(state.timestamp_queries.size());
+        for (const auto& query : state.timestamp_queries) {
+            finished.push_back({ .cmd_id = cmd_id, .result = resolve_timestamp(state, query.first, false) });
+        }
+        m_finished_timestamps.update([&finished](std::vector<FinishedTimestamp>& kept) {
+            kept.insert(kept.end(), finished.begin(), finished.end());
+            if (kept.size() > k_finished_timestamp_capacity) {
+                kept.erase(kept.begin(), kept.end() - static_cast<std::ptrdiff_t>(k_finished_timestamp_capacity));
+            }
+        });
+    }
+
+    get_device().destroyQueryPool(state.timestamp_pool);
+    state.timestamp_pool = nullptr;
+}
+
 void CommandRelay::release_command(CommandBufferID cmd_id)
 {
     const auto taken = Memory::take_from(m_command_buffers, cmd_id);
@@ -390,10 +420,7 @@ void CommandRelay::release_command(CommandBufferID cmd_id)
     }
 
     const auto& state = *taken;
-    if (state->timestamp_pool) {
-        get_device().destroyQueryPool(state->timestamp_pool);
-        state->timestamp_pool = nullptr;
-    }
+    keep_timestamps(cmd_id, *state);
 
     m_backend->get_command_manager().free_command_buffer(state->cmd);
     state->holds.clear();
@@ -417,25 +444,10 @@ void CommandRelay::submit_and_wait(CommandBufferID cmd_id)
             "Failed to submit command buffer");
         return;
     }
+    state->submitted = true;
     cmd_manager.wait(point);
 
-    if (state->timestamp_pool) {
-        std::vector<FinishedTimestamp> finished;
-        finished.reserve(state->timestamp_queries.size());
-        for (const auto& query : state->timestamp_queries) {
-            finished.push_back({ cmd_id, resolve_timestamp(*state, query.first, false) });
-        }
-        m_finished_timestamps.update([&finished](std::vector<FinishedTimestamp>& kept) {
-            kept.insert(kept.end(), finished.begin(), finished.end());
-            if (kept.size() > k_finished_timestamp_capacity) {
-                kept.erase(kept.begin(), kept.end() - static_cast<std::ptrdiff_t>(k_finished_timestamp_capacity));
-            }
-        });
-
-        get_device().destroyQueryPool(state->timestamp_pool);
-        state->timestamp_pool = nullptr;
-    }
-
+    keep_timestamps(cmd_id, *state);
     cmd_manager.free_command_buffer(state->cmd);
 
     state->is_active = false;
@@ -444,31 +456,12 @@ void CommandRelay::submit_and_wait(CommandBufferID cmd_id)
     state->image_holds.clear();
 }
 
-FenceID CommandRelay::submit_async(CommandBufferID cmd_id)
+Core::TimelinePoint CommandRelay::submit_async(CommandBufferID cmd_id)
 {
-    const auto state = find_command(cmd_id);
-    if (!state || !state->is_active) {
-        return INVALID_FENCE;
-    }
-
-    state->cmd.end();
-
-    const FenceID fence_id = m_next_fence_id++;
-
-    const Core::TimelinePoint point = submit_state(*state);
-    if (!point) {
-        MF_ERROR(Journal::Component::Portal, Journal::Context::API,
-            "Failed to submit command buffer");
-        return INVALID_FENCE;
-    }
-
-    Memory::put_in(m_fences, fence_id, FenceState { .point = point, .cmd_id = cmd_id });
-    state->is_active = false;
-
-    return fence_id;
+    return submit_async(std::span { &cmd_id, 1 });
 }
 
-FenceID CommandRelay::submit_async(std::span<const CommandBufferID> cmd_ids)
+Core::TimelinePoint CommandRelay::submit_async(std::span<const CommandBufferID> cmd_ids)
 {
     std::vector<std::shared_ptr<CommandBufferState>> held;
     std::vector<const CommandBufferState*> states;
@@ -477,13 +470,13 @@ FenceID CommandRelay::submit_async(std::span<const CommandBufferID> cmd_ids)
     for (const CommandBufferID cmd_id : cmd_ids) {
         auto state = find_command(cmd_id);
         if (!state || !state->is_active || (!states.empty() && state->type != states.front()->type)) {
-            return INVALID_FENCE;
+            return {};
         }
         states.push_back(state.get());
         held.push_back(std::move(state));
     }
     if (held.empty()) {
-        return INVALID_FENCE;
+        return {};
     }
 
     for (const auto& state : held) {
@@ -491,64 +484,23 @@ FenceID CommandRelay::submit_async(std::span<const CommandBufferID> cmd_ids)
         state->is_active = false;
     }
 
-    const Core::TimelinePoint point = submit_states(states, {});
+    const Core::TimelinePoint point = submit_states(states);
     if (!point) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::API,
             "Failed to submit {} command buffers", cmd_ids.size());
         retire_after_submit(cmd_ids);
-        return INVALID_FENCE;
+        return {};
     }
 
-    for (const CommandBufferID cmd_id : cmd_ids.first(cmd_ids.size() - 1)) {
+    for (const auto& state : held) {
+        state->submitted = true;
+        retire_holds(*state, point);
+    }
+
+    for (const CommandBufferID cmd_id : cmd_ids) {
         m_retired_commands.push({ .cmd_id = cmd_id, .completion = point });
     }
-
-    const FenceID fence_id = m_next_fence_id++;
-    Memory::put_in(m_fences, fence_id, FenceState { .point = point, .cmd_id = cmd_ids.back() });
-    return fence_id;
-}
-
-SemaphoreID CommandRelay::submit_with_signal(CommandBufferID cmd_id)
-{
-    const auto state = find_command(cmd_id);
-    if (!state || !state->is_active) {
-        return INVALID_SEMAPHORE;
-    }
-
-    state->cmd.end();
-
-    const SemaphoreID semaphore_id = m_next_semaphore_id++;
-
-    vk::SemaphoreCreateInfo semaphore_info;
-    const vk::Semaphore semaphore = get_device().createSemaphore(semaphore_info);
-    Memory::put_in(m_semaphores, semaphore_id, SemaphoreState { .semaphore = semaphore });
-
-    const vk::SemaphoreSubmitInfo signal_info {
-        semaphore, 0, vk::PipelineStageFlagBits2::eAllCommands
-    };
-
-    if (!submit_state(*state, std::span { &signal_info, 1 })) {
-        MF_ERROR(Journal::Component::Portal, Journal::Context::API,
-            "Failed to submit command buffer");
-        return INVALID_SEMAPHORE;
-    }
-
-    state->is_active = false;
-
-    return semaphore_id;
-}
-
-void CommandRelay::wait_for_fence(FenceID fence_id)
-{
-    if (const auto fence = Memory::find_in(m_fences, fence_id)) {
-        m_backend->get_command_manager().wait(fence->point);
-    }
-}
-
-Core::TimelinePoint CommandRelay::fence_point(FenceID fence_id) const
-{
-    const auto fence = Memory::find_in(m_fences, fence_id);
-    return fence ? fence->point : Core::TimelinePoint {};
+    return point;
 }
 
 void CommandRelay::wait_for(Core::TimelinePoint point) const
@@ -561,108 +513,6 @@ void CommandRelay::wait_for(Core::TimelinePoint point) const
 bool CommandRelay::is_complete(Core::TimelinePoint point) const
 {
     return !point || !is_initialized() || m_backend->get_command_manager().is_complete(point);
-}
-
-void CommandRelay::wait_for_fences(const std::vector<FenceID>& fence_ids)
-{
-    Core::TimelineSnapshot latest;
-    if (const auto fences = m_fences.read()) {
-        for (auto fence_id : fence_ids) {
-            const auto it = fences->find(fence_id);
-            if (it != fences->end() && it->second.point.timeline < Core::k_max_timelines) {
-                auto& value = latest.values[it->second.point.timeline];
-                value = std::max(value, it->second.point.value);
-            }
-        }
-    }
-
-    m_backend->get_command_manager().wait(latest);
-}
-
-void CommandRelay::release_fence(FenceID fence_id)
-{
-    if (fence_id == INVALID_FENCE)
-        return;
-
-    const auto fence = Memory::take_from(m_fences, fence_id);
-    if (!fence || fence->cmd_id == INVALID_COMMAND_BUFFER) {
-        return;
-    }
-
-    const auto taken = Memory::take_from(m_command_buffers, fence->cmd_id);
-    if (!taken) {
-        return;
-    }
-
-    const auto& state = *taken;
-    auto& cmd_manager = m_backend->get_command_manager();
-    cmd_manager.retire(state->cmd, fence->point);
-    if (state->timestamp_pool) {
-        cmd_manager.retire_resource(
-            [device = get_device(), pool = state->timestamp_pool] { device.destroyQueryPool(pool); },
-            fence->point);
-        state->timestamp_pool = nullptr;
-    }
-    if (!state->holds.empty()) {
-        cmd_manager.retire_resource(
-            [holds = std::make_shared<std::vector<SlotLease>>(std::move(state->holds))] { },
-            fence->point);
-    }
-    if (!state->image_holds.empty()) {
-        cmd_manager.retire_resource(
-            [held = std::move(state->image_holds)] { }, fence->point);
-    }
-}
-
-bool CommandRelay::is_fence_signaled(FenceID fence_id)
-{
-    const auto fence = Memory::find_in(m_fences, fence_id);
-    return fence && m_backend->get_command_manager().is_complete(fence->point);
-}
-
-CommandBufferID CommandRelay::begin_commands_with_wait(
-    CommandBufferType type,
-    SemaphoreID wait_semaphore,
-    vk::PipelineStageFlags2 wait_stage)
-{
-    const auto semaphore = Memory::find_in(m_semaphores, wait_semaphore);
-    if (!semaphore) {
-        return INVALID_COMMAND_BUFFER;
-    }
-
-    const CommandBufferID id = begin_commands(type);
-
-    if (const auto state = find_command(id)) {
-        state->wait_semaphore = semaphore->semaphore;
-        state->wait_stage = wait_stage;
-    }
-
-    return id;
-}
-
-vk::Semaphore CommandRelay::get_semaphore_handle(SemaphoreID semaphore_id)
-{
-    const auto semaphore = Memory::find_in(m_semaphores, semaphore_id);
-    return semaphore ? semaphore->semaphore : vk::Semaphore {};
-}
-
-void CommandRelay::cleanup_sync_objects()
-{
-    auto device = get_device();
-
-    m_fences.reset();
-
-    if (const auto semaphores = m_semaphores.read()) {
-        for (const auto& [id, state] : *semaphores) {
-            if (state.semaphore) {
-                device.destroySemaphore(state.semaphore);
-            }
-        }
-    }
-    m_semaphores.reset();
-
-    MF_DEBUG(Journal::Component::Portal, Journal::Context::API,
-        "Cleaned up sync objects");
 }
 
 //==============================================================================

@@ -1455,9 +1455,7 @@ Core::TimelinePoint RenderFlow::draw_image_target_split(
             }
         } while (first != draws.end() || pending != breaks.end());
 
-        const auto fence = m_command_relay->submit_async(primary_id);
-        const auto point = m_command_relay->fence_point(fence);
-        m_command_relay->release_fence(fence);
+        const auto point = m_command_relay->submit_async(primary_id);
 
         if (target.image()->get_mip_levels() > 1) {
             get_texture_manager().generate_mipmaps(target.image(), target.mip_filter(), SubmitMode::ASYNC);

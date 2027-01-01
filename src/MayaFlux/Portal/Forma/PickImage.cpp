@@ -55,7 +55,7 @@ struct PickImage::State {
     std::vector<std::weak_ptr<Buffers::VKBuffer>> occluders;
     uint32_t last_id {};
 
-    Graphics::FenceID pending { Graphics::INVALID_FENCE };
+    Core::TimelinePoint pending;
     glm::vec2 pending_ndc { 0.0F };
     Sample sample;
 
@@ -79,8 +79,8 @@ struct PickImage::State {
     {
         auto& relay = Graphics::get_command_relay();
 
-        if (pending != Graphics::INVALID_FENCE) {
-            if (!relay.is_fence_signaled(pending))
+        if (pending) {
+            if (!relay.is_complete(pending))
                 return;
 
             const auto& resources = staging->get_buffer_resources();
@@ -90,8 +90,7 @@ struct PickImage::State {
                 std::memcpy(&sample.value, resources.mapped_ptr, sizeof(glm::vec4));
                 sample.ndc = pending_ndc;
             }
-            relay.release_fence(pending);
-            pending = Graphics::INVALID_FENCE;
+            pending = {};
         }
 
         const auto image = target->image();
@@ -158,12 +157,7 @@ PickImage::~PickImage()
         }
     }
 
-    if (m_state->pending != Graphics::INVALID_FENCE) {
-        auto& relay = Graphics::get_command_relay();
-        relay.wait_for_fence(m_state->pending);
-        relay.release_fence(m_state->pending);
-        m_state->pending = Graphics::INVALID_FENCE;
-    }
+    Graphics::get_command_relay().wait_for(std::exchange(m_state->pending, {}));
 }
 
 bool PickImage::add(const std::shared_ptr<Buffers::VKBuffer>& buffer)

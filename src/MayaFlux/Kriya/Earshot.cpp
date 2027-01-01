@@ -153,9 +153,9 @@ Earshot::~Earshot()
     stop();
 }
 
-bool Earshot::fence_signaled(Portal::Graphics::FenceID fence)
+bool Earshot::has_completed(Core::TimelinePoint point)
 {
-    return Portal::Graphics::get_command_relay().is_fence_signaled(fence);
+    return Portal::Graphics::get_command_relay().is_complete(point);
 }
 
 CaptureBuilder& Earshot::capture(size_t cut)

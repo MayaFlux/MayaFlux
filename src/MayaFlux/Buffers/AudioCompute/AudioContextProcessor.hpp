@@ -1,7 +1,7 @@
 #pragma once
 
 #include "MayaFlux/Buffers/BufferProcessor.hpp"
-#include "MayaFlux/Portal/Graphics/ShaderUtils.hpp"
+#include "MayaFlux/Core/Backends/Graphics/Vulkan/VKTimeline.hpp"
 
 namespace MayaFlux::Yantra {
 class WordPairExecutionContext;
@@ -87,7 +87,7 @@ public:
 private:
     struct Slot {
         std::shared_ptr<Yantra::WordPairExecutionContext> context;
-        Portal::Graphics::FenceID fence { Portal::Graphics::INVALID_FENCE };
+        Core::TimelinePoint pending;
         uint64_t sequence {};
     };
 

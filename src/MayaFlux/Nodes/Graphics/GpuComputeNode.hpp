@@ -34,18 +34,16 @@ public:
  * Lifecycle per dispatch cycle:
  *   1. set_dirty() is called (or continuous mode is active).
  *   2. compute_frame() calls dispatch_core_async on the executor, stores the
- *      returned FenceID, and returns immediately. No GPU work blocks the caller.
- *   3. On each subsequent compute_frame() while m_pending_fence is live,
- *      CommandRelay::is_fence_signaled is polled. While not signaled the call
- *      is a no-op.
- *   4. Once signaled, readback_primary / readback_aux collect the result,
- *      on_complete callbacks are fired with a GpuComputeContext, and the fence
- *      is cleared. If continuous mode is active a new dispatch is armed
- *      immediately.
+ *      point of the submission, and returns immediately. No GPU work blocks the caller.
+ *   3. While a dispatch is pending, each compute_frame() asks whether it has
+ *      completed, and does nothing more when it has not.
+ *   4. Once it has, readback_primary / readback_aux collect the result,
+ *      and on_complete callbacks are fired with a GpuComputeContext. If
+ *      continuous mode is active a new dispatch is armed immediately.
  *
  * The node does not prescribe what consumers do with the result. Callbacks
  * write into whatever NDData or external storage they own. The node itself
- * stores nothing beyond the last fence.
+ * stores nothing beyond the latest submission.
  *
  * Usage:
  * @code
@@ -91,7 +89,7 @@ public:
      */
     [[nodiscard]] bool is_pending() const
     {
-        return m_pending_fence != Portal::Graphics::INVALID_FENCE;
+        return static_cast<bool>(m_pending);
     }
 
     /**
@@ -122,7 +120,7 @@ public:
      *
      * If dirty and no dispatch is pending: arms a new dispatch via
      * dispatch_core_async, clears dirty, clears ready.
-     * If a dispatch is pending: polls the fence. On signal, collects the
+     * If a dispatch is pending: asks whether it has completed. If so, collects the
      * result, fires on_complete callbacks, sets ready. If continuous, arms
      * the next dispatch immediately.
      */
@@ -153,7 +151,7 @@ private:
     bool m_dirty { false };
     bool m_ready { false };
 
-    Portal::Graphics::FenceID m_pending_fence { Portal::Graphics::INVALID_FENCE };
+    Core::TimelinePoint m_pending;
 
     HookList m_complete_callbacks { *this };
 

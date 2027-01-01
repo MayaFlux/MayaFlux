@@ -302,7 +302,7 @@ void VisionGpuExecutor::reset()
     auto& contexts = *m_contexts;
 
     contexts.recording->wait();
-    contexts.suspended.fence = Portal::Graphics::INVALID_FENCE;
+    contexts.suspended.point = {};
     contexts.suspended.finalize = nullptr;
 
     contexts.flow_state.have_prev = false;
@@ -433,14 +433,14 @@ VisionResult VisionGpuExecutor::run(
                 "the walk continues on the sequence the run started from");
         }
 
-        if (!contexts.recording->is_complete(contexts.suspended.fence)) {
+        if (!contexts.recording->is_complete(contexts.suspended.point)) {
             VisionResult pending;
             pending.status = VisionStatus::SUSPENDED;
             pending.suspended_at = contexts.pass.index;
             return pending;
         }
 
-        contexts.suspended.fence = Portal::Graphics::INVALID_FENCE;
+        contexts.suspended.point = {};
 
         if (auto finalize = std::move(contexts.suspended.finalize)) {
             contexts.suspended.finalize = nullptr;
@@ -637,7 +637,7 @@ VisionResult VisionGpuExecutor::run(
             };
             contexts.pass.completed[Kinesis::Vision::hash_vision_step(step.op, step.params)] = done;
 
-            contexts.suspended.fence = contexts.recording->submit();
+            contexts.suspended.point = contexts.recording->submit();
             contexts.suspended.finalize = [](VisionGpuContexts& c) { after_step(c, c.pass.index); };
 
             VisionResult pending;

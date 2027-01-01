@@ -203,21 +203,12 @@ public:
          * Ends the recording with a barrier that orders later commands and host
          * reads behind its writes. Does nothing when nothing is recorded.
          *
-         * @return The fence of the most recent submission, owned by the
-         *         recording: poll it with is_complete(), never release it.
-         *         INVALID_FENCE when nothing is outstanding.
+         * @return Point of the latest submission of this recording. Empty before the first.
          */
-        FenceID submit();
+        Core::TimelinePoint submit();
 
-        /**
-         * @brief True once the submission behind fence has completed.
-         *
-         * Every submission goes to the selected queue in order and ends with the
-         * closing barrier, so the latest one completes after all earlier ones.
-         * Only the latest fence is kept; an earlier fence counts as complete once
-         * the latest has signaled.
-         */
-        [[nodiscard]] bool is_complete(FenceID fence);
+        /** @brief Whether the submission behind a point of submit() has completed. Never waits. */
+        [[nodiscard]] bool is_complete(Core::TimelinePoint point) const;
 
         /**
          * @brief Submit what has been recorded and wait until every submission of
@@ -257,8 +248,7 @@ public:
         bool m_host_consumed {};
         bool m_compute_isolated;
         std::atomic<CommandBufferID> m_cmd { INVALID_COMMAND_BUFFER };
-        std::atomic<FenceID> m_last { INVALID_FENCE };
-        /** Point of the latest submission. It only rises, and is set before the fence. */
+        /** Point of the latest submission. It only rises. */
         std::atomic<uint64_t> m_point { 0 };
         Memory::Intake<std::function<void()>> m_releases;
         Memory::Intake<std::shared_ptr<Piece>> m_pieces;
@@ -285,7 +275,7 @@ public:
     void stop();
 
     /**
-     * @brief Free every command buffer and sync object, after ComputePress and RenderFlow have shut down.
+     * @brief Free every command buffer, after ComputePress and RenderFlow have shut down.
      */
     void shutdown();
 
@@ -395,32 +385,31 @@ public:
     void submit_and_wait(CommandBufferID cmd_id);
 
     /**
-     * @brief Submit command buffer asynchronously, returning a fence
-     * @param cmd_id Command buffer ID to submit
-     * @return Fence ID to wait on later
+     * @brief Submit a command buffer without waiting.
+     *
+     * Nothing has to be released. What was held for the command buffer is dropped after
+     * the submission has completed. The command buffer goes when another one is begun
+     * after that, and its ID is known until then.
+     *
+     * @return Point to follow with is_complete and wait_for. Empty when the command buffer
+     *         is unknown or already ended, or the submit failed. An empty point counts as
+     *         complete, so ask the point itself whether there is anything to wait for.
      */
-    FenceID submit_async(CommandBufferID cmd_id);
+    Core::TimelinePoint submit_async(CommandBufferID cmd_id);
 
     /**
      * @brief Submit several command buffers as one submission, without waiting.
      *
-     * They run in the order given, under one fence. The submission waits for
+     * They run in the order given, with one point. The submission waits for
      * everything any of them was given to wait for. Rendering leaves it out only
      * when every one of them is host consumed.
      *
      * @param cmd_ids Command buffers of one type, each given once.
-     * @return Fence of the submission. INVALID_FENCE when the list is empty or the
-     *         submit failed, and when one is unknown, already ended or of another
-     *         type, in which case none of them is touched.
+     * @return Point of the submission. Empty when the list is empty or the submit
+     *         failed, and when one is unknown, already ended or of another type, in
+     *         which case none of them is touched.
      */
-    FenceID submit_async(std::span<const CommandBufferID> cmd_ids);
-
-    /**
-     * @brief Submit command buffer asynchronously, returning a semaphore
-     * @param cmd_id Command buffer ID to submit
-     * @return Semaphore ID to wait on later
-     */
-    SemaphoreID submit_with_signal(CommandBufferID cmd_id);
+    Core::TimelinePoint submit_async(std::span<const CommandBufferID> cmd_ids);
 
     /**
      * @brief Submit the commands recorded for deferred submission
@@ -429,45 +418,6 @@ public:
      * Any later submission flushes them as well. Externally synchronized like every submit.
      */
     Core::TimelinePoint flush_deferred();
-
-    /**
-     * @brief Wait for fence to be signaled
-     * @param fence_id Fence ID to wait on
-     */
-    void wait_for_fence(FenceID fence_id);
-
-    /**
-     * @brief Wait for multiple fences to be signaled
-     * @param fence_ids Vector of fence IDs to wait on
-     */
-    void wait_for_fences(const std::vector<FenceID>& fence_ids);
-
-    /**
-     * @brief Invalidate the fence and free its associated command buffer.
-     *
-     * Must be called once per FenceID returned by submit_async. The command
-     * buffer is freed once its submission completes. Failure to call this
-     * leaks a command buffer slot every dispatch cycle.
-     *
-     * Safe to call with INVALID_FENCE.
-     *
-     * @param fence_id FenceID returned by submit_async.
-     */
-    void release_fence(FenceID fence_id);
-
-    /**
-     * @brief Check if fence is signaled
-     * @param fence_id Fence ID to check
-     * @return True if fence is signaled, false otherwise
-     */
-    bool is_fence_signaled(FenceID fence_id);
-
-    /**
-     * @brief Completion point of the submission behind a fence
-     * @param fence_id FenceID returned by submit_async.
-     * @return The point, or an empty point when the fence is unknown.
-     */
-    Core::TimelinePoint fence_point(FenceID fence_id) const;
 
     /**
      * @brief Block until the submission behind a point has completed. Returns at once for an empty point.
@@ -480,34 +430,18 @@ public:
     [[nodiscard]] bool is_complete(Core::TimelinePoint point) const;
 
     /**
-     * @brief Begin command buffer that waits on a semaphore
-     * @param type Command buffer type (GRAPHICS, COMPUTE, TRANSFER)
-     * @param wait_semaphore Semaphore ID returned by submit_with_signal
-     * @param wait_stage Pipeline stage to wait at
-     * @return Command buffer ID, or INVALID_COMMAND_BUFFER for an unknown semaphore
-     *
-     * The wait is carried into the submission. A binary semaphore is consumed by
-     * the wait, so it can be waited on once per signal.
-     */
-    CommandBufferID begin_commands_with_wait(
-        CommandBufferType type,
-        SemaphoreID wait_semaphore,
-        vk::PipelineStageFlags2 wait_stage);
-
-    /**
      * @brief Make a command buffer's submission wait, on the GPU, for an earlier one on any queue.
      *
-     * A command buffer holds one wait. This replaces one set before, by an
-     * earlier call or by begin_commands_with_wait.
+     * A command buffer holds one wait, and a later call replaces an earlier one.
      *
      * @param cmd_id Command buffer not yet submitted.
-     * @param after Point of the earlier submission, as fence_point gives it. An empty point waits for nothing.
+     * @param after Point of the earlier submission. An empty point waits for nothing.
      * @param stage Pipeline stages of cmd_id that wait.
      */
     void wait_on(CommandBufferID cmd_id, Core::TimelinePoint after, vk::PipelineStageFlags2 stage);
 
     /**
-     * @brief Declare that only the host reads what a command buffer writes, through its own fence.
+     * @brief Declare that only the host reads what a command buffer writes, once its own submission has completed.
      *
      * Rendering and image uploads wait for every submission whose output they
      * might read, on every queue. One marked here is left out, so a long compute
@@ -520,12 +454,6 @@ public:
      * @brief Queue family a command buffer is submitted to.
      */
     [[nodiscard]] uint32_t queue_family(CommandBufferID cmd_id) const;
-
-    /**
-     * @brief Get Vulkan fence handle from FenceID
-     * @param fence_id Fence ID
-     */
-    vk::Semaphore get_semaphore_handle(SemaphoreID semaphore_id);
 
     /**
      * @brief Insert buffer memory barrier
@@ -636,6 +564,7 @@ private:
         CommandBufferType type;
         CommandBufferLevel level { CommandBufferLevel::PRIMARY };
         bool is_active;
+        bool submitted {};
         vk::Semaphore wait_semaphore {};
         vk::PipelineStageFlags2 wait_stage;
         uint64_t wait_value {};
@@ -644,15 +573,6 @@ private:
         std::unordered_map<std::string, uint32_t> timestamp_queries;
         std::vector<SlotLease> holds;
         std::vector<std::shared_ptr<void>> image_holds;
-    };
-
-    struct FenceState {
-        Core::TimelinePoint point {};
-        CommandBufferID cmd_id { INVALID_COMMAND_BUFFER };
-    };
-
-    struct SemaphoreState {
-        vk::Semaphore semaphore;
     };
 
     CommandRelay() = default;
@@ -683,10 +603,10 @@ private:
 
     void collect_retired_commands();
     void release_command(CommandBufferID cmd_id);
-    Core::TimelinePoint submit_state(const CommandBufferState& state, std::span<const vk::SemaphoreSubmitInfo> signals = {});
+    Core::TimelinePoint submit_state(const CommandBufferState& state);
 
     /** @brief Submit ended command buffers of one type together, in order, with the waits of all of them. */
-    Core::TimelinePoint submit_states(std::span<const CommandBufferState* const> states, std::span<const vk::SemaphoreSubmitInfo> signals);
+    Core::TimelinePoint submit_states(std::span<const CommandBufferState* const> states);
 
     struct FinishedTimestamp {
         CommandBufferID cmd_id { INVALID_COMMAND_BUFFER };
@@ -702,20 +622,19 @@ private:
      */
     Memory::SnapshotCell<std::vector<FinishedTimestamp>> m_finished_timestamps;
 
-    Memory::SnapshotCell<Memory::FlatMap<FenceID, FenceState>> m_fences;
-    Memory::SnapshotCell<Memory::FlatMap<SemaphoreID, SemaphoreState>> m_semaphores;
-
     vk::Queue m_graphics_queue;
     vk::Queue m_compute_queue;
     vk::Queue m_transfer_queue;
 
     std::atomic<uint64_t> m_next_command_id { 1 };
-    std::atomic<uint64_t> m_next_fence_id { 1 };
-    std::atomic<uint64_t> m_next_semaphore_id { 1 };
 
     TimestampResult resolve_timestamp(const CommandBufferState& state, const std::string& label, bool wait);
 
-    void cleanup_sync_objects();
+    /** @brief Hand what is held for a submitted command buffer to the backend, which drops it once the point has completed. */
+    void retire_holds(CommandBufferState& state, Core::TimelinePoint point);
+
+    /** @brief Move the timestamps of a completed command buffer into m_finished_timestamps. */
+    void keep_timestamps(CommandBufferID cmd_id, CommandBufferState& state);
 };
 
 /** @brief The command relay of the process. Starts with Portal::Graphics::initialize. */
