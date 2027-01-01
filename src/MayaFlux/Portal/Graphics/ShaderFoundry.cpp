@@ -1434,8 +1434,16 @@ Core::TimelinePoint ShaderFoundry::submit_state(
     const CommandBufferState& state,
     std::span<const vk::SemaphoreSubmitInfo> signals)
 {
+    const CommandBufferState* const states[] = { &state };
+    return submit_states(states, signals);
+}
+
+Core::TimelinePoint ShaderFoundry::submit_states(
+    std::span<const CommandBufferState* const> states,
+    std::span<const vk::SemaphoreSubmitInfo> signals)
+{
     vk::Queue queue;
-    switch (state.type) {
+    switch (states.front()->type) {
     case CommandBufferType::GRAPHICS:
         queue = m_graphics_queue;
         break;
@@ -1447,15 +1455,26 @@ Core::TimelinePoint ShaderFoundry::submit_state(
         break;
     }
 
+    std::vector<vk::CommandBuffer> commands;
+    commands.reserve(states.size());
     std::vector<vk::SemaphoreSubmitInfo> waits;
-    if (state.wait_semaphore) {
-        waits.emplace_back(state.wait_semaphore, state.wait_value, state.wait_stage);
+    for (const auto* const state : states) {
+        commands.push_back(state->cmd);
+        if (!state->wait_semaphore) {
+            continue;
+        }
+        const auto same = std::ranges::find(waits, state->wait_semaphore, &vk::SemaphoreSubmitInfo::semaphore);
+        if (same == waits.end()) {
+            waits.emplace_back(state->wait_semaphore, state->wait_value, state->wait_stage);
+        } else {
+            same->value = std::max<uint64_t>(same->value, state->wait_value);
+            same->stageMask |= state->wait_stage;
+        }
     }
 
-    const vk::CommandBuffer commands[] = { state.cmd };
     auto& cmd_manager = m_backend->get_command_manager();
     const Core::TimelinePoint point = cmd_manager.submit(queue, commands, waits, signals);
-    if (!state.host_consumed) {
+    if (!std::ranges::all_of(states, [](const auto* state) { return state->host_consumed; })) {
         cmd_manager.note_produced(point);
     }
     return point;
@@ -1597,6 +1616,46 @@ FenceID ShaderFoundry::submit_async(CommandBufferID cmd_id)
     return fence_id;
 }
 
+FenceID ShaderFoundry::submit_async(std::span<const CommandBufferID> cmd_ids)
+{
+    std::vector<std::shared_ptr<CommandBufferState>> held;
+    std::vector<const CommandBufferState*> states;
+    held.reserve(cmd_ids.size());
+    states.reserve(cmd_ids.size());
+    for (const CommandBufferID cmd_id : cmd_ids) {
+        auto state = find_command(cmd_id);
+        if (!state || !state->is_active || (!states.empty() && state->type != states.front()->type)) {
+            return INVALID_FENCE;
+        }
+        states.push_back(state.get());
+        held.push_back(std::move(state));
+    }
+    if (held.empty()) {
+        return INVALID_FENCE;
+    }
+
+    for (const auto& state : held) {
+        state->cmd.end();
+        state->is_active = false;
+    }
+
+    const Core::TimelinePoint point = submit_states(states, {});
+    if (!point) {
+        MF_ERROR(Journal::Component::Portal, Journal::Context::ShaderCompilation,
+            "Failed to submit {} command buffers", cmd_ids.size());
+        retire_after_submit(cmd_ids);
+        return INVALID_FENCE;
+    }
+
+    for (const CommandBufferID cmd_id : cmd_ids.first(cmd_ids.size() - 1)) {
+        m_retired_commands.push({ .cmd_id = cmd_id, .completion = point });
+    }
+
+    const FenceID fence_id = m_next_fence_id++;
+    Memory::put_in(m_fences, fence_id, FenceState { .point = point, .cmd_id = cmd_ids.back() });
+    return fence_id;
+}
+
 SemaphoreID ShaderFoundry::submit_with_signal(CommandBufferID cmd_id)
 {
     const auto state = find_command(cmd_id);
@@ -1638,6 +1697,18 @@ Core::TimelinePoint ShaderFoundry::fence_point(FenceID fence_id) const
 {
     const auto fence = Memory::find_in(m_fences, fence_id);
     return fence ? fence->point : Core::TimelinePoint {};
+}
+
+void ShaderFoundry::wait_for(Core::TimelinePoint point) const
+{
+    if (point && is_initialized()) {
+        m_backend->get_command_manager().wait(point);
+    }
+}
+
+bool ShaderFoundry::is_complete(Core::TimelinePoint point) const
+{
+    return !point || !is_initialized() || m_backend->get_command_manager().is_complete(point);
 }
 
 void ShaderFoundry::wait_for_fences(const std::vector<FenceID>& fence_ids)

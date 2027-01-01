@@ -648,6 +648,20 @@ public:
     FenceID submit_async(CommandBufferID cmd_id);
 
     /**
+     * @brief Submit several command buffers as one submission, without waiting.
+     *
+     * They run in the order given, under one fence. The submission waits for
+     * everything any of them was given to wait for. Rendering leaves it out only
+     * when every one of them is host consumed.
+     *
+     * @param cmd_ids Command buffers of one type, each given once.
+     * @return Fence of the submission. INVALID_FENCE when the list is empty or the
+     *         submit failed, and when one is unknown, already ended or of another
+     *         type, in which case none of them is touched.
+     */
+    FenceID submit_async(std::span<const CommandBufferID> cmd_ids);
+
+    /**
      * @brief Submit command buffer asynchronously, returning a semaphore
      * @param cmd_id Command buffer ID to submit
      * @return Semaphore ID to wait on later
@@ -700,6 +714,16 @@ public:
      * @return The point, or an empty point when the fence is unknown.
      */
     Core::TimelinePoint fence_point(FenceID fence_id) const;
+
+    /**
+     * @brief Block until the submission behind a point has completed. Returns at once for an empty point.
+     */
+    void wait_for(Core::TimelinePoint point) const;
+
+    /**
+     * @brief Whether the submission behind a point has completed. True for an empty point.
+     */
+    [[nodiscard]] bool is_complete(Core::TimelinePoint point) const;
 
     /**
      * @brief Begin command buffer that waits on a semaphore
@@ -982,6 +1006,9 @@ private:
     void collect_retired_commands();
     void release_command(CommandBufferID cmd_id);
     Core::TimelinePoint submit_state(const CommandBufferState& state, std::span<const vk::SemaphoreSubmitInfo> signals = {});
+
+    /** @brief Submit ended command buffers of one type together, in order, with the waits of all of them. */
+    Core::TimelinePoint submit_states(std::span<const CommandBufferState* const> states, std::span<const vk::SemaphoreSubmitInfo> signals);
 
     struct FinishedTimestamp {
         CommandBufferID cmd_id { INVALID_COMMAND_BUFFER };
