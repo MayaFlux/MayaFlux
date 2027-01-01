@@ -21,6 +21,7 @@ target_sources(Transitive_Free INTERFACE
         ${CMAKE_CURRENT_LIST_DIR}/Facet/Access.hpp
         ${CMAKE_CURRENT_LIST_DIR}/Facet/Facets.hpp
         ${CMAKE_CURRENT_LIST_DIR}/Memory/FlatMap.hpp
+        ${CMAKE_CURRENT_LIST_DIR}/Memory/Intake.hpp
         ${CMAKE_CURRENT_LIST_DIR}/Memory/NameTable.hpp
         ${CMAKE_CURRENT_LIST_DIR}/Memory/PendingQueue.hpp
         ${CMAKE_CURRENT_LIST_DIR}/Memory/RingBuffer.hpp
