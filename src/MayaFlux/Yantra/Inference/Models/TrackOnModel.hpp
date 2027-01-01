@@ -71,7 +71,7 @@ public:
 
     /**
      * @brief Upload the weights and prepare the GPU resources.
-     * @param trunk The DINOv2 small backbone, which must outlive this model.
+     * @param trunk The DINOv2 small backbone. Its weights are read where they lie and held by this model too, so it need not outlive it.
      * @param weights A set that diagnose accepts. Other element types than float32 are converted.
      * @throws std::invalid_argument When diagnose rejects the set or the backbone is not 384 wide with 12 blocks.
      * @throws std::runtime_error When no device is available.

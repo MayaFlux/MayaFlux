@@ -178,6 +178,15 @@ A chain of operations does the same. To say yourself what goes together, give a 
 
 A recorder you gave, or asked for with `recording()`, is yours: nothing joins it unless you hand it over.
 
+**Sharing weights.** Two models built on one backbone need its weights on the device once. `weight` gives a weight of a running context as a tensor there, and a graph takes it in place of one from a file:
+
+```cpp
+InferenceGraph head;
+const auto shared = head.weight(backbone.weight(projection));
+```
+
+The graph keeps the memory, so the head outlives the backbone. `TrackOnModel` takes the blocks of a `DinoV2Model` this way.
+
 `tensor` gives a value as a `TensorContainer` that stays on the device until something reads it. As long as you hold it, later runs write elsewhere, and it outlives the context. Any thread may read it. `slot` gives the buffer itself to anything else that shares the recording. The next run writes that one again. Call `prepare()` first to have it before the first run.
 
 ---

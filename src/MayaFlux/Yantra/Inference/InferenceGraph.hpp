@@ -10,6 +10,10 @@
  * @brief A trained model as a value: its steps, its weights and the state it keeps.
  */
 
+namespace MayaFlux::Kakshya {
+class TensorContainer;
+}
+
 namespace MayaFlux::Yantra {
 
 struct DependencyStage;
@@ -155,10 +159,10 @@ public:
 
     /**
      * @struct WeightSource
-     * @brief Where a weight comes from: a tensor of the checkpoint, values held here, or part of another weight.
+     * @brief Where a weight comes from: a tensor of the checkpoint, values held here or on the device, or part of another weight.
      */
     struct WeightSource {
-        std::variant<TensorKernels::TensorRequirement, std::shared_ptr<const Kakshya::TensorData>, Part> from;
+        std::variant<TensorKernels::TensorRequirement, std::shared_ptr<const Kakshya::TensorData>, std::shared_ptr<Kakshya::TensorContainer>, Part> from;
         std::vector<uint64_t> shape;
     };
 
@@ -173,6 +177,16 @@ public:
 
     /** @brief A weight whose values are given here, such as one computed or folded from others. */
     Weight weight(Kakshya::TensorData values);
+
+    /**
+     * @brief A weight that lies on the device already, such as InferenceExecutionContext::weight gives of another context.
+     *
+     * It is read where it is and kept for as long as the graph is, so models that share
+     * weights hold them once.
+     *
+     * @param held A tensor of float32 held on the device, whose values are in place before the graph first runs.
+     */
+    Weight weight(std::shared_ptr<Kakshya::TensorContainer> held);
 
     /**
      * @brief A run of another weight under a shape of its own, such as the queries in PyTorch's in_proj_weight.
@@ -200,6 +214,13 @@ public:
 
     /** @brief As keep, in memory the host reads fast. */
     void output(Value value);
+
+    /**
+     * @brief Let go of the values of the weights held here, once they are on a device.
+     *
+     * The graph keeps their shapes and can still be planned. A context cannot be made from it again.
+     */
+    void release_values();
 
     /**
      * @brief Work out every shape and place for these inputs.

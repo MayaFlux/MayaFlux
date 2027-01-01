@@ -218,7 +218,7 @@ struct HubertPhonemeModel::Impl {
     Impl(const Kakshya::TensorSet& weights, std::shared_ptr<GpuDispatchRecorder> shared)
         : outstanding("HubertPhonemeModel", std::move(shared))
         , network(make_graph(weights))
-        , context(network.graph, weights, outstanding.recording())
+        , context(std::move(network.graph), weights, outstanding.recording())
     {
     }
 

@@ -7,8 +7,8 @@
 #include "MayaFlux/Kinesis/Vision/VisionQuery.hpp"
 #include "MayaFlux/Yantra/Executors/ShaderExecutionContext.hpp"
 #include "MayaFlux/Yantra/Executors/TextureExecutionContext.hpp"
-#include "MayaFlux/Yantra/Executors/Vision/DinoV2Model.hpp"
-#include "MayaFlux/Yantra/Executors/Vision/TrackOnModel.hpp"
+#include "MayaFlux/Yantra/Inference/Models/DinoV2Model.hpp"
+#include "MayaFlux/Yantra/Inference/Models/TrackOnModel.hpp"
 #include "MayaFlux/Yantra/Executors/VisionGpuDispatch.hpp"
 
 /**

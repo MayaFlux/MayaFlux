@@ -384,6 +384,7 @@ InferenceExecutionContext::InferenceExecutionContext(
         fail<std::runtime_error>(std::source_location::current(), "needs a graphics device and none is available");
     }
     upload_weights(weights);
+    m_graph.release_values();
 
     for (size_t i = 0; i < m_graph.states().size(); ++i) {
         const auto& shape = m_graph.states()[i];
@@ -435,10 +436,17 @@ void InferenceExecutionContext::upload_weights(const Kakshya::TensorSet& weights
                 fail<std::invalid_argument>(std::source_location::current(), "weight {} is part of weight {}, which was not made before it", i, part->of.index);
             }
             const Packed whole = m_weights[part->of.index];
-            m_weights.push_back({ .buffer = whole.buffer, .offset = whole.offset + part->first });
+            m_weights.push_back({ .buffer = whole.buffer, .offset = whole.offset + part->first, .address = whole.address });
+            continue;
+        }
+        if (const auto* held = std::get_if<Tensor>(&weight.from)) {
+            m_weights.push_back({ .address = (*held)->device_address() });
             continue;
         }
         const auto* needed = std::get_if<TensorRequirement>(&weight.from);
+        if (!needed && !std::get<std::shared_ptr<const Kakshya::TensorData>>(weight.from)) {
+            fail<std::invalid_argument>(std::source_location::current(), "the graph has let go of the values of weight {}", i);
+        }
         const auto values = float32_values(needed ? *weights.find(needed->name) : *std::get<std::shared_ptr<const Kakshya::TensorData>>(weight.from));
         if (!values) {
             fail<std::invalid_argument>(std::source_location::current(), "weight {}{} {}", i,
@@ -526,6 +534,51 @@ void InferenceExecutionContext::set(InferenceGraph::Value input, std::vector<uin
         fail<std::invalid_argument>(std::source_location::current(), "the tensor {}", floats.error());
     }
     set(input, std::move(shape), *floats);
+}
+
+SharedSlot InferenceExecutionContext::input_slot(InferenceGraph::Value input, std::vector<uint64_t> shape)
+{
+    const size_t index = input_index(input);
+    const uint64_t count = TensorKernels::detail::element_count(shape);
+    if (count == 0) {
+        fail<std::invalid_argument>(std::source_location::current(), "input {} of {} holds nothing", index, TensorKernels::detail::shape_text(shape));
+    }
+    m_joins = false;
+    make_room(InputSet, index, count, BufferUsageHint::COMPUTE);
+    m_given[index] = Given { .shape = std::move(shape), .device_address = std::nullopt, .hold = nullptr, .work = nullptr };
+    return shared_slot(InputSet, index);
+}
+
+InferenceExecutionContext::Tensor InferenceExecutionContext::weight(InferenceGraph::Weight weight) const
+{
+    if (weight.index >= m_weights.size()) {
+        fail<std::invalid_argument>(std::source_location::current(), "the graph has {} weights and no weight {}", m_weights.size(), weight.index);
+    }
+    const auto& source = m_graph.weights()[weight.index];
+    if (const auto* held = std::get_if<Tensor>(&source.from)) {
+        return *held;
+    }
+    const Packed at = m_weights[weight.index];
+    if (at.address != 0) {
+        fail<std::invalid_argument>(std::source_location::current(), "weight {} is part of one that another context holds", weight.index);
+    }
+    const auto lies_in = shared_slot(WeightSet, at.buffer);
+    return Kakshya::TensorContainer::holding(TensorSpec::contiguous(Kakshya::TensorDType::of<float>(), source.shape),
+        { .address = weight_address(weight.index), .keep = lies_in.hold(), .read = lies_in.reader(bytes(at.offset)) });
+}
+
+void InferenceExecutionContext::hand_over(InferenceGraph::Value value, GpuDispatchRecorder& next)
+{
+    if (!held_slot(value)) {
+        fail<std::invalid_argument>(std::source_location::current(), "value {} has no buffer to hand over", value.index);
+    }
+    const auto& place = m_plan->places[value.index];
+    static_cast<void>(recording());
+    if (place.home == InferencePlan::Home::Own) {
+        hand_over_shared(OwnSet, place.root, next);
+    } else {
+        hand_over_shared(InputSet, input_index({ .index = place.root }), next);
+    }
 }
 
 void InferenceExecutionContext::move_to(std::shared_ptr<GpuDispatchRecorder> recording)
@@ -655,7 +708,7 @@ uint64_t InferenceExecutionContext::value_address(uint32_t value) const
 uint64_t InferenceExecutionContext::weight_address(uint32_t weight) const
 {
     const Packed at = m_weights[weight];
-    return shared_buffer_address(WeightSet, at.buffer) + bytes(at.offset);
+    return (at.address != 0 ? at.address : shared_buffer_address(WeightSet, at.buffer)) + bytes(at.offset);
 }
 
 void InferenceExecutionContext::refuse_outstanding() const

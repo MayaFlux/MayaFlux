@@ -3,7 +3,7 @@
 #include "MayaFlux/Kakshya/NDData/Tensor.hpp"
 #include "MayaFlux/Kinesis/Vision/LabelVocabulary.hpp"
 #include "MayaFlux/Yantra/Executors/GpuResourceManager.hpp"
-#include "MayaFlux/Yantra/Inference/Layers.hpp"
+#include "MayaFlux/Yantra/Inference/InferenceGraph.hpp"
 
 /**
  * @file DinoV2Model.hpp
@@ -310,7 +310,8 @@ public:
      *
      * The ImageNet1k head has 1000 float32 values. A segmentation head has
      * label_count rows of one value per token, token 0 being the class token's, so a
-     * patch's value is at its index plus 1.
+     * patch's value is at its index plus 1. Empty while the head is not attached. Take it
+     * again after attaching another.
      */
     [[nodiscard]] SharedSlot score_buffer(Kinesis::Vision::LabelVocabulary vocabulary);
 
@@ -327,7 +328,7 @@ public:
     /**
      * @brief The device buffer of the depth map, float32, laid out as depth() gives it.
      *
-     * It exists from this call on, follows the model when it grows and is overwritten by the next image.
+     * Empty without a depth head. It exists from this call on, follows the model when it grows and is overwritten by the next image.
      */
     [[nodiscard]] SharedSlot depth_buffer();
 
@@ -343,16 +344,9 @@ public:
     /**
      * @brief The device buffer of the departures, float32, laid out as departures() gives them.
      *
-     * It exists from this call on, follows the model when it grows and is overwritten by the next image.
+     * Empty without a baseline. It exists from this call on, follows the model when it grows and is overwritten by the next image.
      */
     [[nodiscard]] SharedSlot departure_buffer();
-
-    /**
-     * @brief Device buffers append_blocks works in, for a model that runs the blocks inside its own graph.
-     *
-     * Heads are 64 wide and the feed forward layer is 4 times the width.
-     */
-    using TrunkBuffers = TensorKernels::TransformerBuffers;
 
     /** @brief Number of transformer blocks, 12 for the small checkpoint. */
     [[nodiscard]] uint32_t blocks() const noexcept;
@@ -372,31 +366,23 @@ public:
     [[nodiscard]] std::vector<float> positions(uint32_t width, uint32_t height, double offset) const;
 
     /**
-     * @brief Append the stages that turn an image into tokens: the patch embedding, the class token and the positions.
+     * @brief Add the steps that turn an image into tokens to another model's graph: the patches, the class token and the positions.
      *
-     * The stages use the model's weights and the caller's buffers, so they can be
-     * recorded by any context of the same device. Nothing of the model's own state
-     * changes.
+     * The weights are this model's, read where they lie and kept by the graph, so this model
+     * need not outlive it. Run the graph on a recording with this one's compute isolation.
      *
-     * @param stages Stages to append to.
-     * @param width Pixels across, a multiple of patch_size.
-     * @param height Pixels down, a multiple of patch_size.
-     * @param image Device address of the planar normalised image.
-     * @param positions Device address of what positions() gives for this size.
-     * @param patches Scratch of width() values per patch.
-     * @param hidden The tokens written, width() rows of one value per token.
-     * @return The number of tokens.
-     * @throws std::invalid_argument When the size is not accepted.
+     * @param graph Graph to add to.
+     * @param image A value of [1, 3, height, width], planar and normalised, each side a multiple of patch_size.
+     * @param positions A value of [width(), tokens], what positions() gives for this size.
+     * @return The tokens, [width(), tokens].
      */
-    uint32_t append_embedding(std::vector<DependencyStage>& stages, uint32_t width, uint32_t height,
-        uint64_t image, uint64_t positions, uint64_t patches, uint64_t hidden) const;
+    [[nodiscard]] InferenceGraph::Value add_embedding(InferenceGraph& graph, InferenceGraph::Value image, InferenceGraph::Value positions) const;
 
     /**
-     * @brief Append blocks first to first + count - 1 over the tokens in buffers.hidden.
-     * @throws std::invalid_argument When the range leaves the model's blocks or tokens is 0.
+     * @brief Add blocks first to first + count - 1 over tokens [width(), tokens] to another model's graph, as add_embedding.
+     * @throws std::invalid_argument When the range leaves the model's blocks.
      */
-    void append_blocks(std::vector<DependencyStage>& stages, uint32_t first, uint32_t count,
-        const TrunkBuffers& buffers, uint32_t tokens) const;
+    [[nodiscard]] InferenceGraph::Value add_blocks(InferenceGraph& graph, InferenceGraph::Value tokens, uint32_t first, uint32_t count) const;
 
     /** @brief Patches across the latest image. */
     [[nodiscard]] uint32_t grid_width() const noexcept;

@@ -1,5 +1,6 @@
 #include "InferenceGraph.hpp"
 
+#include "MayaFlux/Kakshya/Semantic/TensorContainer.hpp"
 #include "MayaFlux/Transitive/Reflect/TypeInfo.hpp"
 
 namespace MayaFlux::Yantra {
@@ -816,6 +817,16 @@ InferenceGraph::Weight InferenceGraph::weight(Kakshya::TensorData values)
     return { static_cast<uint32_t>(m_weights.size() - 1) };
 }
 
+InferenceGraph::Weight InferenceGraph::weight(std::shared_ptr<Kakshya::TensorContainer> held)
+{
+    if (!held || !held->is_held() || held->spec().dtype != TensorDType::of<float>()) {
+        TensorKernels::detail::refuse("InferenceGraph: a weight given as a tensor container is float32 held on the device");
+    }
+    Shape shape = held->spec().shape;
+    m_weights.push_back({ .from = std::move(held), .shape = std::move(shape) });
+    return { static_cast<uint32_t>(m_weights.size() - 1) };
+}
+
 InferenceGraph::Weight InferenceGraph::part(Weight of, size_t first, std::vector<uint64_t> shape)
 {
     m_weights.push_back({ .from = Part { .of = of, .first = first }, .shape = std::move(shape) });
@@ -837,6 +848,15 @@ InferenceGraph::Value InferenceGraph::add(Layer layer, std::vector<Value> from, 
     const Value result { m_values++ };
     m_steps.push_back({ .layer = std::move(layer), .from = std::move(from), .weights = std::move(weights), .states = std::move(states), .result = result });
     return result;
+}
+
+void InferenceGraph::release_values()
+{
+    for (auto& weight : m_weights) {
+        if (auto* values = std::get_if<std::shared_ptr<const Kakshya::TensorData>>(&weight.from)) {
+            values->reset();
+        }
+    }
 }
 
 void InferenceGraph::keep(Value value) { m_kept.push_back(value); }

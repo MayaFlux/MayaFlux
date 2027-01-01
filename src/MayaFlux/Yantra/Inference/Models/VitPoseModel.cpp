@@ -322,7 +322,7 @@ struct VitPoseModel::Impl {
     Impl(const Kakshya::TensorSet& weights, const Kakshya::TensorSet* wholebody)
         : run("VitPoseModel", nullptr)
         , network(weights, wholebody)
-        , context(network.graph, weights, run.recording())
+        , context(std::move(network.graph), weights, run.recording())
         , joints(joints_of(wholebody))
     {
     }

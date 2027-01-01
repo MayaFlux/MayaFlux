@@ -330,7 +330,7 @@ flowchart TD
 
 Most builders come in two forms. One stages host data. The other, the resident form, carries device addresses in its push constants (`addressed_push`), so its input is whatever an earlier stage left in a shared buffer. That second form is how a chain of stages passes data with no host copy.
 
-**Compositions** own contexts and call builders on them. `WindowPasses`, `SpectralChain` and `ConvolutionChain` each give what their `Kinesis::Discrete` counterpart gives, in doubles on word pairs. They create their contexts on the first call that needs one, so they can be constructed before a device exists, and they block. `InferenceExecutionContext` runs any `InferenceGraph`: it uploads the weights, plans the memory and records the stages of every layer. `InferenceRuntime` is the device side of the models that record their own stages: one `ShaderExecutionContext`, its recording and one outstanding submission. A model records its layer stages on it and either reads them at once or hands the count to `submit()` and takes the result with `take()` when the device is done. `VisionGpuContexts` is a fixed set of `TextureExecutionContext`s, one for every GPU image operation shape, run by the stateful `VisionGpuExecutor`.
+**Compositions** own contexts and call builders on them. `WindowPasses`, `SpectralChain` and `ConvolutionChain` each give what their `Kinesis::Discrete` counterpart gives, in doubles on word pairs. They create their contexts on the first call that needs one, so they can be constructed before a device exists, and they block. `InferenceExecutionContext` runs any `InferenceGraph`: it uploads the weights, plans the memory and records the stages of every layer. `VisionGpuContexts` is a fixed set of `TextureExecutionContext`s, one for every GPU image operation shape, run by the stateful `VisionGpuExecutor`.
 
 Subclass a context only to change how data is extracted or reconstructed. To add an algorithm, write a stage builder. To add a trained model, read its PyTorch export with `read_exported_model` ([Inference Guide](Inference-Guide.md)). Everything else is configuration.
 
@@ -871,7 +871,7 @@ To keep a result on the device instead, `VadAnalyzer::record` leaves the probabi
 
 ## Models on tensor kernels
 
-The speech models above are one family of six. All of them run on the library's own float32 kernels with no external runtime, and their weights are not part of the library. Silero and HuBERT are `InferenceGraph`s, run by an `InferenceExecutionContext`, in `Yantra/Inference/Models`. The others list their layer stages from `TensorKernels` and record them through an `InferenceRuntime`.
+The speech models above are one family of six. All of them run on the library's own float32 kernels with no external runtime, and their weights are not part of the library. Each is an `InferenceGraph`, or a few of them on one recording, run by an `InferenceExecutionContext`, in `Yantra/Inference/Models`.
 
 To bring a model of your own, export it from PyTorch and read the file with `read_exported_model`. The [Inference Guide](Inference-Guide.md) goes from there to streams, chains and kernels of your own.
 

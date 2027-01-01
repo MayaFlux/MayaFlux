@@ -398,6 +398,14 @@ uint64_t SharedSlot::address() const
     return *this ? m_cell->allocation->slot.address : 0U;
 }
 
+Portal::Graphics::GpuBufferHandle SharedSlot::handle() const
+{
+    if (!*this)
+        return {};
+    const auto& slot = m_cell->allocation->slot;
+    return { .buffer = slot.buffer, .mapped_ptr = slot.mapped_ptr, .size_bytes = slot.allocated_bytes };
+}
+
 std::shared_ptr<const void> SharedSlot::hold() const
 {
     if (!*this)
@@ -961,11 +969,7 @@ void GpuResourceManager::import_shared(uint32_t set, size_t binding_index, const
 
 Portal::Graphics::GpuBufferHandle GpuResourceManager::shared_buffer_handle(uint32_t set, size_t binding_index) const
 {
-    const auto allocation = shared_allocation(set, binding_index);
-    if (!allocation)
-        return {};
-    const auto& slot = allocation->slot;
-    return { .buffer = slot.buffer, .mapped_ptr = slot.mapped_ptr, .size_bytes = slot.allocated_bytes };
+    return shared_slot(set, binding_index).handle();
 }
 
 uint64_t GpuResourceManager::shared_buffer_address(uint32_t set, size_t binding_index) const

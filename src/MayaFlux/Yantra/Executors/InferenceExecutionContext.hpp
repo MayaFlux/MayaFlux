@@ -68,7 +68,7 @@ public:
     InferenceExecutionContext(InferenceExecutionContext&&) = delete;
     InferenceExecutionContext& operator=(InferenceExecutionContext&&) = delete;
 
-    /** @brief The model it runs. */
+    /** @brief The model it runs. Values the graph held for its weights are on the device and no longer in it. */
     [[nodiscard]] const InferenceGraph& graph() const noexcept { return m_graph; }
 
     /**
@@ -127,6 +127,17 @@ public:
      * @throws std::runtime_error When the device work that writes the tensor failed.
      */
     MAYAFLUX_API void set(InferenceGraph::Value input, std::vector<uint64_t> shape, const Tensor& values);
+
+    /**
+     * @brief Make room for an input that other work on this recording writes, in place of set().
+     *
+     * What is in the buffer stays while it is large enough. The context stays on the
+     * recording it has from then on, as with slot().
+     *
+     * @return The buffer, for import_shared or its address. It follows the context when it grows.
+     * @throws std::invalid_argument When the value is not an input or the shape holds nothing.
+     */
+    [[nodiscard]] MAYAFLUX_API SharedSlot input_slot(InferenceGraph::Value input, std::vector<uint64_t> shape);
 
     /**
      * @brief Plan for the inputs set last and make room for them, without running.
@@ -193,6 +204,23 @@ public:
     [[nodiscard]] MAYAFLUX_API Tensor tensor(InferenceGraph::Value value) const;
 
     /**
+     * @brief A weight as a tensor on the device, to be given to another graph on the same kind of queue.
+     *
+     * It holds the memory, so it outlives this context.
+     */
+    [[nodiscard]] MAYAFLUX_API Tensor weight(InferenceGraph::Weight weight) const;
+
+    /**
+     * @brief Submit what is recorded and give a kept value or an output to another recording.
+     *
+     * For a compute shader on another queue that reads slot(). See
+     * GpuResourceManager::hand_over_shared. The recording becomes the caller's, as with recording().
+     *
+     * @throws std::invalid_argument Where slot is empty.
+     */
+    MAYAFLUX_API void hand_over(InferenceGraph::Value value, GpuDispatchRecorder& next);
+
+    /**
      * @brief Copy a kept value or an output to the host. Waits for what was recorded.
      * @return Empty where slot is empty.
      */
@@ -233,6 +261,8 @@ private:
     struct Packed {
         size_t buffer {};
         size_t offset {};
+        /** Where it lies when that is not in a buffer of this context. */
+        uint64_t address {};
     };
 
     void upload_weights(const Kakshya::TensorSet& weights);

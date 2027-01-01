@@ -1,9 +1,11 @@
 #include "DinoV2Model.hpp"
 
+#include "ModelRun.hpp"
+#include "TransformerBlock.hpp"
+
 #include "MayaFlux/Journal/Archivist.hpp"
-#include "MayaFlux/Yantra/Executors/InferenceRuntime.hpp"
-#include "MayaFlux/Yantra/Executors/TensorKernels/Blocks.hpp"
-#include "MayaFlux/Yantra/Executors/TensorKernels/Weights.hpp"
+#include "MayaFlux/Yantra/Executors/InferenceExecutionContext.hpp"
+#include "MayaFlux/Yantra/Executors/TensorKernels/Stages.hpp"
 
 namespace MayaFlux::Yantra {
 
@@ -11,8 +13,6 @@ namespace {
 
     using Kinesis::Vision::label_count;
     using Kinesis::Vision::LabelVocabulary;
-    using TensorKernels::Activation;
-    using TensorKernels::NormAffine;
     using TensorKernels::TensorRequirement;
 
     constexpr uint32_t k_patch = DinoV2Model::patch_size;
@@ -67,51 +67,9 @@ namespace {
         BlockCount
     };
 
-    enum Buffer : uint32_t {
-        Input,
-        Patches,
-        Hidden,
-        Normed,
-        Stats,
-        Query,
-        Key,
-        Value,
-        Scores,
-        Expanded,
-        Position,
-        Tokens,
-        Pooled,
-        Stacked,
-        ScoresImageNet,
-        ScoresAde20k,
-        ScoresVoc2012,
-        DepthJoined,
-        DepthLogits,
-        DepthUpsampled,
-        DepthCells,
-        BaselineSum,
-        Departures,
-        WeightsDepth,
-        WeightsFront,
-        WeightsImageNet,
-        WeightsAde20k,
-        WeightsVoc2012,
-        WeightsBlock0
-    };
-
     constexpr size_t vocabulary_slot(LabelVocabulary vocabulary)
     {
         return static_cast<size_t>(vocabulary);
-    }
-
-    constexpr uint32_t score_binding(LabelVocabulary vocabulary)
-    {
-        return ScoresImageNet + static_cast<uint32_t>(vocabulary);
-    }
-
-    constexpr uint32_t head_weight_binding(LabelVocabulary vocabulary)
-    {
-        return WeightsImageNet + static_cast<uint32_t>(vocabulary);
     }
 
     std::string block_prefix(uint32_t block)
@@ -454,13 +412,224 @@ namespace {
         return count;
     }
 
-}
+    Kakshya::TensorData held(std::vector<float> values, std::vector<uint64_t> shape)
+    {
+        return *Kakshya::TensorData::from_values<float>(values, std::move(shape));
+    }
 
-struct DinoV2Model::Impl {
-    struct Head {
-        TensorKernels::PackedWeights packed;
-        uint32_t scales { 1 };
+    /** One tensor of a packed set. */
+    std::vector<float> tensor_of(const TensorKernels::PackedWeights& packed, size_t index)
+    {
+        const size_t end = index + 1 < packed.offsets.size() ? packed.offsets[index + 1] : packed.values.size();
+        return { packed.values.begin() + static_cast<std::ptrdiff_t>(packed.offsets[index]), packed.values.begin() + static_cast<std::ptrdiff_t>(end) };
+    }
+
+    Kakshya::TensorSpec free_rows(uint64_t rows)
+    {
+        return Kakshya::TensorSpec::contiguous(Kakshya::TensorDType::of<float>(), { rows, 0 });
+    }
+
+    /** The tokens of an image [1, 3, height, width]: the patches after the class token, the positions added. */
+    InferenceGraph::Value embed(InferenceGraph& graph, InferenceGraph::Value image, InferenceGraph::Value positions,
+        const TransformerBlock::Layer& patch, InferenceGraph::Weight class_token, uint32_t width)
+    {
+        const auto patches = graph.add(TensorKernels::Conv2d { .c_in = 3, .c_out = width, .kernel_h = k_patch, .kernel_w = k_patch, .stride = k_patch },
+            { image }, { patch[0], patch[1] });
+        const auto first = graph.add(TensorKernels::Reshape { { width, 1 } }, { graph.add(TensorKernels::Constant {}, {}, { class_token }) });
+        const auto placed = graph.add(TensorKernels::Concat { .axis = 1 }, { first, graph.add(TensorKernels::Reshape { { width, 0 } }, { patches }) });
+        return graph.add(TensorKernels::Add {}, { placed, positions });
+    }
+
+    /** The backbone over one image of any accepted size. */
+    struct BackboneGraph {
+        using Value = InferenceGraph::Value;
+        using Weight = InferenceGraph::Weight;
+
+        InferenceGraph graph;
+        Value image;
+        Value positions;
+        Value tokens;
+        Value embedding;
+        /** The tokens after each of the last blocks, before the final normalisation. */
+        std::vector<Value> last_blocks;
+        TransformerBlock::Layer patch {};
+        Weight class_token {};
+        TransformerBlock::Layer final_norm {};
+        std::vector<TransformerBlock> blocks;
+
+        BackboneGraph(const Kakshya::TensorSet& weights, const Layout& layout)
+        {
+            const uint64_t width = layout.width;
+            const auto front = front_specs(layout);
+            image = graph.input(Kakshya::TensorSpec::contiguous(Kakshya::TensorDType::of<float>(), { 1, 3, 0, 0 }));
+            positions = graph.input(free_rows(width));
+            patch = pair(front[PatchWeight], front[PatchBias]);
+            class_token = graph.weight(front[ClassToken]);
+            final_norm = pair(front[FinalNormWeight], front[FinalNormBias]);
+
+            Value hidden = embed(graph, image, positions, patch, class_token, layout.width);
+            for (uint32_t block = 0; block < layout.blocks; ++block) {
+                blocks.push_back(block_weights(weights, layout, block));
+                hidden = add_transformer_block(graph, hidden, blocks.back(), 0, layout.width, layout.heads, layout.width * k_expansion, k_norm_epsilon);
+                if (block + k_stacked_blocks >= layout.blocks) {
+                    last_blocks.push_back(hidden);
+                    graph.keep(hidden);
+                }
+            }
+            tokens = normalize_tokens(graph, hidden, final_norm, 0, k_norm_epsilon);
+
+            const Value of_class = graph.add(TensorKernels::Slice { .axis = 1, .count = 1 }, { tokens });
+            const Value mean = graph.add(TensorKernels::Reduce { .axis = 1, .mean = true }, { graph.add(TensorKernels::Slice { .axis = 1, .first = 1 }, { tokens }) });
+            embedding = graph.add(TensorKernels::Concat { .axis = 0 }, { graph.add(TensorKernels::Reshape { { width } }, { of_class }), mean });
+            graph.keep(tokens);
+            graph.keep(embedding);
+        }
+
+    private:
+        TransformerBlock::Layer pair(const TensorRequirement& weight, const TensorRequirement& bias)
+        {
+            const Weight first = graph.weight(weight);
+            return { first, graph.weight(bias) };
+        }
+
+        /** A block's weights, the layer scale that follows a dense layer folded into it. */
+        TransformerBlock block_weights(const Kakshya::TensorSet& weights, const Layout& layout, uint32_t block)
+        {
+            const auto specs = block_specs(layout, block);
+            const auto layer = [&](size_t weight) { return pair(specs[weight], specs[weight + 1]); };
+            const auto scaled = [&](size_t weight, size_t scale) -> TransformerBlock::Layer {
+                auto packed = pack(weights, { specs[weight], specs[weight + 1], specs[scale] });
+                fold_layer_scale(packed, 0, 1, 2, specs[weight].shape[0], specs[weight].shape[1]);
+                const Weight first = graph.weight(held(tensor_of(packed, 0), specs[weight].shape));
+                return { first, graph.weight(held(tensor_of(packed, 1), specs[weight + 1].shape)) };
+            };
+            return { .norm_attention = layer(NormAttentionWeight), .query = layer(QueryWeight), .key = layer(KeyWeight), .value = layer(ValueWeight),
+                .output = scaled(OutputWeight, ScaleAttention), .norm_feed = layer(NormFeedWeight), .expand = layer(ExpandWeight),
+                .reduce = scaled(ReduceWeight, ScaleFeed) };
+        }
     };
+
+    /** A graph over what the backbone gives, and the context that runs it. */
+    struct Attached {
+        InferenceGraph graph;
+        std::vector<InferenceGraph::Value> inputs;
+        InferenceGraph::Value result;
+        std::unique_ptr<InferenceExecutionContext> context;
+
+        void start(const std::shared_ptr<GpuDispatchRecorder>& recording)
+        {
+            context = std::make_unique<InferenceExecutionContext>(std::move(graph), Kakshya::TensorSet {}, recording);
+        }
+    };
+
+    Attached class_head(const TensorKernels::PackedWeights& head, uint32_t classes, uint32_t width)
+    {
+        Attached made;
+        made.inputs.push_back(made.graph.input(Kakshya::TensorSpec::contiguous(Kakshya::TensorDType::of<float>(), { 1, 2ULL * width, 1 })));
+        const auto weight = made.graph.weight(held(tensor_of(head, 0), { classes, 2ULL * width, 1 }));
+        made.result = made.graph.add(TensorKernels::Conv1d { .c_in = 2 * width, .c_out = classes, .kernel = 1 }, made.inputs,
+            { weight, made.graph.weight(held(tensor_of(head, 1), { classes })) });
+        made.graph.output(made.result);
+        return made;
+    }
+
+    /**
+     * A segmentation head over the tokens of one scale, or over those of several blocks, each through the final
+     * normalisation.
+     * @param norm The backbone's, on the device. Not read for one scale.
+     */
+    Attached segmentation_head(const TensorKernels::PackedWeights& head, uint32_t classes, uint32_t width, uint32_t scales,
+        const std::array<InferenceExecutionContext::Tensor, 2>& norm)
+    {
+        Attached made;
+        auto& graph = made.graph;
+        for (uint32_t scale = 0; scale < scales; ++scale) {
+            made.inputs.push_back(graph.input(free_rows(width)));
+        }
+        InferenceGraph::Value read = made.inputs.front();
+        if (scales > 1) {
+            const auto scale_by = graph.weight(norm[0]);
+            const auto shift_by = graph.weight(norm[1]);
+            std::vector<InferenceGraph::Value> normed;
+            for (const auto input : made.inputs) {
+                normed.push_back(normalize_tokens(graph, input, { scale_by, shift_by }, 0, k_norm_epsilon));
+            }
+            read = graph.add(TensorKernels::Concat { .axis = 0 }, normed);
+        }
+        const auto weight = graph.weight(held(tensor_of(head, 0), { classes, static_cast<uint64_t>(width) * scales }));
+        made.result = graph.add(TensorKernels::Linear { .in = width * scales, .out = classes }, { read },
+            { weight, graph.weight(held(tensor_of(head, 1), { classes })) });
+        graph.output(made.result);
+        return made;
+    }
+
+    using Specs = std::span<const Kakshya::TensorSpec>;
+    using Shaped = std::expected<Kakshya::TensorSpec, std::string>;
+
+    Kakshya::TensorSpec floats_of(std::vector<uint64_t> shape)
+    {
+        return Kakshya::TensorSpec::contiguous(Kakshya::TensorDType::of<float>(), std::move(shape));
+    }
+
+    uint32_t extent_of(const Kakshya::TensorSpec& spec, size_t axis)
+    {
+        return static_cast<uint32_t>(spec.shape[axis]);
+    }
+
+    /**
+     * Each patch joined with the class token, the head's convolution at patch resolution, its scores
+     * upsampled, and the depth each cell expects. The convolution has a kernel of one, so doing it before
+     * the upsampling, and not after as the repository does, gives the same values.
+     *
+     * The second input is read for its shape alone, the patches down and across.
+     */
+    Attached depth_graph(const TensorKernels::PackedWeights& head, uint32_t bins, uint32_t width, float min_depth, float max_depth)
+    {
+        constexpr uint32_t up = DinoV2Model::depth_upsample;
+        Attached made;
+        auto& graph = made.graph;
+        const auto hidden = made.inputs.emplace_back(graph.input(free_rows(width)));
+        const auto grid = made.inputs.emplace_back(graph.input(free_rows(0)));
+
+        const auto joined = graph.add(InferenceGraph::Custom {
+                                          .shape = [width](Specs inputs) -> Shaped { return floats_of({ 2ULL * width, inputs[0].shape[1] - 1 }); },
+                                          .stages = [width](const InferenceGraph::CustomCall& call) {
+                                              const uint32_t tokens = extent_of(call.inputs[0], 1);
+                                              const uint32_t patches = tokens - 1;
+                                              const uint64_t from = call.input_addresses[0];
+                                              return std::vector {
+                                                  TensorKernels::map_stage(from + sizeof(float), call.result_address, width, patches, tokens, patches),
+                                                  TensorKernels::columns_stage({ .rows = width, .count = patches, .src_columns = tokens, .dst_columns = patches, .src_step = 0 },
+                                                      from, call.result_address + static_cast<uint64_t>(width) * patches * sizeof(float)),
+                                              };
+                                          },
+                                      },
+            { hidden });
+        const auto weight = graph.weight(held(tensor_of(head, 0), { bins, 2ULL * width }));
+        const auto logits = graph.add(TensorKernels::Linear { .in = 2 * width, .out = bins }, { joined }, { weight, graph.weight(held(tensor_of(head, 1), { bins })) });
+        const auto upsampled = graph.add(InferenceGraph::Custom {
+                                             .shape = [](Specs inputs) -> Shaped { return floats_of({ inputs[0].shape[0], inputs[1].shape[0] * up, inputs[1].shape[1] * up }); },
+                                             .stages = [](const InferenceGraph::CustomCall& call) {
+                                                 const uint32_t h0 = extent_of(call.inputs[1], 0);
+                                                 const uint32_t w0 = extent_of(call.inputs[1], 1);
+                                                 return std::vector { TensorKernels::resize_stage(extent_of(call.inputs[0], 0), h0, w0, h0 * up, w0 * up,
+                                                     call.input_addresses[0], call.result_address) };
+                                             },
+                                         },
+            { logits, grid });
+        made.result = graph.add(InferenceGraph::Custom {
+                                    .shape = [](Specs inputs) -> Shaped { return floats_of({ inputs[0].shape[1], inputs[0].shape[2] }); },
+                                    .stages = [min_depth, max_depth](const InferenceGraph::CustomCall& call) {
+                                        const uint32_t rows = extent_of(call.inputs[0], 0);
+                                        return std::vector { TensorKernels::bin_expectation_stage(call.input_addresses[0], call.result_address, rows,
+                                            extent_of(call.inputs[0], 1) * extent_of(call.inputs[0], 2), min_depth,
+                                            (max_depth - min_depth) / static_cast<float>(rows - 1), k_depth_floor) };
+                                    },
+                                },
+            { upsampled });
+        graph.keep(made.result);
+        return made;
+    }
 
     struct Baseline {
         uint32_t frames {};
@@ -472,23 +641,50 @@ struct DinoV2Model::Impl {
         uint32_t grid_h { 0 };
     };
 
-    struct DepthHead {
-        TensorKernels::PackedWeights packed;
-        uint32_t bins {};
-        float min_depth {};
-        float max_depth {};
+    /**
+     * One addition to the sum of the baseline while it is learned, and the comparison with it once it has
+     * its runs. The second input is read for its shape alone, as in the depth head.
+     */
+    Attached baseline_graph(const std::shared_ptr<const Baseline>& baseline, uint32_t width)
+    {
+        Attached made;
+        auto& graph = made.graph;
+        made.inputs = { graph.input(free_rows(width)), graph.input(free_rows(0)) };
+        made.result = graph.add(InferenceGraph::Custom {
+                                    .shape = [](Specs inputs) -> Shaped { return floats_of(inputs[1].shape); },
+                                    .stages = [baseline, width](const InferenceGraph::CustomCall& call) {
+                                        const uint32_t tokens = extent_of(call.inputs[0], 1);
+                                        const uint64_t features = call.input_addresses[0] + sizeof(float);
+                                        if (baseline->taken < baseline->frames) {
+                                            return std::vector { TensorKernels::feature_sum_stage(features, call.state_addresses[0], width, tokens - 1, tokens, baseline->taken == 0) };
+                                        }
+                                        return std::vector { TensorKernels::feature_departure_stage(features, call.state_addresses[0], call.result_address,
+                                            width, baseline->grid_w, baseline->grid_h, tokens, baseline->reach) };
+                                    },
+                                },
+            made.inputs, {}, { graph.state({ width, DinoV2Model::max_tokens }) });
+        graph.keep(made.result);
+        return made;
+    }
+
+}
+
+struct DinoV2Model::Impl {
+    struct Head {
+        Attached runs;
+        uint32_t scales { 1 };
     };
 
-    InferenceRuntime runtime;
-    ShaderExecutionContext<>* context;
+    ModelRun run;
     Layout layout;
-    TensorKernels::PackedWeights front;
-    std::vector<TensorKernels::PackedWeights> blocks;
+    BackboneGraph network;
+    InferenceExecutionContext trunk;
     std::vector<float> position_table;
     std::array<std::optional<Head>, k_vocabularies> heads;
-    std::optional<DepthHead> depth_head;
+    std::optional<Attached> depth_head;
     size_t depth_cells { 0 };
-    std::optional<Baseline> baseline;
+    std::shared_ptr<Baseline> baseline;
+    std::optional<Attached> comparison;
     size_t departed { 0 };
     uint32_t grid_w { 0 };
     uint32_t grid_h { 0 };
@@ -497,84 +693,68 @@ struct DinoV2Model::Impl {
     uint32_t placed_w { 0 };
 
     Impl(const Kakshya::TensorSet& weights, const Layout& shape, std::shared_ptr<GpuDispatchRecorder> shared)
-        : runtime("DinoV2Model",
-              GpuComputeConfig { .shader_path = TensorKernels::conv1d_shader, .workgroup_size = { TensorKernels::element_workgroup, 1, 1 }, .push_constant_size = sizeof(TensorKernels::Conv1dPC) },
-              std::move(shared))
-        , context(&runtime.context())
+        : run("DinoV2Model", std::move(shared))
         , layout(shape)
+        , network(weights, layout)
+        , trunk(std::move(network.graph), weights, run.recording())
+        , position_table(pack(weights, { front_specs(layout)[PositionTable] }).values)
     {
-        front = pack(weights, front_specs(layout));
-        const size_t table_size = (1 + static_cast<size_t>(k_grid) * k_grid) * layout.width;
-        position_table.assign(front.values.begin() + static_cast<std::ptrdiff_t>(front.offsets[PositionTable]),
-            front.values.begin() + static_cast<std::ptrdiff_t>(front.offsets[PositionTable] + table_size));
-        TensorKernels::upload_packed_weights(*context, 0, WeightsFront, front);
-        front.values = std::vector<float> {};
+    }
 
-        blocks.resize(layout.blocks);
-        const size_t width = layout.width;
-        for (uint32_t block = 0; block < layout.blocks; ++block) {
-            blocks[block] = pack(weights, block_specs(layout, block));
-            fold_layer_scale(blocks[block], OutputWeight, OutputBias, ScaleAttention, width, width);
-            fold_layer_scale(blocks[block], ReduceWeight, ReduceBias, ScaleFeed, width, width * k_expansion);
-            TensorKernels::upload_packed_weights(*context, 0, WeightsBlock0 + block, blocks[block]);
-            blocks[block].values = std::vector<float> {};
+    [[nodiscard]] uint64_t address(InferenceGraph::Value value) const { return trunk.slot(value).address(); }
+
+    void place_positions(uint32_t h0, uint32_t w0)
+    {
+        if (placed_h == h0 && placed_w == w0) {
+            return;
+        }
+        const auto positions = positions_for(position_table, layout.width, h0, w0, k_interpolate_offset);
+        trunk.set(network.positions, { layout.width, positions.size() / layout.width }, positions);
+        placed_h = h0;
+        placed_w = w0;
+    }
+
+    /** Gives a head the tokens it reads: of the last blocks as they are, or the normalised ones of the last. */
+    void feed(Head& head, uint32_t tokens)
+    {
+        for (size_t scale = 0; scale < head.runs.inputs.size(); ++scale) {
+            head.runs.context->set(head.runs.inputs[scale], { layout.width, tokens },
+                address(head.scales == 1 ? network.tokens : network.last_blocks[scale]));
         }
     }
 
-    [[nodiscard]] uint64_t address(uint32_t buffer) const
+    void feed_grid(Attached& attached, InferenceGraph::Value from, uint32_t tokens, uint32_t h0, uint32_t w0)
     {
-        return runtime.address(buffer);
+        attached.context->set(attached.inputs[0], { layout.width, tokens }, address(from));
+        attached.context->set(attached.inputs[1], { h0, w0 }, address(from));
     }
 
-    [[nodiscard]] bool stacked_blocks() const
+    /** The buffers of the backbone's results, made for the smallest image when nothing has been run. */
+    [[nodiscard]] SharedSlot result_slot(InferenceGraph::Value value)
     {
-        return std::ranges::any_of(heads, [](const std::optional<Head>& head) { return head && head->scales == k_stacked_blocks; });
+        if (!trunk.slot(value)) {
+            static_cast<void>(trunk.input_slot(network.image, { 1, 3, k_patch, k_patch }));
+            place_positions(1, 1);
+            trunk.prepare();
+        }
+        return trunk.slot(value);
     }
 
-    void ensure_capacity(uint32_t tokens, uint32_t patches)
+    [[nodiscard]] SharedSlot slot_of(Attached& attached, const std::function<void()>& give_inputs)
     {
-        using Portal::Graphics::BufferUsageHint;
-        constexpr auto type = GpuBufferBinding::ElementType::FLOAT32;
-        const size_t width = layout.width;
-        context->ensure_shared_buffer(0, Patches, width * patches, type, BufferUsageHint::COMPUTE);
-        for (const uint32_t buffer : { Hidden, Normed, Query, Key, Value, Tokens, Position }) {
-            context->ensure_shared_buffer(0, buffer, width * tokens, type, BufferUsageHint::COMPUTE);
+        if (!attached.context->slot(attached.result)) {
+            static_cast<void>(result_slot(network.tokens));
+            give_inputs();
+            attached.context->prepare();
         }
-        context->ensure_shared_buffer(0, Stats, 2ULL * tokens, type, BufferUsageHint::COMPUTE);
-        context->ensure_shared_buffer(0, Scores, static_cast<size_t>(layout.heads) * tokens * tokens, type, BufferUsageHint::COMPUTE);
-        context->ensure_shared_buffer(0, Expanded, width * k_expansion * tokens, type, BufferUsageHint::COMPUTE);
-        context->ensure_shared_buffer(0, Pooled, 2 * width, type, BufferUsageHint::COMPUTE);
-        if (stacked_blocks()) {
-            context->ensure_shared_buffer(0, Stacked, k_stacked_blocks * width * tokens, type, BufferUsageHint::COMPUTE);
-        }
-        for (size_t slot = 0; slot < k_vocabularies; ++slot) {
-            if (!heads[slot]) {
-                continue;
-            }
-            const auto vocabulary = static_cast<LabelVocabulary>(slot);
-            const size_t count = vocabulary == LabelVocabulary::ImageNet1k
-                ? label_count(vocabulary)
-                : static_cast<size_t>(label_count(vocabulary)) * tokens;
-            context->ensure_shared_buffer(0, score_binding(vocabulary), count, type);
-        }
-        if (depth_head) {
-            const size_t cells = static_cast<size_t>(patches) * depth_upsample * depth_upsample;
-            context->ensure_shared_buffer(0, DepthJoined, 2 * width * patches, type, BufferUsageHint::COMPUTE);
-            context->ensure_shared_buffer(0, DepthLogits, static_cast<size_t>(depth_head->bins) * patches, type, BufferUsageHint::COMPUTE);
-            context->ensure_shared_buffer(0, DepthUpsampled, static_cast<size_t>(depth_head->bins) * cells, type, BufferUsageHint::COMPUTE);
-            context->ensure_shared_buffer(0, DepthCells, cells, type, BufferUsageHint::COMPUTE);
-        }
-        if (baseline) {
-            context->ensure_shared_buffer(0, BaselineSum, width * patches, type, BufferUsageHint::COMPUTE);
-            context->ensure_shared_buffer(0, Departures, patches, type, BufferUsageHint::COMPUTE);
-        }
+        return attached.context->slot(attached.result);
     }
 
     /**
      * What this run does for the baseline: nothing while warming up, one addition while it is being
      * learned, and the comparison once it has its runs. A change of patch grid starts the learning over.
      */
-    void append_baseline(std::vector<DependencyStage>& stages, uint32_t tokens, uint32_t h0, uint32_t w0)
+    void record_baseline(uint32_t tokens, uint32_t h0, uint32_t w0)
     {
         departed = 0;
         if (!baseline) {
@@ -589,201 +769,99 @@ struct DinoV2Model::Impl {
             ++baseline->passed;
             return;
         }
-
-        const uint32_t patches = tokens - 1;
-        const uint64_t features = address(Tokens) + sizeof(float);
+        feed_grid(*comparison, network.tokens, tokens, h0, w0);
+        comparison->context->record();
         if (baseline->taken < baseline->frames) {
-            stages.push_back(TensorKernels::feature_sum_stage(features, address(BaselineSum), layout.width, patches, tokens,
-                baseline->taken == 0));
             ++baseline->taken;
-            return;
+        } else {
+            departed = tokens - 1;
         }
-        stages.push_back(TensorKernels::feature_departure_stage(features, address(BaselineSum), address(Departures),
-            layout.width, w0, h0, tokens, baseline->reach));
-        departed = patches;
     }
 
-    /**
-     * Each patch joined with the class token, the head's convolution at patch resolution, its scores
-     * upsampled, and the depth each cell expects. The convolution has a kernel of one, so doing it before
-     * the upsampling, and not after as the repository does, gives the same values.
-     */
-    void append_depth(std::vector<DependencyStage>& stages, uint64_t hidden, uint32_t tokens, uint32_t h0, uint32_t w0) const
-    {
-        const uint32_t patches = tokens - 1;
-        const uint32_t width = layout.width;
-        const uint32_t bins = depth_head->bins;
-        const uint64_t joined = address(DepthJoined);
-        const uint64_t base = address(WeightsDepth);
-
-        stages.push_back(TensorKernels::map_stage(hidden + sizeof(float), joined, width, patches, tokens, patches));
-        stages.push_back(TensorKernels::columns_stage(
-            { .rows = width, .count = patches, .src_columns = tokens, .dst_columns = patches, .src_step = 0 },
-            hidden, joined + static_cast<uint64_t>(width) * patches * sizeof(float)));
-        stages.push_back(TensorKernels::linear_stage(2 * width, bins, joined,
-            depth_head->packed.address(base, 0), depth_head->packed.address(base, 1), address(DepthLogits), patches));
-        stages.push_back(TensorKernels::resize_stage(bins, h0, w0, h0 * depth_upsample, w0 * depth_upsample,
-            address(DepthLogits), address(DepthUpsampled)));
-        stages.push_back(TensorKernels::bin_expectation_stage(address(DepthUpsampled), address(DepthCells), bins,
-            patches * depth_upsample * depth_upsample, depth_head->min_depth,
-            (depth_head->max_depth - depth_head->min_depth) / static_cast<float>(bins - 1), k_depth_floor));
-    }
-
-    void place_positions(uint32_t h0, uint32_t w0)
-    {
-        if (placed_h == h0 && placed_w == w0) {
-            return;
-        }
-        const auto positions = positions_for(position_table, layout.width, h0, w0, k_interpolate_offset);
-        context->upload_shared_raw(0, Position, reinterpret_cast<const uint8_t*>(positions.data()), positions.size() * sizeof(float));
-        placed_h = h0;
-        placed_w = w0;
-    }
-
-    [[nodiscard]] std::vector<float> read_tokens(uint32_t tokens)
-    {
-        std::vector<float> rows(static_cast<size_t>(layout.width) * tokens);
-        context->download_shared(0, Tokens, rows.data(), rows.size() * sizeof(float));
-        return token_major(rows, layout.width, tokens);
-    }
-
-    [[nodiscard]] uint64_t front_at(size_t slot) const
-    {
-        return front.address(address(WeightsFront), slot);
-    }
-
-    void append_embedding(std::vector<DependencyStage>& stages, uint32_t pixel_width, uint32_t pixel_height, uint32_t tokens,
-        uint64_t image, uint64_t position, uint64_t patch_features, uint64_t hidden) const
-    {
-        const uint32_t patches = tokens - 1;
-        const uint32_t width = layout.width;
-        stages.push_back(TensorKernels::conv2d_stage(
-            { .c_in = 3, .c_out = width, .kernel_h = k_patch, .kernel_w = k_patch, .stride = k_patch },
-            image, front_at(PatchWeight), front_at(PatchBias), patch_features, 1, pixel_height, pixel_width));
-        stages.push_back(TensorKernels::map_stage(front_at(ClassToken), hidden, width, 1, 1, tokens));
-        stages.push_back(TensorKernels::map_stage(patch_features, hidden + sizeof(float), width, patches, patches, tokens));
-        stages.push_back(TensorKernels::add_stage(hidden, position, hidden, width * tokens));
-    }
-
-    void append_block(std::vector<DependencyStage>& stages, uint32_t block, const TrunkBuffers& buffers, uint32_t tokens) const
-    {
-        const auto block_at = [&](size_t slot) { return blocks[block].address(address(WeightsBlock0 + block), slot); };
-        const TensorKernels::TransformerWeights weights {
-            .norm_attention = block_at(NormAttentionWeight),
-            .norm_attention_bias = block_at(NormAttentionBias),
-            .query = block_at(QueryWeight),
-            .query_bias = block_at(QueryBias),
-            .key = block_at(KeyWeight),
-            .key_bias = block_at(KeyBias),
-            .value = block_at(ValueWeight),
-            .value_bias = block_at(ValueBias),
-            .output = block_at(OutputWeight),
-            .output_bias = block_at(OutputBias),
-            .norm_feed = block_at(NormFeedWeight),
-            .norm_feed_bias = block_at(NormFeedBias),
-            .expand = block_at(ExpandWeight),
-            .expand_bias = block_at(ExpandBias),
-            .reduce = block_at(ReduceWeight),
-            .reduce_bias = block_at(ReduceBias),
-        };
-        TensorKernels::append_transformer_block(stages, weights, buffers, layout.width, layout.heads,
-            layout.width * k_expansion, tokens, k_norm_epsilon);
-    }
-
-    [[nodiscard]] uint32_t record(uint32_t pixel_width, uint32_t pixel_height, uint64_t image)
+    /** Runs the image that was given last, of an accepted size. */
+    [[nodiscard]] uint32_t record(uint32_t pixel_width, uint32_t pixel_height)
     {
         const uint32_t tokens = checked_tokens(pixel_width, pixel_height);
         const uint32_t h0 = pixel_height / k_patch;
         const uint32_t w0 = pixel_width / k_patch;
-        const uint32_t patches = tokens - 1;
-        const uint32_t width = layout.width;
-
-        ensure_capacity(tokens, patches);
         place_positions(h0, w0);
-
-        std::vector<DependencyStage> stages;
-        const auto norm_into = [&](uint64_t src, uint64_t dst, uint64_t weight, uint64_t bias) {
-            stages.push_back(TensorKernels::normalize_stats_stage(src, address(Stats), 1, width, tokens, k_norm_epsilon));
-            stages.push_back(TensorKernels::normalize_apply_stage(src, address(Stats), weight, bias, dst, 1, width, tokens, NormAffine::Along));
-        };
-
-        const uint64_t hidden = address(Hidden);
-        append_embedding(stages, pixel_width, pixel_height, tokens, image, address(Position), address(Patches), hidden);
-
-        const TrunkBuffers trunk { .hidden = hidden, .normed = address(Normed), .stats = address(Stats), .query = address(Query),
-            .key = address(Key), .value = address(Value), .scores = address(Scores), .expanded = address(Expanded) };
-        const bool stacked = stacked_blocks();
-        for (uint32_t block = 0; block < layout.blocks; ++block) {
-            append_block(stages, block, trunk, tokens);
-
-            if (stacked && block + k_stacked_blocks >= layout.blocks) {
-                const uint64_t slot = static_cast<uint64_t>(block + k_stacked_blocks - layout.blocks) * width * tokens * sizeof(float);
-                norm_into(hidden, address(Stacked) + slot, front_at(FinalNormWeight), front_at(FinalNormBias));
-            }
-        }
-
-        norm_into(hidden, address(Tokens), front_at(FinalNormWeight), front_at(FinalNormBias));
-
-        const uint64_t pooled = address(Pooled);
-        stages.push_back(TensorKernels::map_stage(address(Tokens), pooled, width, 1, tokens, 1));
-        stages.push_back(TensorKernels::map_stage(address(Tokens) + sizeof(float), address(Patches), width, patches, tokens, patches));
-        stages.push_back(TensorKernels::reduce_stage(address(Patches), pooled + static_cast<uint64_t>(width) * sizeof(float), width, patches, 1,
-            Portal::Graphics::KernelOp::Sum, 1.0F / static_cast<float>(patches)));
+        trunk.record();
 
         for (size_t slot = 0; slot < k_vocabularies; ++slot) {
             if (!heads[slot]) {
                 continue;
             }
-            const auto vocabulary = static_cast<LabelVocabulary>(slot);
-            const uint32_t classes = label_count(vocabulary);
-            const uint64_t base = address(head_weight_binding(vocabulary));
-            const auto& packed = heads[slot]->packed;
-            if (vocabulary == LabelVocabulary::ImageNet1k) {
-                stages.push_back(TensorKernels::conv1d_stage({ .c_in = 2 * width, .c_out = classes, .kernel = 1 },
-                    pooled, packed.address(base, 0), packed.address(base, 1), address(score_binding(vocabulary)), 1, 1));
+            auto& head = *heads[slot];
+            if (static_cast<LabelVocabulary>(slot) == LabelVocabulary::ImageNet1k) {
+                head.runs.context->set(head.runs.inputs[0], { 1, 2ULL * layout.width, 1 }, address(network.embedding));
             } else {
-                const uint32_t scales = heads[slot]->scales;
-                stages.push_back(TensorKernels::linear_stage(width * scales, classes, scales == 1 ? address(Tokens) : address(Stacked),
-                    packed.address(base, 0), packed.address(base, 1), address(score_binding(vocabulary)), tokens));
+                feed(head, tokens);
             }
+            head.runs.context->record();
         }
-
         if (depth_head) {
-            append_depth(stages, hidden, tokens, h0, w0);
+            feed_grid(*depth_head, network.last_blocks.back(), tokens, h0, w0);
+            depth_head->context->record();
         }
-        append_baseline(stages, tokens, h0, w0);
+        record_baseline(tokens, h0, w0);
 
-        context->record_stages(stages);
-        depth_cells = depth_head ? static_cast<size_t>(patches) * depth_upsample * depth_upsample : 0;
+        depth_cells = depth_head ? static_cast<size_t>(tokens - 1) * depth_upsample * depth_upsample : 0;
         resident = tokens;
         grid_h = h0;
         grid_w = w0;
         return tokens;
     }
+
+    uint32_t record(std::span<const float> pixels, uint32_t width, uint32_t height)
+    {
+        static_cast<void>(checked_tokens(width, height));
+        if (pixels.size() != 3ULL * width * height) {
+            error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
+                std::source_location::current(), "DinoV2Model: {} values were given for an image of {} by {} that needs {}",
+                pixels.size(), width, height, 3ULL * width * height);
+        }
+        trunk.set(network.image, { 1, 3, height, width }, pixels);
+        return record(width, height);
+    }
+
+    uint32_t record_input_buffer(uint32_t width, uint32_t height)
+    {
+        static_cast<void>(checked_tokens(width, height));
+        static_cast<void>(trunk.input_slot(network.image, { 1, 3, height, width }));
+        return record(width, height);
+    }
+
+    [[nodiscard]] std::vector<float> read_tokens()
+    {
+        return token_major(trunk.read(network.tokens), layout.width, resident);
+    }
 };
 
 void DinoV2Model::learn_baseline(uint32_t frames, uint32_t warmup, uint32_t reach)
 {
-    m_impl->runtime.refuse_outstanding();
+    m_impl->run.refuse_outstanding();
     if (frames == 0 || reach > max_baseline_reach) {
         error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
             std::source_location::current(), "DinoV2Model: a baseline averages at least 1 run and reaches at most {} patches, not {} and {}",
             max_baseline_reach, frames, reach);
     }
-    m_impl->baseline = Impl::Baseline { .frames = frames, .warmup = warmup, .reach = reach };
+    m_impl->baseline = std::make_shared<Baseline>(Baseline { .frames = frames, .warmup = warmup, .reach = reach });
+    m_impl->comparison = baseline_graph(m_impl->baseline, m_impl->layout.width);
+    m_impl->comparison->start(m_impl->run.recording());
     m_impl->departed = 0;
 }
 
 void DinoV2Model::forget_baseline()
 {
-    m_impl->runtime.refuse_outstanding();
+    m_impl->run.refuse_outstanding();
     m_impl->baseline.reset();
+    m_impl->comparison.reset();
     m_impl->departed = 0;
 }
 
 bool DinoV2Model::learns_baseline() const noexcept
 {
-    return m_impl->baseline.has_value();
+    return m_impl->baseline != nullptr;
 }
 
 bool DinoV2Model::has_baseline() const noexcept
@@ -793,18 +871,16 @@ bool DinoV2Model::has_baseline() const noexcept
 
 std::vector<float> DinoV2Model::departures()
 {
-    std::vector<float> out(m_impl->departed);
-    if (!out.empty()) {
-        m_impl->context->download_shared(0, Departures, out.data(), out.size() * sizeof(float));
-    }
-    return out;
+    return m_impl->departed > 0 ? m_impl->comparison->context->read(m_impl->comparison->result) : std::vector<float> {};
 }
 
 SharedSlot DinoV2Model::departure_buffer()
 {
-    m_impl->context->ensure_shared_buffer(0, Departures, 1, GpuBufferBinding::ElementType::FLOAT32,
-        Portal::Graphics::BufferUsageHint::COMPUTE);
-    return m_impl->context->shared_slot(0, Departures);
+    if (!m_impl->comparison) {
+        return {};
+    }
+    auto& comparison = *m_impl->comparison;
+    return m_impl->slot_of(comparison, [&] { m_impl->feed_grid(comparison, m_impl->network.tokens, 2, 1, 1); });
 }
 
 std::string DinoV2Model::diagnose(const Kakshya::TensorSet& weights)
@@ -866,7 +942,7 @@ DinoV2Model::~DinoV2Model() = default;
 
 std::shared_ptr<GpuDispatchRecorder> DinoV2Model::recording() const noexcept
 {
-    return m_impl->runtime.recording();
+    return m_impl->run.recording();
 }
 
 uint32_t DinoV2Model::width() const noexcept
@@ -876,7 +952,7 @@ uint32_t DinoV2Model::width() const noexcept
 
 void DinoV2Model::attach_head(LabelVocabulary vocabulary, const Kakshya::TensorSet& weights)
 {
-    m_impl->runtime.refuse_outstanding();
+    m_impl->run.refuse_outstanding();
     std::string reason;
     const auto fit = fit_head(vocabulary, width(), weights, reason);
     if (!fit) {
@@ -891,9 +967,13 @@ void DinoV2Model::attach_head(LabelVocabulary vocabulary, const Kakshya::TensorS
     if (vocabulary != LabelVocabulary::ImageNet1k) {
         packed = fold_segmentation_head(packed, label_count(vocabulary), width() * fit->scales);
     }
-    TensorKernels::upload_packed_weights(*m_impl->context, 0, head_weight_binding(vocabulary), packed);
-    packed.values = std::vector<float> {};
-    m_impl->heads[vocabulary_slot(vocabulary)] = Impl::Head { .packed = std::move(packed), .scales = fit->scales };
+    const auto& norm = m_impl->network.final_norm;
+    Impl::Head head { .runs = vocabulary == LabelVocabulary::ImageNet1k
+            ? class_head(packed, label_count(vocabulary), width())
+            : segmentation_head(packed, label_count(vocabulary), width(), fit->scales, { m_impl->trunk.weight(norm[0]), m_impl->trunk.weight(norm[1]) }),
+        .scales = fit->scales };
+    head.runs.start(m_impl->run.recording());
+    m_impl->heads[vocabulary_slot(vocabulary)] = std::move(head);
 }
 
 bool DinoV2Model::has_head(LabelVocabulary vocabulary) const noexcept
@@ -909,7 +989,7 @@ std::string DinoV2Model::diagnose_depth_head(uint32_t width, const Kakshya::Tens
 
 void DinoV2Model::attach_depth_head(const Kakshya::TensorSet& weights, float min_depth, float max_depth)
 {
-    m_impl->runtime.refuse_outstanding();
+    m_impl->run.refuse_outstanding();
     if (!std::isfinite(min_depth) || !std::isfinite(max_depth) || !(max_depth > min_depth)) {
         error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
             std::source_location::current(), "DinoV2Model: the depth range {} to {} is empty or not finite", min_depth, max_depth);
@@ -920,10 +1000,8 @@ void DinoV2Model::attach_depth_head(const Kakshya::TensorSet& weights, float min
         error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
             std::source_location::current(), "DinoV2Model: {}", reason);
     }
-    auto packed = pack(weights, depth_specs(fit->bins, width(), fit->prefix));
-    TensorKernels::upload_packed_weights(*m_impl->context, 0, WeightsDepth, packed);
-    packed.values = std::vector<float> {};
-    m_impl->depth_head = Impl::DepthHead { .packed = std::move(packed), .bins = fit->bins, .min_depth = min_depth, .max_depth = max_depth };
+    m_impl->depth_head = depth_graph(pack(weights, depth_specs(fit->bins, width(), fit->prefix)), fit->bins, width(), min_depth, max_depth);
+    m_impl->depth_head->start(m_impl->run.recording());
     m_impl->depth_cells = 0;
 }
 
@@ -934,92 +1012,82 @@ bool DinoV2Model::has_depth_head() const noexcept
 
 std::vector<float> DinoV2Model::process(std::span<const float> pixels, uint32_t width, uint32_t height)
 {
-    m_impl->runtime.refuse_outstanding();
-    const uint32_t count = checked_tokens(width, height);
-    if (pixels.size() != 3ULL * width * height) {
-        error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
-            std::source_location::current(), "DinoV2Model: {} values were given for an image of {} by {} that needs {}",
-            pixels.size(), width, height, 3ULL * width * height);
-    }
-    static_cast<void>(input_buffer(width, height));
-    m_impl->context->upload_shared_raw(0, Input, reinterpret_cast<const uint8_t*>(pixels.data()), pixels.size() * sizeof(float));
-    static_cast<void>(m_impl->record(width, height, m_impl->address(Input)));
-    return m_impl->read_tokens(count);
+    m_impl->run.refuse_outstanding();
+    m_impl->record(pixels, width, height);
+    return m_impl->read_tokens();
 }
 
 bool DinoV2Model::submit(std::span<const float> pixels, uint32_t width, uint32_t height)
 {
-    if (m_impl->runtime.busy()) {
+    if (m_impl->run.busy()) {
         return false;
     }
-    const uint32_t count = checked_tokens(width, height);
-    if (pixels.size() != 3ULL * width * height) {
-        error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
-            std::source_location::current(), "DinoV2Model: {} values were given for an image of {} by {} that needs {}",
-            pixels.size(), width, height, 3ULL * width * height);
-    }
-    static_cast<void>(input_buffer(width, height));
-    m_impl->context->upload_shared_raw(0, Input, reinterpret_cast<const uint8_t*>(pixels.data()), pixels.size() * sizeof(float));
-    static_cast<void>(m_impl->record(width, height, m_impl->address(Input)));
-    m_impl->runtime.submit(count);
+    m_impl->run.submit(m_impl->record(pixels, width, height));
     return true;
 }
 
 bool DinoV2Model::ready() const
 {
-    return m_impl->runtime.ready();
+    return m_impl->run.ready();
 }
 
 std::optional<std::vector<float>> DinoV2Model::collect()
 {
-    const auto count = m_impl->runtime.take();
+    const auto count = m_impl->run.take();
     if (!count) {
         return std::nullopt;
     }
-    return m_impl->read_tokens(static_cast<uint32_t>(*count));
+    return m_impl->read_tokens();
 }
 
 bool DinoV2Model::submit_resident(uint64_t pixels, uint32_t width, uint32_t height)
 {
-    if (m_impl->runtime.busy()) {
+    if (m_impl->run.busy()) {
         return false;
     }
-    const uint32_t count = checked_tokens(width, height);
-    static_cast<void>(m_impl->record(width, height, pixels));
-    m_impl->runtime.submit(count);
+    static_cast<void>(checked_tokens(width, height));
+    m_impl->trunk.set(m_impl->network.image, { 1, 3, height, width }, pixels);
+    m_impl->run.submit(m_impl->record(width, height));
     return true;
 }
 
 void DinoV2Model::hand_over_results(GpuDispatchRecorder& next)
 {
-    m_impl->runtime.refuse_outstanding();
-    const auto hand_over = [&](uint32_t buffer, bool written) {
-        if (written && m_impl->context->shared_slot(0, buffer)) {
-            m_impl->context->hand_over_shared(0, buffer, next);
+    m_impl->run.refuse_outstanding();
+    if (m_impl->resident == 0) {
+        return;
+    }
+    m_impl->trunk.hand_over(m_impl->network.tokens, next);
+    const auto hand_over = [&](const Attached& attached) {
+        if (attached.context->slot(attached.result)) {
+            attached.context->hand_over(attached.result, next);
         }
     };
-    hand_over(Tokens, true);
-    for (const auto vocabulary : { LabelVocabulary::ImageNet1k, LabelVocabulary::Ade20k, LabelVocabulary::Voc2012 }) {
-        hand_over(score_binding(vocabulary), true);
+    for (const auto& head : m_impl->heads) {
+        if (head) {
+            hand_over(head->runs);
+        }
     }
-    hand_over(DepthCells, m_impl->depth_cells > 0);
-    hand_over(Departures, m_impl->departed > 0);
+    if (m_impl->depth_cells > 0) {
+        hand_over(*m_impl->depth_head);
+    }
+    if (m_impl->departed > 0) {
+        hand_over(*m_impl->comparison);
+    }
 }
 
 bool DinoV2Model::submit_image(uint32_t width, uint32_t height)
 {
-    if (m_impl->runtime.busy()) {
+    if (m_impl->run.busy()) {
         return false;
     }
-    const uint32_t count = checked_tokens(width, height);
-    static_cast<void>(m_impl->record(width, height, m_impl->address(Input)));
-    m_impl->runtime.submit(count);
+    m_impl->run.submit(m_impl->record_input_buffer(width, height));
     return true;
 }
 
 std::optional<uint32_t> DinoV2Model::finish()
 {
-    const auto count = m_impl->runtime.take();
+    const auto count = m_impl->run.take();
     if (!count) {
         return std::nullopt;
     }
@@ -1029,14 +1097,12 @@ std::optional<uint32_t> DinoV2Model::finish()
 SharedSlot DinoV2Model::input_buffer(uint32_t width, uint32_t height)
 {
     static_cast<void>(checked_tokens(width, height));
-    m_impl->context->ensure_shared_buffer(0, Input, 3ULL * width * height, GpuBufferBinding::ElementType::FLOAT32,
-        Portal::Graphics::BufferUsageHint::COMPUTE);
-    return m_impl->context->shared_slot(0, Input);
+    return m_impl->trunk.input_slot(m_impl->network.image, { 1, 3, height, width });
 }
 
 size_t DinoV2Model::record(uint32_t width, uint32_t height)
 {
-    return m_impl->record(width, height, m_impl->address(Input));
+    return m_impl->record_input_buffer(width, height);
 }
 
 std::vector<float> DinoV2Model::depth()
@@ -1045,23 +1111,21 @@ std::vector<float> DinoV2Model::depth()
         error<std::logic_error>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
             std::source_location::current(), "DinoV2Model: no image has been run with a depth head attached");
     }
-    std::vector<float> cells(m_impl->depth_cells);
-    m_impl->context->download_shared(0, DepthCells, cells.data(), cells.size() * sizeof(float));
-    return cells;
+    return m_impl->depth_head->context->read(m_impl->depth_head->result);
 }
 
 SharedSlot DinoV2Model::depth_buffer()
 {
-    m_impl->context->ensure_shared_buffer(0, DepthCells, depth_upsample * depth_upsample, GpuBufferBinding::ElementType::FLOAT32,
-        Portal::Graphics::BufferUsageHint::COMPUTE);
-    return m_impl->context->shared_slot(0, DepthCells);
+    if (!m_impl->depth_head) {
+        return {};
+    }
+    auto& head = *m_impl->depth_head;
+    return m_impl->slot_of(head, [&] { m_impl->feed_grid(head, m_impl->network.last_blocks.back(), 2, 1, 1); });
 }
 
 SharedSlot DinoV2Model::token_buffer()
 {
-    m_impl->context->ensure_shared_buffer(0, Tokens, m_impl->layout.width, GpuBufferBinding::ElementType::FLOAT32,
-        Portal::Graphics::BufferUsageHint::COMPUTE);
-    return m_impl->context->shared_slot(0, Tokens);
+    return m_impl->result_slot(m_impl->network.tokens);
 }
 
 std::vector<float> DinoV2Model::embedding()
@@ -1070,16 +1134,12 @@ std::vector<float> DinoV2Model::embedding()
         error<std::logic_error>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
             std::source_location::current(), "DinoV2Model: no image has been run");
     }
-    std::vector<float> pooled(2ULL * m_impl->layout.width);
-    m_impl->context->download_shared(0, Pooled, pooled.data(), pooled.size() * sizeof(float));
-    return pooled;
+    return m_impl->trunk.read(m_impl->network.embedding);
 }
 
 std::shared_ptr<Portal::Graphics::GpuBufferHandle> DinoV2Model::token_handle()
 {
-    m_impl->context->ensure_shared_buffer(0, Tokens, m_impl->layout.width, GpuBufferBinding::ElementType::FLOAT32,
-        Portal::Graphics::BufferUsageHint::COMPUTE);
-    return std::make_shared<Portal::Graphics::GpuBufferHandle>(m_impl->context->shared_buffer_handle(0, Tokens));
+    return std::make_shared<Portal::Graphics::GpuBufferHandle>(token_buffer().handle());
 }
 
 std::vector<float> DinoV2Model::class_scores()
@@ -1088,9 +1148,8 @@ std::vector<float> DinoV2Model::class_scores()
         error<std::logic_error>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
             std::source_location::current(), "DinoV2Model: the ImageNet1k head is not attached or no image has been run");
     }
-    std::vector<float> scores(label_count(LabelVocabulary::ImageNet1k));
-    m_impl->context->download_shared(0, score_binding(LabelVocabulary::ImageNet1k), scores.data(), scores.size() * sizeof(float));
-    return scores;
+    const auto& head = m_impl->heads[vocabulary_slot(LabelVocabulary::ImageNet1k)]->runs;
+    return head.context->read(head.result);
 }
 
 std::vector<float> DinoV2Model::patch_scores(LabelVocabulary vocabulary)
@@ -1105,8 +1164,8 @@ std::vector<float> DinoV2Model::patch_scores(LabelVocabulary vocabulary)
     }
     const size_t classes = label_count(vocabulary);
     const size_t tokens = m_impl->resident;
-    std::vector<float> rows(classes * tokens);
-    m_impl->context->download_shared(0, score_binding(vocabulary), rows.data(), rows.size() * sizeof(float));
+    const auto& head = m_impl->heads[vocabulary_slot(vocabulary)]->runs;
+    const auto rows = head.context->read(head.result);
     std::vector<float> out(classes * (tokens - 1));
     for (size_t k = 0; k < classes; ++k) {
         std::copy_n(rows.begin() + static_cast<std::ptrdiff_t>(k * tokens + 1), tokens - 1, out.begin() + static_cast<std::ptrdiff_t>(k * (tokens - 1)));
@@ -1116,8 +1175,17 @@ std::vector<float> DinoV2Model::patch_scores(LabelVocabulary vocabulary)
 
 SharedSlot DinoV2Model::score_buffer(LabelVocabulary vocabulary)
 {
-    m_impl->context->ensure_shared_buffer(0, score_binding(vocabulary), label_count(vocabulary), GpuBufferBinding::ElementType::FLOAT32);
-    return m_impl->context->shared_slot(0, score_binding(vocabulary));
+    auto& head = m_impl->heads[vocabulary_slot(vocabulary)];
+    if (!head) {
+        return {};
+    }
+    return m_impl->slot_of(head->runs, [&] {
+        if (vocabulary == LabelVocabulary::ImageNet1k) {
+            head->runs.context->set(head->runs.inputs[0], { 1, 2ULL * width(), 1 }, m_impl->address(m_impl->network.embedding));
+        } else {
+            m_impl->feed(*head, 2);
+        }
+    });
 }
 
 uint32_t DinoV2Model::blocks() const noexcept
@@ -1136,25 +1204,33 @@ std::vector<float> DinoV2Model::positions(uint32_t width, uint32_t height, doubl
     return positions_for(m_impl->position_table, m_impl->layout.width, height / k_patch, width / k_patch, offset);
 }
 
-uint32_t DinoV2Model::append_embedding(std::vector<DependencyStage>& stages, uint32_t width, uint32_t height,
-    uint64_t image, uint64_t positions, uint64_t patches, uint64_t hidden) const
+InferenceGraph::Value DinoV2Model::add_embedding(InferenceGraph& graph, InferenceGraph::Value image, InferenceGraph::Value positions) const
 {
-    const uint32_t count = checked_tokens(width, height);
-    m_impl->append_embedding(stages, width, height, count, image, positions, patches, hidden);
-    return count;
+    const auto& network = m_impl->network;
+    const auto weight = graph.weight(m_impl->trunk.weight(network.patch[0]));
+    const auto bias = graph.weight(m_impl->trunk.weight(network.patch[1]));
+    return embed(graph, image, positions, { weight, bias }, graph.weight(m_impl->trunk.weight(network.class_token)), m_impl->layout.width);
 }
 
-void DinoV2Model::append_blocks(std::vector<DependencyStage>& stages, uint32_t first, uint32_t count,
-    const TrunkBuffers& buffers, uint32_t tokens) const
+InferenceGraph::Value DinoV2Model::add_blocks(InferenceGraph& graph, InferenceGraph::Value tokens, uint32_t first, uint32_t count) const
 {
-    if (tokens == 0 || first > m_impl->layout.blocks || count > m_impl->layout.blocks - first) {
+    const auto& layout = m_impl->layout;
+    if (first > layout.blocks || count > layout.blocks - first) {
         error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
-            std::source_location::current(), "DinoV2Model: blocks {} to {} of {} over {} tokens cannot be run",
-            first, first + count, m_impl->layout.blocks, tokens);
+            std::source_location::current(), "DinoV2Model: blocks {} to {} of {} cannot be run", first, first + count, layout.blocks);
     }
-    for (uint32_t block = first; block < first + count; ++block) {
-        m_impl->append_block(stages, block, buffers, tokens);
+    const auto borrowed = [&](const TransformerBlock::Layer& layer) -> TransformerBlock::Layer {
+        const auto weight = graph.weight(m_impl->trunk.weight(layer[0]));
+        return { weight, graph.weight(m_impl->trunk.weight(layer[1])) };
+    };
+    for (uint32_t i = first; i < first + count; ++i) {
+        const auto& own = m_impl->network.blocks[i];
+        const TransformerBlock block { .norm_attention = borrowed(own.norm_attention), .query = borrowed(own.query), .key = borrowed(own.key),
+            .value = borrowed(own.value), .output = borrowed(own.output), .norm_feed = borrowed(own.norm_feed), .expand = borrowed(own.expand),
+            .reduce = borrowed(own.reduce) };
+        tokens = add_transformer_block(graph, tokens, block, 0, layout.width, layout.heads, layout.width * k_expansion, k_norm_epsilon);
     }
+    return tokens;
 }
 
 uint32_t DinoV2Model::grid_width() const noexcept

@@ -358,7 +358,7 @@ struct SwiftF0Model::Impl {
     Impl(const TensorKernels::PackedWeights& packed, std::shared_ptr<GpuDispatchRecorder> shared)
         : run("SwiftF0Model", std::move(shared))
         , network(Checkpoint(packed))
-        , context(network.graph, {}, run.recording())
+        , context(std::move(network.graph), {}, run.recording())
     {
     }
 

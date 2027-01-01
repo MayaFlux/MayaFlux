@@ -53,6 +53,9 @@ public:
     /** @brief Device address of the buffer now, or zero. It changes when the owner replaces the buffer. */
     [[nodiscard]] uint64_t address() const;
 
+    /** @brief The buffer now, for a binding that takes a handle. Empty when there is none. */
+    [[nodiscard]] Portal::Graphics::GpuBufferHandle handle() const;
+
     /** @brief A hold on the current memory, for a reader of the address. See GpuResourceManager::shared_hold. */
     [[nodiscard]] std::shared_ptr<const void> hold() const;
 
