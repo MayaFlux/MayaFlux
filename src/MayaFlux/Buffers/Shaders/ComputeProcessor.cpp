@@ -224,7 +224,7 @@ void ComputeProcessor::on_iteration_barrier(
     const std::shared_ptr<VKBuffer>& buffer,
     uint32_t)
 {
-    Portal::Graphics::get_shader_foundry().buffer_barrier(
+    Portal::Graphics::get_command_relay().buffer_barrier(
         cmd_id,
         buffer->get_buffer(),
         vk::AccessFlagBits2::eShaderWrite,
@@ -242,9 +242,10 @@ void ComputeProcessor::execute_shader(const std::shared_ptr<VKBuffer>& buffer)
     }
 
     auto& foundry = Portal::Graphics::get_shader_foundry();
+    auto& relay = Portal::Graphics::get_command_relay();
     auto& compute_press = Portal::Graphics::get_compute_press();
 
-    auto cmd_id = foundry.begin_commands(Portal::Graphics::ShaderFoundry::CommandBufferType::GRAPHICS);
+    auto cmd_id = relay.begin_commands(Portal::Graphics::CommandRelay::CommandBufferType::GRAPHICS);
 
     m_last_command_buffer = cmd_id;
     m_last_processed_buffer = buffer;
@@ -318,7 +319,7 @@ void ComputeProcessor::execute_shader(const std::shared_ptr<VKBuffer>& buffer)
         }
     }
 
-    foundry.memory_barrier(
+    relay.memory_barrier(
         cmd_id,
         vk::AccessFlagBits2::eShaderWrite,
         vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eTransferRead

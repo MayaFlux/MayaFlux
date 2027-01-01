@@ -23,15 +23,17 @@ bool ComputePress::initialize()
     }
 
     auto* foundry = &get_shader_foundry();
-    if (!foundry->is_initialized()) {
+    auto* relay = &get_command_relay();
+    if (!foundry->is_initialized() || !relay->is_initialized()) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::GPUCompute,
-            "Cannot initialize ComputePress: ShaderFoundry not initialized");
+            "Cannot initialize ComputePress: ShaderFoundry and CommandRelay have to be initialized first");
         return false;
     }
 
     m_shader_foundry = foundry;
+    m_command_relay = relay;
     m_descriptor_manager = std::make_shared<Core::VKDescriptorManager>();
-    m_descriptor_manager->initialize(m_shader_foundry->get_device(), 1024);
+    m_descriptor_manager->initialize(m_command_relay->get_device(), 1024);
 
     s_initialized = true;
 
@@ -59,13 +61,13 @@ void ComputePress::shutdown()
     MF_INFO(Journal::Component::Portal, Journal::Context::GPUCompute,
         "Shutting down ComputePress...");
 
-    if (!m_shader_foundry || !m_shader_foundry->is_initialized()) {
+    if (!m_shader_foundry || !m_shader_foundry->is_initialized() || !m_command_relay->is_initialized()) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::GPUCompute,
-            "Cannot shutdown ComputePress: ShaderFoundry not initialized");
+            "Cannot shutdown ComputePress: ShaderFoundry or CommandRelay has shut down before it");
         return;
     }
 
-    auto device = m_shader_foundry->get_device();
+    auto device = m_command_relay->get_device();
 
     if (!device) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::GPUCompute,
@@ -82,6 +84,7 @@ void ComputePress::shutdown()
 
     m_pipelines.reset();
     m_shader_foundry = nullptr;
+    m_command_relay = nullptr;
 
     s_initialized = false;
 
@@ -131,7 +134,7 @@ ComputePipelineID ComputePress::create_pipeline(
         push_constant_size = std::max(push_constant_size, static_cast<size_t>(range.offset) + range.size);
     }
 
-    const size_t push_limit = m_shader_foundry->get_physical_device().getProperties().limits.maxPushConstantsSize;
+    const size_t push_limit = m_command_relay->get_physical_device().getProperties().limits.maxPushConstantsSize;
     if (push_constant_size > push_limit) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::GPUCompute,
             "{} bytes of push constants exceed the device limit of {}",
@@ -143,7 +146,7 @@ ComputePipelineID ComputePress::create_pipeline(
     state->shader_id = shader_id;
     state->push_set = push_set;
 
-    auto device = m_shader_foundry->get_device();
+    auto device = m_command_relay->get_device();
 
     for (size_t set_index = 0; set_index < descriptor_sets.size(); ++set_index) {
         const auto& set_bindings = descriptor_sets[set_index];
@@ -243,8 +246,8 @@ void ComputePress::destroy_pipeline(ComputePipelineID pipeline_id)
     if (auto pipeline = (*taken)->pipeline) {
         /** Held by the release action, which cleans up whether it runs or is dropped at shutdown. */
         const std::shared_ptr<void> held(nullptr,
-            [pipeline, device = m_shader_foundry->get_device()](void*) { pipeline->cleanup(device); });
-        m_shader_foundry->release_after_submit([held] { });
+            [pipeline, device = m_command_relay->get_device()](void*) { pipeline->cleanup(device); });
+        m_command_relay->release_after_submit([held] { });
     }
 
     MF_DEBUG(Journal::Component::Portal, Journal::Context::GPUCompute,
@@ -258,7 +261,7 @@ std::shared_ptr<const ComputePress::PipelineState> ComputePress::find_pipeline(C
 
 void ComputePress::cleanup_pipelines()
 {
-    auto device = m_shader_foundry->get_device();
+    auto device = m_command_relay->get_device();
 
     if (const auto pipelines = m_pipelines.read()) {
         for (const auto& [id, state] : *pipelines) {
@@ -285,7 +288,7 @@ void ComputePress::bind_pipeline(CommandBufferID cmd_id, ComputePipelineID pipel
         return;
     }
 
-    auto cmd = m_shader_foundry->get_command_buffer(cmd_id);
+    auto cmd = m_command_relay->get_command_buffer(cmd_id);
     if (!cmd) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::GPUCompute,
             "Invalid command buffer ID: {}", cmd_id);
@@ -307,7 +310,7 @@ void ComputePress::bind_descriptor_sets(
         return;
     }
 
-    auto cmd = m_shader_foundry->get_command_buffer(cmd_id);
+    auto cmd = m_command_relay->get_command_buffer(cmd_id);
     if (!cmd) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::GPUCompute,
             "Invalid command buffer ID: {}", cmd_id);
@@ -348,7 +351,7 @@ void ComputePress::push_descriptors(
         return;
     }
 
-    auto cmd = m_shader_foundry->get_command_buffer(cmd_id);
+    auto cmd = m_command_relay->get_command_buffer(cmd_id);
     if (!cmd) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::GPUCompute,
             "Invalid command buffer ID: {}", cmd_id);
@@ -383,7 +386,7 @@ void ComputePress::push_descriptors(
         cmd, static_cast<uint32_t>(*pipeline->push_set), vk_writes);
 
     for (const auto& lease : leases) {
-        m_shader_foundry->hold_until_complete(cmd_id, lease);
+        m_command_relay->hold_until_complete(cmd_id, lease);
     }
 }
 
@@ -400,7 +403,7 @@ void ComputePress::push_constants(
         return;
     }
 
-    auto cmd = m_shader_foundry->get_command_buffer(cmd_id);
+    auto cmd = m_command_relay->get_command_buffer(cmd_id);
     if (!cmd) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::GPUCompute,
             "Invalid command buffer ID: {}", cmd_id);
@@ -437,7 +440,7 @@ void ComputePress::push_constants(
         return;
     }
 
-    auto cmd = m_shader_foundry->get_command_buffer(cmd_id);
+    auto cmd = m_command_relay->get_command_buffer(cmd_id);
     if (!cmd) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::GPUCompute,
             "Invalid command buffer ID: {}", cmd_id);
@@ -462,7 +465,7 @@ void ComputePress::dispatch(CommandBufferID cmd_id, uint32_t x, uint32_t y, uint
         return;
     }
 
-    auto cmd = m_shader_foundry->get_command_buffer(cmd_id);
+    auto cmd = m_command_relay->get_command_buffer(cmd_id);
     if (!cmd) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::GPUCompute,
             "Invalid command buffer ID: {}", cmd_id);
@@ -484,7 +487,7 @@ void ComputePress::dispatch_indirect(
         return;
     }
 
-    auto cmd = m_shader_foundry->get_command_buffer(cmd_id);
+    auto cmd = m_command_relay->get_command_buffer(cmd_id);
     if (!cmd) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::GPUCompute,
             "Invalid command buffer ID: {}", cmd_id);
@@ -555,7 +558,7 @@ void ComputePress::record_sequence(
         return;
     }
 
-    auto& foundry = *m_shader_foundry;
+    auto& relay = *m_command_relay;
 
     for (size_t i = 0; i < stages.size(); ++i) {
         const auto& stage = stages[i];
@@ -572,7 +575,7 @@ void ComputePress::record_sequence(
         }
 
         if (stage.indirect.buffer) {
-            foundry.buffer_barrier(
+            relay.buffer_barrier(
                 cmd_id,
                 stage.indirect.buffer,
                 vk::AccessFlagBits2::eShaderWrite,
@@ -584,7 +587,7 @@ void ComputePress::record_sequence(
             dispatch(cmd_id, stage.groups[0], stage.groups[1], stage.groups[2]);
         }
 
-        foundry.memory_barrier(
+        relay.memory_barrier(
             cmd_id,
             vk::AccessFlagBits2::eShaderWrite,
             vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eShaderWrite | vk::AccessFlagBits2::eIndirectCommandRead,

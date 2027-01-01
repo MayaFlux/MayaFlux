@@ -344,7 +344,7 @@ public:
      * collect_result() once signaled to obtain the GpuChannelResult.
      *
      * @param input Input Datum. Channels are extracted before submission.
-     * @return FenceID to poll with ShaderFoundry::is_fence_signaled.
+     * @return FenceID to poll with CommandRelay::is_fence_signaled.
      *         Returns INVALID_FENCE if GPU initialisation fails.
      */
     [[nodiscard]] Portal::Graphics::FenceID dispatch_async(const input_type& input)
@@ -359,7 +359,7 @@ public:
     /**
      * @brief Collect the result of the last async dispatch.
      *
-     * Must be called only after ShaderFoundry::is_fence_signaled returns
+     * Must be called only after CommandRelay::is_fence_signaled returns
      * true for the FenceID returned by dispatch_async. Calls readback_primary
      * and readback_aux using the element count cached by dispatch_core_async.
      *

@@ -7,6 +7,7 @@
 
 #include "MayaFlux/Portal/Graphics/ImageTarget.hpp"
 #include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
+#include "MayaFlux/Portal/Graphics/CommandRelay.hpp"
 #include "MayaFlux/Portal/Graphics/ShaderFoundry.hpp"
 #include "MayaFlux/Portal/Graphics/SamplerForge.hpp"
 #include "MayaFlux/Registry/BackendRegistry.hpp"
@@ -1612,7 +1613,7 @@ void RenderProcessor::retire_current_pipeline()
             .window = nullptr,
             .transform_ubo = m_lane->transform_arena.detach(),
             .after_frame = 0 });
-        Portal::Graphics::get_shader_foundry().release_after_submit([retired] {
+        Portal::Graphics::get_command_relay().release_after_submit([retired] {
             Portal::Graphics::get_render_flow().destroy_pipeline(retired->pipeline);
         });
         m_lane->written_transform.reset();
@@ -1641,7 +1642,7 @@ void RenderProcessor::retire_pipeline(Portal::Graphics::RenderPipelineID pipelin
     }
 
     if (!m_lane->window) {
-        Portal::Graphics::get_shader_foundry().release_after_submit([pipeline] {
+        Portal::Graphics::get_command_relay().release_after_submit([pipeline] {
             Portal::Graphics::get_render_flow().destroy_pipeline(pipeline);
         });
         return;
@@ -1864,6 +1865,7 @@ Portal::Graphics::CommandBufferID RenderProcessor::record_commands(
     collect_engine_writes(buffer, engine_writes, engine_buffer_infos, engine_image_infos, engine_leases);
 
     auto& foundry = Portal::Graphics::get_shader_foundry();
+    auto& relay = Portal::Graphics::get_command_relay();
     auto& flow = Portal::Graphics::get_render_flow();
 
     constexpr uint32_t source_binding = Portal::Graphics::PrimitiveMill::k_source_binding;
@@ -1911,15 +1913,15 @@ Portal::Graphics::CommandBufferID RenderProcessor::record_commands(
     }
 
     const DestinationInfo destination = describe();
-    auto cmd_id = foundry.begin_secondary_commands(colors, depth);
-    auto cmd = foundry.get_command_buffer(cmd_id);
+    auto cmd_id = relay.begin_secondary_commands(colors, depth);
+    auto cmd = relay.get_command_buffer(cmd_id);
 
     for (const auto& [binding, image] : reads) {
-        foundry.hold_image(cmd_id, image);
+        relay.hold_image(cmd_id, image);
     }
 
     for (const auto& [binding, texture] : m_texture_bindings) {
-        foundry.hold_image(cmd_id, texture.texture);
+        relay.hold_image(cmd_id, texture.texture);
     }
 
     const uint32_t width = destination.width;
@@ -1927,7 +1929,7 @@ Portal::Graphics::CommandBufferID RenderProcessor::record_commands(
 
     const vk::Rect2D region = resolve_area_rect(m_lane->area, width, height);
     if (region.extent.width > 0 && region.extent.height > 0) {
-        auto cmd = foundry.get_command_buffer(cmd_id);
+        auto cmd = relay.get_command_buffer(cmd_id);
 
         vk::Viewport viewport {
             static_cast<float>(region.offset.x),
@@ -2005,7 +2007,7 @@ Portal::Graphics::CommandBufferID RenderProcessor::record_commands(
         issue();
     }
 
-    foundry.end_commands(cmd_id);
+    relay.end_commands(cmd_id);
 
     if (m_lane->window) {
         m_lane->window->track_frame_command(cmd_id);

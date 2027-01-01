@@ -7,7 +7,7 @@
 
 #include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Kakshya/NDData/VertexFormats.hpp"
-#include "MayaFlux/Portal/Graphics/ShaderFoundry.hpp"
+#include "MayaFlux/Portal/Graphics/CommandRelay.hpp"
 
 namespace MayaFlux::Buffers {
 
@@ -27,7 +27,7 @@ namespace {
         using Access = vk::AccessFlagBits2;
         using Stage = vk::PipelineStageFlagBits2;
 
-        Portal::Graphics::get_shader_foundry().memory_barrier(cmd_id,
+        Portal::Graphics::get_command_relay().memory_barrier(cmd_id,
             Access::eShaderWrite,
             Access::eShaderRead | Access::eShaderWrite,
             Stage::eComputeShader | Stage::eVertexInput | Stage::eVertexShader | Stage::eFragmentShader,

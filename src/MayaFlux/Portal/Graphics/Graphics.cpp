@@ -1,5 +1,6 @@
 #include "Graphics.hpp"
 
+#include "CommandRelay.hpp"
 #include "ComputePress.hpp"
 #include "PassMontage.hpp"
 #include "RenderFlow.hpp"
@@ -49,6 +50,12 @@ bool initialize(const std::shared_ptr<Core::VulkanBackend>& backend)
         return false;
     }
 
+    if (!CommandRelay::instance().initialize(backend)) {
+        MF_ERROR(Journal::Component::Portal, Journal::Context::API,
+            "Failed to initialize CommandRelay");
+        return false;
+    }
+
     if (!ComputePress::instance().initialize()) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::API,
             "Failed to initialize ComputePress");
@@ -82,7 +89,7 @@ void stop()
     MF_INFO(Journal::Component::Portal, Journal::Context::API,
         "Stopping Portal::Graphics...");
 
-    ShaderFoundry::instance().stop();
+    CommandRelay::instance().stop();
 
     RenderFlow::instance().stop();
     ComputePress::instance().stop();
@@ -103,6 +110,7 @@ void shutdown()
     PassMontage::instance().shutdown();
     RenderFlow::instance().shutdown();
     ComputePress::instance().shutdown();
+    CommandRelay::instance().shutdown();
     ShaderFoundry::instance().shutdown();
 
     SamplerForge::instance().shutdown();

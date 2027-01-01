@@ -6,7 +6,7 @@
 #include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Kakshya/NDData/VertexFormats.hpp"
 #include "MayaFlux/Kinesis/Polyhedral/AffineBlend.hpp"
-#include "MayaFlux/Portal/Graphics/ShaderFoundry.hpp"
+#include "MayaFlux/Portal/Graphics/CommandRelay.hpp"
 
 namespace MayaFlux::Buffers {
 
@@ -382,8 +382,8 @@ void SkinProcessor::on_commands_begin(
     using Access = vk::AccessFlagBits2;
     using Stage = vk::PipelineStageFlagBits2;
 
-    auto& foundry = Portal::Graphics::get_shader_foundry();
-    foundry.memory_barrier(cmd_id,
+    auto& relay = Portal::Graphics::get_command_relay();
+    relay.memory_barrier(cmd_id,
         Access::eShaderWrite,
         Access::eShaderWrite | Access::eTransferWrite,
         Stage::eComputeShader | Stage::eVertexInput | Stage::eVertexShader | Stage::eFragmentShader,
@@ -393,7 +393,7 @@ void SkinProcessor::on_commands_begin(
         return;
     }
 
-    const auto cmd = foundry.get_command_buffer(cmd_id);
+    const auto cmd = relay.get_command_buffer(cmd_id);
     if (!m_staged_palette.empty()) {
         record_update(cmd, m_state_buffer->write_state_slot(field_name("palette")).buffer,
             m_staged_palette.data(), m_staged_palette.size() * sizeof(glm::mat4));
@@ -405,7 +405,7 @@ void SkinProcessor::on_commands_begin(
         m_staged_weights.clear();
     }
 
-    foundry.memory_barrier(cmd_id,
+    relay.memory_barrier(cmd_id,
         Access::eTransferWrite,
         Access::eShaderRead,
         Stage::eTransfer,

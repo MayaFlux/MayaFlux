@@ -1,5 +1,6 @@
 #pragma once
 
+#include "CommandRelay.hpp"
 #include "ShaderFoundry.hpp"
 
 namespace MayaFlux::Registry::Service {
@@ -36,7 +37,7 @@ const std::array<float, 4> default_color { 0.0F, 0.0F, 0.0F, 1.0F };
  * - Coordinate with ShaderFoundry for resources
  *
  * Design Philosophy (parallel to ComputePress):
- * - Uses ShaderFoundry for low-level resources
+ * - Uses ShaderFoundry for shaders and descriptors, and CommandRelay for commands
  * - Provides high-level rendering API
  * - Backend-agnostic interface
  * - Integrates with RootGraphicsBuffer
@@ -45,7 +46,7 @@ const std::array<float, 4> default_color { 0.0F, 0.0F, 0.0F, 1.0F };
  * Usage Pattern:
  * ```cpp
  * auto& flow = Portal::Graphics::get_render_flow();
- * auto& foundry = Portal::Graphics::get_shader_foundry();
+ * auto& relay = Portal::Graphics::get_command_relay();
  *
  * // Create pipeline for dynamic rendering
  * RenderPipelineConfig config;
@@ -55,14 +56,14 @@ const std::array<float, 4> default_color { 0.0F, 0.0F, 0.0F, 1.0F };
  * auto pipeline_id = flow.create_pipeline(config, { swapchain_format });
  *
  * // In RenderProcessor - record secondary command buffer:
- * auto cmd_id = foundry.begin_secondary_commands(swapchain_format);
+ * auto cmd_id = relay.begin_secondary_commands(swapchain_format);
  * flow.bind_pipeline(cmd_id, pipeline_id);
  * flow.bind_vertex_buffers(cmd_id, {buffer});
  * flow.draw(cmd_id, vertex_count);
- * foundry.end_commands(cmd_id);
+ * relay.end_commands(cmd_id);
  *
  * // In PresentProcessor - execute secondaries in primary:
- * auto primary_id = foundry.begin_commands(CommandBufferType::GRAPHICS);
+ * auto primary_id = relay.begin_commands(CommandBufferType::GRAPHICS);
  * flow.begin_rendering(primary_id, window, swapchain_image);
  * primary_cmd.executeCommands(secondary_buffers);
  * flow.end_rendering(primary_id, window);
@@ -543,6 +544,7 @@ private:
     std::atomic<uint64_t> m_next_pipeline_id { 1 };
 
     ShaderFoundry* m_shader_foundry = nullptr;
+    CommandRelay* m_command_relay = nullptr;
     Registry::Service::DisplayService* m_display_service = nullptr;
 
     static bool s_initialized;

@@ -196,7 +196,7 @@ std::vector<RenderableInfo> record_image_targets(const Children& children)
     }
 
     if (!skipped.empty()) {
-        Portal::Graphics::get_shader_foundry().retire_after_submit(skipped);
+        Portal::Graphics::get_command_relay().retire_after_submit(skipped);
     }
     return recorded;
 }
@@ -529,7 +529,7 @@ void PresentProcessor::fallback_renderer(const std::shared_ptr<RootGraphicsBuffe
         return;
     }
 
-    auto& foundry = Portal::Graphics::get_shader_foundry();
+    auto& relay = Portal::Graphics::get_command_relay();
 
     std::vector<Portal::Graphics::CommandBufferID> retire_ids;
     for (const auto& renderable : renderable_buffers) {
@@ -558,7 +558,7 @@ void PresentProcessor::fallback_renderer(const std::shared_ptr<RootGraphicsBuffe
     }
 
     if (buffers_by_window.empty()) {
-        foundry.retire_after_submit(retire_ids);
+        relay.retire_after_submit(retire_ids);
         root->clear_renderable_buffers();
         return;
     }
@@ -573,7 +573,7 @@ void PresentProcessor::fallback_renderer(const std::shared_ptr<RootGraphicsBuffe
     if (!display_service) {
         MF_RT_ERROR(Journal::Component::Buffers, Journal::Context::BufferProcessing,
             "DisplayService not available for dynamic rendering");
-        foundry.retire_after_submit(retire_ids);
+        relay.retire_after_submit(retire_ids);
         return;
     }
 
@@ -587,9 +587,9 @@ void PresentProcessor::fallback_renderer(const std::shared_ptr<RootGraphicsBuffe
         }
         vk::Image swapchain_image { reinterpret_cast<VkImage>(image_bits) };
 
-        auto primary_cmd_id = foundry.begin_commands(Portal::Graphics::ShaderFoundry::CommandBufferType::GRAPHICS);
+        auto primary_cmd_id = relay.begin_commands(Portal::Graphics::CommandRelay::CommandBufferType::GRAPHICS);
         retire_ids.push_back(primary_cmd_id);
-        auto primary_cmd = foundry.get_command_buffer(primary_cmd_id);
+        auto primary_cmd = relay.get_command_buffer(primary_cmd_id);
 
         if (!primary_cmd) {
             MF_RT_ERROR(Journal::Component::Buffers, Journal::Context::BufferProcessing,
@@ -656,7 +656,7 @@ void PresentProcessor::fallback_renderer(const std::shared_ptr<RootGraphicsBuffe
                 const auto& [id, depth] = arranged.draws[index];
                 place_breaks(index);
                 auto secondary = id != Portal::Graphics::INVALID_COMMAND_BUFFER
-                    ? foundry.get_command_buffer(id)
+                    ? relay.get_command_buffer(id)
                     : vk::CommandBuffer {};
                 if (secondary || depth) {
                     secondary_buffers.push_back(secondary);
@@ -708,7 +708,7 @@ void PresentProcessor::fallback_renderer(const std::shared_ptr<RootGraphicsBuffe
 
             flow.end_rendering(primary_cmd_id, window);
 
-            foundry.end_commands(primary_cmd_id);
+            relay.end_commands(primary_cmd_id);
             uint64_t primary_bits = *reinterpret_cast<uint64_t*>(&primary_cmd);
             display_service->submit_and_present(window, primary_bits);
             root->clear_presentation_refresh(window);
@@ -729,7 +729,7 @@ void PresentProcessor::fallback_renderer(const std::shared_ptr<RootGraphicsBuffe
         }
     }
 
-    foundry.retire_after_submit(retire_ids);
+    relay.retire_after_submit(retire_ids);
     root->clear_renderable_buffers();
 }
 

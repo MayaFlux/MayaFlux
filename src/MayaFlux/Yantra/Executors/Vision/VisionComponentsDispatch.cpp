@@ -491,7 +491,7 @@ std::vector<std::pair<uint32_t, float>> VisionGpuExecutor::label_classes(
 Kakshya::SpatialData VisionGpuExecutor::read_exported_contours(
     const Kinesis::Vision::VisionResult& result)
 {
-    Portal::Graphics::get_shader_foundry().wait_submitted();
+    Portal::Graphics::get_command_relay().wait_submitted();
 
     const auto& view = result.buffers.contours;
     if (!view.meta || !view.meta->mapped_ptr || !view.points || !view.points->mapped_ptr

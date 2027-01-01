@@ -1,15 +1,12 @@
 #pragma once
 
 #include "ShaderUtils.hpp"
-#include "SlotMachine.hpp"
 
 #include "ShaderSpec.hpp"
 #include "FragmentRewrite.hpp"
 
-#include "MayaFlux/Core/Backends/Graphics/Vulkan/VKTimeline.hpp"
 #include "MayaFlux/Transitive/Memory/FlatMap.hpp"
 #include "MayaFlux/Transitive/Memory/SnapshotCell.hpp"
-#include "MayaFlux/Transitive/Memory/SweepList.hpp"
 
 namespace MayaFlux::Core {
 class VulkanBackend;
@@ -93,86 +90,27 @@ namespace detail {
 
 /**
  * @class ShaderFoundry
- * @brief Portal-level shader compilation and caching
+ * @brief Loads, compiles and reflects shaders, and owns their descriptor sets.
  *
- * ShaderFoundry is a thin glue layer that:
- * - Wraps Core::VKShaderModule for convenient shader creation
- * - Provides caching to avoid redundant compilation
- * - Supports hot-reload workflows (watch files, recompile)
- * - Returns VKShaderModule directly for use in pipelines
+ * A shader comes from a file, from source, from SPIR-V or from a ShaderSpec, and is
+ * loaded once for each key however many ask for it. What records and submits work
+ * that uses them is CommandRelay, and pipelines belong to ComputePress and RenderFlow.
  *
- * Design Philosophy:
- * - Manages compilation, NOT execution (that's Pipeline/Compute)
- * - Returns VKShaderModule directly (no wrapping)
- * - Simple, focused API aligned with VKShaderModule capabilities
- * - Integrates with existing Core shader infrastructure
+ * @code{.cpp}
+ * auto& foundry = Portal::Graphics::get_shader_foundry();
+ * const auto shader = foundry.load_shader("my_kernel.comp");
+ * const auto pipeline = Portal::Graphics::get_compute_press().create_pipeline(shader, sets, push_bytes);
+ * @endcode
  *
- * Consumers:
- * - VKBufferProcessor subclasses (compute shaders)
- * - Future Yantra::ComputePipeline (compute shaders)
- * - Future Yantra::RenderPipeline (graphics shaders)
- * - Future DataProcessors (image processing shaders)
- *
- * Usage:
- *   auto& compiler = Portal::Graphics::ShaderFoundry::instance();
- *
- *   // Compile from file
- *   auto shader = compiler.compile_from_file("shaders/my_kernel.comp");
- *
- *   // Compile from string
- *   auto shader = compiler.compile_from_source(glsl_code, ShaderStage::COMPUTE);
- *
- *   // Use in pipeline
- *   my_buffer_processor->set_shader(shader);
- *   my_compute_pipeline->set_shader(shader);
- *
- * Threads:
- * Loading and destroying shaders, allocating and writing descriptor sets, and
- * recording, submitting and releasing command buffers may happen on any number
- * of threads at once, without locks. Each command buffer is recorded by one
- * thread at a time. initialize(), stop(), shutdown() and the configuration
- * setters need every other call to have finished.
+ * Loading and destroying shaders, and allocating and writing descriptor sets, may
+ * happen on any number of threads at once, without locks. initialize(), shutdown()
+ * and the configuration setters need every other call to have finished.
  */
 class MAYAFLUX_API ShaderFoundry {
 public:
-    enum class CommandBufferType : uint8_t {
-        GRAPHICS,
-        COMPUTE,
-        TRANSFER
-    };
-
-    enum class CommandBufferLevel : uint8_t {
-        PRIMARY,
-        SECONDARY
-    };
-
 private:
     struct DescriptorSetState {
         vk::DescriptorSet descriptor_set;
-    };
-
-    struct CommandBufferState {
-        vk::CommandBuffer cmd;
-        CommandBufferType type;
-        CommandBufferLevel level { CommandBufferLevel::PRIMARY };
-        bool is_active;
-        vk::Semaphore wait_semaphore {};
-        vk::PipelineStageFlags2 wait_stage;
-        uint64_t wait_value {};
-        bool host_consumed {};
-        vk::QueryPool timestamp_pool;
-        std::unordered_map<std::string, uint32_t> timestamp_queries;
-        std::vector<SlotLease> holds;
-        std::vector<std::shared_ptr<void>> image_holds;
-    };
-
-    struct FenceState {
-        Core::TimelinePoint point {};
-        CommandBufferID cmd_id { INVALID_COMMAND_BUFFER };
-    };
-
-    struct SemaphoreState {
-        vk::Semaphore semaphore;
     };
 
     struct ShaderState {
@@ -204,19 +142,11 @@ public:
         const ShaderCompilerConfig& config = {});
 
     /**
-     * @brief Stop active command recording and free command buffers
-     *
-     * Frees all command buffers back to pool and destroys query pools.
-     * Call this BEFORE destroying pipelines/resources that command buffers reference.
-     * Does NOT destroy the command pool itself - that happens in shutdown().
-     */
-    void stop();
-
-    /**
      * @brief Shutdown and cleanup all ShaderFoundry resources
      *
-     * Destroys sync objects, descriptor resources, and shader modules.
-     * Must be called AFTER stop() and AFTER pipeline consumers (RenderFlow/ComputePress) shutdown.
+     * Destroys descriptor resources and shader modules. Must be called after the
+     * pipeline consumers (RenderFlow, ComputePress) and CommandRelay have shut down,
+     * so that nothing submitted still reads a module.
      */
     void shutdown();
 
@@ -545,335 +475,6 @@ public:
     vk::DescriptorSet get_descriptor_set(DescriptorSetID descriptor_set_id);
 
     //==========================================================================
-    // Command Recording - ShaderFoundry manages command buffers
-    //==========================================================================
-
-    /**
-     * @brief Begin recording command buffer
-     * @param type Command buffer type (GRAPHICS, COMPUTE, TRANSFER)
-     * @return Command buffer ID
-     */
-    CommandBufferID begin_commands(CommandBufferType type);
-
-    /**
-     * @brief Begin recording a secondary command buffer for dynamic rendering
-     * @param color_format Format of the color attachment (from swapchain)
-     * @return Command buffer ID
-     *
-     * With dynamic rendering, secondary buffers don't need render pass objects.
-     * They only need to know the attachment formats they'll render to.
-     */
-    CommandBufferID begin_secondary_commands(
-        vk::Format color_format,
-        vk::Format depth_format = vk::Format::eUndefined);
-
-    /**
-     * @brief Begin a secondary command buffer for a pass with several color attachments
-     * @param color_formats The format of each color attachment, in output order
-     * @param depth_format Depth format of the pass, or undefined for none
-     */
-    CommandBufferID begin_secondary_commands(
-        std::span<const vk::Format> color_formats,
-        vk::Format depth_format = vk::Format::eUndefined);
-
-    /**
-     * @brief Get Vulkan command buffer handle from CommandBufferID
-     * @param cmd_id Command buffer ID
-     */
-    vk::CommandBuffer get_command_buffer(CommandBufferID cmd_id);
-
-    /**
-     * @brief End recording command buffer
-     * @param cmd_id Command buffer ID to end
-     * @return True if successful, false if invalid ID or not active
-     */
-    bool end_commands(CommandBufferID cmd_id);
-
-    /**
-     * @brief Free all allocated command buffers
-     */
-    void free_all_command_buffers();
-
-    /**
-     * @brief Release command buffers once the GPU has finished with the latest submission
-     * @param cmd_ids Command buffers recorded for work already handed to the queue
-     *
-     * The buffers are freed and their IDs invalidated after every submission made
-     * so far has completed. Safe for IDs that were never submitted.
-     */
-    void retire_after_submit(std::span<const CommandBufferID> cmd_ids);
-
-    /**
-     * @brief Run a release action once every submission made so far has completed
-     * @param release Action that frees resources the submitted work may still read
-     *
-     * Runs immediately when nothing has been submitted. The action runs from the next
-     * command buffer allocation after completion, on the thread that allocates it.
-     */
-    void release_after_submit(std::function<void()> release);
-
-    /**
-     * @brief Block until every submission made so far has completed
-     */
-    void wait_submitted();
-
-    /**
-     * @brief Keep a slot claimed until the work recorded in a command buffer completes
-     * @param cmd_id Command buffer that reads the slot
-     * @param hold Lease on the slot; ignored if empty or the command buffer is unknown
-     *
-     * The lease is dropped once the command buffer's submission has completed,
-     * or when it is released without having been submitted.
-     */
-    void hold_until_complete(CommandBufferID cmd_id, SlotLease hold);
-
-    /** Keep a managed image allocation alive while this command can use it. */
-    void hold_image(CommandBufferID cmd_id, const std::shared_ptr<Core::VKImage>& image);
-
-    //==========================================================================
-    // Memory Barriers and Synchronization
-    //==========================================================================
-
-    /**
-     * @brief Submit command buffer and wait for completion
-     * @param cmd_id Command buffer ID to submit
-     */
-    void submit_and_wait(CommandBufferID cmd_id);
-
-    /**
-     * @brief Submit command buffer asynchronously, returning a fence
-     * @param cmd_id Command buffer ID to submit
-     * @return Fence ID to wait on later
-     */
-    FenceID submit_async(CommandBufferID cmd_id);
-
-    /**
-     * @brief Submit several command buffers as one submission, without waiting.
-     *
-     * They run in the order given, under one fence. The submission waits for
-     * everything any of them was given to wait for. Rendering leaves it out only
-     * when every one of them is host consumed.
-     *
-     * @param cmd_ids Command buffers of one type, each given once.
-     * @return Fence of the submission. INVALID_FENCE when the list is empty or the
-     *         submit failed, and when one is unknown, already ended or of another
-     *         type, in which case none of them is touched.
-     */
-    FenceID submit_async(std::span<const CommandBufferID> cmd_ids);
-
-    /**
-     * @brief Submit command buffer asynchronously, returning a semaphore
-     * @param cmd_id Command buffer ID to submit
-     * @return Semaphore ID to wait on later
-     */
-    SemaphoreID submit_with_signal(CommandBufferID cmd_id);
-
-    /**
-     * @brief Submit the commands recorded for deferred submission
-     * @return Point on the graphics queue timeline, or an empty point when nothing was pending
-     *
-     * Any later submission flushes them as well. Externally synchronized like every submit.
-     */
-    Core::TimelinePoint flush_deferred();
-
-    /**
-     * @brief Wait for fence to be signaled
-     * @param fence_id Fence ID to wait on
-     */
-    void wait_for_fence(FenceID fence_id);
-
-    /**
-     * @brief Wait for multiple fences to be signaled
-     * @param fence_ids Vector of fence IDs to wait on
-     */
-    void wait_for_fences(const std::vector<FenceID>& fence_ids);
-
-    /**
-     * @brief Invalidate the fence and free its associated command buffer.
-     *
-     * Must be called once per FenceID returned by submit_async. The command
-     * buffer is freed once its submission completes. Failure to call this
-     * leaks a command buffer slot every dispatch cycle.
-     *
-     * Safe to call with INVALID_FENCE.
-     *
-     * @param fence_id FenceID returned by submit_async.
-     */
-    void release_fence(FenceID fence_id);
-
-    /**
-     * @brief Check if fence is signaled
-     * @param fence_id Fence ID to check
-     * @return True if fence is signaled, false otherwise
-     */
-    bool is_fence_signaled(FenceID fence_id);
-
-    /**
-     * @brief Completion point of the submission behind a fence
-     * @param fence_id FenceID returned by submit_async.
-     * @return The point, or an empty point when the fence is unknown.
-     */
-    Core::TimelinePoint fence_point(FenceID fence_id) const;
-
-    /**
-     * @brief Block until the submission behind a point has completed. Returns at once for an empty point.
-     */
-    void wait_for(Core::TimelinePoint point) const;
-
-    /**
-     * @brief Whether the submission behind a point has completed. True for an empty point.
-     */
-    [[nodiscard]] bool is_complete(Core::TimelinePoint point) const;
-
-    /**
-     * @brief Begin command buffer that waits on a semaphore
-     * @param type Command buffer type (GRAPHICS, COMPUTE, TRANSFER)
-     * @param wait_semaphore Semaphore ID returned by submit_with_signal
-     * @param wait_stage Pipeline stage to wait at
-     * @return Command buffer ID, or INVALID_COMMAND_BUFFER for an unknown semaphore
-     *
-     * The wait is carried into the submission. A binary semaphore is consumed by
-     * the wait, so it can be waited on once per signal.
-     */
-    CommandBufferID begin_commands_with_wait(
-        CommandBufferType type,
-        SemaphoreID wait_semaphore,
-        vk::PipelineStageFlags2 wait_stage);
-
-    /**
-     * @brief Make a command buffer's submission wait, on the GPU, for an earlier one on any queue.
-     *
-     * A command buffer holds one wait. This replaces one set before, by an
-     * earlier call or by begin_commands_with_wait.
-     *
-     * @param cmd_id Command buffer not yet submitted.
-     * @param after Point of the earlier submission, as fence_point gives it. An empty point waits for nothing.
-     * @param stage Pipeline stages of cmd_id that wait.
-     */
-    void wait_on(CommandBufferID cmd_id, Core::TimelinePoint after, vk::PipelineStageFlags2 stage);
-
-    /**
-     * @brief Declare that only the host reads what a command buffer writes, through its own fence.
-     *
-     * Rendering and image uploads wait for every submission whose output they
-     * might read, on every queue. One marked here is left out, so a long compute
-     * submission does not hold them back. Nothing it writes may be read by a
-     * later submission that is not ordered after it explicitly.
-     */
-    void set_host_consumed(CommandBufferID cmd_id);
-
-    /**
-     * @brief Queue family a command buffer is submitted to.
-     */
-    [[nodiscard]] uint32_t queue_family(CommandBufferID cmd_id) const;
-
-    /**
-     * @brief Get Vulkan fence handle from FenceID
-     * @param fence_id Fence ID
-     */
-    vk::Semaphore get_semaphore_handle(SemaphoreID semaphore_id);
-
-    /**
-     * @brief Insert buffer memory barrier
-     */
-    void buffer_barrier(
-        CommandBufferID cmd_id,
-        vk::Buffer buffer,
-        vk::AccessFlags2 src_access,
-        vk::AccessFlags2 dst_access,
-        vk::PipelineStageFlags2 src_stage,
-        vk::PipelineStageFlags2 dst_stage);
-
-    /**
-     * @brief One half of handing a buffer from one queue family to another.
-     *
-     * The release goes in a command buffer of src_family and the acquire in one
-     * of dst_family that waits for it, both naming the same two families. Equal
-     * families make it an ordinary buffer barrier.
-     */
-    void buffer_barrier(
-        CommandBufferID cmd_id,
-        vk::Buffer buffer,
-        vk::AccessFlags2 src_access,
-        vk::AccessFlags2 dst_access,
-        vk::PipelineStageFlags2 src_stage,
-        vk::PipelineStageFlags2 dst_stage,
-        uint32_t src_family,
-        uint32_t dst_family);
-
-    /**
-     * @brief Insert a global memory barrier covering every buffer and image
-     */
-    void memory_barrier(
-        CommandBufferID cmd_id,
-        vk::AccessFlags2 src_access,
-        vk::AccessFlags2 dst_access,
-        vk::PipelineStageFlags2 src_stage,
-        vk::PipelineStageFlags2 dst_stage);
-
-    /**
-     * @brief Insert image memory barrier
-     */
-    void image_barrier(
-        CommandBufferID cmd_id,
-        vk::Image image,
-        vk::ImageLayout old_layout,
-        vk::ImageLayout new_layout,
-        vk::AccessFlags2 src_access,
-        vk::AccessFlags2 dst_access,
-        vk::PipelineStageFlags2 src_stage,
-        vk::PipelineStageFlags2 dst_stage);
-
-    //==========================================================================
-    // Queue Management
-    //==========================================================================
-
-    /**
-     * @brief Set Vulkan queues for command submission
-     */
-    void set_graphics_queue(vk::Queue queue);
-
-    /**
-     * @brief Set Vulkan queues for command submission
-     */
-    void set_compute_queue(vk::Queue queue);
-
-    /**
-     * @brief Set Vulkan queues for command submission
-     */
-    void set_transfer_queue(vk::Queue queue);
-
-    /**
-     * @brief Get Vulkan graphics queue
-     */
-    [[nodiscard]] vk::Queue get_graphics_queue() const;
-
-    /**
-     * @brief Get Vulkan compute queue
-     */
-    [[nodiscard]] vk::Queue get_compute_queue() const;
-
-    /**
-     * @brief Get Vulkan transfer queue
-     */
-    [[nodiscard]] vk::Queue get_transfer_queue() const;
-
-    //==========================================================================
-    // Profiling
-    //==========================================================================
-
-    void begin_timestamp(CommandBufferID cmd_id, const std::string& label = "");
-    void end_timestamp(CommandBufferID cmd_id, const std::string& label = "");
-
-    struct TimestampResult {
-        std::string label;
-        uint64_t duration_ns;
-        bool valid;
-    };
-
-    TimestampResult get_timestamp_result(CommandBufferID cmd_id, const std::string& label);
-
-    //==========================================================================
     // Utilities
     //==========================================================================
 
@@ -890,24 +491,6 @@ public:
      * Delegates to VKShaderModule::detect_stage_from_extension().
      */
     static std::optional<ShaderStage> detect_stage_from_extension(const std::string& filepath);
-
-    //==========================================================================
-    // Device Access
-    //==========================================================================
-
-    /**
-     * @brief Get logical device handle
-     */
-    [[nodiscard]] vk::Device get_device() const;
-
-    /**
-     * @brief Get physical device handle
-     *
-     * Required by consumers that allocate raw Vulkan buffers directly
-     * (e.g. GpuComputeOperation) and need memory type selection via
-     * vk::PhysicalDevice::getMemoryProperties().
-     */
-    [[nodiscard]] vk::PhysicalDevice get_physical_device() const;
 
     /** @brief Cache shared by graphics and compute pipeline creation. */
     [[nodiscard]] vk::PipelineCache get_pipeline_cache() const { return m_pipeline_cache; }
@@ -932,6 +515,9 @@ private:
     vk::PipelineCache m_pipeline_cache {};
     std::filesystem::path m_pipeline_cache_path;
 
+    [[nodiscard]] vk::Device get_device() const;
+    [[nodiscard]] vk::PhysicalDevice get_physical_device() const;
+
     void initialize_pipeline_cache();
     void save_pipeline_cache();
 
@@ -953,29 +539,13 @@ private:
 
     /**
      * Every map below is read without blocking and replaced whole on change, so
-     * any thread may load shaders, allocate descriptor sets and record and
-     * submit its own command buffers alongside the others. A command buffer's
-     * state is shared, and only the thread recording it changes it.
+     * any thread may load shaders and allocate descriptor sets alongside the
+     * others.
      */
     Memory::SnapshotCell<ShaderRegistry> m_registry;
 
     std::shared_ptr<Core::VKDescriptorManager> m_global_descriptor_manager;
     Memory::SnapshotCell<Memory::FlatMap<DescriptorSetID, DescriptorSetState>> m_descriptor_sets;
-
-    Memory::SnapshotCell<Memory::FlatMap<CommandBufferID, std::shared_ptr<CommandBufferState>>> m_command_buffers;
-
-    struct RetiredCommand {
-        CommandBufferID cmd_id { INVALID_COMMAND_BUFFER };
-        Core::TimelineSnapshot completion;
-    };
-
-    Memory::SweepList<RetiredCommand> m_retired_commands;
-
-    /** @brief The state of a recorded command buffer, or null when it is unknown. */
-    std::shared_ptr<CommandBufferState> find_command(CommandBufferID cmd_id) const;
-
-    /** @brief Adds a command buffer under a new ID. */
-    CommandBufferID add_command(std::shared_ptr<CommandBufferState> state);
 
     /**
      * @brief The ID of the shader loaded by @p key, with one more holder.
@@ -1003,39 +573,8 @@ private:
     /** @brief The state of a loaded shader, copied, or nothing when it is unknown. */
     std::optional<ShaderState> find_shader(ShaderID shader_id) const;
 
-    void collect_retired_commands();
-    void release_command(CommandBufferID cmd_id);
-    Core::TimelinePoint submit_state(const CommandBufferState& state, std::span<const vk::SemaphoreSubmitInfo> signals = {});
-
-    /** @brief Submit ended command buffers of one type together, in order, with the waits of all of them. */
-    Core::TimelinePoint submit_states(std::span<const CommandBufferState* const> states, std::span<const vk::SemaphoreSubmitInfo> signals);
-
-    struct FinishedTimestamp {
-        CommandBufferID cmd_id { INVALID_COMMAND_BUFFER };
-        TimestampResult result {};
-    };
-
-    static constexpr size_t k_finished_timestamp_capacity = 1024;
-
-    /**
-     * Results of command buffers that held timestamps, oldest first, kept up to
-     * k_finished_timestamp_capacity. Only buffers that wrote timestamps add to
-     * it, so the copy each addition makes stays off unprofiled work.
-     */
-    Memory::SnapshotCell<std::vector<FinishedTimestamp>> m_finished_timestamps;
-
-    Memory::SnapshotCell<Memory::FlatMap<FenceID, FenceState>> m_fences;
-    Memory::SnapshotCell<Memory::FlatMap<SemaphoreID, SemaphoreState>> m_semaphores;
-
-    vk::Queue m_graphics_queue;
-    vk::Queue m_compute_queue;
-    vk::Queue m_transfer_queue;
-
     std::atomic<uint64_t> m_next_shader_id { 1 };
     std::atomic<uint64_t> m_next_descriptor_set_id { 1 };
-    std::atomic<uint64_t> m_next_command_id { 1 };
-    std::atomic<uint64_t> m_next_fence_id { 1 };
-    std::atomic<uint64_t> m_next_semaphore_id { 1 };
 
     DetectedSourceType detect_source_type(const std::string& content) const;
     std::optional<std::filesystem::path> resolve_shader_path(const std::string& filepath) const;
@@ -1050,9 +589,6 @@ private:
      */
     std::shared_ptr<Core::VKShaderModule> create_shader_module();
 
-    TimestampResult resolve_timestamp(const CommandBufferState& state, const std::string& label, bool wait);
-
-    void cleanup_sync_objects();
     void cleanup_descriptor_resources();
     void cleanup_shader_modules();
 

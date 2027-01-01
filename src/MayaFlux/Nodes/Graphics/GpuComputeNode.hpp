@@ -36,7 +36,7 @@ public:
  *   2. compute_frame() calls dispatch_core_async on the executor, stores the
  *      returned FenceID, and returns immediately. No GPU work blocks the caller.
  *   3. On each subsequent compute_frame() while m_pending_fence is live,
- *      ShaderFoundry::is_fence_signaled is polled. While not signaled the call
+ *      CommandRelay::is_fence_signaled is polled. While not signaled the call
  *      is a no-op.
  *   4. Once signaled, readback_primary / readback_aux collect the result,
  *      on_complete callbacks are fired with a GpuComputeContext, and the fence

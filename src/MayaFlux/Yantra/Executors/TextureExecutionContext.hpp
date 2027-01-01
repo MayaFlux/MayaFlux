@@ -225,7 +225,7 @@ public:
      * execute() (CONTAINER mode) once signaled.
      *
      * @param input DataIO whose container field drives optional image staging.
-     * @return FenceID to poll with ShaderFoundry::is_fence_signaled.
+     * @return FenceID to poll with CommandRelay::is_fence_signaled.
      *         INVALID_FENCE with a recording attached: the dispatch is
      *         appended to it, and collect_result() submits and waits.
      */
@@ -257,7 +257,7 @@ public:
      * @brief Collect the output TextureContainer after a signaled async dispatch.
      *
      * Valid only in CONTAINER mode. Mirrors collect_result() for SCALAR mode.
-     * Must be called only after ShaderFoundry::is_fence_signaled returns true
+     * Must be called only after CommandRelay::is_fence_signaled returns true
      * for the FenceID returned by dispatch_async.
      *
      * @return DataIO with container field holding the output TextureContainer,

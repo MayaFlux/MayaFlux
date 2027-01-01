@@ -569,7 +569,7 @@ Kinesis::Vision::FieldSample VisionAnalyzer::sample_full_frame(
                 { .set = 0, .binding = 2, .direction = GpuBufferBinding::Direction::OUTPUT, .element_type = GpuBufferBinding::ElementType::FLOAT32 } });
     }
 
-    auto& foundry = Portal::Graphics::get_shader_foundry();
+    auto& relay = Portal::Graphics::get_command_relay();
 
     m_gradient_sample_ctx->stage_image(image);
     m_gradient_sample_ctx->set_push_constants(RegionSamplePC { .px = 0, .py = 0, .pw = w, .ph = h });
@@ -578,8 +578,8 @@ Kinesis::Vision::FieldSample VisionAnalyzer::sample_full_frame(
 
     const auto fence = m_gradient_sample_ctx->dispatch_async({});
     m_gradient_sample_ctx->clear_output_dimensions();
-    foundry.wait_for_fence(fence);
-    foundry.release_fence(fence);
+    relay.wait_for_fence(fence);
+    relay.release_fence(fence);
 
     const auto gpu_result = m_gradient_sample_ctx->collect_result();
 
@@ -621,11 +621,11 @@ std::array<uint32_t, 256> VisionAnalyzer::compute_histogram(
     m_histogram_ctx->set_push_constants(HistogramPC { .width = w, .height = h, .channels = 0 });
     m_histogram_ctx->set_output_dimensions(w, h);
 
-    auto& foundry = Portal::Graphics::get_shader_foundry();
+    auto& relay = Portal::Graphics::get_command_relay();
     const auto fence = m_histogram_ctx->dispatch_async({});
     m_histogram_ctx->clear_output_dimensions();
-    foundry.wait_for_fence(fence);
-    foundry.release_fence(fence);
+    relay.wait_for_fence(fence);
+    relay.release_fence(fence);
 
     std::array<uint32_t, 256> histogram {};
     m_histogram_ctx->download_shared(0, 3, histogram.data(), sizeof(histogram));

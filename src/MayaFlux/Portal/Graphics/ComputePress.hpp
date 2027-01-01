@@ -1,5 +1,6 @@
 #pragma once
 
+#include "CommandRelay.hpp"
 #include "ShaderFoundry.hpp"
 
 namespace MayaFlux::Portal::Graphics {
@@ -71,8 +72,8 @@ struct ComputeStage {
  * - Dispatch compute workgroups (direct + indirect)
  * - Compute-specific optimizations
  *
- * Uses ShaderFoundry for:
- * - Shaders, descriptors, commands, sync, barriers
+ * Uses ShaderFoundry for shaders and descriptors, and CommandRelay for commands,
+ * barriers and submission.
  */
 class MAYAFLUX_API ComputePress {
 public:
@@ -223,7 +224,7 @@ public:
      *        command buffer, with a barrier after each stage.
      *
      * Does not submit; the caller owns the command buffer's lifetime via
-     * ShaderFoundry (begin_commands, then submit_and_wait or submit_async).
+     * CommandRelay (begin_commands, then submit_and_wait or submit_async).
      *
      * Every stage is followed by one memory barrier from compute shader
      * writes to compute shader reads and writes and indirect command reads,
@@ -231,7 +232,7 @@ public:
      * General layout images alike.
      *
      * @param cmd_id Command buffer to record into. Must already be active
-     *               (begun via ShaderFoundry::begin_commands).
+     *               (begun via CommandRelay::begin_commands).
      * @param stages Ordered list of pipeline dispatches to record.
      */
     void record_sequence(CommandBufferID cmd_id, const std::vector<ComputeStage>& stages);
@@ -259,6 +260,7 @@ private:
     std::shared_ptr<const PipelineState> find_pipeline(ComputePipelineID pipeline_id) const;
     std::atomic<uint64_t> m_next_pipeline_id { 1 };
     ShaderFoundry* m_shader_foundry = nullptr;
+    CommandRelay* m_command_relay = nullptr;
 
     static bool s_initialized;
 };

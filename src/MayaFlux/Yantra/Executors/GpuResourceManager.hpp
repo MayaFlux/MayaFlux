@@ -215,7 +215,7 @@ public:
      * @brief Declare that only the host reads what this recording writes.
      *
      * Rendering and image uploads then do not wait for its submissions. See
-     * ShaderFoundry::set_host_consumed.
+     * CommandRelay::set_host_consumed.
      */
     void set_host_consumed() { m_host_consumed = true; }
 
@@ -223,7 +223,7 @@ public:
      * @brief Run release once everything recorded so far has completed.
      *
      * Held until the next submit while the recorder is open; otherwise handed
-     * to ShaderFoundry::release_after_submit at once. From any thread.
+     * to CommandRelay::release_after_submit at once. From any thread.
      */
     void release_after(std::function<void()> release);
 
@@ -617,15 +617,15 @@ public:
      * @brief Submit a compute dispatch without blocking.
      *
      * Records the same command sequence as dispatch() but submits via
-     * ShaderFoundry::submit_async instead of submit_and_wait. Returns a
+     * CommandRelay::submit_async instead of submit_and_wait. Returns a
      * FenceID immediately. Readback must be deferred until
-     * ShaderFoundry::is_fence_signaled returns true for the returned ID.
+     * CommandRelay::is_fence_signaled returns true for the returned ID.
      *
      * @param key                Pipeline unit to dispatch.
      * @param groups             Workgroup counts {x, y, z}.
      * @param push_constant_data Pointer to push constant bytes, or nullptr.
      * @param push_constant_size Byte count of push constant data.
-     * @return FenceID to poll with ShaderFoundry::is_fence_signaled.
+     * @return FenceID to poll with CommandRelay::is_fence_signaled.
      *         Returns INVALID_FENCE if not ready or submission fails.
      */
     [[nodiscard]] Portal::Graphics::FenceID dispatch_async(const std::string& key,

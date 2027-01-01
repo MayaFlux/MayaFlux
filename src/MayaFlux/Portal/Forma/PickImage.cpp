@@ -8,7 +8,7 @@
 #include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Kinesis/Spatial/HitTest.hpp"
 #include "MayaFlux/Portal/Graphics/ImageTarget.hpp"
-#include "MayaFlux/Portal/Graphics/ShaderFoundry.hpp"
+#include "MayaFlux/Portal/Graphics/CommandRelay.hpp"
 #include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
 #include "MayaFlux/Registry/BackendRegistry.hpp"
 #include "MayaFlux/Registry/Service/BufferService.hpp"
@@ -77,10 +77,10 @@ struct PickImage::State {
     /** Take in a finished copy, then ask for the texel at ndc if none is in flight. */
     void read(glm::vec2 ndc)
     {
-        auto& foundry = Graphics::get_shader_foundry();
+        auto& relay = Graphics::get_command_relay();
 
         if (pending != Graphics::INVALID_FENCE) {
-            if (!foundry.is_fence_signaled(pending))
+            if (!relay.is_fence_signaled(pending))
                 return;
 
             const auto& resources = staging->get_buffer_resources();
@@ -90,7 +90,7 @@ struct PickImage::State {
                 std::memcpy(&sample.value, resources.mapped_ptr, sizeof(glm::vec4));
                 sample.ndc = pending_ndc;
             }
-            foundry.release_fence(pending);
+            relay.release_fence(pending);
             pending = Graphics::INVALID_FENCE;
         }
 
@@ -103,8 +103,8 @@ struct PickImage::State {
                 static_cast<uint32_t>(std::max(unit, 0.0F) * static_cast<float>(size)), size - 1));
         };
 
-        const auto command = foundry.begin_commands(Graphics::ShaderFoundry::CommandBufferType::GRAPHICS);
-        const auto cmd = foundry.get_command_buffer(command);
+        const auto command = relay.begin_commands(Graphics::CommandRelay::CommandBufferType::GRAPHICS);
+        const auto cmd = relay.get_command_buffer(command);
         const vk::ImageSubresourceRange range { vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1 };
 
         Core::record_image_barrier(cmd, image->get_image(), range,
@@ -124,7 +124,7 @@ struct PickImage::State {
         Core::record_image_barrier(cmd, image->get_image(), range,
             Core::ImageAccess::TRANSFER_SRC, Core::ImageAccess::SHADER_READ);
 
-        pending = foundry.submit_async(command);
+        pending = relay.submit_async(command);
         pending_ndc = ndc;
     }
 };
@@ -159,9 +159,9 @@ PickImage::~PickImage()
     }
 
     if (m_state->pending != Graphics::INVALID_FENCE) {
-        auto& foundry = Graphics::get_shader_foundry();
-        foundry.wait_for_fence(m_state->pending);
-        foundry.release_fence(m_state->pending);
+        auto& relay = Graphics::get_command_relay();
+        relay.wait_for_fence(m_state->pending);
+        relay.release_fence(m_state->pending);
         m_state->pending = Graphics::INVALID_FENCE;
     }
 }

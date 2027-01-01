@@ -602,7 +602,7 @@ bool PrimitiveMill::ensure_buffers(
         milled_layout.vertex_count = total;
 
         if (!m_outputs.empty()) {
-            get_shader_foundry().release_after_submit([svc, outgoing = std::move(m_outputs)] {
+            get_command_relay().release_after_submit([svc, outgoing = std::move(m_outputs)] {
                 for (const auto& buffer : outgoing) {
                     svc->destroy_buffer(buffer);
                 }
@@ -633,7 +633,7 @@ bool PrimitiveMill::ensure_buffers(
         && (m_sources.size() != m_outputs.size()
             || m_sources.front()->get_size_bytes() < static_cast<size_t>(m_output_capacity) * sizeof(uint32_t))) {
         if (!m_sources.empty()) {
-            get_shader_foundry().release_after_submit([svc, outgoing = std::move(m_sources)] {
+            get_command_relay().release_after_submit([svc, outgoing = std::move(m_sources)] {
                 for (const auto& buffer : outgoing) {
                     svc->destroy_buffer(buffer);
                 }
@@ -670,11 +670,11 @@ bool PrimitiveMill::ensure_buffers(
 
 void PrimitiveMill::collect_completed()
 {
-    auto& foundry = get_shader_foundry();
+    auto& relay = get_command_relay();
 
     size_t done = 0;
-    while (done < m_in_flight.size() && foundry.is_fence_signaled(m_in_flight[done])) {
-        foundry.release_fence(m_in_flight[done]);
+    while (done < m_in_flight.size() && relay.is_fence_signaled(m_in_flight[done])) {
+        relay.release_fence(m_in_flight[done]);
         ++done;
     }
     m_in_flight.erase(m_in_flight.begin(), m_in_flight.begin() + static_cast<std::ptrdiff_t>(done));
@@ -682,11 +682,11 @@ void PrimitiveMill::collect_completed()
 
 void PrimitiveMill::resolve_pending()
 {
-    auto& foundry = get_shader_foundry();
+    auto& relay = get_command_relay();
 
     for (const FenceID fence : m_in_flight) {
-        foundry.wait_for_fence(fence);
-        foundry.release_fence(fence);
+        relay.wait_for_fence(fence);
+        relay.release_fence(fence);
     }
     m_in_flight.clear();
 }
@@ -781,14 +781,14 @@ uint32_t PrimitiveMill::mill(
 
     const auto pc = make_pc(m_spec, view, off, total, runs.size(), indexed, billboard);
 
-    auto& foundry = get_shader_foundry();
+    auto& relay = get_command_relay();
     auto& press = get_compute_press();
 
     const auto destination = m_outputs[m_output_slot]->get_buffer();
 
-    auto cmd_id = foundry.begin_commands(ShaderFoundry::CommandBufferType::GRAPHICS);
+    auto cmd_id = relay.begin_commands(CommandRelay::CommandBufferType::GRAPHICS);
 
-    foundry.buffer_barrier(
+    relay.buffer_barrier(
         cmd_id,
         destination,
         vk::AccessFlagBits2::eVertexAttributeRead,
@@ -822,7 +822,7 @@ uint32_t PrimitiveMill::mill(
 
     const auto origins = m_spec.record_sources ? m_sources[m_output_slot] : m_outputs[m_output_slot];
     if (m_spec.record_sources) {
-        foundry.buffer_barrier(
+        relay.buffer_barrier(
             cmd_id,
             origins->get_buffer(),
             vk::AccessFlagBits2::eShaderRead,
@@ -848,7 +848,7 @@ uint32_t PrimitiveMill::mill(
     press.push_constants(cmd_id, m_pipeline, &pc, sizeof(MillPC));
     press.dispatch(cmd_id, (total + WORKGROUP - 1) / WORKGROUP, 1, 1);
 
-    foundry.buffer_barrier(
+    relay.buffer_barrier(
         cmd_id,
         destination,
         vk::AccessFlagBits2::eShaderWrite,
@@ -857,7 +857,7 @@ uint32_t PrimitiveMill::mill(
         vk::PipelineStageFlagBits2::eVertexInput);
 
     if (m_spec.record_sources) {
-        foundry.buffer_barrier(
+        relay.buffer_barrier(
             cmd_id,
             origins->get_buffer(),
             vk::AccessFlagBits2::eShaderWrite,
@@ -866,7 +866,7 @@ uint32_t PrimitiveMill::mill(
             vk::PipelineStageFlagBits2::eVertexShader);
     }
 
-    const FenceID fence = foundry.submit_async(cmd_id);
+    const FenceID fence = relay.submit_async(cmd_id);
     if (fence == INVALID_FENCE) {
         MF_RT_ERROR(Journal::Component::Portal, Journal::Context::Rendering,
             "PrimitiveMill: dispatch submission failed");

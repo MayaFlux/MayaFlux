@@ -1,6 +1,6 @@
 #include "GraphicsUtils.hpp"
 
-#include "ShaderFoundry.hpp"
+#include "CommandRelay.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Kakshya/NDData/NDData.hpp"
@@ -36,14 +36,14 @@ bool needs_triangulation(PrimitiveTopology topology, PolygonMode mode)
         || topology == PrimitiveTopology::TRIANGLE_STRIP
         || topology == PrimitiveTopology::TRIANGLE_FAN;
 
-    auto& foundry = get_shader_foundry();
-    if (!foundry.is_initialized()) {
+    auto& relay = get_command_relay();
+    if (!relay.is_initialized()) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::Init,
-            "needs_triangulation: ShaderFoundry is not initialized");
+            "needs_triangulation: CommandRelay is not initialized");
         return false;
     }
 
-    const auto features = foundry.get_physical_device().getFeatures();
+    const auto features = relay.get_physical_device().getFeatures();
     if (is_line) {
         return !features.geometryShader
             || mode == PolygonMode::POINT

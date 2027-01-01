@@ -63,14 +63,14 @@ void PressureProcessor::on_iteration_barrier(
         return;
     }
 
-    auto& foundry = Portal::Graphics::get_shader_foundry();
+    auto& relay = Portal::Graphics::get_command_relay();
 
     const auto src = vk::AccessFlagBits2::eShaderWrite;
     const auto dst = vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eShaderWrite;
     const auto stage = vk::PipelineStageFlagBits2::eComputeShader;
 
-    foundry.buffer_barrier(cmd_id, volume->read_handle(m_pressure_field), src, dst, stage, stage);
-    foundry.buffer_barrier(cmd_id, volume->write_handle(m_pressure_field), src, dst, stage, stage);
+    relay.buffer_barrier(cmd_id, volume->read_handle(m_pressure_field), src, dst, stage, stage);
+    relay.buffer_barrier(cmd_id, volume->write_handle(m_pressure_field), src, dst, stage, stage);
 }
 
 } // namespace MayaFlux::Buffers

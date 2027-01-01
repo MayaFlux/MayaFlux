@@ -140,6 +140,7 @@
 
 #include "Portal/Graphics/Graphics.hpp"
 #include "Portal/Graphics/SamplerForge.hpp"
+#include "Portal/Graphics/CommandRelay.hpp"
 #include "Portal/Graphics/ShaderFoundry.hpp"
 #include "Portal/Graphics/TextureLoom.hpp"
 

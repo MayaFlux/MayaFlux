@@ -171,9 +171,10 @@ bool RenderFlow::initialize()
     }
 
     auto* foundry = &ShaderFoundry::instance();
-    if (!foundry->is_initialized()) {
+    auto* relay = &CommandRelay::instance();
+    if (!foundry->is_initialized() || !relay->is_initialized()) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::Rendering,
-            "ShaderFoundry must be initialized before RenderFlow");
+            "ShaderFoundry and CommandRelay must be initialized before RenderFlow");
         return false;
     }
 
@@ -186,6 +187,7 @@ bool RenderFlow::initialize()
     }
 
     m_shader_foundry = foundry;
+    m_command_relay = relay;
     m_display_service = display_service;
     s_initialized = true;
 
@@ -213,13 +215,13 @@ void RenderFlow::shutdown()
     MF_INFO(Journal::Component::Portal, Journal::Context::Rendering,
         "Shutting down RenderFlow...");
 
-    if (!m_shader_foundry || !m_shader_foundry->is_initialized()) {
+    if (!m_shader_foundry || !m_shader_foundry->is_initialized() || !m_command_relay->is_initialized()) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::Rendering,
-            "Cannot shutdown RenderFlow: ShaderFoundry not initialized");
+            "Cannot shutdown RenderFlow: ShaderFoundry or CommandRelay has shut down before it");
         return;
     }
 
-    auto device = m_shader_foundry->get_device();
+    auto device = m_command_relay->get_device();
 
     if (!device) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::Rendering,
@@ -234,6 +236,7 @@ void RenderFlow::shutdown()
     m_window_associations.reset();
 
     m_shader_foundry = nullptr;
+    m_command_relay = nullptr;
     m_display_service = nullptr;
 
     s_initialized = false;
@@ -631,7 +634,7 @@ RenderPipelineID RenderFlow::create_pipeline(
         }
     }
 
-    const size_t push_limit = m_shader_foundry->get_physical_device().getProperties().limits.maxPushConstantsSize;
+    const size_t push_limit = m_command_relay->get_physical_device().getProperties().limits.maxPushConstantsSize;
     if (push_bytes > push_limit) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::Rendering,
             "{} bytes of push constants exceed the device limit of {}",
@@ -639,7 +642,7 @@ RenderPipelineID RenderFlow::create_pipeline(
         return INVALID_RENDER_PIPELINE;
     }
 
-    auto device = m_shader_foundry->get_device();
+    auto device = m_command_relay->get_device();
 
     std::vector<vk::DescriptorSetLayout> layouts;
     for (size_t index = 0; index < pipeline_key.set_bindings.size(); ++index) {
@@ -795,7 +798,7 @@ void RenderFlow::begin_rendering(
     bool load_depth,
     bool store_depth)
 {
-    auto cmd = m_shader_foundry->get_command_buffer(cmd_id);
+    auto cmd = m_command_relay->get_command_buffer(cmd_id);
     if (!cmd) {
         MF_RT_ERROR(Journal::Component::Portal, Journal::Context::Rendering,
             "Invalid command buffer ID: {}", cmd_id);
@@ -857,7 +860,7 @@ void RenderFlow::begin_rendering(
             | vk::PipelineStageFlagBits2::eEarlyFragmentTests | vk::PipelineStageFlagBits2::eLateFragmentTests;
         constexpr auto attachment_writes = vk::AccessFlagBits2::eColorAttachmentWrite
             | vk::AccessFlagBits2::eDepthStencilAttachmentWrite;
-        m_shader_foundry->memory_barrier(cmd_id,
+        m_command_relay->memory_barrier(cmd_id,
             attachment_writes,
             attachment_writes | vk::AccessFlagBits2::eColorAttachmentRead
                 | vk::AccessFlagBits2::eDepthStencilAttachmentRead,
@@ -938,7 +941,7 @@ void RenderFlow::begin_rendering(
 
 void RenderFlow::release_draw_inputs(CommandBufferID cmd_id)
 {
-    m_shader_foundry->memory_barrier(
+    m_command_relay->memory_barrier(
         cmd_id,
         vk::AccessFlagBits2::eVertexAttributeRead | vk::AccessFlagBits2::eIndexRead
             | vk::AccessFlagBits2::eIndirectCommandRead | vk::AccessFlagBits2::eUniformRead
@@ -953,7 +956,7 @@ void RenderFlow::end_rendering(
     CommandBufferID cmd_id,
     const std::shared_ptr<Core::Window>& window)
 {
-    auto cmd = m_shader_foundry->get_command_buffer(cmd_id);
+    auto cmd = m_command_relay->get_command_buffer(cmd_id);
     if (!cmd) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::Rendering,
             "Invalid command buffer ID: {}", cmd_id);
@@ -1024,7 +1027,7 @@ void RenderFlow::begin_rendering(
     CommandBufferID cmd_id, ImageTarget& target, bool use_depth, uint32_t layer, std::optional<bool> clear,
     bool load_depth, bool store_depth)
 {
-    auto cmd = m_shader_foundry->get_command_buffer(cmd_id);
+    auto cmd = m_command_relay->get_command_buffer(cmd_id);
     if (!cmd) {
         MF_RT_ERROR(Journal::Component::Portal, Journal::Context::Rendering,
             "Invalid command buffer ID: {}", cmd_id);
@@ -1112,7 +1115,7 @@ void RenderFlow::begin_rendering(
 
 void RenderFlow::end_rendering(CommandBufferID cmd_id, ImageTarget& target, uint32_t layer, bool depth_kept)
 {
-    auto cmd = m_shader_foundry->get_command_buffer(cmd_id);
+    auto cmd = m_command_relay->get_command_buffer(cmd_id);
     if (!cmd) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::Rendering,
             "Invalid command buffer ID: {}", cmd_id);
@@ -1149,14 +1152,14 @@ void RenderFlow::end_rendering(CommandBufferID cmd_id, ImageTarget& target, uint
 void RenderFlow::record_mipped_copy(
     CommandBufferID cmd_id, vk::Image source, Core::ImageAccess resting, ImageTarget& into)
 {
-    auto cmd = m_shader_foundry->get_command_buffer(cmd_id);
+    auto cmd = m_command_relay->get_command_buffer(cmd_id);
     const auto image = into.image();
     if (!cmd || !image || !source) {
         MF_RT_ERROR(Journal::Component::Portal, Journal::Context::Rendering,
             "Cannot copy without a command buffer and both images");
         return;
     }
-    m_shader_foundry->hold_image(cmd_id, image);
+    m_command_relay->hold_image(cmd_id, image);
 
     const uint32_t levels = image->get_mip_levels();
     const auto range = [](uint32_t level, uint32_t count) {
@@ -1206,7 +1209,7 @@ void RenderFlow::record_borrowed_scope(
     bool depth_drawn,
     std::span<const CommandBufferID> draws)
 {
-    auto cmd = m_shader_foundry->get_command_buffer(cmd_id);
+    auto cmd = m_command_relay->get_command_buffer(cmd_id);
     if (!cmd) {
         MF_RT_ERROR(Journal::Component::Portal, Journal::Context::Rendering,
             "Cannot record a borrowed scope without a command buffer");
@@ -1216,7 +1219,7 @@ void RenderFlow::record_borrowed_scope(
     constexpr auto depth_stages = vk::PipelineStageFlagBits2::eEarlyFragmentTests
         | vk::PipelineStageFlagBits2::eLateFragmentTests;
     if (depth && depth_drawn) {
-        m_shader_foundry->memory_barrier(cmd_id,
+        m_command_relay->memory_barrier(cmd_id,
             vk::AccessFlagBits2::eDepthStencilAttachmentWrite,
             vk::AccessFlagBits2::eDepthStencilAttachmentRead | vk::AccessFlagBits2::eDepthStencilAttachmentWrite,
             depth_stages, depth_stages);
@@ -1225,7 +1228,7 @@ void RenderFlow::record_borrowed_scope(
     std::vector<vk::RenderingAttachmentInfo> colors(target.attachment_count());
     for (size_t index = 0; index < colors.size(); ++index) {
         const auto& image = target.image(index);
-        m_shader_foundry->hold_image(cmd_id, image);
+        m_command_relay->hold_image(cmd_id, image);
         Core::record_image_barrier(cmd, image->get_image(), { vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1 },
             resting_use(image), Core::ImageAccess::COLOR_ATTACHMENT);
 
@@ -1257,7 +1260,7 @@ void RenderFlow::record_borrowed_scope(
 
     std::vector<vk::CommandBuffer> secondaries;
     for (const auto id : draws) {
-        if (auto secondary = m_shader_foundry->get_command_buffer(id)) {
+        if (auto secondary = m_command_relay->get_command_buffer(id)) {
             secondaries.push_back(secondary);
         }
     }
@@ -1339,8 +1342,8 @@ CommandBufferID RenderFlow::record_resolve(
         }
     }
 
-    const auto cmd_id = m_shader_foundry->begin_secondary_commands(std::span<const vk::Format> { formats });
-    auto cmd = m_shader_foundry->get_command_buffer(cmd_id);
+    const auto cmd_id = m_command_relay->begin_secondary_commands(std::span<const vk::Format> { formats });
+    auto cmd = m_command_relay->get_command_buffer(cmd_id);
 
     cmd.setViewport(0, vk::Viewport { 0.0F, 0.0F, static_cast<float>(width), static_cast<float>(height), 0.0F, 1.0F });
     cmd.setScissor(0, vk::Rect2D { {}, { width, height } });
@@ -1358,12 +1361,12 @@ CommandBufferID RenderFlow::record_resolve(
         writes[index].descriptorCount = 1;
         writes[index].descriptorType = vk::DescriptorType::eCombinedImageSampler;
         writes[index].pImageInfo = &images[index];
-        m_shader_foundry->hold_image(cmd_id, image);
+        m_command_relay->hold_image(cmd_id, image);
     }
     push_descriptors(cmd_id, held, writes);
     draw(cmd_id, 3);
 
-    m_shader_foundry->end_commands(cmd_id);
+    m_command_relay->end_commands(cmd_id);
     return cmd_id;
 }
 
@@ -1392,8 +1395,8 @@ Core::TimelinePoint RenderFlow::draw_image_target_split(
     const std::function<void(CommandBufferID)>& before,
     const std::vector<Break>& breaks)
 {
-    const auto primary_id = m_shader_foundry->begin_commands(ShaderFoundry::CommandBufferType::GRAPHICS);
-    auto primary = m_shader_foundry->get_command_buffer(primary_id);
+    const auto primary_id = m_command_relay->begin_commands(CommandRelay::CommandBufferType::GRAPHICS);
+    auto primary = m_command_relay->get_command_buffer(primary_id);
     if (!primary) {
         MF_RT_ERROR(Journal::Component::Portal, Journal::Context::Rendering,
             "Failed to create a primary command buffer for an image target");
@@ -1402,10 +1405,10 @@ Core::TimelinePoint RenderFlow::draw_image_target_split(
 
     try {
         for (size_t index = 0; index < target.attachment_count(); ++index) {
-            m_shader_foundry->hold_image(primary_id, target.image(index));
+            m_command_relay->hold_image(primary_id, target.image(index));
         }
         if (target.depth_image())
-            m_shader_foundry->hold_image(primary_id, target.depth_image());
+            m_command_relay->hold_image(primary_id, target.depth_image());
 
         if (before) {
             before(primary_id);
@@ -1433,7 +1436,7 @@ Core::TimelinePoint RenderFlow::draw_image_target_split(
 
             std::vector<vk::CommandBuffer> secondaries;
             for (auto draw = first; draw != last; ++draw) {
-                if (auto secondary = m_shader_foundry->get_command_buffer(draw->first))
+                if (auto secondary = m_command_relay->get_command_buffer(draw->first))
                     secondaries.push_back(secondary);
             }
             if (!secondaries.empty())
@@ -1452,9 +1455,9 @@ Core::TimelinePoint RenderFlow::draw_image_target_split(
             }
         } while (first != draws.end() || pending != breaks.end());
 
-        const auto fence = m_shader_foundry->submit_async(primary_id);
-        const auto point = m_shader_foundry->fence_point(fence);
-        m_shader_foundry->release_fence(fence);
+        const auto fence = m_command_relay->submit_async(primary_id);
+        const auto point = m_command_relay->fence_point(fence);
+        m_command_relay->release_fence(fence);
 
         if (target.image()->get_mip_levels() > 1) {
             get_texture_manager().generate_mipmaps(target.image(), target.mip_filter(), SubmitMode::ASYNC);
@@ -1464,7 +1467,7 @@ Core::TimelinePoint RenderFlow::draw_image_target_split(
             "Drew {} buffers into an image target", drawn);
         return point;
     } catch (const std::exception& e) {
-        m_shader_foundry->retire_after_submit(std::span<const CommandBufferID> { &primary_id, 1 });
+        m_command_relay->retire_after_submit(std::span<const CommandBufferID> { &primary_id, 1 });
         MF_RT_ERROR(Journal::Component::Portal, Journal::Context::Rendering,
             "Failed to draw into an image target: {}", e.what());
         return {};
@@ -1484,7 +1487,7 @@ void RenderFlow::bind_pipeline(CommandBufferID cmd_id, RenderPipelineID pipeline
         return;
     }
 
-    auto cmd = m_shader_foundry->get_command_buffer(cmd_id);
+    auto cmd = m_command_relay->get_command_buffer(cmd_id);
     if (!cmd) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::Rendering,
             "Invalid command buffer ID: {}", cmd_id);
@@ -1499,7 +1502,7 @@ void RenderFlow::bind_vertex_buffers(
     const std::vector<std::shared_ptr<Buffers::VKBuffer>>& buffers,
     uint32_t first_binding)
 {
-    auto cmd = m_shader_foundry->get_command_buffer(cmd_id);
+    auto cmd = m_command_relay->get_command_buffer(cmd_id);
     if (!cmd) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::Rendering,
             "Invalid command buffer ID: {}", cmd_id);
@@ -1522,7 +1525,7 @@ void RenderFlow::bind_index_buffer(
     const std::shared_ptr<Buffers::VKBuffer>& buffer,
     vk::IndexType index_type)
 {
-    auto cmd = m_shader_foundry->get_command_buffer(cmd_id);
+    auto cmd = m_command_relay->get_command_buffer(cmd_id);
     if (!cmd) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::Rendering,
             "Invalid command buffer ID: {}", cmd_id);
@@ -1572,7 +1575,7 @@ void RenderFlow::push_descriptors(
         return;
     }
 
-    auto cmd = m_shader_foundry->get_command_buffer(cmd_id);
+    auto cmd = m_command_relay->get_command_buffer(cmd_id);
     if (!cmd) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::Rendering,
             "Invalid command buffer ID: {}", cmd_id);
@@ -1582,7 +1585,7 @@ void RenderFlow::push_descriptors(
     pipeline->pipeline->push_descriptors(cmd, *pipeline->push_set, writes);
 
     for (const auto& lease : leases) {
-        m_shader_foundry->hold_until_complete(cmd_id, lease);
+        m_command_relay->hold_until_complete(cmd_id, lease);
     }
 }
 
@@ -1599,7 +1602,7 @@ void RenderFlow::bind_descriptor_sets(
         return;
     }
 
-    auto cmd = m_shader_foundry->get_command_buffer(cmd_id);
+    auto cmd = m_command_relay->get_command_buffer(cmd_id);
     if (!cmd) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::Rendering,
             "Invalid command buffer ID: {}", cmd_id);
@@ -1634,7 +1637,7 @@ void RenderFlow::push_constants(
         return;
     }
 
-    auto cmd = m_shader_foundry->get_command_buffer(cmd_id);
+    auto cmd = m_command_relay->get_command_buffer(cmd_id);
     if (!cmd) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::Rendering,
             "Invalid command buffer ID: {}", cmd_id);
@@ -1656,7 +1659,7 @@ void RenderFlow::draw(
     uint32_t first_vertex,
     uint32_t first_instance)
 {
-    auto cmd = m_shader_foundry->get_command_buffer(cmd_id);
+    auto cmd = m_command_relay->get_command_buffer(cmd_id);
     if (!cmd) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::Rendering,
             "Invalid command buffer ID: {}", cmd_id);
@@ -1674,7 +1677,7 @@ void RenderFlow::draw_indexed(
     int32_t vertex_offset,
     uint32_t first_instance)
 {
-    auto cmd = m_shader_foundry->get_command_buffer(cmd_id);
+    auto cmd = m_command_relay->get_command_buffer(cmd_id);
     if (!cmd) {
         return;
     }
@@ -1689,7 +1692,7 @@ void RenderFlow::draw_mesh_tasks(
     uint32_t group_count_y,
     uint32_t group_count_z)
 {
-    auto cmd = m_shader_foundry->get_command_buffer(cmd_id);
+    auto cmd = m_command_relay->get_command_buffer(cmd_id);
     if (!cmd) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::Rendering,
             "Invalid command buffer ID: {}", cmd_id);
@@ -1706,7 +1709,7 @@ void RenderFlow::draw_mesh_tasks_indirect(
     uint32_t draw_count,
     uint32_t stride)
 {
-    auto cmd = m_shader_foundry->get_command_buffer(cmd_id);
+    auto cmd = m_command_relay->get_command_buffer(cmd_id);
     if (!cmd || !buffer)
         return;
 

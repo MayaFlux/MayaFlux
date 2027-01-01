@@ -505,7 +505,7 @@ protected:
      * Performs the full setup (on_before_gpu_dispatch, prepare_gpu_inputs,
      * bind_all_descriptors) then calls GpuResourceManager::dispatch_async.
      * Returns immediately with a FenceID. The caller must poll
-     * ShaderFoundry::is_fence_signaled on the returned ID, and once
+     * CommandRelay::is_fence_signaled on the returned ID, and once
      * signaled call readback_primary / readback_aux to collect results.
      *
      * @param channels       Extracted double channels from the input Datum.

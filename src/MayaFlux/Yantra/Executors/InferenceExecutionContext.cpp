@@ -403,7 +403,7 @@ InferenceExecutionContext::InferenceExecutionContext(const ExportedModel& model,
 
 InferenceExecutionContext::~InferenceExecutionContext()
 {
-    if (m_busy && Portal::Graphics::get_shader_foundry().is_initialized()) {
+    if (m_busy && Portal::Graphics::get_command_relay().is_initialized()) {
         discard();
     }
 }

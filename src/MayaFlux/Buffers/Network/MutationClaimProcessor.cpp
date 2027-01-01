@@ -8,7 +8,7 @@
 
 #include "MayaFlux/Buffers/Staging/StagingUtils.hpp"
 #include "MayaFlux/Journal/Archivist.hpp"
-#include "MayaFlux/Portal/Graphics/ShaderFoundry.hpp"
+#include "MayaFlux/Portal/Graphics/CommandRelay.hpp"
 #include "MayaFlux/Portal/Graphics/ShaderSpec.hpp"
 
 namespace MayaFlux::Buffers {
@@ -299,7 +299,7 @@ void ClaimFlattenProcessor::on_iteration_barrier(
 {
     auto handle = get_network_buffer()->read_state_handle("mutation_claimed_by");
 
-    Portal::Graphics::get_shader_foundry().buffer_barrier(
+    Portal::Graphics::get_command_relay().buffer_barrier(
         cmd_id, handle,
         vk::AccessFlagBits2::eShaderWrite,
         vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eShaderWrite,

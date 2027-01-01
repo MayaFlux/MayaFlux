@@ -1,7 +1,7 @@
 #include "VolumeFieldProcessor.hpp"
 #include "VolumeGridBuffer.hpp"
 
-#include "MayaFlux/Portal/Graphics/ShaderFoundry.hpp"
+#include "MayaFlux/Portal/Graphics/CommandRelay.hpp"
 
 namespace MayaFlux::Buffers {
 
@@ -32,7 +32,7 @@ namespace {
 
 void barrier_before_volume_stage(Portal::Graphics::CommandBufferID cmd_id)
 {
-    Portal::Graphics::get_shader_foundry().memory_barrier(
+    Portal::Graphics::get_command_relay().memory_barrier(
         cmd_id,
         vk::AccessFlagBits2::eShaderWrite | vk::AccessFlagBits2::eTransferWrite,
         vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eShaderWrite,

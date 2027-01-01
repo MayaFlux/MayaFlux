@@ -7,7 +7,7 @@
 #include "MayaFlux/Buffers/Container/StreamSliceProcessor.hpp"
 #include "MayaFlux/Kakshya/Source/DynamicSoundStream.hpp"
 #include "MayaFlux/Kriya/Awaiters/DelayAwaiters.hpp"
-#include "MayaFlux/Portal/Graphics/ShaderFoundry.hpp"
+#include "MayaFlux/Portal/Graphics/CommandRelay.hpp"
 
 namespace MayaFlux::Kriya {
 
@@ -155,7 +155,7 @@ Earshot::~Earshot()
 
 bool Earshot::fence_signaled(Portal::Graphics::FenceID fence)
 {
-    return Portal::Graphics::get_shader_foundry().is_fence_signaled(fence);
+    return Portal::Graphics::get_command_relay().is_fence_signaled(fence);
 }
 
 CaptureBuilder& Earshot::capture(size_t cut)

@@ -561,11 +561,11 @@ bool ShaderProcessor::resolve_pending_dispatch(bool block)
         return false;
     }
 
-    auto& foundry = Portal::Graphics::get_shader_foundry();
+    auto& relay = Portal::Graphics::get_command_relay();
 
     if (block) {
-        foundry.wait_for_fence(m_pending_fence);
-    } else if (!foundry.is_fence_signaled(m_pending_fence)) {
+        relay.wait_for_fence(m_pending_fence);
+    } else if (!relay.is_fence_signaled(m_pending_fence)) {
         return false;
     }
 
@@ -576,7 +576,7 @@ bool ShaderProcessor::resolve_pending_dispatch(bool block)
     m_pending_buffer.reset();
 
     on_dispatch_complete(buffer);
-    foundry.release_fence(fence);
+    relay.release_fence(fence);
 
     return true;
 }
@@ -585,14 +585,14 @@ void ShaderProcessor::submit_recorded(
     Portal::Graphics::CommandBufferID cmd_id,
     const std::shared_ptr<VKBuffer>& buffer)
 {
-    auto& foundry = Portal::Graphics::get_shader_foundry();
+    auto& relay = Portal::Graphics::get_command_relay();
 
     if (!m_deferred_submission) {
         if (waits_on_submit()) {
-            foundry.submit_and_wait(cmd_id);
+            relay.submit_and_wait(cmd_id);
         } else {
-            const auto fence = foundry.submit_async(cmd_id);
-            if (const auto point = foundry.fence_point(fence)) {
+            const auto fence = relay.submit_async(cmd_id);
+            if (const auto point = relay.fence_point(fence)) {
                 if (buffer) {
                     buffer->note_use(point.timeline, point.value);
                 }
@@ -600,12 +600,12 @@ void ShaderProcessor::submit_recorded(
                     bound->note_use(point.timeline, point.value);
                 }
             }
-            foundry.release_fence(fence);
+            relay.release_fence(fence);
         }
         return;
     }
 
-    m_pending_fence = foundry.submit_async(cmd_id);
+    m_pending_fence = relay.submit_async(cmd_id);
 
     if (m_pending_fence == Portal::Graphics::INVALID_FENCE) {
         MF_ERROR(Journal::Component::Buffers, Journal::Context::BufferProcessing,

@@ -66,7 +66,7 @@ void AudioComputeProcessor::on_attach(const std::shared_ptr<Buffer>& buffer)
     }
 
     if (m_native_f64) {
-        const auto features = Portal::Graphics::get_shader_foundry()
+        const auto features = Portal::Graphics::get_command_relay()
                                   .get_physical_device()
                                   .getFeatures();
         if (!features.shaderFloat64) {

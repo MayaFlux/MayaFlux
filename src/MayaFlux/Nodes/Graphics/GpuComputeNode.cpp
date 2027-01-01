@@ -1,7 +1,7 @@
 #include "GpuComputeNode.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
-#include "MayaFlux/Portal/Graphics/ShaderFoundry.hpp"
+#include "MayaFlux/Portal/Graphics/CommandRelay.hpp"
 
 namespace MayaFlux::Nodes::GpuSync {
 
@@ -25,15 +25,15 @@ GpuComputeNode::GpuComputeNode(
 
 void GpuComputeNode::compute_frame()
 {
-    auto& foundry = Portal::Graphics::get_shader_foundry();
+    auto& relay = Portal::Graphics::get_command_relay();
 
     if (m_pending_fence != Portal::Graphics::INVALID_FENCE) {
-        if (!foundry.is_fence_signaled(m_pending_fence))
+        if (!relay.is_fence_signaled(m_pending_fence))
             return;
 
         const auto result = m_executor->collect_result();
 
-        foundry.release_fence(m_pending_fence);
+        relay.release_fence(m_pending_fence);
         m_pending_fence = Portal::Graphics::INVALID_FENCE;
         m_ready = true;
 

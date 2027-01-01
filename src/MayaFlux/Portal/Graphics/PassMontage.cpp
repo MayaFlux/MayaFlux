@@ -56,14 +56,14 @@ namespace {
 
     void execute(CommandBufferID primary_id, const std::vector<CommandBufferID>& ids)
     {
-        auto& foundry = get_shader_foundry();
+        auto& relay = get_command_relay();
         std::vector<vk::CommandBuffer> secondaries;
         for (const auto id : ids) {
-            if (auto secondary = foundry.get_command_buffer(id))
+            if (auto secondary = relay.get_command_buffer(id))
                 secondaries.push_back(secondary);
         }
         if (!secondaries.empty())
-            foundry.get_command_buffer(primary_id).executeCommands(secondaries);
+            relay.get_command_buffer(primary_id).executeCommands(secondaries);
     }
 
     /** Declare the set 0 bindings a variant reads that its draw does not have. */
@@ -697,7 +697,7 @@ PassMontage::Arrangement PassMontage::arrange(const Destination& destination, st
         const auto turn = [](const std::shared_ptr<Core::VKImage>& held, Core::ImageAccess from,
                               Core::ImageAccess to, vk::ImageLayout layout) {
             return [held, from, to, layout](CommandBufferID primary_id, bool) {
-                Core::record_image_barrier(get_shader_foundry().get_command_buffer(primary_id), held->get_image(),
+                Core::record_image_barrier(get_command_relay().get_command_buffer(primary_id), held->get_image(),
                     { held->get_aspect_flags(), 0, 1, 0, 1 }, from, to);
                 held->set_current_layout(layout);
                 return false;
@@ -741,9 +741,9 @@ PassMontage::Arrangement PassMontage::arrange(const Destination& destination, st
         arranged.before = [used, ahead](CommandBufferID primary_id) {
             for (const auto& target : used) {
                 for (size_t index = 0; index < target->attachment_count(); ++index)
-                    get_shader_foundry().hold_image(primary_id, target->image(index));
+                    get_command_relay().hold_image(primary_id, target->image(index));
                 if (target->depth_image())
-                    get_shader_foundry().hold_image(primary_id, target->depth_image());
+                    get_command_relay().hold_image(primary_id, target->depth_image());
             }
             for (const auto& step : ahead)
                 step(primary_id);

@@ -166,7 +166,7 @@ uint64_t VisionGpuExecutor::hand_over_keypoint_export(GpuDispatchRecorder& next)
 Kakshya::SpatialData VisionGpuExecutor::read_exported_keypoints(
     const Kinesis::Vision::VisionResult& result)
 {
-    Portal::Graphics::get_shader_foundry().wait_submitted();
+    Portal::Graphics::get_command_relay().wait_submitted();
 
     const auto& handle = result.buffers.keypoints;
     const auto count = exported_record_count(handle, 1);

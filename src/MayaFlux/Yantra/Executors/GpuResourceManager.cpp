@@ -28,7 +28,7 @@ namespace {
         return { .timeline = static_cast<uint32_t>(state >> k_value_bits), .value = state & ((uint64_t { 1 } << k_value_bits) - 1) };
     }
 
-    /** Releases of submitted pieces, given to the foundry when the submission is over, whichever way it ends. */
+    /** Releases of submitted pieces, given to the relay when the submission is over, whichever way it ends. */
     struct HandedOver {
         std::vector<std::function<void()>> releases;
 
@@ -41,7 +41,7 @@ namespace {
         ~HandedOver()
         {
             for (auto& release : releases)
-                Portal::Graphics::get_shader_foundry().release_after_submit(std::move(release));
+                Portal::Graphics::get_command_relay().release_after_submit(std::move(release));
         }
     };
 
@@ -58,14 +58,14 @@ GpuDispatchRecorder::Piece::Piece(bool compute_isolated)
 
 GpuDispatchRecorder::Piece::~Piece()
 {
-    auto& foundry = Portal::Graphics::get_shader_foundry();
-    if (!foundry.is_initialized())
+    auto& relay = Portal::Graphics::get_command_relay();
+    if (!relay.is_initialized())
         return;
 
     if (m_cmd != Portal::Graphics::INVALID_COMMAND_BUFFER)
-        foundry.retire_after_submit(std::span { &m_cmd, 1 });
+        relay.retire_after_submit(std::span { &m_cmd, 1 });
     for (auto& release : m_releases)
-        foundry.release_after_submit(std::move(release));
+        relay.release_after_submit(std::move(release));
 }
 
 Portal::Graphics::CommandBufferID GpuDispatchRecorder::Piece::command()
@@ -115,7 +115,7 @@ GpuDispatchRecorder::GpuDispatchRecorder(bool compute_isolated)
 
 GpuDispatchRecorder::~GpuDispatchRecorder()
 {
-    if (!Portal::Graphics::get_shader_foundry().is_initialized())
+    if (!Portal::Graphics::get_command_relay().is_initialized())
         return;
 
     wait();
@@ -141,7 +141,7 @@ void GpuDispatchRecorder::append(const std::shared_ptr<Piece>& piece)
     if (piece->m_cmd != Portal::Graphics::INVALID_COMMAND_BUFFER) {
         record_closing_barrier(piece->m_cmd);
         if (m_host_consumed)
-            Portal::Graphics::get_shader_foundry().set_host_consumed(piece->m_cmd);
+            Portal::Graphics::get_command_relay().set_host_consumed(piece->m_cmd);
     }
     piece->m_recorder = this;
     m_pieces.push(piece);
@@ -221,15 +221,15 @@ void GpuDispatchRecorder::submit_batch(
                 commands.push_back(std::exchange(piece->m_cmd, Portal::Graphics::INVALID_COMMAND_BUFFER));
         }
 
-        auto& foundry = Portal::Graphics::get_shader_foundry();
+        auto& relay = Portal::Graphics::get_command_relay();
         if (commands.empty()) {
             state = k_nothing_to_run;
-        } else if (const auto fence = foundry.submit_async(commands); fence != Portal::Graphics::INVALID_FENCE) {
-            state = pack(foundry.fence_point(fence));
+        } else if (const auto fence = relay.submit_async(commands); fence != Portal::Graphics::INVALID_FENCE) {
+            state = pack(relay.fence_point(fence));
             m_point.store(state, std::memory_order_release);
-            foundry.release_fence(m_last.exchange(fence, std::memory_order_acq_rel));
+            relay.release_fence(m_last.exchange(fence, std::memory_order_acq_rel));
         } else {
-            foundry.retire_after_submit(commands);
+            relay.retire_after_submit(commands);
             MF_ERROR(Journal::Component::Yantra, Journal::Context::BufferProcessing,
                 "GpuDispatchRecorder: failed to submit recorded dispatches");
         }
@@ -276,7 +276,7 @@ bool GpuDispatchRecorder::is_complete(Portal::Graphics::FenceID fence)
 {
     if (fence == Portal::Graphics::INVALID_FENCE || m_last.load(std::memory_order_acquire) == Portal::Graphics::INVALID_FENCE)
         return true;
-    return Portal::Graphics::get_shader_foundry().is_complete(unpack(m_point.load(std::memory_order_acquire)));
+    return Portal::Graphics::get_command_relay().is_complete(unpack(m_point.load(std::memory_order_acquire)));
 }
 
 bool GpuDispatchRecorder::is_complete(const Piece& piece) const
@@ -286,7 +286,7 @@ bool GpuDispatchRecorder::is_complete(const Piece& piece) const
         return false;
     if (state == k_failed || state == k_nothing_to_run)
         return true;
-    return Portal::Graphics::get_shader_foundry().is_complete(unpack(state));
+    return Portal::Graphics::get_command_relay().is_complete(unpack(state));
 }
 
 void GpuDispatchRecorder::wait()
@@ -295,10 +295,10 @@ void GpuDispatchRecorder::wait()
     if (fence == Portal::Graphics::INVALID_FENCE)
         return;
 
-    auto& foundry = Portal::Graphics::get_shader_foundry();
-    foundry.wait_for(unpack(m_point.load(std::memory_order_acquire)));
+    auto& relay = Portal::Graphics::get_command_relay();
+    relay.wait_for(unpack(m_point.load(std::memory_order_acquire)));
     if (m_last.compare_exchange_strong(fence, Portal::Graphics::INVALID_FENCE, std::memory_order_acq_rel))
-        foundry.release_fence(fence);
+        relay.release_fence(fence);
 }
 
 bool GpuDispatchRecorder::start(const Piece& piece)
@@ -319,13 +319,13 @@ bool GpuDispatchRecorder::wait(const Piece& piece)
         return false;
 
     if (const uint64_t state = piece.settled(); state != k_nothing_to_run)
-        Portal::Graphics::get_shader_foundry().wait_for(unpack(state));
+        Portal::Graphics::get_command_relay().wait_for(unpack(state));
     return true;
 }
 
 void GpuDispatchRecorder::record_closing_barrier(Portal::Graphics::CommandBufferID cmd_id)
 {
-    Portal::Graphics::get_shader_foundry().memory_barrier(
+    Portal::Graphics::get_command_relay().memory_barrier(
         cmd_id,
         vk::AccessFlagBits2::eShaderWrite | vk::AccessFlagBits2::eTransferWrite,
         vk::AccessFlagBits2::eMemoryRead | vk::AccessFlagBits2::eMemoryWrite | vk::AccessFlagBits2::eHostRead,
@@ -439,7 +439,7 @@ namespace {
         } else if (target.recording) {
             target.recording->release_after(std::move(release));
         } else {
-            Portal::Graphics::get_shader_foundry().release_after_submit(std::move(release));
+            Portal::Graphics::get_command_relay().release_after_submit(std::move(release));
         }
     }
 
@@ -453,7 +453,7 @@ namespace {
             return;
         }
 
-        release_after_use(target, [device = Portal::Graphics::get_shader_foundry().get_device(), retired = slot]() mutable {
+        release_after_use(target, [device = Portal::Graphics::get_command_relay().get_device(), retired = slot]() mutable {
             free_slot(device, retired);
         });
         slot = VulkanBufferSlot {};
@@ -565,15 +565,15 @@ namespace {
      */
     void record_transfer_barriers(Portal::Graphics::CommandBufferID cmd_id, vk::Buffer buffer, bool before)
     {
-        auto& foundry = Portal::Graphics::get_shader_foundry();
+        auto& relay = Portal::Graphics::get_command_relay();
         if (before) {
-            foundry.buffer_barrier(cmd_id, buffer,
+            relay.buffer_barrier(cmd_id, buffer,
                 vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eShaderWrite | vk::AccessFlagBits2::eTransferWrite,
                 vk::AccessFlagBits2::eTransferWrite,
                 vk::PipelineStageFlagBits2::eComputeShader | vk::PipelineStageFlagBits2::eDrawIndirect | vk::PipelineStageFlagBits2::eTransfer,
                 vk::PipelineStageFlagBits2::eTransfer);
         } else {
-            foundry.buffer_barrier(cmd_id, buffer,
+            relay.buffer_barrier(cmd_id, buffer,
                 vk::AccessFlagBits2::eTransferWrite,
                 vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eShaderWrite | vk::AccessFlagBits2::eIndirectCommandRead,
                 vk::PipelineStageFlagBits2::eTransfer,
@@ -603,9 +603,9 @@ namespace {
         std::vector<uint8_t> staged(padded, 0);
         std::memcpy(staged.data(), data, std::min(byte_size, padded));
 
-        auto& foundry = Portal::Graphics::get_shader_foundry();
+        auto& relay = Portal::Graphics::get_command_relay();
         const auto cmd_id = target.command();
-        auto cmd = foundry.get_command_buffer(cmd_id);
+        auto cmd = relay.get_command_buffer(cmd_id);
 
         record_transfer_barriers(cmd_id, slot.buffer, true);
         for (size_t offset = 0; offset < padded; offset += k_update_chunk_bytes) {
@@ -630,7 +630,7 @@ namespace {
         }
 
         const auto cmd_id = target.command();
-        auto cmd = Portal::Graphics::get_shader_foundry().get_command_buffer(cmd_id);
+        auto cmd = Portal::Graphics::get_command_relay().get_command_buffer(cmd_id);
         record_transfer_barriers(cmd_id, slot.buffer, true);
         cmd.fillBuffer(slot.buffer, 0, VK_WHOLE_SIZE, value);
         record_transfer_barriers(cmd_id, slot.buffer, false);
@@ -663,11 +663,11 @@ struct SharedAllocation {
         if (!slot.buffer && !slot.memory)
             return;
 
-        auto& foundry = Portal::Graphics::get_shader_foundry();
-        if (!foundry.is_initialized())
+        auto& relay = Portal::Graphics::get_command_relay();
+        if (!relay.is_initialized())
             return;
 
-        release_after_use({ .recording = recording.get() }, [device = foundry.get_device(), retired = slot]() mutable {
+        release_after_use({ .recording = recording.get() }, [device = relay.get_device(), retired = slot]() mutable {
             free_slot(device, retired);
         });
     }
@@ -974,6 +974,7 @@ void GpuResourceManager::cleanup()
         return;
 
     auto& foundry = Portal::Graphics::get_shader_foundry();
+    auto& relay = Portal::Graphics::get_command_relay();
     if (!foundry.is_initialized()) {
         m_units.clear();
         m_shared->cells.clear();
@@ -981,11 +982,11 @@ void GpuResourceManager::cleanup()
     }
 
     auto& compute_press = Portal::Graphics::get_compute_press();
-    const auto device = foundry.get_device();
+    const auto device = relay.get_device();
 
     if (m_recording)
         m_recording->wait();
-    foundry.wait_submitted();
+    relay.wait_submitted();
 
     for (auto& [key, unit] : m_units) {
         if (!unit->ready)
@@ -1021,8 +1022,8 @@ void GpuResourceManager::ensure_buffer(const std::string& key, size_t index,
         return;
     }
 
-    auto& foundry = Portal::Graphics::get_shader_foundry();
-    allocate_slot(foundry.get_device(), foundry.get_physical_device(),
+    auto& relay = Portal::Graphics::get_command_relay();
+    allocate_slot(relay.get_device(), relay.get_physical_device(),
         vk_slot, required_bytes, { .recording = m_recording.get(), .piece = m_piece.get() }, Portal::Graphics::to_buffer_usage_flags(usage_hint));
 
     unit.buffer_slots[index].allocated_bytes = required_bytes;
@@ -1048,6 +1049,7 @@ void GpuResourceManager::bind_descriptors_batch(const std::string& key, const st
     auto& unit = unit_for(key);
     auto& impl = *unit.impl;
     auto& foundry = Portal::Graphics::get_shader_foundry();
+    auto& relay = Portal::Graphics::get_command_relay();
 
     std::vector<Portal::Graphics::DescriptorBufferWrite> writes;
     writes.reserve(bindings.size());
@@ -1112,7 +1114,7 @@ void GpuResourceManager::bind_descriptors_batch(const std::string& key, const st
     if (rewrites_bound_set) {
         if (m_recording)
             m_recording->wait();
-        foundry.wait_submitted();
+        relay.wait_submitted();
     }
     foundry.update_descriptor_buffers(writes);
 }
@@ -1166,12 +1168,12 @@ void GpuResourceManager::ensure_shared_buffer(uint32_t set, size_t binding_index
     if (held_bytes >= required_bytes)
         return;
 
-    auto& foundry = Portal::Graphics::get_shader_foundry();
+    auto& relay = Portal::Graphics::get_command_relay();
     const bool gpu_resident = usage_hint == Portal::Graphics::BufferUsageHint::DEVICE
         || usage_hint == Portal::Graphics::BufferUsageHint::COMPUTE;
     auto next = std::make_shared<SharedAllocation>();
     next->recording = m_recording;
-    allocate_slot(foundry.get_device(), foundry.get_physical_device(),
+    allocate_slot(relay.get_device(), relay.get_physical_device(),
         next->slot, required_bytes, { .recording = m_recording.get(), .piece = m_piece.get() }, Portal::Graphics::to_buffer_usage_flags(usage_hint), gpu_resident);
     cell.allocation = std::move(next);
     ++cell.generation;
@@ -1328,20 +1330,20 @@ void GpuResourceManager::hand_over_shared(uint32_t set, size_t binding_index, Gp
     }
 
     const vk::Buffer buffer = require_shared_allocation(set, binding_index)->slot.buffer;
-    auto& foundry = Portal::Graphics::get_shader_foundry();
+    auto& relay = Portal::Graphics::get_command_relay();
     const auto from = m_recording->command();
     const auto to = next.command();
-    const uint32_t from_family = foundry.queue_family(from);
-    const uint32_t to_family = foundry.queue_family(to);
+    const uint32_t from_family = relay.queue_family(from);
+    const uint32_t to_family = relay.queue_family(to);
 
-    foundry.buffer_barrier(from, buffer,
+    relay.buffer_barrier(from, buffer,
         vk::AccessFlagBits2::eShaderWrite, vk::AccessFlagBits2::eNone,
         vk::PipelineStageFlagBits2::eComputeShader, vk::PipelineStageFlagBits2::eNone,
         from_family, to_family);
 
-    foundry.wait_on(to, foundry.fence_point(m_recording->submit()), vk::PipelineStageFlagBits2::eComputeShader);
+    relay.wait_on(to, relay.fence_point(m_recording->submit()), vk::PipelineStageFlagBits2::eComputeShader);
 
-    foundry.buffer_barrier(to, buffer,
+    relay.buffer_barrier(to, buffer,
         vk::AccessFlagBits2::eNone, vk::AccessFlagBits2::eShaderRead,
         vk::PipelineStageFlagBits2::eComputeShader, vk::PipelineStageFlagBits2::eComputeShader,
         from_family, to_family);
@@ -1428,10 +1430,10 @@ void GpuResourceManager::transition_image(
     if (old_layout == new_layout)
         return;
 
-    auto& foundry = Portal::Graphics::get_shader_foundry();
+    auto& relay = Portal::Graphics::get_command_relay();
     const auto cmd_id = open_commands();
-    const auto cmd = foundry.get_command_buffer(cmd_id);
-    foundry.hold_image(cmd_id, image);
+    const auto cmd = relay.get_command_buffer(cmd_id);
+    relay.hold_image(cmd_id, image);
 
     vk::ImageMemoryBarrier2 barrier {};
     barrier.srcStageMask = vk::PipelineStageFlagBits2::eAllCommands;
@@ -1461,12 +1463,12 @@ void GpuResourceManager::transition_image(
 
 Portal::Graphics::CommandBufferID GpuResourceManager::begin_dispatch_commands(bool compute_isolated)
 {
-    auto& foundry = Portal::Graphics::get_shader_foundry();
+    auto& relay = Portal::Graphics::get_command_relay();
     const bool dedicated_compute = compute_isolated
-        && foundry.get_compute_queue() != foundry.get_graphics_queue();
-    return foundry.begin_commands(dedicated_compute
-            ? Portal::Graphics::ShaderFoundry::CommandBufferType::COMPUTE
-            : Portal::Graphics::ShaderFoundry::CommandBufferType::GRAPHICS);
+        && relay.get_compute_queue() != relay.get_graphics_queue();
+    return relay.begin_commands(dedicated_compute
+            ? Portal::Graphics::CommandRelay::CommandBufferType::COMPUTE
+            : Portal::Graphics::CommandRelay::CommandBufferType::GRAPHICS);
 }
 
 Portal::Graphics::CommandBufferID GpuResourceManager::open_commands()
@@ -1482,9 +1484,9 @@ void GpuResourceManager::record_unit(Portal::Graphics::CommandBufferID cmd_id, c
     size_t push_constant_size,
     const Portal::Graphics::IndirectDispatch& indirect)
 {
-    auto& foundry = Portal::Graphics::get_shader_foundry();
+    auto& relay = Portal::Graphics::get_command_relay();
     for (const auto& image : unit.image_slots) {
-        foundry.hold_image(cmd_id, image);
+        relay.hold_image(cmd_id, image);
     }
 
     Portal::Graphics::ComputeStage stage {
@@ -1510,7 +1512,7 @@ void GpuResourceManager::finish_commands(Portal::Graphics::CommandBufferID cmd_i
     }
 
     GpuDispatchRecorder::record_closing_barrier(cmd_id);
-    Portal::Graphics::get_shader_foundry().submit_and_wait(cmd_id);
+    Portal::Graphics::get_command_relay().submit_and_wait(cmd_id);
 }
 
 void GpuResourceManager::dispatch(const std::string& key,
@@ -1645,7 +1647,7 @@ Portal::Graphics::FenceID GpuResourceManager::dispatch_async(const std::string& 
         return Portal::Graphics::INVALID_FENCE;
 
     GpuDispatchRecorder::record_closing_barrier(cmd_id);
-    return Portal::Graphics::get_shader_foundry().submit_async(cmd_id);
+    return Portal::Graphics::get_command_relay().submit_async(cmd_id);
 }
 
 } // namespace MayaFlux::Yantra

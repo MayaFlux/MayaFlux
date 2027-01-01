@@ -5,7 +5,7 @@
 #include "MayaFlux/Buffers/VKBuffer.hpp"
 #include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Kakshya/NDData/VertexFormats.hpp"
-#include "MayaFlux/Portal/Graphics/ShaderFoundry.hpp"
+#include "MayaFlux/Portal/Graphics/CommandRelay.hpp"
 
 namespace MayaFlux::Buffers {
 
@@ -156,7 +156,7 @@ bool UVFieldProcessor::on_iteration(
     uint32_t /*index*/)
 {
     if (m_texture) {
-        Portal::Graphics::get_shader_foundry().hold_image(cmd_id, m_texture);
+        Portal::Graphics::get_command_relay().hold_image(cmd_id, m_texture);
     }
     return true;
 }
