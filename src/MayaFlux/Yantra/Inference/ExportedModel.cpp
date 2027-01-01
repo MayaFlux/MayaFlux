@@ -2598,6 +2598,64 @@ namespace {
             }
         }
 
+        /** The transform of real samples to half a spectrum along one axis, or the way back. */
+        template <bool Inverse>
+        void fourier(const ExportedNode& node, Arguments& arguments)
+        {
+            std::optional<Held> given = Inverse ? parts(arguments, "self") : std::optional(live(input(arguments, "self")));
+            if (!given) {
+                throw Unsupported("it goes back from something other than complex numbers");
+            }
+            const size_t rank = given->shape.size() - (Inverse ? 1 : 0);
+            const size_t axis = axis_of(arguments.whole("dim", -1), rank);
+            const auto asked = arguments.whole("n", 0);
+            const Extent extent = given->shape[axis];
+            const uint64_t points = asked != 0 ? static_cast<uint64_t>(asked) : (Inverse ? 2 * (extent.size - 1) : extent.size);
+            if (!std::has_single_bit(points) && points > fourier_any_most) {
+                throw Unsupported(std::format("it transforms {} points, and up to {} are supported, or a power of two of them", points, fourier_any_most));
+            }
+
+            Order order = counted(rank);
+            order.erase(order.begin() + static_cast<std::ptrdiff_t>(axis));
+            order.push_back(axis);
+            Extents lies { joined(in_order(given->shape, order), 0, rank - 1), extent };
+            if (Inverse) {
+                order.push_back(rank);
+                lies.push_back({ .size = 2 });
+            }
+            const Held laid = arranged(*given, order);
+            const Value value = m_model.graph.add(Fourier { .axis = 1, .points = asked != 0 ? narrow(points) : 0, .inverse = Inverse }, { shaped(laid, lies) });
+
+            lies[1] = { .size = Inverse ? points : points / 2 + 1, .free = extent.free && asked == 0 };
+            Held out = laid;
+            if (Inverse) {
+                lies.pop_back();
+                out.order.pop_back();
+                out.shape.pop_back();
+            } else {
+                lies.push_back({ .size = 2 });
+                out.order.push_back(rank);
+                out.shape.push_back({ .size = 2 });
+            }
+            out.shape[axis] = lies[1];
+            out = made(out, value, lies);
+
+            const auto* norm = arguments.as<std::string>("norm");
+            const bool other = norm && (*norm == "ortho" || *norm == "forward");
+            if (other) {
+                if (lies[1].free) {
+                    throw Unsupported("it is scaled by a length that may vary");
+                }
+                const double whole = Inverse ? static_cast<double>(points) : 1.0 / static_cast<double>(points);
+                out = mapped(out, Map { .scale = static_cast<float>(*norm == "ortho" ? std::sqrt(whole) : whole) });
+            }
+            if (Inverse) {
+                give(node, std::move(out));
+            } else {
+                give_complex(node, std::move(out));
+            }
+        }
+
         /** The axes an argument names, all of them when it names none, the last first. */
         [[nodiscard]] static Order axes_of(Arguments& arguments, const Held& of)
         {
@@ -3300,6 +3358,8 @@ namespace {
                 { "view_as_real.default", &T::as_real },
                 { "view_as_complex.default", &T::as_complex },
                 { "_conj.default", &T::conjugate },
+                { "fft_rfft.default", &T::fourier<false> },
+                { "fft_irfft.default", &T::fourier<true> },
                 { "stft.default", &T::stft },
                 { "istft.default", &T::istft },
                 { "hann_window.default", &T::taper<&Kinesis::Discrete::hann> },

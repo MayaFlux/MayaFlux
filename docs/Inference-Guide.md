@@ -581,6 +581,7 @@ All are in `Yantra::TensorKernels`, and their fields are described in `Yantra/In
 | `Pad` | any | | one axis made longer at either end: a number, mirrored, held or wrapped around |
 | `Reduce` | any | | sum, mean, largest or smallest along an axis, which is dropped |
 | `Scan` | any | | the same shape: each element with all before it along an axis, as their sum, product, largest or smallest |
+| `Fourier` | real values. With `inverse`, `[..., bins, ..., 2]` | | `[..., points / 2 + 1, ..., 2]`, the real and the imaginary part of each bin last. With `inverse`, the samples again. Any length up to 65535, and powers of two up to 4194304 |
 | `Magnitude` | `[batch, 2 * channels, time]`, real half then imaginary | | `[batch, channels, time]` |
 | `MaxPool`, `PixelShuffle`, `Resize` | `[..., channels, height, width]` | | the same order |
 | `GridSample` | a plane `[batch, channels, height, width]` and places `[batch, rows, columns, 2]`, x then y from -1 to 1 | | `[batch, channels, rows, columns]` |

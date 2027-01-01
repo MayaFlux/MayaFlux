@@ -68,6 +68,8 @@ inline constexpr const char* recurrent_shader = "nn_recurrent.comp.spv";
 inline constexpr const char* conv_transpose_shader = "nn_conv_transpose.comp.spv";
 inline constexpr const char* pad_shader = "nn_pad.comp.spv";
 inline constexpr const char* scan_shader = "nn_scan.comp.spv";
+inline constexpr const char* fourier_shader = "nn_fourier.comp.spv";
+inline constexpr const char* fourier_pass_shader = "nn_fourier_pass.comp.spv";
 /** Most cells top_points_stage keeps of one row. */
 inline constexpr uint32_t top_points_most = 16;
 /** Workgroup size of nn_top_points. */
@@ -339,6 +341,33 @@ struct ScanPC {
     uint32_t op;
     uint32_t phase;
     uint32_t reserved;
+};
+
+/** @brief Push constants of nn_fourier. */
+struct FourierPC {
+    uint64_t src;
+    uint64_t dst;
+    uint32_t outer;
+    uint32_t extent;
+    uint32_t inner;
+    uint32_t points;
+    uint32_t size;
+    uint32_t inverse;
+};
+
+/** @brief Push constants of nn_fourier_pass. */
+struct FourierPassPC {
+    uint64_t src;
+    uint64_t dst;
+    uint64_t filter;
+    uint32_t outer;
+    uint32_t extent;
+    uint32_t inner;
+    uint32_t points;
+    uint32_t size;
+    uint32_t inverse;
+    uint32_t span;
+    uint32_t phase;
 };
 
 /** @brief Push constants of nn_columns. */

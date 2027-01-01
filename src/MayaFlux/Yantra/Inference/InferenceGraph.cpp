@@ -402,6 +402,38 @@ namespace {
             return answer;
         }
 
+        Answer operator()(const Fourier& layer)
+        {
+            if (!given(1, 1, 0, 0) || !holds_axis(0, layer.axis)) {
+                return refused();
+            }
+            Shape shape = values[0].shape;
+            auto roles = roles_of(values[0]);
+            if (layer.inverse && (shape.size() < 2 || shape.back() != 2 || layer.axis + 1 == shape.size())) {
+                return refuse("goes back from bins whose last axis is their real and imaginary parts, and was given {}", text(shape));
+            }
+            if (layer.inverse) {
+                shape.pop_back();
+                roles.pop_back();
+            }
+            const uint64_t points = fourier_points(layer, shape[layer.axis]);
+            if (points == 0 || points > (std::has_single_bit(points) ? fourier_most : fourier_any_most)) {
+                return refuse("transforms up to {} points, or a power of two of them up to {}, and not {}", fourier_any_most, fourier_most, points);
+            }
+            const Split split = split_at(shape, layer.axis);
+            shape[layer.axis] = layer.inverse ? points : points / 2 + 1;
+            if (!layer.inverse) {
+                roles[layer.axis] = Role::FREQUENCY;
+                shape.push_back(2);
+                roles.push_back(Role::CUSTOM);
+            } else {
+                roles[layer.axis] = Role::CUSTOM;
+            }
+            auto answer = gives(std::move(shape), std::move(roles));
+            answer->work = fourier_work(split.outer * split.inner, static_cast<uint32_t>(points));
+            return answer;
+        }
+
         Answer operator()(const Magnitude& /*layer*/)
         {
             if (!given(1, 1, 0, 0) || !ranked(0, 3) || !channels(0, 1, values[0].shape[1])) {

@@ -1,0 +1,123 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+#include "include/nn_fourier.glsl"
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer FloatRef {
+    float v[];
+};
+
+layout(push_constant) uniform PC {
+    FloatRef src;
+    FloatRef dst;
+    FloatRef filter_of;
+    uint outer;
+    uint extent;
+    uint inner;
+    uint points;
+    uint size;
+    uint inverse;
+    uint span;
+    uint phase;
+} pc;
+
+const uint PHASE_LOAD = 0u;
+const uint PHASE_FILTER = 1u;
+const uint PHASE_PASS = 2u;
+const uint PHASE_MULTIPLY = 3u;
+
+uint invocation_index()
+{
+    return gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+}
+
+vec2 complex_at(uint at)
+{
+    return vec2(pc.src.v[2u * at], pc.src.v[2u * at + 1u]);
+}
+
+void put(uint at, vec2 value)
+{
+    pc.dst.v[2u * at] = value.x;
+    pc.dst.v[2u * at + 1u] = value.y;
+}
+
+vec2 element(uint base, uint t)
+{
+    if (t >= pc.points)
+        return vec2(0.0);
+    if (pc.inverse == 0u)
+        return t < pc.extent ? vec2(pc.src.v[base + t * pc.inner], 0.0) : vec2(0.0);
+    const uint bin = min(t, pc.points - t);
+    if (bin >= pc.extent)
+        return vec2(0.0);
+    const vec2 held = complex_at(base + bin * pc.inner);
+    const float im = bin == 0u || 2u * bin == pc.points ? 0.0 : held.y;
+    return vec2(held.x, t == bin ? im : -im);
+}
+
+/**
+ * @brief The stages of a Fourier transform too long for one workgroup, as nn_fourier says it.
+ *
+ * Lines are [outer * inner, size] complex values in working memory. Phase 0 loads
+ * them, with the chirp on them when size is not points, 1 writes the transform's
+ * filter, 2 is one pass of a transform of size over outer * inner lines, its
+ * direction that of inverse, 3 multiplies every line by the filter in place, and
+ * 4 writes the result.
+ */
+void main()
+{
+    const uint idx = invocation_index();
+    const uint lines = pc.outer * pc.inner;
+    const float sign_of = pc.inverse != 0u ? 1.0 : -1.0;
+    const bool whole = pc.size == pc.points;
+
+    if (pc.phase == PHASE_PASS) {
+        const uint reach = pc.size / 2u;
+        if (idx >= lines * reach)
+            return;
+        const uint base = idx / reach * pc.size;
+        const uint i = idx % reach;
+        const uint k = i % pc.span;
+        const vec2 u = complex_at(base + i);
+        const vec2 v = times(complex_at(base + i + reach), turn(k, 2u * pc.span, sign_of));
+        const uint to = base + 2u * (i - k) + k;
+        put(to, u + v);
+        put(to + pc.span, u - v);
+        return;
+    }
+    if (pc.phase == PHASE_FILTER) {
+        if (idx >= pc.size)
+            return;
+        const uint away = min(idx, pc.size - idx);
+        put(idx, away < pc.points ? chirp(away, pc.points, -sign_of) : vec2(0.0));
+        return;
+    }
+    if (pc.phase == PHASE_MULTIPLY) {
+        if (idx >= lines * pc.size)
+            return;
+        const uint t = idx % pc.size;
+        put(idx, times(complex_at(idx), vec2(pc.filter_of.v[2u * t], pc.filter_of.v[2u * t + 1u])) / float(pc.size));
+        return;
+    }
+
+    const uint along = pc.phase == PHASE_LOAD ? pc.size : (pc.inverse != 0u ? pc.points : pc.points / 2u + 1u);
+    if (idx >= lines * along)
+        return;
+    const uint line = idx / along;
+    const uint t = idx % along;
+    const uint before = (line / pc.inner) * pc.inner;
+    if (pc.phase == PHASE_LOAD) {
+        const vec2 value = element(before * pc.extent + line % pc.inner, t);
+        put(idx, whole || t >= pc.points ? value : times(value, chirp(t, pc.points, sign_of)));
+        return;
+    }
+    vec2 value = complex_at(line * pc.size + t);
+    value = whole ? value : times(value, chirp(t, pc.points, sign_of));
+    const uint to = before * along + line % pc.inner + t * pc.inner;
+    if (pc.inverse != 0u)
+        pc.dst.v[to] = value.x / float(pc.points);
+    else
+        put(to, value);
+}

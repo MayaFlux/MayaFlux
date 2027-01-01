@@ -592,6 +592,55 @@ struct Scan {
     return extent <= scan_block ? 0 : static_cast<size_t>(outer) * inner * ((extent + scan_block - 1) / scan_block);
 }
 
+/** Most points a Fourier of a length that is no power of two has. */
+inline constexpr uint32_t fourier_any_most = 65535;
+/** Most points a Fourier has. */
+inline constexpr uint32_t fourier_most = 1U << 22U;
+
+/**
+ * @struct Fourier
+ * @brief The Fourier transform of real values along one axis, or the way back.
+ *
+ * Takes [..., extent, ...] and gives [..., points / 2 + 1, ..., 2], the real and the
+ * imaginary part of each bin behind every other axis. inverse takes the second and
+ * gives the first, divided by points, so the two undo each other. An axis shorter
+ * than it should be is followed by zeros, and what is beyond that is left out.
+ */
+struct Fourier {
+    uint32_t axis {};
+    /** Samples of the transform, any number up to fourier_any_most and powers of two up to fourier_most. 0 is as many as the axis has, or the even number its bins come from. */
+    uint32_t points { 0 };
+    bool inverse { false };
+};
+
+/**
+ * @brief The power of two a transform of so many points runs at: points, or for any other number the least that holds
+ *        twice as many, as it is then a convolution.
+ */
+[[nodiscard]] constexpr uint32_t fourier_size(uint32_t points) noexcept
+{
+    return std::has_single_bit(points) ? points : std::bit_ceil(2U * points - 1U);
+}
+
+/** @brief The samples of a transform over an axis of this extent, 0 when it has no bins to go back from. */
+[[nodiscard]] constexpr uint64_t fourier_points(const Fourier& layer, uint64_t extent) noexcept
+{
+    return layer.points != 0 ? layer.points : (layer.inverse ? 2 * (extent - 1) : extent);
+}
+
+/** @brief Whether one workgroup holds a whole transform of so many points. */
+[[nodiscard]] constexpr bool fourier_fits_group(uint32_t points) noexcept
+{
+    return fourier_size(points) <= (std::has_single_bit(points) ? 2048U : 1024U);
+}
+
+/** @brief Floats of working memory a Fourier of so many points needs for these lines. */
+[[nodiscard]] constexpr size_t fourier_work(size_t lines, uint32_t points) noexcept
+{
+    const size_t size = fourier_size(points);
+    return fourier_fits_group(points) ? 0 : 4 * size * (lines + (size == points ? 0 : 1));
+}
+
 /** @brief The length of complex values [batch, 2 * channels, time], real parts in the first half of the channels. */
 struct Magnitude { };
 

@@ -157,6 +157,12 @@ namespace {
             all(scan_stages(from[0], work, to, outer, extent, inner, layer.op));
         }
 
+        void operator()(const Fourier& layer) const
+        {
+            const auto [outer, extent, inner] = around(layer.axis);
+            all(fourier_stages(from[0], work, to, outer, extent, layer.inverse ? inner / 2 : inner, narrow(fourier_points(layer, extent)), layer.inverse));
+        }
+
         void operator()(const ConvTranspose& layer) const
         {
             const Shape& of = shape(0);

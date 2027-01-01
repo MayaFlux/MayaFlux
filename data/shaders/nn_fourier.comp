@@ -1,0 +1,124 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+#include "include/nn_fourier.glsl"
+
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer FloatRef {
+    float v[];
+};
+
+layout(push_constant) uniform PC {
+    FloatRef src;
+    FloatRef dst;
+    uint outer;
+    uint extent;
+    uint inner;
+    uint points;
+    uint size;
+    uint inverse;
+} pc;
+
+const uint LANES = 128u;
+
+shared vec2 s_line[2048];
+
+/** One element of what is transformed: a sample, or a bin of the whole spectrum that half of one stands for. */
+vec2 element(uint base, uint t)
+{
+    if (pc.inverse == 0u)
+        return t < pc.extent ? vec2(pc.src.v[base + t * pc.inner], 0.0) : vec2(0.0);
+    const uint bin = min(t, pc.points - t);
+    if (bin >= pc.extent)
+        return vec2(0.0);
+    const uint at = 2u * (base + bin * pc.inner);
+    const float im = bin == 0u || 2u * bin == pc.points ? 0.0 : pc.src.v[at + 1u];
+    return vec2(pc.src.v[at], t == bin ? im : -im);
+}
+
+/** From natural order to that of reversed bits, over size values from first on. */
+void forward(uint first, uint lane)
+{
+    for (uint reach = pc.size / 2u; reach > 0u; reach /= 2u) {
+        for (uint j = lane; j < pc.size / 2u; j += LANES) {
+            const uint k = j % reach;
+            const uint a = first + 2u * (j - k) + k;
+            const vec2 u = s_line[a];
+            const vec2 v = s_line[a + reach];
+            s_line[a] = u + v;
+            s_line[a + reach] = times(u - v, turn(k, 2u * reach, -1.0));
+        }
+        barrier();
+    }
+}
+
+/** From the order of reversed bits to natural order. */
+void onward(uint lane, float sign_of)
+{
+    for (uint reach = 1u; reach < pc.size; reach *= 2u) {
+        for (uint j = lane; j < pc.size / 2u; j += LANES) {
+            const uint k = j % reach;
+            const uint a = 2u * (j - k) + k;
+            const vec2 u = s_line[a];
+            const vec2 v = times(s_line[a + reach], turn(k, 2u * reach, sign_of));
+            s_line[a] = u + v;
+            s_line[a + reach] = u - v;
+        }
+        barrier();
+    }
+}
+
+/**
+ * @brief The Fourier transform along extent of [outer, extent, inner], one workgroup to a line.
+ *
+ * Forward gives the first points / 2 + 1 bins of real samples, [outer, bins, inner, 2],
+ * real part then imaginary. inverse takes those and gives the samples, over points.
+ * What is missing of points is 0 and what is left over is not read. size is points
+ * when that is a power of two up to 2048, and otherwise a power of two from
+ * 2 * points - 1 up to 1024, in which the transform is a convolution with a chirp.
+ */
+void main()
+{
+    const uint line = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (line >= pc.outer * pc.inner)
+        return;
+    const uint lane = gl_LocalInvocationID.x;
+    const float sign_of = pc.inverse != 0u ? 1.0 : -1.0;
+    const bool whole = pc.size == pc.points;
+    const uint before = (line / pc.inner) * pc.inner;
+    const uint along = line % pc.inner;
+    const uint base = before * pc.extent + along;
+
+    if (whole) {
+        const int unused = 31 - findMSB(pc.size);
+        for (uint t = lane; t < pc.size; t += LANES)
+            s_line[pc.size == 1u ? 0u : bitfieldReverse(t) >> (unused + 1)] = element(base, t);
+        barrier();
+        onward(lane, sign_of);
+    } else {
+        for (uint t = lane; t < pc.size; t += LANES) {
+            s_line[t] = t < pc.points ? times(element(base, t), chirp(t, pc.points, sign_of)) : vec2(0.0);
+            const uint away = min(t, pc.size - t);
+            s_line[pc.size + t] = away < pc.points ? chirp(away, pc.points, -sign_of) : vec2(0.0);
+        }
+        barrier();
+        forward(0u, lane);
+        forward(pc.size, lane);
+        for (uint t = lane; t < pc.size; t += LANES)
+            s_line[t] = times(s_line[t], s_line[pc.size + t]) / float(pc.size);
+        barrier();
+        onward(lane, 1.0);
+    }
+
+    const uint made = pc.inverse != 0u ? pc.points : pc.points / 2u + 1u;
+    const uint to = before * made + along;
+    for (uint t = lane; t < made; t += LANES) {
+        const vec2 value = whole ? s_line[t] : times(s_line[t], chirp(t, pc.points, sign_of));
+        if (pc.inverse != 0u) {
+            pc.dst.v[to + t * pc.inner] = value.x / float(pc.points);
+        } else {
+            pc.dst.v[2u * (to + t * pc.inner)] = value.x;
+            pc.dst.v[2u * (to + t * pc.inner) + 1u] = value.y;
+        }
+    }
+}

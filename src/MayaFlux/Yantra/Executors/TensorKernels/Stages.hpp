@@ -657,6 +657,98 @@ template <typename Cell>
 }
 
 /**
+ * @brief The dispatches of a Fourier over [outer, extent, inner], or [outer, extent, inner, 2] for the way back.
+ *
+ * One of nn_fourier where a workgroup holds a line, and otherwise a pass of nn_fourier_pass for each power of two.
+ *
+ * @param extent What the source has along the axis.
+ * @param points Samples of the transform.
+ * @param work Device address of fourier_work floats, not read where that is 0.
+ * @throws std::invalid_argument When an extent is 0, or there are more points than a Fourier takes.
+ */
+[[nodiscard]] inline std::vector<DependencyStage> fourier_stages(uint64_t src, uint64_t work, uint64_t dst, uint32_t outer, uint32_t extent,
+    uint32_t inner, uint32_t points, bool inverse)
+{
+    if (outer == 0 || extent == 0 || inner == 0 || points == 0) {
+        detail::refuse("Fourier needs points and extents of at least 1");
+    }
+    if (points > (std::has_single_bit(points) ? fourier_most : fourier_any_most)) {
+        detail::refuse("Fourier has more points than it takes");
+    }
+    const uint32_t size = fourier_size(points);
+    const size_t lines = static_cast<size_t>(outer) * inner;
+    if (fourier_fits_group(points)) {
+        const FourierPC pc { .src = src, .dst = dst, .outer = outer, .extent = extent, .inner = inner, .points = points, .size = size, .inverse = inverse ? 1U : 0U };
+        auto stage = detail::make_stage(fourier_shader, 128, pc, 1);
+        stage.explicit_groups = detail::group_grid(lines, 1);
+        return { std::move(stage) };
+    }
+
+    enum Phase : uint32_t {
+        Load,
+        Filter,
+        Pass,
+        Multiply,
+        Store
+    };
+    const uint64_t each = 2 * sizeof(float) * lines * size;
+    std::array<uint64_t, 2> values { work, work + each };
+    std::array<uint64_t, 2> filter { work + 2 * each, work + 2 * each + 2 * sizeof(float) * size };
+    const FourierPassPC whole { .src = src, .dst = values[0], .filter = 0, .outer = outer, .extent = extent, .inner = inner, .points = points,
+        .size = size, .inverse = inverse ? 1U : 0U, .span = 0, .phase = Load };
+
+    std::vector<DependencyStage> stages;
+    const auto add = [&](const FourierPassPC& pc, size_t invocations, bool concurrent = false) {
+        stages.push_back(detail::make_grid_stage(fourier_pass_shader, pc, invocations));
+        stages.back().concurrent = concurrent;
+    };
+    const auto pass = [&](std::array<uint64_t, 2>& between, size_t over, uint32_t span, bool backward, bool concurrent) {
+        auto pc = whole;
+        pc.src = between[0];
+        pc.dst = between[1];
+        pc.outer = static_cast<uint32_t>(over);
+        pc.inner = 1;
+        pc.inverse = backward ? 1U : 0U;
+        pc.span = span;
+        pc.phase = Pass;
+        add(pc, over * (size / 2), concurrent);
+        std::swap(between[0], between[1]);
+    };
+
+    const bool direct = size == points;
+    add(whole, lines * size);
+    if (!direct) {
+        auto pc = whole;
+        pc.dst = filter[0];
+        pc.phase = Filter;
+        add(pc, size, true);
+    }
+    for (uint32_t span = 1; span < size; span *= 2) {
+        pass(values, lines, span, direct && inverse, false);
+        if (!direct) {
+            pass(filter, 1, span, false, true);
+        }
+    }
+    if (!direct) {
+        auto pc = whole;
+        pc.src = values[0];
+        pc.dst = values[0];
+        pc.filter = filter[0];
+        pc.phase = Multiply;
+        add(pc, lines * size);
+        for (uint32_t span = 1; span < size; span *= 2) {
+            pass(values, lines, span, true, false);
+        }
+    }
+    auto pc = whole;
+    pc.src = values[0];
+    pc.dst = dst;
+    pc.phase = Store;
+    add(pc, lines * (inverse ? points : points / 2 + 1));
+    return stages;
+}
+
+/**
  * @brief One nn_columns dispatch: columns of one matrix copied to columns of another, row for row.
  * @param layout Which columns, see Columns.
  * @param src Device address of the source, [rows, src_columns].
