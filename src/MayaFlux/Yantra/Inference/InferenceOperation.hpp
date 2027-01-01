@@ -1,6 +1,7 @@
 #pragma once
 
 #include "MayaFlux/Transitive/Reflect/Describe.hpp"
+#include "MayaFlux/Yantra/Executors/GpuResourceManager.hpp"
 #include "MayaFlux/Yantra/OperationSpec/OperationHelper.hpp"
 #include "MayaFlux/Yantra/Transformers/Transformer.hpp"
 
@@ -45,6 +46,9 @@ namespace detail {
         /** @brief Run it on channels of one length, as [channels, samples]. */
         [[nodiscard]] Tensor run(const std::string& path, const std::vector<std::span<double>>& channels);
 
+        /** @brief See InferenceOperation::share_recording. */
+        void share_recording(std::shared_ptr<GpuDispatchRecorder> recording);
+
     private:
         struct Loaded;
 
@@ -54,6 +58,7 @@ namespace detail {
         [[nodiscard]] Tensor finish();
 
         std::unique_ptr<Loaded> m_loaded;
+        std::shared_ptr<GpuDispatchRecorder> m_recording;
     };
 
 }
@@ -71,7 +76,8 @@ namespace detail {
  *
  * The result stays on the device until something reads it, and nothing runs
  * before that. It is its own: later runs do not write over it. Another model that
- * takes it reads it where it is. is_ready() and wait() follow it without reading.
+ * takes it reads it where it is, and a chain of them goes to the device as one
+ * submission. is_ready() and wait() follow it without reading.
  *
  * The input is a tensor, channels of samples, or a signal container, and
  * channels are read as [channels, samples]. Axes of 1 may be missing or extra:
@@ -99,6 +105,18 @@ public:
     [[nodiscard]] ConfigRefs configs() const override { return this->stored_configs(supports {}); }
 
     [[nodiscard]] TransformationType get_transformation_type() const override { return TransformationType::CUSTOM; }
+
+    /**
+     * @brief Append every run to this recording, whatever the input was made on.
+     *
+     * Give several operations the same one to put them, and any other work, in one
+     * submission. Give one of its own to an operation that should not join its input: the
+     * work before it then starts while the rest is being recorded. A model that is loaded
+     * already is loaded again when the recording is for the other queue.
+     *
+     * @param recording Null for what an operation does by itself, which is to go on with the recording of its input.
+     */
+    void share_recording(std::shared_ptr<GpuDispatchRecorder> recording) { m_model.share_recording(std::move(recording)); }
 
     /** @brief True for any input that is there. Whether it fits the model is said by the run. */
     bool validate_input(const input_type& input) const override

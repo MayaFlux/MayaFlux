@@ -372,7 +372,9 @@ InferenceExecutionContext::InferenceExecutionContext(
     : GpuExecutionContext(GpuComputeConfig { .shader_path = map_shader, .workgroup_size = { element_workgroup, 1, 1 }, .push_constant_size = sizeof(MapPC) },
           !recording || recording->compute_isolated())
     , m_graph(std::move(graph))
-    , m_recording(recording ? std::move(recording) : std::make_shared<GpuDispatchRecorder>(true))
+    , m_recording(recording ? recording : std::make_shared<GpuDispatchRecorder>(true))
+    , m_recording_is_private(!recording)
+    , m_joins(!recording)
     , m_given(m_graph.inputs().size())
 {
     if (const std::string why = diagnose(m_graph, weights); !why.empty()) {
@@ -478,7 +480,7 @@ void InferenceExecutionContext::set(InferenceGraph::Value input, std::vector<uin
     record_piece([&](GpuDispatchRecorder::Piece&) {
         upload_shared_raw(InputSet, index, reinterpret_cast<const uint8_t*>(values.data()), values.size_bytes());
     });
-    m_given[index] = Given { .shape = std::move(shape), .device_address = std::nullopt, .hold = nullptr };
+    m_given[index] = Given { .shape = std::move(shape), .device_address = std::nullopt, .hold = nullptr, .work = nullptr };
 }
 
 void InferenceExecutionContext::set(InferenceGraph::Value input, std::vector<uint64_t> shape, uint64_t device_address)
@@ -487,7 +489,7 @@ void InferenceExecutionContext::set(InferenceGraph::Value input, std::vector<uin
     if (device_address == 0) {
         fail<std::invalid_argument>(std::source_location::current(), "input {} was given no device address", index);
     }
-    m_given[index] = Given { .shape = std::move(shape), .device_address = device_address, .hold = nullptr };
+    m_given[index] = Given { .shape = std::move(shape), .device_address = device_address, .hold = nullptr, .work = nullptr };
 }
 
 void InferenceExecutionContext::set(InferenceGraph::Value input, std::vector<uint64_t> shape, const Tensor& values)
@@ -504,10 +506,14 @@ void InferenceExecutionContext::set(InferenceGraph::Value input, std::vector<uin
     const auto work = std::dynamic_pointer_cast<RecordedWork>(values->device_work());
     if (work && values->spec().dtype == Kakshya::TensorDType::of<float>()
         && work->recorder()->compute_isolated() == m_recording->compute_isolated()) {
-        if (work->recorder() != m_recording && !work->start()) {
+        const bool joins = m_joins && work->is_open_to_others();
+        if (work->has_failed() || (work->recorder() != m_recording && !joins && !work->start())) {
             fail<std::runtime_error>(std::source_location::current(), "the work that writes input {} failed", index);
         }
-        m_given[index] = Given { .shape = std::move(shape), .device_address = values->device_address(), .hold = values->device_hold() };
+        if (joins) {
+            move_to(work->recorder());
+        }
+        m_given[index] = Given { .shape = std::move(shape), .device_address = values->device_address(), .hold = values->device_hold(), .work = work };
         return;
     }
 
@@ -522,6 +528,45 @@ void InferenceExecutionContext::set(InferenceGraph::Value input, std::vector<uin
     set(input, std::move(shape), *floats);
 }
 
+void InferenceExecutionContext::move_to(std::shared_ptr<GpuDispatchRecorder> recording)
+{
+    if (recording == m_recording) {
+        return;
+    }
+    if (m_last) {
+        static_cast<void>(m_last->start());
+    }
+    for (size_t i = 0; i < m_given.size(); ++i) {
+        if (m_given[i] && m_given[i]->work && !m_given[i]->work->start()) {
+            fail<std::runtime_error>(std::source_location::current(), "the work that writes input {} failed", i);
+        }
+    }
+    move_to_recording(recording);
+    m_recording = std::move(recording);
+
+    if (m_last && !m_last->is_complete()) {
+        const auto behind = m_recording->begin_piece();
+        static_cast<void>(behind->command());
+        m_recording->push(behind);
+    }
+}
+
+void InferenceExecutionContext::share_recording(std::shared_ptr<GpuDispatchRecorder> recording)
+{
+    const bool given = recording != nullptr;
+    move_to(given ? std::move(recording) : std::make_shared<GpuDispatchRecorder>(m_recording->compute_isolated()));
+    m_recording_is_private = !given;
+    m_joins = !given;
+}
+
+std::shared_ptr<GpuDispatchRecorder> InferenceExecutionContext::recording()
+{
+    if (m_recording_is_private) {
+        share_recording(std::make_shared<GpuDispatchRecorder>(m_recording->compute_isolated()));
+    }
+    return m_recording;
+}
+
 void InferenceExecutionContext::record_piece(const std::function<void(GpuDispatchRecorder::Piece&)>& work)
 {
     const auto piece = m_recording->begin_piece();
@@ -530,7 +575,7 @@ void InferenceExecutionContext::record_piece(const std::function<void(GpuDispatc
         work(*piece);
     }
     m_recording->push(piece);
-    m_last = piece;
+    m_last = std::make_shared<RecordedWork>(m_recording, piece, m_recording_is_private);
 }
 
 void InferenceExecutionContext::make_room(uint32_t set, size_t binding, uint64_t floats, BufferUsageHint hint)
@@ -674,7 +719,7 @@ void InferenceExecutionContext::submit()
 
 bool InferenceExecutionContext::ready() const
 {
-    return !m_outstanding || m_recording->is_complete(*m_outstanding);
+    return !m_outstanding || m_outstanding->is_complete();
 }
 
 bool InferenceExecutionContext::take()
@@ -690,7 +735,7 @@ bool InferenceExecutionContext::take()
 void InferenceExecutionContext::discard()
 {
     if (m_outstanding) {
-        static_cast<void>(m_recording->wait(*m_outstanding));
+        static_cast<void>(m_outstanding->wait());
         m_outstanding.reset();
     }
     m_busy = false;
@@ -715,6 +760,12 @@ std::optional<TensorSpec> InferenceExecutionContext::spec(InferenceGraph::Value 
 
 SharedSlot InferenceExecutionContext::slot(InferenceGraph::Value value) const
 {
+    m_joins = false;
+    return held_slot(value);
+}
+
+SharedSlot InferenceExecutionContext::held_slot(InferenceGraph::Value value) const
+{
     if (!m_plan || value.index >= m_plan->places.size()) {
         return {};
     }
@@ -729,15 +780,14 @@ SharedSlot InferenceExecutionContext::slot(InferenceGraph::Value value) const
     return {};
 }
 
-std::shared_ptr<Kakshya::DeviceWork> InferenceExecutionContext::work_of(InferenceGraph::Value value) const
+std::shared_ptr<RecordedWork> InferenceExecutionContext::work_of(InferenceGraph::Value value) const
 {
-    const auto& piece = m_plan->places[value.index].home == InferencePlan::Home::Own ? m_run : m_last;
-    return piece ? std::make_shared<RecordedWork>(m_recording, piece) : nullptr;
+    return m_plan->places[value.index].home == InferencePlan::Home::Own ? m_run : m_last;
 }
 
 InferenceExecutionContext::Tensor InferenceExecutionContext::tensor(InferenceGraph::Value value) const
 {
-    const auto held = slot(value);
+    const auto held = held_slot(value);
     if (!held) {
         return nullptr;
     }
@@ -756,7 +806,7 @@ InferenceExecutionContext::Tensor InferenceExecutionContext::tensor(InferenceGra
 
 std::vector<float> InferenceExecutionContext::read(InferenceGraph::Value value)
 {
-    const auto held = slot(value);
+    const auto held = held_slot(value);
     if (!held) {
         return {};
     }

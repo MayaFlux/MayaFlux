@@ -11,6 +11,8 @@
 
 namespace MayaFlux::Yantra {
 
+class RecordedWork;
+
 /**
  * @class InferenceExecutionContext
  * @brief Runs any InferenceGraph: tensors in, tensors out, state carried from run to run.
@@ -19,10 +21,16 @@ namespace MayaFlux::Yantra {
  * whenever that size changes, and records its steps. Everything between the
  * inputs and what the graph keeps stays on the device.
  *
- * Everything it records goes to its recording as pieces, and nothing is submitted
- * before a result is asked for. Contexts on any number of threads may share a
- * recording. One context is used by one thread at a time, and what tensor() gives
- * by any.
+ * Everything it records goes to a recording as pieces, and nothing is submitted
+ * before a result is asked for. One context is used by one thread at a time, and
+ * what tensor() gives by any.
+ *
+ * A context that was given no recording goes on with the one its input was made on,
+ * so a chain of them goes to the device as one submission, on whichever threads they
+ * are. A recording the caller gave or asked for belongs to the caller: the context
+ * stays on it, and no other joins it by itself. So share_recording() puts several
+ * contexts or other work together, and a recording for one context alone lets the
+ * work before it start while the rest is being recorded.
  *
  * Give the inputs with set(), then record() and read(), which waits, or submit()
  * and poll ready(). A graph with one input and one output is also an operation:
@@ -45,7 +53,7 @@ public:
      * @brief Upload the weights and prepare to run.
      * @param graph The model.
      * @param weights A set that diagnose accepts. Other element types than float32 are converted. Not kept.
-     * @param recording Recording to append to. A null recording gives the context its own, compute isolated.
+     * @param recording Recording to append to. Without one the context has its own, compute isolated, and joins that of its inputs.
      * @throws std::invalid_argument When diagnose refuses the set, before the device is touched, or a weight cannot be read.
      * @throws std::runtime_error When no device is available.
      */
@@ -63,8 +71,27 @@ public:
     /** @brief The model it runs. */
     [[nodiscard]] const InferenceGraph& graph() const noexcept { return m_graph; }
 
-    /** @brief The recording it appends to. */
-    [[nodiscard]] const std::shared_ptr<GpuDispatchRecorder>& recording() const noexcept { return m_recording; }
+    /**
+     * @brief Append to this recording from now on, whatever the inputs are made on.
+     *
+     * What was recorded before is submitted. Ask for slots that others import after this.
+     *
+     * @param recording One that agrees about compute isolation. Null gives the context its own again, and lets it join others.
+     * @throws std::invalid_argument When the recording disagrees about compute isolation.
+     * @throws std::runtime_error When device work that writes an input failed.
+     */
+    MAYAFLUX_API void share_recording(std::shared_ptr<GpuDispatchRecorder> recording);
+
+    /** @brief Whether it records for the queue of compute work alone. Only such contexts read each other's results in place. */
+    [[nodiscard]] bool is_compute_isolated() const noexcept { return m_recording->compute_isolated(); }
+
+    /**
+     * @brief The recording to put other work on beside this context's.
+     *
+     * The context appends to it from now on, as with share_recording. One that was
+     * given none gets a new one for this, and what it recorded before is submitted.
+     */
+    [[nodiscard]] MAYAFLUX_API std::shared_ptr<GpuDispatchRecorder> recording();
 
     /**
      * @brief Give an input its values. They stay until it is set again.
@@ -87,8 +114,10 @@ public:
      *
      * One that a context on the same kind of queue left on the device is read where it
      * is, and kept until the input is set again and every run that reads it has
-     * completed. Its own work runs first, and is submitted here when it lies on another
-     * recording. Any other tensor is read by the host and converted to float32.
+     * completed. Its own work runs first. This context goes on behind it on the same
+     * recording, unless a caller gave either of them theirs or slot() was asked for. The
+     * work is submitted here then. Any other tensor is read by the host and converted to
+     * float32.
      *
      * @param input The input.
      * @param shape Its shape, which may divide the elements of the tensor differently.
@@ -146,6 +175,9 @@ public:
 
     /**
      * @brief The buffer of a value the graph keeps or gives out. The next run writes it again.
+     *
+     * The context stays on the recording it has from then on, unless share_recording or recording changes it.
+     *
      * @return Empty before prepare or the first run, for any other value, and for an input read from device memory.
      */
     [[nodiscard]] MAYAFLUX_API SharedSlot slot(InferenceGraph::Value value) const;
@@ -194,6 +226,8 @@ private:
         std::vector<uint64_t> shape;
         std::optional<uint64_t> device_address;
         std::shared_ptr<const void> hold;
+        /** What writes the values. It is on the queue, or on the recording of this context. */
+        std::shared_ptr<RecordedWork> work;
     };
 
     struct Packed {
@@ -205,6 +239,11 @@ private:
     void refuse_outstanding() const;
     void zero_states();
 
+    /** @brief Go on with another recording, behind everything this context has recorded or reads. */
+    void move_to(std::shared_ptr<GpuDispatchRecorder> recording);
+
+    [[nodiscard]] SharedSlot held_slot(InferenceGraph::Value value) const;
+
     /** @brief Record work into a piece of its own and push it. One that throws leaves nothing behind. */
     void record_piece(const std::function<void(GpuDispatchRecorder::Piece&)>& work);
 
@@ -212,7 +251,7 @@ private:
     void make_room(uint32_t set, size_t binding, uint64_t floats, Portal::Graphics::BufferUsageHint hint);
 
     /** @brief What last wrote a value, or null before anything did. */
-    [[nodiscard]] std::shared_ptr<Kakshya::DeviceWork> work_of(InferenceGraph::Value value) const;
+    [[nodiscard]] std::shared_ptr<RecordedWork> work_of(InferenceGraph::Value value) const;
 
     [[nodiscard]] size_t input_index(InferenceGraph::Value input) const;
     void replan();
@@ -222,13 +261,17 @@ private:
 
     InferenceGraph m_graph;
     std::shared_ptr<GpuDispatchRecorder> m_recording;
+    /** False once the caller gave the recording or asked for it. */
+    bool m_recording_is_private;
+    /** False once the recording is the caller's or a slot was given out. */
+    mutable bool m_joins;
     std::vector<Packed> m_weights;
     std::vector<std::optional<Given>> m_given;
     std::vector<std::vector<uint64_t>> m_planned;
     std::optional<InferencePlan> m_plan;
-    std::shared_ptr<GpuDispatchRecorder::Piece> m_last;
-    std::shared_ptr<GpuDispatchRecorder::Piece> m_run;
-    std::shared_ptr<GpuDispatchRecorder::Piece> m_outstanding;
+    std::shared_ptr<RecordedWork> m_last;
+    std::shared_ptr<RecordedWork> m_run;
+    std::shared_ptr<RecordedWork> m_outstanding;
     bool m_busy { false };
     /** What the tensors given out of each buffer share, by set and binding. Gone once all of them are. */
     mutable std::map<std::pair<uint32_t, size_t>, std::weak_ptr<const void>> m_given_out;

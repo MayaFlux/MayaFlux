@@ -1040,6 +1040,19 @@ void GpuResourceManager::set_recording(std::shared_ptr<GpuDispatchRecorder> reco
     }
 }
 
+void GpuResourceManager::move_to_recording(std::shared_ptr<GpuDispatchRecorder> recording)
+{
+    set_recording(std::move(recording));
+    for (auto& [index, cell] : m_shared->cells) {
+        if (!cell || cell->owner.lock() != m_owner)
+            continue;
+        if (cell->allocation)
+            cell->allocation->recording = m_recording;
+        for (const auto& memory : cell->aside)
+            memory->recording = m_recording;
+    }
+}
+
 void GpuResourceManager::bind_images_batch(const std::string& key, const std::vector<ImageBind>& images)
 {
     auto& unit = unit_for(key);

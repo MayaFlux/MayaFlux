@@ -266,6 +266,16 @@ public:
     void set_recording(std::shared_ptr<GpuDispatchRecorder> recording);
 
     /**
+     * @brief Go on with another recording, when all that was recorded before is on the queue.
+     *
+     * As set_recording, and the shared buffers are from then on released behind the
+     * work of the new recording.
+     *
+     * @throws std::invalid_argument When the recording disagrees about compute isolation. Nothing has changed then.
+     */
+    void move_to_recording(std::shared_ptr<GpuDispatchRecorder> recording);
+
+    /**
      * @brief Record into a piece, until it is called with null, and no longer into the recording itself.
      *
      * Uploads, fills, dispatches and transitions go to the piece, and what they

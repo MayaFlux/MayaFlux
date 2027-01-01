@@ -52,6 +52,19 @@ struct HeldModel::Loaded {
 HeldModel::HeldModel() = default;
 HeldModel::~HeldModel() = default;
 
+void HeldModel::share_recording(std::shared_ptr<GpuDispatchRecorder> recording)
+{
+    m_recording = std::move(recording);
+    if (!m_loaded) {
+        return;
+    }
+    if (m_loaded->context.is_compute_isolated() == (!m_recording || m_recording->compute_isolated())) {
+        m_loaded->context.share_recording(m_recording);
+    } else {
+        m_loaded.reset();
+    }
+}
+
 std::vector<uint64_t> HeldModel::prepare(const std::string& path, const std::vector<uint64_t>& shape)
 {
     if (!m_loaded || m_loaded->path != path) {
@@ -67,7 +80,7 @@ std::vector<uint64_t> HeldModel::prepare(const std::string& path, const std::vec
             refuse(std::source_location::current(), "'{}' has {} inputs and {} outputs, and an operation takes one and gives one",
                 path, model->graph.inputs().size(), model->graph.outputs().size());
         }
-        m_loaded = std::unique_ptr<Loaded>(new Loaded { .path = path, .context = InferenceExecutionContext(*model) });
+        m_loaded = std::unique_ptr<Loaded>(new Loaded { .path = path, .context = InferenceExecutionContext(*model, m_recording) });
     }
 
     const auto& wanted = m_loaded->context.graph().input_specs().front().shape;

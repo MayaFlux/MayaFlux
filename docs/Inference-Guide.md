@@ -157,12 +157,11 @@ Nothing runs before a result is asked for. Reading the values does that and wait
 
 `add_model_operations(registry)` lists it with the library's own models, so a view that offers operations offers it too. Its one setting is `model_path`, and naming another file loads that model on the next run.
 
-**Without leaving the device.** Give two contexts the same `GpuDispatchRecorder`, and the output of one is the input of the next. Both go to the device together:
+**Without leaving the device.** Give the output of one context to the next. Both go to the device together, in one submission:
 
 ```cpp
-auto recording = std::make_shared<GpuDispatchRecorder>();
-InferenceExecutionContext first(*front, recording);
-InferenceExecutionContext second(*back, recording);
+InferenceExecutionContext first(*front);
+InferenceExecutionContext second(*back);
 
 const auto middle = front->graph.outputs().front();
 first.set(front->graph.inputs().front(), { 1, 1, samples.size() }, samples);
@@ -172,7 +171,12 @@ second.record();
 const auto result = second.read(back->graph.outputs().front());
 ```
 
-Without a shared recording the values stay on the device as well, and each context submits its own work.
+A chain of operations does the same. To say yourself what goes together, give a `GpuDispatchRecorder` to a context's constructor, or to `share_recording` of a context or an operation:
+
+- **The same one for several** puts them in one submission even when none feeds another, along with any other work you record into it.
+- **One of its own** keeps a context apart. What comes before it is submitted as soon as its result is handed over, so a long model starts while you are still recording the rest.
+
+A recorder you gave, or asked for with `recording()`, is yours: nothing joins it unless you hand it over.
 
 `tensor` gives a value as a `TensorContainer` that stays on the device until something reads it. As long as you hold it, later runs write elsewhere, and it outlives the context. Any thread may read it. `slot` gives the buffer itself to anything else that shares the recording. The next run writes that one again. Call `prepare()` first to have it before the first run.
 

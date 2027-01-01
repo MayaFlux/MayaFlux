@@ -75,10 +75,15 @@ template <typename Owner>
  */
 class RecordedWork final : public Kakshya::DeviceWork {
 public:
-    /** @param recorder Where the piece was pushed. */
-    RecordedWork(std::shared_ptr<GpuDispatchRecorder> recorder, std::shared_ptr<GpuDispatchRecorder::Piece> piece)
+    /**
+     * @param recorder Where the piece was pushed.
+     * @param open_to_others True when what reads the result may record behind the piece without being told to: nobody
+     *        outside the library holds the recorder, and only pieces are pushed to it.
+     */
+    RecordedWork(std::shared_ptr<GpuDispatchRecorder> recorder, std::shared_ptr<GpuDispatchRecorder::Piece> piece, bool open_to_others = false)
         : m_recorder(std::move(recorder))
         , m_piece(std::move(piece))
+        , m_open_to_others(open_to_others)
     {
     }
 
@@ -94,9 +99,16 @@ public:
 
     [[nodiscard]] const std::shared_ptr<GpuDispatchRecorder>& recorder() const noexcept { return m_recorder; }
 
+    /** @brief True when its submission failed, so nothing was written. */
+    [[nodiscard]] bool has_failed() const noexcept { return m_piece->has_failed(); }
+
+    /** @brief True when what reads the result may record behind it on recorder(), from any thread. */
+    [[nodiscard]] bool is_open_to_others() const noexcept { return m_open_to_others; }
+
 private:
     std::shared_ptr<GpuDispatchRecorder> m_recorder;
     std::shared_ptr<GpuDispatchRecorder::Piece> m_piece;
+    bool m_open_to_others;
 };
 
 /**

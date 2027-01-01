@@ -325,7 +325,7 @@ Moving data between files and GPU storage is the job of the `IO` module and is c
 | Hand a buffer to a recording on another queue without a host wait | `GpuResourceManager::hand_over_shared` |
 | Keep a long host-only compute from stalling rendering | `GpuDispatchRecorder::set_host_consumed` |
 | Dispatch a Yantra shader without blocking | `dispatch_async`, ask `CommandRelay::is_complete`, then `collect_result` |
-| Feed one operation's result to the next without a host copy | A shared `GpuDispatchRecorder`, or `record` on the analyzer with `bind_scores` or `submit_resident` on the consumer |
+| Feed one operation's result to the next without a host copy | For models, hand over the tensor: the run joins its input. Otherwise a shared `GpuDispatchRecorder`, or `record` on the analyzer with `bind_scores` or `submit_resident` on the consumer |
 | Keep a Yantra auxiliary output on the GPU | `ShaderExecutionContext::set_skip_readback(binding, true)` |
 | Keep a texture result GPU-resident | `TextureExecutionContext::OutputMode::IMAGE` |
 | Send a node's scalar to a shader every cycle | `NodeBindingsProcessor::bind_node` or `DescriptorBindingsProcessor::bind_scalar_node` |

@@ -172,6 +172,12 @@ public:
         m_resources.set_recording(std::move(recording));
     }
 
+    /** @brief Go on with another recording once all recorded before is on the queue. See GpuResourceManager::move_to_recording. */
+    void move_to_recording(std::shared_ptr<GpuDispatchRecorder> recording)
+    {
+        m_resources.move_to_recording(std::move(recording));
+    }
+
     /** @brief Record into a piece, until it is called with null. See GpuResourceManager::record_into. */
     void record_into(std::shared_ptr<GpuDispatchRecorder::Piece> piece)
     {
