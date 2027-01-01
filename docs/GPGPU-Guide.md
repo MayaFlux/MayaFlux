@@ -567,7 +567,7 @@ Arithmetic on word pairs is exactly rounded: addition, multiplication, division 
 Two rules follow from this:
 
 - `ShaderSpec` cannot declare a double. `ShaderFoundry::load_shader` rejects any spec with a `FLOAT64` or `VEC*_F64` binding or push constant, returning `INVALID_SHADER` rather than emitting a float shader. Double-precision work uses the word-pair path.
-- The library's exact kernels are written as SPIR-V assembly emitted from `ShaderSpec`, not GLSL, and the word pair is the only double path. The float32 kernels that run trained models (see [Speech and model operations](#speech-and-model-operations)) are the one exception, shipped as `.comp` files in `data/shaders`.
+- The library's exact kernels are written as SPIR-V assembly emitted from `ShaderSpec`, not GLSL, and the word pair is the only double path. The float32 kernels that run trained models (see [Speech and model operations](#speech-and-model-operations)) are the exception, shipped as `.comp` files in `data/shaders`, apart from the three that work element by element. Those are `StridedMap`, `StridedPair` and an addressed `Elementwise`.
 
 ---
 
@@ -611,6 +611,10 @@ struct BindingSlot {
 - `LaggedPair` - for every lag in a range, the sum over a window of a pairwise map of `x[i]` and `x[i + lag]` (`Product`, `SignChange`, `AbsDifference`, optionally mean-centred), as word-pair doubles. This is the autocorrelation pass.
 - `WordPairMap` - one IEEE double operation per element on word-pair doubles: `Add`, `Mul`, `Div`, `Sqrt`, or `ToFloat32`, each rounded to nearest even.
 - `SegmentedArgMax` - the first maximum of each segment of word-pair doubles and its index, one workgroup per segment.
+- `StridedMap` - a function of `scale * x + shift` over runs of floats at any stride, through device addresses. It also copies, cuts and places.
+- `StridedPair` - two float tensors of up to four axes combined into one, through device addresses. A stride of 0 repeats an element along its axis.
+
+An `Elementwise` spec that is `addressed()` combines two sequences of floats `a` and `b` into `result` through device addresses, with one push constant, `count`. Threads past the last element write nothing, so values may lie side by side in one buffer. `TensorKernels/Specs.hpp` has ready configs of all three for a stage of your own.
 
 `KernelOp` selects a named operation the emitter lowers to SPIR-V opcodes deterministically:
 
@@ -621,6 +625,8 @@ struct BindingSlot {
 - Index: `IndexScale` (`out[i] = float(i) * a[i]`, the only op that uses the invocation index as an operand).
 - Image body: `CompareGE`, `CompareGEPreserve`, `ChannelDot`, `ChannelReplicate`.
 - Stencil: `WeightedBlend` (float formats only).
+- `StridedPair` and an addressed `Elementwise`: `Add`, `Sub`, `Multiply`, `Divide`, `MaxTwo`, `Min`, `Equal`, `Greater`, `CompareGE`, `Atan2`, `FloorDivide`, `Remainder`, and `Fill` in `StridedPair` alone.
+- `StridedMap`: `ScaleOffset`, `Abs`, `Sqrt`, `Exp`, `Log`, `Tanh`, `Clip`, `Pow`, `Relu`, `Sigmoid`, `Gelu`, `GeluTanh`, `Silu`, `Hardswish`, `Elu`, `LeakyRelu`, `Softplus`.
 
 For a custom kernel body not covered by `KernelOp`, `MF_KERNEL` stringifies a lambda at the call site and parses it into parameter names and a body. Parameter names must match the binding and push constant field names declared on the enclosing `ShaderSpec`, in declaration order. The lambda is never evaluated, only its text.
 

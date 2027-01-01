@@ -60,6 +60,10 @@
  * KernelTemplate::Skin: emit_skin (AsmSkin.cpp) blends a palette of joint matrices for each
  * vertex of a MeshVertex buffer, one thread per vertex, and writes position, normal and tangent.
  *
+ * KernelTemplate::StridedMap, StridedPair and an addressed Elementwise: emit_strided
+ * (AsmStrided.cpp) applies a function to runs of floats, or combines two tensors of floats,
+ * through device addresses, one thread per element.
+ *
  * GLSL kernel path (emit_glsl_kernel) handles all three binding modalities
  * when spec.kernel is set via MF_KERNEL.
  */
@@ -206,6 +210,8 @@ namespace {
             iface += " %lid_var %wgid_var";
         } else if (spec.tmpl == KernelTemplate::SegmentedArgMax) {
             iface += " %lid_var %wgid_var %am_shared_v %am_shared_i";
+        } else if (is_strided(spec)) {
+            iface += " %nwg_var";
         }
 
         std::string o;
@@ -284,6 +290,11 @@ namespace {
             || spec.tmpl == KernelTemplate::ComplexMultiplyAccumulate || spec.tmpl == KernelTemplate::StockhamPass) {
             o += "OpDecorate %lid_var BuiltIn LocalInvocationId\n";
             o += "OpDecorate %wgid_var BuiltIn WorkgroupId\n";
+        } else if (is_strided(spec)) {
+            o += "OpDecorate %nwg_var BuiltIn NumWorkgroups\n";
+            o += "OpDecorate %st_floats ArrayStride 4\n";
+            o += "OpDecorate %st_block Block\n";
+            o += "OpMemberDecorate %st_block 0 Offset 0\n";
         }
 
         if (!spec.pc_fields.empty()) {
@@ -318,7 +329,7 @@ namespace {
         bool need_v2f32 = false;
         bool need_v3f32 = false;
         bool need_v4f32 = false;
-        bool need_v2u32 = false;
+        bool need_v2u32 = spec.addressed;
 
         for (const auto& b : spec.bindings) {
             if (b.modality == Kakshya::DataModality::TEXTURE_2D
@@ -1967,8 +1978,16 @@ std::string emit_spirv_asm(const ShaderSpec& spec)
         && spec.tmpl != KernelTemplate::FFT && spec.tmpl != KernelTemplate::OverlapAdd
         && spec.tmpl != KernelTemplate::SegmentedReduction && spec.tmpl != KernelTemplate::LaggedPair
         && spec.tmpl != KernelTemplate::SegmentedArgMax && spec.tmpl != KernelTemplate::ComplexMultiplyAccumulate
-        && spec.tmpl != KernelTemplate::StockhamPass) {
+        && spec.tmpl != KernelTemplate::StockhamPass && !is_strided(spec)) {
         return {};
+    }
+    if (!is_strided(spec) && is_strided_op(spec.op)) {
+        return {};
+    }
+
+    if (is_strided(spec)) {
+        const auto [decorations, body] = emit_strided(spec);
+        return body.empty() ? std::string {} : emit_header(spec) + emit_decorations(spec) + decorations + emit_types(spec) + body;
     }
 
     std::string src;

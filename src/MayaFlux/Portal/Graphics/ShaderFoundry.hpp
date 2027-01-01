@@ -242,6 +242,9 @@ public:
      */
     void retain_shader(ShaderID shader_id);
 
+    /** @brief Whether an id still names a loaded shader. None does once the foundry has shut down. */
+    [[nodiscard]] bool is_loaded(ShaderID shader_id) const;
+
     /**
      * @brief Release one hold on a shader, destroying it with the last.
      *

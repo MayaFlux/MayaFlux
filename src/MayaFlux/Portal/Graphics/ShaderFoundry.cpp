@@ -746,6 +746,11 @@ void ShaderFoundry::destroy_shader(ShaderID shader_id)
     });
 }
 
+bool ShaderFoundry::is_loaded(ShaderID shader_id) const
+{
+    return shader_id != INVALID_SHADER && find_shader(shader_id).has_value();
+}
+
 std::optional<ShaderFoundry::ShaderState> ShaderFoundry::find_shader(ShaderID shader_id) const
 {
     if (const auto registry = m_registry.read()) {

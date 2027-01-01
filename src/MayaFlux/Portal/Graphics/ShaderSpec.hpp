@@ -120,6 +120,19 @@ enum class KernelTemplate : uint8_t {
                   ///< sin per k below points / 2) and result (VEC2_U32). Two UINT32 push constants: half
                   ///< (points / 2) and span (1, 2, 4 and so on up to half). Passes of every span in that
                   ///< order, source and result exchanged after each, leave the transform in natural order.
+    StridedMap, ///< function(scale * x + shift) of rows runs of inner floats, one thread per element. Always
+                ///< addressed. Bindings in order: source and result (FLOAT32). Push constants: rows, inner,
+                ///< source_stride and result_stride (UINT32), then scale, shift, first and second (FLOAT32).
+                ///< Run r is read at r * source_stride and written at r * result_stride, so a map also copies,
+                ///< cuts and places. Op is the function: ScaleOffset for none, Abs, Sqrt, Exp, Log, Tanh, Clip
+                ///< (between first and second), Pow (to the power first), Relu, Sigmoid, Gelu, GeluTanh, Silu,
+                ///< Hardswish, Elu, LeakyRelu or Softplus. result may be source when the strides are equal.
+    StridedPair, ///< Two float tensors combined into one of up to four axes, one thread per element. Always
+                 ///< addressed. Bindings in order: a, b and result (FLOAT32). Push constants: four extents of
+                 ///< the result, the last varying fastest, four strides of a, four of b and count (UINT32),
+                 ///< then value (FLOAT32). A stride of 0 repeats one element along its axis. Op is Add, Sub,
+                 ///< Multiply, Divide, MaxTwo, Min, Equal, Greater, CompareGE (a at least b), Fill, Atan2 (a up
+                 ///< and b along), FloorDivide or Remainder.
 };
 
 /**
@@ -440,6 +453,25 @@ enum class KernelOp : uint8_t {
      *        Float element formats only.
      */
     WeightedBlend,
+
+    // two operands, for StridedPair and an addressed Elementwise
+    Divide, ///< a / b
+    Equal, ///< 1 where a equals b, else 0
+    Greater, ///< 1 where a is greater than b, else 0
+    Fill, ///< a, or value where b is not 0. StridedPair only
+    FloorDivide, ///< How often b goes into a, rounded down
+    Remainder, ///< What is then left, with the sign of b
+
+    // functions of one value, for StridedMap
+    Relu, ///< max(x, 0)
+    Sigmoid, ///< 1 / (1 + exp(-x))
+    Gelu, ///< x times the normal distribution up to x
+    GeluTanh, ///< Gelu by its approximation with tanh
+    Silu, ///< x * sigmoid(x)
+    Hardswish, ///< x * clamp(x + 3, 0, 6) / 6
+    Elu, ///< x above 0, else first * (exp(x) - 1)
+    LeakyRelu, ///< x above 0, else first * x
+    Softplus, ///< log(1 + exp(first * x)) / first
 };
 
 /**
@@ -544,8 +576,10 @@ struct ShaderSpec {
     bool centred { false }; ///< LaggedPair only. Subtract each window's mean from both operands first.
     WordPairOp word_op { WordPairOp::Add }; ///< WordPairMap only.
     /**
-     * The word pair templates only: SegmentedReduction, FFT, LaggedPair,
-     * WordPairMap, SegmentedArgMax, OverlapAdd, ComplexMultiplyAccumulate and StockhamPass.
+     * Of the word pair templates SegmentedReduction, FFT, LaggedPair,
+     * WordPairMap, SegmentedArgMax, OverlapAdd, ComplexMultiplyAccumulate and StockhamPass,
+     * and of float32 StridedMap, StridedPair and an Elementwise of the bindings a, b and
+     * result with the push constant count, whose op is one of StridedPair other than Fill.
      * The buffers are reached through
      * device addresses in the push constants instead of descriptor bindings, so
      * the shaders of one context can each read different buffers. The declared
@@ -1019,6 +1053,20 @@ namespace detail {
      * and five UINT32 push constants and a workgroup size from 1 to 1024.
      */
     [[nodiscard]] std::string emit_displaced_records(const ShaderSpec& spec);
+
+    /** @brief Whether a spec is StridedMap, StridedPair or an addressed Elementwise. */
+    [[nodiscard]] bool is_strided(const ShaderSpec& spec) noexcept;
+
+    /** @brief Whether only the kernels of is_strided() have an op. */
+    [[nodiscard]] bool is_strided_op(KernelOp op) noexcept;
+
+    /**
+     * @brief Emit the decorations, and the globals and entry point, of a kernel of is_strided().
+     *
+     * Returns empty strings when the spec does not have the template's shape or its op: the
+     * bindings and push constants the template lists and a workgroup size from 1 to 1024.
+     */
+    [[nodiscard]] std::pair<std::string, std::string> emit_strided(const ShaderSpec& spec);
 
 } // namespace detail
 

@@ -4,6 +4,7 @@
 #include "MayaFlux/Yantra/Inference/Layers.hpp"
 
 #include "Layouts.hpp"
+#include "Specs.hpp"
 
 /**
  * @file Stages.hpp
@@ -39,6 +40,17 @@ namespace detail {
     {
         return DependencyStage {
             .config = GpuComputeConfig { .shader_path = shader, .workgroup_size = { element_workgroup, 1, 1 }, .push_constant_size = sizeof(PC) },
+            .stage_fn = [pc](GpuDispatchCore& core) { core.set_push_constants(pc); },
+            .explicit_groups = group_grid(invocations, element_workgroup),
+        };
+    }
+
+    /** As above, for a kernel made from a spec. */
+    template <typename PC>
+    [[nodiscard]] DependencyStage make_grid_stage(GpuComputeConfig config, const PC& pc, size_t invocations)
+    {
+        return DependencyStage {
+            .config = std::move(config),
             .stage_fn = [pc](GpuDispatchCore& core) { core.set_push_constants(pc); },
             .explicit_groups = group_grid(invocations, element_workgroup),
         };
@@ -370,7 +382,7 @@ namespace detail {
 }
 
 /**
- * @brief One nn_add dispatch: the element-wise sum of two sequences of count floats. dst may be a or b.
+ * @brief One dispatch of elements_spec: the element-wise sum of two sequences of count floats. dst may be a or b.
  * @throws std::invalid_argument When count is 0.
  */
 [[nodiscard]] inline DependencyStage add_stage(uint64_t a, uint64_t b, uint64_t dst, uint32_t count)
@@ -379,7 +391,7 @@ namespace detail {
         detail::refuse("Add needs at least one element");
     }
     const AddPC pc { .a = a, .b = b, .dst = dst, .count = count, .reserved = 0 };
-    return detail::make_grid_stage(add_shader, pc, count);
+    return detail::make_grid_stage(elements_config(Arithmetic::Add), pc, count);
 }
 
 /**
@@ -559,7 +571,7 @@ template <typename Cell>
 }
 
 /**
- * @brief One nn_map dispatch: function(scale * x + shift) of rows runs of inner floats.
+ * @brief One dispatch of map_spec: function(scale * x + shift) of rows runs of inner floats.
  *
  * Run r is read at src + r * src_stride and written at dst + r * dst_stride,
  * both in floats, so the same stage applies a function, copies, crops or places
@@ -580,9 +592,9 @@ template <typename Cell>
     if (rows > 1 && (src_stride < inner || dst_stride < inner)) {
         detail::refuse("Map strides must not be shorter than a run");
     }
-    const MapPC pc { .src = src, .dst = dst, .rows = rows, .inner = inner, .src_stride = src_stride, .dst_stride = dst_stride,
-        .function = static_cast<uint32_t>(function), .scale = scale, .shift = shift, .first = first, .second = second, .reserved = 0 };
-    return detail::make_grid_stage(map_shader, pc, static_cast<size_t>(rows) * inner);
+    const StridedMapPC pc { .src = src, .dst = dst, .rows = rows, .inner = inner, .src_stride = src_stride, .dst_stride = dst_stride,
+        .scale = scale, .shift = shift, .first = first, .second = second };
+    return detail::make_grid_stage(map_config(function), pc, static_cast<size_t>(rows) * inner);
 }
 
 /**
@@ -883,7 +895,7 @@ template <typename Cell>
 }
 
 /**
- * @brief One nn_combine dispatch: two tensors combined element by element, an extent of 1 repeated to fit the other.
+ * @brief One dispatch of combine_spec: two tensors combined element by element, an extent of 1 repeated to fit the other.
  * @param op What becomes of two elements.
  * @param a Device address of the first.
  * @param a_shape Sizes of the first.
@@ -904,9 +916,9 @@ template <typename Cell>
     if (count == 0) {
         detail::refuse("Combine needs at least one element");
     }
-    const CombinePC pc { .a = a, .b = b, .dst = dst, .extent = pairing->extent, .a_stride = pairing->a_stride,
-        .b_stride = pairing->b_stride, .count = static_cast<uint32_t>(count), .op = static_cast<uint32_t>(op), .value = value, .reserved = 0 };
-    return detail::make_grid_stage(combine_shader, pc, count);
+    const StridedPairPC pc { .a = a, .b = b, .dst = dst, .extent = pairing->extent, .a_stride = pairing->a_stride,
+        .b_stride = pairing->b_stride, .count = static_cast<uint32_t>(count), .value = value };
+    return detail::make_grid_stage(combine_config(op), pc, count);
 }
 
 /**

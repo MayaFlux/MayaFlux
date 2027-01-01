@@ -1,0 +1,177 @@
+#include "Specs.hpp"
+
+#include "Layouts.hpp"
+
+#include "MayaFlux/Portal/Graphics/ShaderFoundry.hpp"
+#include "MayaFlux/Transitive/Reflect/EnumReflect.hpp"
+
+namespace MayaFlux::Yantra::TensorKernels {
+
+namespace {
+
+    using Kakshya::GpuDataFormat;
+    using Portal::Graphics::BindingDirection;
+    using Portal::Graphics::KernelOp;
+    using Portal::Graphics::KernelTemplate;
+    using Portal::Graphics::ShaderID;
+    using Portal::Graphics::ShaderSpec;
+
+    [[nodiscard]] KernelOp op_of(Activation function)
+    {
+        switch (function) {
+        case Activation::None:
+            return KernelOp::ScaleOffset;
+        case Activation::Relu:
+            return KernelOp::Relu;
+        case Activation::Sigmoid:
+            return KernelOp::Sigmoid;
+        case Activation::Gelu:
+            return KernelOp::Gelu;
+        case Activation::Log:
+            return KernelOp::Log;
+        case Activation::Exp:
+            return KernelOp::Exp;
+        case Activation::Tanh:
+            return KernelOp::Tanh;
+        case Activation::Silu:
+            return KernelOp::Silu;
+        case Activation::Hardswish:
+            return KernelOp::Hardswish;
+        case Activation::Elu:
+            return KernelOp::Elu;
+        case Activation::LeakyRelu:
+            return KernelOp::LeakyRelu;
+        case Activation::Softplus:
+            return KernelOp::Softplus;
+        case Activation::GeluTanh:
+            return KernelOp::GeluTanh;
+        case Activation::Abs:
+            return KernelOp::Abs;
+        case Activation::Sqrt:
+            return KernelOp::Sqrt;
+        case Activation::Power:
+            return KernelOp::Pow;
+        case Activation::Clamp:
+            return KernelOp::Clip;
+        }
+        detail::refuse("Map has no such function");
+    }
+
+    [[nodiscard]] KernelOp op_of(Arithmetic op)
+    {
+        switch (op) {
+        case Arithmetic::Add:
+            return KernelOp::Add;
+        case Arithmetic::Subtract:
+            return KernelOp::Sub;
+        case Arithmetic::Multiply:
+            return KernelOp::Multiply;
+        case Arithmetic::Divide:
+            return KernelOp::Divide;
+        case Arithmetic::Larger:
+            return KernelOp::MaxTwo;
+        case Arithmetic::Smaller:
+            return KernelOp::Min;
+        case Arithmetic::Equal:
+            return KernelOp::Equal;
+        case Arithmetic::Greater:
+            return KernelOp::Greater;
+        case Arithmetic::AtLeast:
+            return KernelOp::CompareGE;
+        case Arithmetic::Fill:
+            return KernelOp::Fill;
+        case Arithmetic::Angle:
+            return KernelOp::Atan2;
+        case Arithmetic::FloorDivide:
+            return KernelOp::FloorDivide;
+        case Arithmetic::Remainder:
+            return KernelOp::Remainder;
+        }
+        detail::refuse("Combine has no such operation");
+    }
+
+    void fields(ShaderSpec::Assemble& assemble, std::initializer_list<const char*> names, GpuDataFormat format)
+    {
+        for (const char* name : names) {
+            assemble.pc(name, format);
+        }
+    }
+
+    void operands(ShaderSpec::Assemble& assemble, std::initializer_list<const char*> names)
+    {
+        for (const char* name : names) {
+            assemble.ssbo(name, BindingDirection::Input, GpuDataFormat::FLOAT32);
+        }
+        assemble.ssbo("result", BindingDirection::Output, GpuDataFormat::FLOAT32);
+    }
+
+    /** The shader of each operation of one kind. An id is good for as long as the foundry holds the shader. */
+    template <typename Operation>
+    class Loaded {
+    public:
+        [[nodiscard]] GpuComputeConfig config(Operation op, size_t push_bytes, ShaderSpec (*spec)(Operation))
+        {
+            auto& foundry = Portal::Graphics::get_shader_foundry();
+            auto& held = m_ids.at(static_cast<size_t>(op));
+            ShaderID id = held.load(std::memory_order_acquire);
+            if (!foundry.is_loaded(id)) {
+                id = foundry.load_shader(spec(op));
+                held.store(id, std::memory_order_release);
+            }
+            return { .shader_path = {}, .workgroup_size = { element_workgroup, 1, 1 }, .push_constant_size = push_bytes, .shader_id = id };
+        }
+
+    private:
+        std::array<std::atomic<ShaderID>, Reflect::enum_count<Operation>()> m_ids {};
+    };
+
+}
+
+ShaderSpec map_spec(Activation function)
+{
+    ShaderSpec::Assemble assemble;
+    assemble.tmpl(KernelTemplate::StridedMap).addressed().op(op_of(function)).workgroup(element_workgroup);
+    operands(assemble, { "source" });
+    fields(assemble, { "rows", "inner", "source_stride", "result_stride" }, GpuDataFormat::UINT32);
+    fields(assemble, { "scale", "shift", "first", "second" }, GpuDataFormat::FLOAT32);
+    return assemble.build();
+}
+
+ShaderSpec combine_spec(Arithmetic op)
+{
+    ShaderSpec::Assemble assemble;
+    assemble.tmpl(KernelTemplate::StridedPair).addressed().op(op_of(op)).workgroup(element_workgroup);
+    operands(assemble, { "a", "b" });
+    fields(assemble, { "extent_0", "extent_1", "extent_2", "extent_3" }, GpuDataFormat::UINT32);
+    fields(assemble, { "a_stride_0", "a_stride_1", "a_stride_2", "a_stride_3" }, GpuDataFormat::UINT32);
+    fields(assemble, { "b_stride_0", "b_stride_1", "b_stride_2", "b_stride_3", "count" }, GpuDataFormat::UINT32);
+    return assemble.pc("value").build();
+}
+
+ShaderSpec elements_spec(Arithmetic op)
+{
+    ShaderSpec::Assemble assemble;
+    assemble.tmpl(KernelTemplate::Elementwise).addressed().op(op_of(op)).workgroup(element_workgroup);
+    operands(assemble, { "a", "b" });
+    return assemble.pc("count", GpuDataFormat::UINT32).build();
+}
+
+GpuComputeConfig map_config(Activation function)
+{
+    static Loaded<Activation> loaded;
+    return loaded.config(function, sizeof(StridedMapPC), &map_spec);
+}
+
+GpuComputeConfig combine_config(Arithmetic op)
+{
+    static Loaded<Arithmetic> loaded;
+    return loaded.config(op, sizeof(StridedPairPC), &combine_spec);
+}
+
+GpuComputeConfig elements_config(Arithmetic op)
+{
+    static Loaded<Arithmetic> loaded;
+    return loaded.config(op, sizeof(AddPC), &elements_spec);
+}
+
+} // namespace MayaFlux::Yantra::TensorKernels

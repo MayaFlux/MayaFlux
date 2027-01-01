@@ -252,7 +252,7 @@ struct NormalizePC {
     uint32_t reserved;
 };
 
-/** @brief Push constants of nn_add. */
+/** @brief Push constants of nn_add and of elements_spec. */
 struct AddPC {
     uint64_t a;
     uint64_t b;
@@ -548,6 +548,34 @@ struct PadPC {
     uint32_t reserved;
 };
 
+/** @brief Push constants of map_spec: the addresses and then the fields of KernelTemplate::StridedMap. */
+struct StridedMapPC {
+    uint64_t src;
+    uint64_t dst;
+    uint32_t rows;
+    uint32_t inner;
+    uint32_t src_stride;
+    uint32_t dst_stride;
+    float scale;
+    float shift;
+    float first;
+    float second;
+};
+
+/** @brief Push constants of combine_spec: the addresses and then the fields of KernelTemplate::StridedPair. */
+struct StridedPairPC {
+    uint64_t a;
+    uint64_t b;
+    uint64_t dst;
+    std::array<uint32_t, 4> extent;
+    std::array<uint32_t, 4> a_stride;
+    std::array<uint32_t, 4> b_stride;
+    uint32_t count;
+    float value;
+};
+
+static_assert(sizeof(StridedMapPC) == 48);
+static_assert(sizeof(StridedPairPC) == 80);
 static_assert(sizeof(CombinePC) == 88);
 static_assert(sizeof(PositionsPC) == 16);
 static_assert(sizeof(LookupPC) == 40);
