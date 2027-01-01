@@ -70,6 +70,36 @@ template <typename Owner>
 }
 
 /**
+ * @class RecordedWork
+ * @brief A piece of a recording as the work a held tensor waits for.
+ */
+class RecordedWork final : public Kakshya::DeviceWork {
+public:
+    /** @param recorder Where the piece was pushed. */
+    RecordedWork(std::shared_ptr<GpuDispatchRecorder> recorder, std::shared_ptr<GpuDispatchRecorder::Piece> piece)
+        : m_recorder(std::move(recorder))
+        , m_piece(std::move(piece))
+    {
+    }
+
+    [[nodiscard]] bool is_complete() override
+    {
+        return !start() || m_recorder->is_complete(*m_piece);
+    }
+
+    [[nodiscard]] bool wait() override { return m_recorder->wait(*m_piece); }
+
+    /** @brief Put it on the queue without waiting for it. False when that failed. */
+    [[nodiscard]] bool start() { return m_piece->is_submitted() || m_recorder->start(*m_piece); }
+
+    [[nodiscard]] const std::shared_ptr<GpuDispatchRecorder>& recorder() const noexcept { return m_recorder; }
+
+private:
+    std::shared_ptr<GpuDispatchRecorder> m_recorder;
+    std::shared_ptr<GpuDispatchRecorder::Piece> m_piece;
+};
+
+/**
  * @brief A shared buffer as a tensor container of the given shape, held on the device.
  *
  * The element type is the one the owner declared for the buffer, VEC2_U32 being the eight

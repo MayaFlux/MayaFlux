@@ -172,6 +172,20 @@ public:
         m_resources.set_recording(std::move(recording));
     }
 
+    /** @brief Record into a piece, until it is called with null. See GpuResourceManager::record_into. */
+    void record_into(std::shared_ptr<GpuDispatchRecorder::Piece> piece)
+    {
+        m_resources.record_into(std::move(piece));
+    }
+
+    /** @brief Give a shared buffer other memory and leave the present one to who holds it. See GpuResourceManager::renew_shared_buffer. */
+    void renew_shared_buffer(uint32_t set, size_t binding_index, size_t element_count,
+        GpuBufferBinding::ElementType element_type,
+        Portal::Graphics::BufferUsageHint usage_hint = Portal::Graphics::BufferUsageHint::COMPUTE_STORAGE)
+    {
+        m_resources.renew_shared_buffer(set, binding_index, element_count, element_type, usage_hint);
+    }
+
     /**
      * @brief Stage and record each stage in order, one dispatch per stage.
      *

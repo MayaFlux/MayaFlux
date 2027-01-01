@@ -1,11 +1,117 @@
 #include "GpuResourceManager.hpp"
 
 #include "MayaFlux/Core/Backends/Graphics/Vulkan/VKImage.hpp"
+#include "MayaFlux/Kakshya/Semantic/TensorContainer.hpp"
 #include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
 
 namespace MayaFlux::Yantra {
+
+namespace {
+
+    /** What a piece is, in one number: one of these, or the point of its submission. */
+    constexpr uint64_t k_unsubmitted = 0;
+    constexpr uint64_t k_failed = std::numeric_limits<uint64_t>::max();
+    constexpr uint64_t k_nothing_to_run = k_failed - 1;
+
+    constexpr uint32_t k_value_bits = 62;
+    static_assert(Core::k_max_timelines <= 3, "a fourth timeline would share its numbers with k_failed");
+
+    [[nodiscard]] uint64_t pack(Core::TimelinePoint point)
+    {
+        return (static_cast<uint64_t>(point.timeline) << k_value_bits) | point.value;
+    }
+
+    [[nodiscard]] Core::TimelinePoint unpack(uint64_t state)
+    {
+        return { .timeline = static_cast<uint32_t>(state >> k_value_bits), .value = state & ((uint64_t { 1 } << k_value_bits) - 1) };
+    }
+
+    /** Releases of submitted pieces, given to the foundry when the submission is over, whichever way it ends. */
+    struct HandedOver {
+        std::vector<std::function<void()>> releases;
+
+        HandedOver() = default;
+        HandedOver(const HandedOver&) = delete;
+        HandedOver& operator=(const HandedOver&) = delete;
+        HandedOver(HandedOver&&) = delete;
+        HandedOver& operator=(HandedOver&&) = delete;
+
+        ~HandedOver()
+        {
+            for (auto& release : releases)
+                Portal::Graphics::get_shader_foundry().release_after_submit(std::move(release));
+        }
+    };
+
+}
+
+//==============================================================================
+// Recorded pieces
+//==============================================================================
+
+GpuDispatchRecorder::Piece::Piece(bool compute_isolated)
+    : m_compute_isolated(compute_isolated)
+{
+}
+
+GpuDispatchRecorder::Piece::~Piece()
+{
+    auto& foundry = Portal::Graphics::get_shader_foundry();
+    if (!foundry.is_initialized())
+        return;
+
+    if (m_cmd != Portal::Graphics::INVALID_COMMAND_BUFFER)
+        foundry.retire_after_submit(std::span { &m_cmd, 1 });
+    for (auto& release : m_releases)
+        foundry.release_after_submit(std::move(release));
+}
+
+Portal::Graphics::CommandBufferID GpuDispatchRecorder::Piece::command()
+{
+    if (m_cmd == Portal::Graphics::INVALID_COMMAND_BUFFER)
+        m_cmd = GpuResourceManager::begin_dispatch_commands(m_compute_isolated);
+    return m_cmd;
+}
+
+void GpuDispatchRecorder::Piece::release_after(std::function<void()> release)
+{
+    if (release)
+        m_releases.push_back(std::move(release));
+}
+
+bool GpuDispatchRecorder::Piece::is_submitted() const noexcept
+{
+    const uint64_t state = m_state.load(std::memory_order_acquire);
+    return state != k_unsubmitted && state != k_failed;
+}
+
+bool GpuDispatchRecorder::Piece::has_failed() const noexcept
+{
+    return m_state.load(std::memory_order_acquire) == k_failed;
+}
+
+void GpuDispatchRecorder::Piece::settle(uint64_t state) noexcept
+{
+    m_state.store(state, std::memory_order_release);
+    m_state.notify_all();
+}
+
+uint64_t GpuDispatchRecorder::Piece::settled() const noexcept
+{
+    m_state.wait(k_unsubmitted, std::memory_order_acquire);
+    return m_state.load(std::memory_order_acquire);
+}
+
+//==============================================================================
+// Recorder
+//==============================================================================
+
+GpuDispatchRecorder::GpuDispatchRecorder(bool compute_isolated)
+    : m_compute_isolated(compute_isolated)
+{
+}
 
 GpuDispatchRecorder::~GpuDispatchRecorder()
 {
@@ -17,9 +123,64 @@ GpuDispatchRecorder::~GpuDispatchRecorder()
 
 Portal::Graphics::CommandBufferID GpuDispatchRecorder::command()
 {
-    if (!is_open())
-        m_cmd = GpuResourceManager::begin_dispatch_commands(m_compute_isolated);
-    return m_cmd;
+    auto open = m_cmd.load(std::memory_order_acquire);
+    if (open == Portal::Graphics::INVALID_COMMAND_BUFFER) {
+        open = GpuResourceManager::begin_dispatch_commands(m_compute_isolated);
+        m_cmd.store(open, std::memory_order_release);
+    }
+    return open;
+}
+
+std::shared_ptr<GpuDispatchRecorder::Piece> GpuDispatchRecorder::begin_piece() const
+{
+    return std::make_shared<Piece>(m_compute_isolated);
+}
+
+void GpuDispatchRecorder::append(const std::shared_ptr<Piece>& piece)
+{
+    if (piece->m_cmd != Portal::Graphics::INVALID_COMMAND_BUFFER) {
+        record_closing_barrier(piece->m_cmd);
+        if (m_host_consumed)
+            Portal::Graphics::get_shader_foundry().set_host_consumed(piece->m_cmd);
+    }
+    piece->m_recorder = this;
+    m_pieces.push(piece);
+}
+
+void GpuDispatchRecorder::take_releases(Piece& piece)
+{
+    m_releases.drain([&piece](std::vector<std::function<void()>> releases) {
+        std::ranges::move(releases, std::back_inserter(piece.m_releases));
+    });
+}
+
+void GpuDispatchRecorder::close_command()
+{
+    if (!has_open_command())
+        return;
+
+    const auto piece = begin_piece();
+    piece->m_cmd = m_cmd.load(std::memory_order_acquire);
+    take_releases(*piece);
+    append(piece);
+    m_cmd.store(Portal::Graphics::INVALID_COMMAND_BUFFER, std::memory_order_release);
+}
+
+void GpuDispatchRecorder::push(const std::shared_ptr<Piece>& piece)
+{
+    if (!piece)
+        return;
+
+    if (piece->m_compute_isolated != m_compute_isolated) {
+        error<std::invalid_argument>(
+            Journal::Component::Yantra,
+            Journal::Context::BufferProcessing,
+            std::source_location::current(),
+            "GpuDispatchRecorder: a piece and its recorder must agree on compute isolation");
+    }
+
+    close_command();
+    append(piece);
 }
 
 void GpuDispatchRecorder::release_after(std::function<void()> release)
@@ -27,60 +188,139 @@ void GpuDispatchRecorder::release_after(std::function<void()> release)
     if (!release)
         return;
 
-    if (is_open()) {
-        m_releases.push_back(std::move(release));
+    if (has_open_command()) {
+        m_releases.push(std::move(release));
         return;
     }
 
-    Portal::Graphics::get_shader_foundry().release_after_submit(std::move(release));
+    const bool idle = m_pieces.empty();
+    const auto piece = begin_piece();
+    piece->release_after(std::move(release));
+    append(piece);
+    if (idle)
+        submit_pieces();
+}
+
+void GpuDispatchRecorder::submit_batch(
+    const std::vector<std::shared_ptr<Piece>>& batch, std::vector<std::function<void()>>& releases)
+{
+    uint64_t state = k_failed;
+    const auto settle = [&] {
+        for (const auto& piece : batch) {
+            std::ranges::move(piece->m_releases, std::back_inserter(releases));
+            piece->m_releases.clear();
+            piece->settle(state);
+        }
+    };
+
+    try {
+        std::vector<Portal::Graphics::CommandBufferID> commands;
+        commands.reserve(batch.size());
+        for (const auto& piece : batch) {
+            if (piece->m_cmd != Portal::Graphics::INVALID_COMMAND_BUFFER)
+                commands.push_back(std::exchange(piece->m_cmd, Portal::Graphics::INVALID_COMMAND_BUFFER));
+        }
+
+        auto& foundry = Portal::Graphics::get_shader_foundry();
+        if (commands.empty()) {
+            state = k_nothing_to_run;
+        } else if (const auto fence = foundry.submit_async(commands); fence != Portal::Graphics::INVALID_FENCE) {
+            state = pack(foundry.fence_point(fence));
+            m_point.store(state, std::memory_order_release);
+            foundry.release_fence(m_last.exchange(fence, std::memory_order_acq_rel));
+        } else {
+            foundry.retire_after_submit(commands);
+            MF_ERROR(Journal::Component::Yantra, Journal::Context::BufferProcessing,
+                "GpuDispatchRecorder: failed to submit recorded dispatches");
+        }
+    } catch (...) {
+        settle();
+        error_rethrow(Journal::Component::Yantra, Journal::Context::BufferProcessing,
+            std::source_location::current(), "GpuDispatchRecorder: submitting recorded work failed");
+    }
+    settle();
+}
+
+bool GpuDispatchRecorder::submit_pieces()
+{
+    if (!m_releases.empty()) {
+        const auto piece = begin_piece();
+        take_releases(*piece);
+        if (!has_open_command()) {
+            append(piece);
+        } else {
+            for (auto& release : std::exchange(piece->m_releases, {}))
+                m_releases.push(std::move(release));
+        }
+    }
+
+    HandedOver handed;
+    return m_pieces.drain([this, &handed](const std::vector<std::shared_ptr<Piece>>& batch) {
+        submit_batch(batch, handed.releases);
+    });
 }
 
 Portal::Graphics::FenceID GpuDispatchRecorder::submit()
 {
-    if (!is_open())
-        return m_last;
-
-    auto& foundry = Portal::Graphics::get_shader_foundry();
-
-    record_closing_barrier(m_cmd);
-    if (m_host_consumed)
-        foundry.set_host_consumed(m_cmd);
-    const auto fence = foundry.submit_async(m_cmd);
-    m_cmd = Portal::Graphics::INVALID_COMMAND_BUFFER;
-
-    for (auto& release : m_releases)
-        foundry.release_after_submit(std::move(release));
-    m_releases.clear();
-
-    if (fence == Portal::Graphics::INVALID_FENCE) {
-        MF_ERROR(Journal::Component::Yantra, Journal::Context::BufferProcessing,
-            "GpuDispatchRecorder: failed to submit recorded dispatches");
-        return m_last;
+    close_command();
+    if (!submit_pieces()) {
+        const auto last = begin_piece();
+        append(last);
+        submit_pieces();
+        static_cast<void>(last->settled());
     }
-
-    foundry.release_fence(m_last);
-    m_last = fence;
-    return m_last;
+    return m_last.load(std::memory_order_acquire);
 }
 
 bool GpuDispatchRecorder::is_complete(Portal::Graphics::FenceID fence)
 {
-    if (fence == Portal::Graphics::INVALID_FENCE || m_last == Portal::Graphics::INVALID_FENCE)
+    if (fence == Portal::Graphics::INVALID_FENCE || m_last.load(std::memory_order_acquire) == Portal::Graphics::INVALID_FENCE)
         return true;
-    return Portal::Graphics::get_shader_foundry().is_fence_signaled(m_last);
+    return Portal::Graphics::get_shader_foundry().is_complete(unpack(m_point.load(std::memory_order_acquire)));
+}
+
+bool GpuDispatchRecorder::is_complete(const Piece& piece) const
+{
+    const uint64_t state = piece.m_state.load(std::memory_order_acquire);
+    if (state == k_unsubmitted)
+        return false;
+    if (state == k_failed || state == k_nothing_to_run)
+        return true;
+    return Portal::Graphics::get_shader_foundry().is_complete(unpack(state));
 }
 
 void GpuDispatchRecorder::wait()
 {
-    submit();
-
-    if (m_last == Portal::Graphics::INVALID_FENCE)
+    auto fence = submit();
+    if (fence == Portal::Graphics::INVALID_FENCE)
         return;
 
     auto& foundry = Portal::Graphics::get_shader_foundry();
-    foundry.wait_for_fence(m_last);
-    foundry.release_fence(m_last);
-    m_last = Portal::Graphics::INVALID_FENCE;
+    foundry.wait_for(unpack(m_point.load(std::memory_order_acquire)));
+    if (m_last.compare_exchange_strong(fence, Portal::Graphics::INVALID_FENCE, std::memory_order_acq_rel))
+        foundry.release_fence(fence);
+}
+
+bool GpuDispatchRecorder::start(const Piece& piece)
+{
+    if (piece.m_recorder != this) {
+        MF_ERROR(Journal::Component::Yantra, Journal::Context::BufferProcessing,
+            "GpuDispatchRecorder: a piece is waited for where it was pushed, and this one was not pushed here");
+        return false;
+    }
+
+    submit_pieces();
+    return piece.settled() != k_failed;
+}
+
+bool GpuDispatchRecorder::wait(const Piece& piece)
+{
+    if (!start(piece))
+        return false;
+
+    if (const uint64_t state = piece.settled(); state != k_nothing_to_run)
+        Portal::Graphics::get_shader_foundry().wait_for(unpack(state));
+    return true;
 }
 
 void GpuDispatchRecorder::record_closing_barrier(Portal::Graphics::CommandBufferID cmd_id)
@@ -178,15 +418,26 @@ namespace {
         slot.address = 0;
     }
 
+    /** @brief Where a manager records: the piece it was given, its recording, or nowhere. */
+    struct RecordingTarget {
+        GpuDispatchRecorder* recording { nullptr };
+        GpuDispatchRecorder::Piece* piece { nullptr };
+
+        [[nodiscard]] explicit operator bool() const noexcept { return piece || recording; }
+        [[nodiscard]] Portal::Graphics::CommandBufferID command() const { return piece ? piece->command() : recording->command(); }
+    };
+
     /**
      * @brief Run release once work recorded or submitted so far has completed.
      *
      * With a recording, work it holds but has not submitted counts too.
      */
-    void release_after_use(GpuDispatchRecorder* recording, std::function<void()> release)
+    void release_after_use(const RecordingTarget& target, std::function<void()> release)
     {
-        if (recording) {
-            recording->release_after(std::move(release));
+        if (target.piece) {
+            target.piece->release_after(std::move(release));
+        } else if (target.recording) {
+            target.recording->release_after(std::move(release));
         } else {
             Portal::Graphics::get_shader_foundry().release_after_submit(std::move(release));
         }
@@ -195,14 +446,14 @@ namespace {
     /**
      * @brief Detach a slot's buffer and free it once work using it has completed.
      */
-    void retire_slot(VulkanBufferSlot& slot, GpuDispatchRecorder* recording)
+    void retire_slot(VulkanBufferSlot& slot, const RecordingTarget& target)
     {
         if (!slot.buffer && !slot.memory) {
             slot = VulkanBufferSlot {};
             return;
         }
 
-        release_after_use(recording, [device = Portal::Graphics::get_shader_foundry().get_device(), retired = slot]() mutable {
+        release_after_use(target, [device = Portal::Graphics::get_shader_foundry().get_device(), retired = slot]() mutable {
             free_slot(device, retired);
         });
         slot = VulkanBufferSlot {};
@@ -226,11 +477,11 @@ namespace {
      * so recorded writes and fills can cover any slot.
      */
     void allocate_slot(vk::Device device, vk::PhysicalDevice phys,
-        VulkanBufferSlot& slot, size_t byte_size, GpuDispatchRecorder* recording,
+        VulkanBufferSlot& slot, size_t byte_size, const RecordingTarget& target,
         vk::BufferUsageFlags extra_usage = vk::BufferUsageFlagBits::eStorageBuffer,
         bool prefer_device_local = false)
     {
-        retire_slot(slot, recording);
+        retire_slot(slot, target);
 
         byte_size = (byte_size + 3U) & ~size_t { 3U };
 
@@ -338,12 +589,12 @@ namespace {
      * lands in memory a recorded or earlier submitted dispatch still reads. The
      * byte count is rounded up to four, which allocate_slot leaves room for.
      */
-    void write_slot(GpuDispatchRecorder* recording, VulkanBufferSlot& slot, const void* data, size_t byte_size)
+    void write_slot(const RecordingTarget& target, const VulkanBufferSlot& slot, const void* data, size_t byte_size)
     {
         if (byte_size == 0)
             return;
 
-        if (!recording) {
+        if (!target) {
             std::memcpy(slot.mapped_ptr, data, byte_size);
             return;
         }
@@ -353,7 +604,7 @@ namespace {
         std::memcpy(staged.data(), data, std::min(byte_size, padded));
 
         auto& foundry = Portal::Graphics::get_shader_foundry();
-        const auto cmd_id = recording->command();
+        const auto cmd_id = target.command();
         auto cmd = foundry.get_command_buffer(cmd_id);
 
         record_transfer_barriers(cmd_id, slot.buffer, true);
@@ -367,18 +618,18 @@ namespace {
     /**
      * @brief Fill a whole slot with one 32-bit value, from the host or recorded.
      */
-    void fill_slot(GpuDispatchRecorder* recording, VulkanBufferSlot& slot, uint32_t value)
+    void fill_slot(const RecordingTarget& target, const VulkanBufferSlot& slot, uint32_t value)
     {
         if (!slot.buffer)
             return;
 
-        if (!recording) {
+        if (!target) {
             auto* words = static_cast<uint32_t*>(slot.mapped_ptr);
             std::fill_n(words, slot.allocated_bytes / sizeof(uint32_t), value);
             return;
         }
 
-        const auto cmd_id = recording->command();
+        const auto cmd_id = target.command();
         auto cmd = Portal::Graphics::get_shader_foundry().get_command_buffer(cmd_id);
         record_transfer_barriers(cmd_id, slot.buffer, true);
         cmd.fillBuffer(slot.buffer, 0, VK_WHOLE_SIZE, value);
@@ -416,7 +667,7 @@ struct SharedAllocation {
         if (!foundry.is_initialized())
             return;
 
-        release_after_use(recording.get(), [device = foundry.get_device(), retired = slot]() mutable {
+        release_after_use({ .recording = recording.get() }, [device = foundry.get_device(), retired = slot]() mutable {
             free_slot(device, retired);
         });
     }
@@ -426,6 +677,8 @@ struct SharedOwnerToken { };
 
 struct SharedCell {
     std::shared_ptr<SharedAllocation> allocation;
+    /** Memory that renewing set aside. It is taken again once nobody else holds it. */
+    std::vector<std::shared_ptr<SharedAllocation>> aside;
     GpuBufferBinding::ElementType element_type { GpuBufferBinding::ElementType::FLOAT32 };
     uint64_t generation { 0 };
     std::weak_ptr<SharedOwnerToken> owner;
@@ -485,6 +738,22 @@ std::function<bool(std::span<std::byte>)> SharedSlot::reader(size_t byte_offset)
         if (byte_offset > allocation->slot.allocated_bytes || destination.size() > allocation->slot.allocated_bytes - byte_offset)
             return false;
         read_slot(recording.get(), allocation->slot, destination.data(), destination.size(), byte_offset);
+        return true;
+    };
+}
+
+std::function<bool(std::span<std::byte>)> SharedSlot::reader(size_t byte_offset, std::shared_ptr<Kakshya::DeviceWork> after) const
+{
+    if (!after)
+        return reader(byte_offset);
+    if (!*this)
+        return {};
+    return [allocation = m_cell->allocation, after = std::move(after), byte_offset](std::span<std::byte> destination) {
+        if (byte_offset > allocation->slot.allocated_bytes || destination.size() > allocation->slot.allocated_bytes - byte_offset)
+            return false;
+        if (!after->wait())
+            return false;
+        read_slot(nullptr, allocation->slot, destination.data(), destination.size(), byte_offset);
         return true;
     };
 }
@@ -681,14 +950,14 @@ void GpuResourceManager::release(const std::string& key)
 
     if (unit.impl) {
         for (auto& slot : unit.impl->buffers)
-            retire_slot(slot, m_recording.get());
+            retire_slot(slot, { .recording = m_recording.get(), .piece = m_piece.get() });
     }
     unit.impl.reset();
     unit.buffer_slots.clear();
     unit.image_slots.clear();
 
     if (unit.pipeline_id != Portal::Graphics::INVALID_COMPUTE_PIPELINE) {
-        release_after_use(m_recording.get(), [&compute_press, pipeline_id = unit.pipeline_id] {
+        release_after_use({ .recording = m_recording.get(), .piece = m_piece.get() }, [&compute_press, pipeline_id = unit.pipeline_id] {
             compute_press.destroy_pipeline(pipeline_id);
         });
     }
@@ -754,19 +1023,19 @@ void GpuResourceManager::ensure_buffer(const std::string& key, size_t index,
 
     auto& foundry = Portal::Graphics::get_shader_foundry();
     allocate_slot(foundry.get_device(), foundry.get_physical_device(),
-        vk_slot, required_bytes, m_recording.get(), Portal::Graphics::to_buffer_usage_flags(usage_hint));
+        vk_slot, required_bytes, { .recording = m_recording.get(), .piece = m_piece.get() }, Portal::Graphics::to_buffer_usage_flags(usage_hint));
 
     unit.buffer_slots[index].allocated_bytes = required_bytes;
 }
 
 void GpuResourceManager::upload(const std::string& key, size_t index, const float* data, size_t byte_size)
 {
-    write_slot(m_recording.get(), unit_for(key).impl->buffers[index], data, byte_size);
+    write_slot({ .recording = m_recording.get(), .piece = m_piece.get() }, unit_for(key).impl->buffers[index], data, byte_size);
 }
 
 void GpuResourceManager::upload_raw(const std::string& key, size_t index, const uint8_t* data, size_t byte_size)
 {
-    write_slot(m_recording.get(), unit_for(key).impl->buffers[index], data, byte_size);
+    write_slot({ .recording = m_recording.get(), .piece = m_piece.get() }, unit_for(key).impl->buffers[index], data, byte_size);
 }
 
 void GpuResourceManager::download(const std::string& key, size_t index, float* dest, size_t byte_size)
@@ -903,9 +1172,37 @@ void GpuResourceManager::ensure_shared_buffer(uint32_t set, size_t binding_index
     auto next = std::make_shared<SharedAllocation>();
     next->recording = m_recording;
     allocate_slot(foundry.get_device(), foundry.get_physical_device(),
-        next->slot, required_bytes, m_recording.get(), Portal::Graphics::to_buffer_usage_flags(usage_hint), gpu_resident);
+        next->slot, required_bytes, { .recording = m_recording.get(), .piece = m_piece.get() }, Portal::Graphics::to_buffer_usage_flags(usage_hint), gpu_resident);
     cell.allocation = std::move(next);
     ++cell.generation;
+}
+
+void GpuResourceManager::renew_shared_buffer(uint32_t set, size_t binding_index, size_t element_count,
+    GpuBufferBinding::ElementType element_type,
+    Portal::Graphics::BufferUsageHint usage_hint)
+{
+    constexpr std::ptrdiff_t k_kept_free = 2;
+
+    const auto it = m_shared->cells.find({ set, binding_index });
+    if (it != m_shared->cells.end() && it->second->allocation && it->second->owner.lock() == m_owner) {
+        auto& cell = *it->second;
+        const size_t required_bytes = element_count * Portal::Graphics::element_type_bytes(element_type);
+        const auto held = [](const std::shared_ptr<SharedAllocation>& memory) { return memory.use_count() > 1; };
+        const auto fits = [required_bytes](const std::shared_ptr<SharedAllocation>& memory) { return memory->slot.allocated_bytes >= required_bytes; };
+
+        std::ptrdiff_t free_kept = 0;
+        std::erase_if(cell.aside, [&](const auto& memory) { return !held(memory) && (!fits(memory) || ++free_kept > k_kept_free); });
+
+        const auto next = std::ranges::find_if(cell.aside, [&](const auto& memory) { return !held(memory) && fits(memory); });
+        if (next != cell.aside.end()) {
+            std::atomic_thread_fence(std::memory_order_acquire);
+            std::swap(*next, cell.allocation);
+            ++cell.generation;
+        } else {
+            cell.aside.push_back(std::exchange(cell.allocation, nullptr));
+        }
+    }
+    ensure_shared_buffer(set, binding_index, element_count, element_type, usage_hint);
 }
 
 std::shared_ptr<SharedAllocation> GpuResourceManager::shared_allocation(uint32_t set, size_t binding_index) const
@@ -1012,12 +1309,12 @@ void GpuResourceManager::download_shared(uint32_t set, size_t binding_index, voi
 
 void GpuResourceManager::upload_shared_raw(uint32_t set, size_t binding_index, const uint8_t* data, size_t byte_size)
 {
-    write_slot(m_recording.get(), require_shared_allocation(set, binding_index)->slot, data, byte_size);
+    write_slot({ .recording = m_recording.get(), .piece = m_piece.get() }, require_shared_allocation(set, binding_index)->slot, data, byte_size);
 }
 
 void GpuResourceManager::fill_shared(uint32_t set, size_t binding_index, uint32_t value)
 {
-    fill_slot(m_recording.get(), require_shared_allocation(set, binding_index)->slot, value);
+    fill_slot({ .recording = m_recording.get(), .piece = m_piece.get() }, require_shared_allocation(set, binding_index)->slot, value);
 }
 
 void GpuResourceManager::hand_over_shared(uint32_t set, size_t binding_index, GpuDispatchRecorder& next)
@@ -1132,8 +1429,9 @@ void GpuResourceManager::transition_image(
         return;
 
     auto& foundry = Portal::Graphics::get_shader_foundry();
-    auto cmd = foundry.get_command_buffer(m_recording->command());
-    foundry.hold_image(m_recording->command(), image);
+    const auto cmd_id = open_commands();
+    const auto cmd = foundry.get_command_buffer(cmd_id);
+    foundry.hold_image(cmd_id, image);
 
     vk::ImageMemoryBarrier2 barrier {};
     barrier.srcStageMask = vk::PipelineStageFlagBits2::eAllCommands;
@@ -1173,6 +1471,8 @@ Portal::Graphics::CommandBufferID GpuResourceManager::begin_dispatch_commands(bo
 
 Portal::Graphics::CommandBufferID GpuResourceManager::open_commands()
 {
+    if (m_piece)
+        return m_piece->command();
     return m_recording ? m_recording->command() : begin_dispatch_commands(m_compute_isolated);
 }
 
@@ -1202,6 +1502,8 @@ void GpuResourceManager::record_unit(Portal::Graphics::CommandBufferID cmd_id, c
 
 void GpuResourceManager::finish_commands(Portal::Graphics::CommandBufferID cmd_id)
 {
+    if (m_piece)
+        return;
     if (m_recording) {
         m_recording->wait();
         return;
@@ -1310,7 +1612,7 @@ void GpuResourceManager::dispatch_batched_indirect(const std::string& key,
     auto& indirect_slot = indirect_allocation->slot;
     const Portal::Graphics::IndirectDispatch indirect { .buffer = indirect_slot.buffer };
     const uint32_t init_cmd[3] = { groups[0], groups[1], groups[2] };
-    write_slot(m_recording.get(), indirect_slot, init_cmd, sizeof(init_cmd));
+    write_slot({ .recording = m_recording.get(), .piece = m_piece.get() }, indirect_slot, init_cmd, sizeof(init_cmd));
 
     const uint32_t default_passes = std::max(1U, 65536U / std::max(1U, groups[0] * groups[1] * groups[2]));
     const uint32_t effective_passes_per_batch = params.passes_per_batch.value_or(default_passes);

@@ -1,7 +1,12 @@
 #pragma once
 
 #include "MayaFlux/Portal/Graphics/ComputePress.hpp"
+#include "MayaFlux/Transitive/Memory/Intake.hpp"
 #include "MayaFlux/Yantra/OperationSpec/ExecutionContext.hpp"
+
+namespace MayaFlux::Kakshya {
+class DeviceWork;
+}
 
 namespace MayaFlux::Yantra {
 
@@ -64,6 +69,15 @@ public:
      */
     [[nodiscard]] std::function<bool(std::span<std::byte>)> reader(size_t byte_offset = 0) const;
 
+    /**
+     * @brief As above, waiting for one piece of work alone and not for everything recorded.
+     *
+     * Such a reader may be called from any thread.
+     * @param byte_offset Where in the buffer the read starts.
+     * @param after What wrote the values. The reader answers false when it failed.
+     */
+    [[nodiscard]] std::function<bool(std::span<std::byte>)> reader(size_t byte_offset, std::shared_ptr<Kakshya::DeviceWork> after) const;
+
 private:
     friend class GpuResourceManager;
 
@@ -79,18 +93,73 @@ private:
  * Several GpuResourceManagers can append to one recorder when their compute
  * isolation setting agrees. Submission happens at a readback, an owner-defined
  * handoff, or an explicit submit(). Pending releases remain alive through it.
+ *
+ * Work is appended in two ways. command() is one command buffer that several
+ * contexts take turns with, on one thread at a time. A Piece is recorded by one
+ * owner alone and pushed when it is whole, from any thread, and any thread may
+ * wait for it. Both run in the order they were recorded and pushed, and go to
+ * the device together.
  */
 class MAYAFLUX_API GpuDispatchRecorder {
 public:
+    /**
+     * @class Piece
+     * @brief Work recorded apart from everything else, and what follows it once it is pushed.
+     *
+     * One thread records into it and pushes it once. It is not recorded into after
+     * that. One that is never pushed never runs.
+     *
+     * @code{.cpp}
+     * auto piece = recorder->begin_piece();
+     * record_into(piece->command());
+     * recorder->push(piece);
+     *
+     * if (recorder->wait(*piece)) {
+     *     read();
+     * }
+     * @endcode
+     */
+    class MAYAFLUX_API Piece {
+    public:
+        explicit Piece(bool compute_isolated);
+        ~Piece();
+
+        Piece(const Piece&) = delete;
+        Piece& operator=(const Piece&) = delete;
+        Piece(Piece&&) = delete;
+        Piece& operator=(Piece&&) = delete;
+
+        /** @brief The command buffer to record into, begun on first use. */
+        [[nodiscard]] Portal::Graphics::CommandBufferID command();
+
+        /** @brief Run release once the piece has completed, or once it is dropped without being pushed. */
+        void release_after(std::function<void()> release);
+
+        /** @brief True once the piece is on the queue. */
+        [[nodiscard]] bool is_submitted() const noexcept;
+
+        /** @brief True when its submission failed, so what it would have written was not. */
+        [[nodiscard]] bool has_failed() const noexcept;
+
+    private:
+        friend class GpuDispatchRecorder;
+
+        void settle(uint64_t state) noexcept;
+        [[nodiscard]] uint64_t settled() const noexcept;
+
+        bool m_compute_isolated;
+        Portal::Graphics::CommandBufferID m_cmd { Portal::Graphics::INVALID_COMMAND_BUFFER };
+        std::vector<std::function<void()>> m_releases;
+        const GpuDispatchRecorder* m_recorder { nullptr };
+        std::atomic<uint64_t> m_state { 0 };
+    };
+
     /**
      * @param compute_isolated True for work confined to this compute workflow;
      *        false for resources shared with graphics. Isolated work uses the
      *        graphics queue when no distinct compute queue is available.
      */
-    explicit GpuDispatchRecorder(bool compute_isolated = true)
-        : m_compute_isolated(compute_isolated)
-    {
-    }
+    explicit GpuDispatchRecorder(bool compute_isolated = true);
     ~GpuDispatchRecorder();
 
     GpuDispatchRecorder(const GpuDispatchRecorder&) = delete;
@@ -100,13 +169,46 @@ public:
 
     /**
      * @brief The command buffer to record into, begun on first use.
+     *
+     * It closes when a piece is pushed and at submit(), and the next call begins
+     * another. While it is open, push and submit from the thread that records into it.
      */
     [[nodiscard]] Portal::Graphics::CommandBufferID command();
 
+    /** @brief A piece for this recorder, with its compute isolation setting. From any thread. */
+    [[nodiscard]] std::shared_ptr<Piece> begin_piece() const;
+
     /**
-     * @brief True while commands are recorded and not yet submitted.
+     * @brief Append a piece behind everything recorded so far. From any thread, and nothing is submitted.
+     * @throws std::invalid_argument When the piece has another compute isolation setting.
      */
-    [[nodiscard]] bool is_open() const { return m_cmd != Portal::Graphics::INVALID_COMMAND_BUFFER; }
+    void push(const std::shared_ptr<Piece>& piece);
+
+    /**
+     * @brief Submit the pieces pushed so far, and return once this one is on the queue. From any thread.
+     *
+     * Work submitted to the same queue afterwards runs behind it. Leaves command() open, as wait does.
+     *
+     * @return False when its submission failed, or the piece was not pushed here.
+     */
+    [[nodiscard]] bool start(const Piece& piece);
+
+    /**
+     * @brief Submit the pieces pushed so far and wait until this one has completed. From any thread.
+     *
+     * Leaves what is open in command() open: it was begun after the piece.
+     *
+     * @return False when its submission failed, or the piece was not pushed here.
+     */
+    [[nodiscard]] bool wait(const Piece& piece);
+
+    /** @brief True once the piece has completed or failed. Never waits and submits nothing. */
+    [[nodiscard]] bool is_complete(const Piece& piece) const;
+
+    /**
+     * @brief True while something is recorded and not yet submitted.
+     */
+    [[nodiscard]] bool is_open() const { return has_open_command() || !m_pieces.empty(); }
     [[nodiscard]] bool compute_isolated() const { return m_compute_isolated; }
 
     /**
@@ -121,7 +223,7 @@ public:
      * @brief Run release once everything recorded so far has completed.
      *
      * Held until the next submit while the recorder is open; otherwise handed
-     * to ShaderFoundry::release_after_submit at once.
+     * to ShaderFoundry::release_after_submit at once. From any thread.
      */
     void release_after(std::function<void()> release);
 
@@ -162,11 +264,34 @@ public:
     static void record_closing_barrier(Portal::Graphics::CommandBufferID cmd_id);
 
 private:
+    [[nodiscard]] bool has_open_command() const { return m_cmd.load(std::memory_order_acquire) != Portal::Graphics::INVALID_COMMAND_BUFFER; }
+
+    /** @brief End the recording of a piece and put it behind the others. */
+    void append(const std::shared_ptr<Piece>& piece);
+
+    /** @brief Append what is open in command(), with the releases that wait for it. */
+    void close_command();
+
+    /** @brief Move the releases that wait for command() into a piece. */
+    void take_releases(Piece& piece);
+
+    /**
+     * @brief Submit every piece as one submission.
+     * @return False when another thread is at it, which then submits these too.
+     */
+    bool submit_pieces();
+
+    /** @brief One submission of a batch. Runs for one batch at a time. */
+    void submit_batch(const std::vector<std::shared_ptr<Piece>>& batch, std::vector<std::function<void()>>& releases);
+
     bool m_host_consumed {};
     bool m_compute_isolated;
-    Portal::Graphics::CommandBufferID m_cmd { Portal::Graphics::INVALID_COMMAND_BUFFER };
-    Portal::Graphics::FenceID m_last { Portal::Graphics::INVALID_FENCE };
-    std::vector<std::function<void()>> m_releases;
+    std::atomic<Portal::Graphics::CommandBufferID> m_cmd { Portal::Graphics::INVALID_COMMAND_BUFFER };
+    std::atomic<Portal::Graphics::FenceID> m_last { Portal::Graphics::INVALID_FENCE };
+    /** Point of the latest submission. It only rises, and is set before the fence. */
+    std::atomic<uint64_t> m_point { 0 };
+    Memory::Intake<std::function<void()>> m_releases;
+    Memory::Intake<std::shared_ptr<Piece>> m_pieces;
 };
 
 /**
@@ -232,6 +357,17 @@ public:
     [[nodiscard]] const std::vector<Portal::Graphics::PushDescriptorWrite>& push_writes(const std::string& key);
 
     void ensure_shared_buffer(uint32_t set, size_t binding_index, size_t element_count,
+        GpuBufferBinding::ElementType element_type,
+        Portal::Graphics::BufferUsageHint usage_hint = Portal::Graphics::BufferUsageHint::COMPUTE_STORAGE);
+
+    /**
+     * @brief ensure_shared_buffer for a buffer whose present contents somebody still holds.
+     *
+     * The holders keep the memory as it is. The slot takes memory that an earlier
+     * call set aside and nobody holds any more, or new memory, so a buffer that is
+     * renewed again and again settles on a few allocations. The generation rises.
+     */
+    void renew_shared_buffer(uint32_t set, size_t binding_index, size_t element_count,
         GpuBufferBinding::ElementType element_type,
         Portal::Graphics::BufferUsageHint usage_hint = Portal::Graphics::BufferUsageHint::COMPUTE_STORAGE);
 
@@ -334,6 +470,16 @@ public:
      *   next submission completes.
      */
     void set_recording(std::shared_ptr<GpuDispatchRecorder> recording);
+
+    /**
+     * @brief Record into a piece, until it is called with null, and no longer into the recording itself.
+     *
+     * Uploads, fills, dispatches and transitions go to the piece, and what they
+     * replace is freed after it. Nothing is submitted or waited for meanwhile. The
+     * caller pushes the piece. For contexts whose kernels reach their buffers by
+     * device address or through set 0.
+     */
+    void record_into(std::shared_ptr<GpuDispatchRecorder::Piece> piece) { m_piece = std::move(piece); }
 
     /**
      * @brief Submit the recording and give the shared buffer at (set, binding_index) to another one.
@@ -557,6 +703,7 @@ private:
 
     bool m_compute_isolated;
     std::shared_ptr<GpuDispatchRecorder> m_recording;
+    std::shared_ptr<GpuDispatchRecorder::Piece> m_piece;
 
     struct SharedBuffers;
     std::unique_ptr<SharedBuffers> m_shared;
