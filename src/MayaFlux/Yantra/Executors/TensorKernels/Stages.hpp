@@ -161,7 +161,7 @@ namespace detail {
  * @param src Device address of the input, rows of w_in values.
  * @param weights Device address of the weights, [c_out, c_in / groups, kernel_h, kernel_w].
  * @param bias Device address of the bias, [c_out], or 0 for none.
- * @param dst Device address of the output, rows of conv2d_length(layer, kernel_w, w_in) values.
+ * @param dst Device address of the output, rows of conv2d_length(layer.along(), kernel_w, w_in) values.
  * @param batch Independent repeats of the input.
  * @param h_in Input height.
  * @param w_in Input width.
@@ -170,8 +170,9 @@ namespace detail {
 [[nodiscard]] inline DependencyStage conv2d_stage(const Conv2d& layer, uint64_t src, uint64_t weights,
     uint64_t bias, uint64_t dst, uint32_t batch, uint32_t h_in, uint32_t w_in)
 {
+    const Conv2d::Axis across = layer.along();
     const uint32_t h_out = conv2d_length(layer, layer.kernel_h, h_in);
-    const uint32_t w_out = conv2d_length(layer, layer.kernel_w, w_in);
+    const uint32_t w_out = conv2d_length(across, layer.kernel_w, w_in);
     if (layer.c_in == 0 || layer.c_out == 0 || batch == 0 || h_out == 0 || w_out == 0) {
         detail::refuse("Conv2d has no input channels, output channels, batch or output extent");
     }
@@ -202,6 +203,10 @@ namespace detail {
         .flags = flags,
         .dilation = layer.dilation,
         .groups = layer.groups,
+        .stride_w = across.stride,
+        .pad_w = across.pad,
+        .dilation_w = across.dilation,
+        .reserved = 0,
     };
     if (layer.groups == 1 && layer.c_out >= conv2d_tiled_channels) {
         return detail::make_tile_stage(conv2d_tiled_shader, pc,
@@ -749,6 +754,37 @@ template <typename Cell>
     const SamplePointsPC pc { .src = src, .points = points, .dst = dst, .channels = channels,
         .height = height, .width = width, .count = count };
     return detail::make_grid_stage(sample_points_shader, pc, static_cast<size_t>(channels) * count);
+}
+
+/**
+ * @brief One nn_grid_sample dispatch: [batch, channels, height, width] read at the places of [batch, out_height, out_width, 2].
+ * @param places Device address of x then y for each result, from -1 to 1 over the plane.
+ * @param dst Device address of [batch, channels, out_height, out_width]. It must not overlap the others.
+ * @throws std::invalid_argument When an extent is 0 or the edge wraps around.
+ */
+[[nodiscard]] inline DependencyStage grid_sample_stage(const GridSample& layer, uint64_t src, uint64_t places, uint64_t dst,
+    uint32_t batch, uint32_t channels, uint32_t height, uint32_t width, uint32_t out_height, uint32_t out_width)
+{
+    if (batch == 0 || channels == 0 || height == 0 || width == 0 || out_height == 0 || out_width == 0 || layer.edge == PadEdge::Wrap) {
+        detail::refuse("Grid sample needs channels, extents, places, and an edge that does not wrap");
+    }
+    const uint32_t edge = layer.edge == PadEdge::Value ? 0U : (layer.edge == PadEdge::Hold ? 1U : 2U);
+    const GridSamplePC pc { .src = src, .places = places, .dst = dst, .batch = batch, .channels = channels, .height = height, .width = width,
+        .out_height = out_height, .out_width = out_width, .flags = (layer.nearest ? 1U : 0U) | (layer.aligned ? 2U : 0U) | (edge << 2U), .reserved = 0 };
+    return detail::make_grid_stage(grid_sample_shader, pc, static_cast<size_t>(batch) * channels * out_height * out_width);
+}
+
+/**
+ * @brief One nn_largest dispatch: the largest values of each row of [rows, extent], or where they lie, as [rows, keep].
+ * @throws std::invalid_argument When rows or keep is 0, or keep exceeds largest_most or extent.
+ */
+[[nodiscard]] inline DependencyStage largest_stage(const Largest& layer, uint64_t src, uint64_t dst, uint32_t rows, uint32_t extent)
+{
+    if (rows == 0 || layer.keep == 0 || layer.keep > largest_most || layer.keep > extent) {
+        detail::refuse("Largest needs rows, and to keep from 1 to 32 values and no more than there are");
+    }
+    const LargestPC pc { .src = src, .dst = dst, .rows = rows, .extent = extent, .keep = layer.keep, .places = layer.places ? 1U : 0U };
+    return detail::make_grid_stage(largest_shader, pc, static_cast<size_t>(rows) * element_workgroup);
 }
 
 /**

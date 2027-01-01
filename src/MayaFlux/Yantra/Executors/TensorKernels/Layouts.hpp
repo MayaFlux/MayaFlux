@@ -55,6 +55,8 @@ inline constexpr const char* feature_departure_shader = "nn_feature_departure.co
 inline constexpr const char* max_pool_shader = "nn_max_pool.comp.spv";
 inline constexpr const char* pixel_shuffle_shader = "nn_pixel_shuffle.comp.spv";
 inline constexpr const char* sample_points_shader = "nn_sample_points.comp.spv";
+inline constexpr const char* grid_sample_shader = "nn_grid_sample.comp.spv";
+inline constexpr const char* largest_shader = "nn_largest.comp.spv";
 inline constexpr const char* top_points_shader = "nn_top_points.comp.spv";
 inline constexpr const char* refine_peaks_shader = "nn_refine_peaks.comp.spv";
 inline constexpr const char* deform_attention_shader = "nn_deform_attention.comp.spv";
@@ -124,6 +126,10 @@ struct Conv2dPC {
     uint32_t flags;
     uint32_t dilation;
     uint32_t groups;
+    uint32_t stride_w;
+    uint32_t pad_w;
+    uint32_t dilation_w;
+    uint32_t reserved;
 };
 
 /** @brief Push constants of nn_linear. Flags are those of nn_conv1d: bit 0 adds the bias, bits 2 and 3 pick the output activation. */
@@ -389,6 +395,31 @@ struct SamplePointsPC {
     uint32_t count;
 };
 
+/** @brief Push constants of nn_grid_sample. flags: bit 0 nearest, bit 1 aligned, bits 2 and 3 the edge. */
+struct GridSamplePC {
+    uint64_t src;
+    uint64_t places;
+    uint64_t dst;
+    uint32_t batch;
+    uint32_t channels;
+    uint32_t height;
+    uint32_t width;
+    uint32_t out_height;
+    uint32_t out_width;
+    uint32_t flags;
+    uint32_t reserved;
+};
+
+/** @brief Push constants of nn_largest. */
+struct LargestPC {
+    uint64_t src;
+    uint64_t dst;
+    uint32_t rows;
+    uint32_t extent;
+    uint32_t keep;
+    uint32_t places;
+};
+
 /** @brief Push constants of nn_top_points. */
 struct TopPointsPC {
     uint64_t scores;
@@ -531,12 +562,14 @@ static_assert(sizeof(MaxPoolPC) == 48);
 static_assert(sizeof(PixelShufflePC) == 48);
 static_assert(sizeof(SamplePointsPC) == 40);
 static_assert(sizeof(TopPointsPC) == 32);
+static_assert(sizeof(GridSamplePC) == 56);
+static_assert(sizeof(LargestPC) == 32);
 static_assert(sizeof(RefinePeaksPC) == 40);
 static_assert(sizeof(DeformAttentionPC) == 96);
 static_assert(sizeof(MapPC) == 56);
 static_assert(sizeof(ReducePC) == 40);
 static_assert(sizeof(Conv1dPC) == 72);
-static_assert(sizeof(Conv2dPC) == 88);
+static_assert(sizeof(Conv2dPC) == 104);
 static_assert(sizeof(LinearPC) == 48);
 static_assert(sizeof(SoftmaxRowsPC) == 16);
 static_assert(sizeof(GroupedConv1dPC) == 72);

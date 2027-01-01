@@ -1,0 +1,109 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer SourceRef {
+    float v[];
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer ResultRef {
+    float v[];
+};
+
+layout(push_constant) uniform PC {
+    SourceRef src;
+    SourceRef places;
+    ResultRef dst;
+    uint batch;
+    uint channels;
+    uint height;
+    uint width;
+    uint out_height;
+    uint out_width;
+    uint flags;
+    uint reserved;
+} pc;
+
+const uint FLAG_NEAREST = 1u;
+const uint FLAG_ALIGNED = 2u;
+const uint EDGE_SHIFT = 2u;
+const uint EDGE_ZERO = 0u;
+const uint EDGE_HOLD = 1u;
+
+uint invocation_index()
+{
+    return gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+}
+
+/** A place past the ends folded back between low and low + span, as often as it takes. */
+float folded(float at, float low, float span)
+{
+    if (span <= 0.0)
+        return 0.0;
+    const float away = abs(at - low);
+    const float turns = floor(away / span);
+    const float rest = away - turns * span;
+    return mod(turns, 2.0) == 0.0 ? low + rest : low + span - rest;
+}
+
+/** Where a place of -1 to 1 lies on an axis, in elements. */
+float element(float place, uint extent)
+{
+    const float size = float(extent);
+    const bool aligned = (pc.flags & FLAG_ALIGNED) != 0u;
+    float at = aligned ? (place + 1.0) * 0.5 * (size - 1.0) : ((place + 1.0) * size - 1.0) * 0.5;
+    const uint edge = pc.flags >> EDGE_SHIFT;
+    if (edge == EDGE_ZERO)
+        return at;
+    if (edge != EDGE_HOLD)
+        at = aligned ? folded(at, 0.0, size - 1.0) : folded(at, -0.5, size);
+    return clamp(at, 0.0, size - 1.0);
+}
+
+float read(uint base, int y, int x)
+{
+    if (y < 0 || x < 0 || y >= int(pc.height) || x >= int(pc.width))
+        return 0.0;
+    return pc.src.v[base + uint(y) * pc.width + uint(x)];
+}
+
+/**
+ * @brief [batch, channels, height, width] read at the places of [batch, out_height, out_width, 2].
+ *
+ * A place is x then y from -1 to 1. flags: bit 0 reads the nearest element and
+ * not the four around it, bit 1 puts -1 and 1 on the centres of the outermost
+ * elements and not on their edges, and bits 2 and 3 say what lies past them:
+ * 0 nothing, 1 the outermost element, 2 the elements in reverse.
+ */
+void main()
+{
+    const uint idx = invocation_index();
+    const uint cells = pc.out_height * pc.out_width;
+    if (idx >= pc.batch * pc.channels * cells)
+        return;
+
+    const uint cell = idx % cells;
+    const uint plane = idx / cells;
+    const uint place = (plane / pc.channels * cells + cell) * 2u;
+    const uint base = plane * pc.height * pc.width;
+    const float x = element(pc.places.v[place], pc.width);
+    const float y = element(pc.places.v[place + 1u], pc.height);
+    if (isnan(x) || isnan(y) || abs(x) > 1.0e9 || abs(y) > 1.0e9) {
+        pc.dst.v[idx] = 0.0;
+        return;
+    }
+
+    if ((pc.flags & FLAG_NEAREST) != 0u) {
+        pc.dst.v[idx] = read(base, int(roundEven(y)), int(roundEven(x)));
+        return;
+    }
+    const float left = floor(x);
+    const float top = floor(y);
+    const float tx = x - left;
+    const float ty = y - top;
+    const int x0 = int(left);
+    const int y0 = int(top);
+    pc.dst.v[idx] = (read(base, y0, x0) * (1.0 - tx) + read(base, y0, x0 + 1) * tx) * (1.0 - ty)
+        + (read(base, y0 + 1, x0) * (1.0 - tx) + read(base, y0 + 1, x0 + 1) * tx) * ty;
+}

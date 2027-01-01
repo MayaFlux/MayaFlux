@@ -50,7 +50,9 @@ enum class Arithmetic : uint8_t {
     Greater, ///< 1 where the first is
     AtLeast, ///< 1 where the first is
     Fill, ///< The first, or a number where the second is not 0
-    Angle ///< The angle of a point, the first up and the second along
+    Angle, ///< The angle of a point, the first up and the second along
+    FloorDivide, ///< How often the second goes into the first, rounded down
+    Remainder ///< What is then left, with the sign of the second
 };
 
 /**
@@ -112,8 +114,18 @@ struct GroupedConv1d {
  * stride along both axes. Each output channel reads only the input channels of its
  * own group, so groups equal to both channel counts is a depthwise convolution.
  * A patch embedding is the layer whose kernel and stride are the patch size.
+ *
+ * across holds the stride, padding and dilation along the width where they are
+ * others than those along the height.
  */
 struct Conv2d {
+    /** @brief How windows lie along one axis. */
+    struct Axis {
+        uint32_t stride { 1 };
+        uint32_t pad { 0 };
+        uint32_t dilation { 1 };
+    };
+
     uint32_t c_in {};
     uint32_t c_out {};
     uint32_t kernel_h {};
@@ -123,6 +135,13 @@ struct Conv2d {
     uint32_t pad { 0 };
     uint32_t dilation { 1 };
     Activation activation { Activation::None };
+    std::optional<Axis> across;
+
+    /** @brief How windows lie along the height. */
+    [[nodiscard]] constexpr Axis down() const noexcept { return { .stride = stride, .pad = pad, .dilation = dilation }; }
+
+    /** @brief How windows lie along the width. */
+    [[nodiscard]] constexpr Axis along() const noexcept { return across.value_or(down()); }
 };
 
 /**
@@ -228,19 +247,28 @@ namespace detail {
 
 /**
  * @brief Output extent of a two dimensional convolution along one axis, 0 when the window does not fit the padded input.
- * @param layer The layer. Kernel, stride, dilation and groups must be at least 1.
+ * @param axis The layer's down() or along(). Kernel, stride and dilation must be at least 1.
  * @param kernel The layer's kernel extent along this axis.
  * @param extent Input extent along this axis.
- * @throws std::invalid_argument When kernel, stride, dilation or groups is 0.
+ * @throws std::invalid_argument When kernel, stride or dilation is 0.
  */
+[[nodiscard]] inline uint32_t conv2d_length(const Conv2d::Axis& axis, uint32_t kernel, uint32_t extent)
+{
+    if (kernel == 0 || axis.stride == 0 || axis.dilation == 0) {
+        detail::refuse("Conv2d needs a kernel, stride and dilation of at least 1");
+    }
+    const uint64_t span = static_cast<uint64_t>(axis.dilation) * (kernel - 1U) + 1U;
+    const uint64_t padded = static_cast<uint64_t>(extent) + 2ULL * axis.pad;
+    return padded < span ? 0U : static_cast<uint32_t>((padded - span) / axis.stride + 1U);
+}
+
+/** @brief As above along an axis whose numbers are those of the height. */
 [[nodiscard]] inline uint32_t conv2d_length(const Conv2d& layer, uint32_t kernel, uint32_t extent)
 {
-    if (kernel == 0 || layer.stride == 0 || layer.dilation == 0 || layer.groups == 0) {
-        detail::refuse("Conv2d needs a kernel, stride, dilation and groups of at least 1");
+    if (layer.groups == 0) {
+        detail::refuse("Conv2d needs groups of at least 1");
     }
-    const uint64_t span = static_cast<uint64_t>(layer.dilation) * (kernel - 1U) + 1U;
-    const uint64_t padded = static_cast<uint64_t>(extent) + 2ULL * layer.pad;
-    return padded < span ? 0U : static_cast<uint32_t>((padded - span) / layer.stride + 1U);
+    return conv2d_length(layer.down(), kernel, extent);
 }
 
 /**
@@ -552,6 +580,34 @@ struct Resize {
     uint32_t height {};
     uint32_t width {};
     bool nearest { false };
+};
+
+/**
+ * @struct GridSample
+ * @brief A plane read at any places: [batch, channels, height, width] at [batch, out_height, out_width, 2], giving [batch, channels, out_height, out_width].
+ *
+ * A place is x then y, from -1 to 1 over the plane. It is read between the four elements
+ * around it, or as the nearest.
+ */
+struct GridSample {
+    bool nearest { false };
+    /** -1 and 1 are the centres of the outermost elements, and not their outer edges. */
+    bool aligned { false };
+    /** What lies past the plane: 0 for Value, or Hold or Mirror. */
+    PadEdge edge { PadEdge::Value };
+};
+
+/** Most values a Largest keeps. */
+inline constexpr uint32_t largest_most = 32;
+
+/**
+ * @struct Largest
+ * @brief The largest values along the last axis, [..., extent] to [..., keep], the largest first and of equal ones the earlier.
+ */
+struct Largest {
+    uint32_t keep { 1 };
+    /** Give where each lies along the axis, and not the value. */
+    bool places { false };
 };
 
 /** @brief A weight as a value, for a step that takes values. */

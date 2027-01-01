@@ -199,14 +199,14 @@ The graph keeps the memory, so the head outlives the backbone. `TrackOnModel` ta
 | Attention | `scaled_dot_product_attention`, causal, with a mask of true and false or of numbers, or with none, and what is built on it, such as `MultiheadAttention` and `TransformerEncoder` |
 | Normalisation | `LayerNorm`, `GroupNorm`, `BatchNorm`, weight normalisation |
 | Functions | `relu`, `relu6`, `leaky_relu`, `prelu`, `elu`, `gelu`, `silu`, `hardswish`, `hardsigmoid`, `hardtanh`, `softplus`, `glu`, `sigmoid`, `tanh`, `softmax`, `log_softmax`, `log`, `log2`, `log10`, `log1p`, `exp`, `sqrt`, `rsqrt`, `square`, `pow` by a number, `reciprocal`, `abs`, `clamp` |
-| Arithmetic | `+`, `-`, `*`, `/`, `maximum` and `minimum` of tensors, weights and numbers, broadcast as in PyTorch, and in place |
+| Arithmetic | `+`, `-`, `*`, `/`, `//`, `%`, `maximum` and `minimum` of tensors, weights and numbers, broadcast as in PyTorch, and in place |
 | Products | `matmul`, `@`, `bmm` and `mm`, in batches that broadcast, and `einsum` of one or two tensors with its axes named by letters, so attention may be written out by hand |
 | Masks | `==`, `!=`, `<`, `<=`, `>`, `>=`, `&`, `\|`, `~`, `masked_fill`, `where`, and masks made in `forward` with `ones`, `zeros`, `full`, `arange`, `linspace`, `tril` and `triu`, at the length of the input |
 | Spectra | `stft` and `istft` of up to 4096 points with any fixed window, `hann_window`, `hamming_window`, and complex numbers by `abs`, `angle`, `real`, `imag`, `view_as_real`, `view_as_complex`, `conj` and products |
-| Over axes | `sum`, `mean`, `std`, `var`, `amax`, `amin`, and the values of `max` and `min` |
-| Pooling and size | `max_pool2d`, `adaptive_avg_pool1d` and `adaptive_avg_pool2d` to 1, and `interpolate` to any size or by any factor: `linear`, `bilinear`, `bicubic` and `nearest`, with `align_corners` or without |
+| Over axes | `sum`, `mean`, `std`, `var`, `amax`, `amin`, the values of `max` and `min`, `topk` of up to 32 with their places, and `norm` and `normalize` of order 2 |
+| Pooling and size | `max_pool2d`, `adaptive_avg_pool1d` and `adaptive_avg_pool2d` to 1, and `interpolate` to any size or by any factor: `linear`, `bilinear`, `bicubic` and `nearest`, with `align_corners` or without. `grid_sample` of planes, `bilinear` and `nearest`, with every edge |
 | Padding | `pad` with a number, `reflect`, `replicate` and `circular`, over any axes |
-| Shape | `view`, `reshape`, `flatten`, `transpose`, `t`, `permute`, `squeeze`, `unsqueeze`, `expand`, `expand_as`, `cat`, `chunk`, `split`, slices and single indices, from the start or from the end |
+| Shape | `view`, `reshape`, `flatten`, `transpose`, `t`, `permute`, `squeeze`, `unsqueeze`, `expand`, `expand_as`, `cat`, `stack`, `meshgrid`, `chunk`, `split`, slices and single indices, from the start or from the end |
 
 Inputs are float32 or whole numbers, such as tokens. Everything runs in float32, so a whole number is exact up to 16777216, and weights of another element type are converted.
 
@@ -504,12 +504,14 @@ All are in `Yantra::TensorKernels`, and their fields are described in `Yantra/In
 | `AttentionMix` | scores and values | | `[..., heads * width, queries]` |
 | `DeformAttention` | values, offsets, scores and references | | `[heads * width, queries]` |
 | `Add` | two of one shape | | the same shape |
-| `Combine` | two whose extents agree or are 1, lined up at the last axis | | their sum, difference, product, quotient, larger or smaller, angle, 1 or 0 for a comparison, or the first with a number put where the second is not 0 |
+| `Combine` | two whose extents agree or are 1, lined up at the last axis | | their sum, difference, product, quotient, larger or smaller, angle, whole quotient and remainder, 1 or 0 for a comparison, or the first with a number put where the second is not 0 |
 | `Map` | any | | `function(scale * x + shift)`, with any `Activation`. Some read `first` and `second`, such as the slope of a leaky ReLU or the bounds of a clamp |
 | `Pad` | any | | one axis made longer at either end: a number, mirrored, held or wrapped around |
 | `Reduce` | any | | sum, mean, largest or smallest along an axis, which is dropped |
 | `Magnitude` | `[batch, 2 * channels, time]`, real half then imaginary | | `[batch, channels, time]` |
 | `MaxPool`, `PixelShuffle`, `Resize` | `[..., channels, height, width]` | | the same order |
+| `GridSample` | a plane `[batch, channels, height, width]` and places `[batch, rows, columns, 2]`, x then y from -1 to 1 | | `[batch, channels, rows, columns]` |
+| `Largest` | `[..., extent]` | | `[..., keep]`, the largest values along the last axis or where they lie |
 | `Concat`, `Slice` | any | | joined along an axis, or a run of one. Given a second value, a `Slice` is as long as that value is along `like`. It counts from the end with `from_end`, and leaves some there with `leave` |
 | `Constant` | none | one | the weight, as a value |
 | `Lookup` | whole numbers of any shape | `[rows, width]` | `[width, ...]`, the row each number picks. One that names no row gives values that are not a number |

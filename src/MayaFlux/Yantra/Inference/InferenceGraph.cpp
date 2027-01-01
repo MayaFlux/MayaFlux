@@ -154,8 +154,9 @@ namespace {
 
         Answer operator()(const Conv2d& layer)
         {
+            const auto across = layer.along();
             if (layer.groups == 0 || layer.kernel_h == 0 || layer.kernel_w == 0 || layer.stride == 0 || layer.dilation == 0
-                || layer.c_out == 0 || layer.c_in % layer.groups != 0 || layer.c_out % layer.groups != 0) {
+                || across.stride == 0 || across.dilation == 0 || layer.c_out == 0 || layer.c_in % layer.groups != 0 || layer.c_out % layer.groups != 0) {
                 return refuse("needs output channels, a kernel, a stride, a dilation, and groups that divide both channel counts");
             }
             if (!given(1, 1, 1, 2) || !ranked(0, 4) || !convolves(layer.activation) || !channels(0, 1, layer.c_in)
@@ -164,7 +165,7 @@ namespace {
             }
             const auto& in = values[0].shape;
             return windowed({ in[0], layer.c_out, conv2d_length(layer, layer.kernel_h, static_cast<uint32_t>(in[2])),
-                conv2d_length(layer, layer.kernel_w, static_cast<uint32_t>(in[3])) });
+                conv2d_length(layer.along(), layer.kernel_w, static_cast<uint32_t>(in[3])) });
         }
 
         Answer operator()(const ConvTranspose& layer)
@@ -441,6 +442,37 @@ namespace {
             shape[shape.size() - 2] = layer.height;
             shape[shape.size() - 1] = layer.width;
             return gives(std::move(shape), roles_of(values[0]));
+        }
+
+        Answer operator()(const GridSample& layer)
+        {
+            if (!given(2, 2, 0, 0) || !ranked(0, 4) || !ranked(1, 4) || !channels(0, 1, values[0].shape[1])) {
+                return refused();
+            }
+            const auto& plane = values[0].shape;
+            const auto& places = values[1].shape;
+            if (layer.edge == PadEdge::Wrap) {
+                return refuse("does not wrap around past its plane");
+            }
+            if (places[0] != plane[0] || places[3] != 2) {
+                return refuse("reads {} at places of [{}, height, width, 2], and was given {}", text(plane), plane[0], text(places));
+            }
+            return gives({ plane[0], plane[1], places[1], places[2] }, roles_of(values[0]));
+        }
+
+        Answer operator()(const Largest& layer)
+        {
+            if (!given(1, 1, 0, 0)) {
+                return refused();
+            }
+            Shape shape = values[0].shape;
+            if (layer.keep == 0 || layer.keep > largest_most || layer.keep > shape.back()) {
+                return refuse("keeps from 1 to {} values and no more than the {} there are, and was asked for {}", largest_most, shape.back(), layer.keep);
+            }
+            shape.back() = layer.keep;
+            auto roles = roles_of(values[0]);
+            roles.back() = Role::CUSTOM;
+            return gives(std::move(shape), std::move(roles));
         }
 
         Answer operator()(const Columns& layer)

@@ -1,0 +1,100 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer SourceRef {
+    float v[];
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer ResultRef {
+    float v[];
+};
+
+layout(push_constant) uniform PC {
+    SourceRef src;
+    ResultRef dst;
+    uint rows;
+    uint extent;
+    uint keep;
+    uint places;
+} pc;
+
+const uint WORKGROUP = 64u;
+const uint MOST = 32u;
+const uint NONE = 0xffffffffu;
+
+shared float s_value[WORKGROUP * MOST];
+shared uint s_index[WORKGROUP * MOST];
+
+/** Whether an element comes ahead of another: the larger one, and of equal ones the earlier. */
+bool ahead(float value, uint index, float other, uint other_index)
+{
+    return other_index == NONE || value > other || (value == other && index < other_index);
+}
+
+/**
+ * @brief The keep largest values of each row of [rows, extent], or where they lie when places is not 0.
+ *
+ * One workgroup to a row. Writes [rows, keep], the largest first and of equal
+ * values the earlier first. keep is at most MOST and at most extent.
+ */
+void main()
+{
+    const uint row = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (row >= pc.rows)
+        return;
+    const uint base = row * pc.extent;
+    const uint lane = gl_LocalInvocationID.x;
+
+    float best[MOST];
+    uint place[MOST];
+    for (uint k = 0u; k < pc.keep; ++k)
+        place[k] = NONE;
+
+    for (uint i = lane; i < pc.extent; i += WORKGROUP) {
+        const float value = pc.src.v[base + i];
+        uint at = pc.keep;
+        while (at > 0u && ahead(value, i, best[at - 1u], place[at - 1u])) {
+            if (at < pc.keep) {
+                best[at] = best[at - 1u];
+                place[at] = place[at - 1u];
+            }
+            --at;
+        }
+        if (at < pc.keep) {
+            best[at] = value;
+            place[at] = i;
+        }
+    }
+
+    for (uint k = 0u; k < pc.keep; ++k) {
+        s_value[lane * MOST + k] = best[k];
+        s_index[lane * MOST + k] = place[k];
+    }
+    memoryBarrierShared();
+    barrier();
+    if (lane != 0u)
+        return;
+
+    uint next[WORKGROUP];
+    for (uint i = 0u; i < WORKGROUP; ++i)
+        next[i] = 0u;
+    for (uint k = 0u; k < pc.keep; ++k) {
+        uint from = 0u;
+        float value = 0.0;
+        uint index = NONE;
+        for (uint i = 0u; i < WORKGROUP; ++i) {
+            if (next[i] >= pc.keep)
+                continue;
+            const uint at = i * MOST + next[i];
+            if (s_index[at] != NONE && ahead(s_value[at], s_index[at], value, index)) {
+                value = s_value[at];
+                index = s_index[at];
+                from = i;
+            }
+        }
+        ++next[from];
+        pc.dst.v[row * pc.keep + k] = pc.places != 0u ? float(index) : value;
+    }
+}

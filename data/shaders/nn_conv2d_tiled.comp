@@ -30,6 +30,10 @@ layout(push_constant) uniform PC {
     uint flags;
     uint dilation;
     uint groups;
+    uint stride_w;
+    uint pad_w;
+    uint dilation_w;
+    uint reserved;
 } pc;
 
 const uint FLAG_BIAS = 1u;
@@ -69,9 +73,8 @@ float tap(uint k, uint col)
     const uint channel = k / taps;
     const uint at = k % taps;
     const uint position = col % plane;
-    const uint step = max(pc.dilation, 1u);
-    const int y = int(position / pc.w_out * pc.stride + (at / pc.kernel_w) * step) - int(pc.pad);
-    const int x = int(position % pc.w_out * pc.stride + (at % pc.kernel_w) * step) - int(pc.pad);
+    const int y = int(position / pc.w_out * pc.stride + (at / pc.kernel_w) * pc.dilation) - int(pc.pad);
+    const int x = int(position % pc.w_out * pc.stride_w + (at % pc.kernel_w) * pc.dilation_w) - int(pc.pad_w);
     if (y < 0 || x < 0 || y >= int(pc.h_in) || x >= int(pc.w_in))
         return 0.0;
     return pc.src.v[((col / plane * pc.c_in + channel) * pc.h_in + uint(y)) * pc.w_in + uint(x)];

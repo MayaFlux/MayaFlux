@@ -251,6 +251,19 @@ namespace {
             });
         }
 
+        void operator()(const GridSample& layer) const
+        {
+            const Shape& of = shape(0);
+            out.push_back(grid_sample_stage(layer, from[0], from[1], to, narrow(of[0]), narrow(of[1]), narrow(of[2]), narrow(of[3]),
+                narrow(result.shape[2]), narrow(result.shape[3])));
+        }
+
+        void operator()(const Largest& layer) const
+        {
+            const Shape& of = shape(0);
+            out.push_back(largest_stage(layer, from[0], to, narrow(product(of, 0, of.size() - 1)), narrow(of.back())));
+        }
+
         void operator()(const Columns& layer) const
         {
             out.push_back(columns_stage(layer, from[0], to, from.size() > 1 ? from[1] : 0));

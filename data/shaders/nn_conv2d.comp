@@ -30,6 +30,10 @@ layout(push_constant) uniform PC {
     uint flags;
     uint dilation;
     uint groups;
+    uint stride_w;
+    uint pad_w;
+    uint dilation_w;
+    uint reserved;
 } pc;
 
 const uint FLAG_BIAS = 1u;
@@ -58,8 +62,9 @@ uint invocation_index()
  * @brief Strided two dimensional convolution over [batch, c_in, h_in, w_in] into [batch, c_out, h_out, w_out].
  *
  * weights are [c_out, c_in / groups, kernel_h, kernel_w]. The input is zero
- * padded by pad on every side and tap (ky, kx) reads dilation * ky rows and
- * dilation * kx columns past the window start; a dilation of 0 reads as 1.
+ * padded by pad above and below and by pad_w at the sides, and tap (ky, kx)
+ * reads dilation * ky rows and dilation_w * kx columns past the window start.
+ * Windows advance by stride rows and stride_w columns.
  * Each output channel reads only the input channels of its own group, so
  * groups = c_in = c_out is a depthwise convolution. flags: bit 0 adds bias,
  * bits 2 and 3 pick the output activation (0 none, 1 ReLU, 2 sigmoid,
@@ -80,24 +85,23 @@ void main()
     const uint c_in_group = pc.c_in / groups;
     const uint c_out_group = pc.c_out / groups;
     const uint first_in = (co / c_out_group) * c_in_group;
-    const uint dilation = max(pc.dilation, 1u);
 
     float acc = 0.0;
     if ((pc.flags & FLAG_BIAS) != 0u)
         acc = pc.bias.v[co];
 
     const int y0 = int(yo * pc.stride) - int(pc.pad);
-    const int x0 = int(xo * pc.stride) - int(pc.pad);
+    const int x0 = int(xo * pc.stride_w) - int(pc.pad_w);
 
     for (uint ci = 0u; ci < c_in_group; ++ci) {
         const uint x_base = (n * pc.c_in + first_in + ci) * pc.h_in * pc.w_in;
         const uint w_base = (co * c_in_group + ci) * pc.kernel_h * pc.kernel_w;
         for (uint ky = 0u; ky < pc.kernel_h; ++ky) {
-            const int yi = y0 + int(ky * dilation);
+            const int yi = y0 + int(ky * pc.dilation);
             if (yi < 0 || yi >= int(pc.h_in))
                 continue;
             for (uint kx = 0u; kx < pc.kernel_w; ++kx) {
-                const int xi = x0 + int(kx * dilation);
+                const int xi = x0 + int(kx * pc.dilation_w);
                 if (xi < 0 || xi >= int(pc.w_in))
                     continue;
                 acc += pc.weights.v[w_base + ky * pc.kernel_w + kx] * pc.src.v[x_base + uint(yi) * pc.w_in + uint(xi)];

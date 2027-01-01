@@ -34,6 +34,7 @@ const uint OP_EQUAL = 6u;
 const uint OP_GREATER = 7u;
 const uint OP_AT_LEAST = 8u;
 const uint OP_FILL = 9u;
+const uint OP_ANGLE = 10u;
 
 /** The angle of the point x along and y up. The built-in one may be thousands of units in the last place off. */
 float angle(float y, float x)
@@ -56,6 +57,22 @@ float angle(float y, float x)
     return y < 0.0 ? -turn : turn;
 }
 
+/** How often y goes into x, rounded down, and what is left: whole for whole numbers, however the quotient is rounded. */
+vec2 parted(float x, float y)
+{
+    precise float times = floor(x / y);
+    precise float rest = x - times * y;
+    const float side = y < 0.0 ? -1.0 : 1.0;
+    if (rest * side < 0.0) {
+        times -= 1.0;
+        rest += y;
+    } else if (rest * side >= y * side) {
+        times += 1.0;
+        rest -= y;
+    }
+    return vec2(times, rest);
+}
+
 uint invocation_index()
 {
     return gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
@@ -69,8 +86,9 @@ uint invocation_index()
  * axis, 0 where it has one element for all of them. op is 0 a + b, 1 a - b,
  * 2 a * b, 3 a / b, 4 the larger, 5 the smaller, 6 to 8 whether a is equal to,
  * greater than or at least b, as 1 or 0, 9 a, or value where b is not 0, and
- * 10 the angle of the point b along and a up, 0 for none. dst may be a source
- * that repeats nothing.
+ * 10 the angle of the point b along and a up, 0 for none, and 11 how often b
+ * goes into a, rounded down, and 12 what is then left. dst may be a source that
+ * repeats nothing.
  */
 void main()
 {
@@ -111,7 +129,9 @@ void main()
         result = x >= y ? 1.0 : 0.0;
     else if (pc.op == OP_FILL)
         result = y != 0.0 ? pc.value : x;
-    else
+    else if (pc.op == OP_ANGLE)
         result = angle(x, y);
+    else
+        result = parted(x, y)[pc.op - OP_ANGLE - 1u];
     pc.dst.v[idx] = result;
 }
