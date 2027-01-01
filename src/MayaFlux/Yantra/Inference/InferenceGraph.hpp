@@ -224,7 +224,7 @@ public:
     /** @brief Every kind of step. */
     using Layer = std::variant<
         TensorKernels::FrameAudio, TensorKernels::Conv1d, TensorKernels::GroupedConv1d, TensorKernels::Conv2d, TensorKernels::Conv3d, TensorKernels::ConvTranspose,
-        TensorKernels::Linear, TensorKernels::Lstm, TensorKernels::Gru, TensorKernels::Rnn, TensorKernels::Recall, TensorKernels::Normalize, TensorKernels::Softmax,
+        TensorKernels::Linear, TensorKernels::Lstm, TensorKernels::Gru, TensorKernels::Rnn, TensorKernels::Recall, TensorKernels::Retain, TensorKernels::Normalize, TensorKernels::Softmax,
         TensorKernels::AttentionScores, TensorKernels::AttentionMix, TensorKernels::DeformAttention,
         TensorKernels::Add, TensorKernels::Combine, TensorKernels::Map, TensorKernels::Pad, TensorKernels::Reduce, TensorKernels::Scan, TensorKernels::Fourier, TensorKernels::Magnitude,
         TensorKernels::MaxPool, TensorKernels::Pool, TensorKernels::PixelShuffle, TensorKernels::Resize, TensorKernels::GridSample, TensorKernels::Largest, TensorKernels::Sort, TensorKernels::Gather, TensorKernels::Scatter,
@@ -296,8 +296,37 @@ public:
      * @brief State of this shape.
      *
      * Extents of 0 ahead of the last two follow the input of the recurrent layer that keeps it. Only a Fresh state has those.
+     * A Carried one may have a first extent of 0, a row for each of those a Recall is given. Where there are more than in the
+     * run before, the earlier rows keep what they hold.
+     *
+     * @param start What it holds at first, and in a row that is new.
      */
-    State state(std::vector<uint64_t> shape, StateUse use = StateUse::Carried);
+    State state(std::vector<uint64_t> shape, StateUse use = StateUse::Carried, float start = 0.0F);
+
+    /**
+     * @brief Let an input be what a value of the run before was, on the device and with nothing to set.
+     *
+     * For a model that is given its state and gives it back, or any result that feeds the next run:
+     * @code
+     * auto cell = *read_exported_model("cell.pt2");
+     * const auto inputs = cell.graph.inputs();
+     * const auto outputs = cell.graph.outputs();
+     * cell.graph.carry(inputs[1], outputs[1]);
+     * cell.graph.carry(inputs[2], outputs[2]);
+     * @endcode
+     *
+     * It is no longer one of inputs(). Every next is taken as the run leaves it, so two may change places.
+     * InferenceExecutionContext::reset_state starts again. The next value is the input's shape, which steps added before
+     * this call can see to. Call it before stream().
+     *
+     * @param input An input, of a fixed shape but for its first extent.
+     * @param next A value of this graph.
+     * @param start What the input holds in the first run, and in a row that is new.
+     * @param rows For an input whose first extent is free, another input with as many rows. Rows are added and taken away
+     *        at the end, and the others keep what they hold.
+     * @throws std::invalid_argument When the value is not an input, is the stream, or the rows are missing or not needed.
+     */
+    void carry(Value input, Value next, float start = 0.0F, std::optional<Value> rows = std::nullopt);
 
     /**
      * @brief Declare a number that each run is given.
@@ -403,6 +432,8 @@ public:
     [[nodiscard]] const std::vector<WeightSource>& weights() const noexcept { return m_weights; }
     /** @brief Shape of each state. */
     [[nodiscard]] const std::vector<std::vector<uint64_t>>& states() const noexcept { return m_states; }
+    /** @brief What each state holds at first. */
+    [[nodiscard]] const std::vector<float>& state_starts() const noexcept { return m_starts; }
     /** @brief The states every run starts from zero. */
     [[nodiscard]] const std::vector<State>& fresh_states() const noexcept { return m_fresh; }
     /** @brief How many numbers each run is given. */
@@ -420,6 +451,7 @@ private:
     std::vector<Value> m_inputs;
     std::vector<WeightSource> m_weights;
     std::vector<std::vector<uint64_t>> m_states;
+    std::vector<float> m_starts;
     std::vector<State> m_fresh;
     std::vector<Step> m_steps;
     std::vector<Value> m_kept;

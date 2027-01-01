@@ -216,7 +216,7 @@ public:
     /** @brief Wait for an outstanding run and forget it. */
     MAYAFLUX_API void discard();
 
-    /** @brief Zero every state, before the next run recorded, and forget the samples of a stream. */
+    /** @brief Put every state back to what it starts from, before the next run recorded, and forget the samples of a stream. */
     MAYAFLUX_API void reset_state();
 
     /** @brief The layout a value has in the latest plan. Nothing before prepare or the first run. */
@@ -313,6 +313,13 @@ private:
         bool follows_another { false };
     };
 
+    /** A state with a row for each of an input: how much of its buffer holds something, and which of its two buffers it is in. */
+    struct Rows {
+        uint64_t room {};
+        uint64_t held {};
+        bool turned { false };
+    };
+
     struct Packed {
         size_t buffer {};
         size_t offset {};
@@ -324,6 +331,9 @@ private:
     void refuse_outstanding() const;
     void refuse_streamed(size_t input) const;
     void zero_states();
+    [[nodiscard]] size_t state_binding(size_t state) const;
+    /** @brief Make a state this long. What it held stays, and what is new holds what the state starts from. */
+    void keep_rows(size_t state, uint64_t floats);
 
     /** @brief Upload the values of an input. */
     void give(size_t input, std::vector<uint64_t> shape, std::span<const float> values);
@@ -361,6 +371,7 @@ private:
     std::vector<Packed> m_weights;
     std::vector<std::optional<Given>> m_given;
     std::vector<std::optional<uint32_t>> m_numbers;
+    std::vector<Rows> m_rows;
     std::vector<Kakshya::TensorSpec> m_planned;
     std::vector<uint32_t> m_planned_numbers;
     std::optional<InferencePlan> m_plan;

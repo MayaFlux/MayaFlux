@@ -208,6 +208,8 @@ namespace {
 
         void operator()(const Recall& /*layer*/) const { copy(states[0], to, narrow(*result.element_count())); }
 
+        void operator()(const Retain& /*layer*/) const { copy(from[0], states[0], narrow(*result.element_count())); }
+
         void operator()(const Normalize& layer) const
         {
             const auto [outer, extent, inner] = around(layer.axis);
@@ -502,6 +504,7 @@ InferenceExecutionContext::InferenceExecutionContext(
     , m_joins(!recording)
     , m_given(m_graph.inputs().size())
     , m_numbers(m_graph.number_count())
+    , m_rows(m_graph.states().size())
 {
     if (const std::string why = diagnose(m_graph, weights); !why.empty()) {
         fail<std::invalid_argument>(std::source_location::current(), "{}", why);
@@ -926,8 +929,14 @@ void InferenceExecutionContext::ensure_memory()
         ensure_shared_buffer(ScratchSet, 0, m_plan->scratch, k_float, BufferUsageHint::COMPUTE);
     }
     for (size_t i = 0; i < m_plan->states.size(); ++i) {
-        if (std::ranges::contains(m_graph.states()[i], 0U)) {
-            ensure_shared_buffer(StateSet, i, TensorKernels::detail::element_count(m_plan->states[i]), k_float, BufferUsageHint::COMPUTE);
+        if (!std::ranges::contains(m_graph.states()[i], 0U)) {
+            continue;
+        }
+        const uint64_t floats = TensorKernels::detail::element_count(m_plan->states[i]);
+        if (std::ranges::contains(m_graph.fresh_states(), i, &InferenceGraph::State::index)) {
+            ensure_shared_buffer(StateSet, i, floats, k_float, BufferUsageHint::COMPUTE);
+        } else {
+            keep_rows(i, floats);
         }
     }
     const auto own = [&](InferenceGraph::Value value, BufferUsageHint hint) {
@@ -942,6 +951,38 @@ void InferenceExecutionContext::ensure_memory()
     for (const auto value : m_graph.kept()) {
         own(value, BufferUsageHint::COMPUTE);
     }
+}
+
+size_t InferenceExecutionContext::state_binding(size_t state) const
+{
+    return state + (m_rows[state].turned ? m_graph.states().size() : 0);
+}
+
+void InferenceExecutionContext::keep_rows(size_t state, uint64_t floats)
+{
+    auto& rows = m_rows[state];
+    const float start = m_graph.state_starts()[state];
+    if (floats > rows.room) {
+        const size_t before = state_binding(state);
+        const uint64_t room = std::max<uint64_t>(floats, rows.room + rows.room / 2);
+        rows.turned = !rows.turned;
+        ensure_shared_buffer(StateSet, state_binding(state), room, k_float, BufferUsageHint::COMPUTE);
+        record_piece([&](GpuDispatchRecorder::Piece&) {
+            fill_shared(StateSet, state_binding(state), std::bit_cast<uint32_t>(start));
+            if (rows.held > 0) {
+                const auto count = narrow(rows.held);
+                record_stages({ TensorKernels::map_stage(shared_buffer_address(StateSet, before), shared_buffer_address(StateSet, state_binding(state)), 1, count, count, count) });
+            }
+        });
+        rows.room = room;
+    } else if (floats > rows.held) {
+        record_piece([&](GpuDispatchRecorder::Piece&) {
+            const uint64_t fresh = shared_buffer_address(StateSet, state_binding(state)) + bytes(rows.held);
+            const auto count = narrow(floats - rows.held);
+            record_stages({ TensorKernels::map_stage(fresh, fresh, 1, count, count, count, TensorKernels::Activation::Clamp, 1.0F, 0.0F, start, start) });
+        });
+    }
+    rows.held = floats;
 }
 
 uint64_t InferenceExecutionContext::value_address(uint32_t value) const
@@ -1015,7 +1056,7 @@ void InferenceExecutionContext::record()
             make.weights.push_back(weight_address(weight.index));
         }
         for (const auto state : step.states) {
-            make.states.push_back(shared_buffer_address(StateSet, state.index));
+            make.states.push_back(shared_buffer_address(StateSet, state_binding(state.index)));
         }
         for (const auto number : step.numbers) {
             make.numbers.push_back(m_planned_numbers[number.index]);
@@ -1025,7 +1066,7 @@ void InferenceExecutionContext::record()
     run_together(group, stages);
     record_piece([&](GpuDispatchRecorder::Piece& piece) {
         for (const auto state : m_graph.fresh_states()) {
-            fill_shared(StateSet, state.index, 0U);
+            fill_shared(StateSet, state.index, std::bit_cast<uint32_t>(m_graph.state_starts()[state.index]));
         }
         record_stages(stages);
         for (const auto& given : m_given) {
@@ -1081,8 +1122,9 @@ void InferenceExecutionContext::zero_states()
 {
     for (size_t i = 0; i < m_graph.states().size(); ++i) {
         if (!std::ranges::contains(m_graph.states()[i], 0U)) {
-            fill_shared(StateSet, i, 0U);
+            fill_shared(StateSet, i, std::bit_cast<uint32_t>(m_graph.state_starts()[i]));
         }
+        m_rows[i].held = 0;
     }
 }
 

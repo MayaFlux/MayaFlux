@@ -500,8 +500,15 @@ struct Rnn {
     bool relu { false };
 };
 
-/** @brief What a state holds after the steps before this one, as a value. */
+/**
+ * @brief What a state holds after the steps before this one, as a value.
+ *
+ * Given a value, as many rows of it as that value has: a state whose first extent is 0 has one for each.
+ */
 struct Recall { };
+
+/** @brief Puts a value of the shape of a state into it, for the next run. Its result is the value. */
+struct Retain { };
 
 /**
  * @struct Normalize

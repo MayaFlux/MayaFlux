@@ -251,7 +251,12 @@ namespace {
 
         Answer operator()(const Recall& /*layer*/)
         {
-            return given(0, 0, 0, 0, 1) ? gives(states[0], std::vector<Role>(states[0].size(), Role::CUSTOM)) : refused();
+            return given(0, 1, 0, 0, 1) ? gives(states[0], std::vector<Role>(states[0].size(), Role::CUSTOM)) : refused();
+        }
+
+        Answer operator()(const Retain& /*layer*/)
+        {
+            return given(1, 1, 0, 0, 1) && shaped(0, states[0]) ? as_given(0) : refused();
         }
 
         Answer operator()(const Normalize& layer)
@@ -1237,18 +1242,49 @@ InferenceGraph::Weight InferenceGraph::part(Weight of, size_t first, std::vector
     return { static_cast<uint32_t>(m_weights.size() - 1) };
 }
 
-InferenceGraph::State InferenceGraph::state(std::vector<uint64_t> shape, StateUse use)
+InferenceGraph::State InferenceGraph::state(std::vector<uint64_t> shape, StateUse use, float start)
 {
     const auto open = std::ranges::find(shape, 0U);
-    if (open != shape.end() && (use == StateUse::Carried || shape.end() - open < 3)) {
-        TensorKernels::detail::refuse("InferenceGraph: a state follows its input in the axes ahead of its last two, and only where every run starts it from zero");
+    const bool rows = use == StateUse::Carried && open == shape.begin() && std::ranges::count(shape, 0U) == 1;
+    if (open != shape.end() && !rows && (use == StateUse::Carried || shape.end() - open < 3)) {
+        TensorKernels::detail::refuse("InferenceGraph: a state follows its input in its first axis, or in those ahead of its last two where every run starts it from zero");
     }
+    m_starts.push_back(start);
     m_states.push_back(std::move(shape));
     const State made { static_cast<uint32_t>(m_states.size() - 1) };
     if (use == StateUse::Fresh) {
         m_fresh.push_back(made);
     }
     return made;
+}
+
+void InferenceGraph::carry(Value input, Value next, float start, std::optional<Value> rows)
+{
+    const auto refuse = [](std::string_view why) { TensorKernels::detail::refuse(std::format("InferenceGraph: {}", why)); };
+    const auto at = std::ranges::find(m_inputs, input.index, &Value::index);
+    if (at == m_inputs.end()) {
+        refuse(std::format("value {} is carried from run to run in place of an input, and is not one", input.index));
+    }
+    if (m_streamed) {
+        refuse("carry an input before the stream is declared");
+    }
+    const auto position = at - m_inputs.begin();
+    Shape shape = m_input_specs[static_cast<size_t>(position)].shape;
+    const bool grows = !shape.empty() && shape.front() == 0;
+    if (std::ranges::count(shape, 0U) != (grows ? 1 : 0)) {
+        refuse(std::format("an input of {} cannot be carried, as only its first extent may vary", text(shape)));
+    }
+    const bool is_input = rows && rows->index != input.index && std::ranges::contains(m_inputs, rows->index, &Value::index);
+    if (rows.has_value() != grows || (rows && !is_input)) {
+        refuse(grows ? "how many rows a carried input has is that of another input, which has to be named" : "a carried input of a fixed shape takes no rows from another");
+    }
+
+    m_inputs.erase(at);
+    m_input_specs.erase(m_input_specs.begin() + position);
+    const State kept = state(std::move(shape), StateUse::Carried, start);
+    const auto before = std::ranges::find_if(m_steps, [&](const Step& step) { return step.result.index > input.index; });
+    m_steps.insert(before, { .layer = Recall {}, .from = rows ? std::vector { *rows } : std::vector<Value> {}, .weights = {}, .states = { kept }, .numbers = {}, .result = input });
+    static_cast<void>(add(Retain {}, { next }, {}, { kept }));
 }
 
 InferenceGraph::Number InferenceGraph::number() { return { m_numbers++ }; }
@@ -1525,7 +1561,7 @@ std::expected<InferencePlan, std::string> InferenceGraph::plan(std::span<const T
         };
         Rules rules;
         for (const Value value : step.from) {
-            if (value.index >= step.result.index) {
+            if (value.index >= step.result.index && plan.places[value.index].home != InferencePlan::Home::Input) {
                 return refuse_step(std::format("reads value {}, which was not made before it", value.index));
             }
             rules.values.push_back(plan.values[value.index]);
@@ -1546,6 +1582,9 @@ std::expected<InferencePlan, std::string> InferenceGraph::plan(std::span<const T
                 for (size_t axis = 0; axis + 2 < kept.size(); ++axis) {
                     kept[axis] = kept[axis] == 0 ? rules.values.front().shape[axis] : kept[axis];
                 }
+            }
+            if (std::holds_alternative<Recall>(step.layer) && !rules.values.empty() && !kept.empty() && kept.front() == 0) {
+                kept.front() = rules.values.front().shape.front();
             }
             if (std::ranges::contains(kept, 0U)) {
                 return refuse_step(std::format("reads state {} before a recurrent layer that gives it a size", state.index));
@@ -1573,7 +1612,7 @@ std::expected<InferencePlan, std::string> InferenceGraph::plan(std::span<const T
         work[i] = shaped->work;
 
         auto& place = plan.places[step.result.index];
-        if (std::holds_alternative<Reshape>(step.layer)) {
+        if (std::holds_alternative<Reshape>(step.layer) || std::holds_alternative<Retain>(step.layer)) {
             place = plan.places[step.from.front().index];
         }
         if (std::holds_alternative<Constant>(step.layer)) {

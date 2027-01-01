@@ -89,31 +89,31 @@ InferenceExecutionContext live(*stream);
 
 `live.reset_state()` starts a new signal. A model that also reads its sequence backwards needs all of it at once, so its state is not carried and asking for it is refused.
 
-A model may handle its state itself, taking it as inputs and giving it back as outputs. Each is then an input and an output of the graph, in the order the model has them. Pass what one run gives to the next:
+A model may handle its state itself, taking it as inputs and giving it back as outputs. Say which output each such input is next time, and there is nothing to pass:
 
 ```cpp
-const auto cell = read_exported_model("cell.pt2");
-InferenceExecutionContext steps(*cell);
-const auto& inputs = cell->graph.inputs();
-const auto& outputs = cell->graph.outputs();
+auto cell = *read_exported_model("cell.pt2");
+const auto inputs = cell.graph.inputs();
+const auto outputs = cell.graph.outputs();
+cell.graph.carry(inputs[1], outputs[1]);
+cell.graph.carry(inputs[2], outputs[2]);
 
-auto zeros = Kakshya::TensorData::from_values<float>(std::vector<float>(64, 0.0F), { 1, 1, 64 });
-auto h = std::make_shared<Kakshya::TensorContainer>(std::move(*zeros));
-auto c = h;
+InferenceExecutionContext steps(cell);
 for (const auto& piece : pieces) {
     steps.set(inputs[0], { 1, piece.size() / 32, 32 }, piece);
-    steps.set(inputs[1], { 1, 1, 64 }, h);
-    steps.set(inputs[2], { 1, 1, 64 }, c);
     steps.record();
     const auto heard = steps.read(outputs[0]);
-    h = steps.tensor(outputs[1]);
-    c = steps.tensor(outputs[2]);
 }
 ```
 
-`h` and `c` go from one run to the next without leaving the device.
+`h` and `c` stay on the device, start from zero and do so again after `reset_state()`. What is carried need not be an output as it is: add steps that make the next value first, such as one that drops the oldest entry of a memory and joins the newest. An input whose first extent varies takes its rows from another input, so points may join while they are followed. New rows come at the end and start from the number you give:
 
-Any model with several inputs or outputs is run this way. When you export one, give each input a tensor of its own. PyTorch takes one tensor passed twice, such as the same zeros for `h` and `c`, as a single input, and the exported model then reads one of them for both.
+```cpp
+graph.carry(memory, next_memory, 0.0F, points);
+graph.carry(hidden, next_hidden, 1.0F, points);
+```
+
+To pass values from run to run yourself, take them with `tensor` and give them to `set`, which leaves them on the device too. When you export a model with several inputs, give each a tensor of its own. PyTorch takes one tensor passed twice, such as the same zeros for `h` and `c`, as a single input, and the exported model then reads one of them for both.
 
 `run` waits for its result. To keep going while the device works, start a run and come back for it:
 
@@ -609,6 +609,7 @@ All are in `Yantra::TensorKernels`, and their fields are described in `Yantra/In
 | `Gru` | as `Lstm`, with a state of `[..., 1, hidden]` | as `Lstm`, with 3 rows for 4 | `[..., steps, hidden]` |
 | `Rnn` | as `Gru`, by `tanh` or, with `relu`, by ReLU | as `Lstm`, with 1 row for 4 | `[..., steps, hidden]` |
 | `Recall` | none, and one state | | what the state holds after the steps before it |
+| `Retain` | a value of the shape of its one state, which then holds it | | the value. `carry` adds both |
 | `Normalize` | any | scale and shift, as long as the axis, or as what comes before it with `NormAffine::Outer` | the same shape |
 | `Softmax` | any | | the same shape |
 | `AttentionScores` | queries and keys `[..., heads * width, positions]`, and an addition for each key | | `[..., heads, queries, keys]`. With `causal`, no query sees a key after its own position |
