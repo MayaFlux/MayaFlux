@@ -642,6 +642,9 @@ namespace {
             if (!spec) {
                 return refuse("{}", spec.error());
             }
+            if (layer.in_place && (values.empty() || spec->element_count() != values[0].element_count())) {
+                return refuse("works in place, so its result holds as many elements as its first input, and {} does not", text(spec->shape));
+            }
             return Shaped { .spec = std::move(*spec) };
         }
 
@@ -785,6 +788,12 @@ namespace {
     {
         return std::holds_alternative<Softmax>(layer) || std::holds_alternative<Normalize>(layer)
             || std::holds_alternative<Add>(layer) || std::holds_alternative<Combine>(layer) || std::holds_alternative<Map>(layer);
+    }
+
+    [[nodiscard]] bool works_in_place(const InferenceGraph::Layer& layer)
+    {
+        const auto* custom = std::get_if<InferenceGraph::Custom>(&layer);
+        return std::holds_alternative<Softmax>(layer) || (custom && custom->in_place);
     }
 
     /** The scratch buffer while the steps are walked: what is taken now, in order of offset, and the most ever taken. */
@@ -1158,17 +1167,22 @@ std::expected<InferencePlan, std::string> InferenceGraph::plan(std::span<const T
         }
 
         if (place.root == result) {
+            const bool in_place = works_in_place(step.layer);
+            const bool reads_one = std::ranges::count_if(step.from, [&](Value value) {
+                return plan.places[value.index].root == plan.places[step.from.front().index].root;
+            }) == 1;
             const auto room = std::ranges::find_if(ending, [&](uint32_t root) {
-                return plan.values[root].element_count() == plan.values[result].element_count();
+                return in_place ? reads_one && root == plan.places[step.from.front().index].root
+                                : plan.values[root].element_count() == plan.values[result].element_count();
             });
-            const bool over = overwrites(step.layer) && place.home == InferencePlan::Home::Scratch && room != ending.end();
+            const bool over = (in_place || overwrites(step.layer)) && place.home == InferencePlan::Home::Scratch && room != ending.end();
             if (over) {
                 place.offset = plan.places[*room].offset;
                 ending.erase(room);
             } else if (place.home == InferencePlan::Home::Scratch) {
                 place.offset = scratch.take(*plan.values[result].element_count());
             }
-            plan.steps[i].copies_input = std::holds_alternative<Softmax>(step.layer) && !over;
+            plan.steps[i].copies_input = in_place && !over;
             if (last[result] == i && place.home == InferencePlan::Home::Scratch) {
                 ending.push_back(result);
             }

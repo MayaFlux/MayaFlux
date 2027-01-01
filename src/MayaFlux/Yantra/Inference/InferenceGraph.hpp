@@ -67,7 +67,7 @@ struct InferencePlan {
     struct Step {
         /** First float of memory the step works in, for a step that needs some. */
         std::optional<size_t> work;
-        /** The step's kernel works in place, so its input is copied to the result first. */
+        /** The step works in place, so its first input is copied to the result first. */
         bool copies_input { false };
     };
 
@@ -186,8 +186,14 @@ public:
     struct Custom {
         /** The layout of the result for these inputs, or why they cannot be taken. It is the same whatever the numbers are. */
         std::function<std::expected<Kakshya::TensorSpec, std::string>(std::span<const Kakshya::TensorSpec>)> shape;
-        /** The stages that write the result. They read the inputs and never write them. */
+        /** The stages that write the result. They read the inputs and never write them, but for the first of a step that is in_place. */
         std::function<std::vector<DependencyStage>(const CustomCall&)> stages;
+        /**
+         * The stages change the first input where it lies, to a result of as many elements. They find its values at
+         * result_address, which is also its input address, and what they leave alone stays as it was. The step
+         * takes the memory of the input, or a copy when something else still reads it.
+         */
+        bool in_place { false };
     };
 
     /** @brief Every kind of step. */

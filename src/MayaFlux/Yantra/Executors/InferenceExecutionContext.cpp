@@ -312,7 +312,14 @@ namespace {
 
         void operator()(const InferenceGraph::Custom& layer) const
         {
-            auto stages = layer.stages({ .inputs = inputs, .input_addresses = from, .weight_addresses = weights,
+            auto read = from;
+            if (copies_input) {
+                copy(from[0], to, narrow(*inputs[0].element_count()));
+            }
+            if (layer.in_place) {
+                read[0] = to;
+            }
+            auto stages = layer.stages({ .inputs = inputs, .input_addresses = read, .weight_addresses = weights,
                 .state_addresses = states, .numbers = numbers, .result = result, .result_address = to });
             std::ranges::move(stages, std::back_inserter(out));
         }

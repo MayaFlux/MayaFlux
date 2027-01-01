@@ -549,6 +549,8 @@ const InferenceGraph::Custom snake {
 
 Add it like any layer, with its weight: `graph.add(snake, { x }, { graph.weight({ "snake.alpha", { 64 } }) })`. State is named the same way. Every stage sees what the stages before it wrote.
 
+A step that changes a small part of a large value sets `.in_place = true`. Its stages find the values of the first input at `call.result_address` and write only what changes. The step takes over the memory of that input, or a copy of it when something else still reads it, so the input stays what it was for every other step. The result holds as many elements as the input.
+
 ---
 
 ## Every layer

@@ -959,14 +959,11 @@ namespace {
                                  .shape = [](Specs inputs) -> Shaped { return inputs[0]; },
                                  .stages = [](const InferenceGraph::CustomCall& call) {
                                      const uint32_t count = extent_of(call.inputs[1], 1);
-                                     const uint32_t all = count * k_slots;
-                                     return std::vector {
-                                         TensorKernels::map_stage(call.input_addresses[0], call.result_address, k_dim, all, all, all),
-                                         TensorKernels::columns_stage({ .rows = k_dim, .count = count, .src_columns = count, .dst_columns = all,
-                                                                          .dst_offset = TrackOnModel::memory_frames, .dst_step = k_slots },
-                                             call.input_addresses[1], call.result_address),
-                                     };
+                                     return std::vector { TensorKernels::columns_stage({ .rows = k_dim, .count = count, .src_columns = count,
+                                                                                           .dst_columns = count * k_slots, .dst_offset = TrackOnModel::memory_frames, .dst_step = k_slots },
+                                         call.input_addresses[1], call.result_address) };
                                  },
+                                 .in_place = true,
                              },
                 { held, query });
         }
