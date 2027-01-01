@@ -33,7 +33,8 @@ class RecordedWork;
  * work before it start while the rest is being recorded.
  *
  * Give the inputs with set(), then record() and read(), which waits, or submit()
- * and poll ready(). A graph with one input and one output is also an operation:
+ * and poll ready(). An input the graph declares a stream is given to advance() instead,
+ * in parts of any size. A graph with one input and one output is also an operation:
  * @code
  * auto context = std::make_shared<InferenceExecutionContext>(graph, weights);
  * auto operation = std::make_shared<GpuTransformer<std::shared_ptr<Kakshya::TensorContainer>>>(context);
@@ -141,6 +142,30 @@ public:
     MAYAFLUX_API void set(InferenceGraph::Number number, uint32_t value);
 
     /**
+     * @brief Take the next samples of the graph's stream, and set what the next run reads.
+     *
+     * Parts of any size give the results one part would. Samples that later results still
+     * read are kept here.
+     * @code
+     * for (size_t count = context.advance(samples); count > 0; count = context.advance({})) {
+     *     context.record();
+     *     results.push_back(context.tensor(context.graph().outputs().front()));
+     * }
+     * @endcode
+     *
+     * @param samples The samples after those of the last call. None asks for what those before still give.
+     * @param flush_tail Also end the stream. It has a result for each whole hop, and one when it is shorter, and reads
+     *        silence past its end. The samples after its last result start another, from zero state.
+     * @return How many results the next run gives, at most the max_results of the stream. With 0 there is nothing to record.
+     * @throws std::logic_error When the graph declares no stream, an earlier submit has not been taken, or samples
+     *         are given to a stream that has ended and still has results to give.
+     */
+    [[nodiscard]] MAYAFLUX_API size_t advance(std::span<const float> samples, bool flush_tail = false);
+
+    /** @brief Index in the stream of the first result that advance has not given yet. 0 once the stream has ended. */
+    [[nodiscard]] uint64_t next_result() const noexcept { return m_heard.next; }
+
+    /**
      * @brief Make room for an input that other work on this recording writes, in place of set().
      *
      * What is in the buffer stays while it is large enough. The context stays on the
@@ -155,7 +180,8 @@ public:
      * @brief Plan for the inputs set last and make room for them, without running.
      *
      * What the graph keeps and gives out then has its buffers, so slot() can be
-     * bound to a consumer before the first run.
+     * bound to a consumer before the first run. A stream that has not been given to
+     * advance() yet is planned for one result.
      *
      * @throws std::invalid_argument When the graph cannot run on inputs of these shapes, with the step and the reason.
      * @throws std::logic_error When an input or a number was never set, or an earlier submit has not been taken.
@@ -190,7 +216,7 @@ public:
     /** @brief Wait for an outstanding run and forget it. */
     MAYAFLUX_API void discard();
 
-    /** @brief Zero every state, before the next run recorded. */
+    /** @brief Zero every state, before the next run recorded, and forget the samples of a stream. */
     MAYAFLUX_API void reset_state();
 
     /** @brief The layout a value has in the latest plan. Nothing before prepare or the first run. */
@@ -242,6 +268,7 @@ public:
     /**
      * @brief Run a graph with one input and one output, and wait for the output.
      * @param values The input in C order. An extent the graph leaves free follows from how many there are.
+     *        A stream takes them as advance() does and gives the results they complete, which may be none.
      * @throws std::logic_error When the graph has more inputs or outputs, or an earlier submit has not been taken.
      * @throws std::invalid_argument When the graph cannot run on that many values, with the reason.
      */
@@ -250,7 +277,9 @@ public:
     /**
      * @brief Run the graph on one tensor and give its output as tensor() does, without waiting.
      *
-     * The input is taken as set() takes a tensor. State continues from the last run.
+     * The input is taken as set() takes a tensor. State continues from the last run. A stream takes
+     * the tensor as its next samples, read by the host, and gives the results they complete: an
+     * empty tensor when there are none, and at most the max_results of the stream.
      *
      * @throws std::logic_error When the graph does not have exactly one input and one output.
      * @throws std::invalid_argument When there is no tensor, or the graph cannot run on it.
@@ -272,6 +301,18 @@ private:
         std::shared_ptr<RecordedWork> work;
     };
 
+    /** The samples of a stream that results still read, and how far it has come. */
+    struct Heard {
+        std::vector<float> samples;
+        /** Index in the stream of the first of them. */
+        uint64_t first {};
+        uint64_t received {};
+        uint64_t next {};
+        bool ending { false };
+        /** The one before has ended, and its state is still there. */
+        bool follows_another { false };
+    };
+
     struct Packed {
         size_t buffer {};
         size_t offset {};
@@ -281,7 +322,15 @@ private:
 
     void upload_weights(const Kakshya::TensorSet& weights);
     void refuse_outstanding() const;
+    void refuse_streamed(size_t input) const;
     void zero_states();
+
+    /** @brief Upload the values of an input. */
+    void give(size_t input, std::vector<uint64_t> shape, std::span<const float> values);
+    /** @brief Set the stream to this audio, of which the results from lead on are asked for. */
+    void give_stream(std::span<const float> audio, uint64_t lead, uint64_t count);
+    /** @brief Plan and make room for the inputs that were set. */
+    void plan_run();
 
     /** @brief Go on with another recording, behind everything this context has recorded or reads. */
     void move_to(std::shared_ptr<GpuDispatchRecorder> recording);
@@ -315,6 +364,7 @@ private:
     std::vector<Kakshya::TensorSpec> m_planned;
     std::vector<uint32_t> m_planned_numbers;
     std::optional<InferencePlan> m_plan;
+    Heard m_heard;
     std::shared_ptr<RecordedWork> m_last;
     std::shared_ptr<RecordedWork> m_run;
     std::shared_ptr<RecordedWork> m_outstanding;

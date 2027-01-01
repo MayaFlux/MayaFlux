@@ -22,7 +22,7 @@ namespace {
     constexpr uint32_t k_head_inputs = k_projected + 1;
     constexpr uint32_t k_head_width = 16;
     constexpr uint32_t k_time_context = 7;
-    constexpr size_t k_max_frames = 512;
+    constexpr uint32_t k_max_frames = 512;
     constexpr float k_log_floor = 1.0e-8F;
 
     static_assert(SwiftF0Model::lookahead_samples
@@ -185,16 +185,12 @@ namespace {
         Activation activation { Activation::None };
     };
 
-    /** The network over the audio of any number of frames, and of its results those that are wanted. */
+    /** The network over the audio of any number of frames, as a stream. */
     class SwiftF0Graph {
     public:
         using Value = InferenceGraph::Value;
 
         InferenceGraph graph;
-        /** Frames of the run ahead of the first that is asked for. */
-        InferenceGraph::Number lead = graph.number();
-        /** Frames that are asked for. */
-        InferenceGraph::Number count = graph.number();
         Value audio;
         Value scores;
         Value confidence;
@@ -225,7 +221,7 @@ namespace {
 
             const Value projected = graph.add(TensorKernels::Slice { .axis = 2, .count = SwiftF0Model::bins },
                 { convolve(hidden, { .weight = "proj.0.weight", .norm = "proj.1", .in = k_channels, .out = k_projected, .kernel = 3, .planes = 2, .activation = relu }) });
-            scores = only_wanted(convolve(projected, { .weight = "pitch.weight", .bias = "pitch.bias", .in = k_projected, .out = 1 }));
+            graph.output(convolve(projected, { .weight = "pitch.weight", .bias = "pitch.bias", .in = k_projected, .out = 1 }));
 
             const Value peaks = graph.add(TensorKernels::Reduce { .axis = 2, .op = Portal::Graphics::KernelOp::Max },
                 { convolve(projected, { .weight = "correctness_proj.weight", .bias = "correctness_proj.bias", .in = k_projected, .out = k_projected, .kernel = 5 }) });
@@ -234,10 +230,12 @@ namespace {
             const Value head = convolve(reshape(seen, { 0, k_head_inputs, 1 }),
                 { .weight = "correctness_head.0.weight", .norm = "correctness_head.1", .bias = "correctness_head.0.bias",
                     .in = k_head_inputs, .out = k_head_width, .planes = 2, .activation = relu });
-            confidence = only_wanted(convolve(head,
+            graph.output(convolve(head,
                 { .weight = "correctness_head.3.weight", .bias = "correctness_head.3.bias", .in = k_head_width, .out = 1, .activation = Activation::Sigmoid }));
-            graph.output(scores);
-            graph.output(confidence);
+            graph.stream(audio, { .hop_size = SwiftF0Model::hop, .before = k_largest_window / 2, .after = k_largest_window / 2,
+                                    .context = k_time_context, .max_results = k_max_frames });
+            scores = graph.outputs()[0];
+            confidence = graph.outputs()[1];
         }
 
     private:
@@ -306,20 +304,6 @@ namespace {
             const Value sum = graph.add(TensorKernels::Add {}, { own, graph.add(layer, { around }, { weight(neighbour, shape) }) });
             return source.activation == Activation::None ? sum : graph.add(TensorKernels::Map { .function = source.activation }, { sum });
         }
-
-        /** The frames of a value that are asked for. The others are context. */
-        Value only_wanted(Value from)
-        {
-            return graph.add(TensorKernels::Slice { .axis = 0 }, { from }, { lead, count });
-        }
-    };
-
-    struct Batch {
-        size_t first_frame {};
-        size_t count {};
-        size_t context_start {};
-        size_t context_end {};
-        bool last {};
     };
 
 }
@@ -328,11 +312,6 @@ struct SwiftF0Model::Impl {
     ModelRun run;
     SwiftF0Graph network;
     InferenceExecutionContext context;
-    std::vector<float> history;
-    size_t history_start { 0 };
-    size_t received { 0 };
-    size_t next { 0 };
-    bool ending { false };
     size_t resident { 0 };
 
     Impl(const TensorKernels::PackedWeights& packed, std::shared_ptr<GpuDispatchRecorder> shared)
@@ -345,109 +324,20 @@ struct SwiftF0Model::Impl {
     [[nodiscard]] SharedSlot buffer(InferenceGraph::Value value)
     {
         if (!context.slot(value)) {
-            context.set(network.audio, { k_largest_window }, std::vector<float>(k_largest_window, 0.0F));
-            want(0, 1);
             context.prepare();
         }
         return context.slot(value);
     }
 
-    void append(std::span<const float> samples)
+    /** Records the next frames that are complete, and gives how many. */
+    size_t advance(std::span<const float> samples, bool flush_tail = false)
     {
-        if (!samples.empty() && ending) {
-            error<std::logic_error>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
-                std::source_location::current(), "SwiftF0Model: the stream is ending; collect its last frames or reset before adding samples");
+        const size_t frames = context.advance(samples, flush_tail);
+        if (frames > 0) {
+            context.record();
+            resident = frames;
         }
-        history.insert(history.end(), samples.begin(), samples.end());
-        received += samples.size();
-    }
-
-    [[nodiscard]] size_t total_frames() const
-    {
-        return received == 0 ? 0 : std::max<size_t>(received / hop, 1);
-    }
-
-    [[nodiscard]] Batch plan() const
-    {
-        size_t available = 0;
-        if (ending) {
-            available = total_frames();
-        } else if (received >= lookahead_samples) {
-            available = (received - lookahead_samples) / hop + 1;
-        }
-        Batch batch { .first_frame = next };
-        if (available > next) {
-            batch.count = std::min(available - next, k_max_frames);
-            batch.context_start = next > k_time_context ? next - k_time_context : 0;
-            batch.context_end = next + batch.count + k_time_context;
-            if (ending) {
-                batch.context_end = std::min(batch.context_end, total_frames());
-            }
-        }
-        batch.last = ending && next + batch.count >= total_frames();
-        return batch;
-    }
-
-    [[nodiscard]] std::vector<float> segment(const Batch& batch) const
-    {
-        const size_t frames = batch.context_end - batch.context_start;
-        std::vector<float> audio((frames - 1) * hop + k_largest_window, 0.0F);
-        const auto first = static_cast<int64_t>(batch.context_start * hop) - static_cast<int64_t>(k_largest_window / 2);
-        const auto begin = std::max<int64_t>(first, static_cast<int64_t>(history_start));
-        const auto end = std::min<int64_t>(first + static_cast<int64_t>(audio.size()), static_cast<int64_t>(received));
-        if (end > begin) {
-            std::copy(history.begin() + (begin - static_cast<int64_t>(history_start)),
-                history.begin() + (end - static_cast<int64_t>(history_start)),
-                audio.begin() + (begin - first));
-        }
-        return audio;
-    }
-
-    void want(size_t lead, size_t count)
-    {
-        context.set(network.lead, static_cast<uint32_t>(lead));
-        context.set(network.count, static_cast<uint32_t>(count));
-    }
-
-    void record_batch(const Batch& batch)
-    {
-        const auto audio = segment(batch);
-        want(batch.first_frame - batch.context_start, batch.count);
-        context.set(network.audio, { audio.size() }, audio);
-        context.record();
-    }
-
-    void restart()
-    {
-        history.clear();
-        history_start = 0;
-        received = 0;
-        next = 0;
-        ending = false;
-    }
-
-    /** Records the next batch of complete frames and moves the stream past it. */
-    size_t advance()
-    {
-        const Batch batch = plan();
-        if (batch.count > 0) {
-            record_batch(batch);
-            next += batch.count;
-            resident = batch.count;
-        }
-        if (batch.last) {
-            restart();
-            return batch.count;
-        }
-
-        const size_t context_frame = next > k_time_context ? next - k_time_context : 0;
-        const size_t centre = context_frame * hop;
-        const size_t keep = centre > k_largest_window / 2 ? centre - k_largest_window / 2 : 0;
-        if (keep > history_start) {
-            history.erase(history.begin(), history.begin() + static_cast<std::ptrdiff_t>(keep - history_start));
-            history_start = keep;
-        }
-        return batch.count;
+        return frames;
     }
 
     [[nodiscard]] std::vector<float> read_back(size_t frames)
@@ -464,10 +354,10 @@ struct SwiftF0Model::Impl {
         return out;
     }
 
-    [[nodiscard]] std::vector<float> drain()
+    [[nodiscard]] std::vector<float> run_all(std::span<const float> samples, bool flush_tail)
     {
         std::vector<float> out;
-        for (size_t count = advance(); count > 0; count = advance()) {
+        for (size_t count = advance(samples, flush_tail); count > 0; count = advance({})) {
             const auto part = read_back(count);
             out.insert(out.end(), part.begin(), part.end());
         }
@@ -505,18 +395,13 @@ SwiftF0Model::~SwiftF0Model() = default;
 std::vector<float> SwiftF0Model::process(std::span<const float> samples)
 {
     m_impl->run.refuse_outstanding();
-    m_impl->append(samples);
-    return m_impl->drain();
+    return m_impl->run_all(samples, false);
 }
 
 std::vector<float> SwiftF0Model::flush()
 {
     m_impl->run.refuse_outstanding();
-    if (m_impl->received == 0) {
-        return {};
-    }
-    m_impl->ending = true;
-    return m_impl->drain();
+    return m_impl->run_all({}, true);
 }
 
 bool SwiftF0Model::submit(std::span<const float> samples, bool flush_tail)
@@ -524,10 +409,7 @@ bool SwiftF0Model::submit(std::span<const float> samples, bool flush_tail)
     if (m_impl->run.busy()) {
         return false;
     }
-    m_impl->append(samples);
-    m_impl->ending = m_impl->ending || (flush_tail && m_impl->received > 0);
-    const size_t frames = m_impl->advance();
-    m_impl->run.submit(m_impl->context, frames);
+    m_impl->run.submit(m_impl->context, m_impl->advance(samples, flush_tail));
     return true;
 }
 
@@ -548,8 +430,7 @@ std::optional<std::vector<float>> SwiftF0Model::collect()
 size_t SwiftF0Model::record(std::span<const float> samples)
 {
     m_impl->run.refuse_outstanding();
-    m_impl->append(samples);
-    return m_impl->advance();
+    return m_impl->advance(samples);
 }
 
 SharedSlot SwiftF0Model::confidence_buffer()
@@ -569,13 +450,13 @@ size_t SwiftF0Model::resident_count() const noexcept
 
 size_t SwiftF0Model::next_frame() const noexcept
 {
-    return m_impl->next;
+    return m_impl->context.next_result();
 }
 
 void SwiftF0Model::reset()
 {
     m_impl->run.discard();
-    m_impl->restart();
+    m_impl->context.reset_state();
     m_impl->resident = 0;
 }
 

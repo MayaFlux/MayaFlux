@@ -507,23 +507,112 @@ size_t InferenceExecutionContext::input_index(InferenceGraph::Value input) const
     return static_cast<size_t>(at - inputs.begin());
 }
 
+void InferenceExecutionContext::refuse_streamed(size_t input) const
+{
+    if (m_graph.streamed() && m_graph.streamed()->input.index == m_graph.inputs()[input].index) {
+        fail<std::invalid_argument>(std::source_location::current(), "input {} is a stream, whose samples are given to advance", input);
+    }
+}
+
 void InferenceExecutionContext::set(InferenceGraph::Value input, std::vector<uint64_t> shape, std::span<const float> values)
 {
     const size_t index = input_index(input);
+    refuse_streamed(index);
     if (values.empty() || TensorKernels::detail::element_count(shape) != values.size()) {
         fail<std::invalid_argument>(std::source_location::current(), "{} values were given for an input of {}",
             values.size(), TensorKernels::detail::shape_text(shape));
     }
-    make_room(InputSet, index, values.size(), BufferUsageHint::COMPUTE);
+    give(index, std::move(shape), values);
+}
+
+void InferenceExecutionContext::give(size_t input, std::vector<uint64_t> shape, std::span<const float> values)
+{
+    make_room(InputSet, input, values.size(), BufferUsageHint::COMPUTE);
     record_piece([&](GpuDispatchRecorder::Piece&) {
-        upload_shared_raw(InputSet, index, reinterpret_cast<const uint8_t*>(values.data()), values.size_bytes());
+        upload_shared_raw(InputSet, input, reinterpret_cast<const uint8_t*>(values.data()), values.size_bytes());
     });
-    m_given[index] = Given { .spec = floats_of(std::move(shape)), .device_address = std::nullopt, .hold = nullptr, .work = nullptr };
+    m_given[input] = Given { .spec = floats_of(std::move(shape)), .device_address = std::nullopt, .hold = nullptr, .work = nullptr };
+}
+
+void InferenceExecutionContext::give_stream(std::span<const float> audio, uint64_t lead, uint64_t count)
+{
+    const auto& streamed = *m_graph.streamed();
+    const size_t index = input_index(streamed.input);
+    auto shape = m_graph.input_specs()[index].shape;
+    std::ranges::replace(shape, uint64_t { 0 }, uint64_t { audio.size() });
+    give(index, std::move(shape), audio);
+    for (const auto& cut : streamed.cuts) {
+        set(cut.first, static_cast<uint32_t>(lead * cut.size));
+        set(cut.count, static_cast<uint32_t>(count * cut.size));
+    }
+}
+
+size_t InferenceExecutionContext::advance(std::span<const float> samples, bool flush_tail)
+{
+    refuse_outstanding();
+    if (!m_graph.streamed()) {
+        fail<std::logic_error>(std::source_location::current(), "no input of the graph is a stream; declare one with InferenceGraph::stream");
+    }
+    if (!samples.empty() && m_heard.ending) {
+        fail<std::logic_error>(std::source_location::current(), "the stream is ending; run its last results or call reset_state before adding samples");
+    }
+    if (m_heard.follows_another) {
+        reset_state();
+    }
+
+    const auto& settings = m_graph.streamed()->settings;
+    const uint64_t hop = settings.hop_size;
+    const uint64_t context = settings.context;
+    m_heard.samples.insert(m_heard.samples.end(), samples.begin(), samples.end());
+    m_heard.received += samples.size();
+    m_heard.ending = m_heard.ending || (flush_tail && m_heard.received > 0);
+
+    const uint64_t received = m_heard.received;
+    const auto complete = [&](uint64_t ahead) {
+        const uint64_t reach = settings.after + ahead * hop;
+        return received >= reach && received > 0 ? (received - reach) / hop + 1 : 0;
+    };
+    const uint64_t total = std::max<uint64_t>({ received / hop, complete(0), 1 });
+    const uint64_t available = m_heard.ending ? total : complete(context);
+    const uint64_t next = m_heard.next;
+    const uint64_t count = available > next ? std::min<uint64_t>(available - next, settings.max_results) : 0;
+
+    if (count > 0) {
+        const uint64_t begin = next > context ? next - context : 0;
+        const uint64_t end = m_heard.ending ? std::min(next + count + context, total) : next + count + context;
+        const int64_t first = static_cast<int64_t>(begin * hop) - static_cast<int64_t>(settings.before);
+        int64_t last = static_cast<int64_t>((end - 1) * hop + settings.after);
+        if (m_heard.ending && context > 0 && end == total) {
+            last = std::max(last, static_cast<int64_t>(received));
+        }
+        std::vector<float> audio(static_cast<size_t>(last - first), 0.0F);
+        const int64_t from = std::max(first, static_cast<int64_t>(m_heard.first));
+        const int64_t to = std::min(last, static_cast<int64_t>(received));
+        if (to > from) {
+            std::copy_n(m_heard.samples.begin() + (from - static_cast<int64_t>(m_heard.first)), to - from, audio.begin() + (from - first));
+        }
+        give_stream(audio, next - begin, count);
+        m_heard.next += count;
+    }
+
+    if (m_heard.ending && m_heard.next >= total) {
+        m_heard = Heard { .follows_another = true };
+        return static_cast<size_t>(count);
+    }
+    const uint64_t begin = m_heard.next > context ? m_heard.next - context : 0;
+    const uint64_t needed = begin * hop > settings.before ? begin * hop - settings.before : 0;
+    const uint64_t keep = std::min(needed, received);
+    if (keep > m_heard.first) {
+        m_heard.samples.erase(m_heard.samples.begin(), m_heard.samples.begin() + static_cast<std::ptrdiff_t>(keep - m_heard.first));
+        m_heard.first = keep;
+    }
+    return static_cast<size_t>(count);
 }
 
 void InferenceExecutionContext::set(InferenceGraph::Value input, std::vector<uint64_t> shape, uint64_t device_address)
 {
     const size_t index = input_index(input);
+    refuse_streamed(index);
     if (device_address == 0) {
         fail<std::invalid_argument>(std::source_location::current(), "input {} was given no device address", index);
     }
@@ -533,6 +622,7 @@ void InferenceExecutionContext::set(InferenceGraph::Value input, std::vector<uin
 void InferenceExecutionContext::set(InferenceGraph::Value input, std::vector<uint64_t> shape, const Tensor& values)
 {
     const size_t index = input_index(input);
+    refuse_streamed(index);
     if (!values) {
         fail<std::invalid_argument>(std::source_location::current(), "input {} was given no tensor", index);
     }
@@ -578,6 +668,7 @@ void InferenceExecutionContext::set(InferenceGraph::Number number, uint32_t valu
 SharedSlot InferenceExecutionContext::input_slot(InferenceGraph::Value input, std::vector<uint64_t> shape)
 {
     const size_t index = input_index(input);
+    refuse_streamed(index);
     const uint64_t count = TensorKernels::detail::element_count(shape);
     if (count == 0) {
         fail<std::invalid_argument>(std::source_location::current(), "input {} of {} holds nothing", index, TensorKernels::detail::shape_text(shape));
@@ -770,16 +861,25 @@ void InferenceExecutionContext::refuse_outstanding() const
     }
 }
 
-void InferenceExecutionContext::prepare()
+void InferenceExecutionContext::plan_run()
 {
     refuse_outstanding();
     replan();
     ensure_memory();
 }
 
+void InferenceExecutionContext::prepare()
+{
+    refuse_outstanding();
+    if (const auto& streamed = m_graph.streamed(); streamed && !m_given[input_index(streamed->input)]) {
+        give_stream(std::vector<float>(size_t { streamed->settings.before } + streamed->settings.after, 0.0F), 0, 1);
+    }
+    plan_run();
+}
+
 void InferenceExecutionContext::record()
 {
-    prepare();
+    plan_run();
     std::vector<DependencyStage> stages;
     for (size_t i = 0; i < m_graph.steps().size(); ++i) {
         const auto& step = m_graph.steps()[i];
@@ -851,7 +951,10 @@ void InferenceExecutionContext::discard()
 
 void InferenceExecutionContext::reset_state()
 {
-    record_piece([this](GpuDispatchRecorder::Piece&) { zero_states(); });
+    m_heard = {};
+    if (!m_graph.states().empty()) {
+        record_piece([this](GpuDispatchRecorder::Piece&) { zero_states(); });
+    }
 }
 
 void InferenceExecutionContext::zero_states()
@@ -935,6 +1038,13 @@ std::vector<float> InferenceExecutionContext::run(std::span<const float> values)
         fail<std::logic_error>(std::source_location::current(), "a graph with {} inputs and {} outputs is run with set, record and read",
             m_graph.inputs().size(), m_graph.outputs().size());
     }
+    if (m_graph.streamed()) {
+        if (advance(values) == 0) {
+            return {};
+        }
+        record();
+        return read(m_graph.outputs().front());
+    }
     Shape shape = m_graph.input_specs().front().shape;
     const auto open = std::ranges::find(shape, 0U);
     if (open != shape.end()) {
@@ -959,7 +1069,28 @@ InferenceExecutionContext::output_type InferenceExecutionContext::execute(const 
     if (!input.data) {
         fail<std::invalid_argument>(std::source_location::current(), "there is no tensor to run on");
     }
-    set(m_graph.inputs().front(), input.data->spec().shape, input.data);
+    if (m_graph.streamed()) {
+        const auto& shape = input.data->spec().shape;
+        if (std::ranges::count_if(shape, [](uint64_t extent) { return extent != 1; }) > 1) {
+            fail<std::invalid_argument>(std::source_location::current(), "a stream has one channel and was given {}", TensorKernels::detail::shape_text(shape));
+        }
+        size_t count = 0;
+        if (input.data->get_total_elements() == 0) {
+            count = advance({});
+        } else {
+            const auto view = input.data->view();
+            const std::string why = view ? with_float32(*view, [&](std::span<const float> samples) { count = advance(samples); })
+                                         : std::string { "holds nothing that can be read" };
+            if (!why.empty()) {
+                fail<std::invalid_argument>(std::source_location::current(), "the tensor {}", why);
+            }
+        }
+        if (count == 0) {
+            return output_type(std::make_shared<Kakshya::TensorContainer>(floats_of({ 0 })));
+        }
+    } else {
+        set(m_graph.inputs().front(), input.data->spec().shape, input.data);
+    }
     record();
     return output_type(tensor(m_graph.outputs().front()));
 }

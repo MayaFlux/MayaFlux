@@ -884,6 +884,112 @@ InferenceGraph::State InferenceGraph::state(std::vector<uint64_t> shape, StateUs
 
 InferenceGraph::Number InferenceGraph::number() { return { m_numbers++ }; }
 
+void InferenceGraph::stream(Value input, Stream settings)
+{
+    const auto refuse = [](const std::string& why) { TensorKernels::detail::refuse(std::format("InferenceGraph: a stream {}", why)); };
+
+    const auto at = std::ranges::find(m_inputs, input.index, &Value::index);
+    if (at == m_inputs.end()) {
+        refuse(std::format("is an input, and value {} is not", input.index));
+    }
+    if (m_streamed) {
+        refuse("is declared already");
+    }
+    const uint64_t window = uint64_t { settings.before } + settings.after;
+    if (settings.hop_size == 0 || settings.max_results == 0 || window == 0) {
+        refuse("needs a hop_size, a max_results, and samples before or after");
+    }
+    const bool carries = m_states.size() > m_fresh.size();
+    if (carries && settings.context > 0) {
+        refuse("with context runs results again, and the state this graph carries would go through them twice");
+    }
+    if (!m_fresh.empty() && settings.context == 0) {
+        refuse("without context needs its state carried, and this graph starts some from zero on every run");
+    }
+
+    const auto position = static_cast<size_t>(at - m_inputs.begin());
+    const Shape& declared = m_input_specs[position].shape;
+    const auto open = std::ranges::find(declared, 0U);
+    if (std::ranges::count_if(declared, [](uint64_t extent) { return extent != 1; }) > 1) {
+        refuse(std::format("has one channel, and the input is {}", text(declared)));
+    }
+    if (open == declared.end()) {
+        if (settings.context > 0 || TensorKernels::detail::element_count(declared) != window) {
+            refuse(std::format("over an input of the fixed shape {} has no context and reads all of it for each result", text(declared)));
+        }
+        settings.max_results = 1;
+        m_streamed = StreamedInput { .input = input, .settings = settings, .cuts = {} };
+        return;
+    }
+
+    const uint64_t results = 2 * uint64_t { settings.context } + 1;
+    const std::vector<uint32_t> ones(m_numbers, 1U);
+    const auto plan_for = [&](uint64_t count) {
+        auto specs = m_input_specs;
+        auto shape = declared;
+        shape[static_cast<size_t>(open - declared.begin())] = window + (count - 1) * settings.hop_size;
+        specs[position] = spec_of(std::move(shape), {});
+        auto plan = this->plan(specs, ones);
+        if (!plan) {
+            refuse(std::format("does not run over {} results: {}", count, plan.error()));
+        }
+        return std::move(*plan);
+    };
+    const auto some = plan_for(results);
+    const auto more = plan_for(results + 1);
+
+    struct Growing {
+        uint32_t axis {};
+        uint32_t size {};
+    };
+    std::map<uint32_t, Growing> growing;
+    for (const auto& list : { m_outputs, m_kept }) {
+        for (const Value value : list) {
+            const Shape& less = some.values[value.index].shape;
+            const Shape& grown = more.values[value.index].shape;
+            if (less == grown) {
+                continue;
+            }
+            const auto axis = static_cast<size_t>(std::ranges::mismatch(less, grown).in1 - less.begin());
+            auto expected = less;
+            const bool follows = less.size() == grown.size() && grown[axis] > less[axis] && less[axis] == results * (grown[axis] - less[axis]);
+            if (follows) {
+                expected[axis] = grown[axis];
+            }
+            if (!follows || expected != grown) {
+                refuse(std::format("of these settings does not describe value {}, which is {} over {} results and {} over {}",
+                    value.index, text(less), results, text(grown), results + 1));
+            }
+            growing[value.index] = { .axis = static_cast<uint32_t>(axis), .size = static_cast<uint32_t>(grown[axis] - less[axis]) };
+        }
+    }
+    if (growing.empty()) {
+        refuse("gives results as it goes on, and nothing this graph gives grows with its input");
+    }
+
+    StreamedInput streamed { .input = input, .settings = settings, .cuts = {} };
+    if (settings.context > 0) {
+        std::map<uint32_t, Value> left;
+        for (const auto& [value, grows] : growing) {
+            auto cut = std::ranges::find(streamed.cuts, grows.size, &StreamedInput::Cut::size);
+            if (cut == streamed.cuts.end()) {
+                const Number first = number();
+                const Number count = number();
+                cut = streamed.cuts.insert(cut, { .size = grows.size, .first = first, .count = count });
+            }
+            left[value] = add(Slice { .axis = grows.axis }, { Value { value } }, { cut->first, cut->count });
+        }
+        for (auto* list : { &m_outputs, &m_kept }) {
+            for (Value& value : *list) {
+                if (const auto found = left.find(value.index); found != left.end()) {
+                    value = found->second;
+                }
+            }
+        }
+    }
+    m_streamed = std::move(streamed);
+}
+
 InferenceGraph::Value InferenceGraph::add(
     Layer layer, std::vector<Value> from, std::vector<Weight> weights, std::vector<State> states, std::vector<Number> numbers)
 {

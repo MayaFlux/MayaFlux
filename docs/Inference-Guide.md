@@ -131,7 +131,44 @@ if (live.take()) {
 
 `take` never waits: it answers true once the run has finished. One run is outstanding at a time. Keep all of this off the audio thread.
 
-How a stream is cut into runs is yours to decide, and so is what a run needs of the one before. A convolution at the front needs the last few samples again. `SileroVadModel` shows the usual shape: samples wait until they fill chunks of 512, and each run is given the last 64 samples of the run before it.
+### Parts of any size
+
+Sound arrives in blocks of one size and a model reads windows of another. Say how the model reads, and give it the sound as it comes:
+
+```cpp
+auto model = *read_exported_model("detector.pt2", InferenceGraph::StateUse::Carried);
+model.graph.stream(model.graph.inputs().front(), { .hop_size = 160, .after = 400 });
+InferenceExecutionContext live(model);
+
+for (size_t count = live.advance(samples); count > 0; count = live.advance({})) {
+    live.record();
+    const auto scores = live.read(live.graph().outputs().front());
+}
+```
+
+`advance` keeps the samples that later results still read, sets the input of the next run, and answers how many results that run gives. With 0 there is nothing to record. However the sound is cut, the results are those of one part. `next_result()` is the index in the stream of the first result still to come.
+
+Result `r` stands at sample `r * hop_size`:
+
+| Setting | What it says | Where to find it |
+|---|---|---|
+| `hop_size` | Samples from one result to the next | The strides before the output, multiplied |
+| `before`, `after` | Samples a result reads before the one it stands at, and from that one on | The window of the first layers, where they do not pad |
+| `context` | Results on either side that it depends on | The reach of later layers, and of padding inside the model |
+| `max_results` | Most results in one run | The memory you have. 512 if you leave it out |
+
+The detector above has a window of 400 samples every 160, no padding, and a recurrent layer whose state carries the past, so it needs no context. A model that pads its input sees silence at the ends of every run, where there is sound. Give it context, and the results that saw the padding are run again and dropped:
+
+```cpp
+auto pitch = *read_exported_model("pitch.pt2");
+pitch.graph.stream(pitch.graph.inputs().front(), { .hop_size = 256, .after = 256, .context = 11 });
+```
+
+With context, the outputs are cut to the results you asked for, so take them from `graph().outputs()` after the call. An output may hold several entries for each result, such as the samples of a filtered sound.
+
+`advance(samples, true)` ends the stream: the last results read silence past its end, and the samples after them start another from zero state. `reset_state()` leaves a stream where it is and starts another.
+
+Settings that do not fit the graph are refused with the reason. A context that is too short is not, because nothing in a graph says how far it reaches, and its numbers are then wrong without a message. Compare once with a run over the whole signal. Some models cannot be cut at all: one that attends to its whole input, or averages over it, needs all of it. A model that carries state takes no context, since the state would go through the same samples twice.
 
 ---
 

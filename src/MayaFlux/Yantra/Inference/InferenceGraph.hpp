@@ -126,6 +126,46 @@ public:
     };
 
     /**
+     * @struct Stream
+     * @brief How a model is run over a signal that arrives in parts.
+     *
+     * Result r stands at sample r * hop_size. What a model carries in its states needs no context.
+     */
+    struct Stream {
+        /** Samples from one result to the next. */
+        uint32_t hop_size {};
+        /** Samples a result reads before the one it stands at. Silence stands before the first. */
+        uint32_t before {};
+        /** Samples it reads from that one on. */
+        uint32_t after {};
+        /** Results on either side of it that it depends on. They are run again with it and dropped. */
+        uint32_t context {};
+        /** Most results one run gives. The memory of a run grows with it. */
+        uint32_t max_results { 512 };
+    };
+
+    /**
+     * @struct StreamedInput
+     * @brief The input that is a stream, and the numbers that cut what a run gives to the results asked for.
+     */
+    struct StreamedInput {
+        /**
+         * @struct Cut
+         * @brief Where the results asked for begin and how many there are, for outputs of one size.
+         */
+        struct Cut {
+            /** Extent one result has in the output. */
+            uint32_t size {};
+            Number first;
+            Number count;
+        };
+
+        Value input;
+        Stream settings;
+        std::vector<Cut> cuts;
+    };
+
+    /**
      * @struct CustomCall
      * @brief What a Custom step is given when it runs: a device address for everything it named.
      */
@@ -237,6 +277,32 @@ public:
     Number number();
 
     /**
+     * @brief Declare that an input is a stream, of which each run is given the next part.
+     *
+     * InferenceExecutionContext::advance then takes samples in parts of any size and works out
+     * what each run reads. Call this once the outputs and kept values are declared:
+     * @code
+     * auto model = *read_exported_model("pitch.pt2");
+     * model.graph.stream(model.graph.inputs()[0], { .hop_size = 256, .after = 256, .context = 11 });
+     * @endcode
+     *
+     * With context, each output and kept value that grows with the input is cut to the results
+     * asked for, and outputs() and kept() then name what is left. Take the values from there.
+     *
+     * The settings say what the model is, and a context that is too short gives other numbers than
+     * one run over the whole signal does. A model that attends to all of its input, or averages
+     * over it, has no context that is long enough.
+     *
+     * @param input An input of one channel. One that leaves its length free runs over as many results
+     *        as there are, and one of a fixed length over one result at a time.
+     * @param settings What a result reads. Numbers the graph has already are taken as 1 to find how the outputs grow.
+     * @throws std::invalid_argument When the settings do not describe the graph, with the reason: an output does not
+     *         grow by the same extent for every result, state is carried and there is context, or state starts
+     *         from zero on every run and there is none.
+     */
+    void stream(Value input, Stream settings);
+
+    /**
      * @brief Append a step.
      * @param layer What the step does.
      * @param from Values it reads, in the order its layer names them.
@@ -288,6 +354,8 @@ public:
     [[nodiscard]] const std::vector<State>& fresh_states() const noexcept { return m_fresh; }
     /** @brief How many numbers each run is given. */
     [[nodiscard]] uint32_t number_count() const noexcept { return m_numbers; }
+    /** @brief The input that is a stream, if one was declared. */
+    [[nodiscard]] const std::optional<StreamedInput>& streamed() const noexcept { return m_streamed; }
     /** @brief What each input was declared as. */
     [[nodiscard]] const std::vector<Kakshya::TensorSpec>& input_specs() const noexcept { return m_input_specs; }
     [[nodiscard]] const std::vector<Value>& inputs() const noexcept { return m_inputs; }
@@ -303,6 +371,7 @@ private:
     std::vector<Step> m_steps;
     std::vector<Value> m_kept;
     std::vector<Value> m_outputs;
+    std::optional<StreamedInput> m_streamed;
     uint32_t m_values { 0 };
     uint32_t m_numbers { 0 };
 };
