@@ -81,6 +81,7 @@ struct InferencePlan {
     std::vector<Kakshya::TensorSpec> values; ///< Layout of each value, by its index
     std::vector<Place> places; ///< Place of each value, by its index
     std::vector<Step> steps; ///< One for each step of the graph
+    std::vector<std::vector<uint64_t>> states; ///< Shape of each state
     std::vector<uint32_t> order; ///< The steps in the order they run, group after group
     size_t scratch {}; ///< Floats the scratch buffer needs
 };
@@ -226,7 +227,7 @@ public:
         TensorKernels::Linear, TensorKernels::Lstm, TensorKernels::Gru, TensorKernels::Rnn, TensorKernels::Recall, TensorKernels::Normalize, TensorKernels::Softmax,
         TensorKernels::AttentionScores, TensorKernels::AttentionMix, TensorKernels::DeformAttention,
         TensorKernels::Add, TensorKernels::Combine, TensorKernels::Map, TensorKernels::Pad, TensorKernels::Reduce, TensorKernels::Scan, TensorKernels::Fourier, TensorKernels::Magnitude,
-        TensorKernels::MaxPool, TensorKernels::Pool, TensorKernels::PixelShuffle, TensorKernels::Resize, TensorKernels::GridSample, TensorKernels::Largest, TensorKernels::Sort, TensorKernels::Gather,
+        TensorKernels::MaxPool, TensorKernels::Pool, TensorKernels::PixelShuffle, TensorKernels::Resize, TensorKernels::GridSample, TensorKernels::Largest, TensorKernels::Sort, TensorKernels::Gather, TensorKernels::Scatter,
         TensorKernels::Constant, TensorKernels::Positions, TensorKernels::Lookup, TensorKernels::Columns, TensorKernels::Concat, TensorKernels::Slice,
         TensorKernels::Permute, TensorKernels::Reshape, Custom>;
 
@@ -291,7 +292,11 @@ public:
      */
     Weight part(Weight of, size_t first, std::vector<uint64_t> shape);
 
-    /** @brief State of this shape. */
+    /**
+     * @brief State of this shape.
+     *
+     * Extents of 0 ahead of the last two follow the input of the recurrent layer that keeps it. Only a Fresh state has those.
+     */
     State state(std::vector<uint64_t> shape, StateUse use = StateUse::Carried);
 
     /**

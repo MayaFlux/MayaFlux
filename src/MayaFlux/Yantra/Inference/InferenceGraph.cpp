@@ -596,6 +596,34 @@ namespace {
             return gives(std::move(how->shape), roles_of(values[0]));
         }
 
+        Answer operator()(const Scatter& layer)
+        {
+            using Portal::Graphics::KernelOp;
+            if (!given(3, 3, 0, 0) || !holds_axis(0, layer.axis)) {
+                return refused();
+            }
+            if (layer.op && *layer.op != KernelOp::Sum && *layer.op != KernelOp::Multiply && *layer.op != KernelOp::Max && *layer.op != KernelOp::Min) {
+                return refuse("joins by Sum, Multiply, Max or Min");
+            }
+            const auto& over = values[0].shape;
+            const auto& places = values[1].shape;
+            const auto& source = values[2].shape;
+            const auto at = static_cast<std::ptrdiff_t>(layer.axis);
+            const auto alike = [&](auto first, auto last) {
+                return std::equal(first, last, places.begin() + (first - over.begin())) || std::all_of(places.begin() + (first - over.begin()), places.begin() + (last - over.begin()), [](uint64_t extent) { return extent == 1; });
+            };
+            const bool lined = places.size() == over.size() && source.size() == over.size() && places[layer.axis] == source[layer.axis]
+                && std::equal(over.begin(), over.begin() + at, source.begin()) && std::equal(over.begin() + at + 1, over.end(), source.begin() + at + 1)
+                && alike(over.begin(), over.begin() + at) && alike(over.begin() + at + 1, over.end());
+            if (!lined) {
+                return refuse("writes a source along axis {} of {} at a place for each element or for each along the axis, and was given {} at {}",
+                    layer.axis, text(over), text(source), text(places));
+            }
+            auto answer = as_given(0);
+            answer->work = layer.op ? 0 : *values[0].element_count();
+            return answer;
+        }
+
         Answer operator()(const Columns& layer)
         {
             const size_t inputs = layer.period != 0 ? 2 : 1;
@@ -940,7 +968,7 @@ namespace {
     [[nodiscard]] bool works_in_place(const InferenceGraph::Layer& layer)
     {
         const auto* custom = std::get_if<InferenceGraph::Custom>(&layer);
-        return std::holds_alternative<Softmax>(layer) || (custom && custom->in_place);
+        return std::holds_alternative<Softmax>(layer) || std::holds_alternative<Scatter>(layer) || (custom && custom->in_place);
     }
 
     /** The scratch buffer while the steps are walked: what is taken now, in order of offset, and the most ever taken. */
@@ -1211,6 +1239,10 @@ InferenceGraph::Weight InferenceGraph::part(Weight of, size_t first, std::vector
 
 InferenceGraph::State InferenceGraph::state(std::vector<uint64_t> shape, StateUse use)
 {
+    const auto open = std::ranges::find(shape, 0U);
+    if (open != shape.end() && (use == StateUse::Carried || shape.end() - open < 3)) {
+        TensorKernels::detail::refuse("InferenceGraph: a state follows its input in the axes ahead of its last two, and only where every run starts it from zero");
+    }
     m_states.push_back(std::move(shape));
     const State made { static_cast<uint32_t>(m_states.size() - 1) };
     if (use == StateUse::Fresh) {
@@ -1459,6 +1491,7 @@ std::expected<InferencePlan, std::string> InferenceGraph::plan(std::span<const T
     plan.values.resize(m_values);
     plan.places.resize(m_values);
     plan.steps.resize(m_steps.size());
+    plan.states = m_states;
     for (uint32_t value = 0; value < m_values; ++value) {
         plan.places[value].root = value;
     }
@@ -1507,7 +1540,17 @@ std::expected<InferencePlan, std::string> InferenceGraph::plan(std::span<const T
             if (state.index >= m_states.size()) {
                 return refuse_step(std::format("keeps state {} of {}", state.index, m_states.size()));
             }
-            rules.states.push_back(m_states[state.index]);
+            auto& kept = plan.states[state.index];
+            const bool recurs = std::holds_alternative<Lstm>(step.layer) || std::holds_alternative<Gru>(step.layer) || std::holds_alternative<Rnn>(step.layer);
+            if (recurs && !rules.values.empty() && rules.values.front().rank() == kept.size()) {
+                for (size_t axis = 0; axis + 2 < kept.size(); ++axis) {
+                    kept[axis] = kept[axis] == 0 ? rules.values.front().shape[axis] : kept[axis];
+                }
+            }
+            if (std::ranges::contains(kept, 0U)) {
+                return refuse_step(std::format("reads state {} before a recurrent layer that gives it a size", state.index));
+            }
+            rules.states.push_back(kept);
         }
         for (const Number number : step.numbers) {
             if (number.index >= m_numbers) {

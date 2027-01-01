@@ -52,6 +52,8 @@ struct ExportedNode {
 struct ExportedExtent {
     uint64_t size {};
     bool free { false };
+    /** What the file calls an extent that depends on the values, such as how many are not zero. Its size is then 0. */
+    std::string by_values {};
 };
 
 /**

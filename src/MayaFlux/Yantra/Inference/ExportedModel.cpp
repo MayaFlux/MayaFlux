@@ -54,6 +54,11 @@ namespace {
         size_t storage {};
         std::string missing {};
         bool complex { false };
+        /**
+         * How many of the first axis there are, [1], where that depends on the values. The axis then has the most there can be,
+         * and what lies past the count means nothing until only_first() makes it one number.
+         */
+        std::shared_ptr<const Held> count {};
         /** A step made the value and only the next reader of this tensor reads it, so that reader may take the place of the step. */
         bool alone { false };
     };
@@ -275,9 +280,16 @@ namespace {
                 translate(node, problems);
             }
             if (problems.empty()) {
+                std::vector<std::shared_ptr<const Held>> counts;
                 for (const auto& name : m_program.outputs) {
                     try {
-                        const Held out = live(held(name));
+                        Held out;
+                        if (const auto some = counted_tensor(name)) {
+                            out = only_first(*some, 0.0F);
+                            counts.push_back(some->count);
+                        } else {
+                            out = live(held(name));
+                        }
                         const Extents shape = out.shape.empty() ? Extents { { .size = 1 } } : out.shape;
                         m_model.graph.output(shaped(arranged(out, counted(out.shape.size())), shape));
                     } catch (const Unsupported& why) {
@@ -285,6 +297,9 @@ namespace {
                     } catch (const Unavailable&) {
                         problems.push_back(std::format("output {} is something this reader does not keep", name));
                     }
+                }
+                for (const auto& count : counts) {
+                    m_model.graph.output(shaped(*count, { { .size = 1 } }));
                 }
             }
             if (!problems.empty()) {
@@ -353,7 +368,11 @@ namespace {
             }
             try {
                 Arguments arguments(node);
-                (this->*found->second)(node, arguments);
+                if (row_by_row().contains(node.target) && reads_counted(node)) {
+                    for_first(node, arguments, found->second);
+                } else {
+                    (this->*found->second)(node, arguments);
+                }
                 arguments.finish();
             } catch (const Unsupported& why) {
                 fail(why.what());
@@ -374,7 +393,17 @@ namespace {
             if (found == m_program.shapes.end()) {
                 throw Unsupported(std::format("the file gives no shape for {}", name));
             }
-            return found->second;
+            Extents shape = found->second;
+            for (auto& extent : shape) {
+                if (!extent.by_values.empty()) {
+                    const auto most = m_most.find(extent.by_values);
+                    if (most == m_most.end()) {
+                        throw Unsupported("a size of it depends on the values");
+                    }
+                    extent = most->second;
+                }
+            }
+            return shape;
         }
 
         [[nodiscard]] const Held& held(const std::string& name) const
@@ -388,6 +417,9 @@ namespace {
                     throw Unsupported(found->second.missing);
                 }
                 throw Unavailable {};
+            }
+            if (found->second.count) {
+                throw Unsupported("how many elements it is given depends on the values, which is not supported here");
             }
             if (found->second.complex) {
                 throw Unsupported("it is not supported on complex numbers; take their abs, angle, real or imag, or use view_as_real");
@@ -1056,6 +1088,10 @@ namespace {
 
         void size(const ExportedNode& node, Arguments& arguments)
         {
+            if (const auto* name = arguments.as<ExportedName>("self"); name && counted_tensor(name->name)) {
+                arguments.ignore({ "dim" });
+                return;
+            }
             const Held of = input(arguments, "self");
             m_sizes.insert_or_assign(node.results.at(0), Length { .of = of, .axis = axis_of(arguments.whole("dim", 0), of.shape.size()) });
         }
@@ -2368,7 +2404,7 @@ namespace {
 
         void check_only(const ExportedNode& /*node*/, Arguments& arguments)
         {
-            arguments.ignore({ "a", "tensor", "self", "size", "stride", "dtype", "device", "layout" });
+            arguments.ignore({ "a", "b", "tensor", "self", "assert_msg", "size", "stride", "dtype", "device", "layout" });
         }
 
         // ------------------------------------------------------------------
@@ -3006,8 +3042,44 @@ namespace {
         template <Portal::Graphics::KernelOp Op>
         void gather(const ExportedNode& node, Arguments& arguments) { reduce(node, arguments, Reduce { .op = Op }); }
 
+        /** A reduction of a tensor with a count, over its first axis: of what is there, and not of what lies past it. */
+        void reduce_first(const ExportedNode& node, Arguments& arguments, const Reduce& layer, const Held& some)
+        {
+            using Portal::Graphics::KernelOp;
+            arguments.ignore({ "dtype" });
+            if (node.results.size() > 1) {
+                throw Unsupported("where its result lies is not supported over a count that depends on the values");
+            }
+            const Order axes = axes_of(arguments, some);
+            constexpr float endless = std::numeric_limits<float>::infinity();
+            const bool over_rows = std::ranges::contains(axes, 0U);
+            const float empty = layer.op == KernelOp::Max ? -endless : (layer.op == KernelOp::Min ? endless : 0.0F);
+            Held out = over(only_first(some, over_rows ? empty : 0.0F), axes, over_rows && layer.mean ? Reduce {} : layer);
+            if (over_rows && layer.mean) {
+                double each = 1.0;
+                for (const size_t axis : axes) {
+                    if (axis != 0 && some.shape[axis].free) {
+                        throw Unsupported("it averages over an axis whose length may vary");
+                    }
+                    each *= axis == 0 ? 1.0 : static_cast<double>(some.shape[axis].size);
+                }
+                out = combined(out, mapped(*some.count, Map { .scale = static_cast<float>(each) }), Arithmetic::Divide);
+            }
+            out = dropped(std::move(out), axes, arguments);
+            if (!over_rows) {
+                out.count = some.count;
+            }
+            give(node, std::move(out));
+        }
+
         void reduce(const ExportedNode& node, Arguments& arguments, const Reduce& layer)
         {
+            if (const auto* name = arguments.as<ExportedName>("self")) {
+                if (const auto some = counted_tensor(name->name)) {
+                    reduce_first(node, arguments, layer, *some);
+                    return;
+                }
+            }
             const Held of = live(input(arguments, "self"));
             arguments.ignore({ "dtype" });
             const Order axes = axes_of(arguments, of);
@@ -3310,6 +3382,536 @@ namespace {
             give(node, made(picks, value, rows(places.shape)));
         }
 
+        // ------------------------------------------------------------------
+        // Writing by place, and what there is as many of as the values say
+        // ------------------------------------------------------------------
+
+        /** A tensor whose first axis has a count, without it, or nothing when it has none. */
+        [[nodiscard]] std::optional<Held> counted_tensor(const std::string& name) const
+        {
+            const auto found = m_held.find(name);
+            return found != m_held.end() && found->second.count ? std::optional(found->second) : std::nullopt;
+        }
+
+        [[nodiscard]] static std::vector<std::string> tensors_of(const ExportedNode& node)
+        {
+            std::vector<std::string> names;
+            for (const auto& [name, argument] : node.arguments) {
+                if (const auto* one = std::get_if<ExportedName>(&argument)) {
+                    names.push_back(one->name);
+                } else if (const auto* many = std::get_if<std::vector<ExportedName>>(&argument)) {
+                    std::ranges::transform(*many, std::back_inserter(names), &ExportedName::name);
+                }
+            }
+            return names;
+        }
+
+        [[nodiscard]] bool reads_counted(const ExportedNode& node) const
+        {
+            return std::ranges::any_of(tensors_of(node), [&](const std::string& name) { return counted_tensor(name).has_value(); });
+        }
+
+        /** Operators that give each row from the same row of their input, so that a count goes with the rows. */
+        [[nodiscard]] static const std::unordered_set<std::string_view>& row_by_row()
+        {
+            static const std::unordered_set<std::string_view> all {
+                "contiguous.default", "clone.default", "to.dtype", "to.device", "to.dtype_layout", "type_as.default",
+                "select.int", "slice.Tensor", "squeeze.dim", "squeeze.dims", "unsqueeze.default",
+                "relu.default", "sigmoid.default", "tanh.default", "gelu.default", "silu.default", "elu.default", "leaky_relu.default",
+                "softplus.default", "hardswish.default", "hardsigmoid.default", "relu6.default", "hardtanh.default", "selu.default",
+                "mish.default", "log_sigmoid.default", "log.default", "log1p.default", "log2.default", "log10.default", "exp.default", "sin.default", "cos.default",
+                "erf.default", "abs.default", "neg.default", "sqrt.default", "rsqrt.default", "square.default", "reciprocal.default", "pow.Tensor_Scalar",
+                "clamp.default", "clamp_min.default", "clamp_max.default", "add.Tensor", "sub.Tensor", "rsub.Scalar", "mul.Tensor", "div.Tensor",
+                "floor_divide.default", "floor_divide.Scalar", "remainder.Scalar", "maximum.default", "minimum.default",
+                "linear.default", "layer_norm.default", "softmax.int", "log_softmax.int",
+                "eq.Scalar", "ne.Scalar", "gt.Scalar", "ge.Scalar", "lt.Scalar", "le.Scalar"
+            };
+            return all;
+        }
+
+        /** Runs an operator on tensors that have a count as if they had none, and gives its result the count. */
+        void for_first(const ExportedNode& node, Arguments& arguments, Handler handler)
+        {
+            std::map<std::string, std::shared_ptr<const Held>> counts;
+            size_t rank = 0;
+            for (const auto& name : tensors_of(node)) {
+                if (const auto some = counted_tensor(name)) {
+                    counts.emplace(name, some->count);
+                    rank = std::max(rank, some->shape.size());
+                }
+            }
+            const auto with = [&](bool held_back) {
+                for (const auto& [name, count] : counts) {
+                    m_held.at(name).count = held_back ? nullptr : count;
+                }
+            };
+            std::vector<int64_t> axes;
+            if (const auto* found = arguments.find("dim"); found && std::holds_alternative<ExportedInt>(*found)) {
+                axes.push_back(arguments.whole("dim", 0));
+            } else if (found) {
+                axes = arguments.all("dim");
+            }
+            const auto ranked = static_cast<int64_t>(node.target == "unsqueeze.default" ? rank + 1 : rank);
+            const bool along_rows = std::ranges::any_of(axes, [&](int64_t axis) { return axis == 0 || axis == -ranked; });
+            if (along_rows || (rank == 1 && (node.target == "linear.default" || node.target == "layer_norm.default"))) {
+                throw Unsupported("it works along an axis of which there are as many as the values say");
+            }
+            const auto count = counts.begin()->second;
+            with(true);
+            try {
+                (this->*handler)(node, arguments);
+            } catch (...) {
+                with(false);
+                throw;
+            }
+            with(false);
+            m_held.at(node.results.at(0)).count = count;
+        }
+
+        /** What lies past the count made one number. */
+        [[nodiscard]] Held only_first(Held some, float past)
+        {
+            const auto count = std::exchange(some.count, nullptr);
+            Held beyond = combined(positions(some, 0), *count, Arithmetic::AtLeast);
+            while (beyond.shape.size() < some.shape.size()) {
+                beyond = with_unit_behind(std::move(beyond));
+            }
+            return combined(some, beyond, Arithmetic::Fill, past);
+        }
+
+        /** Remembers how long an axis is made that the file names after values. */
+        void name_most(const std::string& result, const Extent& most)
+        {
+            const auto found = m_program.shapes.find(result);
+            if (found != m_program.shapes.end() && !found->second.empty() && !found->second.front().by_values.empty()) {
+                m_most.insert_or_assign(found->second.front().by_values, most);
+            }
+        }
+
+        /** Elements of a source written by place along an axis of a tensor. All have as many axes, and places of 1 serve every line. */
+        [[nodiscard]] Held scattered(const Held& over, size_t axis, const Held& places, const Held& source, std::optional<Portal::Graphics::KernelOp> op)
+        {
+            const size_t rank = over.shape.size();
+            const auto rows = [&](const Extents& shape) { return Extents { joined(shape, 0, axis), shape[axis], joined(shape, axis + 1, rank) }; };
+            const auto laid = [&](const Held& of) { return shaped(arranged(of, counted(rank)), rows(of.shape)); };
+            const Value onto = laid(over);
+            const Value at = laid(places);
+            const Value values = laid(source);
+            Held out { .shape = over.shape, .order = counted(rank) };
+            return made(out, m_model.graph.add(Scatter { .axis = 1, .op = op }, { onto, at, values }), rows(over.shape));
+        }
+
+        /** The places, in order, at which one line of true and false is true, and how many there are. */
+        struct Found {
+            Held slots; ///< For each element the how manieth true one it is, or a place that names none
+            Held places; ///< [the most there can be]
+            std::shared_ptr<const Held> count;
+        };
+
+        [[nodiscard]] Found found_in(const Held& line)
+        {
+            const Held flags = live(line);
+            auto total = std::make_shared<Held>(reduced(flags, 0, Reduce {}));
+            const Held slots = combined(mapped(along(flags, 0, Scan { .axis = 1 }), Map { .shift = -1.0F }), opposite(flags), Arithmetic::Fill, -std::numeric_limits<float>::infinity());
+            const Held none = filled(flags, 0.0F);
+            return { .slots = slots, .places = scattered(none, 0, slots, live(positions(flags, 0)), std::nullopt), .count = std::move(total) };
+        }
+
+        /** The first axes of a tensor as one. Only the very first may vary in length. */
+        [[nodiscard]] Held with_rows(const Held& of, size_t axes)
+        {
+            const auto behind = of.shape.begin() + static_cast<std::ptrdiff_t>(axes);
+            if (std::any_of(of.shape.begin() + 1, behind, [](const Extent& extent) { return extent.free; })) {
+                throw Unsupported("it looks for values along an axis behind the first whose length may vary");
+            }
+            Extents shape { joined(of.shape, 0, axes) };
+            shape.insert(shape.end(), behind, of.shape.end());
+            return viewed(of, shape);
+        }
+
+        /** Where a tensor is not zero: one tensor for each axis, or one with a column for each. */
+        template <bool Apart>
+        void nonzero(const ExportedNode& node, Arguments& arguments)
+        {
+            const std::string_view name = arguments.find("self") ? "self" : "condition";
+            const Held of = input(arguments, name);
+            const size_t rank = of.shape.size();
+            if (rank == 0) {
+                throw Unsupported("its input has no axes");
+            }
+            const Held truths = is_truth(arguments.as<ExportedName>(name)->name) ? of : opposite(combined(of, known({}, { 0.0F }), Arithmetic::Equal));
+            const Found found = found_in(with_rows(truths, rank));
+            const auto number = [&](uint64_t value) { return known({ { .size = 1 } }, { static_cast<float>(value) }); };
+            std::vector<Held> columns;
+            for (size_t axis = 0; axis < rank; ++axis) {
+                Held at = found.places;
+                if (const uint64_t behind = joined(of.shape, axis + 1, rank).size; behind > 1) {
+                    at = combined(at, number(behind), Arithmetic::FloorDivide);
+                }
+                columns.push_back(axis == 0 ? at : combined(at, number(of.shape[axis].size), Arithmetic::Remainder));
+            }
+            const Extent most = found.places.shape[0];
+            if constexpr (Apart) {
+                for (size_t axis = 0; axis < rank; ++axis) {
+                    name_most(node.results.at(axis), most);
+                    columns[axis].count = found.count;
+                    give(node, std::move(columns[axis]), axis);
+                }
+            } else {
+                name_most(node.results.at(0), most);
+                std::ranges::for_each(columns, [](Held& column) { column = with_unit_behind(std::move(column)); });
+                Held out = rank == 1 ? columns.front() : joined_along(columns, 1);
+                out.count = found.count;
+                give(node, std::move(out));
+            }
+        }
+
+        /** The rows of a tensor where a mask over its first axes is true. */
+        void give_where(const ExportedNode& node, const Held& of, const Held& mask)
+        {
+            const size_t axes = mask.shape.size();
+            if (axes == 0 || axes > of.shape.size()) {
+                throw Unsupported("its mask does not fit what it picks from");
+            }
+            const Found found = found_in(with_rows(mask, axes));
+            Held out = picked(with_rows(of, axes), 0, found.places);
+            name_most(node.results.at(0), found.places.shape[0]);
+            out.count = found.count;
+            give(node, std::move(out));
+        }
+
+        void masked_select(const ExportedNode& node, Arguments& arguments)
+        {
+            const Held of = input(arguments, "self");
+            const Held mask = truth(arguments, "mask");
+            const size_t rank = std::max(of.shape.size(), mask.shape.size());
+            const Held a = widened(of, rank);
+            const Held b = widened(mask, rank);
+            Extents shape;
+            for (size_t axis = 0; axis < rank; ++axis) {
+                shape.push_back(is_unit(a.shape[axis]) ? b.shape[axis] : a.shape[axis]);
+            }
+            const auto as_wide = [&](const Held& one, const Held& other) {
+                return std::ranges::equal(one.shape, shape, same) ? one : combined(one, filled(other, 0.0F), Arithmetic::Add);
+            };
+            give_where(node, as_wide(a, b), as_wide(b, a));
+        }
+
+        /** Places given as numbers, as a mask, or as where a mask was true. */
+        void index_any(const ExportedNode& node, Arguments& arguments)
+        {
+            const auto* names = arguments.as<std::vector<ExportedName>>("indices");
+            std::vector<std::string> given;
+            if (names) {
+                std::ranges::transform(*names, std::back_inserter(given), &ExportedName::name);
+            }
+            const auto named = [](const std::string& name) { return !name.empty(); };
+            const auto at = std::ranges::find_if(given, named);
+            if (at != given.end() && is_truth(*at) && !counted_tensor(*at)) {
+                if (at != given.begin() || std::ranges::count_if(given, named) != 1) {
+                    throw Unsupported("it picks by a mask and more, or by one that does not begin at the first axis");
+                }
+                give_where(node, input(arguments, "self"), held(*at));
+                return;
+            }
+            const bool some = std::ranges::any_of(given, [&](const std::string& name) { return named(name) && counted_tensor(name); });
+            if (!some) {
+                index(node, arguments);
+                return;
+            }
+            if (!named(given.front()) || std::ranges::any_of(given, [&](const std::string& name) { return named(name) && (!counted_tensor(name) || counted_tensor(name)->shape.size() != 1); })) {
+                throw Unsupported("it picks by places of which there are as many as the values say, and not along the first axis");
+            }
+            for_first(node, arguments, &Translator::index);
+        }
+
+        void index_select_any(const ExportedNode& node, Arguments& arguments)
+        {
+            const auto* places = arguments.as<ExportedName>("index");
+            const auto some = places ? counted_tensor(places->name) : std::nullopt;
+            if (!some) {
+                index_select(node, arguments);
+                return;
+            }
+            const Held of = input(arguments, "self");
+            if (axis_of(arguments.whole("dim", 0), of.shape.size()) != 0) {
+                throw Unsupported("it picks by places of which there are as many as the values say, and not along the first axis");
+            }
+            Held line = *some;
+            line.count.reset();
+            Held out = picked(of, 0, line);
+            out.count = some->count;
+            give(node, std::move(out));
+        }
+
+        /** One place for each element of a source, where a tensor has more lines than there are places for. */
+        struct Lined {
+            Held places;
+            Held source;
+        };
+
+        /** Places and source as long as the tensor in every other axis, the rest of the places naming none. */
+        [[nodiscard]] Lined lined_up(const Held& over, size_t axis, Held places, Held source)
+        {
+            for (size_t other = 0; other < over.shape.size(); ++other) {
+                const Extent most = over.shape[other];
+                const Extent count = places.shape[other];
+                if (other == axis || same(most, count)) {
+                    continue;
+                }
+                if (most.free || count.free || count.size > most.size) {
+                    throw Unsupported("how many of the lines it has places for may vary");
+                }
+                const auto longer = [&](const Held& of, float value) {
+                    const Held from = live(of);
+                    auto [value_of, lies] = around(from, other);
+                    lies[1].size = most.size;
+                    Held out = made(from, m_model.graph.add(Pad { .axis = 1, .after = narrow(most.size - count.size), .value = value }, { value_of }), lies);
+                    out.shape[other] = most;
+                    return out;
+                };
+                places = longer(places, -std::numeric_limits<float>::infinity());
+                source = longer(source, 0.0F);
+            }
+            return { .places = std::move(places), .source = std::move(source) };
+        }
+
+        [[nodiscard]] static std::optional<Portal::Graphics::KernelOp> joined_by(const std::string& how)
+        {
+            using Portal::Graphics::KernelOp;
+            if (how == "add" || how == "sum" || how == "mean") {
+                return KernelOp::Sum;
+            }
+            if (how == "multiply" || how == "prod") {
+                return KernelOp::Multiply;
+            }
+            if (how == "amax" || how == "amin") {
+                return how == "amax" ? KernelOp::Max : KernelOp::Min;
+            }
+            throw Unsupported(std::format("it joins by {}, which is not supported", how));
+        }
+
+        /** scatter and its relatives: each element of a source, or one number, at a place of its own. */
+        template <bool Adds = false>
+        void scatter(const ExportedNode& node, Arguments& arguments)
+        {
+            using Portal::Graphics::KernelOp;
+            const Held onto = live(input(arguments, "self"));
+            const Held given = live(input(arguments, "index"));
+            const size_t rank = onto.shape.size();
+            const size_t axis = axis_of(arguments.whole("dim", 0), rank);
+            if (rank == 0 || given.shape.size() != rank) {
+                throw Unsupported("its places have another number of axes than what it writes over");
+            }
+            Held source;
+            if (names_tensor(arguments.find("src"))) {
+                source = live(input(arguments, "src"));
+                for (size_t other = 0; other < rank; ++other) {
+                    if (!same(source.shape[other], given.shape[other])) {
+                        if (source.shape[other].free || given.shape[other].free) {
+                            throw Unsupported("how much of its source it writes may vary");
+                        }
+                        source = cut(source, other, 0, given.shape[other].size);
+                    }
+                }
+            } else {
+                source = filled(given, static_cast<float>(arguments.number("value", 0.0)));
+            }
+            const auto* how = arguments.as<std::string>("reduce");
+            const bool includes = arguments.flag("include_self", true);
+            const auto op = Adds ? std::optional(KernelOp::Sum) : (how ? joined_by(*how) : std::nullopt);
+            const bool averages = how && *how == "mean";
+            const auto [places, values] = lined_up(onto, axis, given, source);
+            if (includes && !averages) {
+                give(node, scattered(onto, axis, places, values, op));
+                return;
+            }
+
+            const Held none = filled(onto, 0.0F);
+            const Held touched = scattered(none, axis, places, filled(values, 1.0F), KernelOp::Sum);
+            constexpr float endless = std::numeric_limits<float>::infinity();
+            const float neutral = op == KernelOp::Sum ? 0.0F : (op == KernelOp::Multiply ? 1.0F : (op == KernelOp::Max ? -endless : endless));
+            const Held start = includes ? onto : combined(onto, touched, Arithmetic::Fill, neutral);
+            Held out = scattered(start, axis, places, values, op);
+            if (averages) {
+                const Held count = includes ? mapped(touched, Map { .shift = 1.0F }) : combined(touched, known({}, { 1.0F }), Arithmetic::Larger);
+                out = combined(out, count, Arithmetic::Divide);
+            }
+            give(node, std::move(out));
+        }
+
+        /** Whole lines written at places of one axis: index_add, index_copy and index_fill. */
+        template <bool Adds>
+        void index_lines(const ExportedNode& node, Arguments& arguments)
+        {
+            const Held onto = live(input(arguments, "self"));
+            const size_t rank = onto.shape.size();
+            const size_t axis = axis_of(arguments.whole("dim", 0), rank);
+            Held places = input(arguments, "index");
+            places = places.shape.empty() ? with_unit(std::move(places), 0) : places;
+            if (rank == 0 || places.shape.size() != 1) {
+                throw Unsupported("its places are not of one axis");
+            }
+            for (size_t other = 0; other < axis; ++other) {
+                places = with_unit(std::move(places), 0);
+            }
+            while (places.shape.size() < rank) {
+                places = with_unit_behind(std::move(places));
+            }
+            Held source;
+            if (names_tensor(arguments.find("source"))) {
+                source = mapped(input(arguments, "source"), Map { .scale = static_cast<float>(Adds ? arguments.number("alpha", 1.0) : 1.0) });
+            } else {
+                const float value = names_tensor(arguments.find("value")) ? known_values(input(arguments, "value")).at(0) : static_cast<float>(arguments.number("value", 0.0));
+                source = filled(picked(onto, axis, line_at(places, axis)), value);
+            }
+            give(node, scattered(onto, axis, places, source, Adds ? std::optional(Portal::Graphics::KernelOp::Sum) : std::nullopt));
+        }
+
+        /** Places lined up with the axes of a tensor, as one line again. */
+        [[nodiscard]] Held line_at(const Held& places, size_t axis)
+        {
+            Held line = places;
+            for (size_t at = places.shape.size(); at-- > 0;) {
+                line = at == axis ? line : without(std::move(line), at);
+            }
+            return line;
+        }
+
+        /** index_put: values at places given for some axes, or where a mask is true. */
+        void index_put(const ExportedNode& node, Arguments& arguments)
+        {
+            using Portal::Graphics::KernelOp;
+            const Held onto = live(input(arguments, "self"));
+            const auto op = arguments.flag("accumulate", false) ? std::optional(KernelOp::Sum) : std::nullopt;
+            const auto* names = arguments.as<std::vector<ExportedName>>("indices");
+            const auto* values_name = arguments.as<ExportedName>("values");
+            std::vector<size_t> axes;
+            for (size_t axis = 0; names && axis < names->size(); ++axis) {
+                if (!(*names)[axis].name.empty()) {
+                    axes.push_back(axis);
+                }
+            }
+            if (axes.empty() || !values_name) {
+                throw Unsupported("it names no places");
+            }
+
+            if (is_truth((*names)[axes.front()].name)) {
+                if (axes.size() > 1 || axes.front() != 0) {
+                    throw Unsupported("it writes by a mask and more, or by one that does not begin at the first axis");
+                }
+                Held mask = held((*names)[0].name);
+                const size_t covers = mask.shape.size();
+                const auto some = counted_tensor(values_name->name);
+                Held values = some ? *some : input(arguments, "values");
+                values.count.reset();
+                Held written;
+                if (some || values.shape.size() == onto.shape.size() - covers + 1) {
+                    const Held slots = found_in(with_rows(mask, covers)).slots;
+                    written = viewed(picked(values, 0, combined(slots, known({}, { 0.0F }), Arithmetic::Larger)), onto.shape);
+                } else {
+                    written = std::move(values);
+                }
+                while (mask.shape.size() < onto.shape.size()) {
+                    mask = with_unit_behind(std::move(mask));
+                }
+                give(node, op ? combined(onto, combined(written, opposite(mask), Arithmetic::Fill), Arithmetic::Add) : chosen(mask, written, onto));
+                return;
+            }
+
+            Order order = Order(axes.begin(), axes.end());
+            for (size_t axis = 0; axis < onto.shape.size(); ++axis) {
+                if (!std::ranges::contains(axes, axis)) {
+                    order.push_back(axis);
+                }
+            }
+            size_t rank = 0;
+            std::ranges::for_each(axes, [&](size_t axis) { rank = std::max(rank, held((*names)[axis].name).shape.size()); });
+            std::optional<Held> place;
+            uint64_t limit = 1;
+            for (const size_t axis : axes) {
+                const Extent extent = onto.shape[axis];
+                Held one = widened(held((*names)[axis].name), rank);
+                if (extent.free && axis != axes.front()) {
+                    throw Unsupported("it writes along two axes at once, of which one behind the first may vary in length");
+                }
+                if (axes.size() > 1 && !extent.free) {
+                    one = combined(one, known(Extents(rank, Extent { .size = 1 }), { static_cast<float>(extent.size) }), Arithmetic::Remainder);
+                }
+                place = place ? combined(mapped(*place, Map { .scale = static_cast<float>(extent.size) }), one, Arithmetic::Add) : one;
+                limit *= extent.size;
+            }
+            const Extents wanted = place->shape;
+            const Held turned = moved(onto, order);
+            const auto named_axes = static_cast<std::ptrdiff_t>(axes.size());
+            const Extents rest(turned.shape.begin() + named_axes, turned.shape.end());
+            const auto with_rest = [&](Extents first) {
+                first.insert(first.end(), rest.begin(), rest.end());
+                return first;
+            };
+
+            const bool together = axes.back() - axes.front() + 1 == axes.size();
+            const size_t ahead = together ? axes.front() : 0;
+            Extents lies(rest.begin(), rest.begin() + static_cast<std::ptrdiff_t>(ahead));
+            lies.insert(lies.end(), wanted.begin(), wanted.end());
+            lies.insert(lies.end(), rest.begin() + static_cast<std::ptrdiff_t>(ahead), rest.end());
+            Held values = spread(widened(input(arguments, "values"), lies.size()), lies);
+            Order first(rank);
+            std::iota(first.begin(), first.end(), ahead);
+            for (size_t axis = 0; axis < lies.size(); ++axis) {
+                if (axis < ahead || axis >= ahead + rank) {
+                    first.push_back(axis);
+                }
+            }
+            const Extent written = joined(wanted, 0, wanted.size());
+            const Held source = viewed(moved(live(values), first), with_rest({ written }));
+            Held line = viewed(live(*place), Extents { written });
+            while (line.shape.size() < rest.size() + 1) {
+                line = with_unit_behind(std::move(line));
+            }
+            const Extent rows { .size = limit, .free = onto.shape[axes.front()].free };
+            Held out = scattered(viewed(turned, with_rest({ rows })), 0, line, source, op);
+            out = viewed(std::move(out), turned.shape);
+            Order back(order.size());
+            for (size_t i = 0; i < order.size(); ++i) {
+                back[order[i]] = i;
+            }
+            give(node, moved(std::move(out), back));
+        }
+
+        void one_hot(const ExportedNode& node, Arguments& arguments)
+        {
+            const auto classes = arguments.whole("num_classes", -1);
+            if (classes < 1) {
+                throw Unsupported("how many classes it has depends on the values");
+            }
+            std::vector<float> each(static_cast<size_t>(classes));
+            std::iota(each.begin(), each.end(), 0.0F);
+            const Held of = with_unit_behind(live(input(arguments, "self")));
+            give(node, combined(of, known({ { .size = each.size() } }, each), Arithmetic::Equal));
+        }
+
+        void like(const ExportedNode& node, Arguments& arguments, float value)
+        {
+            arguments.ignore({ "dtype", "layout", "device", "pin_memory", "memory_format" });
+            const Held of = input(arguments, "self");
+            give(node, filled(of, value));
+        }
+
+        /** One number under the shape of a tensor, whatever that holds. */
+        [[nodiscard]] Held filled(const Held& of, float value)
+        {
+            if (std::ranges::any_of(of.shape, &Extent::free)) {
+                return mapped(live(of), Map { .function = Activation::Clamp, .first = value, .second = value });
+            }
+            return live(known(of.shape, std::vector<float>(joined(of.shape, 0, of.shape.size()).size, value)));
+        }
+
+        template <int Value>
+        void like_of(const ExportedNode& node, Arguments& arguments) { like(node, arguments, static_cast<float>(Value)); }
+
+        void full_like(const ExportedNode& node, Arguments& arguments) { like(node, arguments, static_cast<float>(arguments.number("fill_value", 0.0))); }
+
         void index_select(const ExportedNode& node, Arguments& arguments)
         {
             const Held of = input(arguments, "self");
@@ -3361,14 +3963,14 @@ namespace {
             for (size_t i = 0; i < axes.size(); ++i) {
                 const Extent extent = of.shape[axes[i]];
                 Held one = widened(held(places[i].name), rank);
-                if (axes.size() > 1) {
-                    if (extent.free) {
-                        throw Unsupported("it picks along two axes at once, of which one may vary in length");
-                    }
+                if (extent.free && i > 0) {
+                    throw Unsupported("it picks along two axes at once, of which one behind the first may vary in length");
+                }
+                if (axes.size() > 1 && !extent.free) {
                     one = combined(one, known(Extents(rank, Extent { .size = 1 }), { static_cast<float>(extent.size) }), Arithmetic::Remainder);
                 }
                 place = place ? combined(mapped(*place, Map { .scale = static_cast<float>(extent.size) }), one, Arithmetic::Add) : one;
-                limit = { .size = limit.size * extent.size, .free = extent.free };
+                limit = { .size = limit.size * extent.size, .free = limit.free || extent.free };
             }
 
             const size_t first = axes.front();
@@ -4031,10 +4633,14 @@ namespace {
                 throw Unsupported("its weights are of a kind that is not supported");
             }
             const size_t time = arguments.flag("batch_first", false) ? 1 : 0;
-            if (of.shape.size() != 3 || of.shape[1 - time].free) {
-                throw Unsupported("how many sequences it runs may vary");
+            if (of.shape.size() != 3) {
+                throw Unsupported("its input has no batch axis");
+            }
+            if (of.shape[1 - time].free && m_state == InferenceGraph::StateUse::Carried) {
+                throw Unsupported("how many sequences it runs may vary, so no state can be carried from run to run");
             }
             const Extent batch = of.shape[1 - time];
+            const bool varies = batch.free;
             const Extent steps = of.shape[time];
             const Order order { 1 - time, time, 2 };
 
@@ -4080,7 +4686,7 @@ namespace {
                     if (!from_zero) {
                         from.push_back(start_of(starts, index, batch, hidden));
                     }
-                    states.push_back(m_model.graph.state({ batch.size, kept, hidden }, from_zero ? m_state : InferenceGraph::StateUse::Carried));
+                    states.push_back(m_model.graph.state({ varies ? 0 : batch.size, kept, hidden }, varies ? InferenceGraph::StateUse::Fresh : (from_zero ? m_state : InferenceGraph::StateUse::Carried)));
                     Cell cell { .hidden = narrow(hidden), .width = narrow(sizes.at(1)), .reverse = way == 1 };
                     if constexpr (is_plain) {
                         cell.relu = Rectified;
@@ -4367,8 +4973,40 @@ namespace {
                 { "argsort.default", &T::sort<true> },
                 { "argsort.stable", &T::sort<true> },
                 { "gather.default", &T::gather_places },
-                { "index_select.default", &T::index_select },
-                { "index.Tensor", &T::index },
+                { "index_select.default", &T::index_select_any },
+                { "index.Tensor", &T::index_any },
+                { "masked_select.default", &T::masked_select },
+                { "nonzero.default", &T::nonzero<false> },
+                { "nonzero_numpy.default", &T::nonzero<true> },
+                { "where.default", &T::nonzero<true> },
+                { "scatter.src", &T::scatter<> },
+                { "scatter_.src", &T::in_place<&T::scatter<>> },
+                { "scatter.value", &T::scatter<> },
+                { "scatter_.value", &T::in_place<&T::scatter<>> },
+                { "scatter.reduce", &T::scatter<> },
+                { "scatter.value_reduce", &T::scatter<> },
+                { "scatter_add.default", &T::scatter<true> },
+                { "scatter_add_.default", &T::in_place<&T::scatter<true>> },
+                { "scatter_reduce.two", &T::scatter<> },
+                { "scatter_reduce_.two", &T::in_place<&T::scatter<>> },
+                { "index_add.default", &T::index_lines<true> },
+                { "index_add_.default", &T::in_place<&T::index_lines<true>> },
+                { "index_copy.default", &T::index_lines<false> },
+                { "index_copy_.default", &T::in_place<&T::index_lines<false>> },
+                { "index_fill.int_Scalar", &T::index_lines<false> },
+                { "index_fill.int_Tensor", &T::index_lines<false> },
+                { "index_fill_.int_Scalar", &T::in_place<&T::index_lines<false>> },
+                { "index_put.default", &T::index_put },
+                { "index_put_.default", &T::in_place<&T::index_put> },
+                { "one_hot.default", &T::one_hot },
+                { "zeros_like.default", &T::like_of<0> },
+                { "ones_like.default", &T::like_of<1> },
+                { "full_like.default", &T::full_like },
+                { "_operator.ge", &T::check_only },
+                { "_operator.le", &T::check_only },
+                { "_operator.gt", &T::check_only },
+                { "_operator.lt", &T::check_only },
+                { "_assert_scalar.default", &T::check_only },
                 { "repeat.default", &T::repeat },
                 { "tile.default", &T::repeat },
                 { "repeat_interleave.self_int", &T::repeat_each },
@@ -4454,6 +5092,8 @@ namespace {
         ExportedModel m_model;
         std::unordered_map<std::string, Held> m_held;
         std::unordered_map<std::string, Length> m_sizes;
+        /** The most there can be of what the file names after values. */
+        std::unordered_map<std::string, Extent> m_most;
         std::unordered_map<std::string, Weight> m_weights;
         /** How often each tensor is read, by a step or as a result. */
         std::unordered_map<std::string, size_t> m_uses;

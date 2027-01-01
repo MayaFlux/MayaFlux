@@ -801,6 +801,24 @@ struct Gather {
     uint32_t axis {};
 };
 
+/**
+ * @struct Scatter
+ * @brief Elements written by place along one axis of a first value, the way back from a Gather.
+ *
+ * Takes the value written over, whole numbers, and a source whose extents are those of the value but along the
+ * axis. There is one place for each element of the source, or an extent of 1 in all axes ahead of
+ * the axis, or in all behind it, where one list serves every line. A negative place counts from the end, and one
+ * that names none writes nothing.
+ *
+ * Of elements with one place the last along the axis is written. With op they are joined with each other and with what
+ * was there, by Sum, Multiply, Max or Min. The order a sum is taken in is not fixed, so its last bits may differ from
+ * run to run.
+ */
+struct Scatter {
+    uint32_t axis {};
+    std::optional<Portal::Graphics::KernelOp> op {};
+};
+
 /** @brief How a Gather walks its two values. */
 struct Picking {
     std::vector<uint64_t> shape; ///< Shape of the result

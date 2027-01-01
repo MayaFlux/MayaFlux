@@ -1,0 +1,97 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer SourceRef {
+    float v[];
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer WordRef {
+    uint v[];
+};
+
+layout(push_constant) uniform PC {
+    SourceRef src;
+    SourceRef places;
+    WordRef dst;
+    WordRef owner;
+    uint outer;
+    uint extent;
+    uint inner;
+    uint count;
+    uint mode;
+    uint flags;
+} pc;
+
+const uint MODE_CLEAR = 0u;
+const uint MODE_CLAIM = 1u;
+const uint MODE_TAKE = 2u;
+const uint MODE_SUM = 3u;
+const uint MODE_MULTIPLY = 4u;
+const uint MODE_MAX = 5u;
+const uint FLAG_OUTER = 1u;
+const uint FLAG_INNER = 2u;
+
+float joined(float a, float b)
+{
+    if (pc.mode == MODE_SUM)
+        return a + b;
+    if (pc.mode == MODE_MULTIPLY)
+        return a * b;
+    return pc.mode == MODE_MAX ? max(a, b) : min(a, b);
+}
+
+/**
+ * @brief Writes [outer, count, inner] by place into [outer, extent, inner].
+ *
+ * A place is a whole number along the middle axis, counted from the end when
+ * negative, and one that names none writes nothing. There is one for each element,
+ * or one for every outer or inner index without FLAG_OUTER or FLAG_INNER.
+ *
+ * Of elements with one place the last wins: CLEAR zeroes owner, which has a word for each
+ * element of dst, CLAIM leaves the largest index along the axis there, plus 1, and TAKE
+ * copies that element. The other modes join each element with what is in dst.
+ */
+void main()
+{
+    const uint idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+    if (pc.mode == MODE_CLEAR || pc.mode == MODE_TAKE) {
+        if (idx >= pc.outer * pc.extent * pc.inner)
+            return;
+        if (pc.mode == MODE_CLEAR) {
+            pc.owner.v[idx] = 0u;
+            return;
+        }
+        const uint from = pc.owner.v[idx];
+        if (from != 0u)
+            pc.dst.v[idx] = floatBitsToUint(pc.src.v[(idx / (pc.extent * pc.inner) * pc.count + from - 1u) * pc.inner + idx % pc.inner]);
+        return;
+    }
+
+    if (idx >= pc.outer * pc.count * pc.inner)
+        return;
+    const uint i = idx % pc.inner;
+    const uint k = idx / pc.inner % pc.count;
+    const uint o = idx / (pc.inner * pc.count);
+    const bool each = (pc.flags & FLAG_INNER) != 0u;
+    float place = pc.places.v[(((pc.flags & FLAG_OUTER) != 0u ? o * pc.count : 0u) + k) * (each ? pc.inner : 1u) + (each ? i : 0u)];
+    place = place < 0.0 ? place + float(pc.extent) : place;
+    if (!(place >= 0.0 && place < float(pc.extent)))
+        return;
+    const uint at = (o * pc.extent + uint(place)) * pc.inner + i;
+    if (pc.mode == MODE_CLAIM) {
+        atomicMax(pc.owner.v[at], k + 1u);
+        return;
+    }
+    uint held = pc.dst.v[at];
+    for (;;) {
+        const uint next = floatBitsToUint(joined(uintBitsToFloat(held), pc.src.v[idx]));
+        if (next == held)
+            return;
+        const uint seen = atomicCompSwap(pc.dst.v[at], held, next);
+        if (seen == held)
+            return;
+        held = seen;
+    }
+}

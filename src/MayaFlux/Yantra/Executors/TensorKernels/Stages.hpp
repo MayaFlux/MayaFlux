@@ -732,6 +732,45 @@ template <typename Cell>
 }
 
 /**
+ * @brief The dispatches of a Scatter of [outer, count, inner] into [outer, extent, inner].
+ * @param places Device address of a place for each element, or for each index along the axis.
+ * @param outer_places Whether the places differ between outer indices.
+ * @param inner_places Whether they differ between inner ones.
+ * @param work Device address of as many words as dst has, for the last of equal places. Not read with an op.
+ * @throws std::invalid_argument When an extent is 0 or the op is not Sum, Multiply, Max or Min.
+ */
+[[nodiscard]] inline std::vector<DependencyStage> scatter_stages(std::optional<Portal::Graphics::KernelOp> op, uint64_t src, uint64_t places,
+    uint64_t work, uint64_t dst, uint32_t outer, uint32_t extent, uint32_t inner, uint32_t count, bool outer_places, bool inner_places)
+{
+    using Portal::Graphics::KernelOp;
+    if (outer == 0 || extent == 0 || inner == 0 || count == 0) {
+        detail::refuse("Scatter needs values, places and something to write over");
+    }
+    const auto run = [&](uint32_t mode, size_t over) {
+        const ScatterPC pc { .src = src, .places = places, .dst = dst, .owner = work, .outer = outer, .extent = extent, .inner = inner, .count = count,
+            .mode = mode, .flags = (outer_places ? 1U : 0U) | (inner_places ? 2U : 0U) };
+        return detail::make_grid_stage(scatter_shader, pc, over);
+    };
+    const size_t whole = size_t { outer } * extent * inner;
+    const size_t written = size_t { outer } * count * inner;
+    if (!op) {
+        return { run(0, whole), run(1, written), run(2, whole) };
+    }
+    switch (*op) {
+    case KernelOp::Sum:
+        return { run(3, written) };
+    case KernelOp::Multiply:
+        return { run(4, written) };
+    case KernelOp::Max:
+        return { run(5, written) };
+    case KernelOp::Min:
+        return { run(6, written) };
+    default:
+        detail::refuse("Scatter joins by Sum, Multiply, Max or Min");
+    }
+}
+
+/**
  * @brief The dispatches of a Fourier over [outer, extent, inner], or [outer, extent, inner, 2] for the way back.
  *
  * One of nn_fourier where a workgroup holds a line, and otherwise a pass of nn_fourier_pass for each power of two.

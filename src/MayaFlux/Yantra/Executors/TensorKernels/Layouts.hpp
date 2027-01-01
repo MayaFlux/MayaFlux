@@ -70,6 +70,7 @@ inline constexpr const char* pad_shader = "nn_pad.comp.spv";
 inline constexpr const char* scan_shader = "nn_scan.comp.spv";
 inline constexpr const char* sort_shader = "nn_sort.comp.spv";
 inline constexpr const char* gather_shader = "nn_gather.comp.spv";
+inline constexpr const char* scatter_shader = "nn_scatter.comp.spv";
 inline constexpr const char* fourier_shader = "nn_fourier.comp.spv";
 inline constexpr const char* fourier_pass_shader = "nn_fourier_pass.comp.spv";
 inline constexpr const char* conv3d_shader = "nn_conv3d.comp.spv";
@@ -377,6 +378,20 @@ struct GatherPC {
     uint32_t limit;
     uint32_t count;
     uint32_t reserved;
+};
+
+/** @brief Push constants of nn_scatter. */
+struct ScatterPC {
+    uint64_t src;
+    uint64_t places;
+    uint64_t dst;
+    uint64_t owner;
+    uint32_t outer;
+    uint32_t extent;
+    uint32_t inner;
+    uint32_t count;
+    uint32_t mode;
+    uint32_t flags;
 };
 
 /** @brief Push constants of nn_fourier. Flags: bit 0 the way back, bit 1 complex values both ways. */
@@ -733,6 +748,7 @@ static_assert(sizeof(ConvTransposePC) == 128);
 static_assert(sizeof(ScanPC) == 48);
 static_assert(sizeof(SortPC) == 56);
 static_assert(sizeof(GatherPC) == 88);
+static_assert(sizeof(ScatterPC) == 56);
 static_assert(sizeof(FourierPC) == 40);
 static_assert(sizeof(FourierPassPC) == 56);
 static_assert(sizeof(Conv3dPC) == 128);

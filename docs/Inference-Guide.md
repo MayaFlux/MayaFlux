@@ -271,6 +271,17 @@ The graph keeps the memory, so the head outlives the backbone. `TrackOnModel` ta
 | Pooling and size | `max_pool` and `avg_pool` in one, two and three dimensions, `adaptive_avg_pool` to 1, and `interpolate` to any size or by any factor: `linear`, `bilinear`, `trilinear`, `bicubic` and `nearest`, with `align_corners` or without. An axis whose length varies is resized by whole factors. `grid_sample` of planes, `bilinear`, `bicubic` and `nearest`, and of volumes by the first and the last, with every edge |
 | Padding | `pad` with a number, `reflect`, `replicate` and `circular`, over any axes |
 | Shape | `view`, `reshape`, `flatten`, `transpose`, `t`, `permute`, `squeeze`, `unsqueeze`, `expand`, `expand_as`, `cat`, `stack`, `meshgrid`, `chunk`, `split`, `repeat`, `tile`, `repeat_interleave`, `flip`, `roll`, slices with any step and single indices, from the start or from the end, and picking by place with `index_select`, `gather` and a tensor as an index |
+| Writing by place | `scatter`, `scatter_add`, `scatter_reduce`, `index_add`, `index_copy`, `index_fill`, `index_put` and assignment to a tensor or a mask as an index, in place or not, and `one_hot`. Of two values for one place the last is written, and they add up where you ask for it |
+| As many as the values say | `nonzero`, `where` with a mask alone, `masked_select` and a mask as an index, over an input whose first axis may vary. See below |
+
+**Results whose size depends on the values.** How many elements a mask picks is known only once it has run, and memory is laid out before. Such a result has room for the most there can be, with zeros behind what is there, and how many there are is an output of its own:
+
+```python
+def forward(self, x):
+    return torch.nonzero(x > 0.5), x[x > 0.5]
+```
+
+This model has four outputs: the places, the values, and then the count of each, in the order of the results they belong to. Inside the model, functions of each element, dense layers, normalisation and softmax over the rows keep the count, and `sum`, `mean`, `amax` and `amin` read only what is there. Anything else that would read the room behind, such as `sort`, is refused.
 
 Inputs are float32 or whole numbers, such as tokens. Everything runs in float32, so a whole number is exact up to 16777216, and weights of another element type are converted.
 
@@ -617,6 +628,7 @@ All are in `Yantra::TensorKernels`, and their fields are described in `Yantra/In
 | `Largest` | `[..., extent]` | | `[..., keep]`, the largest values along the last axis or where they lie |
 | `Sort` | any | | the same shape, each line along an axis in order, or with `places` where each value was. Equal values keep their order, and what is not a number comes last, or first when `descending` |
 | `Gather` | any, and places with as many axes | | the elements those places name along an axis. An extent of 1 among the places serves every line, and a negative place counts from the end |
+| `Scatter` | a value, places as for `Gather`, and a source `[..., places, ...]`. Written along `axis`, or joined by `op` with what is there | | the shape of the first |
 | `Concat`, `Slice` | any | | joined along an axis, or a run of one. Given a second value, a `Slice` is as long as that value is along `like`. It counts from the end with `from_end`, and leaves some there with `leave`. One or two numbers say where it begins and how many it takes at each run |
 | `Constant` | none | one | the weight, as a value |
 | `Lookup` | whole numbers of any shape | `[rows, width]` | `[width, ...]`, the row each number picks. One that names no row gives values that are not a number |

@@ -343,6 +343,17 @@ namespace {
             out.push_back(gather_stage(*pick_shapes(shape(0), shape(1), layer.axis), from[0], from[1], to));
         }
 
+        void operator()(const Scatter& layer) const
+        {
+            const auto [outer, extent, inner] = around(layer.axis);
+            if (copies_input) {
+                copy(from[0], to, outer * extent * inner);
+            }
+            const Shape& places = shape(1);
+            all(scatter_stages(layer.op, from[2], from[1], work, to, outer, extent, inner, narrow(shape(2)[layer.axis]),
+                product(places, 0, layer.axis) == outer, product(places, layer.axis + 1, places.size()) == inner));
+        }
+
         void operator()(const Columns& layer) const
         {
             out.push_back(columns_stage(layer, from[0], to, from.size() > 1 ? from[1] : 0));
@@ -504,6 +515,9 @@ InferenceExecutionContext::InferenceExecutionContext(
     for (size_t i = 0; i < m_graph.states().size(); ++i) {
         const auto& shape = m_graph.states()[i];
         const uint64_t count = TensorKernels::detail::element_count(shape);
+        if (std::ranges::contains(shape, 0U) && shape.back() != 0) {
+            continue;
+        }
         if (count == 0) {
             fail<std::invalid_argument>(std::source_location::current(), "state {} has the shape {}, which holds nothing",
                 i, TensorKernels::detail::shape_text(shape));
@@ -911,6 +925,11 @@ void InferenceExecutionContext::ensure_memory()
     if (m_plan->scratch > 0) {
         ensure_shared_buffer(ScratchSet, 0, m_plan->scratch, k_float, BufferUsageHint::COMPUTE);
     }
+    for (size_t i = 0; i < m_plan->states.size(); ++i) {
+        if (std::ranges::contains(m_graph.states()[i], 0U)) {
+            ensure_shared_buffer(StateSet, i, TensorKernels::detail::element_count(m_plan->states[i]), k_float, BufferUsageHint::COMPUTE);
+        }
+    }
     const auto own = [&](InferenceGraph::Value value, BufferUsageHint hint) {
         const auto& place = m_plan->places[value.index];
         if (place.home == InferencePlan::Home::Own) {
@@ -1061,7 +1080,9 @@ void InferenceExecutionContext::reset_state()
 void InferenceExecutionContext::zero_states()
 {
     for (size_t i = 0; i < m_graph.states().size(); ++i) {
-        fill_shared(StateSet, i, 0U);
+        if (!std::ranges::contains(m_graph.states()[i], 0U)) {
+            fill_shared(StateSet, i, 0U);
+        }
     }
 }
 

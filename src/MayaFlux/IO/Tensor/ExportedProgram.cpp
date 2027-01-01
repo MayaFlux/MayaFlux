@@ -63,11 +63,14 @@ namespace {
     ExportedExtent extent_of(const Json& value)
     {
         const auto [kind, held] = choice(value);
+        if (kind == "as_expr" && held->at("hint").is_null()) {
+            return { .size = 0, .free = true, .by_values = held->at("expr_str").get<std::string>() };
+        }
         const int64_t size = kind == "as_int" ? held->get<int64_t>() : held->at("hint").at("as_int").get<int64_t>();
         if (size < 0) {
             throw Malformed("a tensor has a negative extent");
         }
-        return { .size = static_cast<uint64_t>(size), .free = kind == "as_expr" };
+        return { .size = static_cast<uint64_t>(size), .free = kind == "as_expr", .by_values = {} };
     }
 
     int64_t fixed_int(const Json& value)
