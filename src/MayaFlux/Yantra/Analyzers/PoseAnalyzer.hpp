@@ -5,7 +5,7 @@
 #include "MayaFlux/Kinesis/Vision/PoseFollow.hpp"
 #include "MayaFlux/Kinesis/Vision/VisionInsight.hpp"
 #include "MayaFlux/Yantra/Executors/TextureExecutionContext.hpp"
-#include "MayaFlux/Yantra/Executors/Vision/VitPoseModel.hpp"
+#include "MayaFlux/Yantra/Inference/Models/VitPoseModel.hpp"
 
 /**
  * @file PoseAnalyzer.hpp

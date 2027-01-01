@@ -1,5 +1,7 @@
 #include "HubertPhonemeModel.hpp"
 
+#include "ModelRun.hpp"
+
 #include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Yantra/Executors/InferenceExecutionContext.hpp"
 
@@ -208,23 +210,16 @@ namespace {
 }
 
 struct HubertPhonemeModel::Impl {
+    ModelRun outstanding;
     HubertGraph network;
     InferenceExecutionContext context;
     size_t resident { 0 };
-    std::optional<size_t> outstanding;
 
     Impl(const Kakshya::TensorSet& weights, std::shared_ptr<GpuDispatchRecorder> shared)
-        : network(make_graph(weights))
-        , context(network.graph, weights, std::move(shared))
+        : outstanding("HubertPhonemeModel", std::move(shared))
+        , network(make_graph(weights))
+        , context(network.graph, weights, outstanding.recording())
     {
-    }
-
-    void refuse_outstanding() const
-    {
-        if (outstanding) {
-            error<std::logic_error>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
-                std::source_location::current(), "HubertPhonemeModel: an earlier submit has not been collected");
-        }
     }
 
     [[nodiscard]] SharedSlot buffer(InferenceGraph::Value value)
@@ -338,7 +333,7 @@ namespace {
 
 std::vector<float> HubertPhonemeModel::process(std::span<const float> samples)
 {
-    m_impl->refuse_outstanding();
+    m_impl->outstanding.refuse_outstanding();
     check_length(samples.size());
     if (samples.size() < frame_span) {
         m_impl->resident = 0;
@@ -350,7 +345,7 @@ std::vector<float> HubertPhonemeModel::process(std::span<const float> samples)
 
 bool HubertPhonemeModel::submit(std::span<const float> samples)
 {
-    if (m_impl->outstanding) {
+    if (m_impl->outstanding.busy()) {
         return false;
     }
     check_length(samples.size());
@@ -359,24 +354,23 @@ bool HubertPhonemeModel::submit(std::span<const float> samples)
         m_impl->resident = 0;
     } else {
         frames = m_impl->record(samples);
-        m_impl->context.submit();
     }
-    m_impl->outstanding = frames;
+    m_impl->outstanding.submit(frames);
     return true;
 }
 
 bool HubertPhonemeModel::ready() const
 {
-    return m_impl->context.ready();
+    return m_impl->outstanding.ready();
 }
 
 std::optional<std::vector<float>> HubertPhonemeModel::collect()
 {
-    if (!m_impl->outstanding || (*m_impl->outstanding > 0 && !m_impl->context.take())) {
+    const auto frames = m_impl->outstanding.take();
+    if (!frames) {
         return std::nullopt;
     }
-    const size_t frames = *std::exchange(m_impl->outstanding, std::nullopt);
-    return frames > 0 ? m_impl->read_posteriors() : std::vector<float> {};
+    return *frames > 0 ? m_impl->read_posteriors() : std::vector<float> {};
 }
 
 std::vector<float> HubertPhonemeModel::hidden_states()

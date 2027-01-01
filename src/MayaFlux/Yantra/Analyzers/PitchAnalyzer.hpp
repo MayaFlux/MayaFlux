@@ -8,7 +8,7 @@
 
 #include "MayaFlux/Kinesis/Discrete/Analysis.hpp"
 #include "MayaFlux/Kinesis/Discrete/Kernels.hpp"
-#include "MayaFlux/Yantra/Executors/Audio/SwiftF0Model.hpp"
+#include "MayaFlux/Yantra/Inference/Models/SwiftF0Model.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
 

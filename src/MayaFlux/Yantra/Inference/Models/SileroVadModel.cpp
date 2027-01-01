@@ -1,5 +1,7 @@
 #include "SileroVadModel.hpp"
 
+#include "ModelRun.hpp"
+
 #include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Yantra/Executors/InferenceExecutionContext.hpp"
 
@@ -66,26 +68,19 @@ namespace {
 }
 
 struct SileroVadModel::Impl {
+    ModelRun outstanding;
     InferenceExecutionContext context;
     std::vector<float> pending;
     std::vector<float> tail;
     size_t resident { 0 };
-    std::optional<size_t> outstanding;
     bool keep_hidden { false };
     std::vector<float> kept_hidden;
 
     Impl(const Kakshya::TensorSet& weights, std::shared_ptr<GpuDispatchRecorder> shared)
-        : context(silero_graph().graph, weights, std::move(shared))
+        : outstanding("SileroVadModel", std::move(shared))
+        , context(silero_graph().graph, weights, outstanding.recording())
         , tail(context_samples, 0.0F)
     {
-    }
-
-    void refuse_outstanding() const
-    {
-        if (outstanding) {
-            error<std::logic_error>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
-                std::source_location::current(), "SileroVadModel: an earlier submit has not been collected");
-        }
     }
 
     [[nodiscard]] SharedSlot buffer(InferenceGraph::Value value)
@@ -159,7 +154,7 @@ SileroVadModel::~SileroVadModel() = default;
 
 std::vector<float> SileroVadModel::process(std::span<const float> samples)
 {
-    m_impl->refuse_outstanding();
+    m_impl->outstanding.refuse_outstanding();
     m_impl->pending.insert(m_impl->pending.end(), samples.begin(), samples.end());
 
     std::vector<float> probabilities;
@@ -195,7 +190,7 @@ std::vector<float> SileroVadModel::take_hidden()
 
 bool SileroVadModel::submit(std::span<const float> samples, bool flush_tail)
 {
-    if (m_impl->outstanding) {
+    if (m_impl->outstanding.busy()) {
         return false;
     }
     auto& pending = m_impl->pending;
@@ -207,29 +202,28 @@ bool SileroVadModel::submit(std::span<const float> samples, bool flush_tail)
     const size_t chunks = std::min<size_t>(pending.size() / chunk_samples, k_max_chunks);
     if (chunks > 0) {
         static_cast<void>(m_impl->consume(chunks, false));
-        m_impl->context.submit();
     }
-    m_impl->outstanding = chunks;
+    m_impl->outstanding.submit(chunks);
     return true;
 }
 
 bool SileroVadModel::ready() const
 {
-    return m_impl->context.ready();
+    return m_impl->outstanding.ready();
 }
 
 std::optional<std::vector<float>> SileroVadModel::collect()
 {
-    if (!m_impl->outstanding || (*m_impl->outstanding > 0 && !m_impl->context.take())) {
+    const auto chunks = m_impl->outstanding.take();
+    if (!chunks) {
         return std::nullopt;
     }
-    const size_t chunks = *std::exchange(m_impl->outstanding, std::nullopt);
-    return chunks > 0 ? m_impl->read_back() : std::vector<float> {};
+    return *chunks > 0 ? m_impl->read_back() : std::vector<float> {};
 }
 
 size_t SileroVadModel::record(std::span<const float> samples)
 {
-    m_impl->refuse_outstanding();
+    m_impl->outstanding.refuse_outstanding();
     m_impl->pending.insert(m_impl->pending.end(), samples.begin(), samples.end());
 
     const size_t chunks = std::min(m_impl->pending.size() / chunk_samples, k_max_chunks);
@@ -247,7 +241,7 @@ size_t SileroVadModel::resident_count() const noexcept
 
 std::vector<float> SileroVadModel::flush()
 {
-    m_impl->refuse_outstanding();
+    m_impl->outstanding.refuse_outstanding();
     if (m_impl->pending.empty()) {
         return {};
     }
@@ -257,8 +251,7 @@ std::vector<float> SileroVadModel::flush()
 
 void SileroVadModel::reset()
 {
-    m_impl->context.discard();
-    m_impl->outstanding.reset();
+    m_impl->outstanding.discard();
     m_impl->pending.clear();
     m_impl->tail.assign(context_samples, 0.0F);
     m_impl->context.reset_state();
