@@ -266,13 +266,13 @@ namespace {
         {
             const uint32_t linear = window / 2 + 1;
             const uint32_t margin = (k_largest_window - window) / 2;
-            Value value = margin == 0 ? audio : graph.add(TensorKernels::Slice { .axis = 0, .first = margin, .leave = margin }, { audio });
-            value = graph.add(TensorKernels::FrameAudio { .chunk_size = SwiftF0Model::hop, .context = window - SwiftF0Model::hop }, { value });
-            value = graph.add(TensorKernels::Conv1d { .c_in = 1, .c_out = 2 * linear, .kernel = window }, { value },
-                { weight(fourier_basis(window), { 2 * linear, 1, window }) });
+            const Value samples = margin == 0 ? audio : graph.add(TensorKernels::Slice { .axis = 0, .first = margin, .leave = margin }, { audio });
+            Value value = graph.add(TensorKernels::Conv1d { .c_in = 1, .c_out = 2 * linear, .kernel = window, .stride = SwiftF0Model::hop },
+                { reshape(samples, { 1, 1, 0 }) }, { weight(fourier_basis(window), { 2 * linear, 1, window }) });
             value = graph.add(TensorKernels::Conv1d { .c_in = linear, .c_out = k_rows, .kernel = 1 }, { graph.add(TensorKernels::Magnitude {}, { value }) },
                 { weight(band_filters(linear), { k_rows, linear, 1 }) });
-            return reshape(graph.add(TensorKernels::Map { .function = Activation::Log, .shift = k_log_floor }, { value }), { 0, 1, k_rows });
+            value = graph.add(TensorKernels::Map { .function = Activation::Log, .shift = k_log_floor }, { value });
+            return reshape(graph.add(TensorKernels::Permute { { 1, 0 } }, { reshape(value, { k_rows, 0 }) }), { 0, 1, k_rows });
         }
 
         /**
