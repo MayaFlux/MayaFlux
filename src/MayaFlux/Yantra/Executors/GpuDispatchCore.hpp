@@ -149,6 +149,12 @@ public:
         m_resources.upload_shared_raw(set, binding_index, data, byte_size);
     }
 
+    /** @brief Write part of a shared buffer. See GpuResourceManager::upload_shared_part. */
+    void upload_shared_part(uint32_t set, size_t binding_index, size_t byte_offset, std::span<const std::byte> bytes)
+    {
+        m_resources.upload_shared_part(set, binding_index, byte_offset, bytes);
+    }
+
     void download_shared(uint32_t set, size_t binding_index, void* dest, size_t byte_size)
     {
         m_resources.download_shared(set, binding_index, dest, byte_size);

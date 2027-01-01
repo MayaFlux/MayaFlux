@@ -106,6 +106,32 @@ namespace detail {
 }
 
 /**
+ * @brief Hand the elements of a tensor as float32 in C order to a function, without a copy where they already are that.
+ * @param view Tensor to read.
+ * @param use Called once with the values, which are gone when it returns.
+ * @return Empty when use was called, otherwise why not, worded to follow the tensor's name.
+ */
+template <typename Use>
+[[nodiscard]] std::string with_float32(const Kakshya::TensorAccess& view, Use&& use)
+{
+    if (const auto dense = view.as<float>(); !dense.empty()) {
+        std::forward<Use>(use)(dense);
+        return {};
+    }
+    const auto converted = Kakshya::convert_tensor(view, Kakshya::TensorDType::of<float>());
+    if (!converted) {
+        return std::format("cannot become float32: {}", converted.error());
+    }
+    const auto held = converted->access();
+    const auto values = held ? held->as<float>() : std::span<const float> {};
+    if (values.empty()) {
+        return "could not be read as float32";
+    }
+    std::forward<Use>(use)(values);
+    return {};
+}
+
+/**
  * @struct PackedWeights
  * @brief The required tensors as float32 in one run, in the order they were required.
  */

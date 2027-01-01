@@ -264,17 +264,17 @@ namespace {
      * lands in memory a recorded or earlier submitted dispatch still reads. The
      * byte count is rounded up to four, which allocate_slot leaves room for.
      */
-    void write_slot(const RecordingTarget& target, const VulkanBufferSlot& slot, const void* data, size_t byte_size)
+    void write_slot(const RecordingTarget& target, const VulkanBufferSlot& slot, const void* data, size_t byte_size, size_t byte_offset = 0)
     {
         if (byte_size == 0)
             return;
 
         if (!target) {
-            std::memcpy(slot.mapped_ptr, data, byte_size);
+            std::memcpy(static_cast<std::byte*>(slot.mapped_ptr) + byte_offset, data, byte_size);
             return;
         }
 
-        const size_t padded = std::min((byte_size + 3U) & ~size_t { 3U }, slot.allocated_bytes);
+        const size_t padded = std::min((byte_size + 3U) & ~size_t { 3U }, slot.allocated_bytes - byte_offset);
         std::vector<uint8_t> staged(padded, 0);
         std::memcpy(staged.data(), data, std::min(byte_size, padded));
 
@@ -285,7 +285,7 @@ namespace {
         record_transfer_barriers(cmd_id, slot.buffer, true);
         for (size_t offset = 0; offset < padded; offset += k_update_chunk_bytes) {
             const size_t chunk = std::min(k_update_chunk_bytes, padded - offset);
-            cmd.updateBuffer(slot.buffer, offset, chunk, staged.data() + offset);
+            cmd.updateBuffer(slot.buffer, byte_offset + offset, chunk, staged.data() + offset);
         }
         record_transfer_barriers(cmd_id, slot.buffer, false);
     }
@@ -991,6 +991,21 @@ void GpuResourceManager::download_shared(uint32_t set, size_t binding_index, voi
 void GpuResourceManager::upload_shared_raw(uint32_t set, size_t binding_index, const uint8_t* data, size_t byte_size)
 {
     write_slot({ .recording = m_recording.get(), .piece = m_piece.get() }, require_shared_allocation(set, binding_index)->slot, data, byte_size);
+}
+
+void GpuResourceManager::upload_shared_part(uint32_t set, size_t binding_index, size_t byte_offset, std::span<const std::byte> bytes)
+{
+    const auto& slot = require_shared_allocation(set, binding_index)->slot;
+    if (byte_offset % 4 != 0) {
+        error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::BufferProcessing, std::source_location::current(),
+            "GpuResourceManager: an upload into ({}, {}) starts at byte {}, which is not a multiple of four", set, binding_index, byte_offset);
+    }
+    if (byte_offset > slot.allocated_bytes || bytes.size() > slot.allocated_bytes - byte_offset) {
+        error<std::out_of_range>(Journal::Component::Yantra, Journal::Context::BufferProcessing, std::source_location::current(),
+            "GpuResourceManager: {} bytes from byte {} on do not fit the {} bytes of the shared buffer at ({}, {})",
+            bytes.size(), byte_offset, slot.allocated_bytes, set, binding_index);
+    }
+    write_slot({ .recording = m_recording.get(), .piece = m_piece.get() }, slot, bytes.data(), bytes.size(), byte_offset);
 }
 
 void GpuResourceManager::fill_shared(uint32_t set, size_t binding_index, uint32_t value)

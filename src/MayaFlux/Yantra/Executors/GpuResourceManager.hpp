@@ -242,6 +242,15 @@ public:
     void upload_shared_raw(uint32_t set, size_t binding_index, const uint8_t* data, size_t byte_size);
 
     /**
+     * @brief Write part of a shared buffer, as upload_shared_raw writes its start.
+     * @param byte_offset First byte written, a multiple of four.
+     * @param bytes What is written. Recorded, it is padded with zeros to a multiple of four.
+     * @throws std::out_of_range When there is no such buffer or the bytes reach past its end.
+     * @throws std::invalid_argument When the offset is not a multiple of four.
+     */
+    void upload_shared_part(uint32_t set, size_t binding_index, size_t byte_offset, std::span<const std::byte> bytes);
+
+    /**
      * @brief Fill the whole shared buffer at (set, binding_index) with one
      *        32-bit value.
      *

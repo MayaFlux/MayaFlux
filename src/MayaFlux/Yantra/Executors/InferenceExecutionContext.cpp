@@ -382,7 +382,7 @@ std::string InferenceExecutionContext::diagnose(const InferenceGraph& graph, con
 
 InferenceExecutionContext::InferenceExecutionContext(
     InferenceGraph graph, const Kakshya::TensorSet& weights, std::shared_ptr<GpuDispatchRecorder> recording)
-    : GpuExecutionContext(GpuComputeConfig { .shader_path = map_shader, .workgroup_size = { element_workgroup, 1, 1 }, .push_constant_size = sizeof(MapPC) },
+    : GpuExecutionContext(GpuComputeConfig { .shader_path = linear_shader, .workgroup_size = { 16, 16, 1 }, .push_constant_size = sizeof(LinearPC) },
           !recording || recording->compute_isolated())
     , m_graph(std::move(graph))
     , m_recording(recording ? recording : std::make_shared<GpuDispatchRecorder>(true))
@@ -425,22 +425,17 @@ InferenceExecutionContext::~InferenceExecutionContext()
 }
 
 /**
- * Runs before the recording is attached, so the values are written straight to device memory and the host holds one
- * buffer's worth at a time.
+ * Runs before the recording is attached, so the values go straight from the tensor to device memory. The host holds
+ * one tensor at a time, and only where its elements are not float32 already.
  */
 void InferenceExecutionContext::upload_weights(const Kakshya::TensorSet& weights)
 {
-    std::vector<float> pending;
-    size_t buffer = 0;
-    const auto flush = [&] {
-        if (pending.empty()) {
-            return;
-        }
-        ensure_shared_buffer(WeightSet, buffer, pending.size(), k_float, BufferUsageHint::COMPUTE);
-        upload_shared_raw(WeightSet, buffer, reinterpret_cast<const uint8_t*>(pending.data()), pending.size() * sizeof(float));
-        pending.clear();
-        ++buffer;
+    struct Placed {
+        const Kakshya::TensorData* values;
+        size_t weight;
     };
+    std::vector<Placed> placed;
+    std::vector<size_t> sizes;
 
     for (size_t i = 0; i < m_graph.weights().size(); ++i) {
         const auto& weight = m_graph.weights()[i];
@@ -457,22 +452,34 @@ void InferenceExecutionContext::upload_weights(const Kakshya::TensorSet& weights
             continue;
         }
         const auto* needed = std::get_if<TensorRequirement>(&weight.from);
-        if (!needed && !std::get<std::shared_ptr<const Kakshya::TensorData>>(weight.from)) {
+        const auto* values = needed ? weights.find(needed->name) : std::get<std::shared_ptr<const Kakshya::TensorData>>(weight.from).get();
+        if (!values) {
             fail<std::invalid_argument>(std::source_location::current(), "the graph has let go of the values of weight {}", i);
         }
-        const auto values = float32_values(needed ? *weights.find(needed->name) : *std::get<std::shared_ptr<const Kakshya::TensorData>>(weight.from));
-        if (!values) {
-            fail<std::invalid_argument>(std::source_location::current(), "weight {}{} {}", i,
-                needed ? std::format(", '{}',", needed->name) : std::string {}, values.error());
+        const size_t count = TensorKernels::detail::element_count(values->spec().shape);
+        if (sizes.empty() || (sizes.back() > 0 && sizes.back() + count > k_weight_buffer_floats)) {
+            sizes.push_back(0);
         }
-        if (!pending.empty() && pending.size() + values->size() > k_weight_buffer_floats) {
-            flush();
-        }
-        m_weights.push_back({ .buffer = buffer, .offset = pending.size() });
-        pending.insert(pending.end(), values->begin(), values->end());
-        pending.resize((pending.size() + 3) / 4 * 4, 0.0F);
+        m_weights.push_back({ .buffer = sizes.size() - 1, .offset = sizes.back() });
+        placed.push_back({ .values = values, .weight = i });
+        sizes.back() += (count + 3) / 4 * 4;
     }
-    flush();
+
+    for (size_t buffer = 0; buffer < sizes.size(); ++buffer) {
+        if (sizes[buffer] > 0) {
+            ensure_shared_buffer(WeightSet, buffer, sizes[buffer], k_float, BufferUsageHint::COMPUTE);
+        }
+    }
+    for (const auto& [values, weight] : placed) {
+        const Packed at = m_weights[weight];
+        const auto view = values->access();
+        const std::string why = view
+            ? with_float32(*view, [&](std::span<const float> floats) { upload_shared_part(WeightSet, at.buffer, bytes(at.offset), std::as_bytes(floats)); })
+            : std::string { "holds nothing that can be read" };
+        if (!why.empty()) {
+            fail<std::invalid_argument>(std::source_location::current(), "weight {}, '{}', {}", weight, values->spec().name, why);
+        }
+    }
 }
 
 std::vector<GpuBufferBinding> InferenceExecutionContext::declare_buffer_bindings() const
