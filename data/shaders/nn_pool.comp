@@ -1,0 +1,85 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer FloatRef {
+    float v[];
+};
+
+/** @brief How windows lie along one axis, and its extents before and after. */
+struct Axis {
+    uint extent;
+    uint made;
+    uint kernel;
+    uint stride;
+    uint pad;
+    uint dilation;
+};
+
+layout(push_constant, std430) uniform PC {
+    FloatRef src;
+    FloatRef dst;
+    uint channels;
+    uint flags;
+    Axis depth;
+    Axis height;
+    Axis width;
+} pc;
+
+const uint FLAG_AVERAGE = 1u;
+const uint FLAG_COUNTS_PADDING = 2u;
+
+uint invocation_index()
+{
+    return gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+}
+
+/** Where a tap of a window lies, or -1 outside. */
+int place(Axis axis, uint window, uint tap)
+{
+    const int at = int(window * axis.stride + tap * axis.dilation) - int(axis.pad);
+    return at < int(axis.extent) ? max(at, -1) : -1;
+}
+
+/**
+ * @brief The largest value or the average of each window of [channels, depth, height, width].
+ *
+ * A window takes only what lies inside. flags: bit 0 averages, over what lies
+ * inside or, with bit 1, over the whole window. Invocations are numbered along x
+ * and then y.
+ */
+void main()
+{
+    const uint idx = invocation_index();
+    const uint plane = pc.height.made * pc.width.made;
+    const uint volume = pc.depth.made * plane;
+    if (idx >= pc.channels * volume)
+        return;
+
+    const uint base = idx / volume * pc.depth.extent * pc.height.extent * pc.width.extent;
+    const bool average = (pc.flags & FLAG_AVERAGE) != 0u;
+    float value = average ? 0.0 : uintBitsToFloat(0xff800000u);
+    uint inside = 0u;
+    for (uint kz = 0u; kz < pc.depth.kernel; ++kz) {
+        const int z = place(pc.depth, (idx / plane) % pc.depth.made, kz);
+        if (z < 0)
+            continue;
+        for (uint ky = 0u; ky < pc.height.kernel; ++ky) {
+            const int y = place(pc.height, (idx / pc.width.made) % pc.height.made, ky);
+            if (y < 0)
+                continue;
+            for (uint kx = 0u; kx < pc.width.kernel; ++kx) {
+                const int x = place(pc.width, idx % pc.width.made, kx);
+                if (x < 0)
+                    continue;
+                const float read = pc.src.v[base + (uint(z) * pc.height.extent + uint(y)) * pc.width.extent + uint(x)];
+                value = average ? value + read : max(value, read);
+                ++inside;
+            }
+        }
+    }
+    if (average)
+        value /= float((pc.flags & FLAG_COUNTS_PADDING) != 0u ? pc.depth.kernel * pc.height.kernel * pc.width.kernel : inside);
+    pc.dst.v[idx] = value;
+}

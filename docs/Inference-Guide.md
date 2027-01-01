@@ -564,6 +564,7 @@ All are in `Yantra::TensorKernels`, and their fields are described in `Yantra/In
 | `FrameAudio` | `[context + chunks * chunk]` | | `[chunks, 1, context + chunk + pad]`, each frame mirrored at its end |
 | `Conv1d`, `GroupedConv1d` | `[batch, channels, time]` | `[out, in / groups, kernel]`, bias | `[batch, out, time]` |
 | `Conv2d` | `[batch, channels, height, width]` | `[out, in / groups, height, width]`, bias | `[batch, out, height, width]` |
+| `Conv3d` | `[batch, channels, depth, height, width]` | `[out, in / groups, depth, height, width]`, bias | `[batch, out, depth, height, width]` |
 | `ConvTranspose` | `[batch, channels, time]` or `[batch, channels, height, width]` | `[in, out / groups, width]` or `[in, out / groups, height, width]`, bias | the same axes, made longer |
 | `Linear` | `[..., in, positions]` | `[out, in]`, bias | `[..., out, positions]` |
 | `Lstm` | `[..., steps, width]`, and a state of `[..., 2, hidden]`. A second value is the state to start from | input `[4 * hidden, width]`, hidden `[4 * hidden, hidden]`, a bias for each | `[..., steps, hidden]` |
@@ -583,6 +584,7 @@ All are in `Yantra::TensorKernels`, and their fields are described in `Yantra/In
 | `Scan` | any | | the same shape: each element with all before it along an axis, as their sum, product, largest or smallest |
 | `Fourier` | real values. With `inverse`, `[..., bins, ..., 2]` | | `[..., points / 2 + 1, ..., 2]`, the real and the imaginary part of each bin last. With `inverse`, the samples again. Any length up to 65535, and powers of two up to 4194304 |
 | `Magnitude` | `[batch, 2 * channels, time]`, real half then imaginary | | `[batch, channels, time]` |
+| `Pool` | `[..., channels, depth, height, width]` | | the largest or the average of each window. Planes and sequences are volumes with extents of 1 |
 | `MaxPool`, `PixelShuffle`, `Resize` | `[..., channels, height, width]` | | the same order |
 | `GridSample` | a plane `[batch, channels, height, width]` and places `[batch, rows, columns, 2]`, x then y from -1 to 1 | | `[batch, channels, rows, columns]` |
 | `Largest` | `[..., extent]` | | `[..., keep]`, the largest values along the last axis or where they lie |

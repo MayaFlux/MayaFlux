@@ -201,11 +201,11 @@ public:
 
     /** @brief Every kind of step. */
     using Layer = std::variant<
-        TensorKernels::FrameAudio, TensorKernels::Conv1d, TensorKernels::GroupedConv1d, TensorKernels::Conv2d, TensorKernels::ConvTranspose,
+        TensorKernels::FrameAudio, TensorKernels::Conv1d, TensorKernels::GroupedConv1d, TensorKernels::Conv2d, TensorKernels::Conv3d, TensorKernels::ConvTranspose,
         TensorKernels::Linear, TensorKernels::Lstm, TensorKernels::Gru, TensorKernels::Rnn, TensorKernels::Recall, TensorKernels::Normalize, TensorKernels::Softmax,
         TensorKernels::AttentionScores, TensorKernels::AttentionMix, TensorKernels::DeformAttention,
         TensorKernels::Add, TensorKernels::Combine, TensorKernels::Map, TensorKernels::Pad, TensorKernels::Reduce, TensorKernels::Scan, TensorKernels::Fourier, TensorKernels::Magnitude,
-        TensorKernels::MaxPool, TensorKernels::PixelShuffle, TensorKernels::Resize, TensorKernels::GridSample, TensorKernels::Largest,
+        TensorKernels::MaxPool, TensorKernels::Pool, TensorKernels::PixelShuffle, TensorKernels::Resize, TensorKernels::GridSample, TensorKernels::Largest,
         TensorKernels::Constant, TensorKernels::Positions, TensorKernels::Lookup, TensorKernels::Columns, TensorKernels::Concat, TensorKernels::Slice,
         TensorKernels::Permute, TensorKernels::Reshape, Custom>;
 

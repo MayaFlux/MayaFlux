@@ -70,6 +70,8 @@ inline constexpr const char* pad_shader = "nn_pad.comp.spv";
 inline constexpr const char* scan_shader = "nn_scan.comp.spv";
 inline constexpr const char* fourier_shader = "nn_fourier.comp.spv";
 inline constexpr const char* fourier_pass_shader = "nn_fourier_pass.comp.spv";
+inline constexpr const char* conv3d_shader = "nn_conv3d.comp.spv";
+inline constexpr const char* pool_shader = "nn_pool.comp.spv";
 /** Most cells top_points_stage keeps of one row. */
 inline constexpr uint32_t top_points_most = 16;
 /** Workgroup size of nn_top_points. */
@@ -368,6 +370,44 @@ struct FourierPassPC {
     uint32_t inverse;
     uint32_t span;
     uint32_t phase;
+};
+
+/** @brief One axis of nn_conv3d and nn_pool: its extents before and after, and how windows lie along it. */
+struct WindowAxisPC {
+    uint32_t extent;
+    uint32_t made;
+    uint32_t kernel;
+    uint32_t stride;
+    uint32_t pad;
+    uint32_t dilation;
+};
+
+/** @brief Push constants of nn_conv3d. Flags are those of nn_conv1d. */
+struct Conv3dPC {
+    uint64_t src;
+    uint64_t weights;
+    uint64_t bias;
+    uint64_t dst;
+    uint32_t batch;
+    uint32_t c_in;
+    uint32_t c_out;
+    uint32_t groups;
+    uint32_t flags;
+    WindowAxisPC depth;
+    WindowAxisPC height;
+    WindowAxisPC width;
+    uint32_t reserved;
+};
+
+/** @brief Push constants of nn_pool. */
+struct PoolPC {
+    uint64_t src;
+    uint64_t dst;
+    uint32_t channels;
+    uint32_t flags;
+    WindowAxisPC depth;
+    WindowAxisPC height;
+    WindowAxisPC width;
 };
 
 /** @brief Push constants of nn_columns. */

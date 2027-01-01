@@ -151,6 +151,17 @@ namespace {
                 narrow(shape(0)[0]), narrow(shape(0)[2]), narrow(shape(0)[3])));
         }
 
+        void operator()(const Conv3d& layer) const
+        {
+            out.push_back(conv3d_stage(layer, from[0], weights[0], bias(), to, narrow(shape(0)[0]), volume()));
+        }
+
+        void operator()(const Pool& layer) const
+        {
+            const Shape& of = shape(0);
+            out.push_back(pool_stage(layer, from[0], to, narrow(product(of, 0, of.size() - 3)), volume()));
+        }
+
         void operator()(const Scan& layer) const
         {
             const auto [outer, extent, inner] = around(layer.axis);
@@ -384,6 +395,13 @@ namespace {
         {
             const Shape& of = shape(0);
             return { narrow(product(of, 0, axis)), narrow(of[axis]), narrow(product(of, axis + 1, of.size())) };
+        }
+
+        /** The last three extents. */
+        [[nodiscard]] std::array<uint32_t, 3> volume() const
+        {
+            const Shape& of = shape(0);
+            return { narrow(of[of.size() - 3]), narrow(of[of.size() - 2]), narrow(of.back()) };
         }
 
         /** Puts the value a recurrence starts from into its state, when it was given one. */

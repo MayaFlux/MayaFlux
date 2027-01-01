@@ -861,6 +861,57 @@ template <typename Cell>
     return detail::make_grid_stage(max_pool_shader, pc, static_cast<size_t>(channels) * out_height * out_width);
 }
 
+namespace detail {
+
+    template <typename Axis>
+    [[nodiscard]] WindowAxisPC window_axis(const Axis& axis, uint32_t extent)
+    {
+        const uint32_t made = window_length(axis, extent);
+        if (made == 0) {
+            refuse("A window over a volume does not fit it");
+        }
+        return { .extent = extent, .made = made, .kernel = axis.kernel, .stride = axis.stride, .pad = axis.pad, .dilation = axis.dilation };
+    }
+
+}
+
+/**
+ * @brief One nn_conv3d dispatch: [batch, c_in, depth, height, width] to [batch, c_out, ...], each axis as window_length says.
+ * @param extents Depth, height and width of the input.
+ * @throws std::invalid_argument When the layer or the batch is empty, a window does not fit, or the groups do not divide the channels.
+ */
+[[nodiscard]] inline DependencyStage conv3d_stage(const Conv3d& layer, uint64_t src, uint64_t weights, uint64_t bias, uint64_t dst,
+    uint32_t batch, const std::array<uint32_t, 3>& extents)
+{
+    if (layer.c_in == 0 || layer.c_out == 0 || batch == 0 || layer.groups == 0 || layer.c_in % layer.groups != 0 || layer.c_out % layer.groups != 0) {
+        detail::refuse("Conv3d needs a batch and channel counts that are multiples of its groups");
+    }
+    if (layer.activation > Activation::Gelu) {
+        detail::refuse("Conv3d applies no activation, ReLU, sigmoid or GELU");
+    }
+    const Conv3dPC pc { .src = src, .weights = weights, .bias = bias, .dst = dst, .batch = batch, .c_in = layer.c_in, .c_out = layer.c_out, .groups = layer.groups,
+        .flags = (bias != 0 ? conv1d_flag_bias : 0U) | (static_cast<uint32_t>(layer.activation) << conv1d_activation_shift),
+        .depth = detail::window_axis(layer.depth, extents[0]), .height = detail::window_axis(layer.height, extents[1]),
+        .width = detail::window_axis(layer.width, extents[2]), .reserved = 0 };
+    return detail::make_grid_stage(conv3d_shader, pc, static_cast<size_t>(batch) * layer.c_out * pc.depth.made * pc.height.made * pc.width.made);
+}
+
+/**
+ * @brief One nn_pool dispatch over [channels, depth, height, width].
+ * @param extents Depth, height and width of the input.
+ * @throws std::invalid_argument When there are no channels or a window does not fit.
+ */
+[[nodiscard]] inline DependencyStage pool_stage(const Pool& layer, uint64_t src, uint64_t dst, uint32_t channels, const std::array<uint32_t, 3>& extents)
+{
+    if (channels == 0) {
+        detail::refuse("Pool needs channels");
+    }
+    const PoolPC pc { .src = src, .dst = dst, .channels = channels, .flags = (layer.average ? 1U : 0U) | (layer.counts_padding ? 2U : 0U),
+        .depth = detail::window_axis(layer.depth, extents[0]), .height = detail::window_axis(layer.height, extents[1]),
+        .width = detail::window_axis(layer.width, extents[2]) };
+    return detail::make_grid_stage(pool_shader, pc, static_cast<size_t>(channels) * pc.depth.made * pc.height.made * pc.width.made);
+}
+
 /**
  * @brief One nn_pixel_shuffle dispatch: [channels * factor * factor, height, width] to
  *        [channels, height * factor, width * factor].

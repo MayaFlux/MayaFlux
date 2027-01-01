@@ -2361,15 +2361,84 @@ namespace {
             return out;
         }
 
+        void conv3d(const ExportedNode& node, Arguments& arguments)
+        {
+            const auto shape = sizes_of(input(arguments, "weight").shape);
+            const uint32_t groups = narrow(static_cast<uint64_t>(arguments.whole("groups", 1)));
+            auto axes = windows<3>(arguments, { shape.at(2), shape.at(3), shape.at(4) });
+            std::ranges::for_each(axes, [](Conv3d::Axis& axis) { axis.stride = std::max<uint32_t>(axis.stride, 1); });
+            convolve(node, arguments, shape,
+                Conv3d { .c_in = narrow(shape[1]) * groups, .c_out = narrow(shape[0]), .groups = groups, .depth = axes[0], .height = axes[1], .width = axes[2] });
+        }
+
+        /** How windows of these kernels lie along each axis, from the arguments convolutions and pools share. */
+        template <size_t Axes>
+        [[nodiscard]] static std::array<Conv3d::Axis, Axes> windows(Arguments& arguments, const std::array<uint64_t, Axes>& kernels)
+        {
+            const auto strides = arguments.each("stride", Axes, 0);
+            const auto pads = arguments.each("padding", Axes, 0);
+            const auto dilations = arguments.each("dilation", Axes, 1);
+            std::array<Conv3d::Axis, Axes> out;
+            for (size_t i = 0; i < Axes; ++i) {
+                const auto number = [&](const std::vector<int64_t>& of) { return narrow(static_cast<uint64_t>(of[i])); };
+                out[i] = { .kernel = narrow(kernels[i]), .stride = number(strides), .pad = number(pads), .dilation = number(dilations) };
+            }
+            return out;
+        }
+
         void max_pool(const ExportedNode& node, Arguments& arguments)
         {
-            const Held of = whole_batch(live(input(arguments, "self")), 4);
-            const uint32_t kernel = arguments.one("kernel_size", 2, 0);
-            const MaxPool layer { .kernel = kernel, .stride = arguments.one("stride", 2, kernel), .pad = arguments.one("padding", 2, 0) };
-            if (arguments.one("dilation", 2, 1) != 1 || arguments.flag("ceil_mode", false)) {
-                throw Unsupported("its dilation or rounding up is not supported");
+            const auto kernels = arguments.each("kernel_size", 2, 0);
+            const auto strides = arguments.each("stride", 2, 0);
+            const auto pads = arguments.each("padding", 2, 0);
+            const auto alike = [](const std::vector<int64_t>& of) { return of[0] == of[1]; };
+            if (!alike(kernels) || !alike(strides) || !alike(pads) || arguments.each("dilation", 2, 1) != std::vector<int64_t> { 1, 1 }) {
+                pool<2, false>(node, arguments);
+                return;
             }
+            refuse_rounding_up(arguments);
+            const Held of = whole_batch(live(input(arguments, "self")), 4);
+            const auto kernel = narrow(static_cast<uint64_t>(kernels[0]));
+            const MaxPool layer { .kernel = kernel, .stride = strides[0] == 0 ? kernel : narrow(static_cast<uint64_t>(strides[0])), .pad = narrow(static_cast<uint64_t>(pads[0])) };
             give(node, spatial(node, of, m_model.graph.add(layer, { shaped(of, of.shape) })));
+        }
+
+        static void refuse_rounding_up(Arguments& arguments)
+        {
+            if (arguments.flag("ceil_mode", false)) {
+                throw Unsupported("its rounding up is not supported");
+            }
+        }
+
+        /** The largest or the average of windows over the last Axes axes, the others of a volume being 1. */
+        template <size_t Axes, bool Average>
+        void pool(const ExportedNode& node, Arguments& arguments)
+        {
+            refuse_rounding_up(arguments);
+            if (arguments.find("divisor_override")) {
+                throw Unsupported("it divides by a number of its own");
+            }
+            const Held of = whole_batch(live(input(arguments, "self")), Axes + 2);
+            const auto kernels = arguments.each("kernel_size", Axes, 1);
+            std::array<uint64_t, Axes> taps {};
+            std::ranges::transform(kernels, taps.begin(), [](int64_t kernel) { return static_cast<uint64_t>(kernel); });
+            auto axes = windows<Axes>(arguments, taps);
+            std::array<Conv3d::Axis, 3> volume;
+            for (size_t i = 0; i < Axes; ++i) {
+                axes[i].stride = axes[i].stride == 0 ? axes[i].kernel : axes[i].stride;
+                volume[3 - Axes + i] = axes[i];
+            }
+            const auto as_volume = [&](const Extents& shape) {
+                Extents lies(shape.begin(), shape.begin() + 2);
+                lies.resize(5 - Axes, Extent { .size = 1 });
+                lies.insert(lies.end(), shape.begin() + 2, shape.end());
+                return lies;
+            };
+            const Pool layer { .depth = volume[0], .height = volume[1], .width = volume[2], .average = Average, .counts_padding = Average && arguments.flag("count_include_pad", true) };
+            const Value value = m_model.graph.add(layer, { shaped(of, as_volume(of.shape)) });
+            Held out = spatial(node, of, value);
+            out.lies = as_volume(out.shape);
+            give(node, std::move(out));
         }
 
         /** How interpolate reads between elements. */
@@ -3398,7 +3467,13 @@ namespace {
                 { "conv2d.default", &T::conv2d },
                 { "conv_transpose1d.default", &T::conv_transpose<1> },
                 { "conv_transpose2d.input", &T::conv_transpose<2> },
+                { "conv3d.default", &T::conv3d },
+                { "max_pool1d.default", &T::pool<1, false> },
                 { "max_pool2d.default", &T::max_pool },
+                { "max_pool3d.default", &T::pool<3, false> },
+                { "avg_pool1d.default", &T::pool<1, true> },
+                { "avg_pool2d.default", &T::pool<2, true> },
+                { "avg_pool3d.default", &T::pool<3, true> },
                 { "upsample_linear1d.vec", &T::resize<Between::Linear, 1> },
                 { "upsample_nearest1d.vec", &T::resize<Between::Nearest, 1> },
                 { "upsample_bilinear2d.vec", &T::resize<Between::Linear, 2> },
@@ -3408,6 +3483,7 @@ namespace {
                 { "mean.default", &T::mean },
                 { "adaptive_avg_pool1d.default", &T::average_all<1> },
                 { "adaptive_avg_pool2d.default", &T::average_all<2> },
+                { "adaptive_avg_pool3d.default", &T::average_all<3> },
                 { "log_softmax.int", &T::log_softmax },
                 { "softmax.int", &T::softmax },
                 { "layer_norm.default", &T::layer_norm },

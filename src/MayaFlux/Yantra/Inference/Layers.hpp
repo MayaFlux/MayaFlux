@@ -274,6 +274,14 @@ namespace detail {
     return conv2d_length(layer.down(), kernel, extent);
 }
 
+/** @brief As above for one axis of a Conv3d or a Pool. */
+template <typename Axis>
+    requires requires(const Axis& axis) { axis.kernel; axis.pad; axis.dilation; }
+[[nodiscard]] uint32_t window_length(const Axis& axis, uint32_t extent)
+{
+    return conv2d_length(Conv2d::Axis { .stride = axis.stride, .pad = axis.pad, .dilation = axis.dilation }, axis.kernel, extent);
+}
+
 /**
  * @brief Output extent of a transposed convolution along one axis, 0 when its padding takes everything away.
  * @throws std::invalid_argument When kernel, stride or dilation is 0.
@@ -649,6 +657,48 @@ struct MaxPool {
     uint32_t kernel {};
     uint32_t stride { 1 };
     uint32_t pad { 0 };
+};
+
+/**
+ * @struct Conv3d
+ * @brief A convolution over [batch, c_in, depth, height, width], with weights [c_out, c_in / groups, kernels along depth, height and width].
+ *
+ * The input is zero padded on every side. Groups are those of Conv2d.
+ */
+struct Conv3d {
+    /** @brief How windows lie along one axis. */
+    struct Axis {
+        uint32_t kernel { 1 };
+        uint32_t stride { 1 };
+        uint32_t pad { 0 };
+        uint32_t dilation { 1 };
+    };
+
+    uint32_t c_in {};
+    uint32_t c_out {};
+    uint32_t groups { 1 };
+    Axis depth {};
+    Axis height {};
+    Axis width {};
+    Activation activation { Activation::None };
+};
+
+/**
+ * @struct Pool
+ * @brief The largest value or the average of each window of [..., channels, depth, height, width].
+ *
+ * An axis left alone has windows of 1, so planes and sequences are volumes with extents of 1.
+ */
+struct Pool {
+    using Axis = Conv3d::Axis;
+
+    Axis depth {};
+    Axis height {};
+    Axis width {};
+    /** The average and not the largest. */
+    bool average { false };
+    /** Average over the whole window, the padding in it as zeros, and not over what lies inside alone. */
+    bool counts_padding { false };
 };
 
 /** @brief [..., channels * factor * factor, height, width] to [..., channels, height * factor, width * factor]. */

@@ -169,6 +169,32 @@ namespace {
                 conv2d_length(layer.along(), layer.kernel_w, static_cast<uint32_t>(in[3])) });
         }
 
+        Answer operator()(const Conv3d& layer)
+        {
+            if (layer.groups == 0 || layer.c_out == 0 || layer.c_in % layer.groups != 0 || layer.c_out % layer.groups != 0
+                || !steps(layer.depth) || !steps(layer.height) || !steps(layer.width)) {
+                return refuse("needs output channels, a kernel, a stride, a dilation, and groups that divide both channel counts");
+            }
+            if (!given(1, 1, 1, 2) || !ranked(0, 5) || !convolves(layer.activation) || !channels(0, 1, layer.c_in)
+                || !weighs(0, { layer.c_out, layer.c_in / layer.groups, layer.depth.kernel, layer.height.kernel, layer.width.kernel }) || !weighs(1, { layer.c_out })) {
+                return refused();
+            }
+            Shape shape = values[0].shape;
+            shape[1] = layer.c_out;
+            return windowed(over_volume(layer, std::move(shape)));
+        }
+
+        Answer operator()(const Pool& layer)
+        {
+            if (!steps(layer.depth) || !steps(layer.height) || !steps(layer.width)) {
+                return refuse("needs a kernel, a stride and a dilation of at least 1");
+            }
+            if (!given(1, 1, 0, 0) || !ranked_from(0, 4) || !channels(0, values[0].rank() - 4, values[0].shape[values[0].rank() - 4])) {
+                return refused();
+            }
+            return windowed(over_volume(layer, values[0].shape));
+        }
+
         Answer operator()(const ConvTranspose& layer)
         {
             const auto runs = [](const ConvTranspose::Axis& axis) { return axis.kernel != 0 && axis.stride != 0 && axis.dilation != 0; };
@@ -726,6 +752,20 @@ namespace {
             }
             shape.back() = hidden;
             return gives(std::move(shape), roles_of(values[0]));
+        }
+
+        static bool steps(const Conv3d::Axis& axis) { return axis.kernel != 0 && axis.stride != 0 && axis.dilation != 0; }
+
+        /** The last three extents after the windows of a layer. */
+        template <typename Layer>
+        static Shape over_volume(const Layer& layer, Shape shape)
+        {
+            size_t axis = shape.size() - 3;
+            for (const auto* along : { &layer.depth, &layer.height, &layer.width }) {
+                shape[axis] = window_length(*along, static_cast<uint32_t>(shape[axis]));
+                ++axis;
+            }
+            return shape;
         }
 
         template <typename... Args>

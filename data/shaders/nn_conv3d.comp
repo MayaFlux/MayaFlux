@@ -1,0 +1,120 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer FloatRef {
+    float v[];
+};
+
+/** @brief How windows lie along one axis, and its extents before and after. */
+struct Axis {
+    uint extent;
+    uint made;
+    uint kernel;
+    uint stride;
+    uint pad;
+    uint dilation;
+};
+
+layout(push_constant, std430) uniform PC {
+    FloatRef src;
+    FloatRef weights;
+    FloatRef bias;
+    FloatRef dst;
+    uint batch;
+    uint c_in;
+    uint c_out;
+    uint groups;
+    uint flags;
+    Axis depth;
+    Axis height;
+    Axis width;
+} pc;
+
+const uint FLAG_BIAS = 1u;
+const uint ACT_SHIFT = 2u;
+const uint ACT_RELU = 1u;
+const uint ACT_SIGMOID = 2u;
+const uint ACT_GELU = 3u;
+
+const float INV_SQRT2 = 0.70710678118654752;
+
+float gelu(float x)
+{
+    const float z = abs(x) * INV_SQRT2;
+    const float t = 1.0 / (1.0 + 0.3275911 * z);
+    const float poly = t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
+    const float tail = 0.5 * poly * exp(-z * z);
+    return x * (x >= 0.0 ? 1.0 - tail : tail);
+}
+
+uint invocation_index()
+{
+    return gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+}
+
+/** Where a tap of a window lies, or -1 outside. */
+int place(Axis axis, uint window, uint tap)
+{
+    const int at = int(window * axis.stride + tap * axis.dilation) - int(axis.pad);
+    return at < int(axis.extent) ? max(at, -1) : -1;
+}
+
+/**
+ * @brief Convolution over [batch, c_in, depth, height, width], zero padded, as nn_conv2d has it over planes.
+ *
+ * weights are [c_out, c_in / groups, kernel of depth, of height, of width]. flags:
+ * bit 0 adds bias, bits 2 and 3 pick the output activation (0 none, 1 ReLU,
+ * 2 sigmoid, 3 GELU). Invocations are numbered along x and then y.
+ */
+void main()
+{
+    const uint idx = invocation_index();
+    const uint plane = pc.height.made * pc.width.made;
+    const uint volume = pc.depth.made * plane;
+    if (idx >= pc.batch * pc.c_out * volume)
+        return;
+
+    const uint xo = idx % pc.width.made;
+    const uint yo = (idx / pc.width.made) % pc.height.made;
+    const uint zo = (idx / plane) % pc.depth.made;
+    const uint co = (idx / volume) % pc.c_out;
+    const uint n = idx / (volume * pc.c_out);
+    const uint c_in_group = pc.c_in / pc.groups;
+    const uint first_in = (co / (pc.c_out / pc.groups)) * c_in_group;
+    const uint taps = pc.depth.kernel * pc.height.kernel * pc.width.kernel;
+    const uint cells = pc.depth.extent * pc.height.extent * pc.width.extent;
+
+    float acc = (pc.flags & FLAG_BIAS) != 0u ? pc.bias.v[co] : 0.0;
+    for (uint ci = 0u; ci < c_in_group; ++ci) {
+        const uint x_base = (n * pc.c_in + first_in + ci) * cells;
+        const uint w_base = (co * c_in_group + ci) * taps;
+        for (uint kz = 0u; kz < pc.depth.kernel; ++kz) {
+            const int z = place(pc.depth, zo, kz);
+            if (z < 0)
+                continue;
+            for (uint ky = 0u; ky < pc.height.kernel; ++ky) {
+                const int y = place(pc.height, yo, ky);
+                if (y < 0)
+                    continue;
+                const uint row = x_base + (uint(z) * pc.height.extent + uint(y)) * pc.width.extent;
+                const uint tap = w_base + (kz * pc.height.kernel + ky) * pc.width.kernel;
+                for (uint kx = 0u; kx < pc.width.kernel; ++kx) {
+                    const int x = place(pc.width, xo, kx);
+                    if (x >= 0)
+                        acc += pc.weights.v[tap + kx] * pc.src.v[row + uint(x)];
+                }
+            }
+        }
+    }
+
+    const uint activation = (pc.flags >> ACT_SHIFT) & 3u;
+    if (activation == ACT_RELU)
+        acc = max(acc, 0.0);
+    else if (activation == ACT_SIGMOID)
+        acc = 1.0 / (1.0 + exp(-acc));
+    else if (activation == ACT_GELU)
+        acc = gelu(acc);
+    pc.dst.v[idx] = acc;
+}
