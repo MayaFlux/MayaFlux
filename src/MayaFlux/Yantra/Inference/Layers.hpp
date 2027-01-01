@@ -458,6 +458,11 @@ struct Linear {
  * [4 * hidden, hidden] and, where it has them, a bias [4 * hidden] for each. The
  * state holds h and then c for each sequence. Given a second value of the shape of
  * the state, a run starts from it.
+ *
+ * With projected set, h is that wide and is a matrix times what it would have been:
+ * it gives [..., steps, projected], the hidden weight is [4 * hidden, projected], and
+ * the matrix [projected, hidden] comes last of the weights. The state keeps its shape, and
+ * the rest of h in it is not used.
  */
 struct Lstm {
     uint32_t hidden {};
@@ -465,6 +470,8 @@ struct Lstm {
     uint32_t width { 0 };
     /** Walk from the last step to the first. Each result stays at its own step. */
     bool reverse { false };
+    /** How wide h is, PyTorch's proj_size. 0 is as wide as the state. */
+    uint32_t projected { 0 };
 };
 
 /**
@@ -727,13 +734,16 @@ struct Resize {
 
 /**
  * @struct GridSample
- * @brief A plane read at any places: [batch, channels, height, width] at [batch, out_height, out_width, 2], giving [batch, channels, out_height, out_width].
+ * @brief A plane or a volume read at any places: [batch, channels, height, width] at [batch, out_height, out_width, 2], giving [batch, channels, out_height, out_width].
  *
  * A place is x then y, from -1 to 1 over the plane. It is read between the four elements
- * around it, or as the nearest.
+ * around it, as the nearest, or by a cubic over sixteen. A volume has a depth ahead of its
+ * height, and places of x, y and z. It is read between eight elements, or as the nearest.
  */
 struct GridSample {
     bool nearest { false };
+    /** Read by PyTorch's cubic, over planes alone. */
+    bool cubic { false };
     /** -1 and 1 are the centres of the outermost elements, and not their outer edges. */
     bool aligned { false };
     /** What lies past the plane: 0 for Value, or Hold or Mirror. */

@@ -220,10 +220,13 @@ struct RecurrentPC {
     uint64_t b_hh;
     uint64_t state;
     uint64_t hs;
+    uint64_t w_hr;
     uint32_t steps;
     uint32_t hidden;
     uint32_t width;
     uint32_t flags;
+    uint32_t projected;
+    uint32_t reserved;
 };
 
 /** @brief Push constants of nn_conv1d_grouped. */
@@ -521,6 +524,8 @@ struct GridSamplePC {
     uint32_t out_height;
     uint32_t out_width;
     uint32_t flags;
+    uint32_t depth;
+    uint32_t out_depth;
     uint32_t reserved;
 };
 
@@ -704,7 +709,7 @@ static_assert(sizeof(MaxPoolPC) == 48);
 static_assert(sizeof(PixelShufflePC) == 48);
 static_assert(sizeof(SamplePointsPC) == 40);
 static_assert(sizeof(TopPointsPC) == 32);
-static_assert(sizeof(GridSamplePC) == 56);
+static_assert(sizeof(GridSamplePC) == 64);
 static_assert(sizeof(LargestPC) == 32);
 static_assert(sizeof(RefinePeaksPC) == 40);
 static_assert(sizeof(DeformAttentionPC) == 96);
@@ -723,7 +728,7 @@ static_assert(sizeof(AttentionMixPC) == 48);
 static_assert(sizeof(FrameAudioPC) == 32);
 static_assert(sizeof(MagnitudePC) == 32);
 static_assert(sizeof(LstmPC) == 64);
-static_assert(sizeof(RecurrentPC) == 72);
+static_assert(sizeof(RecurrentPC) == 88);
 static_assert(sizeof(ConvTransposePC) == 128);
 static_assert(sizeof(ScanPC) == 48);
 static_assert(sizeof(SortPC) == 56);

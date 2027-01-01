@@ -22,6 +22,8 @@ layout(push_constant) uniform PC {
     uint out_height;
     uint out_width;
     uint flags;
+    uint depth;
+    uint out_depth;
     uint reserved;
 } pc;
 
@@ -30,6 +32,9 @@ const uint FLAG_ALIGNED = 2u;
 const uint EDGE_SHIFT = 2u;
 const uint EDGE_ZERO = 0u;
 const uint EDGE_HOLD = 1u;
+const uint EDGE_MASK = 3u;
+const uint FLAG_CUBIC = 16u;
+const uint FLAG_VOLUME = 32u;
 
 uint invocation_index()
 {
@@ -47,55 +52,99 @@ float folded(float at, float low, float span)
     return mod(turns, 2.0) == 0.0 ? low + rest : low + span - rest;
 }
 
+/** A place in elements, put inside the axis as the edge says. */
+float edged(float at, uint extent)
+{
+    const float size = float(extent);
+    const uint edge = (pc.flags >> EDGE_SHIFT) & EDGE_MASK;
+    if (edge == EDGE_ZERO)
+        return at;
+    if (edge != EDGE_HOLD)
+        at = (pc.flags & FLAG_ALIGNED) != 0u ? folded(at, 0.0, size - 1.0) : folded(at, -0.5, size);
+    return clamp(at, 0.0, size - 1.0);
+}
+
 /** Where a place of -1 to 1 lies on an axis, in elements. */
 float element(float place, uint extent)
 {
     const float size = float(extent);
-    const bool aligned = (pc.flags & FLAG_ALIGNED) != 0u;
-    float at = aligned ? (place + 1.0) * 0.5 * (size - 1.0) : ((place + 1.0) * size - 1.0) * 0.5;
-    const uint edge = pc.flags >> EDGE_SHIFT;
-    if (edge == EDGE_ZERO)
-        return at;
-    if (edge != EDGE_HOLD)
-        at = aligned ? folded(at, 0.0, size - 1.0) : folded(at, -0.5, size);
-    return clamp(at, 0.0, size - 1.0);
+    return (pc.flags & FLAG_ALIGNED) != 0u ? (place + 1.0) * 0.5 * (size - 1.0) : ((place + 1.0) * size - 1.0) * 0.5;
 }
 
-float read(uint base, int y, int x)
+float read(uint base, int z, int y, int x)
 {
-    if (y < 0 || x < 0 || y >= int(pc.height) || x >= int(pc.width))
+    if (z < 0 || y < 0 || x < 0 || z >= int(pc.depth) || y >= int(pc.height) || x >= int(pc.width))
         return 0.0;
-    return pc.src.v[base + uint(y) * pc.width + uint(x)];
+    return pc.src.v[base + (uint(z) * pc.height + uint(y)) * pc.width + uint(x)];
+}
+
+/** Between the four elements around a place of one layer of the depth. */
+float between(uint base, int z, int y, int x, float ty, float tx)
+{
+    return (read(base, z, y, x) * (1.0 - tx) + read(base, z, y, x + 1) * tx) * (1.0 - ty)
+        + (read(base, z, y + 1, x) * (1.0 - tx) + read(base, z, y + 1, x + 1) * tx) * ty;
+}
+
+/** How much the elements one before, at, one and two after a place weigh. */
+vec4 cubic(float t)
+{
+    const float a = -0.75;
+    const vec4 d = vec4(t + 1.0, t, 1.0 - t, 2.0 - t);
+    const vec4 near = ((a + 2.0) * d - (a + 3.0)) * d * d + 1.0;
+    const vec4 far = ((a * d - 5.0 * a) * d + 8.0 * a) * d - 4.0 * a;
+    return vec4(far.x, near.y, near.z, far.w);
 }
 
 /**
  * @brief [batch, channels, height, width] read at the places of [batch, out_height, out_width, 2].
  *
+ * With FLAG_VOLUME there is a depth ahead of the height, and a place has x, y and z.
  * A place is x then y from -1 to 1. flags: bit 0 reads the nearest element and
  * not the four around it, bit 1 puts -1 and 1 on the centres of the outermost
  * elements and not on their edges, and bits 2 and 3 say what lies past them:
- * 0 nothing, 1 the outermost element, 2 the elements in reverse.
+ * 0 nothing, 1 the outermost element, 2 the elements in reverse. Bit 4 reads a plane by a
+ * cubic over sixteen elements, each put inside by itself.
  */
 void main()
 {
     const uint idx = invocation_index();
-    const uint cells = pc.out_height * pc.out_width;
+    const uint cells = pc.out_depth * pc.out_height * pc.out_width;
+    const bool volume = (pc.flags & FLAG_VOLUME) != 0u;
     if (idx >= pc.batch * pc.channels * cells)
         return;
 
     const uint cell = idx % cells;
     const uint plane = idx / cells;
-    const uint place = (plane / pc.channels * cells + cell) * 2u;
-    const uint base = plane * pc.height * pc.width;
-    const float x = element(pc.places.v[place], pc.width);
-    const float y = element(pc.places.v[place + 1u], pc.height);
-    if (isnan(x) || isnan(y) || abs(x) > 1.0e9 || abs(y) > 1.0e9) {
+    const uint place = (plane / pc.channels * cells + cell) * (volume ? 3u : 2u);
+    const uint base = plane * pc.depth * pc.height * pc.width;
+    float x = element(pc.places.v[place], pc.width);
+    float y = element(pc.places.v[place + 1u], pc.height);
+    float z = volume ? element(pc.places.v[place + 2u], pc.depth) : 0.0;
+    if (isnan(x) || isnan(y) || isnan(z) || abs(x) > 1.0e9 || abs(y) > 1.0e9 || abs(z) > 1.0e9) {
         pc.dst.v[idx] = 0.0;
         return;
     }
 
+    if ((pc.flags & FLAG_CUBIC) != 0u) {
+        const vec4 across = cubic(x - floor(x));
+        const vec4 down = cubic(y - floor(y));
+        float sum = 0.0;
+        for (int row = 0; row < 4; ++row) {
+            const int at_y = int(edged(floor(y) + float(row - 1), pc.height));
+            float line = 0.0;
+            for (int column = 0; column < 4; ++column)
+                line += across[column] * read(base, 0, at_y, int(edged(floor(x) + float(column - 1), pc.width)));
+            sum += down[row] * line;
+        }
+        pc.dst.v[idx] = sum;
+        return;
+    }
+
+    x = edged(x, pc.width);
+    y = edged(y, pc.height);
+    z = volume ? edged(z, pc.depth) : 0.0;
     if ((pc.flags & FLAG_NEAREST) != 0u) {
-        pc.dst.v[idx] = read(base, int(roundEven(y)), int(roundEven(x)));
+        pc.dst.v[idx] = read(base, int(roundEven(z)), int(roundEven(y)), int(roundEven(x)));
         return;
     }
     const float left = floor(x);
@@ -104,6 +153,11 @@ void main()
     const float ty = y - top;
     const int x0 = int(left);
     const int y0 = int(top);
-    pc.dst.v[idx] = (read(base, y0, x0) * (1.0 - tx) + read(base, y0, x0 + 1) * tx) * (1.0 - ty)
-        + (read(base, y0 + 1, x0) * (1.0 - tx) + read(base, y0 + 1, x0 + 1) * tx) * ty;
+    if (!volume) {
+        pc.dst.v[idx] = between(base, 0, y0, x0, ty, tx);
+        return;
+    }
+    const float front = floor(z);
+    const float tz = z - front;
+    pc.dst.v[idx] = between(base, int(front), y0, x0, ty, tx) * (1.0 - tz) + between(base, int(front) + 1, y0, x0, ty, tx) * tz;
 }

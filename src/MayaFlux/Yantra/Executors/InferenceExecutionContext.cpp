@@ -192,7 +192,7 @@ namespace {
 
         void operator()(const Lstm& layer) const
         {
-            const bool plain = shape(0).size() == 2 && !layer.reverse && weights.size() == 4 && layer.hidden <= lstm_max_hidden && shape(0)[1] == layer.hidden;
+            const bool plain = shape(0).size() == 2 && !layer.reverse && layer.projected == 0 && weights.size() == 4 && layer.hidden <= lstm_max_hidden && shape(0)[1] == layer.hidden;
             if (!plain) {
                 recur(layer, 2);
                 return;
@@ -320,8 +320,10 @@ namespace {
         void operator()(const GridSample& layer) const
         {
             const Shape& of = shape(0);
-            out.push_back(grid_sample_stage(layer, from[0], from[1], to, narrow(of[0]), narrow(of[1]), narrow(of[2]), narrow(of[3]),
-                narrow(result.shape[2]), narrow(result.shape[3])));
+            const auto extents = [](const Shape& shape) {
+                return std::array { shape.size() == 5 ? narrow(shape[2]) : 0U, narrow(shape[shape.size() - 2]), narrow(shape.back()) };
+            };
+            out.push_back(grid_sample_stage(layer, from[0], from[1], to, narrow(of[0]), narrow(of[1]), extents(of), extents(result.shape)));
         }
 
         void operator()(const Largest& layer) const
@@ -431,9 +433,10 @@ namespace {
             const Shape& of = shape(0);
             const uint64_t sequences = product(of, 0, of.size() - 2);
             start(sequences * kept * layer.hidden);
-            const bool biased = weights.size() > 2;
+            const bool biased = weights.size() > 3;
+            const bool projects = weights.size() % 2 == 1;
             out.push_back(recurrent_stage(layer,
-                { .x = from[0], .w_ih = weights[0], .w_hh = weights[1], .b_ih = biased ? weights[2] : 0, .b_hh = biased ? weights[3] : 0, .state = states[0], .hs = to },
+                { .x = from[0], .w_ih = weights[0], .w_hh = weights[1], .b_ih = biased ? weights[2] : 0, .b_hh = biased ? weights[3] : 0, .state = states[0], .hs = to, .w_hr = projects ? weights.back() : 0 },
                 narrow(sequences), narrow(of[of.size() - 2])));
         }
 

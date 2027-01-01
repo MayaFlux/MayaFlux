@@ -243,7 +243,7 @@ namespace {
             return gives(std::move(shape), std::move(roles));
         }
 
-        Answer operator()(const Lstm& layer) { return recurrent(layer.hidden, layer.width, 4, 2); }
+        Answer operator()(const Lstm& layer) { return recurrent(layer.hidden, layer.width, 4, 2, layer.projected); }
 
         Answer operator()(const Gru& layer) { return recurrent(layer.hidden, layer.width, 3, 1); }
 
@@ -534,18 +534,24 @@ namespace {
 
         Answer operator()(const GridSample& layer)
         {
-            if (!given(2, 2, 0, 0) || !ranked(0, 4) || !ranked(1, 4) || !channels(0, 1, values[0].shape[1])) {
+            const size_t rank = !values.empty() && values[0].rank() == 5 ? 5 : 4;
+            if (!given(2, 2, 0, 0) || !ranked(0, rank) || !ranked(1, rank) || !channels(0, 1, values[0].shape[1])) {
                 return refused();
             }
             const auto& plane = values[0].shape;
             const auto& places = values[1].shape;
+            if (layer.cubic && (layer.nearest || rank == 5)) {
+                return refuse("reads by a cubic over planes alone, and not as the nearest at once");
+            }
             if (layer.edge == PadEdge::Wrap) {
                 return refuse("does not wrap around past its plane");
             }
-            if (places[0] != plane[0] || places[3] != 2) {
-                return refuse("reads {} at places of [{}, height, width, 2], and was given {}", text(plane), plane[0], text(places));
+            if (places[0] != plane[0] || places.back() != rank - 2) {
+                return refuse("reads {} at places of [{}, {}height, width, {}], and was given {}", text(plane), plane[0], rank == 5 ? "depth, " : "", rank - 2, text(places));
             }
-            return gives({ plane[0], plane[1], places[1], places[2] }, roles_of(values[0]));
+            Shape shape { plane[0], plane[1] };
+            shape.insert(shape.end(), places.begin() + 1, places.end() - 1);
+            return gives(std::move(shape), roles_of(values[0]));
         }
 
         Answer operator()(const Largest& layer)
@@ -766,18 +772,27 @@ namespace {
         std::string m_why;
 
         /** A cell with this many gates that keeps this many vectors for each sequence. */
-        Answer recurrent(uint64_t hidden, uint64_t given_width, uint64_t gates, uint64_t kept)
+        Answer recurrent(uint64_t hidden, uint64_t given_width, uint64_t gates, uint64_t kept, uint64_t projected = 0)
         {
             if (hidden == 0 || hidden > recurrent_max_hidden) {
                 return refuse("needs a hidden width from 1 to {}", recurrent_max_hidden);
             }
             const uint64_t width = given_width == 0 ? hidden : given_width;
             const uint64_t rows = gates * hidden;
-            if (!given(1, 2, 2, 4, 1) || !ranked_from(0, 2) || !channels(0, values[0].rank() - 1, width)
-                || !weighs(0, { rows, width }) || !weighs(1, { rows, hidden }) || !weighs(2, { rows }) || !weighs(3, { rows })) {
+            const uint64_t out = projected == 0 ? hidden : projected;
+            const size_t matrix = projected == 0 ? 0 : 1;
+            if (out > hidden) {
+                return refuse("projects its state of {} to no more than that, and was asked for {}", hidden, out);
+            }
+            if (!given(1, 2, 2 + matrix, 4 + matrix, 1) || !ranked_from(0, 2) || !channels(0, values[0].rank() - 1, width)
+                || !weighs(0, { rows, width }) || !weighs(1, { rows, out }) || (matrix != 0 && !weighs(weights.size() - 1, { out, hidden }))) {
                 return refused();
             }
-            if (weights.size() == 3) {
+            const size_t biases = weights.size() - 2 - matrix;
+            if (biases == 2 && (!weighs(2, { rows }) || !weighs(3, { rows }))) {
+                return refused();
+            }
+            if (biases == 1) {
                 return refuse("takes a bias for its input and one for its state, or neither");
             }
             Shape shape = values[0].shape;
@@ -789,7 +804,7 @@ namespace {
             if (values.size() == 2 && values[1].shape != state) {
                 return refuse("starts from a value of {} and was given {}", text(state), text(values[1].shape));
             }
-            shape.back() = hidden;
+            shape.back() = out;
             return gives(std::move(shape), roles_of(values[0]));
         }
 

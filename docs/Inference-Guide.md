@@ -259,18 +259,18 @@ The graph keeps the memory, so the head outlives the backbone. `TrackOnModel` ta
 
 | | PyTorch |
 |---|---|
-| Layers | `Embedding`, `Linear`, `Conv1d` and `Conv2d` with groups, `ConvTranspose1d` and `ConvTranspose2d`, `LSTM` and `GRU` of any number of layers, one way or both, with their last state, up to 768 wide |
+| Layers | `Embedding`, `Linear`, `Conv1d`, `Conv2d` and `Conv3d` with groups, `ConvTranspose1d`, `ConvTranspose2d` and `ConvTranspose3d`, `LSTM`, `GRU` and `RNN` of any number of layers, one way or both, with their last state, up to 768 wide, and `proj_size` |
 | Attention | `scaled_dot_product_attention`, causal, with a mask of true and false or of numbers, or with none, and what is built on it, such as `MultiheadAttention` and `TransformerEncoder` |
 | Normalisation | `LayerNorm`, `GroupNorm`, `BatchNorm`, weight normalisation |
-| Functions | `relu`, `relu6`, `leaky_relu`, `prelu`, `elu`, `gelu`, `silu`, `hardswish`, `hardsigmoid`, `hardtanh`, `softplus`, `glu`, `sigmoid`, `tanh`, `softmax`, `log_softmax`, `log`, `log2`, `log10`, `log1p`, `exp`, `sqrt`, `rsqrt`, `square`, `pow` by a number, `reciprocal`, `abs`, `clamp` |
+| Functions | `relu`, `relu6`, `leaky_relu`, `prelu`, `elu`, `gelu`, `silu`, `hardswish`, `hardsigmoid`, `hardtanh`, `softplus`, `glu`, `selu`, `mish`, `sigmoid`, `log_sigmoid`, `tanh`, `sin`, `cos`, `erf`, `softmax`, `log_softmax`, `log`, `log2`, `log10`, `log1p`, `exp`, `sqrt`, `rsqrt`, `square`, `pow` by a number, `reciprocal`, `abs`, `clamp` |
 | Arithmetic | `+`, `-`, `*`, `/`, `//`, `%`, `maximum` and `minimum` of tensors, weights and numbers, broadcast as in PyTorch, and in place |
-| Products | `matmul`, `@`, `bmm` and `mm`, in batches that broadcast, and `einsum` of one or two tensors with its axes named by letters, so attention may be written out by hand |
+| Products | `matmul`, `@`, `bmm` and `mm`, in batches that broadcast, and `einsum` of any number of tensors with its axes named by letters or an ellipsis, so attention may be written out by hand |
 | Masks | `==`, `!=`, `<`, `<=`, `>`, `>=`, `&`, `\|`, `~`, `masked_fill`, `where`, and masks made in `forward` with `ones`, `zeros`, `full`, `arange`, `linspace`, `tril` and `triu`, at the length of the input |
-| Spectra | `stft` and `istft` of up to 4096 points with any fixed window, `hann_window`, `hamming_window`, and complex numbers by `abs`, `angle`, `real`, `imag`, `view_as_real`, `view_as_complex`, `conj` and products |
-| Over axes | `sum`, `mean`, `std`, `var`, `amax`, `amin`, the values of `max` and `min`, `topk` of up to 32 with their places, and `norm` and `normalize` of order 2 |
-| Pooling and size | `max_pool2d`, `adaptive_avg_pool1d` and `adaptive_avg_pool2d` to 1, and `interpolate` to any size or by any factor: `linear`, `bilinear`, `bicubic` and `nearest`, with `align_corners` or without. `grid_sample` of planes, `bilinear` and `nearest`, with every edge |
+| Spectra | `torch.fft`: `fft`, `rfft` and their inverses, over one axis, planes or volumes, with `fftshift` and `ifftshift`. `stft` and `istft` of up to 4096 points with any fixed window, over half the spectrum or all of it, `hann_window`, `hamming_window`, and complex numbers by `abs`, `angle`, `real`, `imag`, `view_as_real`, `view_as_complex`, `conj` and products |
+| Over axes | `sum`, `mean`, `std`, `var`, `amax`, `amin`, `max` and `min` with their places, `argmax`, `argmin`, `cumsum`, `cumprod`, `cummax`, `cummin`, `sort`, `argsort` and `topk` of any size, and `norm` and `normalize` of any order from 0 up |
+| Pooling and size | `max_pool` and `avg_pool` in one, two and three dimensions, `adaptive_avg_pool` to 1, and `interpolate` to any size or by any factor: `linear`, `bilinear`, `trilinear`, `bicubic` and `nearest`, with `align_corners` or without. An axis whose length varies is resized by whole factors. `grid_sample` of planes, `bilinear`, `bicubic` and `nearest`, and of volumes by the first and the last, with every edge |
 | Padding | `pad` with a number, `reflect`, `replicate` and `circular`, over any axes |
-| Shape | `view`, `reshape`, `flatten`, `transpose`, `t`, `permute`, `squeeze`, `unsqueeze`, `expand`, `expand_as`, `cat`, `stack`, `meshgrid`, `chunk`, `split`, slices and single indices, from the start or from the end |
+| Shape | `view`, `reshape`, `flatten`, `transpose`, `t`, `permute`, `squeeze`, `unsqueeze`, `expand`, `expand_as`, `cat`, `stack`, `meshgrid`, `chunk`, `split`, `repeat`, `tile`, `repeat_interleave`, `flip`, `roll`, slices with any step and single indices, from the start or from the end, and picking by place with `index_select`, `gather` and a tensor as an index |
 
 Inputs are float32 or whole numbers, such as tokens. Everything runs in float32, so a whole number is exact up to 16777216, and weights of another element type are converted.
 
@@ -594,7 +594,7 @@ All are in `Yantra::TensorKernels`, and their fields are described in `Yantra/In
 | `Conv3d` | `[batch, channels, depth, height, width]` | `[out, in / groups, depth, height, width]`, bias | `[batch, out, depth, height, width]` |
 | `ConvTranspose` | `[batch, channels, time]`, `[batch, channels, height, width]` or `[batch, channels, depth, height, width]` | `[in, out / groups]` and a kernel for each axis, bias | the same axes, made longer |
 | `Linear` | `[..., in, positions]` | `[out, in]`, bias | `[..., out, positions]` |
-| `Lstm` | `[..., steps, width]`, and a state of `[..., 2, hidden]`. A second value is the state to start from | input `[4 * hidden, width]`, hidden `[4 * hidden, hidden]`, a bias for each | `[..., steps, hidden]` |
+| `Lstm` | `[..., steps, width]`, and a state of `[..., 2, hidden]`. A second value is the state to start from | input `[4 * hidden, width]`, hidden `[4 * hidden, hidden]`, a bias for each. With `projected`, hidden is `[4 * hidden, projected]` and a matrix `[projected, hidden]` comes last | `[..., steps, hidden]`, or as wide as `projected` |
 | `Gru` | as `Lstm`, with a state of `[..., 1, hidden]` | as `Lstm`, with 3 rows for 4 | `[..., steps, hidden]` |
 | `Rnn` | as `Gru`, by `tanh` or, with `relu`, by ReLU | as `Lstm`, with 1 row for 4 | `[..., steps, hidden]` |
 | `Recall` | none, and one state | | what the state holds after the steps before it |
@@ -613,7 +613,7 @@ All are in `Yantra::TensorKernels`, and their fields are described in `Yantra/In
 | `Magnitude` | `[batch, 2 * channels, time]`, real half then imaginary | | `[batch, channels, time]` |
 | `Pool` | `[..., channels, depth, height, width]` | | the largest or the average of each window. Planes and sequences are volumes with extents of 1. `rounds_up` is PyTorch's `ceil_mode` |
 | `MaxPool`, `PixelShuffle`, `Resize` | `[..., channels, height, width]` | | the same order |
-| `GridSample` | a plane `[batch, channels, height, width]` and places `[batch, rows, columns, 2]`, x then y from -1 to 1 | | `[batch, channels, rows, columns]` |
+| `GridSample` | a plane `[batch, channels, height, width]` and places `[batch, rows, columns, 2]`, x then y from -1 to 1 | | `[batch, channels, rows, columns]`. A volume has a depth ahead of its height, and places of x, y and z |
 | `Largest` | `[..., extent]` | | `[..., keep]`, the largest values along the last axis or where they lie |
 | `Sort` | any | | the same shape, each line along an axis in order, or with `places` where each value was. Equal values keep their order, and what is not a number comes last, or first when `descending` |
 | `Gather` | any, and places with as many axes | | the elements those places name along an axis. An extent of 1 among the places serves every line, and a negative place counts from the end |

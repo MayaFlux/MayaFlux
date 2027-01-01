@@ -550,7 +550,8 @@ struct RecurrentBuffers {
     uint64_t b_ih {};
     uint64_t b_hh {};
     uint64_t state {}; ///< h and then c of each sequence for an Lstm, h for a Gru. Read at the start, written at the end
-    uint64_t hs {}; ///< Every hidden vector, [sequences, steps, hidden]
+    uint64_t hs {}; ///< Every hidden vector, [sequences, steps, hidden], or as wide as it is projected to
+    uint64_t w_hr {}; ///< [projected, hidden] of an Lstm with a projection
 };
 
 /**
@@ -570,8 +571,18 @@ template <typename Cell>
     if constexpr (std::same_as<Cell, Rnn>) {
         flags |= 8U | (cell.relu ? 16U : 0U);
     }
-    const RecurrentPC pc { .x = at.x, .w_ih = at.w_ih, .w_hh = at.w_hh, .b_ih = at.b_ih, .b_hh = at.b_hh, .state = at.state, .hs = at.hs,
-        .steps = steps, .hidden = cell.hidden, .width = cell.width == 0 ? cell.hidden : cell.width, .flags = flags };
+    uint32_t projected = cell.hidden;
+    if constexpr (std::same_as<Cell, Lstm>) {
+        if (cell.projected != 0) {
+            if (cell.projected > cell.hidden || at.w_hr == 0) {
+                detail::refuse("A projection is no wider than the hidden width and has a matrix");
+            }
+            projected = cell.projected;
+            flags |= 32U;
+        }
+    }
+    const RecurrentPC pc { .x = at.x, .w_ih = at.w_ih, .w_hh = at.w_hh, .b_ih = at.b_ih, .b_hh = at.b_hh, .state = at.state, .hs = at.hs, .w_hr = at.w_hr,
+        .steps = steps, .hidden = cell.hidden, .width = cell.width == 0 ? cell.hidden : cell.width, .flags = flags, .projected = projected, .reserved = 0 };
     return detail::make_stage(recurrent_shader, lstm_workgroup, pc, sequences);
 }
 
@@ -1014,21 +1025,28 @@ namespace detail {
 }
 
 /**
- * @brief One nn_grid_sample dispatch: [batch, channels, height, width] read at the places of [batch, out_height, out_width, 2].
- * @param places Device address of x then y for each result, from -1 to 1 over the plane.
- * @param dst Device address of [batch, channels, out_height, out_width]. It must not overlap the others.
- * @throws std::invalid_argument When an extent is 0 or the edge wraps around.
+ * @brief One nn_grid_sample dispatch: [batch, channels, ...extents] read at the places of [batch, ...out, 2], or 3 for a volume.
+ * @param places Device address of x then y, and then z for a volume, for each result, from -1 to 1.
+ * @param dst Device address of [batch, channels, ...out]. It must not overlap the others.
+ * @param extents Depth, height and width. The depth of a plane is 0.
+ * @param out Depth, height and width of the result. The depth of a plane is 0.
+ * @throws std::invalid_argument When an extent of a plane is 0, the edge wraps around, or a volume is read by a cubic.
  */
 [[nodiscard]] inline DependencyStage grid_sample_stage(const GridSample& layer, uint64_t src, uint64_t places, uint64_t dst,
-    uint32_t batch, uint32_t channels, uint32_t height, uint32_t width, uint32_t out_height, uint32_t out_width)
+    uint32_t batch, uint32_t channels, const std::array<uint32_t, 3>& extents, const std::array<uint32_t, 3>& out)
 {
-    if (batch == 0 || channels == 0 || height == 0 || width == 0 || out_height == 0 || out_width == 0 || layer.edge == PadEdge::Wrap) {
+    const auto [depth, height, width] = extents;
+    const auto [out_depth, out_height, out_width] = out;
+    const bool volume = depth != 0;
+    if (batch == 0 || channels == 0 || height == 0 || width == 0 || out_height == 0 || out_width == 0 || volume != (out_depth != 0)
+        || layer.edge == PadEdge::Wrap || (layer.cubic && (layer.nearest || volume))) {
         detail::refuse("Grid sample needs channels, extents, places, and an edge that does not wrap");
     }
     const uint32_t edge = layer.edge == PadEdge::Value ? 0U : (layer.edge == PadEdge::Hold ? 1U : 2U);
     const GridSamplePC pc { .src = src, .places = places, .dst = dst, .batch = batch, .channels = channels, .height = height, .width = width,
-        .out_height = out_height, .out_width = out_width, .flags = (layer.nearest ? 1U : 0U) | (layer.aligned ? 2U : 0U) | (edge << 2U), .reserved = 0 };
-    return detail::make_grid_stage(grid_sample_shader, pc, static_cast<size_t>(batch) * channels * out_height * out_width);
+        .out_height = out_height, .out_width = out_width, .flags = (layer.nearest ? 1U : 0U) | (layer.aligned ? 2U : 0U) | (edge << 2U) | (layer.cubic ? 16U : 0U) | (volume ? 32U : 0U),
+        .depth = std::max(depth, 1U), .out_depth = std::max(out_depth, 1U), .reserved = 0 };
+    return detail::make_grid_stage(grid_sample_shader, pc, static_cast<size_t>(batch) * channels * pc.out_depth * out_height * out_width);
 }
 
 /**

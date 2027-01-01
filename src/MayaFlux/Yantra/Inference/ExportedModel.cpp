@@ -2386,12 +2386,27 @@ namespace {
             const auto kernel = narrow(shape[2]);
             if (groups > 1) {
                 if (dilation != 1) {
-                    throw Unsupported("it has groups and a dilation at once");
+                    grouped_apart(node, arguments, Conv2d { .c_in = in, .c_out = out, .kernel_h = 1, .kernel_w = kernel, .groups = groups,
+                                                       .across = Conv2d::Axis { .stride = stride, .pad = pad, .dilation = dilation } });
+                    return;
                 }
                 convolve(node, arguments, shape, GroupedConv1d { .c_in = in, .c_out = out, .kernel = kernel, .groups = groups, .stride = stride, .pad = pad });
             } else {
                 convolve(node, arguments, shape, Conv1d { .c_in = in, .c_out = out, .kernel = kernel, .stride = stride, .pad = pad, .dilation = dilation });
             }
+        }
+
+        /** A sequence as a plane of one row, whose kernel takes groups and a dilation at once. */
+        void grouped_apart(const ExportedNode& node, Arguments& arguments, const Conv2d& layer)
+        {
+            const Held of = whole_batch(live(input(arguments, "input")), 3);
+            std::vector<Weight> weights { weight(input(arguments, "weight"), { layer.c_out, layer.c_in / layer.groups, 1, layer.kernel_w }) };
+            if (const auto bias = optional(arguments, "bias")) {
+                weights.push_back(weight(*bias, { layer.c_out }));
+            }
+            const Value value = m_model.graph.add(layer, { shaped(of, { of.shape[0], of.shape[1], { .size = 1 }, of.shape[2] }) }, std::move(weights));
+            const Held out = spatial(node, of, value);
+            give(node, made(out, value, { out.shape[0], out.shape[1], { .size = 1 }, out.shape[2] }));
         }
 
         void conv2d(const ExportedNode& node, Arguments& arguments)
@@ -2561,7 +2576,12 @@ namespace {
                 const Extent from = of.shape[2 + i];
                 const uint64_t to = shape[2 + i].size;
                 if (from.free) {
-                    throw Unsupported("it resizes an axis whose length may vary");
+                    if (!factors || factors->at(i) < 1.0 || factors->at(i) != std::floor(factors->at(i))) {
+                        throw Unsupported("it resizes an axis whose length may vary, and not by a whole factor");
+                    }
+                    whole = false;
+                    steps[i] = 1.0 / factors->at(i);
+                    continue;
                 }
                 const double ratio = static_cast<double>(from.size) / static_cast<double>(to);
                 steps[i] = factors ? 1.0 / factors->at(i) : ratio;
@@ -2574,9 +2594,69 @@ namespace {
             }
             for (size_t i = 0; i < Axes; ++i) {
                 const size_t axis = 2 + i;
+                if (of.shape[axis].free) {
+                    of = stretched(live(of), axis, static_cast<uint64_t>(factors->at(i)), How, corners);
+                    continue;
+                }
                 of = turned_by(std::move(of), axis, shape[axis].size, reading(How, of.shape[axis].size, shape[axis].size, steps[i], corners));
             }
             give(node, std::move(of));
+        }
+
+        /**
+         * An axis of a length that may vary made times as long, each element read where reading() would place it. A
+         * place is split by whole numbers, as a rounded step would be off by more the further it goes.
+         */
+        [[nodiscard]] Held stretched(const Held& of, size_t axis, uint64_t times, Between how, bool corners)
+        {
+            const auto number = [&](double value) { return known({ { .size = 1 } }, { static_cast<float>(value) }); };
+            const auto floored = [&](const Held& value) { return combined(value, number(1.0), Arithmetic::FloorDivide); };
+            const Extent before = of.shape[axis];
+            const Extent after { .size = before.size * times, .free = true };
+            std::vector<float> steps(times);
+            std::iota(steps.begin(), steps.end(), 0.0F);
+            const Held along_it = positions(of, axis);
+            const Held rows = mapped(with_unit_behind(along_it), Map { .scale = static_cast<float>(times) });
+            const Held out = viewed(combined(rows, known({ { .size = 1 }, { .size = times } }, steps), Arithmetic::Add), Extents { after });
+            const Held last = reduced(along_it, 0, Reduce { .op = Portal::Graphics::KernelOp::Max });
+            const auto read = [&](const Held& place) {
+                const Held inside = combined(combined(place, number(0.0), Arithmetic::Larger), last, Arithmetic::Smaller);
+                return picked(of, axis, inside);
+            };
+            if (how == Between::Nearest) {
+                const auto step = static_cast<float>(1.0 / static_cast<double>(times));
+                return read(times <= 2 ? combined(out, number(static_cast<double>(times)), Arithmetic::FloorDivide) : floored(mapped(out, Map { .scale = step })));
+            }
+            const Held turned = corners ? combined(out, last, Arithmetic::Multiply)
+                                        : mapped(out, Map { .scale = 2.0F, .shift = 1.0F - static_cast<float>(times) });
+            const Held most = corners ? mapped(last, Map { .scale = static_cast<float>(times), .shift = static_cast<float>(times - 1) })
+                                      : number(2.0 * static_cast<double>(times));
+            const Held at = combined(turned, most, Arithmetic::FloorDivide);
+            const Held t = combined(combined(turned, most, Arithmetic::Remainder), most, Arithmetic::Divide);
+            const auto weighed = [&](double shift, const Held& weight) {
+                Held wide = weight;
+                while (wide.shape.size() < of.shape.size() - axis) {
+                    wide = with_unit_behind(std::move(wide));
+                }
+                return combined(read(mapped(at, Map { .shift = static_cast<float>(shift) })), wide, Arithmetic::Multiply);
+            };
+            if (how == Between::Linear) {
+                return combined(weighed(0.0, opposite(t)), weighed(1.0, t), Arithmetic::Add);
+            }
+            constexpr float a = -0.75F;
+            const auto polynomial = [&](const Held& x, std::array<float, 4> by) {
+                Held sum = mapped(x, Map { .scale = by[0], .shift = by[1] });
+                for (const float next : { by[2], by[3] }) {
+                    sum = mapped(combined(sum, x, Arithmetic::Multiply), Map { .shift = next });
+                }
+                return sum;
+            };
+            constexpr std::array near { a + 2.0F, -(a + 3.0F), 0.0F, 1.0F };
+            constexpr std::array far { a, -5.0F * a, 8.0F * a, -4.0F * a };
+            const Held outer = combined(weighed(-1.0, polynomial(mapped(t, Map { .shift = 1.0F }), far)),
+                weighed(2.0, polynomial(mapped(t, Map { .scale = -1.0F, .shift = 2.0F }), far)), Arithmetic::Add);
+            const Held inner = combined(weighed(0.0, polynomial(t, near)), weighed(1.0, polynomial(opposite(t), near)), Arithmetic::Add);
+            return combined(outer, inner, Arithmetic::Add);
         }
 
         /**
@@ -2978,7 +3058,10 @@ namespace {
             give(node, picked(of, axis_of(arguments.whole("dim", 0), of.shape.size()), places));
         }
 
-        /** Places given for axes side by side, which the axes of the places then stand in for. */
+        /**
+         * Places given for axes, which the axes of the places then stand in for where those lie side by side. Axes that lie
+         * apart are moved to the front first, which is where the axes of the places then are.
+         */
         void index(const ExportedNode& node, Arguments& arguments)
         {
             const Either from = either(arguments);
@@ -2990,12 +3073,23 @@ namespace {
                     axes.push_back(axis);
                 }
             }
-            if (axes.empty() || axes.back() - axes.front() + 1 != axes.size()) {
-                throw Unsupported("it picks along axes that do not lie side by side");
+            if (axes.empty()) {
+                throw Unsupported("it names no places");
+            }
+            std::vector<ExportedName> places;
+            std::ranges::transform(axes, std::back_inserter(places), [&](size_t axis) { return (*names)[axis]; });
+            if (axes.back() - axes.front() + 1 != axes.size()) {
+                Order order(axes.begin(), axes.end());
+                for (size_t axis = 0; axis < of.shape.size(); ++axis) {
+                    if (!std::ranges::contains(axes, axis)) {
+                        order.push_back(axis);
+                    }
+                }
+                of = moved(std::move(of), order);
+                std::iota(axes.begin(), axes.end(), size_t { 0 });
             }
             size_t rank = 0;
-            for (const size_t axis : axes) {
-                const auto& name = (*names)[axis].name;
+            for (const auto& [name] : places) {
                 if (is_truth(name)) {
                     throw Unsupported("how much it picks depends on the values");
                 }
@@ -3004,9 +3098,9 @@ namespace {
 
             std::optional<Held> place;
             Extent limit { .size = 1 };
-            for (const size_t axis : axes) {
-                const Extent extent = of.shape[axis];
-                Held one = widened(held((*names)[axis].name), rank);
+            for (size_t i = 0; i < axes.size(); ++i) {
+                const Extent extent = of.shape[axes[i]];
+                Held one = widened(held(places[i].name), rank);
                 if (axes.size() > 1) {
                     if (extent.free) {
                         throw Unsupported("it picks along two axes at once, of which one may vary in length");
@@ -3236,15 +3330,32 @@ namespace {
             give(node, dropped(std::move(out), axes, arguments));
         }
 
-        /** The root of the sum of the squares, which is how long a vector is. */
+        /** How long a vector is: the root of the sum of the squares, or what another order makes of it. */
         void length_over(const ExportedNode& node, Arguments& arguments)
         {
             arguments.ignore({ "dtype" });
-            if (arguments.number("ord", 2.0) != 2.0) {
-                throw Unsupported("it measures a length other than that of order 2");
+            using Portal::Graphics::KernelOp;
+            const double order = arguments.number("ord", 2.0);
+            if (std::isnan(order) || (order < 0.0 && !std::isinf(order))) {
+                throw Unsupported("it measures a length of an order below 0");
             }
             const Held of = live(input(arguments, "self"));
             const Order axes = axes_of(arguments, of);
+            if (order != 2.0) {
+                const Held sizes = mapped(of, Map { .function = Activation::Abs });
+                if (std::isinf(order)) {
+                    give(node, dropped(over(sizes, axes, Reduce { .op = order > 0.0 ? KernelOp::Max : KernelOp::Min }), axes, arguments));
+                } else if (order == 0.0) {
+                    const Held empty = combined(sizes, known({ { .size = 1 } }, { 0.0F }), Arithmetic::Equal);
+                    give(node, dropped(over(opposite(empty), axes, Reduce {}), axes, arguments));
+                } else if (order == 1.0) {
+                    give(node, dropped(over(sizes, axes, Reduce {}), axes, arguments));
+                } else {
+                    const Held raised = over(mapped(sizes, Map { .function = Activation::Power, .first = static_cast<float>(order) }), axes, Reduce {});
+                    give(node, dropped(mapped(raised, Map { .function = Activation::Power, .first = static_cast<float>(1.0 / order) }), axes, arguments));
+                }
+                return;
+            }
             const Held squares = over(mapped(of, Map { .function = Activation::Power, .first = 2.0F }), axes, Reduce {});
             give(node, dropped(mapped(squares, Map { .function = Activation::Sqrt }), axes, arguments));
         }
@@ -3281,19 +3392,21 @@ namespace {
             }
         }
 
-        /** grid_sample over planes. */
+        /** grid_sample over planes and volumes. */
         void grid_sample(const ExportedNode& node, Arguments& arguments)
         {
-            const Held of = whole_batch(live(input(arguments, "input")), 4);
-            const Held places = whole_batch(live(input(arguments, "grid")), 4);
+            const size_t rank = input(arguments, "input").shape.size() == 5 ? 5 : 4;
+            const Held of = whole_batch(live(input(arguments, "input")), rank);
+            const Held places = whole_batch(live(input(arguments, "grid")), rank);
             const auto how = arguments.whole("interpolation_mode", 0);
             const auto edge = arguments.whole("padding_mode", 0);
-            if (how < 0 || how > 1 || edge < 0 || edge > 2) {
-                throw Unsupported("it reads between elements by a cubic, or has an edge that is not supported");
+            if (how < 0 || how > 2 || edge < 0 || edge > 2 || (how == 2 && rank == 5)) {
+                throw Unsupported("it reads between elements, or past the edge, in a way that is not supported");
             }
             constexpr std::array edges { PadEdge::Value, PadEdge::Hold, PadEdge::Mirror };
-            const GridSample layer { .nearest = how == 1, .aligned = arguments.flag("align_corners", false), .edge = edges[static_cast<size_t>(edge)] };
-            Extents shape { of.shape[0], of.shape[1], places.shape[1], places.shape[2] };
+            const GridSample layer { .nearest = how == 1, .cubic = how == 2, .aligned = arguments.flag("align_corners", false), .edge = edges[static_cast<size_t>(edge)] };
+            Extents shape { of.shape[0], of.shape[1] };
+            shape.insert(shape.end(), places.shape.begin() + 1, places.shape.end() - 1);
             shape[0].free = shape[0].free || places.shape[0].free;
             Held out = made(of, m_model.graph.add(layer, { shaped(of, of.shape), shaped(places, places.shape) }), shape);
             out.shape = std::move(shape);
@@ -3352,6 +3465,8 @@ namespace {
             uint64_t points {};
             uint64_t hop {};
             uint64_t bins {};
+            /** Both halves of the spectrum, of which the second says what the first does for a real sound. */
+            bool whole { false };
             double scale { 1.0 };
             std::vector<double> window {};
         };
@@ -3365,10 +3480,8 @@ namespace {
                 throw Unsupported(std::format("it transforms {} points at once, and from 2 to {} are supported", out.points, most));
             }
             out.hop = static_cast<uint64_t>(arguments.whole("hop_length", static_cast<int64_t>(out.points / 4)));
-            out.bins = out.points / 2 + 1;
-            if (!arguments.flag("onesided", true)) {
-                throw Unsupported("it keeps both halves of the spectrum");
-            }
+            out.whole = !arguments.flag("onesided", true);
+            out.bins = out.whole ? out.points : out.points / 2 + 1;
             if (arguments.flag("normalized", false)) {
                 out.scale = 1.0 / std::sqrt(static_cast<double>(out.points));
             }
@@ -3452,7 +3565,7 @@ namespace {
             const Value halves = shaped(spectrum, { spectrum.shape[0], { .size = 2 * frame.bins }, steps });
 
             const double each = 1.0 / (static_cast<double>(frame.points) * frame.scale);
-            const Weight weights = waves(frame, [&](uint64_t bin) { return bin == 0 || 2 * bin == frame.points ? each : 2.0 * each; });
+            const Weight weights = waves(frame, [&](uint64_t bin) { return frame.whole || bin == 0 || 2 * bin == frame.points ? each : 2.0 * each; });
             ConvTranspose layer { .c_in = narrow(2 * frame.bins), .c_out = 1, .width = { .kernel = narrow(frame.points), .stride = narrow(frame.hop), .pad = narrow(trimmed) } };
             const Extent samples { .size = conv_transpose_length(layer.width, narrow(steps.size)), .free = steps.free };
             Held sound = made(spectrum, m_model.graph.add(layer, { halves }, { weights }), { spectrum.shape[0], { .size = 1 }, samples });
@@ -3651,9 +3764,11 @@ namespace {
             }
             const auto layers = static_cast<size_t>(arguments.whole("num_layers", 1));
             const size_t ways = arguments.flag("bidirectional", false) ? 2 : 1;
-            const size_t each = arguments.flag("has_biases", true) ? 4 : 2;
+            const size_t biased = arguments.flag("has_biases", true) ? 4 : 2;
+            const size_t each = is_lstm && params && params->size() == layers * ways * (biased + 1) ? biased + 1 : biased;
+            const bool projects = each != biased;
             if (!params || params->size() != layers * ways * each) {
-                throw Unsupported("a projection of its state is not supported");
+                throw Unsupported("its weights are of a kind that is not supported");
             }
             const size_t time = arguments.flag("batch_first", false) ? 1 : 0;
             if (of.shape.size() != 3 || of.shape[1 - time].free) {
@@ -3680,9 +3795,11 @@ namespace {
             Extents lies { batch, steps, of.shape[2] };
             Value value = shaped(arranged(of, order), lies);
             std::vector<InferenceGraph::State> states;
+            uint64_t projected = 0;
             for (size_t layer = 0; layer < layers; ++layer) {
                 std::vector<Value> both;
                 uint64_t hidden = 0;
+                uint64_t wide = 0;
                 for (size_t way = 0; way < ways; ++way) {
                     const size_t index = layer * ways + way;
                     const Held first = held(params->at(index * each).name);
@@ -3691,9 +3808,13 @@ namespace {
                     if (hidden > recurrent_max_hidden) {
                         throw Unsupported(std::format("its state is {} wide, and up to {} is supported", hidden, recurrent_max_hidden));
                     }
-                    std::vector<Weight> weights { weight(first, sizes), weight(held(params->at(index * each + 1).name), { gates * hidden, hidden }) };
-                    for (size_t bias = 2; bias < each; ++bias) {
+                    wide = projects ? sizes_of(held(params->at(index * each + biased).name).shape).at(0) : hidden;
+                    std::vector<Weight> weights { weight(first, sizes), weight(held(params->at(index * each + 1).name), { gates * hidden, wide }) };
+                    for (size_t bias = 2; bias < biased; ++bias) {
                         weights.push_back(weight(held(params->at(index * each + bias).name), { gates * hidden }));
+                    }
+                    if (projects) {
+                        weights.push_back(weight(held(params->at(index * each + biased).name), { wide, hidden }));
                     }
                     std::vector<Value> from { value };
                     if (!from_zero) {
@@ -3704,9 +3825,13 @@ namespace {
                     if constexpr (is_plain) {
                         cell.relu = Rectified;
                     }
+                    if constexpr (is_lstm) {
+                        cell.projected = projects ? narrow(wide) : 0;
+                    }
                     both.push_back(m_model.graph.add(cell, std::move(from), std::move(weights), { states.back() }));
                 }
-                lies[2] = { .size = ways * hidden };
+                lies[2] = { .size = ways * wide };
+                projected = projects ? wide : 0;
                 value = ways == 1 ? both.front() : m_model.graph.add(Concat { .axis = 2 }, both);
             }
             Held out = made(of, value, lies);
@@ -3715,7 +3840,7 @@ namespace {
             give(node, std::move(out));
             for (size_t i = 1; i < node.results.size(); ++i) {
                 if (is_read(node.results[i])) {
-                    give(node, last_of(states, i - 1, batch), i);
+                    give(node, last_of(states, i - 1, batch, i == 1 ? projected : 0), i);
                 }
             }
         }
@@ -3726,13 +3851,15 @@ namespace {
             std::vector<Value> vectors;
             for (const Held& start : starts) {
                 const Held one = live(cut(start, 0, index, start.shape.at(0).size == 1 ? 0 : 1));
-                vectors.push_back(shaped(arranged(one, { 1, 0, 2 }), { batch, { .size = 1 }, { .size = hidden } }));
+                const uint64_t wide = start.shape.at(2).size;
+                const Value vector = shaped(arranged(one, { 1, 0, 2 }), { batch, { .size = 1 }, { .size = wide } });
+                vectors.push_back(wide == hidden ? vector : m_model.graph.add(Pad { .axis = 2, .after = narrow(hidden - wide) }, { vector }));
             }
             return vectors.size() == 1 ? vectors.front() : m_model.graph.add(Concat { .axis = 1 }, vectors);
         }
 
-        /** One vector of every state after the run, as [states, batch, hidden]. */
-        [[nodiscard]] Held last_of(const std::vector<InferenceGraph::State>& states, size_t vector, const Extent& batch)
+        /** One vector of every state after the run, as [states, batch, hidden], or of the first projected floats of each. */
+        [[nodiscard]] Held last_of(const std::vector<InferenceGraph::State>& states, size_t vector, const Extent& batch, uint64_t projected)
         {
             std::vector<Value> lasts;
             Extents lies { batch, { .size = states.size() }, {} };
@@ -3742,7 +3869,11 @@ namespace {
                 const Value whole = m_model.graph.add(Recall {}, {}, {}, { state });
                 lasts.push_back(kept.at(1) == 1 ? whole : m_model.graph.add(Slice { .axis = 1, .first = narrow(vector), .count = 1 }, { whole }));
             }
-            const Value value = lasts.size() == 1 ? lasts.front() : m_model.graph.add(Concat { .axis = 1 }, lasts);
+            Value value = lasts.size() == 1 ? lasts.front() : m_model.graph.add(Concat { .axis = 1 }, lasts);
+            if (projected != 0) {
+                value = m_model.graph.add(Slice { .axis = 2, .count = narrow(projected) }, { value });
+                lies[2] = { .size = projected };
+            }
             const Extents shape { lies[1], lies[0], lies[2] };
             return made({ .shape = shape, .order = { 1, 0, 2 } }, value, lies);
         }
