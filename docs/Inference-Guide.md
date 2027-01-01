@@ -192,6 +192,24 @@ Nothing runs before a result is asked for. Reading the values does that and wait
 
  Axes of 1 may be missing, so a plain list of samples fits a model that takes `[1, 1, samples]`; any other shape than the model's is refused. Each run starts from zero state.
 
+**As structs.** A model gives a tensor for each thing it says, and a program wants a struct for each point, person or event. `InferenceRecords` fills one from the other, by member:
+
+```cpp
+#include "MayaFlux/Yantra/Inference/InferenceRecords.hpp"
+```
+
+```cpp
+InferenceRecords<TrackResult> tracks;
+tracks.fill<&TrackResult::position>(outputs[0]).fill<&TrackResult::error>(outputs[1]);
+
+context.record();
+for (const TrackResult& track : tracks.rows(context)) {
+    draw(track.position);
+}
+```
+
+A row is as many floats as the member has: one for a number, two for a `glm::vec2`, all there are for a `std::vector`. `one()` gives a single struct for the whole run, whose lists have every row and whose `TensorContainer` members stay on the device. `counted()` names the count that comes with [what a mask picks](#what-can-run), and `feed` with `set` gives inputs the members of your structs. A threshold or a sigmoid a member needs is a step of the graph. Once a struct is described with `MF_DESCRIBE`, a list of it goes on through a chain as any record does.
+
 **As pitch or voice activity.** `PitchAnalyzer`, `VadAnalyzer` and `SpeechSegmenter` run a model of yours in place of their own. Name the file and say how it reads sound, with the settings of [a stream](#parts-of-any-size):
 
 ```cpp
