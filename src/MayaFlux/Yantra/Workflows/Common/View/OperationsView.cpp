@@ -769,6 +769,15 @@ OperationsView::Ran OperationsView::run_chain(std::vector<std::pair<std::string,
         }
         ran.answers.push_back(std::move(datum));
     }
+
+    const auto written = [](const std::any& answer) {
+        const auto* const tensor = std::any_cast<Datum<Tensor>>(&answer);
+        return !tensor || !tensor->data || tensor->data->wait();
+    };
+    if (!std::ranges::all_of(ran.steps, [&](const auto& step) { return written(std::get<1>(step)); })
+        || !std::ranges::all_of(ran.answers, written)) {
+        ran.failed = "the device could not finish a result";
+    }
     return ran;
 }
 

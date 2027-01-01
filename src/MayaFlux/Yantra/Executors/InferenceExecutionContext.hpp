@@ -19,6 +19,11 @@ namespace MayaFlux::Yantra {
  * whenever that size changes, and records its steps. Everything between the
  * inputs and what the graph keeps stays on the device.
  *
+ * Everything it records goes to its recording as pieces, and nothing is submitted
+ * before a result is asked for. Contexts on any number of threads may share a
+ * recording. One context is used by one thread at a time, and what tensor() gives
+ * by any.
+ *
  * Give the inputs with set(), then record() and read(), which waits, or submit()
  * and poll ready(). A graph with one input and one output is also an operation:
  * @code
@@ -72,9 +77,27 @@ public:
      * @param input The input.
      * @param shape Its shape, in C order.
      * @param device_address Address of float32 values that work earlier on this recording wrote, or that were handed over to it.
+     *        Anything else, such as a field of a volume, is read as it is when the recording is submitted, so submit right after record().
      * @throws std::invalid_argument When the value is not an input or the address is 0.
      */
     MAYAFLUX_API void set(InferenceGraph::Value input, std::vector<uint64_t> shape, uint64_t device_address);
+
+    /**
+     * @brief Give an input the values of a tensor.
+     *
+     * One that a context on the same kind of queue left on the device is read where it
+     * is, and kept until the input is set again and every run that reads it has
+     * completed. Its own work runs first, and is submitted here when it lies on another
+     * recording. Any other tensor is read by the host and converted to float32.
+     *
+     * @param input The input.
+     * @param shape Its shape, which may divide the elements of the tensor differently.
+     * @param values The tensor.
+     * @throws std::invalid_argument When the value is not an input, there is no tensor, it holds another number of
+     *         elements than the shape, or it cannot be read.
+     * @throws std::runtime_error When the device work that writes the tensor failed.
+     */
+    MAYAFLUX_API void set(InferenceGraph::Value input, std::vector<uint64_t> shape, const Tensor& values);
 
     /**
      * @brief Plan for the inputs set last and make room for them, without running.
@@ -101,7 +124,7 @@ public:
     MAYAFLUX_API void submit();
 
     /** @brief True from submit until take answers true. */
-    [[nodiscard]] bool busy() const noexcept { return m_outstanding.has_value(); }
+    [[nodiscard]] bool busy() const noexcept { return m_busy; }
 
     /** @brief True when nothing is outstanding or the run has completed. Never waits. */
     [[nodiscard]] MAYAFLUX_API bool ready() const;
@@ -128,7 +151,11 @@ public:
     [[nodiscard]] MAYAFLUX_API SharedSlot slot(InferenceGraph::Value value) const;
 
     /**
-     * @brief The same buffer as a tensor that stays on the device until the host reads it.
+     * @brief The values as a tensor that stays on the device until the host reads it.
+     *
+     * It is a result of its own: later runs write elsewhere for as long as it is held,
+     * and it outlives this context. Reading it, or waiting for it, submits what is needed.
+     *
      * @return Null where slot is empty.
      */
     [[nodiscard]] MAYAFLUX_API Tensor tensor(InferenceGraph::Value value) const;
@@ -148,12 +175,13 @@ public:
     [[nodiscard]] MAYAFLUX_API std::vector<float> run(std::span<const float> values);
 
     /**
-     * @brief Run the graph on one tensor and wait for its output, as a host tensor of its own.
+     * @brief Run the graph on one tensor and give its output as tensor() does, without waiting.
      *
-     * Other element types than float32 are converted. State continues from the last run.
+     * The input is taken as set() takes a tensor. State continues from the last run.
      *
      * @throws std::logic_error When the graph does not have exactly one input and one output.
      * @throws std::invalid_argument When there is no tensor, or the graph cannot run on it.
+     * @throws std::runtime_error When the device work that writes the input failed.
      */
     MAYAFLUX_API output_type execute(const input_type& input, const ExecutionContext& ctx) override;
 
@@ -165,6 +193,7 @@ private:
     struct Given {
         std::vector<uint64_t> shape;
         std::optional<uint64_t> device_address;
+        std::shared_ptr<const void> hold;
     };
 
     struct Packed {
@@ -174,6 +203,17 @@ private:
 
     void upload_weights(const Kakshya::TensorSet& weights);
     void refuse_outstanding() const;
+    void zero_states();
+
+    /** @brief Record work into a piece of its own and push it. One that throws leaves nothing behind. */
+    void record_piece(const std::function<void(GpuDispatchRecorder::Piece&)>& work);
+
+    /** @brief A buffer of this size that no tensor given out still reads. */
+    void make_room(uint32_t set, size_t binding, uint64_t floats, Portal::Graphics::BufferUsageHint hint);
+
+    /** @brief What last wrote a value, or null before anything did. */
+    [[nodiscard]] std::shared_ptr<Kakshya::DeviceWork> work_of(InferenceGraph::Value value) const;
+
     [[nodiscard]] size_t input_index(InferenceGraph::Value input) const;
     void replan();
     void ensure_memory();
@@ -186,7 +226,12 @@ private:
     std::vector<std::optional<Given>> m_given;
     std::vector<std::vector<uint64_t>> m_planned;
     std::optional<InferencePlan> m_plan;
-    std::optional<Portal::Graphics::FenceID> m_outstanding;
+    std::shared_ptr<GpuDispatchRecorder::Piece> m_last;
+    std::shared_ptr<GpuDispatchRecorder::Piece> m_run;
+    std::shared_ptr<GpuDispatchRecorder::Piece> m_outstanding;
+    bool m_busy { false };
+    /** What the tensors given out of each buffer share, by set and binding. Gone once all of them are. */
+    mutable std::map<std::pair<uint32_t, size_t>, std::weak_ptr<const void>> m_given_out;
 };
 
 } // namespace MayaFlux::Yantra

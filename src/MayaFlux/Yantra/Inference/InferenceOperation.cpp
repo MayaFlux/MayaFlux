@@ -52,7 +52,7 @@ struct HeldModel::Loaded {
 HeldModel::HeldModel() = default;
 HeldModel::~HeldModel() = default;
 
-HeldModel::Tensor HeldModel::run(const std::string& path, const std::vector<uint64_t>& shape, std::span<const float> values)
+std::vector<uint64_t> HeldModel::prepare(const std::string& path, const std::vector<uint64_t>& shape)
 {
     if (!m_loaded || m_loaded->path != path) {
         m_loaded.reset();
@@ -70,27 +70,35 @@ HeldModel::Tensor HeldModel::run(const std::string& path, const std::vector<uint
         m_loaded = std::unique_ptr<Loaded>(new Loaded { .path = path, .context = InferenceExecutionContext(*model) });
     }
 
-    auto& context = m_loaded->context;
-    const auto& graph = context.graph();
-    const auto& wanted = graph.input_specs().front().shape;
-    const auto taken = fitted(shape, wanted);
+    const auto& wanted = m_loaded->context.graph().input_specs().front().shape;
+    auto taken = fitted(shape, wanted);
     if (!taken) {
         refuse(std::source_location::current(), "'{}' takes {}, 0 standing for any extent, and was given {}", path,
             TensorKernels::detail::shape_text(wanted), TensorKernels::detail::shape_text(shape));
     }
-    context.set(graph.inputs().front(), *taken, values);
-    context.record();
+    return std::move(*taken);
+}
 
-    const auto output = graph.outputs().front();
-    auto tensor = Kakshya::TensorData::from_values<float>(context.read(output), context.spec(output)->shape);
-    if (!tensor) {
-        refuse(std::source_location::current(), "the output of '{}' could not be read", path);
-    }
-    return std::make_shared<Kakshya::TensorContainer>(std::move(*tensor));
+HeldModel::Tensor HeldModel::finish()
+{
+    m_loaded->context.record();
+    return m_loaded->context.tensor(m_loaded->context.graph().outputs().front());
+}
+
+HeldModel::Tensor HeldModel::run(const std::string& path, const std::vector<uint64_t>& shape, std::span<const float> values)
+{
+    auto taken = prepare(path, shape);
+    m_loaded->context.set(m_loaded->context.graph().inputs().front(), std::move(taken), values);
+    return finish();
 }
 
 HeldModel::Tensor HeldModel::run(const std::string& path, const Tensor& tensor)
 {
+    if (tensor->device_work()) {
+        auto taken = prepare(path, tensor->spec().shape);
+        m_loaded->context.set(m_loaded->context.graph().inputs().front(), std::move(taken), tensor);
+        return finish();
+    }
     const auto view = tensor->view();
     if (!view) {
         refuse(std::source_location::current(), "the tensor holds nothing that can be read");

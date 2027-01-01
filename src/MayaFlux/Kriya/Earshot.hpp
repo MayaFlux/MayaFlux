@@ -84,7 +84,8 @@ struct RunningEarshot {
  * A hooked consumer has one run in flight. What arrives meanwhile waits in order,
  * k_backlog deliveries at most, after which the oldest are dropped and counted. A
  * SubmittableConsumer and a DispatchableConsumer run on the frame; a
- * BlockingConsumer and a matrix chain run on another thread through std::async.
+ * BlockingConsumer and a matrix chain run on another thread through std::async,
+ * and a tensor they leave on the device is complete when the handler gets it.
  * An operation that keeps state between runs belongs to one hook.
  *
  * Set everything up before start(). One Earshot hears one way; make another for
@@ -389,6 +390,13 @@ private:
                     Finished finished { std::nullopt, heard };
                     try {
                         finished.first = work(input);
+                        if constexpr (requires { { finished.first->data->wait() } -> std::same_as<bool>; }) {
+                            if (finished.first->data && !finished.first->data->wait()) {
+                                MF_ERROR(Journal::Component::Kriya, Journal::Context::AsyncIO,
+                                    "Earshot: the device could not finish the result of a hooked operation");
+                                finished.first.reset();
+                            }
+                        }
                     } catch (const std::exception& e) {
                         MF_ERROR(Journal::Component::Kriya, Journal::Context::AsyncIO,
                             "Earshot: a hooked operation failed: {}", e.what());

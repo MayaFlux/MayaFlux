@@ -47,6 +47,12 @@ namespace detail {
 
     private:
         struct Loaded;
+
+        /** @brief Load the model of a file when it is not the one held, and give the shape it takes these values in. */
+        [[nodiscard]] std::vector<uint64_t> prepare(const std::string& path, const std::vector<uint64_t>& shape);
+        /** @brief Run on the input that was set. */
+        [[nodiscard]] Tensor finish();
+
         std::unique_ptr<Loaded> m_loaded;
     };
 
@@ -62,6 +68,10 @@ namespace detail {
  * auto detector = std::make_shared<DataInferenceOperation>(InferenceConfig { {}, "models/detector.pt2" });
  * matrix->add_operation("detector", detector);
  * @endcode
+ *
+ * The result stays on the device until something reads it, and nothing runs
+ * before that. It is its own: later runs do not write over it. Another model that
+ * takes it reads it where it is. is_ready() and wait() follow it without reading.
  *
  * The input is a tensor, channels of samples, or a signal container, and
  * channels are read as [channels, samples]. Axes of 1 may be missing or extra:

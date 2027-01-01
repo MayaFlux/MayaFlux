@@ -45,6 +45,25 @@ namespace {
 
     [[nodiscard]] uint32_t narrow(uint64_t extent) { return static_cast<uint32_t>(extent); }
 
+    /** A context records into a piece for as long as one of these lives. */
+    class RecordingInto {
+    public:
+        RecordingInto(GpuDispatchCore& context, std::shared_ptr<GpuDispatchRecorder::Piece> piece)
+            : m_context(context)
+        {
+            m_context.record_into(std::move(piece));
+        }
+        ~RecordingInto() { m_context.record_into(nullptr); }
+
+        RecordingInto(const RecordingInto&) = delete;
+        RecordingInto& operator=(const RecordingInto&) = delete;
+        RecordingInto(RecordingInto&&) = delete;
+        RecordingInto& operator=(RecordingInto&&) = delete;
+
+    private:
+        GpuDispatchCore& m_context;
+    };
+
     /** The stages of one step, given where everything it reads and writes lies. */
     struct StepStages {
         std::vector<DependencyStage>& out;
@@ -373,7 +392,7 @@ InferenceExecutionContext::InferenceExecutionContext(
         }
         ensure_shared_buffer(StateSet, i, count, k_float, BufferUsageHint::COMPUTE);
     }
-    reset_state();
+    zero_states();
     set_recording(m_recording);
 }
 
@@ -384,7 +403,7 @@ InferenceExecutionContext::InferenceExecutionContext(const ExportedModel& model,
 
 InferenceExecutionContext::~InferenceExecutionContext()
 {
-    if (m_outstanding && Portal::Graphics::get_shader_foundry().is_initialized()) {
+    if (m_busy && Portal::Graphics::get_shader_foundry().is_initialized()) {
         discard();
     }
 }
@@ -455,9 +474,11 @@ void InferenceExecutionContext::set(InferenceGraph::Value input, std::vector<uin
         fail<std::invalid_argument>(std::source_location::current(), "{} values were given for an input of {}",
             values.size(), TensorKernels::detail::shape_text(shape));
     }
-    ensure_shared_buffer(InputSet, index, values.size(), k_float, BufferUsageHint::COMPUTE);
-    upload_shared_raw(InputSet, index, reinterpret_cast<const uint8_t*>(values.data()), values.size_bytes());
-    m_given[index] = Given { .shape = std::move(shape), .device_address = std::nullopt };
+    make_room(InputSet, index, values.size(), BufferUsageHint::COMPUTE);
+    record_piece([&](GpuDispatchRecorder::Piece&) {
+        upload_shared_raw(InputSet, index, reinterpret_cast<const uint8_t*>(values.data()), values.size_bytes());
+    });
+    m_given[index] = Given { .shape = std::move(shape), .device_address = std::nullopt, .hold = nullptr };
 }
 
 void InferenceExecutionContext::set(InferenceGraph::Value input, std::vector<uint64_t> shape, uint64_t device_address)
@@ -466,7 +487,64 @@ void InferenceExecutionContext::set(InferenceGraph::Value input, std::vector<uin
     if (device_address == 0) {
         fail<std::invalid_argument>(std::source_location::current(), "input {} was given no device address", index);
     }
-    m_given[index] = Given { .shape = std::move(shape), .device_address = device_address };
+    m_given[index] = Given { .shape = std::move(shape), .device_address = device_address, .hold = nullptr };
+}
+
+void InferenceExecutionContext::set(InferenceGraph::Value input, std::vector<uint64_t> shape, const Tensor& values)
+{
+    const size_t index = input_index(input);
+    if (!values) {
+        fail<std::invalid_argument>(std::source_location::current(), "input {} was given no tensor", index);
+    }
+    if (TensorKernels::detail::element_count(shape) != values->get_total_elements()) {
+        fail<std::invalid_argument>(std::source_location::current(), "a tensor of {} was given for an input of {}",
+            TensorKernels::detail::shape_text(values->spec().shape), TensorKernels::detail::shape_text(shape));
+    }
+
+    const auto work = std::dynamic_pointer_cast<RecordedWork>(values->device_work());
+    if (work && values->spec().dtype == Kakshya::TensorDType::of<float>()
+        && work->recorder()->compute_isolated() == m_recording->compute_isolated()) {
+        if (work->recorder() != m_recording && !work->start()) {
+            fail<std::runtime_error>(std::source_location::current(), "the work that writes input {} failed", index);
+        }
+        m_given[index] = Given { .shape = std::move(shape), .device_address = values->device_address(), .hold = values->device_hold() };
+        return;
+    }
+
+    const auto view = values->view();
+    if (!view) {
+        fail<std::invalid_argument>(std::source_location::current(), "the tensor holds nothing that can be read");
+    }
+    const auto floats = float32_values(*view);
+    if (!floats) {
+        fail<std::invalid_argument>(std::source_location::current(), "the tensor {}", floats.error());
+    }
+    set(input, std::move(shape), *floats);
+}
+
+void InferenceExecutionContext::record_piece(const std::function<void(GpuDispatchRecorder::Piece&)>& work)
+{
+    const auto piece = m_recording->begin_piece();
+    {
+        const RecordingInto into(*this, piece);
+        work(*piece);
+    }
+    m_recording->push(piece);
+    m_last = piece;
+}
+
+void InferenceExecutionContext::make_room(uint32_t set, size_t binding, uint64_t floats, BufferUsageHint hint)
+{
+    const auto given_out = m_given_out.find({ set, binding });
+    const bool held = given_out != m_given_out.end() && !given_out->second.expired();
+    if (given_out != m_given_out.end()) {
+        m_given_out.erase(given_out);
+    }
+    if (held) {
+        renew_shared_buffer(set, binding, floats, k_float, hint);
+    } else {
+        ensure_shared_buffer(set, binding, floats, k_float, hint);
+    }
 }
 
 void InferenceExecutionContext::replan()
@@ -503,7 +581,7 @@ void InferenceExecutionContext::ensure_memory()
     const auto own = [&](InferenceGraph::Value value, BufferUsageHint hint) {
         const auto& place = m_plan->places[value.index];
         if (place.home == InferencePlan::Home::Own) {
-            ensure_shared_buffer(OwnSet, place.root, *m_plan->values[value.index].element_count(), k_float, hint);
+            make_room(OwnSet, place.root, *m_plan->values[value.index].element_count(), hint);
         }
     };
     for (const auto value : m_graph.outputs()) {
@@ -537,7 +615,7 @@ uint64_t InferenceExecutionContext::weight_address(uint32_t weight) const
 
 void InferenceExecutionContext::refuse_outstanding() const
 {
-    if (m_outstanding) {
+    if (m_busy) {
         fail<std::logic_error>(std::source_location::current(), "an earlier submit has not been taken");
     }
 }
@@ -552,10 +630,6 @@ void InferenceExecutionContext::prepare()
 void InferenceExecutionContext::record()
 {
     prepare();
-    for (const auto state : m_graph.fresh_states()) {
-        fill_shared(StateSet, state.index, 0U);
-    }
-
     std::vector<DependencyStage> stages;
     for (size_t i = 0; i < m_graph.steps().size(); ++i) {
         const auto& step = m_graph.steps()[i];
@@ -576,13 +650,26 @@ void InferenceExecutionContext::record()
         }
         std::visit(make, step.layer);
     }
-    record_stages(stages);
+    record_piece([&](GpuDispatchRecorder::Piece& piece) {
+        for (const auto state : m_graph.fresh_states()) {
+            fill_shared(StateSet, state.index, 0U);
+        }
+        record_stages(stages);
+        for (const auto& given : m_given) {
+            if (given->hold) {
+                piece.release_after([hold = given->hold] { });
+            }
+        }
+    });
+    m_run = m_last;
 }
 
 void InferenceExecutionContext::submit()
 {
     refuse_outstanding();
-    m_outstanding = m_recording->submit();
+    static_cast<void>(m_recording->submit());
+    m_outstanding = m_last;
+    m_busy = true;
 }
 
 bool InferenceExecutionContext::ready() const
@@ -592,22 +679,29 @@ bool InferenceExecutionContext::ready() const
 
 bool InferenceExecutionContext::take()
 {
-    if (!m_outstanding || !ready()) {
+    if (!m_busy || !ready()) {
         return false;
     }
     m_outstanding.reset();
+    m_busy = false;
     return true;
 }
 
 void InferenceExecutionContext::discard()
 {
     if (m_outstanding) {
-        m_recording->wait();
+        static_cast<void>(m_recording->wait(*m_outstanding));
         m_outstanding.reset();
     }
+    m_busy = false;
 }
 
 void InferenceExecutionContext::reset_state()
+{
+    record_piece([this](GpuDispatchRecorder::Piece&) { zero_states(); });
+}
+
+void InferenceExecutionContext::zero_states()
 {
     for (size_t i = 0; i < m_graph.states().size(); ++i) {
         fill_shared(StateSet, i, 0U);
@@ -635,10 +729,29 @@ SharedSlot InferenceExecutionContext::slot(InferenceGraph::Value value) const
     return {};
 }
 
+std::shared_ptr<Kakshya::DeviceWork> InferenceExecutionContext::work_of(InferenceGraph::Value value) const
+{
+    const auto& piece = m_plan->places[value.index].home == InferencePlan::Home::Own ? m_run : m_last;
+    return piece ? std::make_shared<RecordedWork>(m_recording, piece) : nullptr;
+}
+
 InferenceExecutionContext::Tensor InferenceExecutionContext::tensor(InferenceGraph::Value value) const
 {
     const auto held = slot(value);
-    return held ? shared_tensor(held, m_plan->values[value.index].shape) : nullptr;
+    if (!held) {
+        return nullptr;
+    }
+    const auto& place = m_plan->places[value.index];
+    const bool own = place.home == InferencePlan::Home::Own;
+    auto& given_out = m_given_out[{ own ? OwnSet : InputSet, own ? place.root : input_index({ .index = place.root }) }];
+    auto keep = given_out.lock();
+    if (!keep) {
+        keep = std::make_shared<const std::shared_ptr<const void>>(held.hold());
+        given_out = keep;
+    }
+    const auto work = work_of(value);
+    return Kakshya::TensorContainer::holding(TensorSpec::contiguous(Kakshya::TensorDType::of<float>(), m_plan->values[value.index].shape),
+        { .address = held.address(), .keep = std::move(keep), .read = held.reader(0, work), .work = work });
 }
 
 std::vector<float> InferenceExecutionContext::read(InferenceGraph::Value value)
@@ -648,7 +761,7 @@ std::vector<float> InferenceExecutionContext::read(InferenceGraph::Value value)
         return {};
     }
     std::vector<float> out(*m_plan->values[value.index].element_count());
-    if (!held.reader()(std::as_writable_bytes(std::span(out)))) {
+    if (!held.reader(0, work_of(value))(std::as_writable_bytes(std::span(out)))) {
         return {};
     }
     return out;
@@ -684,25 +797,9 @@ InferenceExecutionContext::output_type InferenceExecutionContext::execute(const 
     if (!input.data) {
         fail<std::invalid_argument>(std::source_location::current(), "there is no tensor to run on");
     }
-    const auto view = input.data->view();
-    if (!view) {
-        fail<std::invalid_argument>(std::source_location::current(), "the tensor holds nothing that can be read");
-    }
-    const auto values = float32_values(*view);
-    if (!values) {
-        fail<std::invalid_argument>(std::source_location::current(), "the tensor {}", values.error());
-    }
-
-    set(m_graph.inputs().front(), view->spec().shape, *values);
+    set(m_graph.inputs().front(), input.data->spec().shape, input.data);
     record();
-
-    const auto output = m_graph.outputs().front();
-    const auto result = read(output);
-    auto data = Kakshya::TensorData::from_values<float>(result, m_plan->values[output.index].shape);
-    if (!data) {
-        fail<std::runtime_error>(std::source_location::current(), "the output could not be read");
-    }
-    return output_type(std::make_shared<Kakshya::TensorContainer>(std::move(*data)));
+    return output_type(tensor(m_graph.outputs().front()));
 }
 
 } // namespace MayaFlux::Yantra

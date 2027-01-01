@@ -97,18 +97,21 @@ InferenceExecutionContext steps(*cell);
 const auto& inputs = cell->graph.inputs();
 const auto& outputs = cell->graph.outputs();
 
-std::vector<float> h(64, 0.0F);
-std::vector<float> c(64, 0.0F);
+auto zeros = Kakshya::TensorData::from_values<float>(std::vector<float>(64, 0.0F), { 1, 1, 64 });
+auto h = std::make_shared<Kakshya::TensorContainer>(std::move(*zeros));
+auto c = h;
 for (const auto& piece : pieces) {
     steps.set(inputs[0], { 1, piece.size() / 32, 32 }, piece);
     steps.set(inputs[1], { 1, 1, 64 }, h);
     steps.set(inputs[2], { 1, 1, 64 }, c);
     steps.record();
     const auto heard = steps.read(outputs[0]);
-    h = steps.read(outputs[1]);
-    c = steps.read(outputs[2]);
+    h = steps.tensor(outputs[1]);
+    c = steps.tensor(outputs[2]);
 }
 ```
+
+`h` and `c` go from one run to the next without leaving the device.
 
 Any model with several inputs or outputs is run this way. When you export one, give each input a tensor of its own. PyTorch takes one tensor passed twice, such as the same zeros for `h` and `c`, as a single input, and the exported model then reads one of them for both.
 
@@ -146,7 +149,11 @@ auto matrix = ComputeMatrix::create();
 matrix->add_operation("detector", operation);
 ```
 
-`DataInferenceOperation` takes channels of samples, `ContainerInferenceOperation` a signal container and `TensorInferenceOperation` a tensor of any element type. All give a tensor. Axes of 1 may be missing, so a plain list of samples fits a model that takes `[1, 1, samples]`; any other shape than the model's is refused. Each run starts from zero state.
+`DataInferenceOperation` takes channels of samples, `ContainerInferenceOperation` a signal container and `TensorInferenceOperation` a tensor of any element type. All give a tensor that stays on the device until something reads it. It is a result of its own, which later runs do not write over, and a second model that is given it reads it where it is.
+
+Nothing runs before a result is asked for. Reading the values does that and waits. `tensor->wait()` waits and leaves them on the device, and `tensor->is_ready()` starts the work and says whether it is over, so a program can ask again later.
+
+ Axes of 1 may be missing, so a plain list of samples fits a model that takes `[1, 1, samples]`; any other shape than the model's is refused. Each run starts from zero state.
 
 `add_model_operations(registry)` lists it with the library's own models, so a view that offers operations offers it too. Its one setting is `model_path`, and naming another file loads that model on the next run.
 
@@ -160,12 +167,14 @@ InferenceExecutionContext second(*back, recording);
 const auto middle = front->graph.outputs().front();
 first.set(front->graph.inputs().front(), { 1, 1, samples.size() }, samples);
 first.record();
-second.set(back->graph.inputs().front(), first.spec(middle)->shape, first.tensor(middle)->device_address());
+second.set(back->graph.inputs().front(), first.spec(middle)->shape, first.tensor(middle));
 second.record();
 const auto result = second.read(back->graph.outputs().front());
 ```
 
-`tensor` gives a value as a `TensorContainer` that stays on the device until something reads it, and `slot` gives its buffer to anything else that shares the recording. Call `prepare()` first to have them before the first run. The next run writes over them.
+Without a shared recording the values stay on the device as well, and each context submits its own work.
+
+`tensor` gives a value as a `TensorContainer` that stays on the device until something reads it. As long as you hold it, later runs write elsewhere, and it outlives the context. Any thread may read it. `slot` gives the buffer itself to anything else that shares the recording. The next run writes that one again. Call `prepare()` first to have it before the first run.
 
 ---
 
@@ -399,7 +408,7 @@ const std::vector<float> features = looking.read(frames);
 const auto held = looking.tensor(frames);
 ```
 
-`read` copies to the host. `tensor` gives the same values as a `TensorContainer` that stays on the device until something reads it, with its `device_address()`. The next run writes over it.
+`read` copies to the host. `tensor` gives the same values as a `TensorContainer` that stays on the device until something reads it, with its `device_address()`. Later runs leave it as it is for as long as you hold it.
 
 ---
 
