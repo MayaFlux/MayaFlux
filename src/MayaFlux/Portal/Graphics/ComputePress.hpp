@@ -60,6 +60,14 @@ struct ComputeStage {
      * buffer.
      */
     IndirectDispatch indirect;
+
+    /**
+     * @brief Run at the same time as the stage before it, with no barrier between the two.
+     *
+     * For work that neither reads nor writes what the stages beside it write. The barrier
+     * follows the last of them.
+     */
+    bool concurrent { false };
 };
 
 /**
@@ -221,21 +229,24 @@ public:
 
     /**
      * @brief Record multiple pipeline dispatches into one already-open
-     *        command buffer, with a barrier after each stage.
+     *        command buffer, with a barrier after each stage that the next is not concurrent with.
      *
      * Does not submit; the caller owns the command buffer's lifetime via
      * CommandRelay (begin_commands, then submit_and_wait or submit_async).
      *
-     * Every stage is followed by one memory barrier from compute shader
+     * A stage is followed by one memory barrier from compute shader
      * writes to compute shader reads and writes and indirect command reads,
      * so each later stage sees every earlier stage's writes to buffers and
-     * General layout images alike.
+     * General layout images alike. Stages that are concurrent share the barrier
+     * behind the last of them.
      *
      * @param cmd_id Command buffer to record into. Must already be active
      *               (begun via CommandRelay::begin_commands).
      * @param stages Ordered list of pipeline dispatches to record.
+     * @param more_beside Leave out the barrier behind the last stage, because the next
+     *        sequence begins with one that is concurrent with it.
      */
-    void record_sequence(CommandBufferID cmd_id, const std::vector<ComputeStage>& stages);
+    void record_sequence(CommandBufferID cmd_id, const std::vector<ComputeStage>& stages, bool more_beside = false);
 
 private:
     ComputePress() = default;

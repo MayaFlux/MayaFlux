@@ -1179,7 +1179,8 @@ void GpuResourceManager::record_unit(Portal::Graphics::CommandBufferID cmd_id, c
     const std::array<uint32_t, 3>& groups,
     const uint8_t* push_constant_data,
     size_t push_constant_size,
-    const Portal::Graphics::IndirectDispatch& indirect)
+    const Portal::Graphics::IndirectDispatch& indirect,
+    bool more_beside)
 {
     auto& relay = Portal::Graphics::get_command_relay();
     for (const auto& image : unit.image_slots) {
@@ -1196,7 +1197,7 @@ void GpuResourceManager::record_unit(Portal::Graphics::CommandBufferID cmd_id, c
         .push_writes = unit.impl ? unit.impl->push_writes : std::vector<Portal::Graphics::PushDescriptorWrite> {},
         .indirect = indirect,
     };
-    Portal::Graphics::get_compute_press().record_sequence(cmd_id, { stage });
+    Portal::Graphics::get_compute_press().record_sequence(cmd_id, { stage }, more_beside);
 }
 
 void GpuResourceManager::finish_commands(Portal::Graphics::CommandBufferID cmd_id)
@@ -1256,12 +1257,13 @@ bool GpuResourceManager::uses_binding(const std::string& key, uint32_t set, uint
 void GpuResourceManager::record_stage(const std::string& key,
     const std::array<uint32_t, 3>& groups,
     const std::vector<uint8_t>& push_constants,
-    const Portal::Graphics::IndirectDispatch& indirect)
+    const Portal::Graphics::IndirectDispatch& indirect,
+    bool more_beside)
 {
     auto& unit = unit_for(key);
     const auto cmd_id = open_commands();
     record_unit(cmd_id, unit, groups,
-        push_constants.empty() ? nullptr : push_constants.data(), push_constants.size(), indirect);
+        push_constants.empty() ? nullptr : push_constants.data(), push_constants.size(), indirect, more_beside);
 
     if (!m_recording)
         finish_commands(cmd_id);

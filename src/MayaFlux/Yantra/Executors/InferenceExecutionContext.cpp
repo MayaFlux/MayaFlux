@@ -87,14 +87,22 @@ namespace {
         [[nodiscard]] const Shape& shape(size_t input) const { return inputs[input].shape; }
         [[nodiscard]] uint64_t bias() const { return weights.size() > 1 ? weights[1] : 0; }
 
-        /** Calls run(index) for each index of the axes before the last inner ones. */
-        void for_each_before(size_t inner, const std::function<void(uint64_t)>& run) const
+        /** Runs make(index), which gives a stage, for each index of the axes before the last inner ones, all at once. */
+        void for_each_before(size_t inner, const std::function<DependencyStage(uint64_t)>& make) const
         {
             const uint64_t repeats = product(shape(0), 0, shape(0).size() - inner);
             for (uint64_t repeat = 0; repeat < repeats; ++repeat) {
-                run(repeat);
+                beside(make(repeat), repeat > 0);
             }
         }
+
+        void beside(DependencyStage stage, bool concurrent) const
+        {
+            stage.concurrent = concurrent;
+            out.push_back(std::move(stage));
+        }
+
+        void all(std::vector<DependencyStage> stages) const { std::ranges::move(stages, std::back_inserter(out)); }
 
         /** The elements of one repeat, over the last inner axes. */
         [[nodiscard]] static uint64_t step_of(const Shape& of, size_t inner) { return product(of, of.size() - inner, of.size()); }
@@ -129,8 +137,8 @@ namespace {
         void operator()(const Linear& layer) const
         {
             for_each_before(2, [&](uint64_t i) {
-                out.push_back(linear_stage(layer.in, layer.out, from[0] + bytes(i * step_of(shape(0), 2)), weights[0], bias(),
-                    to + bytes(i * step_of(result.shape, 2)), narrow(shape(0).back()), layer.activation));
+                return linear_stage(layer.in, layer.out, from[0] + bytes(i * step_of(shape(0), 2)), weights[0], bias(),
+                    to + bytes(i * step_of(result.shape, 2)), narrow(shape(0).back()), layer.activation);
             });
         }
 
@@ -173,9 +181,9 @@ namespace {
             const uint32_t width = narrow(shape(0)[shape(0).size() - 2]) / layer.heads;
             const float scale = layer.scale != 0.0F ? layer.scale : 1.0F / std::sqrt(static_cast<float>(width));
             for_each_before(2, [&](uint64_t i) {
-                out.push_back(attention_scores_stage(from[0] + bytes(i * step_of(shape(0), 2)), from[1] + bytes(i * step_of(shape(1), 2)),
+                return attention_scores_stage(from[0] + bytes(i * step_of(shape(0), 2)), from[1] + bytes(i * step_of(shape(1), 2)),
                     to + bytes(i * step_of(result.shape, 3)), layer.heads, width, narrow(shape(0).back()), scale,
-                    narrow(shape(1).back()), 0, from.size() > 2 ? from[2] : 0, layer.cosine, layer.causal));
+                    narrow(shape(1).back()), 0, from.size() > 2 ? from[2] : 0, layer.cosine, layer.causal);
             });
         }
 
@@ -184,9 +192,9 @@ namespace {
             const Shape& scores = shape(0);
             const uint64_t heads = scores[scores.size() - 3];
             for_each_before(3, [&](uint64_t i) {
-                out.push_back(attention_mix_stage(from[0] + bytes(i * step_of(scores, 3)), from[1] + bytes(i * step_of(shape(1), 2)),
+                return attention_mix_stage(from[0] + bytes(i * step_of(scores, 3)), from[1] + bytes(i * step_of(shape(1), 2)),
                     to + bytes(i * step_of(result.shape, 2)), narrow(heads), narrow(shape(1)[shape(1).size() - 2] / heads),
-                    narrow(scores[scores.size() - 2]), narrow(scores.back())));
+                    narrow(scores[scores.size() - 2]), narrow(scores.back()));
             });
         }
 
@@ -289,8 +297,9 @@ namespace {
             uint64_t first = 0;
             for (size_t i = 0; i < from.size(); ++i) {
                 const uint64_t run = shape(i)[layer.axis] * inner;
-                out.push_back(map_stage(from[i], to + bytes(first), narrow(outer), narrow(run), narrow(run),
-                    narrow(result.shape[layer.axis] * inner)));
+                beside(map_stage(from[i], to + bytes(first), narrow(outer), narrow(run), narrow(run),
+                           narrow(result.shape[layer.axis] * inner)),
+                    i > 0);
                 first += run;
             }
         }
@@ -321,7 +330,7 @@ namespace {
             }
             auto stages = layer.stages({ .inputs = inputs, .input_addresses = read, .weight_addresses = weights,
                 .state_addresses = states, .numbers = numbers, .result = result, .result_address = to });
-            std::ranges::move(stages, std::back_inserter(out));
+            all(std::move(stages));
         }
 
     private:
@@ -368,8 +377,8 @@ namespace {
             const Shape& of = shape(0);
             const size_t rank = of.size();
             for_each_before(3, [&](uint64_t i) {
-                out.push_back(make(narrow(of[rank - 3]), narrow(of[rank - 2]), narrow(of[rank - 1]),
-                    from[0] + bytes(i * step_of(of, 3)), to + bytes(i * step_of(result.shape, 3))));
+                return make(narrow(of[rank - 3]), narrow(of[rank - 2]), narrow(of[rank - 1]),
+                    from[0] + bytes(i * step_of(of, 3)), to + bytes(i * step_of(result.shape, 3)));
             });
         }
     };

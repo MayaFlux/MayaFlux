@@ -357,11 +357,15 @@ public:
      *
      * Appended to the attached recording; without one, submitted and awaited
      * on its own.
+     *
+     * @param more_beside The next dispatch recorded is concurrent with this one, so no
+     *        barrier goes between them.
      */
     void record_stage(const std::string& key,
         const std::array<uint32_t, 3>& groups,
         const std::vector<uint8_t>& push_constants,
-        const Portal::Graphics::IndirectDispatch& indirect = {});
+        const Portal::Graphics::IndirectDispatch& indirect = {},
+        bool more_beside = false);
 
     /**
      * @brief One image slot for bind_images_batch: a storage image entry
@@ -495,13 +499,14 @@ private:
 
     /**
      * @brief Record one dispatch of unit with its push descriptor writes and
-     *        the barrier that follows every dispatch.
+     *        the barrier that follows every dispatch but one with more_beside.
      */
     static void record_unit(Portal::Graphics::CommandBufferID cmd_id, const PipelineUnit& unit,
         const std::array<uint32_t, 3>& groups,
         const uint8_t* push_constant_data,
         size_t push_constant_size,
-        const Portal::Graphics::IndirectDispatch& indirect = {});
+        const Portal::Graphics::IndirectDispatch& indirect = {},
+        bool more_beside = false);
 
     /**
      * @brief Submit cmd_id and wait: the attached recording, or the command

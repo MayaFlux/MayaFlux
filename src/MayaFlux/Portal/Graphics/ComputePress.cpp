@@ -552,7 +552,8 @@ void ComputePress::bind_all(
 
 void ComputePress::record_sequence(
     CommandBufferID cmd_id,
-    const std::vector<ComputeStage>& stages)
+    const std::vector<ComputeStage>& stages,
+    bool more_beside)
 {
     if (!is_initialized()) {
         return;
@@ -587,12 +588,15 @@ void ComputePress::record_sequence(
             dispatch(cmd_id, stage.groups[0], stage.groups[1], stage.groups[2]);
         }
 
-        relay.memory_barrier(
-            cmd_id,
-            vk::AccessFlagBits2::eShaderWrite,
-            vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eShaderWrite | vk::AccessFlagBits2::eIndirectCommandRead,
-            vk::PipelineStageFlagBits2::eComputeShader,
-            vk::PipelineStageFlagBits2::eComputeShader | vk::PipelineStageFlagBits2::eDrawIndirect);
+        const bool runs_on = i + 1 < stages.size() ? stages[i + 1].concurrent : more_beside;
+        if (!runs_on) {
+            relay.memory_barrier(
+                cmd_id,
+                vk::AccessFlagBits2::eShaderWrite,
+                vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eShaderWrite | vk::AccessFlagBits2::eIndirectCommandRead,
+                vk::PipelineStageFlagBits2::eComputeShader,
+                vk::PipelineStageFlagBits2::eComputeShader | vk::PipelineStageFlagBits2::eDrawIndirect);
+        }
 
         MF_DEBUG(Journal::Component::Portal, Journal::Context::GPUCompute,
             "record_sequence: stage {} of {} recorded", i + 1, stages.size());

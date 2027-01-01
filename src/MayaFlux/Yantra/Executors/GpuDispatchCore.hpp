@@ -48,8 +48,9 @@ struct IndirectGroupsSource {
  * dispatch_core — stage_image_at, set_binding_data, stage_passthrough,
  * set_push_constants all apply normally inside stage_fn. Works identically
  * for image-bearing and buffer-only shaders; nothing about this struct is
- * image-specific. Every stage is followed by a barrier, so a stage sees the
- * writes of every earlier stage in the same call.
+ * image-specific. A barrier follows every stage but one the next is concurrent
+ * with, so a stage sees the writes of every earlier stage in the same call that it
+ * does not run beside.
  */
 struct DependencyStage {
     GpuComputeConfig config;
@@ -61,6 +62,15 @@ struct DependencyStage {
      *        come from GPU data. explicit_groups is then ignored.
      */
     std::optional<IndirectGroupsSource> indirect_groups;
+
+    /**
+     * @brief Run at the same time as the stage before it in the call.
+     *
+     * Any number in a row run together, and the next that is not concurrent waits for
+     * all of them. Such stages neither read nor write what another of them writes, and
+     * their stage_fn uploads and fills nothing. The first of a call has none before it.
+     */
+    bool concurrent { false };
 };
 
 /**
@@ -199,7 +209,7 @@ public:
     }
 
     /**
-     * @brief Stage and record each stage in order, one dispatch per stage.
+     * @brief Stage and record each stage in order, one dispatch per stage, those that are concurrent side by side.
      *
      * Each stage is staged and recorded in turn, so its uploads and fills land
      * between the dispatches before and after it. With a recording attached
@@ -640,11 +650,11 @@ private:
 
     /**
      * @brief Stage each of stages in turn and hand its dispatch key, groups,
-     *        push constants and indirect source to on_stage, then restore the
+     *        push constants, indirect source and whether the next runs beside it to on_stage, then restore the
      *        context's own config, bindings and staged data.
      */
     void for_each_stage(const std::vector<DependencyStage>& stages,
-        const std::function<void(const std::array<uint32_t, 3>&, const Portal::Graphics::IndirectDispatch&)>& on_stage);
+        const std::function<void(const std::array<uint32_t, 3>&, const Portal::Graphics::IndirectDispatch&, bool)>& on_stage);
 
     GpuComputeConfig m_gpu_config;
     std::string m_cached_dispatch_key;

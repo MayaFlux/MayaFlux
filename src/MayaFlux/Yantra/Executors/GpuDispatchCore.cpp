@@ -501,7 +501,7 @@ Core::TimelinePoint GpuDispatchCore::dispatch_core_async(
 }
 
 void GpuDispatchCore::for_each_stage(const std::vector<DependencyStage>& stages,
-    const std::function<void(const std::array<uint32_t, 3>&, const Portal::Graphics::IndirectDispatch&)>& on_stage)
+    const std::function<void(const std::array<uint32_t, 3>&, const Portal::Graphics::IndirectDispatch&, bool)>& on_stage)
 {
     const GpuComputeConfig original_config = m_gpu_config;
     const auto original_bindings = m_bindings;
@@ -512,7 +512,8 @@ void GpuDispatchCore::for_each_stage(const std::vector<DependencyStage>& stages,
 
     m_image_bindings.clear();
 
-    for (const auto& stage : stages) {
+    for (size_t i = 0; i < stages.size(); ++i) {
+        const auto& stage = stages[i];
         m_gpu_config = stage.config;
         update_dispatch_key_cache();
         release_staged_images();
@@ -541,7 +542,8 @@ void GpuDispatchCore::for_each_stage(const std::vector<DependencyStage>& stages,
             indirect.offset = stage.indirect_groups->offset_bytes;
         }
 
-        on_stage(stage.explicit_groups ? *stage.explicit_groups : calculate_dispatch_size(m_prepared_elements, {}), indirect);
+        on_stage(stage.explicit_groups ? *stage.explicit_groups : calculate_dispatch_size(m_prepared_elements, {}), indirect,
+            i + 1 < stages.size() && stages[i + 1].concurrent);
     }
 
     m_gpu_config = original_config;
@@ -556,8 +558,8 @@ void GpuDispatchCore::for_each_stage(const std::vector<DependencyStage>& stages,
 
 void GpuDispatchCore::record_stages(const std::vector<DependencyStage>& stages)
 {
-    for_each_stage(stages, [this](const std::array<uint32_t, 3>& groups, const Portal::Graphics::IndirectDispatch& indirect) {
-        m_resources.record_stage(dispatch_key(), groups, m_push_constants, indirect);
+    for_each_stage(stages, [this](const std::array<uint32_t, 3>& groups, const Portal::Graphics::IndirectDispatch& indirect, bool more_beside) {
+        m_resources.record_stage(dispatch_key(), groups, m_push_constants, indirect, more_beside);
     });
 }
 
