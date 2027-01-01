@@ -43,6 +43,13 @@ namespace {
         return out;
     }
 
+    [[nodiscard]] TensorSpec floats_of(Shape shape) { return TensorSpec::contiguous(Kakshya::TensorDType::of<float>(), std::move(shape)); }
+
+    [[nodiscard]] bool same_layout(const TensorSpec& a, const TensorSpec& b)
+    {
+        return a.shape == b.shape && std::ranges::equal(a.axes, b.axes, {}, &Kakshya::DataDimension::role, &Kakshya::DataDimension::role);
+    }
+
     [[nodiscard]] uint32_t narrow(uint64_t extent) { return static_cast<uint32_t>(extent); }
 
     /** A context records into a piece for as long as one of these lives. */
@@ -508,7 +515,7 @@ void InferenceExecutionContext::set(InferenceGraph::Value input, std::vector<uin
     record_piece([&](GpuDispatchRecorder::Piece&) {
         upload_shared_raw(InputSet, index, reinterpret_cast<const uint8_t*>(values.data()), values.size_bytes());
     });
-    m_given[index] = Given { .shape = std::move(shape), .device_address = std::nullopt, .hold = nullptr, .work = nullptr };
+    m_given[index] = Given { .spec = floats_of(std::move(shape)), .device_address = std::nullopt, .hold = nullptr, .work = nullptr };
 }
 
 void InferenceExecutionContext::set(InferenceGraph::Value input, std::vector<uint64_t> shape, uint64_t device_address)
@@ -517,7 +524,7 @@ void InferenceExecutionContext::set(InferenceGraph::Value input, std::vector<uin
     if (device_address == 0) {
         fail<std::invalid_argument>(std::source_location::current(), "input {} was given no device address", index);
     }
-    m_given[index] = Given { .shape = std::move(shape), .device_address = device_address, .hold = nullptr, .work = nullptr };
+    m_given[index] = Given { .spec = floats_of(std::move(shape)), .device_address = device_address, .hold = nullptr, .work = nullptr };
 }
 
 void InferenceExecutionContext::set(InferenceGraph::Value input, std::vector<uint64_t> shape, const Tensor& values)
@@ -531,6 +538,7 @@ void InferenceExecutionContext::set(InferenceGraph::Value input, std::vector<uin
             TensorKernels::detail::shape_text(values->spec().shape), TensorKernels::detail::shape_text(shape));
     }
 
+    auto spec = with_roles_of(values->spec(), shape);
     const auto work = std::dynamic_pointer_cast<RecordedWork>(values->device_work());
     if (work && values->spec().dtype == Kakshya::TensorDType::of<float>()
         && work->recorder()->compute_isolated() == m_recording->compute_isolated()) {
@@ -541,7 +549,7 @@ void InferenceExecutionContext::set(InferenceGraph::Value input, std::vector<uin
         if (joins) {
             move_to(work->recorder());
         }
-        m_given[index] = Given { .shape = std::move(shape), .device_address = values->device_address(), .hold = values->device_hold(), .work = work };
+        m_given[index] = Given { .spec = std::move(spec), .device_address = values->device_address(), .hold = values->device_hold(), .work = work };
         return;
     }
 
@@ -549,11 +557,11 @@ void InferenceExecutionContext::set(InferenceGraph::Value input, std::vector<uin
     if (!view) {
         fail<std::invalid_argument>(std::source_location::current(), "the tensor holds nothing that can be read");
     }
-    const auto floats = float32_values(*view);
-    if (!floats) {
-        fail<std::invalid_argument>(std::source_location::current(), "the tensor {}", floats.error());
+    const std::string why = with_float32(*view, [&](std::span<const float> floats) { set(input, std::move(shape), floats); });
+    if (!why.empty()) {
+        fail<std::invalid_argument>(std::source_location::current(), "the tensor {}", why);
     }
-    set(input, std::move(shape), *floats);
+    m_given[index]->spec = std::move(spec);
 }
 
 SharedSlot InferenceExecutionContext::input_slot(InferenceGraph::Value input, std::vector<uint64_t> shape)
@@ -565,7 +573,7 @@ SharedSlot InferenceExecutionContext::input_slot(InferenceGraph::Value input, st
     }
     m_joins = false;
     make_room(InputSet, index, count, BufferUsageHint::COMPUTE);
-    m_given[index] = Given { .shape = std::move(shape), .device_address = std::nullopt, .hold = nullptr, .work = nullptr };
+    m_given[index] = Given { .spec = floats_of(std::move(shape)), .device_address = std::nullopt, .hold = nullptr, .work = nullptr };
     return shared_slot(InputSet, index);
 }
 
@@ -665,30 +673,33 @@ void InferenceExecutionContext::make_room(uint32_t set, size_t binding, uint64_t
     }
 }
 
+/**
+ * The roles of the inputs are labels here. A graph that would refuse one runs as if none had been given.
+ */
 void InferenceExecutionContext::replan()
 {
-    std::vector<Shape> shapes;
-    shapes.reserve(m_given.size());
+    std::vector<TensorSpec> specs;
+    specs.reserve(m_given.size());
     for (size_t i = 0; i < m_given.size(); ++i) {
         if (!m_given[i]) {
             fail<std::logic_error>(std::source_location::current(), "input {} was never set", i);
         }
-        shapes.push_back(m_given[i]->shape);
+        specs.push_back(m_given[i]->spec);
     }
-    if (m_plan && shapes == m_planned) {
+    if (m_plan && std::ranges::equal(specs, m_planned, same_layout)) {
         return;
     }
-    std::vector<TensorSpec> specs;
-    specs.reserve(shapes.size());
-    for (const auto& shape : shapes) {
-        specs.push_back(TensorSpec::contiguous(Kakshya::TensorDType::of<float>(), shape));
-    }
     auto plan = m_graph.plan(specs);
+    if (!plan) {
+        auto plain = specs;
+        std::ranges::for_each(plain, [](TensorSpec& spec) { spec.axes.clear(); });
+        plan = m_graph.plan(plain);
+    }
     if (!plan) {
         fail<std::invalid_argument>(std::source_location::current(), "{}", plan.error());
     }
     m_plan = std::move(*plan);
-    m_planned = std::move(shapes);
+    m_planned = std::move(specs);
 }
 
 void InferenceExecutionContext::ensure_memory()
@@ -873,7 +884,11 @@ InferenceExecutionContext::Tensor InferenceExecutionContext::tensor(InferenceGra
         given_out = keep;
     }
     const auto work = work_of(value);
-    return Kakshya::TensorContainer::holding(TensorSpec::contiguous(Kakshya::TensorDType::of<float>(), m_plan->values[value.index].shape),
+    auto spec = m_plan->values[value.index];
+    if (std::ranges::count(spec.axes, Kakshya::DataDimension::Role::CHANNEL, &Kakshya::DataDimension::role) > 1) {
+        spec.axes.clear();
+    }
+    return Kakshya::TensorContainer::holding(std::move(spec),
         { .address = held.address(), .keep = std::move(keep), .read = held.reader(0, work), .work = work });
 }
 

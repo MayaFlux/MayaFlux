@@ -107,20 +107,17 @@ HeldModel::Tensor HeldModel::run(const std::string& path, const std::vector<uint
 
 HeldModel::Tensor HeldModel::run(const std::string& path, const Tensor& tensor)
 {
-    if (tensor->device_work()) {
-        auto taken = prepare(path, tensor->spec().shape);
-        m_loaded->context.set(m_loaded->context.graph().inputs().front(), std::move(taken), tensor);
-        return finish();
+    if (!tensor->device_work()) {
+        if (!tensor->view()) {
+            refuse(std::source_location::current(), "the tensor holds nothing that can be read");
+        }
+        if (const std::string why = Kakshya::diagnose_conversion(tensor->spec(), Kakshya::TensorDType::of<float>()); !why.empty()) {
+            refuse(std::source_location::current(), "the tensor cannot become float32: {}", why);
+        }
     }
-    const auto view = tensor->view();
-    if (!view) {
-        refuse(std::source_location::current(), "the tensor holds nothing that can be read");
-    }
-    const auto values = TensorKernels::float32_values(*view);
-    if (!values) {
-        refuse(std::source_location::current(), "the tensor {}", values.error());
-    }
-    return run(path, view->spec().shape, *values);
+    auto taken = prepare(path, tensor->spec().shape);
+    m_loaded->context.set(m_loaded->context.graph().inputs().front(), std::move(taken), tensor);
+    return finish();
 }
 
 HeldModel::Tensor HeldModel::run(const std::string& path, const std::vector<std::span<double>>& channels)

@@ -19,6 +19,13 @@ namespace MayaFlux::Yantra {
 struct DependencyStage;
 
 /**
+ * @brief A float32 layout of this shape, whose axes have the roles of another's.
+ *
+ * Axes keep their roles when only extents of 1 come or go between the two shapes, and have none otherwise.
+ */
+[[nodiscard]] MAYAFLUX_API Kakshya::TensorSpec with_roles_of(const Kakshya::TensorSpec& of, std::vector<uint64_t> shape);
+
+/**
  * @struct InferencePlan
  * @brief The shape of every value of an InferenceGraph for one size of input, and where each lies in memory.
  */

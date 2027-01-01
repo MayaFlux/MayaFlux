@@ -119,6 +119,9 @@ public:
      * work is submitted here then. Any other tensor is read by the host and converted to
      * float32.
      *
+     * The roles of the tensor's axes go with the values through the graph and label its results. They never make
+     * it refuse an input.
+     *
      * @param input The input.
      * @param shape Its shape, which may divide the elements of the tensor differently.
      * @param values The tensor.
@@ -198,6 +201,7 @@ public:
      *
      * It is a result of its own: later runs write elsewhere for as long as it is held,
      * and it outlives this context. Reading it, or waiting for it, submits what is needed.
+     * Its axes have the roles that followed from those of the inputs.
      *
      * @return Null where slot is empty.
      */
@@ -251,7 +255,8 @@ protected:
 
 private:
     struct Given {
-        std::vector<uint64_t> shape;
+        /** Its shape, and the roles of its axes where they are known. */
+        Kakshya::TensorSpec spec;
         std::optional<uint64_t> device_address;
         std::shared_ptr<const void> hold;
         /** What writes the values. It is on the queue, or on the recording of this context. */
@@ -297,7 +302,7 @@ private:
     mutable bool m_joins;
     std::vector<Packed> m_weights;
     std::vector<std::optional<Given>> m_given;
-    std::vector<std::vector<uint64_t>> m_planned;
+    std::vector<Kakshya::TensorSpec> m_planned;
     std::optional<InferencePlan> m_plan;
     std::shared_ptr<RecordedWork> m_last;
     std::shared_ptr<RecordedWork> m_run;

@@ -622,7 +622,7 @@ namespace {
             if (shape.empty() || TensorKernels::detail::element_count(shape) != count) {
                 return refuse("cannot give {} elements the shape {}", count, text(asked));
             }
-            return gives(shape, roles_through(shape));
+            return Shaped { .spec = with_roles_of(values[0], std::move(shape)) };
         }
 
         Answer operator()(const InferenceGraph::Custom& layer)
@@ -692,29 +692,6 @@ namespace {
                 return refuse("has a window that does not fit {}", text(values[0].shape));
             }
             return gives(std::move(shape), roles_of(values[0]));
-        }
-
-        /** Axes keep their roles when only extents of 1 come or go, and have none otherwise. */
-        [[nodiscard]] std::vector<Role> roles_through(const Shape& shape) const
-        {
-            std::vector<Role> roles(shape.size(), Role::CUSTOM);
-            std::vector<std::pair<uint64_t, Role>> held;
-            for (size_t axis = 0; axis < values[0].rank(); ++axis) {
-                if (values[0].shape[axis] != 1) {
-                    held.emplace_back(values[0].shape[axis], role_of(values[0], axis));
-                }
-            }
-            size_t next = 0;
-            for (size_t axis = 0; axis < shape.size(); ++axis) {
-                if (shape[axis] == 1) {
-                    continue;
-                }
-                if (next == held.size() || held[next].first != shape[axis]) {
-                    return std::vector<Role>(shape.size(), Role::CUSTOM);
-                }
-                roles[axis] = held[next++].second;
-            }
-            return roles;
         }
 
         template <typename... Args>
@@ -827,6 +804,28 @@ namespace {
         size_t m_most { 0 };
     };
 
+}
+
+TensorSpec with_roles_of(const TensorSpec& of, std::vector<uint64_t> shape)
+{
+    std::vector<std::pair<uint64_t, Role>> held;
+    for (size_t axis = 0; axis < of.rank(); ++axis) {
+        if (of.shape[axis] != 1) {
+            held.emplace_back(of.shape[axis], role_of(of, axis));
+        }
+    }
+    std::vector<Role> roles(shape.size(), Role::CUSTOM);
+    size_t next = 0;
+    for (size_t axis = 0; axis < shape.size(); ++axis) {
+        if (shape[axis] == 1) {
+            continue;
+        }
+        if (next == held.size() || held[next].first != shape[axis]) {
+            return spec_of(std::move(shape), {});
+        }
+        roles[axis] = held[next++].second;
+    }
+    return spec_of(std::move(shape), roles);
 }
 
 InferenceGraph::Value InferenceGraph::input(TensorSpec spec)
