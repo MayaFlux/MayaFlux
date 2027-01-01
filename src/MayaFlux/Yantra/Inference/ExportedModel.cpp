@@ -1047,6 +1047,13 @@ namespace {
             give(node, input(arguments, named_input ? "input" : "self"));
         }
 
+        /** A copy, which what writes over either leaves the other out of. */
+        void clone(const ExportedNode& node, Arguments& arguments)
+        {
+            pass(node, arguments);
+            m_held.at(node.results.at(0)).storage = m_storages++;
+        }
+
         void size(const ExportedNode& node, Arguments& arguments)
         {
             const Held of = input(arguments, "self");
@@ -4189,7 +4196,7 @@ namespace {
             static const std::unordered_map<std::string_view, Handler> all {
                 { "dropout.default", &T::pass },
                 { "contiguous.default", &T::pass },
-                { "clone.default", &T::pass },
+                { "clone.default", &T::clone },
                 { "alias.default", &T::pass },
                 { "lift_fresh_copy.default", &T::pass },
                 { "detach.default", &T::pass },
