@@ -13,6 +13,28 @@ namespace MayaFlux::Kakshya {
 MAYAFLUX_API const Facet<TensorData>& tensor_cache();
 
 /**
+ * @class DeviceWork
+ * @brief The device work that writes the elements of a held tensor.
+ */
+class DeviceWork {
+public:
+    virtual ~DeviceWork() = default;
+
+    /** @brief Whether it is over. Starts it when nothing has, and never waits. */
+    [[nodiscard]] virtual bool is_complete() = 0;
+
+    /** @brief Start it when nothing has, and wait until it is over. False when it failed. */
+    [[nodiscard]] virtual bool wait() = 0;
+
+protected:
+    DeviceWork() = default;
+    DeviceWork(const DeviceWork&) = default;
+    DeviceWork& operator=(const DeviceWork&) = default;
+    DeviceWork(DeviceWork&&) = default;
+    DeviceWork& operator=(DeviceWork&&) = default;
+};
+
+/**
  * @struct TensorDeviceMemory
  * @brief A tensor's elements in device memory: where they are, what keeps them, and how
  *        the host reads them.
@@ -24,6 +46,8 @@ struct TensorDeviceMemory {
     std::shared_ptr<const void> keep;
     /** Copies the elements into host memory, waiting for what writes them. False when it cannot. */
     std::function<bool(std::span<std::byte>)> read;
+    /** What writes the elements, or null when whoever holds them cannot say. */
+    std::shared_ptr<DeviceWork> work;
 };
 
 /**
@@ -98,6 +122,29 @@ public:
 
     /** @brief What keeps a held tensor's memory alive, otherwise null. */
     [[nodiscard]] std::shared_ptr<const void> device_hold() const noexcept { return m_device ? m_device->keep : nullptr; }
+
+    /** @brief What writes a held tensor, null for a host tensor and where its holder cannot say. */
+    [[nodiscard]] std::shared_ptr<DeviceWork> device_work() const noexcept { return m_device ? m_device->work : nullptr; }
+
+    /**
+     * @brief Whether the values can be read without waiting for the device.
+     *
+     * Starts the work that writes a held tensor when nothing has started it, so asking
+     * again and again comes to an end. Never waits. True for a host tensor, and for one
+     * without device_work().
+     */
+    [[nodiscard]] bool is_ready() const { return !m_device || !m_device->work || m_device->work->is_complete(); }
+
+    /**
+     * @brief Wait until the values of a held tensor are written, and leave them on the device.
+     *
+     * One without device_work() is read, which waits for it.
+     * @return False when they could not be written or read.
+     */
+    [[nodiscard]] bool wait() const;
+
+    /** @brief The layout of the tensor, known without reading a held one. */
+    [[nodiscard]] const TensorSpec& spec() const noexcept { return m_device ? m_device_spec : m_data.spec(); }
 
     /** @brief Borrow the tensor. A held tensor is read into host memory first. */
     [[nodiscard]] const TensorData& get_data() const noexcept
@@ -200,9 +247,6 @@ public:
     [[nodiscard]] bool has_data() const override { return get_total_elements() > 0; }
 
 private:
-    /** @brief The layout of the tensor, known without reading a held one. */
-    [[nodiscard]] const TensorSpec& spec() const noexcept { return m_device ? m_device_spec : m_data.spec(); }
-
     /** @brief Read a held tensor into m_data, once. */
     void ensure_host() const noexcept;
 

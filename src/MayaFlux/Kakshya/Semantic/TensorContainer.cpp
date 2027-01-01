@@ -124,6 +124,17 @@ void TensorContainer::ensure_host() const noexcept
     m_host_stale.store(false, std::memory_order_release);
 }
 
+bool TensorContainer::wait() const
+{
+    if (!m_device)
+        return true;
+    if (m_device->work)
+        return m_device->work->wait();
+
+    ensure_host();
+    return m_data.spec().element_count() == m_device_spec.element_count();
+}
+
 void TensorContainer::claim_host() noexcept
 {
     ensure_host();
