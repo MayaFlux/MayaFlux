@@ -12,7 +12,6 @@
 
 namespace MayaFlux::Yantra {
 
-class GpuDispatchRecorder;
 struct DependencyStage;
 
 /**

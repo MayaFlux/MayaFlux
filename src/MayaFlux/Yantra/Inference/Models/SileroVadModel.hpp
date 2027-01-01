@@ -10,8 +10,6 @@
 
 namespace MayaFlux::Yantra {
 
-class GpuDispatchRecorder;
-
 /**
  * @struct StreamFraming
  * @brief How a stream classifier cuts its input: sample rate, chunk length, the context carried into each chunk, and the recurrent state width.

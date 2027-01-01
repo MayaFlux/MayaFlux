@@ -10,8 +10,6 @@
 
 namespace MayaFlux::Yantra {
 
-class GpuDispatchRecorder;
-
 /**
  * @class SwiftF0Model
  * @brief SwiftF0 at 16 kHz as a stream: samples in, one frame of pitch scores and a confidence every 256 samples.

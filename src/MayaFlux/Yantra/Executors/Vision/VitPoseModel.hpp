@@ -11,8 +11,6 @@
 
 namespace MayaFlux::Yantra {
 
-class GpuDispatchRecorder;
-
 /**
  * @class VitPoseModel
  * @brief Finds the joints of the people already cut out of a frame.

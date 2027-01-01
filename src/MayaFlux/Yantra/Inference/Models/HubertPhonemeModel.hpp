@@ -12,8 +12,6 @@
 
 namespace MayaFlux::Yantra {
 
-class GpuDispatchRecorder;
-
 /**
  * @struct PhonemeVocabulary
  * @brief The classes of a phoneme network: their names, how many are phonemes, the blank class, the vowels and the families.

@@ -8,6 +8,7 @@
 #include "MayaFlux/IO/Tensor/TorchFormat.hpp"
 #include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Kakshya/NDData/Tensor.hpp"
+#include "MayaFlux/Yantra/Executors/GpuResourceManager.hpp"
 #include "MayaFlux/Yantra/OperationSpec/OperationHelper.hpp"
 
 /**
@@ -16,8 +17,6 @@
  */
 
 namespace MayaFlux::Yantra {
-
-class GpuDispatchRecorder;
 
 /**
  * @class InferenceAnalyzer

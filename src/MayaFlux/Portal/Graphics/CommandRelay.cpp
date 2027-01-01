@@ -113,6 +113,13 @@ CommandBufferID CommandRelay::begin_commands(CommandBufferType type)
     return add_command(std::move(state));
 }
 
+CommandBufferID CommandRelay::begin_compute_commands(bool isolated)
+{
+    return begin_commands(isolated && m_compute_queue != m_graphics_queue
+            ? CommandBufferType::COMPUTE
+            : CommandBufferType::GRAPHICS);
+}
+
 CommandBufferID CommandRelay::begin_secondary_commands(
     vk::Format color_format,
     vk::Format depth_format)
