@@ -68,6 +68,8 @@ inline constexpr const char* recurrent_shader = "nn_recurrent.comp.spv";
 inline constexpr const char* conv_transpose_shader = "nn_conv_transpose.comp.spv";
 inline constexpr const char* pad_shader = "nn_pad.comp.spv";
 inline constexpr const char* scan_shader = "nn_scan.comp.spv";
+inline constexpr const char* sort_shader = "nn_sort.comp.spv";
+inline constexpr const char* gather_shader = "nn_gather.comp.spv";
 inline constexpr const char* fourier_shader = "nn_fourier.comp.spv";
 inline constexpr const char* fourier_pass_shader = "nn_fourier_pass.comp.spv";
 inline constexpr const char* conv3d_shader = "nn_conv3d.comp.spv";
@@ -342,6 +344,35 @@ struct ScanPC {
     uint32_t inner;
     uint32_t op;
     uint32_t phase;
+    uint32_t reserved;
+};
+
+/** @brief Push constants of nn_sort. */
+struct SortPC {
+    uint64_t src;
+    uint64_t work;
+    uint64_t dst;
+    uint32_t outer;
+    uint32_t extent;
+    uint32_t inner;
+    uint32_t size;
+    uint32_t span;
+    uint32_t phase;
+    uint32_t flags;
+    uint32_t reserved;
+};
+
+/** @brief Push constants of nn_gather. */
+struct GatherPC {
+    uint64_t src;
+    uint64_t places;
+    uint64_t dst;
+    std::array<uint32_t, 4> extent;
+    std::array<uint32_t, 4> src_stride;
+    std::array<uint32_t, 4> place_stride;
+    uint32_t step;
+    uint32_t limit;
+    uint32_t count;
     uint32_t reserved;
 };
 
@@ -694,5 +725,7 @@ static_assert(sizeof(MagnitudePC) == 32);
 static_assert(sizeof(LstmPC) == 64);
 static_assert(sizeof(RecurrentPC) == 72);
 static_assert(sizeof(ConvTransposePC) == 104);
+static_assert(sizeof(SortPC) == 56);
+static_assert(sizeof(GatherPC) == 88);
 
 } // namespace MayaFlux::Yantra::TensorKernels

@@ -205,7 +205,7 @@ public:
         TensorKernels::Linear, TensorKernels::Lstm, TensorKernels::Gru, TensorKernels::Rnn, TensorKernels::Recall, TensorKernels::Normalize, TensorKernels::Softmax,
         TensorKernels::AttentionScores, TensorKernels::AttentionMix, TensorKernels::DeformAttention,
         TensorKernels::Add, TensorKernels::Combine, TensorKernels::Map, TensorKernels::Pad, TensorKernels::Reduce, TensorKernels::Scan, TensorKernels::Fourier, TensorKernels::Magnitude,
-        TensorKernels::MaxPool, TensorKernels::Pool, TensorKernels::PixelShuffle, TensorKernels::Resize, TensorKernels::GridSample, TensorKernels::Largest,
+        TensorKernels::MaxPool, TensorKernels::Pool, TensorKernels::PixelShuffle, TensorKernels::Resize, TensorKernels::GridSample, TensorKernels::Largest, TensorKernels::Sort, TensorKernels::Gather,
         TensorKernels::Constant, TensorKernels::Positions, TensorKernels::Lookup, TensorKernels::Columns, TensorKernels::Concat, TensorKernels::Slice,
         TensorKernels::Permute, TensorKernels::Reshape, Custom>;
 

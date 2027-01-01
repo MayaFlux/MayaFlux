@@ -1,0 +1,164 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer FloatRef {
+    float v[];
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer WordRef {
+    uint v[];
+};
+
+layout(push_constant) uniform PC {
+    FloatRef src;
+    WordRef work;
+    FloatRef dst;
+    uint outer;
+    uint extent;
+    uint inner;
+    uint size;
+    uint span;
+    uint phase;
+    uint flags;
+    uint reserved;
+} pc;
+
+const uint LANES = 256u;
+const uint BLOCK = 512u;
+const uint NONE = 0xffffffffu;
+
+const uint PHASE_SORT = 0u;
+const uint PHASE_FOLD = 1u;
+const uint PHASE_SPREAD = 2u;
+
+const uint FLAG_DESCENDING = 1u;
+const uint FLAG_PLACES = 2u;
+const uint FLAG_LAST = 4u;
+
+shared uvec2 s_held[BLOCK];
+
+bool is_nan(uint bits)
+{
+    return (bits & 0x7fffffffu) > 0x7f800000u;
+}
+
+/** Whether an element and its place come behind another: what is not a number after all others, and of equal ones the later. */
+bool behind(uvec2 a, uvec2 b)
+{
+    if (a.y == NONE || b.y == NONE)
+        return a.y > b.y;
+    const bool descending = (pc.flags & FLAG_DESCENDING) != 0u;
+    const bool a_nan = is_nan(a.x);
+    const bool b_nan = is_nan(b.x);
+    if (a_nan != b_nan)
+        return a_nan != descending;
+    const float x = uintBitsToFloat(a.x);
+    const float y = uintBitsToFloat(b.x);
+    if (!a_nan && x != y)
+        return descending ? x < y : x > y;
+    return a.y > b.y;
+}
+
+uvec2 held(uint at)
+{
+    return uvec2(pc.work.v[2u * at], pc.work.v[2u * at + 1u]);
+}
+
+void hold(uint at, uvec2 value)
+{
+    pc.work.v[2u * at] = value.x;
+    pc.work.v[2u * at + 1u] = value.y;
+}
+
+/** The pair of elements a lane compares at a span: mirrored within it for a fold, and half of it apart otherwise. */
+uvec2 pair(uint lane, uint span, bool fold)
+{
+    const uint reach = span / 2u;
+    const uint k = lane % reach;
+    const uint low = (lane - k) * 2u + k;
+    return uvec2(low, fold ? low - k + span - 1u - k : low + reach);
+}
+
+void settle(uint lane, uint block, uint span, bool fold)
+{
+    for (uint t = lane; t < block / 2u; t += LANES) {
+        const uvec2 at = pair(t, span, fold);
+        const uvec2 a = s_held[at.x];
+        const uvec2 b = s_held[at.y];
+        if (behind(a, b)) {
+            s_held[at.x] = b;
+            s_held[at.y] = a;
+        }
+    }
+    barrier();
+}
+
+/**
+ * @brief Each line along extent of [outer, extent, inner] in order, or the places its values had.
+ *
+ * A bitonic network whose every comparison points the same way, so that what fills
+ * a line up to size, a power of two, stays behind it. Phase 0 sorts blocks of
+ * 512 in shared memory. For every span above that, doubling up to size, phase 1
+ * compares its mirrored pairs, phase 2 pairs half a span apart for each
+ * half down to twice a block, and phase 3 the rest in shared memory. The phase with
+ * FLAG_LAST writes the result.
+ */
+void main()
+{
+    const uint lines = pc.outer * pc.inner;
+    const uint lane = gl_LocalInvocationID.x;
+    const uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+
+    if (pc.phase == PHASE_FOLD || pc.phase == PHASE_SPREAD) {
+        const uint idx = group * LANES + lane;
+        if (idx >= lines * (pc.size / 2u))
+            return;
+        const uint base = idx / (pc.size / 2u) * pc.size;
+        const uvec2 at = base + pair(idx % (pc.size / 2u), pc.span, pc.phase == PHASE_FOLD);
+        const uvec2 a = held(at.x);
+        const uvec2 b = held(at.y);
+        if (behind(a, b)) {
+            hold(at.x, b);
+            hold(at.y, a);
+        }
+        return;
+    }
+
+    const uint block = min(pc.size, BLOCK);
+    const uint blocks = pc.size / block;
+    if (group >= lines * blocks)
+        return;
+    const uint line = group / blocks;
+    const uint first = group % blocks * block;
+    const uint base = (line / pc.inner) * pc.extent * pc.inner + line % pc.inner;
+
+    for (uint t = lane; t < block; t += LANES) {
+        const uint at = first + t;
+        if (pc.phase != PHASE_SORT)
+            s_held[t] = held(line * pc.size + at);
+        else
+            s_held[t] = at < pc.extent ? uvec2(floatBitsToUint(pc.src.v[base + at * pc.inner]), at) : uvec2(0u, NONE);
+    }
+    barrier();
+
+    if (pc.phase == PHASE_SORT) {
+        for (uint span = 2u; span <= block; span *= 2u) {
+            settle(lane, block, span, true);
+            for (uint down = span / 2u; down >= 2u; down /= 2u)
+                settle(lane, block, down, false);
+        }
+    } else {
+        for (uint down = block; down >= 2u; down /= 2u)
+            settle(lane, block, down, false);
+    }
+
+    for (uint t = lane; t < block; t += LANES) {
+        const uint at = first + t;
+        if ((pc.flags & FLAG_LAST) == 0u)
+            hold(line * pc.size + at, s_held[t]);
+        else if (at < pc.extent)
+            pc.dst.v[base + at * pc.inner] = (pc.flags & FLAG_PLACES) != 0u ? float(s_held[t].y) : uintBitsToFloat(s_held[t].x);
+    }
+}

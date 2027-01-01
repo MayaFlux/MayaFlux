@@ -821,7 +821,14 @@ namespace {
             return of;
         }
 
-        [[nodiscard]] Held viewed(Held of, const Extents& shape) { return viewed(std::move(of), shape, std::vector<Said>(shape.size(), Said::Follows)); }
+        /** As above for a shape made here, which says itself what may vary, or leaves it to follow. */
+        [[nodiscard]] Held viewed(Held of, const Extents& shape)
+        {
+            const bool says = std::ranges::any_of(shape, &Extent::free);
+            std::vector<Said> said;
+            std::ranges::transform(shape, std::back_inserter(said), [&](const Extent& extent) { return says && !extent.free ? Said::Written : Said::Follows; });
+            return viewed(std::move(of), shape, said);
+        }
 
         [[nodiscard]] static Held moved(Held of, const Order& axes)
         {
@@ -981,6 +988,18 @@ namespace {
             return of;
         }
 
+        /** Every axis in the opposite order. */
+        void turn_around(const ExportedNode& node, Arguments& arguments)
+        {
+            const Either from = either(arguments);
+            Order axes = counted(from.rank());
+            std::ranges::reverse(axes);
+            if (from.complex) {
+                axes.push_back(from.rank());
+            }
+            give_as(from, node, moved(from.of, axes));
+        }
+
         void pass(const ExportedNode& node, Arguments& arguments)
         {
             arguments.ignore({ "p", "memory_format", "implicit" });
@@ -1116,9 +1135,7 @@ namespace {
             const size_t axis = axis_of(arguments.whole("dim", 0), from.rank());
             const Extent extent = of.shape[axis];
             const auto size = static_cast<int64_t>(extent.size);
-            if (arguments.whole("step", 1) != 1) {
-                throw Unsupported("it takes only some of the elements it passes");
-            }
+            const int64_t step = arguments.whole("step", 1);
             int64_t first = arguments.whole("start", 0);
             int64_t end = std::numeric_limits<int64_t>::max();
             if (const auto* given = arguments.as<ExportedInt>("end")) {
@@ -1136,6 +1153,22 @@ namespace {
                         return;
                     }
                 }
+            }
+            if (step != 1) {
+                if (extent.free) {
+                    throw Unsupported("it takes only some of the elements along an axis whose length may vary");
+                }
+                first = std::clamp<int64_t>(first < 0 ? first + size : first, 0, size);
+                end = std::clamp<int64_t>(end < 0 ? end + size : end, 0, size);
+                if (end <= first) {
+                    throw Unsupported("it takes nothing");
+                }
+                std::vector<float> places;
+                for (int64_t at = first; at < end; at += step) {
+                    places.push_back(static_cast<float>(at));
+                }
+                give_as(from, node, picked(of, axis, line_of(places)));
+                return;
             }
             if (extent.free && (first < 0 || end < 0)) {
                 give_as(from, node, cut_from_end(of, axis, first, end));
@@ -2725,6 +2758,279 @@ namespace {
             }
         }
 
+        // ------------------------------------------------------------------
+        // Picking
+        // ------------------------------------------------------------------
+
+        [[nodiscard]] Held line_of(const std::vector<float>& values) { return known({ { .size = values.size() } }, values); }
+
+        /** Elements of one axis at places of one axis, which are the same for every line. Known ones are picked now. */
+        [[nodiscard]] Held picked(const Held& of, size_t axis, const Held& places)
+        {
+            const Extent count = places.shape.at(0);
+            if (of.known && places.known) {
+                const auto values = known_values(of);
+                const auto at = known_values(places);
+                const uint64_t inner = joined(of.shape, axis + 1, of.shape.size()).size;
+                const uint64_t outer = joined(of.shape, 0, axis).size;
+                const uint64_t extent = of.shape[axis].size;
+                std::vector<float> out;
+                out.reserve(outer * count.size * inner);
+                for (uint64_t o = 0; o < outer; ++o) {
+                    for (const float place : at) {
+                        const auto from = static_cast<int64_t>(place) + (place < 0.0F ? static_cast<int64_t>(extent) : 0);
+                        if (from < 0 || std::cmp_greater_equal(from, extent)) {
+                            throw Unsupported("it picks an element there is not");
+                        }
+                        const auto run = values.begin() + static_cast<std::ptrdiff_t>((o * extent + static_cast<uint64_t>(from)) * inner);
+                        out.insert(out.end(), run, run + static_cast<std::ptrdiff_t>(inner));
+                    }
+                }
+                Extents shape = of.shape;
+                shape[axis] = count;
+                return known(shape, out);
+            }
+            const Held from = live(of);
+            auto [value, lies] = around(from, axis);
+            const Held line = live(places);
+            const Extents column { { .size = 1 }, count, { .size = 1 } };
+            lies[1] = count;
+            Held out = made(from, m_model.graph.add(Gather { .axis = 1 }, { value, shaped(line, column) }), lies);
+            out.shape[axis] = count;
+            return out;
+        }
+
+        /** Where every element of an axis comes from: scale * i + shift, which for a length that varies counts from its end when negative. */
+        [[nodiscard]] Held places_along(const Held& of, size_t axis, float scale, float shift)
+        {
+            return mapped(positions(of, axis), Map { .scale = scale, .shift = shift });
+        }
+
+        /** Each place one tensor names along an axis, one for every element of the result. */
+        void gather_places(const ExportedNode& node, Arguments& arguments)
+        {
+            arguments.ignore({ "sparse_grad" });
+            Held of = live(input(arguments, "self"));
+            const Held places = live(input(arguments, "index"));
+            const size_t rank = of.shape.size();
+            const size_t axis = axis_of(arguments.whole("dim", 0), rank);
+            if (places.shape.size() != rank) {
+                throw Unsupported("its places have another number of axes than what it picks from");
+            }
+            for (size_t other = 0; other < rank; ++other) {
+                if (other == axis || same(of.shape[other], places.shape[other])) {
+                    continue;
+                }
+                if (of.shape[other].free || places.shape[other].free || places.shape[other].size > of.shape[other].size) {
+                    throw Unsupported("how many of the lines it has places for may vary");
+                }
+                of = cut(of, other, 0, places.shape[other].size);
+            }
+            const Held values = arranged(of, counted(rank));
+            const Held picks = arranged(places, counted(rank));
+            const auto rows = [&](const Extents& shape) { return Extents { joined(shape, 0, axis), shape[axis], joined(shape, axis + 1, rank) }; };
+            const Value value = m_model.graph.add(Gather { .axis = 1 }, { shaped(values, rows(of.shape)), shaped(picks, rows(places.shape)) });
+            give(node, made(picks, value, rows(places.shape)));
+        }
+
+        void index_select(const ExportedNode& node, Arguments& arguments)
+        {
+            const Held of = input(arguments, "self");
+            Held places = input(arguments, "index");
+            places = places.shape.empty() ? with_unit(std::move(places), 0) : places;
+            give(node, picked(of, axis_of(arguments.whole("dim", 0), of.shape.size()), places));
+        }
+
+        /** Places given for axes side by side, which the axes of the places then stand in for. */
+        void index(const ExportedNode& node, Arguments& arguments)
+        {
+            const Either from = either(arguments);
+            Held of = from.of;
+            const auto* names = arguments.as<std::vector<ExportedName>>("indices");
+            std::vector<size_t> axes;
+            for (size_t axis = 0; names && axis < names->size(); ++axis) {
+                if (!(*names)[axis].name.empty()) {
+                    axes.push_back(axis);
+                }
+            }
+            if (axes.empty() || axes.back() - axes.front() + 1 != axes.size()) {
+                throw Unsupported("it picks along axes that do not lie side by side");
+            }
+            size_t rank = 0;
+            for (const size_t axis : axes) {
+                const auto& name = (*names)[axis].name;
+                if (is_truth(name)) {
+                    throw Unsupported("how much it picks depends on the values");
+                }
+                rank = std::max(rank, held(name).shape.size());
+            }
+
+            std::optional<Held> place;
+            Extent limit { .size = 1 };
+            for (const size_t axis : axes) {
+                const Extent extent = of.shape[axis];
+                Held one = widened(held((*names)[axis].name), rank);
+                if (axes.size() > 1) {
+                    if (extent.free) {
+                        throw Unsupported("it picks along two axes at once, of which one may vary in length");
+                    }
+                    one = combined(one, known(Extents(rank, Extent { .size = 1 }), { static_cast<float>(extent.size) }), Arithmetic::Remainder);
+                }
+                place = place ? combined(mapped(*place, Map { .scale = static_cast<float>(extent.size) }), one, Arithmetic::Add) : one;
+                limit = { .size = limit.size * extent.size, .free = extent.free };
+            }
+
+            const size_t first = axes.front();
+            if (axes.size() > 1) {
+                Extents shape = of.shape;
+                shape.erase(shape.begin() + static_cast<std::ptrdiff_t>(first), shape.begin() + static_cast<std::ptrdiff_t>(first + axes.size()));
+                shape.insert(shape.begin() + static_cast<std::ptrdiff_t>(first), limit);
+                of = viewed(std::move(of), shape);
+            }
+            const Extents wanted = place->shape;
+            const Held line = viewed(*place, { joined(wanted, 0, wanted.size()) });
+            Held out = picked(of, first, line);
+            Extents shape = out.shape;
+            shape.erase(shape.begin() + static_cast<std::ptrdiff_t>(first));
+            shape.insert(shape.begin() + static_cast<std::ptrdiff_t>(first), wanted.begin(), wanted.end());
+            give_as(from, node, viewed(std::move(out), shape));
+        }
+
+        /** A tensor side by side with itself, so often along each axis. */
+        void repeat(const ExportedNode& node, Arguments& arguments)
+        {
+            Held of = input(arguments, "self");
+            auto times = arguments.all(arguments.find("repeats") ? "repeats" : "dims");
+            while (times.size() < of.shape.size()) {
+                times.insert(times.begin(), 1);
+            }
+            of = widened(std::move(of), times.size());
+            for (size_t axis = 0; axis < times.size(); ++axis) {
+                if (times[axis] < 1) {
+                    throw Unsupported("it repeats a tensor no times");
+                }
+                if (times[axis] == 1) {
+                    continue;
+                }
+                const Extent extent = of.shape[axis];
+                if (extent.free) {
+                    of = joined_along(std::vector<Held>(static_cast<size_t>(times[axis]), live(of)), axis);
+                    continue;
+                }
+                std::vector<float> places;
+                for (uint64_t i = 0; i < extent.size * static_cast<uint64_t>(times[axis]); ++i) {
+                    places.push_back(static_cast<float>(i % extent.size));
+                }
+                of = picked(of, axis, line_of(places));
+            }
+            give(node, std::move(of));
+        }
+
+        void repeat_each(const ExportedNode& node, Arguments& arguments)
+        {
+            arguments.ignore({ "output_size" });
+            const Held of = input(arguments, "self");
+            const auto times = arguments.whole("repeats", 1);
+            if (!arguments.find("dim") && of.shape.size() != 1) {
+                throw Unsupported("it names no axis");
+            }
+            const size_t axis = axis_of(arguments.whole("dim", 0), of.shape.size());
+            if (of.shape[axis].free || times < 1) {
+                throw Unsupported("it repeats elements along an axis whose length may vary, or no times");
+            }
+            std::vector<float> places;
+            for (uint64_t i = 0; i < of.shape[axis].size * static_cast<uint64_t>(times); ++i) {
+                places.push_back(static_cast<float>(i / static_cast<uint64_t>(times)));
+            }
+            give(node, picked(of, axis, line_of(places)));
+        }
+
+        void flip(const ExportedNode& node, Arguments& arguments)
+        {
+            const Either from = either(arguments);
+            Held of = from.of;
+            for (const int64_t dim : arguments.all("dims")) {
+                const size_t axis = axis_of(dim, from.rank());
+                of = picked(of, axis, places_along(of, axis, -1.0F, -1.0F));
+            }
+            give_as(from, node, std::move(of));
+        }
+
+        /** An axis moved on by so many elements, those past its end coming in at its start. */
+        [[nodiscard]] Held rolled(const Held& of, size_t axis, int64_t shift)
+        {
+            const Extent extent = of.shape[axis];
+            if (!extent.free) {
+                const auto size = static_cast<int64_t>(extent.size);
+                shift = (shift % size + size) % size;
+            } else if (shift < 0) {
+                throw Unsupported("it moves an axis whose length may vary backwards");
+            } else if (std::cmp_greater(shift, extent.size)) {
+                length_is_written();
+            }
+            return shift == 0 ? of : picked(of, axis, places_along(of, axis, 1.0F, -static_cast<float>(shift)));
+        }
+
+        void roll(const ExportedNode& node, Arguments& arguments)
+        {
+            const Either from = either(arguments);
+            Held of = from.of;
+            const auto shifts = arguments.all("shifts");
+            const auto dims = arguments.all("dims");
+            if (dims.size() != shifts.size()) {
+                throw Unsupported("it names no axis");
+            }
+            for (size_t i = 0; i < dims.size(); ++i) {
+                of = rolled(of, axis_of(dims[i], from.rank()), shifts[i]);
+            }
+            give_as(from, node, std::move(of));
+        }
+
+        /** The bins of a transform with the one of 0 in the middle, or back. */
+        template <bool Back>
+        void centred(const ExportedNode& node, Arguments& arguments)
+        {
+            const Either from = either(arguments);
+            Held of = from.of;
+            Order axes;
+            std::ranges::transform(arguments.all("dim"), std::back_inserter(axes), [&](int64_t axis) { return axis_of(axis, from.rank()); });
+            for (const size_t axis : axes.empty() ? counted(from.rank()) : axes) {
+                if (of.shape[axis].free) {
+                    throw Unsupported("it centres an axis whose length may vary");
+                }
+                const uint64_t size = of.shape[axis].size;
+                of = rolled(of, axis, static_cast<int64_t>(Back ? (size + 1) / 2 : size / 2));
+            }
+            give_as(from, node, std::move(of));
+        }
+
+        /** Every value of an axis in order, and where each was. */
+        template <bool PlacesAlone>
+        void sort(const ExportedNode& node, Arguments& arguments)
+        {
+            arguments.ignore({ "stable" });
+            const Held of = live(input(arguments, "self"));
+            const size_t axis = axis_of(arguments.whole("dim", -1), of.shape.size());
+            const bool descending = arguments.flag("descending", false);
+            for (size_t result = 0; result < node.results.size(); ++result) {
+                if (!is_read(node.results[result])) {
+                    unmade(node, result);
+                    continue;
+                }
+                give(node, sorted(of, axis, descending, PlacesAlone || result == 1), result);
+            }
+        }
+
+        [[nodiscard]] Held sorted(const Held& of, size_t axis, bool descending, bool places)
+        {
+            Sort layer { .axis = 1, .descending = descending, .places = places };
+            if (const auto own = own_axis(of, axis)) {
+                layer.axis = narrow(*own);
+                return made(of, m_model.graph.add(layer, { of.value }), of.lies);
+            }
+            return along(of, axis, layer);
+        }
+
         /** The axes an argument names, all of them when it names none, the last first. */
         [[nodiscard]] static Order axes_of(Arguments& arguments, const Held& of)
         {
@@ -2814,8 +3120,18 @@ namespace {
             const auto keep = arguments.whole("k", 1);
             const Held of = live(input(arguments, "self"));
             const size_t axis = axis_of(arguments.whole("dim", -1), of.shape.size());
-            if (keep < 1 || std::cmp_greater(keep, largest_most)) {
-                throw Unsupported(std::format("it keeps {} values, and from 1 to {} are supported", keep, largest_most));
+            if (keep < 1 || std::cmp_greater(keep, sort_most)) {
+                throw Unsupported(std::format("it keeps {} values, and from 1 to {} are supported", keep, sort_most));
+            }
+            if (std::cmp_greater(keep, largest_most)) {
+                for (const size_t result : { size_t { 0 }, size_t { 1 } }) {
+                    if (is_read(node.results.at(result))) {
+                        give(node, cut(sorted(of, axis, largest, result == 1), axis, 0, static_cast<uint64_t>(keep)), result);
+                    } else {
+                        unmade(node, result);
+                    }
+                }
+                return;
             }
             const Rows rows = rows_along(largest ? of : mapped(of, Map { .scale = -1.0F }), axis);
             for (const size_t result : { size_t { 0 }, size_t { 1 } }) {
@@ -3360,6 +3676,7 @@ namespace {
                 { "sym_size.int", &T::size },
                 { "transpose.int", &T::transpose },
                 { "t.default", &T::swap_two },
+                { "numpy_T.default", &T::turn_around },
                 { "permute.default", &T::permute },
                 { "view.default", &T::view },
                 { "reshape.default", &T::view },
@@ -3429,6 +3746,8 @@ namespace {
                 { "_conj.default", &T::conjugate },
                 { "fft_rfft.default", &T::fourier<false> },
                 { "fft_irfft.default", &T::fourier<true> },
+                { "fft_fftshift.default", &T::centred<false> },
+                { "fft_ifftshift.default", &T::centred<true> },
                 { "stft.default", &T::stft },
                 { "istft.default", &T::istft },
                 { "hann_window.default", &T::taper<&Kinesis::Discrete::hann> },
@@ -3502,6 +3821,18 @@ namespace {
                 { "cummin.default", &T::scan<Portal::Graphics::KernelOp::Min> },
                 { "linalg_vector_norm.default", &T::length_over },
                 { "topk.default", &T::top },
+                { "sort.default", &T::sort<false> },
+                { "sort.stable", &T::sort<false> },
+                { "argsort.default", &T::sort<true> },
+                { "argsort.stable", &T::sort<true> },
+                { "gather.default", &T::gather_places },
+                { "index_select.default", &T::index_select },
+                { "index.Tensor", &T::index },
+                { "repeat.default", &T::repeat },
+                { "tile.default", &T::repeat },
+                { "repeat_interleave.self_int", &T::repeat_each },
+                { "flip.default", &T::flip },
+                { "roll.default", &T::roll },
                 { "argmax.default", &T::place_of_one<true> },
                 { "argmin.default", &T::place_of_one<false> },
                 { "grid_sampler.default", &T::grid_sample },

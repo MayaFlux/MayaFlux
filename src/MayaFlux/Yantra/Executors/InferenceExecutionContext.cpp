@@ -328,6 +328,17 @@ namespace {
             out.push_back(largest_stage(layer, from[0], to, narrow(product(of, 0, of.size() - 1)), narrow(of.back())));
         }
 
+        void operator()(const Sort& layer) const
+        {
+            const auto [outer, extent, inner] = around(layer.axis);
+            all(sort_stages(from[0], work, to, outer, extent, inner, layer.descending, layer.places));
+        }
+
+        void operator()(const Gather& layer) const
+        {
+            out.push_back(gather_stage(*pick_shapes(shape(0), shape(1), layer.axis), from[0], from[1], to));
+        }
+
         void operator()(const Columns& layer) const
         {
             out.push_back(columns_stage(layer, from[0], to, from.size() > 1 ? from[1] : 0));

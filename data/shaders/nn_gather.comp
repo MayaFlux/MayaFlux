@@ -1,0 +1,49 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer FloatRef {
+    float v[];
+};
+
+layout(push_constant) uniform PC {
+    FloatRef src;
+    FloatRef places;
+    FloatRef dst;
+    uint extent[4];
+    uint src_stride[4];
+    uint place_stride[4];
+    uint step;
+    uint limit;
+    uint count;
+    uint reserved;
+} pc;
+
+/**
+ * @brief Elements of one tensor picked by the numbers in another, over a result of up to four axes.
+ *
+ * Element i of the result reads a place at place_stride and the source at
+ * src_stride plus place * step. A negative place counts from the end of the
+ * limit there are, and one that names none gives what is not a number.
+ */
+void main()
+{
+    const uint idx = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+    if (idx >= pc.count)
+        return;
+
+    uint rest = idx;
+    uint from = 0u;
+    uint at = 0u;
+    for (int axis = 3; axis >= 0; --axis) {
+        const uint i = rest % pc.extent[axis];
+        rest /= pc.extent[axis];
+        from += i * pc.src_stride[axis];
+        at += i * pc.place_stride[axis];
+    }
+    float place = pc.places.v[at];
+    place = place < 0.0 ? place + float(pc.limit) : place;
+    const bool named = place >= 0.0 && place < float(pc.limit);
+    pc.dst.v[idx] = named ? pc.src.v[from + uint(place) * pc.step] : uintBitsToFloat(0x7fc00000u);
+}

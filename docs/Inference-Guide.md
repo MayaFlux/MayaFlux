@@ -588,6 +588,8 @@ All are in `Yantra::TensorKernels`, and their fields are described in `Yantra/In
 | `MaxPool`, `PixelShuffle`, `Resize` | `[..., channels, height, width]` | | the same order |
 | `GridSample` | a plane `[batch, channels, height, width]` and places `[batch, rows, columns, 2]`, x then y from -1 to 1 | | `[batch, channels, rows, columns]` |
 | `Largest` | `[..., extent]` | | `[..., keep]`, the largest values along the last axis or where they lie |
+| `Sort` | any | | the same shape, each line along an axis in order, or with `places` where each value was. Equal values keep their order, and what is not a number comes last, or first when `descending` |
+| `Gather` | any, and places with as many axes | | the elements those places name along an axis. An extent of 1 among the places serves every line, and a negative place counts from the end |
 | `Concat`, `Slice` | any | | joined along an axis, or a run of one. Given a second value, a `Slice` is as long as that value is along `like`. It counts from the end with `from_end`, and leaves some there with `leave`. One or two numbers say where it begins and how many it takes at each run |
 | `Constant` | none | one | the weight, as a value |
 | `Lookup` | whole numbers of any shape | `[rows, width]` | `[width, ...]`, the row each number picks. One that names no row gives values that are not a number |

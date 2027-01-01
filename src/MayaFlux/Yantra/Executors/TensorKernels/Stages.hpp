@@ -657,6 +657,64 @@ template <typename Cell>
 }
 
 /**
+ * @brief The dispatches of nn_sort over [outer, extent, inner]: one up to sort_block values a line, and a few for each doubling past that.
+ * @param work Device address of sort_work floats, not read where that is 0.
+ * @param places Where each value was, and not the value.
+ * @throws std::invalid_argument When an extent is 0 or a line holds more than sort_most.
+ */
+[[nodiscard]] inline std::vector<DependencyStage> sort_stages(uint64_t src, uint64_t work, uint64_t dst, uint32_t outer, uint32_t extent,
+    uint32_t inner, bool descending, bool places)
+{
+    if (outer == 0 || extent == 0 || inner == 0 || extent > sort_most) {
+        detail::refuse("Sort needs extents of at least 1, and no more than 16777216 values in a line");
+    }
+    enum Phase : uint32_t {
+        Block,
+        Fold,
+        Spread,
+        Finish
+    };
+    constexpr uint32_t lanes = 256;
+    constexpr uint32_t last = 4;
+    const uint32_t size = std::bit_ceil(extent);
+    const size_t lines = static_cast<size_t>(outer) * inner;
+    const size_t blocks = lines * std::max<uint32_t>(size / sort_block, 1);
+    std::vector<DependencyStage> stages;
+    const auto add = [&](Phase phase, uint32_t span, bool ends) {
+        const SortPC pc { .src = src, .work = work, .dst = dst, .outer = outer, .extent = extent, .inner = inner, .size = size, .span = span,
+            .phase = phase, .flags = (descending ? 1U : 0U) | (places ? 2U : 0U) | (ends ? last : 0U), .reserved = 0 };
+        stages.push_back(detail::make_stage(sort_shader, lanes, pc, 1));
+        stages.back().explicit_groups = phase == Fold || phase == Spread ? detail::group_grid(lines * (size / 2), lanes) : detail::group_grid(blocks, 1);
+    };
+    add(Block, 0, size <= sort_block);
+    for (uint64_t span = 2ULL * sort_block; span <= size; span *= 2) {
+        add(Fold, static_cast<uint32_t>(span), false);
+        for (uint64_t down = span / 2; down > sort_block; down /= 2) {
+            add(Spread, static_cast<uint32_t>(down), false);
+        }
+        add(Finish, 0, span == size);
+    }
+    return stages;
+}
+
+/**
+ * @brief One nn_gather dispatch.
+ * @param how What pick_shapes gives for the two shapes.
+ * @param places Device address of the places.
+ * @throws std::invalid_argument When the result holds nothing.
+ */
+[[nodiscard]] inline DependencyStage gather_stage(const Picking& how, uint64_t src, uint64_t places, uint64_t dst)
+{
+    const size_t count = size_t { how.extent[0] } * how.extent[1] * how.extent[2] * how.extent[3];
+    if (count == 0 || how.limit == 0) {
+        detail::refuse("Gather needs values and places");
+    }
+    const GatherPC pc { .src = src, .places = places, .dst = dst, .extent = how.extent, .src_stride = how.value_stride, .place_stride = how.place_stride,
+        .step = how.step, .limit = how.limit, .count = static_cast<uint32_t>(count), .reserved = 0 };
+    return detail::make_grid_stage(gather_shader, pc, count);
+}
+
+/**
  * @brief The dispatches of a Fourier over [outer, extent, inner], or [outer, extent, inner, 2] for the way back.
  *
  * One of nn_fourier where a workgroup holds a line, and otherwise a pass of nn_fourier_pass for each power of two.

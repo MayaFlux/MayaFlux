@@ -741,6 +741,105 @@ struct Largest {
     bool places { false };
 };
 
+/** Most values a Sort puts in order along its axis, as a place is a float. */
+inline constexpr uint32_t sort_most = 1U << 24U;
+/** @brief Elements of one block of a Sort, which one workgroup holds. */
+inline constexpr uint32_t sort_block = 512;
+
+/**
+ * @struct Sort
+ * @brief Each line along one axis in order, of any length, where Largest picks a few.
+ *
+ * Equal values keep the order they had, and -0 equals 0. What is not a number comes
+ * last, or first when descending.
+ */
+struct Sort {
+    uint32_t axis {};
+    bool descending { false };
+    /** Give the place each value had along the axis, and not the value. */
+    bool places { false };
+};
+
+/** @brief Floats of working memory a Sort of [outer, extent, inner] needs. */
+[[nodiscard]] constexpr size_t sort_work(uint32_t outer, uint32_t extent, uint32_t inner) noexcept
+{
+    return extent <= sort_block ? 0 : size_t { 2 } * outer * inner * std::bit_ceil(extent);
+}
+
+/**
+ * @struct Gather
+ * @brief Elements picked along one axis by the whole numbers of a second value.
+ *
+ * Takes values and places with as many axes, whose extents agree or are 1 but along the
+ * axis, so that one list of places serves every line or each has its own. Gives as many
+ * elements along the axis as there are places. A negative place counts from the end,
+ * and one that names none gives what is not a number.
+ */
+struct Gather {
+    uint32_t axis {};
+};
+
+/** @brief How a Gather walks its two values. */
+struct Picking {
+    std::vector<uint64_t> shape; ///< Shape of the result
+    std::array<uint32_t, combine_max_axes> extent { 1, 1, 1, 1 };
+    std::array<uint32_t, combine_max_axes> value_stride {};
+    std::array<uint32_t, combine_max_axes> place_stride {};
+    uint32_t step {}; ///< Elements from one place of the axis to the next
+    uint32_t limit {}; ///< Places there are
+};
+
+/**
+ * @brief Line the shapes of a Gather up.
+ * @return Nothing when they have another number of axes, two extents differ and neither is 1, or they take turns
+ *         repeating over more than combine_max_axes runs of axes.
+ */
+[[nodiscard]] inline std::optional<Picking> pick_shapes(std::span<const uint64_t> values, std::span<const uint64_t> places, size_t axis)
+{
+    struct Run {
+        uint64_t extent;
+        uint64_t value;
+        uint64_t place;
+    };
+    if (values.size() != places.size() || axis >= values.size()) {
+        return std::nullopt;
+    }
+    Picking out { .shape = std::vector<uint64_t>(values.size()), .limit = static_cast<uint32_t>(values[axis]) };
+    std::vector<Run> runs;
+    uint64_t value_step = 1;
+    uint64_t place_step = 1;
+    for (size_t i = values.size(); i-- > 0;) {
+        if (i != axis && values[i] != places[i] && values[i] != 1 && places[i] != 1) {
+            return std::nullopt;
+        }
+        out.shape[i] = i == axis ? places[i] : std::max(values[i], places[i]);
+        const Run run { .extent = out.shape[i], .value = i == axis || values[i] == 1 ? 0 : value_step, .place = places[i] == 1 ? 0 : place_step };
+        if (i == axis) {
+            out.step = static_cast<uint32_t>(value_step);
+        }
+        value_step *= values[i];
+        place_step *= places[i];
+        if (run.extent == 1) {
+            continue;
+        }
+        if (!runs.empty() && run.value == runs.back().value * runs.back().extent && run.place == runs.back().place * runs.back().extent) {
+            runs.back().extent *= run.extent;
+        } else {
+            runs.push_back(run);
+        }
+    }
+    if (runs.size() > combine_max_axes) {
+        return std::nullopt;
+    }
+    for (size_t i = 0; i < runs.size(); ++i) {
+        const size_t at = combine_max_axes - 1 - i;
+        out.extent[at] = static_cast<uint32_t>(runs[i].extent);
+        out.value_stride[at] = static_cast<uint32_t>(runs[i].value);
+        out.place_stride[at] = static_cast<uint32_t>(runs[i].place);
+    }
+    return out;
+}
+
 /** @brief A weight as a value, for a step that takes values. */
 struct Constant { };
 

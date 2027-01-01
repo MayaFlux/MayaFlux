@@ -551,6 +551,33 @@ namespace {
             return gives(std::move(shape), std::move(roles));
         }
 
+        Answer operator()(const Sort& layer)
+        {
+            if (!given(1, 1, 0, 0) || !holds_axis(0, layer.axis)) {
+                return refused();
+            }
+            const Split split = split_at(values[0].shape, layer.axis);
+            if (split.extent > sort_most) {
+                return refuse("puts up to {} values in order, and was given {}", sort_most, split.extent);
+            }
+            auto answer = as_given(0);
+            answer->work = sort_work(static_cast<uint32_t>(split.outer), static_cast<uint32_t>(split.extent), static_cast<uint32_t>(split.inner));
+            return answer;
+        }
+
+        Answer operator()(const Gather& layer)
+        {
+            if (!given(2, 2, 0, 0) || !holds_axis(0, layer.axis)) {
+                return refused();
+            }
+            auto how = pick_shapes(values[0].shape, values[1].shape, layer.axis);
+            if (!how) {
+                return refuse("takes places with the axes of its values, whose extents agree or are 1 but along axis {}, and was given {} and {}",
+                    layer.axis, text(values[0].shape), text(values[1].shape));
+            }
+            return gives(std::move(how->shape), roles_of(values[0]));
+        }
+
         Answer operator()(const Columns& layer)
         {
             const size_t inputs = layer.period != 0 ? 2 : 1;
