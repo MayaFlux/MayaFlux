@@ -3461,7 +3461,7 @@ namespace {
 
             std::vector<float> squares;
             std::ranges::transform(frame.window, std::back_inserter(squares), [](double value) { return static_cast<float>(value * value); });
-            const Held ones = widened(mapped(positions(spectrum, 2), Map { .scale = 0.0F, .shift = 1.0F }), 3);
+            const Held ones = live(widened(mapped(positions(spectrum, 2), Map { .scale = 0.0F, .shift = 1.0F }), 3));
             layer.c_in = 1;
             Held windows = made(ones, m_model.graph.add(layer, { shaped(ones, ones.shape) }, { m_model.graph.weight(tensor_of(squares, { 1, 1, frame.points })) }), { { .size = 1 }, { .size = 1 }, samples });
             windows.shape = windows.lies;
