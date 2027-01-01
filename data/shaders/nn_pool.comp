@@ -42,11 +42,18 @@ int place(Axis axis, uint window, uint tap)
     return at < int(axis.extent) ? max(at, -1) : -1;
 }
 
+/** Taps of a window that lie on the axis or its padding, which the last window of one that is rounded up may leave. */
+uint counted(Axis axis, uint window)
+{
+    const uint room = axis.extent + 2u * axis.pad - window * axis.stride;
+    return min(axis.kernel, (room - 1u) / axis.dilation + 1u);
+}
+
 /**
  * @brief The largest value or the average of each window of [channels, depth, height, width].
  *
  * A window takes only what lies inside. flags: bit 0 averages, over what lies
- * inside or, with bit 1, over the whole window. Invocations are numbered along x
+ * inside or, with bit 1, over what lies on the padding as well. Invocations are numbered along x
  * and then y.
  */
 void main()
@@ -80,6 +87,8 @@ void main()
         }
     }
     if (average)
-        value /= float((pc.flags & FLAG_COUNTS_PADDING) != 0u ? pc.depth.kernel * pc.height.kernel * pc.width.kernel : inside);
+        value /= float((pc.flags & FLAG_COUNTS_PADDING) != 0u
+                ? counted(pc.depth, (idx / plane) % pc.depth.made) * counted(pc.height, (idx / pc.width.made) % pc.height.made) * counted(pc.width, idx % pc.width.made)
+                : inside);
     pc.dst.v[idx] = value;
 }

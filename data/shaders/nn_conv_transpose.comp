@@ -20,12 +20,12 @@ layout(push_constant) uniform PC {
     uint c_in;
     uint c_out;
     uint groups;
-    uint in_extent[2];
-    uint out_extent[2];
-    uint kernel[2];
-    uint stride[2];
-    uint pad[2];
-    uint dilation[2];
+    uint in_extent[3];
+    uint out_extent[3];
+    uint kernel[3];
+    uint stride[3];
+    uint pad[3];
+    uint dilation[3];
     uint flags;
     uint reserved;
 } pc;
@@ -45,49 +45,59 @@ int first_input(int at, uint axis)
 }
 
 /**
- * @brief Transposed convolution over [batch, c_in, height, width] into [batch, c_out, height, width].
+ * @brief Transposed convolution over [batch, c_in, depth, height, width] into [batch, c_out, depth, height, width].
  *
  * Input i spreads over the outputs stride * i + dilation * k - pad, one for
- * each tap k. Pairs in the constants are height then width. weights are
- * [c_in, c_out / groups, height, width], and each output channel is reached
- * only by the input channels of its own group. FLAG_BIAS adds bias, one value
- * for each output channel.
+ * each tap k. The constants hold depth, height and width in that order, and planes
+ * have a depth of 1. weights are [c_in, c_out / groups, depth, height, width], and
+ * each output channel is reached only by the input channels of its own group.
+ * FLAG_BIAS adds bias, one value for each output channel.
  */
 void main()
 {
     const uint idx = invocation_index();
-    const uint plane = pc.out_extent[0] * pc.out_extent[1];
-    if (idx >= pc.batch * pc.c_out * plane)
+    const uint plane = pc.out_extent[1] * pc.out_extent[2];
+    const uint volume = pc.out_extent[0] * plane;
+    if (idx >= pc.batch * pc.c_out * volume)
         return;
 
-    const int x_at = int(idx % pc.out_extent[1] + pc.pad[1]);
-    const int y_at = int((idx / pc.out_extent[1]) % pc.out_extent[0] + pc.pad[0]);
-    const uint channel = (idx / plane) % pc.c_out;
-    const uint n = idx / (plane * pc.c_out);
+    const int x_at = int(idx % pc.out_extent[2] + pc.pad[2]);
+    const int y_at = int((idx / pc.out_extent[2]) % pc.out_extent[1] + pc.pad[1]);
+    const int z_at = int((idx / plane) % pc.out_extent[0] + pc.pad[0]);
+    const uint channel = (idx / volume) % pc.c_out;
+    const uint n = idx / (volume * pc.c_out);
 
     const uint in_group = pc.c_in / pc.groups;
     const uint out_group = pc.c_out / pc.groups;
     const uint first = (channel / out_group) * in_group;
 
-    const int y0 = first_input(y_at, 0u);
-    const int x0 = first_input(x_at, 1u);
-    const int y1 = min(y_at / int(pc.stride[0]), int(pc.in_extent[0]) - 1);
-    const int x1 = min(x_at / int(pc.stride[1]), int(pc.in_extent[1]) - 1);
+    const int z0 = first_input(z_at, 0u);
+    const int y0 = first_input(y_at, 1u);
+    const int x0 = first_input(x_at, 2u);
+    const int z1 = min(z_at / int(pc.stride[0]), int(pc.in_extent[0]) - 1);
+    const int y1 = min(y_at / int(pc.stride[1]), int(pc.in_extent[1]) - 1);
+    const int x1 = min(x_at / int(pc.stride[2]), int(pc.in_extent[2]) - 1);
 
     float acc = (pc.flags & FLAG_BIAS) != 0u ? pc.bias.v[channel] : 0.0;
     for (uint c = first; c < first + in_group; ++c) {
-        const uint x_base = (n * pc.c_in + c) * pc.in_extent[0] * pc.in_extent[1];
-        const uint w_base = (c * out_group + channel % out_group) * pc.kernel[0] * pc.kernel[1];
-        for (int y = y0; y <= y1; ++y) {
-            const uint down = uint(y_at) - uint(y) * pc.stride[0];
-            if (down % pc.dilation[0] != 0u)
+        const uint x_base = (n * pc.c_in + c) * pc.in_extent[0] * pc.in_extent[1] * pc.in_extent[2];
+        const uint w_base = (c * out_group + channel % out_group) * pc.kernel[0] * pc.kernel[1] * pc.kernel[2];
+        for (int z = z0; z <= z1; ++z) {
+            const uint deep = uint(z_at) - uint(z) * pc.stride[0];
+            if (deep % pc.dilation[0] != 0u)
                 continue;
-            for (int x = x0; x <= x1; ++x) {
-                const uint along = uint(x_at) - uint(x) * pc.stride[1];
-                if (along % pc.dilation[1] != 0u)
+            for (int y = y0; y <= y1; ++y) {
+                const uint down = uint(y_at) - uint(y) * pc.stride[1];
+                if (down % pc.dilation[1] != 0u)
                     continue;
-                acc += pc.weights.v[w_base + down / pc.dilation[0] * pc.kernel[1] + along / pc.dilation[1]]
-                    * pc.src.v[x_base + uint(y) * pc.in_extent[1] + uint(x)];
+                const uint taps = w_base + (deep / pc.dilation[0] * pc.kernel[1] + down / pc.dilation[1]) * pc.kernel[2];
+                const uint row = x_base + (uint(z) * pc.in_extent[1] + uint(y)) * pc.in_extent[2];
+                for (int x = x0; x <= x1; ++x) {
+                    const uint along = uint(x_at) - uint(x) * pc.stride[2];
+                    if (along % pc.dilation[2] != 0u)
+                        continue;
+                    acc += pc.weights.v[taps + along / pc.dilation[2]] * pc.src.v[row + uint(x)];
+                }
             }
         }
     }

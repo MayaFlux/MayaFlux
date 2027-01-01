@@ -201,12 +201,12 @@ struct ConvTransposePC {
     uint32_t c_in;
     uint32_t c_out;
     uint32_t groups;
-    std::array<uint32_t, 2> in_extent;
-    std::array<uint32_t, 2> out_extent;
-    std::array<uint32_t, 2> kernel;
-    std::array<uint32_t, 2> stride;
-    std::array<uint32_t, 2> pad;
-    std::array<uint32_t, 2> dilation;
+    std::array<uint32_t, 3> in_extent;
+    std::array<uint32_t, 3> out_extent;
+    std::array<uint32_t, 3> kernel;
+    std::array<uint32_t, 3> stride;
+    std::array<uint32_t, 3> pad;
+    std::array<uint32_t, 3> dilation;
     uint32_t flags;
     uint32_t reserved;
 };
@@ -344,7 +344,7 @@ struct ScanPC {
     uint32_t inner;
     uint32_t op;
     uint32_t phase;
-    uint32_t reserved;
+    uint32_t places;
 };
 
 /** @brief Push constants of nn_sort. */
@@ -376,7 +376,7 @@ struct GatherPC {
     uint32_t reserved;
 };
 
-/** @brief Push constants of nn_fourier. */
+/** @brief Push constants of nn_fourier. Flags: bit 0 the way back, bit 1 complex values both ways. */
 struct FourierPC {
     uint64_t src;
     uint64_t dst;
@@ -385,7 +385,7 @@ struct FourierPC {
     uint32_t inner;
     uint32_t points;
     uint32_t size;
-    uint32_t inverse;
+    uint32_t flags;
 };
 
 /** @brief Push constants of nn_fourier_pass. */
@@ -398,7 +398,7 @@ struct FourierPassPC {
     uint32_t inner;
     uint32_t points;
     uint32_t size;
-    uint32_t inverse;
+    uint32_t flags;
     uint32_t span;
     uint32_t phase;
 };
@@ -724,8 +724,13 @@ static_assert(sizeof(FrameAudioPC) == 32);
 static_assert(sizeof(MagnitudePC) == 32);
 static_assert(sizeof(LstmPC) == 64);
 static_assert(sizeof(RecurrentPC) == 72);
-static_assert(sizeof(ConvTransposePC) == 104);
+static_assert(sizeof(ConvTransposePC) == 128);
+static_assert(sizeof(ScanPC) == 48);
 static_assert(sizeof(SortPC) == 56);
 static_assert(sizeof(GatherPC) == 88);
+static_assert(sizeof(FourierPC) == 40);
+static_assert(sizeof(FourierPassPC) == 56);
+static_assert(sizeof(Conv3dPC) == 128);
+static_assert(sizeof(PoolPC) == 96);
 
 } // namespace MayaFlux::Yantra::TensorKernels

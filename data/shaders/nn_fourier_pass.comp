@@ -17,10 +17,13 @@ layout(push_constant) uniform PC {
     uint inner;
     uint points;
     uint size;
-    uint inverse;
+    uint flags;
     uint span;
     uint phase;
 } pc;
+
+const uint FLAG_INVERSE = 1u;
+const uint FLAG_COMPLEX = 2u;
 
 const uint PHASE_LOAD = 0u;
 const uint PHASE_FILTER = 1u;
@@ -47,7 +50,9 @@ vec2 element(uint base, uint t)
 {
     if (t >= pc.points)
         return vec2(0.0);
-    if (pc.inverse == 0u)
+    if ((pc.flags & FLAG_COMPLEX) != 0u)
+        return t < pc.extent ? complex_at(base + t * pc.inner) : vec2(0.0);
+    if ((pc.flags & FLAG_INVERSE) == 0u)
         return t < pc.extent ? vec2(pc.src.v[base + t * pc.inner], 0.0) : vec2(0.0);
     const uint bin = min(t, pc.points - t);
     if (bin >= pc.extent)
@@ -63,14 +68,16 @@ vec2 element(uint base, uint t)
  * Lines are [outer * inner, size] complex values in working memory. Phase 0 loads
  * them, with the chirp on them when size is not points, 1 writes the transform's
  * filter, 2 is one pass of a transform of size over outer * inner lines, its
- * direction that of inverse, 3 multiplies every line by the filter in place, and
+ * direction that of FLAG_INVERSE, 3 multiplies every line by the filter in place, and
  * 4 writes the result.
  */
 void main()
 {
     const uint idx = invocation_index();
     const uint lines = pc.outer * pc.inner;
-    const float sign_of = pc.inverse != 0u ? 1.0 : -1.0;
+    const bool inverse = (pc.flags & FLAG_INVERSE) != 0u;
+    const bool complex = (pc.flags & FLAG_COMPLEX) != 0u;
+    const float sign_of = inverse ? 1.0 : -1.0;
     const bool whole = pc.size == pc.points;
 
     if (pc.phase == PHASE_PASS) {
@@ -102,7 +109,7 @@ void main()
         return;
     }
 
-    const uint along = pc.phase == PHASE_LOAD ? pc.size : (pc.inverse != 0u ? pc.points : pc.points / 2u + 1u);
+    const uint along = pc.phase == PHASE_LOAD ? pc.size : (inverse || complex ? pc.points : pc.points / 2u + 1u);
     if (idx >= lines * along)
         return;
     const uint line = idx / along;
@@ -116,8 +123,9 @@ void main()
     vec2 value = complex_at(line * pc.size + t);
     value = whole ? value : times(value, chirp(t, pc.points, sign_of));
     const uint to = before * along + line % pc.inner + t * pc.inner;
-    if (pc.inverse != 0u)
-        pc.dst.v[to] = value.x / float(pc.points);
+    value = inverse ? value / float(pc.points) : value;
+    if (inverse && !complex)
+        pc.dst.v[to] = value.x;
     else
         put(to, value);
 }

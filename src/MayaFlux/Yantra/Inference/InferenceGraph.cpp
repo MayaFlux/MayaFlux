@@ -198,21 +198,31 @@ namespace {
         Answer operator()(const ConvTranspose& layer)
         {
             const auto runs = [](const ConvTranspose::Axis& axis) { return axis.kernel != 0 && axis.stride != 0 && axis.dilation != 0; };
-            if (layer.groups == 0 || layer.c_out == 0 || !runs(layer.width) || !runs(layer.height)
+            if (layer.groups == 0 || layer.c_out == 0 || !runs(layer.width) || !runs(layer.height) || !runs(layer.depth)
                 || layer.c_in % layer.groups != 0 || layer.c_out % layer.groups != 0) {
                 return refuse("needs output channels, a kernel, a stride, a dilation, and groups that divide both channel counts");
             }
-            const bool sequence = !values.empty() && values[0].rank() == 3;
-            const Shape taps = sequence ? Shape { layer.c_in, layer.c_out / layer.groups, layer.width.kernel }
-                                        : Shape { layer.c_in, layer.c_out / layer.groups, layer.height.kernel, layer.width.kernel };
-            if (!given(1, 1, 1, 2) || (!sequence && !ranked(0, 4)) || !channels(0, 1, layer.c_in)
+            const size_t rank = values.empty() ? 0 : values[0].rank();
+            const bool sequence = rank == 3;
+            Shape taps { layer.c_in, layer.c_out / layer.groups };
+            if (rank == 5) {
+                taps.push_back(layer.depth.kernel);
+            }
+            if (!sequence) {
+                taps.push_back(layer.height.kernel);
+            }
+            taps.push_back(layer.width.kernel);
+            if (!given(1, 1, 1, 2) || (!sequence && rank != 5 && !ranked(0, 4)) || !channels(0, 1, layer.c_in)
                 || !weighs(0, taps) || !weighs(1, { layer.c_out })) {
                 return refused();
             }
             Shape shape = values[0].shape;
             shape[1] = layer.c_out;
+            if (rank == 5) {
+                shape[2] = conv_transpose_length(layer.depth, static_cast<uint32_t>(shape[2]));
+            }
             if (!sequence) {
-                shape[2] = conv_transpose_length(layer.height, static_cast<uint32_t>(shape[2]));
+                shape[rank - 2] = conv_transpose_length(layer.height, static_cast<uint32_t>(shape[rank - 2]));
             }
             shape.back() = conv_transpose_length(layer.width, static_cast<uint32_t>(shape.back()));
             return windowed(std::move(shape));
@@ -422,9 +432,12 @@ namespace {
             if (layer.op != KernelOp::Sum && layer.op != KernelOp::Multiply && layer.op != KernelOp::Max && layer.op != KernelOp::Min) {
                 return refuse("combines by Sum, Multiply, Max or Min");
             }
+            if (layer.places && layer.op != KernelOp::Max && layer.op != KernelOp::Min) {
+                return refuse("gives the places of a Max or a Min alone");
+            }
             auto answer = as_given(0);
             const Split split = split_at(values[0].shape, layer.axis);
-            answer->work = scan_work(static_cast<uint32_t>(split.outer), static_cast<uint32_t>(split.extent), static_cast<uint32_t>(split.inner));
+            answer->work = scan_work(static_cast<uint32_t>(split.outer), static_cast<uint32_t>(split.extent), static_cast<uint32_t>(split.inner), layer.places);
             return answer;
         }
 
@@ -435,10 +448,11 @@ namespace {
             }
             Shape shape = values[0].shape;
             auto roles = roles_of(values[0]);
-            if (layer.inverse && (shape.size() < 2 || shape.back() != 2 || layer.axis + 1 == shape.size())) {
-                return refuse("goes back from bins whose last axis is their real and imaginary parts, and was given {}", text(shape));
+            const bool takes_parts = layer.inverse || layer.complex;
+            if (takes_parts && (shape.size() < 2 || shape.back() != 2 || layer.axis + 1 == shape.size())) {
+                return refuse("takes complex values whose last axis is their real and imaginary parts, and was given {}", text(shape));
             }
-            if (layer.inverse) {
+            if (takes_parts) {
                 shape.pop_back();
                 roles.pop_back();
             }
@@ -447,13 +461,11 @@ namespace {
                 return refuse("transforms up to {} points, or a power of two of them up to {}, and not {}", fourier_any_most, fourier_most, points);
             }
             const Split split = split_at(shape, layer.axis);
-            shape[layer.axis] = layer.inverse ? points : points / 2 + 1;
-            if (!layer.inverse) {
-                roles[layer.axis] = Role::FREQUENCY;
+            shape[layer.axis] = takes_parts ? points : points / 2 + 1;
+            roles[layer.axis] = layer.inverse ? Role::CUSTOM : Role::FREQUENCY;
+            if (!layer.inverse || layer.complex) {
                 shape.push_back(2);
                 roles.push_back(Role::CUSTOM);
-            } else {
-                roles[layer.axis] = Role::CUSTOM;
             }
             auto answer = gives(std::move(shape), std::move(roles));
             answer->work = fourier_work(split.outer * split.inner, static_cast<uint32_t>(points));
@@ -789,7 +801,11 @@ namespace {
         {
             size_t axis = shape.size() - 3;
             for (const auto* along : { &layer.depth, &layer.height, &layer.width }) {
-                shape[axis] = window_length(*along, static_cast<uint32_t>(shape[axis]));
+                bool rounds_up = false;
+                if constexpr (std::same_as<Layer, Pool>) {
+                    rounds_up = layer.rounds_up;
+                }
+                shape[axis] = window_length(*along, static_cast<uint32_t>(shape[axis]), rounds_up);
                 ++axis;
             }
             return shape;

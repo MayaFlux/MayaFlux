@@ -16,7 +16,7 @@ layout(push_constant) uniform PC {
     uint inner;
     uint op;
     uint phase;
-    uint reserved;
+    uint places;
 } pc;
 
 const uint BLOCK = 256u;
@@ -27,6 +27,7 @@ const uint OP_PRODUCT = 1u;
 const uint OP_MAX = 2u;
 
 shared float s_run[BLOCK];
+shared uint s_at[BLOCK];
 
 float identity()
 {
@@ -38,6 +39,12 @@ float combine(float a, float b)
     return pc.op == OP_SUM ? a + b : (pc.op == OP_PRODUCT ? a * b : (pc.op == OP_MAX ? max(a, b) : min(a, b)));
 }
 
+/** Whether an element takes over from those before it, the later of equal ones too. */
+bool takes_over(float before, float value)
+{
+    return pc.op == OP_MAX ? value >= before : value <= before;
+}
+
 /**
  * @brief What each element of [outer, extent, inner] and all before it along extent come to.
  *
@@ -45,7 +52,8 @@ float combine(float a, float b)
  * workgroup is cut into blocks of 256 and takes three phases: 0 writes the total
  * of every block to carry, [lines, blocks], 1 turns those into what lies ahead of
  * each block, one invocation to a line, and 2 writes the result. A shorter line
- * takes the last phase alone.
+ * takes the last phase alone. places is for a maximum or minimum and gives where it
+ * lies; carry then holds the place of each total behind all of the totals.
  */
 void main()
 {
@@ -53,15 +61,23 @@ void main()
     const uint blocks = (pc.extent + BLOCK - 1u) / BLOCK;
     const uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
     const uint lane = gl_LocalInvocationID.x;
+    const bool places = pc.places != 0u;
 
     if (pc.phase == PHASE_CARRY) {
         const uint line = group * BLOCK + lane;
         if (line >= lines)
             return;
         float before = identity();
+        float at_before = 0.0;
         for (uint b = 0u; b < blocks; ++b) {
-            const float total = pc.carry.v[line * blocks + b];
-            pc.carry.v[line * blocks + b] = before;
+            const uint entry = line * blocks + b;
+            const float total = pc.carry.v[entry];
+            pc.carry.v[entry] = before;
+            if (places) {
+                const float at_total = pc.carry.v[lines * blocks + entry];
+                pc.carry.v[lines * blocks + entry] = at_before;
+                at_before = takes_over(before, total) ? at_total : at_before;
+            }
             before = combine(before, total);
         }
         return;
@@ -75,16 +91,29 @@ void main()
     const uint at = block * BLOCK + lane;
 
     s_run[lane] = at < pc.extent ? pc.src.v[base + at * pc.inner] : identity();
+    s_at[lane] = min(at, pc.extent - 1u);
     barrier();
     for (uint step = 1u; step < BLOCK; step <<= 1) {
-        if ((lane & step) != 0u)
-            s_run[lane] = combine(s_run[(lane & ~(step - 1u)) - 1u], s_run[lane]);
+        if ((lane & step) != 0u) {
+            const uint ahead = (lane & ~(step - 1u)) - 1u;
+            if (places && !takes_over(s_run[ahead], s_run[lane]))
+                s_at[lane] = s_at[ahead];
+            s_run[lane] = combine(s_run[ahead], s_run[lane]);
+        }
         barrier();
     }
 
     if (pc.phase == PHASE_TOTALS) {
-        if (lane == BLOCK - 1u)
+        if (lane == BLOCK - 1u) {
             pc.carry.v[group] = s_run[lane];
+            if (places)
+                pc.carry.v[lines * blocks + group] = float(s_at[lane]);
+        }
+        return;
+    }
+    if (places) {
+        if (at < pc.extent)
+            pc.dst.v[base + at * pc.inner] = blocks > 1u && !takes_over(pc.carry.v[group], s_run[lane]) ? pc.carry.v[lines * blocks + group] : float(s_at[lane]);
         return;
     }
     if (at < pc.extent)

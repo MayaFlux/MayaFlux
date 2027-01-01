@@ -149,9 +149,9 @@ struct Conv2d {
 
 /**
  * @struct ConvTranspose
- * @brief A transposed convolution over [batch, c_in, time] or [batch, c_in, height, width], the way back up from a strided one.
+ * @brief A transposed convolution over [batch, c_in, time], [batch, c_in, height, width] or [batch, c_in, depth, height, width], the way back up from a strided one.
  *
- * Weights are those of PyTorch, [c_in, c_out / groups, width] or [c_in, c_out / groups, height, width].
+ * Weights are those of PyTorch, [c_in, c_out / groups] and then the kernel of each axis.
  * An axis of n becomes (n - 1) * stride - 2 * pad + dilation * (kernel - 1) + extra + 1.
  */
 struct ConvTranspose {
@@ -171,6 +171,8 @@ struct ConvTranspose {
     Axis width {};
     /** Of the axis before it. Left as it is for a sequence. */
     Axis height {};
+    /** Of the first of three axes. */
+    Axis depth {};
 };
 
 /**
@@ -277,9 +279,13 @@ namespace detail {
 /** @brief As above for one axis of a Conv3d or a Pool. */
 template <typename Axis>
     requires requires(const Axis& axis) { axis.kernel; axis.pad; axis.dilation; }
-[[nodiscard]] uint32_t window_length(const Axis& axis, uint32_t extent)
+[[nodiscard]] uint32_t window_length(const Axis& axis, uint32_t extent, bool rounds_up = false)
 {
-    return conv2d_length(Conv2d::Axis { .stride = axis.stride, .pad = axis.pad, .dilation = axis.dilation }, axis.kernel, extent);
+    const uint32_t whole = conv2d_length(Conv2d::Axis { .stride = axis.stride, .pad = axis.pad, .dilation = axis.dilation }, axis.kernel, extent);
+    const uint64_t next = static_cast<uint64_t>(whole) * axis.stride;
+    const uint64_t reached = whole == 0 ? 0 : next - axis.stride + static_cast<uint64_t>(axis.dilation) * (axis.kernel - 1U) + 1U;
+    const bool more = rounds_up && whole != 0 && reached < extent + 2ULL * axis.pad && next < static_cast<uint64_t>(extent) + axis.pad;
+    return whole + (more ? 1U : 0U);
 }
 
 /**
@@ -592,12 +598,14 @@ inline constexpr uint32_t scan_block = 256;
 struct Scan {
     uint32_t axis {};
     Portal::Graphics::KernelOp op { Portal::Graphics::KernelOp::Sum };
+    /** Of Max or Min, give where it lies along the axis, the last of equal ones, and not the value. */
+    bool places { false };
 };
 
 /** @brief Floats of working memory a Scan of [outer, extent, inner] needs. */
-[[nodiscard]] constexpr size_t scan_work(uint32_t outer, uint32_t extent, uint32_t inner) noexcept
+[[nodiscard]] constexpr size_t scan_work(uint32_t outer, uint32_t extent, uint32_t inner, bool places = false) noexcept
 {
-    return extent <= scan_block ? 0 : static_cast<size_t>(outer) * inner * ((extent + scan_block - 1) / scan_block);
+    return extent <= scan_block ? 0 : static_cast<size_t>(outer) * inner * ((extent + scan_block - 1) / scan_block) * (places ? 2 : 1);
 }
 
 /** Most points a Fourier of a length that is no power of two has. */
@@ -619,6 +627,8 @@ struct Fourier {
     /** Samples of the transform, any number up to fourier_any_most and powers of two up to fourier_most. 0 is as many as the axis has, or the even number its bins come from. */
     uint32_t points { 0 };
     bool inverse { false };
+    /** Take and give complex values, [..., extent, ..., 2] to [..., points, ..., 2], with every bin and not half of them. */
+    bool complex { false };
 };
 
 /**
@@ -633,7 +643,7 @@ struct Fourier {
 /** @brief The samples of a transform over an axis of this extent, 0 when it has no bins to go back from. */
 [[nodiscard]] constexpr uint64_t fourier_points(const Fourier& layer, uint64_t extent) noexcept
 {
-    return layer.points != 0 ? layer.points : (layer.inverse ? 2 * (extent - 1) : extent);
+    return layer.points != 0 ? layer.points : (layer.inverse && !layer.complex ? 2 * (extent - 1) : extent);
 }
 
 /** @brief Whether one workgroup holds a whole transform of so many points. */
@@ -699,6 +709,8 @@ struct Pool {
     bool average { false };
     /** Average over the whole window, the padding in it as zeros, and not over what lies inside alone. */
     bool counts_padding { false };
+    /** Give a last window that begins inside and reaches past the end its own value, PyTorch's ceil_mode. */
+    bool rounds_up { false };
 };
 
 /** @brief [..., channels * factor * factor, height, width] to [..., channels, height * factor, width * factor]. */

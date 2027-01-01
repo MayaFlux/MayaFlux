@@ -228,33 +228,35 @@ namespace detail {
 }
 
 /**
- * @brief One nn_conv_transpose dispatch: [batch, c_in, height, width] to [batch, c_out, ...], a sequence having a height of 1.
+ * @brief One nn_conv_transpose dispatch: [batch, c_in, depth, height, width] to [batch, c_out, ...], a plane having a depth of 1 and a sequence a height of 1 too.
  *
  * @param layer Channels, groups and the numbers of each axis.
  * @param src Device address of the input.
- * @param weights Device address of [c_in, c_out / groups, height, width].
+ * @param weights Device address of [c_in, c_out / groups, depth, height, width].
  * @param bias Device address of one value per output channel, or 0 for none.
  * @param dst Device address of the result. It must not overlap src.
  * @throws std::invalid_argument When an extent is 0, nothing is left of the result, or the groups do not divide the channels.
  */
 [[nodiscard]] inline DependencyStage conv_transpose_stage(const ConvTranspose& layer, uint64_t src, uint64_t weights,
-    uint64_t bias, uint64_t dst, uint32_t batch, uint32_t height, uint32_t width)
+    uint64_t bias, uint64_t dst, uint32_t batch, uint32_t height, uint32_t width, uint32_t depth = 1)
 {
+    const uint32_t d_out = conv_transpose_length(layer.depth, depth);
     const uint32_t h_out = conv_transpose_length(layer.height, height);
     const uint32_t w_out = conv_transpose_length(layer.width, width);
-    if (layer.c_in == 0 || layer.c_out == 0 || batch == 0 || h_out == 0 || w_out == 0) {
+    if (layer.c_in == 0 || layer.c_out == 0 || batch == 0 || d_out == 0 || h_out == 0 || w_out == 0) {
         detail::refuse("ConvTranspose has no input channels, output channels, batch or output extent");
     }
     if (layer.groups == 0 || layer.c_in % layer.groups != 0 || layer.c_out % layer.groups != 0) {
         detail::refuse("ConvTranspose needs channel counts that are multiples of its groups");
     }
+    const auto& d = layer.depth;
     const auto& h = layer.height;
     const auto& w = layer.width;
     const ConvTransposePC pc { .src = src, .weights = weights, .bias = bias, .dst = dst, .batch = batch, .c_in = layer.c_in,
-        .c_out = layer.c_out, .groups = layer.groups, .in_extent = { height, width }, .out_extent = { h_out, w_out },
-        .kernel = { h.kernel, w.kernel }, .stride = { h.stride, w.stride }, .pad = { h.pad, w.pad }, .dilation = { h.dilation, w.dilation },
+        .c_out = layer.c_out, .groups = layer.groups, .in_extent = { depth, height, width }, .out_extent = { d_out, h_out, w_out },
+        .kernel = { d.kernel, h.kernel, w.kernel }, .stride = { d.stride, h.stride, w.stride }, .pad = { d.pad, h.pad, w.pad }, .dilation = { d.dilation, h.dilation, w.dilation },
         .flags = bias != 0 ? 1U : 0U, .reserved = 0 };
-    return detail::make_grid_stage(conv_transpose_shader, pc, static_cast<size_t>(batch) * layer.c_out * h_out * w_out);
+    return detail::make_grid_stage(conv_transpose_shader, pc, static_cast<size_t>(batch) * layer.c_out * d_out * h_out * w_out);
 }
 
 /**
@@ -627,12 +629,16 @@ template <typename Cell>
  * @brief The dispatches of nn_scan over [outer, extent, inner]: one where a line fits a workgroup, three where it does not.
  * @param work Device address of scan_work floats, not read where that is 0.
  * @param op Sum, Multiply, Max or Min.
+ * @param places Where the Max or Min lies, and not its value.
  * @throws std::invalid_argument When an extent is 0 or the op is another.
  */
 [[nodiscard]] inline std::vector<DependencyStage> scan_stages(uint64_t src, uint64_t work, uint64_t dst, uint32_t outer, uint32_t extent,
-    uint32_t inner, Portal::Graphics::KernelOp op)
+    uint32_t inner, Portal::Graphics::KernelOp op, bool places = false)
 {
     using Portal::Graphics::KernelOp;
+    if (places && op != KernelOp::Max && op != KernelOp::Min) {
+        detail::refuse("Scan gives the places of a Max or a Min alone");
+    }
     if (outer == 0 || extent == 0 || inner == 0) {
         detail::refuse("Scan needs an outer, a scanned and an inner extent of at least 1");
     }
@@ -645,7 +651,7 @@ template <typename Cell>
     const size_t blocks = lines * ((extent + scan_block - 1) / scan_block);
     const auto phase = [&](uint32_t which, size_t groups) {
         const ScanPC pc { .src = src, .carry = work, .dst = dst, .outer = outer, .extent = extent, .inner = inner,
-            .op = static_cast<uint32_t>(at - ops.begin()), .phase = which, .reserved = 0 };
+            .op = static_cast<uint32_t>(at - ops.begin()), .phase = which, .places = places ? 1U : 0U };
         auto stage = detail::make_stage(scan_shader, scan_block, pc, 1);
         stage.explicit_groups = detail::group_grid(groups, 1);
         return stage;
@@ -721,11 +727,12 @@ template <typename Cell>
  *
  * @param extent What the source has along the axis.
  * @param points Samples of the transform.
+ * @param complex Take and give complex values, [outer, extent, inner, 2] both ways.
  * @param work Device address of fourier_work floats, not read where that is 0.
  * @throws std::invalid_argument When an extent is 0, or there are more points than a Fourier takes.
  */
 [[nodiscard]] inline std::vector<DependencyStage> fourier_stages(uint64_t src, uint64_t work, uint64_t dst, uint32_t outer, uint32_t extent,
-    uint32_t inner, uint32_t points, bool inverse)
+    uint32_t inner, uint32_t points, bool inverse, bool complex = false)
 {
     if (outer == 0 || extent == 0 || inner == 0 || points == 0) {
         detail::refuse("Fourier needs points and extents of at least 1");
@@ -735,8 +742,9 @@ template <typename Cell>
     }
     const uint32_t size = fourier_size(points);
     const size_t lines = static_cast<size_t>(outer) * inner;
+    const uint32_t flags = (inverse ? 1U : 0U) | (complex ? 2U : 0U);
     if (fourier_fits_group(points)) {
-        const FourierPC pc { .src = src, .dst = dst, .outer = outer, .extent = extent, .inner = inner, .points = points, .size = size, .inverse = inverse ? 1U : 0U };
+        const FourierPC pc { .src = src, .dst = dst, .outer = outer, .extent = extent, .inner = inner, .points = points, .size = size, .flags = flags };
         auto stage = detail::make_stage(fourier_shader, 128, pc, 1);
         stage.explicit_groups = detail::group_grid(lines, 1);
         return { std::move(stage) };
@@ -753,7 +761,7 @@ template <typename Cell>
     std::array<uint64_t, 2> values { work, work + each };
     std::array<uint64_t, 2> filter { work + 2 * each, work + 2 * each + 2 * sizeof(float) * size };
     const FourierPassPC whole { .src = src, .dst = values[0], .filter = 0, .outer = outer, .extent = extent, .inner = inner, .points = points,
-        .size = size, .inverse = inverse ? 1U : 0U, .span = 0, .phase = Load };
+        .size = size, .flags = flags, .span = 0, .phase = Load };
 
     std::vector<DependencyStage> stages;
     const auto add = [&](const FourierPassPC& pc, size_t invocations, bool concurrent = false) {
@@ -766,7 +774,7 @@ template <typename Cell>
         pc.dst = between[1];
         pc.outer = static_cast<uint32_t>(over);
         pc.inner = 1;
-        pc.inverse = backward ? 1U : 0U;
+        pc.flags = backward ? 1U : 0U;
         pc.span = span;
         pc.phase = Pass;
         add(pc, over * (size / 2), concurrent);
@@ -802,7 +810,7 @@ template <typename Cell>
     pc.src = values[0];
     pc.dst = dst;
     pc.phase = Store;
-    add(pc, lines * (inverse ? points : points / 2 + 1));
+    add(pc, lines * (inverse || complex ? points : points / 2 + 1));
     return stages;
 }
 
@@ -922,9 +930,9 @@ template <typename Cell>
 namespace detail {
 
     template <typename Axis>
-    [[nodiscard]] WindowAxisPC window_axis(const Axis& axis, uint32_t extent)
+    [[nodiscard]] WindowAxisPC window_axis(const Axis& axis, uint32_t extent, bool rounds_up = false)
     {
-        const uint32_t made = window_length(axis, extent);
+        const uint32_t made = window_length(axis, extent, rounds_up);
         if (made == 0) {
             refuse("A window over a volume does not fit it");
         }
@@ -965,8 +973,8 @@ namespace detail {
         detail::refuse("Pool needs channels");
     }
     const PoolPC pc { .src = src, .dst = dst, .channels = channels, .flags = (layer.average ? 1U : 0U) | (layer.counts_padding ? 2U : 0U),
-        .depth = detail::window_axis(layer.depth, extents[0]), .height = detail::window_axis(layer.height, extents[1]),
-        .width = detail::window_axis(layer.width, extents[2]) };
+        .depth = detail::window_axis(layer.depth, extents[0], layer.rounds_up), .height = detail::window_axis(layer.height, extents[1], layer.rounds_up),
+        .width = detail::window_axis(layer.width, extents[2], layer.rounds_up) };
     return detail::make_grid_stage(pool_shader, pc, static_cast<size_t>(channels) * pc.depth.made * pc.height.made * pc.width.made);
 }
 

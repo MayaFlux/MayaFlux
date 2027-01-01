@@ -565,7 +565,7 @@ All are in `Yantra::TensorKernels`, and their fields are described in `Yantra/In
 | `Conv1d`, `GroupedConv1d` | `[batch, channels, time]` | `[out, in / groups, kernel]`, bias | `[batch, out, time]` |
 | `Conv2d` | `[batch, channels, height, width]` | `[out, in / groups, height, width]`, bias | `[batch, out, height, width]` |
 | `Conv3d` | `[batch, channels, depth, height, width]` | `[out, in / groups, depth, height, width]`, bias | `[batch, out, depth, height, width]` |
-| `ConvTranspose` | `[batch, channels, time]` or `[batch, channels, height, width]` | `[in, out / groups, width]` or `[in, out / groups, height, width]`, bias | the same axes, made longer |
+| `ConvTranspose` | `[batch, channels, time]`, `[batch, channels, height, width]` or `[batch, channels, depth, height, width]` | `[in, out / groups]` and a kernel for each axis, bias | the same axes, made longer |
 | `Linear` | `[..., in, positions]` | `[out, in]`, bias | `[..., out, positions]` |
 | `Lstm` | `[..., steps, width]`, and a state of `[..., 2, hidden]`. A second value is the state to start from | input `[4 * hidden, width]`, hidden `[4 * hidden, hidden]`, a bias for each | `[..., steps, hidden]` |
 | `Gru` | as `Lstm`, with a state of `[..., 1, hidden]` | as `Lstm`, with 3 rows for 4 | `[..., steps, hidden]` |
@@ -581,10 +581,10 @@ All are in `Yantra::TensorKernels`, and their fields are described in `Yantra/In
 | `Map` | any | | `function(scale * x + shift)`, with any `Activation`. Some read `first` and `second`, such as the slope of a leaky ReLU or the bounds of a clamp. `Sin` and `Cos` are the same on every device: within 1e-7 as far as 10000 and 1e-6 as far as 100000. Past that floats are too far apart for a turn |
 | `Pad` | any | | one axis made longer at either end: a number, mirrored, held or wrapped around |
 | `Reduce` | any | | sum, mean, largest or smallest along an axis, which is dropped |
-| `Scan` | any | | the same shape: each element with all before it along an axis, as their sum, product, largest or smallest |
-| `Fourier` | real values. With `inverse`, `[..., bins, ..., 2]` | | `[..., points / 2 + 1, ..., 2]`, the real and the imaginary part of each bin last. With `inverse`, the samples again. Any length up to 65535, and powers of two up to 4194304 |
+| `Scan` | any | | the same shape: each element with all before it along an axis, as their sum, product, largest or smallest. With `places`, where that lies |
+| `Fourier` | real values. With `inverse`, `[..., bins, ..., 2]` | | `[..., points / 2 + 1, ..., 2]`, the real and the imaginary part of each bin last. With `inverse`, the samples again. With `complex`, `[..., points, ..., 2]` both ways. Any length up to 65535, and powers of two up to 4194304. One along each axis makes a transform of planes or volumes |
 | `Magnitude` | `[batch, 2 * channels, time]`, real half then imaginary | | `[batch, channels, time]` |
-| `Pool` | `[..., channels, depth, height, width]` | | the largest or the average of each window. Planes and sequences are volumes with extents of 1 |
+| `Pool` | `[..., channels, depth, height, width]` | | the largest or the average of each window. Planes and sequences are volumes with extents of 1. `rounds_up` is PyTorch's `ceil_mode` |
 | `MaxPool`, `PixelShuffle`, `Resize` | `[..., channels, height, width]` | | the same order |
 | `GridSample` | a plane `[batch, channels, height, width]` and places `[batch, rows, columns, 2]`, x then y from -1 to 1 | | `[batch, channels, rows, columns]` |
 | `Largest` | `[..., extent]` | | `[..., keep]`, the largest values along the last axis or where they lie |

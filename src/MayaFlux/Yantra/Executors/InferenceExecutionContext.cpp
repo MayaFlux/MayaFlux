@@ -165,19 +165,21 @@ namespace {
         void operator()(const Scan& layer) const
         {
             const auto [outer, extent, inner] = around(layer.axis);
-            all(scan_stages(from[0], work, to, outer, extent, inner, layer.op));
+            all(scan_stages(from[0], work, to, outer, extent, inner, layer.op, layer.places));
         }
 
         void operator()(const Fourier& layer) const
         {
             const auto [outer, extent, inner] = around(layer.axis);
-            all(fourier_stages(from[0], work, to, outer, extent, layer.inverse ? inner / 2 : inner, narrow(fourier_points(layer, extent)), layer.inverse));
+            all(fourier_stages(from[0], work, to, outer, extent, layer.inverse || layer.complex ? inner / 2 : inner,
+                narrow(fourier_points(layer, extent)), layer.inverse, layer.complex));
         }
 
         void operator()(const ConvTranspose& layer) const
         {
             const Shape& of = shape(0);
-            out.push_back(conv_transpose_stage(layer, from[0], weights[0], bias(), to, narrow(of[0]), of.size() == 3 ? 1U : narrow(of[2]), narrow(of.back())));
+            out.push_back(conv_transpose_stage(layer, from[0], weights[0], bias(), to, narrow(of[0]), of.size() == 3 ? 1U : narrow(of[of.size() - 2]), narrow(of.back()),
+                of.size() == 5 ? narrow(of[2]) : 1U));
         }
 
         void operator()(const Linear& layer) const

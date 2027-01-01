@@ -1891,6 +1891,7 @@ namespace {
         /**
          * A sum of products named by letters, over one tensor or two. Letters in both and in the result are batches,
          * those in both alone are summed over as a product of matrices, and those in one alone are summed first.
+         * More than two are taken two at a time from the left.
          */
         void einsum(const ExportedNode& node, Arguments& arguments)
         {
@@ -1900,30 +1901,96 @@ namespace {
             std::string text;
             std::ranges::copy_if(*equation, std::back_inserter(text), [](char c) { return c != ' '; });
             const size_t arrow = text.find("->");
-            if (arrow == std::string::npos || text.find('.') != std::string::npos || names->empty() || names->size() > 2) {
-                throw Unsupported("it names its axes by an ellipsis, does not name its result, or takes more than two tensors");
+            if (arrow == std::string::npos || names->empty()) {
+                throw Unsupported("it does not name its result");
             }
-            const std::string result = text.substr(arrow + 2);
-            const std::string taken = text.substr(0, arrow);
-            const size_t comma = taken.find(',');
-            std::string left = taken.substr(0, comma);
-            Held a = held(names->front().name);
-            if (names->size() == 1) {
-                a = summed(std::move(a), left, result);
-                give(node, relettered(a, left, result));
-                return;
+
+            std::vector<Lettered> parts;
+            size_t most = 0;
+            size_t begin = 0;
+            for (const auto& name : *names) {
+                const size_t end = std::min(text.find(',', begin), arrow);
+                Lettered part { .of = held(name.name), .letters = text.substr(begin, end - begin) };
+                begin = end + 1;
+                const size_t dots = part.letters.find("...");
+                const size_t rank = part.of.shape.size();
+                const size_t unnamed = dots == std::string::npos ? 0 : rank + 3 - part.letters.size();
+                if (dots != std::string::npos) {
+                    part.letters.replace(dots, 3, unnamed_axes(unnamed));
+                }
+                if (part.letters.size() != rank) {
+                    throw Unsupported("it names another number of axes than a tensor has");
+                }
+                most = std::max(most, unnamed);
+                parts.push_back(std::move(part));
             }
-            std::string right = taken.substr(comma + 1);
-            Held b = held(names->back().name);
-            a = summed(std::move(a), left, right + result);
-            b = summed(std::move(b), right, left + result);
+            std::string result = text.substr(arrow + 2);
+            if (const size_t dots = result.find("..."); dots != std::string::npos) {
+                result.replace(dots, 3, unnamed_axes(most));
+            }
+            for (size_t i = 0; i < parts.size(); ++i) {
+                drop_repeats(parts, i);
+            }
+
+            while (parts.size() > 1) {
+                std::string left = result;
+                for (const auto& later : parts | std::views::drop(2)) {
+                    left += later.letters;
+                }
+                parts[0] = contracted(std::move(parts[0]), std::move(parts[1]), left);
+                parts.erase(parts.begin() + 1);
+            }
+            auto& [of, letters] = parts.front();
+            of = summed(std::move(of), letters, result);
+            give(node, relettered(std::move(of), letters, result));
+        }
+
+        /** A tensor and a letter for each of its axes. */
+        struct Lettered {
+            Held of;
+            std::string letters;
+        };
+
+        /** Letters for the axes an ellipsis stands for, the last of them always the same. */
+        [[nodiscard]] static std::string unnamed_axes(size_t count)
+        {
+            constexpr std::string_view digits = "0123456789";
+            if (count > digits.size()) {
+                throw Unsupported("its ellipsis stands for more axes than are supported");
+            }
+            return std::string(digits.substr(digits.size() - count));
+        }
+
+        /** Leaves out an axis of 1 that another tensor has longer, which it is then repeated along. */
+        static void drop_repeats(std::vector<Lettered>& parts, size_t which)
+        {
+            auto& [of, letters] = parts[which];
+            for (size_t axis = letters.size(); axis-- > 0;) {
+                const bool longer = is_unit(of.shape[axis]) && std::ranges::any_of(parts, [&](const Lettered& other) {
+                    const size_t at = other.letters.find(letters[axis]);
+                    return at != std::string::npos && !is_unit(other.of.shape[at]);
+                });
+                if (longer) {
+                    of = without(std::move(of), axis);
+                    letters.erase(axis, 1);
+                }
+            }
+        }
+
+        /** Two tensors multiplied and summed over every axis whose letter is not among those wanted later. */
+        [[nodiscard]] Lettered contracted(Lettered first, Lettered second, const std::string& wanted)
+        {
+            auto& [a, left] = first;
+            auto& [b, right] = second;
+            a = summed(std::move(a), left, right + wanted);
+            b = summed(std::move(b), right, left + wanted);
 
             std::string batch;
             std::string inner;
             std::string rows;
             std::string columns;
             for (const char c : left) {
-                (right.contains(c) ? (result.contains(c) ? batch : inner) : rows) += c;
+                (right.contains(c) ? (wanted.contains(c) ? batch : inner) : rows) += c;
             }
             std::ranges::copy_if(right, std::back_inserter(columns), [&](char c) { return !left.contains(c); });
             const auto extents = [](const Held& of, const std::string& letters, const std::string& wanted) {
@@ -1944,7 +2011,7 @@ namespace {
             Extents shape = batches;
             shape.insert(shape.end(), down.begin(), down.end());
             shape.insert(shape.end(), across.begin(), across.end());
-            give(node, relettered(viewed(std::move(out), shape), batch + rows + columns, result));
+            return { .of = viewed(std::move(out), shape), .letters = batch + rows + columns };
         }
 
         /** The tensor summed over the axes whose letters are not among the others, which leave its letters too. */
@@ -2238,25 +2305,25 @@ namespace {
             const auto* given = arguments.find("end");
             const auto* end = given ? std::get_if<ExportedInt>(given) : nullptr;
             if (!end || end->name.empty()) {
-                count(node, arguments.number("start", 0.0), arguments.number("end", 0.0));
+                count(node, arguments.number("start", 0.0), arguments.number("end", 0.0), arguments.number("step", 1.0));
                 return;
             }
             const Length length = whole_length(end->name);
-            if (arguments.whole("start", 0) != 0) {
-                throw Unsupported("it counts to the length of the input from a number other than 0");
+            if (arguments.whole("start", 0) != 0 || arguments.number("step", 1.0) != 1.0) {
+                throw Unsupported("it counts to the length of the input from a number other than 0, or not by 1");
             }
             give(node, positions(length.of, length.axis));
         }
 
-        /** start, start + 1 and on, below end. */
-        void count(const ExportedNode& node, double start, double end)
+        /** start and on by steps, short of end. */
+        void count(const ExportedNode& node, double start, double end, double step)
         {
-            if (!(end > start)) {
+            if (step == 0.0 || !((end - start) / step > 0.0)) {
                 throw Unsupported("it counts nothing");
             }
-            std::vector<float> values(static_cast<size_t>(std::ceil(end - start)));
+            std::vector<float> values(static_cast<size_t>(std::ceil((end - start) / step)));
             for (size_t i = 0; i < values.size(); ++i) {
-                values[i] = static_cast<float>(start + static_cast<double>(i));
+                values[i] = static_cast<float>(start + static_cast<double>(i) * step);
             }
             give(node, known({ { .size = values.size() } }, values));
         }
@@ -2355,8 +2422,11 @@ namespace {
                 return ConvTranspose::Axis { .kernel = narrow(shape[2 + i]), .stride = number(strides), .pad = number(pads), .dilation = number(dilations), .extra = number(extras) };
             };
             ConvTranspose layer { .c_in = narrow(shape[0]), .c_out = narrow(shape[1]) * groups, .groups = groups, .width = axis(Axes - 1) };
-            if constexpr (Axes == 2) {
-                layer.height = axis(0);
+            if constexpr (Axes >= 2) {
+                layer.height = axis(Axes - 2);
+            }
+            if constexpr (Axes == 3) {
+                layer.depth = axis(0);
             }
             const Held of = whole_batch(live(input(arguments, "input")), shape.size());
             std::vector<Weight> weights { weight(input(arguments, "weight"), shape) };
@@ -2425,29 +2495,20 @@ namespace {
             const auto strides = arguments.each("stride", 2, 0);
             const auto pads = arguments.each("padding", 2, 0);
             const auto alike = [](const std::vector<int64_t>& of) { return of[0] == of[1]; };
-            if (!alike(kernels) || !alike(strides) || !alike(pads) || arguments.each("dilation", 2, 1) != std::vector<int64_t> { 1, 1 }) {
+            if (arguments.flag("ceil_mode", false) || !alike(kernels) || !alike(strides) || !alike(pads) || arguments.each("dilation", 2, 1) != std::vector<int64_t> { 1, 1 }) {
                 pool<2, false>(node, arguments);
                 return;
             }
-            refuse_rounding_up(arguments);
             const Held of = whole_batch(live(input(arguments, "self")), 4);
             const auto kernel = narrow(static_cast<uint64_t>(kernels[0]));
             const MaxPool layer { .kernel = kernel, .stride = strides[0] == 0 ? kernel : narrow(static_cast<uint64_t>(strides[0])), .pad = narrow(static_cast<uint64_t>(pads[0])) };
             give(node, spatial(node, of, m_model.graph.add(layer, { shaped(of, of.shape) })));
         }
 
-        static void refuse_rounding_up(Arguments& arguments)
-        {
-            if (arguments.flag("ceil_mode", false)) {
-                throw Unsupported("its rounding up is not supported");
-            }
-        }
-
         /** The largest or the average of windows over the last Axes axes, the others of a volume being 1. */
         template <size_t Axes, bool Average>
         void pool(const ExportedNode& node, Arguments& arguments)
         {
-            refuse_rounding_up(arguments);
             if (arguments.find("divisor_override")) {
                 throw Unsupported("it divides by a number of its own");
             }
@@ -2467,7 +2528,8 @@ namespace {
                 lies.insert(lies.end(), shape.begin() + 2, shape.end());
                 return lies;
             };
-            const Pool layer { .depth = volume[0], .height = volume[1], .width = volume[2], .average = Average, .counts_padding = Average && arguments.flag("count_include_pad", true) };
+            const Pool layer { .depth = volume[0], .height = volume[1], .width = volume[2], .average = Average, .counts_padding = Average && arguments.flag("count_include_pad", true),
+                .rounds_up = arguments.flag("ceil_mode", false) };
             const Value value = m_model.graph.add(layer, { shaped(of, as_volume(of.shape)) });
             Held out = spatial(node, of, value);
             out.lies = as_volume(out.shape);
@@ -2684,77 +2746,152 @@ namespace {
         template <Portal::Graphics::KernelOp Op>
         void scan(const ExportedNode& node, Arguments& arguments)
         {
-            if (node.results.size() > 1) {
-                if (is_read(node.results[1])) {
-                    throw Unsupported("where the largest or smallest so far lies is not supported");
-                }
-                unmade(node, 1);
-            }
             const Held of = live(input(arguments, "self"));
             arguments.ignore({ "dtype" });
             const size_t axis = axis_of(arguments.whole("dim", 0), of.shape.size());
-            if (const auto own = own_axis(of, axis)) {
-                give(node, made(of, m_model.graph.add(Scan { .axis = narrow(*own), .op = Op }, { of.value }), of.lies));
-            } else {
-                give(node, along(of, axis, Scan { .axis = 1, .op = Op }));
+            for (size_t result = 0; result < node.results.size(); ++result) {
+                if (node.results.size() > 1 && !is_read(node.results[result])) {
+                    unmade(node, result);
+                    continue;
+                }
+                Scan layer { .axis = 1, .op = Op, .places = result == 1 };
+                if (const auto own = own_axis(of, axis)) {
+                    layer.axis = narrow(*own);
+                    give(node, made(of, m_model.graph.add(layer, { of.value }), of.lies), result);
+                } else {
+                    give(node, along(of, axis, layer), result);
+                }
             }
         }
 
-        /** The transform of real samples to half a spectrum along one axis, or the way back. */
-        template <bool Inverse>
-        void fourier(const ExportedNode& node, Arguments& arguments)
+        /** What a transform takes and gives. */
+        enum class Turn : uint8_t {
+            ToBins, ///< Real samples to half a spectrum
+            FromBins, ///< Half a spectrum to real samples
+            Forward, ///< Complex to complex
+            Backward ///< Complex to complex, the way back
+        };
+
+        /** The transform along one axis. Complex values have their parts as one more axis behind the others. */
+        [[nodiscard]] Held turned_over(const Held& of, size_t axis, uint64_t asked, Turn how)
         {
-            std::optional<Held> given = Inverse ? parts(arguments, "self") : std::optional(live(input(arguments, "self")));
-            if (!given) {
-                throw Unsupported("it goes back from something other than complex numbers");
-            }
-            const size_t rank = given->shape.size() - (Inverse ? 1 : 0);
-            const size_t axis = axis_of(arguments.whole("dim", -1), rank);
-            const auto asked = arguments.whole("n", 0);
-            const Extent extent = given->shape[axis];
-            const uint64_t points = asked != 0 ? static_cast<uint64_t>(asked) : (Inverse ? 2 * (extent.size - 1) : extent.size);
+            const bool takes_parts = how != Turn::ToBins;
+            const bool gives_parts = how != Turn::FromBins;
+            const size_t rank = of.shape.size() - (takes_parts ? 1 : 0);
+            const Extent extent = of.shape[axis];
+            const uint64_t points = asked != 0 ? asked : (how == Turn::FromBins ? 2 * (extent.size - 1) : extent.size);
             if (!std::has_single_bit(points) && points > fourier_any_most) {
                 throw Unsupported(std::format("it transforms {} points, and up to {} are supported, or a power of two of them", points, fourier_any_most));
             }
 
-            Order order = counted(rank);
-            order.erase(order.begin() + static_cast<std::ptrdiff_t>(axis));
-            order.push_back(axis);
-            Extents lies { joined(in_order(given->shape, order), 0, rank - 1), extent };
-            if (Inverse) {
+            Held laid = live(of);
+            if (takes_parts && laid.order.back() != rank) {
+                Order order;
+                std::ranges::copy_if(laid.order, std::back_inserter(order), [&](size_t other) { return other != rank; });
                 order.push_back(rank);
+                laid = arranged(laid, order);
+            }
+            const Extents extents = in_order(laid.shape, laid.order);
+            const size_t at = place_of(laid, axis);
+            Extents lies { joined(extents, 0, at), extent, joined(extents, at + 1, rank) };
+            if (takes_parts) {
                 lies.push_back({ .size = 2 });
             }
-            const Held laid = arranged(*given, order);
-            const Value value = m_model.graph.add(Fourier { .axis = 1, .points = asked != 0 ? narrow(points) : 0, .inverse = Inverse }, { shaped(laid, lies) });
+            const Value value = m_model.graph.add(Fourier { .axis = 1, .points = asked != 0 ? narrow(points) : 0, .inverse = how == Turn::FromBins || how == Turn::Backward,
+                                                      .complex = how == Turn::Forward || how == Turn::Backward },
+                { shaped(laid, lies) });
 
-            lies[1] = { .size = Inverse ? points : points / 2 + 1, .free = extent.free && asked == 0 };
+            lies.resize(3);
+            lies[1] = { .size = how == Turn::ToBins ? points / 2 + 1 : points, .free = extent.free && asked == 0 };
             Held out = laid;
-            if (Inverse) {
-                lies.pop_back();
-                out.order.pop_back();
-                out.shape.pop_back();
-            } else {
+            out.shape.resize(rank);
+            out.order.resize(rank);
+            out.shape[axis] = lies[1];
+            if (gives_parts) {
                 lies.push_back({ .size = 2 });
                 out.order.push_back(rank);
                 out.shape.push_back({ .size = 2 });
             }
-            out.shape[axis] = lies[1];
-            out = made(out, value, lies);
+            return made(out, value, lies);
+        }
+
+        /** A tensor as complex values, those of a real one without an imaginary part. */
+        [[nodiscard]] Held with_parts(Arguments& arguments)
+        {
+            if (auto both = parts(arguments, "self")) {
+                return *both;
+            }
+            const Held real = with_unit_behind(live(input(arguments, "self")));
+            return joined_along({ real, mapped(real, Map { .scale = 0.0F }) }, real.shape.size() - 1);
+        }
+
+        /**
+         * A transform along the axes named, or the last Axes, or all when that is 0. One to or from half a spectrum has
+         * that along the last of them and is complex along the others.
+         */
+        template <Turn How, size_t Axes>
+        void fourier(const ExportedNode& node, Arguments& arguments)
+        {
+            constexpr bool back = How == Turn::FromBins || How == Turn::Backward;
+            if (How == Turn::ToBins && parts(arguments, "self")) {
+                throw Unsupported("it takes real numbers and is given complex ones");
+            }
+            Held of = How == Turn::ToBins ? live(input(arguments, "self")) : with_parts(arguments);
+            const size_t rank = of.shape.size() - (How == Turn::ToBins ? 0 : 1);
+
+            std::vector<uint64_t> sizes;
+            Order axes;
+            if constexpr (Axes == 1) {
+                axes.push_back(axis_of(arguments.whole("dim", -1), rank));
+                sizes.push_back(static_cast<uint64_t>(arguments.whole("n", 0)));
+            } else {
+                for (const int64_t size : arguments.all("s")) {
+                    sizes.push_back(size > 0 ? static_cast<uint64_t>(size) : 0);
+                }
+                for (const int64_t axis : arguments.all("dim")) {
+                    axes.push_back(axis_of(axis, rank));
+                }
+                if (axes.empty()) {
+                    const size_t count = !sizes.empty() ? sizes.size() : (Axes == 0 ? rank : std::min(Axes, rank));
+                    for (size_t i = rank - std::min(count, rank); i < rank; ++i) {
+                        axes.push_back(i);
+                    }
+                }
+                sizes.resize(axes.size(), 0);
+            }
+
+            double elements = 1.0;
+            bool varies = false;
+            const auto take = [&](size_t which, Turn how) {
+                const size_t axis = axes[which];
+                const Extent before = of.shape[axis];
+                of = turned_over(of, axis, sizes[which], how);
+                elements *= static_cast<double>(how == Turn::ToBins ? (sizes[which] != 0 ? sizes[which] : before.size) : of.shape[axis].size);
+                varies = varies || of.shape[axis].free;
+            };
+            constexpr Turn others = back ? Turn::Backward : Turn::Forward;
+            if (How == Turn::ToBins) {
+                take(axes.size() - 1, How);
+            }
+            for (size_t which = 0; which + 1 < axes.size(); ++which) {
+                take(which, others);
+            }
+            if (How != Turn::ToBins) {
+                take(axes.size() - 1, How);
+            }
 
             const auto* norm = arguments.as<std::string>("norm");
-            const bool other = norm && (*norm == "ortho" || *norm == "forward");
-            if (other) {
-                if (lies[1].free) {
+            if (norm && (*norm == "ortho" || *norm == "forward")) {
+                if (varies) {
                     throw Unsupported("it is scaled by a length that may vary");
                 }
-                const double whole = Inverse ? static_cast<double>(points) : 1.0 / static_cast<double>(points);
-                out = mapped(out, Map { .scale = static_cast<float>(*norm == "ortho" ? std::sqrt(whole) : whole) });
+                const double whole = back ? elements : 1.0 / elements;
+                of = mapped(of, Map { .scale = static_cast<float>(*norm == "ortho" ? std::sqrt(whole) : whole) });
             }
-            if (Inverse) {
-                give(node, std::move(out));
+            if (How == Turn::FromBins) {
+                give(node, std::move(of));
             } else {
-                give_complex(node, std::move(out));
+                give_complex(node, std::move(of));
             }
         }
 
@@ -3744,8 +3881,18 @@ namespace {
                 { "view_as_real.default", &T::as_real },
                 { "view_as_complex.default", &T::as_complex },
                 { "_conj.default", &T::conjugate },
-                { "fft_rfft.default", &T::fourier<false> },
-                { "fft_irfft.default", &T::fourier<true> },
+                { "fft_rfft.default", &T::fourier<Turn::ToBins, 1> },
+                { "fft_irfft.default", &T::fourier<Turn::FromBins, 1> },
+                { "fft_fft.default", &T::fourier<Turn::Forward, 1> },
+                { "fft_ifft.default", &T::fourier<Turn::Backward, 1> },
+                { "fft_rfft2.default", &T::fourier<Turn::ToBins, 2> },
+                { "fft_irfft2.default", &T::fourier<Turn::FromBins, 2> },
+                { "fft_fft2.default", &T::fourier<Turn::Forward, 2> },
+                { "fft_ifft2.default", &T::fourier<Turn::Backward, 2> },
+                { "fft_rfftn.default", &T::fourier<Turn::ToBins, 0> },
+                { "fft_irfftn.default", &T::fourier<Turn::FromBins, 0> },
+                { "fft_fftn.default", &T::fourier<Turn::Forward, 0> },
+                { "fft_ifftn.default", &T::fourier<Turn::Backward, 0> },
                 { "fft_fftshift.default", &T::centred<false> },
                 { "fft_ifftshift.default", &T::centred<true> },
                 { "stft.default", &T::stft },
@@ -3786,6 +3933,7 @@ namespace {
                 { "conv2d.default", &T::conv2d },
                 { "conv_transpose1d.default", &T::conv_transpose<1> },
                 { "conv_transpose2d.input", &T::conv_transpose<2> },
+                { "conv_transpose3d.input", &T::conv_transpose<3> },
                 { "conv3d.default", &T::conv3d },
                 { "max_pool1d.default", &T::pool<1, false> },
                 { "max_pool2d.default", &T::max_pool },
@@ -3797,6 +3945,8 @@ namespace {
                 { "upsample_nearest1d.vec", &T::resize<Between::Nearest, 1> },
                 { "upsample_bilinear2d.vec", &T::resize<Between::Linear, 2> },
                 { "upsample_nearest2d.vec", &T::resize<Between::Nearest, 2> },
+                { "upsample_trilinear3d.vec", &T::resize<Between::Linear, 3> },
+                { "upsample_nearest3d.vec", &T::resize<Between::Nearest, 3> },
                 { "upsample_bicubic2d.vec", &T::resize<Between::Cubic, 2> },
                 { "mean.dim", &T::mean },
                 { "mean.default", &T::mean },
@@ -3892,6 +4042,7 @@ namespace {
                 { "linspace.default", &T::linspace },
                 { "arange.default", &T::arange },
                 { "arange.start", &T::arange },
+                { "arange.start_step", &T::arange },
                 { "tril.default", &T::triangle<false> },
                 { "triu.default", &T::triangle<true> },
                 { "lstm.input", &T::recurrent<Lstm> },

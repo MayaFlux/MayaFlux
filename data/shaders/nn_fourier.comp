@@ -16,17 +16,23 @@ layout(push_constant) uniform PC {
     uint inner;
     uint points;
     uint size;
-    uint inverse;
+    uint flags;
 } pc;
 
 const uint LANES = 128u;
+const uint FLAG_INVERSE = 1u;
+const uint FLAG_COMPLEX = 2u;
 
 shared vec2 s_line[2048];
 
 /** One element of what is transformed: a sample, or a bin of the whole spectrum that half of one stands for. */
 vec2 element(uint base, uint t)
 {
-    if (pc.inverse == 0u)
+    if ((pc.flags & FLAG_COMPLEX) != 0u) {
+        const uint whole = 2u * (base + t * pc.inner);
+        return t < pc.extent ? vec2(pc.src.v[whole], pc.src.v[whole + 1u]) : vec2(0.0);
+    }
+    if ((pc.flags & FLAG_INVERSE) == 0u)
         return t < pc.extent ? vec2(pc.src.v[base + t * pc.inner], 0.0) : vec2(0.0);
     const uint bin = min(t, pc.points - t);
     if (bin >= pc.extent)
@@ -72,7 +78,8 @@ void onward(uint lane, float sign_of)
  * @brief The Fourier transform along extent of [outer, extent, inner], one workgroup to a line.
  *
  * Forward gives the first points / 2 + 1 bins of real samples, [outer, bins, inner, 2],
- * real part then imaginary. inverse takes those and gives the samples, over points.
+ * real part then imaginary. FLAG_INVERSE takes those and gives the samples, over
+ * points. FLAG_COMPLEX takes and gives complex values both ways, and all of the bins.
  * What is missing of points is 0 and what is left over is not read. size is points
  * when that is a power of two up to 2048, and otherwise a power of two from
  * 2 * points - 1 up to 1024, in which the transform is a convolution with a chirp.
@@ -83,7 +90,7 @@ void main()
     if (line >= pc.outer * pc.inner)
         return;
     const uint lane = gl_LocalInvocationID.x;
-    const float sign_of = pc.inverse != 0u ? 1.0 : -1.0;
+    const float sign_of = (pc.flags & FLAG_INVERSE) != 0u ? 1.0 : -1.0;
     const bool whole = pc.size == pc.points;
     const uint before = (line / pc.inner) * pc.inner;
     const uint along = line % pc.inner;
@@ -110,12 +117,15 @@ void main()
         onward(lane, 1.0);
     }
 
-    const uint made = pc.inverse != 0u ? pc.points : pc.points / 2u + 1u;
+    const bool inverse = (pc.flags & FLAG_INVERSE) != 0u;
+    const bool complex = (pc.flags & FLAG_COMPLEX) != 0u;
+    const uint made = inverse || complex ? pc.points : pc.points / 2u + 1u;
     const uint to = before * made + along;
     for (uint t = lane; t < made; t += LANES) {
-        const vec2 value = whole ? s_line[t] : times(s_line[t], chirp(t, pc.points, sign_of));
-        if (pc.inverse != 0u) {
-            pc.dst.v[to + t * pc.inner] = value.x / float(pc.points);
+        vec2 value = whole ? s_line[t] : times(s_line[t], chirp(t, pc.points, sign_of));
+        value = inverse ? value / float(pc.points) : value;
+        if (inverse && !complex) {
+            pc.dst.v[to + t * pc.inner] = value.x;
         } else {
             pc.dst.v[2u * (to + t * pc.inner)] = value.x;
             pc.dst.v[2u * (to + t * pc.inner) + 1u] = value.y;
