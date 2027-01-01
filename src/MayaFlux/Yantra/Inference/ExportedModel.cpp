@@ -54,6 +54,8 @@ namespace {
         size_t storage {};
         std::string missing {};
         bool complex { false };
+        /** A step made the value and only the next reader of this tensor reads it, so that reader may take the place of the step. */
+        bool alone { false };
     };
 
     /** A length the graph asks a tensor for, times a number. */
@@ -239,6 +241,17 @@ namespace {
             , m_state(state)
             , m_any_length(any_length)
         {
+            const auto count = [this](const ExportedName& used) { ++m_uses[used.name]; };
+            for (const auto& node : program.nodes) {
+                for (const auto& [name, argument] : node.arguments) {
+                    if (const auto* one = std::get_if<ExportedName>(&argument)) {
+                        count(*one);
+                    } else if (const auto* many = std::get_if<std::vector<ExportedName>>(&argument)) {
+                        std::ranges::for_each(*many, count);
+                    }
+                }
+            }
+            std::ranges::for_each(program.outputs, [&](const std::string& name) { ++m_uses[name]; });
         }
 
         /** Whether a number of the graph was applied along an axis whose length may vary. */
@@ -281,11 +294,24 @@ namespace {
                 }
                 return std::unexpected(std::move(all));
             }
+            tidy();
             return std::move(m_model);
         }
 
     private:
         using Handler = void (Translator::*)(const ExportedNode&, Arguments&);
+
+        /** Leaves out what later steps took the place of, and the tensors of the file that are then not read. */
+        void tidy()
+        {
+            m_model.graph.drop_unread();
+            std::erase_if(m_model.weights.tensors, [&](const Kakshya::TensorData& tensor) {
+                return std::ranges::none_of(m_model.graph.weights(), [&](const InferenceGraph::WeightSource& weight) {
+                    const auto* needed = std::get_if<TensorRequirement>(&weight.from);
+                    return needed && needed->name == tensor.spec().name;
+                });
+            });
+        }
 
         void take_input(const std::string& name, std::vector<std::string>& problems)
         {
@@ -431,6 +457,8 @@ namespace {
 
         void give(const ExportedNode& node, Held out, size_t result = 0)
         {
+            const auto uses = m_uses.find(node.results.at(result));
+            out.alone = out.alone && uses != m_uses.end() && uses->second == 1;
             m_held.insert_or_assign(node.results.at(result), std::move(out));
         }
 
@@ -442,7 +470,16 @@ namespace {
             out.lies = std::move(lies);
             out.known.reset();
             out.storage = m_storages++;
+            out.alone = true;
             return out;
+        }
+
+        /** The step that gives a value, or null for an input. */
+        [[nodiscard]] const InferenceGraph::Step* maker(Value value) const
+        {
+            const auto& steps = m_model.graph.steps();
+            const auto at = std::ranges::lower_bound(steps, value.index, {}, [](const InferenceGraph::Step& step) { return step.result.index; });
+            return at != steps.end() && at->result.index == value.index ? &*at : nullptr;
         }
 
         [[nodiscard]] static size_t axis_of(int64_t axis, size_t rank)
@@ -1332,7 +1369,39 @@ namespace {
                 return known(of.shape, values);
             }
             const Held from = live(of);
+            if (const auto* before = maker(from.value)) {
+                const auto* inner = std::get_if<Map>(&before->layer);
+                if (inner && inner->function == Activation::None) {
+                    Map both = layer;
+                    both.scale = layer.scale * inner->scale;
+                    both.shift = layer.scale * inner->shift + layer.shift;
+                    return made(from, m_model.graph.add(both, std::vector { before->from.front() }), from.lies);
+                }
+                if (from.alone && layer.scale == 1.0F && layer.shift == 0.0F) {
+                    if (const auto out = activated(*before, layer.function)) {
+                        return made(from, *out, from.lies);
+                    }
+                }
+            }
             return made(from, m_model.graph.add(layer, { from.value }), from.lies);
+        }
+
+        /** A dense layer or a convolution again with a function its kernel applies itself. */
+        [[nodiscard]] std::optional<Value> activated(InferenceGraph::Step step, Activation function)
+        {
+            if (function != Activation::Relu && function != Activation::Sigmoid && function != Activation::Gelu) {
+                return std::nullopt;
+            }
+            const bool takes = std::visit([&]<typename Layer>(Layer& layer) {
+                if constexpr (std::same_as<Layer, Linear> || std::same_as<Layer, Conv1d> || std::same_as<Layer, GroupedConv1d> || std::same_as<Layer, Conv2d>) {
+                    const bool free = layer.activation == Activation::None;
+                    layer.activation = free ? function : layer.activation;
+                    return free;
+                }
+                return false;
+            },
+                step.layer);
+            return takes ? std::optional(m_model.graph.add(std::move(step.layer), std::move(step.from), std::move(step.weights))) : std::nullopt;
         }
 
         template <Activation Function>
@@ -1542,11 +1611,74 @@ namespace {
                 throw Unsupported("it scales along an axis whose length may vary");
             }
             const auto count = from.shape[axis].size;
+            if (from.alone) {
+                if (const auto out = rescaled(from, axis, scale, shift)) {
+                    return *out;
+                }
+            }
             std::vector<Weight> weights { m_model.graph.weight(tensor_of(scale, { count, 1, 1 })) };
             if (!shift.empty()) {
                 weights.push_back(m_model.graph.weight(tensor_of(shift, { count })));
             }
             return along(from, axis, GroupedConv1d { .c_in = narrow(count), .c_out = narrow(count), .kernel = 1, .groups = narrow(count) }, std::move(weights));
+        }
+
+        /** The values of a weight of our graph, which the file has or this reader made. */
+        [[nodiscard]] std::vector<float> weighed(Weight of)
+        {
+            const auto& from = m_model.graph.weights().at(of.index).from;
+            if (const auto* needed = std::get_if<TensorRequirement>(&from)) {
+                return load(needed->name)->to_vector<float>().value_or(std::vector<float> {});
+            }
+            const auto* values = std::get_if<std::shared_ptr<const Kakshya::TensorData>>(&from);
+            return values ? (*values)->to_vector<float>().value_or(std::vector<float> {}) : std::vector<float> {};
+        }
+
+        /**
+         * A dense layer or a convolution again with its rows scaled and its bias scaled and shifted, in place of a step
+         * that does so to its channels: layer scale and batch normalisation. Nothing when what made the tensor is neither.
+         */
+        [[nodiscard]] std::optional<Held> rescaled(const Held& of, size_t axis, const std::vector<float>& scale, const std::vector<float>& shift)
+        {
+            const auto* before = maker(of.value);
+            if (!before) {
+                return std::nullopt;
+            }
+            const auto channels = std::visit([&]<typename Layer>(const Layer& layer) -> std::optional<size_t> {
+                if constexpr (std::same_as<Layer, Linear>) {
+                    return layer.activation == Activation::None && of.lies.size() >= 2 ? std::optional(of.lies.size() - 2) : std::nullopt;
+                } else if constexpr (std::same_as<Layer, Conv1d> || std::same_as<Layer, GroupedConv1d> || std::same_as<Layer, Conv2d>) {
+                    return layer.activation == Activation::None ? std::optional(size_t { 1 }) : std::nullopt;
+                } else {
+                    return std::nullopt;
+                }
+            },
+                before->layer);
+            const Extents laid = in_order(of.shape, of.order);
+            const size_t at = place_of(of, axis);
+            if (!channels || *channels >= of.lies.size() || of.lies[*channels].size != scale.size()
+                || !same(joined(laid, 0, at), joined(of.lies, 0, *channels)) || !same(joined(laid, at + 1, laid.size()), joined(of.lies, *channels + 1, of.lies.size()))) {
+                return std::nullopt;
+            }
+
+            InferenceGraph::Step step = *before;
+            auto rows = weighed(step.weights.front());
+            auto bias = step.weights.size() > 1 ? weighed(step.weights[1]) : std::vector<float>(shift.empty() ? 0 : scale.size(), 0.0F);
+            if (rows.empty() || rows.size() % scale.size() != 0 || (!bias.empty() && bias.size() != scale.size())) {
+                return std::nullopt;
+            }
+            const size_t each = rows.size() / scale.size();
+            for (size_t i = 0; i < rows.size(); ++i) {
+                rows[i] *= scale[i / each];
+            }
+            for (size_t i = 0; i < bias.size(); ++i) {
+                bias[i] = bias[i] * scale[i] + (shift.empty() ? 0.0F : shift[i]);
+            }
+            std::vector<Weight> weights { m_model.graph.weight(tensor_of(rows, m_model.graph.weights().at(step.weights.front().index).shape)) };
+            if (!bias.empty()) {
+                weights.push_back(m_model.graph.weight(tensor_of(bias, { bias.size() })));
+            }
+            return made(of, m_model.graph.add(std::move(step.layer), std::move(step.from), std::move(weights)), of.lies);
         }
 
         [[nodiscard]] static bool names_tensor(const ExportedArgument* argument) { return argument && std::holds_alternative<ExportedName>(*argument); }
@@ -2444,11 +2576,132 @@ namespace {
                 layer.depth = axis(0);
             }
             const Held of = whole_batch(live(input(arguments, "input")), shape.size());
+            if constexpr (Axes <= 2) {
+                if (auto out = shuffled_up<Axes>(of, layer, input(arguments, "weight"), optional(arguments, "bias"))) {
+                    give(node, std::move(*out));
+                    return;
+                }
+            }
             std::vector<Weight> weights { weight(input(arguments, "weight"), shape) };
             if (const auto bias = optional(arguments, "bias")) {
                 weights.push_back(weight(*bias, { layer.c_out }));
             }
             give(node, spatial(node, of, m_model.graph.add(layer, { shaped(of, of.shape) }, std::move(weights))));
+        }
+
+        /** How the taps of a transposed convolution along one axis lie in a plain one that gives each of stride places as channels. */
+        struct Phases {
+            uint32_t kernel {};
+            uint32_t pad {};
+            /** For each phase and each tap of the plain kernel, the tap of the transposed one, or -1. */
+            std::vector<std::vector<int64_t>> taps;
+            /** Elements too many at the end. */
+            uint64_t over {};
+        };
+
+        [[nodiscard]] static Phases phases_of(const ConvTranspose::Axis& axis, uint64_t extent)
+        {
+            const auto stride = static_cast<int64_t>(axis.stride);
+            const auto kernel = static_cast<int64_t>(axis.kernel);
+            const auto wanted = static_cast<int64_t>(conv_transpose_length(axis, narrow(extent)));
+            const int64_t more = (std::max<int64_t>(wanted - static_cast<int64_t>(extent) * stride, 0) + stride - 1) / stride;
+            int64_t first = 0;
+            int64_t last = 0;
+            for (int64_t phase = 0; phase < stride; ++phase) {
+                const int64_t ahead = (phase + axis.pad) / stride;
+                const int64_t tap = (phase + axis.pad) % stride;
+                if (tap < kernel) {
+                    first = std::min(first, ahead - (kernel - 1 - tap) / stride);
+                    last = std::max(last, ahead);
+                }
+            }
+            const int64_t pad = std::max(-first, last + more);
+            Phases out { .kernel = narrow(static_cast<uint64_t>(pad + last + 1)), .pad = narrow(static_cast<uint64_t>(pad)), .taps = {}, .over = 0 };
+            for (int64_t phase = 0; phase < stride; ++phase) {
+                auto& taps = out.taps.emplace_back();
+                for (int64_t offset = -pad; offset <= last; ++offset) {
+                    const int64_t tap = phase + static_cast<int64_t>(axis.pad) - stride * offset;
+                    taps.push_back(tap >= 0 && tap < kernel ? tap : -1);
+                }
+            }
+            out.over = static_cast<uint64_t>((static_cast<int64_t>(extent) + pad - last) * stride - wanted);
+            return out;
+        }
+
+        /**
+         * A transposed convolution as a plain one with stride times the channels for each axis, which are then laid out
+         * side by side. The plain kernel reads its weights in a row and runs many times faster. Nothing for groups, for taps
+         * that lie apart, and for planes with two strides.
+         */
+        template <size_t Axes>
+        [[nodiscard]] std::optional<Held> shuffled_up(const Held& of, const ConvTranspose& layer, const Held& taps, const std::optional<Held>& bias)
+        {
+            const auto& w = layer.width;
+            const auto& h = layer.height;
+            if (!taps.known || (bias && !bias->known) || layer.groups != 1 || w.dilation != 1 || w.stride == 1
+                || (Axes == 2 && (h.stride != w.stride || h.dilation != 1))) {
+                return std::nullopt;
+            }
+            const Phases across = phases_of(w, of.shape.back().size);
+            const Phases down = Axes == 2 ? phases_of(h, of.shape[2].size) : Phases { .kernel = 1, .pad = 0, .taps = { { 0 } }, .over = 0 };
+            const uint64_t rows = Axes == 2 ? h.kernel : 1;
+            const uint64_t phases = down.taps.size() * across.taps.size();
+            const uint64_t out = layer.c_out * phases;
+            const uint64_t window = uint64_t { down.kernel } * across.kernel;
+            const auto from = known_values(taps);
+            std::vector<float> values(out * layer.c_in * window, 0.0F);
+            for (uint64_t channel = 0; channel < out; ++channel) {
+                const auto& ys = down.taps[channel % phases / across.taps.size()];
+                const auto& xs = across.taps[channel % phases % across.taps.size()];
+                for (uint64_t in = 0; in < layer.c_in; ++in) {
+                    for (uint64_t at = 0; at < window; ++at) {
+                        const int64_t y = ys[at / across.kernel];
+                        const int64_t x = xs[at % across.kernel];
+                        if (y >= 0 && x >= 0) {
+                            values[(channel * layer.c_in + in) * window + at] = from[((in * layer.c_out + channel / phases) * rows + static_cast<uint64_t>(y)) * w.kernel + static_cast<uint64_t>(x)];
+                        }
+                    }
+                }
+            }
+            std::vector<uint64_t> shape { out, layer.c_in, across.kernel };
+            if (Axes == 2) {
+                shape.insert(shape.begin() + 2, down.kernel);
+            }
+            std::vector<Weight> weights { m_model.graph.weight(tensor_of(values, shape)) };
+            if (bias) {
+                const auto given = known_values(*bias);
+                std::vector<float> each(out);
+                for (uint64_t channel = 0; channel < out; ++channel) {
+                    each[channel] = given[channel / phases];
+                }
+                weights.push_back(m_model.graph.weight(tensor_of(each, { out })));
+            }
+
+            const Value source = shaped(of, of.shape);
+            const auto longer = [](const Extent& extent, const Phases& by) { return Extent { .size = extent.size + 2 * uint64_t { by.pad } - by.kernel + 1, .free = extent.free }; };
+            const auto times = [&](const Extent& extent) { return Extent { .size = extent.size * w.stride, .free = extent.free }; };
+            const Extent columns = longer(of.shape.back(), across);
+            Held result;
+            if constexpr (Axes == 2) {
+                const Extent lines = longer(of.shape[2], down);
+                const Value wide = m_model.graph.add(Conv2d { .c_in = layer.c_in, .c_out = narrow(out), .kernel_h = down.kernel, .kernel_w = across.kernel, .pad = down.pad,
+                                                         .across = Conv2d::Axis { .stride = 1, .pad = across.pad, .dilation = 1 } },
+                    { source }, std::move(weights));
+                const Extents lies { of.shape[0], { .size = layer.c_out }, times(lines), times(columns) };
+                result = made({ .shape = lies, .order = counted(4) }, m_model.graph.add(PixelShuffle { .factor = w.stride }, { wide }), lies);
+                result = cut_behind(result, 2, down.over);
+            } else {
+                const Value wide = m_model.graph.add(Conv1d { .c_in = layer.c_in, .c_out = narrow(out), .kernel = across.kernel, .pad = across.pad }, { source }, std::move(weights));
+                Held apart = made({ .shape = { of.shape[0], { .size = layer.c_out }, { .size = w.stride }, columns }, .order = counted(4) }, wide, { of.shape[0], { .size = out }, columns });
+                result = viewed(moved(std::move(apart), { 0, 1, 3, 2 }), { of.shape[0], { .size = layer.c_out }, times(columns) });
+            }
+            return cut_behind(result, result.shape.size() - 1, across.over);
+        }
+
+        /** A tensor without so many of the last elements of an axis. */
+        [[nodiscard]] Held cut_behind(const Held& of, size_t axis, uint64_t count)
+        {
+            return count == 0 ? of : run_of(of, axis, Slice { .leave = narrow(count) }, { .size = of.shape[axis].size - count, .free = of.shape[axis].free });
         }
 
         void convolve(const ExportedNode& node, Arguments& arguments, const std::vector<uint64_t>& shape, InferenceGraph::Layer layer)
@@ -4195,6 +4448,8 @@ namespace {
         std::unordered_map<std::string, Held> m_held;
         std::unordered_map<std::string, Length> m_sizes;
         std::unordered_map<std::string, Weight> m_weights;
+        /** How often each tensor is read, by a step or as a result. */
+        std::unordered_map<std::string, size_t> m_uses;
         std::unordered_map<std::string, std::shared_ptr<const Kakshya::TensorData>> m_loaded;
     };
 

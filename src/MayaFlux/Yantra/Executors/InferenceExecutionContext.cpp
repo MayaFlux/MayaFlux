@@ -350,7 +350,9 @@ namespace {
 
         void operator()(const Constant& /*layer*/) const
         {
-            copy(weights[0], to, narrow(*result.element_count()));
+            if (to != weights[0]) {
+                copy(weights[0], to, narrow(*result.element_count()));
+            }
         }
 
         void operator()(const Concat& layer) const
@@ -933,6 +935,8 @@ uint64_t InferenceExecutionContext::value_address(uint32_t value) const
     }
     case InferencePlan::Home::Own:
         return shared_buffer_address(OwnSet, place.root);
+    case InferencePlan::Home::Weight:
+        return weight_address(place.weight);
     default:
         return shared_buffer_address(ScratchSet, 0) + bytes(place.offset);
     }

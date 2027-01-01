@@ -971,8 +971,14 @@ namespace {
     using Steps = std::vector<InferenceGraph::Step>;
     using Home = InferencePlan::Home;
 
-    /** A Reshape records nothing: its value lies where its input does. */
-    [[nodiscard]] bool is_view(const InferenceGraph::Step& step) { return std::holds_alternative<Reshape>(step.layer); }
+    /** Floats a weight has to begin at a multiple of to be read as a value, which is the 16 bytes kernels load at. */
+    constexpr size_t weight_alignment = 4;
+
+    /** A Reshape records nothing, as its value lies where its input does, and neither does a Constant read where its weight is. */
+    [[nodiscard]] bool is_view(const InferenceGraph::Step& step, const InferencePlan& plan)
+    {
+        return std::holds_alternative<Reshape>(step.layer) || plan.places[step.result.index].home == Home::Weight;
+    }
 
     [[nodiscard]] std::vector<uint32_t> counted_from_zero(size_t count)
     {
@@ -1009,7 +1015,7 @@ namespace {
                 after[i].insert(after[i].end(), others.begin(), others.end());
             }
             maker[step.result.index] = i;
-            if (!is_view(step)) {
+            if (!is_view(step, plan)) {
                 for (const auto value : step.from) {
                     readers[plan.places[value.index].root].push_back(i);
                 }
@@ -1019,39 +1025,39 @@ namespace {
     }
 
     /** The first group each step can be in. */
-    [[nodiscard]] std::vector<uint32_t> as_soon_as_possible(const Steps& steps, const std::vector<std::vector<uint32_t>>& after)
+    [[nodiscard]] std::vector<uint32_t> as_soon_as_possible(const Steps& steps, const InferencePlan& plan, const std::vector<std::vector<uint32_t>>& after)
     {
         std::vector<uint32_t> group(steps.size(), 0);
         for (size_t i = 0; i < steps.size(); ++i) {
             for (const uint32_t before : after[i]) {
-                group[i] = std::max(group[i], group[before] + (is_view(steps[before]) ? 0U : 1U));
+                group[i] = std::max(group[i], group[before] + (is_view(steps[before], plan) ? 0U : 1U));
             }
         }
         return group;
     }
 
     /** The last group each step can be in with no more of them, so that few values wait to be read. */
-    [[nodiscard]] std::vector<uint32_t> as_late_as_possible(const Steps& steps, const std::vector<std::vector<uint32_t>>& after)
+    [[nodiscard]] std::vector<uint32_t> as_late_as_possible(const Steps& steps, const InferencePlan& plan, const std::vector<std::vector<uint32_t>>& after)
     {
-        auto group = as_soon_as_possible(steps, after);
+        auto group = as_soon_as_possible(steps, plan, after);
         const uint32_t last = group.empty() ? 0U : std::ranges::max(group);
         std::ranges::fill(group, last);
         for (size_t i = steps.size(); i-- > 0;) {
             for (const uint32_t before : after[i]) {
-                group[before] = std::min(group[before], group[i] - (is_view(steps[before]) ? 0U : 1U));
+                group[before] = std::min(group[before], group[i] - (is_view(steps[before], plan) ? 0U : 1U));
             }
         }
         return group;
     }
 
     /** The steps in the order they were added, a new group wherever one waits for another of its own. */
-    [[nodiscard]] std::vector<uint32_t> in_step(const Steps& steps, const std::vector<std::vector<uint32_t>>& after)
+    [[nodiscard]] std::vector<uint32_t> in_step(const Steps& steps, const InferencePlan& plan, const std::vector<std::vector<uint32_t>>& after)
     {
         std::vector<uint32_t> group(steps.size(), 0);
         uint32_t now = 0;
         for (size_t i = 0; i < steps.size(); ++i) {
             for (const uint32_t before : after[i]) {
-                now = std::max(now, group[before] + (is_view(steps[before]) ? 0U : 1U));
+                now = std::max(now, group[before] + (is_view(steps[before], plan) ? 0U : 1U));
             }
             group[i] = now;
         }
@@ -1095,7 +1101,7 @@ namespace {
                     if (shapes.places[root].home == Home::Scratch && last[root] == group && std::ranges::find(ending, root) == ending.end()) {
                         ending.push_back(root);
                     }
-                    if (!is_view(steps[i]) && std::ranges::find(read, root) == read.end()) {
+                    if (!is_view(steps[i], shapes) && std::ranges::find(read, root) == read.end()) {
                         read.push_back(root);
                         ++readers[root];
                     }
@@ -1359,6 +1365,58 @@ void InferenceGraph::keep(Value value) { m_kept.push_back(value); }
 
 void InferenceGraph::output(Value value) { m_outputs.push_back(value); }
 
+void InferenceGraph::drop_unread()
+{
+    std::vector<uint8_t> read(m_values, 0);
+    for (const auto& list : { m_outputs, m_kept }) {
+        for (const Value value : list) {
+            read.at(value.index) = 1;
+        }
+    }
+    std::vector<uint8_t> weighs(m_weights.size(), 0);
+    std::vector<uint8_t> stays(m_steps.size(), 0);
+    for (size_t i = m_steps.size(); i-- > 0;) {
+        const auto& step = m_steps[i];
+        if (!read.at(step.result.index) && step.states.empty()) {
+            continue;
+        }
+        stays[i] = 1;
+        for (const Value value : step.from) {
+            read.at(value.index) = 1;
+        }
+        for (const Weight weight : step.weights) {
+            weighs.at(weight.index) = 1;
+        }
+    }
+    for (size_t i = m_weights.size(); i-- > 0;) {
+        if (const auto* part = std::get_if<Part>(&m_weights[i].from); part && weighs[i]) {
+            weighs.at(part->of.index) = 1;
+        }
+    }
+
+    std::vector<Weight> moved(m_weights.size());
+    std::vector<WeightSource> weights;
+    for (size_t i = 0; i < m_weights.size(); ++i) {
+        if (!weighs[i]) {
+            continue;
+        }
+        moved[i] = { static_cast<uint32_t>(weights.size()) };
+        if (auto* part = std::get_if<Part>(&m_weights[i].from)) {
+            part->of = moved[part->of.index];
+        }
+        weights.push_back(std::move(m_weights[i]));
+    }
+    m_weights = std::move(weights);
+    std::vector<Step> steps;
+    for (size_t i = 0; i < m_steps.size(); ++i) {
+        if (stays[i]) {
+            std::ranges::for_each(m_steps[i].weights, [&](Weight& weight) { weight = moved[weight.index]; });
+            steps.push_back(std::move(m_steps[i]));
+        }
+    }
+    m_steps = std::move(steps);
+}
+
 std::expected<InferencePlan, std::string> InferenceGraph::plan(std::span<const TensorSpec> inputs, std::span<const uint32_t> numbers) const
 {
     const auto refuse = [](std::string why) { return std::unexpected(std::move(why)); };
@@ -1475,12 +1533,19 @@ std::expected<InferencePlan, std::string> InferenceGraph::plan(std::span<const T
         if (std::holds_alternative<Reshape>(step.layer)) {
             place = plan.places[step.from.front().index];
         }
+        if (std::holds_alternative<Constant>(step.layer)) {
+            const auto* part = std::get_if<Part>(&m_weights[step.weights.front().index].from);
+            if (!part || part->first % weight_alignment == 0) {
+                place.home = InferencePlan::Home::Weight;
+                place.weight = step.weights.front().index;
+            }
+        }
     }
 
     for (const auto& list : { m_kept, m_outputs }) {
         for (const Value value : list) {
             auto& root = plan.places[plan.places[value.index].root];
-            if (root.home == InferencePlan::Home::Scratch) {
+            if (root.home == InferencePlan::Home::Scratch || root.home == InferencePlan::Home::Weight) {
                 root.home = InferencePlan::Home::Own;
             }
         }
@@ -1492,7 +1557,7 @@ std::expected<InferencePlan, std::string> InferenceGraph::plan(std::span<const T
     const auto most = static_cast<double>(best.scratch) * m_concurrency_memory;
     if (m_concurrency_memory >= 1.0F) {
         size_t fewest = m_steps.size();
-        for (auto& candidate : { as_late_as_possible(m_steps, after), as_soon_as_possible(m_steps, after), in_step(m_steps, after) }) {
+        for (auto& candidate : { as_late_as_possible(m_steps, plan, after), as_soon_as_possible(m_steps, plan, after), in_step(m_steps, plan, after) }) {
             const size_t count = candidate.empty() ? 0 : std::ranges::max(candidate) + size_t { 1 };
             if (count >= fewest) {
                 continue;
@@ -1510,6 +1575,7 @@ std::expected<InferencePlan, std::string> InferenceGraph::plan(std::span<const T
         const auto& root = plan.places[place.root];
         place.home = root.home;
         place.offset = root.offset;
+        place.weight = root.weight;
     }
     return plan;
 }

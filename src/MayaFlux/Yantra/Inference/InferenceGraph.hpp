@@ -47,6 +47,7 @@ struct InferencePlan {
     enum class Home : uint8_t {
         Input, ///< The memory the input was given in
         Scratch, ///< One buffer shared by the values nobody reads after the run
+        Weight, ///< That of the weight a Constant gives, which nothing writes over
         Own ///< A buffer of its own, readable after the run
     };
 
@@ -60,6 +61,8 @@ struct InferencePlan {
         uint32_t root {};
         /** First float in the scratch buffer. 0 in the others. */
         size_t offset {};
+        /** Index of the weight, for a value whose home is one. */
+        uint32_t weight {};
     };
 
     /**
@@ -359,6 +362,14 @@ public:
      * The graph keeps their shapes and can still be planned. A context cannot be made from it again.
      */
     void release_values();
+
+    /**
+     * @brief Take out the steps nothing reads the result of, and the weights only they read.
+     *
+     * A step that keeps state stays. Values keep their index, and what part() and weight() gave before no longer
+     * names a weight. Call it once the outputs and kept values are declared, as read_exported_model does.
+     */
+    void drop_unread();
 
     /**
      * @brief How much more scratch memory a plan may take to run steps at the same time.
