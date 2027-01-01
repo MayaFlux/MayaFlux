@@ -7,6 +7,7 @@
 #include <Eigen/Dense>
 
 #include "MayaFlux/Yantra/Inference/Models/SileroVadModel.hpp"
+#include "MayaFlux/Yantra/Inference/StreamedModel.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
 
@@ -21,12 +22,18 @@ namespace MayaFlux::Yantra {
  * @struct VadAnalyzerConfig
  * @brief Settings of a VadAnalyzer.
  *
- * The network fixes the chunk at 512 samples of 16 kHz audio, so the window and
- * hop of the base config are both 512 and are not settings. sample_rate states
- * the rate of the input and exists so that a wrong one is refused with its
- * reason instead of giving wrong probabilities: the analyzer does not convert.
- * Input at another rate is converted first, for example with
+ * Silero fixes the chunk at 512 samples of 16 kHz audio, so the window and
+ * hop of the base config are both 512 and are not settings. The analyzer does not
+ * convert the input. Input at another rate is converted first, for example with
  * Kinesis::Discrete::Resampler.
+ *
+ * A model of your own, exported from PyTorch, takes the place of Silero when stream is set:
+ * @code
+ * VadAnalyzerConfig voice;
+ * voice.weights_path = "my_vad.pt2";
+ * voice.sample_rate = 8000;
+ * voice.stream = InferenceGraph::Stream { .hop_size = 160, .after = 400 };
+ * @endcode
  */
 struct VadAnalyzerConfig : AnalyzerConfig {
     VadAnalyzerConfig()
@@ -36,14 +43,22 @@ struct VadAnalyzerConfig : AnalyzerConfig {
         hop_size = framing.chunk_samples;
     }
 
-    /** Weights file, read when the analyzer is built from its config. Ignored when it was built from tensors. */
+    /** Silero's weights, or with stream set a .pt2 file. Read when the analyzer is built from its config, ignored when it was built from tensors. */
     std::string weights_path { "data/tensors/silero/silero_vad_16k.safetensors" };
+    /** How the .pt2 file at weights_path reads sound. It takes one channel and its first output is one probability for each result. Nothing for Silero. */
+    std::optional<InferenceGraph::Stream> stream;
 
-    /** Also run the partial chunk left at the end of each call, padded with zeros. Off for a stream, on for a whole clip. */
+    /**
+     * Also run the partial chunk left at the end of each call, padded with zeros. Off for a stream, on for a whole clip.
+     * With an exported model the stream ends there, and the next call starts another.
+     */
     bool flush_tail { false };
-    /** Sample rate in Hz of the input. The network runs at 16000 only, so any other value is refused. */
+    /**
+     * Sample rate in Hz of the input. Silero runs at 16000 only, so any other value is refused. No file says what an
+     * exported model runs at, and a wrong value here gives wrong probabilities without an error.
+     */
     double sample_rate { static_cast<double>(SileroVadModel::framing().sample_rate) };
-    /** Also read back the network's recurrent output of every chunk, SileroVadModel::hidden_width values each. */
+    /** Also read back Silero's recurrent output of every chunk, SileroVadModel::hidden_width values each. Refused with an exported model. */
     bool keep_embeddings { false };
 };
 
@@ -58,7 +73,7 @@ struct VadAnalysis {
     VadAnalyzerConfig config;
     /** Speech probability of each chunk completed by this call, 0 to 1. */
     std::vector<float> probabilities;
-    /** First and one past the last sample of each chunk, counted from the start of the stream. */
+    /** First and one past the last sample of each chunk, counted from the start of the stream. A chunk is one hop of the model. */
     std::vector<std::pair<size_t, size_t>> chunk_positions;
     /**
      * Recurrent output of the network for each chunk, SileroVadModel::hidden_width values each, kept on request.
@@ -71,24 +86,24 @@ MF_DESCRIBE(VadAnalysis)
 
 /**
  * @class VadAnalyzer
- * @brief Whether each 32 ms chunk of a mono 16 kHz stream is voice activity, from a learned network.
+ * @brief Whether each chunk of a mono stream is voice activity, from a learned model.
  *
  * Where WaveformAnalyzer measures the shape of the waveform, this says what
  * the sound is: a sung note and a fan hum are as periodic as a vowel, and only
  * a learned model separates them from speech. The probabilities are the
  * network's own, before any thresholding.
  *
- * The analyzer is named for the task. Today it runs one network, Silero VAD at
- * 16 kHz, recognised by its tensors; weights for any other network are
- * rejected with the reason.
+ * The analyzer is named for the task. It runs Silero VAD at 16 kHz in chunks of
+ * 32 ms, or any PyTorch export that gives a probability for each hop, by
+ * VadAnalyzerConfig::stream.
  *
  * submit, ready and collect run the same analysis without waiting, which is
  * what lets Kriya::Earshot hook the analyzer and poll it each frame. The
- * samples handed over must already be 16 kHz: sample_rate states the rate and
- * cannot detect it.
+ * samples handed over must already be at the model's rate: sample_rate states it
+ * and cannot detect it.
  *
- * The analyzer is a stream. The recurrent state, the 64 samples of context
- * before the next chunk and any partial chunk persist between calls, so
+ * The analyzer is a stream. The recurrent state, the samples the next chunk
+ * still reads and any partial chunk persist between calls, so
  * successive calls continue one signal. Call reset for a new one. For a whole
  * clip, set flush_tail so the final partial chunk is run too. One channel only.
  *
@@ -100,11 +115,11 @@ MF_DESCRIBE(VadAnalysis)
  * thread.
  */
 template <ComputeData InputType = std::vector<Kakshya::DataVariant>, ComputeData OutputType = Eigen::MatrixXd>
-class VadAnalyzer : public InferenceAnalyzer<SileroVadModel, InputType, OutputType> {
+class VadAnalyzer : public InferenceAnalyzer<StreamedModel, InputType, OutputType> {
 public:
     using input_type = Datum<InputType>;
     using output_type = Datum<OutputType>;
-    using base_type = InferenceAnalyzer<SileroVadModel, InputType, OutputType>;
+    using base_type = InferenceAnalyzer<StreamedModel, InputType, OutputType>;
     using supports = Supports<VadAnalyzerConfig>;
     using records = Supports<VadAnalysis>;
 
@@ -117,7 +132,7 @@ public:
     explicit VadAnalyzer(VadAnalyzerConfig config = {})
     {
         this->require(diagnose(config), "VadAnalyzer");
-        this->load(config.weights_path, "VadAnalyzer");
+        load_model(config);
         this->set_config(std::move(config));
     }
 
@@ -130,7 +145,8 @@ public:
     explicit VadAnalyzer(const Kakshya::TensorSet& weights, VadAnalyzerConfig config = {})
     {
         this->require(diagnose(config), "VadAnalyzer");
-        this->adopt(weights, "VadAnalyzer");
+        refuse_stream(config);
+        run_silero(weights);
         this->set_config(std::move(config));
     }
 
@@ -141,10 +157,16 @@ public:
 
     /**
      * @brief Why a config cannot be analysed.
-     * @return The reason, empty when the config is usable: its sample_rate is the 16000 Hz the network runs at.
+     * @return The reason, empty when the config is usable: its sample_rate is the 16000 Hz Silero runs at, or any for an exported model.
      */
     [[nodiscard]] static std::string diagnose(const VadAnalyzerConfig& config)
     {
+        if (config.stream) {
+            if (!std::isfinite(config.sample_rate) || config.sample_rate <= 0.0) {
+                return std::format("sample_rate {} is not a rate", config.sample_rate);
+            }
+            return config.keep_embeddings ? "keep_embeddings is of Silero's recurrent output, and an exported model has none to keep" : "";
+        }
         const auto framing = SileroVadModel::framing();
         if (config.sample_rate != static_cast<double>(framing.sample_rate)) {
             return std::format("sample_rate {} is not the {} Hz the network runs at; convert the input first, for example with Kinesis::Discrete::Resampler",
@@ -179,23 +201,17 @@ public:
      * recorded into the analyzer's recording without a submission. A consumer
      * on the same recording, such as an IntervalExtractor, reads them in place
      * and submits. Whole chunks only: a partial chunk stays pending, and
-     * flush_tail does not apply. At most 4096 chunks run per call, so read the
-     * buffer before the next call.
+     * flush_tail does not apply. At most 4096 chunks run per call, or the
+     * max_results of config.stream, so read the buffer before the next call.
      *
-     * @param samples Mono samples at 16 kHz, continuing the stream.
+     * @param samples Mono samples at the model's rate, continuing the stream.
      * @return The number of chunks recorded.
      * @throws std::invalid_argument when the config cannot be analysed.
      */
     [[nodiscard]] size_t record(std::span<const float> samples)
     {
-        const auto& cfg = this->template config<VadAnalyzerConfig>();
-        this->require(diagnose(cfg), "VadAnalyzer");
-        if (this->follow(cfg.weights_path, "VadAnalyzer")) {
-            reset();
-        }
-        const size_t chunks = this->model().record(samples);
-        m_chunks_done += chunks;
-        return chunks;
+        follow_config();
+        return this->model().record(samples);
     }
 
     /**
@@ -213,18 +229,16 @@ public:
             return false;
         }
         try {
-            const auto& cfg = this->template config<VadAnalyzerConfig>();
-            this->require(diagnose(cfg), "VadAnalyzer");
+            const auto& cfg = follow_config();
             DataStructureInfo structure_info;
             const auto samples = this->samples_of(data, structure_info);
-            if (this->follow(cfg.weights_path, "VadAnalyzer")) {
-                reset();
-            }
-            this->model().keep_hidden(cfg.keep_embeddings);
-            if (!this->model().submit(samples, cfg.flush_tail)) {
+            auto& model = this->model();
+            model.read_first(cfg.keep_embeddings ? 2 : 1);
+            const size_t first = model.next_result();
+            if (!(cfg.flush_tail ? model.submit(model.filled(samples), cfg.stream.has_value()) : model.submit(samples))) {
                 return false;
             }
-            m_outstanding = cfg;
+            m_outstanding = Outstanding { .config = cfg, .first_chunk = first };
             return true;
         } catch (const std::exception& e) {
             MF_ERROR(Journal::Component::Yantra, Journal::Context::ComputeMatrix, "Voice activity submit failed: {}", e.what());
@@ -252,15 +266,11 @@ public:
         if (!m_outstanding) {
             return std::nullopt;
         }
-        auto probabilities = this->m_model->collect();
-        if (!probabilities) {
+        auto values = this->m_model->collect();
+        if (!values) {
             return std::nullopt;
         }
-        VadAnalysis analysis;
-        analysis.config = *m_outstanding;
-        analysis.probabilities = std::move(*probabilities);
-        analysis.embeddings = this->m_model->take_hidden();
-        place_chunks(analysis);
+        VadAnalysis analysis = analysis_of(m_outstanding->config, std::move(*values), m_outstanding->first_chunk);
         m_outstanding.reset();
         this->store_current_analysis(analysis);
         return analysis;
@@ -271,15 +281,16 @@ public:
      */
     [[nodiscard]] SharedSlot probability_buffer()
     {
-        return this->model().probability_buffer();
+        return this->model().buffer(0);
     }
 
     /**
-     * @brief Where the network's recurrent output of the latest run is on the device, SileroVadModel::hidden_width values per chunk.
+     * @brief Where Silero's recurrent output of the latest run is on the device, SileroVadModel::hidden_width values per chunk.
+     * @return Empty for an exported model.
      */
     [[nodiscard]] SharedSlot hidden_buffer()
     {
-        return this->model().hidden_buffer();
+        return this->model().buffer(1);
     }
 
     /** @brief Probabilities the latest run left in probability_buffer. */
@@ -297,7 +308,6 @@ public:
             this->m_model->reset();
         }
         m_outstanding.reset();
-        m_chunks_done = 0;
     }
 
     [[nodiscard]] AnalysisType get_analysis_type() const override
@@ -314,27 +324,15 @@ protected:
     output_type analyze_implementation(const input_type& input) override
     {
         try {
-            const auto& cfg = this->template config<VadAnalyzerConfig>();
-            this->require(diagnose(cfg), "VadAnalyzer");
-
+            const auto& cfg = follow_config();
             DataStructureInfo structure_info;
             const auto samples = this->samples_of(input, structure_info);
 
-            VadAnalysis analysis;
-            analysis.config = cfg;
-            if (this->follow(cfg.weights_path, "VadAnalyzer")) {
-                reset();
-            }
-            this->model().keep_hidden(cfg.keep_embeddings);
-            analysis.probabilities = this->model().process(samples);
-            if (cfg.flush_tail) {
-                const auto tail = this->model().flush();
-                analysis.probabilities.insert(analysis.probabilities.end(), tail.begin(), tail.end());
-            }
-            analysis.embeddings = this->model().take_hidden();
-
-            place_chunks(analysis);
-
+            auto& model = this->model();
+            model.read_first(cfg.keep_embeddings ? 2 : 1);
+            const size_t first = model.next_result();
+            const VadAnalysis analysis = analysis_of(cfg,
+                cfg.flush_tail ? model.process(model.filled(samples), cfg.stream.has_value()) : model.process(samples), first);
             this->store_current_analysis(analysis);
 
             std::vector<std::vector<double>> channel_values(1);
@@ -355,18 +353,80 @@ protected:
     }
 
 private:
-    void place_chunks(VadAnalysis& analysis)
+    struct Outstanding {
+        VadAnalyzerConfig config;
+        size_t first_chunk { 0 };
+    };
+
+    /** What the model in use was read from. */
+    struct Loaded {
+        std::string path;
+        std::optional<InferenceGraph::Stream> stream;
+
+        bool operator==(const Loaded&) const = default;
+    };
+
+    void refuse_stream(const VadAnalyzerConfig& config) const
     {
-        analysis.chunk_positions.reserve(analysis.probabilities.size());
-        for (size_t i = 0; i < analysis.probabilities.size(); ++i) {
-            const size_t start = (m_chunks_done + i) * SileroVadModel::chunk_samples;
-            analysis.chunk_positions.emplace_back(start, start + SileroVadModel::chunk_samples);
-        }
-        m_chunks_done += analysis.probabilities.size();
+        this->require(config.stream ? "stream describes a .pt2 file, and the analyzer was built from tensors" : "", "VadAnalyzer");
     }
 
-    std::optional<VadAnalyzerConfig> m_outstanding;
-    size_t m_chunks_done { 0 };
+    void run(StreamSource source)
+    {
+        this->make_with([held = std::make_shared<const StreamSource>(std::move(source))](std::shared_ptr<GpuDispatchRecorder> recording) {
+            return std::make_unique<StreamedModel>(*held, std::move(recording));
+        });
+    }
+
+    void run_silero(const Kakshya::TensorSet& weights)
+    {
+        this->require(SileroVadModel::diagnose(weights), "VadAnalyzer");
+        const auto& graph = SileroVadModel::graph();
+        run({ .name = "VadAnalyzer", .graph = graph, .weights = weights, .values = { graph.outputs().front(), graph.kept().front() }, .width = 1 });
+    }
+
+    void load_model(const VadAnalyzerConfig& config)
+    {
+        if (config.stream) {
+            run(read_voice_export(config.weights_path, *config.stream));
+        } else {
+            run_silero(read_weight_file(config.weights_path, "VadAnalyzer"));
+        }
+        m_loaded = Loaded { .path = config.weights_path, .stream = config.stream };
+    }
+
+    /** The config, once it is checked and the model it names is the one in use. */
+    const VadAnalyzerConfig& follow_config()
+    {
+        const auto& config = this->template config<VadAnalyzerConfig>();
+        this->require(diagnose(config), "VadAnalyzer");
+        if (!m_loaded) {
+            refuse_stream(config);
+        } else if (*m_loaded != Loaded { .path = config.weights_path, .stream = config.stream }) {
+            load_model(config);
+            reset();
+        }
+        return config;
+    }
+
+    static VadAnalysis analysis_of(const VadAnalyzerConfig& config, StreamedModel::Values values, size_t first)
+    {
+        VadAnalysis analysis;
+        analysis.config = config;
+        analysis.probabilities = std::move(values[0]);
+        if (values.size() > 1) {
+            analysis.embeddings = std::move(values[1]);
+        }
+        const size_t hop = config.stream ? config.stream->hop_size : SileroVadModel::chunk_samples;
+        analysis.chunk_positions.reserve(analysis.probabilities.size());
+        for (size_t i = 0; i < analysis.probabilities.size(); ++i) {
+            analysis.chunk_positions.emplace_back((first + i) * hop, (first + i + 1) * hop);
+        }
+        return analysis;
+    }
+
+    std::optional<Loaded> m_loaded;
+    std::optional<Outstanding> m_outstanding;
 };
 
 /// Standard VAD analyzer: DataVariant -> MatrixXd

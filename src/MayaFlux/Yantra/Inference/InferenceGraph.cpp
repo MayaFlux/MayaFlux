@@ -1234,7 +1234,14 @@ void InferenceGraph::stream(Value input, Stream settings)
             refuse(std::format("over an input of the fixed shape {} has no context and reads all of it for each result", text(declared)));
         }
         settings.max_results = 1;
-        m_streamed = StreamedInput { .input = input, .settings = settings, .cuts = {} };
+        m_streamed = StreamedInput { .input = input, .settings = settings, .cuts = {}, .results = {} };
+        if (const auto whole = this->plan(m_input_specs, std::vector<uint32_t>(m_numbers, 1U))) {
+            for (const auto& list : { m_outputs, m_kept }) {
+                for (const Value value : list) {
+                    m_streamed->results.push_back({ .value = value, .axis = 0, .shape = whole->values[value.index].shape });
+                }
+            }
+        }
         return;
     }
 
@@ -1257,6 +1264,7 @@ void InferenceGraph::stream(Value input, Stream settings)
     struct Growing {
         uint32_t axis {};
         uint32_t size {};
+        Shape one;
     };
     std::map<uint32_t, Growing> growing;
     for (const auto& list : { m_outputs, m_kept }) {
@@ -1276,14 +1284,16 @@ void InferenceGraph::stream(Value input, Stream settings)
                 refuse(std::format("of these settings does not describe value {}, which is {} over {} results and {} over {}",
                     value.index, text(less), results, text(grown), results + 1));
             }
-            growing[value.index] = { .axis = static_cast<uint32_t>(axis), .size = static_cast<uint32_t>(grown[axis] - less[axis]) };
+            auto one = less;
+            one[axis] = grown[axis] - less[axis];
+            growing[value.index] = { .axis = static_cast<uint32_t>(axis), .size = static_cast<uint32_t>(one[axis]), .one = std::move(one) };
         }
     }
     if (growing.empty()) {
         refuse("gives results as it goes on, and nothing this graph gives grows with its input");
     }
 
-    StreamedInput streamed { .input = input, .settings = settings, .cuts = {} };
+    StreamedInput streamed { .input = input, .settings = settings, .cuts = {}, .results = {} };
     if (settings.context > 0) {
         std::map<uint32_t, Value> left;
         for (const auto& [value, grows] : growing) {
@@ -1301,6 +1311,13 @@ void InferenceGraph::stream(Value input, Stream settings)
                     value = found->second;
                 }
             }
+        }
+        for (auto& [value, grows] : growing) {
+            streamed.results.push_back({ .value = left.at(value), .axis = grows.axis, .shape = std::move(grows.one) });
+        }
+    } else {
+        for (auto& [value, grows] : growing) {
+            streamed.results.push_back({ .value = { value }, .axis = grows.axis, .shape = std::move(grows.one) });
         }
     }
     m_streamed = std::move(streamed);

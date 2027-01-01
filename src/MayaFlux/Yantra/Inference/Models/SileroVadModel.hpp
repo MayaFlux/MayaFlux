@@ -2,6 +2,7 @@
 
 #include "MayaFlux/Kakshya/NDData/Tensor.hpp"
 #include "MayaFlux/Yantra/Executors/GpuResourceManager.hpp"
+#include "MayaFlux/Yantra/Inference/InferenceGraph.hpp"
 
 /**
  * @file SileroVadModel.hpp
@@ -63,6 +64,13 @@ public:
      * @return Empty when usable, otherwise the first missing tensor or shape mismatch.
      */
     [[nodiscard]] static std::string diagnose(const Kakshya::TensorSet& weights);
+
+    /**
+     * @brief The model as a graph that reads the tensors diagnose asks for, with its stream declared.
+     *
+     * Its output is the probability and its kept value the recurrent output, hidden_width values for each chunk.
+     */
+    [[nodiscard]] static const InferenceGraph& graph();
 
     /**
      * @brief Upload the weights and prepare the GPU resources.

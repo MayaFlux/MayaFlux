@@ -27,7 +27,8 @@ namespace MayaFlux::Yantra {
  * The scan follows Silero's get_speech_timestamps: a run starts at threshold,
  * ends after min_silence without speech, and is widened by padding on both
  * sides. Runs shorter than min_speech are dropped. max_run caps one speech
- * interval in samples, 0 for no cap. All lengths are in samples at 16 kHz.
+ * interval in samples, 0 for no cap. All lengths are in samples of the input, and
+ * the defaults are for 16 kHz.
  * leave_margin, leave_floor, gap_at_limit, use_longest_gap and emit_on_close
  * are those of IntervalScanSettings.
  *
@@ -72,13 +73,15 @@ MF_DESCRIBE(SpeechSettings)
  * @struct SpeechSegmenterConfig
  * @brief Settings of a SpeechSegmenter.
  *
- * sample_rate states the rate of the input and is refused unless it is 16000,
- * as the network runs at that rate only.
+ * Silero runs unless stream is set, which names a model of your own as
+ * VadAnalyzerConfig does.
  */
 struct SpeechSegmenterConfig : ExtractorConfig {
-    /** Weights file of the speech network, read when the segmenter is built from its config. */
+    /** Silero's weights, or with stream set a .pt2 file. Read when the segmenter is built from its config. */
     std::string weights_path { VadAnalyzerConfig {}.weights_path };
-    /** Sample rate in Hz of the input. Only 16000 is accepted. */
+    /** How the .pt2 file at weights_path reads sound, as VadAnalyzerConfig::stream. Nothing for Silero. */
+    std::optional<InferenceGraph::Stream> stream;
+    /** Sample rate in Hz of the input. Only 16000 is accepted for Silero. An exported model is given what it was trained at. */
     double sample_rate { static_cast<double>(SileroVadModel::sample_rate) };
     /** How speech is found and measured. */
     SpeechSettings speech {};
@@ -92,7 +95,7 @@ MF_DESCRIBE(SpeechSegmenterConfig)
  *
  * speech holds the speech intervals as half open sample ranges. probabilities
  * holds the network's value for every chunk, chunk i starting at sample
- * i * SileroVadModel::chunk_samples, and confidence the mean of those over each
+ * i * SileroVadModel::chunk_samples, or i hops of config.stream, and confidence the mean of those over each
  * interval, padding included, weighted by overlap. voiced_fraction
  * and f0 are filled only when the run measured, one entry per interval: the
  * share of its windows that are voiced, and the median frequency in Hz of the
@@ -131,13 +134,14 @@ MF_DESCRIBE(SpeechPresence)
 /**
  * @brief The interval scan settings of speech runs, for a recording of the given length.
  *
- * Scores are the probabilities of 512 sample chunks.
+ * @param chunk Samples each probability stands for.
  */
-[[nodiscard]] inline IntervalExtractorConfig speech_scan_settings(const SpeechSettings& speech, size_t samples)
+[[nodiscard]] inline IntervalExtractorConfig speech_scan_settings(
+    const SpeechSettings& speech, size_t samples, uint32_t chunk = SileroVadModel::chunk_samples)
 {
     IntervalExtractorConfig scan;
     scan.scan.enter_threshold = speech.threshold;
-    scan.scan.samples_per_score = SileroVadModel::chunk_samples;
+    scan.scan.samples_per_score = chunk;
     scan.scan.min_run = speech.min_speech;
     scan.scan.min_gap = speech.min_silence;
     scan.scan.padding = speech.padding;
@@ -264,9 +268,9 @@ struct SpeechVoicing {
 
 /**
  * @class SpeechSegmenter
- * @brief The speech intervals of a whole mono 16 kHz recording.
+ * @brief The speech intervals of a whole mono recording.
  *
- * Runs Silero VAD over the recording and thresholds its probabilities into
+ * Runs Silero VAD at 16 kHz, or the exported model its config names, over the recording and thresholds its probabilities into
  * speech intervals. With SpeechSettings::measure it also runs a
  * WaveformAnalyzer once over the recording and reports, per interval, the
  * share of voiced windows and their median frequency. Without it no waveform
@@ -339,9 +343,10 @@ public:
      */
     [[nodiscard]] static std::string diagnose(const SpeechSegmenterConfig& config)
     {
-        if (config.sample_rate != static_cast<double>(SileroVadModel::sample_rate)) {
-            return std::format("sample_rate {} is not the {} Hz the network runs at; convert the input first, for example with Kinesis::Discrete::resample",
-                config.sample_rate, SileroVadModel::sample_rate);
+        auto voice = vad_settings(config);
+        voice.keep_embeddings = config.speech.keep_embeddings;
+        if (auto reason = StandardVadAnalyzer::diagnose(voice); !reason.empty()) {
+            return reason;
         }
         if (!std::isfinite(config.speech.voicing_threshold) || config.speech.voicing_threshold <= 0.0) {
             return "voicing_threshold must be finite and greater than 0";
@@ -349,13 +354,13 @@ public:
         if (!std::isfinite(config.speech.leave_margin) || !std::isfinite(config.speech.leave_floor)) {
             return "leave_margin and leave_floor must be finite";
         }
-        const auto scan = speech_scan_settings(config.speech, 0);
+        const auto scan = speech_scan_settings(config.speech, 0, chunk_of(config));
         return Kinesis::Discrete::diagnose_interval_scan(interval_scan_config(scan.scan, scan.length));
     }
 
     /**
      * @brief Segment samples under the given settings, without the Datum wrapper.
-     * @param samples One channel of 16 kHz samples.
+     * @param samples One channel of samples at config.sample_rate.
      * @param config Settings for this call; the stored config is not used or changed.
      * @return The record of the run.
      * @throws std::invalid_argument When diagnose refuses the config.
@@ -447,7 +452,13 @@ private:
         settings.flush_tail = true;
         settings.sample_rate = config.sample_rate;
         settings.weights_path = config.weights_path;
+        settings.stream = config.stream;
         return settings;
+    }
+
+    static uint32_t chunk_of(const SpeechSegmenterConfig& config)
+    {
+        return config.stream ? config.stream->hop_size : SileroVadModel::chunk_samples;
     }
 
     void find_speech(std::span<const double> samples, const SpeechSegmenterConfig& cfg, SpeechSegmentation& record)
@@ -469,18 +480,18 @@ private:
         for (size_t chunk = 0; chunk < probabilities.size(); ++chunk) {
             scores(static_cast<Eigen::Index>(chunk), 0) = probabilities[chunk];
         }
-        m_intervals.set_config(speech_scan_settings(cfg.speech, samples.size()));
+        m_intervals.set_config(speech_scan_settings(cfg.speech, samples.size(), chunk_of(cfg)));
         const auto intervals = m_intervals.extract_intervals(scores);
         if (!intervals.channels.empty()) {
             record.speech = intervals.channels[0].intervals;
         }
         const std::vector<double> values(probabilities.begin(), probabilities.end());
-        record.confidence = Kinesis::Discrete::interval_weighted_mean(values, SileroVadModel::chunk_samples, record.speech);
+        record.confidence = Kinesis::Discrete::interval_weighted_mean(values, chunk_of(cfg), record.speech);
     }
 
     void measure_speech(std::span<const double> samples, const SpeechSegmenterConfig& cfg, SpeechSegmentation& record)
     {
-        if (!m_waveform) {
+        if (!m_waveform || m_waveform->template config<WaveformAnalyzerConfig>().sample_rate != cfg.sample_rate) {
             m_waveform.emplace(voicing_analyzer_config(cfg.sample_rate));
         }
         auto voicing = measure_voicing(*m_waveform, samples, record.speech, cfg.speech.voicing_threshold);

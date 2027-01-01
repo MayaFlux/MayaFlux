@@ -1,5 +1,7 @@
 #pragma once
 
+#include "MayaFlux/Transitive/Reflect/Describe.hpp"
+
 #include "Layers.hpp"
 #include "WeightPacking.hpp"
 
@@ -145,6 +147,8 @@ public:
         uint32_t context {};
         /** Most results one run gives. The memory of a run grows with it. */
         uint32_t max_results { 512 };
+
+        bool operator==(const Stream&) const = default;
     };
 
     /**
@@ -163,9 +167,23 @@ public:
             Number count;
         };
 
+        /**
+         * @struct Result
+         * @brief How the results lie in an output or a kept value that grows with the input.
+         */
+        struct Result {
+            Value value;
+            /** Axis the results follow each other along. */
+            uint32_t axis {};
+            /** Shape of the value over one result. */
+            std::vector<uint64_t> shape;
+        };
+
         Value input;
         Stream settings;
         std::vector<Cut> cuts;
+        /** One for each output and kept value that grows with the input, as outputs() and kept() name them. */
+        std::vector<Result> results;
     };
 
     /**
@@ -396,4 +414,7 @@ private:
     float m_concurrency_memory { 1.25F };
 };
 
+MF_DESCRIBE(InferenceGraph::Stream)
+
 } // namespace MayaFlux::Yantra
+#include "InferenceGraph.describe.hpp"

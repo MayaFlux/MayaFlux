@@ -1,9 +1,7 @@
 #include "SwiftF0Model.hpp"
 
-#include "ModelRun.hpp"
-
 #include "MayaFlux/Journal/Archivist.hpp"
-#include "MayaFlux/Yantra/Executors/InferenceExecutionContext.hpp"
+#include "MayaFlux/Yantra/Inference/StreamedModel.hpp"
 
 namespace MayaFlux::Yantra {
 
@@ -192,8 +190,6 @@ namespace {
 
         InferenceGraph graph;
         Value audio;
-        Value scores;
-        Value confidence;
 
         explicit SwiftF0Graph(const Checkpoint& checkpoint)
         {
@@ -234,8 +230,6 @@ namespace {
                 { .weight = "correctness_head.3.weight", .bias = "correctness_head.3.bias", .in = k_head_width, .out = 1, .activation = Activation::Sigmoid }));
             graph.stream(audio, { .hop_size = SwiftF0Model::hop, .before = k_largest_window / 2, .after = k_largest_window / 2,
                                     .context = k_time_context, .max_results = k_max_frames });
-            scores = graph.outputs()[0];
-            confidence = graph.outputs()[1];
         }
 
     private:
@@ -309,57 +303,22 @@ namespace {
 }
 
 struct SwiftF0Model::Impl {
-    ModelRun run;
-    SwiftF0Graph network;
-    InferenceExecutionContext context;
-    size_t resident { 0 };
+    StreamedModel model;
 
-    Impl(const TensorKernels::PackedWeights& packed, std::shared_ptr<GpuDispatchRecorder> shared)
-        : run("SwiftF0Model")
-        , network(Checkpoint(packed))
-        , context(std::move(network.graph), {}, std::move(shared))
+    Impl(const StreamSource& source, std::shared_ptr<GpuDispatchRecorder> shared)
+        : model(source, std::move(shared))
     {
     }
 
-    [[nodiscard]] SharedSlot buffer(InferenceGraph::Value value)
+    /** The scores and the confidence of each frame, side by side. */
+    [[nodiscard]] static std::vector<float> joined(const StreamedModel::Values& values)
     {
-        if (!context.slot(value)) {
-            context.prepare();
-        }
-        return context.slot(value);
-    }
-
-    /** Records the next frames that are complete, and gives how many. */
-    size_t advance(std::span<const float> samples, bool flush_tail = false)
-    {
-        const size_t frames = context.advance(samples, flush_tail);
-        if (frames > 0) {
-            context.record();
-            resident = frames;
-        }
-        return frames;
-    }
-
-    [[nodiscard]] std::vector<float> read_back(size_t frames)
-    {
-        const auto scores = context.read(network.scores);
-        const auto confidence = context.read(network.confidence);
-
+        const size_t frames = values[1].size();
         std::vector<float> out(frames * values_per_frame);
         for (size_t t = 0; t < frames; ++t) {
-            std::copy_n(scores.begin() + static_cast<std::ptrdiff_t>(t * bins), bins,
+            std::copy_n(values[0].begin() + static_cast<std::ptrdiff_t>(t * bins), bins,
                 out.begin() + static_cast<std::ptrdiff_t>(t * values_per_frame));
-            out[t * values_per_frame + bins] = confidence[t];
-        }
-        return out;
-    }
-
-    [[nodiscard]] std::vector<float> run_all(std::span<const float> samples, bool flush_tail)
-    {
-        std::vector<float> out;
-        for (size_t count = advance(samples, flush_tail); count > 0; count = advance({})) {
-            const auto part = read_back(count);
-            out.insert(out.end(), part.begin(), part.end());
+            out[t * values_per_frame + bins] = values[1][t];
         }
         return out;
     }
@@ -375,6 +334,16 @@ std::string SwiftF0Model::diagnose(const Kakshya::TensorSet& weights)
     return TensorKernels::check_tensors(weights, requirements());
 }
 
+InferenceGraph SwiftF0Model::graph(const Kakshya::TensorSet& weights)
+{
+    const auto packed = TensorKernels::pack_weights(weights, requirements());
+    if (!packed) {
+        error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
+            std::source_location::current(), "SwiftF0Model: {}", packed.error());
+    }
+    return std::move(SwiftF0Graph(Checkpoint(*packed)).graph);
+}
+
 SwiftF0Model::SwiftF0Model(const Kakshya::TensorSet& weights)
     : SwiftF0Model(weights, nullptr)
 {
@@ -382,82 +351,37 @@ SwiftF0Model::SwiftF0Model(const Kakshya::TensorSet& weights)
 
 SwiftF0Model::SwiftF0Model(const Kakshya::TensorSet& weights, std::shared_ptr<GpuDispatchRecorder> recording)
 {
-    const auto packed = TensorKernels::pack_weights(weights, requirements());
-    if (!packed) {
-        error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
-            std::source_location::current(), "SwiftF0Model: {}", packed.error());
-    }
-    m_impl = std::make_unique<Impl>(*packed, std::move(recording));
+    StreamSource source { .name = "SwiftF0Model", .graph = graph(weights), .weights = {}, .values = {}, .width = bins };
+    source.values = source.graph.outputs();
+    m_impl = std::make_unique<Impl>(source, std::move(recording));
 }
 
 SwiftF0Model::~SwiftF0Model() = default;
 
-std::vector<float> SwiftF0Model::process(std::span<const float> samples)
-{
-    m_impl->run.refuse_outstanding();
-    return m_impl->run_all(samples, false);
-}
+std::vector<float> SwiftF0Model::process(std::span<const float> samples) { return Impl::joined(m_impl->model.process(samples)); }
 
-std::vector<float> SwiftF0Model::flush()
-{
-    m_impl->run.refuse_outstanding();
-    return m_impl->run_all({}, true);
-}
+std::vector<float> SwiftF0Model::flush() { return Impl::joined(m_impl->model.process({}, true)); }
 
-bool SwiftF0Model::submit(std::span<const float> samples, bool flush_tail)
-{
-    if (m_impl->run.busy()) {
-        return false;
-    }
-    m_impl->run.submit(m_impl->context, m_impl->advance(samples, flush_tail));
-    return true;
-}
+bool SwiftF0Model::submit(std::span<const float> samples, bool flush_tail) { return m_impl->model.submit(samples, flush_tail); }
 
-bool SwiftF0Model::ready() const
-{
-    return m_impl->run.ready();
-}
+bool SwiftF0Model::ready() const { return m_impl->model.ready(); }
 
 std::optional<std::vector<float>> SwiftF0Model::collect()
 {
-    const auto frames = m_impl->run.take();
-    if (!frames) {
-        return std::nullopt;
-    }
-    return *frames > 0 ? m_impl->read_back(*frames) : std::vector<float> {};
+    const auto values = m_impl->model.collect();
+    return values ? std::optional(Impl::joined(*values)) : std::nullopt;
 }
 
-size_t SwiftF0Model::record(std::span<const float> samples)
-{
-    m_impl->run.refuse_outstanding();
-    return m_impl->advance(samples);
-}
+size_t SwiftF0Model::record(std::span<const float> samples) { return m_impl->model.record(samples); }
 
-SharedSlot SwiftF0Model::confidence_buffer()
-{
-    return m_impl->buffer(m_impl->network.confidence);
-}
+SharedSlot SwiftF0Model::confidence_buffer() { return m_impl->model.buffer(1); }
 
-SharedSlot SwiftF0Model::score_buffer()
-{
-    return m_impl->buffer(m_impl->network.scores);
-}
+SharedSlot SwiftF0Model::score_buffer() { return m_impl->model.buffer(0); }
 
-size_t SwiftF0Model::resident_count() const noexcept
-{
-    return m_impl->resident;
-}
+size_t SwiftF0Model::resident_count() const noexcept { return m_impl->model.resident_count(); }
 
-size_t SwiftF0Model::next_frame() const noexcept
-{
-    return m_impl->context.next_result();
-}
+size_t SwiftF0Model::next_frame() const noexcept { return m_impl->model.next_result(); }
 
-void SwiftF0Model::reset()
-{
-    m_impl->run.discard();
-    m_impl->context.reset_state();
-    m_impl->resident = 0;
-}
+void SwiftF0Model::reset() { m_impl->model.reset(); }
 
 } // namespace MayaFlux::Yantra

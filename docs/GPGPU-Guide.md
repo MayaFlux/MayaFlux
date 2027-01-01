@@ -826,7 +826,7 @@ Some operations run a trained model. A model is a set of weights read as a `Kaks
 
 | Class | What it does |
 |---|---|
-| `VadAnalyzer` | Silero voice activity: one speech probability per 512 samples of 16 kHz audio. A stream, so state carries between calls; `reset()` starts a new recording and `flush_tail` includes the last partial chunk. |
+| `VadAnalyzer` | Silero voice activity: one speech probability per 512 samples of 16 kHz audio, or a PyTorch export of your own by its `stream` setting, as `PitchAnalyzer` and `SpeechSegmenter` take one too ([Inference Guide](Inference-Guide.md#running-beside-everything-else)). A stream, so state carries between calls; `reset()` starts a new recording and `flush_tail` includes the last partial chunk. |
 | `PhonemeAnalyzer` | A HuBERT model with an English phoneme head: a distribution over 39 phonemes per 20 ms frame, with the recognised phonemes as events. One call takes an utterance of up to 30 s. |
 | `SpeechSegmenter` | The speech intervals of a whole recording, from `VadAnalyzer` and `IntervalExtractor`. With `SpeechSettings::measure` it also gives each interval's voiced fraction and median pitch. |
 | `PhonemeExtractor` | The phonemes of a whole recording: finds speech, then runs the phoneme model on each speech interval. Outputs records (`CompositeArray`), regions (`RegionGroup`) or the audio of the selected phonemes. |

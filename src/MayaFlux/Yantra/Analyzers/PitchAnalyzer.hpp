@@ -9,12 +9,13 @@
 #include "MayaFlux/Kinesis/Discrete/Analysis.hpp"
 #include "MayaFlux/Kinesis/Discrete/Kernels.hpp"
 #include "MayaFlux/Yantra/Inference/Models/SwiftF0Model.hpp"
+#include "MayaFlux/Yantra/Inference/StreamedModel.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
 
 /**
  * @file PitchAnalyzer.hpp
- * @brief Pitch and how sure it is, every 16 ms, from a learned network run on the GPU.
+ * @brief Pitch and how sure it is, from a learned model run on the GPU.
  */
 
 namespace MayaFlux::Yantra {
@@ -23,10 +24,18 @@ namespace MayaFlux::Yantra {
  * @struct PitchAnalyzerConfig
  * @brief Settings of a PitchAnalyzer.
  *
- * The network fixes a frame every 256 samples of 16 kHz audio, so the window
- * and hop of the base config are not settings. sample_rate states the rate of
- * the input and exists so that a wrong one is refused with its reason: the
- * analyzer does not convert.
+ * SwiftF0 fixes a frame every 256 samples of 16 kHz audio, so the window
+ * and hop of the base config are not settings. The analyzer does not convert the
+ * input.
+ *
+ * A model of your own, exported from PyTorch, takes the place of SwiftF0 when stream is set:
+ * @code
+ * PitchAnalyzerConfig pitch;
+ * pitch.weights_path = "my_pitch.pt2";
+ * pitch.stream = InferenceGraph::Stream { .hop_size = 256, .after = 256, .context = 11 };
+ * pitch.lowest_score = 46.875;
+ * pitch.highest_score = 2093.75;
+ * @endcode
  */
 struct PitchAnalyzerConfig : AnalyzerConfig {
     PitchAnalyzerConfig()
@@ -35,12 +44,28 @@ struct PitchAnalyzerConfig : AnalyzerConfig {
         hop_size = SwiftF0Model::hop;
     }
 
-    /** Weights file, read when the analyzer is built from its config. Ignored when it was built from tensors. */
+    /** SwiftF0's weights, or with stream set a .pt2 file. Read when the analyzer is built from its config, ignored when it was built from tensors. */
     std::string weights_path { "data/tensors/swiftf0/weights.pt" };
+    /**
+     * How the .pt2 file at weights_path reads sound. It takes one channel, and its first output is a row of scores for
+     * each result, or one frequency in Hz. A second output of one value for each result is the confidence. Scores may
+     * come without one, and it is then the strongest score, after a softmax unless scores_are_probabilities. Nothing
+     * for SwiftF0.
+     */
+    std::optional<InferenceGraph::Stream> stream;
+    /** Frequency in Hz of an exported model's first score. Those between it and the last are evenly spaced in pitch. */
+    double lowest_score { 46.875 };
+    /** Frequency in Hz of an exported model's last score. */
+    double highest_score { 2093.75 };
+    /** An exported model's scores are probabilities, as after a softmax or a sigmoid, and not what goes into one. */
+    bool scores_are_probabilities { false };
 
     /** Also end the stream after each call's samples. Off for a stream, on for a whole clip. */
     bool flush_tail { false };
-    /** Sample rate in Hz of the input. The network runs at 16000 only, so any other value is refused. */
+    /**
+     * Sample rate in Hz of the input. SwiftF0 runs at 16000 only, so any other value is refused. No file says what an
+     * exported model runs at, and a wrong value here shifts every pitch without an error.
+     */
     double sample_rate { static_cast<double>(SwiftF0Model::sample_rate) };
     /** Lowest frequency in Hz the pitch is searched for. */
     double min_frequency { 46.875 };
@@ -67,8 +92,9 @@ struct PitchAnalyzerConfig : AnalyzerConfig {
     /** Whole multiples of the pitch whose amplitude is measured in every frame, 0 for none. */
     uint32_t harmonics { 0 };
     /**
-     * Pitches reported for every frame, from the peaks of the network's scores. 1 reports only the pitch. The
-     * network was trained on one pitch at a time, so a second candidate is a possibility and not a second voice.
+     * Pitches reported for every frame, from the peaks of the network's scores. 1 reports only the pitch, and is all
+     * there is of a model that gives a frequency. SwiftF0 was trained on one pitch at a time, so a second candidate is
+     * a possibility and not a second voice.
      */
     uint32_t candidates { 1 };
 };
@@ -111,7 +137,7 @@ MF_DESCRIBE(PitchAnalysis)
 
 /**
  * @class PitchAnalyzer
- * @brief The pitch of a mono 16 kHz stream every 16 ms, with a confidence, from a learned network.
+ * @brief The pitch of a mono stream, with a confidence, from a learned model.
  *
  * Where WaveformAnalyzer finds the lag at which a window repeats, this is a
  * network trained to name the pitch of monophonic sound in noise and rooms.
@@ -124,11 +150,11 @@ MF_DESCRIBE(PitchAnalysis)
  * a level of about -35 dBFS the network was not trained, and silence is not
  * gated: threshold the confidence, and the level where it matters.
  *
- * The analyzer is named for the task. Today it runs one network, SwiftF0 at
- * 16 kHz, recognised by its tensors; weights for any other network are
- * rejected with the reason.
+ * The analyzer is named for the task. It runs SwiftF0 at 16 kHz, with a frame
+ * every 16 ms, or any PyTorch export that gives pitch scores or a frequency for
+ * each hop, by PitchAnalyzerConfig::stream. The numbers above are SwiftF0's.
  *
- * The analyzer is a stream. A frame is given once 176 ms of audio after its
+ * The analyzer is a stream. SwiftF0 gives a frame once 176 ms of audio after its
  * centre have arrived. Call reset for a new signal, or set flush_tail so that a
  * call ends its stream and gives every frame. One channel only.
  *
@@ -144,11 +170,11 @@ MF_DESCRIBE(PitchAnalysis)
  * a grammar. It must not run on the audio thread.
  */
 template <ComputeData InputType = std::vector<Kakshya::DataVariant>, ComputeData OutputType = Eigen::MatrixXd>
-class PitchAnalyzer : public InferenceAnalyzer<SwiftF0Model, InputType, OutputType> {
+class PitchAnalyzer : public InferenceAnalyzer<StreamedModel, InputType, OutputType> {
 public:
     using input_type = Datum<InputType>;
     using output_type = Datum<OutputType>;
-    using base_type = InferenceAnalyzer<SwiftF0Model, InputType, OutputType>;
+    using base_type = InferenceAnalyzer<StreamedModel, InputType, OutputType>;
     using supports = Supports<PitchAnalyzerConfig>;
     using records = Supports<PitchAnalysis>;
 
@@ -161,7 +187,7 @@ public:
     explicit PitchAnalyzer(PitchAnalyzerConfig config = {})
     {
         this->require(diagnose(config), "PitchAnalyzer");
-        this->load(config.weights_path, "PitchAnalyzer");
+        load_model(config);
         this->set_config(std::move(config));
     }
 
@@ -174,7 +200,8 @@ public:
     explicit PitchAnalyzer(const Kakshya::TensorSet& weights, PitchAnalyzerConfig config = {})
     {
         this->require(diagnose(config), "PitchAnalyzer");
-        this->adopt(weights, "PitchAnalyzer");
+        refuse_stream(config);
+        run_swiftf0(weights);
         this->set_config(std::move(config));
     }
 
@@ -185,20 +212,30 @@ public:
 
     /**
      * @brief Why a config cannot be analysed.
-     * @return The reason, empty when the config is usable: its sample_rate is 16000 and the frequency limits hold a pitch of the network.
+     * @return The reason, empty when the config is usable: the frequency limits hold a pitch of the network, and its
+     *         sample_rate is 16000, or any for an exported model.
      */
     [[nodiscard]] static std::string diagnose(const PitchAnalyzerConfig& config)
     {
+        if (config.stream) {
+            if (!std::isfinite(config.sample_rate) || config.sample_rate <= 0.0) {
+                return std::format("sample_rate {} is not a rate", config.sample_rate);
+            }
+            if (!(config.lowest_score > 0.0) || !(config.highest_score > config.lowest_score) || !std::isfinite(config.highest_score)) {
+                return std::format("the scores cannot go from {} to {} Hz", config.lowest_score, config.highest_score);
+            }
+            return {};
+        }
         if (config.sample_rate != static_cast<double>(SwiftF0Model::sample_rate)) {
             return std::format("sample_rate {} is not the {} Hz the network runs at; convert the input first, for example with Kinesis::Discrete::Resampler",
                 config.sample_rate, SwiftF0Model::sample_rate);
         }
         for (uint32_t bin = 0; bin < SwiftF0Model::bins; ++bin) {
-            if (inside(config, bin)) {
+            if (inside(config, static_cast<double>(SwiftF0Model::bin_frequency(bin)))) {
                 return {};
             }
         }
-        return std::format("no pitch of the network lies between {} and {} Hz", config.min_frequency, config.max_frequency);
+        return nothing_between(config);
     }
 
     /**
@@ -225,22 +262,19 @@ public:
      *
      * Recorded into the analyzer's recording without a submission, for a
      * consumer on the same recording such as an IntervalExtractor bound to
-     * confidence_buffer. At most 512 frames run per call. flush_tail does not
-     * apply.
+     * confidence_buffer. At most 512 frames run per call, or the max_results of
+     * config.stream. flush_tail does not apply.
      *
      * @return The number of frames recorded.
      * @throws std::invalid_argument when the config cannot be analysed.
      */
     [[nodiscard]] size_t record(std::span<const float> samples)
     {
-        this->require(diagnose(this->template config<PitchAnalyzerConfig>()), "PitchAnalyzer");
-        if (this->follow(this->template config<PitchAnalyzerConfig>().weights_path, "PitchAnalyzer")) {
-            reset();
-        }
+        const auto& cfg = follow_config();
         const std::vector<float> taken(samples.begin(), samples.end());
         const size_t frames = this->model().record(taken);
         hear(taken);
-        forget();
+        forget(cfg);
         m_last.reset();
         return frames;
     }
@@ -259,20 +293,16 @@ public:
             return false;
         }
         try {
-            const auto& cfg = this->template config<PitchAnalyzerConfig>();
-            this->require(diagnose(cfg), "PitchAnalyzer");
+            const auto& cfg = follow_config();
             DataStructureInfo structure_info;
             const auto samples = this->samples_of(data, structure_info);
-            if (this->follow(cfg.weights_path, "PitchAnalyzer")) {
-                reset();
-            }
-            const size_t first = this->model().next_frame();
+            const size_t first = this->model().next_result();
             if (!this->model().submit(samples, cfg.flush_tail)) {
                 return false;
             }
             hear(samples);
             m_outstanding = Outstanding { .config = cfg, .first_frame = first,
-                .ends = cfg.flush_tail && this->model().next_frame() == 0 };
+                .ends = cfg.flush_tail && this->model().next_result() == 0 };
             return true;
         } catch (const std::exception& e) {
             MF_ERROR(Journal::Component::Yantra, Journal::Context::ComputeMatrix, "Pitch submit failed: {}", e.what());
@@ -311,23 +341,23 @@ public:
             m_heard_start = 0;
             m_last.reset();
         } else {
-            forget();
+            forget(m_outstanding->config);
         }
         m_outstanding.reset();
         this->store_current_analysis(analysis);
         return analysis;
     }
 
-    /** @brief The device buffer of the confidences of the latest run. See SwiftF0Model::confidence_buffer. */
+    /** @brief The device buffer of the confidences of the latest run, one float32 per frame. See SwiftF0Model::confidence_buffer. */
     [[nodiscard]] SharedSlot confidence_buffer()
     {
-        return this->model().confidence_buffer();
+        return this->model().buffer(1);
     }
 
-    /** @brief The device buffer of the pitch scores of the latest run. See SwiftF0Model::score_buffer. */
+    /** @brief The device buffer of the pitch scores of the latest run, or of the frequencies of a model that gives those. See SwiftF0Model::score_buffer. */
     [[nodiscard]] SharedSlot score_buffer()
     {
-        return this->model().score_buffer();
+        return this->model().buffer(0);
     }
 
     /** @brief Frames the latest run left in the device buffers. */
@@ -362,25 +392,13 @@ protected:
     output_type analyze_implementation(const input_type& input) override
     {
         try {
-            const auto& cfg = this->template config<PitchAnalyzerConfig>();
-            this->require(diagnose(cfg), "PitchAnalyzer");
-
+            const auto& cfg = follow_config();
             DataStructureInfo structure_info;
             const auto samples = this->samples_of(input, structure_info);
 
-            if (this->follow(cfg.weights_path, "PitchAnalyzer")) {
-                reset();
-            }
-            size_t first = this->model().next_frame();
-            auto results = this->model().process(samples);
+            const size_t first = this->model().next_result();
+            const auto results = this->model().process(samples, cfg.flush_tail);
             hear(samples);
-            if (cfg.flush_tail) {
-                if (results.empty()) {
-                    first = this->model().next_frame();
-                }
-                const auto tail = this->model().flush();
-                results.insert(results.end(), tail.begin(), tail.end());
-            }
             PitchAnalysis analysis = decode(cfg, results, first);
             measure(analysis);
             if (cfg.flush_tail) {
@@ -388,7 +406,7 @@ protected:
                 m_heard_start = 0;
                 m_last.reset();
             } else {
-                forget();
+                forget(cfg);
             }
             this->store_current_analysis(analysis);
 
@@ -417,16 +435,108 @@ private:
         bool ends { false };
     };
 
+    /** What the model in use was read from, and what its scores mean. */
+    struct Loaded {
+        std::string path;
+        std::optional<InferenceGraph::Stream> stream;
+        double lowest { 0.0 };
+        double highest { 0.0 };
+        bool probabilities { false };
+
+        bool operator==(const Loaded&) const = default;
+    };
+
+    static Loaded named_by(const PitchAnalyzerConfig& config)
+    {
+        if (!config.stream) {
+            return { .path = config.weights_path, .stream = std::nullopt };
+        }
+        return { .path = config.weights_path, .stream = config.stream,
+            .lowest = config.lowest_score, .highest = config.highest_score, .probabilities = config.scores_are_probabilities };
+    }
+
+    static std::string nothing_between(const PitchAnalyzerConfig& config)
+    {
+        return std::format("no pitch of the network lies between {} and {} Hz", config.min_frequency, config.max_frequency);
+    }
+
+    void refuse_stream(const PitchAnalyzerConfig& config) const
+    {
+        this->require(config.stream ? "stream describes a .pt2 file, and the analyzer was built from tensors" : "", "PitchAnalyzer");
+    }
+
+    void run(StreamSource source, std::vector<double> centres)
+    {
+        m_centres = std::move(centres);
+        this->make_with([held = std::make_shared<const StreamSource>(std::move(source))](std::shared_ptr<GpuDispatchRecorder> recording) {
+            return std::make_unique<StreamedModel>(*held, std::move(recording));
+        });
+    }
+
+    void run_swiftf0(const Kakshya::TensorSet& weights)
+    {
+        StreamSource source { .name = "PitchAnalyzer", .graph = SwiftF0Model::graph(weights), .weights = {}, .values = {}, .width = SwiftF0Model::bins };
+        source.values = source.graph.outputs();
+        std::vector<double> centres(SwiftF0Model::bins);
+        for (uint32_t bin = 0; bin < SwiftF0Model::bins; ++bin) {
+            centres[bin] = static_cast<double>(SwiftF0Model::bin_frequency(bin));
+        }
+        run(std::move(source), std::move(centres));
+    }
+
+    void load_model(const PitchAnalyzerConfig& config)
+    {
+        if (config.stream) {
+            auto source = read_pitch_export(config.weights_path, *config.stream, config.scores_are_probabilities);
+            std::vector<double> centres(source.width > 1 ? source.width : 0);
+            for (size_t bin = 0; bin < centres.size(); ++bin) {
+                const double along = static_cast<double>(bin) / static_cast<double>(centres.size() - 1);
+                centres[bin] = static_cast<double>(static_cast<float>(config.lowest_score * std::pow(config.highest_score / config.lowest_score, along)));
+            }
+            run(std::move(source), std::move(centres));
+        } else {
+            run_swiftf0(read_weight_file(config.weights_path, "PitchAnalyzer"));
+        }
+        m_loaded = named_by(config);
+    }
+
+    /** The config, once it is checked and the model it names is the one in use. */
+    const PitchAnalyzerConfig& follow_config()
+    {
+        const auto& config = this->template config<PitchAnalyzerConfig>();
+        this->require(diagnose(config), "PitchAnalyzer");
+        if (!m_loaded) {
+            refuse_stream(config);
+        } else if (*m_loaded != named_by(config)) {
+            load_model(config);
+            reset();
+        }
+        if (m_centres.empty()) {
+            this->require(config.candidates > 1 ? "the model gives one frequency and no scores to find candidates in" : "", "PitchAnalyzer");
+        } else {
+            const bool any = std::ranges::any_of(m_centres, [&](double centre) { return inside(config, centre); });
+            this->require(any ? std::string {} : nothing_between(config), "PitchAnalyzer");
+        }
+        return config;
+    }
+
+    static size_t hop_of(const PitchAnalyzerConfig& config)
+    {
+        return config.stream ? config.stream->hop_size : SwiftF0Model::hop;
+    }
+
     void hear(std::span<const float> samples)
     {
         m_heard.insert(m_heard.end(), samples.begin(), samples.end());
     }
 
     /** Drops the audio no frame still to come can read. */
-    void forget()
+    void forget(const PitchAnalyzerConfig& config)
     {
-        constexpr size_t behind = 1056 + SwiftF0Model::hop;
-        const size_t next = this->model().next_frame() * SwiftF0Model::hop;
+        constexpr double refined_seconds = 0.066;
+        const size_t hop = hop_of(config);
+        const size_t behind = static_cast<size_t>(std::ceil(refined_seconds * config.sample_rate)) + hop;
+        const size_t next = this->model().next_result() * hop;
         const size_t keep = next > behind ? next - behind : 0;
         if (keep > m_heard_start) {
             const size_t drop = std::min(keep - m_heard_start, m_heard.size());
@@ -442,7 +552,7 @@ private:
             return estimate;
         }
         return static_cast<float>(Kinesis::Discrete::refine_fundamental(m_heard, position - m_heard_start,
-            estimate, SwiftF0Model::sample_rate, 8, 60.0, config.refine_periods));
+            estimate, config.sample_rate, 8, 60.0, config.refine_periods));
     }
 
     /** Everything read from the audio rather than from the network. */
@@ -466,8 +576,8 @@ private:
         if (config.harmonics == 0) {
             return;
         }
-        constexpr double rate = SwiftF0Model::sample_rate;
-        constexpr double longest = 2048.0;
+        const double rate = config.sample_rate;
+        const double longest = std::max(2.0, std::round(0.128 * rate));
 
         analysis.harmonic_amplitudes.assign(analysis.frequencies.size() * config.harmonics, 0.0F);
         std::vector<double> window;
@@ -513,7 +623,8 @@ private:
                 const float along = now.position == before.position
                     ? 1.0F
                     : static_cast<float>(at - before.position) / static_cast<float>(now.position - before.position);
-                const float estimate = before.frequency * std::pow(now.frequency / before.frequency, along);
+                const bool both = before.frequency > 0.0F && now.frequency > 0.0F;
+                const float estimate = both ? before.frequency * std::pow(now.frequency / before.frequency, along) : now.frequency;
                 analysis.fine_positions.push_back(at);
                 analysis.fine_frequencies.push_back(refined(analysis.config, at, estimate));
                 analysis.fine_confidence.push_back(std::lerp(before.confidence, now.confidence, along));
@@ -522,38 +633,55 @@ private:
         }
     }
 
-    static bool inside(const PitchAnalyzerConfig& config, uint32_t bin)
+    static bool inside(const PitchAnalyzerConfig& config, double frequency)
     {
-        const auto frequency = static_cast<double>(SwiftF0Model::bin_frequency(bin));
         return frequency >= static_cast<float>(config.min_frequency) && frequency <= static_cast<float>(config.max_frequency);
     }
 
     /**
      * The pitch of a frame is the geometric mean of the frequencies of its highest score inside the limits and the
-     * two beside it, weighted by the softmax of the three.
+     * two beside it, weighted by the softmax of the three, or by the scores where those are probabilities.
      */
-    static PitchAnalysis decode(const PitchAnalyzerConfig& config, const std::vector<float>& results, size_t first_frame)
+    PitchAnalysis decode(const PitchAnalyzerConfig& config, const StreamedModel::Values& results, size_t first_frame) const
     {
-        constexpr size_t bins = SwiftF0Model::bins;
-        constexpr size_t width = SwiftF0Model::values_per_frame;
+        const size_t bins = m_centres.size();
+        const size_t hop = hop_of(config);
+        const bool probabilities = config.stream && config.scores_are_probabilities;
 
-        std::array<bool, bins> allowed {};
-        std::array<double, bins> logs {};
-        for (uint32_t bin = 0; bin < bins; ++bin) {
-            allowed[bin] = inside(config, bin);
-            logs[bin] = std::log(static_cast<double>(SwiftF0Model::bin_frequency(bin)));
+        std::vector<uint8_t> allowed(bins);
+        std::vector<double> logs(bins);
+        for (size_t bin = 0; bin < bins; ++bin) {
+            allowed[bin] = inside(config, m_centres[bin]) ? 1 : 0;
+            logs[bin] = std::log(m_centres[bin]);
         }
+        /** How strong a score is beside another, which is the stronger one. */
+        const auto beside = [probabilities](float score, float strongest) {
+            if (!probabilities) {
+                return std::exp(static_cast<double>(score) - static_cast<double>(strongest));
+            }
+            return strongest > 0.0F ? std::max(0.0, static_cast<double>(score) / static_cast<double>(strongest)) : 1.0;
+        };
 
         PitchAnalysis analysis;
         analysis.config = config;
-        const size_t frames = results.size() / width;
+        const auto& confidence = results[1];
+        const size_t frames = confidence.size();
         analysis.frequencies.reserve(frames);
         analysis.network_frequencies.reserve(frames);
         analysis.confidence.reserve(frames);
         analysis.positions.reserve(frames);
 
         for (size_t t = 0; t < frames; ++t) {
-            const float* scores = results.data() + t * width;
+            analysis.positions.push_back((first_frame + t) * hop);
+            if (bins == 0) {
+                const float frequency = results[0][t];
+                const bool pitched = std::isfinite(frequency) && frequency > 0.0F;
+                analysis.network_frequencies.push_back(pitched ? frequency : 0.0F);
+                analysis.frequencies.push_back(analysis.network_frequencies.back());
+                analysis.confidence.push_back(pitched && inside(config, static_cast<double>(frequency)) ? confidence[t] : 0.0F);
+                continue;
+            }
+            const float* scores = results[0].data() + t * bins;
             size_t overall = 0;
             size_t best = bins;
             for (size_t bin = 0; bin < bins; ++bin) {
@@ -574,7 +702,7 @@ private:
                     if (!allowed[bin]) {
                         continue;
                     }
-                    const double weight = std::exp(static_cast<double>(scores[bin]) - static_cast<double>(scores[centre]));
+                    const double weight = beside(scores[bin], scores[centre]);
                     weight_sum += weight;
                     log_sum += weight * logs[bin];
                 }
@@ -598,12 +726,11 @@ private:
                 for (uint32_t k = 0; k < config.candidates; ++k) {
                     const bool present = k < peaks.size();
                     analysis.candidate_frequencies.push_back(present ? around(peaks[k]) : 0.0F);
-                    analysis.candidate_strengths.push_back(present ? std::exp(scores[peaks[k]] - scores[best]) : 0.0F);
+                    analysis.candidate_strengths.push_back(present ? static_cast<float>(probabilities ? beside(scores[peaks[k]], scores[best]) : std::exp(scores[peaks[k]] - scores[best])) : 0.0F);
                 }
             }
 
-            analysis.confidence.push_back(allowed[overall] ? scores[bins] : 0.0F);
-            analysis.positions.push_back((first_frame + t) * SwiftF0Model::hop);
+            analysis.confidence.push_back(allowed[overall] ? confidence[t] : 0.0F);
         }
         return analysis;
     }
@@ -614,6 +741,9 @@ private:
         float confidence { 0.0F };
     };
 
+    /** The frequency each score stands for. Empty for a model that gives a frequency. */
+    std::vector<double> m_centres;
+    std::optional<Loaded> m_loaded;
     std::optional<Frame> m_last;
     std::optional<Outstanding> m_outstanding;
     std::vector<double> m_heard;

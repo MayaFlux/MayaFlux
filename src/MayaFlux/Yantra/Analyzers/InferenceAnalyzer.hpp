@@ -36,8 +36,8 @@ namespace MayaFlux::Yantra {
  *                  .build();
  * ```
  *
- * @tparam Model Constructible from a TensorSet and a recording, with a static diagnose(TensorSet) that
- * returns the reason a set is unusable.
+ * @tparam Model What runs. For adopt, load and follow it is constructible from a TensorSet and a recording and has a
+ * static diagnose(TensorSet) that returns the reason a set is unusable. Any other is given to make_with.
  */
 template <typename Model, ComputeData InputType, ComputeData OutputType>
 class InferenceAnalyzer : public Analyzer<InputType, OutputType> {
@@ -89,7 +89,16 @@ protected:
     void adopt(const Kakshya::TensorSet& weights, std::string_view analyzer)
     {
         require(Model::diagnose(weights), analyzer);
-        m_weights = std::make_shared<const Kakshya::TensorSet>(weights);
+        make_with([held = std::make_shared<const Kakshya::TensorSet>(weights)](std::shared_ptr<GpuDispatchRecorder> recording) {
+            return std::make_unique<Model>(*held, std::move(recording));
+        });
+    }
+
+    /** @brief Create the network this way on its next use, dropping any made before. */
+    void make_with(std::function<std::unique_ptr<Model>(std::shared_ptr<GpuDispatchRecorder>)> make)
+    {
+        m_make = std::move(make);
+        m_model.reset();
     }
 
     /**
@@ -101,7 +110,6 @@ protected:
     {
         adopt(read_weight_file(path, analyzer), analyzer);
         m_loaded_path = path;
-        m_model.reset();
     }
 
     /**
@@ -120,7 +128,7 @@ protected:
     Model& model() const
     {
         if (!m_model) {
-            m_model = std::make_unique<Model>(*m_weights, m_recording);
+            m_model = m_make(m_recording);
         }
         return *m_model;
     }
@@ -137,11 +145,11 @@ protected:
         return { data_span[0].begin(), data_span[0].end() };
     }
 
-    std::shared_ptr<const Kakshya::TensorSet> m_weights;
     std::shared_ptr<GpuDispatchRecorder> m_recording;
     mutable std::unique_ptr<Model> m_model;
 
 private:
+    std::function<std::unique_ptr<Model>(std::shared_ptr<GpuDispatchRecorder>)> m_make;
     std::string m_loaded_path;
 };
 

@@ -192,6 +192,33 @@ Nothing runs before a result is asked for. Reading the values does that and wait
 
  Axes of 1 may be missing, so a plain list of samples fits a model that takes `[1, 1, samples]`; any other shape than the model's is refused. Each run starts from zero state.
 
+**As pitch or voice activity.** `PitchAnalyzer`, `VadAnalyzer` and `SpeechSegmenter` run a model of yours in place of their own. Name the file and say how it reads sound, with the settings of [a stream](#parts-of-any-size):
+
+```cpp
+VadAnalyzerConfig voice;
+voice.weights_path = "my_vad.pt2";
+voice.sample_rate = 8000;
+voice.stream = InferenceGraph::Stream { .hop_size = 160, .after = 400 };
+StandardVadAnalyzer hears(voice);
+
+PitchAnalyzerConfig pitch;
+pitch.weights_path = "my_pitch.pt2";
+pitch.stream = InferenceGraph::Stream { .hop_size = 256, .after = 256, .context = 11 };
+pitch.lowest_score = 46.875;
+pitch.highest_score = 2093.75;
+StandardPitchAnalyzer sings(pitch);
+```
+
+What follows the model is the same: refinement, harmonics and candidates, `submit` and `collect`, `record`, and a place in a grammar. The model takes one channel, and each output has to grow with the sound:
+
+| Analyzer | First output, for each result | Second output |
+|---|---|---|
+| `VadAnalyzer`, `SpeechSegmenter` | One probability | Not read |
+| `PitchAnalyzer` | A row of scores, from `lowest_score` to `highest_score` Hz and evenly spaced in pitch. Without a second output, the strongest after a softmax is the confidence. Set `scores_are_probabilities` when the model ends in a softmax or a sigmoid | One confidence, or none |
+| `PitchAnalyzer` | One frequency in Hz | One confidence |
+
+State is carried from run to run, or starts from zero on each when the stream has context. No file says what sample rate a model was trained at, so `sample_rate` is yours to state: a wrong one shifts every pitch without an error. `min_frequency` and `max_frequency` still apply, so widen them for a model that hears further than their defaults.
+
 `add_model_operations(registry)` lists it with the library's own models, so a view that offers operations offers it too. Its one setting is `model_path`, and naming another file loads that model on the next run.
 
 **Without leaving the device.** Give the output of one context to the next. Both go to the device together, in one submission:

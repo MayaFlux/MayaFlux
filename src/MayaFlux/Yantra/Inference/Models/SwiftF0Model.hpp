@@ -2,6 +2,7 @@
 
 #include "MayaFlux/Kakshya/NDData/Tensor.hpp"
 #include "MayaFlux/Yantra/Executors/GpuResourceManager.hpp"
+#include "MayaFlux/Yantra/Inference/InferenceGraph.hpp"
 
 /**
  * @file SwiftF0Model.hpp
@@ -55,6 +56,16 @@ public:
      * @return Empty when usable, otherwise the first missing tensor or shape mismatch.
      */
     [[nodiscard]] static std::string diagnose(const Kakshya::TensorSet& weights);
+
+    /**
+     * @brief The model as a graph that holds its weights, with its stream declared.
+     *
+     * Its outputs are the scores, bins for each frame, and the confidence.
+     *
+     * @param weights A set that diagnose accepts.
+     * @throws std::invalid_argument When diagnose rejects the set, or a tensor cannot become float32.
+     */
+    [[nodiscard]] static InferenceGraph graph(const Kakshya::TensorSet& weights);
 
     /**
      * @brief Upload the weights and prepare the GPU resources.

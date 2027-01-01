@@ -1,9 +1,7 @@
 #include "SileroVadModel.hpp"
 
-#include "ModelRun.hpp"
-
 #include "MayaFlux/Journal/Archivist.hpp"
-#include "MayaFlux/Yantra/Executors/InferenceExecutionContext.hpp"
+#include "MayaFlux/Yantra/Inference/StreamedModel.hpp"
 
 namespace MayaFlux::Yantra {
 
@@ -16,9 +14,6 @@ namespace {
     /** The network over the context and any number of chunks, one row of its outputs for each chunk. */
     struct SileroGraph {
         InferenceGraph graph;
-        InferenceGraph::Value audio;
-        InferenceGraph::Value hidden;
-        InferenceGraph::Value probability;
 
         SileroGraph()
         {
@@ -34,7 +29,7 @@ namespace {
                     { from }, { taps, weight(bias, { out }) });
             };
 
-            audio = graph.input(Kakshya::TensorSpec::contiguous(Kakshya::TensorDType::of<float>(), { 0 }));
+            const Value audio = graph.input(Kakshya::TensorSpec::contiguous(Kakshya::TensorDType::of<float>(), { 0 }));
             Value value = graph.add(FrameAudio { .chunk_size = SileroVadModel::chunk_samples, .context = SileroVadModel::context_samples, .pad = k_reflect_pad }, { audio });
             value = graph.add(Conv1d { .c_in = 1, .c_out = 258, .kernel = 256, .stride = 128 }, { value }, { weight("stft_conv.weight", { 258, 1, 256 }) });
             value = graph.add(Magnitude {}, { value });
@@ -48,11 +43,11 @@ namespace {
             const auto hidden_weight = weight("lstm_cell.weight_hh", { 4 * k_hidden, k_hidden });
             const auto input_bias = weight("lstm_cell.bias_ih", { 4 * k_hidden });
             const auto hidden_bias = weight("lstm_cell.bias_hh", { 4 * k_hidden });
-            hidden = graph.add(Lstm { .hidden = k_hidden }, { value },
+            const Value hidden = graph.add(Lstm { .hidden = k_hidden }, { value },
                 { input_weight, hidden_weight, input_bias, hidden_bias }, { graph.state({ 2, k_hidden }) });
 
             const auto head = weight("final_conv.weight", { 1, k_hidden, 1 });
-            probability = graph.add(Conv1d { .c_in = k_hidden, .c_out = 1, .kernel = 1, .relu_input = true, .activation = Activation::Sigmoid },
+            const Value probability = graph.add(Conv1d { .c_in = k_hidden, .c_out = 1, .kernel = 1, .relu_input = true, .activation = Activation::Sigmoid },
                 { graph.add(Reshape { { 0, k_hidden, 1 } }, { hidden }) }, { head, weight("final_conv.bias", { 1 }) });
             graph.keep(hidden);
             graph.output(probability);
@@ -61,81 +56,37 @@ namespace {
         }
     };
 
-    const SileroGraph& silero_graph()
-    {
-        static const SileroGraph graph;
-        return graph;
-    }
-
 }
 
 struct SileroVadModel::Impl {
-    ModelRun outstanding;
-    InferenceExecutionContext context;
-    size_t pending { 0 };
-    size_t resident { 0 };
-    bool keep_hidden { false };
+    StreamedModel model;
     std::vector<float> kept_hidden;
 
-    Impl(const Kakshya::TensorSet& weights, std::shared_ptr<GpuDispatchRecorder> shared)
-        : outstanding("SileroVadModel")
-        , context(silero_graph().graph, weights, std::move(shared))
+    Impl(const StreamSource& source, std::shared_ptr<GpuDispatchRecorder> shared)
+        : model(source, std::move(shared))
     {
+        model.read_first(1);
     }
 
-    [[nodiscard]] SharedSlot buffer(InferenceGraph::Value value)
+    /** The probabilities, once the recurrent output that came with them is kept. */
+    [[nodiscard]] std::vector<float> taken(StreamedModel::Values values)
     {
-        if (!context.slot(value)) {
-            context.prepare();
+        if (values.size() > 1) {
+            kept_hidden.insert(kept_hidden.end(), values[1].begin(), values[1].end());
         }
-        return context.slot(value);
-    }
-
-    [[nodiscard]] std::vector<float> read_back()
-    {
-        auto probabilities = context.read(silero_graph().probability);
-        if (keep_hidden) {
-            const auto hidden = context.read(silero_graph().hidden);
-            kept_hidden.insert(kept_hidden.end(), hidden.begin(), hidden.end());
-        }
-        return probabilities;
-    }
-
-    /** Records the next chunks that are complete, and gives how many. */
-    size_t advance(std::span<const float> samples)
-    {
-        const size_t chunks = context.advance(samples);
-        if (chunks > 0) {
-            context.record();
-            resident = chunks;
-        }
-        pending += samples.size();
-        pending -= chunks * chunk_samples;
-        return chunks;
-    }
-
-    [[nodiscard]] std::vector<float> run_all(std::span<const float> samples)
-    {
-        std::vector<float> probabilities;
-        for (size_t chunks = advance(samples); chunks > 0; chunks = advance({})) {
-            const auto part = read_back();
-            probabilities.insert(probabilities.end(), part.begin(), part.end());
-        }
-        return probabilities;
-    }
-
-    /** These samples and the silence that fills the last chunk of the stream with them. */
-    [[nodiscard]] std::vector<float> filled(std::span<const float> samples) const
-    {
-        std::vector<float> out(samples.begin(), samples.end());
-        out.resize(samples.size() + (chunk_samples - (pending + samples.size()) % chunk_samples) % chunk_samples, 0.0F);
-        return out;
+        return std::move(values[0]);
     }
 };
 
+const InferenceGraph& SileroVadModel::graph()
+{
+    static const SileroGraph made;
+    return made.graph;
+}
+
 std::string SileroVadModel::diagnose(const Kakshya::TensorSet& weights)
 {
-    return InferenceExecutionContext::diagnose(silero_graph().graph, weights);
+    return InferenceExecutionContext::diagnose(graph(), weights);
 }
 
 StreamFraming SileroVadModel::framing() noexcept
@@ -154,30 +105,22 @@ SileroVadModel::SileroVadModel(const Kakshya::TensorSet& weights, std::shared_pt
         error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
             std::source_location::current(), "SileroVadModel: {}", why);
     }
-    m_impl = std::make_unique<Impl>(weights, std::move(recording));
+    m_impl = std::make_unique<Impl>(StreamSource { .name = "SileroVadModel", .graph = graph(), .weights = weights,
+                                        .values = { graph().outputs().front(), graph().kept().front() } },
+        std::move(recording));
 }
 
 SileroVadModel::~SileroVadModel() = default;
 
-std::vector<float> SileroVadModel::process(std::span<const float> samples)
-{
-    m_impl->outstanding.refuse_outstanding();
-    return m_impl->run_all(samples);
-}
+std::vector<float> SileroVadModel::process(std::span<const float> samples) { return m_impl->taken(m_impl->model.process(samples)); }
 
-SharedSlot SileroVadModel::probability_buffer()
-{
-    return m_impl->buffer(silero_graph().probability);
-}
+SharedSlot SileroVadModel::probability_buffer() { return m_impl->model.buffer(0); }
 
-SharedSlot SileroVadModel::hidden_buffer()
-{
-    return m_impl->buffer(silero_graph().hidden);
-}
+SharedSlot SileroVadModel::hidden_buffer() { return m_impl->model.buffer(1); }
 
 void SileroVadModel::keep_hidden(bool keep)
 {
-    m_impl->keep_hidden = keep;
+    m_impl->model.read_first(keep ? 2 : 1);
     if (!keep) {
         m_impl->kept_hidden.clear();
     }
@@ -190,56 +133,29 @@ std::vector<float> SileroVadModel::take_hidden()
 
 bool SileroVadModel::submit(std::span<const float> samples, bool flush_tail)
 {
-    if (m_impl->outstanding.busy()) {
-        return false;
-    }
-    m_impl->outstanding.submit(m_impl->context, flush_tail ? m_impl->advance(m_impl->filled(samples)) : m_impl->advance(samples));
-    return true;
+    return flush_tail ? m_impl->model.submit(m_impl->model.filled(samples)) : m_impl->model.submit(samples);
 }
 
-bool SileroVadModel::ready() const
-{
-    return m_impl->outstanding.ready();
-}
+bool SileroVadModel::ready() const { return m_impl->model.ready(); }
 
 std::optional<std::vector<float>> SileroVadModel::collect()
 {
-    const auto chunks = m_impl->outstanding.take();
-    if (!chunks) {
-        return std::nullopt;
-    }
-    return *chunks > 0 ? m_impl->read_back() : std::vector<float> {};
+    auto values = m_impl->model.collect();
+    return values ? std::optional(m_impl->taken(std::move(*values))) : std::nullopt;
 }
 
-size_t SileroVadModel::record(std::span<const float> samples)
-{
-    m_impl->outstanding.refuse_outstanding();
-    return m_impl->advance(samples);
-}
+size_t SileroVadModel::record(std::span<const float> samples) { return m_impl->model.record(samples); }
 
-size_t SileroVadModel::resident_count() const noexcept
-{
-    return m_impl->resident;
-}
+size_t SileroVadModel::resident_count() const noexcept { return m_impl->model.resident_count(); }
 
-std::vector<float> SileroVadModel::flush()
-{
-    m_impl->outstanding.refuse_outstanding();
-    return m_impl->run_all(m_impl->filled({}));
-}
+std::vector<float> SileroVadModel::flush() { return process(m_impl->model.filled({})); }
 
 void SileroVadModel::reset()
 {
-    m_impl->outstanding.discard();
-    m_impl->pending = 0;
-    m_impl->context.reset_state();
-    m_impl->resident = 0;
+    m_impl->model.reset();
     m_impl->kept_hidden.clear();
 }
 
-size_t SileroVadModel::pending() const noexcept
-{
-    return m_impl->pending;
-}
+size_t SileroVadModel::pending() const noexcept { return m_impl->model.pending(); }
 
 } // namespace MayaFlux::Yantra
