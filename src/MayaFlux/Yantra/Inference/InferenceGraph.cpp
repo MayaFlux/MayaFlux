@@ -821,6 +821,181 @@ namespace {
         size_t m_most { 0 };
     };
 
+    using Steps = std::vector<InferenceGraph::Step>;
+    using Home = InferencePlan::Home;
+
+    /** A Reshape records nothing: its value lies where its input does. */
+    [[nodiscard]] bool is_view(const InferenceGraph::Step& step) { return std::holds_alternative<Reshape>(step.layer); }
+
+    [[nodiscard]] std::vector<uint32_t> counted_from_zero(size_t count)
+    {
+        std::vector<uint32_t> out(count);
+        std::iota(out.begin(), out.end(), 0U);
+        return out;
+    }
+
+    /**
+     * For each step the earlier ones it waits for: what makes its inputs, what last touched its state, and, where it
+     * changes its input in place, what else reads that.
+     */
+    [[nodiscard]] std::vector<std::vector<uint32_t>> needed_before(const Steps& steps, const InferencePlan& plan)
+    {
+        std::vector<std::vector<uint32_t>> after(steps.size());
+        std::map<uint32_t, uint32_t> maker;
+        std::map<uint32_t, uint32_t> touched;
+        std::map<uint32_t, std::vector<uint32_t>> readers;
+        for (uint32_t i = 0; i < steps.size(); ++i) {
+            const auto& step = steps[i];
+            for (const auto value : step.from) {
+                if (const auto made = maker.find(value.index); made != maker.end()) {
+                    after[i].push_back(made->second);
+                }
+            }
+            for (const auto state : step.states) {
+                if (const auto before = touched.find(state.index); before != touched.end()) {
+                    after[i].push_back(before->second);
+                }
+                touched[state.index] = i;
+            }
+            if (works_in_place(step.layer)) {
+                const auto& others = readers[plan.places[step.from.front().index].root];
+                after[i].insert(after[i].end(), others.begin(), others.end());
+            }
+            maker[step.result.index] = i;
+            if (!is_view(step)) {
+                for (const auto value : step.from) {
+                    readers[plan.places[value.index].root].push_back(i);
+                }
+            }
+        }
+        return after;
+    }
+
+    /** The first group each step can be in. */
+    [[nodiscard]] std::vector<uint32_t> as_soon_as_possible(const Steps& steps, const std::vector<std::vector<uint32_t>>& after)
+    {
+        std::vector<uint32_t> group(steps.size(), 0);
+        for (size_t i = 0; i < steps.size(); ++i) {
+            for (const uint32_t before : after[i]) {
+                group[i] = std::max(group[i], group[before] + (is_view(steps[before]) ? 0U : 1U));
+            }
+        }
+        return group;
+    }
+
+    /** The last group each step can be in with no more of them, so that few values wait to be read. */
+    [[nodiscard]] std::vector<uint32_t> as_late_as_possible(const Steps& steps, const std::vector<std::vector<uint32_t>>& after)
+    {
+        auto group = as_soon_as_possible(steps, after);
+        const uint32_t last = group.empty() ? 0U : std::ranges::max(group);
+        std::ranges::fill(group, last);
+        for (size_t i = steps.size(); i-- > 0;) {
+            for (const uint32_t before : after[i]) {
+                group[before] = std::min(group[before], group[i] - (is_view(steps[before]) ? 0U : 1U));
+            }
+        }
+        return group;
+    }
+
+    /** The steps in the order they were added, a new group wherever one waits for another of its own. */
+    [[nodiscard]] std::vector<uint32_t> in_step(const Steps& steps, const std::vector<std::vector<uint32_t>>& after)
+    {
+        std::vector<uint32_t> group(steps.size(), 0);
+        uint32_t now = 0;
+        for (size_t i = 0; i < steps.size(); ++i) {
+            for (const uint32_t before : after[i]) {
+                now = std::max(now, group[before] + (is_view(steps[before]) ? 0U : 1U));
+            }
+            group[i] = now;
+        }
+        return group;
+    }
+
+    /**
+     * Places for every value when the steps run in these groups. What a group reads and writes stays apart from what
+     * its other steps write: a result takes the memory of an input only where no other step of the group reads that.
+     */
+    [[nodiscard]] InferencePlan lay_out(const Steps& steps, const InferencePlan& shapes, const std::vector<size_t>& work, const std::vector<uint32_t>& groups)
+    {
+        InferencePlan plan = shapes;
+        plan.order = counted_from_zero(steps.size());
+        std::ranges::stable_sort(plan.order, {}, [&](uint32_t step) { return groups[step]; });
+        const auto root_of = [&](InferenceGraph::Value value) { return shapes.places[value.index].root; };
+
+        std::vector<uint32_t> last(shapes.places.size(), 0);
+        for (size_t i = 0; i < steps.size(); ++i) {
+            plan.steps[i].group = groups[i];
+            last[root_of(steps[i].result)] = std::max(last[root_of(steps[i].result)], groups[i]);
+            for (const auto value : steps[i].from) {
+                last[root_of(value)] = std::max(last[root_of(value)], groups[i]);
+            }
+        }
+
+        Scratch scratch;
+        for (size_t begin = 0, end = 0; begin < plan.order.size(); begin = end) {
+            const uint32_t group = groups[plan.order[begin]];
+            while (end < plan.order.size() && groups[plan.order[end]] == group) {
+                ++end;
+            }
+            const auto together = std::span(plan.order).subspan(begin, end - begin);
+
+            std::vector<uint32_t> ending;
+            std::map<uint32_t, uint32_t> readers;
+            for (const uint32_t i : together) {
+                std::vector<uint32_t> read;
+                for (const auto value : steps[i].from) {
+                    const uint32_t root = root_of(value);
+                    if (shapes.places[root].home == Home::Scratch && last[root] == group && std::ranges::find(ending, root) == ending.end()) {
+                        ending.push_back(root);
+                    }
+                    if (!is_view(steps[i]) && std::ranges::find(read, root) == read.end()) {
+                        read.push_back(root);
+                        ++readers[root];
+                    }
+                }
+            }
+
+            std::vector<size_t> worked;
+            for (const uint32_t i : together) {
+                const auto& step = steps[i];
+                const uint32_t result = step.result.index;
+                auto& place = plan.places[result];
+                if (place.root == result) {
+                    const bool in_place = works_in_place(step.layer);
+                    const uint32_t first = step.from.empty() ? result : root_of(step.from.front());
+                    const bool reads_one = std::ranges::count_if(step.from, [&](auto value) { return root_of(value) == first; }) == 1;
+                    const auto room = std::ranges::find_if(ending, [&](uint32_t root) {
+                        const bool reads = std::ranges::any_of(step.from, [&](auto value) { return root_of(value) == root; });
+                        return reads && readers[root] == 1
+                            && (in_place ? reads_one && root == first : shapes.values[root].element_count() == shapes.values[result].element_count());
+                    });
+                    const bool over = (in_place || overwrites(step.layer)) && place.home == Home::Scratch && room != ending.end();
+                    if (over) {
+                        place.offset = plan.places[*room].offset;
+                        ending.erase(room);
+                    } else if (place.home == Home::Scratch) {
+                        place.offset = scratch.take(*shapes.values[result].element_count());
+                    }
+                    plan.steps[i].copies_input = in_place && !over;
+                    if (last[result] == group && place.home == Home::Scratch) {
+                        ending.push_back(result);
+                    }
+                }
+                if (work[i] > 0) {
+                    plan.steps[i].work = worked.emplace_back(scratch.take(work[i]));
+                }
+            }
+            for (const size_t offset : worked) {
+                scratch.give_back(offset);
+            }
+            for (const uint32_t root : ending) {
+                scratch.give_back(plan.places[root].offset);
+            }
+        }
+        plan.scratch = scratch.most();
+        return plan;
+    }
+
 }
 
 TensorSpec with_roles_of(const TensorSpec& of, std::vector<uint64_t> shape)
@@ -1088,7 +1263,6 @@ std::expected<InferencePlan, std::string> InferenceGraph::plan(std::span<const T
     }
 
     std::vector<size_t> work(m_steps.size(), 0);
-    std::vector<size_t> last(m_values, 0);
     for (size_t i = 0; i < m_steps.size(); ++i) {
         const auto& step = m_steps[i];
         const auto refuse_step = [&](std::string_view why) {
@@ -1137,10 +1311,6 @@ std::expected<InferencePlan, std::string> InferenceGraph::plan(std::span<const T
         if (std::holds_alternative<Reshape>(step.layer)) {
             place = plan.places[step.from.front().index];
         }
-        last[place.root] = i;
-        for (const Value value : step.from) {
-            last[plan.places[value.index].root] = i;
-        }
     }
 
     for (const auto& list : { m_kept, m_outputs }) {
@@ -1152,51 +1322,25 @@ std::expected<InferencePlan, std::string> InferenceGraph::plan(std::span<const T
         }
     }
 
-    Scratch scratch;
-    for (size_t i = 0; i < m_steps.size(); ++i) {
-        const auto& step = m_steps[i];
-        const uint32_t result = step.result.index;
-        auto& place = plan.places[result];
-
-        std::vector<uint32_t> ending;
-        for (const Value value : step.from) {
-            const uint32_t root = plan.places[value.index].root;
-            if (plan.places[root].home == InferencePlan::Home::Scratch && last[root] == i && std::ranges::find(ending, root) == ending.end()) {
-                ending.push_back(root);
+    const auto after = needed_before(m_steps, plan);
+    auto groups = counted_from_zero(m_steps.size());
+    auto best = lay_out(m_steps, plan, work, groups);
+    const auto most = static_cast<double>(best.scratch) * m_concurrency_memory;
+    if (m_concurrency_memory >= 1.0F) {
+        size_t fewest = m_steps.size();
+        for (auto& candidate : { as_late_as_possible(m_steps, after), as_soon_as_possible(m_steps, after), in_step(m_steps, after) }) {
+            const size_t count = candidate.empty() ? 0 : std::ranges::max(candidate) + size_t { 1 };
+            if (count >= fewest) {
+                continue;
             }
-        }
-
-        if (place.root == result) {
-            const bool in_place = works_in_place(step.layer);
-            const bool reads_one = std::ranges::count_if(step.from, [&](Value value) {
-                return plan.places[value.index].root == plan.places[step.from.front().index].root;
-            }) == 1;
-            const auto room = std::ranges::find_if(ending, [&](uint32_t root) {
-                return in_place ? reads_one && root == plan.places[step.from.front().index].root
-                                : plan.values[root].element_count() == plan.values[result].element_count();
-            });
-            const bool over = (in_place || overwrites(step.layer)) && place.home == InferencePlan::Home::Scratch && room != ending.end();
-            if (over) {
-                place.offset = plan.places[*room].offset;
-                ending.erase(room);
-            } else if (place.home == InferencePlan::Home::Scratch) {
-                place.offset = scratch.take(*plan.values[result].element_count());
+            auto laid = lay_out(m_steps, plan, work, candidate);
+            if (static_cast<double>(laid.scratch) <= most) {
+                best = std::move(laid);
+                fewest = count;
             }
-            plan.steps[i].copies_input = in_place && !over;
-            if (last[result] == i && place.home == InferencePlan::Home::Scratch) {
-                ending.push_back(result);
-            }
-        }
-
-        if (work[i] > 0) {
-            plan.steps[i].work = scratch.take(work[i]);
-            scratch.give_back(*plan.steps[i].work);
-        }
-        for (const uint32_t root : ending) {
-            scratch.give_back(plan.places[root].offset);
         }
     }
-    plan.scratch = scratch.most();
+    plan = std::move(best);
 
     for (auto& place : plan.places) {
         const auto& root = plan.places[place.root];

@@ -386,6 +386,8 @@ if (!plan) {
 
 A plan also places every intermediate in one buffer, over the memory of those no later step reads, so a deep model needs the memory of its widest moment and not of all its layers.
 
+Steps that need nothing of each other run at the same time on the device, such as the branches of a block or the repeats of a batch. That takes more memory than one step after another, and a plan stops at 1.25 times as much. `graph.memory_for_concurrency(3.0F)` allows more before you make the context, and `0` runs every step by itself.
+
 ---
 
 ### State

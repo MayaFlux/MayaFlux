@@ -71,6 +71,29 @@ namespace {
         GpuDispatchCore& m_context;
     };
 
+    /**
+     * Puts the stages of steps that run at the same time into one list: the first of each step beside one another, then
+     * the second of each, where stages that are concurrent already count as one.
+     */
+    void run_together(std::vector<std::vector<DependencyStage>>& steps, std::vector<DependencyStage>& out)
+    {
+        std::vector<size_t> next(steps.size(), 0);
+        for (bool more = true; more;) {
+            more = false;
+            bool first = true;
+            for (size_t step = 0; step < steps.size(); ++step) {
+                auto& stages = steps[step];
+                for (bool begins = true; next[step] < stages.size() && (begins || stages[next[step]].concurrent); begins = false) {
+                    auto& stage = stages[next[step]++];
+                    stage.concurrent = !first;
+                    first = false;
+                    out.push_back(std::move(stage));
+                }
+                more = more || next[step] < stages.size();
+            }
+        }
+    }
+
     /** The stages of one step, given where everything it reads and writes lies. */
     struct StepStages {
         std::vector<DependencyStage>& out;
@@ -330,6 +353,9 @@ namespace {
             }
             auto stages = layer.stages({ .inputs = inputs, .input_addresses = read, .weight_addresses = weights,
                 .state_addresses = states, .numbers = numbers, .result = result, .result_address = to });
+            if (!stages.empty()) {
+                stages.front().concurrent = false;
+            }
             all(std::move(stages));
         }
 
@@ -897,10 +923,16 @@ void InferenceExecutionContext::record()
 {
     plan_run();
     std::vector<DependencyStage> stages;
-    for (size_t i = 0; i < m_graph.steps().size(); ++i) {
+    std::vector<std::vector<DependencyStage>> group;
+    for (size_t at = 0; at < m_plan->order.size(); ++at) {
+        const uint32_t i = m_plan->order[at];
+        if (at > 0 && m_plan->steps[m_plan->order[at - 1]].group != m_plan->steps[i].group) {
+            run_together(group, stages);
+            group.clear();
+        }
         const auto& step = m_graph.steps()[i];
         const auto& planned = m_plan->steps[i];
-        StepStages make { .out = stages, .inputs = {}, .from = {}, .weights = {}, .states = {}, .numbers = {},
+        StepStages make { .out = group.emplace_back(), .inputs = {}, .from = {}, .weights = {}, .states = {}, .numbers = {},
             .result = m_plan->values[step.result.index], .to = value_address(step.result.index),
             .work = planned.work ? shared_buffer_address(ScratchSet, 0) + bytes(*planned.work) : 0,
             .copies_input = planned.copies_input };
@@ -919,6 +951,7 @@ void InferenceExecutionContext::record()
         }
         std::visit(make, step.layer);
     }
+    run_together(group, stages);
     record_piece([&](GpuDispatchRecorder::Piece& piece) {
         for (const auto state : m_graph.fresh_states()) {
             fill_shared(StateSet, state.index, 0U);

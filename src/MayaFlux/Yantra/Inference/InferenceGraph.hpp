@@ -69,11 +69,14 @@ struct InferencePlan {
         std::optional<size_t> work;
         /** The step works in place, so its first input is copied to the result first. */
         bool copies_input { false };
+        /** Steps with the same number need nothing of each other and run at the same time. */
+        uint32_t group {};
     };
 
     std::vector<Kakshya::TensorSpec> values; ///< Layout of each value, by its index
     std::vector<Place> places; ///< Place of each value, by its index
     std::vector<Step> steps; ///< One for each step of the graph
+    std::vector<uint32_t> order; ///< The steps in the order they run, group after group
     size_t scratch {}; ///< Floats the scratch buffer needs
 };
 
@@ -186,7 +189,7 @@ public:
     struct Custom {
         /** The layout of the result for these inputs, or why they cannot be taken. It is the same whatever the numbers are. */
         std::function<std::expected<Kakshya::TensorSpec, std::string>(std::span<const Kakshya::TensorSpec>)> shape;
-        /** The stages that write the result. They read the inputs and never write them, but for the first of a step that is in_place. */
+        /** The stages that write the result. They may run beside those of steps that share nothing with this one, so they touch only what the call names. They read the inputs and never write them, but for the first of a step that is in_place. */
         std::function<std::vector<DependencyStage>(const CustomCall&)> stages;
         /**
          * The stages change the first input where it lies, to a result of as many elements. They find its values at
@@ -340,6 +343,16 @@ public:
     void release_values();
 
     /**
+     * @brief How much more scratch memory a plan may take to run steps at the same time.
+     *
+     * Steps that need nothing of each other run together where their values do not share
+     * memory, which takes more of it than one step after another does.
+     *
+     * @param most Times what one after another takes. 1.25 unless set. Below 1 every step runs by itself.
+     */
+    void memory_for_concurrency(float most) { m_concurrency_memory = most; }
+
+    /**
      * @brief Work out every shape and place for these inputs.
      *
      * @param inputs Layout of each input, in the order they were declared.
@@ -380,6 +393,7 @@ private:
     std::optional<StreamedInput> m_streamed;
     uint32_t m_values { 0 };
     uint32_t m_numbers { 0 };
+    float m_concurrency_memory { 1.25F };
 };
 
 } // namespace MayaFlux::Yantra
