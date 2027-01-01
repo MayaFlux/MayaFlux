@@ -30,6 +30,8 @@ const uint MAX_HIDDEN = 768u;
 const uint FLAG_BIAS = 1u;
 const uint FLAG_REVERSE = 2u;
 const uint FLAG_GRU = 4u;
+const uint FLAG_PLAIN = 8u;
+const uint FLAG_RELU = 16u;
 
 shared float h_shared[MAX_HIDDEN];
 shared float gates[4u * MAX_HIDDEN];
@@ -45,7 +47,7 @@ float squash(float v)
 }
 
 /**
- * @brief Runs an LSTM or GRU cell over whole sequences, one workgroup to a sequence.
+ * @brief Runs an LSTM, a GRU or a plain recurrent cell over whole sequences, one workgroup to a sequence.
  *
  * x is [sequences, steps, width], hs receives the hidden vector of every step
  * as [sequences, steps, hidden], and FLAG_REVERSE walks the steps from the last
@@ -54,6 +56,8 @@ float squash(float v)
  * FLAG_BIAS, a bias [gates * hidden] for each. An LSTM has the gates input,
  * forget, cell and output, and state [sequences, 2, hidden] of h then c. With
  * FLAG_GRU they are reset, update and new, and state is [sequences, 1, hidden].
+ * With FLAG_PLAIN there is one, the next state by tanh or, with FLAG_RELU, by ReLU,
+ * and state is as for a GRU.
  * state is read at the start and written at the end.
  *
  * Gate rows and hidden units are spread over the invocations, each taking
@@ -67,15 +71,17 @@ void main()
     const uint W = pc.width;
     const bool gru = (pc.flags & FLAG_GRU) != 0u;
     const bool bias = (pc.flags & FLAG_BIAS) != 0u;
-    const uint rows = (gru ? 3u : 4u) * H;
-    const uint kept = sequence * (gru ? 1u : 2u) * H;
+    const bool plain = (pc.flags & FLAG_PLAIN) != 0u;
+    const bool has_cell = !gru && !plain;
+    const uint rows = (plain ? 1u : gru ? 3u : 4u) * H;
+    const uint kept = sequence * (has_cell ? 2u : 1u) * H;
     const uint x_base = sequence * pc.steps * W;
     const uint hs_base = sequence * pc.steps * H;
 
     float cell[2] = float[2](0.0, 0.0);
     for (uint u = r; u < H; u += WORKGROUP) {
         h_shared[u] = pc.state.v[kept + u];
-        if (!gru)
+        if (has_cell)
             cell[u / WORKGROUP] = pc.state.v[kept + H + u];
     }
     barrier();
@@ -107,6 +113,8 @@ void main()
                 const float update = sigmoid(gates[H + u]);
                 const float fresh = squash(gates[2u * H + u] + reset * gates[3u * H + u]);
                 h = (1.0 - update) * fresh + update * h_shared[u];
+            } else if (plain) {
+                h = (pc.flags & FLAG_RELU) != 0u ? max(gates[u], 0.0) : squash(gates[u]);
             } else {
                 const float i_gate = sigmoid(gates[u]);
                 const float f_gate = sigmoid(gates[H + u]);
@@ -124,7 +132,7 @@ void main()
 
     for (uint u = r; u < H; u += WORKGROUP) {
         pc.state.v[kept + u] = h_shared[u];
-        if (!gru)
+        if (has_cell)
             pc.state.v[kept + H + u] = cell[u / WORKGROUP];
     }
 }

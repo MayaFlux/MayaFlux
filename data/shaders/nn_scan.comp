@@ -1,0 +1,92 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer FloatRef {
+    float v[];
+};
+
+layout(push_constant) uniform PC {
+    FloatRef src;
+    FloatRef carry;
+    FloatRef dst;
+    uint outer;
+    uint extent;
+    uint inner;
+    uint op;
+    uint phase;
+    uint reserved;
+} pc;
+
+const uint BLOCK = 256u;
+const uint PHASE_TOTALS = 0u;
+const uint PHASE_CARRY = 1u;
+const uint OP_SUM = 0u;
+const uint OP_PRODUCT = 1u;
+const uint OP_MAX = 2u;
+
+shared float s_run[BLOCK];
+
+float identity()
+{
+    return pc.op == OP_SUM ? 0.0 : (pc.op == OP_PRODUCT ? 1.0 : uintBitsToFloat(pc.op == OP_MAX ? 0xff800000u : 0x7f800000u));
+}
+
+float combine(float a, float b)
+{
+    return pc.op == OP_SUM ? a + b : (pc.op == OP_PRODUCT ? a * b : (pc.op == OP_MAX ? max(a, b) : min(a, b)));
+}
+
+/**
+ * @brief What each element of [outer, extent, inner] and all before it along extent come to.
+ *
+ * op is 0 sum, 1 product, 2 maximum, 3 minimum. A line longer than one
+ * workgroup is cut into blocks of 256 and takes three phases: 0 writes the total
+ * of every block to carry, [lines, blocks], 1 turns those into what lies ahead of
+ * each block, one invocation to a line, and 2 writes the result. A shorter line
+ * takes the last phase alone.
+ */
+void main()
+{
+    const uint lines = pc.outer * pc.inner;
+    const uint blocks = (pc.extent + BLOCK - 1u) / BLOCK;
+    const uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    const uint lane = gl_LocalInvocationID.x;
+
+    if (pc.phase == PHASE_CARRY) {
+        const uint line = group * BLOCK + lane;
+        if (line >= lines)
+            return;
+        float before = identity();
+        for (uint b = 0u; b < blocks; ++b) {
+            const float total = pc.carry.v[line * blocks + b];
+            pc.carry.v[line * blocks + b] = before;
+            before = combine(before, total);
+        }
+        return;
+    }
+
+    if (group >= lines * blocks)
+        return;
+    const uint line = group / blocks;
+    const uint block = group % blocks;
+    const uint base = (line / pc.inner) * pc.extent * pc.inner + line % pc.inner;
+    const uint at = block * BLOCK + lane;
+
+    s_run[lane] = at < pc.extent ? pc.src.v[base + at * pc.inner] : identity();
+    barrier();
+    for (uint step = 1u; step < BLOCK; step <<= 1) {
+        if ((lane & step) != 0u)
+            s_run[lane] = combine(s_run[(lane & ~(step - 1u)) - 1u], s_run[lane]);
+        barrier();
+    }
+
+    if (pc.phase == PHASE_TOTALS) {
+        if (lane == BLOCK - 1u)
+            pc.carry.v[group] = s_run[lane];
+        return;
+    }
+    if (at < pc.extent)
+        pc.dst.v[base + at * pc.inner] = blocks > 1u ? combine(pc.carry.v[group], s_run[lane]) : s_run[lane];
+}

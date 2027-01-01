@@ -465,6 +465,20 @@ struct Gru {
     bool reverse { false };
 };
 
+/**
+ * @struct Rnn
+ * @brief A plain recurrent layer over [..., steps, width], as Gru, whose next state is tanh of its input and its state weighed, and whose weights have hidden rows.
+ */
+struct Rnn {
+    uint32_t hidden {};
+    /** How wide the input is. 0 is as wide as the state. */
+    uint32_t width { 0 };
+    /** Walk from the last step to the first. Each result stays at its own step. */
+    bool reverse { false };
+    /** ReLU in place of tanh. */
+    bool relu { false };
+};
+
 /** @brief What a state holds after the steps before this one, as a value. */
 struct Recall { };
 
@@ -562,6 +576,21 @@ struct Reduce {
     float scale { 1.0F };
     bool mean { false };
 };
+
+/** @brief Elements of one block of a Scan, which one workgroup runs. */
+inline constexpr uint32_t scan_block = 256;
+
+/** @brief Each element of one axis and all before it, as their Sum, their product by Multiply, or the Max or Min of them. */
+struct Scan {
+    uint32_t axis {};
+    Portal::Graphics::KernelOp op { Portal::Graphics::KernelOp::Sum };
+};
+
+/** @brief Floats of working memory a Scan of [outer, extent, inner] needs. */
+[[nodiscard]] constexpr size_t scan_work(uint32_t outer, uint32_t extent, uint32_t inner) noexcept
+{
+    return extent <= scan_block ? 0 : static_cast<size_t>(outer) * inner * ((extent + scan_block - 1) / scan_block);
+}
 
 /** @brief The length of complex values [batch, 2 * channels, time], real parts in the first half of the channels. */
 struct Magnitude { };

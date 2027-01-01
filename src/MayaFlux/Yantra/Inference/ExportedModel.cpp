@@ -2578,6 +2578,26 @@ namespace {
             return out;
         }
 
+        /** Every element of an axis with all before it. */
+        template <Portal::Graphics::KernelOp Op>
+        void scan(const ExportedNode& node, Arguments& arguments)
+        {
+            if (node.results.size() > 1) {
+                if (is_read(node.results[1])) {
+                    throw Unsupported("where the largest or smallest so far lies is not supported");
+                }
+                unmade(node, 1);
+            }
+            const Held of = live(input(arguments, "self"));
+            arguments.ignore({ "dtype" });
+            const size_t axis = axis_of(arguments.whole("dim", 0), of.shape.size());
+            if (const auto own = own_axis(of, axis)) {
+                give(node, made(of, m_model.graph.add(Scan { .axis = narrow(*own), .op = Op }, { of.value }), of.lies));
+            } else {
+                give(node, along(of, axis, Scan { .axis = 1, .op = Op }));
+            }
+        }
+
         /** The axes an argument names, all of them when it names none, the last first. */
         [[nodiscard]] static Order axes_of(Arguments& arguments, const Held& of)
         {
@@ -3035,12 +3055,13 @@ namespace {
             return shaped(out, scores.shape);
         }
 
-        /** An LSTM or a GRU of any number of layers, one way or both. */
-        template <typename Cell>
+        /** An LSTM, a GRU or a plain recurrent network of any number of layers, one way or both. */
+        template <typename Cell, bool Rectified = false>
         void recurrent(const ExportedNode& node, Arguments& arguments)
         {
             constexpr bool is_lstm = std::same_as<Cell, Lstm>;
-            constexpr uint64_t gates = is_lstm ? 4 : 3;
+            constexpr bool is_plain = std::same_as<Cell, Rnn>;
+            constexpr uint64_t gates = is_lstm ? 4 : (is_plain ? 1 : 3);
             constexpr uint64_t kept = is_lstm ? 2 : 1;
             const Held of = live(input(arguments, "input"));
             const auto* params = arguments.as<std::vector<ExportedName>>("params");
@@ -3099,7 +3120,11 @@ namespace {
                         from.push_back(start_of(starts, index, batch, hidden));
                     }
                     states.push_back(m_model.graph.state({ batch.size, kept, hidden }, from_zero ? m_state : InferenceGraph::StateUse::Carried));
-                    both.push_back(m_model.graph.add(Cell { .hidden = narrow(hidden), .width = narrow(sizes.at(1)), .reverse = way == 1 }, std::move(from), std::move(weights), { states.back() }));
+                    Cell cell { .hidden = narrow(hidden), .width = narrow(sizes.at(1)), .reverse = way == 1 };
+                    if constexpr (is_plain) {
+                        cell.relu = Rectified;
+                    }
+                    both.push_back(m_model.graph.add(cell, std::move(from), std::move(weights), { states.back() }));
                 }
                 lies[2] = { .size = ways * hidden };
                 value = ways == 1 ? both.front() : m_model.graph.add(Concat { .axis = 2 }, both);
@@ -3335,6 +3360,10 @@ namespace {
                 { "mm.default", &T::matmul },
                 { "sum.default", &T::gather<Portal::Graphics::KernelOp::Sum> },
                 { "sum.dim_IntList", &T::gather<Portal::Graphics::KernelOp::Sum> },
+                { "cumsum.default", &T::scan<Portal::Graphics::KernelOp::Sum> },
+                { "cumprod.default", &T::scan<Portal::Graphics::KernelOp::Multiply> },
+                { "cummax.default", &T::scan<Portal::Graphics::KernelOp::Max> },
+                { "cummin.default", &T::scan<Portal::Graphics::KernelOp::Min> },
                 { "linalg_vector_norm.default", &T::length_over },
                 { "topk.default", &T::top },
                 { "argmax.default", &T::place_of_one<true> },
@@ -3400,6 +3429,8 @@ namespace {
                 { "triu.default", &T::triangle<true> },
                 { "lstm.input", &T::recurrent<Lstm> },
                 { "gru.input", &T::recurrent<Gru> },
+                { "rnn_tanh.input", &T::recurrent<Rnn> },
+                { "rnn_relu.input", &T::recurrent<Rnn, true> },
                 { "_weight_norm.default", &T::weight_norm },
             };
             return all;

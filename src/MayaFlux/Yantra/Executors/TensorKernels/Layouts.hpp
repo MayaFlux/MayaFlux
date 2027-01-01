@@ -67,6 +67,7 @@ inline constexpr const char* lookup_shader = "nn_lookup.comp.spv";
 inline constexpr const char* recurrent_shader = "nn_recurrent.comp.spv";
 inline constexpr const char* conv_transpose_shader = "nn_conv_transpose.comp.spv";
 inline constexpr const char* pad_shader = "nn_pad.comp.spv";
+inline constexpr const char* scan_shader = "nn_scan.comp.spv";
 /** Most cells top_points_stage keeps of one row. */
 inline constexpr uint32_t top_points_most = 16;
 /** Workgroup size of nn_top_points. */
@@ -324,6 +325,19 @@ struct ReducePC {
     uint32_t inner;
     uint32_t op;
     float scale;
+    uint32_t reserved;
+};
+
+/** @brief Push constants of nn_scan. */
+struct ScanPC {
+    uint64_t src;
+    uint64_t carry;
+    uint64_t dst;
+    uint32_t outer;
+    uint32_t extent;
+    uint32_t inner;
+    uint32_t op;
+    uint32_t phase;
     uint32_t reserved;
 };
 

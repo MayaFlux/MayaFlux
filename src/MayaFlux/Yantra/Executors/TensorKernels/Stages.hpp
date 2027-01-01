@@ -552,19 +552,22 @@ struct RecurrentBuffers {
 };
 
 /**
- * @brief One nn_recurrent dispatch: an LSTM or GRU over whole sequences, one workgroup to a sequence.
- * @tparam Cell Lstm or Gru.
+ * @brief One nn_recurrent dispatch: an LSTM, a GRU or a plain recurrent layer over whole sequences, one workgroup to a sequence.
+ * @tparam Cell Lstm, Gru or Rnn.
  * @param cell Its widths and direction.
  * @throws std::invalid_argument When there is no step or sequence, or the hidden width is not from 1 to recurrent_max_hidden.
  */
 template <typename Cell>
-    requires std::same_as<Cell, Lstm> || std::same_as<Cell, Gru>
+    requires std::same_as<Cell, Lstm> || std::same_as<Cell, Gru> || std::same_as<Cell, Rnn>
 [[nodiscard]] DependencyStage recurrent_stage(const Cell& cell, const RecurrentBuffers& at, uint32_t sequences, uint32_t steps)
 {
     if (sequences == 0 || sequences > max_groups_per_axis || steps == 0 || cell.hidden == 0 || cell.hidden > recurrent_max_hidden) {
         detail::refuse("A recurrent layer needs a step, a sequence and a hidden width from 1 to 768");
     }
-    const uint32_t flags = (at.b_ih != 0 && at.b_hh != 0 ? 1U : 0U) | (cell.reverse ? 2U : 0U) | (std::same_as<Cell, Gru> ? 4U : 0U);
+    uint32_t flags = (at.b_ih != 0 && at.b_hh != 0 ? 1U : 0U) | (cell.reverse ? 2U : 0U) | (std::same_as<Cell, Gru> ? 4U : 0U);
+    if constexpr (std::same_as<Cell, Rnn>) {
+        flags |= 8U | (cell.relu ? 16U : 0U);
+    }
     const RecurrentPC pc { .x = at.x, .w_ih = at.w_ih, .w_hh = at.w_hh, .b_ih = at.b_ih, .b_hh = at.b_hh, .state = at.state, .hs = at.hs,
         .steps = steps, .hidden = cell.hidden, .width = cell.width == 0 ? cell.hidden : cell.width, .flags = flags };
     return detail::make_stage(recurrent_shader, lstm_workgroup, pc, sequences);
@@ -618,6 +621,39 @@ template <typename Cell>
     const ReducePC pc { .src = src, .dst = dst, .outer = outer, .extent = extent, .inner = inner,
         .op = op == KernelOp::Sum ? 0U : (op == KernelOp::Max ? 1U : 2U), .scale = scale, .reserved = 0 };
     return detail::make_grid_stage(reduce_shader, pc, static_cast<size_t>(outer) * inner);
+}
+
+/**
+ * @brief The dispatches of nn_scan over [outer, extent, inner]: one where a line fits a workgroup, three where it does not.
+ * @param work Device address of scan_work floats, not read where that is 0.
+ * @param op Sum, Multiply, Max or Min.
+ * @throws std::invalid_argument When an extent is 0 or the op is another.
+ */
+[[nodiscard]] inline std::vector<DependencyStage> scan_stages(uint64_t src, uint64_t work, uint64_t dst, uint32_t outer, uint32_t extent,
+    uint32_t inner, Portal::Graphics::KernelOp op)
+{
+    using Portal::Graphics::KernelOp;
+    if (outer == 0 || extent == 0 || inner == 0) {
+        detail::refuse("Scan needs an outer, a scanned and an inner extent of at least 1");
+    }
+    constexpr std::array ops { KernelOp::Sum, KernelOp::Multiply, KernelOp::Max, KernelOp::Min };
+    const auto at = std::ranges::find(ops, op);
+    if (at == ops.end()) {
+        detail::refuse("Scan combines by Sum, Multiply, Max or Min");
+    }
+    const size_t lines = static_cast<size_t>(outer) * inner;
+    const size_t blocks = lines * ((extent + scan_block - 1) / scan_block);
+    const auto phase = [&](uint32_t which, size_t groups) {
+        const ScanPC pc { .src = src, .carry = work, .dst = dst, .outer = outer, .extent = extent, .inner = inner,
+            .op = static_cast<uint32_t>(at - ops.begin()), .phase = which, .reserved = 0 };
+        auto stage = detail::make_stage(scan_shader, scan_block, pc, 1);
+        stage.explicit_groups = detail::group_grid(groups, 1);
+        return stage;
+    };
+    if (extent <= scan_block) {
+        return { phase(2, blocks) };
+    }
+    return { phase(0, blocks), phase(1, detail::groups_for(lines, scan_block)), phase(2, blocks) };
 }
 
 /**

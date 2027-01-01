@@ -151,6 +151,12 @@ namespace {
                 narrow(shape(0)[0]), narrow(shape(0)[2]), narrow(shape(0)[3])));
         }
 
+        void operator()(const Scan& layer) const
+        {
+            const auto [outer, extent, inner] = around(layer.axis);
+            all(scan_stages(from[0], work, to, outer, extent, inner, layer.op));
+        }
+
         void operator()(const ConvTranspose& layer) const
         {
             const Shape& of = shape(0);
@@ -178,6 +184,8 @@ namespace {
         }
 
         void operator()(const Gru& layer) const { recur(layer, 1); }
+
+        void operator()(const Rnn& layer) const { recur(layer, 1); }
 
         void operator()(const Recall& /*layer*/) const { copy(states[0], to, narrow(*result.element_count())); }
 

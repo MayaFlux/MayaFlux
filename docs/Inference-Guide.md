@@ -568,6 +568,7 @@ All are in `Yantra::TensorKernels`, and their fields are described in `Yantra/In
 | `Linear` | `[..., in, positions]` | `[out, in]`, bias | `[..., out, positions]` |
 | `Lstm` | `[..., steps, width]`, and a state of `[..., 2, hidden]`. A second value is the state to start from | input `[4 * hidden, width]`, hidden `[4 * hidden, hidden]`, a bias for each | `[..., steps, hidden]` |
 | `Gru` | as `Lstm`, with a state of `[..., 1, hidden]` | as `Lstm`, with 3 rows for 4 | `[..., steps, hidden]` |
+| `Rnn` | as `Gru`, by `tanh` or, with `relu`, by ReLU | as `Lstm`, with 1 row for 4 | `[..., steps, hidden]` |
 | `Recall` | none, and one state | | what the state holds after the steps before it |
 | `Normalize` | any | scale and shift, as long as the axis, or as what comes before it with `NormAffine::Outer` | the same shape |
 | `Softmax` | any | | the same shape |
@@ -579,6 +580,7 @@ All are in `Yantra::TensorKernels`, and their fields are described in `Yantra/In
 | `Map` | any | | `function(scale * x + shift)`, with any `Activation`. Some read `first` and `second`, such as the slope of a leaky ReLU or the bounds of a clamp. `Sin` and `Cos` are the same on every device: within 1e-7 as far as 10000 and 1e-6 as far as 100000. Past that floats are too far apart for a turn |
 | `Pad` | any | | one axis made longer at either end: a number, mirrored, held or wrapped around |
 | `Reduce` | any | | sum, mean, largest or smallest along an axis, which is dropped |
+| `Scan` | any | | the same shape: each element with all before it along an axis, as their sum, product, largest or smallest |
 | `Magnitude` | `[batch, 2 * channels, time]`, real half then imaginary | | `[batch, channels, time]` |
 | `MaxPool`, `PixelShuffle`, `Resize` | `[..., channels, height, width]` | | the same order |
 | `GridSample` | a plane `[batch, channels, height, width]` and places `[batch, rows, columns, 2]`, x then y from -1 to 1 | | `[batch, channels, rows, columns]` |

@@ -211,6 +211,8 @@ namespace {
 
         Answer operator()(const Gru& layer) { return recurrent(layer.hidden, layer.width, 3, 1); }
 
+        Answer operator()(const Rnn& layer) { return recurrent(layer.hidden, layer.width, 1, 1); }
+
         Answer operator()(const Recall& /*layer*/)
         {
             return given(0, 0, 0, 0, 1) ? gives(states[0], std::vector<Role>(states[0].size(), Role::CUSTOM)) : refused();
@@ -383,6 +385,21 @@ namespace {
             shape.erase(shape.begin() + layer.axis);
             roles.erase(roles.begin() + layer.axis);
             return gives(std::move(shape), std::move(roles));
+        }
+
+        Answer operator()(const Scan& layer)
+        {
+            using Portal::Graphics::KernelOp;
+            if (!given(1, 1, 0, 0) || !holds_axis(0, layer.axis)) {
+                return refused();
+            }
+            if (layer.op != KernelOp::Sum && layer.op != KernelOp::Multiply && layer.op != KernelOp::Max && layer.op != KernelOp::Min) {
+                return refuse("combines by Sum, Multiply, Max or Min");
+            }
+            auto answer = as_given(0);
+            const Split split = split_at(values[0].shape, layer.axis);
+            answer->work = scan_work(static_cast<uint32_t>(split.outer), static_cast<uint32_t>(split.extent), static_cast<uint32_t>(split.inner));
+            return answer;
         }
 
         Answer operator()(const Magnitude& /*layer*/)
