@@ -312,7 +312,9 @@ Portal is the glue layer between MayaFlux's internal systems and external-facing
 
 `Portal::Graphics` is the Vulkan coordination layer. MayaFlux's visual pipeline is independent of audio and shares its scheduler, buffer machinery, and Kriya composition layer.
 
-`ShaderFoundry` manages shader compilation and GPU command and fence lifetimes.
+`ShaderFoundry` compiles and reflects shaders and holds the pipeline cache and descriptor sets.
+
+`CommandRelay` records command buffers from any thread, submits them to a queue, and says when the work has completed. An asynchronous submission is followed by its `Core::TimelinePoint`. Resources the work uses are held until then.
 
 `RenderFlow` orchestrates graphics pipeline creation and draw command recording using Vulkan 1.4 dynamic rendering with no render pass objects.
 
@@ -587,14 +589,14 @@ flowchart LR
 ```
 
 
-A `ParticleNetwork` in Nodes computes physics at visual rate, writes positions to a `NetworkGeometryBuffer` in Buffers, which a `RenderProcessor` submits as a draw call through `RenderFlow` in Portal, recorded via `ShaderFoundry` and submitted to the GPU by `VulkanBackend`.
+A `ParticleNetwork` in Nodes computes physics at visual rate, writes positions to a `NetworkGeometryBuffer` in Buffers, which a `RenderProcessor` submits as a draw call through `RenderFlow` in Portal, recorded and submitted through `CommandRelay` on the queues of `VulkanBackend`.
 
 ```mermaid
 flowchart LR
     A["ParticleNetwork<br/><i>Nodes</i>"] --> B["NetworkGeometryBuffer<br/><i>Buffers</i>"]
     B --> C["RenderProcessor<br/><i>Buffers</i>"]
     C --> D["RenderFlow<br/><i>Portal</i>"]
-    D --> E["ShaderFoundry<br/><i>Portal</i>"]
+    D --> E["CommandRelay<br/><i>Portal</i>"]
     E --> F["VulkanBackend<br/><i>Core</i>"]
     F --> G[(GPU)]
 ```

@@ -34,7 +34,7 @@ flowchart TB
         SSC["SignalSourceContainer"]
     end
     ORCH --> OPS --> EXEC --> DATA
-    EXEC --> RM["GpuResourceManager"] --> VK["ComputePress, ShaderFoundry, Vulkan"]
+    EXEC --> RM["GpuResourceManager"] --> VK["ComputePress, ShaderFoundry, CommandRelay, Vulkan"]
 ```
 
 
@@ -268,7 +268,7 @@ Bridges `Datum<T>` to Vulkan SSBO and image dispatch. Executors own buffer stagi
 classDiagram
     class GpuDispatchCore {
         +execute()
-        +dispatch_async() FenceID
+        +dispatch_async() TimelinePoint
         +record_stages(stages)
         calculate_dispatch_size()
     }
@@ -387,7 +387,7 @@ Several operations use this. `WaveformAnalyzer` uploads each chunk once for all 
 
 **Across recordings.** `import_shared` joins contexts of one recording. `hand_over_shared(set, binding, next)` crosses from one recording to another, on whichever queues the two use: it submits this recording and the next one waits for it on the GPU, owns the buffer and reads it by device address. The host copies nothing and waits for nothing. Only compute writes and compute reads are synchronised. A buffer last written by a host upload or a fill, or read by another stage such as a vertex shader, is not covered, and the writer finds the old contents undefined after the handover.
 
-**Keeping rendering moving.** Rendering and host image uploads wait for every submission noted as produced, on every queue, so a long compute submission can hold back each frame even on its own queue. `GpuDispatchRecorder::set_host_consumed` marks a recording whose results are read only through its own fence, and `ShaderFoundry` then leaves its submissions out of that wait.
+**Keeping rendering moving.** Rendering and host image uploads wait for every submission noted as produced, on every queue, so a long compute submission can hold back each frame even on its own queue. `GpuDispatchRecorder::set_host_consumed` marks a recording whose results only the host reads, and `CommandRelay` then leaves its submissions out of that wait.
 
 **As a tensor.** `shared_tensor(slot, shape, name)`, or the form that takes an owner and a binding, makes a `Kakshya::TensorContainer` that holds the shared allocation on the device. Nothing is copied. The first host read, such as `view()`, `access()` or a copy, waits for what writes the buffer and reads it once. Until then it is a live view of the buffer, and `device_address()` lets a GPU consumer use it without any read. Vision returns its heatmaps, scores, embeddings and label maps this way. A `SharedSeries` follows a shared buffer whose owner replaces it or refills it with a new shape, for a plot or a consumer that holds the buffer across calls.
 
@@ -452,8 +452,8 @@ auto count     = ShaderExecutionContext<>::read_output<uint32_t>(result, 3)[0];
 
 **Asynchronous dispatch:**
 ```cpp
-auto fence = exec->dispatch_async(input_datum);
-while (!Portal::Graphics::ShaderFoundry::is_fence_signaled(fence)) {}
+const auto point = exec->dispatch_async(input_datum);
+Portal::Graphics::get_command_relay().wait_for(point);
 auto raw = exec->collect_result();
 ```
 
@@ -472,21 +472,20 @@ sequenceDiagram
     X-->>U: Datum
 ```
 
-The asynchronous form returns before the work finishes and the caller polls:
+The asynchronous form returns before the work finishes. `wait_for(point)` blocks until it has completed, and `is_complete(point)` asks without waiting:
 
 ```mermaid
 sequenceDiagram
     participant U as Caller
     participant X as Executor
-    participant F as ShaderFoundry
+    participant R as CommandRelay
 
     U->>X: dispatch_async(datum)
-    X-->>U: FenceID
-    loop until signalled
-        U->>F: is_fence_signaled(fence)
+    X-->>U: TimelinePoint
+    loop until complete
+        U->>R: is_complete(point)
     end
     U->>X: collect_result()
-    U->>F: release_fence(fence)
 ```
 
 
@@ -537,8 +536,8 @@ auto result = ctx.execute(input, ExecutionContext{});
 
 Async path:
 ```cpp
-auto fence = ctx.dispatch_async(input);
-while (!Portal::Graphics::ShaderFoundry::is_fence_signaled(fence)) {}
+const auto point = ctx.dispatch_async(input);
+Portal::Graphics::get_command_relay().wait_for(point);
 auto result = ctx.collect_container_result();  // CONTAINER mode
 auto raw    = ctx.collect_result();             // SCALAR mode
 ```

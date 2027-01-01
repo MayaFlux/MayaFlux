@@ -58,7 +58,7 @@ A download is a memcpy from the slot's `mapped_ptr`, so these buffers are host-v
 
 - **Within one recording.** Contexts that share a `GpuDispatchRecorder` append to one command buffer, with a barrier after each dispatch. An `InferenceExecutionContext` records each run as a `GpuDispatchRecorder::Piece` instead, which any thread may push and wait for. Commands and pieces run in the order they were recorded and go to the device together. Nothing is submitted until a readback or an explicit `submit()`. `import_shared(set, binding, source, source_set, source_binding, element_type)` makes a binding resolve to another context's buffer and follow it if the owner reallocates. `shared_buffer_info` reports element type, size and a generation that rises on each reallocation, for a holder of a device address. Upload to a shared binding with `upload_shared_raw`: `upload` writes the context's own buffer, which the shader does not read.
 - **Across recordings and queues.** `hand_over_shared(set, binding, next)` submits this recording and gives the buffer to another recording, on whichever queues the two use. The next recording waits on the GPU, owns the buffer and reads it by device address. The host copies nothing and waits for nothing. Only compute writes and compute reads are synchronised: a buffer last written by a host upload or fill, or read by another stage such as a vertex shader, is not covered. After the handover the writer finds the old contents undefined.
-- **Host-only work does not stall rendering.** `GpuDispatchRecorder::set_host_consumed` marks a recording whose results are read through its own fence. `ShaderFoundry` then leaves its submissions out of what rendering and host image uploads wait for. Without it, every submission noted as produced is waited on by rendering on every queue, so a long compute submission can hold back each frame.
+- **Host-only work does not stall rendering.** `GpuDispatchRecorder::set_host_consumed` marks a recording whose results only the host reads, once it has completed. `CommandRelay` then leaves its submissions out of what rendering and host image uploads wait for. Without it, every submission noted as produced is waited on by rendering on every queue, so a long compute submission can hold back each frame.
 
 The analyzers use this. `VadAnalyzer::record` leaves speech probabilities in a device buffer that an `IntervalExtractor` reads with `bind_scores` and `submit_resident`. `SpectralAnalyzer::record` leaves descriptors that a `WordPairOp::ToFloat32` stage converts for a float32 consumer.
 
@@ -71,7 +71,7 @@ The analyzers use this. `VadAnalyzer::record` leaves speech probabilities in a d
 - On every synchronous path, `execute` runs `readback_primary` and `readback_aux` before it returns.
 - `ShaderExecutionContext::set_skip_readback(binding, true)` opts one auxiliary output out. The primary result is always read back on this path.
 - `record_stages` runs its stages with no readback.
-- **Non-blocking.** `dispatch_async(input)` returns a `FenceID`. Poll `ShaderFoundry::is_fence_signaled`, call `collect_result()` for a `GpuChannelResult` (`primary` floats, `aux` bytes keyed by binding), then call `ShaderFoundry::release_fence`, or the fence and its command buffer slot leak. With a recording attached, `dispatch_async` appends and returns `INVALID_FENCE`.
+- **Non-blocking.** `dispatch_async(input)` returns a `Core::TimelinePoint`, the point the work completes at. Ask `CommandRelay::is_complete(point)`, then call `collect_result()` for a `GpuChannelResult` (`primary` floats, `aux` bytes keyed by binding). There is nothing to release. An empty point means that nothing was submitted, and it counts as complete, so test the point itself first. With a recording attached, `dispatch_async` appends and returns an empty point.
 - **Models and extractors.** `IntervalExtractor::submit` starts a scan and returns, `ready()` reports completion, `collect()` takes the result. Silero and HuBERT run without blocking in the same way. The speech and phoneme extractors that take a whole recording block until done and must not run on the audio thread.
 - `ShaderExecutionContext::read_output<T>(result, binding)` reads an auxiliary output from the `Datum` that `execute()` returns, not from the `GpuChannelResult`.
 
@@ -143,13 +143,13 @@ flowchart TD
 
 ## 4. The raw layer underneath: Portal
 
-Portal is `ComputePress`, `RenderFlow`, `ShaderFoundry`, `TextureLoom` and `SamplerForge`: thin wrappers over Vulkan, with no buffer chain, no `VKBuffer` and no `Datum<T>`. Every processor in section 3 and every Yantra context drives it. `ComputeProcessor::execute_shader` calls `ComputePress::bind_all`, `push_constants` and `dispatch`, then `ShaderFoundry::buffer_barrier` and `submit_and_wait`.
+Portal is `ComputePress`, `RenderFlow`, `ShaderFoundry`, `CommandRelay`, `TextureLoom` and `SamplerForge`: thin wrappers over Vulkan, with no buffer chain, no `VKBuffer` and no `Datum<T>`. Every processor in section 3 and every Yantra context drives it. `ComputeProcessor::execute_shader` calls `ComputePress::bind_all`, `push_constants` and `dispatch`, then `CommandRelay::buffer_barrier` and `submit_and_wait`.
 
-Shader loading, descriptor allocation and command recording can be called from any thread without locks. `ShaderFoundry` also provides the cross-queue pieces that section 2 relies on: `wait_on` for a GPU wait on any queue's timeline point, `queue_family`, `set_host_consumed`, and a `buffer_barrier` overload that transfers queue ownership.
+Shader loading, descriptor allocation and command recording can be called from any thread without locks. `CommandRelay` also provides the cross-queue pieces that section 2 relies on: `wait_on` for a GPU wait on any queue's timeline point, `queue_family`, `set_host_consumed`, and a `buffer_barrier` overload that transfers queue ownership.
 
 ```mermaid
 flowchart TB
-    Y["Yantra: GpuExecutionContext, GpuResourceManager"] --> P["Portal: ComputePress, ShaderFoundry, TextureLoom"]
+    Y["Yantra: GpuExecutionContext, GpuResourceManager"] --> P["Portal: ComputePress, CommandRelay, ShaderFoundry, TextureLoom"]
     CP["ComputeProcessor, RenderProcessor"] --> P
     DR["DataReadProcessor, DataWriteProcessor"] --> SU["StagingUtils"] --> BS["BufferService"]
     P --> VK[("Vulkan")]
@@ -324,7 +324,7 @@ Moving data between files and GPU storage is the job of the `IO` module and is c
 | Share GPU state across contexts without a CPU hop | `ensure_shared_buffer`, `import_shared` on one recording |
 | Hand a buffer to a recording on another queue without a host wait | `GpuResourceManager::hand_over_shared` |
 | Keep a long host-only compute from stalling rendering | `GpuDispatchRecorder::set_host_consumed` |
-| Dispatch a Yantra shader without blocking | `dispatch_async`, poll `is_fence_signaled`, `collect_result`, then `release_fence` |
+| Dispatch a Yantra shader without blocking | `dispatch_async`, ask `CommandRelay::is_complete`, then `collect_result` |
 | Feed one operation's result to the next without a host copy | A shared `GpuDispatchRecorder`, or `record` on the analyzer with `bind_scores` or `submit_resident` on the consumer |
 | Keep a Yantra auxiliary output on the GPU | `ShaderExecutionContext::set_skip_readback(binding, true)` |
 | Keep a texture result GPU-resident | `TextureExecutionContext::OutputMode::IMAGE` |

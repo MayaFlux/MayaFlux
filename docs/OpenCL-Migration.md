@@ -33,8 +33,8 @@ The raw dispatch capability is comparable. Everything else is not.
 | Push constants / kernel scalars | `exec->push(struct)` | Copies the struct into the push constant block |
 | `NDRange` / work-group size | `GpuComputeConfig::workgroup_size` plus automatic dispatch sizing | Override `calculate_dispatch_size()` for non-1D grids |
 | `clEnqueueNDRangeKernel` | `exec->execute(datum, ctx)` | Synchronous: stages, dispatches and reads back |
-| `clEnqueueNDRangeKernel` (non-blocking) | `exec->dispatch_async(datum)` | Returns a `FenceID` |
-| Events / fences | `ShaderFoundry::is_fence_signaled(fence)`, then `release_fence(fence)` | Poll until signaled, call `collect_result()`, release the fence |
+| `clEnqueueNDRangeKernel` (non-blocking) | `exec->dispatch_async(datum)` | Returns a `Core::TimelinePoint` |
+| Events / fences | `CommandRelay::is_complete(point)` or `wait_for(point)` | Then call `collect_result()`. A point is a value, with nothing to release |
 | `clEnqueueReadBuffer` | Automatic in `execute()`; `collect_result()` after `dispatch_async` | `execute()`: primary output in `result.data`, named bindings via `read_output<T>(result, binding)`. `collect_result()`: `GpuChannelResult` with `primary` floats and `aux` bytes keyed by binding. |
 | `double` kernels (`cl_khr_fp64`) | `VEC2_U32` word pairs | A double travels as two 32-bit words and the shader computes on them with exactly rounded add, multiply, divide and square root, so it needs no `shaderFloat64`. See the [Yantra Compute Guide](GPGPU-Guide.md) |
 | `CL_MEM_READ_ONLY` | `GpuBufferBinding::Direction::INPUT` | |
@@ -46,12 +46,12 @@ The raw dispatch capability is comparable. Everything else is not.
 | Multi-pass loop with per-pass kernel arg updates | `set_multipass(count, updater)` | Batched through `GpuResourceManager::dispatch_batched`. `CHAINED_INDIRECT` gates each pass's workgroup count with a GPU-written buffer of `INDIRECT` usage |
 | Event dependencies between kernels | `ComputeMatrix` async chain | `with_async(input, chain_lambda, on_complete)` |
 | One queue, several operations feeding each other | A shared `GpuDispatchRecorder` and `import_shared` | Contexts append to one command buffer with a barrier after each dispatch, and a reader aliases the owner's buffer with no copy. See the [CPU-GPU IO map](GPU-CPU-IO-Map.md) |
-| `clReleaseMemObject` / `clReleaseKernel` | RAII, nothing to release by hand | Fences from `dispatch_async` are the exception |
+| `clReleaseMemObject` / `clReleaseKernel` | RAII, nothing to release by hand | |
 | A kernel library you wrote or bought (clBLAS, clFFT, Boost.Compute) | Operations: analyzers, transformers, extractors, sorters, model runners | Pick by name and config instead of writing the kernel. See [Before you write a kernel](#before-you-write-a-kernel) |
 | Built-in math functions in a kernel | `KernelOp` in a `ShaderSpec` | `Sin`, `Exp`, `Log`, `Tanh`, `Sqrt`, `Fma`, `Mix`, `SmoothStep` and more, with no GLSL |
 | Weights and tensors of a network | `Kakshya::TensorSet`, read from safetensors, npy, npz or a PyTorch checkpoint | `pack_weights` converts to float32 and `upload_packed_weights` puts them on a context. See the [CPU-GPU IO map](GPU-CPU-IO-Map.md) |
 | Sharing a `cl_mem` between two queues | `GpuResourceManager::hand_over_shared` | Compute writes and compute reads only. The host waits for nothing |
-| Choosing the queue, and keeping a long compute job from stalling the frame | `compute_isolated` on the context or recording, and `GpuDispatchRecorder::set_host_consumed` | `set_host_consumed` marks results read through the recording's own fence, so rendering does not wait on that submission |
+| Choosing the queue, and keeping a long compute job from stalling the frame | `compute_isolated` on the context or recording, and `GpuDispatchRecorder::set_host_consumed` | `set_host_consumed` marks results that only the host reads, so rendering does not wait on that submission |
 
 The five steps below, and what each replaces:
 
@@ -252,25 +252,23 @@ auto result = exec->execute(input_datum, ExecutionContext {});
 **Asynchronous** (replaces enqueue plus event polling):
 
 ```cpp
-auto& foundry = Portal::Graphics::get_shader_foundry();
+auto& relay = Portal::Graphics::get_command_relay();
 
-auto fence = exec->dispatch_async(input_datum);
+const auto point = exec->dispatch_async(input_datum);
 // ... do other work ...
-while (!foundry.is_fence_signaled(fence)) { }
+relay.wait_for(point);
 
 auto raw = exec->collect_result();
-foundry.release_fence(fence);
 ```
 
-`release_fence` is required. Each fence from `dispatch_async` holds a `VkFence` and a command buffer slot until it is released.
+`relay.is_complete(point)` asks without waiting. There is nothing to release. An empty point means that nothing was submitted, and it counts as complete, so test the point itself to tell the two apart.
 
 ```mermaid
 flowchart LR
-    A["dispatch_async(datum)"] --> B["FenceID"]
-    B --> C{"is_fence_signaled?"}
+    A["dispatch_async(datum)"] --> B["TimelinePoint"]
+    B --> C{"is_complete?"}
     C -- "no, do other work" --> C
     C -- yes --> D["collect_result()"]
-    D --> E["release_fence(fence)<br/><b>required</b>"]
 ```
 
 
@@ -511,7 +509,7 @@ Dispatch modes available on `ComputeProcessor`:
 
 ### ComputePress: raw Vulkan compute
 
-`Portal::Graphics::ComputePress` is the compute-specific command layer. It wraps `ShaderFoundry` command buffers and handles pipeline creation (including auto-reflection from SPIR-V), descriptor set allocation, push constant upload, and `vkCmdDispatch` and `vkCmdDispatchIndirect`. Use it for full control over command recording, barriers, or indirect dispatch driven by a GPU-side buffer.
+`Portal::Graphics::ComputePress` is the compute-specific command layer. It records into `CommandRelay` command buffers and handles pipeline creation (including auto-reflection from SPIR-V), descriptor set allocation, push constant upload, and `vkCmdDispatch` and `vkCmdDispatchIndirect`. Use it for full control over command recording, barriers, or indirect dispatch driven by a GPU-side buffer.
 
 ```cpp
 #include <MayaFlux/Portal/Graphics/ComputePress.hpp>
@@ -520,6 +518,7 @@ using namespace Portal::Graphics;
 
 auto& press   = get_compute_press();
 auto& foundry = get_shader_foundry();
+auto& relay   = get_command_relay();
 
 // Create a pipeline with an explicit descriptor layout:
 auto shader_id   = foundry.load_shader("my_kernel.comp");
@@ -542,17 +541,16 @@ foundry.update_descriptor_buffer(ds_ids[0], 1, vk::DescriptorType::eStorageBuffe
     output_vk_buf->get_buffer(), 0, output_vk_buf->get_size());
 
 // Record and dispatch:
-auto cmd_id = foundry.begin_commands(ShaderFoundry::CommandBufferType::COMPUTE);
+auto cmd_id = relay.begin_commands(CommandRelay::CommandBufferType::COMPUTE);
 
 MyPC pc { .n_elements = count, .scale = 2.0f };
 press.bind_all(cmd_id, pipeline_id, ds_ids, &pc, sizeof(pc));
 press.dispatch(cmd_id, (count + 255) / 256, 1, 1);
 
-foundry.end_commands(cmd_id);
-foundry.submit_and_wait(cmd_id);
+relay.submit_and_wait(cmd_id);
 ```
 
-`bind_all()` chains `bind_pipeline`, `bind_descriptor_sets` and `push_constants` in one call. `dispatch_indirect` takes its dimensions from a GPU-side buffer. `update_descriptor_buffers` writes several slots in one Vulkan call, and `record_sequence` records several pipeline dispatches into one open command buffer with a barrier between consecutive stages. For work that should not block, `submit_async` returns a fence, subject to the same `release_fence` rule as `dispatch_async`.
+`bind_all()` chains `bind_pipeline`, `bind_descriptor_sets` and `push_constants` in one call. `dispatch_indirect` takes its dimensions from a GPU-side buffer. `update_descriptor_buffers` writes several slots in one Vulkan call, and `record_sequence` records several pipeline dispatches into one open command buffer with a barrier between consecutive stages. For work that should not block, `submit_async` returns a point, as `dispatch_async` does.
 
 ### Which level to use
 
@@ -570,7 +568,7 @@ flowchart TD
     Y["Yantra executor<br/>GpuResourceManager"] --> CP["ComputePress"]
     P["ComputeProcessor<br/>on a VKBuffer"] --> CP
     D["direct calls"] --> CP
-    CP --> SF["ShaderFoundry, Vulkan"]
+    CP --> SF["ShaderFoundry, CommandRelay, Vulkan"]
 ```
 
 
