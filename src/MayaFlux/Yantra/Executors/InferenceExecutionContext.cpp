@@ -78,6 +78,7 @@ namespace {
         std::vector<uint64_t> from;
         std::vector<uint64_t> weights;
         std::vector<uint64_t> states;
+        std::vector<uint32_t> numbers;
         const TensorSpec& result;
         uint64_t to {};
         uint64_t work {};
@@ -294,8 +295,9 @@ namespace {
             }
         }
 
-        void operator()(const Slice& layer) const
+        void operator()(const Slice& written) const
         {
+            const Slice layer = with_numbers(written, numbers);
             const auto [outer, extent, inner] = around(layer.axis);
             const uint32_t run = narrow(result.shape[layer.axis]) * inner;
             out.push_back(map_stage(from[0] + bytes(static_cast<uint64_t>(layer.from_end ? extent - layer.first : layer.first) * inner), to, outer, run, extent * inner, run));
@@ -311,7 +313,7 @@ namespace {
         void operator()(const InferenceGraph::Custom& layer) const
         {
             auto stages = layer.stages({ .inputs = inputs, .input_addresses = from, .weight_addresses = weights,
-                .state_addresses = states, .result = result, .result_address = to });
+                .state_addresses = states, .numbers = numbers, .result = result, .result_address = to });
             std::ranges::move(stages, std::back_inserter(out));
         }
 
@@ -396,6 +398,7 @@ InferenceExecutionContext::InferenceExecutionContext(
     , m_recording_is_private(!recording)
     , m_joins(!recording)
     , m_given(m_graph.inputs().size())
+    , m_numbers(m_graph.number_count())
 {
     if (const std::string why = diagnose(m_graph, weights); !why.empty()) {
         fail<std::invalid_argument>(std::source_location::current(), "{}", why);
@@ -564,6 +567,14 @@ void InferenceExecutionContext::set(InferenceGraph::Value input, std::vector<uin
     m_given[index]->spec = std::move(spec);
 }
 
+void InferenceExecutionContext::set(InferenceGraph::Number number, uint32_t value)
+{
+    if (number.index >= m_numbers.size()) {
+        fail<std::invalid_argument>(std::source_location::current(), "the graph has {} numbers and no number {}", m_numbers.size(), number.index);
+    }
+    m_numbers[number.index] = value;
+}
+
 SharedSlot InferenceExecutionContext::input_slot(InferenceGraph::Value input, std::vector<uint64_t> shape)
 {
     const size_t index = input_index(input);
@@ -686,20 +697,30 @@ void InferenceExecutionContext::replan()
         }
         specs.push_back(m_given[i]->spec);
     }
-    if (m_plan && std::ranges::equal(specs, m_planned, same_layout)) {
+    std::vector<uint32_t> numbers;
+    numbers.reserve(m_numbers.size());
+    for (size_t i = 0; i < m_numbers.size(); ++i) {
+        if (!m_numbers[i]) {
+            fail<std::logic_error>(std::source_location::current(), "number {} was never set", i);
+        }
+        numbers.push_back(*m_numbers[i]);
+    }
+    if (m_plan && std::ranges::equal(specs, m_planned, same_layout) && (numbers == m_planned_numbers || m_graph.holds_for(*m_plan, numbers))) {
+        m_planned_numbers = std::move(numbers);
         return;
     }
-    auto plan = m_graph.plan(specs);
+    auto plan = m_graph.plan(specs, numbers);
     if (!plan) {
         auto plain = specs;
         std::ranges::for_each(plain, [](TensorSpec& spec) { spec.axes.clear(); });
-        plan = m_graph.plan(plain);
+        plan = m_graph.plan(plain, numbers);
     }
     if (!plan) {
         fail<std::invalid_argument>(std::source_location::current(), "{}", plan.error());
     }
     m_plan = std::move(*plan);
     m_planned = std::move(specs);
+    m_planned_numbers = std::move(numbers);
 }
 
 void InferenceExecutionContext::ensure_memory()
@@ -763,7 +784,7 @@ void InferenceExecutionContext::record()
     for (size_t i = 0; i < m_graph.steps().size(); ++i) {
         const auto& step = m_graph.steps()[i];
         const auto& planned = m_plan->steps[i];
-        StepStages make { .out = stages, .inputs = {}, .from = {}, .weights = {}, .states = {},
+        StepStages make { .out = stages, .inputs = {}, .from = {}, .weights = {}, .states = {}, .numbers = {},
             .result = m_plan->values[step.result.index], .to = value_address(step.result.index),
             .work = planned.work ? shared_buffer_address(ScratchSet, 0) + bytes(*planned.work) : 0,
             .copies_input = planned.copies_input };
@@ -776,6 +797,9 @@ void InferenceExecutionContext::record()
         }
         for (const auto state : step.states) {
             make.states.push_back(shared_buffer_address(StateSet, state.index));
+        }
+        for (const auto number : step.numbers) {
+            make.numbers.push_back(m_planned_numbers[number.index]);
         }
         std::visit(make, step.layer);
     }

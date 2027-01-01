@@ -359,6 +359,36 @@ A run can also start from a value: give it to `Lstm` or `Gru` as a second one, o
 
 ---
 
+### Numbers each run is given
+
+What a run decides and its inputs do not say is a `number`. A `Slice` takes one or two, where it begins and how many it takes, so a run gives only the part you ask for:
+
+```cpp
+const auto first = graph.number();
+const auto count = graph.number();
+graph.output(graph.add(nn::Slice { .axis = 0 }, { scores }, { first, count }));
+
+context.set(first, 7);
+context.set(count, 12);
+context.record();
+```
+
+The result has 12 rows, and a part the value does not have is refused with the reason. A number stays until it is set again. Changing one costs nothing until it changes the size of a result, when the graph is planned again.
+
+An exported model takes them the same way. Add the step to its graph before you make the context:
+
+```cpp
+auto model = *read_exported_model("pitch.pt2");
+const auto first = model.graph.number();
+const auto count = model.graph.number();
+const auto wanted = model.graph.add(nn::Slice { .axis = 1 }, { model.graph.outputs()[0] }, { first, count });
+model.graph.output(wanted);
+```
+
+A `Custom` step reads any numbers you name, in `call.numbers`.
+
+---
+
 ### Blocks, and weights you prepare yourself
 
 A graph is made by ordinary code, so a repeated block is a function. This is a pre-norm transformer block over `[channels, positions]`:
@@ -512,7 +542,7 @@ All are in `Yantra::TensorKernels`, and their fields are described in `Yantra/In
 | `MaxPool`, `PixelShuffle`, `Resize` | `[..., channels, height, width]` | | the same order |
 | `GridSample` | a plane `[batch, channels, height, width]` and places `[batch, rows, columns, 2]`, x then y from -1 to 1 | | `[batch, channels, rows, columns]` |
 | `Largest` | `[..., extent]` | | `[..., keep]`, the largest values along the last axis or where they lie |
-| `Concat`, `Slice` | any | | joined along an axis, or a run of one. Given a second value, a `Slice` is as long as that value is along `like`. It counts from the end with `from_end`, and leaves some there with `leave` |
+| `Concat`, `Slice` | any | | joined along an axis, or a run of one. Given a second value, a `Slice` is as long as that value is along `like`. It counts from the end with `from_end`, and leaves some there with `leave`. One or two numbers say where it begins and how many it takes at each run |
 | `Constant` | none | one | the weight, as a value |
 | `Lookup` | whole numbers of any shape | `[rows, width]` | `[width, ...]`, the row each number picks. One that names no row gives values that are not a number |
 | `Positions` | any | | 0, 1, 2 and on, as many as the value is long along `like` |

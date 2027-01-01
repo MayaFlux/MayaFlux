@@ -839,7 +839,7 @@ namespace {
         InferenceGraph::Value points;
         InferenceGraph::Value starts;
         /** The column of the first point that joins. */
-        std::shared_ptr<uint32_t> first = std::make_shared<uint32_t>(0);
+        InferenceGraph::Number first = graph.number();
 
         JoinGraph()
         {
@@ -855,17 +855,17 @@ namespace {
                 { plane, points });
             starts = graph.add(InferenceGraph::Custom {
                                    .shape = [](Specs) -> Shaped { return floats_of({ k_dim, k_capacity }); },
-                                   .stages = [first = first](const InferenceGraph::CustomCall& call) {
+                                   .stages = [](const InferenceGraph::CustomCall& call) {
                                        const uint32_t count = extent_of(call.inputs[0], 1);
                                        constexpr uint32_t all = k_dim * k_capacity;
                                        return std::vector {
-                                           TensorKernels::columns_stage({ .rows = k_dim, .count = count, .src_columns = count, .dst_columns = k_capacity, .dst_offset = *first },
+                                           TensorKernels::columns_stage({ .rows = k_dim, .count = count, .src_columns = count, .dst_columns = k_capacity, .dst_offset = call.numbers[0] },
                                                call.input_addresses[0], call.state_addresses[0]),
                                            TensorKernels::map_stage(call.state_addresses[0], call.result_address, 1, all, all, all),
                                        };
                                    },
                                },
-                { sampled }, {}, { graph.state({ k_dim, k_capacity }) });
+                { sampled }, {}, { graph.state({ k_dim, k_capacity }) }, { first });
             graph.keep(starts);
         }
     };
@@ -887,7 +887,7 @@ namespace {
         Value offsets;
         Value visible;
         /** The slot this frame is written to. */
-        std::shared_ptr<uint32_t> slot = std::make_shared<uint32_t>(0);
+        InferenceGraph::Number slot = graph.number();
 
         explicit FollowGraph(const HostWeights& host)
         {
@@ -976,14 +976,14 @@ namespace {
         {
             graph.add(InferenceGraph::Custom {
                           .shape = [](Specs) -> Shaped { return floats_of({ 1 }); },
-                          .stages = [slot = slot](const InferenceGraph::CustomCall& call) {
+                          .stages = [](const InferenceGraph::CustomCall& call) {
                               const uint32_t count = extent_of(call.inputs[0], 1);
                               return std::vector { TensorKernels::columns_stage({ .rows = k_dim, .count = count, .src_columns = count,
-                                                                                    .dst_columns = k_capacity * k_slots, .dst_offset = *slot, .dst_step = k_slots },
+                                                                                    .dst_columns = k_capacity * k_slots, .dst_offset = call.numbers[0], .dst_step = k_slots },
                                   call.input_addresses[0], call.state_addresses[0]) };
                           },
                       },
-                { answer }, {}, { memory });
+                { answer }, {}, { memory }, { slot });
         }
 
         /** Cosine similarity of every query with every cell of every plane, mixed into one stride 4 map each. */
@@ -1084,7 +1084,7 @@ struct TrackOnModel::Impl {
         for (size_t n = joined; n < points.size(); ++n) {
             places.insert(places.end(), { points[n].start.x, points[n].start.y });
         }
-        *joining.first = joined;
+        starts.set(joining.first, joined);
         starts.set(joining.plane, { k_dim, k_planes[0].h, k_planes[0].w }, planes + plane_offset(k_planes.size()) * sizeof(float));
         starts.set(joining.points, { fresh, 2 }, places);
         starts.record();
@@ -1121,7 +1121,7 @@ struct TrackOnModel::Impl {
             }
         }
 
-        *following.slot = head;
+        tracks.set(following.slot, head);
         for (uint32_t p = 0; p < feature_planes; ++p) {
             tracks.set(following.planes[p], { k_dim, k_planes[p < k_planes.size() ? p : 0].cells() }, planes + plane_offset(p) * sizeof(float));
         }

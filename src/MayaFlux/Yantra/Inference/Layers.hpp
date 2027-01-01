@@ -624,6 +624,9 @@ struct Concat {
  *
  * Given a second value, the run is as long as that value is along like, whatever that is.
  * With from_end, first counts back from the end: a first and count of 1 take the last element.
+ *
+ * In an InferenceGraph one number takes the place of first and a second that of count, so
+ * that each run may take another part. What a number stands for is left at 0 here.
  */
 struct Slice {
     uint32_t axis {};

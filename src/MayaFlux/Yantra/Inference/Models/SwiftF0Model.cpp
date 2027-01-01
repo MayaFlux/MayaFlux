@@ -4,7 +4,6 @@
 
 #include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Yantra/Executors/InferenceExecutionContext.hpp"
-#include "MayaFlux/Yantra/Executors/TensorKernels/Stages.hpp"
 
 namespace MayaFlux::Yantra {
 
@@ -186,19 +185,16 @@ namespace {
         Activation activation { Activation::None };
     };
 
-    /** Which of the frames a run worked on are asked for. The others are context. */
-    struct Wanted {
-        size_t lead { 0 };
-        size_t count { 1 };
-    };
-
     /** The network over the audio of any number of frames, and of its results those that are wanted. */
     class SwiftF0Graph {
     public:
         using Value = InferenceGraph::Value;
 
         InferenceGraph graph;
-        std::shared_ptr<Wanted> wanted = std::make_shared<Wanted>();
+        /** Frames of the run ahead of the first that is asked for. */
+        InferenceGraph::Number lead = graph.number();
+        /** Frames that are asked for. */
+        InferenceGraph::Number count = graph.number();
         Value audio;
         Value scores;
         Value confidence;
@@ -311,20 +307,10 @@ namespace {
             return source.activation == Activation::None ? sum : graph.add(TensorKernels::Map { .function = source.activation }, { sum });
         }
 
-        /** The wanted frames of a value, from the start of a buffer that has room for every frame of the run. */
+        /** The frames of a value that are asked for. The others are context. */
         Value only_wanted(Value from)
         {
-            return graph.add(InferenceGraph::Custom {
-                                 .shape = [](std::span<const Kakshya::TensorSpec> inputs) -> std::expected<Kakshya::TensorSpec, std::string> { return inputs.front(); },
-                                 .stages = [which = wanted](const InferenceGraph::CustomCall& call) {
-                                     const auto& shape = call.inputs.front().shape;
-                                     const uint64_t width = *call.inputs.front().element_count() / shape.front();
-                                     const auto count = static_cast<uint32_t>(which->count * width);
-                                     return std::vector { TensorKernels::map_stage(
-                                         call.input_addresses.front() + which->lead * width * sizeof(float), call.result_address, 1, count, count, count) };
-                                 },
-                             },
-                { from });
+            return graph.add(TensorKernels::Slice { .axis = 0 }, { from }, { lead, count });
         }
     };
 
@@ -360,6 +346,7 @@ struct SwiftF0Model::Impl {
     {
         if (!context.slot(value)) {
             context.set(network.audio, { k_largest_window }, std::vector<float>(k_largest_window, 0.0F));
+            want(0, 1);
             context.prepare();
         }
         return context.slot(value);
@@ -416,10 +403,16 @@ struct SwiftF0Model::Impl {
         return audio;
     }
 
+    void want(size_t lead, size_t count)
+    {
+        context.set(network.lead, static_cast<uint32_t>(lead));
+        context.set(network.count, static_cast<uint32_t>(count));
+    }
+
     void record_batch(const Batch& batch)
     {
         const auto audio = segment(batch);
-        *network.wanted = { .lead = batch.first_frame - batch.context_start, .count = batch.count };
+        want(batch.first_frame - batch.context_start, batch.count);
         context.set(network.audio, { audio.size() }, audio);
         context.record();
     }

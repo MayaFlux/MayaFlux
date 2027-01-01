@@ -26,6 +26,17 @@ struct DependencyStage;
 [[nodiscard]] MAYAFLUX_API Kakshya::TensorSpec with_roles_of(const Kakshya::TensorSpec& of, std::vector<uint64_t> shape);
 
 /**
+ * @brief The Slice a run makes, given none, one or both of its numbers.
+ * @param numbers Where it begins, and then how many it takes.
+ */
+[[nodiscard]] inline TensorKernels::Slice with_numbers(TensorKernels::Slice layer, std::span<const uint32_t> numbers)
+{
+    layer.first = numbers.empty() ? layer.first : numbers[0];
+    layer.count = numbers.size() < 2 ? layer.count : numbers[1];
+    return layer;
+}
+
+/**
  * @struct InferencePlan
  * @brief The shape of every value of an InferenceGraph for one size of input, and where each lies in memory.
  */
@@ -103,6 +114,11 @@ public:
         uint32_t index {};
     };
 
+    /** @brief A number of this graph, given at each run. */
+    struct Number {
+        uint32_t index {};
+    };
+
     /** @brief What a run finds in a state. */
     enum class StateUse : uint8_t {
         Carried, ///< What the run before left, for a stream
@@ -118,6 +134,7 @@ public:
         std::span<const uint64_t> input_addresses;
         std::span<const uint64_t> weight_addresses;
         std::span<const uint64_t> state_addresses;
+        std::span<const uint32_t> numbers;
         const Kakshya::TensorSpec& result;
         uint64_t result_address {};
     };
@@ -127,7 +144,7 @@ public:
      * @brief A step made of the caller's own functions, for a kernel the graph has no layer for.
      */
     struct Custom {
-        /** The layout of the result for these inputs, or why they cannot be taken. */
+        /** The layout of the result for these inputs, or why they cannot be taken. It is the same whatever the numbers are. */
         std::function<std::expected<Kakshya::TensorSpec, std::string>(std::span<const Kakshya::TensorSpec>)> shape;
         /** The stages that write the result. They read the inputs and never write them. */
         std::function<std::vector<DependencyStage>(const CustomCall&)> stages;
@@ -152,6 +169,7 @@ public:
         std::vector<Value> from;
         std::vector<Weight> weights;
         std::vector<State> states;
+        std::vector<Number> numbers;
         Value result;
     };
 
@@ -207,14 +225,34 @@ public:
     State state(std::vector<uint64_t> shape, StateUse use = StateUse::Carried);
 
     /**
+     * @brief Declare a number that each run is given.
+     *
+     * For what a run decides and its inputs do not say, such as which frames of a result are wanted:
+     * @code
+     * const auto first = graph.number();
+     * const auto count = graph.number();
+     * graph.output(graph.add(TensorKernels::Slice { .axis = 0 }, { scores }, { first, count }));
+     * @endcode
+     */
+    Number number();
+
+    /**
      * @brief Append a step.
      * @param layer What the step does.
      * @param from Values it reads, in the order its layer names them.
      * @param weights Weights it reads: the weight and then the bias, where a layer has both.
      * @param states State it continues.
+     * @param numbers Numbers it reads at each run. A Slice takes where it begins and then how many, and a Custom step any.
      * @return The value it gives.
      */
-    Value add(Layer layer, std::vector<Value> from, std::vector<Weight> weights = {}, std::vector<State> states = {});
+    Value add(Layer layer, std::vector<Value> from, std::vector<Weight> weights = {}, std::vector<State> states = {}, std::vector<Number> numbers = {});
+
+    /** @brief As above, for a step that reads numbers and neither weights nor state. */
+    template <std::same_as<Number> Named>
+    Value add(Layer layer, std::vector<Value> from, std::initializer_list<Named> numbers)
+    {
+        return add(std::move(layer), std::move(from), {}, {}, std::vector<Number>(numbers));
+    }
 
     /** @brief Give a value memory of its own, so that it can be read after a run. */
     void keep(Value value);
@@ -233,9 +271,14 @@ public:
      * @brief Work out every shape and place for these inputs.
      *
      * @param inputs Layout of each input, in the order they were declared.
+     * @param numbers The numbers, in the order they were declared.
      * @return The plan, or the first step that cannot run with its position, its layer and the reason.
      */
-    [[nodiscard]] std::expected<InferencePlan, std::string> plan(std::span<const Kakshya::TensorSpec> inputs) const;
+    [[nodiscard]] std::expected<InferencePlan, std::string> plan(
+        std::span<const Kakshya::TensorSpec> inputs, std::span<const uint32_t> numbers = {}) const;
+
+    /** @brief Whether a plan of this graph is also the one for other numbers, which costs less to ask than to plan. */
+    [[nodiscard]] bool holds_for(const InferencePlan& plan, std::span<const uint32_t> numbers) const;
 
     [[nodiscard]] const std::vector<Step>& steps() const noexcept { return m_steps; }
     [[nodiscard]] const std::vector<WeightSource>& weights() const noexcept { return m_weights; }
@@ -243,6 +286,8 @@ public:
     [[nodiscard]] const std::vector<std::vector<uint64_t>>& states() const noexcept { return m_states; }
     /** @brief The states every run starts from zero. */
     [[nodiscard]] const std::vector<State>& fresh_states() const noexcept { return m_fresh; }
+    /** @brief How many numbers each run is given. */
+    [[nodiscard]] uint32_t number_count() const noexcept { return m_numbers; }
     /** @brief What each input was declared as. */
     [[nodiscard]] const std::vector<Kakshya::TensorSpec>& input_specs() const noexcept { return m_input_specs; }
     [[nodiscard]] const std::vector<Value>& inputs() const noexcept { return m_inputs; }
@@ -259,6 +304,7 @@ private:
     std::vector<Value> m_kept;
     std::vector<Value> m_outputs;
     uint32_t m_values { 0 };
+    uint32_t m_numbers { 0 };
 };
 
 } // namespace MayaFlux::Yantra

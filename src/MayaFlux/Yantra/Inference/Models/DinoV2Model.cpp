@@ -623,36 +623,50 @@ namespace {
     struct Baseline {
         uint32_t frames {};
         uint32_t warmup {};
-        uint32_t reach {};
         uint32_t passed { 0 };
         uint32_t taken { 0 };
         uint32_t grid_w { 0 };
         uint32_t grid_h { 0 };
     };
 
+    /** What a run does with the baseline, as the number of its graph. */
+    enum BaselineStep : uint32_t {
+        BeginSum,
+        AddToSum,
+        Compare
+    };
+
+    /** The graph of a baseline and the number that says what a run of it does. */
+    struct Comparison {
+        Attached runs;
+        InferenceGraph::Number step;
+    };
+
     /**
      * One addition to the sum of the baseline while it is learned, and the comparison with it once it has
      * its runs. The second input is read for its shape alone, as in the depth head.
      */
-    Attached baseline_graph(const std::shared_ptr<const Baseline>& baseline, uint32_t width)
+    Comparison baseline_graph(uint32_t reach, uint32_t width)
     {
-        Attached made;
-        auto& graph = made.graph;
-        made.inputs = { graph.input(free_rows(width)), graph.input(free_rows(0)) };
-        made.result = graph.add(InferenceGraph::Custom {
-                                    .shape = [](Specs inputs) -> Shaped { return floats_of(inputs[1].shape); },
-                                    .stages = [baseline, width](const InferenceGraph::CustomCall& call) {
-                                        const uint32_t tokens = extent_of(call.inputs[0], 1);
-                                        const uint64_t features = call.input_addresses[0] + sizeof(float);
-                                        if (baseline->taken < baseline->frames) {
-                                            return std::vector { TensorKernels::feature_sum_stage(features, call.state_addresses[0], width, tokens - 1, tokens, baseline->taken == 0) };
-                                        }
-                                        return std::vector { TensorKernels::feature_departure_stage(features, call.state_addresses[0], call.result_address,
-                                            width, baseline->grid_w, baseline->grid_h, tokens, baseline->reach) };
-                                    },
-                                },
-            made.inputs, {}, { graph.state({ width, DinoV2Model::max_tokens }) });
-        graph.keep(made.result);
+        Comparison made;
+        auto& graph = made.runs.graph;
+        made.step = graph.number();
+        made.runs.inputs = { graph.input(free_rows(width)), graph.input(free_rows(0)) };
+        made.runs.result = graph.add(InferenceGraph::Custom {
+                                         .shape = [](Specs inputs) -> Shaped { return floats_of(inputs[1].shape); },
+                                         .stages = [reach, width](const InferenceGraph::CustomCall& call) {
+                                             const uint32_t tokens = extent_of(call.inputs[0], 1);
+                                             const uint64_t features = call.input_addresses[0] + sizeof(float);
+                                             if (call.numbers[0] != Compare) {
+                                                 return std::vector { TensorKernels::feature_sum_stage(
+                                                     features, call.state_addresses[0], width, tokens - 1, tokens, call.numbers[0] == BeginSum) };
+                                             }
+                                             return std::vector { TensorKernels::feature_departure_stage(features, call.state_addresses[0], call.result_address,
+                                                 width, extent_of(call.inputs[1], 1), extent_of(call.inputs[1], 0), tokens, reach) };
+                                         },
+                                     },
+            made.runs.inputs, {}, { graph.state({ width, DinoV2Model::max_tokens }) }, { made.step });
+        graph.keep(made.runs.result);
         return made;
     }
 
@@ -675,8 +689,8 @@ struct DinoV2Model::Impl {
     std::array<std::optional<Head>, k_vocabularies> heads;
     std::optional<Attached> depth_head;
     size_t depth_cells { 0 };
-    std::shared_ptr<Baseline> baseline;
-    std::optional<Attached> comparison;
+    std::optional<Baseline> baseline;
+    std::optional<Comparison> comparison;
     size_t departed { 0 };
     uint32_t grid_w { 0 };
     uint32_t grid_h { 0 };
@@ -768,9 +782,12 @@ struct DinoV2Model::Impl {
             ++baseline->passed;
             return;
         }
-        feed_grid(*comparison, network.tokens, tokens, h0, w0);
-        run_on(*comparison->context);
-        if (baseline->taken < baseline->frames) {
+        auto& runs = comparison->runs;
+        const bool learning = baseline->taken < baseline->frames;
+        runs.context->set(comparison->step, !learning ? Compare : (baseline->taken == 0 ? BeginSum : AddToSum));
+        feed_grid(runs, network.tokens, tokens, h0, w0);
+        run_on(*runs.context);
+        if (learning) {
             ++baseline->taken;
         } else {
             departed = tokens - 1;
@@ -846,9 +863,10 @@ void DinoV2Model::learn_baseline(uint32_t frames, uint32_t warmup, uint32_t reac
             std::source_location::current(), "DinoV2Model: a baseline averages at least 1 run and reaches at most {} patches, not {} and {}",
             max_baseline_reach, frames, reach);
     }
-    m_impl->baseline = std::make_shared<Baseline>(Baseline { .frames = frames, .warmup = warmup, .reach = reach });
-    m_impl->comparison = baseline_graph(m_impl->baseline, m_impl->layout.width);
-    m_impl->comparison->start(m_impl->recording);
+    m_impl->baseline = Baseline { .frames = frames, .warmup = warmup };
+    m_impl->comparison = baseline_graph(reach, m_impl->layout.width);
+    m_impl->comparison->runs.start(m_impl->recording);
+    m_impl->comparison->runs.context->set(m_impl->comparison->step, BeginSum);
     m_impl->departed = 0;
 }
 
@@ -862,7 +880,7 @@ void DinoV2Model::forget_baseline()
 
 bool DinoV2Model::learns_baseline() const noexcept
 {
-    return m_impl->baseline != nullptr;
+    return m_impl->baseline.has_value();
 }
 
 bool DinoV2Model::has_baseline() const noexcept
@@ -872,7 +890,7 @@ bool DinoV2Model::has_baseline() const noexcept
 
 std::vector<float> DinoV2Model::departures()
 {
-    return m_impl->departed > 0 ? m_impl->comparison->context->read(m_impl->comparison->result) : std::vector<float> {};
+    return m_impl->departed > 0 ? m_impl->comparison->runs.context->read(m_impl->comparison->runs.result) : std::vector<float> {};
 }
 
 SharedSlot DinoV2Model::departure_buffer()
@@ -880,7 +898,7 @@ SharedSlot DinoV2Model::departure_buffer()
     if (!m_impl->comparison) {
         return {};
     }
-    auto& comparison = *m_impl->comparison;
+    auto& comparison = m_impl->comparison->runs;
     return m_impl->slot_of(comparison, [&] { m_impl->feed_grid(comparison, m_impl->network.tokens, 2, 1, 1); });
 }
 
@@ -1073,7 +1091,7 @@ void DinoV2Model::hand_over_results(GpuDispatchRecorder& next)
         hand_over(*m_impl->depth_head);
     }
     if (m_impl->departed > 0) {
-        hand_over(*m_impl->comparison);
+        hand_over(m_impl->comparison->runs);
     }
 }
 

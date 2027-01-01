@@ -132,6 +132,15 @@ public:
     MAYAFLUX_API void set(InferenceGraph::Value input, std::vector<uint64_t> shape, const Tensor& values);
 
     /**
+     * @brief Give a number of the graph its value. It stays until it is set again.
+     *
+     * The graph is planned again only when the number changes the size of a value.
+     *
+     * @throws std::invalid_argument When the graph has no such number.
+     */
+    MAYAFLUX_API void set(InferenceGraph::Number number, uint32_t value);
+
+    /**
      * @brief Make room for an input that other work on this recording writes, in place of set().
      *
      * What is in the buffer stays while it is large enough. The context stays on the
@@ -149,14 +158,14 @@ public:
      * bound to a consumer before the first run.
      *
      * @throws std::invalid_argument When the graph cannot run on inputs of these shapes, with the step and the reason.
-     * @throws std::logic_error When an input was never set, or an earlier submit has not been taken.
+     * @throws std::logic_error When an input or a number was never set, or an earlier submit has not been taken.
      */
     MAYAFLUX_API void prepare();
 
     /**
      * @brief Record one run of the graph over the inputs set last. Nothing is submitted.
      * @throws std::invalid_argument When the graph cannot run on inputs of these shapes, with the step and the reason.
-     * @throws std::logic_error When an input was never set, or an earlier submit has not been taken.
+     * @throws std::logic_error When an input or a number was never set, or an earlier submit has not been taken.
      */
     MAYAFLUX_API void record();
 
@@ -302,7 +311,9 @@ private:
     mutable bool m_joins;
     std::vector<Packed> m_weights;
     std::vector<std::optional<Given>> m_given;
+    std::vector<std::optional<uint32_t>> m_numbers;
     std::vector<Kakshya::TensorSpec> m_planned;
+    std::vector<uint32_t> m_planned_numbers;
     std::optional<InferencePlan> m_plan;
     std::shared_ptr<RecordedWork> m_last;
     std::shared_ptr<RecordedWork> m_run;

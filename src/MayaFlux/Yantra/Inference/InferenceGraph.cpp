@@ -107,6 +107,7 @@ namespace {
         std::vector<TensorSpec> values;
         std::vector<Shape> weights;
         std::vector<Shape> states;
+        std::vector<uint32_t> numbers;
 
         Answer operator()(const FrameAudio& layer)
         {
@@ -544,11 +545,18 @@ namespace {
             return gives(std::move(shape), roles_of(values[0]));
         }
 
-        Answer operator()(const Slice& layer)
+        Answer operator()(const Slice& written)
         {
-            if (!given(1, 2, 0, 0) || !holds_axis(0, layer.axis)) {
+            if (!given(1, 2, 0, 0) || !holds_axis(0, written.axis)) {
                 return refused();
             }
+            if (numbers.size() > 2 || (!numbers.empty() && written.first != 0) || (numbers.size() == 2 && written.count != 0)) {
+                return refuse("is given where it begins and how many it takes, each by its layer or by a number and not by both");
+            }
+            if (numbers.size() == 2 && numbers[1] == 0) {
+                return refuse("is asked for 0 elements by its number");
+            }
+            const Slice layer = with_numbers(written, numbers);
             uint64_t count = layer.count;
             if (values.size() == 2) {
                 if (count != 0) {
@@ -874,10 +882,13 @@ InferenceGraph::State InferenceGraph::state(std::vector<uint64_t> shape, StateUs
     return made;
 }
 
-InferenceGraph::Value InferenceGraph::add(Layer layer, std::vector<Value> from, std::vector<Weight> weights, std::vector<State> states)
+InferenceGraph::Number InferenceGraph::number() { return { m_numbers++ }; }
+
+InferenceGraph::Value InferenceGraph::add(
+    Layer layer, std::vector<Value> from, std::vector<Weight> weights, std::vector<State> states, std::vector<Number> numbers)
 {
     const Value result { m_values++ };
-    m_steps.push_back({ .layer = std::move(layer), .from = std::move(from), .weights = std::move(weights), .states = std::move(states), .result = result });
+    m_steps.push_back({ .layer = std::move(layer), .from = std::move(from), .weights = std::move(weights), .states = std::move(states), .numbers = std::move(numbers), .result = result });
     return result;
 }
 
@@ -894,12 +905,15 @@ void InferenceGraph::keep(Value value) { m_kept.push_back(value); }
 
 void InferenceGraph::output(Value value) { m_outputs.push_back(value); }
 
-std::expected<InferencePlan, std::string> InferenceGraph::plan(std::span<const TensorSpec> inputs) const
+std::expected<InferencePlan, std::string> InferenceGraph::plan(std::span<const TensorSpec> inputs, std::span<const uint32_t> numbers) const
 {
     const auto refuse = [](std::string why) { return std::unexpected(std::move(why)); };
 
     if (inputs.size() != m_inputs.size()) {
         return refuse(std::format("the graph has {} inputs and was given {}", m_inputs.size(), inputs.size()));
+    }
+    if (numbers.size() != m_numbers) {
+        return refuse(std::format("the graph reads {} numbers and was given {}", m_numbers, numbers.size()));
     }
     if (m_outputs.empty() && m_kept.empty()) {
         return refuse("the graph has no output and keeps no value, so nothing could be read from a run");
@@ -984,6 +998,15 @@ std::expected<InferencePlan, std::string> InferenceGraph::plan(std::span<const T
             }
             rules.states.push_back(m_states[state.index]);
         }
+        for (const Number number : step.numbers) {
+            if (number.index >= m_numbers) {
+                return refuse_step(std::format("reads number {} of {}", number.index, m_numbers));
+            }
+            rules.numbers.push_back(numbers[number.index]);
+        }
+        if (!step.numbers.empty() && !std::holds_alternative<Slice>(step.layer) && !std::holds_alternative<Custom>(step.layer)) {
+            return refuse_step("reads no numbers and was given some");
+        }
 
         auto shaped = std::visit(rules, step.layer);
         if (!shaped) {
@@ -1061,6 +1084,21 @@ std::expected<InferencePlan, std::string> InferenceGraph::plan(std::span<const T
         place.offset = root.offset;
     }
     return plan;
+}
+
+bool InferenceGraph::holds_for(const InferencePlan& plan, std::span<const uint32_t> numbers) const
+{
+    return numbers.size() == m_numbers && std::ranges::all_of(m_steps, [&](const Step& step) {
+        const auto* layer = std::get_if<Slice>(&step.layer);
+        if (!layer || step.numbers.empty()) {
+            return true;
+        }
+        Rules rules;
+        std::ranges::transform(step.from, std::back_inserter(rules.values), [&](Value value) { return plan.values[value.index]; });
+        std::ranges::transform(step.numbers, std::back_inserter(rules.numbers), [&](Number number) { return numbers[number.index]; });
+        const auto shaped = rules(*layer);
+        return shaped && shaped->spec.shape == plan.values[step.result.index].shape;
+    });
 }
 
 } // namespace MayaFlux::Yantra
