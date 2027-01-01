@@ -132,6 +132,36 @@ template <typename Use>
 }
 
 /**
+ * @brief The elements a layout picks out of a run of values, in C order: a cut, or the axes in another order.
+ * @param values The run.
+ * @param layout Shape, strides and offset over it.
+ * @return Empty when the layout reaches outside the run.
+ */
+[[nodiscard]] inline std::vector<float> float32_values(std::span<const float> values, const Kakshya::TensorSpec& layout)
+{
+    const auto view = Kakshya::as_tensor_access(std::as_bytes(values), layout);
+    return view ? float32_values(*view).value_or(std::vector<float> {}) : std::vector<float> {};
+}
+
+/**
+ * @brief A matrix [rows, columns] as [columns, rows].
+ * @return Empty when the matrix has another number of elements.
+ */
+[[nodiscard]] inline std::vector<float> transposed(std::span<const float> matrix, size_t rows, size_t columns)
+{
+    if (matrix.size() != rows * columns) {
+        return {};
+    }
+    std::vector<float> out(matrix.size());
+    for (size_t row = 0; row < rows; ++row) {
+        for (size_t column = 0; column < columns; ++column) {
+            out[column * rows + row] = matrix[row * columns + column];
+        }
+    }
+    return out;
+}
+
+/**
  * @struct PackedWeights
  * @brief The required tensors as float32 in one run, in the order they were required.
  */

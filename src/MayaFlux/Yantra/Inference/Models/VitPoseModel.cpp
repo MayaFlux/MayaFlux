@@ -314,15 +314,17 @@ namespace {
 
 struct VitPoseModel::Impl {
     ModelRun run;
+    std::shared_ptr<GpuDispatchRecorder> recording;
     VitPoseGraph network;
     InferenceExecutionContext context;
     uint32_t joints;
     uint32_t people { 0 };
 
     Impl(const Kakshya::TensorSet& weights, const Kakshya::TensorSet* wholebody)
-        : run("VitPoseModel", nullptr)
+        : run("VitPoseModel")
+        , recording(std::make_shared<GpuDispatchRecorder>(true))
         , network(weights, wholebody)
-        , context(std::move(network.graph), weights, run.recording())
+        , context(std::move(network.graph), weights, recording)
         , joints(joints_of(wholebody))
     {
     }
@@ -338,7 +340,7 @@ struct VitPoseModel::Impl {
             context.record();
         }
         people = count;
-        run.submit(count);
+        run.submit(context, count);
     }
 };
 
@@ -377,7 +379,7 @@ VitPoseModel::~VitPoseModel()
 
 std::shared_ptr<GpuDispatchRecorder> VitPoseModel::recording() const noexcept
 {
-    return m_impl->run.recording();
+    return m_impl->recording;
 }
 
 bool VitPoseModel::submit(std::span<const float> pixels, uint32_t people)

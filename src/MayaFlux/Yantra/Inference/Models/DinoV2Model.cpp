@@ -389,17 +389,6 @@ namespace {
         return out;
     }
 
-    std::vector<float> token_major(const std::vector<float>& rows, size_t channels, size_t tokens)
-    {
-        std::vector<float> out(rows.size());
-        for (size_t channel = 0; channel < channels; ++channel) {
-            for (size_t token = 0; token < tokens; ++token) {
-                out[token * channels + channel] = rows[channel * tokens + token];
-            }
-        }
-        return out;
-    }
-
     uint32_t checked_tokens(uint32_t width, uint32_t height)
     {
         const uint32_t count = DinoV2Model::tokens(width, height);
@@ -676,9 +665,12 @@ struct DinoV2Model::Impl {
     };
 
     ModelRun run;
+    std::shared_ptr<GpuDispatchRecorder> recording;
     Layout layout;
     BackboneGraph network;
     InferenceExecutionContext trunk;
+    /** The context that recorded last of this run. */
+    InferenceExecutionContext* last { nullptr };
     std::vector<float> position_table;
     std::array<std::optional<Head>, k_vocabularies> heads;
     std::optional<Attached> depth_head;
@@ -693,12 +685,19 @@ struct DinoV2Model::Impl {
     uint32_t placed_w { 0 };
 
     Impl(const Kakshya::TensorSet& weights, const Layout& shape, std::shared_ptr<GpuDispatchRecorder> shared)
-        : run("DinoV2Model", std::move(shared))
+        : run("DinoV2Model")
+        , recording(shared ? std::move(shared) : std::make_shared<GpuDispatchRecorder>(true))
         , layout(shape)
         , network(weights, layout)
-        , trunk(std::move(network.graph), weights, run.recording())
+        , trunk(std::move(network.graph), weights, recording)
         , position_table(pack(weights, { front_specs(layout)[PositionTable] }).values)
     {
+    }
+
+    void run_on(InferenceExecutionContext& context)
+    {
+        context.record();
+        last = &context;
     }
 
     [[nodiscard]] uint64_t address(InferenceGraph::Value value) const { return trunk.slot(value).address(); }
@@ -770,7 +769,7 @@ struct DinoV2Model::Impl {
             return;
         }
         feed_grid(*comparison, network.tokens, tokens, h0, w0);
-        comparison->context->record();
+        run_on(*comparison->context);
         if (baseline->taken < baseline->frames) {
             ++baseline->taken;
         } else {
@@ -785,7 +784,7 @@ struct DinoV2Model::Impl {
         const uint32_t h0 = pixel_height / k_patch;
         const uint32_t w0 = pixel_width / k_patch;
         place_positions(h0, w0);
-        trunk.record();
+        run_on(trunk);
 
         for (size_t slot = 0; slot < k_vocabularies; ++slot) {
             if (!heads[slot]) {
@@ -797,11 +796,11 @@ struct DinoV2Model::Impl {
             } else {
                 feed(head, tokens);
             }
-            head.runs.context->record();
+            run_on(*head.runs.context);
         }
         if (depth_head) {
             feed_grid(*depth_head, network.last_blocks.back(), tokens, h0, w0);
-            depth_head->context->record();
+            run_on(*depth_head->context);
         }
         record_baseline(tokens, h0, w0);
 
@@ -831,9 +830,11 @@ struct DinoV2Model::Impl {
         return record(width, height);
     }
 
+    void submit(uint32_t tokens) { run.submit(*last, tokens); }
+
     [[nodiscard]] std::vector<float> read_tokens()
     {
-        return token_major(trunk.read(network.tokens), layout.width, resident);
+        return TensorKernels::transposed(trunk.read(network.tokens), layout.width, resident);
     }
 };
 
@@ -847,7 +848,7 @@ void DinoV2Model::learn_baseline(uint32_t frames, uint32_t warmup, uint32_t reac
     }
     m_impl->baseline = std::make_shared<Baseline>(Baseline { .frames = frames, .warmup = warmup, .reach = reach });
     m_impl->comparison = baseline_graph(m_impl->baseline, m_impl->layout.width);
-    m_impl->comparison->start(m_impl->run.recording());
+    m_impl->comparison->start(m_impl->recording);
     m_impl->departed = 0;
 }
 
@@ -942,7 +943,7 @@ DinoV2Model::~DinoV2Model() = default;
 
 std::shared_ptr<GpuDispatchRecorder> DinoV2Model::recording() const noexcept
 {
-    return m_impl->run.recording();
+    return m_impl->recording;
 }
 
 uint32_t DinoV2Model::width() const noexcept
@@ -972,7 +973,7 @@ void DinoV2Model::attach_head(LabelVocabulary vocabulary, const Kakshya::TensorS
             ? class_head(packed, label_count(vocabulary), width())
             : segmentation_head(packed, label_count(vocabulary), width(), fit->scales, { m_impl->trunk.weight(norm[0]), m_impl->trunk.weight(norm[1]) }),
         .scales = fit->scales };
-    head.runs.start(m_impl->run.recording());
+    head.runs.start(m_impl->recording);
     m_impl->heads[vocabulary_slot(vocabulary)] = std::move(head);
 }
 
@@ -1001,7 +1002,7 @@ void DinoV2Model::attach_depth_head(const Kakshya::TensorSet& weights, float min
             std::source_location::current(), "DinoV2Model: {}", reason);
     }
     m_impl->depth_head = depth_graph(pack(weights, depth_specs(fit->bins, width(), fit->prefix)), fit->bins, width(), min_depth, max_depth);
-    m_impl->depth_head->start(m_impl->run.recording());
+    m_impl->depth_head->start(m_impl->recording);
     m_impl->depth_cells = 0;
 }
 
@@ -1022,7 +1023,7 @@ bool DinoV2Model::submit(std::span<const float> pixels, uint32_t width, uint32_t
     if (m_impl->run.busy()) {
         return false;
     }
-    m_impl->run.submit(m_impl->record(pixels, width, height));
+    m_impl->submit(m_impl->record(pixels, width, height));
     return true;
 }
 
@@ -1047,7 +1048,7 @@ bool DinoV2Model::submit_resident(uint64_t pixels, uint32_t width, uint32_t heig
     }
     static_cast<void>(checked_tokens(width, height));
     m_impl->trunk.set(m_impl->network.image, { 1, 3, height, width }, pixels);
-    m_impl->run.submit(m_impl->record(width, height));
+    m_impl->submit(m_impl->record(width, height));
     return true;
 }
 
@@ -1081,7 +1082,7 @@ bool DinoV2Model::submit_image(uint32_t width, uint32_t height)
     if (m_impl->run.busy()) {
         return false;
     }
-    m_impl->run.submit(m_impl->record_input_buffer(width, height));
+    m_impl->submit(m_impl->record_input_buffer(width, height));
     return true;
 }
 

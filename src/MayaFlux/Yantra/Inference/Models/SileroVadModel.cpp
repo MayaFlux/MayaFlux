@@ -77,8 +77,8 @@ struct SileroVadModel::Impl {
     std::vector<float> kept_hidden;
 
     Impl(const Kakshya::TensorSet& weights, std::shared_ptr<GpuDispatchRecorder> shared)
-        : outstanding("SileroVadModel", std::move(shared))
-        , context(silero_graph().graph, weights, outstanding.recording())
+        : outstanding("SileroVadModel")
+        , context(silero_graph().graph, weights, std::move(shared))
         , tail(context_samples, 0.0F)
     {
     }
@@ -203,7 +203,7 @@ bool SileroVadModel::submit(std::span<const float> samples, bool flush_tail)
     if (chunks > 0) {
         static_cast<void>(m_impl->consume(chunks, false));
     }
-    m_impl->outstanding.submit(chunks);
+    m_impl->outstanding.submit(m_impl->context, chunks);
     return true;
 }
 

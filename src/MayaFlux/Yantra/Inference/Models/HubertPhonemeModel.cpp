@@ -108,17 +108,6 @@ namespace {
         return folded;
     }
 
-    std::vector<float> frame_major(const std::vector<float>& rows, size_t channels, size_t frames)
-    {
-        std::vector<float> out(rows.size());
-        for (size_t channel = 0; channel < channels; ++channel) {
-            for (size_t frame = 0; frame < frames; ++frame) {
-                out[frame * channels + channel] = rows[channel * frames + frame];
-            }
-        }
-        return out;
-    }
-
     /** The network over one utterance, its outputs [1, channels, frames]. */
     struct HubertGraph {
         using Value = InferenceGraph::Value;
@@ -216,9 +205,9 @@ struct HubertPhonemeModel::Impl {
     size_t resident { 0 };
 
     Impl(const Kakshya::TensorSet& weights, std::shared_ptr<GpuDispatchRecorder> shared)
-        : outstanding("HubertPhonemeModel", std::move(shared))
+        : outstanding("HubertPhonemeModel")
         , network(make_graph(weights))
-        , context(std::move(network.graph), weights, outstanding.recording())
+        , context(std::move(network.graph), weights, std::move(shared))
     {
     }
 
@@ -253,7 +242,7 @@ struct HubertPhonemeModel::Impl {
 
     [[nodiscard]] std::vector<float> read_posteriors()
     {
-        return frame_major(context.read(network.posteriors), k_classes, resident);
+        return TensorKernels::transposed(context.read(network.posteriors), k_classes, resident);
     }
 
     [[nodiscard]] size_t record(std::span<const float> samples)
@@ -355,7 +344,7 @@ bool HubertPhonemeModel::submit(std::span<const float> samples)
     } else {
         frames = m_impl->record(samples);
     }
-    m_impl->outstanding.submit(frames);
+    m_impl->outstanding.submit(m_impl->context, frames);
     return true;
 }
 
@@ -379,7 +368,7 @@ std::vector<float> HubertPhonemeModel::hidden_states()
     if (frames == 0) {
         return {};
     }
-    return frame_major(m_impl->context.read(m_impl->network.hidden), hidden_width, frames);
+    return TensorKernels::transposed(m_impl->context.read(m_impl->network.hidden), hidden_width, frames);
 }
 
 size_t HubertPhonemeModel::resident_frames() const noexcept

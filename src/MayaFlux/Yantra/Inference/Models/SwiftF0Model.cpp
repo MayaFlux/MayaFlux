@@ -168,16 +168,10 @@ namespace {
     std::vector<float> plane(const std::vector<float>& stored, uint32_t out, uint32_t in, uint32_t kernel,
         uint32_t planes, uint32_t index)
     {
-        std::vector<float> weights(static_cast<size_t>(out) * in * kernel);
-        for (uint32_t o = 0; o < out; ++o) {
-            for (uint32_t i = 0; i < in; ++i) {
-                for (uint32_t k = 0; k < kernel; ++k) {
-                    weights[(static_cast<size_t>(o) * in + i) * kernel + k]
-                        = stored[((static_cast<size_t>(o) * in + i) * kernel + k) * planes + index];
-                }
-            }
-        }
-        return weights;
+        const auto whole = Kakshya::TensorSpec::contiguous(Kakshya::TensorDType::of<float>(), { out, in, kernel, planes });
+        const std::array<uint64_t, 4> origin { 0, 0, 0, index };
+        const std::array<uint64_t, 4> extent { out, in, kernel, 1 };
+        return TensorKernels::float32_values(stored, *whole.window(origin, extent));
     }
 
     struct LayerSource {
@@ -356,9 +350,9 @@ struct SwiftF0Model::Impl {
     size_t resident { 0 };
 
     Impl(const TensorKernels::PackedWeights& packed, std::shared_ptr<GpuDispatchRecorder> shared)
-        : run("SwiftF0Model", std::move(shared))
+        : run("SwiftF0Model")
         , network(Checkpoint(packed))
-        , context(std::move(network.graph), {}, run.recording())
+        , context(std::move(network.graph), {}, std::move(shared))
     {
     }
 
@@ -539,7 +533,8 @@ bool SwiftF0Model::submit(std::span<const float> samples, bool flush_tail)
     }
     m_impl->append(samples);
     m_impl->ending = m_impl->ending || (flush_tail && m_impl->received > 0);
-    m_impl->run.submit(m_impl->advance());
+    const size_t frames = m_impl->advance();
+    m_impl->run.submit(m_impl->context, frames);
     return true;
 }
 

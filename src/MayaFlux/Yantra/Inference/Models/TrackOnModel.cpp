@@ -1026,12 +1026,12 @@ struct TrackOnModel::Impl {
     bool has_run { false };
 
     Impl(const DinoV2Model& trunk, HostWeights weights)
-        : run("TrackOnModel", trunk.recording())
+        : run("TrackOnModel")
         , describing(trunk, weights)
         , following(weights)
-        , features(std::move(describing.graph), {}, run.recording())
-        , starts(std::move(joining.graph), {}, run.recording())
-        , tracks(std::move(following.graph), {}, run.recording())
+        , features(std::move(describing.graph), {}, trunk.recording())
+        , starts(std::move(joining.graph), {}, trunk.recording())
+        , tracks(std::move(following.graph), {}, trunk.recording())
         , time_table(std::move(weights.time_table))
     {
     }
@@ -1056,7 +1056,7 @@ struct TrackOnModel::Impl {
             features.set(describing.image, { 1, 3, image_height, image_width }, pixels);
             record();
         }
-        run.submit(points.size());
+        run.submit(tracks, points.size());
         return true;
     }
 
