@@ -687,7 +687,7 @@ bool GpuResourceManager::initialise(const std::string& key,
         unit->shader_id = config.shader_id;
         foundry.retain_shader(config.shader_id);
     } else {
-        unit->shader_id = foundry.load_shader(config.shader_path);
+        unit->shader_id = foundry.load_shader(config.shader_path, Portal::Graphics::ShaderStage::COMPUTE, config.entry_point);
     }
 
     if (unit->shader_id == Portal::Graphics::INVALID_SHADER) {

@@ -115,13 +115,21 @@ struct ShaderCompilerConfig {
  * INVALID_SHADER it takes precedence and shader_path is ignored,
  * allowing callers who already hold a compiled ShaderID (e.g. from
  * ShaderFoundry::load_shader(const ShaderSpec&)) to bypass file
- * resolution entirely.
+ * resolution entirely. entry_point is the function of shader_path to
+ * start at, for a file that holds several.
  */
 struct GpuComputeConfig {
     std::string shader_path;
     std::array<uint32_t, 3> workgroup_size { 256, 1, 1 };
     size_t push_constant_size { 0 };
     ShaderID shader_id { INVALID_SHADER };
+    std::string entry_point { "main" };
+
+    /** @brief Whether another config runs the same function of the same shader. */
+    [[nodiscard]] bool same_shader(const GpuComputeConfig& other) const
+    {
+        return shader_id == other.shader_id && shader_path == other.shader_path && entry_point == other.entry_point;
+    }
 };
 
 /**
@@ -141,9 +149,10 @@ struct ShaderSource {
     } type = SourceType::GLSL_FILE;
 
     ShaderSource() = default;
-    ShaderSource(std::string content_, ShaderStage stage_, SourceType type_)
+    ShaderSource(std::string content_, ShaderStage stage_, SourceType type_, std::string entry_point_ = "main")
         : content(std::move(content_))
         , stage(stage_)
+        , entry_point(std::move(entry_point_))
         , type(type_)
     {
     }

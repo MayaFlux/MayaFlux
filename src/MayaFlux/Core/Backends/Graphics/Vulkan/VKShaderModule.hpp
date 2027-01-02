@@ -149,9 +149,9 @@ public:
      * @param device Logical device
      * @param spirv_code SPIR-V bytecode (must be aligned to uint32_t)
      * @param stage Shader stage (compute, vertex, fragment, etc.)
-     * @param entry_point Entry point function name (default: "main")
+     * @param entry_point Function to start at (default: "main"). A module may hold several, and reflection is of this one.
      * @param enable_reflection Extract descriptor bindings and resources
-     * @return true if creation succeeded
+     * @return true if creation succeeded. False when the module has no such entry point for the stage.
      *
      * This is the lowest-level creation method. All other create methods
      * eventually funnel through this one.
@@ -207,7 +207,8 @@ public:
      * @param device Logical device
      * @param glsl_source GLSL source code
      * @param stage Shader stage (determines compiler mode)
-     * @param entry_point Entry point function name
+     * @param entry_point Function to start at. Any other than main is compiled in its place, so the source has
+     *        no main of its own, and get_entry_point() is then "main".
      * @param enable_reflection Extract metadata
      * @param include_directories Paths for #include resolution
      * @param defines Preprocessor definitions (e.g., {"DEBUG", "MAX_LIGHTS=4"})

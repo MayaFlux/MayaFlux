@@ -163,7 +163,7 @@ public:
      * @brief Universal shader loader - auto-detects source type
      * @param content File path, GLSL source string, or SPIR-V path
      * @param stage Optional stage override (auto-detected if omitted)
-     * @param entry_point Entry point function name (default: "main")
+     * @param entry_point Function to start at (default: "main")
      * @return ShaderID, or INVALID_SHADER on failure
      *
      * Supports:
@@ -184,6 +184,13 @@ public:
      *   load_shader("shaders/kernel.comp");              // File
      *   load_shader("shaders/kernel.spv", COMPUTE);      // SPIR-V
      *   load_shader("#version 460\nvoid main(){}", COMPUTE); // Source
+     *   load_shader("kernels.spv", COMPUTE, "blur");     // One function of several
+     *
+     * One file may hold several functions to start at, of one stage or of several, and
+     * each is a shader of its own with its own workgroup size, bindings and push constants.
+     * SPIR-V holds them by name, as HLSL and Slang compilers write it. A GLSL source
+     * that has no main starts at the function named, and declares one push constant
+     * block and one workgroup size for all of its functions.
      *
      * A single line ending in .spv or a stage extension is a file name, never
      * source. If no such file is found the directories searched are logged.
@@ -233,8 +240,13 @@ public:
 
     /**
      * @brief Hot-reload shader (returns new ID)
+     *
+     * Every other entry point of the file is read again too, the next time it is loaded.
+     * @param filepath Path to shader file
+     * @param stage Optional stage override, as load_shader()
+     * @param entry_point Function to start at, as load_shader()
      */
-    ShaderID reload_shader(const std::string& filepath);
+    ShaderID reload_shader(const std::string& filepath, std::optional<ShaderStage> stage = std::nullopt, const std::string& entry_point = "main");
 
     /**
      * @brief Take another hold on a shader, for a user given its id rather
@@ -303,7 +315,7 @@ public:
 
     /**
      * @brief Invalidate cache for specific shader
-     * @param cache_key File path or cache key
+     * @param cache_key File path, for all of its entry points, or cache key
      *
      * Forces next compilation to recompile from source.
      * Useful for hot-reload workflows.
@@ -321,12 +333,15 @@ public:
     /**
      * @brief Hot-reload a shader from file
      * @param filepath Path to shader file
+     * @param stage Optional stage override, as load_shader()
+     * @param entry_point Function to start at, as load_shader()
      * @return Recompiled shader module, or nullptr on failure
      *
      * Convenience method: invalidate_cache() + compile_from_file().
      * Returns new shader module; consumers must update references.
      */
-    std::shared_ptr<Core::VKShaderModule> hot_reload(const std::string& filepath);
+    std::shared_ptr<Core::VKShaderModule> hot_reload(
+        const std::string& filepath, std::optional<ShaderStage> stage = std::nullopt, const std::string& entry_point = "main");
 
     //==========================================================================
     // Configuration
@@ -369,7 +384,7 @@ public:
 
     /**
      * @brief Check if shader is cached
-     * @param cache_key File path or cache key
+     * @param cache_key File path, for any of its entry points, or cache key
      */
     [[nodiscard]] bool is_cached(const std::string& cache_key) const;
 
@@ -581,7 +596,7 @@ private:
 
     DetectedSourceType detect_source_type(const std::string& content) const;
     std::optional<std::filesystem::path> resolve_shader_path(const std::string& filepath) const;
-    std::string generate_source_cache_key(const std::string& source, ShaderStage stage) const;
+    std::string generate_source_cache_key(const std::string& source, ShaderStage stage, const std::string& entry_point = "main") const;
 
     /**
      * @brief A new, empty module that cleans itself up when its last holder lets go.

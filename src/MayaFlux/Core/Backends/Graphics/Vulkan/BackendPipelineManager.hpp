@@ -36,7 +36,7 @@ public:
      * @param stage Shader stage (e.g., vertex, fragment, compute)
      * @return Shared pointer to the created VKShaderModule
      */
-    std::shared_ptr<VKShaderModule> create_shader_module(const std::string& spirv_path, uint32_t stage);
+    std::shared_ptr<VKShaderModule> create_shader_module(const std::string& spirv_path, uint32_t stage, const std::string& entry_point = "main");
 
     // ========================================================================
     // Descriptor management

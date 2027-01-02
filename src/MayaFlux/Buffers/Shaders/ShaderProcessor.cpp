@@ -437,7 +437,9 @@ bool ShaderProcessor::hot_reload_shader()
         "Hot-reloading shader: {}", m_config.shader_path);
 
     auto& foundry = Portal::Graphics::get_shader_foundry();
-    auto new_shader_id = foundry.reload_shader(m_config.shader_path);
+    const bool loaded = m_shader_id != Portal::Graphics::INVALID_SHADER;
+    auto new_shader_id = foundry.reload_shader(m_config.shader_path,
+        loaded ? std::optional(foundry.get_shader_stage(m_shader_id)) : std::nullopt, m_config.entry_point);
 
     if (new_shader_id == Portal::Graphics::INVALID_SHADER) {
         MF_ERROR(Journal::Component::Buffers, Journal::Context::BufferProcessing,
@@ -714,7 +716,7 @@ void ShaderProcessor::initialize_shader()
             m_shader_id = m_config.shader_id;
         }
     } else {
-        m_shader_id = foundry.load_shader(m_config.shader_path, m_config.stage, m_config.entry_point);
+        m_shader_id = foundry.load_shader(m_config.shader_path, shader_stage(), m_config.entry_point);
     }
 
     if (m_shader_id == Portal::Graphics::INVALID_SHADER) {

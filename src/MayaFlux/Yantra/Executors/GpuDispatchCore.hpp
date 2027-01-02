@@ -284,8 +284,7 @@ public:
      */
     void swap_shader(GpuComputeConfig config)
     {
-        const bool shader_changed = config.shader_id != m_gpu_config.shader_id
-            || config.shader_path != m_gpu_config.shader_path;
+        const bool shader_changed = !config.same_shader(m_gpu_config);
         m_gpu_config = std::move(config);
         if (shader_changed)
             m_push_constants.clear();
@@ -398,7 +397,8 @@ public:
     /**
      * @brief The key used for this context's GpuResourceManager unit.
      *
-     * shader_path when non-empty (named .comp files). Falls back to the
+     * shader_path when non-empty (named .comp files), with the entry point
+     * behind it when that is not main. Falls back to the
      * numeric shader_id when shader_path is empty, which is always the case
      * for assembled ShaderSpec configs (config_from_spec never sets
      * shader_path — only shader_id, via ShaderFoundry's content-hash cache).

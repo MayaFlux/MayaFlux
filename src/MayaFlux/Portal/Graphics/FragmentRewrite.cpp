@@ -148,15 +148,18 @@ namespace {
         std::set<uint32_t> bound_in_set_zero;
     };
 
-    std::optional<Module> inspect(const std::vector<Instruction>& instructions, std::string_view entry_point)
+    /** @param lists_all Whether an entry point names every global it uses, as it does from SPIR-V 1.4 on. */
+    std::optional<Module> inspect(const std::vector<Instruction>& instructions, std::string_view entry_point, bool lists_all)
     {
         Module module;
         std::unordered_map<uint32_t, uint32_t> locations;
         std::unordered_map<uint32_t, uint32_t> sets;
         std::unordered_map<uint32_t, uint32_t> bindings;
         std::unordered_set<uint32_t> outputs;
+        size_t entry_points = 0;
 
         for (const auto& held : instructions) {
+            entry_points += held.op == spv::OpEntryPoint ? 1 : 0;
             const auto operands = held.operands;
             if (held.op == spv::OpEntryPoint && operands.size() >= 3
                 && operands[0] == static_cast<uint32_t>(spv::ExecutionModelFragment)) {
@@ -193,6 +196,13 @@ namespace {
 
         if (module.entry == 0) {
             return std::nullopt;
+        }
+
+        const auto is_mine = [&](uint32_t variable) { return entry_points < 2 || std::ranges::contains(module.interface, variable); };
+        const auto is_others = [&](const auto& held) { return !is_mine(held.first); };
+        std::erase_if(locations, is_others);
+        if (lists_all) {
+            std::erase_if(bindings, is_others);
         }
 
         for (const auto& [variable, binding] : bindings) {
@@ -248,7 +258,7 @@ std::optional<std::vector<uint32_t>> rewrite_fragment(
     if (!instructions) {
         return std::nullopt;
     }
-    const auto module = inspect(*instructions, entry_point);
+    const auto module = inspect(*instructions, entry_point, code[k_version_word] >= k_version_1_4);
     if (!module) {
         return std::nullopt;
     }

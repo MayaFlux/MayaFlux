@@ -75,6 +75,45 @@ namespace {
             || Core::VKShaderModule::detect_stage_from_extension(content).has_value();
     }
 
+    /** @brief The stage a file's extension names, looking under .spv. */
+    std::optional<ShaderStage> stage_named_by(const std::string& filepath)
+    {
+        return ShaderFoundry::detect_stage_from_extension(
+            filepath.ends_with(".spv") ? filepath.substr(0, filepath.size() - 4) : filepath);
+    }
+
+    /** @brief What a file is cached as: its path, and behind it the entry point and stage where they are not the usual ones. */
+    std::string file_key(const std::string& filepath, std::optional<ShaderStage> stage, const std::string& entry_point)
+    {
+        const bool usual_stage = !stage || stage == stage_named_by(filepath);
+        if (usual_stage && entry_point == "main") {
+            return filepath;
+        }
+        return filepath + "#" + entry_point + (usual_stage ? "" : "@" + std::to_string(static_cast<int>(*stage)));
+    }
+
+    /** @brief Whether a key is of this file, whatever entry point and stage it is for. */
+    bool is_of_file(const std::string& key, const std::string& filepath)
+    {
+        return key.starts_with(filepath) && (key.size() == filepath.size() || key[filepath.size()] == '#');
+    }
+
+    /** @brief Take out every entry of a file. True when there was one. */
+    template <typename Map>
+    bool erase_file(Map& map, const std::string& filepath)
+    {
+        std::vector<std::string> keys;
+        for (const auto& [key, _] : map) {
+            if (is_of_file(key, filepath)) {
+                keys.push_back(key);
+            }
+        }
+        for (const auto& key : keys) {
+            map.erase(key);
+        }
+        return !keys.empty();
+    }
+
 }
 
 bool ShaderFoundry::initialize(
@@ -273,7 +312,8 @@ std::shared_ptr<Core::VKShaderModule> ShaderFoundry::compile_from_file(
         return nullptr;
     }
 
-    if (auto cached = cached_module(filepath)) {
+    const std::string key = file_key(filepath, stage, entry_point);
+    if (auto cached = cached_module(key)) {
         MF_DEBUG(Journal::Component::Portal, Journal::Context::ShaderCompilation,
             "Using cached shader: {}", filepath);
         return cached;
@@ -306,7 +346,7 @@ std::shared_ptr<Core::VKShaderModule> ShaderFoundry::compile_from_file(
         }
     }
 
-    shader = cache_module(filepath, shader);
+    shader = cache_module(key, shader);
     MF_INFO(Journal::Component::Portal, Journal::Context::ShaderCompilation,
         "Compiled shader: {} ({})", filepath, vk::to_string(shader->get_stage()));
     return shader;
@@ -371,7 +411,8 @@ std::shared_ptr<Core::VKShaderModule> ShaderFoundry::compile_from_spirv(
         return nullptr;
     }
 
-    if (auto cached = cached_module(spirv_path)) {
+    const std::string key = file_key(spirv_path, stage, entry_point);
+    if (auto cached = cached_module(key)) {
         MF_DEBUG(Journal::Component::Portal, Journal::Context::ShaderCompilation,
             "Using cached SPIR-V shader: {}", spirv_path);
         return cached;
@@ -388,7 +429,7 @@ std::shared_ptr<Core::VKShaderModule> ShaderFoundry::compile_from_spirv(
         return nullptr;
     }
 
-    shader = cache_module(spirv_path, shader);
+    shader = cache_module(key, shader);
     MF_INFO(Journal::Component::Portal, Journal::Context::ShaderCompilation,
         "Loaded SPIR-V shader: {}", spirv_path);
     return shader;
@@ -457,12 +498,13 @@ ShaderID ShaderFoundry::load_shader(
         return INVALID_SHADER;
     }
 
-    std::string cache_key;
-    if (source_type == DetectedSourceType::FILE_GLSL || source_type == DetectedSourceType::FILE_SPIRV) {
-        cache_key = content;
-    } else {
-        cache_key = generate_source_cache_key(content, stage.value_or(ShaderStage::COMPUTE));
+    const bool is_file = source_type == DetectedSourceType::FILE_GLSL || source_type == DetectedSourceType::FILE_SPIRV;
+    if (is_file && !stage.has_value()) {
+        stage = stage_named_by(content);
     }
+    const std::string cache_key = is_file
+        ? file_key(content, stage, entry_point)
+        : generate_source_cache_key(content, stage.value_or(ShaderStage::COMPUTE), entry_point);
 
     if (const ShaderID cached = retain_loaded(cache_key); cached != INVALID_SHADER) {
         MF_DEBUG(Journal::Component::Portal, Journal::Context::ShaderCompilation,
@@ -471,22 +513,10 @@ ShaderID ShaderFoundry::load_shader(
     }
 
     if (!stage.has_value()) {
-        if (source_type == DetectedSourceType::FILE_GLSL || source_type == DetectedSourceType::FILE_SPIRV) {
-            if (source_type == DetectedSourceType::FILE_SPIRV) {
-                std::filesystem::path p(content);
-                std::string stem = p.stem().string();
-                stage = detect_stage_from_extension(stem);
-            } else {
-                stage = detect_stage_from_extension(content);
-            }
-        }
-
-        if (!stage.has_value()) {
-            MF_ERROR(Journal::Component::Portal, Journal::Context::ShaderCompilation,
-                "Cannot auto-detect shader stage from '{}' - must specify explicitly",
-                content);
-            return INVALID_SHADER;
-        }
+        MF_ERROR(Journal::Component::Portal, Journal::Context::ShaderCompilation,
+            "Cannot auto-detect shader stage from '{}' - must specify explicitly",
+            content);
+        return INVALID_SHADER;
     }
 
     std::shared_ptr<Core::VKShaderModule> shader_module;
@@ -624,7 +654,7 @@ ShaderID ShaderFoundry::load_fragment_pass(ShaderID source, FragmentPass pass, u
         return cached;
     }
 
-    const std::string entry_point = found->entry_point;
+    const std::string entry_point = found->module->get_entry_point();
     const auto code = rewrite_fragment(found->module->get_spirv(), entry_point, pass, depth_binding);
     if (!code) {
         MF_WARN(Journal::Component::Portal, Journal::Context::ShaderCompilation,
@@ -649,7 +679,7 @@ std::optional<std::filesystem::path> ShaderFoundry::resolve_shader_path(const st
     fs::path path(filepath);
     std::error_code ec;
 
-    if (path.is_absolute() || fs::exists(path, ec)) {
+    if (path.is_absolute() || fs::is_regular_file(path, ec)) {
         return path;
     }
 
@@ -658,13 +688,13 @@ std::optional<std::filesystem::path> ShaderFoundry::resolve_shader_path(const st
 
     for (const auto& search_path : user_paths) {
         fs::path full_path = fs::path(search_path) / filepath;
-        if (!fs::exists(full_path, ec)) {
+        if (!fs::is_regular_file(full_path, ec)) {
             continue;
         }
 
         for (const auto& library_path : library_paths) {
             fs::path shadowed = fs::path(library_path) / filepath;
-            if (fs::exists(shadowed, ec) && !fs::equivalent(full_path, shadowed, ec)) {
+            if (fs::is_regular_file(shadowed, ec) && !fs::equivalent(full_path, shadowed, ec)) {
                 MF_WARN(Journal::Component::Portal, Journal::Context::ShaderCompilation,
                     "Shader '{}' at '{}' shadows library shader '{}'",
                     filepath, full_path.string(), shadowed.string());
@@ -676,7 +706,7 @@ std::optional<std::filesystem::path> ShaderFoundry::resolve_shader_path(const st
 
     for (const auto& search_path : library_paths) {
         fs::path full_path = fs::path(search_path) / filepath;
-        if (fs::exists(full_path, ec)) {
+        if (fs::is_regular_file(full_path, ec)) {
             return full_path;
         }
     }
@@ -706,20 +736,20 @@ ShaderFoundry::DetectedSourceType ShaderFoundry::detect_source_type(const std::s
     return DetectedSourceType::SOURCE_STRING;
 }
 
-std::string ShaderFoundry::generate_source_cache_key(const std::string& source, ShaderStage stage) const
+std::string ShaderFoundry::generate_source_cache_key(const std::string& source, ShaderStage stage, const std::string& entry_point) const
 {
     std::hash<std::string> hasher;
-    size_t hash = hasher(source + std::to_string(static_cast<int>(stage)));
+    size_t hash = hasher(source + std::to_string(static_cast<int>(stage)) + (entry_point == "main" ? "" : entry_point));
     return "source_" + std::to_string(hash);
 }
 
-ShaderID ShaderFoundry::reload_shader(const std::string& filepath)
+ShaderID ShaderFoundry::reload_shader(const std::string& filepath, std::optional<ShaderStage> stage, const std::string& entry_point)
 {
     m_registry.update([&filepath](ShaderRegistry& registry) {
-        registry.modules.erase(filepath);
-        registry.ids.erase(filepath);
+        erase_file(registry.modules, filepath);
+        erase_file(registry.ids, filepath);
     });
-    return load_shader(filepath);
+    return load_shader(filepath, stage, entry_point);
 }
 
 void ShaderFoundry::retain_shader(ShaderID shader_id)
@@ -921,7 +951,8 @@ std::string ShaderFoundry::get_shader_entry_point(ShaderID shader_id)
 
 bool ShaderFoundry::is_cached(const std::string& cache_key) const
 {
-    return cached_module(cache_key) != nullptr;
+    const auto registry = m_registry.read();
+    return registry && std::ranges::any_of(registry->modules, [&cache_key](const auto& held) { return is_of_file(held.first, cache_key); });
 }
 
 size_t ShaderFoundry::get_cache_size() const
@@ -972,7 +1003,7 @@ void ShaderFoundry::cleanup_shader_modules()
 
 void ShaderFoundry::invalidate_cache(const std::string& cache_key)
 {
-    if (m_registry.update([&cache_key](ShaderRegistry& registry) { return registry.modules.erase(cache_key); })) {
+    if (m_registry.update([&cache_key](ShaderRegistry& registry) { return erase_file(registry.modules, cache_key); })) {
         MF_DEBUG(Journal::Component::Portal, Journal::Context::ShaderCompilation,
             "Invalidated shader cache: {}", cache_key);
     }
@@ -985,10 +1016,11 @@ void ShaderFoundry::clear_cache()
         "Cleared shader cache");
 }
 
-std::shared_ptr<Core::VKShaderModule> ShaderFoundry::hot_reload(const std::string& filepath)
+std::shared_ptr<Core::VKShaderModule> ShaderFoundry::hot_reload(
+    const std::string& filepath, std::optional<ShaderStage> stage, const std::string& entry_point)
 {
     invalidate_cache(filepath);
-    return compile_from_file(filepath);
+    return compile_from_file(filepath, stage ? stage : stage_named_by(filepath), entry_point);
 }
 
 //==============================================================================

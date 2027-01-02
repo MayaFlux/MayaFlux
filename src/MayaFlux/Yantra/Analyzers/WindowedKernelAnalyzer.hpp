@@ -216,13 +216,15 @@ namespace detail {
 
 /**
  * @brief Config of a .comp file that follows the layout.
+ * @param entry_point Function of the file to start at.
  */
-[[nodiscard]] inline GpuComputeConfig windowed_kernel_file_config(std::string path, const WindowedKernelShape& shape = {})
+[[nodiscard]] inline GpuComputeConfig windowed_kernel_file_config(std::string path, const WindowedKernelShape& shape = {}, std::string entry_point = "main")
 {
     return GpuComputeConfig {
         .shader_path = std::move(path),
         .workgroup_size = { shape.workgroup(), 1, 1 },
         .push_constant_size = shape.push_words() * sizeof(uint32_t),
+        .entry_point = std::move(entry_point),
     };
 }
 
@@ -344,6 +346,8 @@ struct WindowedKernelConfig : AnalyzerConfig {
     std::string kernel;
     /** A .comp file following the windowed kernel layout, used instead of kernel. */
     std::string shader_path;
+    /** Function of shader_path to start at. */
+    std::string entry_point { "main" };
     /** Floats the kernel reads as parameters[k]. */
     std::vector<float> parameters;
     /** Invocations that share one window. */
@@ -544,11 +548,11 @@ private:
     ShaderExecutionContext<>& context(const WindowedKernelConfig& cfg) const
     {
         const auto shape = cfg.shape();
-        const std::string key = (cfg.kernel.empty() ? "file:" + cfg.shader_path : "body:" + cfg.kernel)
+        const std::string key = (cfg.kernel.empty() ? "file:" + cfg.shader_path + "#" + cfg.entry_point : "body:" + cfg.kernel)
             + "#" + std::to_string(shape.lanes) + "x" + std::to_string(shape.inputs);
         if (!m_context || m_key != key) {
             GpuComputeConfig gpu = cfg.kernel.empty()
-                ? windowed_kernel_file_config(cfg.shader_path, shape)
+                ? windowed_kernel_file_config(cfg.shader_path, shape, cfg.entry_point)
                 : windowed_kernel_config(cfg.kernel, shape);
             if (gpu.shader_id == Portal::Graphics::INVALID_SHADER && gpu.shader_path.empty()) {
                 error<std::runtime_error>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,

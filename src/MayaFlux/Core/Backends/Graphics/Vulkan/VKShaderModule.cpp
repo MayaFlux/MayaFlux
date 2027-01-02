@@ -44,6 +44,59 @@ namespace {
         return paths;
     }
 
+    struct EntryPoint {
+        spv::ExecutionModel model;
+        std::string name;
+    };
+
+    /** @brief The functions a module can start at. */
+    std::vector<EntryPoint> entry_points_of(const std::vector<uint32_t>& code)
+    {
+        constexpr size_t header_words = 5;
+        std::vector<EntryPoint> found;
+        for (size_t at = header_words; at < code.size();) {
+            const size_t words = code[at] >> 16U;
+            if (words == 0 || words > code.size() - at) {
+                break;
+            }
+            const auto op = static_cast<spv::Op>(code[at] & 0xFFFFU);
+            if (op == spv::OpFunction) {
+                break;
+            }
+            if (op == spv::OpEntryPoint && words > 3) {
+                const auto* text = reinterpret_cast<const char*>(code.data() + at + 3);
+                const size_t most = (words - 3) * sizeof(uint32_t);
+                found.push_back({ .model = static_cast<spv::ExecutionModel>(code[at + 1]), .name = std::string(text, std::find(text, text + most, '\0')) });
+            }
+            at += words;
+        }
+        return found;
+    }
+
+    std::optional<spv::ExecutionModel> execution_model(vk::ShaderStageFlagBits stage)
+    {
+        switch (stage) {
+        case vk::ShaderStageFlagBits::eVertex:
+            return spv::ExecutionModelVertex;
+        case vk::ShaderStageFlagBits::eTessellationControl:
+            return spv::ExecutionModelTessellationControl;
+        case vk::ShaderStageFlagBits::eTessellationEvaluation:
+            return spv::ExecutionModelTessellationEvaluation;
+        case vk::ShaderStageFlagBits::eGeometry:
+            return spv::ExecutionModelGeometry;
+        case vk::ShaderStageFlagBits::eFragment:
+            return spv::ExecutionModelFragment;
+        case vk::ShaderStageFlagBits::eCompute:
+            return spv::ExecutionModelGLCompute;
+        case vk::ShaderStageFlagBits::eTaskEXT:
+            return spv::ExecutionModelTaskEXT;
+        case vk::ShaderStageFlagBits::eMeshEXT:
+            return spv::ExecutionModelMeshEXT;
+        default:
+            return std::nullopt;
+        }
+    }
+
     std::string resolve_shader_path(const std::string& filename)
     {
         namespace fs = std::filesystem;
@@ -266,6 +319,20 @@ bool VKShaderModule::create_from_spirv(
         return false;
     }
 
+    if (const auto model = execution_model(stage)) {
+        const auto found = entry_points_of(spirv_code);
+        if (std::ranges::none_of(found, [&](const EntryPoint& held) { return held.model == *model && held.name == entry_point; })) {
+            std::string names;
+            for (const auto& held : found) {
+                names += std::string(names.empty() ? "" : ", ") + "'" + held.name + "'"
+                    + (held.model == *model ? "" : " of another stage");
+            }
+            MF_ERROR(Journal::Component::Core, Journal::Context::GraphicsBackend,
+                "The shader has no {} entry point '{}'. It has {}", vk::to_string(stage), entry_point, names.empty() ? "none" : names);
+            return false;
+        }
+    }
+
     vk::ShaderModuleCreateInfo create_info;
     create_info.codeSize = spirv_code.size() * sizeof(uint32_t);
     create_info.pCode = spirv_code.data();
@@ -386,7 +453,12 @@ bool VKShaderModule::create_from_glsl(
     const std::vector<std::string>& include_directories,
     const std::unordered_map<std::string, std::string>& defines)
 {
-    auto spirv_code = compile_glsl_to_spirv(glsl_source, stage, include_directories, defines);
+    auto macros = defines;
+    if (entry_point != "main") {
+        macros.insert_or_assign(entry_point, "main");
+    }
+
+    auto spirv_code = compile_glsl_to_spirv(glsl_source, stage, include_directories, macros);
     if (spirv_code.empty()) {
         MF_ERROR(Journal::Component::Core, Journal::Context::GraphicsBackend,
             "Failed to compile GLSL to SPIR-V ({} stage)", vk::to_string(stage));
@@ -397,7 +469,7 @@ bool VKShaderModule::create_from_glsl(
         "Compiled GLSL to SPIR-V ({} stage, {} bytes)",
         vk::to_string(stage), spirv_code.size() * 4);
 
-    return create_from_spirv(device, spirv_code, stage, entry_point, enable_reflection);
+    return create_from_spirv(device, spirv_code, stage, "main", enable_reflection);
 }
 
 bool VKShaderModule::create_from_glsl_file(
@@ -516,7 +588,13 @@ bool VKShaderModule::reflect_spirv(const std::vector<uint32_t>& spirv_code)
 {
     try {
         spirv_cross::Compiler compiler(spirv_code);
-        spirv_cross::ShaderResources resources = compiler.get_shader_resources();
+        if (const auto model = execution_model(m_stage)) {
+            compiler.set_entry_point(m_entry_point, *model);
+        }
+        const bool stands_alone = compiler.get_entry_points_and_stages().size() < 2;
+        spirv_cross::ShaderResources resources = stands_alone
+            ? compiler.get_shader_resources()
+            : compiler.get_shader_resources(compiler.get_active_interface_variables());
 
         auto reflect_resources = [&](const spirv_cross::SmallVector<spirv_cross::Resource>& res_vec,
                                      bool is_storage = false) {
@@ -627,7 +705,7 @@ bool VKShaderModule::reflect_spirv(const std::vector<uint32_t>& spirv_code)
             auto entry_points = compiler.get_entry_points_and_stages();
 
             for (const auto& ep : entry_points) {
-                if (ep.name == m_entry_point && ep.execution_model == spv::ExecutionModelGLCompute) {
+                if (ep.name == m_entry_point && ep.execution_model == execution_model(m_stage)) {
 
                     std::array<uint32_t, 3> workgroup_size {
                         compiler.get_execution_mode_argument(spv::ExecutionModeLocalSize, 0),

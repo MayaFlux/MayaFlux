@@ -646,6 +646,9 @@ public:
     [[nodiscard]] uint32_t mill_passes() const;
 
 protected:
+    /** @brief Vertex, whatever the config says. The other stages have setters of their own. */
+    [[nodiscard]] Portal::Graphics::ShaderStage shader_stage() const override { return Portal::Graphics::ShaderStage::VERTEX; }
+
     void initialize_pipeline(const std::shared_ptr<VKBuffer>& buffer) override;
 
     /**

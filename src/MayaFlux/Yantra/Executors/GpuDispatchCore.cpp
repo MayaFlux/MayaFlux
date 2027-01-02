@@ -763,6 +763,8 @@ void GpuDispatchCore::update_dispatch_key_cache()
     m_cached_dispatch_key = m_gpu_config.shader_path.empty()
         ? std::to_string(m_gpu_config.shader_id)
         : m_gpu_config.shader_path;
+    if (!m_gpu_config.shader_path.empty() && m_gpu_config.entry_point != "main")
+        m_cached_dispatch_key += "#" + m_gpu_config.entry_point;
 }
 
 std::vector<GpuBufferBinding> GpuDispatchCore::declared_bindings() const

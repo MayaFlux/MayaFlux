@@ -555,6 +555,9 @@ protected:
     // Overridable Hooks for Specialized Processors
     //==========================================================================
 
+    /** @brief Stage the config's shader is loaded for. Override where the processor itself decides it. */
+    [[nodiscard]] virtual Portal::Graphics::ShaderStage shader_stage() const { return m_config.stage; }
+
     /**
      * @brief Called before shader compilation
      * @param shader_path Path to shader

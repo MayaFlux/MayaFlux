@@ -343,6 +343,8 @@ cfg.workgroup_size     = { 256, 1, 1 };
 cfg.push_constant_size = sizeof(MyPC);
 ```
 
+`cfg.entry_point` is the function to start at, `main` unless you say otherwise. A SPIR-V file may hold several, as HLSL and Slang compilers write it, each with its own workgroup size, bindings and push constants. One context runs any of them: name another with `swap_shader`, or in the config of a stage. A GLSL source starts at the function you name when it has no `main`. All functions of one GLSL source share its workgroup size and its one push constant block.
+
 ### GpuExecutionContext\<InputType, OutputType\>
 
 Abstract type-parameterised shell over `GpuDispatchCore`. Handles the two type boundaries:

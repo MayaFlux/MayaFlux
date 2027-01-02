@@ -47,6 +47,7 @@ struct Description<::MayaFlux::Yantra::WindowedKernelConfig> {
             Member<&::MayaFlux::Yantra::WindowedKernelConfig::outputs> { "outputs" },
             Member<&::MayaFlux::Yantra::WindowedKernelConfig::kernel> { "kernel" },
             Member<&::MayaFlux::Yantra::WindowedKernelConfig::shader_path> { "shader_path" },
+            Member<&::MayaFlux::Yantra::WindowedKernelConfig::entry_point> { "entry_point" },
             Member<&::MayaFlux::Yantra::WindowedKernelConfig::parameters> { "parameters" },
             Member<&::MayaFlux::Yantra::WindowedKernelConfig::lanes> { "lanes" },
             Member<&::MayaFlux::Yantra::WindowedKernelConfig::inputs> { "inputs" },

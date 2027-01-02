@@ -48,10 +48,10 @@ void BackendPipelineManager::setup_backend_service(const std::shared_ptr<Registr
     };
 }
 
-std::shared_ptr<VKShaderModule> BackendPipelineManager::create_shader_module(const std::string& spirv_path, uint32_t stage)
+std::shared_ptr<VKShaderModule> BackendPipelineManager::create_shader_module(const std::string& spirv_path, uint32_t stage, const std::string& entry_point)
 {
     auto shader = std::make_shared<VKShaderModule>();
-    if (!shader->create_from_spirv_file(m_context.get_device(), spirv_path, vk::ShaderStageFlagBits(stage))) {
+    if (!shader->create_from_spirv_file(m_context.get_device(), spirv_path, vk::ShaderStageFlagBits(stage), entry_point)) {
         MF_ERROR(Journal::Component::Core, Journal::Context::GraphicsBackend,
             "Failed to create shader module from '{}'", spirv_path);
         return nullptr;

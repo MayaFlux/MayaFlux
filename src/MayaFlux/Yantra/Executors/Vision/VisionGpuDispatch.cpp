@@ -480,8 +480,7 @@ VisionResult VisionGpuExecutor::run(
             return VisionResult {};
         }
 
-        if (cfg.shader_id != contexts.bound_config.shader_id
-            || cfg.shader_path != contexts.bound_config.shader_path) {
+        if (!cfg.same_shader(contexts.bound_config)) {
             pixel_ctx.swap_shader(cfg);
             contexts.bound_config = cfg;
         }
