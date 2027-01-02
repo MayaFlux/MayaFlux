@@ -67,7 +67,8 @@ using ConfigRefs = std::vector<std::reference_wrapper<const OperationConfig>>;
  * Single-config is the convention for CPU classes. A class may list several.
  *
  * `using records` lists in the same way the described structs a class attaches
- * to the facets of what it gives.
+ * to the facets of what it gives. What an operation reads from there beside its
+ * data it says with ComputeOperation::needs.
  */
 template <typename... Configs>
 struct Supports {
@@ -126,32 +127,13 @@ public:
      */
     output_type apply_operation(const input_type& input)
     {
-        return apply_operation_internal(input, m_last_execution_context);
+        return run_resolved(input, m_last_execution_context);
     }
 
-    /**
-     * @brief Applies the operation with dependencies resolved
-     * @param input Input data to process
-     * @return Processed output data
-     *
-     * This method ensures that all dependencies are executed before applying the operation.
-     * It is intended for use in scenarios where the operation is part of a larger processing graph.
-     *
-     * @note: This method is for usage outside of ComputeMatrix, and will not work recursively.
-               For ComputeMatrix, simply use a chain of operations.
-     */
-    output_type apply_operation_with_dependencies(const input_type& input)
+    /** @brief The same as apply_operation, which runs the dependencies. */
+    [[deprecated("apply_operation runs the dependencies")]] output_type apply_operation_with_dependencies(const input_type& input)
     {
-        m_last_execution_context.mode = ExecutionMode::DEPENDENCY;
-
-        for (auto& dep : m_dependencies) {
-            if (dep->validate_input(input)) {
-                dep->apply_operation_internal(input, m_last_execution_context);
-            }
-        }
-
-        m_last_execution_context.mode = ExecutionMode::SYNC;
-        return apply_operation_internal(input, m_last_execution_context);
+        return apply_operation(input);
     }
 
     /**
@@ -197,15 +179,108 @@ public:
     output_type execute(const input_type& input)
     {
         m_last_execution_context.mode = ExecutionMode::DEPENDENCY;
-        return apply_operation_internal(input, m_last_execution_context);
+        return run_resolved(input, m_last_execution_context);
     }
 
-    void add_dependency(std::shared_ptr<ComputeOperation> dep)
+    /** @brief An operation that runs before this one, over the same input. */
+    struct Dependency {
+        /** @brief The shared_ptr to the operation, as the type it was added with. */
+        std::any instance;
+        /** @brief Runs it and adds what it leaves to the facets of the input. */
+        std::function<void(input_type&)> run;
+        /** @brief Whether it leaves a record of this type. */
+        std::function<bool(std::type_index)> gives;
+    };
+
+    /**
+     * @brief Run another operation over the same input before this one, and give this one the records it leaves.
+     *
+     * It may give any type of data, which is dropped: what comes over are the facets it sets,
+     * such as the analysis of an analyzer. They run in the order added, each seeing the records
+     * of those before, on every run of this operation: alone, or in a matrix, a chain, a
+     * pipeline or a grammar. The input's own containers stay.
+     *
+     * @throws std::invalid_argument When there is no operation.
+     */
+    template <typename Op>
+        requires std::same_as<typename Op::input_type, input_type>
+    void add_dependency(std::shared_ptr<Op> operation)
     {
-        m_dependencies.push_back(std::move(dep));
+        require_dependency(operation != nullptr);
+        m_dependencies.push_back({
+            .instance = operation,
+            .run = [operation](input_type& input) { merge_records(input.facets, operation->apply_operation(input).facets); },
+            .gives = [operation](std::type_index record) { return leaves_record(*operation, record); },
+        });
     }
 
-    const auto& get_dependencies() const { return m_dependencies; }
+    /**
+     * @brief As above, and put the data it gives in a member of a record.
+     * @code
+     * decoder->add_dependency(encoder, &Scene::features);
+     * @endcode
+     */
+    template <typename Op, typename Member>
+        requires std::same_as<typename Op::input_type, input_type>
+        && detail::MemberHolding<Member, std::remove_cvref_t<decltype(std::declval<typename Op::output_type>().data)>>
+    void add_dependency(std::shared_ptr<Op> operation, Member member)
+    {
+        require_dependency(operation != nullptr);
+        m_dependencies.push_back({
+            .instance = operation,
+            .run = [operation, member](input_type& input) {
+                const auto result = operation->apply_operation(input);
+                merge_records(input.facets, result.facets);
+                detail::put_member(input.facets, member, result.data); },
+            .gives = [operation](std::type_index record) { return record == typeid(typename detail::member_of<Member>::record_type) || leaves_record(*operation, record); },
+        });
+    }
+
+    /** @brief The operations that run before this one, in order. */
+    [[nodiscard]] const std::vector<Dependency>& get_dependencies() const { return m_dependencies; }
+
+    /**
+     * @brief Hold a record for every run whose input carries none of its type.
+     *
+     * For what stays while the data changes, such as the prompt of a model that watches a camera.
+     * It stays until another takes its place.
+     */
+    template <typename Record>
+    void hold(Record record)
+    {
+        m_facets.set(std::move(record));
+    }
+
+    /**
+     * @brief Hold those records among @p facets that this operation needs.
+     *
+     * A matrix, a pipeline and a grammar call it with the facets of a call's ExecutionContext.
+     */
+    void hold_needed(const Facets& facets)
+    {
+        for (const auto& need : m_needs) {
+            need.share(m_facets, facets);
+        }
+    }
+
+    /**
+     * @brief Whether every record this operation needs is there.
+     *
+     * A grammar asks before it chooses an operation.
+     * @param carried Facets of the input.
+     * @param called Facets of the call's ExecutionContext.
+     * @return True when each is carried, comes with the call, is held, or is left by a dependency.
+     */
+    [[nodiscard]] bool has_needed(const Facets& carried, const Facets& called = {}) const
+    {
+        return std::ranges::all_of(m_needs, [&](const Need& need) {
+            return need.in(carried) || need.in(called) || need.in(m_facets)
+                || std::ranges::any_of(m_dependencies, [&](const Dependency& dependency) { return dependency.gives(need.type); });
+        });
+    }
+
+    /** @brief Whether this operation said with gives() that it leaves a record of this type. */
+    [[nodiscard]] bool gives_record(std::type_index record) const { return std::ranges::contains(m_gives, record); }
 
     void set_last_execution_context(const ExecutionContext& ctx)
     {
@@ -307,6 +382,50 @@ public:
     }
 
 protected:
+    /** @brief Say that a run reads this record beside its data. Read it with record_for. */
+    template <typename Record>
+    void needs()
+    {
+        if (!std::ranges::contains(m_needs, std::type_index(typeid(Record)), &Need::type)) {
+            m_needs.push_back({
+                .type = typeid(Record),
+                .in = [](const Facets& facets) { return facets.get<Record>() != nullptr; },
+                .share = [](Facets& to, const Facets& from) { return to.share<Record>(from); },
+            });
+        }
+    }
+
+    /**
+     * @brief Say that a run leaves this record on the facets of what it gives.
+     *
+     * For what is known when the operation is made. A class that always leaves one lists it in `records`.
+     */
+    template <typename Record>
+    void gives()
+    {
+        if (!gives_record(typeid(Record))) {
+            m_gives.emplace_back(typeid(Record));
+        }
+    }
+
+    /** @brief The record the input carries, or else the one that is held, or null. */
+    template <typename Record>
+    [[nodiscard]] const Record* record_for(const input_type& input) const
+    {
+        const auto* carried = input.facets.template get<Record>();
+        return carried ? carried : m_facets.get<Record>();
+    }
+
+    /** @brief The input with what the dependencies leave, which they are run for. */
+    [[nodiscard]] input_type resolved(const input_type& input) const
+    {
+        input_type out = input;
+        for (const auto& dependency : m_dependencies) {
+            dependency.run(out);
+        }
+        return out;
+    }
+
     /**
      * @brief Executes the computational transformation on the input data
      * @param input Data to be processed
@@ -409,7 +528,47 @@ protected:
     ExecutionContext m_last_execution_context;
 
 private:
-    std::vector<std::shared_ptr<ComputeOperation>> m_dependencies;
+    struct Need {
+        std::type_index type;
+        bool (*in)(const Facets&);
+        bool (*share)(Facets&, const Facets&);
+    };
+
+    output_type run_resolved(const input_type& input, const ExecutionContext& context)
+    {
+        return m_dependencies.empty() ? apply_operation_internal(input, context) : apply_operation_internal(resolved(input), context);
+    }
+
+    static void require_dependency(bool given)
+    {
+        if (!given) {
+            error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::Runtime,
+                std::source_location::current(), "A dependency requires an operation instance");
+        }
+    }
+
+    static void merge_records(Facets& to, Facets from)
+    {
+        from.erase(container_key<Kakshya::SignalSourceContainer>());
+        from.erase(container_key<Kakshya::CompositeContainer>());
+        from.erase(container_key<Kakshya::TensorContainer>());
+        from.erase(container_key<Kakshya::MeshAssemblyContainer>());
+        to.merge(from);
+    }
+
+    template <typename Op>
+    [[nodiscard]] static bool leaves_record(const Op& operation, std::type_index record)
+    {
+        bool listed = operation.gives_record(record);
+        if constexpr (requires { typename Op::records; }) {
+            Op::records::each([&]<typename Record>() { listed = listed || record == typeid(Record); });
+        }
+        return listed;
+    }
+
+    std::vector<Dependency> m_dependencies;
+    std::vector<Need> m_needs;
+    std::vector<std::type_index> m_gives;
     Facets m_facets;
 
     friend class ComputeMatrix;

@@ -712,6 +712,10 @@ public:
 
     void set_config(Config config);
     const Config& config() const;
+
+    void add_dependency(std::shared_ptr<Op> operation);
+    void add_dependency(std::shared_ptr<Op> operation, Member member);
+    void hold(Record record);
 };
 ```
 
@@ -732,6 +736,22 @@ flowchart TD
     CH --> R
     GPU --> R
 ```
+
+#### Records beside the data
+
+An operation may read more than its data. What it reads beside it is a struct on the facets of the `Datum`, found by its type: the analysis an analyzer left, or one of your own.
+
+| Call | What it does |
+|---|---|
+| `needs<Record>()` | In a constructor, says that a run reads this record. Read it with `record_for<Record>(input)` |
+| `hold(record)` | Keeps a record for every run whose data carries none of its type |
+| `add_dependency(operation)` | Runs another operation over the same input first, and brings over the records it leaves. It may give any type of data |
+| `add_dependency(operation, &Record::member)` | The same, and puts the data it gives in that member |
+| `chain.keep(&Record::member)` | Puts the chain's data in a member and goes on. `take` is the way back |
+
+Dependencies run however the operation is run: alone, or in a matrix, a chain, a pipeline or a grammar.
+
+A grammar or a registry chooses an operation only where the records it needs are: carried by the data, in the call's `ExecutionContext`, held, or left by a dependency. A record in the call's context is held from then on.
 
 ```mermaid
 classDiagram

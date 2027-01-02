@@ -409,6 +409,35 @@ struct Datum {
     }
 };
 
+namespace detail {
+    template <typename>
+    struct member_of;
+
+    template <typename Value, typename Record>
+    struct member_of<Value Record::*> {
+        using record_type = Record;
+    };
+
+    /** @brief A pointer to a member that takes a Value, of a record that can be made and copied. */
+    template <typename Member, typename Value>
+    concept MemberHolding = std::is_member_object_pointer_v<Member>
+        && std::default_initializable<typename member_of<Member>::record_type>
+        && std::copyable<typename member_of<Member>::record_type>
+        && requires(typename member_of<Member>::record_type record, Member member, const Value& value) { record.*member = value; };
+
+    /** @brief Put a value in a member of the record these facets hold, or of a new one. */
+    template <typename Member, typename Value>
+        requires MemberHolding<Member, Value>
+    void put_member(Facets& facets, Member member, const Value& value)
+    {
+        using Record = typename member_of<Member>::record_type;
+        const Record* held = facets.get<Record>();
+        Record record = held ? *held : Record {};
+        record.*member = value;
+        facets.set(std::move(record));
+    }
+}
+
 /**
  * @class OpUnit
  * @brief Abstract base class for operation units in recursive processing graphs.

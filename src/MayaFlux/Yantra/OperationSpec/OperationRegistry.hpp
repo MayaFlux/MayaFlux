@@ -358,9 +358,9 @@ private:
         std::shared_ptr<Op> shown = operation;
         Binding binding {
             .type = std::type_index(typeid(Op)),
-            .matcher = [base](const std::any& input, const ExecutionContext&) {
+            .matcher = [base](const std::any& input, const ExecutionContext& ctx) {
                 const auto* typed = std::any_cast<typename Op::input_type>(&input);
-                return typed && base->validate_input(*typed);
+                return typed && base->validate_input(*typed) && base->has_needed(typed->facets, ctx.facets);
             },
             .executor = [base, concrete = std::move(operation)](const std::any& input, const ExecutionContext& ctx) -> std::any {
                 apply_context_parameters(concrete, ctx);

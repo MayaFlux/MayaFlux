@@ -208,7 +208,7 @@ Settings that do not fit the graph are refused with the reason. A context you wr
 
 ## Running beside everything else
 
-**As an operation.** A model with one input and one output is an operation by the name of its file, in a matrix, a chain or a pipeline:
+**As an operation.** A model is an operation by the name of its file, in a matrix, a chain or a pipeline:
 
 ```cpp
 #include "MayaFlux/Yantra/Inference/InferenceOperation.hpp"
@@ -251,7 +251,47 @@ depth.submit(Datum<std::shared_ptr<SignalSourceContainer>>(camera));
 
 Values are those of the image file, from 0 to 1, before the mean. A smaller picture averages all it covers, as PyTorch does with `antialias=True`. Look the numbers up on the page of the model: with others it answers worse, and no error says so. A model of one channel is given grey.
 
-For a model with several inputs, `PixelExchange` gives the tensor of a picture to `set`, and the picture of an output.
+With an `InferenceExecutionContext` you run by hand, `PixelExchange` gives the tensor of a picture to `set`, and the picture of an output.
+
+**With several inputs.** The data an operation is given is one input. Name a member of a struct for each of the others:
+
+```cpp
+struct Prompt {
+    std::vector<uint32_t> tokens;
+};
+
+ContainerInferenceOperation match(InferenceConfig { {}, "clip.pt2" });
+match.feed(0, &Prompt::tokens);
+match.hold(Prompt { .tokens = words });
+
+const auto score = match.apply_operation(camera);
+```
+
+Inputs are counted from 0, as `forward()` takes them in PyTorch, and the one nothing feeds takes the data. A member is a tensor, a picture, sound, a number, a `glm` vector, or an array or list of numbers or vectors. Further member pointers reach into it, as with a chain's `take`.
+
+The struct comes from the facets of the data, where an earlier operation or you put it: `input.facets.set(Prompt { ... })`. Where the data carries none, the one given to `hold` is used, until you hold another. Held numbers go to the device once. A run without either is refused, and so is a model with an input left over, with the shapes of those nothing feeds.
+
+Outputs other than the answer go on the same way, and stay on the device:
+
+```cpp
+encoder->attach([](InferenceExecutionContext& context) {
+    return Encoded { .states = context.tensor(context.graph().outputs()[1]) };
+});
+decoder->feed(1, &Encoded::states);
+```
+
+A chain puts its own data in a member with `keep` and comes back to it with `take`, so one model's answer is the second input of another:
+
+```cpp
+const auto masks = matrix->with(picture)
+                       .then<ContainerInferenceOperation, Tensor>("encoder")
+                       .keep(&Scene::features)
+                       .take(&Scene::points)
+                       .then<TensorInferenceOperation>("decoder")
+                       .get();
+```
+
+Where both read the same data, `decoder->add_dependency(encoder, &Scene::features)` does it without a chain, and the encoder runs first each time. See [Records beside the data](GPGPU-Guide.md#records-beside-the-data) for how operations of every kind use these.
 
 **As structs.** A model gives a tensor for each thing it says, and a program wants a struct for each point, person or event. `InferenceRecords` fills one from the other, by member:
 

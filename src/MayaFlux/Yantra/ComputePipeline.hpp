@@ -160,6 +160,7 @@ public:
      *
      * 2. **Operation Chain Execution**: Executes all operations in the pipeline in
      *    the order they were added, passing output from each stage as input to the next.
+     *    Each is given those records among the context's facets that it needs.
      *
      * 3. **Type Conversion**: Handles type conversion between InputType and OutputType
      *    when they differ.
@@ -196,6 +197,7 @@ public:
 
         for (const auto& [operation, name] : m_operations) {
             try {
+                operation->hold_needed(context.facets);
                 auto result = operation->apply_operation(current_data);
                 current_data = result;
             } catch (const std::exception& e) {

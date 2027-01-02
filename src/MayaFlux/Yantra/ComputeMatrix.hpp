@@ -555,7 +555,8 @@ private:
 
             auto start = std::chrono::steady_clock::now();
 
-            auto result = operation->apply_operation_internal(input, ctx);
+            operation->hold_needed(ctx.facets);
+            auto result = operation->run_resolved(input, ctx);
 
             if (m_profiling_enabled) {
                 auto end = std::chrono::steady_clock::now();

@@ -434,9 +434,9 @@ public:
             using Output = std::remove_cvref_t<decltype(std::declval<typename Op::output_type>().data)>;
             m_rule.instance = operation;
             std::shared_ptr<ComputeOperation<Input, Output>> base = operation;
-            m_operation_matcher = [base](const std::any& input, const ExecutionContext&) {
+            m_operation_matcher = [base](const std::any& input, const ExecutionContext& ctx) {
                 const auto* typed = std::any_cast<typename Op::input_type>(&input);
-                return typed && base->validate_input(*typed);
+                return typed && base->validate_input(*typed) && base->has_needed(typed->facets, ctx.facets);
             };
             m_rule.executor = [concrete = std::move(operation), operation = std::move(base)](
                                   const std::any& input, const ExecutionContext& ctx) -> std::any {

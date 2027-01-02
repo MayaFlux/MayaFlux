@@ -22,14 +22,6 @@ namespace detail {
     };
 
     template <typename>
-    struct member_of;
-
-    template <typename Value, typename Record>
-    struct member_of<Value Record::*> {
-        using record_type = Record;
-    };
-
-    template <typename>
     inline constexpr bool is_optional_member_v = false;
     template <typename T>
     inline constexpr bool is_optional_member_v<std::optional<T>> = true;
@@ -137,6 +129,28 @@ namespace detail {
             return member_data(value, rest...);
         } else {
             return as_chain_data(value);
+        }
+    }
+
+    /**
+     * @brief Follow member pointers from a record to what lies there, passing through the optionals on the way.
+     * @return Null when an optional on the way, or the last one, holds nothing.
+     */
+    template <typename Record, typename Member, typename... Rest>
+    [[nodiscard]] auto member_at(const Record& record, Member member, Rest... rest)
+    {
+        const auto& value = record.*member;
+        if constexpr (is_optional_member_v<std::remove_cvref_t<decltype(value)>>) {
+            if constexpr (sizeof...(Rest) > 0) {
+                using Found = decltype(member_at(*value, rest...));
+                return value ? member_at(*value, rest...) : Found { nullptr };
+            } else {
+                return value ? std::addressof(*value) : nullptr;
+            }
+        } else if constexpr (sizeof...(Rest) > 0) {
+            return member_at(value, rest...);
+        } else {
+            return std::addressof(value);
         }
     }
 }
@@ -512,6 +526,37 @@ public:
         next.m_operation_history = m_operation_history;
         next.m_operation_history.emplace_back("take");
         return next;
+    }
+
+    /**
+     * @brief Put the chain's data in a member of a record that travels with it, and go on.
+     *
+     * The other way from take(): what a later operation reads beside its own data, or what the
+     * chain comes back to. The record is the one on the facets, or a new one where there is none,
+     * and its other members stay as they are.
+     *
+     * @code
+     * matrix->with(picture)
+     *     .keep(&Scene::picture)
+     *     .then<PictureEncoder, Tensor>("encoder")
+     *     .keep(&Scene::features)
+     *     .take(&Scene::points)
+     *     .then<MaskDecoder>("decoder");
+     * @endcode
+     */
+    template <typename Member>
+        requires detail::MemberHolding<Member, DataType>
+    FluentExecutor& keep(Member member)
+    {
+        if (!m_successful) {
+            error<std::runtime_error>(
+                Journal::Component::Yantra, Journal::Context::ComputeMatrix,
+                std::source_location::current(),
+                "Cannot continue chain after failed operation in keep");
+        }
+        detail::put_member(m_data.facets, member, m_data.data);
+        m_operation_history.emplace_back("keep");
+        return *this;
     }
 
     /**

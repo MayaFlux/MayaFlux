@@ -247,6 +247,21 @@ public:
         }
     }
 
+    /**
+     * @brief Take the struct of this type from another bag, sharing it and not copying it.
+     * @return False when @p source has none. Nothing has changed then.
+     */
+    template <typename T>
+    bool share(const Facets& source)
+    {
+        const auto it = source.m_struct_entries.find(std::type_index(typeid(T)));
+        if (it == source.m_struct_entries.end()) {
+            return false;
+        }
+        m_struct_entries.insert_or_assign(it->first, it->second);
+        return true;
+    }
+
 private:
     struct EntryBase {
         std::shared_ptr<const void> token;

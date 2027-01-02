@@ -3,6 +3,7 @@
 #include "MayaFlux/Transitive/Reflect/Describe.hpp"
 #include "MayaFlux/Yantra/Data/PixelLayout.hpp"
 #include "MayaFlux/Yantra/Executors/GpuResourceManager.hpp"
+#include "MayaFlux/Yantra/Inference/InferenceRecords.hpp"
 #include "MayaFlux/Yantra/OperationSpec/OperationHelper.hpp"
 #include "MayaFlux/Yantra/Transformers/Transformer.hpp"
 
@@ -13,7 +14,6 @@
 
 namespace MayaFlux::Yantra {
 
-class InferenceExecutionContext;
 class PixelExchange;
 
 /**
@@ -46,33 +46,58 @@ namespace detail {
         HeldModel(HeldModel&&) = delete;
         HeldModel& operator=(HeldModel&&) = delete;
 
-        /** @brief Record the model of a file over values of this shape. The context it gives back holds the results. */
-        InferenceExecutionContext& record(const InferenceConfig& config, const std::vector<uint64_t>& shape, std::span<const float> values);
+        /** @brief Let the model have any number of outputs. */
+        void allow_outputs() { m_any_outputs = true; }
 
-        /** @brief Record it over a tensor. */
-        InferenceExecutionContext& record(const InferenceConfig& config, const Tensor& tensor);
+        /** @brief Say that an input is given something other than the data. */
+        void feed(size_t input);
 
-        /** @brief Record it over channels of one length, as [channels, samples]. */
-        InferenceExecutionContext& record(const InferenceConfig& config, const FloatChannels& channels);
+        /**
+         * @brief Load the model of a file when it is not the one held.
+         * @throws std::runtime_error When there is none, it cannot run, or not exactly one input is left for the data.
+         */
+        void load(const InferenceConfig& config);
 
-        /** @brief Record it over a picture, read by the layout of the settings. */
-        InferenceExecutionContext& record(const InferenceConfig& config, const std::shared_ptr<Core::VKImage>& image);
+        /** @brief How many times a model was loaded. What an input was given goes with the model. */
+        [[nodiscard]] size_t loads() const noexcept { return m_loads; }
 
-        /** @brief Record it over whatever an operation was given. A container that holds a picture is given as one. */
+        /** @brief The input that takes the data, of the model held: the one nothing feeds. */
+        [[nodiscard]] size_t data_input() const;
+
+        /** @brief Give an input of the model held values of this shape. They stay until it is given others. */
+        void set(const InferenceConfig& config, size_t input, const std::vector<uint64_t>& shape, std::span<const float> values);
+
+        /** @brief Give it a tensor. */
+        void set(const InferenceConfig& config, size_t input, const Tensor& tensor);
+
+        /** @brief Give it channels of one length, as [channels, samples]. */
+        void set(const InferenceConfig& config, size_t input, const FloatChannels& channels);
+
+        /** @brief Give it a picture, read by the layout of the settings. */
+        void set(const InferenceConfig& config, size_t input, const std::shared_ptr<Core::VKImage>& image);
+
+        /** @brief Give it whatever an operation was given. A container that holds a picture is given as one. */
         template <ComputeData InputType>
-        InferenceExecutionContext& record(const InferenceConfig& config, Datum<InputType>& input)
+        void set(const InferenceConfig& config, size_t input, Datum<InputType>& given)
         {
             if constexpr (TensorContainerData<InputType>) {
-                return record(config, input.data);
+                set(config, input, given.data);
             } else {
                 if constexpr (std::same_as<InputType, std::shared_ptr<Kakshya::SignalSourceContainer>>) {
-                    if (const auto image = OperationHelper::extract_image(input.data)) {
-                        return record(config, image);
+                    if (const auto image = OperationHelper::extract_image(given.data)) {
+                        set(config, input, image);
+                        return;
                     }
                 }
-                return record(config, std::get<0>(OperationHelper::extract_structured_float(input)));
+                set(config, input, std::get<0>(OperationHelper::extract_structured_float(given)));
             }
         }
+
+        /** @brief Record a run over what the inputs were given. */
+        void record();
+
+        /** @brief Refuse to run because an input is fed from a record that is not there, or from a member that holds nothing. */
+        [[noreturn]] static void refuse_feed(size_t input, std::string_view record, bool found);
 
         /** @brief The one output of what was recorded last. */
         [[nodiscard]] Tensor output() const;
@@ -98,12 +123,14 @@ namespace detail {
     private:
         struct Loaded;
 
-        /** @brief Load the model of a file when it is not the one held, and give the shape it takes these values in. */
-        [[nodiscard]] std::vector<uint64_t> prepare(const InferenceConfig& config, const std::vector<uint64_t>& shape);
+        /** @brief The shape an input takes values of this one in. */
+        [[nodiscard]] std::vector<uint64_t> prepare(const InferenceConfig& config, size_t input, const std::vector<uint64_t>& shape) const;
 
-        /** @brief Load the model of a file when it is not the one held, and give the shape of its input. */
-        const std::vector<uint64_t>& load(const InferenceConfig& config);
+        /** @brief Refuse a graph that does not have one input left for the data, or has outputs nothing takes. */
+        void check(const InferenceConfig& config, const InferenceGraph& graph) const;
 
+        std::vector<size_t> m_fed;
+        size_t m_loads { 0 };
         std::unique_ptr<Loaded> m_loaded;
         std::unique_ptr<PixelExchange> m_pixels;
         std::shared_ptr<GpuDispatchRecorder> m_recording;
@@ -119,6 +146,51 @@ namespace detail {
         } else {
             return !input.data.empty();
         }
+    }
+
+    /** @brief A member of a record that is numbers, and so stays what it is for as long as the record does. */
+    template <typename Value>
+    inline constexpr bool is_numbers_v = RecordCell<Value>::width > 0 || RecordList<Value>::is;
+
+    /** @brief Give an input what a member of a record holds. False when it holds nothing. */
+    template <typename Value>
+    bool give_member(HeldModel& model, const InferenceConfig& config, size_t input, const Value& value)
+    {
+        using Source = std::shared_ptr<Kakshya::SignalSourceContainer>;
+        if constexpr (requires { value == nullptr; }) {
+            if (value == nullptr) {
+                return false;
+            }
+        }
+        if constexpr (std::convertible_to<Value, HeldModel::Tensor>) {
+            model.set(config, input, HeldModel::Tensor(value));
+        } else if constexpr (std::same_as<Value, Kakshya::TensorData>) {
+            model.set(config, input, std::make_shared<Kakshya::TensorContainer>(value));
+        } else if constexpr (std::convertible_to<Value, std::shared_ptr<Core::VKImage>>) {
+            model.set(config, input, std::shared_ptr<Core::VKImage>(value));
+        } else if constexpr (std::convertible_to<Value, Source>) {
+            Datum<Source> given { Source(value) };
+            model.set(config, input, given);
+        } else if constexpr (RecordCell<Value>::width > 0) {
+            std::array<float, RecordCell<Value>::width> cell;
+            RecordCell<Value>::to(value, cell.data());
+            model.set(config, input, { cell.size() }, cell);
+        } else if constexpr (RecordList<Value>::is) {
+            using Cell = typename RecordList<Value>::Cell;
+            if (value.empty()) {
+                return false;
+            }
+            std::vector<float> cells(value.size() * Cell::width);
+            for (size_t row = 0; row < value.size(); ++row) {
+                Cell::to(value[row], cells.data() + row * Cell::width);
+            }
+            model.set(config, input, Cell::width == 1 ? std::vector<uint64_t> { value.size() } : std::vector<uint64_t> { value.size(), Cell::width }, cells);
+        } else {
+            static_assert(ComputeData<Value>, "An input is fed from a tensor, a picture, a signal container, numbers, glm vectors, arrays or lists of those, or ComputeData");
+            Datum<Value> given { value };
+            model.set(config, input, given);
+        }
+        return true;
     }
 
     /**
@@ -150,6 +222,82 @@ namespace detail {
          */
         void share_recording(std::shared_ptr<GpuDispatchRecorder> recording) { m_model.share_recording(std::move(recording)); }
 
+        /**
+         * @brief Take an input of the model from a member of a record that travels with the data.
+         *
+         * An input that nothing feeds takes the data itself, and there has to be exactly one. Inputs are
+         * counted from 0, as the model's forward() in PyTorch takes them. The member is a tensor, a picture,
+         * a signal container, a number, a glm vector, an array or a list of those, or what an operation takes.
+         * Further member pointers reach into it, and optionals on the way are passed through.
+         *
+         * The record comes from the facets of the input, where an earlier operation, FluentExecutor::keep or
+         * a dependency left it. Where the input carries none, it is the one this operation holds: see hold().
+         * @code
+         * struct Prompt {
+         *     std::vector<uint32_t> tokens;
+         * };
+         *
+         * ContainerInferenceOperation match(InferenceConfig { {}, "models/clip.pt2" });
+         * match.feed(0, &Prompt::tokens);
+         * match.hold(Prompt { .tokens = words });
+         * const auto score = match.apply_operation(camera);
+         * @endcode
+         *
+         * Numbers go to the device once for each record, and a tensor that is there already is read where it is.
+         * A run is refused while there is no such record, or its member holds nothing.
+         */
+        template <typename Member, typename... Rest>
+            requires std::is_member_object_pointer_v<Member>
+        void feed(size_t input, Member member, Rest... rest)
+        {
+            using Record = typename member_of<Member>::record_type;
+            this->template needs<Record>();
+            m_model.feed(input);
+            std::erase_if(m_feeds, [input](const Feed& feed) { return feed.input == input; });
+            using Fed = std::remove_cvref_t<decltype(*member_at(std::declval<const Record&>(), member, rest...))>;
+            m_feeds.push_back({ .input = input, .numbers = is_numbers_v<Fed>, .give = [member, rest...](ModelRunner& self, Feed& feed, const input_type& from) {
+                const Record* record = self.template record_for<Record>(from);
+                const auto* value = record ? member_at(*record, member, rest...) : nullptr;
+                if (value && is_numbers_v<Fed> && feed.given == value && feed.load == self.m_model.loads()) {
+                    return;
+                }
+                feed.given = nullptr;
+                if (!value || !give_member(self.m_model, self.template config<InferenceConfig>(), feed.input, *value)) {
+                    HeldModel::refuse_feed(feed.input, Reflect::short_type_name<Record>(), record != nullptr);
+                }
+                if constexpr (is_numbers_v<Fed>) {
+                    if (!feed.kept.template share<Record>(from.facets)) {
+                        feed.kept.template share<Record>(self.stored_facets());
+                    }
+                    feed.given = value;
+                    feed.load = self.m_model.loads();
+                } } });
+        }
+
+        /**
+         * @brief Leave a record on the facets of the answer, for the operations after this one.
+         *
+         * For the outputs that are not the answer: another model takes them with feed(), and a chain with
+         * take(). Several functions may each leave a record of their own. The answer of an InferenceOperation
+         * is then the first output, and it may have more.
+         * @code
+         * encoder.attach([](InferenceExecutionContext& context) {
+         *     return Encoded { .states = context.tensor(context.graph().outputs()[1]) };
+         * });
+         * decoder.feed(1, &Encoded::states);
+         * @endcode
+         *
+         * @param make Given the context of the run, returns the record. Tensors stay on the device. What it reads waits for the run.
+         */
+        template <typename Make>
+            requires std::is_class_v<std::invoke_result_t<Make&, InferenceExecutionContext&>>
+        void attach(Make make)
+        {
+            this->template gives<std::invoke_result_t<Make&, InferenceExecutionContext&>>();
+            m_model.allow_outputs();
+            m_attached.push_back([make = std::move(make)](InferenceExecutionContext& context, Facets& facets) mutable { facets.set(make(context)); });
+        }
+
         /** @brief True for any input that is there. Whether it fits the model is said by the run. */
         bool validate_input(const input_type& input) const override { return has_input<InputType>(input); }
 
@@ -167,8 +315,8 @@ namespace detail {
             if (m_outstanding || !validate_input(input)) {
                 return false;
             }
-            input_type given = input;
-            static_cast<void>(m_model.template record<InputType>(this->template config<InferenceConfig>(), given));
+            input_type given = this->resolved(input);
+            record_run(given);
             m_model.submit();
             m_outstanding.emplace();
             m_outstanding->facets = std::move(given.facets);
@@ -185,7 +333,7 @@ namespace detail {
             if (!m_outstanding || !m_model.take()) {
                 return std::nullopt;
             }
-            output_type out = answer(m_model);
+            output_type out = whole_answer();
             this->carry(*m_outstanding, out);
             m_outstanding.reset();
             return out;
@@ -203,12 +351,63 @@ namespace detail {
         /** @throws std::runtime_error When there is no such file, the model cannot run, or the input does not fit it, with the reason. */
         output_type transform_implementation(input_type& input) override
         {
-            static_cast<void>(m_model.template record<InputType>(this->template config<InferenceConfig>(), input));
-            return answer(m_model);
+            record_run(input);
+            return whole_answer();
         }
 
     private:
+        struct Feed {
+            size_t input {};
+            bool numbers { false };
+            std::function<void(ModelRunner&, Feed&, const input_type&)> give {};
+            /** The numbers the input has now, the record they lie in, and the model they were given to. */
+            const void* given { nullptr };
+            Facets kept {};
+            size_t load { 0 };
+        };
+
+        /**
+         * What is on the device goes first: the model then joins the recording that made it, and what the host
+         * uploads after that goes in the same submission.
+         */
+        void record_run(input_type& input)
+        {
+            const auto& config = this->template config<InferenceConfig>();
+            m_model.load(config);
+            const auto give = [&](bool numbers) {
+                for (auto& feed : m_feeds) {
+                    if (feed.numbers == numbers) {
+                        feed.give(*this, feed, input);
+                    }
+                }
+            };
+            bool held = false;
+            if constexpr (TensorContainerData<InputType>) {
+                held = input.data->is_held();
+            }
+            if (held) {
+                m_model.template set<InputType>(config, m_model.data_input(), input);
+            }
+            give(false);
+            if (!held) {
+                m_model.template set<InputType>(config, m_model.data_input(), input);
+            }
+            give(true);
+            m_model.record();
+        }
+
+        [[nodiscard]] output_type whole_answer()
+        {
+            output_type out = answer(m_model);
+            for (const auto& attached : m_attached) {
+                attached(*m_model.context(), out.facets);
+            }
+            return out;
+        }
+
         HeldModel m_model;
+        std::vector<Feed> m_feeds;
+        std::vector<std::function<void(InferenceExecutionContext&, Facets&)>> m_attached;
         std::optional<input_type> m_outstanding;
     };
 
@@ -218,8 +417,8 @@ namespace detail {
  * @class InferenceOperation
  * @brief Runs a model exported from PyTorch, in a matrix, a chain, a pipeline or a view.
  *
- * Its settings are the file and how its weights are kept. The model takes one input and gives one output,
- * which is a tensor of the shape it has in PyTorch:
+ * Its settings are the file and how its weights are kept. The model gives one output, which is a
+ * tensor of the shape it has in PyTorch:
  * @code
  * auto detector = std::make_shared<DataInferenceOperation>(InferenceConfig { {}, "models/detector.pt2" });
  * matrix->add_operation("detector", detector);
@@ -251,9 +450,11 @@ namespace detail {
  * apply_operation gives a tensor at once and a picture once the model has run. Where a program draws, use
  * submit, ready and collect, which never wait for the model.
  *
- * Every run starts from zero state. For a model with more outputs, or one whose
- * answer is neither, use ModelOperation. For a stream, or for a model with
- * more inputs, use an InferenceExecutionContext.
+ * The data is one input. For a model with more, feed() names the record each of the others
+ * comes from, and attach() leaves a record of further outputs for the operations after.
+ *
+ * Every run starts from zero state. For a model whose answer is neither a tensor nor
+ * a picture, use ModelOperation. For a stream, use an InferenceExecutionContext.
  *
  * @tparam InputType What it takes. See the names below.
  * @tparam OutputType A tensor, or a signal container for a picture.
@@ -290,7 +491,7 @@ protected:
  * @class ModelOperation
  * @brief Runs a model exported from PyTorch and answers in the type the rest of a program works with.
  *
- * The model takes one input, as InferenceOperation does, and gives any number of outputs. A function
+ * The model takes its inputs as InferenceOperation does, and gives any number of outputs. A function
  * makes the answer of them, and the answer is any type operations pass on: a RegionGroup, a mesh assembly, a
  * CompositeArray, a tensor, a matrix. InferenceRecords makes most of them from members of a struct.
  *
