@@ -46,10 +46,10 @@ PoseAnalyzer::PoseAnalyzer(PoseAnalyzerConfig config)
 
 PoseAnalyzer::~PoseAnalyzer()
 {
-    drain();
+    abandon();
 }
 
-void PoseAnalyzer::drain()
+void PoseAnalyzer::abandon()
 {
     if (!m_pending) {
         return;
@@ -63,7 +63,7 @@ void PoseAnalyzer::drain()
 
 void PoseAnalyzer::reset()
 {
-    drain();
+    abandon();
     m_follower.reset();
 }
 
@@ -159,7 +159,7 @@ Kinesis::Vision::VisionAnalysis PoseAnalyzer::analyze_pose(const std::shared_ptr
     if (!image) {
         return analysis;
     }
-    drain();
+    abandon();
     start(image, std::move(analysis));
     while (!m_model->ready()) {
         std::this_thread::yield();

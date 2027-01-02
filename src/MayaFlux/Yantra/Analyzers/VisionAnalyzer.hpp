@@ -219,6 +219,14 @@ public:
     [[nodiscard]] std::shared_ptr<const std::vector<Kinesis::Vision::VisionResult>> get_shared_results() const { return m_results; }
 
     /**
+     * @brief Drop the run advance() is stepping through, so that the next call starts one on its own image.
+     *
+     * Waits for what is on the device. What carries from frame to frame stays, but for the motion
+     * of a flow step that was under way. Does nothing between runs.
+     */
+    MAYAFLUX_API void abandon();
+
+    /**
      * @brief Abandon outstanding work and clear retained executor state.
      *
      * Call when the pixel source changes (camera switch, video seek).

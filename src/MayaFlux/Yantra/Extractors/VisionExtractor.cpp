@@ -890,6 +890,14 @@ VisionExtractor::output_type VisionExtractor::extract_implementation(const input
     const uint32_t w = image->get_width();
     const uint32_t h = image->get_height();
 
+    const bool patched = mode == VisionExtractMode::Patches && (settings().patch_width == 0 || settings().patch_height == 0);
+    const bool tiled = (mode == VisionExtractMode::Crops || mode == VisionExtractMode::Silhouettes) && (settings().tile_width == 0 || settings().tile_height == 0);
+    if ((patched || tiled) && !std::exchange(m_said_unsized, true)) {
+        MF_WARN(Journal::Component::Yantra, Journal::Context::ComputeMatrix, "VisionExtractor: {} makes no image until {} are set in its config",
+            Reflect::enum_to_string(mode), patched ? "patch_width and patch_height" : "tile_width and tile_height");
+    }
+    m_said_unsized = patched || tiled;
+
     VisionExtraction extraction;
     extraction.mode = mode;
 

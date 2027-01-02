@@ -232,6 +232,14 @@ std::optional<Kinesis::Vision::VisionAnalysis> VisionMatrix::advance(const std::
     return std::exchange(m_stepped, std::nullopt);
 }
 
+void VisionMatrix::abandon()
+{
+    analyzer()->abandon();
+    if (const auto pose = get_operation<PoseAnalyzer>())
+        pose->abandon();
+    m_stepped.reset();
+}
+
 void VisionMatrix::reset()
 {
     analyzer()->reset();

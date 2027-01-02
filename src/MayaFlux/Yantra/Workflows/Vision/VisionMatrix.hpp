@@ -92,6 +92,14 @@ public:
     [[nodiscard]] std::optional<Kinesis::Vision::VisionAnalysis> advance(const std::shared_ptr<Core::VKImage>& image);
 
     /**
+     * @brief Drop the run advance() is stepping through and keep what every operation carries between frames.
+     *
+     * The next advance() then starts on the image it is given. A live run of a VisionWorkflow begins with this,
+     * since one that was stopped may have left a run half way.
+     */
+    void abandon();
+
+    /**
      * @brief Drop what is in flight and forget what every operation carries between frames.
      */
     void reset();

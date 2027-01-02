@@ -572,6 +572,7 @@ void VisionWorkflow::start(
     std::function<void(const VisionIO&)> consumer,
     std::function<bool()> stop_when)
 {
+    matrix->abandon();
     auto results = std::make_shared<Vruta::BroadcastSource<VisionIO>>();
     auto event = Kriya::subscribe(*m_event_manager.lock(), results, std::move(consumer));
     keep(name, event);

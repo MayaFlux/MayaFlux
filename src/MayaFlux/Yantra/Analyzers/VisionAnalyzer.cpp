@@ -251,6 +251,18 @@ void VisionAnalyzer::drain_model()
     m_model_pending = false;
 }
 
+void VisionAnalyzer::abandon()
+{
+    if (!m_run.active)
+        return;
+    drain_model();
+    for (const auto& executor : m_executors) {
+        if (executor && executor->is_suspended())
+            executor->reset();
+    }
+    m_run = {};
+}
+
 void VisionAnalyzer::reset()
 {
     drain_model();

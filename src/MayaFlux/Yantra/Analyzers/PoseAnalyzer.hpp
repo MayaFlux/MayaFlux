@@ -45,7 +45,7 @@ struct PoseAnalyzerConfig : AnalyzerConfig {
     uint32_t max_people { 1 };
     /** Least confidence at which a joint is visible. */
     float min_confidence { 0.3F };
-    /** Visible joints a box needs to hold a person. */
+    /** Visible joints a box needs to hold a person, at least one of them below the face. 0 takes every box. */
     uint32_t min_joints { 4 };
     /** Growth of a person's joint bounds, on each side, for the next frame's box. */
     float follow_margin { 0.1F };
@@ -120,6 +120,9 @@ public:
     /** @brief True while a run advance() started has not completed. */
     [[nodiscard]] bool busy() const { return m_pending.has_value(); }
 
+    /** @brief Wait out and drop a run in flight, and go on following whom it followed. */
+    MAYAFLUX_API void abandon();
+
     /** @brief Wait out and drop a run in flight, and forget everyone followed. */
     MAYAFLUX_API void reset();
 
@@ -140,9 +143,6 @@ private:
 
     /** @brief Read the joints of the completed run and give its analysis. */
     [[nodiscard]] MAYAFLUX_API Kinesis::Vision::VisionAnalysis finish();
-
-    /** @brief Wait for a run in flight and drop it. */
-    MAYAFLUX_API void drain();
 
     std::unique_ptr<VitPoseModel> m_model;
     std::shared_ptr<GpuDispatchRecorder> m_crop_recording;

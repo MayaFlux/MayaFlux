@@ -76,13 +76,14 @@ public:
      * @brief The people found in the chosen boxes.
      *
      * A box with fewer than @p min_joints visible joints holds nobody, counting only the first
-     * joint_count, so the face and hands of a whole body pose do not make a person. Two people
+     * joint_count, so the face and hands of a whole body pose do not make a person. Nor do the
+     * nose, eyes and ears alone: one joint below them has to be visible too. Two people
      * not named, whose joints cover nearly the same area, are one: the more
      * confident is kept.
      *
      * @param candidates As choose() gave them.
      * @param joints The joints read from each candidate, in the same order.
-     * @param min_joints Visible joints a person needs.
+     * @param min_joints Visible joints a person needs. 0 takes every box.
      * @param follow_margin Growth of the joints' box for the next frame, as joint_bounds takes it.
      */
     [[nodiscard]] std::vector<Kakshya::SpatialData> accept(std::span<const PoseCandidate> candidates,

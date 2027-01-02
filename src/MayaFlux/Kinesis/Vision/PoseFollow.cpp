@@ -20,12 +20,17 @@ namespace {
             && b.width() > 0.0F && b.height() > 0.0F && b.min.x < 1.0F && b.min.y < 1.0F && b.max.x > 0.0F && b.max.y > 0.0F;
     }
 
-    /** @brief Visible joints among those every pose has, which are what say whether somebody is there. */
-    size_t body_visible(const Kakshya::SpatialData& person)
+    /** @brief Whether so many of the joints every pose has are visible, one of them below the face. None needed is always held. */
+    bool holds_somebody(const Kakshya::SpatialData& person, uint32_t min_joints)
     {
+        if (min_joints == 0) {
+            return true;
+        }
         const auto visible = vision_values<uint32_t>(person, "visible");
         const auto body = visible.first(std::min(visible.size(), joint_count));
-        return static_cast<size_t>(std::ranges::count_if(body, [](uint32_t seen) { return seen != 0U; }));
+        const auto seen = [](uint32_t flag) { return flag != 0U; };
+        return std::cmp_greater_equal(std::ranges::count_if(body, seen), min_joints)
+            && std::ranges::any_of(body | std::views::drop(face_joint_count), seen);
     }
 
     float mean_confidence(const Kakshya::SpatialData& person)
@@ -169,7 +174,7 @@ std::vector<Kakshya::SpatialData> PoseFollower::accept(std::span<const PoseCandi
 
     std::vector<Found> found;
     for (size_t i = 0; i < candidates.size() && i < joints.size(); ++i) {
-        if (body_visible(joints[i]) < min_joints) {
+        if (!holds_somebody(joints[i], min_joints)) {
             continue;
         }
         Found next {

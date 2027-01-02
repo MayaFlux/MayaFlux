@@ -128,8 +128,10 @@ struct VisionExtractorConfig : ExtractorConfig {
     /** Size crop() draws at; 0 on either side takes the region's own size there. */
     uint32_t output_width { 0 };
     uint32_t output_height { 0 };
+    /** Size of each patch of patches(). It has none until this is set. */
     uint32_t patch_width { 0 };
     uint32_t patch_height { 0 };
+    /** Size of each tile of crops() and silhouettes(). They have none until this is set. */
     uint32_t tile_width { 0 };
     uint32_t tile_height { 0 };
     /** Window radius sample_points() averages over. */
@@ -385,6 +387,7 @@ private:
 
     /** @brief The image the last image-producing chain step answered, as a container. */
     std::shared_ptr<Kakshya::TextureContainer> m_held;
+    bool m_said_unsized { false };
 
     /** @brief Images of crops at the region's own size: two, so one can be cropped into the other. */
     std::array<Portal::Graphics::ImageCacheEntry, 2> m_region_images;

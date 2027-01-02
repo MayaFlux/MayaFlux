@@ -10,6 +10,9 @@ namespace MayaFlux::Kinesis::Vision {
 /** Joints of a pose, the 17 of COCO. */
 inline constexpr size_t joint_count = 17;
 
+/** Those ahead of the shoulders: the nose, the eyes and the ears. */
+inline constexpr size_t face_joint_count = 5;
+
 /**
  * Points of a whole body pose, the 133 of COCO-WholeBody. The first joint_count are the joints above,
  * then 17 to 22 are the feet, 23 to 90 the face, 91 to 111 the left hand and 112 to 132 the right.
