@@ -662,52 +662,63 @@ void GpuDispatchCore::flatten_native_variants_to_staging(
     const std::vector<Kakshya::DataVariant>& variants,
     const DataStructureInfo& structure_info)
 {
+    flatten_native_variants_to_staging(OperationHelper::extract_native_data(variants), structure_info);
+}
+
+void GpuDispatchCore::flatten_native_variants_to_staging(
+    std::span<const Kakshya::DataSpanVariant> channels,
+    const DataStructureInfo& structure_info)
+{
     m_native_staging_bytes.clear();
     m_native_format.reset();
     m_native_rejected = false;
 
-    if (variants.empty() || Kakshya::is_structured_modality(structure_info.modality))
+    if (channels.empty() || Kakshya::is_structured_modality(structure_info.modality))
         return;
 
     std::optional<Kakshya::GpuDataFormat> element;
     size_t total_bytes = 0;
-    for (const auto& v : variants) {
-        const auto variant_element = std::visit([](const auto& vec) -> std::optional<Kakshya::GpuDataFormat> {
-            using T = typename std::decay_t<decltype(vec)>::value_type;
+    for (const auto& channel : channels) {
+        const auto channel_element = std::visit([]<typename T>(std::span<const T>) -> std::optional<Kakshya::GpuDataFormat> {
             if constexpr (requires { Kakshya::gpu_data_format_of<T>::value; }) {
                 return Kakshya::gpu_data_format_of<T>::value;
             } else {
                 return std::nullopt;
             }
         },
-            v);
+            channel);
 
-        if (!variant_element || (element && element != variant_element)) {
-            m_native_staging_bytes.clear();
+        if (!channel_element || (element && element != channel_element)) {
             m_native_rejected = true;
             return;
         }
-        element = variant_element;
-
-        total_bytes += std::visit([](const auto& vec) {
-            return vec.size() * sizeof(typename std::decay_t<decltype(vec)>::value_type);
-        },
-            v);
+        element = channel_element;
+        total_bytes += std::visit([](const auto& values) { return values.size_bytes(); }, channel);
     }
 
     m_native_staging_bytes.reserve(total_bytes);
-    for (const auto& v : variants) {
-        std::visit([&](const auto& vec) {
-            using T = typename std::decay_t<decltype(vec)>::value_type;
-            const auto* bytes = reinterpret_cast<const uint8_t*>(vec.data());
-            m_native_staging_bytes.insert(
-                m_native_staging_bytes.end(),
-                bytes,
-                bytes + vec.size() * sizeof(T));
+    for (const auto& channel : channels) {
+        std::visit([&](const auto& values) {
+            const auto* bytes = reinterpret_cast<const uint8_t*>(values.data());
+            m_native_staging_bytes.insert(m_native_staging_bytes.end(), bytes, bytes + values.size_bytes());
         },
-            v);
+            channel);
     }
     m_native_format = element;
+}
+
+bool GpuDispatchCore::inputs_accept(Kakshya::GpuDataFormat format) const
+{
+    bool reads = false;
+    for (const auto& b : m_bindings) {
+        if (b.direction == GpuBufferBinding::Direction::OUTPUT)
+            continue;
+        if (!native_accepts(b.element_type, format)
+            || (b.binding < m_binding_data.size() && !m_binding_data[b.binding].empty()))
+            return false;
+        reads = true;
+    }
+    return reads;
 }
 
 size_t GpuDispatchCore::find_first_output_index() const

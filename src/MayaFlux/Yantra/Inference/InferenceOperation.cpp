@@ -127,15 +127,18 @@ InferenceExecutionContext& HeldModel::record(const InferenceConfig& config, cons
     return m_loaded->context;
 }
 
-InferenceExecutionContext& HeldModel::record(const InferenceConfig& config, const std::vector<std::span<double>>& channels)
+InferenceExecutionContext& HeldModel::record(const InferenceConfig& config, const FloatChannels& channels)
 {
     if (channels.empty() || std::ranges::any_of(channels, [&](const auto& channel) { return channel.size() != channels.front().size(); })) {
         refuse(std::source_location::current(), "the channels are not of one length");
     }
+    if (channels.size() == 1) {
+        return record(config, { 1, channels.front().size() }, channels.front());
+    }
     std::vector<float> values;
     values.reserve(channels.size() * channels.front().size());
     for (const auto& channel : channels) {
-        std::ranges::transform(channel, std::back_inserter(values), [](double value) { return static_cast<float>(value); });
+        values.insert(values.end(), channel.begin(), channel.end());
     }
     return record(config, { channels.size(), channels.front().size() }, values);
 }

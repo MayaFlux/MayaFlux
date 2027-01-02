@@ -133,16 +133,19 @@ protected:
         return *m_model;
     }
 
-    /** @throws std::invalid_argument When the input does not hold exactly one channel. */
-    std::vector<float> samples_of(const input_type& input, DataStructureInfo& structure_info) const
+    /**
+     * @brief The one channel of an input as the network takes it. Floats are read where they lie.
+     * @throws std::invalid_argument When the input does not hold exactly one channel.
+     */
+    FloatChannels samples_of(const input_type& input, DataStructureInfo& structure_info) const
     {
-        auto [data_span, info] = OperationHelper::extract_structured_double(const_cast<input_type&>(input));
-        if (data_span.size() != 1) {
+        auto [channels, info] = OperationHelper::extract_structured_float(const_cast<input_type&>(input));
+        if (channels.size() != 1) {
             error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
-                std::source_location::current(), "{} analyses one channel and was given {}", this->get_name(), data_span.size());
+                std::source_location::current(), "{} analyses one channel and was given {}", this->get_name(), channels.size());
         }
-        structure_info = info;
-        return { data_span[0].begin(), data_span[0].end() };
+        structure_info = std::move(info);
+        return std::move(channels);
     }
 
     std::shared_ptr<GpuDispatchRecorder> m_recording;

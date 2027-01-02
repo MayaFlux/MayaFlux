@@ -295,7 +295,8 @@ public:
         try {
             const auto& cfg = follow_config();
             DataStructureInfo structure_info;
-            const auto samples = this->samples_of(data, structure_info);
+            const auto channel = this->samples_of(data, structure_info);
+            const std::span<const float> samples = channel.front();
             const size_t first = this->model().next_result();
             if (!this->model().submit(samples, cfg.flush_tail)) {
                 return false;
@@ -406,7 +407,8 @@ protected:
         try {
             const auto& cfg = follow_config();
             DataStructureInfo structure_info;
-            const auto samples = this->samples_of(input, structure_info);
+            const auto channel = this->samples_of(input, structure_info);
+            const std::span<const float> samples = channel.front();
 
             const size_t first = this->model().next_result();
             const auto results = this->model().process(samples, cfg.flush_tail);

@@ -305,117 +305,220 @@ Kakshya::DataVariant OperationHelper::reconstruct_data_variant_from_double(const
     return Kakshya::from_eigen_matrix(mapped, interp);
 }
 
-NumericChannels OperationHelper::extract_tensor_channels(const Kakshya::TensorData& tensor)
-{
-    using Role = Kakshya::DataDimension::Role;
+namespace {
 
-    const auto& spec = tensor.spec();
-    const auto count = spec.element_count();
-    if (!count || !spec.is_valid()) {
-        error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::Runtime,
-            std::source_location::current(), "Cannot extract channels from an invalid tensor: {}", spec.diagnose());
-    }
-    if (*count == 0) {
-        return NumericChannels {};
-    }
+    /** How the channels of a tensor lie: outer runs of every channel in turn, inner elements each. */
+    struct ChannelRuns {
+        uint64_t outer { 1 };
+        uint64_t channels { 1 };
+        uint64_t inner { 1 };
+    };
 
-    const auto access = tensor.access();
-    if (!access) {
-        error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::Runtime,
-            std::source_location::current(), "The tensor holds no readable storage");
-    }
-
-    std::vector<double> values;
-    values.reserve(*count);
-
-    if (spec.dtype.is<std::complex<double>>() || spec.dtype.is<std::complex<float>>()) {
-        const auto dense = Kakshya::TensorData::copy_of(*access);
-        const auto view = dense ? dense->access() : std::nullopt;
-        if (!view) {
-            error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::Runtime,
-                std::source_location::current(), "The complex tensor could not be read");
-        }
-        const auto fold = [&values](const auto elements) {
-            for (const auto& z : elements) {
-                switch (s_complex_strategy) {
-                case Kakshya::ComplexConversionStrategy::REAL_PART:
-                    values.push_back(z.real());
-                    break;
-                case Kakshya::ComplexConversionStrategy::IMAG_PART:
-                    values.push_back(z.imag());
-                    break;
-                case Kakshya::ComplexConversionStrategy::SQUARED_MAGNITUDE:
-                    values.push_back(std::norm(z));
-                    break;
-                case Kakshya::ComplexConversionStrategy::MAGNITUDE:
-                default:
-                    values.push_back(std::abs(z));
-                    break;
-                }
+    /** The one CHANNEL axis of a tensor among the others, or one channel of everything. */
+    ChannelRuns channel_runs(const Kakshya::TensorSpec& spec)
+    {
+        std::optional<size_t> channel_axis;
+        const auto dimensions = spec.dimensions();
+        for (size_t i = 0; i < dimensions.size(); ++i) {
+            if (dimensions[i].role != Kakshya::DataDimension::Role::CHANNEL) {
+                continue;
             }
+            if (channel_axis) {
+                error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::Runtime,
+                    std::source_location::current(), "The tensor has more than one CHANNEL axis, so its channels are ambiguous");
+            }
+            channel_axis = i;
+        }
+        ChannelRuns runs;
+        for (size_t i = 0; i < spec.shape.size(); ++i) {
+            if (channel_axis && i == *channel_axis) {
+                runs.channels = spec.shape[i];
+            } else if (channel_axis && i < *channel_axis) {
+                runs.outer *= spec.shape[i];
+            } else {
+                runs.inner *= spec.shape[i];
+            }
+        }
+        return runs;
+    }
+
+    /** A tensor that holds something, or nothing for one of no elements. */
+    std::optional<Kakshya::TensorAccess> readable(const Kakshya::TensorData& tensor)
+    {
+        const auto& spec = tensor.spec();
+        const auto count = spec.element_count();
+        if (!count || !spec.is_valid()) {
+            error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::Runtime,
+                std::source_location::current(), "Cannot extract channels from an invalid tensor: {}", spec.diagnose());
+        }
+        if (*count == 0) {
+            return std::nullopt;
+        }
+        auto access = tensor.access();
+        if (!access) {
+            error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::Runtime,
+                std::source_location::current(), "The tensor holds no readable storage");
+        }
+        return access;
+    }
+
+    /** Every element in C order as this type. */
+    template <typename T>
+    std::vector<T> values_as(const Kakshya::TensorAccess& access, const Kakshya::TensorSpec& spec, Kakshya::ComplexConversionStrategy strategy)
+    {
+        std::vector<T> values;
+        const auto fold = [&]<typename Complex>() {
+            const auto dense = Kakshya::TensorData::copy_of(access);
+            const auto view = dense ? dense->access() : std::nullopt;
+            if (!view) {
+                error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::Runtime,
+                    std::source_location::current(), "The complex tensor could not be read");
+            }
+            const auto elements = view->template as<Complex>();
+            std::vector<Complex> held(elements.begin(), elements.end());
+            std::ignore = Kakshya::convert_data(std::span(held), values, strategy);
         };
         if (spec.dtype.is<std::complex<double>>()) {
-            fold(view->as<std::complex<double>>());
-        } else {
-            fold(view->as<std::complex<float>>());
+            fold.template operator()<std::complex<double>>();
+            return values;
         }
-    } else {
-        const auto converted = Kakshya::convert_tensor(*access, Kakshya::TensorDType::of<double>());
+        if (spec.dtype.is<std::complex<float>>()) {
+            fold.template operator()<std::complex<float>>();
+            return values;
+        }
+
+        const auto converted = Kakshya::convert_tensor(access, Kakshya::TensorDType::of<T>());
         if (!converted) {
             error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::Runtime,
-                std::source_location::current(), "The tensor cannot be read as double: {}", converted.error());
+                std::source_location::current(), "The tensor cannot be read as {}: {}", std::same_as<T, double> ? "double" : "float32", converted.error());
         }
         const auto view = converted->access();
-        const auto elements = view ? view->as<double>() : std::span<const double> {};
-        if (elements.size() != *count) {
+        const auto elements = view ? view->template as<T>() : std::span<const T> {};
+        if (elements.size() != *spec.element_count()) {
             error<std::runtime_error>(Journal::Component::Yantra, Journal::Context::Runtime,
-                std::source_location::current(), "The converted tensor holds {} values for {} elements", elements.size(), *count);
+                std::source_location::current(), "The converted tensor holds {} values for {} elements", elements.size(), *spec.element_count());
         }
         values.assign(elements.begin(), elements.end());
+        return values;
     }
 
-    const auto dimensions = spec.dimensions();
-    int channel_axis = -1;
-    for (size_t i = 0; i < dimensions.size(); ++i) {
-        if (dimensions[i].role != Role::CHANNEL) {
-            continue;
+    template <typename T>
+    std::shared_ptr<std::vector<std::vector<T>>> split_channels(std::vector<T> values, const ChannelRuns& runs)
+    {
+        auto owner = std::make_shared<std::vector<std::vector<T>>>();
+        if (runs.channels == 1) {
+            owner->push_back(std::move(values));
+            return owner;
         }
-        if (channel_axis >= 0) {
-            error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::Runtime,
-                std::source_location::current(), "The tensor has more than one CHANNEL axis, so its channels are ambiguous");
-        }
-        channel_axis = static_cast<int>(i);
-    }
-
-    auto owner = std::make_shared<std::vector<std::vector<double>>>();
-    if (channel_axis < 0) {
-        owner->push_back(std::move(values));
-    } else {
-        uint64_t outer = 1;
-        uint64_t inner = 1;
-        for (size_t i = 0; i < spec.shape.size(); ++i) {
-            if (static_cast<int>(i) < channel_axis) {
-                outer *= spec.shape[i];
-            } else if (static_cast<int>(i) > channel_axis) {
-                inner *= spec.shape[i];
+        owner->assign(runs.channels, std::vector<T>(runs.outer * runs.inner));
+        for (uint64_t o = 0; o < runs.outer; ++o) {
+            for (uint64_t c = 0; c < runs.channels; ++c) {
+                std::copy_n(values.begin() + static_cast<std::ptrdiff_t>((o * runs.channels + c) * runs.inner), runs.inner,
+                    (*owner)[c].begin() + static_cast<std::ptrdiff_t>(o * runs.inner));
             }
         }
-        const uint64_t channels = spec.shape[static_cast<size_t>(channel_axis)];
-        owner->assign(channels, std::vector<double>(outer * inner));
-        for (uint64_t o = 0; o < outer; ++o) {
-            for (uint64_t c = 0; c < channels; ++c) {
-                std::copy_n(values.begin() + static_cast<std::ptrdiff_t>((o * channels + c) * inner), inner,
-                    (*owner)[c].begin() + static_cast<std::ptrdiff_t>(o * inner));
-            }
-        }
+        return owner;
     }
 
+    /** A channel as another arithmetic type, its source left as it is. */
+    template <typename To, typename From>
+    std::vector<To> converted_channel(const std::vector<From>& channel, Kakshya::ComplexConversionStrategy strategy)
+    {
+        std::vector<To> out;
+        std::ignore = Kakshya::convert_data(std::span<From>(const_cast<From*>(channel.data()), channel.size()), out, strategy);
+        return out;
+    }
+
+}
+
+NumericChannels OperationHelper::extract_tensor_channels(const Kakshya::TensorData& tensor)
+{
+    const auto access = readable(tensor);
+    if (!access) {
+        return NumericChannels {};
+    }
+    auto values = values_as<double>(*access, tensor.spec(), s_complex_strategy);
+    auto owner = split_channels(std::move(values), channel_runs(tensor.spec()));
     NumericChannels::Spans spans;
     spans.reserve(owner->size());
     for (auto& channel : *owner) {
         spans.emplace_back(channel.data(), channel.size());
     }
     return NumericChannels { std::move(spans), std::move(owner) };
+}
+
+FloatChannels OperationHelper::extract_tensor_floats(const Kakshya::TensorData& tensor)
+{
+    const auto access = readable(tensor);
+    if (!access) {
+        return {};
+    }
+    const auto runs = channel_runs(tensor.spec());
+    std::vector<std::span<const float>> spans;
+    spans.reserve(runs.channels);
+
+    const auto dense = access->as<float>();
+    if (dense.size() == *tensor.spec().element_count() && (runs.outer == 1 || runs.channels == 1)) {
+        const auto length = static_cast<size_t>(runs.outer * runs.inner);
+        for (uint64_t c = 0; c < runs.channels; ++c) {
+            spans.push_back(dense.subspan(static_cast<size_t>(c) * length, length));
+        }
+        return spans;
+    }
+
+    const auto owner = split_channels(values_as<float>(*access, tensor.spec(), s_complex_strategy), runs);
+    spans.assign(owner->begin(), owner->end());
+    return { std::move(spans), owner };
+}
+
+FloatChannels OperationHelper::extract_float_channels(std::span<const Kakshya::DataVariant> variants, std::shared_ptr<const void> owner)
+{
+    struct Kept {
+        std::shared_ptr<const void> source;
+        std::vector<std::vector<float>> converted;
+    };
+    const auto kept = std::make_shared<Kept>();
+    kept->source = std::move(owner);
+    kept->converted.reserve(variants.size());
+
+    std::vector<std::span<const float>> spans;
+    spans.reserve(variants.size());
+    for (const auto& variant : variants) {
+        spans.push_back(std::visit([&]<typename T>(const std::vector<T>& channel) -> std::span<const float> {
+            if constexpr (std::same_as<T, float>) {
+                return channel;
+            } else {
+                return kept->converted.emplace_back(converted_channel<float>(channel, s_complex_strategy));
+            }
+        },
+            variant));
+    }
+    return { std::move(spans), kept };
+}
+
+NativeChannels OperationHelper::extract_native_channels(std::span<const Kakshya::DataVariant> variants, std::shared_ptr<const void> owner)
+{
+    struct Kept {
+        std::shared_ptr<const void> source;
+        std::vector<Kakshya::DataVariant> folded;
+    };
+    const auto kept = std::make_shared<Kept>();
+    kept->source = std::move(owner);
+    kept->folded.reserve(variants.size());
+
+    std::vector<Kakshya::DataSpanVariant> spans;
+    spans.reserve(variants.size());
+    for (const auto& variant : variants) {
+        spans.push_back(std::visit([&]<typename T>(const std::vector<T>& channel) -> Kakshya::DataSpanVariant {
+            if constexpr (ComplexData<T>) {
+                return extract_native_data(kept->folded.emplace_back(converted_channel<typename T::value_type>(channel, s_complex_strategy)));
+            } else {
+                return std::span<const T>(channel);
+            }
+        },
+            variant));
+    }
+    return { std::move(spans), kept };
 }
 
 namespace {

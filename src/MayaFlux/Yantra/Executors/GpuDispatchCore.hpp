@@ -582,6 +582,12 @@ protected:
         const DataStructureInfo& structure_info);
 
     /**
+     * @brief Whether every buffer the shader reads takes native data of a format, and none has data of its own.
+     * @param format Element format of the data.
+     */
+    [[nodiscard]] bool inputs_accept(Kakshya::GpuDataFormat format) const;
+
+    /**
      * @brief Flatten native-typed DataVariant channels into m_native_staging_bytes
      *        without any conversion.
      *
@@ -596,6 +602,15 @@ protected:
      */
     void flatten_native_variants_to_staging(
         const std::vector<Kakshya::DataVariant>& variants,
+        const DataStructureInfo& structure_info);
+
+    /**
+     * @brief As above, for channels viewed where they are held.
+     * @param channels       Per-channel spans, all of one element type.
+     * @param structure_info Dimension/modality metadata.
+     */
+    void flatten_native_variants_to_staging(
+        std::span<const Kakshya::DataSpanVariant> channels,
         const DataStructureInfo& structure_info);
 
     [[nodiscard]] size_t find_first_output_index() const;

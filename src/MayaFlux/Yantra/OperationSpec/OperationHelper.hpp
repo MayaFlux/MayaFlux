@@ -65,6 +65,35 @@ private:
 };
 
 /**
+ * @class HeldChannels
+ * @brief Read only channels, viewed where the source holds them or kept by an owner.
+ *
+ * As NumericChannels, for data that is read and never written: the owner is empty where the
+ * spans view the source, and keeps what was converted or read for the call otherwise.
+ * Keep the object itself in scope while its spans are used.
+ */
+template <typename Span>
+class HeldChannels : public std::vector<Span> {
+public:
+    HeldChannels() = default;
+
+    HeldChannels(std::vector<Span> spans, std::shared_ptr<const void> owner = nullptr) // NOLINT(google-explicit-constructor)
+        : std::vector<Span>(std::move(spans))
+        , m_owner(std::move(owner))
+    {
+    }
+
+private:
+    std::shared_ptr<const void> m_owner;
+};
+
+/** @brief Channels in float32, for what ends on a device or in a model. */
+using FloatChannels = HeldChannels<std::span<const float>>;
+
+/** @brief Channels in the element type of their source. */
+using NativeChannels = HeldChannels<Kakshya::DataSpanVariant>;
+
+/**
  * @struct CompositeFieldDoubleData
  * @brief Owning double projection of one Composite field with its presence mask.
  *
@@ -83,6 +112,7 @@ struct CompositeFieldDoubleData {
 
 namespace detail {
 
+    /** @brief True for Composite data, or a Datum of it. */
     template <typename T>
     struct is_composite_operation_data : std::bool_constant<CompositeData<T>> { };
 
@@ -104,6 +134,26 @@ namespace detail {
     /** @brief Composite data and mesh assemblies, which have no native-typed channel extraction. */
     template <typename T>
     inline constexpr bool is_structured_operation_data_v = is_structured_operation_data<T>::value;
+
+    /** @brief Names what a Datum carries, or the data itself. */
+    template <typename T>
+    struct operation_data {
+        using type = std::remove_cv_t<T>;
+    };
+
+    template <ComputeData T>
+    struct operation_data<Datum<T>> {
+        using type = T;
+    };
+
+    /** @brief What a Datum carries, or the data itself. */
+    template <typename T>
+    using operation_data_t = typename operation_data<std::remove_cv_t<T>>::type;
+
+    /** @brief Data whose channels are DataVariants: one, several, those of a signal container, or those of its regions. */
+    template <typename T>
+    inline constexpr bool holds_variants_v = std::same_as<T, Kakshya::DataVariant> || std::same_as<T, std::vector<Kakshya::DataVariant>>
+        || std::same_as<T, std::shared_ptr<Kakshya::SignalSourceContainer>> || RegionLike<T>;
 
 }
 
@@ -406,6 +456,50 @@ public:
     static inline Kakshya::ComplexConversionStrategy get_complex_conversion_strategy() { return s_complex_strategy; }
 
     /**
+     * @brief The channels of a signal container: its data, or its processed data once it has been processed.
+     * @param container A container that is there.
+     * @param process Whether to process it first, where that has not been done.
+     */
+    static const std::vector<Kakshya::DataVariant>& container_variants(
+        const std::shared_ptr<Kakshya::SignalSourceContainer>& container, bool process)
+    {
+        if (!process) {
+            return container->get_data();
+        }
+        if (container->get_processing_state() != Kakshya::ProcessingState::PROCESSED) {
+            container->process_default();
+            container->update_processing_state(Kakshya::ProcessingState::PROCESSED);
+        }
+        return container->get_processed_data();
+    }
+
+    /**
+     * @brief The values of a tensor as float32 channels, laid out as extract_tensor_channels lays them.
+     *
+     * A dense float32 tensor whose channels lie one after another is viewed where it is. Any other is converted
+     * straight to float32, a complex one by the complex conversion strategy.
+     *
+     * @throws std::invalid_argument As extract_tensor_channels.
+     */
+    static FloatChannels extract_tensor_floats(const Kakshya::TensorData& tensor);
+
+    /**
+     * @brief Channels of variants as float32. Those that hold floats are viewed, and the source is never written to.
+     * @param variants The channels.
+     * @param owner What keeps them, when nothing else does.
+     */
+    static FloatChannels extract_float_channels(
+        std::span<const Kakshya::DataVariant> variants, std::shared_ptr<const void> owner = nullptr);
+
+    /**
+     * @brief Channels of variants in their own element type, complex ones folded to the real type they are made of.
+     * @param variants The channels.
+     * @param owner What keeps them, when nothing else does.
+     */
+    static NativeChannels extract_native_channels(
+        std::span<const Kakshya::DataVariant> variants, std::shared_ptr<const void> owner = nullptr);
+
+    /**
      * @brief extract numeric data from single-variant types
      * @tparam T ComputeData type
      * @param compute_data Input data
@@ -443,14 +537,7 @@ public:
         }
 
         if constexpr (std::is_same_v<T, std::shared_ptr<Kakshya::SignalSourceContainer>>) {
-            if (needs_processig) {
-                if (compute_data->get_processing_state() != Kakshya::ProcessingState::PROCESSED) {
-                    compute_data->process_default();
-                    compute_data->update_processing_state(Kakshya::ProcessingState::PROCESSED);
-                }
-                return channels_of(compute_data->get_processed_data());
-            }
-            return channels_of(compute_data->get_data());
+            return channels_of(container_variants(compute_data, needs_processig));
         }
 
         if constexpr (is_eigen_matrix_v<T>)
@@ -721,75 +808,70 @@ public:
     }
 
     /**
-     * @brief Extract native-typed channel spans and structure metadata from
-     *        a Datum or direct ComputeData, without double coercion.
+     * @brief Channels in float32 and the structure of their source, for data that ends on a device or in a model.
      *
-     * Mirrors extract_structured_double in structure: same DataStructureInfo
-     * population, same Datum unwrapping, same container handling for
-     * RegionLike types. The only difference is that channel data is returned
-     * as DataSpanVariant (type-erased native span) rather than span<double>.
-     *
-     * Use this as the entry point for Kinesis::Vision operations and any
-     * other pipeline that must preserve the source's native element type
-     * (uint8_t pixel data, uint16_t depth, float HDR, etc.).
-     *
-     * For RegionLike data types the region variants are returned as
-     * DataSpanVariant via extract_native_data(DataVariant), consistent with
-     * the non-region overloads.
-     *
-     * Callers branch on DataSpanVariant::element_type() or use
-     * FrameView::as<E>() / DataSpanVariant::get_if<span<const E>>() when
-     * the native type is statically known.
+     * As extract_structured_double in what a channel is, in processing a container first where the Datum asks
+     * for it, and in folding complex numbers. What holds floats already is viewed where it lies, nothing goes
+     * through double that does not begin there, and the source is never written to. Numerical analysis takes
+     * extract_structured_double.
      *
      * @tparam T OperationReadyData type.
-     * @param compute_data Datum or direct ComputeData to extract from.
-     * @return Tuple of [native channel spans, DataStructureInfo].
-     * @throws std::runtime_error if a container is required but absent.
+     * @param compute_data Datum or direct ComputeData to read.
+     * @return Tuple of [channels, structure_info]. Keep the channels in scope while their spans are used.
+     * @throws std::runtime_error When a container is required and there is none.
+     * @throws std::invalid_argument As extract_tensor_channels, for a tensor.
      */
     template <OperationReadyData T>
-        requires(!detail::is_structured_operation_data_v<T>)
-    static std::tuple<std::vector<Kakshya::DataSpanVariant>, DataStructureInfo>
+    static std::tuple<FloatChannels, DataStructureInfo>
+    extract_structured_float(T& compute_data)
+    {
+        const auto& data = data_of(compute_data);
+        using Data = std::decay_t<decltype(data)>;
+
+        if constexpr (TensorContainerData<Data>) {
+            FloatChannels channels = extract_tensor_floats(extract_tensor_data(data));
+            return { std::move(channels), source_structure(compute_data) };
+        } else if constexpr (detail::holds_variants_v<Data>) {
+            FloatChannels channels = with_variants(compute_data, [](auto variants, auto owner) { return extract_float_channels(variants, std::move(owner)); });
+            return { std::move(channels), source_structure(compute_data) };
+        } else {
+            auto [doubles, info] = extract_structured_double(compute_data);
+            auto owner = std::make_shared<std::vector<std::vector<float>>>();
+            std::vector<std::span<const float>> spans;
+            owner->reserve(doubles.size());
+            for (const auto& channel : doubles) {
+                auto& floats = owner->emplace_back(channel.size());
+                std::ranges::transform(channel, floats.begin(), [](double value) { return static_cast<float>(value); });
+                spans.emplace_back(floats);
+            }
+            return { FloatChannels { std::move(spans), std::move(owner) }, std::move(info) };
+        }
+    }
+
+    /**
+     * @brief Channels in the element type of their source and its structure, without double coercion.
+     *
+     * Mirrors extract_structured_double in structure: the same DataStructureInfo, the same Datum
+     * unwrapping, and a container is processed first where the Datum asks for it. Channels come as
+     * DataSpanVariant. They view the source, or are kept by the result where they were read for the
+     * call, as those of regions are. Complex channels are folded by the complex conversion strategy
+     * to the real type they are made of.
+     *
+     * Use this for what must keep the source's own element type: uint8_t pixels, uint16_t depth, float HDR.
+     * Callers branch on element_type() of a FrameView, or ask it for as<E>() where the type is known.
+     *
+     * @tparam T OperationReadyData type made of DataVariant: variants, a signal container or its regions.
+     * @param compute_data Datum or direct ComputeData to read.
+     * @return Tuple of [native channels, DataStructureInfo]. Keep the channels in scope while their spans are used.
+     * @throws std::runtime_error When a container is required and there is none.
+     */
+    template <OperationReadyData T>
+        requires(detail::holds_variants_v<detail::operation_data_t<T>>)
+    static std::tuple<NativeChannels, DataStructureInfo>
     extract_structured_native(T& compute_data)
     {
-        if constexpr (is_IO<T>::value) {
-            DataStructureInfo info {};
-            info.original_type = std::type_index(typeid(std::decay_t<decltype(compute_data.data)>));
-            info.dimensions = compute_data.dimensions;
-            info.modality = compute_data.modality;
-
-            if constexpr (RequiresContainer<std::decay_t<decltype(compute_data.data)>>) {
-                const auto source = compute_data.get_container();
-                if (!source) {
-                    error<std::runtime_error>(
-                        Journal::Component::Yantra,
-                        Journal::Context::ContainerProcessing,
-                        std::source_location::current(),
-                        "Container is required for region-like data extraction but not provided");
-                }
-
-                const auto region_variants = [&]() -> std::vector<Kakshya::DataVariant> {
-                    if constexpr (std::is_same_v<std::decay_t<decltype(compute_data.data)>, Kakshya::Region>) {
-                        return source->get_region_data(compute_data.data);
-                    } else if constexpr (std::is_same_v<std::decay_t<decltype(compute_data.data)>, Kakshya::RegionGroup>) {
-                        return source->get_region_group_data(compute_data.data);
-                    } else {
-                        return source->get_segments_data(compute_data.data);
-                    }
-                }();
-                return { extract_native_data(region_variants), info };
-            } else {
-                auto spans = extract_native_data(compute_data.data);
-                return { std::move(spans), info };
-            }
-        } else {
-            DataStructureInfo info {};
-            info.original_type = std::type_index(typeid(T));
-            auto spans = extract_native_data(compute_data);
-            auto [dimensions, modality] = infer_structure(compute_data);
-            info.dimensions = dimensions;
-            info.modality = modality;
-            return { std::move(spans), info };
-        }
+        NativeChannels channels = with_variants(compute_data, [](auto variants, auto owner) { return extract_native_channels(variants, std::move(owner)); });
+        return { std::move(channels), source_structure(compute_data) };
     }
 
     /**
@@ -999,6 +1081,73 @@ public:
     static std::vector<double> decode_word_pairs(std::span<const uint8_t> bytes);
 
 private:
+    template <typename T>
+    static const detail::operation_data_t<T>& data_of(const T& compute_data)
+    {
+        if constexpr (is_IO<std::remove_cv_t<T>>::value) {
+            return compute_data.data;
+        } else {
+            return compute_data;
+        }
+    }
+
+    /** @brief The structure extract_structured_double gives with the channels. */
+    template <typename T>
+    static DataStructureInfo source_structure(const T& compute_data)
+    {
+        DataStructureInfo info = get_structure_info(compute_data);
+        keep_source(info, data_of(compute_data));
+        return info;
+    }
+
+    /** @brief Call use with the variants the channels are, and with what keeps them where they were read for this. */
+    template <typename T, typename Use>
+    static auto with_variants(const T& compute_data, Use use)
+    {
+        using Data = detail::operation_data_t<T>;
+        constexpr bool is_datum = is_IO<std::remove_cv_t<T>>::value;
+        const auto& data = data_of(compute_data);
+        const auto seen = [](const std::vector<Kakshya::DataVariant>& variants) { return std::span<const Kakshya::DataVariant>(variants); };
+
+        if constexpr (std::same_as<Data, Kakshya::DataVariant>) {
+            return use(std::span<const Kakshya::DataVariant>(&data, 1), std::shared_ptr<const void> {});
+        } else if constexpr (std::same_as<Data, std::vector<Kakshya::DataVariant>>) {
+            return use(seen(data), std::shared_ptr<const void> {});
+        } else if constexpr (std::same_as<Data, std::shared_ptr<Kakshya::SignalSourceContainer>>) {
+            if (!data) {
+                error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ContainerProcessing,
+                    std::source_location::current(), "Cannot extract data from a null container");
+            }
+            bool process = false;
+            if constexpr (is_datum) {
+                process = compute_data.needs_processig();
+            }
+            return use(seen(container_variants(data, process)), std::shared_ptr<const void> {});
+        } else {
+            static_assert(is_datum, "Regions are read from the container of a Datum");
+            const auto source = compute_data.get_container();
+            if (!source) {
+                error<std::runtime_error>(Journal::Component::Yantra, Journal::Context::ContainerProcessing,
+                    std::source_location::current(), "Container is required for region-like data extraction but not provided");
+            }
+            const size_t regions = [&]() -> size_t {
+                if constexpr (std::same_as<Data, Kakshya::RegionGroup>) {
+                    return data.regions.size();
+                } else if constexpr (std::same_as<Data, std::vector<Kakshya::RegionSegment>>) {
+                    return data.size();
+                } else {
+                    return 1;
+                }
+            }();
+            if (regions == 0) {
+                error<std::runtime_error>(Journal::Component::Yantra, Journal::Context::ContainerProcessing,
+                    std::source_location::current(), "Regions are needed to extract from, and there are none");
+            }
+            const auto read = std::make_shared<const std::vector<Kakshya::DataVariant>>(to_data_variant(data, source));
+            return use(seen(*read), std::shared_ptr<const void>(read));
+        }
+    }
+
     template <typename T>
     static void keep_source(DataStructureInfo& info, const T& data)
     {

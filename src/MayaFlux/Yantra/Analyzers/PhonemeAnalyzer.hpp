@@ -321,7 +321,8 @@ public:
             const auto& cfg = this->template config<PhonemeAnalyzerConfig>();
             this->require(diagnose(cfg), "PhonemeAnalyzer");
             DataStructureInfo structure_info;
-            const auto samples = this->samples_of(data, structure_info);
+            const auto channel = this->samples_of(data, structure_info);
+            const std::span<const float> samples = channel.front();
             static_cast<void>(this->follow(cfg.weights_path, "PhonemeAnalyzer"));
             if (!this->model().submit(samples)) {
                 return false;
@@ -404,7 +405,8 @@ protected:
             this->require(diagnose(cfg), "PhonemeAnalyzer");
 
             DataStructureInfo structure_info;
-            const auto samples = this->samples_of(input, structure_info);
+            const auto channel = this->samples_of(input, structure_info);
+            const std::span<const float> samples = channel.front();
             static_cast<void>(this->follow(cfg.weights_path, "PhonemeAnalyzer"));
             auto posteriors = this->model().process(samples);
             const PhonemeAnalysis analysis = analysis_of(cfg, std::move(posteriors), samples.size());

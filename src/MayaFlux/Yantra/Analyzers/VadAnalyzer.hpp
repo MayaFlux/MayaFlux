@@ -231,7 +231,8 @@ public:
         try {
             const auto& cfg = follow_config();
             DataStructureInfo structure_info;
-            const auto samples = this->samples_of(data, structure_info);
+            const auto channel = this->samples_of(data, structure_info);
+            const std::span<const float> samples = channel.front();
             auto& model = this->model();
             model.read_first(cfg.keep_embeddings ? 2 : 1);
             const size_t first = model.next_result();
@@ -335,7 +336,8 @@ protected:
         try {
             const auto& cfg = follow_config();
             DataStructureInfo structure_info;
-            const auto samples = this->samples_of(input, structure_info);
+            const auto channel = this->samples_of(input, structure_info);
+            const std::span<const float> samples = channel.front();
 
             auto& model = this->model();
             model.read_first(cfg.keep_embeddings ? 2 : 1);

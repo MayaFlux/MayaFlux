@@ -49,7 +49,7 @@ namespace detail {
         InferenceExecutionContext& record(const InferenceConfig& config, const Tensor& tensor);
 
         /** @brief Record it over channels of one length, as [channels, samples]. */
-        InferenceExecutionContext& record(const InferenceConfig& config, const std::vector<std::span<double>>& channels);
+        InferenceExecutionContext& record(const InferenceConfig& config, const FloatChannels& channels);
 
         /** @brief Record it over whatever an operation was given. */
         template <ComputeData InputType>
@@ -58,8 +58,7 @@ namespace detail {
             if constexpr (TensorContainerData<InputType>) {
                 return record(config, input.data);
             } else {
-                const auto channels = std::get<0>(OperationHelper::extract_structured_double(input));
-                return record(config, std::vector<std::span<double>>(channels.begin(), channels.end()));
+                return record(config, std::get<0>(OperationHelper::extract_structured_float(input)));
             }
         }
 

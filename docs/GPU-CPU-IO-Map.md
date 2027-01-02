@@ -287,7 +287,7 @@ Tensors and composite records are Kakshya's two structured data types. Neither i
 
 | Route | What happens | Copy |
 |---|---|---|
-| As operation input | A `Datum` holding a `TensorContainer` is read as numeric channels of doubles (`OperationHelper::extract_tensor_channels`, complex values folded), then staged like any other numeric input. | Yes. Widened to double on the host. |
+| As operation input | Numeric operations read a `TensorContainer` as channels of doubles (`OperationHelper::extract_tensor_channels`). A shader context whose buffers are all float32, and the operations that run a model, read it as float32 (`extract_structured_float`), which views a dense float32 tensor where it lies. Complex values fold to real ones in both. | Widened to double on the host for numeric operations. For shaders and models, none beside the upload where it is float32 already. |
 | As model weights | An `InferenceExecutionContext` checks a `TensorSet` against its `InferenceGraph`, converts each tensor to float32 and uploads it. By hand, `TensorKernels::check_tensors` validates a set against what the model needs, `pack_weights` converts each tensor to float32 and lays them out in one block in the order the model uses them, for `upload_shared_raw` to put on a context. A tensor that cannot become float32 returns the reason, not a partial pack. | Yes, once, at model load. |
 | By your own upload | `TensorData::access()->gpu_view()` gives a `TensorGpuView`: pointer, byte count and element format of a dense tensor. Nothing in Yantra consumes it today. It is the description for a caller who uploads by hand. | Yours to decide. |
 

@@ -89,11 +89,8 @@ protected:
     /**
      * @brief Extract channel data and structure metadata from the input Datum.
      *
-     * Calls extract_structured_native first to obtain native-typed spans without
-     * any conversion, then resolves the native element type from the first span's
-     * active DataSpanVariant alternative (which is already determined by visiting
-     * the source variants -- no separate original_type inspection needed).
-     *
+     * - A tensor, where every buffer the shader reads is float32: copied as float32, and
+     *   not through double. Returns ({}, structure_info).
      * - float / uint32_t: copies raw bytes natively via
      *   flatten_native_variants_to_staging, uploaded unchanged to the binding
      *   of the same element type. Returns ({}, structure_info).
@@ -108,6 +105,16 @@ protected:
     virtual std::pair<std::vector<std::vector<double>>, DataStructureInfo>
     extract_inputs(const input_type& input)
     {
+        m_staged_lengths.clear();
+        if constexpr (TensorContainerData<InputType>) {
+            if (input.data && inputs_accept(Kakshya::GpuDataFormat::FLOAT32) && !Kakshya::is_structured_modality(input.modality)) {
+                auto [floats, info] = OperationHelper::extract_structured_float(const_cast<input_type&>(input));
+                flatten_native_variants_to_staging(std::vector<Kakshya::DataSpanVariant>(floats.begin(), floats.end()), info);
+                std::ranges::transform(floats, std::back_inserter(m_staged_lengths), [](const auto& channel) { return channel.size(); });
+                return { {}, std::move(info) };
+            }
+        }
+
         auto info = OperationHelper::get_structure_info(const_cast<input_type&>(input));
 
         const std::type_index native_type = [&]() -> std::type_index {
@@ -135,7 +142,7 @@ protected:
             } else if constexpr (std::is_same_v<
                                      std::decay_t<decltype(input.data)>,
                                      std::shared_ptr<Kakshya::SignalSourceContainer>>) {
-                flatten_native_variants_to_staging(input.data->get_data(), info);
+                flatten_native_variants_to_staging(OperationHelper::container_variants(input.data, input.needs_processig()), info);
             }
             return { {}, std::move(info) };
         }
@@ -203,15 +210,19 @@ protected:
             return result;
         }
 
-        const size_t total = std::accumulate(channels.begin(), channels.end(), size_t { 0 },
-            [](size_t s, const auto& ch) { return s + ch.size(); });
-        if (!raw.primary.empty() && !channels.empty() && raw.primary.size() >= total) {
-            size_t offset = 0;
-            std::vector<std::vector<double>> result_ch(channels.size());
-            for (size_t c = 0; c < channels.size(); ++c) {
-                result_ch[c].resize(channels[c].size());
-                for (size_t i = 0; i < channels[c].size(); ++i)
-                    result_ch[c][i] = static_cast<double>(raw.primary[offset++]);
+        std::vector<size_t> lengths = m_staged_lengths;
+        if (!channels.empty()) {
+            lengths.clear();
+            std::ranges::transform(channels, std::back_inserter(lengths), [](const auto& ch) { return ch.size(); });
+        }
+        const size_t total = std::accumulate(lengths.begin(), lengths.end(), size_t { 0 });
+        if (!raw.primary.empty() && !lengths.empty() && raw.primary.size() >= total) {
+            auto from = raw.primary.begin();
+            std::vector<std::vector<double>> result_ch;
+            result_ch.reserve(lengths.size());
+            for (const size_t length : lengths) {
+                result_ch.emplace_back(from, from + static_cast<std::ptrdiff_t>(length));
+                from += static_cast<std::ptrdiff_t>(length);
             }
             result = Datum<OutputType>(
                 OperationHelper::reconstruct_from_double<OutputType>(result_ch, structure_info));
@@ -220,6 +231,10 @@ protected:
             result.metadata["gpu_output_" + std::to_string(idx)] = bytes;
         return result;
     }
+
+private:
+    /** Lengths of the channels staged from a tensor, which is what the result is split into again. */
+    std::vector<size_t> m_staged_lengths;
 };
 
 } // namespace MayaFlux::Yantra
