@@ -34,9 +34,34 @@ struct InferenceConfig : OperationConfig {
      * reads the stream, or with a hop_size of 0 has that worked out from its layers. State is then kept.
      */
     std::optional<InferenceGraph::Stream> stream {};
+    /** Layers whose results the answer has on its facets as LayerResults, by their name in PyTorch. read_exported_layers lists them. */
+    std::vector<std::string> inside {};
 };
 
 MF_DESCRIBE(InferenceConfig)
+
+/**
+ * @struct LayerResults
+ * @brief What the layers named by InferenceConfig::inside gave in a run. On the facets of the answer, and on the device until it is read.
+ */
+struct LayerResults {
+    struct Layer {
+        /** Its name in PyTorch. */
+        std::string name;
+        /** Each tensor it gave, call after call where the model runs it more than once. */
+        std::vector<std::shared_ptr<Kakshya::TensorContainer>> values;
+    };
+
+    /** In the order the settings name them. */
+    std::vector<Layer> layers;
+
+    /** @brief The first tensor of a layer, or null for one that was not asked for. */
+    [[nodiscard]] std::shared_ptr<Kakshya::TensorContainer> of(std::string_view name) const
+    {
+        const auto found = std::ranges::find(layers, name, &Layer::name);
+        return found == layers.end() || found->values.empty() ? nullptr : found->values.front();
+    }
+};
 
 /**
  * @struct StreamedResults
@@ -145,6 +170,12 @@ namespace detail {
         /** @brief The one output of what was recorded last as a picture. Waits for it. See PixelExchange::picture. */
         [[nodiscard]] std::shared_ptr<Kakshya::SignalSourceContainer> picture();
 
+        /** @brief What the layers that were asked for gave in the run recorded last. */
+        [[nodiscard]] LayerResults layers() const;
+
+        /** @brief Give an input a list of numbers, which fills the shape the model has where one extent of that is free. */
+        void set_list(const InferenceConfig& config, size_t input, std::span<const float> values);
+
         /** @brief The context of the model held. Null before the first run. */
         [[nodiscard]] InferenceExecutionContext* context() const noexcept;
 
@@ -237,7 +268,11 @@ namespace detail {
             for (size_t row = 0; row < value.size(); ++row) {
                 Cell::to(value[row], cells.data() + row * Cell::width);
             }
-            model.set(config, input, Cell::width == 1 ? std::vector<uint64_t> { value.size() } : std::vector<uint64_t> { value.size(), Cell::width }, cells);
+            if constexpr (Cell::width == 1) {
+                model.set_list(config, input, cells);
+            } else {
+                model.set(config, input, { value.size(), Cell::width }, cells);
+            }
         } else {
             static_assert(ComputeData<Value>, "An input is fed from a tensor, a picture, a signal container, numbers, glm vectors, arrays or lists of those, or ComputeData");
             Datum<Value> given { value };
@@ -296,7 +331,8 @@ namespace detail {
          * const auto score = match.apply_operation(camera);
          * @endcode
          *
-         * Numbers go to the device once for each record, and a tensor that is there already is read where it is.
+         * A list of numbers fills the shape of the input where one length of that is free, so the features
+         * another model left flat, such as PhonemeAnalysis::embeddings, go in as the rows they are. Numbers go to the device once for each record, and a tensor that is there already is read where it is.
          * A run is refused while there is no such record, or its member holds nothing.
          */
         template <typename Member, typename... Rest>
@@ -495,6 +531,9 @@ namespace detail {
             if (const auto& results = m_model.results()) {
                 out.facets.set(*results);
             }
+            if (!this->template config<InferenceConfig>().inside.empty()) {
+                out.facets.set(m_model.layers());
+            }
             for (const auto& attached : m_attached) {
                 attached(*m_model.context(), out.facets);
             }
@@ -545,6 +584,8 @@ namespace detail {
  *
  * apply_operation gives a tensor at once and a picture once the model has run. Where a program draws, use
  * submit, ready and collect, which never wait for the model.
+ *
+ * With InferenceConfig::inside the results of layers inside the model come along, as LayerResults on the facets.
  *
  * The data is one input. For a model with more, feed() names the record each of the others
  * comes from, and attach() leaves a record of further outputs for the operations after.

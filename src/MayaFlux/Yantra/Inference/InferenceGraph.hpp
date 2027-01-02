@@ -483,6 +483,25 @@ public:
     void output(Value value);
 
     /**
+     * @brief Keep a value and call it by a name, by which named() gives it.
+     *
+     * For what a model works out on its way, such as what one of its layers gives. One name may have several values.
+     */
+    void name(Value value, std::string name);
+
+    /**
+     * @brief The values of a name, in the order they were given it. Empty for one that nothing has.
+     * @code
+     * const auto block = context.graph().named("encoder.layers.3");
+     * const auto features = context.tensor(block.front());
+     * @endcode
+     */
+    [[nodiscard]] std::vector<Value> named(std::string_view name) const;
+
+    /** @brief Every name and its value, in the order they were given. */
+    [[nodiscard]] const std::vector<std::pair<std::string, Value>>& names() const noexcept { return m_names; }
+
+    /**
      * @brief Let go of the values of the weights held here, once they are on a device.
      *
      * The graph keeps their shapes and can still be planned. A context cannot be made from it again.
@@ -569,6 +588,7 @@ private:
     std::vector<Step> m_steps;
     std::vector<Value> m_kept;
     std::vector<Value> m_outputs;
+    std::vector<std::pair<std::string, Value>> m_names;
     std::optional<StreamedInput> m_streamed;
     uint32_t m_values { 0 };
     uint32_t m_numbers { 0 };

@@ -52,6 +52,7 @@ struct HeldModel::Loaded {
     std::string path;
     bool keeps_state {};
     std::optional<InferenceGraph::Stream> stream;
+    std::vector<std::string> inside;
     /** Every input of the model, those that are carried among them, and the shape each was declared with. */
     std::vector<InferenceGraph::Value> inputs;
     std::vector<Shape> shapes;
@@ -146,7 +147,7 @@ void HeldModel::check(const InferenceConfig& config, const std::vector<Shape>& i
 void HeldModel::load(const InferenceConfig& config)
 {
     const std::string& path = config.model_path;
-    if (m_loaded && m_loaded->path == path && m_loaded->keeps_state == config.keeps_state && m_loaded->stream == config.stream && m_loaded->context.graph().halves_weights() == config.half_weights) {
+    if (m_loaded && m_loaded->path == path && m_loaded->keeps_state == config.keeps_state && m_loaded->stream == config.stream && m_loaded->inside == config.inside && m_loaded->context.graph().halves_weights() == config.half_weights) {
         check(config, m_loaded->shapes, m_loaded->context.graph().outputs().size());
         return;
     }
@@ -156,7 +157,7 @@ void HeldModel::load(const InferenceConfig& config)
     }
     const bool again = config.stream && config.stream->context > 0;
     const bool goes_on = (config.keeps_state || config.stream || !m_streams.empty()) && !again;
-    auto model = read_exported_model(path, goes_on ? InferenceGraph::StateUse::Carried : InferenceGraph::StateUse::Fresh);
+    auto model = read_exported_model(path, goes_on ? InferenceGraph::StateUse::Carried : InferenceGraph::StateUse::Fresh, config.inside);
     if (!model) {
         refuse(std::source_location::current(), "{}", model.error());
     }
@@ -198,7 +199,7 @@ void HeldModel::load(const InferenceConfig& config)
         }
     }
     graph.halve_weights(config.half_weights);
-    m_loaded = std::unique_ptr<Loaded>(new Loaded { .path = path, .keeps_state = config.keeps_state, .stream = config.stream, .inputs = inputs, .shapes = std::move(shapes), .context = InferenceExecutionContext(*model, m_recording) });
+    m_loaded = std::unique_ptr<Loaded>(new Loaded { .path = path, .keeps_state = config.keeps_state, .stream = config.stream, .inside = config.inside, .inputs = inputs, .shapes = std::move(shapes), .context = InferenceExecutionContext(*model, m_recording) });
     m_restarts = false;
     ++m_loads;
 }
@@ -292,6 +293,31 @@ void HeldModel::set(const InferenceConfig& config, size_t input, const std::vect
     }
     auto taken = prepare(config, input, shape);
     m_loaded->context.set(m_loaded->inputs[input], std::move(taken), values);
+}
+
+void HeldModel::set_list(const InferenceConfig& config, size_t input, std::span<const float> values)
+{
+    Shape shape = wanted_by(input);
+    uint64_t fixed = 1;
+    std::ranges::for_each(shape, [&](uint64_t extent) { fixed *= extent == 0 ? 1 : extent; });
+    const auto open = std::ranges::find(shape, 0U);
+    if (open != shape.end() && std::ranges::count(shape, 0U) == 1 && values.size() % fixed == 0) {
+        *open = values.size() / fixed;
+    } else if (open != shape.end() || fixed != values.size()) {
+        shape = { values.size() };
+    }
+    set(config, input, shape, values);
+}
+
+LayerResults HeldModel::layers() const
+{
+    LayerResults out;
+    const auto& context = m_loaded->context;
+    for (const auto& name : m_loaded->inside) {
+        auto& layer = out.layers.emplace_back(name);
+        std::ranges::transform(context.graph().named(name), std::back_inserter(layer.values), [&](InferenceGraph::Value value) { return context.tensor(value); });
+    }
+    return out;
 }
 
 void HeldModel::set(const InferenceConfig& config, size_t input, const Tensor& tensor)

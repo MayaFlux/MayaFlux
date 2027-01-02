@@ -1560,6 +1560,11 @@ void InferenceGraph::stream(std::span<const StreamedInput::Along> inputs)
                 }
             }
         }
+        for (auto& [name, value] : m_names) {
+            if (const auto found = left.find(value.index); found != left.end()) {
+                value = found->second;
+            }
+        }
         for (auto& [value, grows] : growing) {
             streamed.results.push_back({ .value = left.at(value), .axis = grows.axis, .shape = std::move(grows.one) });
         }
@@ -1605,6 +1610,25 @@ void InferenceGraph::release_values()
 void InferenceGraph::keep(Value value) { m_kept.push_back(value); }
 
 void InferenceGraph::output(Value value) { m_outputs.push_back(value); }
+
+void InferenceGraph::name(Value value, std::string name)
+{
+    if (!std::ranges::contains(m_kept, value.index, &Value::index)) {
+        keep(value);
+    }
+    m_names.emplace_back(std::move(name), value);
+}
+
+std::vector<InferenceGraph::Value> InferenceGraph::named(std::string_view name) const
+{
+    std::vector<Value> out;
+    for (const auto& [given, value] : m_names) {
+        if (given == name) {
+            out.push_back(value);
+        }
+    }
+    return out;
+}
 
 void InferenceGraph::drop_unread()
 {

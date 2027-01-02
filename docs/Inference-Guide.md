@@ -381,6 +381,38 @@ earshot->hook(hears, [](const auto& result) { });
 
 With a cache every token takes as long as the last. The model gives a score for every word it knows, and your program picks the next one.
 
+**Looking inside.** What a layer in the middle of a model gives is often more use than its answer: features to compare, to cluster, or to give to a model of your own. Name the layers as PyTorch does:
+
+```cpp
+InferenceConfig config { .model_path = "vit.pt2" };
+config.inside = { "encoder.layers.3", "encoder.layers.7.attention" };
+ContainerInferenceOperation sees(config);
+
+const auto answer = sees.apply_operation(picture);
+const auto block = answer.facets.get<LayerResults>()->of("encoder.layers.3");
+```
+
+The tensors stay on the device. To see which layers a file has, or to pick them by what they are:
+
+```cpp
+for (const ModelLayer& layer : *read_exported_layers("vit.pt2")) {
+    std::cout << std::string(2 * layer.depth, ' ') << layer.name << "  " << layer.kind << '\n';
+}
+```
+
+Each has its name, its class, how often it runs and the shapes it gives. A name the model does not have is refused, with those that sound like it. For a context of your own, `read_exported_model(path, state, { "encoder.layers.3" })` keeps them, and `context.graph().named("encoder.layers.3")` gives the values. Ask when the model is read: layers are joined where that is faster, so one nobody asked for is not there. `InferenceGraph::name` names a value of a graph you write yourself.
+
+To give a layer to another model, leave it as a record:
+
+```cpp
+sees.attach([](InferenceExecutionContext& context) {
+    return Features { .rows = context.tensor(context.graph().named("encoder.layers.3").front()) };
+});
+mine.feed(0, &Features::rows);
+```
+
+The features `VadAnalyzer` and `PhonemeAnalyzer` keep with `keep_embeddings` go in as they are, `mine.feed(0, &PhonemeAnalysis::embeddings)`: a flat list fills the shape of an input that leaves one length free.
+
 **As structs.** A model gives a tensor for each thing it says, and a program wants a struct for each point, person or event. `InferenceRecords` fills one from the other, by member:
 
 ```cpp

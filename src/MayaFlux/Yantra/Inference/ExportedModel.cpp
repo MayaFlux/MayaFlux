@@ -11,6 +11,7 @@ namespace {
     using IO::ExportedArgument;
     using IO::ExportedInt;
     using IO::ExportedName;
+    using IO::ExportedModule;
     using IO::ExportedNode;
     using IO::ExportedOther;
     using IO::ExportedProgram;
@@ -363,9 +364,104 @@ namespace {
         std::vector<bool> m_read;
     };
 
+    /** Every tensor a call is given. */
+    [[nodiscard]] std::vector<std::string> tensors_of(const ExportedNode& node)
+    {
+        std::vector<std::string> out;
+        for (const auto& [name, argument] : node.arguments) {
+            if (const auto* one = std::get_if<ExportedName>(&argument)) {
+                out.push_back(one->name);
+            } else if (const auto* many = std::get_if<std::vector<ExportedName>>(&argument)) {
+                std::ranges::transform(*many, std::back_inserter(out), &ExportedName::name);
+            }
+        }
+        return out;
+    }
+
+    /** One run of a module: the last call made in it, and the tensors it gives, which are those something outside of it reads. */
+    struct ModuleRun {
+        ExportedModule module;
+        size_t depth {};
+        size_t last {};
+        std::vector<std::string> gives;
+    };
+
+    /** Every run of every module, in the order they begin. */
+    [[nodiscard]] std::vector<ModuleRun> module_runs(const ExportedProgram& program)
+    {
+        std::vector<ModuleRun> runs;
+        std::map<std::pair<std::string, uint32_t>, size_t> at;
+        /** The call that made each tensor, and which of its results it is. */
+        std::unordered_map<std::string, std::pair<size_t, size_t>> maker;
+        const auto run_of = [&](const ExportedModule& module) { return at.at({ module.path, module.call }); };
+        for (size_t i = 0; i < program.nodes.size(); ++i) {
+            const auto& node = program.nodes[i];
+            for (size_t depth = 0; depth < node.modules.size(); ++depth) {
+                const auto& module = node.modules[depth];
+                const auto [found, added] = at.try_emplace({ module.path, module.call }, runs.size());
+                if (added) {
+                    runs.push_back({ .module = module, .depth = depth, .last = i, .gives = {} });
+                }
+                runs[found->second].last = i;
+            }
+            for (size_t result = 0; result < node.results.size(); ++result) {
+                maker.emplace(node.results[result], std::pair { i, result });
+            }
+        }
+
+        /** The tensor that calls which change nothing of it were given first, as PyTorch gives back the same one. */
+        const auto passed_on = [&](std::string name) {
+            static const std::unordered_set<std::string_view> same { "to.dtype", "to.device", "to.dtype_layout", "type_as.default", "alias.default", "detach.default", "contiguous.default" };
+            for (auto made = maker.find(name); made != maker.end(); made = maker.find(name)) {
+                const auto& node = program.nodes[made->second.first];
+                const auto from = tensors_of(node);
+                const auto type = program.dtypes.find(name);
+                const auto before = from.empty() ? program.dtypes.end() : program.dtypes.find(from.front());
+                if (!same.contains(node.target) || type == program.dtypes.end() || before == program.dtypes.end() || type->second != before->second) {
+                    break;
+                }
+                name = from.front();
+            }
+            return name;
+        };
+        const auto read_from = [&](const std::string& name, const std::vector<ExportedModule>& reader) {
+            const auto made = maker.find(name);
+            if (made == maker.end() || !program.shapes.contains(name)) {
+                return;
+            }
+            const auto origin = maker.find(passed_on(name));
+            for (const auto& module : program.nodes[made->second.first].modules) {
+                auto& gives = runs[run_of(module)].gives;
+                const bool its_own = origin != maker.end() && std::ranges::contains(program.nodes[origin->second.first].modules, module);
+                if (its_own && !std::ranges::contains(reader, module) && !std::ranges::contains(gives, name)) {
+                    gives.push_back(name);
+                }
+            }
+        };
+        for (const auto& node : program.nodes) {
+            if (node.target != "_assert_tensor_metadata.default") {
+                std::ranges::for_each(tensors_of(node), [&](const std::string& name) { read_from(name, node.modules); });
+            }
+        }
+        std::ranges::for_each(program.outputs, [&](const std::string& name) { read_from(name, {}); });
+        for (size_t i = program.nodes.size(); i-- > 0;) {
+            const auto& node = program.nodes[i];
+            const auto result = std::ranges::find_if(node.results, [&](const std::string& name) { return program.shapes.contains(name); });
+            for (const auto& module : node.modules) {
+                if (auto& gives = runs[run_of(module)].gives; gives.empty() && result != node.results.end()) {
+                    gives.push_back(*result);
+                }
+            }
+        }
+        for (auto& run : runs) {
+            std::ranges::sort(run.gives, {}, [&](const std::string& name) { return maker.at(name); });
+        }
+        return runs;
+    }
+
     class Translator {
     public:
-        Translator(const ExportedProgram& program, const StoredTensor& stored, InferenceGraph::StateUse state, bool any_length)
+        Translator(const ExportedProgram& program, const StoredTensor& stored, InferenceGraph::StateUse state, bool any_length, const std::vector<std::string>& inside)
             : m_program(program)
             , m_stored(stored)
             , m_state(state)
@@ -394,6 +490,9 @@ namespace {
                 m_last_read[value] = program.nodes.size();
             }
             find_written();
+            if (!inside.empty()) {
+                find_inside(inside);
+            }
             find_needed();
         }
 
@@ -402,6 +501,9 @@ namespace {
 
         [[nodiscard]] std::expected<ExportedModel, std::string> run()
         {
+            if (!m_not_inside.empty()) {
+                return std::unexpected(m_not_inside);
+            }
             std::vector<std::string> problems;
             for (const auto& name : m_program.inputs) {
                 take_input(name, problems);
@@ -423,6 +525,7 @@ namespace {
             }
             for (const auto& node : m_program.nodes) {
                 translate(node, problems);
+                keep_inside(problems);
             }
             if (problems.empty()) {
                 retain_written(problems);
@@ -539,6 +642,64 @@ namespace {
             }
             const std::string& name = seen_through(std::get<ExportedName>(*a).name);
             return name == seen_through(std::get<ExportedName>(*b).name) && !m_overwritten.contains(memory_of(name));
+        }
+
+        /** Finds what the layers that are asked for give, so that it is made as a tensor of its own. */
+        void find_inside(const std::vector<std::string>& inside)
+        {
+            const auto runs = module_runs(m_program);
+            for (const auto& name : inside) {
+                bool found = false;
+                for (const auto& run : runs) {
+                    if (run.module.path != name) {
+                        continue;
+                    }
+                    found = true;
+                    for (const auto& given : run.gives) {
+                        m_inside[run.last].emplace_back(name, given);
+                        ++m_uses[given];
+                        m_needed.insert(given);
+                        m_last_read[given] = std::max(m_last_read[given], run.last + 1);
+                    }
+                }
+                if (found) {
+                    continue;
+                }
+                std::vector<std::string> near;
+                const std::string_view last = std::string_view(name).substr(name.rfind('.') + 1);
+                for (const auto& run : runs) {
+                    const bool alike = run.module.path.ends_with(last) || name.ends_with(run.module.path);
+                    if (near.size() < 5 && alike && !std::ranges::contains(near, run.module.path)) {
+                        near.push_back(run.module.path);
+                    }
+                }
+                m_not_inside = runs.empty() ? std::string("the file does not say which layers the model has")
+                                            : std::format("the model has no layer '{}'; read_exported_layers lists the {} it has", name, runs.size());
+                for (size_t i = 0; i < near.size(); ++i) {
+                    m_not_inside += std::format("{}'{}'", i == 0 ? ", such as " : ", ", near[i]);
+                }
+                return;
+            }
+        }
+
+        /** Keeps what a layer gives once its last call is made, whatever later ones write over it. */
+        void keep_inside(std::vector<std::string>& problems)
+        {
+            const auto ending = m_inside.find(m_at);
+            if (ending == m_inside.end()) {
+                return;
+            }
+            for (const auto& [layer, name] : ending->second) {
+                try {
+                    const Held out = live(held(name));
+                    const Extents shape = out.shape.empty() ? Extents { { .size = 1 } } : out.shape;
+                    m_model.graph.name(shaped(arranged(out, counted(out.shape.size())), shape), layer);
+                } catch (const Unsupported& why) {
+                    problems.push_back(std::format("layer {}: {}", layer, why.what()));
+                } catch (const Unavailable&) {
+                    problems.push_back(std::format("layer {} gives something this reader does not keep", layer));
+                }
+            }
         }
 
         /** What a buffer the model writes over holds when a run begins. */
@@ -4465,19 +4626,6 @@ namespace {
             return found != m_held.end() && found->second.count ? std::optional(found->second) : std::nullopt;
         }
 
-        [[nodiscard]] static std::vector<std::string> tensors_of(const ExportedNode& node)
-        {
-            std::vector<std::string> names;
-            for (const auto& [name, argument] : node.arguments) {
-                if (const auto* one = std::get_if<ExportedName>(&argument)) {
-                    names.push_back(one->name);
-                } else if (const auto* many = std::get_if<std::vector<ExportedName>>(&argument)) {
-                    std::ranges::transform(*many, std::back_inserter(names), &ExportedName::name);
-                }
-            }
-            return names;
-        }
-
         [[nodiscard]] bool reads_counted(const ExportedNode& node) const
         {
             return std::ranges::any_of(tensors_of(node), [&](const std::string& name) { return counted_tensor(name).has_value(); });
@@ -6250,6 +6398,10 @@ namespace {
         std::vector<std::string> m_viewed;
         /** The names of what the results of the model depend on. */
         std::unordered_set<std::string> m_needed;
+        /** The layers that end with a call and are asked for, and each tensor they give. */
+        std::unordered_map<size_t, std::vector<std::pair<std::string, std::string>>> m_inside;
+        /** Why a layer that is asked for cannot be had. */
+        std::string m_not_inside;
         /** The call that made each tensor. */
         std::unordered_map<std::string, const ExportedNode*> m_makers;
         /** The tensor each one lies in the memory of, for those that are or may be views. */
@@ -6266,27 +6418,49 @@ namespace {
 }
 
 std::expected<ExportedModel, std::string> translate_exported(
-    const IO::ExportedProgram& program, const StoredTensor& stored, InferenceGraph::StateUse state)
+    const IO::ExportedProgram& program, const StoredTensor& stored, InferenceGraph::StateUse state, const std::vector<std::string>& inside)
 {
-    Translator first(program, stored, state, true);
+    Translator first(program, stored, state, true, inside);
     auto model = first.run();
     if (program.holds_example && first.wrote_length()) {
-        return Translator(program, stored, state, false).run();
+        return Translator(program, stored, state, false, inside).run();
     }
     return model;
 }
 
-std::expected<ExportedModel, std::string> read_exported_model(const std::string& path, InferenceGraph::StateUse state)
+std::expected<ExportedModel, std::string> read_exported_model(const std::string& path, InferenceGraph::StateUse state, const std::vector<std::string>& inside)
 {
     IO::ExportedProgramReader reader;
     if (!reader.open(path)) {
         return std::unexpected(reader.get_last_error());
     }
-    auto model = translate_exported(reader.program(), [&](std::string_view name) { return reader.read(name); }, state);
+    auto model = translate_exported(reader.program(), [&](std::string_view name) { return reader.read(name); }, state, inside);
     if (!model) {
         return std::unexpected(std::format("'{}': {}", path, model.error()));
     }
     return model;
+}
+
+std::expected<std::vector<ModelLayer>, std::string> read_exported_layers(const std::string& path)
+{
+    IO::ExportedProgramReader reader;
+    if (!reader.open(path)) {
+        return std::unexpected(reader.get_last_error());
+    }
+    const auto& program = reader.program();
+    std::vector<ModelLayer> layers;
+    for (const auto& run : module_runs(program)) {
+        auto layer = std::ranges::find(layers, run.module.path, &ModelLayer::name);
+        if (layer == layers.end()) {
+            layer = layers.insert(layer, { .name = run.module.path, .kind = run.module.kind, .depth = run.depth, .calls = 0, .shapes = {} });
+        }
+        ++layer->calls;
+        for (const auto& name : run.gives) {
+            auto& shape = layer->shapes.emplace_back();
+            std::ranges::transform(program.shapes.at(name), std::back_inserter(shape), [](const IO::ExportedExtent& extent) { return extent.free ? 0 : extent.size; });
+        }
+    }
+    return layers;
 }
 
 } // namespace MayaFlux::Yantra

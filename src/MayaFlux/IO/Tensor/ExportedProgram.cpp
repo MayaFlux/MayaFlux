@@ -186,6 +186,36 @@ namespace {
         return std::filesystem::path(text.substr(path, closed - path)).filename().string() + " " + text.substr(line, number_end - line) + code;
     }
 
+    /** The modules of a stack written as key,path,class;key,path,class and so on, a key ending in @n where that is run again. A class has its Python module ahead of it, which PyTorch's mark for no module at all has not. */
+    std::vector<ExportedModule> modules_of(const Json& metadata)
+    {
+        std::vector<ExportedModule> out;
+        const auto stack = metadata.find("nn_module_stack");
+        if (stack == metadata.end() || !stack->is_string()) {
+            return out;
+        }
+        const auto text = stack->get<std::string>();
+        for (const auto part : text | std::views::split(';')) {
+            const std::string_view entry(part.begin(), part.end());
+            const size_t first = entry.find(',');
+            const size_t last = entry.rfind(',');
+            if (first == std::string_view::npos || last <= first + 1) {
+                continue;
+            }
+            const auto key = entry.substr(0, first);
+            const auto kind = entry.substr(last + 1);
+            if (kind.find('.') == std::string_view::npos) {
+                continue;
+            }
+            ExportedModule module { .path = std::string(entry.substr(first + 1, last - first - 1)), .kind = std::string(kind.substr(kind.rfind('.') + 1)) };
+            if (const size_t again = key.rfind('@'); again != std::string_view::npos) {
+                std::from_chars(key.data() + again + 1, key.data() + key.size(), module.call);
+            }
+            out.push_back(std::move(module));
+        }
+        return out;
+    }
+
     ExportedNode node_of(const Json& value)
     {
         constexpr std::string_view aten = "torch.ops.aten.";
@@ -213,6 +243,7 @@ namespace {
         }
         if (const auto metadata = value.find("metadata"); metadata != value.end()) {
             node.source = source_of(*metadata);
+            node.modules = modules_of(*metadata);
         }
         return node;
     }

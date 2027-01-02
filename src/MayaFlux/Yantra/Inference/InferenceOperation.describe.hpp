@@ -18,6 +18,7 @@ struct Description<::MayaFlux::Yantra::InferenceConfig> {
             Member<&::MayaFlux::Yantra::InferenceConfig::pixels> { "pixels" },
             Member<&::MayaFlux::Yantra::InferenceConfig::keeps_state> { "keeps_state" },
             Member<&::MayaFlux::Yantra::InferenceConfig::stream> { "stream" },
+            Member<&::MayaFlux::Yantra::InferenceConfig::inside> { "inside" },
         };
     }
 };

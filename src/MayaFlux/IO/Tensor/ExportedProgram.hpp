@@ -33,6 +33,18 @@ struct ExportedOther {
 using ExportedArgument = std::variant<std::monostate, ExportedName, std::vector<ExportedName>, bool,
     ExportedInt, std::vector<ExportedInt>, double, std::vector<double>, std::string, ExportedOther>;
 
+/** @brief A module of the model that a call was made in. */
+struct ExportedModule {
+    /** Where it is in the model, such as encoder.layers.3.attention. */
+    std::string path;
+    /** Its class, without the Python module that has it. */
+    std::string kind;
+    /** Which run of it this is, for one that the model runs more than once. */
+    uint32_t call {};
+
+    bool operator==(const ExportedModule&) const = default;
+};
+
 /**
  * @struct ExportedNode
  * @brief One operator call.
@@ -46,6 +58,8 @@ struct ExportedNode {
     std::vector<std::string> results;
     /** The line of Python the call came from, empty when the file has none. */
     std::string source;
+    /** The modules it was made in, from the outermost in. The model itself is not among them. */
+    std::vector<ExportedModule> modules {};
 };
 
 /** @brief One extent of a tensor: the size the example had, and whether the file leaves it free. */
