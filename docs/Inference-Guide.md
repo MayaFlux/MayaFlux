@@ -226,6 +226,33 @@ Nothing runs before a result is asked for. Reading the values does that and wait
 
  Axes of 1 may be missing, so a plain list of samples fits a model that takes `[1, 1, samples]`; any other shape than the model's is refused. Each run starts from zero state.
 
+**With pictures.** A container that holds a picture, such as a texture, a video, a window or a camera, goes into a model as it is, and a model that gives planes can answer with a picture:
+
+```cpp
+PictureInferenceOperation depth(InferenceConfig { {}, "depth_anything.pt2" });
+
+if (const auto seen = depth.collect()) {
+    buffer->set_gpu_texture(Kakshya::to_image(seen->data));
+}
+depth.submit(Datum<std::shared_ptr<SignalSourceContainer>>(camera));
+```
+
+`submit` starts a run and is refused while one is under way, and `collect` answers once it is over. Neither waits for the model, so call both on every frame: the picture is read where drawing happens, the model runs beside it, and nothing passes through the host. Every model operation has the three, `ready` among them, so an `Earshot` can hook one. `apply_operation` waits, which is right in a chain that does not draw.
+
+`InferenceConfig::pixels` says how the picture goes in. Size is the model's own where it has one:
+
+| Setting | What it says | Default |
+|---|---|---|
+| `width`, `height` | Size in pixels, for a model that takes any. With one of them the other follows the picture's shape | The picture's |
+| `multiple` | What a side that is not given is a multiple of, such as 14 for patches of 14 | 1 |
+| `fit` | `STRETCH`, `CONTAIN` with black margins, `COVER` cut at the sides, or `CENTER` with no scaling | `STRETCH` |
+| `cubic` | Read by a cubic, as many models were trained | A straight line |
+| `mean`, `deviation` | What is taken from each colour, and what it is divided by | ImageNet's |
+
+Values are those of the image file, from 0 to 1, before the mean. A smaller picture averages all it covers, as PyTorch does with `antialias=True`. Look the numbers up on the page of the model: with others it answers worse, and no error says so. A model of one channel is given grey.
+
+For a model with several inputs, `PixelExchange` gives the tensor of a picture to `set`, and the picture of an output.
+
 **As structs.** A model gives a tensor for each thing it says, and a program wants a struct for each point, person or event. `InferenceRecords` fills one from the other, by member:
 
 ```cpp

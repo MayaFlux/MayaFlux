@@ -456,6 +456,21 @@ public:
     static inline Kakshya::ComplexConversionStrategy get_complex_conversion_strategy() { return s_complex_strategy; }
 
     /**
+     * @brief The picture a container holds, where it lies on the device.
+     *
+     * A texture, a window, a video or a camera, as Kakshya::to_image gives it. An operation that asks for this
+     * before the channels takes pictures and sound through one input type.
+     *
+     * @param container The container.
+     * @param layer Layer of a texture of several.
+     * @return Null for any other container, and for one without a frame.
+     */
+    static std::shared_ptr<Core::VKImage> extract_image(const std::shared_ptr<Kakshya::SignalSourceContainer>& container, size_t layer = 0)
+    {
+        return container ? Kakshya::to_image(container, layer) : nullptr;
+    }
+
+    /**
      * @brief The channels of a signal container: its data, or its processed data once it has been processed.
      * @param container A container that is there.
      * @param process Whether to process it first, where that has not been done.

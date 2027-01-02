@@ -5,6 +5,7 @@
 
 #include "MayaFlux/Kakshya/Source/TextureContainer.hpp"
 #include "MayaFlux/Kakshya/Utils/ContainerUtils.hpp"
+#include "MayaFlux/Yantra/Executors/PixelExchange.hpp"
 #include "MayaFlux/Yantra/Executors/SharedSeries.hpp"
 
 namespace MayaFlux::Yantra {
@@ -14,15 +15,7 @@ namespace {
     using Kinesis::AABB2D;
     using Kinesis::Vision::VisionAnalysis;
 
-    struct PoseCropPC {
-        glm::vec2 origin;
-        glm::vec2 pitch;
-        uint32_t width;
-        uint32_t height;
-        uint32_t offset;
-    };
-
-    constexpr uint32_t k_crop_binding = 2;
+    constexpr uint32_t k_crop_binding = pixel_planes_binding;
     constexpr size_t k_crop_floats = 3ULL * VitPoseModel::input_width * VitPoseModel::input_height;
 
     [[nodiscard]] std::vector<AABB2D> offered_boxes(const VisionAnalysis& analysis)
@@ -90,16 +83,7 @@ void PoseAnalyzer::start(const std::shared_ptr<Core::VKImage>& image, VisionAnal
     if (people > 0) {
         if (!m_crop) {
             m_crop_recording = std::make_shared<GpuDispatchRecorder>(false);
-            m_crop = std::make_shared<TextureExecutionContext>(
-                GpuComputeConfig {
-                    .shader_path = "vision_pose_crop.comp.spv",
-                    .workgroup_size = { 8, 8, 1 },
-                    .push_constant_size = sizeof(PoseCropPC) },
-                Portal::Graphics::ImageFormat::RGBA8,
-                TextureExecutionContext::OutputMode::SCALAR,
-                1,
-                std::vector<GpuBufferBinding> {
-                    { .set = 0, .binding = k_crop_binding, .direction = GpuBufferBinding::Direction::INPUT_OUTPUT, .element_type = GpuBufferBinding::ElementType::FLOAT32 } });
+            m_crop = make_pixel_planes_context();
             m_crop->set_recording(m_crop_recording);
         }
         m_crop->ensure_shared_buffer(0, k_crop_binding, k_crop_floats * people,
@@ -110,16 +94,9 @@ void PoseAnalyzer::start(const std::shared_ptr<Core::VKImage>& image, VisionAnal
         for (uint32_t person = 0; person < people; ++person) {
             const auto crop = Kinesis::Vision::pose_crop(run.candidates[person].box, run.frame);
             run.crops.push_back(crop);
-            m_crop->stage_image(image);
-            m_crop->set_push_constants(PoseCropPC {
-                .origin = crop.centre - crop.size * 0.5F,
-                .pitch = crop.size / last,
-                .width = VitPoseModel::input_width,
-                .height = VitPoseModel::input_height,
-                .offset = static_cast<uint32_t>(person * k_crop_floats) });
-            m_crop->set_output_dimensions(VitPoseModel::input_width, VitPoseModel::input_height);
-            static_cast<void>(m_crop->dispatch_async({}));
-            m_crop->clear_output_dimensions();
+            record_pixel_planes(*m_crop, image,
+                { .origin = crop.centre - crop.size * 0.5F, .pitch = crop.size / last, .mean = PixelLayout {}.mean, .width = VitPoseModel::input_width,
+                    .inverse_deviation = imagenet_inverse_deviation, .height = VitPoseModel::input_height, .offset = static_cast<uint32_t>(person * k_crop_floats), .flags = PixelPlanesPC::BLACK_OUTSIDE });
         }
         m_crop->hand_over_shared(0, k_crop_binding, *m_model->recording());
         crops = m_crop->shared_buffer_address(0, k_crop_binding);

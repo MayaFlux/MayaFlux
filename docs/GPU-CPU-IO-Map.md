@@ -290,6 +290,7 @@ Tensors and composite records are Kakshya's two structured data types. Neither i
 | As operation input | Numeric operations read a `TensorContainer` as channels of doubles (`OperationHelper::extract_tensor_channels`). A shader context whose buffers are all float32, and the operations that run a model, read it as float32 (`extract_structured_float`), which views a dense float32 tensor where it lies. Complex values fold to real ones in both. | Widened to double on the host for numeric operations. For shaders and models, none beside the upload where it is float32 already. |
 | As model weights | An `InferenceExecutionContext` checks a `TensorSet` against its `InferenceGraph`, converts each tensor to float32 and uploads it. By hand, `TensorKernels::check_tensors` validates a set against what the model needs, `pack_weights` converts each tensor to float32 and lays them out in one block in the order the model uses them, for `upload_shared_raw` to put on a context. A tensor that cannot become float32 returns the reason, not a partial pack. | Yes, once, at model load. |
 | Once, to be read many times | `device_tensor(values)` in `Executors/DeviceData.hpp` puts a tensor on the device in its own element type and gives a held `TensorContainer`. Any model reads it where it is when it is float32, whatever recording it is on. `tensor_series` gives it to a plot, `upload_of` to a shader binding through `import_shared`, and `device_address()` to anything else. | One upload. One with strides is made dense on the host first. |
+| A picture as a model's input, and its output as a picture | `ContainerInferenceOperation` and `PictureInferenceOperation` take any container that holds one. Underneath, `PixelExchange::tensor` reads an image on the graphics queue and hands the planes to the compute queue, and `PixelExchange::picture` goes the other way once the run is over. `InferenceConfig::pixels` sets size, fit and scale. | None. |
 | By your own upload | `TensorData::access()->gpu_view()` gives a `TensorGpuView`: pointer, byte count and element format of a dense tensor. | Yours to decide. |
 
 `FftContext::transform` takes a one channel `TensorContainer`, runs the batched FFT and returns a float64 tensor of shape `{ windows, values_per_window }` on the host. `TensorConverter` changes the element type on the host and returns a new container.
@@ -360,6 +361,8 @@ Moving data between files and GPU storage is the job of the `IO` module and is c
 | Save a tensor, held or not | `IOManager::save_tensors` with its container |
 | Read a held tensor | `view`, `access` or a copy, which reads once; `device_address()` to skip the read |
 | Put a tensor on the device once for models, shaders and plots | `device_tensor` |
+| Give a model a texture, video or camera, or draw what it makes | `PictureInferenceOperation`, or `PixelExchange` |
+| Read a decoded image as a tensor, or upload a tensor as texels, on the host | `as_tensor_access(image)`, `as_texture_access(tensor)` |
 | Give a shader a list of structs | `ShaderSpec::Assemble::records<T>` with `device_records`, or `set_binding_data` and `pack_gpu_records` for structs the shader changes |
 | Run a numeric Yantra operation on composite records | Fields are projected to doubles and take the numeric path |
 | Save or record to disk | The [IO guide](IO-Guide.md) |

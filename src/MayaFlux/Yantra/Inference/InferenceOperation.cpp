@@ -1,7 +1,8 @@
 #include "InferenceOperation.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
-#include "MayaFlux/Yantra/Executors/InferenceExecutionContext.hpp"
+#include "MayaFlux/Kakshya/Source/TextureContainer.hpp"
+#include "MayaFlux/Yantra/Executors/PixelExchange.hpp"
 
 namespace MayaFlux::Yantra::detail {
 
@@ -69,7 +70,7 @@ void HeldModel::share_recording(std::shared_ptr<GpuDispatchRecorder> recording)
     }
 }
 
-std::vector<uint64_t> HeldModel::prepare(const InferenceConfig& config, const std::vector<uint64_t>& shape)
+const std::vector<uint64_t>& HeldModel::load(const InferenceConfig& config)
 {
     const std::string& path = config.model_path;
     if (!m_loaded || m_loaded->path != path || m_loaded->context.graph().halves_weights() != config.half_weights) {
@@ -89,10 +90,15 @@ std::vector<uint64_t> HeldModel::prepare(const InferenceConfig& config, const st
         m_loaded = std::unique_ptr<Loaded>(new Loaded { .path = path, .context = InferenceExecutionContext(*model, m_recording) });
     }
 
-    const auto& wanted = m_loaded->context.graph().input_specs().front().shape;
+    return m_loaded->context.graph().input_specs().front().shape;
+}
+
+std::vector<uint64_t> HeldModel::prepare(const InferenceConfig& config, const std::vector<uint64_t>& shape)
+{
+    const auto& wanted = load(config);
     auto taken = fitted(shape, wanted);
     if (!taken) {
-        refuse(std::source_location::current(), "'{}' takes {}, 0 standing for any extent, and was given {}", path,
+        refuse(std::source_location::current(), "'{}' takes {}, 0 standing for any extent, and was given {}", config.model_path,
             TensorKernels::detail::shape_text(wanted), TensorKernels::detail::shape_text(shape));
     }
     return std::move(*taken);
@@ -101,6 +107,40 @@ std::vector<uint64_t> HeldModel::prepare(const InferenceConfig& config, const st
 HeldModel::Tensor HeldModel::output() const
 {
     return m_loaded->context.tensor(m_loaded->context.graph().outputs().front());
+}
+
+std::shared_ptr<Kakshya::SignalSourceContainer> HeldModel::picture()
+{
+    if (!m_pixels) {
+        m_pixels = std::make_unique<PixelExchange>();
+    }
+    return m_pixels->picture(m_loaded->context, m_loaded->context.graph().outputs().front());
+}
+
+InferenceExecutionContext* HeldModel::context() const noexcept { return m_loaded ? &m_loaded->context : nullptr; }
+
+void HeldModel::submit() { m_loaded->context.submit(); }
+
+bool HeldModel::ready() const { return !m_loaded || m_loaded->context.ready(); }
+
+bool HeldModel::take() { return m_loaded && m_loaded->context.take(); }
+
+InferenceExecutionContext& HeldModel::record(const InferenceConfig& config, const std::shared_ptr<Core::VKImage>& image)
+{
+    const auto& wanted = load(config);
+    const size_t rank = wanted.size();
+    const uint64_t channels = rank < 3 ? 0 : wanted[rank - 3];
+    if (channels != 3 && !(channels == 1 && rank > 3)) {
+        refuse(std::source_location::current(), "'{}' takes {}, 0 standing for any extent, and a picture is [1, 3, height, width], or [1, 1, height, width] in grey",
+            config.model_path, TensorKernels::detail::shape_text(wanted));
+    }
+    PixelLayout layout = config.pixels;
+    layout.width = layout.width == 0 ? static_cast<uint32_t>(wanted[rank - 1]) : layout.width;
+    layout.height = layout.height == 0 ? static_cast<uint32_t>(wanted[rank - 2]) : layout.height;
+    if (!m_pixels) {
+        m_pixels = std::make_unique<PixelExchange>();
+    }
+    return record(config, m_pixels->tensor(image, layout, static_cast<uint32_t>(channels)));
 }
 
 InferenceExecutionContext& HeldModel::record(const InferenceConfig& config, const std::vector<uint64_t>& shape, std::span<const float> values)

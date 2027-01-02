@@ -5,6 +5,7 @@
 namespace MayaFlux::Kakshya {
 
 class TensorAccess;
+struct ImageData;
 
 /**
  * @struct TensorGpuView
@@ -27,6 +28,17 @@ struct TensorGpuView {
  */
 [[nodiscard]] MAYAFLUX_API std::optional<TensorAccess> as_tensor_access(
     std::span<const std::byte> storage, const TensorSpec& spec, bool read_only = true);
+
+/**
+ * @brief Borrow the pixels of an image as a tensor [height, width, channels], in the element type they have.
+ *
+ * The axes are labelled, so an operation finds the channels. Half floats are float16, and the values of an
+ * sRGB image are the encoded ones it holds.
+ *
+ * @return Nothing for a block compressed image, or one whose pixels are not as many as it says.
+ * @note The image must outlive the view.
+ */
+[[nodiscard]] MAYAFLUX_API std::optional<TensorAccess> as_tensor_access(const ImageData& image);
 
 /**
  * @class TensorAccess

@@ -6,6 +6,7 @@
 #include "MayaFlux/Kakshya/Source/TextureContainer.hpp"
 #include "MayaFlux/Kakshya/Utils/ContainerUtils.hpp"
 #include "MayaFlux/Kakshya/Utils/DataUtils.hpp"
+#include "MayaFlux/Yantra/Executors/PixelExchange.hpp"
 #include "MayaFlux/Yantra/Executors/SharedSeries.hpp"
 #include "MayaFlux/Portal/Graphics/TextureLoom.hpp"
 
@@ -84,11 +85,6 @@ namespace {
         uint32_t px, py, pw, ph;
     };
 
-    struct ImageInputPC {
-        uint32_t width;
-        uint32_t height;
-    };
-
     struct ClassImagePC {
         uint64_t scores;
         uint32_t out_w;
@@ -107,7 +103,7 @@ namespace {
         uint32_t out_height;
     };
 
-    constexpr uint32_t k_model_input_binding = 2;
+    constexpr uint32_t k_model_input_binding = pixel_planes_binding;
     constexpr uint32_t k_class_selection_binding = 3;
 
     /**
@@ -900,27 +896,14 @@ void VisionAnalyzer::write_model_input(std::shared_ptr<TextureExecutionContext>&
     uint32_t width, uint32_t height)
 {
     if (!context) {
-        context = std::make_shared<TextureExecutionContext>(
-            GpuComputeConfig {
-                .shader_path = "nn_image_input.comp.spv",
-                .workgroup_size = { 8, 8, 1 },
-                .push_constant_size = sizeof(ImageInputPC) },
-            Portal::Graphics::ImageFormat::RGBA8,
-            TextureExecutionContext::OutputMode::SCALAR,
-            1,
-            std::vector<GpuBufferBinding> {
-                { .set = 0, .binding = k_model_input_binding, .direction = GpuBufferBinding::Direction::INPUT_OUTPUT, .element_type = GpuBufferBinding::ElementType::FLOAT32 } });
+        context = make_pixel_planes_context();
         context->set_recording(recording);
     }
     context->ensure_shared_buffer(0, k_model_input_binding, 3ULL * width * height,
         GpuBufferBinding::ElementType::FLOAT32, Portal::Graphics::BufferUsageHint::COMPUTE);
 
-    context->stage_image(image);
-    context->set_push_constants(ImageInputPC { .width = width, .height = height });
-    context->set_output_dimensions(width, height);
-
-    static_cast<void>(context->dispatch_async({}));
-    context->clear_output_dimensions();
+    record_pixel_planes(*context, image,
+        { .mean = PixelLayout {}.mean, .width = width, .inverse_deviation = imagenet_inverse_deviation, .height = height, .flags = PixelPlanesPC::WHOLE });
 }
 
 bool VisionAnalyzer::run_track_lane(

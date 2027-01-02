@@ -1,0 +1,31 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, rgba32f) writeonly uniform image2D out_image;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer PlanesRef {
+    float v[];
+};
+
+layout(push_constant) uniform PC {
+    PlanesRef planes;
+    uint width;
+    uint height;
+    uint count;
+} pc;
+
+/** @brief Two to four planes of floats, one after another, as the channels of an image of their size. Blue is 0 and alpha 1 where there is none. */
+void main()
+{
+    const uvec2 p = gl_GlobalInvocationID.xy;
+    if (p.x >= pc.width || p.y >= pc.height)
+        return;
+    const uint plane = pc.width * pc.height;
+    const uint index = p.y * pc.width + p.x;
+    vec4 value = vec4(0.0, 0.0, 0.0, 1.0);
+    for (uint i = 0u; i < pc.count; ++i)
+        value[i] = pc.planes.v[index + i * plane];
+    imageStore(out_image, ivec2(p), value);
+}

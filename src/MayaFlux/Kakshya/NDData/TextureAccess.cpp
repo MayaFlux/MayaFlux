@@ -159,4 +159,44 @@ std::optional<TextureAccess> as_texture_access(const DataVariant& variant)
         variant);
 }
 
+std::optional<TextureAccess> as_texture_access(const TensorAccess& pixels)
+{
+    const auto& spec = pixels.spec();
+    const auto bytes = pixels.bytes();
+    const uint64_t channels = spec.rank() == 3 ? spec.shape[2] : 1;
+    const auto whole = [&]() -> std::optional<GpuDataFormat> {
+        if (spec.dtype == TensorDType::of<uint8_t>()) {
+            return GpuDataFormat::UINT8;
+        }
+        if (spec.dtype == TensorDType::of<uint16_t>() || spec.dtype == TensorDType::float16()) {
+            return GpuDataFormat::UINT16;
+        }
+        return spec.dtype == TensorDType::of<uint32_t>() ? std::optional(GpuDataFormat::UINT32) : std::nullopt;
+    }();
+    if (bytes.empty() || (spec.rank() != 2 && spec.rank() != 3) || channels < 1 || channels > 4 || (!whole && spec.dtype != TensorDType::of<float>())) {
+        MF_ERROR(Journal::Component::Kakshya, Journal::Context::Runtime,
+            "as_texture_access: tensor '{}' is not a dense [height, width, channels] of 8, 16 or 32 bit whole numbers or float32", spec.name);
+        return std::nullopt;
+    }
+    if (whole) {
+        return TextureAccess { .data_ptr = bytes.data(), .byte_count = bytes.size(), .format = *whole };
+    }
+    if (channels != 3) {
+        constexpr std::array formats { GpuDataFormat::FLOAT32, GpuDataFormat::VEC2_F32, GpuDataFormat::VEC4_F32, GpuDataFormat::VEC4_F32 };
+        return TextureAccess { .data_ptr = bytes.data(), .byte_count = bytes.size(), .format = formats[channels - 1] };
+    }
+
+    TextureAccess promoted;
+    const size_t texels = bytes.size() / sizeof(glm::vec3);
+    promoted.conversion_buffer.resize(texels * sizeof(glm::vec4));
+    for (size_t i = 0; i < texels; ++i) {
+        glm::vec4 texel { 0.0F };
+        std::memcpy(&texel, bytes.data() + i * sizeof(glm::vec3), sizeof(glm::vec3));
+        std::memcpy(promoted.conversion_buffer.data() + i * sizeof(glm::vec4), &texel, sizeof(glm::vec4));
+    }
+    promoted.data_ptr = promoted.conversion_buffer.data();
+    promoted.byte_count = promoted.conversion_buffer.size();
+    return promoted;
+}
+
 } // namespace MayaFlux::Kakshya

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "NDData.hpp"
+#include "TensorAccess.hpp"
 
 namespace MayaFlux::Kakshya {
 
@@ -81,5 +81,18 @@ struct MAYAFLUX_API TextureAccess {
  */
 [[nodiscard]] MAYAFLUX_API std::optional<TextureAccess>
 as_texture_access(const DataVariant& variant);
+
+/**
+ * @brief The texels of a picture held in a tensor [height, width] or [height, width, channels].
+ *
+ * Whole numbers of 8, 16 and 32 bits and float32 are borrowed where they lie, and are then as many elements a
+ * texel as the tensor has channels. Floats are formatted by their channels, and three of them are promoted to four
+ * as those of a vec3 are.
+ *
+ * @param pixels The tensor. One laid out as planes, [channels, height, width], is not read as texels.
+ * @return Nothing for a tensor with strides, of another shape or of another element type, which is logged.
+ */
+[[nodiscard]] MAYAFLUX_API std::optional<TextureAccess>
+as_texture_access(const TensorAccess& pixels);
 
 } // namespace MayaFlux::Kakshya

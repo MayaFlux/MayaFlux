@@ -30,7 +30,8 @@ void add_model_operations(OperationRegistry& registry)
         .add<RegionSpeechSegmenter>(50, { voice })
         .add<AudioSpeechSegmenter>(50, { voice })
         .add<PoseAnalyzer>(50, { pose })
-        .add_forms<TensorInferenceOperation, DataInferenceOperation, ContainerInferenceOperation>();
+        .add_forms<TensorInferenceOperation, DataInferenceOperation, ContainerInferenceOperation>()
+        .add<PictureInferenceOperation>();
 }
 
 }

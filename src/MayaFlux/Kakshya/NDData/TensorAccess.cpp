@@ -1,8 +1,19 @@
 #include "TensorAccess.hpp"
 
+#include "ImageData.hpp"
+
 #include "MayaFlux/Journal/Archivist.hpp"
 
 namespace MayaFlux::Kakshya {
+
+namespace {
+
+    bool holds_half_floats(ImageFormat format)
+    {
+        return format == ImageFormat::R16F || format == ImageFormat::RG16F || format == ImageFormat::RGBA16F;
+    }
+
+}
 
 std::optional<TensorAccess> as_tensor_access(
     std::span<const std::byte> storage, const TensorSpec& spec, bool read_only)
@@ -27,6 +38,24 @@ std::optional<TensorAccess> as_tensor_access(
     }
 
     return TensorAccess(storage, spec, read_only);
+}
+
+std::optional<TensorAccess> as_tensor_access(const ImageData& image)
+{
+    const bool whole = image.mip_levels == 1 && image.is_consistent()
+        && image.element_count() == size_t { image.width } * image.height * image.channels;
+    if (!whole || image.element_count() == 0) {
+        MF_ERROR(Journal::Component::Kakshya, Journal::Context::Runtime,
+            "as_tensor_access: an image of {} by {} by {} does not hold its pixels one by one", image.width, image.height, image.channels);
+        return std::nullopt;
+    }
+    const auto dtype = image.as_uint8() ? TensorDType::of<uint8_t>()
+        : image.as_float()              ? TensorDType::of<float>()
+        : holds_half_floats(image.format) ? TensorDType::float16()
+                                          : TensorDType::of<uint16_t>();
+    auto spec = TensorSpec::contiguous(dtype, { image.height, image.width, image.channels }, "pixels");
+    spec.axes = { DataDimension::spatial(image.height, 'y'), DataDimension::spatial(image.width, 'x'), DataDimension::channel(image.channels) };
+    return as_tensor_access({ static_cast<const std::byte*>(image.data()), image.byte_size() }, spec);
 }
 
 uint64_t TensorAccess::element_count() const noexcept
