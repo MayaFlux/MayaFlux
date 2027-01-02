@@ -4078,6 +4078,15 @@ namespace {
             return out;
         }
 
+        /** How long an axis is, as a tensor of one element. */
+        [[nodiscard]] Held length_along(const Held& of, size_t axis)
+        {
+            if (!of.shape[axis].free) {
+                return known({ { .size = 1 } }, { static_cast<float>(of.shape[axis].size) });
+            }
+            return reduced(mapped(positions(of, axis), Map { .scale = 0.0F, .shift = 1.0F }), 0, Reduce {});
+        }
+
         /** Where every element of an axis comes from: scale * i + shift, which for a length that varies counts from its end when negative. */
         [[nodiscard]] Held places_along(const Held& of, size_t axis, float scale, float shift)
         {
@@ -4701,13 +4710,12 @@ namespace {
             for (size_t i = 0; i < axes.size(); ++i) {
                 const Extent extent = of.shape[axes[i]];
                 Held one = widened(held(places[i].name), rank);
-                if (extent.free && i > 0) {
-                    throw Unsupported("it picks along two axes at once, of which one behind the first may vary in length");
+                if (axes.size() > 1) {
+                    const Held length = length_along(of, axes[i]);
+                    one = combined(one, length, Arithmetic::Remainder);
+                    place = place ? combined(*place, length, Arithmetic::Multiply) : place;
                 }
-                if (axes.size() > 1 && !extent.free) {
-                    one = combined(one, known(Extents(rank, Extent { .size = 1 }), { static_cast<float>(extent.size) }), Arithmetic::Remainder);
-                }
-                place = place ? combined(mapped(*place, Map { .scale = static_cast<float>(extent.size) }), one, Arithmetic::Add) : one;
+                place = place ? combined(*place, one, Arithmetic::Add) : one;
                 limit = { .size = limit.size * extent.size, .free = limit.free || extent.free };
             }
 
@@ -4911,8 +4919,7 @@ namespace {
                     fixed *= static_cast<double>(of.shape[axis].size);
                     continue;
                 }
-                const Held ones = mapped(positions(of, axis), Map { .scale = 0.0F, .shift = 1.0F });
-                const Held length = reduced(ones, 0, Reduce {});
+                const Held length = length_along(of, axis);
                 counted_out = counted_out ? combined(*counted_out, length, Arithmetic::Multiply) : length;
             }
             if (counted_out) {
