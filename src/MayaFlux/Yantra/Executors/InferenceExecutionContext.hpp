@@ -146,7 +146,7 @@ public:
      * @brief Take the next samples of the graph's stream, and set what the next run reads.
      *
      * Parts of any size give the results one part would. Samples that later results still
-     * read are kept here.
+     * read are kept on the device, and each goes there once.
      * @code
      * for (size_t count = context.advance(samples); count > 0; count = context.advance({})) {
      *     context.record();
@@ -162,6 +162,21 @@ public:
      *         are given to a stream that has ended and still has results to give.
      */
     [[nodiscard]] MAYAFLUX_API size_t advance(std::span<const float> samples, bool flush_tail = false);
+
+    /**
+     * @brief As above, for samples in a tensor of one channel, such as the sound another model gives.
+     *
+     * Those a context on the same kind of queue left on the device are taken where they are, as set() takes a tensor.
+     *
+     * @param samples The samples. Null or an empty tensor is as none.
+     * @throws std::invalid_argument When the tensor has more than one channel or cannot be read.
+     * @throws std::runtime_error When the device work that writes it failed.
+     */
+    template <std::same_as<Tensor> Given>
+    [[nodiscard]] size_t advance(const Given& samples, bool flush_tail = false)
+    {
+        return advance_by(samples, flush_tail);
+    }
 
     /** @brief Index in the stream of the first result that advance has not given yet. 0 once the stream has ended. */
     [[nodiscard]] uint64_t next_result() const noexcept { return m_heard.next; }
@@ -302,7 +317,7 @@ public:
      * @brief Run the graph on one tensor and give its output as tensor() does, without waiting.
      *
      * The input is taken as set() takes a tensor. State continues from the last run. A stream takes
-     * the tensor as its next samples, read by the host, and gives the results they complete: an
+     * the tensor as its next samples, as advance() does, and gives the results they complete: an
      * empty tensor when there are none, and at most the max_results of the stream.
      *
      * @throws std::logic_error When the graph does not have exactly one input and one output.
@@ -325,16 +340,25 @@ private:
         std::shared_ptr<RecordedWork> work;
     };
 
-    /** The samples of a stream that results still read, and how far it has come. */
+    /** How far a stream has come. Its samples are on the device from first to on_device, and those after that still in fresh. */
     struct Heard {
-        std::vector<float> samples;
-        /** Index in the stream of the first of them. */
+        std::vector<float> fresh;
+        /** Entries of fresh that are on the device already. */
+        size_t fresh_from {};
+        /** Index in the stream of the first sample a result still reads. */
         uint64_t first {};
+        uint64_t on_device {};
         uint64_t received {};
         uint64_t next {};
         bool ending { false };
         /** The one before has ended, and its state is still there. */
         bool follows_another { false };
+    };
+
+    /** The buffer of a stream's samples: how many it has room for, and which of its two it is. */
+    struct HeardRoom {
+        uint64_t room {};
+        bool turned { false };
     };
 
     /** A state with a row for each of an input: how much of its buffer holds something, and which of its two buffers it is in. */
@@ -361,9 +385,24 @@ private:
 
     /** @brief Upload the values of an input. */
     void give(size_t input, std::vector<uint64_t> shape, std::span<const float> values);
+    [[nodiscard]] MAYAFLUX_API size_t advance_by(const Tensor& samples, bool flush_tail);
+    /** @brief Refuse a part that cannot come now, and start another stream where one has ended. */
+    void begin_part(bool has_samples);
+    /** @brief Set what the next run reads of the samples there are, and answer how many results it gives. */
+    [[nodiscard]] size_t next_part(bool flush_tail);
+    /** @brief Say how many samples the input of the stream is, and that of its results those from lead on are asked for. */
+    void cut_stream(uint64_t samples, uint64_t lead, uint64_t count);
+    /** @brief Give the input the samples from first up to last. */
+    void give_heard(int64_t first, int64_t last);
+    /** @brief Put the samples before this one on the device. */
+    void put_heard(uint64_t until);
+    /** @brief Make the device buffer hold every sample from the first that is read up to this one. */
+    void ensure_heard(uint64_t until);
+    /** @brief Call use(index, address, count) for each run of samples that lie together on the device. */
+    void for_each_heard(uint64_t from, uint64_t until, const std::function<void(uint64_t, uint64_t, uint32_t)>& use) const;
+    /** @brief What writes a tensor that can be read where it lies, this context then being behind it. Null for any other. */
+    [[nodiscard]] std::shared_ptr<RecordedWork> held_here(const Tensor& values, std::string_view what);
     void refuse_past(InferenceGraph::Value value, uint64_t first, uint64_t count) const;
-    /** @brief Set the stream to this audio, of which the results from lead on are asked for. */
-    void give_stream(std::span<const float> audio, uint64_t lead, uint64_t count);
     /** @brief Plan and make room for the inputs that were set. */
     void plan_run();
 
@@ -401,6 +440,7 @@ private:
     std::vector<uint32_t> m_planned_numbers;
     std::optional<InferencePlan> m_plan;
     Heard m_heard;
+    HeardRoom m_stream;
     std::shared_ptr<RecordedWork> m_last;
     std::shared_ptr<RecordedWork> m_run;
     std::shared_ptr<RecordedWork> m_outstanding;
