@@ -1,8 +1,10 @@
 #version 460
 #extension GL_EXT_buffer_reference : require
-#include "include/nn_fourier.glsl"
 
 layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+
+#include "include/nn_fourier.glsl"
+#include "include/nn_invocation.glsl"
 
 layout(buffer_reference, std430, buffer_reference_align = 4) buffer FloatRef {
     float v[];
@@ -86,7 +88,7 @@ void onward(uint lane, float sign_of)
  */
 void main()
 {
-    const uint line = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    const uint line = workgroup_index();
     if (line >= pc.outer * pc.inner)
         return;
     const uint lane = gl_LocalInvocationID.x;

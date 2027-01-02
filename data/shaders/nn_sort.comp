@@ -3,6 +3,8 @@
 
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
+#include "include/nn_invocation.glsl"
+
 layout(buffer_reference, std430, buffer_reference_align = 4) buffer FloatRef {
     float v[];
 };
@@ -109,7 +111,7 @@ void main()
 {
     const uint lines = pc.outer * pc.inner;
     const uint lane = gl_LocalInvocationID.x;
-    const uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    const uint group = workgroup_index();
 
     if (pc.phase == PHASE_FOLD || pc.phase == PHASE_SPREAD) {
         const uint idx = group * LANES + lane;

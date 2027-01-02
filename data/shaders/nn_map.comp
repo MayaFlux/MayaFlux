@@ -3,6 +3,9 @@
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
+#include "include/nn_activation.glsl"
+#include "include/nn_invocation.glsl"
+
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer SourceRef {
     float v[];
 };
@@ -45,17 +48,6 @@ const uint FN_CLAMP = 16u;
 const uint FN_SIN = 17u;
 const uint FN_COS = 18u;
 const uint FN_ERF = 19u;
-
-const float INV_SQRT2 = 0.70710678118654752;
-
-float gelu(float x)
-{
-    const float z = abs(x) * INV_SQRT2;
-    const float t = 1.0 / (1.0 + 0.3275911 * z);
-    const float poly = t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
-    const float tail = 0.5 * poly * exp(-z * z);
-    return x * (x >= 0.0 ? 1.0 - tail : tail);
-}
 
 /** tanh, held where it is 1 in a float, since the built-in one may overflow far out. */
 float bounded_tanh(float x)
@@ -122,11 +114,6 @@ float power(float x, float p)
         return uintBitsToFloat(0x7fc00000u);
     const float size = pow(-x, p);
     return mod(p, 2.0) == 0.0 ? size : -size;
-}
-
-uint invocation_index()
-{
-    return gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
 }
 
 /**

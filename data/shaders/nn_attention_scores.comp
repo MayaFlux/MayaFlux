@@ -3,6 +3,8 @@
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
+#include "include/nn_invocation.glsl"
+
 layout(buffer_reference, std430) readonly buffer FloatRef {
     float v[];
 };
@@ -30,11 +32,6 @@ const uint FLAG_COSINE = 2u;
 const uint FLAG_CAUSAL = 4u;
 const float HIDDEN = -3.0e38;
 const float NORM_FLOOR = 1.0e-12;
-
-uint invocation_index()
-{
-    return gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
-}
 
 /**
  * @brief Scaled dot products of every query with the keys it may see, per attention head.

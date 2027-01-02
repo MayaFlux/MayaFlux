@@ -3,6 +3,8 @@
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
+#include "include/nn_invocation.glsl"
+
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer SourceRef {
     float v[];
 };
@@ -27,11 +29,6 @@ layout(push_constant) uniform PC {
 const uint EDGE_VALUE = 0u;
 const uint EDGE_MIRROR = 1u;
 const uint EDGE_HOLD = 2u;
-
-uint invocation_index()
-{
-    return gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
-}
 
 /**
  * @brief Writes a tensor [outer, extent, inner] as [outer, padded, inner], with before elements ahead of it.

@@ -1,8 +1,10 @@
 #version 460
 #extension GL_EXT_buffer_reference : require
-#include "include/nn_fourier.glsl"
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+#include "include/nn_fourier.glsl"
+#include "include/nn_invocation.glsl"
 
 layout(buffer_reference, std430, buffer_reference_align = 4) buffer FloatRef {
     float v[];
@@ -29,11 +31,6 @@ const uint PHASE_LOAD = 0u;
 const uint PHASE_FILTER = 1u;
 const uint PHASE_PASS = 2u;
 const uint PHASE_MULTIPLY = 3u;
-
-uint invocation_index()
-{
-    return gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
-}
 
 vec2 complex_at(uint at)
 {

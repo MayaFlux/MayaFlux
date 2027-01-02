@@ -3,6 +3,8 @@
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
+#include "include/nn_invocation.glsl"
+
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer SourceRef {
     float v[];
 };
@@ -41,7 +43,7 @@ bool ahead(float value, uint index, float other, uint other_index)
  */
 void main()
 {
-    const uint row = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    const uint row = workgroup_index();
     if (row >= pc.rows)
         return;
     const uint base = row * pc.extent;

@@ -3,6 +3,8 @@
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
+#include "include/nn_invocation.glsl"
+
 layout(buffer_reference, std430) readonly buffer SourceRef {
     float v[];
 };
@@ -20,11 +22,6 @@ layout(push_constant) uniform PC {
     uint width;
     uint count;
 } pc;
-
-uint invocation_index()
-{
-    return gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
-}
 
 /**
  * @brief Every channel of [channels, height, width] at each of count points, as [channels, count].

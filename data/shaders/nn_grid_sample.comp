@@ -3,6 +3,8 @@
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
+#include "include/nn_invocation.glsl"
+
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer SourceRef {
     float v[];
 };
@@ -35,11 +37,6 @@ const uint EDGE_HOLD = 1u;
 const uint EDGE_MASK = 3u;
 const uint FLAG_CUBIC = 16u;
 const uint FLAG_VOLUME = 32u;
-
-uint invocation_index()
-{
-    return gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
-}
 
 /** A place past the ends folded back between low and low + span, as often as it takes. */
 float folded(float at, float low, float span)

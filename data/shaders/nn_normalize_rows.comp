@@ -5,6 +5,8 @@
 
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
+#include "include/nn_invocation.glsl"
+
 layout(buffer_reference, std430) readonly buffer FloatRef {
     float v[];
 };
@@ -63,7 +65,7 @@ float workgroup_sum(float v)
  */
 void main()
 {
-    const uint row = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    const uint row = workgroup_index();
     if (row >= pc.outer * pc.inner)
         return;
     const uint base = (row / pc.inner) * pc.extent * pc.inner + row % pc.inner;
