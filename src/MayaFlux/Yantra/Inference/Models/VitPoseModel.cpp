@@ -1,6 +1,7 @@
 #include "VitPoseModel.hpp"
 
 #include "ModelRun.hpp"
+#include "TopPoints.hpp"
 #include "TransformerBlock.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
@@ -291,14 +292,7 @@ namespace {
                     return Kakshya::TensorSpec::contiguous(Kakshya::TensorDType::of<float>(), { rows(inputs), values });
                 };
             };
-            const Value peaks = graph.add(InferenceGraph::Custom {
-                                              .shape = each(2),
-                                              .stages = [rows](const InferenceGraph::CustomCall& call) {
-                                                  return std::vector { TensorKernels::top_points_stage(rows(call.inputs), VitPoseModel::heatmap_height,
-                                                      VitPoseModel::heatmap_width, 1, call.input_addresses[0], call.result_address) };
-                                              },
-                                          },
-                { maps });
+            const Value peaks = add_top_points(graph, maps, VitPoseModel::heatmap_height, VitPoseModel::heatmap_width, 1);
             return graph.add(InferenceGraph::Custom {
                                  .shape = each(3),
                                  .stages = [rows](const InferenceGraph::CustomCall& call) {

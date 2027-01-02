@@ -17,8 +17,8 @@ inline constexpr uint32_t element_workgroup = 64;
 inline constexpr uint32_t tile_extent = 64;
 /** @brief Invocations of the workgroup that nn_softmax_rows gives each row. */
 inline constexpr uint32_t softmax_rows_workgroup = 256;
-/** @brief Invocations of the workgroup nn_lstm_sequence and nn_recurrent give each sequence. */
-inline constexpr uint32_t lstm_workgroup = 512;
+/** @brief Invocations of the workgroup nn_recurrent gives each sequence. */
+inline constexpr uint32_t recurrent_workgroup = 512;
 /** @brief Most workgroups the stages put on one axis; a larger dispatch continues along y. */
 inline constexpr uint32_t max_groups_per_axis = 32768;
 
@@ -26,7 +26,6 @@ inline constexpr const char* groups_shader = "nn_groups.comp.spv";
 inline constexpr const char* frame_audio_shader = "nn_frame_audio.comp.spv";
 inline constexpr const char* conv1d_shader = "nn_conv1d.comp.spv";
 inline constexpr const char* magnitude_shader = "nn_magnitude.comp.spv";
-inline constexpr const char* lstm_sequence_shader = "nn_lstm_sequence.comp.spv";
 inline constexpr const char* grouped_conv1d_shader = "nn_conv1d_grouped.comp.spv";
 inline constexpr const char* normalize_shader = "nn_normalize.comp.spv";
 inline constexpr const char* normalize_rows_shader = "nn_normalize_rows.comp.spv";
@@ -58,7 +57,6 @@ inline constexpr const char* pixel_shuffle_shader = "nn_pixel_shuffle.comp.spv";
 inline constexpr const char* sample_points_shader = "nn_sample_points.comp.spv";
 inline constexpr const char* grid_sample_shader = "nn_grid_sample.comp.spv";
 inline constexpr const char* largest_shader = "nn_largest.comp.spv";
-inline constexpr const char* top_points_shader = "nn_top_points.comp.spv";
 inline constexpr const char* refine_peaks_shader = "nn_refine_peaks.comp.spv";
 inline constexpr const char* deform_attention_shader = "nn_deform_attention.comp.spv";
 inline constexpr const char* permute_shader = "nn_permute.comp.spv";
@@ -76,10 +74,6 @@ inline constexpr const char* fourier_shader = "nn_fourier.comp.spv";
 inline constexpr const char* fourier_pass_shader = "nn_fourier_pass.comp.spv";
 inline constexpr const char* conv3d_shader = "nn_conv3d.comp.spv";
 inline constexpr const char* pool_shader = "nn_pool.comp.spv";
-/** Most cells top_points_stage keeps of one row. */
-inline constexpr uint32_t top_points_most = 16;
-/** Workgroup size of nn_top_points. */
-inline constexpr uint32_t top_points_workgroup = 64;
 
 /** @brief nn_conv1d flag bit: add the bias. */
 inline constexpr uint32_t conv1d_flag_bias = 1;
@@ -178,19 +172,6 @@ struct MagnitudePC {
     uint32_t channels;
     uint32_t time;
     uint32_t reserved;
-};
-
-/** @brief Push constants of nn_lstm_sequence. */
-struct LstmPC {
-    uint64_t x;
-    uint64_t w_ih;
-    uint64_t w_hh;
-    uint64_t b_ih;
-    uint64_t b_hh;
-    uint64_t state;
-    uint64_t hs;
-    uint32_t steps;
-    uint32_t hidden;
 };
 
 /** @brief Push constants of nn_conv_transpose. Pairs are height then width. */
@@ -555,16 +536,6 @@ struct LargestPC {
     uint32_t places;
 };
 
-/** @brief Push constants of nn_top_points. */
-struct TopPointsPC {
-    uint64_t scores;
-    uint64_t points;
-    uint32_t rows;
-    uint32_t height;
-    uint32_t width;
-    uint32_t keep;
-};
-
 /** @brief Push constants of nn_refine_peaks. */
 struct RefinePeaksPC {
     uint64_t scores;
@@ -735,7 +706,6 @@ static_assert(sizeof(ResizePC) == 48);
 static_assert(sizeof(MaxPoolPC) == 48);
 static_assert(sizeof(PixelShufflePC) == 48);
 static_assert(sizeof(SamplePointsPC) == 40);
-static_assert(sizeof(TopPointsPC) == 32);
 static_assert(sizeof(GridSamplePC) == 64);
 static_assert(sizeof(LargestPC) == 32);
 static_assert(sizeof(RefinePeaksPC) == 40);
@@ -754,7 +724,6 @@ static_assert(sizeof(SoftmaxPC) == 24);
 static_assert(sizeof(AttentionMixPC) == 48);
 static_assert(sizeof(FrameAudioPC) == 32);
 static_assert(sizeof(MagnitudePC) == 32);
-static_assert(sizeof(LstmPC) == 64);
 static_assert(sizeof(RecurrentPC) == 88);
 static_assert(sizeof(ConvTransposePC) == 128);
 static_assert(sizeof(ScanPC) == 48);

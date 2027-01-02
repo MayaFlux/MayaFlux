@@ -338,8 +338,6 @@ struct DeformAttention {
     }
 };
 
-/** Widest hidden state lstm_sequence_stage takes. */
-inline constexpr uint32_t lstm_max_hidden = 256;
 /** Widest hidden state an Lstm or a Gru has. */
 inline constexpr uint32_t recurrent_max_hidden = 768;
 /** Most axes a Permute reorders. */

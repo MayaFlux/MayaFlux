@@ -2,6 +2,7 @@
 
 #include "DinoV2Model.hpp"
 #include "ModelRun.hpp"
+#include "TopPoints.hpp"
 
 #include "MayaFlux/Journal/Archivist.hpp"
 #include "MayaFlux/Yantra/Executors/InferenceExecutionContext.hpp"
@@ -648,17 +649,7 @@ namespace {
         }
 
         /** The places of the largest cells of each map of [maps, cells of stride 4], [maps * keep, 2]. */
-        Value top_points(Value maps, uint32_t keep)
-        {
-            return graph.add(InferenceGraph::Custom {
-                                 .shape = [keep](Specs inputs) -> Shaped { return floats_of({ inputs[0].shape[0] * keep, 2 }); },
-                                 .stages = [keep](const InferenceGraph::CustomCall& call) {
-                                     return std::vector { TensorKernels::top_points_stage(extent_of(call.inputs[0], 0), k_planes[0].h, k_planes[0].w, keep,
-                                         call.input_addresses[0], call.result_address) };
-                                 },
-                             },
-                { maps });
-        }
+        Value top_points(Value maps, uint32_t keep) { return add_top_points(graph, maps, k_planes[0].h, k_planes[0].w, keep); }
 
     private:
         Value grouped_scores(const Runs& runs, Value q, Value k)

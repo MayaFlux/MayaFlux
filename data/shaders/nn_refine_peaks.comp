@@ -59,7 +59,7 @@ float smoothed_log(uint row, int x, int y)
  * @brief Refines the peak of each row of [rows, height, width] below its cell, as DARK does.
  *
  * points holds the centre of each row's peak cell, x then y normalised to the
- * map, as nn_top_points writes it. dst takes x and y in cells and the peak's
+ * map, as add_top_points gives it. dst takes x and y in cells and the peak's
  * value, three floats for each row. The map is smoothed with a Gaussian of
  * sigma 0.8 and radius 5 with reflected edges, and the logarithm's gradient and
  * Hessian around the cell give one Newton step. A peak that is not positive has

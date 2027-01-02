@@ -217,17 +217,7 @@ namespace {
             });
         }
 
-        void operator()(const Lstm& layer) const
-        {
-            const bool plain = shape(0).size() == 2 && !layer.reverse && layer.projected == 0 && weights.size() == 4 && layer.hidden <= lstm_max_hidden && shape(0)[1] == layer.hidden;
-            if (!plain) {
-                recur(layer, 2);
-                return;
-            }
-            start(2ULL * layer.hidden);
-            out.push_back(lstm_sequence_stage(from[0], weights[0], weights[1], weights[2], weights[3], states[0], to,
-                narrow(shape(0)[0]), layer.hidden));
-        }
+        void operator()(const Lstm& layer) const { recur(layer, 2); }
 
         void operator()(const Gru& layer) const { recur(layer, 1); }
 

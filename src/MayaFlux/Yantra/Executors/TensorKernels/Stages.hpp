@@ -512,30 +512,6 @@ namespace detail {
 }
 
 /**
- * @brief One nn_lstm_sequence dispatch: an LSTM cell over a whole sequence in one workgroup.
- *
- * The input width equals the hidden width. Weights are in the order of PyTorch:
- * gate rows input, forget, cell, output. w_ih and w_hh are [4 * hidden, hidden],
- * b_ih and b_hh are [4 * hidden]. state holds h then c, 2 * hidden floats, and is
- * read at the start and written at the end so the recurrence continues across
- * dispatches. hs receives the hidden vector of every step.
- *
- * @param x Device address of the input, [steps, hidden].
- * @param hs Device address of the output, [steps, hidden].
- * @param hidden Hidden width, 1 to lstm_max_hidden.
- * @throws std::invalid_argument When steps or hidden is out of range.
- */
-[[nodiscard]] inline DependencyStage lstm_sequence_stage(uint64_t x, uint64_t w_ih, uint64_t w_hh, uint64_t b_ih,
-    uint64_t b_hh, uint64_t state, uint64_t hs, uint32_t steps, uint32_t hidden)
-{
-    if (steps == 0 || hidden == 0 || hidden > lstm_max_hidden) {
-        detail::refuse("LSTM needs at least one step and a hidden width from 1 to 256");
-    }
-    const LstmPC pc { .x = x, .w_ih = w_ih, .w_hh = w_hh, .b_ih = b_ih, .b_hh = b_hh, .state = state, .hs = hs, .steps = steps, .hidden = hidden };
-    return detail::make_stage(lstm_sequence_shader, lstm_workgroup, pc, 1);
-}
-
-/**
  * @struct RecurrentBuffers
  * @brief Device addresses a recurrent layer works on, for sequences one after another.
  *
@@ -583,7 +559,7 @@ template <typename Cell>
     }
     const RecurrentPC pc { .x = at.x, .w_ih = at.w_ih, .w_hh = at.w_hh, .b_ih = at.b_ih, .b_hh = at.b_hh, .state = at.state, .hs = at.hs, .w_hr = at.w_hr,
         .steps = steps, .hidden = cell.hidden, .width = cell.width == 0 ? cell.hidden : cell.width, .flags = flags, .projected = projected, .reserved = 0 };
-    return detail::make_stage(recurrent_shader, lstm_workgroup, pc, sequences);
+    return detail::make_stage(recurrent_shader, recurrent_workgroup, pc, sequences);
 }
 
 /**
@@ -1102,25 +1078,10 @@ namespace detail {
 }
 
 /**
- * @brief One nn_top_points dispatch: the centres of the keep largest cells of each row of [rows, height * width].
- * @param points Device address of keep points for each row, x then y, normalised to the plane, largest first.
- * @throws std::invalid_argument When rows, an extent or keep is 0, or keep exceeds top_points_most.
- */
-[[nodiscard]] inline DependencyStage top_points_stage(uint32_t rows, uint32_t height, uint32_t width,
-    uint32_t keep, uint64_t scores, uint64_t points)
-{
-    if (rows == 0 || height == 0 || width == 0 || keep == 0 || keep > top_points_most) {
-        detail::refuse("Top points needs rows, extents and from 1 to 16 cells to keep");
-    }
-    const TopPointsPC pc { .scores = scores, .points = points, .rows = rows, .height = height, .width = width, .keep = keep };
-    return detail::make_stage(top_points_shader, top_points_workgroup, pc, rows);
-}
-
-/**
  * @brief One nn_refine_peaks dispatch: the peak of each row of [rows, height, width] refined below its cell.
  *
  * @param scores Device address of the maps.
- * @param points Device address of x then y for each row, as top_points_stage writes them with keep of 1.
+ * @param points Device address of x then y for each row, the centre of its largest cell, as add_top_points gives.
  * @param refined Device address of x, y in cells and the peak value for each row.
  * @throws std::invalid_argument When rows or an extent is 0.
  */
