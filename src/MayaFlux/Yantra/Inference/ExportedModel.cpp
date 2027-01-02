@@ -575,7 +575,7 @@ namespace {
         {
             const Known& known = *of.known;
             const auto data = known.data ? known.data : load(known.tensor);
-            const auto view = Kakshya::as_tensor_access(data->storage(), turned(known.view, order));
+            const auto view = Kakshya::as_tensor_access(data->storage(), *known.view.permuted(order));
             auto dense = view ? Kakshya::TensorData::copy_of(*view) : std::nullopt;
             if (!dense) {
                 throw Unsupported("a weight does not hold as many values as its shape");
@@ -586,16 +586,6 @@ namespace {
         [[nodiscard]] std::vector<float> known_values(const Held& of)
         {
             return known_tensor(of, counted(of.shape.size())).to_vector<float>().value_or(std::vector<float> {});
-        }
-
-        [[nodiscard]] static Kakshya::TensorSpec turned(Kakshya::TensorSpec view, const Order& order)
-        {
-            const Kakshya::TensorSpec before = view;
-            for (size_t i = 0; i < order.size(); ++i) {
-                view.shape[i] = before.shape[order[i]];
-                view.strides[i] = before.strides[order[i]];
-            }
-            return view;
         }
 
         [[nodiscard]] std::shared_ptr<const Kakshya::TensorData> load(const std::string& tensor)
@@ -903,7 +893,7 @@ namespace {
         {
             Extents shape = in_order(of.shape, axes);
             if (of.known) {
-                of.known->view = turned(std::move(of.known->view), axes);
+                of.known->view = *of.known->view.permuted(axes);
                 of.shape = std::move(shape);
                 return of;
             }
@@ -2982,13 +2972,10 @@ namespace {
                     add(at + 1, t);
                     continue;
                 }
-                constexpr double a = -0.75;
-                const auto near = [&](double x) { return ((a + 2.0) * x - (a + 3.0)) * x * x + 1.0; };
-                const auto far = [&](double x) { return ((a * x - 5.0 * a) * x + 8.0 * a) * x - 4.0 * a; };
-                add(at - 1, far(t + 1.0));
-                add(at, near(t));
-                add(at + 1, near(1.0 - t));
-                add(at + 2, far(2.0 - t));
+                const auto weights = cubic_weights(t);
+                for (int64_t tap = 0; tap < 4; ++tap) {
+                    add(at - 1 + tap, weights[static_cast<size_t>(tap)]);
+                }
             }
             return matrix;
         }
@@ -4368,15 +4355,14 @@ namespace {
         template <typename Weigh>
         [[nodiscard]] Weight waves(const Frames& of, Weigh weigh)
         {
-            std::vector<float> values(2 * of.bins * of.points);
+            std::vector<double> scales(of.bins);
             for (uint64_t bin = 0; bin < of.bins; ++bin) {
-                for (uint64_t at = 0; at < of.points; ++at) {
-                    const uint64_t turned = bin * at % of.points;
-                    const double angle = 2.0 * std::numbers::pi * static_cast<double>(turned) / static_cast<double>(of.points);
-                    const double factor = of.window[at] * weigh(bin);
-                    values[bin * of.points + at] = static_cast<float>(factor * std::cos(angle));
-                    values[(of.bins + bin) * of.points + at] = 2 * turned % of.points == 0 ? 0.0F : static_cast<float>(-factor * std::sin(angle));
-                }
+                scales[bin] = weigh(bin);
+            }
+            auto values = fourier_rows(of.bins, of.points, of.window, scales);
+            for (uint64_t at = of.bins * of.points; at < values.size(); ++at) {
+                const uint64_t turned = (at / of.points - of.bins) * (at % of.points) % of.points;
+                values[at] = 2 * turned % of.points == 0 ? 0.0F : -values[at];
             }
             return m_model.graph.weight(tensor_of(values, { 2 * of.bins, 1, of.points }));
         }

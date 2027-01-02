@@ -132,6 +132,26 @@ std::optional<std::pair<uint64_t, uint64_t>> TensorSpec::byte_range() const noex
     return std::pair<uint64_t, uint64_t> { first, first + extent };
 }
 
+std::optional<TensorSpec> TensorSpec::permuted(std::span<const size_t> order) const
+{
+    std::vector<uint8_t> named(rank(), 0);
+    if (order.size() != rank() || std::ranges::any_of(order, [&](size_t axis) { return axis >= named.size() || std::exchange(named[axis], 1) != 0; }))
+        return std::nullopt;
+
+    TensorSpec result = *this;
+    const auto resolved = resolved_strides();
+    result.strides.resize(rank());
+    for (size_t i = 0; i < order.size(); ++i) {
+        result.shape[i] = shape[order[i]];
+        result.strides[i] = resolved[order[i]];
+        if (axes.size() == rank())
+            result.axes[i] = axes[order[i]];
+    }
+    if (result.quantization && result.quantization->axis)
+        result.quantization->axis = static_cast<size_t>(std::ranges::find(order, *quantization->axis) - order.begin());
+    return result;
+}
+
 std::string TensorSpec::diagnose() const
 {
     const std::string label = name.empty() ? std::string("tensor") : "tensor '" + name + "'";

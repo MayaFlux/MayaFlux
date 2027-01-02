@@ -32,7 +32,6 @@ namespace {
     constexpr uint32_t k_cells = VitPoseModel::heatmap_width * VitPoseModel::heatmap_height;
     constexpr size_t k_crop_floats = 3ULL * VitPoseModel::input_width * VitPoseModel::input_height;
     constexpr float k_norm_epsilon = 1.0e-12F;
-    constexpr double k_batch_norm_epsilon = 1.0e-5;
 
     enum Front : size_t {
         PatchWeight,
@@ -169,10 +168,11 @@ namespace {
         const float* mean = packed.values.data() + packed.offsets[first + 3];
         const float* variance = packed.values.data() + packed.offsets[first + 4];
 
+        const auto fold = TensorKernels::batch_norm_fold({ gamma, k_up }, { beta, k_up }, { mean, k_up }, { variance, k_up });
         Upsampling folded { .kernel = std::vector<float>(static_cast<size_t>(4 * k_up) * channels * 9, 0.0F), .bias = std::vector<float>(4ULL * k_up) };
         for (uint32_t out = 0; out < k_up; ++out) {
-            const double scale = static_cast<double>(gamma[out]) / std::sqrt(static_cast<double>(variance[out]) + k_batch_norm_epsilon);
-            const auto shift = static_cast<float>(static_cast<double>(beta[out]) - static_cast<double>(mean[out]) * scale);
+            const double scale = fold.scale[out];
+            const auto shift = static_cast<float>(fold.shift[out]);
             for (uint32_t phase = 0; phase < 4; ++phase) {
                 const size_t channel = static_cast<size_t>(out) * 4 + phase;
                 folded.bias[channel] = shift;

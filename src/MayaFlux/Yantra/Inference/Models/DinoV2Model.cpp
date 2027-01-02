@@ -21,7 +21,6 @@ namespace {
     constexpr uint32_t k_expansion = 4;
     constexpr float k_norm_epsilon = 1.0e-6F;
     constexpr float k_batch_norm_epsilon = 1.0e-5F;
-    constexpr double k_cubic = -0.75;
     constexpr double k_interpolate_offset = 0.1;
     constexpr size_t k_vocabularies = 3;
     constexpr uint32_t k_stacked_blocks = 4;
@@ -285,12 +284,7 @@ namespace {
         const float* mean = packed.values.data() + packed.offsets[4];
         const float* variance = packed.values.data() + packed.offsets[5];
 
-        std::vector<double> scale(width);
-        std::vector<double> shift(width);
-        for (uint32_t c = 0; c < width; ++c) {
-            scale[c] = static_cast<double>(gamma[c]) / std::sqrt(static_cast<double>(variance[c]) + k_batch_norm_epsilon);
-            shift[c] = static_cast<double>(beta[c]) - static_cast<double>(mean[c]) * scale[c];
-        }
+        const auto [scale, shift] = TensorKernels::batch_norm_fold({ gamma, width }, { beta, width }, { mean, width }, { variance, width }, k_batch_norm_epsilon);
 
         TensorKernels::PackedWeights folded;
         folded.values.resize(static_cast<size_t>(classes) * width + classes);
@@ -305,21 +299,6 @@ namespace {
             folded.values[folded.offsets[1] + k] = static_cast<float>(offset);
         }
         return folded;
-    }
-
-    double cubic_near(double x)
-    {
-        return ((k_cubic + 2.0) * x - (k_cubic + 3.0)) * x * x + 1.0;
-    }
-
-    double cubic_far(double x)
-    {
-        return ((k_cubic * x - 5.0 * k_cubic) * x + 8.0 * k_cubic) * x - 4.0 * k_cubic;
-    }
-
-    std::array<double, 4> cubic_weights(double t)
-    {
-        return { cubic_far(t + 1.0), cubic_near(t), cubic_near(1.0 - t), cubic_far(2.0 - t) };
     }
 
     /**
@@ -338,7 +317,7 @@ namespace {
         for (uint32_t i = 0; i < extent; ++i) {
             const double source = (static_cast<double>(i) + 0.5) / scale - 0.5;
             const double base = std::floor(source);
-            const auto weights = cubic_weights(source - base);
+            const auto weights = TensorKernels::cubic_weights(source - base);
             for (int k = 0; k < 4; ++k) {
                 taps[i].index[k] = std::clamp(static_cast<int>(base) - 1 + k, 0, static_cast<int>(k_grid) - 1);
                 taps[i].weight[k] = weights[k];

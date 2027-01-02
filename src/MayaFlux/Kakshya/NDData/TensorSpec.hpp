@@ -146,6 +146,14 @@ struct MAYAFLUX_API TensorSpec {
         std::span<const uint64_t> origin, std::span<const uint64_t> extent) const;
 
     /**
+     * @brief Spec of the same elements with the axes in another order.
+     *
+     * No data moves. Axis i of the result is axis order[i] of this one.
+     * @return The spec, or std::nullopt when the order does not name each axis once.
+     */
+    [[nodiscard]] std::optional<TensorSpec> permuted(std::span<const size_t> order) const;
+
+    /**
      * @brief Spec of the box a Region selects.
      *
      * Bounds are inclusive. Trailing axes the region does not name span their

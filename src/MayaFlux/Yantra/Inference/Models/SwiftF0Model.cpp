@@ -91,16 +91,11 @@ namespace {
     std::vector<float> fourier_basis(uint32_t window)
     {
         const uint32_t linear = window / 2 + 1;
-        std::vector<float> basis(static_cast<size_t>(2) * linear * window);
-        for (uint32_t k = 0; k < linear; ++k) {
-            for (uint32_t n = 0; n < window; ++n) {
-                const double hann = static_cast<float>(0.5 - 0.5 * std::cos(2.0 * std::numbers::pi * n / window));
-                const double angle = 2.0 * std::numbers::pi * ((static_cast<uint64_t>(k) * n) % window) / window;
-                basis[static_cast<size_t>(k) * window + n] = static_cast<float>(hann * std::cos(angle));
-                basis[static_cast<size_t>(linear + k) * window + n] = static_cast<float>(hann * std::sin(angle));
-            }
+        std::vector<double> hann(window);
+        for (uint32_t n = 0; n < window; ++n) {
+            hann[n] = static_cast<float>(0.5 - 0.5 * std::cos(2.0 * std::numbers::pi * n / window));
         }
-        return basis;
+        return TensorKernels::fourier_rows(linear, window, hann);
     }
 
     /** One row of weights over the linear bins for each of the log spaced rows. */

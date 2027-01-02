@@ -209,11 +209,43 @@ struct PackedWeights {
 }
 
 /**
- * @brief Fold a batch normalisation that follows a layer into the layer's weights and bias.
+ * @struct BatchNormFold
+ * @brief What a batch normalisation does with its running statistics: x * scale + shift for each channel.
  *
- * With the running statistics an inference graph uses, normalising the output
- * of a layer is the same as scaling its weights and shifting its bias, so no
- * kernel is needed for it.
+ * An inference graph needs no kernel for it. After a layer it goes into the layer's weights and bias, and
+ * before one into the columns of its weights.
+ */
+struct BatchNormFold {
+    std::vector<double> scale;
+    std::vector<double> shift;
+};
+
+/**
+ * @brief Work out the scale and shift of a batch normalisation.
+ * @param gamma Learned scale, one per channel.
+ * @param beta Learned shift.
+ * @param mean Running mean.
+ * @param variance Running variance.
+ * @throws std::invalid_argument When the sizes do not agree.
+ */
+[[nodiscard]] inline BatchNormFold batch_norm_fold(std::span<const float> gamma, std::span<const float> beta,
+    std::span<const float> mean, std::span<const float> variance, double epsilon = 1.0e-5)
+{
+    const size_t channels = gamma.size();
+    if (channels == 0 || beta.size() != channels || mean.size() != channels || variance.size() != channels) {
+        error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
+            std::source_location::current(), "batch_norm_fold: the sizes do not agree");
+    }
+    BatchNormFold fold { .scale = std::vector<double>(channels), .shift = std::vector<double>(channels) };
+    for (size_t c = 0; c < channels; ++c) {
+        fold.scale[c] = static_cast<double>(gamma[c]) / std::sqrt(static_cast<double>(variance[c]) + epsilon);
+        fold.shift[c] = static_cast<double>(beta[c]) - static_cast<double>(mean[c]) * fold.scale[c];
+    }
+    return fold;
+}
+
+/**
+ * @brief Fold a batch normalisation that follows a layer into the layer's weights and bias.
  *
  * @param weights Weights of the layer, output channel major: equal runs, one per output channel.
  * @param bias Bias of the layer, one per output channel, zeros where it had none. Empty to scale weights only.
@@ -226,15 +258,15 @@ struct PackedWeights {
 inline void fold_batch_norm(std::span<float> weights, std::span<float> bias, std::span<const float> gamma,
     std::span<const float> beta, std::span<const float> mean, std::span<const float> variance, float epsilon = 1.0e-5F)
 {
+    const auto fold = batch_norm_fold(gamma, beta, mean, variance, epsilon);
     const size_t channels = gamma.size();
-    if (channels == 0 || weights.size() % channels != 0 || beta.size() != channels || mean.size() != channels
-        || variance.size() != channels || (!bias.empty() && bias.size() != channels)) {
+    if (weights.size() % channels != 0 || (!bias.empty() && bias.size() != channels)) {
         error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
             std::source_location::current(), "fold_batch_norm: the sizes do not agree");
     }
     const size_t row = weights.size() / channels;
     for (size_t c = 0; c < channels; ++c) {
-        const auto scale = static_cast<float>(gamma[c] / std::sqrt(static_cast<double>(variance[c]) + epsilon));
+        const auto scale = static_cast<float>(fold.scale[c]);
         for (size_t i = 0; i < row; ++i) {
             weights[c * row + i] *= scale;
         }
@@ -242,6 +274,40 @@ inline void fold_batch_norm(std::span<float> weights, std::span<float> bias, std
             bias[c] = (bias[c] - mean[c]) * scale + beta[c];
         }
     }
+}
+
+/**
+ * @brief How much the four samples around a place count in PyTorch's cubic interpolation, from the one before the last whole place on.
+ * @param t How far the place is past that whole one, from 0 to 1.
+ */
+[[nodiscard]] inline std::array<double, 4> cubic_weights(double t) noexcept
+{
+    constexpr double a = -0.75;
+    const auto near = [](double x) { return ((a + 2.0) * x - (a + 3.0)) * x * x + 1.0; };
+    const auto far = [](double x) { return ((a * x - 5.0 * a) * x + 8.0 * a) * x - 4.0 * a; };
+    return { far(t + 1.0), near(t), near(1.0 - t), far(2.0 - t) };
+}
+
+/**
+ * @brief A Fourier transform as the weights of a layer: the cosines of each bin, [bins, points], and then its sines.
+ * @param bins Bins from 0 on.
+ * @param points Points of the transform.
+ * @param window What each point is weighed with, points long.
+ * @param bin_scale What each bin is multiplied with. Empty for 1.
+ */
+[[nodiscard]] inline std::vector<float> fourier_rows(uint64_t bins, uint64_t points, std::span<const double> window, std::span<const double> bin_scale = {})
+{
+    std::vector<float> rows(2 * bins * points);
+    for (uint64_t bin = 0; bin < bins; ++bin) {
+        for (uint64_t at = 0; at < points; ++at) {
+            const uint64_t turned = bin * at % points;
+            const double angle = 2.0 * std::numbers::pi * static_cast<double>(turned) / static_cast<double>(points);
+            const double factor = bin_scale.empty() ? window[at] : window[at] * bin_scale[bin];
+            rows[bin * points + at] = static_cast<float>(factor * std::cos(angle));
+            rows[(bins + bin) * points + at] = static_cast<float>(factor * std::sin(angle));
+        }
+    }
+    return rows;
 }
 
 } // namespace MayaFlux::Yantra::TensorKernels
