@@ -51,6 +51,7 @@ namespace {
 struct HeldModel::Loaded {
     std::string path;
     bool keeps_state {};
+    std::optional<InferenceGraph::Stream> stream;
     /** Every input of the model, those that are carried among them, and the shape each was declared with. */
     std::vector<InferenceGraph::Value> inputs;
     std::vector<Shape> shapes;
@@ -89,6 +90,19 @@ void HeldModel::carry(size_t input, size_t output)
     std::erase_if(m_carried, [input](const auto& carried) { return carried.first == input; });
     m_carried.emplace_back(input, output);
     m_loaded.reset();
+}
+
+void HeldModel::stream(size_t input, InferenceGraph::Stream settings)
+{
+    std::erase_if(m_streams, [input](const auto& streamed) { return streamed.first == input; });
+    m_streams.emplace_back(input, settings);
+    m_loaded.reset();
+}
+
+bool HeldModel::is_streamed(size_t input) const
+{
+    const auto& streamed = m_loaded->context.graph().streamed();
+    return streamed && std::ranges::contains(streamed->every(), m_loaded->inputs[input].index, [](const auto& along) { return along.input.index; });
 }
 
 bool HeldModel::is_taken(size_t input) const
@@ -132,7 +146,7 @@ void HeldModel::check(const InferenceConfig& config, const std::vector<Shape>& i
 void HeldModel::load(const InferenceConfig& config)
 {
     const std::string& path = config.model_path;
-    if (m_loaded && m_loaded->path == path && m_loaded->keeps_state == config.keeps_state && m_loaded->context.graph().halves_weights() == config.half_weights) {
+    if (m_loaded && m_loaded->path == path && m_loaded->keeps_state == config.keeps_state && m_loaded->stream == config.stream && m_loaded->context.graph().halves_weights() == config.half_weights) {
         check(config, m_loaded->shapes, m_loaded->context.graph().outputs().size());
         return;
     }
@@ -140,7 +154,9 @@ void HeldModel::load(const InferenceConfig& config)
     if (path.empty()) {
         refuse(std::source_location::current(), "no model is named; set model_path to a .pt2 file");
     }
-    auto model = read_exported_model(path, config.keeps_state ? InferenceGraph::StateUse::Carried : InferenceGraph::StateUse::Fresh);
+    const bool again = config.stream && config.stream->context > 0;
+    const bool goes_on = (config.keeps_state || config.stream || !m_streams.empty()) && !again;
+    auto model = read_exported_model(path, goes_on ? InferenceGraph::StateUse::Carried : InferenceGraph::StateUse::Fresh);
     if (!model) {
         refuse(std::source_location::current(), "{}", model.error());
     }
@@ -152,8 +168,37 @@ void HeldModel::load(const InferenceConfig& config)
     for (const auto& [input, output] : m_carried) {
         graph.carry(inputs[input], graph.outputs()[output]);
     }
+    std::vector<InferenceGraph::StreamedInput::Along> streams;
+    if (config.stream) {
+        streams.push_back({ .input = inputs[data_input()], .settings = *config.stream });
+    }
+    for (const auto& [input, settings] : m_streams) {
+        if (!std::ranges::contains(m_fed, input) || input >= inputs.size()) {
+            refuse(std::source_location::current(), "input {} is a stream beside the data, and is not fed", input);
+        }
+        streams.push_back({ .input = inputs[input], .settings = settings });
+    }
+    for (auto& [input, settings] : streams) {
+        if (settings.hop_size != 0) {
+            continue;
+        }
+        const auto worked_out = graph.stream_settings(input);
+        if (!worked_out) {
+            refuse(std::source_location::current(), "'{}' is given no hop_size, and {}", path, worked_out.error());
+        }
+        const uint32_t most = settings.max_results;
+        settings = *worked_out;
+        settings.max_results = most;
+    }
+    if (!streams.empty()) {
+        try {
+            graph.stream(streams);
+        } catch (const std::invalid_argument& why) {
+            refuse(std::source_location::current(), "'{}': {}", path, why.what());
+        }
+    }
     graph.halve_weights(config.half_weights);
-    m_loaded = std::unique_ptr<Loaded>(new Loaded { .path = path, .keeps_state = config.keeps_state, .inputs = inputs, .shapes = std::move(shapes), .context = InferenceExecutionContext(*model, m_recording) });
+    m_loaded = std::unique_ptr<Loaded>(new Loaded { .path = path, .keeps_state = config.keeps_state, .stream = config.stream, .inputs = inputs, .shapes = std::move(shapes), .context = InferenceExecutionContext(*model, m_recording) });
     m_restarts = false;
     ++m_loads;
 }
@@ -209,7 +254,15 @@ bool HeldModel::take() { return m_loaded && m_loaded->context.take(); }
 
 void HeldModel::set(const InferenceConfig& config, size_t input, const std::shared_ptr<Core::VKImage>& image)
 {
-    const auto& wanted = wanted_by(input);
+    auto wanted = wanted_by(input);
+    if (is_streamed(input)) {
+        for (const auto& along : m_loaded->context.graph().streamed()->every()) {
+            if (along.input.index == m_loaded->inputs[input].index) {
+                wanted[*along.settings.axis] = 1;
+                std::ranges::rotate(wanted.begin(), wanted.begin() + *along.settings.axis, wanted.begin() + *along.settings.axis + 1);
+            }
+        }
+    }
     const size_t rank = wanted.size();
     const uint64_t channels = rank < 3 ? 0 : wanted[rank - 3];
     if (channels != 3 && !(channels == 1 && rank > 3)) {
@@ -227,6 +280,16 @@ void HeldModel::set(const InferenceConfig& config, size_t input, const std::shar
 
 void HeldModel::set(const InferenceConfig& config, size_t input, const std::vector<uint64_t>& shape, std::span<const float> values)
 {
+    if (is_streamed(input)) {
+        const auto several = std::ranges::count_if(shape, [](uint64_t extent) { return extent != 1; });
+        if (several <= 1 && std::ranges::count_if(wanted_by(input), [](uint64_t extent) { return extent != 1; }) <= 1) {
+            m_loaded->context.append(m_loaded->inputs[input], values);
+        } else {
+            m_loaded->context.append(m_loaded->inputs[input],
+                std::make_shared<Kakshya::TensorContainer>(*Kakshya::TensorData::from_values<float>(std::vector<float>(values.begin(), values.end()), shape)));
+        }
+        return;
+    }
     auto taken = prepare(config, input, shape);
     m_loaded->context.set(m_loaded->inputs[input], std::move(taken), values);
 }
@@ -240,6 +303,10 @@ void HeldModel::set(const InferenceConfig& config, size_t input, const Tensor& t
         if (const std::string why = Kakshya::diagnose_conversion(tensor->spec(), Kakshya::TensorDType::of<float>()); !why.empty()) {
             refuse(std::source_location::current(), "the tensor cannot become float32: {}", why);
         }
+    }
+    if (is_streamed(input)) {
+        m_loaded->context.append(m_loaded->inputs[input], tensor);
+        return;
     }
     auto taken = prepare(config, input, tensor->spec().shape);
     m_loaded->context.set(m_loaded->inputs[input], std::move(taken), tensor);
@@ -262,15 +329,33 @@ void HeldModel::set(const InferenceConfig& config, size_t input, const FloatChan
     set(config, input, { channels.size(), channels.front().size() }, values);
 }
 
-void HeldModel::record(const InferenceConfig& config)
+bool HeldModel::record()
 {
     auto& context = m_loaded->context;
+    const bool ends = std::exchange(m_ends, false);
+    if (context.graph().streamed()) {
+        const uint64_t first = context.next_result();
+        const size_t count = context.advance(std::span<const float> {}, ends);
+        m_results = StreamedResults { .first = first, .count = count };
+        if (count == 0) {
+            return false;
+        }
+    } else {
+        m_results.reset();
+    }
+    context.record();
+    return true;
+}
+
+void HeldModel::begin(const InferenceConfig& config)
+{
+    auto& context = m_loaded->context;
+    const bool streams = context.graph().streamed().has_value();
     const bool carries = context.graph().states().size() > context.graph().fresh_states().size();
-    if (carries && (m_restarts || (!config.keeps_state && m_carried.empty()))) {
+    const bool restarts = std::exchange(m_restarts, false);
+    if ((restarts && (carries || streams)) || (carries && !streams && !config.keeps_state && m_carried.empty())) {
         context.reset_state();
     }
-    m_restarts = false;
-    context.record();
 }
 
 } // namespace MayaFlux::Yantra::detail

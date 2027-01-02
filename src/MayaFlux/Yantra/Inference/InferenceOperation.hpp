@@ -29,9 +29,26 @@ struct InferenceConfig : OperationConfig {
     PixelLayout pixels {};
     /** Go on from what the run before left: the state of recurrent layers, and the buffers a model writes to. Off starts every run anew. */
     bool keeps_state { false };
+    /**
+     * The data is the next part of a stream, of any length, and a run gives the results it completes. Says how the model
+     * reads the stream, or with a hop_size of 0 has that worked out from its layers. State is then kept.
+     */
+    std::optional<InferenceGraph::Stream> stream {};
 };
 
 MF_DESCRIBE(InferenceConfig)
+
+/**
+ * @struct StreamedResults
+ * @brief Which results of a stream an answer has. On the facets of the answers of an operation whose data is one.
+ */
+struct StreamedResults {
+    /** Index in the stream of the first. Result r stands at sample r * hop_size. */
+    uint64_t first {};
+    size_t count {};
+};
+
+MF_DESCRIBE(StreamedResults)
 
 namespace detail {
 
@@ -56,6 +73,18 @@ namespace detail {
 
         /** @brief Say that an input is what an output of the run before was. The model is loaded again. */
         void carry(size_t input, size_t output);
+
+        /** @brief Say that an input other than the data is a stream as well. The model is loaded again. */
+        void stream(size_t input, InferenceGraph::Stream settings);
+
+        /** @brief Whether an input is the next part of a stream, for the model held. */
+        [[nodiscard]] bool is_streamed(size_t input) const;
+
+        /** @brief Let the next run also end the stream. */
+        void end_stream() { m_ends = true; }
+
+        /** @brief What the last run gave of a stream, or nothing for a model without one. */
+        [[nodiscard]] const std::optional<StreamedResults>& results() const noexcept { return m_results; }
 
         /** @brief Begin the next run as the first. */
         void restart() { m_restarts = true; }
@@ -101,8 +130,11 @@ namespace detail {
             }
         }
 
-        /** @brief Record a run over what the inputs were given. */
-        void record(const InferenceConfig& config);
+        /** @brief Begin a run, before its inputs are given: go on from the run before, or anew. */
+        void begin(const InferenceConfig& config);
+
+        /** @brief Record a run over what the inputs were given. False when that completes no result of a stream. */
+        [[nodiscard]] bool record();
 
         /** @brief Refuse to run because an input is fed from a record that is not there, or from a member that holds nothing. */
         [[noreturn]] static void refuse_feed(size_t input, std::string_view record, bool found);
@@ -146,7 +178,11 @@ namespace detail {
         std::vector<size_t> m_fed;
         /** Inputs, and the output each is next time. */
         std::vector<std::pair<size_t, size_t>> m_carried;
+        /** Inputs beside the data that are streams. */
+        std::vector<std::pair<size_t, InferenceGraph::Stream>> m_streams;
+        std::optional<StreamedResults> m_results;
         bool m_restarts { false };
+        bool m_ends { false };
         size_t m_loads { 0 };
         std::unique_ptr<Loaded> m_loaded;
         std::unique_ptr<PixelExchange> m_pixels;
@@ -275,7 +311,7 @@ namespace detail {
             m_feeds.push_back({ .input = input, .numbers = is_numbers_v<Fed>, .give = [member, rest...](ModelRunner& self, Feed& feed, const input_type& from) {
                 const Record* record = self.template record_for<Record>(from);
                 const auto* value = record ? member_at(*record, member, rest...) : nullptr;
-                if (value && is_numbers_v<Fed> && feed.given == value && feed.load == self.m_model.loads()) {
+                if (value && is_numbers_v<Fed> && feed.given == value && feed.load == self.m_model.loads() && !self.m_model.is_streamed(feed.input)) {
                     return;
                 }
                 feed.given = nullptr;
@@ -312,7 +348,19 @@ namespace detail {
             m_model.allow_outputs();
         }
 
-        /** @brief Begin the next run as the first, when state is kept or carried. */
+        /**
+         * @brief Let a fed input be a stream too, beside the data.
+         *
+         * For a model that hears and sees, such as one of sound and the pictures that go with it. Each run takes the
+         * next part of both, in whatever lengths they came, and gives the results both have enough for. The data
+         * itself is a stream by InferenceConfig::stream.
+         */
+        void stream(size_t input, InferenceGraph::Stream settings) { m_model.stream(input, settings); }
+
+        /** @brief Let the next run also end the stream: its last results read silence, and the data after that begins another. */
+        void end_stream() { m_model.end_stream(); }
+
+        /** @brief Begin the next run as the first, when state is kept or carried or the data is a stream. */
         void reset_state() { m_model.restart(); }
 
         /**
@@ -348,6 +396,8 @@ namespace detail {
          * One run is outstanding at a time. With this an Earshot can hook the operation, and a program that
          * draws can keep drawing while the model runs.
          *
+         * Data that completes no result of a stream is taken, and there is then nothing to collect.
+         *
          * @return False when an earlier run has not been collected, or there is no input.
          * @throws std::runtime_error As a run that is waited for does.
          */
@@ -357,7 +407,9 @@ namespace detail {
                 return false;
             }
             input_type given = this->resolved(input);
-            record_run(given);
+            if (!record_run(given)) {
+                return true;
+            }
             m_model.submit();
             m_outstanding.emplace();
             m_outstanding->facets = std::move(given.facets);
@@ -392,8 +444,7 @@ namespace detail {
         /** @throws std::runtime_error When there is no such file, the model cannot run, or the input does not fit it, with the reason. */
         output_type transform_implementation(input_type& input) override
         {
-            record_run(input);
-            return whole_answer();
+            return record_run(input) ? whole_answer() : output_type {};
         }
 
     private:
@@ -411,10 +462,11 @@ namespace detail {
          * What is on the device goes first: the model then joins the recording that made it, and what the host
          * uploads after that goes in the same submission.
          */
-        void record_run(input_type& input)
+        [[nodiscard]] bool record_run(input_type& input)
         {
             const auto& config = this->template config<InferenceConfig>();
             m_model.load(config);
+            m_model.begin(config);
             const auto give = [&](bool numbers) {
                 for (auto& feed : m_feeds) {
                     if (feed.numbers == numbers) {
@@ -434,12 +486,15 @@ namespace detail {
                 m_model.template set<InputType>(config, m_model.data_input(), input);
             }
             give(true);
-            m_model.record(config);
+            return m_model.record();
         }
 
         [[nodiscard]] output_type whole_answer()
         {
             output_type out = answer(m_model);
+            if (const auto& results = m_model.results()) {
+                out.facets.set(*results);
+            }
             for (const auto& attached : m_attached) {
                 attached(*m_model.context(), out.facets);
             }
@@ -496,8 +551,16 @@ namespace detail {
  *
  * Every run starts anew. With InferenceConfig::keeps_state it goes on from the one before, as a model that
  * hears or writes one step at a time does, and carry() does that for a model that is given its state. For a
- * model whose answer is neither a tensor nor a picture, use ModelOperation. For a stream, use an
- * InferenceExecutionContext.
+ * model whose answer is neither a tensor nor a picture, use ModelOperation.
+ *
+ * With InferenceConfig::stream the data is the next part of a stream: sound, rows of sensor values, or a picture at a
+ * time for a model that looks at many. What later results still read stays on the device. An answer has the results
+ * the part completed, at most max_results of them with the rest in the next, and StreamedResults on its facets says
+ * which. collect gives nothing for a part that completed none, and apply_operation a null answer.
+ * @code
+ * TensorInferenceOperation watch(InferenceConfig { .model_path = "models/actions.pt2",
+ *     .stream = InferenceGraph::Stream { .hop_size = 4, .after = 16, .axis = 1 } });
+ * @endcode
  *
  * @tparam InputType What it takes. See the names below.
  * @tparam OutputType A tensor, or a signal container for a picture.

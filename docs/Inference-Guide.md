@@ -223,6 +223,27 @@ pitch.graph.stream(pitch.graph.inputs().front(), { .hop_size = 256, .after = 256
 
 With context, the outputs are cut to the results you asked for, so take them from `graph().outputs()` after the call. An output may hold several entries for each result, such as the samples of a filtered sound.
 
+**More than one channel.** A sample is one entry along the axis whose length is free, with all the input has beside it: a value for each of several sensors in `[1, sensors, 0]`, a row of features in `[1, 0, width]`, a picture in `[1, 0, 3, height, width]`. Parts have the shape of the input with any length along that axis, as a tensor or as its values in order. A model that takes a fixed number of them, such as 16 pictures, says which axis they follow each other along, and only the new ones are sent:
+
+```cpp
+clip.graph.stream(clip.graph.inputs().front(), { .hop_size = 4, .after = 16, .axis = 1 });
+const size_t count = live.advance(pixels.tensor(frame, { .width = 224, .height = 224 }));
+```
+
+**More than one stream.** A model that hears and sees takes both as they come, each with its own hop. Result `r` stands at sample `r * hop_size` of each, and is there once every input has what it reads:
+
+```cpp
+const std::array along { InferenceGraph::StreamedInput::Along { sound, { .hop_size = 640, .after = 1280 } },
+                         InferenceGraph::StreamedInput::Along { pictures, { .hop_size = 1, .after = 2 } } };
+model.graph.stream(along);
+
+live.append(sound, samples);
+live.append(pictures, frame);
+for (size_t count = live.advance({}); count > 0; count = live.advance({})) {
+    live.record();
+}
+```
+
 `advance(samples, true)` ends the stream: the last results read silence past its end, and the samples after them start another from zero state. `reset_state()` leaves a stream where it is and starts another.
 
 Settings that do not fit the graph are refused with the reason. A context you write that is too short is not, and its numbers are then wrong without a message. Compare once with a run over the whole signal. Some models cannot be cut at all: one that attends to its whole input, or averages over it, needs all of it. A model that carries state takes no context, since the state would go through the same samples twice.
@@ -332,6 +353,30 @@ Give it the whole prompt first and then one token at a time, with the place of e
 ```cpp
 step.carry(1, 1);
 step.carry(2, 2);
+```
+
+**A stream as an operation.** With `stream` in its settings, an operation takes the next part each time and answers with the results that completes:
+
+```cpp
+ContainerInferenceOperation watch(InferenceConfig {
+    .model_path = "actions.pt2",
+    .stream = InferenceGraph::Stream { .hop_size = 4, .after = 16, .axis = 1 } });
+
+watch.submit(camera);
+if (const auto seen = watch.collect()) {
+    const auto* which = seen->facets.get<StreamedResults>();
+}
+```
+
+`collect` gives nothing for a part that completed no result. `StreamedResults` says which results an answer has. `watch.stream(1, settings)` makes a fed input a stream as well, and `end_stream()` lets the next run end it. An empty `InferenceGraph::Stream {}` has the settings worked out from the layers.
+
+An `Earshot` drops what a slow consumer has no time for, which a stream hears as a cut. `keep_all()` joins it instead, and the consumer gets all it missed in one part. A conversion ahead of the model is a stage like any other:
+
+```cpp
+auto hears = std::make_shared<ComputationPipeline<std::vector<Kakshya::DataVariant>, Eigen::MatrixXd>>();
+hears->add_operation(to_its_rate).add_operation(voice_activity);
+earshot->keep_all();
+earshot->hook(hears, [](const auto& result) { });
 ```
 
 With a cache every token takes as long as the last. The model gives a score for every word it knows, and your program picks the next one.

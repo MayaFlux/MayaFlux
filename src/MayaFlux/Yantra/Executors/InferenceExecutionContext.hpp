@@ -165,12 +165,13 @@ public:
     [[nodiscard]] MAYAFLUX_API size_t advance(std::span<const float> samples, bool flush_tail = false);
 
     /**
-     * @brief As above, for samples in a tensor of one channel, such as the sound another model gives.
+     * @brief As above, for samples in a tensor, such as the sound another model gives or the picture of a frame.
      *
      * Those a context on the same kind of queue left on the device are taken where they are, as set() takes a tensor.
      *
-     * @param samples The samples. Null or an empty tensor is as none.
-     * @throws std::invalid_argument When the tensor has more than one channel or cannot be read.
+     * @param samples The samples, in the shape of the input with any length along its stream. Axes of 1 may be missing.
+     *        Null or an empty tensor is as none.
+     * @throws std::invalid_argument When the tensor has another shape or cannot be read.
      * @throws std::runtime_error When the device work that writes it failed.
      */
     template <std::same_as<Tensor> Given>
@@ -179,8 +180,28 @@ public:
         return advance_by(samples, flush_tail);
     }
 
+    /**
+     * @brief Take the next samples of one of several streams, without working out what they complete.
+     *
+     * For a graph with more than one. Append what has arrived to each, and then ask advance() for the results:
+     * @code
+     * context.append(sound, samples);
+     * context.append(pictures, pixels.tensor(frame, layout));
+     * while (context.advance({}) > 0) {
+     *     context.record();
+     * }
+     * @endcode
+     *
+     * @param input An input the graph declares a stream.
+     * @param samples As for advance.
+     * @throws std::invalid_argument When the input is no stream, or the samples are not whole ones of it.
+     * @throws std::logic_error As advance.
+     */
+    MAYAFLUX_API void append(InferenceGraph::Value input, std::span<const float> samples);
+    MAYAFLUX_API void append(InferenceGraph::Value input, const Tensor& samples);
+
     /** @brief Index in the stream of the first result that advance has not given yet. 0 once the stream has ended. */
-    [[nodiscard]] uint64_t next_result() const noexcept { return m_heard.next; }
+    [[nodiscard]] uint64_t next_result() const noexcept { return m_come.next; }
 
     /**
      * @brief Make room for an input that other work on this recording writes, in place of set().
@@ -344,25 +365,35 @@ private:
         std::shared_ptr<RecordedWork> work;
     };
 
-    /** How far a stream has come. Its samples are on the device from first to on_device, and those after that still in fresh. */
+    /**
+     * How far one stream has come. Its samples are on the device from first to on_device, and those after that still in
+     * fresh. A sample is outer runs of inner floats, which lie apart in the input where outer is not 1. On the device they
+     * lie as they do there, [outer, room, inner], and in fresh one sample after another.
+     */
     struct Heard {
+        size_t input {};
+        InferenceGraph::Stream settings;
+        uint64_t outer { 1 };
+        uint64_t inner { 1 };
         std::vector<float> fresh;
-        /** Entries of fresh that are on the device already. */
+        /** Floats of fresh that are on the device already. */
         size_t fresh_from {};
         /** Index in the stream of the first sample a result still reads. */
         uint64_t first {};
         uint64_t on_device {};
         uint64_t received {};
+        /** Samples its buffer has room for. */
+        uint64_t room {};
+
+        [[nodiscard]] uint64_t floats() const noexcept { return outer * inner; }
+    };
+
+    /** How far the results of all streams have come. */
+    struct Come {
         uint64_t next {};
         bool ending { false };
         /** The one before has ended, and its state is still there. */
         bool follows_another { false };
-    };
-
-    /** The buffer of a stream's samples: how many it has room for, and which of its two it is. */
-    struct HeardRoom {
-        uint64_t room {};
-        bool turned { false };
     };
 
     /** A state whose size varies, and where every state lies when a run begins. */
@@ -399,20 +430,27 @@ private:
     /** @brief Upload the values of an input. */
     void give(size_t input, std::vector<uint64_t> shape, std::span<const float> values);
     [[nodiscard]] MAYAFLUX_API size_t advance_by(const Tensor& samples, bool flush_tail);
+    [[nodiscard]] Heard& heard_as(InferenceGraph::Value input);
+    void take_samples(Heard& heard, std::span<const float> samples);
+    void take_samples(Heard& heard, const Tensor& samples);
+    /** @brief Forget every sample and result, and keep the buffers. */
+    void forget_streams();
     /** @brief Refuse a part that cannot come now, and start another stream where one has ended. */
     void begin_part(bool has_samples);
     /** @brief Set what the next run reads of the samples there are, and answer how many results it gives. */
     [[nodiscard]] size_t next_part(bool flush_tail);
-    /** @brief Say how many samples the input of the stream is, and that of its results those from lead on are asked for. */
-    void cut_stream(uint64_t samples, uint64_t lead, uint64_t count);
+    /** @brief Say how many samples the input of each stream is, and that of its results those from lead on are asked for. */
+    void cut_stream(std::span<const uint64_t> samples, uint64_t lead, uint64_t count);
     /** @brief Give the input the samples from first up to last. */
-    void give_heard(int64_t first, int64_t last);
+    void give_heard(Heard& heard, int64_t first, int64_t last);
     /** @brief Put the samples before this one on the device. */
-    void put_heard(uint64_t until);
+    void put_heard(Heard& heard, uint64_t until);
     /** @brief Make the device buffer hold every sample from the first that is read up to this one. */
-    void ensure_heard(uint64_t until);
+    void ensure_heard(Heard& heard, uint64_t until);
     /** @brief Call use(index, address, count) for each run of samples that lie together on the device. */
-    void for_each_heard(uint64_t from, uint64_t until, const std::function<void(uint64_t, uint64_t, uint32_t)>& use) const;
+    void for_each_heard(const Heard& heard, uint64_t from, uint64_t until, const std::function<void(uint64_t, uint64_t, uint64_t)>& use) const;
+    /** @brief Where the samples of a stream lie, by its place among the streams. */
+    [[nodiscard]] size_t stream_binding(const Heard& heard) const { return static_cast<size_t>(&heard - m_heard.data()); }
     /** @brief What writes a tensor that can be read where it lies, this context then being behind it. Null for any other. */
     [[nodiscard]] std::shared_ptr<RecordedWork> held_here(const Tensor& values, std::string_view what);
     void refuse_past(InferenceGraph::Value value, uint64_t first, uint64_t count) const;
@@ -454,8 +492,8 @@ private:
     std::vector<uint32_t> m_planned_numbers;
     std::vector<uint64_t> m_planned_lengths;
     std::optional<InferencePlan> m_plan;
-    Heard m_heard;
-    HeardRoom m_stream;
+    std::vector<Heard> m_heard;
+    Come m_come;
     std::shared_ptr<RecordedWork> m_last;
     std::shared_ptr<RecordedWork> m_run;
     std::shared_ptr<RecordedWork> m_outstanding;

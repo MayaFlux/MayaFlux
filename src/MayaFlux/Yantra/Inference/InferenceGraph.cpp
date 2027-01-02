@@ -1405,56 +1405,101 @@ InferenceGraph::Number InferenceGraph::number() { return { m_numbers++ }; }
 
 void InferenceGraph::stream(Value input, Stream settings)
 {
+    const StreamedInput::Along one { .input = input, .settings = settings };
+    stream(std::span(&one, 1));
+}
+
+void InferenceGraph::stream(std::span<const StreamedInput::Along> inputs)
+{
     const auto refuse = [](const std::string& why) { TensorKernels::detail::refuse(std::format("InferenceGraph: a stream {}", why)); };
 
-    const auto at = std::ranges::find(m_inputs, input.index, &Value::index);
-    if (at == m_inputs.end()) {
-        refuse(std::format("is an input, and value {} is not", input.index));
-    }
     if (m_streamed) {
         refuse("is declared already");
     }
-    const uint64_t window = uint64_t { settings.before } + settings.after;
-    if (settings.hop_size == 0 || settings.max_results == 0 || window == 0) {
-        refuse("needs a hop_size, a max_results, and samples before or after");
+    if (inputs.empty()) {
+        refuse("is an input, and none is named");
     }
     const bool carries = m_states.size() > m_fresh.size();
-    if (carries && settings.context > 0) {
-        refuse("with context runs results again, and the state this graph carries would go through them twice");
-    }
-    if (!m_fresh.empty() && settings.context == 0) {
-        refuse("without context needs its state carried, and this graph starts some from zero on every run");
-    }
+    std::vector<StreamedInput::Along> named(inputs.begin(), inputs.end());
+    std::vector<size_t> positions;
+    size_t whole_inputs = 0;
+    for (auto& [input, settings] : named) {
+        const auto at = std::ranges::find(m_inputs, input.index, &Value::index);
+        if (at == m_inputs.end()) {
+            refuse(std::format("is an input, and value {} is not", input.index));
+        }
+        const auto position = static_cast<size_t>(at - m_inputs.begin());
+        if (std::ranges::contains(positions, position)) {
+            refuse(std::format("is named once, and input {} is twice", position));
+        }
+        positions.push_back(position);
+        const uint64_t window = uint64_t { settings.before } + settings.after;
+        if (settings.hop_size == 0 || settings.max_results == 0 || window == 0) {
+            refuse("needs a hop_size, a max_results, and samples before or after");
+        }
+        if (carries && settings.context > 0) {
+            refuse("with context runs results again, and the state this graph carries would go through them twice");
+        }
+        if (!m_fresh.empty() && settings.context == 0) {
+            refuse("without context needs its state carried, and this graph starts some from zero on every run");
+        }
+        if (settings.context != named.front().settings.context) {
+            refuse("has one context for all its inputs, as it is counted in results");
+        }
 
-    const auto position = static_cast<size_t>(at - m_inputs.begin());
-    const Shape& declared = m_input_specs[position].shape;
-    const auto open = std::ranges::find(declared, 0U);
-    if (std::ranges::count_if(declared, [](uint64_t extent) { return extent != 1; }) > 1) {
-        refuse(std::format("has one channel, and the input is {}", text(declared)));
-    }
-    if (open == declared.end()) {
-        if (settings.context > 0 || TensorKernels::detail::element_count(declared) != window) {
+        const Shape& declared = m_input_specs[position].shape;
+        const auto open = std::ranges::find(declared, 0U);
+        const auto several = [](uint64_t extent) { return extent != 1; };
+        if (std::ranges::count(declared, 0U) > 1) {
+            refuse(std::format("varies in length alone, and the input is {}", text(declared)));
+        }
+        if (open != declared.end()) {
+            const auto axis = static_cast<uint32_t>(open - declared.begin());
+            if (settings.axis.value_or(axis) != axis) {
+                refuse(std::format("goes along the axis whose length is free, and axis {} of {} is not", *settings.axis, text(declared)));
+            }
+            settings.axis = axis;
+            continue;
+        }
+        if (!settings.axis) {
+            if (std::ranges::count_if(declared, several) > 1) {
+                refuse(std::format("over an input of the fixed shape {} has to say which axis it goes along", text(declared)));
+            }
+            settings.axis = static_cast<uint32_t>(std::ranges::find_if(declared, several) - declared.begin()) % static_cast<uint32_t>(declared.size());
+        }
+        if (*settings.axis >= declared.size() || settings.context > 0 || declared[*settings.axis] != window) {
             refuse(std::format("over an input of the fixed shape {} has no context and reads all of it for each result", text(declared)));
         }
-        settings.max_results = 1;
-        m_streamed = StreamedInput { .input = input, .settings = settings, .cuts = {}, .results = {} };
+        ++whole_inputs;
+    }
+    if (whole_inputs > 0) {
+        if (whole_inputs != named.size()) {
+            refuse("is over inputs that all leave their length free or that are all of a fixed shape");
+        }
+        std::ranges::for_each(named, [](auto& along) { along.settings.max_results = 1; });
+        StreamedInput streamed { .input = named.front().input, .settings = named.front().settings, .beside = { named.begin() + 1, named.end() }, .cuts = {}, .results = {} };
         if (const auto whole = this->plan(m_input_specs, std::vector<uint32_t>(m_numbers, 1U))) {
             for (const auto& list : { m_outputs, m_kept }) {
                 for (const Value value : list) {
-                    m_streamed->results.push_back({ .value = value, .axis = 0, .shape = whole->values[value.index].shape });
+                    streamed.results.push_back({ .value = value, .axis = 0, .shape = whole->values[value.index].shape });
                 }
             }
         }
+        m_streamed = std::move(streamed);
         return;
     }
 
+    const Stream settings = named.front().settings;
     const uint64_t results = 2 * uint64_t { settings.context } + 1;
     const std::vector<uint32_t> ones(m_numbers, 1U);
     const auto plan_for = [&](uint64_t count) {
         auto specs = m_input_specs;
-        auto shape = declared;
-        shape[static_cast<size_t>(open - declared.begin())] = window + (count - 1) * settings.hop_size;
-        specs[position] = spec_of(std::move(shape), {});
+        for (size_t i = 0; i < named.size(); ++i) {
+            const Stream& along = named[i].settings;
+            auto shape = m_input_specs[positions[i]].shape;
+            shape[*along.axis] = uint64_t { along.before } + along.after + (count - 1) * along.hop_size;
+            specs[positions[i]] = spec_of(std::move(shape), {});
+        }
         auto plan = this->plan(specs, ones);
         if (!plan) {
             refuse(std::format("does not run over {} results: {}", count, plan.error()));
@@ -1496,7 +1541,7 @@ void InferenceGraph::stream(Value input, Stream settings)
         refuse("gives results as it goes on, and nothing this graph gives grows with its input");
     }
 
-    StreamedInput streamed { .input = input, .settings = settings, .cuts = {}, .results = {} };
+    StreamedInput streamed { .input = named.front().input, .settings = settings, .beside = { named.begin() + 1, named.end() }, .cuts = {}, .results = {} };
     if (settings.context > 0) {
         std::map<uint32_t, Value> left;
         for (const auto& [value, grows] : growing) {

@@ -435,8 +435,8 @@ std::expected<InferenceGraph::Stream, std::string> InferenceGraph::stream_settin
     const auto position = static_cast<size_t>(at - m_inputs.begin());
     const Shape& declared = m_input_specs[position].shape;
     const auto open = std::ranges::find(declared, 0U);
-    if (open == declared.end() || std::ranges::count_if(declared, [](uint64_t extent) { return extent != 1; }) != 1) {
-        return refuse(std::format("the input is {}, and a stream is one channel of any length", TensorKernels::detail::shape_text(declared)));
+    if (std::ranges::count(declared, 0U) != 1) {
+        return refuse(std::format("the input is {}, and a stream leaves its length free and nothing else", TensorKernels::detail::shape_text(declared)));
     }
 
     std::string why;

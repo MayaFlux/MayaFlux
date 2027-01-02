@@ -18,6 +18,7 @@ struct Description<::MayaFlux::Yantra::InferenceGraph::Stream> {
             Member<&::MayaFlux::Yantra::InferenceGraph::Stream::after> { "after" },
             Member<&::MayaFlux::Yantra::InferenceGraph::Stream::context> { "context" },
             Member<&::MayaFlux::Yantra::InferenceGraph::Stream::max_results> { "max_results" },
+            Member<&::MayaFlux::Yantra::InferenceGraph::Stream::axis> { "axis" },
         };
     }
 };

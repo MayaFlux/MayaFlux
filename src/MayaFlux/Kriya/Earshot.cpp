@@ -1,6 +1,5 @@
 #include "Earshot.hpp"
 
-#include <deque>
 
 #include "MayaFlux/Buffers/AudioBuffer.hpp"
 #include "MayaFlux/Buffers/BufferManager.hpp"
@@ -58,6 +57,8 @@ struct Earshot::State {
     std::shared_ptr<const std::vector<EarshotCut>> cuts;
     uint64_t lost { 0 };
     uint64_t dropped { 0 };
+    /** Cuts whose consumers are given everything. */
+    std::vector<size_t> keeping;
     uint32_t channel { 0 };
     bool stopped { false };
 };
@@ -89,6 +90,13 @@ namespace {
             }
         }
         return group;
+    }
+
+    /** Whether what was heard at one place begins where the other ends. */
+    bool follows_on(const Kakshya::RegionGroup& before, const Kakshya::RegionGroup& after)
+    {
+        return !before.regions.empty() && !after.regions.empty()
+            && before.regions.back().end_coordinates.front() + 1 == after.regions.front().start_coordinates.front();
     }
 
     std::shared_ptr<Kakshya::DynamicSoundStream> stream_of(const std::vector<std::vector<double>>& channels, uint32_t rate)
@@ -584,6 +592,17 @@ bool Earshot::is_listening() const
     return m_started && !m_stopped;
 }
 
+void Earshot::keep_all(size_t cut)
+{
+    if (m_started) {
+        error<std::logic_error>(Journal::Component::Kriya, Journal::Context::Configuration,
+            std::source_location::current(), "Earshot: say what a cut keeps before start");
+    }
+    if (!std::ranges::contains(m_state->keeping, cut)) {
+        m_state->keeping.push_back(cut);
+    }
+}
+
 uint64_t Earshot::dropped() const
 {
     return m_state->dropped;
@@ -647,11 +666,24 @@ void Earshot::deliver(State& state, const Delivery& heard, bool spans, size_t cu
         if (consumer.spans != spans || consumer.cut != cut) {
             continue;
         }
-        if (consumer.backlog.size() >= k_backlog) {
-            static_cast<void>(consumer.backlog.pop());
+        const bool keeps = std::ranges::contains(state.keeping, cut);
+        if (keeps && !consumer.backlog.empty() && follows_on(*consumer.backlog.back().where, *heard.where)
+            && consumer.backlog.back().channels->size() == heard.channels->size()) {
+            auto& last = consumer.backlog.back();
+            auto channels = std::make_shared<std::vector<std::vector<double>>>(*last.channels);
+            for (size_t channel = 0; channel < channels->size(); ++channel) {
+                (*channels)[channel].insert((*channels)[channel].end(), (*heard.channels)[channel].begin(), (*heard.channels)[channel].end());
+            }
+            auto where = std::make_shared<Kakshya::RegionGroup>(*last.where);
+            std::ranges::for_each(heard.where->regions, [&](const Kakshya::Region& region) { where->add_region(region); });
+            last = Delivery { .channels = channels, .where = where, .stream = stream_of(*channels, state.rate), .from = heard.from };
+            continue;
+        }
+        if (!keeps && consumer.backlog.size() >= k_backlog) {
+            consumer.backlog.pop_front();
             ++state.dropped;
         }
-        static_cast<void>(consumer.backlog.push(heard));
+        consumer.backlog.push_back(heard);
     }
 }
 
@@ -720,7 +752,8 @@ Vruta::GraphicsRoutine Earshot::attend(std::shared_ptr<State> state)
                 consumer.running = false;
             }
             if (!state->stopped && !consumer.running && !consumer.backlog.empty()) {
-                const auto next = *consumer.backlog.pop();
+                const auto next = std::move(consumer.backlog.front());
+                consumer.backlog.pop_front();
                 consumer.running = consumer.begin(next);
                 if (!consumer.running) {
                     ++state->dropped;

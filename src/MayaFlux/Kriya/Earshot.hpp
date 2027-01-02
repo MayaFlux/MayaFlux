@@ -10,6 +10,8 @@
 #include "MayaFlux/Transitive/Memory/RingBuffer.hpp"
 #include "MayaFlux/Transitive/Parallel/AsyncGroup.hpp"
 
+#include <deque>
+
 namespace MayaFlux::Buffers {
 class AudioBuffer;
 class BufferManager;
@@ -35,7 +37,7 @@ struct EarshotHook {
     size_t cut {}; ///< The cut it is given.
     bool spans {}; ///< It is given whole spans and not deliveries.
     bool running {}; ///< It has not finished the last it was given.
-    size_t waiting {}; ///< Deliveries that wait for it, k_backlog at most.
+    size_t waiting {}; ///< Deliveries that wait for it, k_backlog at most unless its cut keeps all.
 };
 
 /** @brief Where an Earshot is. */
@@ -82,7 +84,8 @@ struct RunningEarshot {
  * the result and the regions, or the result, the regions and the stream.
  *
  * A hooked consumer has one run in flight. What arrives meanwhile waits in order,
- * k_backlog deliveries at most, after which the oldest are dropped and counted. A
+ * k_backlog deliveries at most, after which the oldest are dropped and counted, or
+ * all of it with keep_all(). A
  * SubmittableConsumer and a DispatchableConsumer run on the frame; a
  * BlockingConsumer and a matrix chain run on another thread through std::async,
  * and a tensor they leave on the device is complete when the handler gets it.
@@ -116,7 +119,7 @@ public:
     /** @brief What was heard as a stream, and where it was heard. */
     using HeardFunction = std::function<void(const std::shared_ptr<Kakshya::DynamicSoundStream>&, const Kakshya::RegionGroup&)>;
 
-    /** @brief Deliveries a busy consumer holds before the oldest is dropped. */
+    /** @brief Deliveries a busy consumer holds before the oldest is dropped, where its cut does not keep all. */
     static constexpr size_t k_backlog = 8;
 
     /** @brief Listen to an input channel. The listener is registered by start() and let go by stop(). */
@@ -233,6 +236,17 @@ public:
     }
 
     /**
+     * @brief Drop nothing that waits for the consumers of a cut.
+     *
+     * For what carries something from one delivery to the next, such as a model over a stream, where a gap would be
+     * heard as a cut. Waiting deliveries that follow on from each other are joined, so a consumer that fell behind is
+     * given all it missed in one longer part, with a region in heard_regions for each. Any others, such as
+     * windows that overlap, wait one by one. What a consumer itself refuses is still counted as dropped. One that
+     * is slower than the sound for good waits for more and more.
+     */
+    void keep_all(size_t cut = 0);
+
+    /**
      * @brief Give every delivery of a cut as a stream, on the frame and without waiting on anything.
      */
     void on_heard(HeardFunction handler, size_t cut = 0);
@@ -314,7 +328,7 @@ private:
     struct Consumer {
         std::function<bool(const Delivery&)> begin;
         std::function<bool()> finish;
-        Memory::FixedQueue<Delivery, std::bit_ceil(k_backlog + 1)> backlog {};
+        std::deque<Delivery> backlog {};
         size_t cut { 0 };
         bool running { false };
         bool spans { false };

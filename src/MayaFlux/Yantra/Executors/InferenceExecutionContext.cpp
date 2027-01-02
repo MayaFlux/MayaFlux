@@ -610,6 +610,13 @@ InferenceExecutionContext::InferenceExecutionContext(
     }
     upload_weights(weights);
     m_graph.release_values();
+    if (const auto& streamed = m_graph.streamed()) {
+        for (const auto& [input, settings] : streamed->every()) {
+            const size_t index = input_index(input);
+            const auto& shape = m_graph.input_specs()[index].shape;
+            m_heard.push_back({ .input = index, .settings = settings, .outer = product(shape, 0, *settings.axis), .inner = product(shape, *settings.axis + 1, shape.size()) });
+        }
+    }
 
     for (size_t i = 0; i < m_graph.states().size(); ++i) {
         const auto& shape = m_graph.states()[i];
@@ -727,8 +734,8 @@ size_t InferenceExecutionContext::input_index(InferenceGraph::Value input) const
 
 void InferenceExecutionContext::refuse_streamed(size_t input) const
 {
-    if (m_graph.streamed() && m_graph.streamed()->input.index == m_graph.inputs()[input].index) {
-        fail<std::invalid_argument>(std::source_location::current(), "input {} is a stream, whose samples are given to advance", input);
+    if (std::ranges::contains(m_heard, input, &Heard::input)) {
+        fail<std::invalid_argument>(std::source_location::current(), "input {} is a stream, whose samples are given to advance or append", input);
     }
 }
 
@@ -752,14 +759,15 @@ void InferenceExecutionContext::give(size_t input, std::vector<uint64_t> shape, 
     m_given[input] = Given { .spec = floats_of(std::move(shape)), .device_address = std::nullopt, .hold = nullptr, .work = nullptr };
 }
 
-void InferenceExecutionContext::cut_stream(uint64_t samples, uint64_t lead, uint64_t count)
+void InferenceExecutionContext::cut_stream(std::span<const uint64_t> samples, uint64_t lead, uint64_t count)
 {
-    const auto& streamed = *m_graph.streamed();
-    const size_t index = input_index(streamed.input);
-    auto shape = m_graph.input_specs()[index].shape;
-    std::ranges::replace(shape, uint64_t { 0 }, samples);
-    m_given[index] = Given { .spec = floats_of(std::move(shape)), .device_address = std::nullopt, .hold = nullptr, .work = nullptr };
-    for (const auto& cut : streamed.cuts) {
+    for (size_t i = 0; i < m_heard.size(); ++i) {
+        const size_t index = m_heard[i].input;
+        auto shape = m_graph.input_specs()[index].shape;
+        shape[*m_heard[i].settings.axis] = samples[i];
+        m_given[index] = Given { .spec = floats_of(std::move(shape)), .device_address = std::nullopt, .hold = nullptr, .work = nullptr };
+    }
+    for (const auto& cut : m_graph.streamed()->cuts) {
         set(cut.first, static_cast<uint32_t>(lead * cut.size));
         set(cut.count, static_cast<uint32_t>(count * cut.size));
     }
@@ -769,90 +777,126 @@ void InferenceExecutionContext::cut_stream(uint64_t samples, uint64_t lead, uint
  * Sample s of the stream lies at s modulo the size of the buffer, so samples stay where they are until others take
  * their place. A larger buffer takes over what is still read.
  */
-void InferenceExecutionContext::ensure_heard(uint64_t until)
+void InferenceExecutionContext::ensure_heard(Heard& heard, uint64_t until)
 {
-    const uint64_t needed = until - std::min(m_heard.first, until);
-    if (needed <= m_stream.room) {
+    const uint64_t needed = until - std::min(heard.first, until);
+    if (needed <= heard.room) {
         return;
     }
-    const size_t before = m_stream.turned ? 1 : 0;
-    const uint64_t had = m_stream.room;
-    m_stream.room = std::max<uint64_t>(needed, had + had / 2);
-    m_stream.turned = !m_stream.turned;
-    const size_t now = m_stream.turned ? 1 : 0;
-    ensure_shared_buffer(StreamSet, now, m_stream.room, k_float, BufferUsageHint::COMPUTE);
+    const size_t binding = stream_binding(heard);
+    const uint64_t had = heard.room;
+    const auto hold = shared_hold(StreamSet, binding);
+    const uint64_t before = shared_buffer_address(StreamSet, binding);
+    heard.room = std::max<uint64_t>(needed, had + had / 2);
+    renew_shared_buffer(StreamSet, binding, heard.room * heard.floats(), k_float, BufferUsageHint::COMPUTE);
+    const uint64_t now = shared_buffer_address(StreamSet, binding);
     std::vector<DependencyStage> moves;
-    for (uint64_t at = m_heard.first; at < m_heard.on_device;) {
-        const uint64_t run = std::min({ m_heard.on_device - at, had - at % had, m_stream.room - at % m_stream.room });
-        const auto count = narrow(run);
-        moves.push_back(map_stage(shared_buffer_address(StreamSet, before) + bytes(at % had),
-            shared_buffer_address(StreamSet, now) + bytes(at % m_stream.room), 1, count, count, count));
+    for (uint64_t at = heard.first; at < heard.on_device;) {
+        const uint64_t run = std::min({ heard.on_device - at, had - at % had, heard.room - at % heard.room });
+        moves.push_back(map_stage(before + bytes(at % had * heard.inner), now + bytes(at % heard.room * heard.inner),
+            narrow(heard.outer), narrow(run * heard.inner), narrow(had * heard.inner), narrow(heard.room * heard.inner)));
         moves.back().concurrent = moves.size() > 1;
         at += run;
     }
     if (!moves.empty()) {
-        record_piece([&](GpuDispatchRecorder::Piece&) { record_stages(moves); });
+        record_piece([&](GpuDispatchRecorder::Piece& piece) {
+            record_stages(moves);
+            piece.release_after([hold] { });
+        });
     }
 }
 
-void InferenceExecutionContext::for_each_heard(uint64_t from, uint64_t until, const std::function<void(uint64_t, uint64_t, uint32_t)>& use) const
+void InferenceExecutionContext::for_each_heard(const Heard& heard, uint64_t from, uint64_t until, const std::function<void(uint64_t, uint64_t, uint64_t)>& use) const
 {
     for (uint64_t at = from; at < until;) {
-        const uint64_t run = std::min(until - at, m_stream.room - at % m_stream.room);
-        use(at, shared_buffer_address(StreamSet, m_stream.turned ? 1 : 0) + bytes(at % m_stream.room), narrow(run));
+        const uint64_t run = std::min(until - at, heard.room - at % heard.room);
+        use(at, shared_buffer_address(StreamSet, stream_binding(heard)) + bytes(at % heard.room * heard.inner), run);
         at += run;
     }
 }
 
 /** What no result reads any more is left out. */
-void InferenceExecutionContext::put_heard(uint64_t until)
+void InferenceExecutionContext::put_heard(Heard& heard, uint64_t until)
 {
-    if (until <= m_heard.on_device) {
+    if (until <= heard.on_device) {
         return;
     }
-    const uint64_t from = std::max(m_heard.on_device, std::min(m_heard.first, until));
-    const size_t skipped = static_cast<size_t>(from - m_heard.on_device);
-    const size_t taken = static_cast<size_t>(until - m_heard.on_device);
-    const auto fresh = std::span(m_heard.fresh).subspan(m_heard.fresh_from);
-    m_heard.on_device = from;
-    ensure_heard(until);
-    if (until > from) {
+    const uint64_t from = std::max(heard.on_device, std::min(heard.first, until));
+    const size_t skipped = static_cast<size_t>((from - heard.on_device) * heard.floats());
+    const size_t taken = static_cast<size_t>((until - heard.on_device) * heard.floats());
+    const auto fresh = std::span(heard.fresh).subspan(heard.fresh_from);
+    heard.on_device = from;
+    ensure_heard(heard, until);
+    if (until > from && heard.outer == 1) {
         record_piece([&](GpuDispatchRecorder::Piece&) {
             for (uint64_t at = from; at < until;) {
-                const uint64_t run = std::min(until - at, m_stream.room - at % m_stream.room);
-                upload_shared_part(StreamSet, m_stream.turned ? 1 : 0, bytes(at % m_stream.room),
-                    std::as_bytes(fresh.subspan(skipped + static_cast<size_t>(at - from), static_cast<size_t>(run))));
+                const uint64_t run = std::min(until - at, heard.room - at % heard.room);
+                upload_shared_part(StreamSet, stream_binding(heard), bytes(at % heard.room * heard.inner),
+                    std::as_bytes(fresh.subspan(skipped + static_cast<size_t>((at - from) * heard.inner), static_cast<size_t>(run * heard.inner))));
                 at += run;
             }
         });
+    } else if (until > from) {
+        const uint64_t count = until - from;
+        std::vector<float> laid(count * heard.floats());
+        for (uint64_t sample = 0; sample < count; ++sample) {
+            for (uint64_t lane = 0; lane < heard.outer; ++lane) {
+                const auto values = fresh.subspan(skipped + static_cast<size_t>((sample * heard.outer + lane) * heard.inner), static_cast<size_t>(heard.inner));
+                std::ranges::copy(values, laid.begin() + static_cast<std::ptrdiff_t>((lane * count + sample) * heard.inner));
+            }
+        }
+        const size_t staged = m_heard.size() + stream_binding(heard);
+        ensure_shared_buffer(StreamSet, staged, laid.size(), k_float, BufferUsageHint::COMPUTE);
+        record_piece([&](GpuDispatchRecorder::Piece&) {
+            upload_shared_part(StreamSet, staged, 0, std::as_bytes(std::span(laid)));
+            std::vector<DependencyStage> copies;
+            for_each_heard(heard, from, until, [&](uint64_t at, uint64_t address, uint64_t run) {
+                copies.push_back(map_stage(shared_buffer_address(StreamSet, staged) + bytes((at - from) * heard.inner), address,
+                    narrow(heard.outer), narrow(run * heard.inner), narrow(count * heard.inner), narrow(heard.room * heard.inner)));
+                copies.back().concurrent = copies.size() > 1;
+            });
+            record_stages(copies);
+        });
     }
-    m_heard.on_device = until;
-    m_heard.fresh_from += taken;
-    if (m_heard.fresh_from >= m_heard.fresh.size() / 2) {
-        m_heard.fresh.erase(m_heard.fresh.begin(), m_heard.fresh.begin() + static_cast<std::ptrdiff_t>(m_heard.fresh_from));
-        m_heard.fresh_from = 0;
+    heard.on_device = until;
+    heard.fresh_from += taken;
+    if (heard.fresh_from >= heard.fresh.size() / 2) {
+        heard.fresh.erase(heard.fresh.begin(), heard.fresh.begin() + static_cast<std::ptrdiff_t>(heard.fresh_from));
+        heard.fresh_from = 0;
     }
 }
 
 /** The input is the samples from first up to last, and zeros where there are none. */
-void InferenceExecutionContext::give_heard(int64_t first, int64_t last)
+void InferenceExecutionContext::give_heard(Heard& heard, int64_t first, int64_t last)
 {
-    const size_t index = input_index(m_graph.streamed()->input);
+    const size_t index = heard.input;
     const auto from = static_cast<uint64_t>(std::max<int64_t>(first, 0));
-    const uint64_t until = std::min(static_cast<uint64_t>(std::max<int64_t>(last, 0)), m_heard.received);
-    put_heard(until);
-    make_room(InputSet, index, static_cast<uint64_t>(last - first), BufferUsageHint::COMPUTE);
+    const uint64_t until = std::min(static_cast<uint64_t>(std::max<int64_t>(last, 0)), heard.received);
+    const auto length = static_cast<uint64_t>(last - first);
+    put_heard(heard, until);
+    make_room(InputSet, index, length * heard.floats(), BufferUsageHint::COMPUTE);
     record_piece([&](GpuDispatchRecorder::Piece&) {
         if (first < 0 || last > static_cast<int64_t>(until)) {
             fill_shared(InputSet, index, 0);
         }
         std::vector<DependencyStage> copies;
-        for_each_heard(from, until, [&](uint64_t at, uint64_t address, uint32_t count) {
-            copies.push_back(map_stage(address, shared_buffer_address(InputSet, index) + bytes(static_cast<uint64_t>(static_cast<int64_t>(at) - first)), 1, count, count, count));
+        for_each_heard(heard, from, until, [&](uint64_t at, uint64_t address, uint64_t run) {
+            copies.push_back(map_stage(address, shared_buffer_address(InputSet, index) + bytes(static_cast<uint64_t>(static_cast<int64_t>(at) - first) * heard.inner),
+                narrow(heard.outer), narrow(run * heard.inner), narrow(heard.room * heard.inner), narrow(length * heard.inner)));
             copies.back().concurrent = copies.size() > 1;
         });
         record_stages(copies);
     });
+}
+
+void InferenceExecutionContext::forget_streams()
+{
+    m_come = {};
+    for (auto& heard : m_heard) {
+        heard.fresh.clear();
+        heard.fresh_from = 0;
+        heard.first = heard.on_device = heard.received = 0;
+    }
 }
 
 void InferenceExecutionContext::begin_part(bool has_samples)
@@ -861,102 +905,169 @@ void InferenceExecutionContext::begin_part(bool has_samples)
     if (!m_graph.streamed()) {
         fail<std::logic_error>(std::source_location::current(), "no input of the graph is a stream; declare one with InferenceGraph::stream");
     }
-    if (has_samples && m_heard.ending) {
+    if (has_samples && m_come.ending) {
         fail<std::logic_error>(std::source_location::current(), "the stream is ending; run its last results or call reset_state before adding samples");
     }
-    if (m_heard.follows_another) {
+    if (m_come.follows_another) {
         reset_state();
     }
+}
+
+InferenceExecutionContext::Heard& InferenceExecutionContext::heard_as(InferenceGraph::Value input)
+{
+    const size_t index = input_index(input);
+    const auto heard = std::ranges::find(m_heard, index, &Heard::input);
+    if (heard == m_heard.end()) {
+        fail<std::invalid_argument>(std::source_location::current(), "input {} is not a stream; give it with set", index);
+    }
+    return *heard;
+}
+
+void InferenceExecutionContext::take_samples(Heard& heard, std::span<const float> samples)
+{
+    if (samples.size() % heard.floats() != 0) {
+        fail<std::invalid_argument>(std::source_location::current(), "{} values are no whole samples of a stream that has {} in each", samples.size(), heard.floats());
+    }
+    const uint64_t count = samples.size() / heard.floats();
+    if (heard.outer == 1) {
+        heard.fresh.insert(heard.fresh.end(), samples.begin(), samples.end());
+    } else {
+        for (uint64_t sample = 0; sample < count; ++sample) {
+            for (uint64_t lane = 0; lane < heard.outer; ++lane) {
+                const auto values = samples.subspan(static_cast<size_t>((lane * count + sample) * heard.inner), static_cast<size_t>(heard.inner));
+                heard.fresh.insert(heard.fresh.end(), values.begin(), values.end());
+            }
+        }
+    }
+    heard.received += count;
 }
 
 size_t InferenceExecutionContext::advance(std::span<const float> samples, bool flush_tail)
 {
     begin_part(!samples.empty());
-    m_heard.fresh.insert(m_heard.fresh.end(), samples.begin(), samples.end());
-    m_heard.received += samples.size();
+    take_samples(m_heard.front(), samples);
     return next_part(flush_tail);
 }
 
 size_t InferenceExecutionContext::advance_by(const Tensor& samples, bool flush_tail)
 {
-    if (!samples || samples->get_total_elements() == 0) {
-        return advance(std::span<const float> {}, flush_tail);
+    const bool none = !samples || samples->get_total_elements() == 0;
+    begin_part(!none);
+    if (!none) {
+        take_samples(m_heard.front(), samples);
     }
-    begin_part(true);
-    if (std::ranges::count_if(samples->spec().shape, [](uint64_t extent) { return extent != 1; }) > 1) {
-        fail<std::invalid_argument>(std::source_location::current(), "a stream has one channel and was given {}", TensorKernels::detail::shape_text(samples->spec().shape));
+    return next_part(flush_tail);
+}
+
+void InferenceExecutionContext::append(InferenceGraph::Value input, std::span<const float> samples)
+{
+    begin_part(!samples.empty());
+    take_samples(heard_as(input), samples);
+}
+
+void InferenceExecutionContext::append(InferenceGraph::Value input, const Tensor& samples)
+{
+    const bool none = !samples || samples->get_total_elements() == 0;
+    begin_part(!none);
+    auto& heard = heard_as(input);
+    if (!none) {
+        take_samples(heard, samples);
+    }
+}
+
+void InferenceExecutionContext::take_samples(Heard& heard, const Tensor& samples)
+{
+    const uint64_t count = samples->get_total_elements() / heard.floats();
+    auto wanted = m_graph.input_specs()[heard.input].shape;
+    wanted[*heard.settings.axis] = count;
+    const auto several = std::views::filter([](uint64_t extent) { return extent != 1; });
+    if (!std::ranges::equal(samples->spec().shape | several, wanted | several)) {
+        fail<std::invalid_argument>(std::source_location::current(), "a stream of {} along axis {} was given {}",
+            TensorKernels::detail::shape_text(m_graph.input_specs()[heard.input].shape), *heard.settings.axis, TensorKernels::detail::shape_text(samples->spec().shape));
     }
     const bool here = is_uploaded(*samples) || held_here(samples, "the stream");
     if (!here) {
         const auto view = samples->view();
-        const std::string why = view ? with_float32(*view, [&](std::span<const float> values) {
-            m_heard.fresh.insert(m_heard.fresh.end(), values.begin(), values.end());
-            m_heard.received += values.size();
-        })
+        const std::string why = view ? with_float32(*view, [&](std::span<const float> values) { take_samples(heard, values); })
                                      : std::string { "holds nothing that can be read" };
         if (!why.empty()) {
             fail<std::invalid_argument>(std::source_location::current(), "the tensor {}", why);
         }
-        return next_part(flush_tail);
+        return;
     }
 
-    put_heard(m_heard.received);
-    const uint64_t begin = m_heard.received;
-    const uint64_t until = begin + samples->get_total_elements();
-    const uint64_t from = std::max(begin, std::min(m_heard.first, until));
-    m_heard.on_device = from;
-    ensure_heard(until);
+    put_heard(heard, heard.received);
+    const uint64_t begin = heard.received;
+    const uint64_t until = begin + count;
+    const uint64_t from = std::max(begin, std::min(heard.first, until));
+    heard.on_device = from;
+    ensure_heard(heard, until);
     record_piece([&](GpuDispatchRecorder::Piece& piece) {
         std::vector<DependencyStage> copies;
-        for_each_heard(from, until, [&](uint64_t at, uint64_t address, uint32_t count) {
-            copies.push_back(map_stage(samples->device_address() + bytes(at - begin), address, 1, count, count, count));
+        for_each_heard(heard, from, until, [&](uint64_t at, uint64_t address, uint64_t run) {
+            copies.push_back(map_stage(samples->device_address() + bytes((at - begin) * heard.inner), address,
+                narrow(heard.outer), narrow(run * heard.inner), narrow(count * heard.inner), narrow(heard.room * heard.inner)));
             copies.back().concurrent = copies.size() > 1;
         });
         record_stages(copies);
         piece.release_after([hold = samples->device_hold()] { });
     });
-    m_heard.received = until;
-    m_heard.on_device = until;
-    return next_part(flush_tail);
+    heard.received = until;
+    heard.on_device = until;
 }
 
 size_t InferenceExecutionContext::next_part(bool flush_tail)
 {
-    m_heard.ending = m_heard.ending || (flush_tail && m_heard.received > 0);
+    const bool any = std::ranges::any_of(m_heard, [](const Heard& heard) { return heard.received > 0; });
+    m_come.ending = m_come.ending || (flush_tail && any);
 
-    const auto& settings = m_graph.streamed()->settings;
-    const uint64_t hop = settings.hop_size;
-    const uint64_t context = settings.context;
-    const uint64_t received = m_heard.received;
-    const auto complete = [&](uint64_t ahead) {
-        const uint64_t reach = settings.after + ahead * hop;
-        return received >= reach && received > 0 ? (received - reach) / hop + 1 : 0;
+    const uint64_t context = m_heard.front().settings.context;
+    const auto complete = [](const Heard& heard, uint64_t ahead) {
+        const uint64_t hop = heard.settings.hop_size;
+        const uint64_t reach = heard.settings.after + ahead * hop;
+        return heard.received >= reach && heard.received > 0 ? (heard.received - reach) / hop + 1 : 0;
     };
-    const uint64_t total = std::max<uint64_t>({ received / hop, complete(0), 1 });
-    const uint64_t available = m_heard.ending ? total : complete(context);
-    const uint64_t next = m_heard.next;
-    const uint64_t count = available > next ? std::min<uint64_t>(available - next, settings.max_results) : 0;
+    uint64_t total = 1;
+    uint64_t available = std::numeric_limits<uint64_t>::max();
+    uint64_t most = available;
+    for (const auto& heard : m_heard) {
+        total = std::max({ total, heard.received / heard.settings.hop_size, complete(heard, 0) });
+        available = std::min(available, complete(heard, context));
+        most = std::min<uint64_t>(most, heard.settings.max_results);
+    }
+    available = m_come.ending ? total : available;
+    const uint64_t next = m_come.next;
+    const uint64_t count = available > next ? std::min<uint64_t>(available - next, most) : 0;
 
     if (count > 0) {
         const uint64_t begin = next > context ? next - context : 0;
-        const uint64_t end = m_heard.ending ? std::min(next + count + context, total) : next + count + context;
-        const int64_t first = static_cast<int64_t>(begin * hop) - static_cast<int64_t>(settings.before);
-        int64_t last = static_cast<int64_t>((end - 1) * hop + settings.after);
-        if (m_heard.ending && context > 0 && end == total) {
-            last = std::max(last, static_cast<int64_t>(received));
+        const uint64_t end = m_come.ending ? std::min(next + count + context, total) : next + count + context;
+        std::vector<uint64_t> lengths;
+        for (auto& heard : m_heard) {
+            const uint64_t hop = heard.settings.hop_size;
+            const int64_t first = static_cast<int64_t>(begin * hop) - static_cast<int64_t>(heard.settings.before);
+            int64_t last = static_cast<int64_t>((end - 1) * hop + heard.settings.after);
+            if (m_come.ending && context > 0 && end == total && m_heard.size() == 1) {
+                last = std::max(last, static_cast<int64_t>(heard.received));
+            }
+            give_heard(heard, first, last);
+            lengths.push_back(static_cast<uint64_t>(last - first));
         }
-        give_heard(first, last);
-        cut_stream(static_cast<uint64_t>(last - first), next - begin, count);
-        m_heard.next += count;
+        cut_stream(lengths, next - begin, count);
+        m_come.next += count;
     }
 
-    if (m_heard.ending && m_heard.next >= total) {
-        m_heard = Heard { .follows_another = true };
+    if (m_come.ending && m_come.next >= total) {
+        forget_streams();
+        m_come.follows_another = true;
         return static_cast<size_t>(count);
     }
-    const uint64_t begin = m_heard.next > context ? m_heard.next - context : 0;
-    const uint64_t needed = begin * hop > settings.before ? begin * hop - settings.before : 0;
-    m_heard.first = std::max(m_heard.first, std::min(needed, received));
+    const uint64_t begin = m_come.next > context ? m_come.next - context : 0;
+    for (auto& heard : m_heard) {
+        const uint64_t at = begin * heard.settings.hop_size;
+        const uint64_t needed = at > heard.settings.before ? at - heard.settings.before : 0;
+        heard.first = std::max(heard.first, std::min(needed, heard.received));
+    }
     return static_cast<size_t>(count);
 }
 
@@ -1301,9 +1412,12 @@ void InferenceExecutionContext::plan_run()
 void InferenceExecutionContext::prepare()
 {
     refuse_outstanding();
-    if (const auto& streamed = m_graph.streamed(); streamed && !m_given[input_index(streamed->input)]) {
-        const uint64_t samples = uint64_t { streamed->settings.before } + streamed->settings.after;
-        make_room(InputSet, input_index(streamed->input), samples, BufferUsageHint::COMPUTE);
+    if (!m_heard.empty() && !m_given[m_heard.front().input]) {
+        std::vector<uint64_t> samples;
+        for (const auto& heard : m_heard) {
+            samples.push_back(uint64_t { heard.settings.before } + heard.settings.after);
+            make_room(InputSet, heard.input, samples.back() * heard.floats(), BufferUsageHint::COMPUTE);
+        }
         cut_stream(samples, 0, 1);
     }
     plan_run();
@@ -1454,7 +1568,7 @@ void InferenceExecutionContext::discard()
 
 void InferenceExecutionContext::reset_state()
 {
-    m_heard = {};
+    forget_streams();
     if (!m_graph.states().empty()) {
         record_piece([this](GpuDispatchRecorder::Piece&) {
             zero_states();

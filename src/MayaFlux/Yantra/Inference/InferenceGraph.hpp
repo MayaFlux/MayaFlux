@@ -142,7 +142,9 @@ public:
      * @struct Stream
      * @brief How a model is run over a signal that arrives in parts.
      *
-     * Result r stands at sample r * hop_size. What a model carries in its states needs no context.
+     * A sample is one entry along an axis of the input, with all the input has beside it: a number, a value for each
+     * of several sensors, a row of features, or a picture. Result r stands at sample r * hop_size. What a model
+     * carries in its states needs no context.
      */
     struct Stream {
         /** Samples from one result to the next. Where settings are read from a file, 0 has them worked out. */
@@ -155,13 +157,15 @@ public:
         uint32_t context {};
         /** Most results one run gives. The memory of a run grows with it. */
         uint32_t max_results { 512 };
+        /** Axis of the input the samples follow each other along. Found where one extent is free, or only one is not 1. */
+        std::optional<uint32_t> axis {};
 
         bool operator==(const Stream&) const = default;
     };
 
     /**
      * @struct StreamedInput
-     * @brief The input that is a stream, and the numbers that cut what a run gives to the results asked for.
+     * @brief The inputs that are streams, and the numbers that cut what a run gives to the results asked for.
      */
     struct StreamedInput {
         /**
@@ -187,11 +191,28 @@ public:
             std::vector<uint64_t> shape;
         };
 
+        /** @brief One input that is a stream. Its settings name the axis. */
+        struct Along {
+            Value input;
+            Stream settings;
+        };
+
+        /** The first of them, and its settings. */
         Value input;
         Stream settings;
+        /** The others, whose samples arrive beside those of the first. */
+        std::vector<Along> beside;
         std::vector<Cut> cuts;
         /** One for each output and kept value that grows with the input, as outputs() and kept() name them. */
         std::vector<Result> results;
+
+        /** @brief Every input that is a stream, the first ahead. */
+        [[nodiscard]] std::vector<Along> every() const
+        {
+            std::vector<Along> out { { .input = input, .settings = settings } };
+            out.insert(out.end(), beside.begin(), beside.end());
+            return out;
+        }
     };
 
     /**
@@ -381,7 +402,7 @@ public:
      * one run over the whole signal does. A model that attends to all of its input, or averages
      * over it, has no context that is long enough.
      *
-     * @param input An input of one channel. One that leaves its length free runs over as many results
+     * @param input An input of a fixed shape but for one extent at most. One that leaves its length free runs over as many results
      *        as there are, and one of a fixed length over one result at a time.
      * @param settings What a result reads. Numbers the graph has already are taken as 1 to find how the outputs grow.
      * @throws std::invalid_argument When the settings do not describe the graph, with the reason: an output does not
@@ -389,6 +410,17 @@ public:
      *         from zero on every run and there is none.
      */
     void stream(Value input, Stream settings);
+
+    /**
+     * @brief Declare that several inputs are streams, such as sound and the pictures that go with it.
+     *
+     * Result r stands at sample r * hop_size of each, by its own hop, so they may come at different paces and in
+     * parts of different sizes. InferenceExecutionContext::append takes the next samples of each, and a result is there
+     * once every input has what it reads.
+     *
+     * @throws std::invalid_argument As above, and when an input is named twice or the contexts differ.
+     */
+    void stream(std::span<const StreamedInput::Along> inputs);
 
     /**
      * @brief As above, with the settings worked out from the layers. See stream_settings.
@@ -404,7 +436,7 @@ public:
      * attention, a normalisation, sum or transform along the signal, or a layer that reads it backwards. Nothing
      * can be said of a Custom step that reads the signal.
      *
-     * @param input An input of one channel that leaves its length free.
+     * @param input An input that leaves its length free, and nothing else.
      * @return The settings, with the default max_results, or the first step that prevents them and the reason.
      */
     [[nodiscard]] std::expected<Stream, std::string> stream_settings(Value input) const;
