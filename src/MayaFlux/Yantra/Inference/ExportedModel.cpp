@@ -3444,6 +3444,7 @@ namespace {
                 throw Unsupported("it works along an axis of which there are as many as the values say");
             }
             const auto count = counts.begin()->second;
+            const size_t before = m_model.graph.steps().size();
             with(true);
             try {
                 (this->*handler)(node, arguments);
@@ -3452,7 +3453,13 @@ namespace {
                 throw;
             }
             with(false);
-            m_held.at(node.results.at(0)).count = count;
+            Held& out = m_held.at(node.results.at(0));
+            out.count = count;
+            const auto rows = out.known || out.shape.empty() ? std::nullopt : own_axis(out, 0);
+            const auto& steps = m_model.graph.steps();
+            if (rows && std::any_of(steps.begin() + static_cast<std::ptrdiff_t>(before), steps.end(), [&](const InferenceGraph::Step& step) { return step.result.index == out.value.index; })) {
+                m_model.graph.limit(out.value, count->value, narrow(*rows));
+            }
         }
 
         /** What lies past the count made one number. */

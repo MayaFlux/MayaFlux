@@ -21,6 +21,7 @@ namespace {
         ScratchSet,
         OwnSet,
         StreamSet,
+        GroupsSet
     };
 
     constexpr auto k_float = GpuBufferBinding::ElementType::FLOAT32;
@@ -93,6 +94,31 @@ namespace {
                 more = more || next[step] < stages.size();
             }
         }
+    }
+
+    /**
+     * How many workgroups a step takes, in numbers the device multiplies with a count. Nothing for a step whose kernel
+     * does not go along that axis last, which then runs over all there is room for.
+     */
+    [[nodiscard]] std::optional<GroupsPC> groups_by_count(const InferenceGraph::Step& step, const std::vector<DependencyStage>& stages, const Shape& result)
+    {
+        if (stages.size() != 1 || !stages.front().explicit_groups) {
+            return std::nullopt;
+        }
+        const size_t axis = step.limit->axis;
+        const auto& groups = *stages.front().explicit_groups;
+        if (std::holds_alternative<Linear>(step.layer)) {
+            return axis + 1 == result.size() ? std::optional(GroupsPC { .per_row = 1, .local = tile_extent, .rows = groups[1] }) : std::nullopt;
+        }
+        const bool in_order = std::visit([]<typename Layer>(const Layer&) {
+            return std::same_as<Layer, Map> || std::same_as<Layer, Add> || std::same_as<Layer, Combine> || std::same_as<Layer, Slice> || std::same_as<Layer, Gather>
+                || std::same_as<Layer, Permute> || std::same_as<Layer, Pad> || std::same_as<Layer, Reduce> || std::same_as<Layer, Conv1d>;
+        },
+            step.layer);
+        if (!in_order || product(result, 0, axis) != 1 || groups != TensorKernels::detail::group_grid(product(result, 0, result.size()), element_workgroup)) {
+            return std::nullopt;
+        }
+        return GroupsPC { .per_row = narrow(product(result, axis + 1, result.size())), .local = element_workgroup, .rows = 0 };
     }
 
     /** The stages of one step, given where everything it reads and writes lies. */
@@ -1090,6 +1116,9 @@ void InferenceExecutionContext::ensure_memory()
     for (const auto& list : { m_graph.outputs(), m_graph.kept() }) {
         std::ranges::for_each(list, own);
     }
+    if (const auto limited = std::ranges::count_if(m_graph.steps(), [](const InferenceGraph::Step& step) { return step.limit.has_value(); }); limited > 0) {
+        ensure_shared_buffer(GroupsSet, 0, 3 * static_cast<size_t>(limited), GpuBufferBinding::ElementType::UINT32, BufferUsageHint::COMPUTE);
+    }
 }
 
 size_t InferenceExecutionContext::state_binding(size_t state) const
@@ -1173,39 +1202,72 @@ void InferenceExecutionContext::prepare()
     plan_run();
 }
 
+std::vector<DependencyStage> InferenceExecutionContext::stages_of(uint32_t index) const
+{
+    const auto& step = m_graph.steps()[index];
+    const auto& planned = m_plan->steps[index];
+    std::vector<DependencyStage> stages;
+    StepStages make { .out = stages, .inputs = {}, .from = {}, .weights = {}, .states = {}, .numbers = {},
+        .result = m_plan->values[step.result.index], .to = value_address(step.result.index),
+        .work = planned.work ? shared_buffer_address(ScratchSet, 0) + bytes(*planned.work) : 0,
+        .copies_input = planned.copies_input };
+    for (const auto value : step.from) {
+        make.inputs.push_back(m_plan->values[value.index]);
+        make.from.push_back(value_address(value.index));
+    }
+    for (const auto weight : step.weights) {
+        make.weights.push_back(weight_address(weight.index));
+    }
+    for (const auto state : step.states) {
+        make.states.push_back(shared_buffer_address(StateSet, state_binding(state.index)));
+    }
+    for (const auto number : step.numbers) {
+        make.numbers.push_back(m_planned_numbers[number.index]);
+    }
+    std::visit(make, step.layer);
+    return stages;
+}
+
+/** The workgroups of every step that a count limits are worked out at once, ahead of the first group that needs them. */
 void InferenceExecutionContext::record()
 {
     plan_run();
-    std::vector<DependencyStage> stages;
-    std::vector<std::vector<DependencyStage>> group;
-    for (size_t at = 0; at < m_plan->order.size(); ++at) {
-        const uint32_t i = m_plan->order[at];
-        if (at > 0 && m_plan->steps[m_plan->order[at - 1]].group != m_plan->steps[i].group) {
-            run_together(group, stages);
-            group.clear();
-        }
+    const auto& order = m_plan->order;
+    std::vector<std::vector<DependencyStage>> made;
+    made.reserve(order.size());
+    std::map<uint32_t, std::vector<DependencyStage>> counted;
+    uint32_t limited = 0;
+    for (const uint32_t i : order) {
+        auto& stages = made.emplace_back(stages_of(i));
         const auto& step = m_graph.steps()[i];
-        const auto& planned = m_plan->steps[i];
-        StepStages make { .out = group.emplace_back(), .inputs = {}, .from = {}, .weights = {}, .states = {}, .numbers = {},
-            .result = m_plan->values[step.result.index], .to = value_address(step.result.index),
-            .work = planned.work ? shared_buffer_address(ScratchSet, 0) + bytes(*planned.work) : 0,
-            .copies_input = planned.copies_input };
-        for (const auto value : step.from) {
-            make.inputs.push_back(m_plan->values[value.index]);
-            make.from.push_back(value_address(value.index));
+        if (!step.limit) {
+            continue;
         }
-        for (const auto weight : step.weights) {
-            make.weights.push_back(weight_address(weight.index));
+        if (auto groups = groups_by_count(step, stages, m_plan->values[step.result.index].shape)) {
+            const size_t offset = size_t { 3 } * sizeof(uint32_t) * limited++;
+            groups->count = value_address(step.limit->count.index);
+            groups->most_rows = narrow(m_plan->values[step.result.index].shape[step.limit->axis]);
+            groups->dst = shared_buffer_address(GroupsSet, 0) + offset;
+            auto& before = counted[step.limit->count.index];
+            before.push_back(groups_stage(*groups));
+            before.back().concurrent = before.size() > 1;
+            stages.front().indirect_groups = IndirectGroupsSource { .set = GroupsSet, .binding = 0, .offset_bytes = static_cast<uint32_t>(offset) };
         }
-        for (const auto state : step.states) {
-            make.states.push_back(shared_buffer_address(StateSet, state_binding(state.index)));
-        }
-        for (const auto number : step.numbers) {
-            make.numbers.push_back(m_planned_numbers[number.index]);
-        }
-        std::visit(make, step.layer);
     }
-    run_together(group, stages);
+
+    std::vector<DependencyStage> stages;
+    for (size_t begin = 0, end = 0; begin < order.size(); begin = end) {
+        std::vector<std::vector<DependencyStage>> group;
+        std::vector<std::vector<DependencyStage>> groups_ahead;
+        for (; end < order.size() && m_plan->steps[order[end]].group == m_plan->steps[order[begin]].group; ++end) {
+            if (const auto& limit = m_graph.steps()[order[end]].limit; limit && counted.contains(limit->count.index)) {
+                groups_ahead.push_back(std::move(counted.extract(limit->count.index).mapped()));
+            }
+            group.push_back(std::move(made[end]));
+        }
+        run_together(groups_ahead, stages);
+        run_together(group, stages);
+    }
     record_piece([&](GpuDispatchRecorder::Piece& piece) {
         for (const auto state : m_graph.fresh_states()) {
             fill_shared(StateSet, state.index, std::bit_cast<uint32_t>(m_graph.state_starts()[state.index]));

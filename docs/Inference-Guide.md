@@ -507,6 +507,20 @@ A `Custom` step reads any numbers you name, in `call.numbers`.
 
 ---
 
+### As many as a count says
+
+A value with room for the most there can be often holds little, such as the points found in a frame. `limit` lets a step compute only as many entries as a number on the device says, with nothing read back:
+
+```cpp
+const auto found = graph.add(nn::Reduce { .axis = 0 }, { mask });
+const auto described = graph.add(nn::Linear { .in = 256, .out = 64 }, { points }, { weight, bias });
+graph.limit(described, found, 1);
+```
+
+What lies past the count then holds anything, so cut it off or fill it before something reads it. A `Linear` saves work along its last axis, and functions of each element and the layers that copy along their first. Any other step runs over all there is room for. An exported model does this by itself for [what a mask picks](#what-can-run).
+
+---
+
 ### Blocks, and weights you prepare yourself
 
 A graph is made by ordinary code, so a repeated block is a function. This is a pre-norm transformer block over `[channels, positions]`:

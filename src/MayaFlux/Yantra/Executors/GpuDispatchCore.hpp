@@ -28,8 +28,7 @@ struct GpuChannelResult {
  * @struct IndirectGroupsSource
  * @brief Location of GPU-resident workgroup counts for a DependencyStage.
  *
- * Names a shared buffer of the dispatching context, allocated with
- * BufferUsageHint::INDIRECT, that holds {x, y, z} as three uint32 values at
+ * Names a shared buffer of the dispatching context that holds {x, y, z} as three uint32 values at
  * offset_bytes. An earlier stage of the same call writes it, so the dispatch
  * size never reaches the host.
  */

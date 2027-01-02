@@ -236,12 +236,19 @@ public:
      * @brief One layer with what it reads and the value it gives.
      */
     struct Step {
+        /** @brief Along which axis of the result there are only so many, and the value of one number that says how many. */
+        struct Limit {
+            Value count;
+            uint32_t axis {};
+        };
+
         Layer layer;
         std::vector<Value> from;
         std::vector<Weight> weights;
         std::vector<State> states;
         std::vector<Number> numbers;
         Value result;
+        std::optional<Limit> limit {};
     };
 
     /**
@@ -402,6 +409,23 @@ public:
     {
         return add(std::move(layer), std::move(from), {}, {}, std::vector<Number>(numbers));
     }
+
+    /**
+     * @brief Compute only as many of a value's entries as a count made on the device says.
+     *
+     * For values that have room for the most there can be, such as the points a model finds in a frame, of which
+     * there are often few. The entries past the count then hold anything, so nothing may read them: cut them
+     * off, or fill them by a Combine with Positions.
+     *
+     * It saves work where the kernel goes along that axis last: the first axis, past any of 1, of a Map, Combine,
+     * Add, Slice, Gather, Permute, Pad, Reduce or Conv1d, and the last axis of a Linear. Any other step runs over all.
+     *
+     * @param of What a step gives.
+     * @param count A value of one number, made before that step. One that is no whole number is rounded up.
+     * @param axis Axis of the value the entries lie along.
+     * @throws std::invalid_argument When no step gives the value, or the count is made after it.
+     */
+    void limit(Value of, Value count, uint32_t axis = 0);
 
     /** @brief Give a value memory of its own, so that it can be read after a run or taken by something else on the device. */
     void keep(Value value);

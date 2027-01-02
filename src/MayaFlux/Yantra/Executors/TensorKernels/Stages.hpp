@@ -1241,6 +1241,15 @@ namespace detail {
 }
 
 /**
+ * @brief One nn_groups dispatch: the workgroups of a later stage, whose indirect_groups they are, from a count on the device.
+ * @param pc Device addresses of the count, a float, and of three uint32, and how a row is made of invocations.
+ */
+[[nodiscard]] inline DependencyStage groups_stage(const GroupsPC& pc)
+{
+    return detail::make_stage(groups_shader, 1, pc, 1);
+}
+
+/**
  * @brief One dispatch of a kernel written as a ShaderSpec, for a step or a stage of a program's own.
  *
  * @code

@@ -1,0 +1,41 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+
+layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer CountRef {
+    float v[];
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 4) writeonly buffer GroupsRef {
+    uint v[];
+};
+
+layout(push_constant) uniform PC {
+    CountRef count;
+    GroupsRef dst;
+    uint per_row;
+    uint local;
+    uint rows;
+    uint most_rows;
+} pc;
+
+const uint MOST_ON_AN_AXIS = 32768u;
+
+/**
+ * @brief The workgroups of an indirect dispatch over as many rows as a number on the device says.
+ *
+ * A row is per_row invocations and a workgroup has local of them. With rows, that many workgroups
+ * lie along y whatever the count is. Without, they go along x and then y as group_grid lays them
+ * out. A count below 0 or that is no number is none, and one past most_rows is most_rows.
+ */
+void main()
+{
+    const float count = pc.count.v[0];
+    const uint there = count > 0.0 ? min(uint(ceil(min(count, 4.0e9))), pc.most_rows) : 0u;
+    const uint groups = (there * pc.per_row + pc.local - 1u) / pc.local;
+    const uint columns = pc.rows != 0u ? groups : min(groups, MOST_ON_AN_AXIS);
+    pc.dst.v[0] = columns;
+    pc.dst.v[1] = pc.rows != 0u ? pc.rows : (groups + max(columns, 1u) - 1u) / max(columns, 1u);
+    pc.dst.v[2] = 1u;
+}

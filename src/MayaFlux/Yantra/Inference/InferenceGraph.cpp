@@ -1013,6 +1013,16 @@ namespace {
         return std::holds_alternative<Reshape>(step.layer) || plan.places[step.result.index].home == Home::Weight;
     }
 
+    /** What a step reads, the count that limits it among them. */
+    [[nodiscard]] std::vector<InferenceGraph::Value> read_by(const InferenceGraph::Step& step)
+    {
+        auto read = step.from;
+        if (step.limit) {
+            read.push_back(step.limit->count);
+        }
+        return read;
+    }
+
     [[nodiscard]] std::vector<uint32_t> counted_from_zero(size_t count)
     {
         std::vector<uint32_t> out(count);
@@ -1032,7 +1042,7 @@ namespace {
         std::map<uint32_t, std::vector<uint32_t>> readers;
         for (uint32_t i = 0; i < steps.size(); ++i) {
             const auto& step = steps[i];
-            for (const auto value : step.from) {
+            for (const auto value : read_by(step)) {
                 if (const auto made = maker.find(value.index); made != maker.end()) {
                     after[i].push_back(made->second);
                 }
@@ -1049,7 +1059,7 @@ namespace {
             }
             maker[step.result.index] = i;
             if (!is_view(step, plan)) {
-                for (const auto value : step.from) {
+                for (const auto value : read_by(step)) {
                     readers[plan.places[value.index].root].push_back(i);
                 }
             }
@@ -1112,7 +1122,7 @@ namespace {
         for (size_t i = 0; i < steps.size(); ++i) {
             plan.steps[i].group = groups[i];
             last[root_of(steps[i].result)] = std::max(last[root_of(steps[i].result)], groups[i]);
-            for (const auto value : steps[i].from) {
+            for (const auto value : read_by(steps[i])) {
                 last[root_of(value)] = std::max(last[root_of(value)], groups[i]);
             }
         }
@@ -1129,7 +1139,7 @@ namespace {
             std::map<uint32_t, uint32_t> readers;
             for (const uint32_t i : together) {
                 std::vector<uint32_t> read;
-                for (const auto value : steps[i].from) {
+                for (const auto value : read_by(steps[i])) {
                     const uint32_t root = root_of(value);
                     if (shapes.places[root].home == Home::Scratch && last[root] == group && std::ranges::find(ending, root) == ending.end()) {
                         ending.push_back(root);
@@ -1420,6 +1430,20 @@ InferenceGraph::Value InferenceGraph::add(
     return result;
 }
 
+void InferenceGraph::limit(Value of, Value count, uint32_t axis)
+{
+    const auto step = std::ranges::find(m_steps, of.index, [](const Step& made) { return made.result.index; });
+    if (step == m_steps.end()) {
+        TensorKernels::detail::refuse(std::format("InferenceGraph: value {} is no step's result, so there is nothing to compute less of", of.index));
+    }
+    const bool before = std::ranges::contains(m_inputs, count.index, &Value::index)
+        || std::any_of(m_steps.begin(), step, [&](const Step& made) { return made.result.index == count.index; });
+    if (!before) {
+        TensorKernels::detail::refuse(std::format("InferenceGraph: the count, value {}, is not made before the value {} it limits", count.index, of.index));
+    }
+    step->limit = Step::Limit { .count = count, .axis = axis };
+}
+
 void InferenceGraph::release_values()
 {
     for (auto& weight : m_weights) {
@@ -1449,7 +1473,7 @@ void InferenceGraph::drop_unread()
             continue;
         }
         stays[i] = 1;
-        for (const Value value : step.from) {
+        for (const Value value : read_by(step)) {
             read.at(value.index) = 1;
         }
         for (const Weight weight : step.weights) {
@@ -1607,6 +1631,10 @@ std::expected<InferencePlan, std::string> InferenceGraph::plan(std::span<const T
         }
         if (const std::string why = diagnose_value(shaped->spec); !why.empty()) {
             return refuse_step(why);
+        }
+        if (step.limit && (plan.values[step.limit->count.index].element_count() != 1 || step.limit->axis >= shaped->spec.rank())) {
+            return refuse_step(std::format("is limited along axis {} of {} by a value of {}, and a count is one number",
+                step.limit->axis, text(shaped->spec.shape), text(plan.values[step.limit->count.index].shape)));
         }
         plan.values[step.result.index] = std::move(shaped->spec);
         work[i] = shaped->work;

@@ -403,6 +403,7 @@ private:
     /** @brief What writes a tensor that can be read where it lies, this context then being behind it. Null for any other. */
     [[nodiscard]] std::shared_ptr<RecordedWork> held_here(const Tensor& values, std::string_view what);
     void refuse_past(InferenceGraph::Value value, uint64_t first, uint64_t count) const;
+    [[nodiscard]] std::vector<DependencyStage> stages_of(uint32_t step) const;
     /** @brief Plan and make room for the inputs that were set. */
     void plan_run();
 

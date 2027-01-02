@@ -22,6 +22,7 @@ inline constexpr uint32_t lstm_workgroup = 512;
 /** @brief Most workgroups the stages put on one axis; a larger dispatch continues along y. */
 inline constexpr uint32_t max_groups_per_axis = 32768;
 
+inline constexpr const char* groups_shader = "nn_groups.comp.spv";
 inline constexpr const char* frame_audio_shader = "nn_frame_audio.comp.spv";
 inline constexpr const char* conv1d_shader = "nn_conv1d.comp.spv";
 inline constexpr const char* magnitude_shader = "nn_magnitude.comp.spv";
@@ -661,6 +662,16 @@ struct LookupPC {
     uint32_t reserved;
 };
 
+/** @brief Push constants of nn_groups. */
+struct GroupsPC {
+    uint64_t count;
+    uint64_t dst;
+    uint32_t per_row;
+    uint32_t local;
+    uint32_t rows;
+    uint32_t most_rows;
+};
+
 /** @brief Push constants of nn_positions. */
 struct PositionsPC {
     uint64_t dst;
@@ -711,6 +722,7 @@ struct StridedPairPC {
 static_assert(sizeof(StridedMapPC) == 48);
 static_assert(sizeof(StridedPairPC) == 80);
 static_assert(sizeof(CombinePC) == 88);
+static_assert(sizeof(GroupsPC) == 32);
 static_assert(sizeof(PositionsPC) == 16);
 static_assert(sizeof(LookupPC) == 40);
 static_assert(sizeof(PadPC) == 48);
