@@ -317,8 +317,8 @@ public:
      * @param config Segmentation settings.
      * @throws std::invalid_argument When diagnose refuses the config, or the weights are refused by the network.
      */
-    explicit SpeechSegmenter(const Kakshya::TensorSet& vad_weights, SpeechSegmenterConfig config = {})
-        : m_vad(vad_weights, vad_settings(config))
+    explicit SpeechSegmenter(Kakshya::TensorSet vad_weights, SpeechSegmenterConfig config = {})
+        : m_vad(std::move(vad_weights), vad_settings(config))
     {
         if (const std::string reason = diagnose(config); !reason.empty()) {
             error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,

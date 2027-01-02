@@ -219,15 +219,15 @@ public:
     }
 
     /**
-     * @brief Construct from the weights of both networks.
+     * @brief Construct from the weights of both networks. Give sets that are not needed again with std::move.
      * @param vad_weights Tensors of Silero VAD at 16 kHz, as in silero_vad_16k.safetensors.
      * @param phoneme_weights Tensors of the HuBERT phoneme network, as in hubert_base_phoneme_en.safetensors.
      * @param config Extraction settings.
      * @throws std::invalid_argument When diagnose refuses the config, or either weight set is refused by its network.
      */
-    PhonemeExtractor(const Kakshya::TensorSet& vad_weights, const Kakshya::TensorSet& phoneme_weights, PhonemeExtractorConfig config = {})
-        : m_speech(vad_weights, speech_segmenter_config(config))
-        , m_phonemes(phoneme_weights, phoneme_settings(config))
+    PhonemeExtractor(Kakshya::TensorSet vad_weights, Kakshya::TensorSet phoneme_weights, PhonemeExtractorConfig config = {})
+        : m_speech(std::move(vad_weights), speech_segmenter_config(config))
+        , m_phonemes(std::move(phoneme_weights), phoneme_settings(config))
     {
         if (const std::string reason = diagnose(config); !reason.empty()) {
             error<std::invalid_argument>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,

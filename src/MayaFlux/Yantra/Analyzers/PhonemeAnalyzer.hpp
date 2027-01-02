@@ -257,14 +257,24 @@ public:
 
     /**
      * @brief Construct from the network weights.
+     *
+     * The analyzer holds them until the network is on the device, which its first analysis puts it on. Give a set
+     * that is not needed again with std::move, or one that others use as a shared pointer, and it is not copied.
+     *
      * @param weights The tensors of the network, as in hubert_base_phoneme_en.safetensors.
      * @param config Analysis settings.
      * @throws std::invalid_argument When diagnose refuses the config, or the weights are missing a tensor or one has the wrong shape.
      */
-    explicit PhonemeAnalyzer(const Kakshya::TensorSet& weights, PhonemeAnalyzerConfig config = {})
+    explicit PhonemeAnalyzer(Kakshya::TensorSet weights, PhonemeAnalyzerConfig config = {})
+        : PhonemeAnalyzer(std::make_shared<const Kakshya::TensorSet>(std::move(weights)), std::move(config))
+    {
+    }
+
+    /** @brief As above, for weights that are shared. */
+    explicit PhonemeAnalyzer(std::shared_ptr<const Kakshya::TensorSet> weights, PhonemeAnalyzerConfig config = {})
     {
         this->require(diagnose(config), "PhonemeAnalyzer");
-        this->adopt(weights, "PhonemeAnalyzer");
+        this->adopt(std::move(weights), "PhonemeAnalyzer");
         this->set_config(std::move(config));
     }
 

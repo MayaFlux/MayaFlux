@@ -882,6 +882,8 @@ AudioSpeechSegmenter voices(*weights, config);
 auto speech = voices.extract_data(samples_at_16k);
 ```
 
+An operation holds the weights it is given until its model is on the device, which the first use puts it on. Pass a large set with `std::move` when nothing else needs it, and it is never copied. `PhonemeAnalyzer` also takes a `std::shared_ptr<const TensorSet>` that several share.
+
 `SpeechSettings` holds the thresholds, minimum run and silence, padding and maximum run of the speech scan, all in samples. Padding, threshold and `min_silence` are what tighten or loosen the edges.
 
 `PhonemeExtractor` selects with `config.method` (`ALL`, `VOWELS` or `CONSONANTS`). Phoneme ranges are estimates: the model emits a phoneme on one frame, so a range runs from one recognised phoneme to the next. The boundary between two phonemes was measured against forced alignments at a median error of about 12 ms, and the range of a phoneme the model missed is absorbed by its neighbours. `config.gate` trims vowel ranges to the stretches where the waveform is periodic, which drops bursts and hiss that the boundaries let in. It is off by default, applies to the audio and region outputs, and does not remove voiced consonants such as m or n.

@@ -142,11 +142,11 @@ public:
      * @param config Analysis settings.
      * @throws std::invalid_argument When diagnose refuses the config, or the weights are missing a tensor or one has the wrong shape.
      */
-    explicit VadAnalyzer(const Kakshya::TensorSet& weights, VadAnalyzerConfig config = {})
+    explicit VadAnalyzer(Kakshya::TensorSet weights, VadAnalyzerConfig config = {})
     {
         this->require(diagnose(config), "VadAnalyzer");
         refuse_stream(config);
-        run_silero(weights);
+        run_silero(std::move(weights));
         this->set_config(std::move(config));
     }
 
@@ -389,11 +389,11 @@ private:
         });
     }
 
-    void run_silero(const Kakshya::TensorSet& weights)
+    void run_silero(Kakshya::TensorSet weights)
     {
         this->require(SileroVadModel::diagnose(weights), "VadAnalyzer");
         const auto& graph = SileroVadModel::graph();
-        run({ .name = "VadAnalyzer", .graph = graph, .weights = weights, .values = { graph.outputs().front(), graph.kept().front() }, .width = 1 });
+        run({ .name = "VadAnalyzer", .graph = graph, .weights = std::move(weights), .values = { graph.outputs().front(), graph.kept().front() }, .width = 1 });
     }
 
     void load_model(const VadAnalyzerConfig& config)

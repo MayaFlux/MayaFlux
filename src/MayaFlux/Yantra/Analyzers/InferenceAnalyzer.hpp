@@ -83,18 +83,24 @@ protected:
     }
 
     /**
-     * @brief Check the weights against the network and keep a copy of them.
-     * @throws std::invalid_argument When the network refuses the set.
+     * @brief Check the weights against the network and hold them until it is created, which puts them on the device.
+     * @throws std::invalid_argument When the network refuses the set, or there is none.
      */
-    void adopt(const Kakshya::TensorSet& weights, std::string_view analyzer)
+    void adopt(std::shared_ptr<const Kakshya::TensorSet> weights, std::string_view analyzer)
     {
-        require(Model::diagnose(weights), analyzer);
-        make_with([held = std::make_shared<const Kakshya::TensorSet>(weights)](std::shared_ptr<GpuDispatchRecorder> recording) {
+        require(weights ? Model::diagnose(*weights) : "there are no weights", analyzer);
+        make_with([held = std::move(weights)](std::shared_ptr<GpuDispatchRecorder> recording) {
             return std::make_unique<Model>(*held, std::move(recording));
         });
     }
 
-    /** @brief Create the network this way on its next use, dropping any made before. */
+    /** @brief As above, for weights that are given away. */
+    void adopt(Kakshya::TensorSet weights, std::string_view analyzer)
+    {
+        adopt(std::make_shared<const Kakshya::TensorSet>(std::move(weights)), analyzer);
+    }
+
+    /** @brief Create the network this way on its next use, dropping any made before. What make holds is let go of then. */
     void make_with(std::function<std::unique_ptr<Model>(std::shared_ptr<GpuDispatchRecorder>)> make)
     {
         m_make = std::move(make);
@@ -129,6 +135,7 @@ protected:
     {
         if (!m_model) {
             m_model = m_make(m_recording);
+            m_make = nullptr;
         }
         return *m_model;
     }
@@ -152,7 +159,7 @@ protected:
     mutable std::unique_ptr<Model> m_model;
 
 private:
-    std::function<std::unique_ptr<Model>(std::shared_ptr<GpuDispatchRecorder>)> m_make;
+    mutable std::function<std::unique_ptr<Model>(std::shared_ptr<GpuDispatchRecorder>)> m_make;
     std::string m_loaded_path;
 };
 
