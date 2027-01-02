@@ -224,7 +224,38 @@ for (const TrackResult& track : tracks.rows(context)) {
 }
 ```
 
-A row is as many floats as the member has: one for a number, two for a `glm::vec2`, all there are for a `std::vector`. `one()` gives a single struct for the whole run, whose lists have every row and whose `TensorContainer` members stay on the device. `counted()` names the count that comes with [what a mask picks](#what-can-run), and `feed` with `set` gives inputs the members of your structs. A threshold or a sigmoid a member needs is a step of the graph. Once a struct is described with `MF_DESCRIBE`, a list of it goes on through a chain as any record does.
+**As what the rest of a program works with.** The rows go on in the types everything else takes, named by member:
+
+```cpp
+const Kakshya::RegionGroup spans = onsets.regions<&Onset::first, &Onset::last>(context);
+points->write_frame(tracks.points<&TrackResult::position, &TrackResult::id>(context));
+const auto scene = tracks.assembly<&TrackResult::position>(context);
+const Kakshya::CompositeArray records = tracks.array(context);
+```
+
+A `RegionGroup` is for containers and samplers, and each region holds its struct: `region.get<Onset>()`. A frame of points goes to any buffer, network or course that takes `SpatialData`, with the other numbers of a described struct as attributes. An assembly goes wherever a scene does. `regions_of`, `points_of` and `assembly_of` do the same for structs that did not come from a model.
+
+`ModelOperation` makes an operation of a model and such an answer. A class of its own names both once, and is then added to a registry, a grammar or a chain like any other:
+
+```cpp
+struct OnsetFinder : ModelOperation<std::shared_ptr<Kakshya::SignalSourceContainer>, Kakshya::RegionGroup> {
+    static InferenceConfig default_config() { return { {}, "onsets.pt2" }; }
+
+    explicit OnsetFinder(InferenceConfig config = default_config())
+        : ModelOperation(std::move(config), [](InferenceExecutionContext& context) {
+            const auto& outputs = context.graph().outputs();
+            InferenceRecords<Onset> onsets;
+            onsets.fill<&Onset::first>(outputs[0]).fill<&Onset::last>(outputs[1]).counted(outputs[2]);
+            return onsets.regions<&Onset::first, &Onset::last>(context);
+        })
+    {
+    }
+};
+
+registry.add<OnsetFinder>();
+```
+
+**How rows are read.** A row is as many floats as the member has: one for a number, two for a `glm::vec2`, all there are for a `std::vector`. `one()` gives a single struct for the whole run, whose lists have every row and whose `TensorContainer` members stay on the device. `counted()` names the count that comes with [what a mask picks](#what-can-run), and `feed` with `set` gives inputs the members of your structs. A threshold or a sigmoid a member needs is a step of the graph. Once a struct is described with `MF_DESCRIBE`, a list of it goes on through a chain as any record does.
 
 **As pitch or voice activity.** `PitchAnalyzer`, `VadAnalyzer` and `SpeechSegmenter` run a model of yours in place of their own. Name the file and say how it reads sound, with the settings of [a stream](#parts-of-any-size). An empty `InferenceGraph::Stream {}` has them worked out:
 

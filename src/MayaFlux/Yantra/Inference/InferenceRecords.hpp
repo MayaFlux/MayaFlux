@@ -1,9 +1,16 @@
 #pragma once
 
 #include "MayaFlux/Journal/Archivist.hpp"
+#include "MayaFlux/Kakshya/NDData/SpatialData.hpp"
+#include "MayaFlux/Kakshya/Region/RegionGroup.hpp"
+#include "MayaFlux/Kakshya/Semantic/MeshAssemblyContainer.hpp"
+#include "MayaFlux/Kakshya/Semantic/MeshAssemblyInsertion.hpp"
 #include "MayaFlux/Kakshya/Semantic/TensorContainer.hpp"
+#include "MayaFlux/Portal/Graphics/GraphicsUtils.hpp"
 #include "MayaFlux/Transitive/Facet/Facets.hpp"
+#include "MayaFlux/Transitive/Reflect/TypeInfo.hpp"
 #include "MayaFlux/Yantra/Executors/InferenceExecutionContext.hpp"
+#include "MayaFlux/Yantra/OperationSpec/OperationChain.hpp"
 
 /**
  * @file InferenceRecords.hpp
@@ -102,6 +109,120 @@ namespace detail {
             "InferenceRecords: {}", std::format(format, std::forward<Args>(args)...));
     }
 
+    /** @brief A member as a coordinate of a region: a number is one axis, a glm vector one for each of its parts. Below 0 is 0. */
+    template <typename T>
+    [[nodiscard]] std::vector<uint64_t> coordinate_of(const T& value)
+    {
+        const auto place = [](auto part) { return static_cast<uint64_t>(std::max<int64_t>(std::llround(static_cast<double>(part)), 0)); };
+        if constexpr (GlmVectorType<T>) {
+            std::vector<uint64_t> out;
+            for (glm::length_t i = 0; i < T::length(); ++i) {
+                out.push_back(place(value[i]));
+            }
+            return out;
+        } else {
+            static_assert(std::is_arithmetic_v<T>, "A region begins and ends at numbers or glm vectors");
+            return { place(value) };
+        }
+    }
+
+    /** @brief What a point's attribute holds a member as, or void for one it cannot hold. */
+    template <typename T>
+    using attribute_t = std::conditional_t<std::same_as<T, glm::vec2> || std::same_as<T, glm::vec3> || std::same_as<T, glm::vec4>, T,
+        std::conditional_t<std::unsigned_integral<T>, uint32_t, std::conditional_t<std::is_arithmetic_v<T>, float, void>>>;
+
+}
+
+/**
+ * @brief Structs as regions, each with its struct as an attribute of the struct's type.
+ *
+ * For what works on spans of sound, frames of a film or boxes of a tensor. One that ends before it begins is left out.
+ * @code
+ * const auto group = regions_of<&Onset::first, &Onset::last>(std::span<const Onset>(onsets));
+ * const float strength = group.regions.front().get<Onset>()->strength;
+ * @endcode
+ *
+ * @tparam Start Member with the first coordinate, a number or a glm vector, in the order of the region's axes.
+ * @tparam End Member with the last, which the region includes. Start for a region of one place.
+ */
+template <auto Start, auto End = Start, typename Record>
+[[nodiscard]] Kakshya::RegionGroup regions_of(std::span<const Record> records)
+{
+    Kakshya::RegionGroup group { std::string(Reflect::short_type_name<Record>()) };
+    for (const Record& record : records) {
+        auto first = detail::coordinate_of(record.*Start);
+        auto last = detail::coordinate_of(record.*End);
+        if (!std::ranges::equal(first, last, std::ranges::less_equal {})) {
+            continue;
+        }
+        Kakshya::Region region(std::move(first), std::move(last));
+        region.set(record);
+        group.add_region(region);
+    }
+    return group;
+}
+
+/**
+ * @brief Structs as one frame of points, which point and line buffers, courses and assemblies take.
+ *
+ * Every other member of a described struct that is a number or a glm vector goes with the points
+ * as an attribute of its name.
+ *
+ * @tparam Position Member with the place, a glm::vec2 or glm::vec3.
+ * @tparam Id Member with a whole number that names the point from frame to frame, where there is one.
+ */
+template <auto Position, auto Id = nullptr, typename Record>
+[[nodiscard]] std::shared_ptr<const Kakshya::SpatialData> points_of(std::span<const Record> records)
+{
+    auto data = std::make_shared<Kakshya::SpatialData>();
+    data->topology = Portal::Graphics::PrimitiveTopology::POINT_LIST;
+    data->vertices.reserve(records.size());
+    for (const Record& record : records) {
+        Kakshya::Vertex vertex {};
+        if constexpr (std::same_as<std::remove_cvref_t<decltype(record.*Position)>, glm::vec2>) {
+            vertex.position = { record.*Position, 0.0F };
+        } else {
+            vertex.position = record.*Position;
+        }
+        data->vertices.push_back(vertex);
+        if constexpr (!std::same_as<decltype(Id), std::nullptr_t>) {
+            data->ids.push_back(static_cast<uint64_t>(record.*Id));
+        }
+    }
+    if constexpr (Reflect::Described<Record>) {
+        const auto attach = [&]<typename Member>(const Member& member) {
+            using Held = detail::attribute_t<typename Member::value_type>;
+            constexpr bool is_named_already = [] {
+                if constexpr (std::same_as<decltype(Member::pointer), decltype(Position)>) {
+                    return Member::pointer == Position;
+                } else if constexpr (std::same_as<std::remove_cv_t<decltype(Member::pointer)>, std::remove_cv_t<decltype(Id)>>) {
+                    return Member::pointer == Id;
+                } else {
+                    return false;
+                }
+            }();
+            if constexpr (!std::is_void_v<Held> && !is_named_already) {
+                std::vector<Held> values;
+                values.reserve(records.size());
+                std::ranges::transform(records, std::back_inserter(values), [&](const Record& record) { return static_cast<Held>(member.get(record)); });
+                data->attributes.push_back({ .name = std::string(member.name), .scope = Kakshya::SpatialScope::Varying, .values = std::move(values) });
+            }
+        };
+        std::apply([&](const auto&... members) { (attach(members), ...); }, Reflect::Generated::Description<Record>::members());
+    }
+    return data;
+}
+
+/** @brief The points of points_of as an assembly of one row, for what draws, moves or orchestrates assemblies. */
+template <auto Position, auto Id = nullptr, typename Record>
+[[nodiscard]] std::shared_ptr<Kakshya::MeshAssemblyContainer> assembly_of(std::span<const Record> records)
+{
+    auto assembly = std::make_shared<Kakshya::MeshAssemblyContainer>();
+    const std::string name(Reflect::short_type_name<Record>());
+    Kakshya::MeshAssemblyInsertion put(*assembly);
+    const size_t source = put.add_points(*points_of<Position, Id>(records), name);
+    static_cast<void>(put.add_instance(name, source));
+    return assembly;
 }
 
 /**
@@ -127,8 +248,12 @@ namespace detail {
  *
  * feed() goes the other way and gives an input the values of a member, a row for each struct.
  *
- * Members that nothing fills keep what the struct gives them. A described struct goes on from
- * here as any does: as rows of a CompositeArray, in a chain, or in a view.
+ * Members that nothing fills keep what the struct gives them.
+ *
+ * The rows go on as what the rest of the library works with: array() for a chain or a file, regions() for
+ * containers and samplers, points() for anything that draws or plays frames of points, and assembly() for
+ * scenes. ModelOperation makes an operation of any of them. regions_of, points_of and assembly_of do the
+ * same for structs that come from elsewhere.
  */
 template <typename Record>
 class InferenceRecords {
@@ -210,6 +335,34 @@ public:
             }
         }
         return out;
+    }
+
+    /** @brief The rows as records, a field for each member of the described struct. Waits and throws as rows(). */
+    [[nodiscard]] Kakshya::CompositeArray array(InferenceExecutionContext& context) const
+        requires Reflect::Described<Record>
+    {
+        return detail::member_records<Record>(rows(context));
+    }
+
+    /** @brief The rows as regions. See regions_of. Waits and throws as rows(). */
+    template <auto Start, auto End = Start>
+    [[nodiscard]] Kakshya::RegionGroup regions(InferenceExecutionContext& context) const
+    {
+        return regions_of<Start, End>(std::span<const Record>(rows(context)));
+    }
+
+    /** @brief The rows as one frame of points. See points_of. Waits and throws as rows(). */
+    template <auto Position, auto Id = nullptr>
+    [[nodiscard]] std::shared_ptr<const Kakshya::SpatialData> points(InferenceExecutionContext& context) const
+    {
+        return points_of<Position, Id>(std::span<const Record>(rows(context)));
+    }
+
+    /** @brief The rows as an assembly. See assembly_of. Waits and throws as rows(). */
+    template <auto Position, auto Id = nullptr>
+    [[nodiscard]] std::shared_ptr<Kakshya::MeshAssemblyContainer> assembly(InferenceExecutionContext& context) const
+    {
+        return assembly_of<Position, Id>(std::span<const Record>(rows(context)));
     }
 
     /**

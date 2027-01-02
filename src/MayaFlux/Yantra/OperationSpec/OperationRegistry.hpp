@@ -28,6 +28,21 @@ namespace detail {
 template <typename Config>
 using selection_t = Reflect::enum_value_t<typename decltype(detail::selector_field<Config>())::type>;
 
+/**
+ * @brief The settings an operation begins with: its own default_config(), where it has one, or those of the config type.
+ *
+ * For a class that is one use of a more general operation, such as a ModelOperation that names its file.
+ */
+template <typename Op, typename Config>
+[[nodiscard]] Config default_settings()
+{
+    if constexpr (requires { { Op::default_config() } -> std::convertible_to<Config>; }) {
+        return Op::default_config();
+    } else {
+        return {};
+    }
+}
+
 /** @brief Explicitly owned registrations connecting enum vocabularies, configs, and implementations. */
 class OperationRegistry {
 public:
@@ -215,7 +230,7 @@ private:
                 if (signature.size() != 1 || !selection || (only && *only != *selection)) {
                     return std::nullopt;
                 }
-                Config config {};
+                Config config = default_settings<Op, Config>();
                 if (supplied) {
                     if constexpr (std::same_as<Config, OperationConfig>) {
                         config = *supplied;
@@ -397,7 +412,7 @@ private:
             .inputs = { std::type_index(typeid(typename Op::input_type)), std::type_index(typeid(typename Forms::input_type))... },
             .kind = kind_of<Op>(),
             .make = [prepare = std::move(prepare), factory = std::move(factory), priority]() -> std::pair<Binding, AccessorTree> {
-                Config settings {};
+                Config settings = default_settings<Op, Config>();
                 if (prepare) {
                     prepare(settings);
                 }

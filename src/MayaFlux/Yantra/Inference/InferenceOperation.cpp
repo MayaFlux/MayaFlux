@@ -49,7 +49,11 @@ struct HeldModel::Loaded {
     InferenceExecutionContext context;
 };
 
-HeldModel::HeldModel() = default;
+HeldModel::HeldModel(bool any_outputs)
+    : m_any_outputs(any_outputs)
+{
+}
+
 HeldModel::~HeldModel() = default;
 
 void HeldModel::share_recording(std::shared_ptr<GpuDispatchRecorder> recording)
@@ -65,20 +69,21 @@ void HeldModel::share_recording(std::shared_ptr<GpuDispatchRecorder> recording)
     }
 }
 
-std::vector<uint64_t> HeldModel::prepare(const std::string& path, const std::vector<uint64_t>& shape)
+std::vector<uint64_t> HeldModel::prepare(const InferenceConfig& config, const std::vector<uint64_t>& shape)
 {
+    const std::string& path = config.model_path;
     if (!m_loaded || m_loaded->path != path) {
         m_loaded.reset();
         if (path.empty()) {
             refuse(std::source_location::current(), "no model is named; set model_path to a .pt2 file");
         }
-        const auto model = read_exported_model(path);
+        auto model = read_exported_model(path);
         if (!model) {
             refuse(std::source_location::current(), "{}", model.error());
         }
-        if (model->graph.inputs().size() != 1 || model->graph.outputs().size() != 1) {
-            refuse(std::source_location::current(), "'{}' has {} inputs and {} outputs, and an operation takes one and gives one",
-                path, model->graph.inputs().size(), model->graph.outputs().size());
+        if (model->graph.inputs().size() != 1 || (!m_any_outputs && model->graph.outputs().size() != 1)) {
+            refuse(std::source_location::current(), "'{}' has {} inputs and {} outputs, and this operation takes one and gives {}",
+                path, model->graph.inputs().size(), model->graph.outputs().size(), m_any_outputs ? "any number" : "one");
         }
         m_loaded = std::unique_ptr<Loaded>(new Loaded { .path = path, .context = InferenceExecutionContext(*model, m_recording) });
     }
@@ -92,20 +97,20 @@ std::vector<uint64_t> HeldModel::prepare(const std::string& path, const std::vec
     return std::move(*taken);
 }
 
-HeldModel::Tensor HeldModel::finish()
+HeldModel::Tensor HeldModel::output() const
 {
-    m_loaded->context.record();
     return m_loaded->context.tensor(m_loaded->context.graph().outputs().front());
 }
 
-HeldModel::Tensor HeldModel::run(const std::string& path, const std::vector<uint64_t>& shape, std::span<const float> values)
+InferenceExecutionContext& HeldModel::record(const InferenceConfig& config, const std::vector<uint64_t>& shape, std::span<const float> values)
 {
-    auto taken = prepare(path, shape);
+    auto taken = prepare(config, shape);
     m_loaded->context.set(m_loaded->context.graph().inputs().front(), std::move(taken), values);
-    return finish();
+    m_loaded->context.record();
+    return m_loaded->context;
 }
 
-HeldModel::Tensor HeldModel::run(const std::string& path, const Tensor& tensor)
+InferenceExecutionContext& HeldModel::record(const InferenceConfig& config, const Tensor& tensor)
 {
     if (!tensor->device_work()) {
         if (!tensor->view()) {
@@ -115,12 +120,13 @@ HeldModel::Tensor HeldModel::run(const std::string& path, const Tensor& tensor)
             refuse(std::source_location::current(), "the tensor cannot become float32: {}", why);
         }
     }
-    auto taken = prepare(path, tensor->spec().shape);
+    auto taken = prepare(config, tensor->spec().shape);
     m_loaded->context.set(m_loaded->context.graph().inputs().front(), std::move(taken), tensor);
-    return finish();
+    m_loaded->context.record();
+    return m_loaded->context;
 }
 
-HeldModel::Tensor HeldModel::run(const std::string& path, const std::vector<std::span<double>>& channels)
+InferenceExecutionContext& HeldModel::record(const InferenceConfig& config, const std::vector<std::span<double>>& channels)
 {
     if (channels.empty() || std::ranges::any_of(channels, [&](const auto& channel) { return channel.size() != channels.front().size(); })) {
         refuse(std::source_location::current(), "the channels are not of one length");
@@ -130,7 +136,7 @@ HeldModel::Tensor HeldModel::run(const std::string& path, const std::vector<std:
     for (const auto& channel : channels) {
         std::ranges::transform(channel, std::back_inserter(values), [](double value) { return static_cast<float>(value); });
     }
-    return run(path, { channels.size(), channels.front().size() }, values);
+    return record(config, { channels.size(), channels.front().size() }, values);
 }
 
 } // namespace MayaFlux::Yantra::detail

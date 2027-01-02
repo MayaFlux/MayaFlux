@@ -12,6 +12,8 @@
 
 namespace MayaFlux::Yantra {
 
+class InferenceExecutionContext;
+
 /**
  * @struct InferenceConfig
  * @brief Settings of an InferenceOperation.
@@ -30,21 +32,37 @@ namespace detail {
     public:
         using Tensor = std::shared_ptr<Kakshya::TensorContainer>;
 
-        HeldModel();
+        /** @param any_outputs Whether the model may give more than one output. */
+        explicit HeldModel(bool any_outputs = false);
         ~HeldModel();
         HeldModel(const HeldModel&) = delete;
         HeldModel& operator=(const HeldModel&) = delete;
         HeldModel(HeldModel&&) = delete;
         HeldModel& operator=(HeldModel&&) = delete;
 
-        /** @brief Run the model of a file on values of this shape. */
-        [[nodiscard]] Tensor run(const std::string& path, const std::vector<uint64_t>& shape, std::span<const float> values);
+        /** @brief Record the model of a file over values of this shape. The context it gives back holds the results. */
+        InferenceExecutionContext& record(const InferenceConfig& config, const std::vector<uint64_t>& shape, std::span<const float> values);
 
-        /** @brief Run it on a tensor. */
-        [[nodiscard]] Tensor run(const std::string& path, const Tensor& tensor);
+        /** @brief Record it over a tensor. */
+        InferenceExecutionContext& record(const InferenceConfig& config, const Tensor& tensor);
 
-        /** @brief Run it on channels of one length, as [channels, samples]. */
-        [[nodiscard]] Tensor run(const std::string& path, const std::vector<std::span<double>>& channels);
+        /** @brief Record it over channels of one length, as [channels, samples]. */
+        InferenceExecutionContext& record(const InferenceConfig& config, const std::vector<std::span<double>>& channels);
+
+        /** @brief Record it over whatever an operation was given. */
+        template <ComputeData InputType>
+        InferenceExecutionContext& record(const InferenceConfig& config, Datum<InputType>& input)
+        {
+            if constexpr (TensorContainerData<InputType>) {
+                return record(config, input.data);
+            } else {
+                const auto channels = std::get<0>(OperationHelper::extract_structured_double(input));
+                return record(config, std::vector<std::span<double>>(channels.begin(), channels.end()));
+            }
+        }
+
+        /** @brief The one output of what was recorded last. */
+        [[nodiscard]] Tensor output() const;
 
         /** @brief See InferenceOperation::share_recording. */
         void share_recording(std::shared_ptr<GpuDispatchRecorder> recording);
@@ -53,13 +71,22 @@ namespace detail {
         struct Loaded;
 
         /** @brief Load the model of a file when it is not the one held, and give the shape it takes these values in. */
-        [[nodiscard]] std::vector<uint64_t> prepare(const std::string& path, const std::vector<uint64_t>& shape);
-        /** @brief Run on the input that was set. */
-        [[nodiscard]] Tensor finish();
-
+        [[nodiscard]] std::vector<uint64_t> prepare(const InferenceConfig& config, const std::vector<uint64_t>& shape);
         std::unique_ptr<Loaded> m_loaded;
         std::shared_ptr<GpuDispatchRecorder> m_recording;
+        bool m_any_outputs;
     };
+
+    /** @brief Whether there is an input at all. Whether it fits the model is said by the run. */
+    template <ComputeData InputType>
+    [[nodiscard]] bool has_input(const Datum<InputType>& input)
+    {
+        if constexpr (requires { input.data == nullptr; }) {
+            return input.data != nullptr;
+        } else {
+            return !input.data.empty();
+        }
+    }
 
 }
 
@@ -85,8 +112,9 @@ namespace detail {
  * model's is refused. Nothing is converted to the sample rate a model was
  * trained at.
  *
- * Every run starts from zero state. For a stream, or for a model with more
- * inputs or outputs, use an InferenceExecutionContext.
+ * Every run starts from zero state. For a model with more outputs, or one whose
+ * answer is not a tensor, use ModelOperation. For a stream, or for a model with
+ * more inputs, use an InferenceExecutionContext.
  *
  * @tparam InputType What it takes. See the names below.
  */
@@ -119,14 +147,7 @@ public:
     void share_recording(std::shared_ptr<GpuDispatchRecorder> recording) { m_model.share_recording(std::move(recording)); }
 
     /** @brief True for any input that is there. Whether it fits the model is said by the run. */
-    bool validate_input(const input_type& input) const override
-    {
-        if constexpr (requires { input.data == nullptr; }) {
-            return input.data != nullptr;
-        } else {
-            return !input.data.empty();
-        }
-    }
+    bool validate_input(const input_type& input) const override { return detail::has_input<InputType>(input); }
 
 protected:
     [[nodiscard]] std::string get_transformer_name() const override { return "InferenceOperation"; }
@@ -134,17 +155,86 @@ protected:
     /** @throws std::runtime_error When there is no such file, the model cannot run, or the input does not fit it, with the reason. */
     output_type transform_implementation(input_type& input) override
     {
-        const auto& path = this->template config<InferenceConfig>().model_path;
-        if constexpr (TensorContainerData<InputType>) {
-            return output_type(m_model.run(path, input.data));
-        } else {
-            const auto channels = std::get<0>(OperationHelper::extract_structured_double(input));
-            return output_type(m_model.run(path, { channels.begin(), channels.end() }));
-        }
+        static_cast<void>(m_model.template record<InputType>(this->template config<InferenceConfig>(), input));
+        return output_type(m_model.output());
     }
 
 private:
     detail::HeldModel m_model;
+};
+
+/**
+ * @class ModelOperation
+ * @brief Runs a model exported from PyTorch and answers in the type the rest of a program works with.
+ *
+ * The model takes one input, as InferenceOperation does, and gives any number of outputs. A function
+ * makes the answer of them, and the answer is any type operations pass on: a RegionGroup, a mesh assembly, a
+ * CompositeArray, a tensor, a matrix. InferenceRecords makes most of them from members of a struct.
+ *
+ * A class of its own names a model, its file and its answer once, for a registry, a grammar or a chain. A
+ * registry makes it with the settings of default_config():
+ * @code
+ * struct OnsetFinder : ModelOperation<std::shared_ptr<Kakshya::SignalSourceContainer>, Kakshya::RegionGroup> {
+ *     static InferenceConfig default_config() { return { {}, "models/onsets.pt2" }; }
+ *
+ *     explicit OnsetFinder(InferenceConfig config = default_config())
+ *         : ModelOperation(std::move(config), [](InferenceExecutionContext& context) {
+ *             const auto& outputs = context.graph().outputs();
+ *             InferenceRecords<Onset> onsets;
+ *             onsets.fill<&Onset::first>(outputs[0]).fill<&Onset::last>(outputs[1]).counted(outputs[2]);
+ *             return onsets.regions<&Onset::first, &Onset::last>(context);
+ *         })
+ *     {
+ *     }
+ * };
+ *
+ * registry.add<OnsetFinder>();
+ * @endcode
+ *
+ * Every run starts from zero state.
+ *
+ * @tparam InputType What it takes: a tensor, channels of samples or a signal container.
+ * @tparam OutputType What it gives.
+ */
+template <ComputeData InputType, ComputeData OutputType>
+class ModelOperation : public Transformer<InputType, OutputType> {
+public:
+    using input_type = Datum<InputType>;
+    using output_type = Datum<OutputType>;
+    using supports = Supports<InferenceConfig>;
+    /** Makes the answer of a recorded run. What it reads waits for the run. */
+    using Answer = std::function<OutputType(InferenceExecutionContext&)>;
+
+    static constexpr Target target = targets::vulkan;
+
+    ModelOperation(InferenceConfig config, Answer answer)
+        : m_answer(std::move(answer))
+    {
+        this->set_config(std::move(config));
+    }
+
+    [[nodiscard]] ConfigRefs configs() const override { return this->stored_configs(supports {}); }
+
+    [[nodiscard]] TransformationType get_transformation_type() const override { return TransformationType::CUSTOM; }
+
+    /** @brief As InferenceOperation::share_recording. */
+    void share_recording(std::shared_ptr<GpuDispatchRecorder> recording) { m_model.share_recording(std::move(recording)); }
+
+    /** @brief True for any input that is there. Whether it fits the model is said by the run. */
+    bool validate_input(const input_type& input) const override { return detail::has_input<InputType>(input); }
+
+protected:
+    [[nodiscard]] std::string get_transformer_name() const override { return "ModelOperation"; }
+
+    /** @throws std::runtime_error When there is no such file, the model cannot run, or the input does not fit it, with the reason. */
+    output_type transform_implementation(input_type& input) override
+    {
+        return output_type(m_answer(m_model.template record<InputType>(this->template config<InferenceConfig>(), input)));
+    }
+
+private:
+    detail::HeldModel m_model { true };
+    Answer m_answer;
 };
 
 /// Tensor -> Tensor
