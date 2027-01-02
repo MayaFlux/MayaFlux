@@ -44,6 +44,22 @@ class MAYAFLUX_API SharedSlot {
 public:
     SharedSlot() = default;
 
+    /**
+     * @brief A buffer of its own with these bytes in it, which belongs to no context.
+     *
+     * The values are written once, here, and no device work writes them. So any context may
+     * import it, whatever its recording, and an address of it may be read at any time while
+     * it is held.
+     *
+     * @param bytes The values. Zeros fill them up to a multiple of four.
+     * @param element_type What the buffer declares itself to hold.
+     * @return Empty when there are no bytes, the element type has no size, or no device is available.
+     */
+    [[nodiscard]] static SharedSlot holding(std::span<const std::byte> bytes, GpuBufferBinding::ElementType element_type);
+
+    /** @brief True for a buffer that holding() made. */
+    [[nodiscard]] bool is_written_once() const noexcept;
+
     /** @brief True when there is a buffer to read. */
     [[nodiscard]] explicit operator bool() const noexcept;
 
@@ -238,7 +254,9 @@ public:
      * live: when the owner replaces the buffer, the next bind here follows to
      * the new one, and the old one stays alive until work recorded with it has
      * completed. Both managers must append to the same recording, which orders
-     * their dispatches and gives the barrier between them.
+     * their dispatches and gives the barrier between them. A buffer that
+     * SharedSlot::holding made needs no recording, and another import may take its
+     * place at the binding.
      *
      * Reading only is by discipline, not enforcement. Growing an imported
      * buffer is refused: only the owner allocates it.

@@ -28,6 +28,12 @@ namespace {
     constexpr auto k_float = GpuBufferBinding::ElementType::FLOAT32;
     constexpr size_t k_weight_buffer_floats = size_t { 16 } * 1024 * 1024;
 
+    /** @brief Whether these are floats on the device that nothing writes any more. */
+    bool is_uploaded(const Kakshya::TensorContainer& values)
+    {
+        return values.spec().dtype == Kakshya::TensorDType::of<float>() && std::dynamic_pointer_cast<WrittenOnce>(values.device_work()) != nullptr;
+    }
+
     template <typename Exception, typename... Args>
     [[noreturn]] void fail(std::source_location where, std::format_string<Args...> format, Args&&... args)
     {
@@ -860,7 +866,7 @@ size_t InferenceExecutionContext::advance_by(const Tensor& samples, bool flush_t
     if (std::ranges::count_if(samples->spec().shape, [](uint64_t extent) { return extent != 1; }) > 1) {
         fail<std::invalid_argument>(std::source_location::current(), "a stream has one channel and was given {}", TensorKernels::detail::shape_text(samples->spec().shape));
     }
-    const auto here = held_here(samples, "the stream");
+    const bool here = is_uploaded(*samples) || held_here(samples, "the stream");
     if (!here) {
         const auto view = samples->view();
         const std::string why = view ? with_float32(*view, [&](std::span<const float> values) {
@@ -957,6 +963,10 @@ void InferenceExecutionContext::set(InferenceGraph::Value input, std::vector<uin
     }
 
     auto spec = with_roles_of(values->spec(), shape);
+    if (is_uploaded(*values)) {
+        m_given[index] = Given { .spec = std::move(spec), .device_address = values->device_address(), .hold = values->device_hold(), .work = nullptr };
+        return;
+    }
     if (const auto work = held_here(values, std::format("input {}", index))) {
         m_given[index] = Given { .spec = std::move(spec), .device_address = values->device_address(), .hold = values->device_hold(), .work = work };
         return;

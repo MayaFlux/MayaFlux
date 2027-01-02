@@ -118,8 +118,9 @@ public:
      * is, and kept until the input is set again and every run that reads it has
      * completed. Its own work runs first. This context goes on behind it on the same
      * recording, unless a caller gave either of them theirs or slot() was asked for. The
-     * work is submitted here then. Any other tensor is read by the host and converted to
-     * float32.
+     * work is submitted here then. One of float32 that device_tensor uploaded is read where
+     * it is as well, with no recording to join. Any other tensor is read by the host and
+     * converted to float32.
      *
      * The roles of the tensor's axes go with the values through the graph and label its results. They never make
      * it refuse an input.

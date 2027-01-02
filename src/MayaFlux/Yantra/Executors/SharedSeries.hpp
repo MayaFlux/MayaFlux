@@ -130,6 +130,29 @@ private:
 };
 
 /**
+ * @class WrittenOnce
+ * @brief Says of a held tensor that the host wrote it when it was uploaded and nothing writes it again.
+ *
+ * So whatever takes it has nothing to wait for and no recording to join.
+ */
+class WrittenOnce final : public Kakshya::DeviceWork {
+public:
+    explicit WrittenOnce(SharedSlot slot)
+        : m_slot(std::move(slot))
+    {
+    }
+
+    [[nodiscard]] bool is_complete() override { return true; }
+    [[nodiscard]] bool wait() override { return true; }
+
+    /** @brief The buffer the tensor lies in. */
+    [[nodiscard]] const SharedSlot& slot() const noexcept { return m_slot; }
+
+private:
+    SharedSlot m_slot;
+};
+
+/**
  * @class ReadBack
  * @brief Values that recorded work writes, on their way to the host.
  *
@@ -235,7 +258,8 @@ private:
  *
  * The element type is the one the owner declared for the buffer, VEC2_U32 being the eight
  * bytes of a double. Nothing is copied: the container reads the buffer when the host asks
- * for values, and holds the allocation.
+ * for values, and holds the allocation. A buffer of SharedSlot::holding gives a tensor that
+ * a model on any recording reads where it is.
  *
  * @param slot  The buffer.
  * @param shape Sizes of the axes, contiguous. Empty for one axis of every element after @p first.
@@ -291,7 +315,8 @@ private:
     }
 
     return Kakshya::TensorContainer::holding(std::move(spec),
-        { .address = slot.address() + first * bytes, .keep = slot.hold(), .read = std::move(read) });
+        { .address = slot.address() + first * bytes, .keep = slot.hold(), .read = std::move(read),
+            .work = slot.is_written_once() ? std::make_shared<WrittenOnce>(slot) : nullptr });
 }
 
 /**

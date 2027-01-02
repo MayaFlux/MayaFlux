@@ -314,6 +314,8 @@ InferenceGraph head;
 const auto shared = head.weight(backbone.weight(projection));
 ```
 
+`device_tensor` puts a tensor of your own there, which any number of models take as a weight or as an input.
+
 The graph keeps the memory, so the head outlives the backbone. `TrackOnModel` takes the blocks of a `DinoV2Model` this way.
 
 **A part of a result.** One plane, one person or one channel of several goes on by itself, and is read by itself:

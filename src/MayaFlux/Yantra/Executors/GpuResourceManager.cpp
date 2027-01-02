@@ -153,11 +153,13 @@ namespace {
      * a multiple of four bytes. The buffer always accepts transfer writes, so
      * recorded writes and fills can cover any slot, transfer reads, which is
      * how the host gets at memory it reads slowly, and indirect commands.
+     *
+     * With any_queue every queue family may read it without being given it first.
      */
     void allocate_slot(vk::Device device, vk::PhysicalDevice phys,
         VulkanBufferSlot& slot, size_t byte_size, const RecordingTarget& target,
         vk::BufferUsageFlags extra_usage = vk::BufferUsageFlagBits::eStorageBuffer,
-        bool prefer_device_local = false)
+        bool prefer_device_local = false, bool any_queue = false)
     {
         retire_slot(slot, target);
 
@@ -168,6 +170,15 @@ namespace {
         bi.usage = extra_usage | vk::BufferUsageFlagBits::eTransferSrc | vk::BufferUsageFlagBits::eTransferDst
             | vk::BufferUsageFlagBits::eIndirectBuffer | vk::BufferUsageFlagBits::eShaderDeviceAddress;
         bi.sharingMode = vk::SharingMode::eExclusive;
+        std::vector<uint32_t> families;
+        if (any_queue) {
+            families.resize(phys.getQueueFamilyProperties().size());
+            std::iota(families.begin(), families.end(), 0U);
+        }
+        if (families.size() > 1) {
+            bi.sharingMode = vk::SharingMode::eConcurrent;
+            bi.setQueueFamilyIndices(families);
+        }
         slot.buffer = device.createBuffer(bi);
 
         auto req = device.getBufferMemoryRequirements(slot.buffer);
@@ -431,6 +442,8 @@ struct SharedCell {
     /** Memory that renewing set aside. It is taken again once nobody else holds it. */
     std::vector<std::shared_ptr<SharedAllocation>> aside;
     GpuBufferBinding::ElementType element_type { GpuBufferBinding::ElementType::FLOAT32 };
+    /** The host wrote it when it was made, and nothing writes it again. */
+    bool written_once { false };
     uint64_t generation { 0 };
     std::weak_ptr<SharedOwnerToken> owner;
     std::shared_ptr<GpuDispatchRecorder> recording;
@@ -475,6 +488,35 @@ namespace {
 SharedSlot::SharedSlot(std::shared_ptr<SharedCell> cell)
     : m_cell(std::move(cell))
 {
+}
+
+SharedSlot SharedSlot::holding(std::span<const std::byte> bytes, GpuBufferBinding::ElementType element_type)
+{
+    auto& relay = Portal::Graphics::get_command_relay();
+    if (bytes.empty() || Portal::Graphics::element_type_bytes(element_type) == 0 || !relay.is_initialized()) {
+        MF_ERROR(Journal::Component::Yantra, Journal::Context::BufferProcessing,
+            "SharedSlot::holding needs a device, values, and an element type that has a size");
+        return {};
+    }
+
+    auto allocation = std::make_shared<SharedAllocation>();
+    allocate_slot(relay.get_device(), relay.get_physical_device(), allocation->slot, bytes.size(), {},
+        vk::BufferUsageFlagBits::eStorageBuffer, true, true);
+    auto* values = static_cast<std::byte*>(allocation->slot.mapped_ptr);
+    std::ranges::copy(bytes, values);
+    std::fill(values + bytes.size(), values + allocation->slot.allocated_bytes, std::byte { 0 });
+
+    auto cell = std::make_shared<SharedCell>();
+    cell->allocation = std::move(allocation);
+    cell->element_type = element_type;
+    cell->written_once = true;
+    cell->generation = 1;
+    return SharedSlot { std::move(cell) };
+}
+
+bool SharedSlot::is_written_once() const noexcept
+{
+    return m_cell && m_cell->written_once;
 }
 
 SharedSlot::operator bool() const noexcept
@@ -886,6 +928,10 @@ void GpuResourceManager::bind_descriptors_batch(const std::string& key, const st
         if (shared) {
             buffer = shared->slot.buffer;
             allocated_bytes = shared->slot.allocated_bytes;
+            if (const RecordingTarget target { .recording = m_recording.get(), .piece = m_piece.get() };
+                target && shared_slot(b.set, b.binding).is_written_once()) {
+                release_after_use(target, [held = shared] { });
+            }
         } else {
             if (static_cast<size_t>(b.binding) >= impl.buffers.size()) {
                 continue;
@@ -1089,7 +1135,7 @@ void GpuResourceManager::import_shared(uint32_t set, size_t binding_index, const
         fail("the slot holds no shared buffer");
     }
     const auto& cell = source.m_cell;
-    if (!m_recording || m_recording != cell->recording) {
+    if (!cell->written_once && (!m_recording || m_recording != cell->recording)) {
         fail("both managers must append to the same recording");
     }
     if (Portal::Graphics::element_type_bytes(element_type) != Portal::Graphics::element_type_bytes(cell->element_type)) {
@@ -1097,7 +1143,7 @@ void GpuResourceManager::import_shared(uint32_t set, size_t binding_index, const
     }
 
     auto& entry = m_shared->cells[{ set, binding_index }];
-    if (entry && entry != cell) {
+    if (entry && entry != cell && !entry->written_once) {
         fail("the binding already holds a different buffer");
     }
     entry = cell;
