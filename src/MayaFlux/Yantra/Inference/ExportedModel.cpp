@@ -51,7 +51,6 @@ namespace {
         Extents lies {};
         Value value {};
         std::optional<Known> known {};
-        size_t storage {};
         std::string missing {};
         bool complex { false };
         /**
@@ -383,6 +382,10 @@ namespace {
                 }
             }
             std::ranges::for_each(program.outputs, [&](const std::string& name) { ++m_uses[name]; });
+            for (size_t at = 0; at < program.nodes.size(); ++at) {
+                std::ranges::for_each(tensors_of(program.nodes[at]), [&](const std::string& name) { m_last_read[name] = at; });
+            }
+            std::ranges::for_each(program.outputs, [&](const std::string& name) { m_last_read[name] = program.nodes.size(); });
             find_needed();
         }
 
@@ -400,7 +403,7 @@ namespace {
             }
             for (const auto& [name, tensor] : m_program.stored) {
                 const auto shape = shape_of(name);
-                Held held { .shape = shape, .order = counted(shape.size()), .lies = shape, .value = {}, .known = Known { .view = dense_view(sizes_of(shape)), .data = {}, .tensor = tensor }, .storage = m_storages++, .missing = {} };
+                Held held { .shape = shape, .order = counted(shape.size()), .lies = shape, .value = {}, .known = Known { .view = dense_view(sizes_of(shape)), .data = {}, .tensor = tensor } };
                 m_held.insert_or_assign(name, std::move(held));
             }
             for (const auto& node : m_program.nodes) {
@@ -509,7 +512,7 @@ namespace {
             const Extents lies = shape.empty() ? Extents { { .size = 1 } } : shape;
             auto spec = Kakshya::TensorSpec::contiguous(Kakshya::TensorDType::of<float>(), open_shape(lies));
             const Value value = m_model.graph.input(std::move(spec));
-            m_held.insert_or_assign(name, Held { .shape = shape, .order = counted(shape.size()), .lies = lies, .value = value, .known = std::nullopt, .storage = m_storages++, .missing = {} });
+            m_held.insert_or_assign(name, Held { .shape = shape, .order = counted(shape.size()), .lies = lies, .value = value, .known = std::nullopt });
         }
 
         void translate(const ExportedNode& node, std::vector<std::string>& problems)
@@ -526,6 +529,7 @@ namespace {
                     m_held[name] = Held { .missing = "failed" };
                 }
             };
+            m_at = static_cast<size_t>(&node - m_program.nodes.data());
             const auto found = handlers().find(node.target);
             if (found == handlers().end()) {
                 fail("this operator is not supported");
@@ -539,6 +543,7 @@ namespace {
                     (this->*found->second)(node, arguments);
                 }
                 arguments.finish();
+                remember_views(node);
             } catch (const Unsupported& why) {
                 fail(why.what());
             } catch (const Unavailable&) {
@@ -680,7 +685,6 @@ namespace {
             out.value = value;
             out.lies = std::move(lies);
             out.known.reset();
-            out.storage = m_storages++;
             out.alone = true;
             return out;
         }
@@ -800,15 +804,7 @@ namespace {
         /** A known tensor seen another way. Its shape is that of the view. */
         [[nodiscard]] Held known(const Extents& shape, Known seen)
         {
-            return { .shape = shape, .order = counted(shape.size()), .lies = shape, .value = {}, .known = std::move(seen), .storage = m_storages++, .missing = {} };
-        }
-
-        /** Another view of a known tensor, which what writes over that one would change too. */
-        [[nodiscard]] Held seen_as(const Held& of, const Extents& shape, Known seen)
-        {
-            Held out = known(shape, std::move(seen));
-            out.storage = of.storage;
-            return out;
+            return { .shape = shape, .order = counted(shape.size()), .lies = shape, .value = {}, .known = std::move(seen) };
         }
 
         [[nodiscard]] static Kakshya::TensorData tensor_of(const std::vector<float>& values, std::vector<uint64_t> shape)
@@ -1004,7 +1000,7 @@ namespace {
                 Known seen = *of.known;
                 seen.view = dense_view(sizes_of(shape));
                 seen.view.byte_offset = of.known->view.byte_offset;
-                return seen_as(of, shape, std::move(seen));
+                return known(shape, std::move(seen));
             }
             const Order old_axes = without_units(of, counted(of.shape.size()));
             Order new_axes;
@@ -1135,7 +1131,7 @@ namespace {
                 Known seen = *of.known;
                 seen.view = *window;
                 seen.view.strides = window->resolved_strides();
-                return seen_as(of, shape, std::move(seen));
+                return known(shape, std::move(seen));
             }
             extent = { .size = taken, .free = extent.free && rest };
             return run_of(of, axis, Slice { .first = narrow(first), .count = narrow(count) }, extent);
@@ -1304,13 +1300,6 @@ namespace {
             give(node, input(arguments, named_input ? "input" : "self"));
         }
 
-        /** A copy, which what writes over either leaves the other out of. */
-        void clone(const ExportedNode& node, Arguments& arguments)
-        {
-            pass(node, arguments);
-            m_held.at(node.results.at(0)).storage = m_storages++;
-        }
-
         void size(const ExportedNode& node, Arguments& arguments)
         {
             if (const auto* name = arguments.as<ExportedName>("self"); name && counted_tensor(name->name)) {
@@ -1453,7 +1442,7 @@ namespace {
                     seen.view.strides[axis] = 0;
                 }
             }
-            return seen_as(of, shape, std::move(seen));
+            return known(shape, std::move(seen));
         }
 
         void select(const ExportedNode& node, Arguments& arguments)
@@ -2007,62 +1996,225 @@ namespace {
             return out;
         }
 
-        /** An operator that writes over its input, which every name for the same tensor then sees. */
+        /** An operator that writes over its input, which every tensor that shares its memory then sees. */
         template <Handler Same>
         void in_place(const ExportedNode& node, Arguments& arguments)
         {
             const std::string name = arguments.as<ExportedName>("self")->name;
-            const Held before = held(name);
+            std::ignore = held(name);
             (this->*Same)(node, arguments);
-            const Held after = held(node.results.at(0));
-            if (written_through(before, after)) {
-                m_held.at(node.results.at(0)) = held(name);
+            write_over(name, held(node.results.at(0)));
+            m_held.insert_or_assign(node.results.at(0), held(name));
+            m_views.insert_or_assign(node.results.at(0), View { .parent = name });
+            m_viewed.push_back(node.results.at(0));
+        }
+
+        /** A tensor that lies in the memory of another. */
+        struct View {
+            std::string parent;
+            /** The call that gave it, and which of its results it is. None for the same tensor under another name. */
+            const ExportedNode* node { nullptr };
+            size_t result { 0 };
+            /** Whether PyTorch always shares the memory. It copies instead for some layouts, which the file does not tell. */
+            bool sure { true };
+        };
+
+        /** Remembers which results of a call share the memory of what it was given. */
+        void remember_views(const ExportedNode& node)
+        {
+            static const std::unordered_set<std::string_view> always {
+                "detach.default", "detach_.default", "alias.default", "dropout.default", "transpose.int", "t.default", "numpy_T.default", "permute.default", "movedim.int", "movedim.intlist",
+                "view.default", "unflatten.int", "unsqueeze.default", "squeeze.default", "squeeze.dim", "squeeze.dims", "expand.default", "expand_as.default", "select.int", "slice.Tensor",
+                "chunk.default", "split.Tensor", "split_with_sizes.default", "unbind.int", "unfold.default", "broadcast_tensors.default", "meshgrid.default", "meshgrid.indexing",
+                "real.default", "imag.default", "view_as_real.default", "view_as_complex.default", "_conj.default"
+            };
+            static const std::unordered_set<std::string_view> perhaps { "reshape.default", "flatten.using_ints", "contiguous.default" };
+            static const std::unordered_set<std::string_view> unless_changed { "to.dtype", "to.device", "to.dtype_layout", "type_as.default" };
+
+            const auto from = tensors_of(node);
+            const bool is_sure = always.contains(node.target) || (unless_changed.contains(node.target) && dtype_of(from.at(0)) == dtype_of(node.results.at(0)));
+            if (!is_sure && !perhaps.contains(node.target)) {
                 return;
             }
-            for (auto& [other, tensor] : m_held) {
-                if (tensor.storage != before.storage || !tensor.missing.empty()) {
+            const bool each_its_own = node.target.starts_with("broadcast_tensors") || node.target.starts_with("meshgrid");
+            for (size_t i = 0; i < node.results.size(); ++i) {
+                m_views.insert_or_assign(node.results[i], View { .parent = from.at(each_its_own ? i : 0), .node = &node, .result = i, .sure = is_sure });
+                m_viewed.push_back(node.results[i]);
+            }
+        }
+
+        /** A tensor and what it is a view of, one after another up to the one that is a view of none. */
+        [[nodiscard]] std::vector<std::string> line_of_views(std::string name) const
+        {
+            std::vector<std::string> line { std::move(name) };
+            for (auto at = m_views.find(line.back()); at != m_views.end(); at = m_views.find(line.back())) {
+                line.push_back(at->second.parent);
+            }
+            return line;
+        }
+
+        /** Puts new values in place of a tensor's, in what it is a view of, and in every other view that is read from here on. */
+        void write_over(const std::string& name, Held value)
+        {
+            const auto line = line_of_views(name);
+            if (std::ranges::contains(m_program.stored, line.back(), &ExportedProgram::Stored::value)) {
+                throw Unsupported("it writes over a tensor of the file");
+            }
+            const auto is_unsure = [&](const std::string& view) { return m_views.contains(view) && !m_views.at(view).sure; };
+            std::vector<std::vector<std::string>> read;
+            for (const auto& other : std::array { std::vector { line.back() }, m_viewed } | std::views::join) {
+                if (other == name || !is_read_later(other)) {
                     continue;
                 }
-                const bool seen_alike = !tensor.known || !before.known
-                    || (tensor.known->view.strides == before.known->view.strides && tensor.known->view.byte_offset == before.known->view.byte_offset);
-                if (tensor.order != before.order || !std::ranges::equal(tensor.shape, before.shape, same) || !seen_alike || stored(before)) {
-                    throw Unsupported("it writes over a tensor that others are views of");
+                auto chain = line_of_views(other);
+                if (chain.back() != line.back()) {
+                    continue;
                 }
-                tensor = after;
+                const auto apart = [&](const std::vector<std::string>& of, const std::vector<std::string>& from) {
+                    return std::ranges::any_of(of, [&](const std::string& view) { return is_unsure(view) && !std::ranges::contains(from, view); });
+                };
+                if (apart(chain, line) || apart(line, chain)) {
+                    throw Unsupported("it writes over a tensor that may share its memory with one that is read later; PyTorch copies for some layouts, so use view() or clone() in place of reshape(), flatten() or contiguous()");
+                }
+                read.push_back(std::move(chain));
+            }
+
+            std::unordered_map<std::string, Held> written;
+            size_t top = 0;
+            written.insert_or_assign(name, std::move(value));
+            while (std::ranges::any_of(read, [&](const auto& chain) { return !std::ranges::contains(chain, line[top]); })) {
+                Held whole = put_back(m_views.at(line[top]), written.at(line[top]));
+                written.insert_or_assign(line[++top], std::move(whole));
+            }
+            const auto settle = [&] {
+                for (const auto& [other, held] : written) {
+                    m_held.insert_or_assign(other, held);
+                }
+            };
+            settle();
+            for (const auto& other : m_viewed) {
+                const bool leads_on = std::ranges::any_of(read, [&](const auto& chain) {
+                    const auto at = std::ranges::find(chain, other);
+                    return at != chain.end() && std::ranges::find(at + 1, chain.end(), line[top]) != chain.end();
+                });
+                if (!leads_on || written.contains(other)) {
+                    continue;
+                }
+                const View& view = m_views.at(other);
+                if (view.node) {
+                    Arguments again(*view.node);
+                    (this->*handlers().at(view.node->target))(*view.node, again);
+                    settle();
+                } else {
+                    m_held.insert_or_assign(other, held(view.parent));
+                }
             }
         }
 
-        /** Known values written where a known tensor lies, which every view of the same values then sees. False where one of them is computed. */
-        [[nodiscard]] bool written_through(const Held& before, const Held& after)
+        /** What a view was taken from, with these values where the view lies. */
+        [[nodiscard]] Held put_back(const View& view, const Held& value)
         {
-            const auto shares = [&](const Held& other) { return other.storage == before.storage && other.missing.empty(); };
-            const bool all_known = before.known && before.known->data && after.known && !stored(before)
-                && std::ranges::all_of(m_held | std::views::values, [&](const Held& other) { return !shares(other) || (other.known && other.known->data == before.known->data); });
-            if (!all_known) {
-                return false;
+            if (!view.node) {
+                return value;
             }
-            auto values = before.known->data->to_vector<float>().value_or(std::vector<float> {});
-            const auto fresh = known_values(after);
-            const auto& view = before.known->view;
-            for (size_t i = 0; i < fresh.size(); ++i) {
-                auto at = static_cast<int64_t>(view.byte_offset / sizeof(float));
-                size_t rest = i;
-                for (size_t axis = view.shape.size(); axis-- > 0;) {
-                    at += static_cast<int64_t>(rest % view.shape[axis]) * view.strides[axis];
-                    rest /= view.shape[axis];
+            static const std::unordered_set<std::string_view> turned { "transpose.int", "t.default", "numpy_T.default", "permute.default", "movedim.int", "movedim.intlist" };
+            static const std::unordered_set<std::string_view> reshaped { "view.default", "reshape.default", "flatten.using_ints", "unflatten.int", "unsqueeze.default", "squeeze.default", "squeeze.dim", "squeeze.dims" };
+            static const std::unordered_set<std::string_view> same_tensor { "detach.default", "detach_.default", "alias.default", "dropout.default", "contiguous.default", "to.dtype", "to.device", "to.dtype_layout", "type_as.default" };
+            static const std::unordered_set<std::string_view> pieces { "chunk.default", "split.Tensor", "split_with_sizes.default" };
+
+            const ExportedNode& node = *view.node;
+            Arguments arguments(node);
+            const Held onto = held(view.parent);
+            if (same_tensor.contains(node.target)) {
+                return value;
+            }
+            if (reshaped.contains(node.target)) {
+                return viewed(value, onto.shape);
+            }
+            if (turned.contains(node.target)) {
+                m_held.insert_or_assign(view.parent, Held { .shape = onto.shape, .order = counted(onto.shape.size()), .lies = onto.shape });
+                (this->*handlers().at(node.target))(node, arguments);
+                const Order back = m_held.at(node.results.at(0)).order;
+                m_held.insert_or_assign(view.parent, onto);
+                return moved(value, back);
+            }
+            if (node.target == "select.int" || node.target == "unbind.int") {
+                const size_t axis = axis_of(arguments.whole("dim", 0), onto.shape.size());
+                int64_t index = node.target == "unbind.int" ? static_cast<int64_t>(view.result) : arguments.whole("index", 0);
+                if (index < 0 && onto.shape[axis].free) {
+                    throw Unsupported("it writes at a place counted from the end of an axis whose length may vary");
                 }
-                values.at(static_cast<size_t>(at)) = fresh[i];
+                index += index < 0 ? static_cast<int64_t>(onto.shape[axis].size) : 0;
+                return placed(onto, axis, static_cast<uint64_t>(index), with_unit(value, axis));
             }
-            const auto data = std::make_shared<const Kakshya::TensorData>(tensor_of(values, before.known->data->spec().shape));
-            for (auto& tensor : m_held | std::views::values) {
-                if (shares(tensor)) {
-                    tensor.known->data = data;
+            if (pieces.contains(node.target)) {
+                const size_t axis = axis_of(arguments.whole("dim", 0), onto.shape.size());
+                uint64_t first = 0;
+                for (size_t i = 0; i < view.result; ++i) {
+                    first += shape_of(node.results[i])[axis].size;
                 }
+                return placed(onto, axis, first, value);
             }
-            return true;
+            if (node.target == "slice.Tensor") {
+                const size_t axis = axis_of(arguments.whole("dim", 0), onto.shape.size());
+                const Extent extent = onto.shape[axis];
+                const auto size = static_cast<int64_t>(extent.size);
+                const int64_t first = arguments.whole("start", 0);
+                const auto* end = arguments.as<ExportedInt>("end");
+                const bool to_the_end = !end || (end->name.empty() && end->value == std::numeric_limits<int64_t>::max());
+                if (extent.free && (first < 0 || (value.shape[axis].free && !to_the_end))) {
+                    throw Unsupported("it writes up to or from a place that is counted from the end of an axis whose length may vary");
+                }
+                const auto begin = static_cast<uint64_t>(std::clamp<int64_t>(first < 0 ? first + size : first, 0, size));
+                const auto step = static_cast<uint64_t>(arguments.whole("step", 1));
+                if (step == 1) {
+                    return placed(onto, axis, begin, value);
+                }
+                std::vector<float> places;
+                for (uint64_t i = 0; i < value.shape[axis].size; ++i) {
+                    places.push_back(static_cast<float>(begin + i * step));
+                }
+                Extents column(onto.shape.size(), Extent { .size = 1 });
+                column[axis] = { .size = places.size() };
+                return scattered(live(onto), axis, live(known(column, places)), live(value), std::nullopt);
+            }
+            throw Unsupported("it writes over a view of a kind that is not followed back to the tensor it is of");
         }
 
-        /** One value written over a whole tensor. */
+        /** A tensor with a stretch of an axis, from first on, made another. */
+        [[nodiscard]] Held placed(const Held& onto, size_t axis, uint64_t first, const Held& value)
+        {
+            const Extent extent = onto.shape[axis];
+            const Extent taken = value.shape[axis];
+            std::vector<Held> parts;
+            if (first > 0) {
+                parts.push_back(cut(onto, axis, 0, first));
+            }
+            parts.push_back(value);
+            if (const uint64_t end = first + taken.size; !taken.free && end < extent.size) {
+                parts.push_back(cut(onto, axis, end, 0));
+            } else if (!taken.free && extent.free) {
+                throw Unsupported("it writes up to the end of its example, and may not of another length");
+            }
+            return parts.size() == 1 ? value : joined_along(parts, axis);
+        }
+
+        /** Whether a later call, or the caller, reads a tensor. */
+        [[nodiscard]] bool is_read_later(const std::string& name) const
+        {
+            const auto last = m_last_read.find(name);
+            return last != m_last_read.end() && last->second > m_at;
+        }
+
+        /** The values of another tensor written over one, repeated where it has an axis of 1. */
+        void copy_over(const ExportedNode& node, Arguments& arguments)
+        {
+            arguments.ignore({ "self", "non_blocking" });
+            const std::string& source = arguments.as<ExportedName>("src")->name;
+            give(node, expanded(converted(input(arguments, "src"), dtype_of(source), dtype_of(node.results.at(0))), shape_of(node.results.at(0))));
+        }
+
+        /** One value written over a whole tensor, 0 when none is given. */
         void fill_over(const ExportedNode& node, Arguments& arguments)
         {
             const Held of = input(arguments, "self");
@@ -2073,9 +2225,6 @@ namespace {
                 give(node, value.known ? repeated(widened(value, of.shape.size()), of.shape) : spread(widened(value, of.shape.size()), of.shape));
             }
         }
-
-        /** Whether a tensor is one of the file, which a run does not change. */
-        [[nodiscard]] static bool stored(const Held& of) { return of.known && !of.known->tensor.empty(); }
 
         /** scale * x + shift, with one number for each index of an axis. */
         [[nodiscard]] Held per_index(const Held& of, size_t axis, const std::vector<float>& scale, const std::vector<float>& shift)
@@ -2884,15 +3033,17 @@ namespace {
         {
             const Held of = input(arguments, "self");
             arguments.ignore({ "dtype", "layout", "device", "pin_memory", "non_blocking", "copy", "memory_format", "other" });
-            const auto from = dtype_of(arguments.as<ExportedName>("self")->name);
-            const auto to = dtype_of(node.results.at(0));
+            give(node, converted(of, dtype_of(arguments.as<ExportedName>("self")->name), dtype_of(node.results.at(0))));
+        }
+
+        [[nodiscard]] Held converted(const Held& of, const Kakshya::TensorDType& from, const Kakshya::TensorDType& to)
+        {
             using Kind = Kakshya::TensorDTypeKind;
             if (to.kind == Kind::BOOL && from.kind != Kind::BOOL) {
-                give(node, opposite(combined(of, known({}, { 0.0F }), Arithmetic::Equal)));
-                return;
+                return opposite(combined(of, known({}, { 0.0F }), Arithmetic::Equal));
             }
             const bool whole = to.kind != Kind::FLOAT && to.kind != Kind::BOOL;
-            give(node, whole && from.kind == Kind::FLOAT ? mapped(of, Map { .function = Activation::Truncate }) : of);
+            return whole && from.kind == Kind::FLOAT ? mapped(of, Map { .function = Activation::Truncate }) : of;
         }
 
         /** Arithmetic on lengths. What follows from it is known by shape, and a step that needs the number itself says so. */
@@ -5386,7 +5537,7 @@ namespace {
             static const std::unordered_map<std::string_view, Handler> all {
                 { "dropout.default", &T::pass },
                 { "contiguous.default", &T::pass },
-                { "clone.default", &T::clone },
+                { "clone.default", &T::pass },
                 { "alias.default", &T::pass },
                 { "lift_fresh_copy.default", &T::pass },
                 { "detach.default", &T::pass },
@@ -5703,6 +5854,8 @@ namespace {
                 { "empty_like.default", &T::like_of<0> },
                 { "fill_.Scalar", &T::in_place<&T::fill_over> },
                 { "fill_.Tensor", &T::in_place<&T::fill_over> },
+                { "zero_.default", &T::in_place<&T::fill_over> },
+                { "copy_.default", &T::in_place<&T::copy_over> },
                 { "linspace.default", &T::linspace },
                 { "arange.default", &T::arange },
                 { "arange.start", &T::arange },
@@ -5723,7 +5876,6 @@ namespace {
         InferenceGraph::StateUse m_state;
         bool m_any_length;
         bool m_wrote_length { false };
-        size_t m_storages { 0 };
         ExportedModel m_model;
         std::unordered_map<std::string, Held> m_held;
         std::unordered_map<std::string, Length> m_sizes;
@@ -5732,6 +5884,12 @@ namespace {
         std::unordered_map<std::string, Weight> m_weights;
         /** How often each tensor is read, by a step or as a result. */
         std::unordered_map<std::string, size_t> m_uses;
+        /** The place of the last call that reads each tensor, past the last of all for a result of the model, and of the call at hand. */
+        std::unordered_map<std::string, size_t> m_last_read;
+        size_t m_at { 0 };
+        /** The tensors that share the memory of another, and their names in the order they were made. */
+        std::unordered_map<std::string, View> m_views;
+        std::vector<std::string> m_viewed;
         /** The names of what the results of the model depend on. */
         std::unordered_set<std::string> m_needed;
         std::unordered_map<std::string, std::shared_ptr<const Kakshya::TensorData>> m_loaded;
