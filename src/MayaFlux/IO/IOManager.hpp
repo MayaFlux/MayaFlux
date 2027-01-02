@@ -46,6 +46,7 @@ class CameraContainer;
 class MeshAssemblyContainer;
 class AudioOutputContainer;
 class CompositeContainer;
+class TensorContainer;
 }
 
 namespace MayaFlux::Buffers {
@@ -713,6 +714,18 @@ public:
         const std::string& format = {});
 
     /**
+     * @brief Read tensors from a file, each into a container of its own.
+     *
+     * What operations, models and regions take. The format is found from the file.
+     *
+     * @param filepath Path to a supported tensor file.
+     * @param options Tensors to read, in that order; empty reads all of them in file order.
+     * @return The containers, or none on failure.
+     */
+    [[nodiscard]] std::vector<std::shared_ptr<Kakshya::TensorContainer>>
+    load_tensor_containers(const std::string& filepath, const TensorReadOptions& options = {});
+
+    /**
      * @brief Write a tensor set to a file, synchronously.
      *
      * The format is chosen by name when given, otherwise by the extension.
@@ -726,6 +739,20 @@ public:
      */
     bool save_tensors(const Kakshya::TensorSet& tensors, const std::string& filepath,
         const std::string& format = {});
+
+    /**
+     * @brief Write the tensors of containers to a file, synchronously.
+     *
+     * Each is written under its own name, and one without a name as arr_0, arr_1 and so
+     * on by its place in the list, as NumPy does. A tensor held in device memory is read
+     * first, which waits for the work that writes it. The extension chooses the format.
+     *
+     * @param tensors Containers whose names differ. A .npy file takes one.
+     * @param filepath Destination path.
+     * @return True only if every tensor could be read and the complete file was written.
+     */
+    bool save_tensors(const std::vector<std::shared_ptr<Kakshya::TensorContainer>>& tensors,
+        const std::string& filepath);
 
     // ─────────────────────────────────────────────────────────────────────────
     // Mesh — load

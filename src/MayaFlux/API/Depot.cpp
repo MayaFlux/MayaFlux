@@ -6,8 +6,10 @@
 
 #include "MayaFlux/IO/Camera/FFmpegCameraReader.hpp"
 #include "MayaFlux/IO/IOManager.hpp"
+#include "MayaFlux/IO/Tensor/TensorFormat.hpp"
 
 #include "MayaFlux/Buffers/Container/SoundContainerBuffer.hpp"
+#include "MayaFlux/Kakshya/Semantic/TensorContainer.hpp"
 #include "MayaFlux/Kakshya/Source/CameraContainer.hpp"
 #include "MayaFlux/Kakshya/Source/SoundFileContainer.hpp"
 #include "MayaFlux/Kakshya/Source/VideoFileContainer.hpp"
@@ -95,6 +97,23 @@ namespace {
         { .name = "Alembic", .extensions = { "abc" } },
         { .name = "All Files", .extensions = { "*" } }
     };
+
+    /** @brief Extensions of the registered tensor formats, or only of those that can be written. */
+    std::vector<Portal::System::Dialog::ChooserFilter> tensor_filters(bool written)
+    {
+        const auto& registry = IO::TensorFormatRegistry::instance();
+        std::vector<std::string> extensions;
+        for (const auto& name : registry.format_names()) {
+            const auto* format = registry.find(name);
+            if (written ? !format->make_writer : !format->make_reader)
+                continue;
+            extensions.insert(extensions.end(), format->extensions.begin(), format->extensions.end());
+        }
+        return {
+            { .name = "Tensors", .extensions = std::move(extensions) },
+            { .name = "All Files", .extensions = { "*" } }
+        };
+    }
 
     bool check_extension(const fs::path& filepath, const Portal::System::Dialog::ChooserFilter& filter)
     {
@@ -267,6 +286,17 @@ std::shared_ptr<Kakshya::CompositeContainer> choose_composite(
         },
         [](Core::SystemDialogError) { },
         k_composite_filters);
+}
+
+std::vector<std::shared_ptr<Kakshya::TensorContainer>> choose_tensors()
+{
+    if (!require_portal("choose_tensors"))
+        return {};
+
+    return Portal::System::Dialog::open_file<std::vector<std::shared_ptr<Kakshya::TensorContainer>>>(
+        [](const fs::path& p) { return get_io_manager()->load_tensor_containers(p.string()); },
+        [](Core::SystemDialogError) { },
+        tensor_filters(false));
 }
 
 std::vector<std::shared_ptr<Buffers::MeshBuffer>> choose_mesh()
@@ -452,6 +482,25 @@ bool save_composite(
         [](Core::SystemDialogError) { },
         suggested_name,
         k_composite_filters);
+}
+
+bool save_tensors(const std::vector<std::shared_ptr<Kakshya::TensorContainer>>& tensors)
+{
+    if (!require_portal("save_tensors"))
+        return false;
+
+    auto iom = get_io_manager();
+    if (!iom) {
+        MF_ERROR(Journal::Component::API, Journal::Context::Runtime,
+            "save_tensors: IOManager unavailable");
+        return false;
+    }
+
+    return Portal::System::Dialog::save_file<bool>(
+        [&iom, &tensors](const fs::path& p) { return iom->save_tensors(tensors, p.string()); },
+        [](Core::SystemDialogError) { },
+        "output.safetensors",
+        tensor_filters(true));
 }
 
 bool save_mesh(

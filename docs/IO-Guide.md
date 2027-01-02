@@ -58,9 +58,15 @@ auto weights = io->load_tensors("data/tensors/silero/silero_vad_16k.safetensors"
 auto reader = io->open_tensor_reader("model.safetensors");
 for (const auto& spec : reader->describe()) { }
 auto one = reader->read("encoder.0.weight");
+
+auto tensors = io->load_tensor_containers("features.npz");
+io->save_tensors({ context.tensor(output) }, "result.safetensors");
 ```
 
 - `open_tensor_reader` parses only the file's index. `describe()` and `tensor_metadata()` answer without reading tensor data, and `read(name)` loads one tensor, so a large checkpoint can be inspected and read selectively. `TensorReadOptions::names` does the same through `load_tensors`.
+- `load_tensor_containers` gives each tensor in a `TensorContainer`, which operations and models take as input. `load_tensors` gives one `TensorSet`, for weights, with the file's metadata.
+- `save_tensors` takes a `TensorSet` or a list of containers and writes before it returns. A container whose tensor is still on the device is read first. A container without a name is stored as `arr_0`, `arr_1` and so on, by its place in the list.
+- `choose_tensors` and the free function `save_tensors` do the same through a file dialog.
 - Elements come back at their native type with byte order converted to the host's.
 - The format is chosen by extension, or by the `format` argument. A file that is a `torch.save` archive is recognised by content even without a `pt`, `pth` or `ckpt` extension.
 - PyTorch checkpoints are read without running their pickle. Element types the reader cannot represent are reported, not dropped silently.

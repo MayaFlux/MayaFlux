@@ -13,6 +13,7 @@
 #include "MayaFlux/Kakshya/Source/CameraContainer.hpp"
 #include "MayaFlux/Kakshya/Semantic/CompositeContainer.hpp"
 #include "MayaFlux/Kakshya/Semantic/MeshAssemblyContainer.hpp"
+#include "MayaFlux/Kakshya/Semantic/TensorContainer.hpp"
 #include "MayaFlux/Kakshya/NDData/MeshAssemblyData.hpp"
 #include "MayaFlux/Kakshya/Source/DynamicVideoStream.hpp"
 #include "MayaFlux/Kakshya/Source/SoundFileContainer.hpp"
@@ -1014,6 +1015,22 @@ IOManager::load_tensors(const std::string& filepath, const TensorReadOptions& op
     return tensors;
 }
 
+std::vector<std::shared_ptr<Kakshya::TensorContainer>>
+IOManager::load_tensor_containers(const std::string& filepath, const TensorReadOptions& options)
+{
+    auto set = load_tensors(filepath, options);
+    if (!set) {
+        return {};
+    }
+
+    std::vector<std::shared_ptr<Kakshya::TensorContainer>> containers;
+    containers.reserve(set->tensors.size());
+    for (auto& tensor : set->tensors) {
+        containers.push_back(std::make_shared<Kakshya::TensorContainer>(std::move(tensor)));
+    }
+    return containers;
+}
+
 bool IOManager::save_tensors(const Kakshya::TensorSet& tensors, const std::string& filepath,
     const std::string& format)
 {
@@ -1036,6 +1053,34 @@ bool IOManager::save_tensors(const Kakshya::TensorSet& tensors, const std::strin
         tensors.tensors.size(), std::filesystem::path(filepath).filename().string());
 
     return true;
+}
+
+bool IOManager::save_tensors(const std::vector<std::shared_ptr<Kakshya::TensorContainer>>& tensors,
+    const std::string& filepath)
+{
+    Kakshya::TensorSet set;
+    set.tensors.reserve(tensors.size());
+    for (size_t i = 0; i < tensors.size(); ++i) {
+        const auto& container = tensors[i];
+        if (!container) {
+            MF_ERROR(Journal::Component::API, Journal::Context::FileIO,
+                "IOManager::save_tensors: container {} is null", i);
+            return false;
+        }
+
+        const auto& data = container->get_data();
+        if (!data.is_valid() || data.spec().shape != container->spec().shape) {
+            MF_ERROR(Journal::Component::API, Journal::Context::FileIO,
+                "IOManager::save_tensors: container {} could not be read from the device", i);
+            return false;
+        }
+
+        auto& tensor = set.tensors.emplace_back(data);
+        if (tensor.spec().name.empty()) {
+            Kakshya::TensorInsertion(tensor).set_name("arr_" + std::to_string(i));
+        }
+    }
+    return save_tensors(set, filepath);
 }
 
 std::vector<std::shared_ptr<Buffers::MeshBuffer>>

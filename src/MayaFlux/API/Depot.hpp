@@ -42,6 +42,7 @@ namespace Kakshya {
     class SignalSourceContainer;
     class VideoFileContainer;
     class VideoStreamContainer;
+    class TensorContainer;
 }
 
 namespace Buffers {
@@ -223,6 +224,17 @@ MAYAFLUX_API std::shared_ptr<Kakshya::CompositeContainer> choose_composite(
     const Kakshya::CompositeLayout& layout, size_t batch_size = 1);
 
 /**
+ * @brief Choose a tensor file and load every tensor in it via
+ *        IOManager::load_tensor_containers().
+ *
+ * The dialog lists the extensions of every registered tensor format. To read only
+ * some of the tensors, use IOManager directly.
+ *
+ * @return One container per tensor, or none on cancellation or failure.
+ */
+MAYAFLUX_API std::vector<std::shared_ptr<Kakshya::TensorContainer>> choose_tensors();
+
+/**
  * @brief Present a native open-file dialog filtered to 3D model formats and load
  *        the chosen file via IOManager::load_mesh().
  *
@@ -326,6 +338,18 @@ MAYAFLUX_API bool save_image(
 MAYAFLUX_API bool save_composite(
     const std::shared_ptr<Kakshya::CompositeContainer>& container,
     const std::string& suggested_name = "output.csv");
+
+/**
+ * @brief Choose a destination and save containers via IOManager::save_tensors().
+ *
+ * The dialog lists the extensions of every registered format that can be written.
+ * The dialog and write are synchronous, and tensors held in device memory are read
+ * once a path is chosen.
+ *
+ * @param tensors Source containers, one or several.
+ * @return True only when the complete file was written. False on cancellation or failure.
+ */
+MAYAFLUX_API bool save_tensors(const std::vector<std::shared_ptr<Kakshya::TensorContainer>>& tensors);
 
 /**
  * @brief Present a native save-file dialog filtered to 3D model formats and

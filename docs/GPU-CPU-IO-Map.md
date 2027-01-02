@@ -349,11 +349,12 @@ Moving data between files and GPU storage is the job of the `IO` module and is c
 | Run a compute shader over an audio block under `AUDIO_PARALLEL` | `AudioComputeProcessor` on a child `AudioBuffer` |
 | Run a word-pair shader over audio without waiting | `AudioContextProcessor`, which lags its input by `depth` blocks |
 | Read the live geometry of a `ComputeMeshBuffer` | `DataReadProcessor::read_mesh` or `download_compute_mesh` |
-| Feed a tensor to a Yantra operation | A `Datum` holding a `TensorContainer`, read as double channels |
+| Feed a tensor to a Yantra operation | A `Datum` holding a `TensorContainer`, read as double channels, or as float32 by a model or an all float32 shader |
 | Load a model's weights onto the device | `InferenceExecutionContext`, or by hand `check_tensors`, `pack_weights`, `upload_shared_raw` |
 | Feed a model from device memory | `InferenceExecutionContext::set` with a device address on the same recording |
 | Read a model's output, or any value it keeps | `read` for a copy, `tensor` for a held `TensorContainer`, `slot` for the buffer |
 | Keep a GPU result as a tensor without reading it | `shared_tensor(slot or owner, shape, name)`, a held `TensorContainer` |
+| Save a tensor, held or not | `IOManager::save_tensors` with its container |
 | Read a held tensor | `view`, `access` or a copy, which reads once; `device_address()` to skip the read |
 | Run a Yantra operation on composite records | Nothing device-side: fields are projected to doubles and take the numeric path |
 | Save or record to disk | The [IO guide](IO-Guide.md) |
@@ -373,7 +374,7 @@ A boundary is a place two concerns were deliberately kept apart. A gap is someth
 
 - **No audio-specific transfer between an `AudioBuffer` and a `VKBuffer`.** `AudioWriteProcessor` writes supplied samples into an `AudioBuffer`, not a `VKBuffer`. The audio GPU paths are `AudioComputeProcessor` and `AudioContextProcessor`, each of which owns its own block buffers. A reusable audio to `VKBuffer` copy would be new work. `DataWriteProcessor::set_data` accepts a `DataVariant` and covers the push direction for a plain buffer.
 - **`back_buffers` transfers cannot validate size.** `GenerationSlot` has no size field, so `upload_back_buffer`, `download_back_buffer` and the per-cycle requests trust the byte count they are given, and a misconfigured source can silently short-write. Callers get the right size out of band (`RelaxationGridBuffer::get_state_bytes()`). Fixing it means adding a size to `GenerationSlot`, a struct change to weigh against how many call sites assume its shape.
-- **Tensors reach the GPU through doubles.** The operation path widens every tensor to double channels on the host, whatever its element type. Only model weights are packed natively (float32). `TensorGpuView` describes a dense tensor for upload, but no Yantra code uses it, so there is no zero-copy host tensor to device buffer route.
+- **Tensors for other than float32 shaders reach the GPU through doubles.** Where a shader reads any buffer that is not float32, the operation path widens the tensor to double channels on the host. `TensorGpuView` describes a dense tensor for upload, but no Yantra code uses it, so there is no zero-copy host tensor to device buffer route.
 - **Composite records have no device form.** Every GPU use of a record goes through a double projection and back.
 - **A held tensor has one read.** After the first host access the container is a host copy and no longer follows the device buffer. Reading a later state means making a new `shared_tensor`.
 - **Some one-shot reads have no asynchronous form.** `download_compute_mesh`, `VolumeGridBuffer::read_field` and `read_texture_pixels` block the calling thread. The `back_buffers` transfers have `_async` pairs and `DataReadProcessor` arms its other reads without blocking, but there is no non-blocking texture, mesh or volume read.
