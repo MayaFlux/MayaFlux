@@ -133,6 +133,44 @@ namespace {
 
 }
 
+SpecKernel::SpecKernel(ShaderSpec spec)
+    : m_held(std::make_shared<Held>())
+{
+    if (!spec.addressed) {
+        detail::refuse("SpecKernel: a kernel that a stage runs reaches its buffers by address; give the spec addressed()");
+    }
+    m_held->spec = std::move(spec);
+}
+
+GpuComputeConfig SpecKernel::config() const
+{
+    auto& foundry = Portal::Graphics::get_shader_foundry();
+    ShaderID id = m_held->id.load(std::memory_order_acquire);
+    if (!foundry.is_loaded(id)) {
+        id = foundry.load_shader(m_held->spec);
+        if (id == Portal::Graphics::INVALID_SHADER) {
+            error<std::runtime_error>(Journal::Component::Yantra, Journal::Context::ComputeMatrix,
+                std::source_location::current(), "SpecKernel: the kernel does not compile");
+        }
+        m_held->id.store(id, std::memory_order_release);
+    }
+    return { .shader_path = {}, .workgroup_size = m_held->spec.workgroup_size, .push_constant_size = m_held->spec.push_constant_bytes, .shader_id = id };
+}
+
+void SpecKernel::check(size_t addresses, std::span<const GpuDataFormat> fields) const
+{
+    const auto& spec = m_held->spec;
+    if (addresses != spec.bindings.size()) {
+        detail::refuse(std::format("SpecKernel: the kernel has {} buffers and was given {} addresses", spec.bindings.size(), addresses));
+    }
+    if (!std::ranges::equal(fields, spec.pc_fields, {}, {}, &Portal::Graphics::PushConstantField::format)) {
+        detail::refuse(std::format("SpecKernel: the {} numbers given are not the {} push constants of the kernel, or of other types", fields.size(), spec.pc_fields.size()));
+    }
+    if (spec.workgroup_size[1] != 1 || spec.workgroup_size[2] != 1) {
+        detail::refuse("SpecKernel: a stage counts its invocations along x, so the workgroup has one along y and z");
+    }
+}
+
 ShaderSpec map_spec(Activation function)
 {
     ShaderSpec::Assemble assemble;

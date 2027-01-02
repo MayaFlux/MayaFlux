@@ -12,6 +12,37 @@
 
 namespace MayaFlux::Yantra::TensorKernels {
 
+/**
+ * @class SpecKernel
+ * @brief A kernel a program writes as an addressed ShaderSpec, compiled on first use and kept for as long as it is loaded.
+ *
+ * It is cheap to copy, so the functions of an InferenceGraph::Custom step hold one. kernel_stage() runs it.
+ */
+class MAYAFLUX_API SpecKernel {
+public:
+    /** @throws std::invalid_argument When the spec is not addressed, since the kernels of one run each read other buffers. */
+    explicit SpecKernel(Portal::Graphics::ShaderSpec spec);
+
+    [[nodiscard]] const Portal::Graphics::ShaderSpec& spec() const noexcept { return m_held->spec; }
+
+    /**
+     * @brief The config of a stage that runs it. Needs a device. Any thread may ask.
+     * @throws std::runtime_error When it does not compile. The journal has the compiler's message.
+     */
+    [[nodiscard]] GpuComputeConfig config() const;
+
+    /** @throws std::invalid_argument When a stage gives other buffers or push constants than the spec declares. */
+    void check(size_t addresses, std::span<const Kakshya::GpuDataFormat> fields) const;
+
+private:
+    struct Held {
+        Portal::Graphics::ShaderSpec spec;
+        std::atomic<Portal::Graphics::ShaderID> id { Portal::Graphics::INVALID_SHADER };
+    };
+
+    std::shared_ptr<Held> m_held;
+};
+
 /** @brief The StridedMap kernel of a function. */
 [[nodiscard]] MAYAFLUX_API Portal::Graphics::ShaderSpec map_spec(Activation function);
 

@@ -1241,6 +1241,53 @@ namespace detail {
 }
 
 /**
+ * @brief One dispatch of a kernel written as a ShaderSpec, for a step or a stage of a program's own.
+ *
+ * @code
+ * const SpecKernel doubled(ShaderSpec::Assemble {}
+ *         .addressed()
+ *         .ssbo("from", BindingDirection::Input, GpuDataFormat::FLOAT32)
+ *         .ssbo("to", BindingDirection::Output, GpuDataFormat::FLOAT32)
+ *         .pc("count", GpuDataFormat::UINT32)
+ *         .pc("gain")
+ *         .kernel(MF_KERNEL([](float* from, float* to, uint count, float gain, uint i) {
+ *             if (i < count)
+ *                 to[i] = from[i] * gain;
+ *         }))
+ *         .build());
+ * stages.push_back(kernel_stage(doubled, { source, result }, count, count, 2.0F));
+ * @endcode
+ *
+ * @param kernel The kernel, made once and kept.
+ * @param addresses A device address for each buffer, in the order the spec declares them.
+ * @param invocations How far i counts. The last workgroup runs past it, so the kernel compares i with a count of its own.
+ * @param fields The push constants, in the order and of the types the spec declares.
+ * @throws std::invalid_argument When the addresses or fields are not those of the spec, or its workgroup is not along x.
+ */
+template <typename... Fields>
+    requires((std::same_as<Fields, float> || std::same_as<Fields, uint32_t> || std::same_as<Fields, int32_t>) && ...)
+[[nodiscard]] DependencyStage kernel_stage(const SpecKernel& kernel, std::span<const uint64_t> addresses, size_t invocations, Fields... fields)
+{
+    using Kakshya::GpuDataFormat;
+    const std::array<GpuDataFormat, sizeof...(Fields)> formats { (std::same_as<Fields, float> ? GpuDataFormat::FLOAT32 : std::same_as<Fields, uint32_t> ? GpuDataFormat::UINT32 : GpuDataFormat::INT32)... };
+    kernel.check(addresses.size(), formats);
+    const std::array<uint32_t, sizeof...(Fields)> words { std::bit_cast<uint32_t>(fields)... };
+    const uint32_t local = kernel.spec().workgroup_size[0];
+    return DependencyStage {
+        .config = kernel.config(),
+        .stage_fn = [push = addressed_push(addresses, words)](GpuDispatchCore& core) { core.set_push_constants(push.data(), push.size()); },
+        .explicit_groups = detail::group_grid(invocations, local),
+    };
+}
+
+/** @brief As above, with the addresses written in place. */
+template <typename... Fields>
+[[nodiscard]] DependencyStage kernel_stage(const SpecKernel& kernel, std::initializer_list<uint64_t> addresses, size_t invocations, Fields... fields)
+{
+    return kernel_stage(kernel, std::span<const uint64_t>(addresses.begin(), addresses.size()), invocations, fields...);
+}
+
+/**
  * @brief One nn_positions dispatch: 0, 1, 2 and on.
  * @throws std::invalid_argument When count is 0.
  */

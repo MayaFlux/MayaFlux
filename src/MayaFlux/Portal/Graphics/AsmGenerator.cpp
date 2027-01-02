@@ -2084,6 +2084,8 @@ std::string emit_glsl_kernel(const ShaderSpec& spec)
 
     std::string o;
     o += "#version 460\n";
+    if (spec.addressed)
+        o += "#extension GL_EXT_buffer_reference : require\n";
     o += "layout(local_size_x = " + std::to_string(ws[0])
         + ", local_size_y = " + std::to_string(ws[1])
         + ", local_size_z = " + std::to_string(ws[2]) + ") in;\n\n";
@@ -2103,16 +2105,30 @@ std::string emit_glsl_kernel(const ShaderSpec& spec)
             continue;
         }
         const auto t = std::string(glsl_type(b.format));
+        if (spec.addressed) {
+            o += "layout(buffer_reference, std430, buffer_reference_align = " + std::to_string(Kakshya::gpu_data_format_align(b.format))
+                + ") buffer Block_" + b.name + " { " + t + " elements_[]; };\n";
+            continue;
+        }
         o += "layout(set = 0, binding = " + std::to_string(b.binding_index)
             + ", std430) buffer Block_" + b.name
             + " { " + t + " " + b.name + "[]; };\n";
     }
 
-    if (!spec.pc_fields.empty()) {
+    if (!spec.pc_fields.empty() || spec.addressed) {
         o += "\nlayout(push_constant) uniform PC {\n";
+        if (spec.addressed) {
+            for (const auto& b : spec.bindings)
+                o += "    Block_" + b.name + " addr_" + b.name + ";\n";
+        }
         for (const auto& f : spec.pc_fields)
             o += "    " + std::string(glsl_type(f.format)) + " " + f.name + ";\n";
         o += "} pc;\n";
+    }
+
+    if (spec.addressed) {
+        for (const auto& b : spec.bindings)
+            o += "#define " + b.name + " pc.addr_" + b.name + ".elements_\n";
     }
 
     if (!spec.glsl_preamble.empty()) {
@@ -2126,7 +2142,9 @@ std::string emit_glsl_kernel(const ShaderSpec& spec)
     }
 
     o += "\nvoid main() {\n";
-    o += "    uint i = gl_GlobalInvocationID.x;\n";
+    o += spec.addressed
+        ? "    uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;\n"
+        : "    uint i = gl_GlobalInvocationID.x;\n";
     if (has_image)
         o += "    ivec2 coord = ivec2(gl_GlobalInvocationID.xy);\n";
 

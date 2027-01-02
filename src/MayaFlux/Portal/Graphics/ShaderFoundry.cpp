@@ -542,6 +542,14 @@ ShaderID ShaderFoundry::load_shader(const ShaderSpec& spec)
             return INVALID_SHADER;
         }
 
+        if (spec.addressed && std::ranges::any_of(spec.bindings, [](const BindingSlot& binding) {
+                return binding.modality == Kakshya::DataModality::IMAGE_2D || binding.modality == Kakshya::DataModality::TEXTURE_2D;
+            })) {
+            MF_ERROR(Journal::Component::Portal, Journal::Context::ShaderCompilation,
+                "Rejected shader spec: an image has no device address, and the spec is addressed");
+            return INVALID_SHADER;
+        }
+
         const std::string glsl = detail::emit_glsl_kernel(spec);
         const std::string key = generate_source_cache_key(glsl, ShaderStage::COMPUTE);
 

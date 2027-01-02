@@ -585,6 +585,9 @@ struct ShaderSpec {
      * device addresses in the push constants instead of descriptor bindings, so
      * the shaders of one context can each read different buffers. The declared
      * ssbos name the operands, and the push block is push_block_fields().
+     *
+     * Also of a user kernel, whose body reads and writes its buffers by name as ever
+     * and whose i counts along x and then y. Such a kernel binds no images.
      */
     bool addressed { false };
     std::vector<BindingSlot> bindings;

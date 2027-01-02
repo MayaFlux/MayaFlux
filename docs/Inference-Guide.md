@@ -575,36 +575,31 @@ const auto held = looking.tensor(frames);
 
 ### Your own kernel
 
-`Custom` is a layer made of two functions: one says what shape comes out, the other gives the stages that compute it. This one is Snake, `x + sin(a * x)^2 / a` with an `a` for each channel, which neural vocoders use for its sense of period. The shader is your own, in `data/shaders/snake.comp`:
+`Custom` is a layer made of two functions: one says what shape comes out, the other gives the stages that compute it. This one is Snake, `x + sin(a * x)^2 / a` with an `a` for each channel, which neural vocoders use for its sense of period. Its kernel is written beside it:
 
-```glsl
-#version 460
-#extension GL_EXT_buffer_reference : require
+```cpp
+#include "MayaFlux/Yantra/Executors/TensorKernels/Stages.hpp"
 
-layout(local_size_x = 64) in;
-
-layout(buffer_reference, std430, buffer_reference_align = 4) buffer Floats { float v[]; };
-layout(push_constant) uniform PC { Floats x; Floats a; Floats result; uint channels; uint steps; } pc;
-
-void main()
-{
-    const uint i = gl_GlobalInvocationID.x;
-    if (i >= pc.channels * pc.steps)
-        return;
-    const float a = pc.a.v[i / pc.steps];
-    const float wave = sin(a * pc.x.v[i]);
-    pc.result.v[i] = pc.x.v[i] + wave * wave / a;
-}
+using namespace MayaFlux::Portal::Graphics;
+using MayaFlux::Kakshya::GpuDataFormat;
 ```
 
 ```cpp
-struct SnakePush {
-    uint64_t x;
-    uint64_t a;
-    uint64_t result;
-    uint32_t channels;
-    uint32_t steps;
-};
+const nn::SpecKernel wave(ShaderSpec::Assemble {}
+        .addressed()
+        .ssbo("x", BindingDirection::Input, GpuDataFormat::FLOAT32)
+        .ssbo("alpha", BindingDirection::Input, GpuDataFormat::FLOAT32)
+        .ssbo("result", BindingDirection::Output, GpuDataFormat::FLOAT32)
+        .pc("channels", GpuDataFormat::UINT32)
+        .pc("steps", GpuDataFormat::UINT32)
+        .kernel(MF_KERNEL([](float* x, float* alpha, float* result, uint channels, uint steps, uint i) {
+            if (i >= channels * steps)
+                return;
+            float a = alpha[i / steps];
+            float s = sin(a * x[i]);
+            result[i] = x[i] + s * s / a;
+        }))
+        .build());
 
 const InferenceGraph::Custom snake {
     .shape = [](std::span<const TensorSpec> inputs) -> std::expected<TensorSpec, std::string> {
@@ -613,20 +608,19 @@ const InferenceGraph::Custom snake {
         }
         return inputs[0];
     },
-    .stages = [](const InferenceGraph::CustomCall& call) {
+    .stages = [wave](const InferenceGraph::CustomCall& call) {
         const auto channels = static_cast<uint32_t>(call.result.shape[0]);
         const auto steps = static_cast<uint32_t>(call.result.shape[1]);
-        const SnakePush push { call.input_addresses[0], call.weight_addresses[0], call.result_address, channels, steps };
         return std::vector {
-            DependencyStage {
-                .config = { .shader_path = "snake.comp", .workgroup_size = { 64, 1, 1 }, .push_constant_size = sizeof(SnakePush) },
-                .stage_fn = [push](GpuDispatchCore& core) { core.set_push_constants(push); },
-                .explicit_groups = std::array<uint32_t, 3> { (channels * steps + 63) / 64, 1, 1 },
-            },
+            nn::kernel_stage(wave, { call.input_addresses[0], call.weight_addresses[0], call.result_address }, size_t { channels } * steps, channels, steps),
         };
     },
 };
 ```
+
+The body is GLSL. It names its buffers and numbers as declared, and `i` counts as far as you ask `kernel_stage` to. The last workgroup runs past that, so the kernel compares. `SpecKernel` compiles it on first use and keeps it.
+
+A kernel in a file of its own works as well, through the `shader_path` of a `DependencyStage`. Its push constants begin with the addresses, as `buffer_reference` blocks.
 
 Add it like any layer, with its weight: `graph.add(snake, { x }, { graph.weight({ "snake.alpha", { 64 } }) })`. State is named the same way. Every stage sees what the stages before it wrote.
 
