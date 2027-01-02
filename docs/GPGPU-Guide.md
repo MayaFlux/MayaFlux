@@ -389,6 +389,14 @@ Several operations use this. `WaveformAnalyzer` uploads each chunk once for all 
 
 **Keeping rendering moving.** Rendering and host image uploads wait for every submission noted as produced, on every queue, so a long compute submission can hold back each frame even on its own queue. `GpuDispatchRecorder::set_host_consumed` marks a recording whose results only the host reads, and `CommandRelay` then leaves its submissions out of that wait.
 
+**Written once by the host.** `device_tensor(values)` and `device_records<T>(structs)`, in `Executors/DeviceData.hpp`, put values on the device in a buffer that belongs to no context. Nothing writes it again, so any context may import it without sharing a recording, and importing another one at the same binding takes its place. With nothing else staged, a dispatch has one invocation for each element or struct in it.
+
+```cpp
+const auto table = device_tensor(tensor);
+context->import_shared(0, 1, upload_of(*table), GpuBufferBinding::ElementType::FLOAT32);
+model.set(input, { 1, 1, 600 }, table);
+```
+
 **As a tensor.** `shared_tensor(slot, shape, name)`, or the form that takes an owner and a binding, makes a `Kakshya::TensorContainer` that holds the shared allocation on the device. Nothing is copied. The first host read, such as `view()`, `access()` or a copy, waits for what writes the buffer and reads it once. Until then it is a live view of the buffer, and `device_address()` lets a GPU consumer use it without any read. Vision returns its heatmaps, scores, embeddings and label maps this way. A `SharedSeries` follows a shared buffer whose owner replaces it or refills it with a new shape, for a plot or a consumer that holds the buffer across calls.
 
 ### ShaderExecutionContext\<InputType, OutputType\>
@@ -635,6 +643,24 @@ For a custom kernel body not covered by `KernelOp`, `MF_KERNEL` stringifies a la
     sig[i] *= gain;
 }))
 ```
+
+A buffer can hold structs. `records<T>` declares a struct that has `MF_DESCRIBE` in the kernel, members by their names:
+
+```cpp
+auto spec = ShaderSpec::Assemble {}
+                .records<Boid>("boids", BindingDirection::InOut)
+                .pc("dt")
+                .kernel(MF_KERNEL([](Boid* boids, float dt, uint32_t i) {
+                    boids[i].position += boids[i].velocity * dt;
+                }))
+                .build();
+ShaderExecutionContext<> context(config_from_spec(spec), bindings_from_spec(spec));
+context.set_binding_data(0, Kakshya::pack_gpu_records<Boid>(boids));
+context.set_output_size(0, boids.size() * Kakshya::gpu_record_layout<Boid>().stride);
+context.push(1.0F / 60.0F);
+```
+
+Numbers, GLM vectors, `glm::mat4`, rotations, enums and arrays of these go to the device. A double becomes a float, and a 64-bit whole number a `uvec2`. Text, lists and nested structs are left out. `Kakshya::unpack_gpu_records` fills the structs again from what was read back, and leaves those members as they were.
 
 ### Bridging ShaderSpec to Yantra executors
 

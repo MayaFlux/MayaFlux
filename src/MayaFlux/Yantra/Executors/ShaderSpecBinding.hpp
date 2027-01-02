@@ -71,6 +71,7 @@ namespace MayaFlux::Yantra {
             .binding = b.binding_index,
             .direction = to_binding_direction(b.direction),
             .element_type = to_element_type(b.modality, b.format),
+            .record_bytes = b.record ? b.record->stride : 0U,
         });
     }
     return out;

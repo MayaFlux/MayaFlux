@@ -572,6 +572,12 @@ ShaderID ShaderFoundry::load_shader(const ShaderSpec& spec)
         return id;
     }
 
+    if (std::ranges::any_of(spec.bindings, [](const BindingSlot& binding) { return binding.record.has_value(); })) {
+        MF_ERROR(Journal::Component::Portal, Journal::Context::ShaderCompilation,
+            "Rejected shader spec: a binding of structs needs a kernel of its own, supplied via MF_KERNEL");
+        return INVALID_SHADER;
+    }
+
     if (const std::string reason = detail::double_field_reason(spec); !reason.empty()) {
         MF_ERROR(Journal::Component::Portal, Journal::Context::ShaderCompilation,
             "Rejected shader spec: {}; library kernels are word-pair only", reason);

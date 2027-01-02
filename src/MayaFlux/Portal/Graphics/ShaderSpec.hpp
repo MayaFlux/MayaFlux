@@ -1,5 +1,6 @@
 #pragma once
 
+#include "MayaFlux/Kakshya/NDData/GpuRecords.hpp"
 #include "MayaFlux/Kakshya/NDData/NDData.hpp"
 
 namespace MayaFlux::Portal::Graphics {
@@ -486,6 +487,8 @@ struct BindingSlot {
     Kakshya::DataModality modality { Kakshya::DataModality::SCALAR_F32 };
     uint32_t set { 0 };
     uint32_t binding_index { 0 };
+    /** The struct whose array the buffer is, in place of one of format. Of a user kernel only. */
+    std::optional<Kakshya::GpuRecordLayout> record {};
 };
 
 /**
@@ -707,6 +710,26 @@ struct ShaderSpec {
                 .set = m_set,
                 .binding_index = m_next_binding++,
             });
+            return *this;
+        }
+
+        /**
+         * @brief Declare an SSBO that holds an array of a described struct, whose members the kernel reads and writes by name.
+         *
+         * The struct is declared in the shader under its own name, laid out as Kakshya::pack_gpu_records writes it.
+         * @code
+         * .records<Boid>("boids", BindingDirection::InOut)
+         * .pc("dt")
+         * .kernel(MF_KERNEL([](Boid* boids, float dt, uint32_t i) {
+         *     boids[i].position += boids[i].velocity * dt;
+         * }))
+         * @endcode
+         */
+        template <Reflect::Described T>
+        Assemble& records(std::string name, BindingDirection direction)
+        {
+            ssbo(std::move(name), direction, Kakshya::GpuDataFormat::UINT32);
+            m_bindings.back().record = Kakshya::gpu_record_layout<T>();
             return *this;
         }
 

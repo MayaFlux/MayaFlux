@@ -2090,6 +2090,19 @@ std::string emit_glsl_kernel(const ShaderSpec& spec)
         + ", local_size_y = " + std::to_string(ws[1])
         + ", local_size_z = " + std::to_string(ws[2]) + ") in;\n\n";
 
+    std::vector<std::string_view> declared;
+    for (const auto& b : spec.bindings) {
+        if (!b.record || std::ranges::contains(declared, b.record->name))
+            continue;
+        declared.push_back(b.record->name);
+        o += "struct " + std::string(b.record->name) + " {\n";
+        for (const auto& field : b.record->fields) {
+            o += "    " + std::string(glsl_type(field.format)) + " " + std::string(field.name)
+                + (field.count > 0 ? "[" + std::to_string(field.count) + "]" : "") + ";\n";
+        }
+        o += "};\n";
+    }
+
     for (const auto& b : spec.bindings) {
         if (b.modality == Kakshya::DataModality::IMAGE_2D) {
             const std::string qual = (b.direction == BindingDirection::Input)
@@ -2104,9 +2117,9 @@ std::string emit_glsl_kernel(const ShaderSpec& spec)
                 + ") uniform sampler2D " + b.name + ";\n";
             continue;
         }
-        const auto t = std::string(glsl_type(b.format));
+        const auto t = b.record ? std::string(b.record->name) : std::string(glsl_type(b.format));
         if (spec.addressed) {
-            o += "layout(buffer_reference, std430, buffer_reference_align = " + std::to_string(Kakshya::gpu_data_format_align(b.format))
+            o += "layout(buffer_reference, std430, buffer_reference_align = " + std::to_string(b.record ? b.record->alignment : Kakshya::gpu_data_format_align(b.format))
                 + ") buffer Block_" + b.name + " { " + t + " elements_[]; };\n";
             continue;
         }

@@ -85,6 +85,39 @@ struct GpuBlockLayout {
 MAYAFLUX_API GpuBlockLayout gpu_block_layout(std::span<const GpuDataFormat> fields);
 
 /**
+ * @struct GpuRecordField
+ * @brief One member of a struct as a shader reads it.
+ */
+struct GpuRecordField {
+    std::string_view name;
+    GpuDataFormat format { GpuDataFormat::FLOAT32 };
+    /** Elements of an array, 0 for a member that is not one. */
+    uint32_t count { 0 };
+    /** Bytes from the start of the record. */
+    uint32_t offset { 0 };
+};
+
+/**
+ * @struct GpuRecordLayout
+ * @brief A struct as an array of it lies in a storage buffer, under std430 rules.
+ */
+struct GpuRecordLayout {
+    /** Name of the struct in a shader. */
+    std::string_view name;
+    std::vector<GpuRecordField> fields;
+    /** Bytes from one record to the next. */
+    uint32_t stride { 0 };
+    uint32_t alignment { 0 };
+};
+
+/**
+ * @brief Place the fields of a record in declaration order under std430 rules.
+ * @param name Name of the struct. The characters must outlive the layout.
+ * @param fields Names, formats and counts. Their offsets are filled in.
+ */
+[[nodiscard]] MAYAFLUX_API GpuRecordLayout gpu_record_layout(std::string_view name, std::vector<GpuRecordField> fields);
+
+/**
  * @brief Maps a C++ type to its GpuDataFormat.
  *
  * Specialised for float, double, int32_t, uint32_t, uint8_t, uint16_t,

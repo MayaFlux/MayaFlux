@@ -747,7 +747,7 @@ size_t GpuDispatchCore::largest_binding_data_element_count() const
         if (b.direction == GpuBufferBinding::Direction::OUTPUT)
             continue;
         const size_t idx = b.binding;
-        size_t width = Portal::Graphics::element_type_bytes(b.element_type);
+        size_t width = b.record_bytes > 0 ? b.record_bytes : Portal::Graphics::element_type_bytes(b.element_type);
         width = width > 0 ? width : sizeof(float);
         if (const auto shared = m_resources.shared_slot(b.set, idx); shared.is_written_once()) {
             max_elements = std::max<size_t>(max_elements, shared.info()->byte_size / width);

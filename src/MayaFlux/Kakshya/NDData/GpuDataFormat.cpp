@@ -112,6 +112,22 @@ GpuBlockLayout gpu_block_layout(std::span<const GpuDataFormat> fields)
     return layout;
 }
 
+GpuRecordLayout gpu_record_layout(std::string_view name, std::vector<GpuRecordField> fields)
+{
+    const auto up = [](size_t value, size_t align) { return (value + align - 1) / align * align; };
+    size_t end = 0;
+    size_t widest = 4;
+    for (auto& field : fields) {
+        const size_t align = std::max<size_t>(gpu_data_format_align(field.format), 1);
+        const size_t bytes = gpu_data_format_bytes(field.format);
+        const size_t begin = up(end, align);
+        field.offset = static_cast<uint32_t>(begin);
+        end = begin + (field.count > 0 ? up(bytes, align) * field.count : bytes);
+        widest = std::max(widest, align);
+    }
+    return { .name = name, .fields = std::move(fields), .stride = static_cast<uint32_t>(up(end, widest)), .alignment = static_cast<uint32_t>(widest) };
+}
+
 size_t gpu_value_write(const GpuValue& value, std::span<std::byte> out) noexcept
 {
     return std::visit([&](const auto& held) -> size_t {

@@ -283,13 +283,14 @@ Tensors and composite records are Kakshya's two structured data types. Neither i
 
 `TensorData` owns one 256-byte aligned block described by a `TensorSpec`, for any element type the spec can name (half, int8, int64 and so on, with no `DataVariant` alternative needed). `TensorSet` is a group of named tensors, such as a model's weights. `TensorContainer` wraps a tensor for the container and region machinery.
 
-**Into the GPU** has three routes:
+**Into the GPU** has four routes:
 
 | Route | What happens | Copy |
 |---|---|---|
 | As operation input | Numeric operations read a `TensorContainer` as channels of doubles (`OperationHelper::extract_tensor_channels`). A shader context whose buffers are all float32, and the operations that run a model, read it as float32 (`extract_structured_float`), which views a dense float32 tensor where it lies. Complex values fold to real ones in both. | Widened to double on the host for numeric operations. For shaders and models, none beside the upload where it is float32 already. |
 | As model weights | An `InferenceExecutionContext` checks a `TensorSet` against its `InferenceGraph`, converts each tensor to float32 and uploads it. By hand, `TensorKernels::check_tensors` validates a set against what the model needs, `pack_weights` converts each tensor to float32 and lays them out in one block in the order the model uses them, for `upload_shared_raw` to put on a context. A tensor that cannot become float32 returns the reason, not a partial pack. | Yes, once, at model load. |
-| By your own upload | `TensorData::access()->gpu_view()` gives a `TensorGpuView`: pointer, byte count and element format of a dense tensor. Nothing in Yantra consumes it today. It is the description for a caller who uploads by hand. | Yours to decide. |
+| Once, to be read many times | `device_tensor(values)` in `Executors/DeviceData.hpp` puts a tensor on the device in its own element type and gives a held `TensorContainer`. Any model reads it where it is when it is float32, whatever recording it is on. `tensor_series` gives it to a plot, `upload_of` to a shader binding through `import_shared`, and `device_address()` to anything else. | One upload. One with strides is made dense on the host first. |
+| By your own upload | `TensorData::access()->gpu_view()` gives a `TensorGpuView`: pointer, byte count and element format of a dense tensor. | Yours to decide. |
 
 `FftContext::transform` takes a one channel `TensorContainer`, runs the batched FFT and returns a float64 tensor of shape `{ windows, values_per_window }` on the host. `TensorConverter` changes the element type on the host and returns a new container.
 
@@ -306,9 +307,11 @@ Exchange with other libraries goes through DLPack (`export_dlpack`, `TensorImpor
 
 ### Composite records
 
-`CompositeArray` and `CompositeContainer` hold typed records with nested and list fields, GLM fields and per-field presence. They have no device residency. None of the Composite headers or the Yantra executors holds a device buffer for one.
+`CompositeArray` and `CompositeContainer` hold typed records with nested and list fields, GLM fields and per-field presence, and live on the host.
 
-A composite reaches the GPU only by projection. `OperationHelper` reads a record field as a double series with its presence mask (`CompositeFieldDoubleData`), and the numeric operations treat the fields as channels and write the answer back into a copy of the records, integer fields keeping their integer values. Everything after the projection is the numeric path of section 2. Model results such as recognised phonemes arrive as host composite records. Reading and writing composite files is in the [IO guide](IO-Guide.md).
+The same records as a struct declared with `MF_DESCRIBE` go to the device as an array of structs. `Kakshya::gpu_record_layout<T>()` places the members as std430 does, `pack_gpu_records` and `unpack_gpu_records` go to and from the bytes, and `ShaderSpec::Assemble::records<T>` declares the struct in a kernel, which then reads and writes `boids[i].position`. `device_records` puts them on the device once for any context to import, and `read_records` reads them back. Text, lists and nested structs stay on the host. `IO::records_of<T>` makes the structs from a composite.
+
+A composite itself reaches the GPU by projection. `OperationHelper` reads a record field as a double series with its presence mask (`CompositeFieldDoubleData`), and the numeric operations treat the fields as channels and write the answer back into a copy of the records, integer fields keeping their integer values. Everything after the projection is the numeric path of section 2. Model results such as recognised phonemes arrive as host composite records. Reading and writing composite files is in the [IO guide](IO-Guide.md).
 
 ## 9. Files and images
 
@@ -356,7 +359,9 @@ Moving data between files and GPU storage is the job of the `IO` module and is c
 | Keep a GPU result as a tensor without reading it | `shared_tensor(slot or owner, shape, name)`, a held `TensorContainer` |
 | Save a tensor, held or not | `IOManager::save_tensors` with its container |
 | Read a held tensor | `view`, `access` or a copy, which reads once; `device_address()` to skip the read |
-| Run a Yantra operation on composite records | Nothing device-side: fields are projected to doubles and take the numeric path |
+| Put a tensor on the device once for models, shaders and plots | `device_tensor` |
+| Give a shader a list of structs | `ShaderSpec::Assemble::records<T>` with `device_records`, or `set_binding_data` and `pack_gpu_records` for structs the shader changes |
+| Run a numeric Yantra operation on composite records | Fields are projected to doubles and take the numeric path |
 | Save or record to disk | The [IO guide](IO-Guide.md) |
 
 ## 11. Design boundaries and genuine gaps
@@ -374,8 +379,8 @@ A boundary is a place two concerns were deliberately kept apart. A gap is someth
 
 - **No audio-specific transfer between an `AudioBuffer` and a `VKBuffer`.** `AudioWriteProcessor` writes supplied samples into an `AudioBuffer`, not a `VKBuffer`. The audio GPU paths are `AudioComputeProcessor` and `AudioContextProcessor`, each of which owns its own block buffers. A reusable audio to `VKBuffer` copy would be new work. `DataWriteProcessor::set_data` accepts a `DataVariant` and covers the push direction for a plain buffer.
 - **`back_buffers` transfers cannot validate size.** `GenerationSlot` has no size field, so `upload_back_buffer`, `download_back_buffer` and the per-cycle requests trust the byte count they are given, and a misconfigured source can silently short-write. Callers get the right size out of band (`RelaxationGridBuffer::get_state_bytes()`). Fixing it means adding a size to `GenerationSlot`, a struct change to weigh against how many call sites assume its shape.
-- **Tensors for other than float32 shaders reach the GPU through doubles.** Where a shader reads any buffer that is not float32, the operation path widens the tensor to double channels on the host. `TensorGpuView` describes a dense tensor for upload, but no Yantra code uses it, so there is no zero-copy host tensor to device buffer route.
-- **Composite records have no device form.** Every GPU use of a record goes through a double projection and back.
+- **Tensors for other than float32 shaders reach the GPU through doubles.** Where a shader reads any buffer that is not float32, the operation path widens the tensor to double channels on the host. `device_tensor` keeps the element type, and a shader reads it through an import.
+- **A composite without a struct has no device form.** Records whose fields are known only at run time go through a double projection and back. Described structs go as they are.
 - **A held tensor has one read.** After the first host access the container is a host copy and no longer follows the device buffer. Reading a later state means making a new `shared_tensor`.
 - **Some one-shot reads have no asynchronous form.** `download_compute_mesh`, `VolumeGridBuffer::read_field` and `read_texture_pixels` block the calling thread. The `back_buffers` transfers have `_async` pairs and `DataReadProcessor` arms its other reads without blocking, but there is no non-blocking texture, mesh or volume read.
 - **`hand_over_shared` covers compute writes and compute reads only.** A buffer last written by a host upload or fill, or read by a vertex stage, needs its own synchronisation.

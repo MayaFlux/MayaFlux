@@ -206,6 +206,8 @@ struct GpuBufferBinding {
     } element_type { ElementType::FLOAT32 };
 
     BufferUsageHint usage_hint { BufferUsageHint::COMPUTE_STORAGE }; ///< Hint for buffer allocation and memory properties.
+
+    uint32_t record_bytes { 0 }; ///< Bytes of one record where the shader reads an array of structs, otherwise 0. A dispatch over the buffer then has one invocation a record.
 };
 
 /**

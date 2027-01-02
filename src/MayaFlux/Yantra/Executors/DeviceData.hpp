@@ -2,9 +2,11 @@
 
 #include "SharedSeries.hpp"
 
+#include "MayaFlux/Kakshya/NDData/GpuRecords.hpp"
+
 /**
  * @file DeviceData.hpp
- * @brief Tensors put on the device, for models, shaders and plots to read where they lie.
+ * @brief Tensors and described structs put on the device, for models, shaders and plots to read where they lie.
  */
 
 namespace MayaFlux::Yantra {
@@ -96,6 +98,56 @@ namespace MayaFlux::Yantra {
     const auto records = static_cast<uint32_t>(spec.shape.empty() ? 1 : spec.shape.front());
     const uint32_t width = static_cast<uint32_t>(count) / records;
     return { .address = tensor.device_address(), .hold = tensor.device_hold(), .format = *format, .records = records, .width = width, .record_stride = width };
+}
+
+/**
+ * @brief Put described structs on the device, as an array of structs that a shader reads by member.
+ *
+ * ShaderSpec::Assemble::records declares the same struct in a kernel:
+ * @code
+ * const auto spec = ShaderSpec::Assemble {}
+ *                       .records<Boid>("boids", BindingDirection::Input)
+ *                       .ssbo("speed", BindingDirection::Output, GpuDataFormat::FLOAT32)
+ *                       .kernel(MF_KERNEL([](Boid* boids, float* speed, uint32_t i) {
+ *                           speed[i] = length(boids[i].velocity);
+ *                       }))
+ *                       .build();
+ * auto context = std::make_shared<ShaderExecutionContext<>>(config_from_spec(spec), bindings_from_spec(spec));
+ * context->import_shared(0, 0, device_records<Boid>(boids), GpuBufferBinding::ElementType::UINT32);
+ * context->set_output_size(1, boids.size() * sizeof(float));
+ * @endcode
+ *
+ * Structs that one dispatch reads, or that the shader changes, are given to the context itself with
+ * set_binding_data and Kakshya::pack_gpu_records.
+ *
+ * A struct whose members are all floats, or vectors of them, is also a tensor for a model, a row for each:
+ * shared_tensor(slot, { rows, stride / 4 }). See Kakshya::gpu_record_layout for where each member is.
+ *
+ * @return Empty when there are no structs or no device is available.
+ */
+template <Reflect::Described T>
+[[nodiscard]] SharedSlot device_records(std::span<const T> records)
+{
+    const bool floats = std::ranges::all_of(Kakshya::gpu_record_layout<T>().fields, [](const Kakshya::GpuRecordField& field) {
+        using enum Kakshya::GpuDataFormat;
+        return field.format == FLOAT32 || field.format == VEC2_F32 || field.format == VEC3_F32 || field.format == VEC4_F32 || field.format == MAT4_F32;
+    });
+    return SharedSlot::holding(Kakshya::pack_gpu_records<T>(records),
+        floats ? GpuBufferBinding::ElementType::FLOAT32 : GpuBufferBinding::ElementType::UINT32);
+}
+
+/**
+ * @brief Read structs from a shared buffer that holds an array of them. Waits for what was recorded into it.
+ *
+ * Members that have no form on the device keep what they have.
+ * @return False when the buffer is empty or holds fewer.
+ */
+template <Reflect::Described T>
+[[nodiscard]] bool read_records(const SharedSlot& slot, std::span<T> records)
+{
+    std::vector<std::byte> bytes(records.size() * Kakshya::gpu_record_layout<T>().stride);
+    const auto read = slot.reader();
+    return read && read(bytes) && Kakshya::unpack_gpu_records<T>(bytes, records);
 }
 
 } // namespace MayaFlux::Yantra
