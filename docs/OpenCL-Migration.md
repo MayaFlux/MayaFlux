@@ -49,7 +49,7 @@ The raw dispatch capability is comparable. Everything else is not.
 | `clReleaseMemObject` / `clReleaseKernel` | RAII, nothing to release by hand | |
 | A kernel library you wrote or bought (clBLAS, clFFT, Boost.Compute) | Operations: analyzers, transformers, extractors, sorters, model runners | Pick by name and config instead of writing the kernel. See [Before you write a kernel](#before-you-write-a-kernel) |
 | Built-in math functions in a kernel | `KernelOp` in a `ShaderSpec` | `Sin`, `Exp`, `Log`, `Tanh`, `Sqrt`, `Fma`, `Mix`, `SmoothStep` and more, with no GLSL |
-| Weights and tensors of a network | `Kakshya::TensorSet`, read from safetensors, npy, npz or a PyTorch checkpoint | `pack_weights` converts to float32 and `upload_packed_weights` puts them on a context. See the [CPU-GPU IO map](GPU-CPU-IO-Map.md) |
+| Weights and tensors of a network | `Kakshya::TensorSet`, read from safetensors, npy, npz or a PyTorch checkpoint | `pack_weights` converts to float32 and `InferenceExecutionContext` uploads those of a graph. See the [CPU-GPU IO map](GPU-CPU-IO-Map.md) |
 | Sharing a `cl_mem` between two queues | `GpuResourceManager::hand_over_shared` | Compute writes and compute reads only. The host waits for nothing |
 | Choosing the queue, and keeping a long compute job from stalling the frame | `compute_isolated` on the context or recording, and `GpuDispatchRecorder::set_host_consumed` | `set_host_consumed` marks results that only the host reads, so rendering does not wait on that submission |
 

@@ -10,7 +10,7 @@
  *
  * check_tensors says whether a set holds the tensors a model lists by name and
  * shape, and pack_weights converts them to float32 and lays them out one after
- * another in the order listed. upload_packed_weights puts the result on a device.
+ * another in the order listed.
  */
 
 namespace MayaFlux::Yantra::TensorKernels {
@@ -172,7 +172,7 @@ struct PackedWeights {
 
     /**
      * @brief Device address of one tensor, given the address of the uploaded buffer.
-     * @param buffer Device address of the buffer upload_packed_weights filled.
+     * @param buffer Device address of a buffer that holds values.
      * @param index Position of the tensor in the requirements.
      */
     [[nodiscard]] uint64_t address(uint64_t buffer, size_t index) const noexcept

@@ -288,7 +288,7 @@ Tensors and composite records are Kakshya's two structured data types. Neither i
 | Route | What happens | Copy |
 |---|---|---|
 | As operation input | A `Datum` holding a `TensorContainer` is read as numeric channels of doubles (`OperationHelper::extract_tensor_channels`, complex values folded), then staged like any other numeric input. | Yes. Widened to double on the host. |
-| As model weights | An `InferenceExecutionContext` checks a `TensorSet` against its `InferenceGraph`, converts each tensor to float32 and uploads it. By hand, `TensorKernels::check_tensors` validates a set against what the model needs, `pack_weights` converts each tensor to float32 and lays them out in one block in the order the model uses them, and `upload_packed_weights` puts the block on a context. A tensor that cannot become float32 returns the reason, not a partial pack. | Yes, once, at model load. |
+| As model weights | An `InferenceExecutionContext` checks a `TensorSet` against its `InferenceGraph`, converts each tensor to float32 and uploads it. By hand, `TensorKernels::check_tensors` validates a set against what the model needs, `pack_weights` converts each tensor to float32 and lays them out in one block in the order the model uses them, for `upload_shared_raw` to put on a context. A tensor that cannot become float32 returns the reason, not a partial pack. | Yes, once, at model load. |
 | By your own upload | `TensorData::access()->gpu_view()` gives a `TensorGpuView`: pointer, byte count and element format of a dense tensor. Nothing in Yantra consumes it today. It is the description for a caller who uploads by hand. | Yours to decide. |
 
 `FftContext::transform` takes a one channel `TensorContainer`, runs the batched FFT and returns a float64 tensor of shape `{ windows, values_per_window }` on the host. `TensorConverter` changes the element type on the host and returns a new container.
@@ -349,7 +349,7 @@ Moving data between files and GPU storage is the job of the `IO` module and is c
 | Run a word-pair shader over audio without waiting | `AudioContextProcessor`, which lags its input by `depth` blocks |
 | Read the live geometry of a `ComputeMeshBuffer` | `DataReadProcessor::read_mesh` or `download_compute_mesh` |
 | Feed a tensor to a Yantra operation | A `Datum` holding a `TensorContainer`, read as double channels |
-| Load a model's weights onto the device | `InferenceExecutionContext`, or by hand `check_tensors`, `pack_weights`, `upload_packed_weights` |
+| Load a model's weights onto the device | `InferenceExecutionContext`, or by hand `check_tensors`, `pack_weights`, `upload_shared_raw` |
 | Feed a model from device memory | `InferenceExecutionContext::set` with a device address on the same recording |
 | Read a model's output, or any value it keeps | `read` for a copy, `tensor` for a held `TensorContainer`, `slot` for the buffer |
 | Keep a GPU result as a tensor without reading it | `shared_tensor(slot or owner, shape, name)`, a held `TensorContainer` |
