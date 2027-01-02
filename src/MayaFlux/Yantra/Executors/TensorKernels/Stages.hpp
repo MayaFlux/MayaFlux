@@ -264,6 +264,8 @@ namespace detail {
  *
  * The same result as conv1d_stage with a kernel of one over n positions, in tiles of 64 by 64, so a layer
  * of a transformer's width over a few hundred tokens does not read its weights once for every output.
+ * Up to linear_few_columns columns, such as the one token a model that generates is given, go to nn_linear_rows,
+ * which has a workgroup for each output channel.
  *
  * @param in Input channels, the rows of src.
  * @param out Output channels, the rows of dst.
@@ -294,6 +296,13 @@ namespace detail {
         .k = in,
         .flags = (bias != 0 ? conv1d_flag_bias : 0U) | (static_cast<uint32_t>(activation) << conv1d_activation_shift),
     };
+    if (n <= linear_few_columns) {
+        return DependencyStage {
+            .config = GpuComputeConfig { .shader_path = linear_rows_shader, .workgroup_size = { linear_rows_workgroup, 1, 1 }, .push_constant_size = sizeof(LinearPC) },
+            .stage_fn = [pc](GpuDispatchCore& core) { core.set_push_constants(pc); },
+            .explicit_groups = detail::group_grid(static_cast<size_t>(out) * linear_rows_workgroup, linear_rows_workgroup),
+        };
+    }
     return DependencyStage {
         .config = GpuComputeConfig { .shader_path = linear_shader, .workgroup_size = { 16, 16, 1 }, .push_constant_size = sizeof(LinearPC) },
         .stage_fn = [pc](GpuDispatchCore& core) { core.set_push_constants(pc); },
@@ -333,17 +342,19 @@ namespace detail {
  *
  * @param src Device address of the tensor.
  * @param stats Device address of the row measures, 2 * outer * inner floats.
+ * @param centred False to take the mean for 0, so that a row is then divided by its root mean square.
  * @throws std::invalid_argument When an extent is 0.
  */
 [[nodiscard]] inline DependencyStage normalize_stats_stage(uint64_t src, uint64_t stats,
-    uint32_t outer, uint32_t extent, uint32_t inner, float epsilon)
+    uint32_t outer, uint32_t extent, uint32_t inner, float epsilon, bool centred = true)
 {
     if (outer == 0 || extent == 0 || inner == 0) {
         detail::refuse("Normalize needs an outer, a normalised and an inner extent of at least 1");
     }
     const NormalizePC pc { .src = src, .stats = stats, .weight = 0, .bias = 0, .dst = 0,
-        .outer = outer, .extent = extent, .inner = inner, .epsilon = epsilon, .flags = 0, .reserved = 0 };
-    if (extent >= normalize_long_row) {
+        .outer = outer, .extent = extent, .inner = inner, .epsilon = epsilon, .flags = centred ? 0U : normalize_flag_keeps_mean, .reserved = 0 };
+    const bool few = static_cast<uint64_t>(outer) * inner <= normalize_few_rows && extent >= normalize_rows_workgroup;
+    if (extent >= normalize_long_row || few) {
         return DependencyStage {
             .config = GpuComputeConfig { .shader_path = normalize_rows_shader, .workgroup_size = { normalize_rows_workgroup, 1, 1 }, .push_constant_size = sizeof(NormalizePC) },
             .stage_fn = [pc](GpuDispatchCore& core) { core.set_push_constants(pc); },
@@ -1023,6 +1034,22 @@ namespace detail {
 }
 
 /**
+ * @brief One nn_rotate dispatch: pairs of [outer, extent, inner], one from each half of extent, each turned by an angle.
+ * @param cosines Device address of [extent, inner], the same for every outer index.
+ * @param sines Device address of the same.
+ * @param dst Device address of the output, which may not be src.
+ * @throws std::invalid_argument When an extent is 0 or the one that is halved is odd.
+ */
+[[nodiscard]] inline DependencyStage rotate_stage(uint64_t src, uint64_t cosines, uint64_t sines, uint64_t dst, uint32_t outer, uint32_t extent, uint32_t inner)
+{
+    if (outer == 0 || extent == 0 || inner == 0 || extent % 2 != 0) {
+        detail::refuse("Rotate needs extents of at least 1, and an even one to halve");
+    }
+    const RotatePC pc { .src = src, .cosines = cosines, .sines = sines, .dst = dst, .outer = outer, .extent = extent, .inner = inner, .reserved = 0 };
+    return detail::make_grid_stage(rotate_shader, pc, static_cast<size_t>(outer) * extent * inner);
+}
+
+/**
  * @brief One nn_sample_points dispatch: every channel of [channels, height, width] read bilinearly at count points.
  * @param points Device address of x then y for each point, normalised to the plane.
  * @param dst Device address of [channels, count].
@@ -1212,7 +1239,7 @@ namespace detail {
  */
 [[nodiscard]] inline DependencyStage with_half_weights(DependencyStage stage)
 {
-    static constexpr std::array kernels { linear_shader, conv1d_shader, conv2d_shader, conv2d_tiled_shader, lookup_shader };
+    static constexpr std::array kernels { linear_shader, linear_rows_shader, conv1d_shader, conv2d_shader, conv2d_tiled_shader, lookup_shader };
     auto& path = stage.config.shader_path;
     if (!std::ranges::contains(kernels, std::string_view(path), [](const char* kernel) { return std::string_view(kernel); })) {
         detail::refuse("Weights in half precision are read by Linear, Conv1d, Conv2d and Lookup");

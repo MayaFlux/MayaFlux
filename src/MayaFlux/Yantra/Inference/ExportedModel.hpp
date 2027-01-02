@@ -43,6 +43,9 @@ using StoredTensor = std::function<std::optional<Kakshya::TensorData>(std::strin
  * const auto scores = detector.run(samples);
  * @endcode
  *
+ * A buffer the model writes to, such as the cache of transformers' static cache, goes on from run to run as it
+ * does in PyTorch. InferenceExecutionContext::reset_state puts back what the file has.
+ *
  * An extent marked with Dim.AUTO may differ from the example's where the file
  * allows it. The others are those of the example.
  *

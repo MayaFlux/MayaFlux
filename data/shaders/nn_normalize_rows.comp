@@ -30,6 +30,7 @@ layout(push_constant) uniform PC {
 } pc;
 
 const uint WORKGROUP = 256u;
+const uint FLAG_KEEPS_MEAN = 32u;
 
 shared float s_partial[64];
 
@@ -73,7 +74,8 @@ void main()
 
     precise float sum = 0.0;
     precise float carry = 0.0;
-    for (uint l = lane; l < pc.extent; l += WORKGROUP) {
+    const uint summed = (pc.flags & FLAG_KEEPS_MEAN) != 0u ? 0u : pc.extent;
+    for (uint l = lane; l < summed; l += WORKGROUP) {
         precise float y = pc.src.v[base + l * pc.inner] - carry;
         precise float t = sum + y;
         carry = (t - sum) - y;

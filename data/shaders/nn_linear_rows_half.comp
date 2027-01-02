@@ -1,0 +1,7 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+#define WEIGHTS_IN_HALF
+#include "include/nn_linear_rows.glsl"

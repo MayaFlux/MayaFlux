@@ -56,7 +56,7 @@ namespace {
     }
 
     /** Why a layout cannot be a value of a graph, empty when it can. */
-    [[nodiscard]] std::string diagnose_value(const TensorSpec& spec)
+    [[nodiscard]] std::string diagnose_value(const TensorSpec& spec, bool may_be_empty = false)
     {
         if (std::string why = spec.diagnose(); !why.empty()) {
             return why;
@@ -65,7 +65,7 @@ namespace {
             return "a value holds contiguous float32 from the start of its memory";
         }
         const auto count = spec.element_count();
-        if (spec.shape.empty() || !count || *count == 0) {
+        if (spec.shape.empty() || !count || (*count == 0 && !may_be_empty)) {
             return std::format("the shape {} holds nothing", text(spec.shape));
         }
         if (*count > std::numeric_limits<uint32_t>::max()) {
@@ -276,6 +276,23 @@ namespace {
             auto answer = as_given(0);
             answer->work = 2 * split.outer * split.inner;
             return answer;
+        }
+
+        Answer operator()(const Rotate& layer)
+        {
+            if (!given(3, 3, 0, 0) || !holds_axis(0, layer.axis)) {
+                return refused();
+            }
+            const Split split = split_at(values[0].shape, layer.axis);
+            if (split.extent % 2 != 0) {
+                return refuse("turns pairs from the two halves of an axis, and was given {} entries", split.extent);
+            }
+            for (size_t i = 1; i < 3; ++i) {
+                if (values[i].element_count() != split.extent * split.inner) {
+                    return refuse("turns {} by an angle for each entry from axis {} on, and was given {}", text(values[0].shape), layer.axis, text(values[i].shape));
+                }
+            }
+            return as_given(0);
         }
 
         Answer operator()(const Softmax& layer)
@@ -981,7 +998,7 @@ namespace {
     public:
         size_t take(size_t floats)
         {
-            const size_t size = aligned(floats);
+            const size_t size = aligned(std::max<size_t>(floats, 1));
             size_t offset = 0;
             auto at = m_taken.begin();
             for (; at != m_taken.end() && at->first < offset + size; ++at) {
@@ -1007,10 +1024,64 @@ namespace {
     /** Floats a weight has to begin at a multiple of to be read as a value, which is the 16 bytes kernels load at. */
     constexpr size_t weight_alignment = 4;
 
-    /** A Reshape records nothing, as its value lies where its input does, and neither does a Constant read where its weight is. */
+    /** A Reshape records nothing, as its value lies where its input does, and neither does a Constant or a Recall read where its weight or state is. */
     [[nodiscard]] bool is_view(const InferenceGraph::Step& step, const InferencePlan& plan)
     {
-        return std::holds_alternative<Reshape>(step.layer) || plan.places[step.result.index].home == Home::Weight;
+        return std::holds_alternative<Reshape>(step.layer) || plan.places[step.result.index].home == Home::Weight
+            || (std::holds_alternative<Recall>(step.layer) && plan.places[step.result.index].home == Home::State);
+    }
+
+    /**
+     * For each value the state whose memory it may come to lie in: what a Recall gives, and what steps that work in
+     * place make of it, one after another.
+     */
+    [[nodiscard]] std::map<uint32_t, uint32_t> states_behind(const Steps& steps, const InferencePlan& plan)
+    {
+        std::map<uint32_t, uint32_t> behind;
+        for (const auto& step : steps) {
+            const uint32_t result = step.result.index;
+            if (std::holds_alternative<Recall>(step.layer)) {
+                behind.emplace(result, step.states.front().index);
+            } else if (works_in_place(step.layer) && !step.from.empty()) {
+                if (const auto from = behind.find(plan.places[step.from.front().index].root); from != behind.end()) {
+                    behind.emplace(result, from->second);
+                }
+            }
+        }
+        return behind;
+    }
+
+    /**
+     * The states that can be read and changed where they lie. One Recall gives such a state and a later Retain ends its
+     * use: nothing reads what was in it after that, and no other state takes its next value from there.
+     */
+    [[nodiscard]] std::vector<uint8_t> states_in_place(const Steps& steps, const InferencePlan& plan, const std::map<uint32_t, uint32_t>& behind)
+    {
+        std::vector<uint8_t> can(plan.states.size(), 1);
+        std::vector<uint32_t> recalls(plan.states.size(), 0);
+        std::vector<uint8_t> ended(plan.states.size(), 0);
+        for (const auto& step : steps) {
+            for (const auto value : step.from) {
+                if (const auto from = behind.find(plan.places[value.index].root); from != behind.end()) {
+                    const bool its_own = std::holds_alternative<Retain>(step.layer) && step.states.front().index == from->second;
+                    if (ended[from->second] || (std::holds_alternative<Retain>(step.layer) && !its_own)) {
+                        can[from->second] = 0;
+                    }
+                }
+            }
+            for (const auto state : step.states) {
+                if (std::holds_alternative<Retain>(step.layer)) {
+                    can[state.index] = ended[state.index] ? 0 : can[state.index];
+                    ended[state.index] = 1;
+                } else if (!std::holds_alternative<Recall>(step.layer) || ended[state.index] || ++recalls[state.index] > 1) {
+                    can[state.index] = 0;
+                }
+            }
+        }
+        for (size_t state = 0; state < can.size(); ++state) {
+            can[state] = can[state] && ended[state];
+        }
+        return can;
     }
 
     /** What a step reads, the count that limits it among them. */
@@ -1040,8 +1111,17 @@ namespace {
         std::map<uint32_t, uint32_t> maker;
         std::map<uint32_t, uint32_t> touched;
         std::map<uint32_t, std::vector<uint32_t>> readers;
+        const auto behind = states_behind(steps, plan);
         for (uint32_t i = 0; i < steps.size(); ++i) {
             const auto& step = steps[i];
+            if (std::holds_alternative<Retain>(step.layer)) {
+                for (const auto& [value, state] : behind) {
+                    if (state == step.states.front().index) {
+                        const auto& others = readers[value];
+                        after[i].insert(after[i].end(), others.begin(), others.end());
+                    }
+                }
+            }
             for (const auto value : read_by(step)) {
                 if (const auto made = maker.find(value.index); made != maker.end()) {
                     after[i].push_back(made->second);
@@ -1141,7 +1221,7 @@ namespace {
                 std::vector<uint32_t> read;
                 for (const auto value : read_by(steps[i])) {
                     const uint32_t root = root_of(value);
-                    if (shapes.places[root].home == Home::Scratch && last[root] == group && std::ranges::find(ending, root) == ending.end()) {
+                    if (plan.places[root].home == Home::Scratch && last[root] == group && std::ranges::find(ending, root) == ending.end()) {
                         ending.push_back(root);
                     }
                     if (!is_view(steps[i], shapes) && std::ranges::find(read, root) == read.end()) {
@@ -1165,8 +1245,13 @@ namespace {
                         return reads && readers[root] == 1
                             && (in_place ? reads_one && root == first : shapes.values[root].element_count() == shapes.values[result].element_count());
                     });
-                    const bool over = (in_place || overwrites(step.layer)) && place.home == Home::Scratch && room != ending.end();
-                    if (over) {
+                    const bool in_state = in_place && place.home == Home::Scratch && plan.places[first].home == Home::State
+                        && reads_one && last[first] == group && readers[first] == 1;
+                    const bool over = in_state || ((in_place || overwrites(step.layer)) && place.home == Home::Scratch && room != ending.end());
+                    if (in_state) {
+                        place.home = Home::State;
+                        place.state = plan.places[first].state;
+                    } else if (over) {
                         place.offset = plan.places[*room].offset;
                         ending.erase(room);
                     } else if (place.home == Home::Scratch) {
@@ -1255,16 +1340,24 @@ InferenceGraph::Weight InferenceGraph::part(Weight of, size_t first, std::vector
 InferenceGraph::State InferenceGraph::state(std::vector<uint64_t> shape, StateUse use, float start)
 {
     const auto open = std::ranges::find(shape, 0U);
-    const bool rows = use == StateUse::Carried && open == shape.begin() && std::ranges::count(shape, 0U) == 1;
-    if (open != shape.end() && !rows && (use == StateUse::Carried || shape.end() - open < 3)) {
-        TensorKernels::detail::refuse("InferenceGraph: a state follows its input in its first axis, or in those ahead of its last two where every run starts it from zero");
+    const bool one = use == StateUse::Carried && std::ranges::count(shape, 0U) == 1;
+    if (open != shape.end() && !one && (use == StateUse::Carried || shape.end() - open < 3)) {
+        TensorKernels::detail::refuse("InferenceGraph: a state that is carried varies along one axis, and one that every run starts from zero follows its input in those ahead of its last two");
     }
     m_starts.push_back(start);
+    m_start_weights.emplace_back();
     m_states.push_back(std::move(shape));
     const State made { static_cast<uint32_t>(m_states.size() - 1) };
     if (use == StateUse::Fresh) {
         m_fresh.push_back(made);
     }
+    return made;
+}
+
+InferenceGraph::State InferenceGraph::state_from(Weight start)
+{
+    const State made = state(m_weights.at(start.index).shape);
+    m_start_weights.back() = start;
     return made;
 }
 
@@ -1280,13 +1373,11 @@ void InferenceGraph::carry(Value input, Value next, float start, std::optional<V
     }
     const auto position = at - m_inputs.begin();
     Shape shape = m_input_specs[static_cast<size_t>(position)].shape;
-    const bool grows = !shape.empty() && shape.front() == 0;
-    if (std::ranges::count(shape, 0U) != (grows ? 1 : 0)) {
-        refuse(std::format("an input of {} cannot be carried, as only its first extent may vary", text(shape)));
+    if (std::ranges::count(shape, 0U) > 1) {
+        refuse(std::format("an input of {} cannot be carried, as only one extent of it may vary", text(shape)));
     }
-    const bool is_input = rows && rows->index != input.index && std::ranges::contains(m_inputs, rows->index, &Value::index);
-    if (rows.has_value() != grows || (rows && !is_input)) {
-        refuse(grows ? "how many rows a carried input has is that of another input, which has to be named" : "a carried input of a fixed shape takes no rows from another");
+    if (rows && (rows->index == input.index || !std::ranges::contains(m_inputs, rows->index, &Value::index) || shape.empty() || shape.front() != 0)) {
+        refuse("a carried input takes its rows from another input, and only where its first extent may vary");
     }
 
     m_inputs.erase(at);
@@ -1295,6 +1386,19 @@ void InferenceGraph::carry(Value input, Value next, float start, std::optional<V
     const auto before = std::ranges::find_if(m_steps, [&](const Step& step) { return step.result.index > input.index; });
     m_steps.insert(before, { .layer = Recall {}, .from = rows ? std::vector { *rows } : std::vector<Value> {}, .weights = {}, .states = { kept }, .numbers = {}, .result = input });
     static_cast<void>(add(Retain {}, { next }, {}, { kept }));
+}
+
+std::optional<size_t> InferenceGraph::grows_along(State state) const
+{
+    const Shape& shape = m_states.at(state.index);
+    const auto open = std::ranges::find(shape, 0U);
+    if (open == shape.end() || std::ranges::contains(m_fresh, state.index, &State::index)) {
+        return std::nullopt;
+    }
+    const bool follows = std::ranges::any_of(m_steps, [&](const Step& step) {
+        return std::holds_alternative<Recall>(step.layer) && !step.from.empty() && step.states.front().index == state.index;
+    });
+    return follows ? std::nullopt : std::optional(static_cast<size_t>(open - shape.begin()));
 }
 
 InferenceGraph::Number InferenceGraph::number() { return { m_numbers++ }; }
@@ -1480,6 +1584,11 @@ void InferenceGraph::drop_unread()
             weighs.at(weight.index) = 1;
         }
     }
+    for (const auto& start : m_start_weights) {
+        if (start) {
+            weighs.at(start->index) = 1;
+        }
+    }
     for (size_t i = m_weights.size(); i-- > 0;) {
         if (const auto* part = std::get_if<Part>(&m_weights[i].from); part && weighs[i]) {
             weighs.at(part->of.index) = 1;
@@ -1499,6 +1608,11 @@ void InferenceGraph::drop_unread()
         weights.push_back(std::move(m_weights[i]));
     }
     m_weights = std::move(weights);
+    for (auto& start : m_start_weights) {
+        if (start) {
+            start = moved[start->index];
+        }
+    }
     std::vector<Step> steps;
     for (size_t i = 0; i < m_steps.size(); ++i) {
         if (stays[i]) {
@@ -1509,7 +1623,7 @@ void InferenceGraph::drop_unread()
     m_steps = std::move(steps);
 }
 
-std::expected<InferencePlan, std::string> InferenceGraph::plan(std::span<const TensorSpec> inputs, std::span<const uint32_t> numbers) const
+std::expected<InferencePlan, std::string> InferenceGraph::plan(std::span<const TensorSpec> inputs, std::span<const uint32_t> numbers, std::span<const uint64_t> lengths) const
 {
     const auto refuse = [](std::string why) { return std::unexpected(std::move(why)); };
 
@@ -1552,6 +1666,17 @@ std::expected<InferencePlan, std::string> InferenceGraph::plan(std::span<const T
     plan.places.resize(m_values);
     plan.steps.resize(m_steps.size());
     plan.states = m_states;
+    plan.next_states.resize(m_states.size());
+    std::vector<std::optional<size_t>> grows(m_states.size());
+    if (!lengths.empty() && lengths.size() != m_states.size()) {
+        return refuse(std::format("the graph keeps {} states and was given the lengths of {}", m_states.size(), lengths.size()));
+    }
+    for (uint32_t i = 0; i < m_states.size(); ++i) {
+        grows[i] = std::ranges::contains(m_states[i], 0U) ? grows_along({ i }) : std::nullopt;
+        if (grows[i] && !lengths.empty()) {
+            plan.states[i][*grows[i]] = lengths[i];
+        }
+    }
     for (uint32_t value = 0; value < m_values; ++value) {
         plan.places[value].root = value;
     }
@@ -1610,7 +1735,18 @@ std::expected<InferencePlan, std::string> InferenceGraph::plan(std::span<const T
             if (std::holds_alternative<Recall>(step.layer) && !rules.values.empty() && !kept.empty() && kept.front() == 0) {
                 kept.front() = rules.values.front().shape.front();
             }
-            if (std::ranges::contains(kept, 0U)) {
+            const auto along = grows[state.index];
+            if (along && std::holds_alternative<Retain>(step.layer) && !rules.values.empty()) {
+                Shape next = rules.values.front().shape;
+                Shape now = kept;
+                if (next.size() == now.size()) {
+                    now[*along] = next[*along];
+                }
+                rules.states.push_back(now);
+                plan.next_states[state.index] = std::move(now);
+                continue;
+            }
+            if (std::ranges::contains(kept, 0U) && !along) {
                 return refuse_step(std::format("reads state {} before a recurrent layer that gives it a size", state.index));
             }
             rules.states.push_back(kept);
@@ -1629,8 +1765,17 @@ std::expected<InferencePlan, std::string> InferenceGraph::plan(std::span<const T
         if (!shaped) {
             return refuse_step(shaped.error());
         }
-        if (const std::string why = diagnose_value(shaped->spec); !why.empty()) {
+        const auto holds_nothing = [](const TensorSpec& spec) { return std::ranges::contains(spec.shape, 0U); };
+        const bool from_nothing = std::ranges::any_of(rules.values, holds_nothing) || (std::holds_alternative<Recall>(step.layer) && grows[step.states.front().index]);
+        if (const std::string why = diagnose_value(shaped->spec, from_nothing); !why.empty()) {
             return refuse_step(why);
+        }
+        if (std::ranges::any_of(rules.values, holds_nothing) && !holds_nothing(shaped->spec)) {
+            const auto* reduce = std::get_if<Reduce>(&step.layer);
+            const bool sums = reduce && reduce->op == Portal::Graphics::KernelOp::Sum && !reduce->mean;
+            if (!sums && !std::holds_alternative<Concat>(step.layer)) {
+                return refuse_step("is given a value with nothing in it, which only a join and a sum go on from");
+            }
         }
         if (step.limit && (plan.values[step.limit->count.index].element_count() != 1 || step.limit->axis >= shaped->spec.rank())) {
             return refuse_step(std::format("is limited along axis {} of {} by a value of {}, and a count is one number",
@@ -1652,12 +1797,26 @@ std::expected<InferencePlan, std::string> InferenceGraph::plan(std::span<const T
         }
     }
 
+    const auto in_place = states_in_place(m_steps, plan, states_behind(m_steps, plan));
+    for (const auto& step : m_steps) {
+        if (std::holds_alternative<Recall>(step.layer) && in_place[step.states.front().index]) {
+            plan.places[step.result.index].home = InferencePlan::Home::State;
+            plan.places[step.result.index].state = step.states.front().index;
+        }
+    }
+
     for (const auto& list : { m_kept, m_outputs }) {
         for (const Value value : list) {
             auto& root = plan.places[plan.places[value.index].root];
-            if (root.home == InferencePlan::Home::Scratch || root.home == InferencePlan::Home::Weight) {
+            if (root.home == InferencePlan::Home::State || root.home == InferencePlan::Home::Scratch || root.home == InferencePlan::Home::Weight) {
                 root.home = InferencePlan::Home::Own;
             }
+        }
+    }
+
+    for (size_t i = 0; i < m_states.size(); ++i) {
+        if (plan.next_states[i].empty()) {
+            plan.next_states[i] = plan.states[i];
         }
     }
 
@@ -1686,6 +1845,7 @@ std::expected<InferencePlan, std::string> InferenceGraph::plan(std::span<const T
         place.home = root.home;
         place.offset = root.offset;
         place.weight = root.weight;
+        place.state = root.state;
     }
     return plan;
 }

@@ -365,11 +365,15 @@ private:
         bool turned { false };
     };
 
-    /** A state with a row for each of an input: how much of its buffer holds something, and which of its two buffers it is in. */
-    struct Rows {
-        uint64_t room {};
+    /** A state whose size varies, and where every state lies when a run begins. */
+    struct Kept {
+        /** Floats of it that hold something. */
         uint64_t held {};
-        bool turned { false };
+        /** How long it is along the axis it grows by. */
+        uint64_t length {};
+        /** Where the run reads it, which is not where it writes the next one when that took other memory. */
+        uint64_t address {};
+        std::shared_ptr<const void> hold;
     };
 
     struct Packed {
@@ -385,9 +389,12 @@ private:
     void refuse_outstanding() const;
     void refuse_streamed(size_t input) const;
     void zero_states();
-    [[nodiscard]] size_t state_binding(size_t state) const;
+    /** @brief Put what the graph gives as their first values in the states that begin as a weight. */
+    void copy_starts();
     /** @brief Make a state this long. What it held stays, and what is new holds what the state starts from. */
     void keep_rows(size_t state, uint64_t floats);
+    /** @brief Give a state other memory with room for this much and some more. The run that is recorded keeps the present one. */
+    void renew_state(size_t state, uint64_t floats);
 
     /** @brief Upload the values of an input. */
     void give(size_t input, std::vector<uint64_t> shape, std::span<const float> values);
@@ -442,9 +449,10 @@ private:
     std::vector<Packed> m_weights;
     std::vector<std::optional<Given>> m_given;
     std::vector<std::optional<uint32_t>> m_numbers;
-    std::vector<Rows> m_rows;
+    std::vector<Kept> m_kept_states;
     std::vector<Kakshya::TensorSpec> m_planned;
     std::vector<uint32_t> m_planned_numbers;
+    std::vector<uint64_t> m_planned_lengths;
     std::optional<InferencePlan> m_plan;
     Heard m_heard;
     HeardRoom m_stream;

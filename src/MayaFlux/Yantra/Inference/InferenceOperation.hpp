@@ -27,6 +27,8 @@ struct InferenceConfig : OperationConfig {
     bool half_weights { false };
     /** How a picture is given to the model. Sides of 0 are the model's own, where it has one size. */
     PixelLayout pixels {};
+    /** Go on from what the run before left: the state of recurrent layers, and the buffers a model writes to. Off starts every run anew. */
+    bool keeps_state { false };
 };
 
 MF_DESCRIBE(InferenceConfig)
@@ -51,6 +53,12 @@ namespace detail {
 
         /** @brief Say that an input is given something other than the data. */
         void feed(size_t input);
+
+        /** @brief Say that an input is what an output of the run before was. The model is loaded again. */
+        void carry(size_t input, size_t output);
+
+        /** @brief Begin the next run as the first. */
+        void restart() { m_restarts = true; }
 
         /**
          * @brief Load the model of a file when it is not the one held.
@@ -94,7 +102,7 @@ namespace detail {
         }
 
         /** @brief Record a run over what the inputs were given. */
-        void record();
+        void record(const InferenceConfig& config);
 
         /** @brief Refuse to run because an input is fed from a record that is not there, or from a member that holds nothing. */
         [[noreturn]] static void refuse_feed(size_t input, std::string_view record, bool found);
@@ -126,10 +134,19 @@ namespace detail {
         /** @brief The shape an input takes values of this one in. */
         [[nodiscard]] std::vector<uint64_t> prepare(const InferenceConfig& config, size_t input, const std::vector<uint64_t>& shape) const;
 
-        /** @brief Refuse a graph that does not have one input left for the data, or has outputs nothing takes. */
-        void check(const InferenceConfig& config, const InferenceGraph& graph) const;
+        /** @brief Refuse a model that does not have one input left for the data, or has outputs nothing takes. */
+        void check(const InferenceConfig& config, const std::vector<std::vector<uint64_t>>& inputs, size_t outputs) const;
+
+        /** @brief Whether something is fed or carried into an input. */
+        [[nodiscard]] bool is_taken(size_t input) const;
+
+        /** @brief The shape the model held declares for an input, by its place in the model's forward(). */
+        [[nodiscard]] const std::vector<uint64_t>& wanted_by(size_t input) const;
 
         std::vector<size_t> m_fed;
+        /** Inputs, and the output each is next time. */
+        std::vector<std::pair<size_t, size_t>> m_carried;
+        bool m_restarts { false };
         size_t m_loads { 0 };
         std::unique_ptr<Loaded> m_loaded;
         std::unique_ptr<PixelExchange> m_pixels;
@@ -275,6 +292,30 @@ namespace detail {
         }
 
         /**
+         * @brief Let an input be what an output of the run before was.
+         *
+         * For a model that is given its state and gives it back, such as one that generates and joins the keys and
+         * values of each step to those before. Nothing has to be set, and nothing leaves the device. An input whose
+         * length varies along one extent grows with the output and begins with nothing, and any other begins with zeros.
+         * @code
+         * TensorInferenceOperation step(InferenceConfig { {}, "models/step.pt2" });
+         * step.carry(1, 1);
+         * step.carry(2, 2);
+         * @endcode
+         *
+         * Both are counted from 0, as the model's forward() in PyTorch takes and gives them. The answer of an
+         * InferenceOperation is the first output. See reset_state().
+         */
+        void carry(size_t input, size_t output)
+        {
+            m_model.carry(input, output);
+            m_model.allow_outputs();
+        }
+
+        /** @brief Begin the next run as the first, when state is kept or carried. */
+        void reset_state() { m_model.restart(); }
+
+        /**
          * @brief Leave a record on the facets of the answer, for the operations after this one.
          *
          * For the outputs that are not the answer: another model takes them with feed(), and a chain with
@@ -334,7 +375,7 @@ namespace detail {
                 return std::nullopt;
             }
             output_type out = whole_answer();
-            this->carry(*m_outstanding, out);
+            Transformer<InputType, OutputType>::carry(*m_outstanding, out);
             m_outstanding.reset();
             return out;
         }
@@ -393,7 +434,7 @@ namespace detail {
                 m_model.template set<InputType>(config, m_model.data_input(), input);
             }
             give(true);
-            m_model.record();
+            m_model.record(config);
         }
 
         [[nodiscard]] output_type whole_answer()
@@ -453,8 +494,10 @@ namespace detail {
  * The data is one input. For a model with more, feed() names the record each of the others
  * comes from, and attach() leaves a record of further outputs for the operations after.
  *
- * Every run starts from zero state. For a model whose answer is neither a tensor nor
- * a picture, use ModelOperation. For a stream, use an InferenceExecutionContext.
+ * Every run starts anew. With InferenceConfig::keeps_state it goes on from the one before, as a model that
+ * hears or writes one step at a time does, and carry() does that for a model that is given its state. For a
+ * model whose answer is neither a tensor nor a picture, use ModelOperation. For a stream, use an
+ * InferenceExecutionContext.
  *
  * @tparam InputType What it takes. See the names below.
  * @tparam OutputType A tensor, or a signal container for a picture.
@@ -515,7 +558,7 @@ protected:
  * registry.add<OnsetFinder>();
  * @endcode
  *
- * Every run starts from zero state.
+ * State is kept from run to run as InferenceOperation says.
  *
  * @tparam InputType What it takes: a tensor, channels of samples or a signal container.
  * @tparam OutputType What it gives.

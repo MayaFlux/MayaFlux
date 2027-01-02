@@ -131,6 +131,29 @@ graph.carry(memory, next_memory, 0.0F, points);
 graph.carry(hidden, next_hidden, 1.0F, points);
 ```
 
+An input may also grow, as the cache of a model that writes one word after another does. Name no rows, and it is as long as the next value along its one free extent. The first run is given none of it:
+
+```cpp
+auto step = *read_exported_model("step.pt2");
+const auto inputs = step.graph.inputs();
+const auto outputs = step.graph.outputs();
+step.graph.carry(inputs[1], outputs[1]);
+step.graph.carry(inputs[2], outputs[2]);
+```
+
+**Buffers the model writes to.** A model that changes its own buffers, such as a counter, a running mean or a cache of a fixed size, needs nothing from you. They lie on the device, are changed where they are, and go on from run to run as they do in PyTorch. `reset_state()` puts back what the file has. transformers exports its language models so:
+
+```python
+from transformers.integrations.executorch import TorchExportableModuleWithStaticCache
+
+model.generation_config = GenerationConfig(use_cache=True, cache_implementation="static", max_length=512)
+writer = TorchExportableModuleWithStaticCache(model, batch_size=1, max_cache_len=512, device=torch.device("cpu"))
+free = torch.export.Dim.AUTO
+program = torch.export.export(writer, (), dict(input_ids=tokens, cache_position=torch.arange(tokens.shape[1])),
+                              dynamic_shapes=dict(input_ids={1: free}, cache_position={0: free}), strict=False)
+torch.export.save(program, "writer.pt2")
+```
+
 To pass values from run to run yourself, take them with `tensor` and give them to `set`, which leaves them on the device too. When you export a model with several inputs, give each a tensor of its own. PyTorch takes one tensor passed twice, such as the same zeros for `h` and `c`, as a single input, and the exported model then reads one of them for both.
 
 `run` waits for its result. To keep going while the device works, start a run and come back for it:
@@ -224,7 +247,7 @@ matrix->add_operation("detector", operation);
 
 Nothing runs before a result is asked for. Reading the values does that and waits. `tensor->wait()` waits and leaves them on the device, and `tensor->is_ready()` starts the work and says whether it is over, so a program can ask again later.
 
- Axes of 1 may be missing, so a plain list of samples fits a model that takes `[1, 1, samples]`; any other shape than the model's is refused. Each run starts from zero state.
+ Axes of 1 may be missing, so a plain list of samples fits a model that takes `[1, 1, samples]`; any other shape than the model's is refused. Each run starts anew unless you ask for more, see [step by step](#step-by-step).
 
 **With pictures.** A container that holds a picture, such as a texture, a video, a window or a camera, goes into a model as it is, and a model that gives planes can answer with a picture:
 
@@ -292,6 +315,26 @@ const auto masks = matrix->with(picture)
 ```
 
 Where both read the same data, `decoder->add_dependency(encoder, &Scene::features)` does it without a chain, and the encoder runs first each time. See [Records beside the data](GPGPU-Guide.md#records-beside-the-data) for how operations of every kind use these.
+
+<a id="step-by-step"></a>**Step by step.** A model that hears or writes one step at a time goes on from the run before when its settings say so:
+
+```cpp
+struct Places {
+    std::vector<uint32_t> at;
+};
+
+TensorInferenceOperation writer(InferenceConfig { .model_path = "writer.pt2", .keeps_state = true });
+writer.feed(1, &Places::at);
+```
+
+Give it the whole prompt first and then one token at a time, with the place of each. `keeps_state` holds for recurrent layers and for buffers the model writes to, and `reset_state()` begins the next run as the first. Where the model is given its state and gives it back, name which output each input is next time, and there is no setting to make:
+
+```cpp
+step.carry(1, 1);
+step.carry(2, 2);
+```
+
+With a cache every token takes as long as the last. The model gives a score for every word it knows, and your program picks the next one.
 
 **As structs.** A model gives a tensor for each thing it says, and a program wants a struct for each point, person or event. `InferenceRecords` fills one from the other, by member:
 
@@ -789,7 +832,7 @@ All are in `Yantra::TensorKernels`, and their fields are described in `Yantra/In
 | `Rnn` | as `Gru`, by `tanh` or, with `relu`, by ReLU | as `Lstm`, with 1 row for 4 | `[..., steps, hidden]` |
 | `Recall` | none, and one state | | what the state holds after the steps before it |
 | `Retain` | a value of the shape of its one state, which then holds it | | the value. `carry` adds both |
-| `Normalize` | any | scale and shift, as long as the axis, or as what comes before it with `NormAffine::Outer` | the same shape |
+| `Normalize` | any | scale and shift, as long as the axis, or as what comes before it with `NormAffine::Outer` | the same shape. With `.centred = false` it divides by the root mean square and leaves the mean in |
 | `Softmax` | any | | the same shape |
 | `AttentionScores` | queries and keys `[..., heads * width, positions]`, and an addition for each key | | `[..., heads, queries, keys]`. With `causal`, no query sees a key after its own position |
 | `AttentionMix` | scores and values | | `[..., heads * width, queries]` |
@@ -803,6 +846,7 @@ All are in `Yantra::TensorKernels`, and their fields are described in `Yantra/In
 | `Fourier` | real values. With `inverse`, `[..., bins, ..., 2]` | | `[..., points / 2 + 1, ..., 2]`, the real and the imaginary part of each bin last. With `inverse`, the samples again. With `complex`, `[..., points, ..., 2]` both ways. Any length up to 65535, and powers of two up to 4194304. One along each axis makes a transform of planes or volumes |
 | `Magnitude` | `[batch, 2 * channels, time]`, real half then imaginary | | `[batch, channels, time]` |
 | `Pool` | `[..., channels, depth, height, width]` | | the largest or the average of each window. Planes and sequences are volumes with extents of 1. `rounds_up` is PyTorch's `ceil_mode` |
+| `Rotate` | `[..., pairs, positions]`, then the cosines and the sines | | the same order |
 | `MaxPool`, `PixelShuffle`, `Resize` | `[..., channels, height, width]` | | the same order |
 | `GridSample` | a plane `[batch, channels, height, width]` and places `[batch, rows, columns, 2]`, x then y from -1 to 1 | | `[batch, channels, rows, columns]`. A volume has a depth ahead of its height, and places of x, y and z |
 | `Largest` | `[..., extent]` | | `[..., keep]`, the largest values along the last axis or where they lie |

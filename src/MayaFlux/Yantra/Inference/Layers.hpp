@@ -511,6 +511,18 @@ struct Normalize {
     float epsilon { 1.0e-5F };
     NormAffine affine { NormAffine::Along };
     Activation activation { Activation::None };
+    /** False to leave the mean in and divide by the root mean square. */
+    bool centred { true };
+};
+
+/**
+ * @struct Rotate
+ * @brief Pairs of entries, one from each half of an axis, each turned by an angle: rotary position embeddings.
+ *
+ * Takes the value, then the cosines and the sines, which have its extents from that axis on and repeat over those before.
+ */
+struct Rotate {
+    uint32_t axis {};
 };
 
 /** @brief Softmax along one axis. */

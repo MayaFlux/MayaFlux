@@ -373,6 +373,9 @@ namespace {
         {
             const auto count = [this](const ExportedName& used) { ++m_uses[used.name]; };
             for (const auto& node : program.nodes) {
+                if (node.target == "_assert_tensor_metadata.default") {
+                    continue;
+                }
                 for (const auto& [name, argument] : node.arguments) {
                     if (const auto* one = std::get_if<ExportedName>(&argument)) {
                         count(*one);
@@ -386,6 +389,11 @@ namespace {
                 std::ranges::for_each(tensors_of(program.nodes[at]), [&](const std::string& name) { m_last_read[name] = at; });
             }
             std::ranges::for_each(program.outputs, [&](const std::string& name) { m_last_read[name] = program.nodes.size(); });
+            for (const auto& [value, tensor] : program.written) {
+                ++m_uses[value];
+                m_last_read[value] = program.nodes.size();
+            }
+            find_written();
             find_needed();
         }
 
@@ -394,9 +402,6 @@ namespace {
 
         [[nodiscard]] std::expected<ExportedModel, std::string> run()
         {
-            if (m_program.writes_stored) {
-                return std::unexpected("the model changes its own weights or buffers as it runs, which is not supported");
-            }
             std::vector<std::string> problems;
             for (const auto& name : m_program.inputs) {
                 take_input(name, problems);
@@ -404,10 +409,23 @@ namespace {
             for (const auto& [name, tensor] : m_program.stored) {
                 const auto shape = shape_of(name);
                 Held held { .shape = shape, .order = counted(shape.size()), .lies = shape, .value = {}, .known = Known { .view = dense_view(sizes_of(shape)), .data = {}, .tensor = tensor } };
+                if (const auto kept = m_written.find(name); kept != m_written.end()) {
+                    try {
+                        held = recalled(held, kept->second);
+                    } catch (const Unsupported& why) {
+                        problems.push_back(std::format("buffer {}: {}", tensor, why.what()));
+                    }
+                }
+                if (std::ranges::contains(shape, 0U, &Extent::size)) {
+                    held.missing = std::string(k_nothing);
+                }
                 m_held.insert_or_assign(name, std::move(held));
             }
             for (const auto& node : m_program.nodes) {
                 translate(node, problems);
+            }
+            if (problems.empty()) {
+                retain_written(problems);
             }
             if (problems.empty()) {
                 std::vector<std::shared_ptr<const Held>> counts;
@@ -453,10 +471,116 @@ namespace {
             return target.starts_with("torch.") || (name.ends_with('_') && !name.starts_with("__"));
         }
 
+        /** Finds what the model writes over. The stored tensors among it are kept from run to run, as PyTorch keeps them. */
+        void find_written()
+        {
+            for (const auto& node : m_program.nodes) {
+                std::ranges::for_each(node.results, [&](const std::string& name) { m_makers.emplace(name, &node); });
+                const auto from = tensors_of(node);
+                if (from.empty()) {
+                    continue;
+                }
+                const std::string root = memory_of(from.front());
+                const bool writes = may_write(node.target) && !node.target.starts_with("torch.") && !node.target.starts_with("detach_");
+                if (writes) {
+                    m_overwritten.insert(root);
+                    if (std::ranges::contains(m_program.stored, root, &ExportedProgram::Stored::value)) {
+                        m_written.try_emplace(root);
+                        m_last_read[root] = m_program.nodes.size();
+                    }
+                }
+                if (writes || may_share(node.target)) {
+                    std::ranges::for_each(node.results, [&](const std::string& name) { m_lies_in.insert_or_assign(name, root); });
+                }
+            }
+            for (const auto& [value, tensor] : m_program.written) {
+                const auto of = std::ranges::find(m_program.stored, tensor, &ExportedProgram::Stored::tensor);
+                if (of != m_program.stored.end()) {
+                    m_written.try_emplace(of->value);
+                }
+            }
+        }
+
+        /** The tensor whose memory another is a view of, or may be, or itself. */
+        [[nodiscard]] const std::string& memory_of(const std::string& name) const
+        {
+            const auto found = m_lies_in.find(name);
+            return found == m_lies_in.end() ? name : found->second;
+        }
+
+        /** The name of a tensor ahead of the calls that only pass it on. */
+        [[nodiscard]] const std::string& seen_through(const std::string& name) const
+        {
+            const auto made = m_makers.find(name);
+            if (made == m_makers.end()) {
+                return name;
+            }
+            const ExportedNode& node = *made->second;
+            const bool same_type = k_shares_unless_changed.contains(node.target) && dtype_of(tensors_of(node).at(0)) == dtype_of(name);
+            return same_type || node.target == "alias.default" || node.target == "detach.default" ? seen_through(std::get<ExportedName>(node.arguments.front().second).name) : name;
+        }
+
+        /** The call that made a tensor when it is this one and nothing writes over what it gave. Null otherwise. */
+        [[nodiscard]] const ExportedNode* made_by(const ExportedArgument* argument, std::string_view target) const
+        {
+            if (!names_tensor(argument)) {
+                return nullptr;
+            }
+            const std::string& name = seen_through(std::get<ExportedName>(*argument).name);
+            const auto made = m_makers.find(name);
+            return made != m_makers.end() && made->second->target == target && !m_overwritten.contains(memory_of(name)) ? made->second : nullptr;
+        }
+
+        /** Whether two arguments are one tensor that nothing writes over. */
+        [[nodiscard]] bool are_one(const ExportedArgument* a, const ExportedArgument* b) const
+        {
+            if (!names_tensor(a) || !names_tensor(b)) {
+                return false;
+            }
+            const std::string& name = seen_through(std::get<ExportedName>(*a).name);
+            return name == seen_through(std::get<ExportedName>(*b).name) && !m_overwritten.contains(memory_of(name));
+        }
+
+        /** What a buffer the model writes over holds when a run begins. */
+        [[nodiscard]] Held recalled(const Held& stored, InferenceGraph::State& state)
+        {
+            const auto values = known_values(stored);
+            if (values.empty()) {
+                throw Unsupported("it is written over and holds nothing");
+            }
+            const Extents lies = stored.shape.empty() ? Extents { { .size = 1 } } : stored.shape;
+            const bool even = std::ranges::all_of(values, [&](float value) { return value == values.front(); });
+            state = even ? m_model.graph.state(sizes_of(lies), InferenceGraph::StateUse::Carried, values.front())
+                         : m_model.graph.state_from(m_model.graph.weight(tensor_of(values, sizes_of(lies))));
+            return { .shape = stored.shape, .order = counted(stored.shape.size()), .lies = lies, .value = m_model.graph.add(Recall {}, {}, {}, { state }) };
+        }
+
+        /** Leaves what the buffers hold after the last call for the next run. */
+        void retain_written(std::vector<std::string>& problems)
+        {
+            for (const auto& [name, tensor] : m_program.stored) {
+                const auto kept = m_written.find(name);
+                if (kept == m_written.end()) {
+                    continue;
+                }
+                const auto last = std::ranges::find(m_program.written, tensor, &ExportedProgram::Stored::tensor);
+                try {
+                    const Held next = live(held(last != m_program.written.end() ? last->value : name));
+                    const Extents lies = next.shape.empty() ? Extents { { .size = 1 } } : next.shape;
+                    std::ignore = m_model.graph.add(Retain {}, { shaped(arranged(next, counted(next.shape.size())), lies) }, {}, { kept->second });
+                } catch (const Unsupported& why) {
+                    problems.push_back(std::format("buffer {}: {}", tensor, why.what()));
+                } catch (const Unavailable&) {
+                    problems.push_back(std::format("buffer {} is left as something this reader does not keep", tensor));
+                }
+            }
+        }
+
         /** Finds the calls that the results of the model depend on, from the last back. */
         void find_needed()
         {
             m_needed.insert(m_program.outputs.begin(), m_program.outputs.end());
+            std::ranges::for_each(m_program.written, [this](const auto& written) { m_needed.insert(written.value); });
             const auto need = [this](const std::string& name) { m_needed.insert(name); };
             for (const auto& node : m_program.nodes | std::views::reverse) {
                 if (!is_needed(node)) {
@@ -537,6 +661,9 @@ namespace {
             }
             try {
                 Arguments arguments(node);
+                if (gives_nothing(node)) {
+                    return;
+                }
                 if (row_by_row().contains(node.target) && reads_counted(node)) {
                     for_first(node, arguments, found->second);
                 } else {
@@ -666,6 +793,23 @@ namespace {
 
         /** What is said of a tensor with an extent of 0. Joined to others it adds nothing, and nothing else takes it. */
         static constexpr std::string_view k_nothing = "it is given a tensor with nothing in it";
+
+        /** Whether every tensor a call gives has nothing in it, whatever the input is. They are then known by that alone. */
+        bool gives_nothing(const ExportedNode& node)
+        {
+            const auto is_empty = [&](const std::string& name) {
+                const auto shape = m_program.shapes.find(name);
+                return shape != m_program.shapes.end()
+                    && std::ranges::any_of(shape->second, [](const Extent& extent) { return extent.size == 0 && !extent.free && extent.by_values.empty(); });
+            };
+            if (node.results.empty() || !std::ranges::all_of(node.results, is_empty)) {
+                return false;
+            }
+            for (size_t i = 0; i < node.results.size(); ++i) {
+                give_nothing(node, shape_of(node.results[i]), i);
+            }
+            return true;
+        }
 
         void give_nothing(const ExportedNode& node, Extents shape, size_t result = 0)
         {
@@ -1762,6 +1906,9 @@ namespace {
                 return known(of.shape, values);
             }
             const Held from = live(of);
+            if (layer.function == Activation::None && layer.scale == 1.0F && layer.shift == 0.0F) {
+                return from;
+            }
             if (const auto* before = maker(from.value)) {
                 const auto* inner = std::get_if<Map>(&before->layer);
                 if (inner && inner->function == Activation::None) {
@@ -2019,21 +2166,27 @@ namespace {
             bool sure { true };
         };
 
+        /** The calls that give a view of a tensor, those that may copy it for some layouts, and those that copy to change its type. */
+        static inline const std::unordered_set<std::string_view> k_always_shares {
+            "detach.default", "detach_.default", "alias.default", "dropout.default", "transpose.int", "t.default", "numpy_T.default", "permute.default", "movedim.int", "movedim.intlist",
+            "view.default", "unflatten.int", "unsqueeze.default", "squeeze.default", "squeeze.dim", "squeeze.dims", "expand.default", "expand_as.default", "select.int", "slice.Tensor",
+            "chunk.default", "split.Tensor", "split_with_sizes.default", "unbind.int", "unfold.default", "broadcast_tensors.default", "meshgrid.default", "meshgrid.indexing",
+            "real.default", "imag.default", "view_as_real.default", "view_as_complex.default", "_conj.default"
+        };
+        static inline const std::unordered_set<std::string_view> k_may_share { "reshape.default", "flatten.using_ints", "contiguous.default" };
+        static inline const std::unordered_set<std::string_view> k_shares_unless_changed { "to.dtype", "to.device", "to.dtype_layout", "type_as.default" };
+
+        [[nodiscard]] static bool may_share(const std::string& target)
+        {
+            return k_always_shares.contains(target) || k_may_share.contains(target) || k_shares_unless_changed.contains(target);
+        }
+
         /** Remembers which results of a call share the memory of what it was given. */
         void remember_views(const ExportedNode& node)
         {
-            static const std::unordered_set<std::string_view> always {
-                "detach.default", "detach_.default", "alias.default", "dropout.default", "transpose.int", "t.default", "numpy_T.default", "permute.default", "movedim.int", "movedim.intlist",
-                "view.default", "unflatten.int", "unsqueeze.default", "squeeze.default", "squeeze.dim", "squeeze.dims", "expand.default", "expand_as.default", "select.int", "slice.Tensor",
-                "chunk.default", "split.Tensor", "split_with_sizes.default", "unbind.int", "unfold.default", "broadcast_tensors.default", "meshgrid.default", "meshgrid.indexing",
-                "real.default", "imag.default", "view_as_real.default", "view_as_complex.default", "_conj.default"
-            };
-            static const std::unordered_set<std::string_view> perhaps { "reshape.default", "flatten.using_ints", "contiguous.default" };
-            static const std::unordered_set<std::string_view> unless_changed { "to.dtype", "to.device", "to.dtype_layout", "type_as.default" };
-
             const auto from = tensors_of(node);
-            const bool is_sure = always.contains(node.target) || (unless_changed.contains(node.target) && dtype_of(from.at(0)) == dtype_of(node.results.at(0)));
-            if (!is_sure && !perhaps.contains(node.target)) {
+            const bool is_sure = k_always_shares.contains(node.target) || (k_shares_unless_changed.contains(node.target) && dtype_of(from.at(0)) == dtype_of(node.results.at(0)));
+            if (!is_sure && !k_may_share.contains(node.target)) {
                 return;
             }
             const bool each_its_own = node.target.starts_with("broadcast_tensors") || node.target.starts_with("meshgrid");
@@ -2057,7 +2210,7 @@ namespace {
         void write_over(const std::string& name, Held value)
         {
             const auto line = line_of_views(name);
-            if (std::ranges::contains(m_program.stored, line.back(), &ExportedProgram::Stored::value)) {
+            if (std::ranges::contains(m_program.stored, line.back(), &ExportedProgram::Stored::value) && !m_written.contains(line.back())) {
                 throw Unsupported("it writes over a tensor of the file");
             }
             const auto is_unsure = [&](const std::string& view) { return m_views.contains(view) && !m_views.at(view).sure; };
@@ -2156,29 +2309,40 @@ namespace {
                 return placed(onto, axis, first, value);
             }
             if (node.target == "slice.Tensor") {
-                const size_t axis = axis_of(arguments.whole("dim", 0), onto.shape.size());
-                const Extent extent = onto.shape[axis];
-                const auto size = static_cast<int64_t>(extent.size);
-                const int64_t first = arguments.whole("start", 0);
-                const auto* end = arguments.as<ExportedInt>("end");
-                const bool to_the_end = !end || (end->name.empty() && end->value == std::numeric_limits<int64_t>::max());
-                if (extent.free && (first < 0 || (value.shape[axis].free && !to_the_end))) {
-                    throw Unsupported("it writes up to or from a place that is counted from the end of an axis whose length may vary");
-                }
-                const auto begin = static_cast<uint64_t>(std::clamp<int64_t>(first < 0 ? first + size : first, 0, size));
-                const auto step = static_cast<uint64_t>(arguments.whole("step", 1));
-                if (step == 1) {
-                    return placed(onto, axis, begin, value);
-                }
-                std::vector<float> places;
-                for (uint64_t i = 0; i < value.shape[axis].size; ++i) {
-                    places.push_back(static_cast<float>(begin + i * step));
-                }
-                Extents column(onto.shape.size(), Extent { .size = 1 });
-                column[axis] = { .size = places.size() };
-                return scattered(live(onto), axis, live(known(column, places)), live(value), std::nullopt);
+                return over_slice(arguments, onto, value);
             }
             throw Unsupported("it writes over a view of a kind that is not followed back to the tensor it is of");
+        }
+
+        /** A tensor with values where a slice of these arguments lies. */
+        [[nodiscard]] Held over_slice(Arguments& arguments, const Held& onto, const Held& value)
+        {
+            const size_t axis = axis_of(arguments.whole("dim", 0), onto.shape.size());
+            const Extent extent = onto.shape[axis];
+            const auto size = static_cast<int64_t>(extent.size);
+            const int64_t first = arguments.whole("start", 0);
+            const auto* end = arguments.as<ExportedInt>("end");
+            const bool to_the_end = !end || (end->name.empty() && end->value == std::numeric_limits<int64_t>::max());
+            if (extent.free && (first < 0 || (value.shape[axis].free && !to_the_end))) {
+                throw Unsupported("it writes up to or from a place that is counted from the end of an axis whose length may vary");
+            }
+            const auto begin = static_cast<uint64_t>(std::clamp<int64_t>(first < 0 ? first + size : first, 0, size));
+            const auto step = static_cast<uint64_t>(arguments.whole("step", 1));
+            if (step == 1) {
+                return placed(onto, axis, begin, value);
+            }
+            std::vector<float> places;
+            for (uint64_t i = 0; i < value.shape[axis].size; ++i) {
+                places.push_back(static_cast<float>(begin + i * step));
+            }
+            Extents column(onto.shape.size(), Extent { .size = 1 });
+            column[axis] = { .size = places.size() };
+            return scattered(live(onto), axis, live(known(column, places)), live(value), std::nullopt);
+        }
+
+        void slice_scatter(const ExportedNode& node, Arguments& arguments)
+        {
+            give(node, over_slice(arguments, input(arguments, "self"), input(arguments, "src")));
         }
 
         /** A tensor with a stretch of an axis, from first on, made another. */
@@ -2272,6 +2436,8 @@ namespace {
                     return layer.activation == Activation::None && of.lies.size() >= 2 ? std::optional(of.lies.size() - 2) : std::nullopt;
                 } else if constexpr (std::same_as<Layer, Conv1d> || std::same_as<Layer, GroupedConv1d> || std::same_as<Layer, Conv2d>) {
                     return layer.activation == Activation::None ? std::optional(size_t { 1 }) : std::nullopt;
+                } else if constexpr (std::same_as<Layer, Normalize>) {
+                    return layer.affine == NormAffine::None && layer.activation == Activation::None ? std::optional(size_t { layer.axis }) : std::nullopt;
                 } else {
                     return std::nullopt;
                 }
@@ -2285,6 +2451,13 @@ namespace {
             }
 
             InferenceGraph::Step step = *before;
+            if (auto* normal = std::get_if<Normalize>(&step.layer)) {
+                normal->affine = NormAffine::Along;
+                const std::vector<uint64_t> width { scale.size() };
+                const std::vector<float> none(scale.size(), 0.0F);
+                std::vector<Weight> weights { m_model.graph.weight(tensor_of(scale, width)), m_model.graph.weight(tensor_of(shift.empty() ? none : shift, width)) };
+                return made(of, m_model.graph.add(std::move(step.layer), std::move(step.from), std::move(weights)), of.lies);
+            }
             auto rows = weighed(step.weights.front());
             auto bias = step.weights.size() > 1 ? weighed(step.weights[1]) : std::vector<float>(shift.empty() ? 0 : scale.size(), 0.0F);
             if (rows.empty() || rows.size() % scale.size() != 0 || (!bias.empty() && bias.size() != scale.size())) {
@@ -2306,17 +2479,118 @@ namespace {
 
         [[nodiscard]] static bool names_tensor(const ExportedArgument* argument) { return argument && std::holds_alternative<ExportedName>(*argument); }
 
+        /** x * rsqrt(mean(x * x) + epsilon) over the last axis, written out, as one step. */
+        [[nodiscard]] std::optional<Held> by_root_mean_square(Arguments& arguments)
+        {
+            for (const auto& [of, scale] : { std::pair { "self", "other" }, std::pair { "other", "self" } }) {
+                const auto* root = made_by(arguments.find(scale), "rsqrt.default");
+                const auto* sum = root ? made_by(Arguments(*root).find("self"), "add.Tensor") : nullptr;
+                const auto* mean = sum ? made_by(Arguments(*sum).find("self"), "mean.dim") : nullptr;
+                const auto* square = mean ? made_by(Arguments(*mean).find("self"), "pow.Tensor_Scalar") : nullptr;
+                if (!square || !are_one(Arguments(*square).find("self"), arguments.find(of))) {
+                    continue;
+                }
+                Arguments added(*sum);
+                Arguments averaged(*mean);
+                Arguments squared(*square);
+                if (names_tensor(added.find("other")) || names_number(added.find("other")) || added.number("alpha", 1.0) != 1.0 || squared.number("exponent", 0.0) != 2.0) {
+                    continue;
+                }
+                const Held from = input(arguments, of);
+                const size_t axis = from.shape.size() - 1;
+                const auto over = averaged.several("dim");
+                if (from.known || from.shape.empty() || from.shape[axis].free || over.size() != 1 || axis_of(over.front(), from.shape.size()) != axis || !averaged.flag("keepdim", false)) {
+                    continue;
+                }
+                return along(from, axis, Normalize { .axis = 1, .epsilon = static_cast<float>(added.number("other", 0.0)), .affine = NormAffine::None, .centred = false });
+            }
+            return std::nullopt;
+        }
+
+        /** Whether a call takes a half of the last axis of a tensor, the first or the second. */
+        [[nodiscard]] bool takes_half(const ExportedNode& slice, size_t rank, uint64_t size, bool second) const
+        {
+            Arguments arguments(slice);
+            const auto* start = arguments.as<ExportedInt>("start");
+            const auto* end = arguments.as<ExportedInt>("end");
+            const auto half = static_cast<int64_t>(size / 2);
+            const auto is = [](const ExportedInt* given, int64_t value) { return given && given->name.empty() && given->value == value; };
+            const bool whole_steps = arguments.whole("step", 1) == 1 && axis_of(arguments.whole("dim", 0), rank) == rank - 1;
+            const bool to_the_end = !end || is(end, std::numeric_limits<int64_t>::max()) || is(end, static_cast<int64_t>(size));
+            return whole_steps && (second ? is(start, half) && to_the_end : (!start || is(start, 0)) && is(end, half));
+        }
+
+        /** x * cos + cat(-x2, x1) * sin, x1 and x2 being the halves of x, as rotary positions are written out, as one step. */
+        [[nodiscard]] std::optional<Held> turned(Arguments& arguments)
+        {
+            for (const auto& [kept, crossed] : { std::pair { "self", "other" }, std::pair { "other", "self" } }) {
+                const auto* plain = made_by(arguments.find(kept), "mul.Tensor");
+                const auto* other = made_by(arguments.find(crossed), "mul.Tensor");
+                if (!plain || !other) {
+                    continue;
+                }
+                for (const auto& [halves, sines] : { std::pair { "self", "other" }, std::pair { "other", "self" } }) {
+                    Arguments across(*other);
+                    const auto* swapped = made_by(across.find(halves), "cat.default");
+                    const auto* names = swapped ? std::get_if<std::vector<ExportedName>>(Arguments(*swapped).find("tensors")) : nullptr;
+                    if (!names || names->size() != 2) {
+                        continue;
+                    }
+                    const ExportedArgument front = names->at(0);
+                    const ExportedArgument back = names->at(1);
+                    const auto* negated = made_by(&front, "neg.default");
+                    const auto* second = negated ? made_by(Arguments(*negated).find("self"), "slice.Tensor") : nullptr;
+                    const auto* first = made_by(&back, "slice.Tensor");
+                    if (!first || !second) {
+                        continue;
+                    }
+                    Arguments with(*plain);
+                    const bool leads = are_one(Arguments(*first).find("self"), with.find("self"));
+                    const auto* of = with.find(leads ? "self" : "other");
+                    if (!are_one(Arguments(*first).find("self"), of) || !are_one(Arguments(*second).find("self"), of)) {
+                        continue;
+                    }
+                    const Held x = input(with, leads ? "self" : "other");
+                    const Held cosines = input(with, leads ? "other" : "self");
+                    const Held sined = input(across, sines);
+                    const size_t rank = x.shape.size();
+                    const auto fits = [&](const Held& angles) {
+                        return angles.shape.size() == rank && same(angles.shape[rank - 1], x.shape[rank - 1]) && same(angles.shape[rank - 2], x.shape[rank - 2])
+                            && std::all_of(angles.shape.begin(), angles.shape.end() - 2, is_unit);
+                    };
+                    if (rank < 2 || x.known || x.shape[rank - 1].free || x.shape[rank - 1].size % 2 != 0 || !fits(cosines) || !fits(sined)
+                        || axis_of(Arguments(*swapped).whole("dim", 0), rank) != rank - 1 || !takes_half(*first, rank, x.shape[rank - 1].size, false)
+                        || !takes_half(*second, rank, x.shape[rank - 1].size, true)) {
+                        continue;
+                    }
+                    Order order = counted(rank);
+                    std::swap(order[rank - 1], order[rank - 2]);
+                    const auto laid = [&](const Held& one) { return shaped(arranged(live(one), order), in_order(one.shape, order)); };
+                    const Extents lies = in_order(x.shape, order);
+                    Held out { .shape = x.shape, .order = order };
+                    return made(out, m_model.graph.add(Rotate { .axis = narrow(rank - 2) }, { laid(x), laid(cosines), laid(sined) }), lies);
+                }
+            }
+            return std::nullopt;
+        }
+
         /** self + alpha * other, or self less that. */
         template <int Sign>
         void add(const ExportedNode& node, Arguments& arguments)
         {
+            if (Sign == 1 && arguments.number("alpha", 1.0) == 1.0) {
+                if (auto one = turned(arguments)) {
+                    give(node, std::move(*one));
+                    return;
+                }
+            }
             const Held a = input(arguments, "self");
             const double alpha = arguments.number("alpha", 1.0) * Sign;
-            if (!names_tensor(arguments.find("other"))) {
+            if (!names_tensor(arguments.find("other")) && !names_number(arguments.find("other"))) {
                 give(node, mapped(a, Map { .shift = static_cast<float>(alpha * arguments.number("other", 0.0)) }));
                 return;
             }
-            const Held b = input(arguments, "other");
+            const Held b = operand(arguments, "other");
             if (a.known && b.known) {
                 give(node, combined(a, scaled(b, alpha), Arithmetic::Add));
             } else if (b.known) {
@@ -2345,12 +2619,16 @@ namespace {
                 give_complex(node, left && right ? complex_product(*left, *right) : scaled_parts(left ? *left : *right, arguments, left ? "other" : "self"));
                 return;
             }
+            if (auto one = by_root_mean_square(arguments)) {
+                give(node, std::move(*one));
+                return;
+            }
             const Held a = input(arguments, "self");
-            if (!names_tensor(arguments.find("other"))) {
+            if (!names_tensor(arguments.find("other")) && !names_number(arguments.find("other"))) {
                 give(node, mapped(a, Map { .scale = static_cast<float>(arguments.number("other", 1.0)) }));
                 return;
             }
-            const Held b = input(arguments, "other");
+            const Held b = operand(arguments, "other");
             if (b.known.has_value() != a.known.has_value()) {
                 give(node, b.known ? with_known(a, b, 1.0F, false) : with_known(b, a, 1.0F, false));
             } else {
@@ -2952,9 +3230,44 @@ namespace {
 
         [[nodiscard]] Held opposite(const Held& of) { return mapped(of, Map { .scale = -1.0F, .shift = 1.0F }); }
 
+        /** Whether an argument is a whole number that the graph computes. */
+        [[nodiscard]] static bool names_number(const ExportedArgument* argument)
+        {
+            const auto* number = argument ? std::get_if<ExportedInt>(argument) : nullptr;
+            return number && !number->name.empty();
+        }
+
+        /** A whole number of the graph, which may be a length or come from lengths, as a tensor of no axes. */
+        [[nodiscard]] Held number_of(const ExportedInt& number, std::string_view name)
+        {
+            if (number.name.empty()) {
+                return known({}, { static_cast<float>(number.value) });
+            }
+            if (const auto made = m_numbers.find(number.name); made != m_numbers.end()) {
+                return made->second;
+            }
+            if (const auto length = m_sizes.find(number.name); length != m_sizes.end()) {
+                const Held along = without(length_along(length->second.of, length->second.axis), 0);
+                return m_numbers.emplace(number.name, mapped(along, Map { .scale = static_cast<float>(length->second.times) })).first->second;
+            }
+            static const std::unordered_map<std::string_view, Arithmetic> ways {
+                { "_operator.add", Arithmetic::Add }, { "_operator.sub", Arithmetic::Subtract }, { "_operator.mul", Arithmetic::Multiply }, { "_operator.floordiv", Arithmetic::FloorDivide }
+            };
+            const auto made = std::ranges::find_if(m_program.nodes, [&](const ExportedNode& node) { return std::ranges::contains(node.results, number.name); });
+            const auto way = made == m_program.nodes.end() ? ways.end() : ways.find(made->target);
+            if (way == ways.end()) {
+                throw Unsupported(std::format("its argument {} is not a number the file holds", name));
+            }
+            Arguments parts(*made);
+            return combined(number_of(*parts.as<ExportedInt>("a"), name), number_of(*parts.as<ExportedInt>("b"), name), way->second);
+        }
+
         /** A tensor argument, or a number as a tensor. */
         [[nodiscard]] Held operand(Arguments& arguments, std::string_view name)
         {
+            if (const auto* found = arguments.find(name); names_number(found)) {
+                return number_of(std::get<ExportedInt>(*found), name);
+            }
             return names_tensor(arguments.find(name)) ? input(arguments, name) : known({}, { static_cast<float>(arguments.number(name, 0.0)) });
         }
 
@@ -3049,6 +3362,22 @@ namespace {
         /** Arithmetic on lengths. What follows from it is known by shape, and a step that needs the number itself says so. */
         void sized(const ExportedNode& /*node*/, Arguments& arguments) { arguments.ignore({ "a", "b" }); }
 
+        /** One length after another, which a tensor made from it then follows. */
+        void sized_together(const ExportedNode& node, Arguments& arguments)
+        {
+            std::vector<Length> both;
+            for (const auto* name : { "a", "b" }) {
+                const auto* number = std::get_if<ExportedInt>(arguments.find(name));
+                const auto length = number ? m_sizes.find(number->name) : m_sizes.end();
+                if (length != m_sizes.end() && length->second.times == 1) {
+                    both.push_back(length->second);
+                }
+            }
+            if (both.size() == 2) {
+                m_sums.insert_or_assign(node.results.at(0), std::move(both));
+            }
+        }
+
         /** A length times a number, which a tensor made from it then follows. */
         void sized_times(const ExportedNode& node, Arguments& arguments)
         {
@@ -3138,14 +3467,19 @@ namespace {
         void full(const ExportedNode& node, Arguments& arguments) { fill(node, arguments, static_cast<float>(arguments.number("fill_value", 0.0))); }
 
         /** A length the graph names, which an extent of the file is. */
-        [[nodiscard]] Length length_of(const std::string& name, const Extent& extent) const
+        [[nodiscard]] Length length_of(const std::string& name, const Extent& extent)
         {
+            if (const auto sum = m_sums.find(name); sum != m_sums.end() && !m_sizes.contains(name)) {
+                std::vector<Held> lines;
+                std::ranges::transform(sum->second, std::back_inserter(lines), [&](const Length& length) { return live(positions(length.of, length.axis)); });
+                m_sizes.insert_or_assign(name, Length { .of = joined_along(lines, 0), .axis = 0 });
+            }
             const auto found = m_sizes.find(name);
             return found == m_sizes.end() ? as_long_as(extent) : found->second;
         }
 
         /** As above, as the length of a tensor as it is. */
-        [[nodiscard]] Length whole_length(const std::string& name, const Extent& extent) const
+        [[nodiscard]] Length whole_length(const std::string& name, const Extent& extent)
         {
             Length length = length_of(name, extent);
             return length.times == 1 ? length : as_long_as(extent);
@@ -5242,6 +5576,19 @@ namespace {
             give(node, along(of, axis, layer, std::move(weights)));
         }
 
+        void rms_norm(const ExportedNode& node, Arguments& arguments)
+        {
+            const Held of = live(input(arguments, "input"));
+            const auto* over = arguments.as<std::vector<ExportedInt>>("normalized_shape");
+            if (!over || over->size() != 1) {
+                throw Unsupported("it normalises over more than one axis");
+            }
+            const size_t axis = of.shape.size() - 1;
+            const Held normal = along(of, axis, Normalize { .axis = 1, .epsilon = static_cast<float>(arguments.number("eps", std::numeric_limits<float>::epsilon())), .affine = NormAffine::None, .centred = false });
+            const auto scale = optional(arguments, "weight");
+            give(node, scale ? with_known(normal, *scale, 1.0F, false) : normal);
+        }
+
         void group_norm(const ExportedNode& node, Arguments& arguments)
         {
             Held of = live(input(arguments, "input"));
@@ -5568,6 +5915,7 @@ namespace {
                 { "expand_as.default", &T::expand },
                 { "select.int", &T::select },
                 { "slice.Tensor", &T::slice },
+                { "slice_scatter.default", &T::slice_scatter },
                 { "chunk.default", &T::split },
                 { "split.Tensor", &T::split },
                 { "split_with_sizes.default", &T::split },
@@ -5724,6 +6072,7 @@ namespace {
                 { "log_softmax.int", &T::log_softmax },
                 { "softmax.int", &T::softmax },
                 { "layer_norm.default", &T::layer_norm },
+                { "rms_norm.default", &T::rms_norm },
                 { "group_norm.default", &T::group_norm },
                 { "batch_norm.default", &T::batch_norm },
                 { "_native_batch_norm_legit_no_training.default", &T::batch_norm },
@@ -5847,7 +6196,7 @@ namespace {
                 { "_to_copy.default", &T::convert },
                 { "type_as.default", &T::convert },
                 { "_assert_tensor_metadata.default", &T::check_only },
-                { "_operator.add", &T::sized },
+                { "_operator.add", &T::sized_together },
                 { "_operator.sub", &T::sized },
                 { "_operator.mul", &T::sized_times },
                 { "_operator.floordiv", &T::sized },
@@ -5886,6 +6235,8 @@ namespace {
         ExportedModel m_model;
         std::unordered_map<std::string, Held> m_held;
         std::unordered_map<std::string, Length> m_sizes;
+        /** Lengths that are two others added. */
+        std::unordered_map<std::string, std::vector<Length>> m_sums;
         /** The most there can be of what the file names after values. */
         std::unordered_map<std::string, Extent> m_most;
         std::unordered_map<std::string, Weight> m_weights;
@@ -5899,6 +6250,16 @@ namespace {
         std::vector<std::string> m_viewed;
         /** The names of what the results of the model depend on. */
         std::unordered_set<std::string> m_needed;
+        /** The call that made each tensor. */
+        std::unordered_map<std::string, const ExportedNode*> m_makers;
+        /** The tensor each one lies in the memory of, for those that are or may be views. */
+        std::unordered_map<std::string, std::string> m_lies_in;
+        /** The tensors that a call writes over, themselves or through a view. */
+        std::unordered_set<std::string> m_overwritten;
+        /** Whole numbers of the graph that a step was given as a tensor. */
+        std::unordered_map<std::string, Held> m_numbers;
+        /** The stored tensors the model writes over, and the state each is kept in. */
+        std::unordered_map<std::string, InferenceGraph::State> m_written;
         std::unordered_map<std::string, std::shared_ptr<const Kakshya::TensorData>> m_loaded;
     };
 

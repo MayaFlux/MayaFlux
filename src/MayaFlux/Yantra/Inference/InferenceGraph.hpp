@@ -48,6 +48,7 @@ struct InferencePlan {
         Input, ///< The memory the input was given in
         Scratch, ///< One buffer shared by the values nobody reads after the run
         Weight, ///< That of the weight a Constant gives, which nothing writes over
+        State, ///< That of the state a Recall gives, which is then read and changed where it lies
         Own ///< A buffer of its own, readable after the run
     };
 
@@ -63,6 +64,8 @@ struct InferencePlan {
         size_t offset {};
         /** Index of the weight, for a value whose home is one. */
         uint32_t weight {};
+        /** Index of the state, for a value whose home is one. */
+        uint32_t state {};
     };
 
     /**
@@ -81,7 +84,8 @@ struct InferencePlan {
     std::vector<Kakshya::TensorSpec> values; ///< Layout of each value, by its index
     std::vector<Place> places; ///< Place of each value, by its index
     std::vector<Step> steps; ///< One for each step of the graph
-    std::vector<std::vector<uint64_t>> states; ///< Shape of each state
+    std::vector<std::vector<uint64_t>> states; ///< Shape of each state when the run begins
+    std::vector<std::vector<uint64_t>> next_states; ///< Shape of each after it, another only for one that grows
     std::vector<uint32_t> order; ///< The steps in the order they run, group after group
     size_t scratch {}; ///< Floats the scratch buffer needs
 };
@@ -224,7 +228,7 @@ public:
     /** @brief Every kind of step. */
     using Layer = std::variant<
         TensorKernels::FrameAudio, TensorKernels::Conv1d, TensorKernels::GroupedConv1d, TensorKernels::Conv2d, TensorKernels::Conv3d, TensorKernels::ConvTranspose,
-        TensorKernels::Linear, TensorKernels::Lstm, TensorKernels::Gru, TensorKernels::Rnn, TensorKernels::Recall, TensorKernels::Retain, TensorKernels::Normalize, TensorKernels::Softmax,
+        TensorKernels::Linear, TensorKernels::Lstm, TensorKernels::Gru, TensorKernels::Rnn, TensorKernels::Recall, TensorKernels::Retain, TensorKernels::Normalize, TensorKernels::Rotate, TensorKernels::Softmax,
         TensorKernels::AttentionScores, TensorKernels::AttentionMix, TensorKernels::DeformAttention,
         TensorKernels::Add, TensorKernels::Combine, TensorKernels::Map, TensorKernels::Pad, TensorKernels::Reduce, TensorKernels::Scan, TensorKernels::Fourier, TensorKernels::Magnitude,
         TensorKernels::MaxPool, TensorKernels::Pool, TensorKernels::PixelShuffle, TensorKernels::Resize, TensorKernels::GridSample, TensorKernels::Largest, TensorKernels::Sort, TensorKernels::Gather, TensorKernels::Scatter,
@@ -305,10 +309,15 @@ public:
      * Extents of 0 ahead of the last two follow the input of the recurrent layer that keeps it. Only a Fresh state has those.
      * A Carried one may have a first extent of 0, a row for each of those a Recall is given. Where there are more than in the
      * run before, the earlier rows keep what they hold.
+     * A Carried one may also have one extent of 0 anywhere that no Recall is given a length for. It grows: it begins with
+     * nothing along that axis, and is then as long as what the run before left in it with Retain.
      *
      * @param start What it holds at first, and in a row that is new.
      */
     State state(std::vector<uint64_t> shape, StateUse use = StateUse::Carried, float start = 0.0F);
+
+    /** @brief State that is carried from run to run and holds what this weight does at first, in its shape. */
+    State state_from(Weight start);
 
     /**
      * @brief Let an input be what a value of the run before was, on the device and with nothing to set.
@@ -326,12 +335,20 @@ public:
      * InferenceExecutionContext::reset_state starts again. The next value is the input's shape, which steps added before
      * this call can see to. Call it before stream().
      *
-     * @param input An input, of a fixed shape but for its first extent.
+     * A carried input may grow, such as the keys and values a model that generates joins to those of every step before. Its
+     * length along the one extent that is free is then that of the next value, and the first run is given none of it:
+     * @code
+     * step.graph.carry(inputs[1], outputs[1]);
+     * step.graph.carry(inputs[2], outputs[2]);
+     * @endcode
+     *
+     * @param input An input, of a fixed shape but for one extent at most.
      * @param next A value of this graph.
      * @param start What the input holds in the first run, and in a row that is new.
-     * @param rows For an input whose first extent is free, another input with as many rows. Rows are added and taken away
-     *        at the end, and the others keep what they hold.
-     * @throws std::invalid_argument When the value is not an input, is the stream, or the rows are missing or not needed.
+     * @param rows For an input whose first extent is free and that does not grow, another input with as many rows. Rows are
+     *        added and taken away at the end, and the others keep what they hold.
+     * @throws std::invalid_argument When the value is not an input, is the stream, has more than one free extent, or has
+     *         rows and no free first extent.
      */
     void carry(Value input, Value next, float start = 0.0F, std::optional<Value> rows = std::nullopt);
 
@@ -477,10 +494,14 @@ public:
      *
      * @param inputs Layout of each input, in the order they were declared.
      * @param numbers The numbers, in the order they were declared.
+     * @param lengths How long each state is now along the extent it grows by, in the order of states(). None is nothing for all.
      * @return The plan, or the first step that cannot run with its position, its layer and the reason.
      */
     [[nodiscard]] std::expected<InferencePlan, std::string> plan(
-        std::span<const Kakshya::TensorSpec> inputs, std::span<const uint32_t> numbers = {}) const;
+        std::span<const Kakshya::TensorSpec> inputs, std::span<const uint32_t> numbers = {}, std::span<const uint64_t> lengths = {}) const;
+
+    /** @brief The axis a state grows along, or nothing for one that does not. */
+    [[nodiscard]] std::optional<size_t> grows_along(State state) const;
 
     /** @brief Whether a plan of this graph is also the one for other numbers, which costs less to ask than to plan. */
     [[nodiscard]] bool holds_for(const InferencePlan& plan, std::span<const uint32_t> numbers) const;
@@ -491,6 +512,8 @@ public:
     [[nodiscard]] const std::vector<std::vector<uint64_t>>& states() const noexcept { return m_states; }
     /** @brief What each state holds at first. */
     [[nodiscard]] const std::vector<float>& state_starts() const noexcept { return m_starts; }
+    /** @brief The weight each state begins as, for those that begin as one. */
+    [[nodiscard]] const std::vector<std::optional<Weight>>& start_weights() const noexcept { return m_start_weights; }
     /** @brief The states every run starts from zero. */
     [[nodiscard]] const std::vector<State>& fresh_states() const noexcept { return m_fresh; }
     /** @brief How many numbers each run is given. */
@@ -509,6 +532,7 @@ private:
     std::vector<WeightSource> m_weights;
     std::vector<std::vector<uint64_t>> m_states;
     std::vector<float> m_starts;
+    std::vector<std::optional<Weight>> m_start_weights;
     std::vector<State> m_fresh;
     std::vector<Step> m_steps;
     std::vector<Value> m_kept;

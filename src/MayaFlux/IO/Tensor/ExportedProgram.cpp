@@ -226,6 +226,82 @@ namespace {
         return name_of(*held).name;
     }
 
+    /** Calls @p rename on the name of every tensor and number a call is given. */
+    template <typename Rename>
+    void rename_arguments(ExportedNode& node, const Rename& rename)
+    {
+        const auto each = [&](auto& argument) {
+            using Held = std::remove_cvref_t<decltype(argument)>;
+            if constexpr (std::same_as<Held, ExportedName> || std::same_as<Held, ExportedInt>) {
+                rename(argument.name);
+            } else if constexpr (std::same_as<Held, std::vector<ExportedName>> || std::same_as<Held, std::vector<ExportedInt>>) {
+                std::ranges::for_each(argument, [&](auto& one) { rename(one.name); });
+            }
+        };
+        for (auto& [name, argument] : node.arguments) {
+            std::visit(each, argument);
+        }
+    }
+
+    void add_tensors(const Json& graph, const std::string& prefix, ExportedProgram& program)
+    {
+        for (const auto& [name, meta] : graph.at("tensor_values").items()) {
+            std::vector<ExportedExtent> shape;
+            std::ranges::transform(meta.at("sizes"), std::back_inserter(shape), extent_of);
+            program.shapes.emplace(prefix + name, std::move(shape));
+            if (const auto dtype = dtype_of(meta.at("dtype").get<int64_t>())) {
+                program.dtypes.emplace(prefix + name, *dtype);
+            }
+        }
+    }
+
+    /**
+     * Adds the calls of a graph. One that runs a graph of its own with gradients on or off gives the calls of that one:
+     * what it is given and gives keeps the name it has outside, and every other name is put behind that of the inner graph.
+     */
+    void add_calls(const Json& graph, const std::string& prefix, const std::unordered_map<std::string, std::string>& known, ExportedProgram& program)
+    {
+        const auto outside = [&](std::string& name) {
+            if (name.empty()) {
+                return;
+            }
+            const auto found = known.find(name);
+            name = found != known.end() ? found->second : prefix + name;
+        };
+        for (const auto& value : graph.at("nodes")) {
+            if (value.at("target") != "torch.ops.higher_order.wrap_with_set_grad_enabled") {
+                auto node = node_of(value);
+                rename_arguments(node, outside);
+                std::ranges::for_each(node.results, outside);
+                program.nodes.push_back(std::move(node));
+                continue;
+            }
+            const auto& given = value.at("inputs");
+            const auto& called = given.at(1).at("arg").at("as_graph");
+            const auto& inner = called.at("graph");
+            const std::string inside = prefix + called.at("name").get<std::string>() + ".";
+            auto names = node_of(value).results;
+            std::ranges::for_each(names, outside);
+
+            std::unordered_map<std::string, std::string> through;
+            for (size_t i = 0; i < inner.at("inputs").size(); ++i) {
+                std::string name = tensor_argument(given.at(i + 2).at("arg"), "argument");
+                outside(name);
+                through.emplace(tensor_argument(inner.at("inputs").at(i), "argument"), std::move(name));
+            }
+            std::vector<ExportedNode> again;
+            for (size_t i = 0; i < inner.at("outputs").size(); ++i) {
+                const std::string name = tensor_argument(inner.at("outputs").at(i), "result");
+                if (const auto [at, added] = through.emplace(name, names.at(i)); !added) {
+                    again.push_back({ .target = "alias.default", .arguments = { { "self", ExportedName { at->second } } }, .results = { names.at(i) }, .source = {} });
+                }
+            }
+            add_tensors(inner, inside, program);
+            add_calls(inner, inside, through, program);
+            std::ranges::move(again, std::back_inserter(program.nodes));
+        }
+    }
+
     ExportedProgram program_of(const Json& file)
     {
         ExportedProgram program;
@@ -242,15 +318,8 @@ namespace {
 
         const auto& module = file.at("graph_module");
         const auto& graph = module.at("graph");
-        for (const auto& [name, meta] : graph.at("tensor_values").items()) {
-            std::vector<ExportedExtent> shape;
-            std::ranges::transform(meta.at("sizes"), std::back_inserter(shape), extent_of);
-            program.shapes.emplace(name, std::move(shape));
-            if (const auto dtype = dtype_of(meta.at("dtype").get<int64_t>())) {
-                program.dtypes.emplace(name, *dtype);
-            }
-        }
-        std::ranges::transform(graph.at("nodes"), std::back_inserter(program.nodes), node_of);
+        add_tensors(graph, {}, program);
+        add_calls(graph, {}, {}, program);
 
         const auto& signature = module.at("signature");
         for (const auto& input : signature.at("input_specs")) {
@@ -271,8 +340,10 @@ namespace {
             const auto [kind, held] = choice(output);
             if (kind == "user_output") {
                 program.outputs.push_back(tensor_argument(held->at("arg"), "output"));
+            } else if (kind == "buffer_mutation") {
+                program.written.push_back({ name_of(held->at("arg")).name, held->at("buffer_name").get<std::string>() });
             } else {
-                program.writes_stored = true;
+                throw Malformed("the model gives a " + kind + ", which this reader does not carry");
             }
         }
         return program;

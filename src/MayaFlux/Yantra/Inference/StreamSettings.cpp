@@ -222,6 +222,7 @@ namespace {
         Reach operator()(const Retain& /*layer*/) const { whole("keeps the whole signal for the next run"); }
 
         Reach operator()(const Normalize& layer) const { return beside(layer.axis, "normalises by"); }
+        Reach operator()(const Rotate& /*layer*/) const { whole("turns each entry by where it is in the signal"); }
         Reach operator()(const Softmax& layer) const { return beside(layer.axis, "weighs"); }
         Reach operator()(const AttentionScores& /*layer*/) const { whole("attends to the whole signal"); }
         Reach operator()(const AttentionMix& /*layer*/) const { whole("attends to the whole signal"); }

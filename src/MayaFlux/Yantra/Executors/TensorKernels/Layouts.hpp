@@ -31,6 +31,8 @@ inline constexpr const char* normalize_shader = "nn_normalize.comp.spv";
 inline constexpr const char* normalize_rows_shader = "nn_normalize_rows.comp.spv";
 /** Shortest row normalize_stats_stage gives a workgroup of its own. */
 inline constexpr uint32_t normalize_long_row = 4096;
+/** Most rows that are each given a workgroup when they are shorter, as one token has one row. */
+inline constexpr uint32_t normalize_few_rows = 4;
 /** Workgroup size of nn_normalize_rows. */
 inline constexpr uint32_t normalize_rows_workgroup = 256;
 inline constexpr const char* add_shader = "nn_add.comp.spv";
@@ -46,6 +48,11 @@ inline constexpr const char* conv2d_tiled_shader = "nn_conv2d_tiled.comp.spv";
 /** Fewest output channels for which conv2d_stage takes the tiled kernel. */
 inline constexpr uint32_t conv2d_tiled_channels = 16;
 inline constexpr const char* linear_shader = "nn_linear.comp.spv";
+inline constexpr const char* linear_rows_shader = "nn_linear_rows.comp.spv";
+/** Workgroup size of nn_linear_rows. */
+inline constexpr uint32_t linear_rows_workgroup = 64;
+/** Most columns linear_stage gives nn_linear_rows, which is made for no more. */
+inline constexpr uint32_t linear_few_columns = 4;
 inline constexpr const char* softmax_rows_shader = "nn_softmax_rows.comp.spv";
 inline constexpr const char* columns_shader = "nn_columns.comp.spv";
 inline constexpr const char* resize_shader = "nn_resize.comp.spv";
@@ -54,6 +61,7 @@ inline constexpr const char* feature_sum_shader = "nn_feature_sum.comp.spv";
 inline constexpr const char* feature_departure_shader = "nn_feature_departure.comp.spv";
 inline constexpr const char* max_pool_shader = "nn_max_pool.comp.spv";
 inline constexpr const char* pixel_shuffle_shader = "nn_pixel_shuffle.comp.spv";
+inline constexpr const char* rotate_shader = "nn_rotate.comp.spv";
 inline constexpr const char* sample_points_shader = "nn_sample_points.comp.spv";
 inline constexpr const char* grid_sample_shader = "nn_grid_sample.comp.spv";
 inline constexpr const char* largest_shader = "nn_largest.comp.spv";
@@ -88,6 +96,8 @@ inline constexpr uint32_t normalize_flag_apply = 1;
 inline constexpr uint32_t normalize_flag_affine = 2;
 /** @brief nn_normalize flag bit: weight and bias are indexed by the outer index instead of the position along extent. */
 inline constexpr uint32_t normalize_flag_affine_outer = 4;
+/** @brief nn_normalize flag bit: take the mean for 0. */
+inline constexpr uint32_t normalize_flag_keeps_mean = 32;
 /** @brief nn_normalize flag bits 3 and 4: the output activation, 0 none, 3 GELU. */
 inline constexpr uint32_t normalize_activation_shift = 3;
 
@@ -498,6 +508,18 @@ struct PixelShufflePC {
     uint32_t reserved;
 };
 
+/** @brief Push constants of nn_rotate. */
+struct RotatePC {
+    uint64_t src;
+    uint64_t cosines;
+    uint64_t sines;
+    uint64_t dst;
+    uint32_t outer;
+    uint32_t extent;
+    uint32_t inner;
+    uint32_t reserved;
+};
+
 /** @brief Push constants of nn_sample_points. */
 struct SamplePointsPC {
     uint64_t src;
@@ -705,6 +727,7 @@ static_assert(sizeof(ColumnsPC) == 64);
 static_assert(sizeof(ResizePC) == 48);
 static_assert(sizeof(MaxPoolPC) == 48);
 static_assert(sizeof(PixelShufflePC) == 48);
+static_assert(sizeof(RotatePC) == 48);
 static_assert(sizeof(SamplePointsPC) == 40);
 static_assert(sizeof(GridSamplePC) == 64);
 static_assert(sizeof(LargestPC) == 32);

@@ -16,6 +16,7 @@ struct Description<::MayaFlux::Yantra::InferenceConfig> {
             Member<&::MayaFlux::Yantra::InferenceConfig::model_path> { "model_path" },
             Member<&::MayaFlux::Yantra::InferenceConfig::half_weights> { "half_weights" },
             Member<&::MayaFlux::Yantra::InferenceConfig::pixels> { "pixels" },
+            Member<&::MayaFlux::Yantra::InferenceConfig::keeps_state> { "keeps_state" },
         };
     }
 };

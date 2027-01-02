@@ -1,0 +1,47 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+#include "include/nn_invocation.glsl"
+
+layout(buffer_reference, std430) readonly buffer SourceRef {
+    float v[];
+};
+
+layout(buffer_reference, std430) buffer ResultRef {
+    float v[];
+};
+
+layout(push_constant) uniform PC {
+    SourceRef src;
+    SourceRef cosines;
+    SourceRef sines;
+    ResultRef dst;
+    uint outer;
+    uint extent;
+    uint inner;
+    uint reserved;
+} pc;
+
+/**
+ * @brief Turns pairs of a tensor [outer, extent, inner] by an angle each.
+ *
+ * Entry l of the first half of extent and entry l + extent / 2 are a pair (a, b). The first becomes
+ * a * cos - b * sin and the second b * cos + a * sin, as rotary position embeddings turn queries and keys.
+ * cosines and sines are [extent, inner], the same for every outer index, and each entry reads its own. dst may
+ * not be src.
+ */
+void main()
+{
+    const uint idx = invocation_index();
+    const uint plane = pc.extent * pc.inner;
+    if (idx >= pc.outer * plane)
+        return;
+
+    const uint at = idx % plane;
+    const uint half_plane = plane / 2u;
+    const bool first = at < half_plane;
+    const float partner = pc.src.v[first ? idx + half_plane : idx - half_plane];
+    pc.dst.v[idx] = pc.src.v[idx] * pc.cosines.v[at] + (first ? -partner : partner) * pc.sines.v[at];
+}

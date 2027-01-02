@@ -50,6 +50,10 @@ namespace {
 
 struct HeldModel::Loaded {
     std::string path;
+    bool keeps_state {};
+    /** Every input of the model, those that are carried among them, and the shape each was declared with. */
+    std::vector<InferenceGraph::Value> inputs;
+    std::vector<Shape> shapes;
     InferenceExecutionContext context;
 };
 
@@ -80,54 +84,84 @@ void HeldModel::feed(size_t input)
     }
 }
 
-void HeldModel::check(const InferenceConfig& config, const InferenceGraph& graph) const
+void HeldModel::carry(size_t input, size_t output)
 {
-    const size_t inputs = graph.inputs().size();
-    const auto absent = std::ranges::find_if(m_fed, [inputs](size_t input) { return input >= inputs; });
-    if (absent != m_fed.end()) {
-        refuse(std::source_location::current(), "input {} is fed, and '{}' has {}", *absent, config.model_path, inputs);
-    }
-    if (inputs != m_fed.size() + 1) {
-        std::string open;
-        for (size_t input = 0; input < inputs; ++input) {
-            if (!std::ranges::contains(m_fed, input)) {
-                open += std::format("{}{} of {}", open.empty() ? "" : ", ", input, TensorKernels::detail::shape_text(graph.input_specs()[input].shape));
-            }
+    std::erase_if(m_carried, [input](const auto& carried) { return carried.first == input; });
+    m_carried.emplace_back(input, output);
+    m_loaded.reset();
+}
+
+bool HeldModel::is_taken(size_t input) const
+{
+    return std::ranges::contains(m_fed, input) || std::ranges::contains(m_carried, input, &std::pair<size_t, size_t>::first);
+}
+
+const std::vector<uint64_t>& HeldModel::wanted_by(size_t input) const { return m_loaded->shapes[input]; }
+
+void HeldModel::check(const InferenceConfig& config, const std::vector<Shape>& inputs, size_t outputs) const
+{
+    for (const size_t fed : m_fed) {
+        if (fed >= inputs.size()) {
+            refuse(std::source_location::current(), "input {} is fed, and '{}' has {}", fed, config.model_path, inputs.size());
         }
-        refuse(std::source_location::current(), "'{}' has {} inputs, of which one takes the data and feed() names a record for each of the others. Not fed: {}",
-            config.model_path, inputs, open.empty() ? "none" : open);
     }
-    if (!m_any_outputs && graph.outputs().size() != 1) {
+    for (const auto& [input, output] : m_carried) {
+        if (input >= inputs.size() || output >= outputs || std::ranges::contains(m_fed, input)) {
+            refuse(std::source_location::current(), "input {} is to be output {} of the run before, and '{}' has {} inputs and {} outputs, or the input is fed as well",
+                input, output, config.model_path, inputs.size(), outputs);
+        }
+    }
+    std::string open;
+    size_t left = 0;
+    for (size_t input = 0; input < inputs.size(); ++input) {
+        if (!is_taken(input)) {
+            ++left;
+            open += std::format("{}{} of {}", open.empty() ? "" : ", ", input, TensorKernels::detail::shape_text(inputs[input]));
+        }
+    }
+    if (left != 1) {
+        refuse(std::source_location::current(), "'{}' has {} inputs, of which one takes the data, and feed() names a record for each of the others or carry() an output. Not fed: {}",
+            config.model_path, inputs.size(), open.empty() ? "none" : open);
+    }
+    if (!m_any_outputs && outputs != 1) {
         refuse(std::source_location::current(), "'{}' has {} outputs, and this operation gives one; attach() leaves the others on the facets",
-            config.model_path, graph.outputs().size());
+            config.model_path, outputs);
     }
 }
 
 void HeldModel::load(const InferenceConfig& config)
 {
     const std::string& path = config.model_path;
-    if (m_loaded && m_loaded->path == path && m_loaded->context.graph().halves_weights() == config.half_weights) {
-        check(config, m_loaded->context.graph());
+    if (m_loaded && m_loaded->path == path && m_loaded->keeps_state == config.keeps_state && m_loaded->context.graph().halves_weights() == config.half_weights) {
+        check(config, m_loaded->shapes, m_loaded->context.graph().outputs().size());
         return;
     }
     m_loaded.reset();
     if (path.empty()) {
         refuse(std::source_location::current(), "no model is named; set model_path to a .pt2 file");
     }
-    auto model = read_exported_model(path);
+    auto model = read_exported_model(path, config.keeps_state ? InferenceGraph::StateUse::Carried : InferenceGraph::StateUse::Fresh);
     if (!model) {
         refuse(std::source_location::current(), "{}", model.error());
     }
-    check(config, model->graph);
-    model->graph.halve_weights(config.half_weights);
-    m_loaded = std::unique_ptr<Loaded>(new Loaded { .path = path, .context = InferenceExecutionContext(*model, m_recording) });
+    auto& graph = model->graph;
+    const std::vector<InferenceGraph::Value> inputs = graph.inputs();
+    std::vector<Shape> shapes;
+    std::ranges::transform(graph.input_specs(), std::back_inserter(shapes), &Kakshya::TensorSpec::shape);
+    check(config, shapes, graph.outputs().size());
+    for (const auto& [input, output] : m_carried) {
+        graph.carry(inputs[input], graph.outputs()[output]);
+    }
+    graph.halve_weights(config.half_weights);
+    m_loaded = std::unique_ptr<Loaded>(new Loaded { .path = path, .keeps_state = config.keeps_state, .inputs = inputs, .shapes = std::move(shapes), .context = InferenceExecutionContext(*model, m_recording) });
+    m_restarts = false;
     ++m_loads;
 }
 
 size_t HeldModel::data_input() const
 {
     size_t input = 0;
-    while (std::ranges::contains(m_fed, input)) {
+    while (is_taken(input)) {
         ++input;
     }
     return input;
@@ -143,7 +177,7 @@ void HeldModel::refuse_feed(size_t input, std::string_view record, bool found)
 
 std::vector<uint64_t> HeldModel::prepare(const InferenceConfig& config, size_t input, const std::vector<uint64_t>& shape) const
 {
-    const auto& wanted = m_loaded->context.graph().input_specs()[input].shape;
+    const auto& wanted = wanted_by(input);
     auto taken = fitted(shape, wanted);
     if (!taken) {
         refuse(std::source_location::current(), "input {} of '{}' takes {}, 0 standing for any extent, and was given {}", input, config.model_path,
@@ -175,7 +209,7 @@ bool HeldModel::take() { return m_loaded && m_loaded->context.take(); }
 
 void HeldModel::set(const InferenceConfig& config, size_t input, const std::shared_ptr<Core::VKImage>& image)
 {
-    const auto& wanted = m_loaded->context.graph().input_specs()[input].shape;
+    const auto& wanted = wanted_by(input);
     const size_t rank = wanted.size();
     const uint64_t channels = rank < 3 ? 0 : wanted[rank - 3];
     if (channels != 3 && !(channels == 1 && rank > 3)) {
@@ -194,7 +228,7 @@ void HeldModel::set(const InferenceConfig& config, size_t input, const std::shar
 void HeldModel::set(const InferenceConfig& config, size_t input, const std::vector<uint64_t>& shape, std::span<const float> values)
 {
     auto taken = prepare(config, input, shape);
-    m_loaded->context.set(m_loaded->context.graph().inputs()[input], std::move(taken), values);
+    m_loaded->context.set(m_loaded->inputs[input], std::move(taken), values);
 }
 
 void HeldModel::set(const InferenceConfig& config, size_t input, const Tensor& tensor)
@@ -208,7 +242,7 @@ void HeldModel::set(const InferenceConfig& config, size_t input, const Tensor& t
         }
     }
     auto taken = prepare(config, input, tensor->spec().shape);
-    m_loaded->context.set(m_loaded->context.graph().inputs()[input], std::move(taken), tensor);
+    m_loaded->context.set(m_loaded->inputs[input], std::move(taken), tensor);
 }
 
 void HeldModel::set(const InferenceConfig& config, size_t input, const FloatChannels& channels)
@@ -228,6 +262,15 @@ void HeldModel::set(const InferenceConfig& config, size_t input, const FloatChan
     set(config, input, { channels.size(), channels.front().size() }, values);
 }
 
-void HeldModel::record() { m_loaded->context.record(); }
+void HeldModel::record(const InferenceConfig& config)
+{
+    auto& context = m_loaded->context;
+    const bool carries = context.graph().states().size() > context.graph().fresh_states().size();
+    if (carries && (m_restarts || (!config.keeps_state && m_carried.empty()))) {
+        context.reset_state();
+    }
+    m_restarts = false;
+    context.record();
+}
 
 } // namespace MayaFlux::Yantra::detail

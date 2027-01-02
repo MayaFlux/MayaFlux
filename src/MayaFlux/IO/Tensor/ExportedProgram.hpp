@@ -77,8 +77,8 @@ struct ExportedProgram {
     std::unordered_map<std::string, Kakshya::TensorDType> dtypes; ///< Element type of each
     /** Whether PyTorch itself refuses another length than the example's. */
     bool holds_example { false };
-    /** Whether a call changes a stored tensor. */
-    bool writes_stored { false };
+    /** What stored tensors hold after the run, by the tensor that is then in each. Calls that end in an underscore may write over others. */
+    std::vector<Stored> written;
     std::string torch_version;
 };
 

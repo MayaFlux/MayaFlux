@@ -31,6 +31,7 @@ layout(push_constant) uniform PC {
 const uint FLAG_APPLY = 1u;
 const uint FLAG_AFFINE = 2u;
 const uint FLAG_AFFINE_OUTER = 4u;
+const uint FLAG_KEEPS_MEAN = 32u;
 const uint ACT_SHIFT = 3u;
 const uint ACT_GELU = 3u;
 
@@ -40,7 +41,8 @@ const uint ACT_GELU = 3u;
  * Two dispatches. Without FLAG_APPLY one invocation per (outer, inner) row
  * sums the row with compensation and writes its mean and 1 / sqrt(variance +
  * epsilon) to stats, two floats per row, the variance being the mean squared
- * deviation. With FLAG_APPLY one invocation per element writes (x - mean) *
+ * deviation. FLAG_KEEPS_MEAN takes the mean for 0, which leaves the root mean
+ * square to divide by. With FLAG_APPLY one invocation per element writes (x - mean) *
  * scale to dst, which may be src. FLAG_AFFINE then multiplies by weight and
  * adds bias, indexed by the position along extent, or by the outer index with
  * FLAG_AFFINE_OUTER. Bits 3 and 4 pick an activation applied last (0 none, 3
@@ -62,7 +64,8 @@ void main()
 
         precise float sum = 0.0;
         precise float carry = 0.0;
-        for (uint l = 0u; l < pc.extent; ++l) {
+        const uint summed = (pc.flags & FLAG_KEEPS_MEAN) != 0u ? 0u : pc.extent;
+        for (uint l = 0u; l < summed; ++l) {
             precise float y = pc.src.v[base + l * pc.inner] - carry;
             precise float t = sum + y;
             carry = (t - sum) - y;

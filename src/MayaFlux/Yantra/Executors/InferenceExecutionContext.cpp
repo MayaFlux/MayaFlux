@@ -115,7 +115,7 @@ namespace {
         const size_t axis = step.limit->axis;
         const auto& groups = *stages.front().explicit_groups;
         if (std::holds_alternative<Linear>(step.layer)) {
-            return axis + 1 == result.size() ? std::optional(GroupsPC { .per_row = 1, .local = tile_extent, .rows = groups[1] }) : std::nullopt;
+            return axis + 1 == result.size() && result.back() > linear_few_columns ? std::optional(GroupsPC { .per_row = 1, .local = tile_extent, .rows = groups[1] }) : std::nullopt;
         }
         const bool in_order = std::visit([]<typename Layer>(const Layer&) {
             return std::same_as<Layer, Map> || std::same_as<Layer, Add> || std::same_as<Layer, Combine> || std::same_as<Layer, Slice> || std::same_as<Layer, Gather>
@@ -293,7 +293,7 @@ namespace {
         {
             const auto [outer, extent, inner] = around(layer.axis);
             const bool affine = layer.affine != NormAffine::None;
-            out.push_back(normalize_stats_stage(from[0], work, outer, extent, inner, layer.epsilon));
+            out.push_back(normalize_stats_stage(from[0], work, outer, extent, inner, layer.epsilon, layer.centred));
             out.push_back(normalize_apply_stage(from[0], work, affine ? weights[0] : 0, affine ? weights[1] : 0, to,
                 outer, extent, inner, layer.affine, layer.activation));
         }
@@ -369,6 +369,11 @@ namespace {
         void operator()(const Reduce& layer) const
         {
             const auto [outer, extent, inner] = around(layer.axis);
+            if (extent == 0) {
+                const auto count = narrow(*result.element_count());
+                out.push_back(map_stage(to, to, 1, count, count, count, Activation::Clamp, 1.0F, 0.0F, 0.0F, 0.0F));
+                return;
+            }
             out.push_back(reduce_stage(from[0], to, outer, extent, inner, layer.op, layer.mean ? layer.scale / static_cast<float>(extent) : layer.scale));
         }
 
@@ -382,6 +387,12 @@ namespace {
             planes([&](uint32_t channels, uint32_t height, uint32_t width, uint64_t src, uint64_t dst) {
                 return max_pool_stage(channels, height, width, layer.kernel, layer.stride, layer.pad, src, dst);
             });
+        }
+
+        void operator()(const Rotate& layer) const
+        {
+            const auto [outer, extent, inner] = around(layer.axis);
+            out.push_back(rotate_stage(from[0], from[1], from[2], to, outer, extent, inner));
         }
 
         void operator()(const PixelShuffle& layer) const
@@ -454,9 +465,12 @@ namespace {
             uint64_t first = 0;
             for (size_t i = 0; i < from.size(); ++i) {
                 const uint64_t run = shape(i)[layer.axis] * inner;
+                if (run == 0) {
+                    continue;
+                }
                 beside(map_stage(from[i], to + bytes(first), narrow(outer), narrow(run), narrow(run),
                            narrow(result.shape[layer.axis] * inner)),
-                    i > 0);
+                    first > 0);
                 first += run;
             }
         }
@@ -536,6 +550,9 @@ namespace {
 
         void copy(uint64_t src, uint64_t dst, uint32_t count) const
         {
+            if (src == dst) {
+                return;
+            }
             out.push_back(map_stage(src, dst, 1, count, count, count));
         }
 
@@ -583,7 +600,7 @@ InferenceExecutionContext::InferenceExecutionContext(
     , m_joins(!recording)
     , m_given(m_graph.inputs().size())
     , m_numbers(m_graph.number_count())
-    , m_rows(m_graph.states().size())
+    , m_kept_states(m_graph.states().size())
 {
     if (const std::string why = diagnose(m_graph, weights); !why.empty()) {
         fail<std::invalid_argument>(std::source_location::current(), "{}", why);
@@ -597,7 +614,7 @@ InferenceExecutionContext::InferenceExecutionContext(
     for (size_t i = 0; i < m_graph.states().size(); ++i) {
         const auto& shape = m_graph.states()[i];
         const uint64_t count = TensorKernels::detail::element_count(shape);
-        if (std::ranges::contains(shape, 0U) && shape.back() != 0) {
+        if (std::ranges::contains(shape, 0U) && (shape.back() != 0 || m_graph.grows_along({ static_cast<uint32_t>(i) }))) {
             continue;
         }
         if (count == 0) {
@@ -608,6 +625,9 @@ InferenceExecutionContext::InferenceExecutionContext(
     }
     zero_states();
     set_recording(m_recording);
+    if (std::ranges::any_of(m_graph.start_weights(), &std::optional<InferenceGraph::Weight>::has_value)) {
+        record_piece([this](GpuDispatchRecorder::Piece&) { copy_starts(); });
+    }
 }
 
 InferenceExecutionContext::InferenceExecutionContext(const ExportedModel& model, std::shared_ptr<GpuDispatchRecorder> recording)
@@ -1142,15 +1162,17 @@ void InferenceExecutionContext::replan()
         }
         numbers.push_back(*m_numbers[i]);
     }
-    if (m_plan && std::ranges::equal(specs, m_planned, same_layout) && (numbers == m_planned_numbers || m_graph.holds_for(*m_plan, numbers))) {
+    std::vector<uint64_t> lengths;
+    std::ranges::transform(m_kept_states, std::back_inserter(lengths), &Kept::length);
+    if (m_plan && lengths == m_planned_lengths && std::ranges::equal(specs, m_planned, same_layout) && (numbers == m_planned_numbers || m_graph.holds_for(*m_plan, numbers))) {
         m_planned_numbers = std::move(numbers);
         return;
     }
-    auto plan = m_graph.plan(specs, numbers);
+    auto plan = m_graph.plan(specs, numbers, lengths);
     if (!plan) {
         auto plain = specs;
         std::ranges::for_each(plain, [](TensorSpec& spec) { spec.axes.clear(); });
-        plan = m_graph.plan(plain, numbers);
+        plan = m_graph.plan(plain, numbers, lengths);
     }
     if (!plan) {
         fail<std::invalid_argument>(std::source_location::current(), "{}", plan.error());
@@ -1158,6 +1180,7 @@ void InferenceExecutionContext::replan()
     m_plan = std::move(*plan);
     m_planned = std::move(specs);
     m_planned_numbers = std::move(numbers);
+    m_planned_lengths = std::move(lengths);
 }
 
 void InferenceExecutionContext::ensure_memory()
@@ -1172,8 +1195,17 @@ void InferenceExecutionContext::ensure_memory()
         const uint64_t floats = TensorKernels::detail::element_count(m_plan->states[i]);
         if (std::ranges::contains(m_graph.fresh_states(), i, &InferenceGraph::State::index)) {
             ensure_shared_buffer(StateSet, i, floats, k_float, BufferUsageHint::COMPUTE);
-        } else {
+        } else if (!m_graph.grows_along({ static_cast<uint32_t>(i) })) {
             keep_rows(i, floats);
+        }
+    }
+    for (size_t i = 0; i < m_plan->states.size(); ++i) {
+        if (!m_kept_states[i].hold) {
+            m_kept_states[i].address = shared_buffer_address(StateSet, i);
+        }
+        const auto info = shared_buffer_info(StateSet, i);
+        if (const uint64_t floats = TensorKernels::detail::element_count(m_plan->next_states[i]); floats > (info ? info->element_count : 0)) {
+            renew_state(i, floats);
         }
     }
     const auto own = [&](InferenceGraph::Value value) {
@@ -1190,36 +1222,40 @@ void InferenceExecutionContext::ensure_memory()
     }
 }
 
-size_t InferenceExecutionContext::state_binding(size_t state) const
+void InferenceExecutionContext::renew_state(size_t state, uint64_t floats)
 {
-    return state + (m_rows[state].turned ? m_graph.states().size() : 0);
+    const auto info = shared_buffer_info(StateSet, state);
+    const uint64_t room = info ? info->element_count : 0;
+    if (auto& hold = m_kept_states[state].hold; !hold) {
+        hold = shared_hold(StateSet, state);
+    }
+    renew_shared_buffer(StateSet, state, std::max<uint64_t>(floats, room + room / 2), k_float, BufferUsageHint::COMPUTE);
 }
 
 void InferenceExecutionContext::keep_rows(size_t state, uint64_t floats)
 {
-    auto& rows = m_rows[state];
+    auto& kept = m_kept_states[state];
     const float start = m_graph.state_starts()[state];
-    if (floats > rows.room) {
-        const size_t before = state_binding(state);
-        const uint64_t room = std::max<uint64_t>(floats, rows.room + rows.room / 2);
-        rows.turned = !rows.turned;
-        ensure_shared_buffer(StateSet, state_binding(state), room, k_float, BufferUsageHint::COMPUTE);
-        record_piece([&](GpuDispatchRecorder::Piece&) {
-            fill_shared(StateSet, state_binding(state), std::bit_cast<uint32_t>(start));
-            if (rows.held > 0) {
-                const auto count = narrow(rows.held);
-                record_stages({ TensorKernels::map_stage(shared_buffer_address(StateSet, before), shared_buffer_address(StateSet, state_binding(state)), 1, count, count, count) });
+    const auto info = shared_buffer_info(StateSet, state);
+    if (floats > (info ? info->element_count : 0)) {
+        const uint64_t before = shared_buffer_address(StateSet, state);
+        renew_state(state, floats);
+        record_piece([&](GpuDispatchRecorder::Piece& piece) {
+            fill_shared(StateSet, state, std::bit_cast<uint32_t>(start));
+            if (kept.held > 0) {
+                const auto count = narrow(kept.held);
+                record_stages({ TensorKernels::map_stage(before, shared_buffer_address(StateSet, state), 1, count, count, count) });
             }
+            piece.release_after([hold = std::move(kept.hold)] { });
         });
-        rows.room = room;
-    } else if (floats > rows.held) {
+    } else if (floats > kept.held) {
         record_piece([&](GpuDispatchRecorder::Piece&) {
-            const uint64_t fresh = shared_buffer_address(StateSet, state_binding(state)) + bytes(rows.held);
-            const auto count = narrow(floats - rows.held);
+            const uint64_t fresh = shared_buffer_address(StateSet, state) + bytes(kept.held);
+            const auto count = narrow(floats - kept.held);
             record_stages({ TensorKernels::map_stage(fresh, fresh, 1, count, count, count, TensorKernels::Activation::Clamp, 1.0F, 0.0F, start, start) });
         });
     }
-    rows.held = floats;
+    kept.held = floats;
 }
 
 uint64_t InferenceExecutionContext::value_address(uint32_t value) const
@@ -1234,6 +1270,8 @@ uint64_t InferenceExecutionContext::value_address(uint32_t value) const
         return shared_buffer_address(OwnSet, place.root);
     case InferencePlan::Home::Weight:
         return weight_address(place.weight);
+    case InferencePlan::Home::State:
+        return m_kept_states[place.state].address;
     default:
         return shared_buffer_address(ScratchSet, 0) + bytes(place.offset);
     }
@@ -1288,10 +1326,13 @@ std::vector<DependencyStage> InferenceExecutionContext::stages_of(uint32_t index
         make.weights.push_back(weight_address(weight.index));
     }
     for (const auto state : step.states) {
-        make.states.push_back(shared_buffer_address(StateSet, state_binding(state.index)));
+        make.states.push_back(std::holds_alternative<Recall>(step.layer) ? m_kept_states[state.index].address : shared_buffer_address(StateSet, state.index));
     }
     for (const auto number : step.numbers) {
         make.numbers.push_back(m_planned_numbers[number.index]);
+    }
+    if (std::ranges::contains(make.result.shape, 0U)) {
+        return stages;
     }
     std::visit(make, step.layer);
     if (!step.weights.empty() && m_weights[step.weights.front().index].half) {
@@ -1352,7 +1393,17 @@ void InferenceExecutionContext::record()
                 piece.release_after([hold = given->hold] { });
             }
         }
+        for (auto& kept : m_kept_states) {
+            if (kept.hold) {
+                piece.release_after([hold = std::move(kept.hold)] { });
+            }
+        }
     });
+    for (uint32_t i = 0; i < m_kept_states.size(); ++i) {
+        if (const auto along = m_graph.grows_along({ i })) {
+            m_kept_states[i].length = m_plan->next_states[i][*along];
+        }
+    }
     m_run = m_last;
 }
 
@@ -1405,7 +1456,10 @@ void InferenceExecutionContext::reset_state()
 {
     m_heard = {};
     if (!m_graph.states().empty()) {
-        record_piece([this](GpuDispatchRecorder::Piece&) { zero_states(); });
+        record_piece([this](GpuDispatchRecorder::Piece&) {
+            zero_states();
+            copy_starts();
+        });
     }
 }
 
@@ -1415,7 +1469,22 @@ void InferenceExecutionContext::zero_states()
         if (!std::ranges::contains(m_graph.states()[i], 0U)) {
             fill_shared(StateSet, i, std::bit_cast<uint32_t>(m_graph.state_starts()[i]));
         }
-        m_rows[i].held = 0;
+        m_kept_states[i] = {};
+    }
+}
+
+void InferenceExecutionContext::copy_starts()
+{
+    std::vector<DependencyStage> copies;
+    for (size_t i = 0; i < m_graph.states().size(); ++i) {
+        if (const auto& start = m_graph.start_weights()[i]) {
+            const auto count = narrow(TensorKernels::detail::element_count(m_graph.states()[i]));
+            copies.push_back(TensorKernels::map_stage(weight_address(start->index), shared_buffer_address(StateSet, i), 1, count, count, count));
+            copies.back().concurrent = copies.size() > 1;
+        }
+    }
+    if (!copies.empty()) {
+        record_stages(copies);
     }
 }
 
