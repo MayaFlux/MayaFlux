@@ -458,7 +458,7 @@ private:
 
     static uint32_t chunk_of(const SpeechSegmenterConfig& config)
     {
-        return config.stream ? config.stream->hop_size : SileroVadModel::chunk_samples;
+        return config.stream && config.stream->hop_size > 0 ? config.stream->hop_size : SileroVadModel::chunk_samples;
     }
 
     void find_speech(std::span<const double> samples, const SpeechSegmenterConfig& cfg, SpeechSegmentation& record)
@@ -480,13 +480,14 @@ private:
         for (size_t chunk = 0; chunk < probabilities.size(); ++chunk) {
             scores(static_cast<Eigen::Index>(chunk), 0) = probabilities[chunk];
         }
-        m_intervals.set_config(speech_scan_settings(cfg.speech, samples.size(), chunk_of(cfg)));
+        const auto chunk = static_cast<uint32_t>(m_vad.chunk_size());
+        m_intervals.set_config(speech_scan_settings(cfg.speech, samples.size(), chunk));
         const auto intervals = m_intervals.extract_intervals(scores);
         if (!intervals.channels.empty()) {
             record.speech = intervals.channels[0].intervals;
         }
         const std::vector<double> values(probabilities.begin(), probabilities.end());
-        record.confidence = Kinesis::Discrete::interval_weighted_mean(values, chunk_of(cfg), record.speech);
+        record.confidence = Kinesis::Discrete::interval_weighted_mean(values, chunk, record.speech);
     }
 
     void measure_speech(std::span<const double> samples, const SpeechSegmenterConfig& cfg, SpeechSegmentation& record)

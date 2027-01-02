@@ -289,6 +289,10 @@ public:
     {
         return this->m_model ? this->m_model->tensor(0) : nullptr;
     }
+
+    /** @brief Samples a chunk stands for: those Silero reads at once, or the hop of an exported model. */
+    [[nodiscard]] size_t chunk_size() const noexcept { return m_hop; }
+
     /**
      * @brief Where Silero's recurrent output of the latest run is on the device, SileroVadModel::hidden_width values per chunk.
      * @return Empty for an exported model.
@@ -393,9 +397,12 @@ private:
     void load_model(const VadAnalyzerConfig& config)
     {
         if (config.stream) {
-            run(read_voice_export(config.weights_path, *config.stream));
+            auto source = read_voice_export(config.weights_path, *config.stream);
+            m_hop = source.graph.streamed()->settings.hop_size;
+            run(std::move(source));
         } else {
             run_silero(read_weight_file(config.weights_path, "VadAnalyzer"));
+            m_hop = SileroVadModel::chunk_samples;
         }
         m_loaded = Loaded { .path = config.weights_path, .stream = config.stream };
     }
@@ -414,7 +421,7 @@ private:
         return config;
     }
 
-    static VadAnalysis analysis_of(const VadAnalyzerConfig& config, StreamedModel::Values values, size_t first)
+    VadAnalysis analysis_of(const VadAnalyzerConfig& config, StreamedModel::Values values, size_t first) const
     {
         VadAnalysis analysis;
         analysis.config = config;
@@ -422,7 +429,7 @@ private:
         if (values.size() > 1) {
             analysis.embeddings = std::move(values[1]);
         }
-        const size_t hop = config.stream ? config.stream->hop_size : SileroVadModel::chunk_samples;
+        const size_t hop = m_hop;
         analysis.chunk_positions.reserve(analysis.probabilities.size());
         for (size_t i = 0; i < analysis.probabilities.size(); ++i) {
             analysis.chunk_positions.emplace_back((first + i) * hop, (first + i + 1) * hop);
@@ -431,6 +438,7 @@ private:
     }
 
     std::optional<Loaded> m_loaded;
+    size_t m_hop { SileroVadModel::chunk_samples };
     std::optional<Outstanding> m_outstanding;
 };
 

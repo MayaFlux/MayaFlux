@@ -29,6 +29,7 @@ struct StreamSource {
  * @brief Read a PyTorch export that gives one probability for each result.
  * @param path The .pt2 file.
  * @param stream How the model reads the sound. With context it starts every run from zero, without it its state is carried.
+ *        With a hop_size of 0 all but max_results is worked out from the layers, as InferenceGraph::stream_settings does.
  * @throws std::invalid_argument When the file cannot run, the stream does not describe it, or its first output is of
  *         another shape, with the reason.
  */

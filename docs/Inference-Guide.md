@@ -133,11 +133,11 @@ if (live.take()) {
 
 ### Parts of any size
 
-Sound arrives in blocks of one size and a model reads windows of another. Say how the model reads, and give it the sound as it comes:
+Sound arrives in blocks of one size and a model reads windows of another. Say which input is the sound, and give it as it comes:
 
 ```cpp
 auto model = *read_exported_model("detector.pt2", InferenceGraph::StateUse::Carried);
-model.graph.stream(model.graph.inputs().front(), { .hop_size = 160, .after = 400 });
+model.graph.stream(model.graph.inputs().front());
 InferenceExecutionContext live(model);
 
 for (size_t count = live.advance(samples); count > 0; count = live.advance({})) {
@@ -146,9 +146,21 @@ for (size_t count = live.advance(samples); count > 0; count = live.advance({})) 
 }
 ```
 
-`advance` keeps the samples that later results still read, sets the input of the next run, and answers how many results that run gives. With 0 there is nothing to record. However the sound is cut, the results are those of one part. `next_result()` is the index in the stream of the first result still to come.
+`advance` keeps the samples that later results still read on the device, sets the input of the next run, and answers how many results that run gives. With 0 there is nothing to record. However the sound is cut, the results are those of one part. `next_result()` is the index in the stream of the first result still to come.
 
-Result `r` stands at sample `r * hop_size`:
+It takes a tensor as well. The sound another model gives, such as a cleaned voice, goes from one to the other on the device:
+
+```cpp
+size_t count = live.advance(cleaner.tensor(voice));
+```
+
+How the model reads its input is worked out from its layers: strides, windows and padding. `model.graph.stream_settings(input)` gives the same without declaring it, or names the step that prevents it:
+
+```text
+how the graph reads a stream cannot be worked out: step 14, AttentionScores, attends to the whole signal
+```
+
+Where a `Custom` step reads the signal, or you want other settings, write them. Result `r` stands at sample `r * hop_size`:
 
 | Setting | What it says | Where to find it |
 |---|---|---|
@@ -156,6 +168,10 @@ Result `r` stands at sample `r * hop_size`:
 | `before`, `after` | Samples a result reads before the one it stands at, and from that one on | The window of the first layers, where they do not pad |
 | `context` | Results on either side that it depends on | The reach of later layers, and of padding inside the model |
 | `max_results` | Most results in one run | The memory you have. 512 if you leave it out |
+
+```cpp
+model.graph.stream(model.graph.inputs().front(), { .hop_size = 160, .after = 400 });
+```
 
 The detector above has a window of 400 samples every 160, no padding, and a recurrent layer whose state carries the past, so it needs no context. A model that pads its input sees silence at the ends of every run, where there is sound. Give it context, and the results that saw the padding are run again and dropped:
 
@@ -168,7 +184,7 @@ With context, the outputs are cut to the results you asked for, so take them fro
 
 `advance(samples, true)` ends the stream: the last results read silence past its end, and the samples after them start another from zero state. `reset_state()` leaves a stream where it is and starts another.
 
-Settings that do not fit the graph are refused with the reason. A context that is too short is not, because nothing in a graph says how far it reaches, and its numbers are then wrong without a message. Compare once with a run over the whole signal. Some models cannot be cut at all: one that attends to its whole input, or averages over it, needs all of it. A model that carries state takes no context, since the state would go through the same samples twice.
+Settings that do not fit the graph are refused with the reason. A context you write that is too short is not, and its numbers are then wrong without a message. Compare once with a run over the whole signal. Some models cannot be cut at all: one that attends to its whole input, or averages over it, needs all of it. A model that carries state takes no context, since the state would go through the same samples twice.
 
 ---
 
@@ -210,7 +226,7 @@ for (const TrackResult& track : tracks.rows(context)) {
 
 A row is as many floats as the member has: one for a number, two for a `glm::vec2`, all there are for a `std::vector`. `one()` gives a single struct for the whole run, whose lists have every row and whose `TensorContainer` members stay on the device. `counted()` names the count that comes with [what a mask picks](#what-can-run), and `feed` with `set` gives inputs the members of your structs. A threshold or a sigmoid a member needs is a step of the graph. Once a struct is described with `MF_DESCRIBE`, a list of it goes on through a chain as any record does.
 
-**As pitch or voice activity.** `PitchAnalyzer`, `VadAnalyzer` and `SpeechSegmenter` run a model of yours in place of their own. Name the file and say how it reads sound, with the settings of [a stream](#parts-of-any-size):
+**As pitch or voice activity.** `PitchAnalyzer`, `VadAnalyzer` and `SpeechSegmenter` run a model of yours in place of their own. Name the file and say how it reads sound, with the settings of [a stream](#parts-of-any-size). An empty `InferenceGraph::Stream {}` has them worked out:
 
 ```cpp
 VadAnalyzerConfig voice;

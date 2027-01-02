@@ -141,7 +141,7 @@ public:
      * Result r stands at sample r * hop_size. What a model carries in its states needs no context.
      */
     struct Stream {
-        /** Samples from one result to the next. */
+        /** Samples from one result to the next. Where settings are read from a file, 0 has them worked out. */
         uint32_t hop_size {};
         /** Samples a result reads before the one it stands at. Silence stands before the first. */
         uint32_t before {};
@@ -365,6 +365,25 @@ public:
      *         from zero on every run and there is none.
      */
     void stream(Value input, Stream settings);
+
+    /**
+     * @brief As above, with the settings worked out from the layers. See stream_settings.
+     * @throws std::invalid_argument When they cannot be, with the step that prevents it.
+     */
+    void stream(Value input);
+
+    /**
+     * @brief Work out how this graph reads an input as a stream, from its strides, windows and padding.
+     *
+     * The hop is the strides multiplied, and the context reaches as far as the padding inside the model does. A
+     * recurrent layer needs none where its state is carried. What has to see the whole signal cannot be a stream:
+     * attention, a normalisation, sum or transform along the signal, or a layer that reads it backwards. Nothing
+     * can be said of a Custom step that reads the signal.
+     *
+     * @param input An input of one channel that leaves its length free.
+     * @return The settings, with the default max_results, or the first step that prevents them and the reason.
+     */
+    [[nodiscard]] std::expected<Stream, std::string> stream_settings(Value input) const;
 
     /**
      * @brief Append a step.

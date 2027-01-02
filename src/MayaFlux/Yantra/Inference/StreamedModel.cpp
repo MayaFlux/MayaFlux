@@ -16,7 +16,8 @@ namespace {
             std::source_location::current(), "'{}' {}", path, std::format(format, std::forward<Args>(args)...));
     }
 
-    ExportedModel read_for_stream(const std::string& path, const InferenceGraph::Stream& stream)
+    /** Reads the model, and works out what the settings leave open. */
+    ExportedModel read_for_stream(const std::string& path, InferenceGraph::Stream& stream)
     {
         auto model = read_exported_model(path,
             stream.context > 0 ? InferenceGraph::StateUse::Fresh : InferenceGraph::StateUse::Carried);
@@ -27,6 +28,15 @@ namespace {
         if (model->graph.inputs().size() != 1 || model->graph.outputs().empty()) {
             refuse(path, "has {} inputs and {} outputs, and a stream of sound is one input that gives at least one output",
                 model->graph.inputs().size(), model->graph.outputs().size());
+        }
+        if (stream.hop_size == 0) {
+            const auto settings = model->graph.stream_settings(model->graph.inputs().front());
+            if (!settings) {
+                refuse(path, "says no hop_size, and {}", settings.error());
+            }
+            const uint32_t most = stream.max_results;
+            stream = *settings;
+            stream.max_results = most;
         }
         return std::move(*model);
     }
@@ -52,8 +62,9 @@ namespace {
 
 }
 
-StreamSource read_voice_export(const std::string& path, const InferenceGraph::Stream& stream)
+StreamSource read_voice_export(const std::string& path, const InferenceGraph::Stream& asked)
 {
+    auto stream = asked;
     auto model = read_for_stream(path, stream);
     if (const size_t width = width_of(results_of(model.graph, stream).front()); width != 1) {
         refuse(path, "gives {} values for each result, and voice activity is one probability", width);
@@ -63,8 +74,9 @@ StreamSource read_voice_export(const std::string& path, const InferenceGraph::St
     return { .name = path, .graph = std::move(model.graph), .weights = std::move(model.weights), .values = { probability }, .width = 1 };
 }
 
-StreamSource read_pitch_export(const std::string& path, const InferenceGraph::Stream& stream, bool probabilities)
+StreamSource read_pitch_export(const std::string& path, const InferenceGraph::Stream& asked, bool probabilities)
 {
+    auto stream = asked;
     auto model = read_for_stream(path, stream);
     auto& graph = model.graph;
     const auto results = results_of(graph, stream);

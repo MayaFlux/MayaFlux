@@ -500,6 +500,7 @@ private:
     {
         if (config.stream) {
             auto source = read_pitch_export(config.weights_path, *config.stream, config.scores_are_probabilities);
+            m_hop = source.graph.streamed()->settings.hop_size;
             std::vector<double> centres(source.width > 1 ? source.width : 0);
             for (size_t bin = 0; bin < centres.size(); ++bin) {
                 const double along = static_cast<double>(bin) / static_cast<double>(centres.size() - 1);
@@ -508,6 +509,7 @@ private:
             run(std::move(source), std::move(centres));
         } else {
             run_swiftf0(read_weight_file(config.weights_path, "PitchAnalyzer"));
+            m_hop = SwiftF0Model::hop;
         }
         m_loaded = named_by(config);
     }
@@ -532,11 +534,6 @@ private:
         return config;
     }
 
-    static size_t hop_of(const PitchAnalyzerConfig& config)
-    {
-        return config.stream ? config.stream->hop_size : SwiftF0Model::hop;
-    }
-
     void hear(std::span<const float> samples)
     {
         m_heard.insert(m_heard.end(), samples.begin(), samples.end());
@@ -546,7 +543,7 @@ private:
     void forget(const PitchAnalyzerConfig& config)
     {
         constexpr double refined_seconds = 0.066;
-        const size_t hop = hop_of(config);
+        const size_t hop = m_hop;
         const size_t behind = static_cast<size_t>(std::ceil(refined_seconds * config.sample_rate)) + hop;
         const size_t next = this->model().next_result() * hop;
         const size_t keep = next > behind ? next - behind : 0;
@@ -657,7 +654,7 @@ private:
     PitchAnalysis decode(const PitchAnalyzerConfig& config, const StreamedModel::Values& results, size_t first_frame) const
     {
         const size_t bins = m_centres.size();
-        const size_t hop = hop_of(config);
+        const size_t hop = m_hop;
         const bool probabilities = config.stream && config.scores_are_probabilities;
 
         std::vector<uint8_t> allowed(bins);
@@ -756,6 +753,7 @@ private:
     /** The frequency each score stands for. Empty for a model that gives a frequency. */
     std::vector<double> m_centres;
     std::optional<Loaded> m_loaded;
+    size_t m_hop { SwiftF0Model::hop };
     std::optional<Frame> m_last;
     std::optional<Outstanding> m_outstanding;
     std::vector<double> m_heard;
